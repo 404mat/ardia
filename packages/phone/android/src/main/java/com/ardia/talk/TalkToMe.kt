@@ -382,6 +382,13 @@ class TalkToMe(private val seams: Seams, private val download: TalkToMeVoice) {
         const val VOICE_KEY = "ArdiaTalkToMeVoice"
         const val SPEED_KEY = "ArdiaTalkToMeSpeed"
         val SPEEDS = listOf(0.8, 0.9, 1.0, 1.1, 1.25, 1.5)
+        fun line(state: EarListening.State): String = when (state) {
+            EarListening.State.Waiting -> "Hold your phone to your ear to listen"
+            is EarListening.State.Playing -> if (state.output == ListeningOutput.Earpiece) "Reading at your ear" else "Reading out loud"
+            is EarListening.State.Paused -> if (state.output == ListeningOutput.Earpiece) "Paused. Hold it to your ear to keep listening" else "Paused"
+            EarListening.State.Finished -> "Hold it to your ear to hear it again"
+        }
+
         val ACCENTS = mapOf("Harper" to "American", "Juniper" to "American", "Miles" to "American", "Preston" to "American", "Maeve" to "British", "Hugh" to "British")
     }
 }

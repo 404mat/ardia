@@ -307,5 +307,27 @@ class TalkToMeTest {
         assertEquals(EarListening.State.Paused(ListeningOutput.Speaker), talk.bar.value.state)
     }
 
+    @Test
+    fun theBarSaysTheSixLinesIPhoneSaysWithPhoneForIPhone() {
+        assertEquals(
+            listOf(
+                "Hold your phone to your ear to listen",
+                "Reading at your ear",
+                "Reading out loud",
+                "Paused. Hold it to your ear to keep listening",
+                "Paused",
+                "Hold it to your ear to hear it again",
+            ),
+            listOf(
+                EarListening.State.Waiting,
+                EarListening.State.Playing(ListeningOutput.Earpiece),
+                EarListening.State.Playing(ListeningOutput.Speaker),
+                EarListening.State.Paused(ListeningOutput.Earpiece),
+                EarListening.State.Paused(ListeningOutput.Speaker),
+                EarListening.State.Finished,
+            ).map(TalkToMe::line),
+        )
+    }
+
     private fun sha256(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 }
