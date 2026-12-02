@@ -264,14 +264,12 @@ fn little_to_main(
 ) -> Result<Value, ControlError> {
     let state = c.store().snapshot();
     let w = window_of(&state, params.get("window"), LITTLE)?;
-    let tab = state.active_tab(w.as_str()).map(|t| t.id.clone());
-    c.dispatch_action(Action::PromoteLittleArdia { window: w })
+    let outcome = c
+        .dispatch_action(Action::PromoteLittleArdia { window: w })
         .map_err(failed)?;
-    let after = c.store().snapshot();
-    let moved = tab.as_ref().and_then(|t| after.tab(t.as_str()));
     Ok(json!({
-        "tab": moved.map(|t| t.id.as_str().to_owned()),
-        "window": moved.map(|t| t.window_id.as_str().to_owned()),
+        "tab": outcome.tab,
+        "window": outcome.window,
     }))
 }
 

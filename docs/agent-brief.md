@@ -78,7 +78,7 @@ variables) is in `docs/conventions.md`, enforced by `apps/browser/src/convention
   (`engine/ardiacore/src`), never straight into the tree (`docs/engine-build.md` › "Our own code in the tree").
   `engine/patches/series` is the apply order of our patches to Chromium; `engine/patches/series.py check` proves the
   series reproduces the tree. Hooks in Chrome's code are `g_ardia_*` pointers ArdiaCore sets (`ac_seams.mm`). CEF
-  left the tree on 2026-10-09: the few of its patches we keep are `chromium-cef-carryover.patch`, and the seams of its
+  left the tree on 2026-10-09: the remaining fixes are listed in `docs/engine-build.md`, and the seams of its
   that ArdiaCore used are our hooks H1–H6 in `engine/ardiacore/apply.sh` (`docs/engine-build.md` › "Our hooks in Chrome's
   code"). Whether a Browser is ArdiaCore's is `WindowHost::ForBrowser`.
 

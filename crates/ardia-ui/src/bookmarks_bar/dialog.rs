@@ -599,6 +599,9 @@ pub fn render_prompt(
     let (cancel, create) = (ctx.clone(), ctx.clone());
     let panel = gpui::visual_effect(gpui::VisualEffectMaterial::Sheet)
         .blending(gpui::VisualEffectBlending::WithinWindow)
+        .appearance(crate::primitives::theme_bridge::backdrop_appearance(
+            p.surface_dark,
+        ))
         .id("bookmark-prompt")
         .debug_selector(|| "bookmark-prompt".into())
         .occlude()

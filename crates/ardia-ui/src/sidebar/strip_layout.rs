@@ -66,6 +66,27 @@ pub fn tab_radius() -> f32 {
     crate::sidebar::row_look::chrome_radius()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SelectedGrid {
+    pub inset: f32,
+    pub body: f32,
+    pub flare: f32,
+    pub top: f32,
+    pub bottom: f32,
+}
+
+pub fn selected_grid(width: f32, device: f32) -> SelectedGrid {
+    let snap = |points: f32| crate::scale::snap_to_device(points, device);
+    let inset = snap(0.5);
+    SelectedGrid {
+        inset,
+        body: (snap(width - 0.5) - inset).max(0.0),
+        flare: snap(FLARE),
+        top: snap(TAB_TOP),
+        bottom: snap(STRIP_HEIGHT),
+    }
+}
+
 pub fn overflow_radius() -> f32 {
     (tab_radius() - (ITEM_HEIGHT - OVERFLOW_BOX) / 2.0).max(0.0)
 }

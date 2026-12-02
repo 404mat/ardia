@@ -575,6 +575,7 @@ impl Tx<'_> {
             .collect();
         let mut made: Vec<(Option<String>, TabId)> = Vec::new();
         let mut tab_of: HashMap<String, TabId> = HashMap::new();
+        let mut first_new: Option<TabId> = None;
         let mut adopted = 0u64;
         for parked_tab in &parked.tabs {
             if let Some(held_id) = held_pins.get(&parked_tab.id) {
@@ -617,32 +618,30 @@ impl Tx<'_> {
             } else if snapshot.pin.is_none() {
                 snapshot.pin = Some(TabPin::TILE);
             }
-            if let Ok(id) = self.new_tab(
-                window,
-                NewTab {
-                    profile: Some(profile.clone()),
-                    background: true,
-                    index: None,
-                    ..NewTab::restoring(snapshot)
-                },
-            ) {
-                adopted += 1;
-                let wake = parked_tab
-                    .restore_from
-                    .as_deref()
-                    .filter(|key| !self.s.tabs.contains_key(*key))
-                    .map(|key| crate::model::restore_id(&TabId::new(key)));
-                if let Some(t) = self.tab_mut(&id) {
-                    t.page = TabPage {
-                        wake,
-                        ..TabPage::ASLEEP
-                    };
-                    t.pin_key = Some(parked_tab.id.clone());
-                    t.unseen = false;
-                }
-                tab_of.insert(parked_tab.id.clone(), id.clone());
-                made.push((resolved_group.map(str::to_owned), id));
+            let id = self.ids.tab();
+            let mut tab = Tab::new(id.clone(), window.clone(), profile.clone(), "", self.now);
+            tab.apply_snapshot(snapshot, self.now);
+            tab.profile_id = profile.clone();
+            if tab.pin.is_some() && tab.pinned_url.is_none() {
+                tab.pinned_url = Some(tab.url.clone()).filter(|u| !u.is_empty());
             }
+            let wake = parked_tab
+                .restore_from
+                .as_deref()
+                .filter(|key| !self.s.tabs.contains_key(*key))
+                .map(|key| crate::model::restore_id(&TabId::new(key)));
+            tab.page = TabPage {
+                wake,
+                ..TabPage::ASLEEP
+            };
+            tab.pin_key = Some(parked_tab.id.clone());
+            tab.unseen = false;
+            Arc::make_mut(&mut self.s.tabs).insert(id.clone(), Arc::new(tab));
+            self.note_tab(&id, Topics::TABS, false);
+            adopted += 1;
+            first_new.get_or_insert_with(|| id.clone());
+            tab_of.insert(parked_tab.id.clone(), id.clone());
+            made.push((resolved_group.map(str::to_owned), id));
         }
         let parent_of: HashMap<&str, &str> = parked
             .groups
@@ -686,7 +685,6 @@ impl Tx<'_> {
             }
         }
         let mut group_of: HashMap<&str, GroupId> = HashMap::new();
-        let mut ordered_groups: Vec<Vec<TabId>> = Vec::new();
         for g in &parked.groups {
             let members: Vec<TabId> = made
                 .iter()
@@ -713,8 +711,7 @@ impl Tx<'_> {
                             merged.push(m.clone());
                         }
                     }
-                    existing.tab_ids = merged.clone();
-                    ordered_groups.push(merged);
+                    existing.tab_ids = merged;
                     self.out.changes.note(Topics::GROUPS, false);
                 }
                 continue;
@@ -722,7 +719,6 @@ impl Tx<'_> {
             if members.is_empty() {
                 continue;
             }
-            ordered_groups.push(members.clone());
             let id = self.ids.group();
             let mut group = TabGroup::new(
                 id.clone(),
@@ -740,28 +736,6 @@ impl Tx<'_> {
             group_of.insert(g.id.as_str(), id.clone());
             Arc::make_mut(&mut self.s.groups).insert(id, Arc::new(group));
             self.out.changes.note(Topics::GROUPS, false);
-        }
-        if !ordered_groups.is_empty()
-            && let Some(w) = self.window_mut(window)
-        {
-            for order in &ordered_groups {
-                let positions: Vec<usize> = w
-                    .tab_ids
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, id)| order.contains(id).then_some(i))
-                    .collect();
-                let ordered_present: Vec<TabId> = order
-                    .iter()
-                    .filter(|id| w.tab_ids.contains(id))
-                    .cloned()
-                    .collect();
-                if positions.len() == ordered_present.len() {
-                    for (pos, id) in positions.into_iter().zip(ordered_present) {
-                        w.tab_ids[pos] = id;
-                    }
-                }
-            }
         }
         for g in &parked.groups {
             let Some(id) = group_of.get(g.id.as_str()) else {
@@ -781,6 +755,63 @@ impl Tx<'_> {
             {
                 Arc::make_mut(group).parent_id = parent;
                 self.out.changes.note(Topics::GROUPS, false);
+            }
+        }
+        let nested = groups::nest_groups(&self.s.groups);
+        if nested != *self.s.groups {
+            self.s.groups = Arc::new(nested);
+            self.out.changes.note(Topics::GROUPS, false);
+        }
+        if !made.is_empty()
+            && let Some(current) = self.s.windows.get(window).map(|w| w.tab_ids.clone())
+        {
+            let pinned_members = groups::pinned_group_members(&self.s.groups);
+            let existing_set: HashSet<&TabId> = current.iter().collect();
+            let lane_key = |id: &TabId| {
+                let rank = self
+                    .s
+                    .tabs
+                    .get(id)
+                    .map_or(2, |t| section_rank(t, &pinned_members));
+                let group = groups::innermost_group_of(&self.s.groups, id.as_str());
+                (rank, group)
+            };
+            let mut placed: HashSet<TabId> = HashSet::with_capacity(made.len());
+            let mut next = Vec::with_capacity(made.len() + current.len());
+            for (_, id) in &made {
+                if placed.contains(id) {
+                    continue;
+                }
+                if let Some(split) = self
+                    .s
+                    .split_of(id.as_str())
+                    .filter(|s| s.window_id == *window)
+                {
+                    let target = lane_key(id);
+                    for pane in split.tab_ids() {
+                        if (pane == *id
+                            || (existing_set.contains(&pane) && lane_key(&pane) == target))
+                            && placed.insert(pane.clone())
+                        {
+                            next.push(pane);
+                        }
+                    }
+                } else if placed.insert(id.clone()) {
+                    next.push(id.clone());
+                }
+            }
+            for id in &current {
+                if !placed.contains(id) {
+                    next.push(id.clone());
+                }
+            }
+            if let Some(w) = self.window_mut(window) {
+                w.tab_ids = next;
+                if let Some(first) = first_new {
+                    w.active_tab_ids
+                        .entry(profile.clone())
+                        .or_insert_with(|| first);
+                }
             }
         }
         self.settle_groups();
@@ -1137,7 +1168,7 @@ impl Tx<'_> {
         }
     }
 
-    pub(super) fn promote_little(&mut self, window: &WindowId) -> Result<TabId, ActionError> {
+    pub(super) fn promote_little(&mut self, window: &WindowId) -> Result<(), ActionError> {
         let w = self.require_window(window)?;
         if w.kind != WindowKind::LittleArdia {
             return Err(ActionError::Invalid(
@@ -1180,7 +1211,9 @@ impl Tx<'_> {
             self.close_window(window, false);
         }
         self.focus_window(&target)?;
-        Ok(tab)
+        self.out.tab = Some(tab);
+        self.out.window = Some(target);
+        Ok(())
     }
 
     pub(super) fn push_toast(&mut self, window: WindowId, toast: Toast) -> Result<(), ActionError> {

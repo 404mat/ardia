@@ -47,18 +47,45 @@ func elementSize(_ element: AXUIElement) -> CGSize? {
     return AXValueGetValue(value as! AXValue, .cgSize, &size) ? size : nil
 }
 
+func screenLocked() -> Bool {
+    guard let session = CGSessionCopyCurrentDictionary() as? [String: Any],
+          let locked = session["CGSSessionScreenIsLocked"] else { return false }
+    if let flag = locked as? Bool { return flag }
+    if let number = locked as? NSNumber { return number.boolValue }
+    return false
+}
+
 func accessibility(_ pid: Int32) throws {
     guard AXIsProcessTrusted() else { throw ProbeError(description: "the runner lacks Accessibility permission") }
+    if screenLocked() {
+        throw ProbeError(description: "the macOS session screen is locked (CGSSessionScreenIsLocked=1), so Accessibility withholds AXWindow elements")
+    }
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 2)
     let windows = attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
-    let snapshots = windows.map { window -> [String: Any] in
+    var snapshots: [[String: Any]] = []
+    var sawApplicationFallback = false
+    for window in windows {
+        if CFEqual(window, app) {
+            sawApplicationFallback = true
+            continue
+        }
+        let windowRole = attribute(window, kAXRoleAttribute) as? String ?? ""
+        if windowRole == "AXApplication" {
+            sawApplicationFallback = true
+            continue
+        }
+        let windowTitle = attribute(window, kAXTitleAttribute) as? String ?? ""
         let origin = elementPoint(window) ?? .zero
         let size = elementSize(window) ?? .zero
         var rows: [[String: Any]] = []
+        let visited = NSMutableSet()
         func visit(_ element: AXUIElement, _ depth: Int) {
             guard depth < 15, rows.count < 800 else { return }
+            if visited.contains(element) { return }
+            visited.add(element)
             let role = attribute(element, kAXRoleAttribute) as? String ?? ""
+            if role == "AXApplication" || role == "AXMenuBar" { return }
             let title = attribute(element, kAXTitleAttribute) as? String ?? ""
             let label = attribute(element, kAXDescriptionAttribute) as? String ?? ""
             let value = attribute(element, kAXValueAttribute) as? String ?? ""
@@ -75,7 +102,10 @@ func accessibility(_ pid: Int32) throws {
             }
         }
         visit(window, 0)
-        return ["width": size.width, "height": size.height, "nodes": rows]
+        snapshots.append(["role": windowRole, "title": windowTitle, "width": size.width, "height": size.height, "nodes": rows])
+    }
+    if snapshots.isEmpty && sawApplicationFallback {
+        throw ProbeError(description: "AXWindows returned only AXApplication instead of AXWindow elements")
     }
     emit(["windows": snapshots])
 }
@@ -132,7 +162,7 @@ func record(_ pid: Int32) async throws {
     NSApplication.shared.setActivationPolicy(.prohibited)
     guard CGPreflightScreenCaptureAccess() else { throw ProbeError(description: "the runner lacks Screen Recording permission") }
     let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-    let windows = content.windows.filter { $0.owningApplication?.processID == pid && $0.frame.width >= 600 && $0.frame.height >= 400 }
+    let windows = content.windows.filter { $0.owningApplication?.processID == pid && $0.frame.width >= 400 && $0.frame.height >= 300 }
     guard let window = windows.max(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }) else {
         throw ProbeError(description: "ScreenCaptureKit could not find the main window for PID \(pid)")
     }
