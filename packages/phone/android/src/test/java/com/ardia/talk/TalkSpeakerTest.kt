@@ -20,6 +20,7 @@ class TalkSpeakerTest {
     ) : TalkSpeaker.Track {
         var head = 0L
         var written = 0L
+        var output = TalkSpeaker.Output.Speaker
         var playing = false
         var released = false
 
@@ -60,9 +61,12 @@ class TalkSpeakerTest {
         var recordingsClosed = 0
         var stopped = false
 
-        override fun track(onHead: () -> Unit): TalkSpeaker.Track {
+        override fun track(output: TalkSpeaker.Output, onHead: () -> Unit): TalkSpeaker.Track {
             if (trackFails) throw UnsupportedOperationException("no audio track")
-            return FakeTrack(onHead, deadOnPadding-- > 0, refuseWith, startThreshold).also { tracks += it }
+            return FakeTrack(onHead, deadOnPadding-- > 0, refuseWith, startThreshold).also {
+                it.output = output
+                tracks += it
+            }
         }
         override fun work(task: () -> Unit): Boolean {
             if (stopped) return false
@@ -330,6 +334,42 @@ class TalkSpeakerTest {
         assertEquals("two blocks of three chunks, each once", 2 * 3 * TalkSpeaker.PREROLL_FRAMES * 2, header)
         assertEquals(44L + header, wav.length())
         folder.deleteRecursively()
+    }
+
+    @Test
+    fun movingToTheEarpieceMidAnswerRestartsAtTheBlockHeardOnAnEarpieceTrack() {
+        val block = 3L * TalkSpeaker.PREROLL_FRAMES
+        speaker.play(listOf("first", "second", "third"))
+        seams.runAll()
+        val first = seams.tracks.single()
+        assertEquals(TalkSpeaker.Output.Speaker, first.output)
+        first.head = block + 5
+        speaker.route(TalkSpeaker.Output.Earpiece)
+        seams.runAll()
+        assertEquals(2, seams.tracks.size)
+        assertTrue(first.released)
+        assertEquals(TalkSpeaker.Output.Earpiece, seams.tracks[1].output)
+        assertEquals(listOf("first", "second", "third", "second", "third"), engine.spoken)
+        repeat(TalkSpeaker.MAX_DEAD_RESTARTS + 2) { index ->
+            speaker.route(if (index % 2 == 0) TalkSpeaker.Output.Speaker else TalkSpeaker.Output.Earpiece)
+            seams.runAll()
+        }
+        assertTrue("moving between outputs never counts as a dead track", failures.isEmpty())
+        assertTrue(speaker.isSpeaking)
+    }
+
+    @Test
+    fun movingOutputWhilePausedTakesEffectOnResume() {
+        speaker.play(listOf("only"))
+        seams.runAll()
+        speaker.pause()
+        speaker.route(TalkSpeaker.Output.Earpiece)
+        seams.runAll()
+        assertEquals(1, seams.tracks.size)
+        speaker.resume()
+        seams.runAll()
+        assertEquals(TalkSpeaker.Output.Earpiece, seams.tracks.last().output)
+        assertEquals(2, seams.tracks.size)
     }
 
     @Test

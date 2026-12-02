@@ -1,20 +1,10 @@
 package com.ardia.talk
 
-import android.media.AudioAttributes
-import android.media.AudioFormat
 import android.media.AudioTrack
-import android.media.PlaybackParams
-import android.os.Build
-import android.os.Handler
-import android.os.Looper
-import android.os.Process
-import android.os.SystemClock
 import androidx.annotation.MainThread
 import java.io.File
 import java.io.RandomAccessFile
 import java.util.concurrent.CancellationException
-import java.util.concurrent.Executors
-import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
@@ -45,7 +35,7 @@ class TalkSpeaker internal constructor(
     }
 
     interface Seams {
-        fun track(onHead: () -> Unit): Track
+        fun track(output: Output, onHead: () -> Unit): Track
         fun work(task: () -> Unit): Boolean
         fun stopWork()
         fun main(task: () -> Unit)
@@ -74,6 +64,11 @@ class TalkSpeaker internal constructor(
     var onProgress: ((Double) -> Unit)? = null
     var onStopped: ((Long) -> Unit)? = null
     var onRecordingFailed: ((Throwable) -> Unit)? = null
+
+    enum class Output { Speaker, Earpiece }
+
+    var output: Output = Output.Speaker
+        private set
 
     var rate: Float = 1f
         set(value) {
@@ -143,6 +138,16 @@ class TalkSpeaker internal constructor(
             return
         }
         if (!current.resume()) restartAfterDeadTrack(current)
+    }
+
+    fun route(to: Output) {
+        if (to == output) return
+        output = to
+        val current = playback ?: return
+        if (!isSpeaking) return
+        current.blockAt(current.head())?.takeIf { it > currentBlock }?.let { currentBlock = it }
+        current.rewindRecording(currentBlock)
+        if (isPaused) needsRestart = true else start(blocks, currentBlock)
     }
 
     fun stop() {
@@ -349,7 +354,7 @@ class TalkSpeaker internal constructor(
 
         val ended: Boolean get() = cancelled || dead || refused != null
 
-        private val track: Track = seams.track { heard(this) }
+        private val track: Track = seams.track(output) { heard(this) }
 
         init {
             applyRate(rate)
@@ -481,78 +486,6 @@ class TalkSpeaker internal constructor(
         }
     }
 
-    private class AudioTrackOutput(onHead: () -> Unit, main: Handler) : Track {
-        private val track = AudioTrack.Builder()
-            .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-            .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_FLOAT).setSampleRate(SAMPLE_RATE).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
-            .setTransferMode(AudioTrack.MODE_STREAM)
-            .setBufferSizeInBytes(maxOf(AudioTrack.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT) * (MAX_RATE.toInt() + 1), BUFFER_FRAMES * 4))
-            .build()
-
-        init {
-            if (track.state != AudioTrack.STATE_INITIALIZED) {
-                track.release()
-                throw IllegalStateException("the audio track didn't initialise")
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) track.setStartThresholdInFrames(PREROLL_FRAMES)
-            track.setPositionNotificationPeriod(PROGRESS_FRAMES)
-            track.setPlaybackPositionUpdateListener(object : AudioTrack.OnPlaybackPositionUpdateListener {
-                override fun onMarkerReached(track: AudioTrack) = onHead()
-                override fun onPeriodicNotification(track: AudioTrack) = onHead()
-            }, main)
-        }
-
-        override fun write(pcm: FloatArray, offset: Int, count: Int): Int = track.write(pcm, offset, count, AudioTrack.WRITE_NON_BLOCKING)
-        override fun play() = track.play()
-        override fun pause() = track.pause()
-        override fun flush() = track.flush()
-        override fun head(): Long = track.playbackHeadPosition.toLong() and 0xffffffffL
-        override fun setSpeed(rate: Float) {
-            track.playbackParams = PlaybackParams().setSpeed(rate).setPitch(1f)
-        }
-        override fun setMarker(frames: Long) {
-            track.setNotificationMarkerPosition(frames.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
-        }
-        override fun release() {
-            track.setPlaybackPositionUpdateListener(null)
-            track.release()
-        }
-        override fun startThresholdFrames(): Long =
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PREROLL_FRAMES.toLong() else track.bufferSizeInFrames.toLong()
-    }
-
-    private class PhononEngine(private val tts: Phonon) : Engine {
-        override val voices: List<String> get() = tts.voices
-        override fun setVoice(name: String) = tts.setVoice(name)
-        override fun speak(text: String, onAudio: (FloatArray) -> Boolean) {
-            tts.speak(text, onAudio)
-        }
-        override fun close() = tts.close()
-    }
-
-    private class AndroidSeams : Seams {
-        private val handler = Handler(Looper.getMainLooper())
-        private val worker = Executors.newSingleThreadExecutor { Thread(it, "talk-speaker") }
-
-        override fun track(onHead: () -> Unit): Track = AudioTrackOutput(onHead, handler)
-        override fun work(task: () -> Unit): Boolean =
-            try {
-                worker.execute(task)
-                true
-            } catch (_: RejectedExecutionException) {
-                false
-            }
-        override fun stopWork() = worker.shutdown()
-        override fun main(task: () -> Unit) {
-            handler.post(task)
-        }
-        override fun mainAfter(millis: Long, task: () -> Unit) {
-            handler.postDelayed(task, millis)
-        }
-        override fun now(): Long = SystemClock.elapsedRealtime()
-        override fun audioPriority() = Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
-    }
-
     companion object {
         const val SAMPLE_RATE = Phonon.SAMPLE_RATE
         const val PREROLL_FRAMES = SAMPLE_RATE / 10
@@ -565,8 +498,8 @@ class TalkSpeaker internal constructor(
         internal const val STALL_MILLIS = 3_000L
         internal const val MAX_DEAD_RESTARTS = 2
         internal const val DEAD_OBJECT = AudioTrack.ERROR_DEAD_OBJECT
-        private const val PROGRESS_FRAMES = SAMPLE_RATE / 10
-        private const val BUFFER_FRAMES = SAMPLE_RATE / 2
+        internal const val PROGRESS_FRAMES = SAMPLE_RATE / 10
+        internal const val BUFFER_FRAMES = SAMPLE_RATE / 2
         private const val WAIT_MILLIS = 20L
 
         fun load(models: File, voice: String?, warmUp: Boolean = true, threads: Int = Phonon.DEFAULT_THREADS, done: (Result<TalkSpeaker>) -> Unit) {
