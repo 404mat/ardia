@@ -146,7 +146,6 @@ mod macos {
             let engine = engine.clone();
             let shell = shell.clone();
             let pending = pending.clone();
-            let alert_window = alert_window.clone();
             let shown = shown.clone();
             let ended = ended.clone();
             let closed = closed.clone();
