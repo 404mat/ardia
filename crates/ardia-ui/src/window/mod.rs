@@ -96,8 +96,38 @@ pub fn keeps_key_look() -> bool {
     hidden_instance(std::env::var(BACKGROUND_ENV).ok().as_deref())
 }
 
+#[derive(Default)]
+pub struct ThemeKeyLookHold {
+    count: usize,
+}
+
+impl Global for ThemeKeyLookHold {}
+
+pub fn holding_theme_key_look(cx: &App) -> bool {
+    cx.try_global::<ThemeKeyLookHold>()
+        .is_some_and(|hold| hold.count > 0)
+}
+
+pub fn set_theme_key_look_hold(active: bool, held: &mut bool, cx: &mut App) {
+    if *held == active {
+        return;
+    }
+    *held = active;
+    let count = cx.try_global::<ThemeKeyLookHold>().map_or(0, |h| h.count);
+    let next = if active {
+        count.saturating_add(1)
+    } else {
+        count.saturating_sub(1)
+    };
+    cx.set_global(ThemeKeyLookHold { count: next });
+}
+
 pub fn looks_active(window: &gpui::Window) -> bool {
     window.is_window_active() || keeps_key_look()
+}
+
+pub fn looks_active_in(window: &gpui::Window, cx: &App) -> bool {
+    looks_active(window) || holding_theme_key_look(cx)
 }
 
 pub fn window_options(spec: WindowSpec) -> WindowOptions {

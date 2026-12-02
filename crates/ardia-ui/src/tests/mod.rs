@@ -61,6 +61,7 @@ mod people;
 mod pin_boundary;
 mod pin_drag;
 mod pinned_close;
+mod pinned_folder_drag;
 mod pinned_folder_open;
 mod plugin_settings;
 mod popover_motion;

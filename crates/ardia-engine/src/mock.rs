@@ -117,6 +117,9 @@ struct MockState {
     soft_keeps: BTreeMap<EngineTabId, Vec<i32>>,
     lacks_sleep_if_unused: bool,
     redirects: HashMap<String, String>,
+    profile_info_errors: HashMap<EngineProfileId, EngineError>,
+    defer_tab_opens: bool,
+    opening_tabs: HashMap<EngineTabId, (i32, Vec<EngineEvent>)>,
 }
 
 impl MockState {
@@ -325,6 +328,7 @@ impl MockState {
     }
 
     fn remove_tab(&mut self, id: EngineTabId, out: &mut Vec<EngineEvent>) {
+        self.opening_tabs.remove(&id);
         let Some(tab) = self.tabs.get_mut(&id) else {
             return;
         };
@@ -612,6 +616,37 @@ impl MockBrowserEngine {
             state.unlistable_windows.insert(window);
         } else {
             state.unlistable_windows.remove(&window);
+        }
+    }
+
+    pub fn fail_profile_info(&self, profile: EngineProfileId, error: Option<EngineError>) {
+        let mut state = self.state.lock();
+        match error {
+            Some(error) => {
+                state.profile_info_errors.insert(profile, error);
+            }
+            None => {
+                state.profile_info_errors.remove(&profile);
+            }
+        }
+    }
+
+    pub fn defer_tab_opens(&self, deferred: bool) {
+        self.state.lock().defer_tab_opens = deferred;
+    }
+
+    pub fn finish_tab_open(&self, tab: EngineTabId) {
+        let events = {
+            let mut state = self.state.lock();
+            state.opening_tabs.remove(&tab).map(|(tab_id, events)| {
+                if let Some(entry) = state.tabs.get_mut(&tab) {
+                    entry.info.tab_id = tab_id;
+                }
+                events
+            })
+        };
+        if let Some(events) = events {
+            self.publish_all(events);
         }
     }
 
@@ -1194,7 +1229,11 @@ impl BrowserEngine for MockBrowserEngine {
     }
 
     fn profile_info(&self, profile: EngineProfileId) -> EngineResult<ProfileInfo> {
-        Ok(self.state.lock().profile(profile)?.info.clone())
+        let state = self.state.lock();
+        if let Some(error) = state.profile_info_errors.get(&profile) {
+            return Err(error.clone());
+        }
+        Ok(state.profile(profile)?.info.clone())
     }
 
     fn profile_command(
@@ -1449,13 +1488,24 @@ impl BrowserEngine for MockBrowserEngine {
             state.require_started()?;
             state.window(window)?;
             state.profile(request.profile)?;
-            state.add_tab(
+            let tab = state.add_tab(
                 window,
                 &request.url,
                 request.profile,
                 request.foreground,
                 &mut events,
-            )
+            );
+            if state.defer_tab_opens {
+                let real_id = state.tabs.get_mut(&tab).map_or(0, |entry| {
+                    let id = entry.info.tab_id;
+                    entry.info.tab_id = 0;
+                    id
+                });
+                state
+                    .opening_tabs
+                    .insert(tab, (real_id, std::mem::take(&mut events)));
+            }
+            tab
         };
         self.publish_all(events);
         Ok(tab)
@@ -1570,6 +1620,9 @@ impl BrowserEngine for MockBrowserEngine {
         let adoption = {
             let mut state = self.state.lock();
             state.window(window)?;
+            if state.opening_tabs.contains_key(&tab) {
+                return Err(EngineError::failed("that tab is still opening"));
+            }
             let from = state.tab(tab)?.window;
             if from == Some(window) {
                 Adoption::Adopted
@@ -1606,8 +1659,9 @@ impl BrowserEngine for MockBrowserEngine {
         if let Some(forced) = state.forced_adoptions.get(&tab) {
             return Ok(*forced);
         }
+        let opening = state.opening_tabs.contains_key(&tab);
         let entry = state.tab(tab)?;
-        Ok(if entry.info.discarded || entry.pip {
+        Ok(if opening || entry.info.discarded || entry.pip {
             Adoption::Busy
         } else {
             Adoption::Adopted
@@ -1719,6 +1773,14 @@ impl BrowserEngine for MockBrowserEngine {
         {
             let mut state = self.state.lock();
             let window = state.tab(tab)?.window;
+            if state.opening_tabs.contains_key(&tab)
+                && !matches!(
+                    command,
+                    TabCommand::Close | TabCommand::CloseNow | TabCommand::NoteShown { .. }
+                )
+            {
+                return Err(EngineError::failed("that tab is still opening"));
+            }
             match &command {
                 TabCommand::LoadUrl { url, .. } => {
                     let entry = state.tab(tab)?;
@@ -3110,5 +3172,21 @@ mod tests {
         let mut capped = engine.fetch_icon(profile, "https://i.example/a.png", 2);
         assert_eq!(capped.try_take(), Some(Ok(None)));
         assert_eq!(engine.icon_fetches().len(), 2);
+    }
+
+    #[test]
+    fn can_adopt_tab_reports_busy_until_deferred_open_finishes() {
+        let (engine, window, _) = engine_with_window();
+        let target = engine
+            .create_window(Rect::new(0.0, 0.0, 1200.0, 800.0))
+            .unwrap();
+        engine.defer_tab_opens(true);
+        let tab = open_page(&engine, window, "https://a.example/");
+        assert_eq!(engine.can_adopt_tab(target, tab).unwrap(), Adoption::Busy);
+        engine.finish_tab_open(tab);
+        assert_eq!(
+            engine.can_adopt_tab(target, tab).unwrap(),
+            Adoption::Adopted
+        );
     }
 }

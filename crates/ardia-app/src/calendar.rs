@@ -463,22 +463,26 @@ impl CalendarHub {
             .ok()
             .and_then(|o| o.tab);
         if open_all && let Some(call) = &call {
-            let companions: Vec<_> = related_links(&event)
-                .into_iter()
-                .filter_map(|related| {
-                    store
-                        .dispatch(Action::NewTab {
-                            window: window.clone(),
-                            tab: NewTab {
-                                url: Some(related),
-                                background: true,
-                                ..NewTab::default()
-                            },
-                        })
-                        .ok()?
-                        .tab
-                })
-                .collect();
+            let mut after = Some(call.clone());
+            let mut companions = Vec::new();
+            for related in related_links(&event) {
+                if let Some(tab) = store
+                    .dispatch(Action::NewTab {
+                        window: window.clone(),
+                        tab: NewTab {
+                            url: Some(related),
+                            background: true,
+                            after: after.clone(),
+                            ..NewTab::default()
+                        },
+                    })
+                    .ok()
+                    .and_then(|o| o.tab)
+                {
+                    after = Some(tab.clone());
+                    companions.push(tab);
+                }
+            }
             self.group_call(call, Some(&event), &companions);
             let _ = store.dispatch(Action::ActivateTab { tab: call.clone() });
         }
@@ -1698,5 +1702,55 @@ mod tests {
             })
             .expect("meeting tab");
         assert!(hub.needs_meeting_tick());
+    }
+
+    #[test]
+    fn open_all_preserves_companion_link_order_with_new_tab_position_top() {
+        let dir = tempfile::tempdir().expect("dir");
+        let (hub, store, window) = setup_meeting_tabs(dir.path());
+        store
+            .dispatch(Action::UpdateSettings {
+                patch: ardia_state::settings::SettingsPatch::new()
+                    .set("newTabPosition", serde_json::json!("top")),
+                from_sync: false,
+            })
+            .expect("top setting");
+        hub.refresh();
+        let mut event = hub
+            .view()
+            .events
+            .iter()
+            .find(|event| event.occurrence.starts_with("design@"))
+            .expect("fixture event")
+            .clone();
+        event.notes = Some(
+            "https://docs.example/one https://docs.example/two https://docs.example/three".into(),
+        );
+        let occurrence = event.occurrence.clone();
+        let (call_url, _) = join_link(&event).expect("meeting URL");
+        {
+            let mut view = hub.view.lock();
+            let mut next = (**view).clone();
+            next.events = vec![event];
+            *view = Arc::new(next);
+        }
+        hub.join(&occurrence, true, Some(window.clone()));
+        let state = store.snapshot();
+        let urls: Vec<&str> = state.windows[&window]
+            .tab_ids
+            .iter()
+            .filter_map(|id| state.tabs.get(id))
+            .filter(|t| !t.url.is_empty())
+            .map(|t| t.url.as_str())
+            .collect();
+        assert_eq!(
+            urls,
+            vec![
+                call_url.as_str(),
+                "https://docs.example/one",
+                "https://docs.example/two",
+                "https://docs.example/three",
+            ]
+        );
     }
 }

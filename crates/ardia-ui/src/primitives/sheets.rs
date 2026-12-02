@@ -474,7 +474,12 @@ pub fn toast_card_lines(
         .border_color(gpui::transparent_black())
         .shadow(shadows(&shadow::CARD, p.dark))
         .relative()
-        .child(material_layer(TOAST_MATERIAL, radius::panel(), HAIRLINE))
+        .child(material_layer(
+            TOAST_MATERIAL,
+            radius::panel(),
+            HAIRLINE,
+            p.surface_dark,
+        ))
         .child(toast_tint(p))
         .flex()
         .flex_row()

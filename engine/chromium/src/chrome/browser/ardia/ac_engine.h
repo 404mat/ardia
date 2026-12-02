@@ -53,6 +53,8 @@ class WebContents;
 
 namespace ardia {
 
+bool UsesBrowserOwnedPrivateProfileLifetime(const Profile* profile);
+
 class Reply {
  public:
   Reply(ac_engine_reply_t reply, void* context);
@@ -185,6 +187,7 @@ T& StateFor(Profile* profile) {
 }
 
 void Emit(std::string_view topic, Profile* profile, base::DictValue payload);
+void WatchExtensionActions(Profile* profile);
 
 }
 

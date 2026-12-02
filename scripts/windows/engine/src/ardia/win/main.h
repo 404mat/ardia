@@ -5,6 +5,8 @@
 
 namespace ardia_win {
 
+bool IsBackgroundLaunch();
+
 void NoteForTest(const std::string& line);
 
 void BeforeChromeMain();
