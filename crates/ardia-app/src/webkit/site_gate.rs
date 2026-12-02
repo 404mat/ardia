@@ -4,12 +4,19 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use ardia_state::TabId;
 use parking_lot::Mutex;
 
 pub const GATE_DEADLINE: Duration = Duration::from_millis(600);
 pub const CARRY_DEADLINE: Duration = Duration::from_millis(450);
 
-pub type GateHook = Arc<dyn Fn(String, String, String) + Send + Sync>;
+#[derive(Clone)]
+pub struct Owner {
+    pub tab: TabId,
+    pub generation: u64,
+}
+
+pub type GateHook = Arc<dyn Fn(String, String, String, Option<Owner>) + Send + Sync>;
 pub type Proceed = Box<dyn FnOnce()>;
 
 static WATCHING: AtomicBool = AtomicBool::new(false);
@@ -68,14 +75,14 @@ pub fn gate_origin_when(
         return None;
     }
     let origin = origin_of(url)?;
-    let host = gated_host(url);
-    (host != current.and_then(gated_host)).then_some(origin)
+    (Some(origin.as_str()) != current.and_then(origin_of).as_deref()).then_some(origin)
 }
 
 pub fn hold(
     profile: &str,
     url: &str,
     current: Option<&str>,
+    owner: Option<Owner>,
     proceed: Proceed,
 ) -> Result<(), Proceed> {
     let Some(origin) = gate_origin(profile, url, current) else {
@@ -91,7 +98,7 @@ pub fn hold(
         gates.1.insert(id.clone(), proceed);
         id
     });
-    hook(id, profile.to_owned(), origin);
+    hook(id, profile.to_owned(), origin, owner);
     Ok(())
 }
 
@@ -114,7 +121,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_new_web_host_in_a_normal_profile_is_gated() {
+    fn only_a_new_web_origin_in_a_normal_profile_is_gated() {
         assert_eq!(
             gate_origin_when(true, "", "https://Mail.Example.com/inbox", None).as_deref(),
             Some("https://mail.example.com")
@@ -127,6 +134,12 @@ mod tests {
             gate_origin_when(true, "", "https://a.test/next", Some("https://a.test/")),
             None
         );
+        for url in ["https://a.test:8443/next", "http://a.test/next"] {
+            assert_eq!(
+                gate_origin_when(true, "", url, Some("https://a.test/")),
+                origin_of(url)
+            );
+        }
         assert_eq!(gate_origin_when(true, "x@", "https://a.test/", None), None);
         assert_eq!(gate_origin_when(true, "", "about:blank", None), None);
         assert_eq!(gate_origin_when(false, "", "https://a.test/", None), None);
@@ -137,7 +150,7 @@ mod tests {
         set_watching(true);
         let asked: Arc<Mutex<Vec<(String, String, String)>>> = Arc::default();
         let seen = Arc::clone(&asked);
-        set_hook(Some(Arc::new(move |id, profile, origin| {
+        set_hook(Some(Arc::new(move |id, profile, origin, _| {
             seen.lock().push((id, profile, origin))
         })));
         let ran = Rc::new(Cell::new(0));
@@ -145,6 +158,7 @@ mod tests {
         let held = hold(
             "Profile 1",
             "https://x.test/a",
+            None,
             None,
             Box::new(move || counter.set(counter.get() + 1)),
         );
@@ -162,6 +176,7 @@ mod tests {
             "",
             "https://x.test/b",
             Some("https://x.test/"),
+            None,
             Box::new(|| {}),
         );
         assert!(free.is_err());

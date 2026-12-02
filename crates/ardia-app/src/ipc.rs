@@ -76,17 +76,17 @@ impl AppCoordinator {
         self.control_admits(connection, method)?;
         match method {
             "hello" => {
-                if let Some(problem) = crate::control_protocol::client_protocol_problem(
-                    params,
-                    env!("CARGO_PKG_VERSION"),
-                ) {
+                let version = crate::cli::current_app_version();
+                if let Some(problem) =
+                    crate::control_protocol::client_protocol_problem(params, &version)
+                {
                     return Err(problem);
                 }
                 let caller = params
                     .get("caller")
                     .and_then(crate::program_control::parse_control_caller);
                 self.with_program_control(|book| book.hello(connection, caller));
-                Ok(crate::control_protocol::hello(env!("CARGO_PKG_VERSION")))
+                Ok(crate::control_protocol::hello(&version))
             }
             "caller" => {
                 let known = self.with_program_control(|book| book.note_caller(connection));
@@ -146,14 +146,19 @@ impl AppCoordinator {
                 Ok(json!({ "queued": count, "window": window.as_str() }))
             }
             "open_url" => {
+                if let Some(problem) =
+                    crate::control_methods::params_problem("open_url", params, &["url"])
+                {
+                    return Err(problem);
+                }
                 let url = text(params, "url")
                     .ok_or_else(|| ControlError::new("bad_request", "open_url needs a url"))?;
-                if !crate::links::is_openable(url) {
+                if !crate::links::is_openable(url) || !self.open_url(url) {
                     return Err(ControlError::new("bad_request", "that url can't be opened"));
                 }
-                self.open_url(url);
                 Ok(json!({ "opened": true }))
             }
+            crate::control_protocol::OPEN_QUEUED => self.open_queued(params),
             "new_tab" => {
                 use crate::control_tabs::{Param, Ty, schema_problem};
                 let takes = [
@@ -309,16 +314,82 @@ impl AppCoordinator {
         }
     }
 
+    pub(super) fn open_queued(&self, params: &Value) -> Result<Value, ControlError> {
+        use crate::control_protocol::OPEN_QUEUED;
+        if let Some(problem) =
+            crate::control_methods::params_problem(OPEN_QUEUED, params, &["record"])
+        {
+            return Err(problem);
+        }
+        let record = match params.get("record") {
+            None => None,
+            Some(Value::String(name)) if crate::instance::is_record_name(name) => {
+                Some(name.as_str())
+            }
+            Some(_) => {
+                return Err(ControlError::new(
+                    "bad_request",
+                    format!("{OPEN_QUEUED}: record must name a launch queue record."),
+                ));
+            }
+        };
+        if self.is_shutting_down() {
+            return Err(ControlError::new(
+                "failed",
+                crate::control_protocol::QUITTING,
+            ));
+        }
+        let opened = self
+            .config
+            .data_dir
+            .as_deref()
+            .map_or(0, |dir| crate::instance::deliver_queued(dir, record, self));
+        if self.is_shutting_down() {
+            return Err(ControlError::new(
+                "failed",
+                crate::control_protocol::QUITTING,
+            ));
+        }
+        Ok(json!({ "opened": opened }))
+    }
+
+    pub fn cap_control_waits(&self, cap: std::time::Duration) {
+        self.bridge.lock().control_wait_cap = Some(cap);
+    }
+
+    pub(crate) fn control_wait(&self, wait: std::time::Duration) -> std::time::Duration {
+        self.bridge
+            .lock()
+            .control_wait_cap
+            .map_or(wait, |cap| wait.min(cap))
+    }
+
     pub(crate) fn control_admits(&self, connection: u64, method: &str) -> Result<(), ControlError> {
         if connection == 0 {
             return Ok(());
         }
+        if !crate::request_ticket::live() {
+            return Err(ControlError::new(
+                "failed",
+                crate::control_protocol::NO_ANSWER_IN_TIME,
+            ));
+        }
         if !self.control_connection_live(connection) {
             return Err(ControlError::new("failed", LEFT_BEFORE_ANSWER));
         }
-        let answers_while_off = (method == "open_url"
-            && self.control_connection_instance(connection))
-            || (matches!(method, "input" | "profile") && crate::synthetic_input::enabled());
+        #[cfg(target_os = "linux")]
+        if !matches!(method, "open_url" | crate::control_protocol::OPEN_QUEUED)
+            && self.control_connection_launch_only(connection)
+        {
+            return Err(ControlError::new(
+                "refused",
+                "This connection can only open links.",
+            ));
+        }
+        let answers_while_off =
+            (matches!(method, "open_url" | crate::control_protocol::OPEN_QUEUED)
+                && self.control_connection_instance(connection))
+                || (matches!(method, "input" | "profile") && crate::synthetic_input::enabled());
         if !self.program_control_on() && !answers_while_off {
             return Err(ControlError::new("failed", CONTROL_OFF));
         }
@@ -330,8 +401,53 @@ impl AppCoordinator {
         connection: u64,
         done: impl FnOnce(Result<Value, ControlError>) + Send + 'static,
     ) {
+        let ticket = crate::request_ticket::current();
+        #[cfg(windows)]
+        if connection != 0 {
+            use crate::control_methods::{DEVTOOLS_REVOKE_CALL, LEFT, SERVER_OFF, UNREADABLE};
+
+            let Some(engine) = self.engine() else {
+                return done(Err(ControlError::new("failed", SERVER_OFF)));
+            };
+            let probe = engine.call_service(
+                DEVTOOLS_REVOKE_CALL,
+                "",
+                &json!({"grant": crate::control_doorbell::token_grant_for_connection(0)})
+                    .to_string(),
+            );
+            let weak = self.weak();
+            self.spawn(async move {
+                let can_revoke = probe.await.is_ok_and(|reply| {
+                    reply.get("revoked").and_then(Value::as_bool) == Some(false)
+                        && reply.get("closed").and_then(Value::as_i64) == Some(0)
+                });
+                if !can_revoke {
+                    return done(Err(ControlError::new("failed", UNREADABLE)));
+                }
+                let Some(coordinator) = weak.upgrade() else {
+                    return done(Err(ControlError::new("failed", LEFT)));
+                };
+                coordinator.read_devtools_endpoint_for_connection(connection, ticket, done);
+            });
+            return;
+        }
+        self.read_devtools_endpoint_for_connection(connection, ticket, done);
+    }
+
+    fn read_devtools_endpoint_for_connection(
+        &self,
+        connection: u64,
+        ticket: Option<crate::request_ticket::Ticket>,
+        done: impl FnOnce(Result<Value, ControlError>) + Send + 'static,
+    ) {
         use crate::control_methods::{
             DEVTOOLS_ENDPOINT_CALL, LEFT, endpoint_from_engine, endpoint_from_status,
+        };
+        if let Err(problem) = crate::request_ticket::check_write(ticket.as_ref()) {
+            return done(Err(problem));
+        }
+        let Some(scope) = self.claim_control_token_scope(connection) else {
+            return done(Err(ControlError::new("failed", LEFT)));
         };
         let Some(engine) = self.engine() else {
             return done(Err(ControlError::new(
@@ -342,12 +458,17 @@ impl AppCoordinator {
         let secret = engine.call_service_secret(
             DEVTOOLS_ENDPOINT_CALL,
             "",
-            zeroize::Zeroizing::new("{}".to_owned()),
+            zeroize::Zeroizing::new(crate::control_methods::endpoint_args(&scope).to_string()),
         );
         let weak = self.weak();
         self.spawn(async move {
+            let granted = match &scope {
+                crate::control_doorbell::TokenScope::Grant { id, .. } => Some(id.clone()),
+                crate::control_doorbell::TokenScope::Server => None,
+            };
             let read = match secret.await {
-                Ok(reply) => endpoint_from_engine(reply.expose()),
+                Ok(reply) => endpoint_from_engine(reply.expose(), granted.as_deref()),
+                Err(_) if granted.is_some() => Err(crate::control_methods::UNREADABLE),
                 Err(_) => {
                     let Some(engine) = weak.upgrade().and_then(|c| c.engine()) else {
                         return done(Err(ControlError::new("failed", LEFT)));
@@ -362,10 +483,22 @@ impl AppCoordinator {
                 return done(Err(ControlError::new("failed", LEFT)));
             };
             if !coordinator.program_control_on() {
+                if let Some(id) = granted {
+                    coordinator.revoke_devtools_grant(id);
+                }
                 return done(Err(ControlError::new("failed", CONTROL_OFF)));
             }
             if !coordinator.control_connection_live(connection) {
+                if let Some(id) = granted {
+                    coordinator.revoke_devtools_grant(id);
+                }
                 return done(Err(ControlError::new("failed", LEFT)));
+            }
+            if let Err(problem) = crate::request_ticket::check_write(ticket.as_ref()) {
+                if let Some(id) = granted {
+                    coordinator.revoke_devtools_grant(id);
+                }
+                return done(Err(problem));
             }
             done(read.map_err(|problem| ControlError::new("failed", problem)));
         });
@@ -391,7 +524,7 @@ impl AppCoordinator {
             .map(|t| t.id.to_string());
         let live = self.bridge.lock().tabs.len();
         json!({
-            "version": env!("CARGO_PKG_VERSION"),
+            "version": crate::cli::current_app_version(),
             "engine": format!("{:?}", self.backend()).to_lowercase(),
             "started": self.is_started(),
             "shuttingDown": self.is_shutting_down(),
@@ -439,29 +572,36 @@ impl AppCoordinator {
     }
 }
 
+#[path = "ipc_wire.rs"]
+pub mod wire;
+
+#[cfg(windows)]
+#[path = "ipc_pipe.rs"]
+pub mod socket;
+
 #[cfg(unix)]
 pub mod socket {
-    use std::io::{self, BufRead, BufReader, Read, Write};
+    use std::io::{self, BufReader, Write};
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::sync::mpsc::{RecvTimeoutError, sync_channel};
     use std::sync::{Arc, Weak};
     use std::thread::JoinHandle;
     use std::time::Duration;
 
-    use serde_json::{Value, json};
+    use serde_json::Value;
 
     use super::ControlError;
+    pub use super::wire::{
+        ANSWER_TIMEOUT, APPLY_TIMEOUT, MAX_LINE, answer_line, answer_line_from, answer_wire_line,
+    };
+    use super::wire::{REQUESTS, answer_wire_line_with, read_line, reply};
     use crate::control_doorbell::{Grant, refusal_line};
     use crate::coordinator::AppCoordinator;
 
-    pub const MAX_LINE: usize = 1024 * 1024;
     pub const MAX_CONNECTIONS: usize = 8;
-    pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
-    pub const APPLY_TIMEOUT: Duration = Duration::from_secs(110);
     pub const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
     const MAX_SOCKET_PATH: usize = 100;
     const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
@@ -907,6 +1047,16 @@ pub mod socket {
         (got == 0).then_some(cred.uid)
     }
 
+    pub(crate) fn peer_hung_up(stream: &UnixStream) -> bool {
+        let mut probe = libc::pollfd {
+            fd: stream.as_raw_fd(),
+            events: libc::POLLOUT,
+            revents: 0,
+        };
+        let ready = unsafe { libc::poll(&mut probe, 1, 0) };
+        ready == 1 && probe.revents & (libc::POLLHUP | libc::POLLERR) != 0
+    }
+
     pub fn same_user(stream: &UnixStream) -> bool {
         peer_uid(stream).is_some_and(|uid| uid == unsafe { libc::geteuid() })
     }
@@ -1069,274 +1219,6 @@ pub mod socket {
         }
     }
 
-    fn read_line(reader: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<bool> {
-        let room = (MAX_LINE + 1).saturating_sub(line.len()) as u64;
-        let read = reader.take(room).read_until(b'\n', line)?;
-        if read == 0 && line.is_empty() {
-            return Ok(false);
-        }
-        if line.len() > MAX_LINE {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "the request is too long",
-            ));
-        }
-        Ok(true)
-    }
-
-    fn reply(id: Value, answer: Result<Value, ControlError>) -> Value {
-        match answer {
-            Ok(result) => json!({ "id": id, "result": result }),
-            Err(error) => {
-                json!({ "id": id, "error": { "code": error.code, "message": error.message } })
-            }
-        }
-    }
-
-    pub fn answer_line(line: &[u8], coordinator: &Weak<AppCoordinator>) -> Value {
-        answer_line_from(0, line, coordinator)
-    }
-
-    pub fn answer_line_from(
-        connection: u64,
-        line: &[u8],
-        coordinator: &Weak<AppCoordinator>,
-    ) -> Value {
-        answer_request(connection, 0, line, coordinator).0
-    }
-
-    pub fn answer_wire_line(
-        connection: u64,
-        request: u64,
-        line: &[u8],
-        coordinator: &Weak<AppCoordinator>,
-    ) -> String {
-        let (answer, mutating) = answer_request(connection, request, line, coordinator);
-        crate::control_protocol::fitted_reply(&answer, mutating)
-    }
-
-    fn answer_request(
-        connection: u64,
-        request: u64,
-        line: &[u8],
-        coordinator: &Weak<AppCoordinator>,
-    ) -> (Value, bool) {
-        let _counting = crate::counted::carried().enter();
-        let crate::control_protocol::Request { id, method, params } =
-            match crate::control_protocol::parse_request(line) {
-                Ok(request) => request,
-                Err((id, problem)) => return (reply(id, Err(problem)), false),
-            };
-        let mutating = crate::control_protocol::mutates(&method);
-        (
-            answer_parsed(connection, request, id, method, params, coordinator),
-            mutating,
-        )
-    }
-
-    fn answer_parsed(
-        connection: u64,
-        request: u64,
-        id: Value,
-        method: String,
-        params: Value,
-        coordinator: &Weak<AppCoordinator>,
-    ) -> Value {
-        if method == "profile"
-            && (params.is_null() || params.is_object())
-            && (connection == 0
-                || coordinator
-                    .upgrade()
-                    .is_some_and(|c| c.control_admits(connection, &method).is_ok()))
-        {
-            return reply(id, Ok(ardia_profile::snapshot_json()));
-        }
-        let Some(coordinator) = coordinator.upgrade() else {
-            return reply(
-                id,
-                Err(ControlError::new("failed", "Ardia is shutting down.")),
-            );
-        };
-        let _span = ardia_profile::span(ardia_profile::Span::ControlRequest);
-        let socket_family = socket_call_field(&method);
-        let abandoned = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (sender, receiver) = sync_channel(1);
-        let usage = method == "workspace" && params.get("usage") == Some(&Value::Bool(true));
-        let method_waits_for_a_plugin = method == "plugins.call";
-        let answers_later = crate::control_ops::table::find(&method)
-            .filter(|entry| matches!(entry.run, crate::control_ops::table::Run::Later(_)));
-        if let Some(entry) = answers_later {
-            coordinator.post(move |coordinator| {
-                let done: crate::control_ops::table::Done = Box::new(move |answer| {
-                    let _ = sender.send(answer);
-                });
-                let admitted = coordinator
-                    .control_admits(connection, &method)
-                    .and_then(|()| entry.checked(&params));
-                match (admitted, &entry.run) {
-                    (Err(problem), _) => done(Err(problem)),
-                    (Ok(()), crate::control_ops::table::Run::Later(run)) => {
-                        run(coordinator, connection, params, done)
-                    }
-                    (Ok(()), crate::control_ops::table::Run::Now(run)) => {
-                        done(run(coordinator, connection, &params))
-                    }
-                }
-            });
-        } else if method == "windows" {
-            coordinator.post(move |coordinator| {
-                if let Err(problem) = coordinator.control_admits(connection, &method) {
-                    let _ = sender.send(Err(problem));
-                    return;
-                }
-                coordinator.read_windows(&params, move |answer| {
-                    let _ = sender.send(answer);
-                });
-            });
-        } else if usage || method == "tabs.consoleDelta" {
-            coordinator.post(move |coordinator| {
-                if let Err(problem) = coordinator.control_admits(connection, &method) {
-                    let _ = sender.send(Err(problem));
-                    return;
-                }
-                let done = move |answer| {
-                    let _ = sender.send(answer);
-                };
-                if usage {
-                    coordinator.read_workspace_usage(params, done);
-                } else {
-                    coordinator.read_console_delta(params, done);
-                }
-            });
-        } else if method == crate::control_methods::DEVTOOLS_ENDPOINT {
-            let consent = crate::counted::token();
-            coordinator.post(move |coordinator| {
-                let done = move |answer: Result<Value, ControlError>| {
-                    crate::engine_cli_counts::note_devtools_endpoint(consent.as_ref(), &answer);
-                    let _ = sender.send(answer);
-                };
-                let checked = crate::control_methods::params_problem(&method, &params, &[])
-                    .map_or_else(|| coordinator.control_admits(connection, &method), Err);
-                match checked {
-                    Ok(()) => coordinator.read_devtools_endpoint(connection, done),
-                    Err(problem) => done(Err(problem)),
-                }
-            });
-        } else if crate::plugins::service::is_socket_method(&method) {
-            coordinator.post(move |coordinator| {
-                if let Err(problem) = coordinator.control_admits(connection, &method) {
-                    let _ = sender.send(Err(problem));
-                    return;
-                }
-                let Some(plugins) = coordinator.plugin_service() else {
-                    let _ = sender.send(Err(ControlError::new(
-                        "failed",
-                        "Plugins aren't running in this Ardia.",
-                    )));
-                    return;
-                };
-                let weak = coordinator.weak();
-                let asked = method.clone();
-                let serving: crate::plugins::service::Serving = Box::new(move || {
-                    weak.upgrade()
-                        .is_some_and(|c| c.control_admits(connection, &asked).is_ok())
-                });
-                plugins.socket_method(
-                    &method,
-                    &params,
-                    serving,
-                    Box::new(move |answer| {
-                        let _ = sender.send(
-                            answer.map_err(|(code, message)| ControlError::new(code, message)),
-                        );
-                    }),
-                );
-            });
-        } else {
-            let serving = abandoned.clone();
-            coordinator.post(move |coordinator| {
-                let answer = crate::control_events::serving(request, serving, || {
-                    coordinator.answer_control_from(connection, &method, &params)
-                });
-                let _ = sender.send(answer);
-            });
-        }
-        drop(coordinator);
-        ardia_profile::strict::blocking(ardia_profile::strict::Blocking::Ipc);
-        let waits = if let Some(wait) = answers_later.and_then(|entry| entry.wait) {
-            wait
-        } else if socket_family == "cli_socket_calls_workspace" {
-            APPLY_TIMEOUT
-        } else if method_waits_for_a_plugin {
-            crate::plugins::service::PLUGIN_CALL_WAIT
-        } else {
-            ANSWER_TIMEOUT
-        };
-        let answer = match receiver.recv_timeout(waits) {
-            Ok(answer) => answer,
-            Err(RecvTimeoutError::Timeout) => {
-                crate::control_events::abandon_request(connection, request, &abandoned);
-                Err(ControlError::new(
-                    "failed",
-                    crate::control_protocol::NO_ANSWER_IN_TIME,
-                ))
-            }
-            Err(RecvTimeoutError::Disconnected) => Err(ControlError::new(
-                "failed",
-                "Ardia stopped before answering.",
-            )),
-        };
-        note_socket_call(socket_family, &answer);
-        reply(id, answer)
-    }
-
-    pub(crate) fn socket_call_field(method: &str) -> &'static str {
-        match method.split('.').next().unwrap_or_default() {
-            "run" | "apply" | "workspace" | "offscreen" | "spaces" | "tabGroups" => {
-                "cli_socket_calls_workspace"
-            }
-            "tabs" | "closed" => "cli_socket_calls_tabs",
-            "windows" | "littleArdia" => "cli_socket_calls_windows",
-            "profiles" => "cli_socket_calls_profiles",
-            "splits" => "cli_socket_calls_splits",
-            "peek" => "cli_socket_calls_peek",
-            "bookmarks" => "cli_socket_calls_bookmarks",
-            "history" => "cli_socket_calls_history",
-            "downloads" => "cli_socket_calls_downloads",
-            "settings" | "search" => "cli_socket_calls_settings",
-            "sites" => "cli_socket_calls_sites",
-            "extensions" => "cli_socket_calls_extensions",
-            "plugins" => "cli_socket_calls_plugins",
-            "media" => "cli_socket_calls_media",
-            "sync" => "cli_socket_calls_sync",
-            "passwords" | "autofill" => "cli_socket_calls_secrets",
-            "pins" => "cli_socket_calls_pins",
-            "favicons" => "cli_socket_calls_favicons",
-            "sharedFolders" => "cli_socket_calls_shared_folders",
-            "live" => "cli_socket_calls_live",
-            "presets" => "cli_socket_calls_presets",
-            "airTraffic" => "cli_socket_calls_air_traffic",
-            "permissions" => "cli_socket_calls_permissions",
-            "menus" => "cli_socket_calls_menus",
-            "devtools" => "cli_socket_calls_devtools",
-            "files" => "cli_socket_calls_files",
-            _ => "cli_socket_calls_core",
-        }
-    }
-
-    fn note_socket_call(field: &'static str, answer: &Result<Value, ControlError>) {
-        ardia_telemetry::counts::count(field);
-        let failed = match answer {
-            Ok(result) => result.get("ok").and_then(Value::as_bool) == Some(false),
-            Err(_) => true,
-        };
-        if failed {
-            ardia_telemetry::counts::count("cli_socket_call_failures");
-        }
-    }
-
-    static REQUESTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
     fn serve(
         stream: UnixStream,
         coordinator: &Weak<AppCoordinator>,
@@ -1355,6 +1237,7 @@ pub mod socket {
             streams.lock().remove(&connection);
             return;
         }
+        let owner = crate::control_ops::devtools::owner_of(connection);
         let Some(grant) = admit_peer(connection, &stream, coordinator, stop) else {
             streams.lock().remove(&connection);
             return;
@@ -1363,16 +1246,7 @@ pub mod socket {
         crate::control_events::closed(connection);
         let _ = closer.shutdown(std::net::Shutdown::Both);
         streams.lock().remove(&connection);
-        crate::control_tabs::release_holds_of(connection);
-        crate::control_ops::table::connection_closed(connection);
-        if let Some(coordinator) = coordinator.upgrade() {
-            coordinator.control_closed(connection);
-            coordinator.post(move |coordinator| {
-                crate::control_ops::devtools::close_for(coordinator, connection);
-                coordinator.with_program_control(|book| book.closed(connection));
-                coordinator.push_cli_holds();
-            });
-        }
+        super::wire::connection_ended(connection, coordinator, owner);
     }
 
     fn admit_peer(
@@ -1560,7 +1434,13 @@ pub mod socket {
                 return;
             }
             let request = REQUESTS.fetch_add(1, Ordering::Relaxed);
-            let answer = answer_wire_line(connection, request, trimmed, coordinator);
+            let peer_left = || {
+                timeouts
+                    .as_ref()
+                    .is_some_and(crate::control_doorbell::peer_left)
+            };
+            let answer =
+                answer_wire_line_with(connection, request, trimmed, coordinator, Some(&peer_left));
             let live = coordinator
                 .upgrade()
                 .is_some_and(|c| c.control_connection_live(connection));
@@ -1576,6 +1456,8 @@ pub mod socket {
 
     #[cfg(test)]
     mod tests {
+        use std::io::Read;
+
         use super::*;
 
         #[test]
@@ -1656,7 +1538,7 @@ pub mod socket {
             let grant = Grant {
                 key: Some("program".into()),
                 until: Some(now_seconds() + 0.3),
-                instance: false,
+                ..Grant::default()
             };
             let writer: crate::control_events::Writer = Arc::new(parking_lot::Mutex::new(
                 Box::new(ExpiringWriter::new(ours, grant, Weak::new())),
@@ -1774,7 +1656,7 @@ pub mod socket {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod profile_tests {
     use std::sync::Weak;
 
@@ -1783,7 +1665,7 @@ mod profile_tests {
     #[test]
     fn profile_answers_numbers_off_the_main_thread_and_changes_nothing() {
         let line = json!({"id": 7, "method": "profile"}).to_string();
-        let answer = super::socket::answer_line(line.as_bytes(), &Weak::new());
+        let answer = super::wire::answer_line(line.as_bytes(), &Weak::new());
         assert_eq!(answer["id"], 7);
         let result = &answer["result"];
         assert_eq!(result["enabled"], ardia_profile::ENABLED);
@@ -1837,14 +1719,14 @@ mod profile_tests {
             .expect("profile is listed");
         assert_eq!(spec["mutates"], Value::Bool(false));
         let refused = json!({"id": 8, "method": "profile", "params": [1]}).to_string();
-        let answer = super::socket::answer_line(refused.as_bytes(), &Weak::new());
+        let answer = super::wire::answer_line(refused.as_bytes(), &Weak::new());
         assert!(answer["error"].is_object());
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod socket_family_tests {
-    use super::socket::socket_call_field;
+    use super::wire::socket_call_field;
 
     #[test]
     fn each_method_area_counts_under_the_old_apps_socket_family() {

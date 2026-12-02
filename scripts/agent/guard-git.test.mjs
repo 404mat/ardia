@@ -336,6 +336,16 @@ test("a Rust push without a recorded checks run is blocked in every push form", 
   }
 });
 
+test("touched Clippy scopes the pre-push check while workspace Clippy covers all crates", () => {
+  const { tree } = rustFixture();
+  commitFile(tree, "crates/ardia-ui/src/lib.rs", "pub fn more() {}\n");
+  const log = join(tree, "cargo.log");
+  assert.equal(checks(tree, ["--touched", "clippy"], { log }).status, 0);
+  assert.match(readFileSync(log, "utf8"), /^cargo clippy --locked --no-deps -p ardia-ui --all-targets --/m);
+  assert.equal(checks(tree, ["clippy"], { log }).status, 0);
+  assert.match(readFileSync(log, "utf8"), /cargo clippy .* -p ardia-state .* -p ardia-ui /);
+});
+
 test("the block names the command to run", () => {
   const { tree } = rustFixture();
   commitFile(tree, "crates/ardia-ui/src/lib.rs", "pub fn more() {}\n");
@@ -647,6 +657,8 @@ test("a passing Agent check run on CI lets the push through only for the Rust ch
   assert.equal(pushWithGh(fixture), "blocked", "a workflow taken from a branch, not main");
   ciRun(fixture, pushed, { steps: "fmt test" });
   assert.equal(pushWithGh(fixture), "blocked", "a run without clippy");
+  ciRun(fixture, pushed, { steps: "lint" });
+  assert.equal(pushWithGh(fixture), "blocked", "a lint-only run");
   const passing = ciRun(fixture, pushed);
   assert.equal(pushWithGh(fixture), "allowed");
   assert.match(ghCalls(fixture), new RegExp(`actions/runs/${passing}`));
@@ -657,12 +669,14 @@ test("a passing Agent check run in this Mac's shared CI status cache counts with
   mkdirSync(join(fixture.base, "gh"), { recursive: true });
   commitFile(fixture.tree, "crates/ardia-ui/src/lib.rs", "pub fn from_the_shared_cache() {}\n");
   const pushed = rustGit(fixture.tree, "rev-parse", "HEAD");
-  const cache = join(fixture.base, "ci-cache", "ardia-browser--ardia");
+  const cache = join(fixture.base, "ci-cache", "ardia-browser--ardia@0123456789ab");
+  const olderCode = join(fixture.base, "ci-cache", "ardia-browser--ardia");
   mkdirSync(cache, { recursive: true });
+  mkdirSync(olderCode, { recursive: true });
   writeFileSync(ciRecordOf(fixture.tree), "run 4242\n");
   const title = `agent-check ${pushed} slottest-1-2: scripts/gpui-checks.sh --crates all fmt clippy test schema`;
-  const cached = (conclusion, status = "completed", age = 0) =>
-    writeFileSync(join(cache, "status.json"), JSON.stringify({ repo: "ardia-browser/ardia", runs: { 4242: { id: 4242, path: ".github/workflows/agent-check.yml", event: "workflow_dispatch", status, conclusion, head_branch: "main", display_title: title, fetched_at: Date.now() / 1000 - age } } }));
+  const cached = (conclusion, status = "completed", age = 0, folder = cache) =>
+    writeFileSync(join(folder, "status.json"), JSON.stringify({ repo: "ardia-browser/ardia", runs: { 4242: { id: 4242, path: ".github/workflows/agent-check.yml", event: "workflow_dispatch", status, conclusion, head_branch: "main", display_title: title, fetched_at: Date.now() / 1000 - age } } }));
   cached(null, "in_progress");
   assert.equal(pushWithGh(fixture), "blocked", "a run still going doesn't count");
   cached("failure");
@@ -677,6 +691,22 @@ test("a passing Agent check run in this Mac's shared CI status cache counts with
   const before = ghCalls(fixture).length;
   assert.equal(pushWithGh(fixture), "allowed");
   assert.doesNotMatch(ghCalls(fixture).slice(before), /4242|graphql/, "confirmed from the shared cache, with no GitHub call");
+  cached(null, "in_progress", 60, olderCode);
+  const beforeTwo = ghCalls(fixture).length;
+  assert.equal(pushWithGh(fixture), "allowed", "a stale record from a poller running other code doesn't hide the fresher one");
+  assert.doesNotMatch(ghCalls(fixture).slice(beforeTwo), /4242|graphql/);
+  rmSync(cache, { recursive: true, force: true });
+  cached("success", "completed", 0, olderCode);
+  const beforeOlder = ghCalls(fixture).length;
+  assert.equal(pushWithGh(fixture), "allowed", "a cache kept by a poller from other code still counts");
+  assert.doesNotMatch(ghCalls(fixture).slice(beforeOlder), /4242|graphql/);
+  const record = (folder, conclusion, updatedAt, age) => {
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "status.json"), JSON.stringify({ repo: "ardia-browser/ardia", runs: { 4242: { id: 4242, path: ".github/workflows/agent-check.yml", event: "workflow_dispatch", status: "completed", conclusion, head_branch: "main", display_title: title, updated_at: updatedAt, fetched_at: Date.now() / 1000 - age } } }));
+  };
+  record(cache, "failure", "2026-11-30T12:00:40Z", 30);
+  record(olderCode, "success", "2026-11-30T12:00:10Z", 10);
+  assert.equal(pushWithGh(fixture), "blocked", "a rerun's newer failure wins over an earlier success a poller wrote later");
 });
 
 function guardOutput(command) {
@@ -918,16 +948,16 @@ const meadow = join(root, "meadow");
 const meadowTree = join(meadow, "tree");
 const meadowOrigin = join(meadow, "origin.git");
 const meadowScene = "apps/site/src/scripts/meadow/scene.ts";
-const meadowCopy = "packages/shaders/ios/Meadow/index.html";
+const meadowCopy = "packages/shaders/assets/meadow/index.html";
 const fakeMeadow = `import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 if (process.env.FAKE_MEADOW_LOG) appendFileSync(process.env.FAKE_MEADOW_LOG, process.cwd() + "\\n");
 const scene = readFileSync("${meadowScene}", "utf8");
 let copy = null;
 try { copy = readFileSync("${meadowCopy}", "utf8"); } catch {}
 if (process.argv.includes("--check")) {
-  if (copy !== scene) { console.error("packages/shaders/ios/Meadow is out of date (index.html): run node packages/shaders/scripts/meadow.mjs"); process.exit(1); }
+  if (copy !== scene) { console.error("packages/shaders/assets/meadow is out of date (index.html): run node packages/shaders/scripts/meadow.mjs"); process.exit(1); }
 } else {
-  mkdirSync("packages/shaders/ios/Meadow", { recursive: true });
+  mkdirSync("packages/shaders/assets/meadow", { recursive: true });
   writeFileSync("${meadowCopy}", scene);
 }
 `;
@@ -969,7 +999,7 @@ test("a push that changes the site's meadow without regenerating its copies is r
   }
   const { message } = meadowVerdict();
   assert.equal(message.trim().split("\n").length, 1);
-  assert.match(message, /packages\/shaders\/ios\/Meadow and packages\/shaders\/windows\/meadow\/page\.ts/);
+  assert.match(message, /packages\/shaders\/assets\/meadow and packages\/shaders\/windows\/meadow\/page\.ts/);
   assert.match(message, /apps\/site\/src\/scripts\/meadow\/scene\.ts/);
   assert.match(message, /`node packages\/shaders\/scripts\/meadow\.mjs`/);
 });
@@ -1291,6 +1321,100 @@ test("the conventions baseline is judged by the checker of the same revision", (
   assert.equal(conventionsVerdict().verdict, "allowed");
 });
 
+
+test("a lock take chained with anything but && is blocked, for every lock", () => {
+  for (const command of [
+    "scripts/agent/locked pointer --take bb3; open -g -n /tmp/Ardia.app",
+    "scripts/agent/locked pointer --take bb3 --wait 60 || true; cua-driver click 10 10",
+    "scripts/agent/locked pointer --take bb3\ncua-driver click 10 10",
+    "scripts/agent/locked pointer --take bb3 | tee take.log; cua-driver click 10 10",
+    "scripts/agent/locked pointer --take bb3 & cua-driver click 10 10",
+    "AC_LOCK_ROOT=/tmp/x locked chromium --take bb3; autoninja -C out/Default",
+    "cd /tmp && scripts/agent/locked xcodebuild --take bb3 --ttl 30; xcodebuild build",
+    "if true; then scripts/agent/locked pointer --take bb3; open -g -n /tmp/Ardia.app; fi",
+    'echo "$(scripts/agent/locked pointer --take bb3; open -g -n /tmp/Ardia.app)"',
+    "result=$(scripts/agent/locked pointer --take bb3; drive)",
+    "! scripts/agent/locked pointer --take bb3; drive",
+    "env AC_LOCKED_AS=bb3 scripts/agent/locked pointer --take bb3; drive",
+    "bash -c 'scripts/agent/locked pointer --take bb3; drive'",
+    "env bash -c 'scripts/agent/locked pointer --take bb3; drive'",
+    "nice -n 5 bash -o pipefail -lc 'scripts/agent/locked pointer --take bb3; drive'",
+    "if scripts/agent/locked pointer --take bb3; then drive; fi",
+    "if\n  scripts/agent/locked pointer --take bb3\nthen\n  drive\nfi",
+    "until scripts/agent/locked pointer --take bb3 --wait 30; do echo waiting; done",
+    "result=$(scripts/agent/locked pointer --take bb3); drive",
+    "bash --noprofile -c 'scripts/agent/locked pointer --take bb3; drive'",
+    "printf '%s\\n' locked pointer --take bb3; echo done",
+    "echo 'locked pointer --take bb3; drive'",
+    "bash /dev/null -c 'scripts/agent/locked pointer --take bb3; drive'",
+    'scripts/agent/locked "pointer" --take bb3; drive',
+    "scripts/agent/locked 'pointer' --take bb3; drive",
+    "scripts/agent/locked pointer \\\n  --take bb3; drive",
+    'echo "$(scripts/agent/locked pointer --take bb3)" && drive',
+    "$(scripts/agent/locked pointer --take bb3) drive",
+    'echo "$(scripts/agent/locked pointer --take bb3)" "$(drive)"',
+    "(scripts/agent/locked pointer --take bb3); drive",
+    "scripts/agent/locked pointer 2>/dev/null --take bb3; drive",
+    'scripts/agent/locked pointer --take bb3 >"take && log"; drive',
+    "! (scripts/agent/locked pointer --take bb3) && drive",
+    "! scripts/agent/locked pointer --take bb3 && drive",
+    ': >"$(scripts/agent/locked pointer --take bb3; drive)"',
+    "cat <(scripts/agent/locked pointer --take bb3) && drive",
+    "export result=$(scripts/agent/locked pointer --take bb3) && drive",
+    "local result=$(scripts/agent/locked pointer --take bb3) && drive",
+    'lock=pointer; scripts/agent/locked "$lock" --take bb3; drive',
+    "scripts/agent/locked ${LOCK} --take bb3; drive",
+    "! true | scripts/agent/locked pointer --take bb3 && drive",
+    "{ scripts/agent/locked pointer --take bb3; drive; }",
+    "scripts/agent/locked pointer --take bb3; # note\ndrive",
+    "tee >(scripts/agent/locked pointer --take bb3) < log && drive",
+    "cat < `scripts/agent/locked pointer --take bb3; drive`",
+    "scripts/agent/locked pointer --take bb3\\ #note; drive",
+    "scripts/agent/locked pointer --take bb3\\\t#note; drive",
+    "scripts/agent/locked pointer --take bb3\\\n#note; drive",
+  ]) {
+    assert.equal(verdict(command), "blocked", command);
+  }
+});
+
+test("a gated take, a take on its own and the single-command form all run", () => {
+  for (const command of [
+    "scripts/agent/locked pointer --take bb3 && { open -g -n /tmp/Ardia.app; cua-driver click 10 10; }",
+    "scripts/agent/locked pointer --take bb3 --wait 60 && cua-driver click 10 10; scripts/agent/locked pointer --release bb3",
+    "scripts/agent/locked pointer --take bb3",
+    "scripts/agent/locked pointer --take bb3;",
+    "scripts/agent/locked pointer -- cua-driver click 10 10; echo done",
+    "scripts/agent/locked pointer --release bb3; echo released",
+    "scripts/agent/locked pointer -- printf '%s\\n' --take; echo done",
+    'echo "$(scripts/agent/locked pointer --take bb3 && drive)"',
+    "result=$(scripts/agent/locked pointer --take bb3)",
+    "result=$(scripts/agent/locked pointer --take bb3) && drive",
+    'result="$(scripts/agent/locked pointer --take bb3)" && drive',
+    "A=1 result=$(scripts/agent/locked pointer --take bb3) && drive",
+    'scripts/agent/locked pointer --take "bb3" && drive',
+    "scripts/agent/locked pointer --take bb3 > take.log",
+    "scripts/agent/locked pointer --take bb3 > take.log 2>&1 && drive",
+    'echo "$(scripts/agent/locked pointer --take bb3)"',
+    "(scripts/agent/locked pointer --take bb3) && drive",
+    "(scripts/agent/locked pointer --take bb3 --wait 60)",
+    "scripts/agent/locked pointer --take bb3 # note",
+    "scripts/agent/locked pointer --take bb3\\\\ # note; drive",
+    "scripts/agent/locked pointer --take bb3\\ #note && drive",
+    "{ scripts/agent/locked pointer --take bb3; }",
+    "{ scripts/agent/locked pointer --take bb3; } && drive",
+    'lock=pointer; scripts/agent/locked "$lock" --take bb3 && drive',
+    "scripts/agent/locked pointer 2>/dev/null --take bb3 && drive",
+    'scripts/agent/locked pointer --take bb3 >"take log" && drive',
+    "grep -n -- --take scripts/agent/locked; echo done",
+  ]) {
+    assert.equal(verdict(command), "allowed", command);
+  }
+  const message = spawnSync("python3", [guardOf(shared)], {
+    input: JSON.stringify({ tool_input: { command: "scripts/agent/locked pointer --take bb3; drive" }, cwd: shared }),
+    encoding: "utf8",
+  }).stderr;
+  assert.match(message, /`locked pointer --take` is followed by `;`.*scripts\/agent\/locked pointer \[--as WHO\] -- <command>/);
+});
 
 function fixtureWithNewerChecksOnMain() {
   const fixture = rustFixture();

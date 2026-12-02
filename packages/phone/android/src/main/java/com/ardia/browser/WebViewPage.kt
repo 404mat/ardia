@@ -21,9 +21,11 @@ import android.webkit.MimeTypeMap
 import android.webkit.URLUtil
 import android.webkit.WebSettings
 import android.webkit.WebView
+import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.ScriptHandler
 import androidx.webkit.UserAgentMetadata
 import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.util.concurrent.atomic.AtomicBoolean
@@ -79,6 +81,7 @@ internal class WebViewPage(
     private var filterHandler: ScriptHandler? = null
     private var desktopViewportHandler: ScriptHandler? = null
     private var nightShadeHandler: ScriptHandler? = null
+    private val scriptlets = PageScriptlets(register = { script -> webView?.let { registerScriptlets(it, script) } }, post = { engine.mainHandler.post(it) }, policyFor = ::scriptletsFor)
     private var nightShadeSource: String? = null
     private var nightShadeUrl: String? = null
     private var desktopRewritesShown = 0
@@ -96,6 +99,14 @@ internal class WebViewPage(
     private var isNavigatingHistory = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private val blobs = PageBlobs({ mainHandler.post(it) })
+    internal val media = PageMedia(id, isPrivate, mainHandler, engine::mediaHeard, engine::mediaEvent)
+    private val sound = PageSound<JavaScriptReplyProxy>({ frame, text -> frame.postMessage(text) }, SystemClock::elapsedRealtime) { engine.soundChanged() }
+
+    internal val isSounding: Boolean get() = sound.isSounding
+
+    internal fun pauseSound() = sound.pause()
+
+    internal fun forgetSilentSound() = sound.forgetSilentFrames()
     private val clearHistoryNavigationRunnable = Runnable {
         isNavigatingHistory = false
         webView?.let {
@@ -165,6 +176,7 @@ internal class WebViewPage(
         when {
             popup != null -> {
                 pendingVisit = VisitKind.Link
+                installScriptlets(web, popup.url ?: "")
                 val transport = popup.transport.obj as? WebView.WebViewTransport
                 transport?.webView = web
                 popup.transport.sendToTarget()
@@ -529,12 +541,21 @@ internal class WebViewPage(
         if (engine.supportsDocumentStartScripts && engine.supportsMessageListener) {
             WebViewCompat.addDocumentStartJavaScript(web, TouchScrollers.script, setOf("*"))
             WebViewCompat.addDocumentStartJavaScript(web, PageBlobs.script, setOf("*"))
+            PageMediaScript.load(engine.appContext.assets)?.let { WebViewCompat.addDocumentStartJavaScript(web, it, setOf("*")) }
+            WebViewCompat.addDocumentStartJavaScript(web, PageSound.script, setOf("*"))
+            PageMediaParking.watch(web) {
+                media.transferring()
+                engine.mediaSettleSoon()
+            }
         }
         if (engine.supportsMessageListener) {
+            val mediaGeneration = media.generation
             WebViewCompat.addWebMessageListener(web, PageScripts.BRIDGE_NAME, setOf("*")) { _, message, origin, isMainFrame, reply ->
-                val data = message.data
+                val data = if (message.type == WebMessageCompat.TYPE_STRING) message.data else null
                 when {
                     blobs.heard(data, origin.toString(), isMainFrame, reply) { reply.postMessage(it) } -> Unit
+                    media.heard(data, reply, mediaGeneration) -> Unit
+                    sound.heard(data, reply) -> Unit
                     data == PageScripts.NIGHT_SHADE_MESSAGE -> {
                         val host = BrowserUrl.host(origin.toString())
                         val sites = engine.sitePreferences
@@ -614,6 +635,7 @@ internal class WebViewPage(
     }
 
     private fun tearDown(web: WebView) {
+        media.ended()
         mutableRequest.value?.dismiss()
         mutableRequest.value = null
         mutableFullscreen.value?.exit()
@@ -623,9 +645,11 @@ internal class WebViewPage(
         filterHandler = null
         desktopViewportHandler = null
         nightShadeHandler = null
+        scriptlets.forget()
         nightShadeSource = null
         nightShadeUrl = null
         blobs.reset()
+        sound.reset()
         installedStart = null
         installedEnd = null
         installedBundle = null
@@ -647,6 +671,30 @@ internal class WebViewPage(
         filterPageUrl = url
         installNightShade(web, url)
         installFilterScripts(web, url)
+        if (web === webView && engine.supportsDocumentStartScripts) scriptlets.navigate(url)
+    }
+
+    private fun scriptletsFor(url: String): String? = engine.filterFor(isPrivate)?.scriptletsAtDocumentStart(url)
+
+    @SuppressLint("RequiresFeature")
+    private fun registerScriptlets(web: WebView, script: String): () -> Unit {
+        val handler = WebViewCompat.addDocumentStartJavaScript(web, script, setOf("*"))
+        return { handler.remove() }
+    }
+
+    private fun installScriptlets(web: WebView, url: String) {
+        if (web === webView && engine.supportsDocumentStartScripts) scriptlets.pageStarted(url)
+    }
+
+    internal fun refreshScriptlets() {
+        if (webView != null && engine.supportsDocumentStartScripts) scriptlets.refresh()
+    }
+
+    internal fun scriptletsBeforeMainFrameRequest(web: WebView, url: String) {
+        if (web !== webView || !engine.supportsDocumentStartScripts) return
+        if (scriptlets.beforeRequest(url) { web === webView } == PageScriptlets.BeforeRequest.LATE) {
+            Log.w(LOG_TAG, "main thread busy: this page started before its scriptlets caught up; later frames and navigations get the current state")
+        }
     }
 
     @SuppressLint("RequiresFeature")
@@ -706,6 +754,8 @@ internal class WebViewPage(
         if (desktopSite) traceDesktop("start ${viewNumbers(web)}")
         installNightShade(web, url)
         val changed = installFilterScripts(web, url)
+        installScriptlets(web, url)
+        if (scriptlets.isInstalled && engine.filterFor(isPrivate)?.hasScriptlets(url) == true) engine.onScriptletPage?.invoke(isPrivate)
         if (!engine.supportsDocumentStartScripts) {
             nightShadeSource?.let { web.evaluateJavascript(it, null) }
             if (desktopSite) web.evaluateJavascript(PageScripts.desktopViewport, null)
@@ -1197,7 +1247,10 @@ internal class WebViewPage(
         if (Looper.myLooper() == Looper.getMainLooper()) block() else engine.mainHandler.post(block)
     }
 
-    private inline fun update(transform: (PageState) -> PageState) = mutableState.update(transform)
+    private inline fun update(transform: (PageState) -> PageState) = mutableState.update { previous ->
+        val next = transform(previous)
+        if (previous.isLoading && !next.isLoading) next.copy(loadCompletions = previous.loadCompletions + 1) else next
+    }
 
     companion object {
         private const val ROOT_SCROLLER = "root"

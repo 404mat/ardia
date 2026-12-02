@@ -50,6 +50,10 @@ pub enum EngineEvent {
         tab: Option<EngineTabId>,
         message: String,
     },
+    ExtensionFilesDropped {
+        tab: Option<EngineTabId>,
+        paths: Vec<String>,
+    },
     DeviceChooser {
         tab: Option<EngineTabId>,
         chooser: DeviceChooser,
@@ -331,6 +335,7 @@ impl EngineEvent {
             | ExtensionActionShortcut { tab, .. }
             | ExtensionInstallPrompt { tab, .. }
             | ExtensionInstallFailed { tab, .. }
+            | ExtensionFilesDropped { tab, .. }
             | DeviceChooser { tab, .. }
             | CastDialog { tab, .. } => *tab,
             TabInserted { tab, .. }
@@ -427,11 +432,28 @@ impl EngineEvent {
                 self,
                 PageMessage { .. }
                     | PageScroll { .. }
-                    | Service(_)
-                    | Download(DownloadEvent::Changed { .. })
                     | ContextMenuShown { .. }
                     | AutofillSuggestionsShown { .. }
             )
+            || (matches!(self, Service(_) | Download(DownloadEvent::Changed { .. }))
+                && !self.settles_state())
+    }
+
+    pub fn settles_state(&self) -> bool {
+        match self {
+            EngineEvent::Service(service) => match service.topic_kind() {
+                ServiceTopic::CliControl
+                | ServiceTopic::ExtensionInstalled
+                | ServiceTopic::ExtensionInstallInvalidated => true,
+                ServiceTopic::CliDevTools => service.payload.get("closed").is_some(),
+                _ => false,
+            },
+            EngineEvent::Download(DownloadEvent::Changed { item, .. }) => {
+                !DOWNLOAD_PROGRESS_STATES.contains(&item.state.as_str())
+            }
+            EngineEvent::Download(DownloadEvent::Removed { .. }) => true,
+            _ => false,
+        }
     }
 
     pub fn prompt(&self) -> Option<PromptKey> {
@@ -482,6 +504,10 @@ impl EngineEvent {
             }
             Service(service) => service.topic.len() + value_weight(&service.payload),
             OpenUrls { urls, .. } => urls.iter().map(String::len).sum(),
+            ExtensionFilesDropped { paths, .. } => paths
+                .iter()
+                .map(|path| std::mem::size_of::<String>() + path.len())
+                .sum(),
             ContinuedActivity { url } => url.len(),
             NotificationRefused { frame_id, id, .. } => frame_id.len() + id.len(),
             PermissionRequested { request, .. } => serialized_weight(request),
@@ -499,6 +525,9 @@ impl EngineEvent {
         #[derive(serde::Deserialize)]
         struct Asked {
             id: String,
+        }
+        if self.settles_state() {
+            return Some(self.clone());
         }
         let (tab, message) = match self {
             EngineEvent::NotificationRefused { .. } => return Some(self.clone()),
@@ -579,6 +608,7 @@ const TERMINATE_COMMANDS: &[&str] = &["terminateRequested", "terminateUnanswered
 pub const UNNUMBERED_QUIT_PREFIX: &str = "~";
 
 pub const DEFAULT_EVENT_CAPACITY: usize = 8192;
+const DOWNLOAD_PROGRESS_STATES: [&str; 3] = ["downloading", "in_progress", ""];
 pub const DEFAULT_EVENT_BYTES: usize = 16 * 1024 * 1024;
 pub const OPEN_PROMPT_LIMIT: usize = 256;
 pub const REFUSAL_LIMIT: usize = 256;
@@ -753,6 +783,7 @@ struct QueueState {
     lost_scrolls: HashSet<ViewToken>,
     refused: VecDeque<(EngineEvent, EventStamp)>,
     dropped: u64,
+    dropped_stamp: EventStamp,
     resync: bool,
     capacity: usize,
     byte_budget: usize,
@@ -770,6 +801,7 @@ impl QueueState {
             lost_scrolls: HashSet::new(),
             refused: VecDeque::new(),
             dropped: 0,
+            dropped_stamp: None,
             resync: false,
             capacity: limits.events.max(1),
             byte_budget: limits.bytes.max(1),
@@ -800,6 +832,7 @@ impl QueueState {
                 self.lost_scrolls.remove(view);
             } else if self.lost_scrolls.contains(view) {
                 self.dropped += 1;
+                self.dropped_stamp = stamp;
                 return;
             }
         }
@@ -815,6 +848,7 @@ impl QueueState {
             );
         if over_bytes || (self.live >= self.capacity && droppable) {
             self.dropped += 1;
+            self.dropped_stamp = stamp.clone();
             if let EngineEvent::PageScroll { view, .. } = &event {
                 self.lost_scrolls.insert(*view);
             }
@@ -824,6 +858,7 @@ impl QueueState {
         if self.live >= self.capacity * HARD_LIMIT_FACTOR
             || self.bytes + weight > self.byte_budget.saturating_mul(HARD_LIMIT_FACTOR)
         {
+            self.dropped_stamp = stamp.clone();
             self.resync = true;
             let lost: Vec<(EngineEvent, EventStamp)> = self
                 .slots
@@ -860,8 +895,7 @@ impl QueueState {
         let Some(refusal) = lost.refusal() else {
             return;
         };
-        if self.refused.len() >= REFUSAL_LIMIT {
-            self.refused.pop_front();
+        if self.refused.len() >= REFUSAL_LIMIT && self.refused.pop_front().is_some() {
             self.dropped += 1;
         }
         self.refused.push_back((refusal, stamp.clone()));
@@ -887,7 +921,8 @@ impl QueueState {
         if self.dropped > 0 {
             let count = std::mem::take(&mut self.dropped);
             let resync = std::mem::take(&mut self.resync);
-            return Some((EngineEvent::EventsDropped { count, resync }, None));
+            let stamp = self.dropped_stamp.take();
+            return Some((EngineEvent::EventsDropped { count, resync }, stamp));
         }
         if let Some(refusal) = self.refused.pop_front() {
             return Some(refusal);
@@ -1346,6 +1381,20 @@ mod tests {
     }
 
     #[test]
+    fn a_large_extension_drop_uses_the_event_byte_budget() {
+        let bus = EventBus::with_limits(10, 1024);
+        let events = bus.subscribe();
+        bus.publish(EngineEvent::ExtensionFilesDropped {
+            tab: Some(tab(1)),
+            paths: vec![format!("/{}.crx", "x".repeat(16 * 1024))],
+        });
+        assert!(matches!(
+            events.drain().as_slice(),
+            [EngineEvent::EventsDropped { count: 1, .. }]
+        ));
+    }
+
+    #[test]
     fn state_events_coalesce_to_the_latest_in_order() {
         let bus = EventBus::new();
         let events = bus.subscribe();
@@ -1464,6 +1513,189 @@ mod tests {
                 },
                 EngineEvent::WindowClosed { window: window(1) },
             ]
+        );
+    }
+
+    fn service(topic: &str, payload: serde_json::Value) -> EngineEvent {
+        EngineEvent::Service(ServiceEvent {
+            topic: topic.into(),
+            profile: None,
+            off_the_record: false,
+            payload,
+        })
+    }
+
+    #[test]
+    fn devtools_closes_and_control_statuses_survive_a_full_queue_in_order() {
+        let closed = service(
+            "cliDevTools",
+            serde_json::json!({ "session": 31, "closed": "tab-closed" }),
+        );
+        let connected = service(
+            "cliControl",
+            serde_json::json!({ "state": "on", "connections": 1 }),
+        );
+        let idle = service(
+            "cliControl",
+            serde_json::json!({ "state": "on", "connections": 0 }),
+        );
+        let page_event = service(
+            "cliDevTools",
+            serde_json::json!({ "session": 31, "method": "Page.loadEventFired" }),
+        );
+        let bus = EventBus::with_capacity(2);
+        let events = bus.subscribe();
+        for n in 0..4 {
+            bus.publish(service("history.changed", serde_json::json!({ "n": n })));
+        }
+        bus.publish(connected.clone());
+        bus.publish(page_event.clone());
+        bus.publish(closed.clone());
+        bus.publish(idle.clone());
+        let drained = events.drain();
+        assert!(
+            !drained.contains(&page_event),
+            "a page's DevTools event still drops when the queue is full: {drained:?}"
+        );
+        let lifecycle: Vec<&EngineEvent> = drained
+            .iter()
+            .filter(|event| event.settles_state())
+            .collect();
+        assert_eq!(lifecycle, vec![&connected, &closed, &idle]);
+
+        let bus = EventBus::with_capacity(1);
+        let events = bus.subscribe();
+        bus.publish(connected.clone());
+        bus.publish(closed.clone());
+        bus.publish(idle.clone());
+        bus.publish(EngineEvent::TabWillClose { tab: tab(1) });
+        bus.publish(EngineEvent::TabWillClose { tab: tab(2) });
+        let drained = events.drain();
+        assert!(
+            matches!(drained[0], EngineEvent::EventsDropped { resync: true, .. }),
+            "{drained:?}"
+        );
+        let lifecycle: Vec<&EngineEvent> = drained
+            .iter()
+            .filter(|event| event.settles_state())
+            .collect();
+        assert_eq!(
+            lifecycle,
+            vec![&connected, &closed, &idle],
+            "a hard overflow still hands the lifecycle events over, oldest first"
+        );
+    }
+
+    #[test]
+    fn a_download_that_finishes_while_the_queue_is_full_still_reports_it() {
+        let download = |state: &str| {
+            EngineEvent::Download(DownloadEvent::Changed {
+                profile: None,
+                item: Box::new(DownloadItem {
+                    id: "d1".into(),
+                    state: state.into(),
+                    ..DownloadItem::default()
+                }),
+            })
+        };
+        let bus = EventBus::with_capacity(1);
+        let events = bus.subscribe();
+        bus.publish(download("downloading"));
+        bus.publish(download("downloading"));
+        bus.publish(download("finished"));
+        bus.publish(download("downloading"));
+        let drained = events.drain();
+        let states: Vec<&str> = drained
+            .iter()
+            .filter_map(|event| match event {
+                EngineEvent::Download(DownloadEvent::Changed { item, .. }) => {
+                    Some(item.state.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(states, vec!["downloading", "finished"], "{drained:?}");
+
+        let finished = download("finished");
+        let removed = EngineEvent::Download(DownloadEvent::Removed {
+            profile: None,
+            id: "d1".into(),
+            off_the_record: false,
+        });
+        let bus = EventBus::with_capacity(1);
+        let events = bus.subscribe();
+        bus.publish(download("finished"));
+        bus.publish(removed.clone());
+        for raw in 1..=4 {
+            bus.publish(EngineEvent::TabWillClose { tab: tab(raw) });
+        }
+        let drained = events.drain();
+        assert!(
+            matches!(drained[0], EngineEvent::EventsDropped { resync: true, .. }),
+            "{drained:?}"
+        );
+        let kept: Vec<&EngineEvent> = drained
+            .iter()
+            .filter(|event| matches!(event, EngineEvent::Download(_)))
+            .collect();
+        assert_eq!(
+            kept,
+            vec![&finished, &removed],
+            "a hard overflow keeps a finished download and its removal, in order"
+        );
+    }
+
+    #[test]
+    fn the_drop_marker_carries_the_stamp_of_the_newest_event_it_dropped() {
+        let bus = EventBus::with_capacity(1);
+        let events = bus.subscribe();
+        let epoch = Arc::new(AtomicUsize::new(1));
+        let current = epoch.clone();
+        events.set_stamp(move || Some(Arc::from(format!("e{}", current.load(Ordering::SeqCst)))));
+        for n in 0..3 {
+            if n == 2 {
+                epoch.store(2, Ordering::SeqCst);
+            }
+            bus.publish(service("history.changed", serde_json::json!({ "n": n })));
+        }
+        let drained = events.drain_stamped();
+        assert!(
+            matches!(drained[0].0, EngineEvent::EventsDropped { count: 2, .. }),
+            "{drained:?}"
+        );
+        assert_eq!(drained[0].1.as_deref(), Some("e2"));
+
+        let bus = EventBus::with_capacity(1);
+        let events = bus.subscribe();
+        let epoch = Arc::new(AtomicUsize::new(1));
+        let current = epoch.clone();
+        events.set_stamp(move || Some(Arc::from(format!("e{}", current.load(Ordering::SeqCst)))));
+        let notification = |n: usize| EngineEvent::PageMessage {
+            tab: tab(1),
+            message: PageMessage {
+                kind: "notification".into(),
+                json: serde_json::json!({ "id": format!("n{n}") }).to_string(),
+                frame_id: "1:1".into(),
+                main_frame: true,
+                origin: Some("https://chat.example".into()),
+            },
+        };
+        for n in 0..=REFUSAL_LIMIT + 1 {
+            if n == REFUSAL_LIMIT + 1 {
+                epoch.store(2, Ordering::SeqCst);
+            }
+            bus.publish(notification(n));
+        }
+        let drained = events.drain_stamped();
+        assert!(
+            matches!(drained[0].0, EngineEvent::EventsDropped { .. }),
+            "{:?}",
+            drained[0]
+        );
+        assert_eq!(
+            drained[0].1.as_deref(),
+            Some("e2"),
+            "an older refusal pushed out of the full lane keeps the newest drop's stamp"
         );
     }
 
@@ -1806,7 +2038,7 @@ mod tests {
         );
         assert_eq!(
             stamp_of(|e| matches!(e, EngineEvent::EventsDropped { .. })),
-            Some(None)
+            Some(of("third"))
         );
     }
 

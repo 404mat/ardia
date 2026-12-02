@@ -179,9 +179,10 @@ pub struct CalendarHub {
     live: Arc<LiveHub>,
     store: Option<Arc<BrowserStore>>,
     notify: Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
-    app_active: Mutex<bool>,
+    app_active: Mutex<Option<bool>>,
     notifier: Arc<dyn crate::notifications::Notifier>,
-    notified: Mutex<std::collections::HashSet<String>>,
+    notified: Arc<Mutex<std::collections::HashSet<String>>>,
+    alert_delivery: Mutex<()>,
     refreshes: Mutex<RefreshOrder>,
 }
 
@@ -226,9 +227,10 @@ impl CalendarHub {
             live,
             store,
             notify: Mutex::new(Vec::new()),
-            app_active: Mutex::new(true),
+            app_active: Mutex::new(None),
             notifier,
-            notified: Mutex::new(std::collections::HashSet::new()),
+            notified: Arc::default(),
+            alert_delivery: Mutex::default(),
             refreshes: Mutex::new(RefreshOrder::default()),
         })
     }
@@ -380,7 +382,8 @@ impl CalendarHub {
     }
 
     pub fn note_app_active(&self, active: bool) {
-        *self.app_active.lock() = active;
+        let _delivery = self.alert_delivery.lock();
+        *self.app_active.lock() = Some(active);
     }
 
     pub fn check_alerts(&self) {
@@ -399,20 +402,47 @@ impl CalendarHub {
             return;
         };
         let always = live.calendar.alert_condition == ardia_state::live::AlertCondition::Always;
-        if self.notifier.app_active()
-            || !always
+        if !always {
+            return;
+        }
+        let activity_unknown = self.app_active.lock().is_none();
+        let fallback = activity_unknown && self.notifier.app_active();
+        let _delivery = self.alert_delivery.lock();
+        if self.app_active.lock().unwrap_or(fallback)
+            || self
+                .live
+                .snapshot()
+                .dismissed_alerts
+                .contains(&event.occurrence)
             || !self.notified.lock().insert(event.occurrence.clone())
         {
             return;
         }
         let (title, body) = notification_text(&event, now_ms());
+        let note = crate::notifications::RichNotification {
+            id: format!("meeting:{}", event.occurrence),
+            title,
+            body,
+            ..Default::default()
+        };
+        let notified = Arc::downgrade(&self.notified);
+        let release = move |report: crate::notifications::PostReport| {
+            if report.failed
+                && let Some(notified) = notified.upgrade()
+            {
+                notified.lock().remove(&event.occurrence);
+            }
+        };
         self.notifier
-            .post(&format!("meeting:{}", event.occurrence), &title, &body);
+            .post_rich_with_failure(&note, Box::new(release.clone()), Box::new(release));
     }
 
     pub fn dismiss(&self, occurrence: &str) {
         self.live.update(true, |s| s.dismiss_alert(occurrence));
-        self.notifier.remove(&[format!("meeting:{occurrence}")]);
+        {
+            let _delivery = self.alert_delivery.lock();
+            self.notifier.remove(&[format!("meeting:{occurrence}")]);
+        }
         self.set(|v| {
             if v.alert.as_ref().is_some_and(|a| a.occurrence == occurrence) {
                 v.alert = None;
@@ -463,32 +493,47 @@ impl CalendarHub {
             .ok()
             .and_then(|o| o.tab);
         if open_all && let Some(call) = &call {
+            let mut after = Some(call.clone());
+            let mut companions = Vec::new();
             for related in related_links(&event) {
-                let _ = store.dispatch(Action::NewTab {
-                    window: window.clone(),
-                    tab: NewTab {
-                        url: Some(related),
-                        background: true,
-                        opener: Some(call.clone()),
-                        ..NewTab::default()
-                    },
-                });
+                if let Some(tab) = store
+                    .dispatch(Action::NewTab {
+                        window: window.clone(),
+                        tab: NewTab {
+                            url: Some(related),
+                            background: true,
+                            after: after.clone(),
+                            ..NewTab::default()
+                        },
+                    })
+                    .ok()
+                    .and_then(|o| o.tab)
+                {
+                    after = Some(tab.clone());
+                    companions.push(tab);
+                }
             }
+            self.group_call(call, Some(&event), &companions);
             let _ = store.dispatch(Action::ActivateTab { tab: call.clone() });
         }
         self.dismiss(occurrence);
     }
 
-    pub fn group_call(
+    fn group_call(
         &self,
         tab_id: &ardia_state::TabId,
         event: Option<&CalendarEvent>,
+        companions: &[ardia_state::TabId],
     ) -> Option<ardia_state::GroupId> {
         let store = self.store.as_ref()?;
         let state = store.snapshot();
         let tab = state.tab(tab_id.as_str())?;
         let (_, key) = ardia_ui::live::meeting_of(&tab.url)?;
-        if tab.pin.is_some() {
+        if !state.settings.auto_group_meeting_tabs
+            || tab.pin.is_some()
+            || tab.live.peek
+            || state.split_of(tab.id.as_str()).is_some()
+        {
             return None;
         }
         let live = self.live.snapshot();
@@ -511,18 +556,44 @@ impl CalendarHub {
                 .and_then(|t| ardia_ui::live::meeting_of(&t.url))
                 .is_some_and(|(_, k)| k == key);
             group.window_id == tab.window_id
+                && group.profile_id == tab.profile_id
                 && m.ended_at.is_none()
                 && (m.occurrence.is_some()
                     && m.occurrence == found.as_ref().map(|e| e.occurrence.clone())
                     || same_call)
         });
+        let window = state.window(tab.window_id.as_str())?;
+        let mut members = vec![tab_id.clone()];
+        members.extend(
+            window
+                .tab_ids
+                .iter()
+                .filter(|id| *id != tab_id)
+                .filter_map(|id| state.tab(id.as_str()))
+                .filter(|other| {
+                    other.profile_id == tab.profile_id
+                        && other.pin.is_none()
+                        && !other.live.peek
+                        && (companions.contains(&other.id)
+                            || ardia_ui::live::meeting_of(&other.url)
+                                .is_some_and(|(_, other_key)| other_key == key))
+                        && state.group_of(other.id.as_str()).is_none()
+                        && state.split_of(other.id.as_str()).is_none()
+                })
+                .map(|other| other.id.clone()),
+        );
         if let Some(same) = same {
             let group = ardia_state::GroupId::new(&same.group_id);
-            let _ = store.dispatch(Action::AddToGroup {
-                group: group.clone(),
-                tabs: vec![tab_id.clone()],
-            });
+            store
+                .dispatch(Action::AddToGroup {
+                    group: group.clone(),
+                    tabs: members,
+                })
+                .ok()?;
             return Some(group);
+        }
+        if members.len() < 2 {
+            return None;
         }
         let title = found
             .as_ref()
@@ -531,11 +602,12 @@ impl CalendarHub {
             .unwrap_or_else(|| MEETING_FALLBACK_TITLE.into());
         let group = store
             .dispatch(Action::CreateGroup {
-                tabs: vec![tab_id.clone()],
+                tabs: members,
                 name: title.clone(),
             })
             .ok()?
             .group?;
+        ardia_telemetry::counts::count("meeting_tab_groups_created");
         self.live.update(true, |s| {
             s.set_meeting_group(
                 Some(ardia_state::live::MeetingGroup {
@@ -551,6 +623,24 @@ impl CalendarHub {
             )
         });
         Some(group)
+    }
+
+    pub fn needs_meeting_tick(&self) -> bool {
+        let Some(store) = &self.store else {
+            return false;
+        };
+        if !self.live.snapshot().meeting_groups.is_empty() {
+            return true;
+        }
+        let state = store.snapshot();
+        if !state.settings.auto_group_meeting_tabs {
+            return false;
+        }
+        state.tabs.values().any(|t| {
+            t.pin.is_none()
+                && state.group_of(t.id.as_str()).is_none()
+                && ardia_ui::live::meeting_of(&t.url).is_some()
+        })
     }
 
     pub fn tick_meetings(&self, now: i64) {
@@ -577,7 +667,7 @@ impl CalendarHub {
                     .values()
                     .any(|m| m.call_tab_id == call.as_str());
                 if !known {
-                    self.group_call(&call, None);
+                    self.group_call(&call, None, &[]);
                 }
             }
         }
@@ -667,15 +757,21 @@ impl CalendarHub {
                         return;
                     };
                     since_refresh += ALERT_EVERY;
-                    if since_refresh >= REFRESH_EVERY && hub.view().access.connected() {
+                    let (connected, has_events) = {
+                        let view = hub.view();
+                        (view.access.connected(), !view.events.is_empty())
+                    };
+                    if since_refresh >= REFRESH_EVERY && connected {
                         since_refresh = Duration::ZERO;
                         hub.refresh();
-                    } else {
+                    } else if connected || has_events {
                         hub.check_alerts();
                     }
-                    let target = Arc::clone(&hub);
-                    hub.live
-                        .on_main(Box::new(move |_| target.tick_meetings(now_ms())));
+                    if hub.needs_meeting_tick() {
+                        let target = Arc::clone(&hub);
+                        hub.live
+                            .on_main(Box::new(move |_| target.tick_meetings(now_ms())));
+                    }
                 }
             });
         if let Err(problem) = spawned {
@@ -1060,7 +1156,7 @@ impl crate::coordinator::AppCoordinator {
             source,
             live,
             Some(Arc::clone(&self.store)),
-            crate::notifications::system(),
+            crate::notifications::system(self.config.background, None),
         );
         let weak = self.weak();
         hub.subscribe(Arc::new(move || {
@@ -1071,6 +1167,8 @@ impl crate::coordinator::AppCoordinator {
             }
         }));
         let hub = HUB.get_or_init(|| hub);
+        #[cfg(any(target_os = "linux", windows))]
+        hub.note_app_active(self.config.background || self.platform_focus_window().is_some());
         hub.start();
     }
 }
@@ -1387,7 +1485,11 @@ mod tests {
         }
         hub.live
             .update(false, |s| s.calendar.alert_lead = "5".into());
+        hub.note_app_active(true);
         hub.refresh();
+        hub.check_alerts();
+        assert!(notifier.posted.lock().is_empty());
+        hub.note_app_active(false);
         hub.check_alerts();
         let posted = notifier.posted.lock().clone();
         assert_eq!(posted.len(), 1);
@@ -1402,6 +1504,126 @@ mod tests {
             vec![format!("meeting:{occurrence}")]
         );
         *notifier.active.lock() = true;
+    }
+
+    #[test]
+    fn a_calendar_post_rechecks_dismissal_and_app_activity_before_submission() {
+        use crate::notifications::Notifier;
+        use std::sync::mpsc;
+
+        struct PausedNotifier {
+            selected: mpsc::Sender<()>,
+            resume: Mutex<mpsc::Receiver<()>>,
+            posted: Mutex<Vec<String>>,
+        }
+
+        impl Notifier for PausedNotifier {
+            fn post(&self, id: &str, _: &str, _: &str) {
+                self.posted.lock().push(id.to_owned());
+            }
+
+            fn remove(&self, _: &[String]) {}
+
+            fn app_active(&self) -> bool {
+                self.selected.send(()).unwrap();
+                self.resume
+                    .lock()
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap();
+                false
+            }
+        }
+
+        for dismiss in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let (selected, selection) = mpsc::channel();
+            let (resume, resume_wait) = mpsc::channel();
+            let notifier = Arc::new(PausedNotifier {
+                selected,
+                resume: Mutex::new(resume_wait),
+                posted: Mutex::default(),
+            });
+            let hub = fixture_hub_with(dir.path(), notifier.clone());
+            hub.live
+                .update(false, |s| s.calendar.alert_lead = "5".into());
+            hub.note_app_active(true);
+            hub.refresh();
+            *hub.app_active.lock() = None;
+            let timer = hub.clone();
+            let pending = std::thread::spawn(move || timer.check_alerts());
+            selection.recv_timeout(Duration::from_secs(5)).unwrap();
+            let occurrence = hub.view().alert.as_ref().unwrap().occurrence.clone();
+            if dismiss {
+                hub.dismiss(&occurrence);
+            } else {
+                hub.note_app_active(true);
+            }
+            resume.send(()).unwrap();
+            pending.join().unwrap();
+            assert!(notifier.posted.lock().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_calendar_post_retries_after_failure_but_not_while_pending_or_after_success() {
+        use crate::notifications::{Notifier, PostDone, PostFailure, PostReport, RichNotification};
+
+        struct DeferredPosts(std::sync::mpsc::Sender<(PostDone, PostFailure)>);
+
+        impl Notifier for DeferredPosts {
+            fn post(&self, _: &str, _: &str, _: &str) {
+                panic!("calendar posts must report their outcomes");
+            }
+
+            fn post_rich_with_failure(
+                &self,
+                _: &RichNotification,
+                done: PostDone,
+                failed: PostFailure,
+            ) {
+                self.0
+                    .send((done, failed))
+                    .expect("the test receives the post");
+            }
+
+            fn remove(&self, _: &[String]) {}
+
+            fn app_active(&self) -> bool {
+                false
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let (sent, posts) = std::sync::mpsc::channel();
+        let hub = fixture_hub_with(dir.path(), Arc::new(DeferredPosts(sent)));
+        hub.live
+            .update(false, |s| s.calendar.alert_lead = "5".into());
+        hub.note_app_active(true);
+        hub.refresh();
+        hub.note_app_active(false);
+        hub.check_alerts();
+        let (failed, _) = posts.try_recv().unwrap();
+        hub.check_alerts();
+        assert!(posts.try_recv().is_err());
+        failed(PostReport {
+            failed: true,
+            ..PostReport::default()
+        });
+        hub.check_alerts();
+        let (done, failed_later) = posts.try_recv().unwrap();
+        done(PostReport::default());
+        hub.check_alerts();
+        assert!(posts.try_recv().is_err());
+        failed_later(PostReport {
+            failed: true,
+            error_domain: Some("WinRT".into()),
+            ..PostReport::default()
+        });
+        hub.check_alerts();
+        let (done, _) = posts.try_recv().unwrap();
+        done(PostReport::default());
+        hub.check_alerts();
+        assert!(posts.try_recv().is_err());
     }
 
     #[test]
@@ -1432,10 +1654,259 @@ mod tests {
         assert!(hub.view().events.iter().all(|e| e.calendar_id != "work"));
     }
 
+    fn setup_meeting_tabs(
+        dir: &std::path::Path,
+    ) -> (Arc<CalendarHub>, Arc<BrowserStore>, WindowId) {
+        use ardia_state::windows::WindowKind;
+
+        let mut hub = fixture_hub(dir);
+        let store = Arc::new(BrowserStore::in_memory(
+            ardia_state::BrowserState::default(),
+            ardia_state::ids::IdGen::with_launch("meeting-tabs"),
+        ));
+        Arc::get_mut(&mut hub).expect("unshared hub").store = Some(store.clone());
+        let window = store
+            .dispatch(Action::OpenWindow {
+                kind: WindowKind::Main,
+                profile: None,
+                url: None,
+                frame: None,
+            })
+            .expect("open window")
+            .window
+            .expect("window id");
+        (hub, store, window)
+    }
+
+    fn open_meeting_tab(
+        store: &BrowserStore,
+        window: &WindowId,
+        url: &str,
+        opener: Option<ardia_state::TabId>,
+    ) -> ardia_state::TabId {
+        store
+            .dispatch(Action::NewTab {
+                window: window.clone(),
+                tab: NewTab {
+                    url: Some(url.into()),
+                    opener,
+                    ..NewTab::default()
+                },
+            })
+            .expect("open tab")
+            .tab
+            .expect("tab id")
+    }
+
+    fn set_meeting_option(store: &BrowserStore, key: &str, on: bool) {
+        store
+            .dispatch(Action::UpdateSettings {
+                patch: ardia_state::settings::SettingsPatch::new().set(key, on),
+                from_sync: false,
+            })
+            .expect("set option");
+    }
+
+    #[test]
+    fn a_meeting_stays_ungrouped_until_it_has_another_tab_for_that_call() {
+        let dir = tempfile::tempdir().expect("dir");
+        let (hub, store, window) = setup_meeting_tabs(dir.path());
+        let now = now_ms();
+        let call_url = "https://meet.google.com/abc-defg-hij";
+        let call = open_meeting_tab(&store, &window, "https://example.com", None);
+        let unrelated = open_meeting_tab(
+            &store,
+            &window,
+            "https://meet.google.com/jkl-mnop-qrs",
+            None,
+        );
+        let prior_child = open_meeting_tab(
+            &store,
+            &window,
+            "https://example.com/notes",
+            Some(call.clone()),
+        );
+        store
+            .dispatch(Action::UpdatePage {
+                tab: call.clone(),
+                update: ardia_state::actions::PageUpdate {
+                    url: Some(call_url.into()),
+                    ..Default::default()
+                },
+            })
+            .expect("the opener followed a link into Meet");
+        assert_eq!(
+            store
+                .snapshot()
+                .tab(prior_child.as_str())
+                .expect("prior child")
+                .opener_id
+                .as_ref(),
+            Some(&call),
+        );
+        hub.tick_meetings(now);
+        assert!(store.snapshot().groups.is_empty());
+
+        set_meeting_option(&store, "autoGroupMeetingTabs", false);
+        let same_call = open_meeting_tab(&store, &window, call_url, None);
+        hub.tick_meetings(now);
+        assert!(store.snapshot().groups.is_empty());
+
+        set_meeting_option(&store, "autoGroupMeetingTabs", true);
+        hub.tick_meetings(now);
+        let state = store.snapshot();
+        let group = state.group_of(call.as_str()).expect("meeting group");
+        assert_eq!(group.tab_ids.len(), 2);
+        assert!(group.tab_ids.contains(&same_call));
+        assert!(state.group_of(unrelated.as_str()).is_none());
+        assert!(state.group_of(prior_child.as_str()).is_none());
+        assert_eq!(hub.live.snapshot().meeting_groups.len(), 1);
+    }
+
+    #[test]
+    fn open_all_adds_the_agenda_to_the_existing_meeting_group() {
+        let dir = tempfile::tempdir().expect("dir");
+        let (hub, store, window) = setup_meeting_tabs(dir.path());
+        set_meeting_option(&store, "cmdClickCreatesTabGroup", true);
+        hub.refresh();
+        let event = hub
+            .view()
+            .events
+            .iter()
+            .find(|event| event.occurrence.starts_with("design@"))
+            .expect("fixture event")
+            .clone();
+        let (url, _) = join_link(&event).expect("meeting URL");
+        let call = open_meeting_tab(&store, &window, &url, None);
+        open_meeting_tab(&store, &window, &url, None);
+        hub.tick_meetings(now_ms());
+        let original = store
+            .snapshot()
+            .group_of(call.as_str())
+            .expect("meeting group")
+            .id
+            .clone();
+
+        hub.join(&event.occurrence, true, Some(window));
+        let state = store.snapshot();
+        let group = state.group(original.as_str()).expect("same meeting group");
+        assert_eq!(state.groups.len(), 1);
+        let expected = related_links(&event);
+        assert!(!expected.is_empty());
+        assert_eq!(group.tab_ids.len(), 3 + expected.len());
+        for url in expected {
+            assert!(
+                group
+                    .tab_ids
+                    .iter()
+                    .any(|id| { state.tab(id.as_str()).is_some_and(|tab| tab.url == url) })
+            );
+        }
+    }
+
     #[test]
     fn today_starts_at_local_midnight() {
         let now = now_ms();
         let start = start_of_today(now);
         assert!(start <= now && now - start < 86_400_000);
+    }
+
+    #[test]
+    fn needs_meeting_tick_is_quiet_without_meeting_tabs_or_groups() {
+        let dir = tempfile::tempdir().expect("dir");
+        let store = Arc::new(BrowserStore::in_memory(
+            ardia_state::BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(Default::default()),
+                now_ms(),
+            ),
+            ardia_state::ids::IdGen::with_launch("cal-quiet"),
+        ));
+        let window = store
+            .dispatch(Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: None,
+                url: None,
+                frame: None,
+            })
+            .expect("window")
+            .window
+            .expect("id");
+        let live = LiveHub::new(
+            Some(dir.path().to_path_buf()),
+            SecretStore::isolated(dir.path().to_path_buf()),
+            None,
+            Endpoints { mock: None },
+            None,
+        );
+        let hub = CalendarHub::new(
+            Arc::new(FixtureSource::new(
+                dir.path().join("missing.json"),
+                now_ms(),
+            )),
+            live,
+            Some(store.clone()),
+            Arc::new(crate::notifications::Silent),
+        );
+        assert!(!hub.needs_meeting_tick());
+        store
+            .dispatch(Action::NewTab {
+                window,
+                tab: NewTab {
+                    url: Some("https://meet.google.com/abc-defg-hij".into()),
+                    ..NewTab::default()
+                },
+            })
+            .expect("meeting tab");
+        assert!(hub.needs_meeting_tick());
+    }
+
+    #[test]
+    fn open_all_preserves_companion_link_order_with_new_tab_position_top() {
+        let dir = tempfile::tempdir().expect("dir");
+        let (hub, store, window) = setup_meeting_tabs(dir.path());
+        store
+            .dispatch(Action::UpdateSettings {
+                patch: ardia_state::settings::SettingsPatch::new()
+                    .set("newTabPosition", serde_json::json!("top")),
+                from_sync: false,
+            })
+            .expect("top setting");
+        hub.refresh();
+        let mut event = hub
+            .view()
+            .events
+            .iter()
+            .find(|event| event.occurrence.starts_with("design@"))
+            .expect("fixture event")
+            .clone();
+        event.notes = Some(
+            "https://docs.example/one https://docs.example/two https://docs.example/three".into(),
+        );
+        let occurrence = event.occurrence.clone();
+        let (call_url, _) = join_link(&event).expect("meeting URL");
+        {
+            let mut view = hub.view.lock();
+            let mut next = (**view).clone();
+            next.events = vec![event];
+            *view = Arc::new(next);
+        }
+        hub.join(&occurrence, true, Some(window.clone()));
+        let state = store.snapshot();
+        let urls: Vec<&str> = state.windows[&window]
+            .tab_ids
+            .iter()
+            .filter_map(|id| state.tabs.get(id))
+            .filter(|t| !t.url.is_empty())
+            .map(|t| t.url.as_str())
+            .collect();
+        assert_eq!(
+            urls,
+            vec![
+                call_url.as_str(),
+                "https://docs.example/one",
+                "https://docs.example/two",
+                "https://docs.example/three",
+            ]
+        );
     }
 }

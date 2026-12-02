@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -76,6 +77,18 @@ pub fn known_hosts() -> Vec<KnownHost> {
                 "ghmbeldphafepmbegfdlkpapadhbakde",
                 "hlaiofkbmjenhgeinjlmkafaipackfjh",
                 "gcllgfdnfnllodcaambdaknbipemelie",
+            ],
+        ),
+        known(
+            "com.adguard.browser_extension_host.nm",
+            "AdGuard Native message connector",
+            "/Applications/Adguard.app/Contents/MacOS/adguard-nm",
+            &[
+                "fbohpolgemkbfphodcfgnpjcmedcjhpn",
+                "hhaeiccdiaojoofohjiennalnphobkaf",
+                "mkphddcgnalfkgjbklbepofehokofiek",
+                "lcelghcpbepaoamjahfegdgocagfgpdi",
+                "calilkfbhgibagenlbchfbiafnacldki",
             ],
         ),
     ]
@@ -160,7 +173,7 @@ pub fn is_usable(manifest: &Value, name: &str) -> bool {
         && path.is_some_and(|path| Path::new(path).is_absolute() && is_executable(path))
 }
 
-fn read_capped_with(path: &Path, follow: bool) -> Option<Vec<u8>> {
+fn read_capped_with(path: &Path, follow: bool) -> std::io::Result<Option<Vec<u8>>> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
     let mut options = std::fs::OpenOptions::new();
@@ -170,24 +183,22 @@ fn read_capped_with(path: &Path, follow: bool) -> Option<Vec<u8>> {
     } else {
         libc::O_NONBLOCK | libc::O_NOFOLLOW
     });
-    let file = options.open(path).ok()?;
-    let meta = file.metadata().ok()?;
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
     if !meta.is_file() || meta.len() > MAX_MANIFEST_BYTES {
-        return None;
+        return Ok(None);
     }
     let mut bytes = Vec::new();
-    file.take(MAX_MANIFEST_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    (bytes.len() as u64 <= MAX_MANIFEST_BYTES).then_some(bytes)
+    file.take(MAX_MANIFEST_BYTES + 1).read_to_end(&mut bytes)?;
+    Ok((bytes.len() as u64 <= MAX_MANIFEST_BYTES).then_some(bytes))
 }
 
 fn read_capped(path: &Path) -> Option<Vec<u8>> {
-    read_capped_with(path, true)
+    read_capped_with(path, true).ok().flatten()
 }
 
 fn read_own(path: &Path) -> Option<Vec<u8>> {
-    read_capped_with(path, false)
+    read_capped_with(path, false).ok().flatten()
 }
 
 fn digest(bytes: &[u8]) -> String {
@@ -227,11 +238,96 @@ fn save_digests(dir: &Path, digests: &Digests) -> bool {
         .is_ok_and(|bytes| write_atomically(&dir.join(MANAGED_DIGESTS), &bytes))
 }
 
+#[cfg(not(target_os = "linux"))]
 fn private_folder(dir: &Path) -> bool {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+
+    let _ = std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir);
+    let Ok(folder) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(dir)
+    else {
+        return false;
+    };
+    folder.metadata().is_ok_and(|meta| {
+        meta.uid() == unsafe { libc::geteuid() }
+            && (meta.mode() & 0o022 == 0
+                || folder
+                    .set_permissions(std::fs::Permissions::from_mode(meta.mode() & !0o022))
+                    .is_ok())
+    })
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn open_private_folder(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::io::{Error, ErrorKind};
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
-    let _ = std::fs::create_dir_all(dir);
-    std::fs::symlink_metadata(dir)
-        .is_ok_and(|meta| meta.is_dir() && meta.uid() == unsafe { libc::geteuid() })
+    use std::path::Component;
+
+    let absolute = std::path::absolute(path)?;
+    let mut components = absolute.components();
+    if components.next() != Some(Component::RootDir) {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "expected an absolute path",
+        ));
+    }
+    let uid = unsafe { libc::geteuid() };
+    let mut dir = std::fs::File::open("/")?;
+    for component in components {
+        let meta = dir.metadata()?;
+        let sticky_root = meta.uid() == 0 && meta.mode() & 0o1000 != 0;
+        if (meta.uid() != uid && meta.uid() != 0) || (!sticky_root && meta.mode() & 0o022 != 0) {
+            return Err(Error::new(
+                ErrorKind::PermissionDenied,
+                "unsafe parent directory",
+            ));
+        }
+        let name = match component {
+            Component::Normal(name) => name,
+            Component::ParentDir => std::ffi::OsStr::new(".."),
+            _ => {
+                return Err(Error::new(
+                    ErrorKind::InvalidInput,
+                    "unexpected path component",
+                ));
+            }
+        };
+        let name = std::ffi::CString::new(name.as_bytes())?;
+        let open = || unsafe {
+            libc::openat(
+                dir.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        let mut fd = open();
+        if fd < 0 && Error::last_os_error().kind() == ErrorKind::NotFound {
+            let made = unsafe { libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), 0o700) };
+            if made < 0 && Error::last_os_error().kind() != ErrorKind::AlreadyExists {
+                return Err(Error::last_os_error());
+            }
+            fd = open();
+        }
+        if fd < 0 {
+            return Err(Error::last_os_error());
+        }
+        dir = unsafe { std::fs::File::from_raw_fd(fd) };
+    }
+    let meta = dir.metadata()?;
+    if meta.uid() != uid || meta.mode() & 0o022 != 0 {
+        return Err(Error::new(
+            ErrorKind::PermissionDenied,
+            "unsafe native messaging directory",
+        ));
+    }
+    Ok(dir)
 }
 
 fn usable_system_manifest(system_dir: &Path, name: &str) -> Option<Vec<u8>> {
@@ -319,11 +415,8 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> bool {
     {
         return false;
     }
-    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-        return false;
-    };
     let temp = path.with_file_name(format!(
-        ".{name}.{}-{}.tmp",
+        ".nm-{}-{}.tmp",
         std::process::id(),
         uuid::Uuid::new_v4().simple()
     ));
@@ -377,8 +470,38 @@ fn still_ours(path: &Path, recorded: Option<&BTreeSet<String>>, legacy: bool) ->
 }
 
 pub fn sync_hosts(user_data_dir: &Path, places: &Places) -> Probe {
-    let dir = hosts_dir(user_data_dir);
     let (hosts, unusable) = installed_hosts(places);
+    sync_manifests(user_data_dir, hosts, unusable, &BTreeSet::new())
+}
+
+fn sync_manifests(
+    user_data_dir: &Path,
+    hosts: BTreeMap<String, Vec<u8>>,
+    unusable: usize,
+    unreadable: &BTreeSet<String>,
+) -> Probe {
+    let dir = hosts_dir(user_data_dir);
+    #[cfg(target_os = "linux")]
+    let dir_fd = {
+        match open_private_folder(&dir) {
+            Ok(dir_fd) => dir_fd,
+            Err(error) => {
+                log::warn!("Couldn't open Ardia's native messaging directory: {error}");
+                return Probe {
+                    found: hosts.len(),
+                    missing: hosts.len(),
+                    unusable,
+                    ..Probe::default()
+                };
+            }
+        }
+    };
+    #[cfg(target_os = "linux")]
+    let dir = {
+        use std::os::fd::AsRawFd;
+        PathBuf::from(format!("/proc/self/fd/{}", dir_fd.as_raw_fd()))
+    };
+    #[cfg(not(target_os = "linux"))]
     if !private_folder(&dir) {
         return probe(&dir, &hosts, unusable);
     }
@@ -437,7 +560,7 @@ pub fn sync_hosts(user_data_dir: &Path, places: &Places) -> Probe {
         let path = manifest_path(&dir, &name);
         if !hosts.contains_key(&name)
             && still_ours(&path, digests.get(&name), legacy)
-            && !remove_own(&path)
+            && (unreadable.contains(&name) || !remove_own(&path))
         {
             let kept = current_digests(&path, digests.get(&name));
             now_managed.insert(name.clone());
@@ -485,10 +608,143 @@ pub fn launch_props() -> Map<String, Value> {
         .unwrap_or_default()
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn linux_config_root(
+    mut environment: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    ["CHROME_CONFIG_HOME", "XDG_CONFIG_HOME"]
+        .into_iter()
+        .find_map(|name| {
+            environment(name)
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+        })
+        .or_else(|| environment("HOME").map(|home| PathBuf::from(home).join(".config")))
+        .filter(|root| root.is_absolute())
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn sync_linux_hosts(user_data_dir: &Path, config_root: Option<&Path>) -> Probe {
+    let mut hosts = BTreeMap::new();
+    let mut unreadable = BTreeSet::new();
+    let mut unusable = 0;
+    let Some(config_root) = config_root else {
+        return Probe::default();
+    };
+    let chromium = config_root.join("chromium").join(HOSTS_DIR);
+    let chrome = config_root.join("google-chrome").join(HOSTS_DIR);
+    match std::fs::read_dir(&chromium) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(error) => {
+                        log::warn!("Couldn't list Chromium's native messaging hosts: {error}");
+                        return Probe::default();
+                    }
+                };
+                let filename = entry.file_name();
+                let Some(name) = filename
+                    .to_str()
+                    .and_then(|name| name.strip_suffix(".json"))
+                else {
+                    continue;
+                };
+                if !host_name_is_valid(name) || chrome.join(&filename).exists() {
+                    continue;
+                }
+                let path = entry.path();
+                match read_capped_with(&path, true) {
+                    Ok(Some(bytes))
+                        if serde_json::from_slice(&bytes)
+                            .is_ok_and(|manifest| is_usable(&manifest, name)) =>
+                    {
+                        hosts.insert(name.to_owned(), bytes);
+                    }
+                    Ok(_) => unusable += 1,
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::NotFound
+                            && std::fs::symlink_metadata(&path).is_err_and(|metadata_error| {
+                                metadata_error.kind() == std::io::ErrorKind::NotFound
+                            }) => {}
+                    Err(_) => {
+                        unreadable.insert(name.to_owned());
+                        unusable += 1;
+                    }
+                }
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let dangling_link = chromium
+                .ancestors()
+                .take_while(|path| *path != config_root)
+                .any(|path| {
+                    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_symlink())
+                        && std::fs::metadata(path)
+                            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+                });
+            if !config_root.is_dir() || dangling_link {
+                return Probe::default();
+            }
+        }
+        Err(error) => {
+            log::warn!("Couldn't read Chromium's native messaging hosts: {error}");
+            return Probe::default();
+        }
+    }
+    sync_manifests(user_data_dir, hosts, unusable, &unreadable)
+}
+
+#[cfg(target_os = "linux")]
+pub struct LinuxHostWatch {
+    watcher: crate::folder_watch::FolderWatcher,
+    active: std::sync::Arc<Mutex<bool>>,
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for LinuxHostWatch {
+    fn drop(&mut self) {
+        *self.active.lock() = false;
+        self.watcher.stop();
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn sync_at_launch(user_data_dir: &Path) -> Option<LinuxHostWatch> {
+    let root = linux_config_root(|name| std::env::var_os(name))?;
+    let paths = ["chromium", "google-chrome"]
+        .into_iter()
+        .map(|browser| root.join(browser).join(HOSTS_DIR))
+        .collect();
+    let active = std::sync::Arc::new(Mutex::new(true));
+    let initial = active.lock();
+    let watcher = crate::folder_watch::FolderWatcher::new(Box::new({
+        let running = active.clone();
+        let config_root = root.clone();
+        let data_dir = user_data_dir.to_path_buf();
+        move |_| {
+            let running = running.lock();
+            if !*running {
+                return;
+            }
+            sync_linux_hosts(&data_dir, Some(&config_root));
+            ardia_telemetry::counts::count("native_messaging_live_resyncs");
+        }
+    }));
+    watcher.watch_paths(paths);
+    *LAUNCH_PROBE.lock() = Some(sync_linux_hosts(user_data_dir, Some(&root)));
+    drop(initial);
+    Some(LinuxHostWatch { watcher, active })
+}
+
+#[cfg(target_os = "macos")]
 static SYNCING: Mutex<()> = Mutex::new(());
+#[cfg(target_os = "macos")]
 static RESYNC_QUEUED: AtomicBool = AtomicBool::new(false);
+#[cfg(target_os = "macos")]
 static WATCHED: Mutex<Option<PathBuf>> = Mutex::new(None);
 
+#[cfg(target_os = "macos")]
 pub fn sync_at_launch(user_data_dir: &Path) {
     let probe = {
         let _one_at_a_time = SYNCING.lock();
@@ -504,6 +760,7 @@ pub fn sync_at_launch(user_data_dir: &Path) {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn resync_after_activation() {
     if RESYNC_QUEUED.swap(true, Ordering::AcqRel) {
         return;
@@ -558,11 +815,6 @@ mod platform {
             std::mem::forget(block);
         }
     }
-}
-
-#[cfg(not(target_os = "macos"))]
-mod platform {
-    pub fn observe_activation(_run: fn()) {}
 }
 
 #[cfg(test)]

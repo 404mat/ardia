@@ -453,3 +453,459 @@ fn a_manifest_that_couldnt_be_removed_is_tried_again() {
     sync_hosts(&s.data, &s.places);
     assert_eq!(manifest(&s, "com.vault.one"), None, "removed on the retry");
 }
+
+#[test]
+fn adguard_host_is_registered_when_installed_with_its_expected_origins() {
+    let hosts = known_hosts();
+    let adguard = hosts
+        .iter()
+        .find(|host| host.name == "com.adguard.browser_extension_host.nm")
+        .expect("AdGuard host in known_hosts");
+    assert_eq!(adguard.description, "AdGuard Native message connector");
+    assert_eq!(
+        adguard.path,
+        "/Applications/Adguard.app/Contents/MacOS/adguard-nm"
+    );
+    assert_eq!(
+        adguard.origins,
+        vec![
+            "chrome-extension://fbohpolgemkbfphodcfgnpjcmedcjhpn/",
+            "chrome-extension://hhaeiccdiaojoofohjiennalnphobkaf/",
+            "chrome-extension://mkphddcgnalfkgjbklbepofehokofiek/",
+            "chrome-extension://lcelghcpbepaoamjahfegdgocagfgpdi/",
+            "chrome-extension://calilkfbhgibagenlbchfbiafnacldki/",
+        ]
+    );
+
+    let root = tempfile::tempdir().expect("dir");
+    let data = root.path().join("Chromium");
+    let apps = root.path().join("Applications");
+    let system_dir = root.path().join("system");
+    std::fs::create_dir_all(&system_dir).expect("system");
+    let rel = adguard
+        .path
+        .strip_prefix("/Applications/")
+        .expect("under /Applications");
+    let mut local_adguard = adguard.clone();
+    local_adguard.path = apps.join(rel).to_string_lossy().into_owned();
+    install(&local_adguard.path, 0o755);
+
+    let places = Places {
+        system_dir,
+        known: vec![local_adguard.clone()],
+        system_registered: vec![],
+    };
+    let probe = sync_hosts(&data, &places);
+    assert_eq!(
+        probe,
+        Probe {
+            found: 1,
+            registered: 1,
+            ..Probe::default()
+        }
+    );
+    let written: Value = serde_json::from_slice(
+        &std::fs::read(hosts_dir(&data).join("com.adguard.browser_extension_host.nm.json"))
+            .expect("manifest"),
+    )
+    .expect("json");
+    assert_eq!(written, built_in_manifest(&local_adguard));
+
+    std::fs::set_permissions(&local_adguard.path, std::fs::Permissions::from_mode(0o644))
+        .expect("non-exec");
+    let probe = sync_hosts(&data, &places);
+    assert_eq!(
+        probe,
+        Probe {
+            unusable: 1,
+            ..Probe::default()
+        }
+    );
+    assert!(
+        !hosts_dir(&data)
+            .join("com.adguard.browser_extension_host.nm.json")
+            .exists()
+    );
+}
+
+#[test]
+fn known_hosts_are_well_formed_and_cover_every_expected_host() {
+    let hosts = known_hosts();
+    let names: Vec<&str> = hosts.iter().map(|host| host.name.as_str()).collect();
+    assert_eq!(
+        names,
+        vec![
+            "com.1password.1password",
+            "com.8bit.bitwarden",
+            "org.keepassxc.keepassxc_browser",
+            "me.proton.pass.nm",
+            "com.adguard.browser_extension_host.nm",
+        ]
+    );
+    assert_eq!(SYSTEM_REGISTERED, &["com.apple.passwordmanager"]);
+
+    let mut seen_names = BTreeSet::new();
+    for host in &hosts {
+        assert!(host_name_is_valid(&host.name), "valid name: {}", host.name);
+        assert!(
+            seen_names.insert(host.name.as_str()),
+            "duplicate host: {}",
+            host.name
+        );
+        assert!(!host.description.is_empty(), "description: {}", host.name);
+        assert!(
+            Path::new(&host.path).is_absolute(),
+            "absolute path: {}",
+            host.path
+        );
+        assert!(
+            app_bundle_of(&host.path).is_some(),
+            "app bundle in path: {}",
+            host.path
+        );
+        assert!(!host.origins.is_empty(), "origins: {}", host.name);
+        let mut seen_origins = BTreeSet::new();
+        for origin in &host.origins {
+            assert!(
+                seen_origins.insert(origin.as_str()),
+                "duplicate origin: {origin}"
+            );
+            let id = origin
+                .strip_prefix("chrome-extension://")
+                .and_then(|s| s.strip_suffix('/'))
+                .expect("chrome-extension origin");
+            assert_eq!(id.len(), 32, "extension id length: {id}");
+            assert!(
+                id.bytes().all(|b| (b'a'..=b'p').contains(&b)),
+                "extension id alphabet: {id}"
+            );
+        }
+    }
+}
+
+#[test]
+fn linux_uses_the_chromium_config_root_and_ignores_relative_roots() {
+    let root = |chrome: Option<&str>, xdg: Option<&str>, home: Option<&str>| {
+        linux_config_root(|key| {
+            match key {
+                "CHROME_CONFIG_HOME" => chrome,
+                "XDG_CONFIG_HOME" => xdg,
+                "HOME" => home,
+                _ => None,
+            }
+            .map(Into::into)
+        })
+    };
+    assert_eq!(
+        root(Some("/chrome"), Some("/xdg"), Some("/home/u")),
+        Some(PathBuf::from("/chrome"))
+    );
+    assert_eq!(
+        root(Some(""), Some("/xdg"), Some("/home/u")),
+        Some(PathBuf::from("/xdg"))
+    );
+    assert_eq!(
+        root(None, None, Some("/home/u")),
+        Some(PathBuf::from("/home/u/.config"))
+    );
+    assert_eq!(
+        root(None, Some("relative"), Some("/home/u")),
+        Some(PathBuf::from("/home/u/.config"))
+    );
+    assert_eq!(root(None, None, None), None);
+}
+
+#[test]
+fn linux_sync_preserves_precedence_and_prunes_only_its_own_manifests() {
+    let s = scratch();
+    let config = s._root.path().join("config");
+    let chromium = config.join("chromium").join(HOSTS_DIR);
+    let chrome = config.join("google-chrome").join(HOSTS_DIR);
+    std::fs::create_dir_all(&chromium).unwrap();
+    std::fs::create_dir_all(&chrome).unwrap();
+    let dest = hosts_dir(&s.data);
+    std::fs::create_dir_all(&dest).unwrap();
+
+    let helper = &s.places.known[0].path;
+    install(helper, 0o755);
+    let write_source = |name, path| {
+        let host = known(name, "Native messaging helper", path, &["aaaa"]);
+        let bytes = serde_json::to_vec(&built_in_manifest(&host)).unwrap();
+        std::fs::write(manifest_path(&chromium, name), &bytes).unwrap();
+        bytes
+    };
+    let original = write_source("com.example.host", helper);
+    write_source("com.example.edited", helper);
+    write_source("com.example.manual", helper);
+    write_source("com.example.chrome", helper);
+    write_source("com.example.relative", "./helper");
+    write_source("Invalid.Host", helper);
+    std::fs::write(manifest_path(&chromium, "com.example.invalid_json"), b"{").unwrap();
+    std::fs::create_dir(manifest_path(&chromium, "com.example.directory")).unwrap();
+    std::fs::write(manifest_path(&chrome, "com.example.chrome"), b"chrome").unwrap();
+    std::fs::write(manifest_path(&dest, "com.example.manual"), b"owner").unwrap();
+
+    assert_eq!(
+        sync_linux_hosts(&s.data, Some(&config)),
+        Probe {
+            found: 3,
+            registered: 2,
+            kept_theirs: 1,
+            unusable: 3,
+            ..Probe::default()
+        }
+    );
+    assert_eq!(
+        std::fs::read(manifest_path(&dest, "com.example.host")).unwrap(),
+        original
+    );
+    assert!(!manifest_path(&dest, "com.example.chrome").exists());
+    assert!(!manifest_path(&dest, "com.example.relative").exists());
+    assert!(!manifest_path(&dest, "Invalid.Host").exists());
+
+    std::fs::write(manifest_path(&dest, "com.example.edited"), b"edited").unwrap();
+    std::fs::remove_dir_all(&chromium).unwrap();
+    assert_eq!(sync_linux_hosts(&s.data, Some(&config)), Probe::default());
+    assert!(!manifest_path(&dest, "com.example.host").exists());
+    assert_eq!(
+        std::fs::read(manifest_path(&dest, "com.example.edited")).unwrap(),
+        b"edited"
+    );
+    assert_eq!(
+        std::fs::read(manifest_path(&dest, "com.example.manual")).unwrap(),
+        b"owner"
+    );
+}
+
+#[test]
+fn private_native_messaging_directory_refuses_writable_modes_and_symlink_ancestors() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().canonicalize().unwrap();
+    let data = root.join("Chromium");
+    let dest = hosts_dir(&data);
+    open_private_folder(&dest).unwrap();
+    std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o770)).unwrap();
+    assert!(open_private_folder(&dest).is_err());
+    std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::rename(&data, root.join("elsewhere")).unwrap();
+    std::os::unix::fs::symlink(root.join("elsewhere"), data).unwrap();
+    assert!(open_private_folder(&dest).is_err());
+}
+
+#[test]
+fn a_long_valid_native_host_can_be_written_atomically() {
+    let scratch = tempfile::tempdir().unwrap();
+    let name = "a".repeat(240);
+    assert!(host_name_is_valid(&name));
+    let dest = manifest_path(scratch.path(), &name);
+    assert!(write_atomically(&dest, b"manifest"));
+    assert_eq!(std::fs::read(dest).unwrap(), b"manifest");
+}
+
+#[test]
+fn unreadable_linux_manifest_keeps_its_managed_copy_until_the_source_is_removed() {
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let s = scratch();
+    let config = s._root.path().join("config");
+    let source = config.join("chromium").join(HOSTS_DIR);
+    std::fs::create_dir_all(&source).unwrap();
+    let helper = &s.places.known[0].path;
+    install(helper, 0o755);
+    let name = "com.example.unreadable";
+    let path = manifest_path(&source, name);
+    let manifest = built_in_manifest(&known(name, "Test helper", helper, &["aaaa"]));
+    let bytes = serde_json::to_vec(&manifest).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    assert_eq!(sync_linux_hosts(&s.data, Some(&config)).registered, 1);
+
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    assert_eq!(
+        std::fs::File::open(&path).unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(sync_linux_hosts(&s.data, Some(&config)).unusable, 1);
+    let copy = manifest_path(&hosts_dir(&s.data), name);
+    assert_eq!(std::fs::read(&copy).unwrap(), bytes);
+
+    std::fs::remove_file(&path).unwrap();
+    sync_linux_hosts(&s.data, Some(&config));
+    assert!(!copy.exists());
+}
+
+#[test]
+fn linux_resolves_an_absolute_non_utf8_xdg_config_home() {
+    use std::os::unix::ffi::OsStringExt;
+
+    let path = std::ffi::OsString::from_vec(b"/config/\xFF".to_vec());
+    let got = linux_config_root(|key| (key == "XDG_CONFIG_HOME").then(|| path.clone()));
+    assert_eq!(got, Some(PathBuf::from(path)));
+}
+
+#[test]
+fn missing_linux_config_root_preserves_managed_manifests() {
+    let s = scratch();
+    let config = s._root.path().join("config");
+    let source = config.join("chromium").join(HOSTS_DIR);
+    std::fs::create_dir_all(&source).unwrap();
+    let name = "com.example.host";
+    let helper = &s.places.known[0].path;
+    install(helper, 0o755);
+    let bytes = serde_json::to_vec(&built_in_manifest(&known(
+        name,
+        "Helper",
+        helper,
+        &["aaaa"],
+    )))
+    .unwrap();
+    std::fs::write(manifest_path(&source, name), &bytes).unwrap();
+    assert_eq!(sync_linux_hosts(&s.data, Some(&config)).registered, 1);
+
+    std::fs::rename(&config, s._root.path().join("away")).unwrap();
+    assert_eq!(sync_linux_hosts(&s.data, Some(&config)), Probe::default());
+    let copy = manifest_path(&hosts_dir(&s.data), name);
+    assert_eq!(std::fs::read(&copy).unwrap(), bytes);
+
+    std::fs::create_dir(&config).unwrap();
+    sync_linux_hosts(&s.data, Some(&config));
+    assert!(!copy.exists());
+}
+
+#[test]
+fn a_valid_chromium_symlink_allows_pruning_removed_hosts() {
+    let s = scratch();
+    let config = s._root.path().join("config");
+    let browser = s._root.path().join("browser");
+    let source = browser.join(HOSTS_DIR);
+    std::fs::create_dir(&config).unwrap();
+    std::fs::create_dir_all(&source).unwrap();
+    std::os::unix::fs::symlink(&browser, config.join("chromium")).unwrap();
+    let name = "com.example.host";
+    let helper = &s.places.known[0].path;
+    install(helper, 0o755);
+    let manifest = built_in_manifest(&known(name, "Helper", helper, &["aaaa"]));
+    std::fs::write(
+        manifest_path(&source, name),
+        serde_json::to_vec(&manifest).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(sync_linux_hosts(&s.data, Some(&config)).registered, 1);
+    let copy = manifest_path(&hosts_dir(&s.data), name);
+    assert!(copy.is_file());
+
+    std::fs::remove_dir_all(source).unwrap();
+    sync_linux_hosts(&s.data, Some(&config));
+    assert!(!copy.exists());
+}
+
+#[test]
+fn dangling_linux_host_directory_link_preserves_managed_manifests() {
+    for link_in_parent in [false, true] {
+        let s = scratch();
+        let config = s._root.path().join("config");
+        let chromium = config.join("chromium");
+        let target = s._root.path().join("target");
+        let (link, source) = if link_in_parent {
+            (chromium, target.join(HOSTS_DIR))
+        } else {
+            (chromium.join(HOSTS_DIR), target.clone())
+        };
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&source).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let name = "com.example.host";
+        let helper = &s.places.known[0].path;
+        install(helper, 0o755);
+        let bytes = serde_json::to_vec(&built_in_manifest(&known(
+            name,
+            "Helper",
+            helper,
+            &["aaaa"],
+        )))
+        .unwrap();
+        std::fs::write(manifest_path(&source, name), &bytes).unwrap();
+        assert_eq!(sync_linux_hosts(&s.data, Some(&config)).registered, 1);
+        let copy = manifest_path(&hosts_dir(&s.data), name);
+
+        std::fs::rename(&target, s._root.path().join("away")).unwrap();
+        assert_eq!(sync_linux_hosts(&s.data, Some(&config)), Probe::default());
+        assert_eq!(std::fs::read(&copy).unwrap(), bytes);
+
+        std::fs::remove_file(&link).unwrap();
+        sync_linux_hosts(&s.data, Some(&config));
+        assert!(!copy.exists());
+    }
+}
+
+#[test]
+fn dangling_linux_manifest_link_preserves_its_copy_until_the_link_is_removed() {
+    let s = scratch();
+    let config = s._root.path().join("config");
+    let source = config.join("chromium").join(HOSTS_DIR);
+    std::fs::create_dir_all(&source).unwrap();
+    let name = "com.example.link";
+    let helper = &s.places.known[0].path;
+    install(helper, 0o755);
+    let bytes = serde_json::to_vec(&built_in_manifest(&known(
+        name,
+        "Helper",
+        helper,
+        &["aaaa"],
+    )))
+    .unwrap();
+    let target = s._root.path().join("manifest");
+    let link = manifest_path(&source, name);
+    std::fs::write(&target, &bytes).unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    assert_eq!(sync_linux_hosts(&s.data, Some(&config)).registered, 1);
+
+    std::fs::remove_file(target).unwrap();
+    assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+    assert_eq!(sync_linux_hosts(&s.data, Some(&config)).unusable, 1);
+    let copy = manifest_path(&hosts_dir(&s.data), name);
+    assert_eq!(std::fs::read(&copy).unwrap(), bytes);
+
+    std::fs::remove_file(link).unwrap();
+    sync_linux_hosts(&s.data, Some(&config));
+    assert!(!copy.exists());
+}
+
+#[test]
+fn opens_a_relative_private_native_messaging_directory() {
+    use std::os::unix::fs::MetadataExt;
+
+    let cwd = std::env::current_dir().unwrap();
+    let scratch = tempfile::tempdir_in(&cwd).unwrap();
+    let relative = scratch.path().strip_prefix(cwd).unwrap().join(HOSTS_DIR);
+    let opened = open_private_folder(&relative).unwrap();
+    let expected = std::fs::metadata(scratch.path().join(HOSTS_DIR)).unwrap();
+    assert_eq!(opened.metadata().unwrap().ino(), expected.ino());
+}
+
+#[test]
+fn unknown_linux_config_root_keeps_existing_registrations() {
+    let s = scratch();
+    install(&s.places.known[0].path, 0o755);
+    assert_eq!(sync_hosts(&s.data, &s.places).registered, 1);
+    let name = &s.places.known[0].name;
+    let before = manifest(&s, name).unwrap();
+    assert_eq!(sync_linux_hosts(&s.data, None), Probe::default());
+    assert_eq!(manifest(&s, name), Some(before));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn mac_sync_repairs_an_owned_group_writable_hosts_directory() {
+    let s = scratch();
+    install(&s.places.known[0].path, 0o755);
+    let dir = hosts_dir(&s.data);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o775)).unwrap();
+
+    assert_eq!(sync_hosts(&s.data, &s.places).registered, 1);
+    assert_eq!(
+        std::fs::metadata(dir).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+}

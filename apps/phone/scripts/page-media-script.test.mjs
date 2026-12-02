@@ -6,18 +6,29 @@ import { fileURLToPath } from "node:url";
 import v8 from "node:v8";
 import vm from "node:vm";
 
-const source = join(dirname(fileURLToPath(import.meta.url)), "../../../packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/PageMediaScript.swift");
-const body = readFileSync(source, "utf8").split('static let body = #"""\n')[1].split('\n  """#')[0].replaceAll("__ARDIA_MEDIA_PAUSED_HOLD_MS__", "600000");
+const repository = join(dirname(fileURLToPath(import.meta.url)), "../../..");
+const swift = readFileSync(join(repository, "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/PageMediaScript.swift"), "utf8");
+const swiftConstant = (name) => swift.match(new RegExp(`static let ${name} = "([^"]+)"`))[1];
+const iphoneTransport = swift.split('static let transport = #"""\n')[1].split('\n  """#')[0].replaceAll("\\#(commandName)", swiftConstant("commandName")).replaceAll("\\#(handlerName)", swiftConstant("handlerName"));
+const core = readFileSync(join(repository, "packages/phone/ios/ArdiaKit/Sources/ArdiaShared/Scripts/PageMedia/ardia-page-media.js"), "utf8");
+const body = core.replace("__ARDIA_MEDIA_TRANSPORT__", iphoneTransport).replaceAll("__ARDIA_MEDIA_PAUSED_HOLD_MS__", "600000");
 const scriptFor = (keepsPlaying) => body.replaceAll("__ARDIA_MEDIA_KEEPS_PLAYING__", String(keepsPlaying));
+const androidSource = (name) => readFileSync(join(repository, `packages/phone/android/src/main/java/com/ardia/browser/${name}.kt`), "utf8");
+const androidScript = androidSource("PageMediaScript");
+const androidPrefix = androidScript.match(/const val PREFIX = "([^"]+)"/)[1];
+const androidTransport = androidScript.split('val transport: String = """\n')[1].split('\n""".trim()')[0].replaceAll("$PREFIX", androidPrefix);
+const androidBody = core.replace("__ARDIA_MEDIA_TRANSPORT__", androidTransport).replaceAll("__ARDIA_MEDIA_PAUSED_HOLD_MS__", "600000").replaceAll("__ARDIA_MEDIA_KEEPS_PLAYING__", "false");
+const firstReportHead = androidPrefix + JSON.parse(`"${androidSource("PageMediaMessage").match(/FIRST_REPORT_HEAD = PageMediaScript\.PREFIX \+ "((?:[^"\\]|\\.)*)"/)[1]}"`);
 
 v8.setFlagsFromString("--expose-gc");
 const collect = vm.runInNewContext("gc");
 
-function page({ keepsPlaying = true } = {}) {
+function page({ keepsPlaying = true, android = false } = {}) {
   let hidden = true;
   const timers = [];
   let clock = 0;
   const sent = [];
+  const posted = [];
   class Event {
     constructor(type, options = {}) {
       this.type = type;
@@ -135,12 +146,16 @@ function page({ keepsPlaying = true } = {}) {
   window.MediaSession = MediaSession;
   window.webkit = { messageHandlers: { ardiaMedia: { postMessage: (body) => sent.push({ ...body }) } } };
   window.HTMLMediaElement = Media;
-  const context = vm.createContext({ window, document, Document, HTMLMediaElement: Media, HTMLVideoElement: Video, MediaSession, navigator: { mediaSession }, performance: { now: () => clock }, console, Event, URL, queueMicrotask, Math, JSON, Map, Set, WeakMap, WeakSet, Object, Array, Number, String, isFinite, setTimeout: (run, delay = 0) => timers.push({ run, at: clock + delay }), Date: class extends Date {
+  const ardiaPage = { postMessage: (text) => {
+    posted.push(text);
+    if (text.startsWith(androidPrefix)) sent.push(JSON.parse(text.slice(androidPrefix.length)));
+  }, addEventListener: () => {} };
+  const context = vm.createContext({ ...(android ? { ardiaPage } : {}), window, document, Document, HTMLMediaElement: Media, HTMLVideoElement: Video, MediaSession, navigator: { mediaSession }, performance: { now: () => clock }, console, Event, URL, queueMicrotask, Math, JSON, Map, Set, WeakMap, WeakSet, Object, Array, Number, String, isFinite, setTimeout: (run, delay = 0) => timers.push({ run, at: clock + delay }), Date: class extends Date {
     static now() {
       return clock;
     }
   } });
-  vm.runInContext(scriptFor(keepsPlaying), context);
+  vm.runInContext(android ? androidBody : scriptFor(keepsPlaying), context);
   const flush = (ms = 0) => {
     const end = clock + ms;
     for (let guard = 0; guard < 10_000; guard += 1) {
@@ -169,7 +184,10 @@ function page({ keepsPlaying = true } = {}) {
     event.target = document;
     window.dispatchEvent(event);
   };
-  return { Media, Video, Event, flush, sent, command, now: () => clock, wait, mediaSession, show, hide };
+  const leave = () => {
+    window.dispatchEvent(new Event("pagehide"));
+  };
+  return { Media, Video, Event, flush, sent, posted, command, now: () => clock, wait, mediaSession, show, hide, leave };
 }
 
 async function retained(refs) {
@@ -643,4 +661,67 @@ test("the second redraw waits while the page is hidden and runs once it shows", 
   one.show();
   one.flush(2000);
   assert.deepEqual(one.video.displays.slice(2, 4), ["none", ""]);
+});
+
+test("a report command sends the current state again, so native can renew what a page said, and nothing else changes", () => {
+  const { Media, flush, sent, command } = page({ keepsPlaying: false });
+  const song = new Media();
+  song.play();
+  flush();
+  const before = sent.filter((body) => body.type === "media").length;
+  flush();
+  assert.equal(sent.filter((body) => body.type === "media").length, before);
+  assert.equal(command("report"), true);
+  flush();
+  const reports = sent.filter((body) => body.type === "media");
+  assert.equal(reports.length, before + 1);
+  assert.equal(reports.at(-1).state, "playing");
+  assert.equal(song.paused, false);
+});
+
+test("artwork longer than the limit is skipped, never cut down to a different address", () => {
+  const { Media, flush, sent, command, mediaSession } = page({ keepsPlaying: false });
+  mediaSession.metadata = { title: "Song", artist: "Band", artwork: [{ src: `https://a.example/${"x".repeat(3000)}.png`, sizes: "192x192" }, { src: "https://b.example/cover.png", sizes: "96x96" }] };
+  const song = new Media();
+  song.play();
+  flush();
+  command("report");
+  flush();
+  assert.equal(sent.filter((body) => body.type === "media").at(-1).artwork, "https://b.example/cover.png");
+});
+
+test("a refused resume is not tried again once the leave window has closed", async () => {
+  const one = keptPlaying();
+  one.command("leave", 0);
+  one.wait(3975);
+  let plays = 0;
+  Object.defineProperty(one.video, "refuses", { configurable: true, get() { plays += 1; return true; } });
+  one.pausedByWebKit();
+  for (let turn = 0; turn < 4; turn += 1) await new Promise(setImmediate);
+  one.flush(1000);
+  for (let turn = 0; turn < 4; turn += 1) await new Promise(setImmediate);
+  one.flush(1000);
+  assert.equal(plays, 1);
+  assert.ok(one.sent.some((body) => body.type === "left" && body.outcome === "refused"));
+});
+
+test("on Android every media report starts with the head the Kotlin first-report peek reads, and nothing else does", () => {
+  const { Media, flush, posted, leave } = page({ android: true });
+  assert.equal(firstReportHead, 'ardiaMedia:{"type":"media","token":"');
+  const one = new Media();
+  one.play();
+  flush();
+  one.pause();
+  flush();
+  leave();
+  flush();
+  const types = posted.map((text) => JSON.parse(text.slice(androidPrefix.length)).type);
+  const media = posted.filter((text) => JSON.parse(text.slice(androidPrefix.length)).type === "media");
+  assert.ok(media.length >= 3, `${posted.length} messages, ${media.length} media reports`);
+  assert.equal(JSON.parse(media.at(-1).slice(androidPrefix.length)).state, "none");
+  assert.ok(types.includes("hello") && types.includes("gone"), types.join(" "));
+  for (const text of media) assert.ok(text.startsWith(firstReportHead), text.slice(0, 60));
+  for (const text of posted.filter((one) => !media.includes(one))) assert.ok(!text.startsWith(firstReportHead), text.slice(0, 60));
+  const token = media[0].slice(firstReportHead.length).split('"')[0];
+  assert.match(token, /^[0-9a-z]{6,16}$/);
 });

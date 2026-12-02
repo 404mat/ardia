@@ -1043,6 +1043,9 @@ impl PaneOverlays {
                     self.history = None;
                 } else {
                     let items = history_items(&host.navigation_steps(&tab), direction, HISTORY_MAX);
+                    if !items.is_empty() {
+                        ardia_telemetry::counts::count("history_menu_opens");
+                    }
                     self.history = (!items.is_empty()).then_some(HistoryMenu {
                         tab,
                         direction,
@@ -1053,6 +1056,7 @@ impl PaneOverlays {
             PaneOverlayMsg::PickHistory { index, mode } => {
                 let menu = self.history.clone()?;
                 let item = menu.items.get(index)?;
+                ardia_telemetry::counts::count("history_menu_picks");
                 if matches!(mode, OpenMode::Current | OpenMode::Split) || item.url.is_empty() {
                     self.history = None;
                     match item.offset {
@@ -2240,6 +2244,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_link_file_that_is_a_pipe_or_a_folder_is_refused_without_waiting() {
         let dir = scratch_dir("pipe-drop");
         let pipe = dir.join("Pipe.webloc");
@@ -2263,6 +2268,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_link_file_pointing_at_a_device_or_past_the_size_cap_is_refused() {
         let dir = scratch_dir("device-drop");
         let endless = dir.join("Endless.url");
@@ -2322,6 +2328,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn binary_and_latin1_link_files_open_like_the_old_app() {
         let dir = scratch_dir("binary-drop");
         let webloc = dir.join("Binary.webloc");
