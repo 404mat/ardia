@@ -2291,10 +2291,7 @@ fn take_copied_history(spec: &PageSpec) -> Option<(String, Vec<u8>)> {
     current.then_some((copied.url, copied.state))
 }
 
-fn saved_in_a_cleared_range(folder: &std::path::Path, file: &std::path::Path) -> bool {
-    let Ok(saved) = std::fs::metadata(file).and_then(|info| info.modified()) else {
-        return false;
-    };
+fn saved_in_a_cleared_range(folder: &std::path::Path, saved: std::time::SystemTime) -> bool {
     history_writes().lock().map_or(true, |writes| {
         writes.cleared_ranges.get(folder).is_some_and(|ranges| {
             ranges
@@ -2309,13 +2306,19 @@ fn saved_history(folder: &std::path::Path, tab: &TabId) -> Option<(String, Vec<u
         return None;
     }
     let file = folder.join(text::hex_upper(tab.as_str()));
-    if saved_in_a_cleared_range(folder, &file) {
+    let crate::opened_file::Opened::File(handle, info) =
+        crate::opened_file::open(&file, crate::opened_file::Links::Follow)
+    else {
+        return None;
+    };
+    if !info.is_file()
+        || info
+            .modified()
+            .is_ok_and(|saved| saved_in_a_cleared_range(folder, saved))
+    {
         return None;
     }
-    let data = std::fs::read(&file).ok()?;
-    if data.len() > 32 * 1024 * 1024 {
-        return None;
-    }
+    let data = crate::opened_file::read_limited(handle, 32 * 1024 * 1024)?;
     let saved = serde_json::from_slice::<serde_json::Value>(&data).ok()?;
     if !restorable_snapshot(folder, &saved) {
         return None;
