@@ -87,7 +87,20 @@ function rustAdapterImpls(text) {
 const RUST_SOCKET_AREA = /^\s*area: "([^"\n]*)",/gm;
 const RUST_TABLE_METHOD = /^\s*name: "([^".\n]*)\.[^"\n]*",/gm;
 const RUST_TABLE_DIR = "crates/ardia-app/src/control_ops/";
-const rustSources = () => walk(CRATES, (n) => n.endsWith(".rs") && n !== "tests.rs").filter((f) => !f.includes("/tests/"));
+const RUST_TEST_ONLY_MOD = /#\[cfg\(([^\]]*)\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;/g;
+const compiledOnlyForTests = (cfg) => /\btest\b/.test(cfg) && !/\bnot\s*\(\s*test\s*\)/.test(cfg);
+const moduleDirOf = (file) => (/\/(?:mod|lib|main)\.rs$/.test(file) ? file.slice(0, file.lastIndexOf("/")) : file.slice(0, -".rs".length));
+function testOnlyRustModules(files, read) {
+  const roots = [];
+  for (const file of files)
+    for (const [, cfg, name] of read(file).matchAll(RUST_TEST_ONLY_MOD)) if (compiledOnlyForTests(cfg)) roots.push(`${moduleDirOf(file)}/${name}`);
+  return (file) => roots.some((root) => file === `${root}.rs` || file.startsWith(`${root}/`));
+}
+const rustSources = (read = readFromDisk) => {
+  const files = walk(CRATES, (n) => n.endsWith(".rs") && n !== "tests.rs").filter((f) => !f.includes("/tests/"));
+  const testOnly = testOnlyRustModules(files, read);
+  return files.filter((f) => !testOnly(f));
+};
 
 const listenedEvents = (text) => matches(text, listenerPatterns(text).named);
 
@@ -135,7 +148,7 @@ function detectedEntries(read = readFromDisk) {
     if (n) add("raw-settings-write", f.slice("apps/browser/src/".length), { count: n });
   }
 
-  for (const f of rustSources()) {
+  for (const f of rustSources(read)) {
     const text = read(f);
     const file = f.slice(CRATES.length + 1);
     const handlers = count(text, RUST_SCRIPT_HANDLER);
@@ -146,7 +159,7 @@ function detectedEntries(read = readFromDisk) {
     if (drops) add("rust-external-drop", file, { count: drops });
     for (const name of rustAdapterImpls(text)) add("rust-sync-adapter", `${file}#${name}`);
   }
-  const tables = rustSources().filter((f) => f.startsWith(RUST_TABLE_DIR) && read(f).includes("SocketMethod {"));
+  const tables = rustSources(read).filter((f) => f.startsWith(RUST_TABLE_DIR) && read(f).includes("SocketMethod {"));
   const areas = [...matches(read(`${CRATES}/ardia-app/src/control_protocol.rs`), RUST_SOCKET_AREA), ...tables.flatMap((f) => matches(read(f), RUST_TABLE_METHOD))];
   for (const area of unique(areas)) {
     if (KIND.test(area)) add("rust-socket-area", area, { count: areas.filter((a) => a === area).length });
@@ -267,6 +280,7 @@ const PROMISED_FORMS = {
     { form: "generics over several lines", file: "crates/ardia-app/src/sync_engine/adapters/tabs.rs", code: "impl<\n    A: Adapter,\n    B: Clone,\n> Adapter\n    for MultilineAdapter<A, B>\n{}", missing: "rust-sync-adapter:ardia-app/src/sync_engine/adapters/tabs.rs#MultilineAdapter" },
     { form: "an absolute trait path", file: "crates/ardia-app/src/sync_engine/adapters/tabs.rs", code: "impl ::ardia_state::sync_engine::scope::Adapter for AbsoluteAdapter {}", missing: "rust-sync-adapter:ardia-app/src/sync_engine/adapters/tabs.rs#AbsoluteAdapter" },
     { form: "an impl of another trait named like Adapter doesn't count", file: "crates/ardia-app/src/sync_engine/adapters/tabs.rs", code: "impl FixtureAdapterLike for Thing {}\nimpl Adapters for Other {}", unchanged: "rust-sync-adapter:ardia-app/src/sync_engine/adapters/tabs.rs" },
+    { form: "a sync adapter in a module only tests compile doesn't count", file: "crates/ardia-app/src/sync_engine/rebase_tests.rs", code: "impl Adapter for FixtureAdapter {}", unchanged: "rust-sync-adapter:ardia-app/src/sync_engine/rebase_tests.rs" },
     { form: "a socket method in an area with a row", file: "crates/ardia-app/src/control_protocol.rs", code: '    area: "tabs",', changed: "rust-socket-area:tabs" },
     { form: "a socket method in a new area", file: "crates/ardia-app/src/control_protocol.rs", code: '    area: "fixture",', missing: "rust-socket-area:fixture" },
     { form: "a socket area outside the grammar fails", file: "crates/ardia-app/src/control_protocol.rs", code: '    area: "has space",', outside: '"has space"' },
