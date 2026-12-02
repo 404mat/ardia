@@ -1908,9 +1908,9 @@ impl AppCoordinator {
             tab: NewTab {
                 url: url.filter(|url| !is_blank_link(url)),
                 profile,
-                after: opener.clone().filter(|_| splits),
-                opener: opener.filter(|_| !splits),
+                opener,
                 background: opened_behind(disposition) || splits,
+                opens_split: splits,
                 ..NewTab::default()
             },
         });

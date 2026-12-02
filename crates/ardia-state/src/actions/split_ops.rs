@@ -168,13 +168,6 @@ impl Tx<'_> {
     pub(super) fn split_link_tab(&mut self, tab: &TabId, page: &TabId) -> Result<(), ActionError> {
         let anchor = self.peek_source_of(page).unwrap_or_else(|| page.clone());
         self.require_listed_tab(tab)?;
-        if *tab != anchor
-            && self.s.tabs.contains_key(&anchor)
-            && let Some(link) = self.tab_mut(tab)
-        {
-            link.opener_id = Some(anchor.clone());
-            link.link_opener_id = Some(anchor.clone());
-        }
         let _ = self.split_beside_page(tab, &anchor);
         Ok(())
     }
@@ -234,6 +227,12 @@ impl Tx<'_> {
             ),
         };
         let joins_lane = self.fresh_pane_joins_lane(&lead, existing.as_deref());
+        if link.opener_id.as_ref() != Some(&anchor)
+            && let Some(link) = self.tab_mut(tab)
+        {
+            link.opener_id = Some(anchor.clone());
+            link.link_opener_id = Some(anchor.clone());
+        }
         if joins_lane {
             self.join_lane(&anchor, std::slice::from_ref(tab));
         }
