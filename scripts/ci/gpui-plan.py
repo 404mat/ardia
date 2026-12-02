@@ -28,7 +28,7 @@ NATIVE = {
     "app-integration-2": ("ardia-app",),
     "app-integration-3": ("ardia-app",),
     "ui-native": ("ardia-ui",),
-    "support-native": PORTABLE["support"] + PORTABLE["state"],
+    "support-native": PORTABLE["support"] + PORTABLE["state"] + ("ardia-app-host",),
     "visual": ("ardia-ui",),
 }
 
