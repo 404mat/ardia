@@ -114,12 +114,13 @@ pub fn decode_data_uri(uri: &str) -> Option<Arc<Image>> {
     let mut parts = meta.split(';');
     let format = format_of(parts.next()?)?;
     let base64 = parts.any(|part| part.eq_ignore_ascii_case("base64"));
+    let payload: Vec<u8> = percent_encoding::percent_decode_str(payload).collect();
     let bytes = if base64 {
         base64::engine::general_purpose::STANDARD
-            .decode(payload.trim().as_bytes())
+            .decode(payload.trim_ascii())
             .ok()?
     } else {
-        payload.as_bytes().to_vec()
+        payload
     };
     if bytes.is_empty() {
         return None;
@@ -568,6 +569,18 @@ mod tests {
         assert!(decode_data_uri("data:image/png;base64,@@@").is_none());
         assert!(decode_data_uri("data:text/html,<b>").is_none());
         assert!(decode_data_uri("https://example.com").is_none());
+        let svg = decode_data_uri(
+            "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%2F%3E",
+        )
+        .expect("a percent-encoded svg");
+        assert_eq!(svg.bytes, br#"<svg xmlns="http://www.w3.org/2000/svg"/>"#);
+        let dot = DOT.replace('+', "%2B").replace('=', "%3D");
+        assert_eq!(
+            decode_data_uri(&dot)
+                .expect("a percent-encoded base64 png")
+                .bytes,
+            decode_data_uri(DOT).expect("a png").bytes
+        );
         let huge = format!("data:image/png;base64,{}", "A".repeat(MAX_DATA_URI));
         assert!(decode_data_uri(&huge).is_none());
         let first = cached_data_uri(DOT);
