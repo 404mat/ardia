@@ -2400,9 +2400,31 @@ impl AppCoordinator {
                             "[bookmarks] stopping bookmark recovery reads for {engine} after {} failures",
                             failures
                         );
-                        entry.paused_tree = latest_tree;
+                        let canonical_fallback = entry.pending_attempt.is_none()
+                            && entry.shadow.is_some()
+                            && (!entry.verify_url_updates.is_empty()
+                                || !entry.unverified_urls.is_empty())
+                            && latest_tree
+                                .as_ref()
+                                .is_some_and(|t| Self::tree_needs_push(entry, t));
                         entry.recovery_read = false;
                         entry.recovery_tree = None;
+                        if canonical_fallback {
+                            for (id, pending) in &entry.verify_url_updates {
+                                let confirmed = pending
+                                    .confirmed_old_url
+                                    .clone()
+                                    .unwrap_or_else(|| pending.old_url.clone());
+                                entry
+                                    .unverified_urls
+                                    .entry(id.clone())
+                                    .or_insert(Some(confirmed));
+                            }
+                            entry.need_push = true;
+                            entry.skip_canonical_read = true;
+                        } else {
+                            entry.paused_tree = latest_tree;
+                        }
                     }
                 }
             } else if !entry.verify_url_updates.is_empty() && entry.shadow.is_some() {
@@ -2426,7 +2448,6 @@ impl AppCoordinator {
                     }
                     if had_push {
                         entry.need_push = true;
-                        entry.skip_canonical_read = true;
                     }
                 }
             } else if had_push && entry.shadow.is_some() {
@@ -3201,28 +3222,11 @@ impl AppCoordinator {
                 }
             }
             ardia_telemetry::counts::raise("bookmark_sync_diff_ms_max", work.diff_ms);
-            let needs_canonical_baseline = {
+            let needs_canonical_baseline = !skip_canonical_read && {
                 let bridge = me.bridge.lock();
                 bridge.bookmark_sync.engines.get(&engine).is_some_and(|e| {
-                    work.url_updates.iter().any(|(id, pending)| {
-                        let unverified = e.verify_url_updates.contains_key(id)
-                            || e.unverified_urls.contains_key(id);
-                        if !unverified {
-                            return false;
-                        }
-                        if !skip_canonical_read {
-                            return true;
-                        }
-                        let confirmed = e
-                            .verify_url_updates
-                            .get(id)
-                            .map(|prev| {
-                                prev.confirmed_old_url
-                                    .as_deref()
-                                    .unwrap_or(prev.old_url.as_str())
-                            })
-                            .or_else(|| e.unverified_urls.get(id).and_then(Option::as_deref));
-                        confirmed != Some(pending.attempted_url.as_str())
+                    work.url_updates.keys().any(|id| {
+                        e.verify_url_updates.contains_key(id) || e.unverified_urls.contains_key(id)
                     })
                 })
             };
@@ -9561,5 +9565,230 @@ mod tests {
                 .paused_tree
                 .is_none()
         );
+    }
+
+    #[test]
+    fn persistent_read_failure_falls_back_to_pushing_newer_url_edit_and_survives_restart() {
+        use ardia_state::actions::Action;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let world = crate::tab_lifecycle::tests::World::new(0);
+        let app = &world.app;
+        let (bar, other) = roots_for("");
+        let id_a = bookmark_uuid_for("persistent-read-fail-fallback-c");
+        let initial = json!({
+            "bar": { "id": bar, "k": "f", "t": "Bookmarks Bar", "a": 1, "c": [
+                { "id": id_a, "k": "u", "t": "A", "u": "https://old.example/", "a": 2 }
+            ] },
+            "other": { "id": other, "k": "f", "t": "Other Bookmarks", "a": 1, "c": [] }
+        });
+        let chrome = Arc::new(Mutex::new(flat_from_engine(&initial, "").unwrap()));
+        let chrome_read = Arc::clone(&chrome);
+        let chrome_write = Arc::clone(&chrome);
+        let tree_calls = Arc::new(AtomicUsize::new(0));
+        let tree_count = Arc::clone(&tree_calls);
+
+        world
+            .engine
+            .set_service_handler("ac_bookmarks_watch", |_, _| Ok(json!({ "ok": true })));
+        world
+            .engine
+            .set_service_handler("ac_bookmarks_tree", move |_, _| {
+                let n = tree_count.fetch_add(1, Ordering::Relaxed);
+                if n >= 1 {
+                    return Err(ardia_engine::EngineError::BadReply(
+                        "persistent read error".into(),
+                    ));
+                }
+                Ok(engine_tree_from_flat(&chrome_read.lock(), ""))
+            });
+        world
+            .engine
+            .set_service_handler("ac_bookmarks_apply", move |_, args| {
+                let ops = args
+                    .get("ops")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let mut guard = chrome_write.lock();
+                let mut rewritten = Vec::with_capacity(ops.len());
+                for mut op in ops {
+                    if op.get("op").and_then(Value::as_str) == Some("update")
+                        && op.get("u").and_then(Value::as_str) == Some("https://new.example")
+                        && let Some(obj) = op.as_object_mut()
+                    {
+                        obj.insert("u".into(), Value::String("https://new.example/".into()));
+                    }
+                    rewritten.push(op);
+                }
+                Ok(strict_chrome_apply(&mut guard, &rewritten, ""))
+            });
+
+        let (tasks, waker) = manual_spawner(app);
+        app.bridge.lock().bookmark_sync.engines.clear();
+        drain_manual(app, "", &tasks, &waker, &|| app.engine_bookmarks_read(""));
+
+        world.engine.gate().hold_services(&["ac_bookmarks_tree"]);
+        app.dispatch_action(Action::UpdateBookmark {
+            profile: ProfileId::default_profile(),
+            id: BookmarkId::new(id_a.as_str()),
+            title: None,
+            url: Some("https://new.example".into()),
+        })
+        .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while world.engine.gate().held().is_empty() {
+            assert!(std::time::Instant::now() < deadline);
+            poll_once(app, &tasks, &waker);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+
+        app.dispatch_action(Action::UpdateBookmark {
+            profile: ProfileId::default_profile(),
+            id: BookmarkId::new(id_a.as_str()),
+            title: None,
+            url: Some("https://c.example/".into()),
+        })
+        .unwrap();
+        world.engine.gate().stop_holding();
+        world.engine.gate().release_all();
+
+        drain_manual(app, "", &tasks, &waker, &|| {
+            let bridge = app.bridge.lock();
+            let entry = bridge.bookmark_sync.engines.get("").unwrap();
+            !entry.busy && !entry.need_read && !entry.need_push
+        });
+
+        assert_eq!(
+            chrome.lock().nodes[&id_a].url.as_deref(),
+            Some("https://c.example/"),
+            "exhausted canonical pre-read must fall back to pushing newer URL edit to Chromium"
+        );
+        assert_eq!(tree_calls.load(Ordering::Relaxed), 10);
+        let persisted = app.store().snapshot().bookmarks.get("").unwrap().clone();
+        assert!(!persisted.is_pending_engine(&id_a));
+
+        chrome.lock().nodes.get_mut(&id_a).unwrap().title = "Renamed in Chrome".into();
+        let chrome_after_restart = engine_tree_from_flat(&chrome.lock(), "");
+        let ReadWork::Apply {
+            next_tree, to_send, ..
+        } = prepare_read_work(ReadInputs {
+            engine: String::new(),
+            answer: chrome_after_restart,
+            shadow: None,
+            pending_attempt: None,
+            shown_tree: Some(Arc::clone(&persisted)),
+            synced_tree: None,
+            current_tree: Some(persisted),
+            rejected_urls: HashMap::new(),
+            verify_url_updates: HashMap::new(),
+            now: 50,
+        })
+        .expect("cold start after restart")
+        else {
+            panic!("expected ReadWork::Apply");
+        };
+        assert!(to_send.is_empty());
+        assert!(matches!(
+            next_tree.get(&id_a),
+            Some(BookmarkNode::Url { title, url, .. })
+                if title == "Renamed in Chrome" && url == "https://c.example/"
+        ));
+    }
+
+    #[test]
+    fn delayed_url_edit_after_verification_exhaustion_pushes_when_reads_stay_broken() {
+        use ardia_state::actions::Action;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let world = crate::tab_lifecycle::tests::World::new(0);
+        let app = &world.app;
+        let (bar, other) = roots_for("");
+        let id_a = bookmark_uuid_for("delayed-edit-persistent-read-fail");
+        let initial = json!({
+            "bar": { "id": bar, "k": "f", "t": "Bookmarks Bar", "a": 1, "c": [
+                { "id": id_a, "k": "u", "t": "A", "u": "https://old.example/", "a": 2 }
+            ] },
+            "other": { "id": other, "k": "f", "t": "Other Bookmarks", "a": 1, "c": [] }
+        });
+        let chrome = Arc::new(Mutex::new(flat_from_engine(&initial, "").unwrap()));
+        let chrome_read = Arc::clone(&chrome);
+        let chrome_write = Arc::clone(&chrome);
+        let tree_calls = Arc::new(AtomicUsize::new(0));
+        let tree_count = Arc::clone(&tree_calls);
+
+        world
+            .engine
+            .set_service_handler("ac_bookmarks_watch", |_, _| Ok(json!({ "ok": true })));
+        world
+            .engine
+            .set_service_handler("ac_bookmarks_tree", move |_, _| {
+                let n = tree_count.fetch_add(1, Ordering::Relaxed);
+                if n >= 1 {
+                    return Err(ardia_engine::EngineError::BadReply(
+                        "persistent read error".into(),
+                    ));
+                }
+                Ok(engine_tree_from_flat(&chrome_read.lock(), ""))
+            });
+        world
+            .engine
+            .set_service_handler("ac_bookmarks_apply", move |_, args| {
+                let ops = args
+                    .get("ops")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let mut guard = chrome_write.lock();
+                let mut rewritten = Vec::with_capacity(ops.len());
+                for mut op in ops {
+                    if op.get("op").and_then(Value::as_str) == Some("update")
+                        && op.get("u").and_then(Value::as_str) == Some("https://new.example")
+                        && let Some(obj) = op.as_object_mut()
+                    {
+                        obj.insert("u".into(), Value::String("https://new.example/".into()));
+                    }
+                    rewritten.push(op);
+                }
+                Ok(strict_chrome_apply(&mut guard, &rewritten, ""))
+            });
+
+        app.bridge.lock().bookmark_sync.engines.clear();
+        world.pump();
+
+        app.dispatch_action(Action::UpdateBookmark {
+            profile: ProfileId::default_profile(),
+            id: BookmarkId::new(id_a.as_str()),
+            title: None,
+            url: Some("https://new.example".into()),
+        })
+        .unwrap();
+        world.pump();
+        assert_eq!(tree_calls.load(Ordering::Relaxed), 4);
+        assert_eq!(
+            chrome.lock().nodes[&id_a].url.as_deref(),
+            Some("https://new.example/")
+        );
+
+        app.dispatch_action(Action::UpdateBookmark {
+            profile: ProfileId::default_profile(),
+            id: BookmarkId::new(id_a.as_str()),
+            title: None,
+            url: Some("https://c.example/".into()),
+        })
+        .unwrap();
+        world.pump();
+
+        assert_eq!(
+            chrome.lock().nodes[&id_a].url.as_deref(),
+            Some("https://c.example/"),
+            "delayed URL edit after verification exhaustion must fall back to pushing when canonical pre-reads exhaust"
+        );
+        assert_eq!(tree_calls.load(Ordering::Relaxed), 10);
+        let stored = app.store().snapshot().bookmarks.get("").unwrap().clone();
+        assert!(matches!(
+            stored.get(&id_a),
+            Some(BookmarkNode::Url { url, .. }) if url == "https://c.example/"
+        ));
     }
 }
