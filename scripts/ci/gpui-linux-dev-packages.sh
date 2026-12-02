@@ -2,8 +2,8 @@
 set -euo pipefail
 archives=$1
 mkdir -p "$archives/partial"
-libraries=(xvfb xauth libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
-  libwayland-dev libfontconfig-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers pkg-config)
+libraries=(xvfb xauth libxcb1-dev libx11-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev
+  libwayland-dev libfontconfig-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers libasound2-dev libssl-dev dbus gnome-keyring pkg-config)
 options=(-o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20
   -o "Dir::Cache::archives=$archives")
 installed() {
@@ -14,7 +14,7 @@ installed() {
 }
 shopt -s nullglob
 cached=("$archives"/*.deb)
-if (( ${#cached[@]} )) && sudo dpkg -i "${cached[@]}" && installed; then
+if (( ${#cached[@]} )) && sudo dpkg --auto-deconfigure -i "${cached[@]}" && installed; then
   exit 0
 fi
 if ! sudo apt-get "${options[@]}" install -y -qq --no-install-recommends --download-only "${libraries[@]}"; then
@@ -27,6 +27,6 @@ if ! sudo apt-get "${options[@]}" install -y -qq --no-install-recommends --downl
 fi
 cached=("$archives"/*.deb)
 if (( ${#cached[@]} )); then
-  sudo dpkg -i "${cached[@]}"
+  sudo dpkg --auto-deconfigure -i "${cached[@]}"
 fi
 installed

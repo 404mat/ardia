@@ -1,3 +1,8 @@
+#![cfg_attr(
+    not(target_os = "macos"),
+    allow(dead_code, unused_imports, unused_variables, unused_mut)
+)]
+
 pub mod acted_full_screen;
 pub mod adopt;
 pub mod app_commands;
@@ -55,12 +60,14 @@ pub mod file_arms;
 pub mod file_coordination;
 pub mod find_replace;
 pub mod folder_watch;
+pub(crate) mod fs_modes;
 pub mod global_hotkey;
 pub mod hidden_frames;
 pub mod hidden_pages;
 pub mod hidden_windows;
 pub mod history_sync;
 mod host_idn;
+pub mod hosted_desktop;
 #[cfg(target_os = "macos")]
 pub mod hosted_input;
 pub mod hover_wake;
@@ -91,6 +98,7 @@ pub mod maps;
 pub mod meadow;
 pub mod media;
 pub mod menu_bridge;
+pub mod menu_marks;
 pub mod menu_swatch;
 pub mod menu_test;
 pub mod menu_tracking;
@@ -105,6 +113,7 @@ pub mod notifications;
 pub mod ntp_extras;
 pub mod onboarding_doc;
 pub mod opened_file;
+pub mod os_secrets;
 pub mod page_actions;
 pub mod page_icons;
 pub mod page_notifications;
@@ -115,10 +124,13 @@ mod page_window_drag;
 pub mod password_app_pairing;
 pub mod peek_links;
 pub mod pin_handoff;
+pub mod pip_activation;
 pub mod pip_telemetry;
 pub mod plugins;
 pub mod pointer_hold;
 pub mod policy;
+#[cfg(unix)]
+pub(crate) mod posix;
 pub mod power_up;
 pub mod private_pasteboard;
 pub mod profile_sync;
@@ -153,6 +165,9 @@ pub mod shell;
 pub mod shutdown_watchdog;
 pub mod sidebar_edge;
 pub mod site;
+#[cfg(test)]
+pub(crate) mod sparse_files;
+pub mod spawn;
 pub mod strip_follow;
 pub mod symbols;
 pub mod sync_engine;

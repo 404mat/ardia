@@ -889,6 +889,9 @@ impl Adapter for ExtensionsAdapter {
     }
 
     fn extract(&mut self, cx: &ExtractContext) -> Option<Extraction> {
+        if !data_engine::profile_open(&self.cx, &self.profile) {
+            return None;
+        }
         let local = self.read().filter(|l| l.ready)?;
         let (intents, unreadable) = self.intents_state();
         let unsettled = self.with_memory(|m| m.unsettled.clone());
@@ -1058,6 +1061,9 @@ impl Adapter for ExtensionsAdapter {
 }
 
 pub fn reconcile(cx: &CycleContext, profile: &ProfileId, visible: &IndexMap<String, Value>) {
+    if !data_engine::profile_open(cx, profile) {
+        return;
+    }
     let adapter = ExtensionsAdapter::new(cx, profile);
     let Some(local) = adapter.read().filter(|l| l.ready) else {
         return;
@@ -1459,10 +1465,7 @@ mod tests {
     fn an_intents_file_that_cant_be_read_is_kept_and_never_overwritten() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sync-extension-intents.json");
-        std::fs::File::create(&path)
-            .unwrap()
-            .set_len(1 << 40)
-            .unwrap();
+        crate::sparse_files::grow(&std::fs::File::create(&path).unwrap(), 1 << 40).unwrap();
         let mut store = IntentStore::default();
         store.load(Some(path.clone()));
         store.note("p1", E1, "installed");

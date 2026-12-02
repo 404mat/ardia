@@ -1064,7 +1064,7 @@ impl Tx<'_> {
             w.profile_id = profile.clone();
         }
         self.activate_in_place(&active);
-        if w.kind == WindowKind::Main {
+        if w.kind == WindowKind::Main && self.s.focus_order.first() == Some(window) {
             self.s.last_profile_id = Some(profile.clone());
             self.out.changes.note(Topics::FOCUS, false);
         }

@@ -815,3 +815,126 @@ fn saving_an_edit_updates_the_opening_profiles_password(cx: &mut TestAppContext)
         .collect();
     assert_eq!(updated, vec![opener]);
 }
+
+#[gpui::test]
+fn extension_links_open_in_settings_profile_and_create_window_when_missing(
+    cx: &mut TestAppContext,
+) {
+    let (host, handle) = settings(cx);
+    let first = profile(&host);
+    let first_window = host
+        .store()
+        .snapshot()
+        .main_window_for(None)
+        .cloned()
+        .expect("the first window");
+    let (work, work_window) = open_second_profile_window(&host, cx);
+    let ext_id = "abcdefghijklmnopabcdefghijklmnop";
+    let store_url = ardia_state::extension_rules::web_store_detail_url(ext_id);
+    let options_url = format!("chrome-extension://{ext_id}/options.html");
+    host.set_settings_value(
+        SettingsQuery::Extensions(first.clone()),
+        json!({"extensions": [{
+            "id": ext_id,
+            "name": "Dark Reader",
+            "version": "4.9",
+            "enabled": true,
+            "location": "FROM_STORE",
+            "optionsUrl": options_url,
+            "mayModify": true
+        }]}),
+    );
+
+    focus(&host, cx, &work_window);
+    click(cx, handle.into(), "settings-pane:Profiles");
+    send(cx, handle, &format!("settings:profile:{first}"));
+    assert_eq!(shown_profile(cx, handle), Some(first.clone()));
+    send(cx, handle, &format!("settings:sub:open:extension:{ext_id}"));
+
+    let work_tabs_before = host.store().snapshot().windows[&work_window].tab_ids.len();
+    let first_tabs_before = host.store().snapshot().windows[&first_window].tab_ids.len();
+    click(cx, handle.into(), "ext-store-open");
+
+    let state = host.store().snapshot();
+    assert_eq!(state.windows[&work_window].tab_ids.len(), work_tabs_before);
+    assert_eq!(
+        state.windows[&first_window].tab_ids.len(),
+        first_tabs_before + 1
+    );
+    let opened = state
+        .active_tab(first_window.as_str())
+        .expect("opened store tab");
+    assert_eq!(opened.profile_id, first);
+    assert_eq!(opened.url, store_url);
+
+    focus(&host, cx, &work_window);
+    send(cx, handle, &format!("settings:profile:{first}"));
+    click(cx, handle.into(), "ext-options-open");
+
+    let state = host.store().snapshot();
+    assert_eq!(state.windows[&work_window].tab_ids.len(), work_tabs_before);
+    let opened_options = state
+        .active_tab(first_window.as_str())
+        .expect("opened options tab");
+    assert_eq!(opened_options.profile_id, first);
+    assert_eq!(opened_options.url, options_url);
+
+    host.dispatch(ardia_state::Action::CloseWindow {
+        window: first_window,
+    });
+    cx.run_until_parked();
+    focus(&host, cx, &work_window);
+    assert_eq!(host.store().snapshot().windows.len(), 1);
+    assert_eq!(
+        host.store().snapshot().windows[&work_window].profile_id,
+        work
+    );
+    send(cx, handle, &format!("settings:profile:{first}"));
+    assert_eq!(shown_profile(cx, handle), Some(first.clone()));
+
+    click(cx, handle.into(), "ext-store-open");
+
+    let state = host.store().snapshot();
+    assert_eq!(state.windows[&work_window].tab_ids.len(), work_tabs_before);
+    let created = state
+        .window_order
+        .iter()
+        .find(|id| **id != work_window)
+        .cloned()
+        .expect("created a window for the Settings profile");
+    assert_eq!(state.windows[&created].kind, WindowKind::Main);
+    assert_eq!(state.windows[&created].profile_id, first);
+    let created_tab = state.active_tab(created.as_str()).expect("created tab");
+    assert_eq!(created_tab.profile_id, first);
+    assert_eq!(created_tab.url, store_url);
+
+    host.dispatch(ardia_state::Action::CloseWindow { window: created });
+    cx.run_until_parked();
+    focus(&host, cx, &work_window);
+    send(cx, handle, "settings:back");
+    send(cx, handle, &format!("settings:profile:{first}"));
+    handle
+        .update(cx, |view, _, cx| view.reveal("profiles.webStore", cx))
+        .expect("open");
+    cx.run_until_parked();
+    click(cx, handle.into(), "button:profiles.webStore");
+
+    let state = host.store().snapshot();
+    assert_eq!(state.windows[&work_window].tab_ids.len(), work_tabs_before);
+    let store_window = state
+        .window_order
+        .iter()
+        .find(|id| **id != work_window)
+        .cloned()
+        .expect("created a window for Open Web Store");
+    assert_eq!(state.windows[&store_window].profile_id, first);
+    let store_tab = state
+        .active_tab(store_window.as_str())
+        .expect("web store tab");
+    assert_eq!(store_tab.profile_id, first);
+    assert!(
+        store_tab
+            .url
+            .starts_with("https://chromewebstore.google.com")
+    );
+}

@@ -391,6 +391,7 @@ impl RenderOnce for HistoryButton {
             .when(!enabled, |this| {
                 this.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
             })
             .tooltip(tooltip(tip, &self.p))
             .children(face)
@@ -627,6 +628,10 @@ impl RenderOnce for ReloadButton {
         frame(self.id, &self.place, &self.ink, enabled, tip.clone())
             .debug_selector(move || self.id.into())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .when(!enabled, |this| {
+                this.on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            })
             .when_some(self.tab.clone().filter(|_| enabled), |this, tab| {
                 let emit = self.emit.clone();
                 let focus = self.focus.clone();

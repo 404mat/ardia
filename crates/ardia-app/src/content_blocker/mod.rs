@@ -37,6 +37,13 @@ pub const MAX_HIDING_FILTER: usize = 1024;
 
 type ProfileLock = Arc<futures::lock::Mutex<()>>;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PickerDocument {
+    tab: EngineTabId,
+    browser_id: i32,
+    commits: i32,
+}
+
 #[derive(Default)]
 pub struct BlockerBook {
     extension: Option<Option<PathBuf>>,
@@ -75,6 +82,23 @@ impl BlockerBook {
 
     pub fn session_filters(&self, profile: &ProfileId) -> &[String] {
         self.session.get(profile).map_or(&[], Vec::as_slice)
+    }
+
+    pub(crate) fn is_busy(&self, profile: EngineProfileId) -> bool {
+        self.locks
+            .get(&profile)
+            .is_some_and(|lock| lock.try_lock().is_none())
+    }
+
+    pub(crate) fn forget_profile(&mut self, profile: EngineProfileId) {
+        self.loaded.remove(&profile);
+        self.pages.remove(&profile);
+        self.locks.remove(&profile);
+        self.uses.remove(&profile);
+        self.waiting.retain(|id| *id != profile);
+        if self.default_profile == Some(profile) {
+            self.default_profile = None;
+        }
     }
 }
 
@@ -486,6 +510,12 @@ impl AppCoordinator {
             .pages
             .insert(profile, (window, tab));
         Ok(tab)
+    }
+
+    pub(crate) fn close_blocker_for_profile(&self, profile: EngineProfileId) {
+        self.close_blocker_page(profile);
+        self.close_blocker_window(profile);
+        self.bridge.lock().blocker.forget_profile(profile);
     }
 
     fn close_blocker_page(&self, profile: EngineProfileId) {
@@ -1204,6 +1234,16 @@ impl AppCoordinator {
         });
     }
 
+    fn picker_document(&self, tab: &TabId) -> Option<PickerDocument> {
+        let tab = self.engine_tab(tab)?;
+        let info = self.engine()?.tab_info(tab).ok()?;
+        Some(PickerDocument {
+            tab,
+            browser_id: info.browser_id,
+            commits: info.committed_document_count,
+        })
+    }
+
     pub(crate) fn start_hiding_element(&self, tab: &TabId) {
         self.start_hiding_element_at(tab, None);
     }
@@ -1230,18 +1270,16 @@ impl AppCoordinator {
         if self.reader_status(tab).active {
             self.toggle_reader(tab.clone());
         }
-        let Some(engine_tab) = self.engine_tab(tab) else {
+        let Some(document) = self.picker_document(tab) else {
             return;
         };
-        let documents = self
-            .engine()
-            .and_then(|engine| engine.tab_info(engine_tab).ok())
-            .map_or(0, |info| info.committed_document_count);
         if let Some(engine) = self.engine() {
-            let _ = engine.tab_command(engine_tab, TabCommand::Focus);
+            let _ = engine.tab_command(document.tab, TabCommand::Focus);
         }
-        let armed = pick::arm();
+        let page = self.tab_views(tab).and_then(|views| views.page_view);
+        let armed = pick::arm(page);
         let Some(start) = self.picker(tab, PickerOp::Start, &menu_pick::start_args(point)) else {
+            pick::take(armed, None);
             return;
         };
         self.bridge.lock().blocker.picking.insert(tab.clone());
@@ -1253,13 +1291,10 @@ impl AppCoordinator {
                 return;
             };
             me.bridge.lock().blocker.picking.remove(&tab);
-            let same_document = me
-                .engine_tab(&tab)
-                .zip(me.engine())
-                .and_then(|(engine_tab, engine)| engine.tab_info(engine_tab).ok())
-                .is_some_and(|info| info.committed_document_count == documents);
-            let confirmed = pick::take(armed) && same_document;
-            me.finish_pick(&tab, &current, &host, result, confirmed);
+            let confirmed = pick::take(armed, result.as_ref());
+            if me.picker_document(&tab) == Some(document) {
+                me.finish_pick(&tab, &current, &host, document, result, confirmed);
+            }
         });
     }
 
@@ -1268,6 +1303,7 @@ impl AppCoordinator {
         tab: &TabId,
         before: &ardia_state::tabs::Tab,
         host: &str,
+        document: PickerDocument,
         result: Option<Value>,
         confirmed: bool,
     ) {
@@ -1283,6 +1319,14 @@ impl AppCoordinator {
             .unwrap_or(false);
         if refused {
             ardia_telemetry::counts::count("element_picks_refused");
+            if result
+                .as_ref()
+                .and_then(|r| r.get("notUnique"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                ardia_telemetry::counts::count("element_picks_not_unique");
+            }
         } else if offered.is_some() && !confirmed {
             ardia_telemetry::counts::count("element_picks_unconfirmed");
         }
@@ -1331,6 +1375,7 @@ impl AppCoordinator {
             self.spawn(async move {
                 let _ = apply.await;
                 if let Some(me) = me.upgrade()
+                    && me.picker_document(&tab) == Some(document)
                     && let Some(reply) = me.picker(&tab, PickerOp::Unhide, &[json!([picked])])
                 {
                     let _ = reply.await;
