@@ -4819,8 +4819,9 @@ titles and phrases that post links instead.
       Chromium its window is visible while Ardia is away (`PageMediaWindow`, `PageMediaKeeper.visibleHold`): only with
       Keep playing on, only for a playing video, kept 10 minutes after a pause and 1 s after the video ends or goes,
       and dropped at once when the setting goes off; that view also skips the #5571 `onPause`. Held, the video played
-      through Home (60 s of media in 62 s), nothing drew (`gfxinfo` frames unchanged) and it cost 2.7% of one core
-      over 2 minutes against 0.8% for audio alone.
+      through Home (61 s of media in 61 s), YouTube with its sound on too (31 s in 31 s), and for 10 minutes with
+      three apps in front and the screen locked (593 s in 600 s); nothing drew (`gfxinfo` frames unchanged) and it
+      cost 2.7% of one core over 2 minutes against 0.8% for audio alone.
     - **Keep playing off.** Every known frame is sent `depart`, as on iPhone (`PageMediaAway`): the page pauses its
       media and answers with how many it paused (Android's transport posts an `answer`, since a WebMessage reply
       carries no return value), `media_paused_on_leaving` counts one per page and `media_departure_answers_late` a
@@ -4839,8 +4840,9 @@ titles and phrases that post links instead.
       on losing it (Chrome playing took the focus and the page paused), so Ardia adds no focus code; a memory warning
       keeps the newest playing page (`RUNNING_LOW` to `COMPLETE`: still playing).
     - **Not shown on the emulator:** OEM battery managers, streaming during deep Doze, unplugging headphones,
-      Bluetooth and lock-screen buttons, and why the media clock ran at 0.84 to 0.86× wall time with the screen off
-      and Ardia away (with or without the service; about 1.0× with Ardia in front), which needs a real phone.
+      Bluetooth and lock-screen buttons, and why a hidden page's audio ran at 0.84 to 0.86× wall time with the screen
+      off and Ardia away (with or without the service; about 1.0× with Ardia in front, and 0.99× for the held
+      video), which needs a real phone.
   - The System WebView has no Media Session API, so the mini player shows the tab's title and host, and no track
     buttons. Its buttons draw Material Symbols Rounded (`materialMiniPlayerGlyph`); Material has no 15 s skip glyph,
     so 15 s uses the numberless `replay` and `forward_media`. Android's glass doesn't carry its content, so the card's
