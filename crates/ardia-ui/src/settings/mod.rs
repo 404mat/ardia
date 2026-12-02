@@ -23,6 +23,7 @@ const RESULTS_LIST: &str = "settings:results";
 use std::sync::Arc;
 
 use crate::scale::px;
+use ardia_state::ctrl_tab_keys::{SWITCHER_BACKWARD, SWITCHER_FORWARD};
 use ardia_state::shortcuts::{Key, Modifiers, Shortcut};
 use ardia_state::{Action, BrowserState, Interest, Topics};
 use ardia_theme::layout::lights;
@@ -87,6 +88,17 @@ fn bold() -> gpui::HighlightStyle {
 }
 const REVEAL_COMMAND: &str = "settings:reveal:";
 const FILTER_COMMAND: &str = "settings:shortcutFilter:";
+
+fn listed_shortcut(id: &str) -> Option<(&'static str, bool)> {
+    match id {
+        SWITCHER_FORWARD => Some((SWITCHER_FORWARD, true)),
+        SWITCHER_BACKWARD => Some((SWITCHER_BACKWARD, true)),
+        _ => ardia_state::commands::COMMANDS
+            .iter()
+            .find(|spec| spec.command.id() == id)
+            .map(|spec| (spec.command.id(), !spec.keys.is_empty())),
+    }
+}
 pub const SETTINGS_SIZE: [f32; 2] = [820.0, 640.0];
 pub const SETTINGS_MIN_SIZE: [f32; 2] = [720.0, 480.0];
 
@@ -166,6 +178,7 @@ pub struct SettingsWindowView {
     pub(crate) sync: sync_sheets::SyncUi,
     pub(crate) scale_menu: bool,
     pub(crate) system: rows::System,
+    app_icons: std::cell::OnceCell<Vec<crate::host::AppIconChoice>>,
     pub(crate) login: Option<crate::host::LoginItemState>,
     pub(crate) menu: Option<SharedString>,
     pub(crate) profile: Option<ardia_state::ProfileId>,
@@ -330,6 +343,7 @@ impl SettingsWindowView {
             sync: sync_sheets::SyncUi::default(),
             scale_menu: false,
             system: rows::System::default(),
+            app_icons: std::cell::OnceCell::new(),
             login: None,
             menu: None,
             profile: requested.as_ref().and_then(|d| d.profile.clone()),
@@ -614,6 +628,10 @@ impl SettingsWindowView {
         }
     }
 
+    pub(crate) fn app_icons(&self) -> &[crate::host::AppIconChoice] {
+        self.app_icons.get_or_init(|| self.host.app_icons())
+    }
+
     pub fn detail(&self) -> Option<&subpages::Detail> {
         self.sub.detail.as_ref()
     }
@@ -873,12 +891,14 @@ impl SettingsWindowView {
                 cx.notify();
             }
             InputEvent::Cancel => {
-                input.update(cx, |input, cx| input.set_text("", false, cx));
-                self.query.clear();
-                self.previewing = false;
-                self.preview_task = None;
-                window.focus(&self.focus, cx);
-                cx.notify();
+                if !self.dismiss_overlays_if_open(window, cx) {
+                    input.update(cx, |input, cx| input.set_text("", false, cx));
+                    self.query.clear();
+                    self.previewing = false;
+                    self.preview_task = None;
+                    window.focus(&self.focus, cx);
+                    cx.notify();
+                }
             }
             InputEvent::Up | InputEvent::Down => {
                 let count = panes::result_rows(self).len() + panes::key_hits(self).len();
@@ -923,7 +943,7 @@ impl SettingsWindowView {
     ) {
         match event {
             InputEvent::Submit(_) => self.add_kept_site(window, cx),
-            InputEvent::Cancel => self.close_sheets(window, cx),
+            InputEvent::Cancel => self.dismiss_top(window, cx),
             InputEvent::Changed { .. } => {
                 self.site_typed = input.read(cx).text().to_owned();
                 if let Some(error) = self.site_sheet.as_mut() {
@@ -984,7 +1004,7 @@ impl SettingsWindowView {
     ) {
         match event {
             InputEvent::Submit(_) => self.rename_profile(window, cx),
-            InputEvent::Cancel => self.close_sheets(window, cx),
+            InputEvent::Cancel => self.dismiss_top(window, cx),
             _ => {}
         }
     }
@@ -1169,6 +1189,9 @@ impl SettingsWindowView {
                 window.focus(&self.focus, cx);
             }
             InputEvent::Cancel => {
+                if self.dismiss_overlays_if_open(window, cx) {
+                    return;
+                }
                 self.new_tab_saved = None;
                 self.sync_new_tab_url(cx);
                 window.focus(&self.focus, cx);
@@ -1226,11 +1249,7 @@ impl SettingsWindowView {
     ) {
         match event {
             InputEvent::Submit(_) => self.save_clean_up(window, cx),
-            InputEvent::Cancel => {
-                self.clean_up_sheet = None;
-                window.focus(&self.focus, cx);
-                cx.notify();
-            }
+            InputEvent::Cancel => self.dismiss_top(window, cx),
             InputEvent::Changed { .. } => {
                 if let Some((_, invalid)) = self.clean_up_sheet.as_mut() {
                     *invalid = false;
@@ -1290,6 +1309,9 @@ impl SettingsWindowView {
                 window.focus(&self.focus, cx);
             }
             InputEvent::Cancel => {
+                if self.dismiss_overlays_if_open(window, cx) {
+                    return;
+                }
                 self.profile_name_for = None;
                 self.sync_profile_name(cx);
                 window.focus(&self.focus, cx);
@@ -1366,6 +1388,9 @@ impl SettingsWindowView {
                 cx.notify();
             }
             InputEvent::Cancel => {
+                if self.dismiss_overlays_if_open(window, cx) {
+                    return;
+                }
                 input.update(cx, |input, cx| input.set_text("", false, cx));
                 self.shortcut_query.clear();
                 self.keyword_settle = None;
@@ -1389,6 +1414,7 @@ impl SettingsWindowView {
                 }
                 cx.notify();
             }
+            Msg::OpenSettingsUrl { url, profile } => self.open_url(url, profile, cx),
             Msg::Recording(id) => self.record(id, window, cx),
             Msg::Command(id) => self.run_command(&id, window, cx),
             Msg::People(msg) => self
@@ -1555,7 +1581,7 @@ impl SettingsWindowView {
             other if other.starts_with("settings:syncAllTabs:") => {
                 self.host.set_open_tabs_synced(other.ends_with(":true"));
             }
-            "std:closeWindow:" | "closeTab" => {
+            "std:closeWindow:" | "closeWindow" | "closeTab" => {
                 if !self.query.trim().is_empty() {
                     ardia_telemetry::counts::count("settings_searches_closed");
                 }
@@ -1575,10 +1601,7 @@ impl SettingsWindowView {
             other if other.starts_with("settings:hoverShortcut:") => {
                 let rest = &other["settings:hoverShortcut:".len()..];
                 let next = match rest.split_once(':') {
-                    Some(("in", id)) => ardia_state::commands::COMMANDS
-                        .iter()
-                        .map(|spec| spec.command.id())
-                        .find(|known| *known == id),
+                    Some(("in", id)) => listed_shortcut(id).map(|(id, _)| id),
                     Some(("out", id)) if self.hovered_shortcut == Some(id) => None,
                     _ => self.hovered_shortcut,
                 };
@@ -1699,15 +1722,12 @@ impl SettingsWindowView {
                 if self.hide_tabs_keys_here(id).flatten().is_some() {
                     ardia_telemetry::counts::count("auto_hide_tabs_keys_cleared");
                 }
-                if let Some(spec) = ardia_state::commands::COMMANDS
-                    .iter()
-                    .find(|spec| spec.command.id() == id)
-                {
+                if let Some((id, has_default)) = listed_shortcut(id) {
                     let id = id.to_owned();
-                    self.host.dispatch(if spec.keys.is_empty() {
-                        Action::ResetShortcut { id }
-                    } else {
+                    self.host.dispatch(if has_default {
                         Action::SetShortcut { id, shortcut: None }
+                    } else {
+                        Action::ResetShortcut { id }
                     });
                 }
             }
@@ -1783,6 +1803,10 @@ impl SettingsWindowView {
                     cx.notify();
                 }
             }
+            other if other.starts_with(panes::OPEN_URL_COMMAND) => {
+                let url = other[panes::OPEN_URL_COMMAND.len()..].to_owned();
+                self.open_url(url, None, cx);
+            }
             other if other.starts_with(subpages::COMMAND) => {
                 subpages::run(self, other, window, cx);
             }
@@ -1849,6 +1873,57 @@ impl SettingsWindowView {
         }
     }
 
+    fn open_url(
+        &self,
+        url: String,
+        profile: Option<ardia_state::ProfileId>,
+        cx: &mut Context<Self>,
+    ) {
+        let state = self.host.store().snapshot();
+        if let Some(target) = &profile
+            && state.profile(target.as_str()).is_none()
+        {
+            return;
+        }
+        let main = match &profile {
+            Some(target) => state
+                .main_window_for(Some(target))
+                .filter(|id| {
+                    state
+                        .window(id.as_str())
+                        .is_some_and(|w| &w.profile_id == target)
+                })
+                .cloned(),
+            None => state.main_window_for(None).cloned(),
+        };
+        match main {
+            Some(main) => {
+                self.host.dispatch(Action::NewTab {
+                    window: main.clone(),
+                    tab: ardia_state::actions::NewTab {
+                        url: Some(url),
+                        profile,
+                        ..ardia_state::actions::NewTab::default()
+                    },
+                });
+                self.host.dispatch(Action::FocusWindow {
+                    window: main.clone(),
+                });
+                if let Some(handle) = crate::window::WindowRegistry::get(&main, cx) {
+                    let _ = handle.update(cx, |_, window, _| window.activate_window());
+                }
+            }
+            None => {
+                self.host.dispatch(Action::OpenWindow {
+                    kind: ardia_state::windows::WindowKind::Main,
+                    profile,
+                    url: Some(url),
+                    frame: None,
+                });
+            }
+        }
+    }
+
     fn on_run_command(&mut self, action: &RunCommand, window: &mut Window, cx: &mut Context<Self>) {
         self.run_command(&action.id, window, cx);
     }
@@ -1863,18 +1938,37 @@ impl SettingsWindowView {
     }
 
     fn on_dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sync.sheet.is_some() && self.menu.is_none() {
+        self.dismiss_top(window, cx);
+    }
+
+    pub(crate) fn dismiss_overlays_if_open(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.recording.is_some() || self.menu.is_some() || self.scale_menu {
+            self.handle(Msg::CloseOverlays, window, cx);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn dismiss_top(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sync.sheet.is_some() && self.menu.is_none() && !self.scale_menu {
             sync_sheets::close(self, window, cx);
-        } else if self.automations.has_sheet() && self.menu.is_none() {
+        } else if self.automations.has_sheet() && self.menu.is_none() && !self.scale_menu {
             automations::close_sheet(self, cx);
-        } else if self.clean_up_sheet.is_some()
+        } else if (self.clean_up_sheet.is_some()
             || self.site_sheet.is_some()
-            || self.rename_sheet.is_some()
+            || self.rename_sheet.is_some())
+            && self.menu.is_none()
+            && !self.scale_menu
         {
             self.close_sheets(window, cx);
-        } else if self.sub.sheet_open() && self.menu.is_none() {
+        } else if self.sub.sheet_open() && self.menu.is_none() && !self.scale_menu {
             subpages::close_sheet(self, window, cx);
-        } else if self.recording.is_some() || self.menu.is_some() {
+        } else if self.recording.is_some() || self.menu.is_some() || self.scale_menu {
             self.handle(Msg::CloseOverlays, window, cx);
         } else if !self.query.is_empty() {
             self.search

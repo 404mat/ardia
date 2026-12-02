@@ -769,7 +769,7 @@ pub trait UiHost: Send + Sync + 'static {
 
     fn remember_tab_picture(&self, _tab_id: &TabId) {}
 
-    fn switcher_keys_held(&self) -> bool {
+    fn switcher_keys_held(&self, _binding: ardia_state::shortcuts::Modifiers) -> bool {
         true
     }
 
@@ -1412,6 +1412,7 @@ pub enum PageCommand {
     Print,
     PrintWithSystemDialog,
     SavePage,
+    ViewSource,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
