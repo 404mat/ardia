@@ -12,6 +12,7 @@ import android.media.AudioManager
 import android.media.AudioPlaybackConfiguration
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
 import android.webkit.WebStorage
@@ -42,7 +43,7 @@ class DevelopmentWebViewEngine(
     internal val mainHandler = Handler(Looper.getMainLooper())
     internal val scripts = PageScriptSources(appContext.assets)
     private val mediaKeeper = PageMediaKeeper()
-    private val roster = LivePageRoster<WebViewPage>(liveLimit) { mediaKeeper.kept(android.os.SystemClock.uptimeMillis()) }
+    private val roster = LivePageRoster<WebViewPage>(liveLimit) { mediaKeeper.kept(SystemClock.uptimeMillis()) }
     var onPageMedia: ((Map<String, Any?>) -> Unit)? = null
     private val contextWrappers = WeakHashMap<MutableContextWrapper, Unit>()
     private var hostActivity: Context? = null
@@ -138,13 +139,20 @@ class DevelopmentWebViewEngine(
     private val shownPage = ShownPage()
     private val audio: AudioManager? = appContext.getSystemService(AudioManager::class.java)
     private val soundIsPlaying: Boolean get() = audio?.activePlaybackConfigurations?.isNotEmpty() == true
+    private val sound = PageSoundWatch(mainHandler, { roster.allPages }, { soundIsPlaying }, { PageMediaSessionHub.serviceState().foreground }) {
+        mediaAway.soundChanged()
+        webViewLifecycle.holdsChanged()
+    }
+
+    var onSoundKeptPlaying by sound::onKeptPlaying
+
     private val webViewLifecycle = WebViewLifecyclePause(
         live = { roster.allPages.mapNotNull { it.webViewOrNull } },
         pauseView = WebView::onPause,
         resumeView = WebView::onResume,
         pauseTimers = WebView::pauseTimers,
         resumeTimers = WebView::resumeTimers,
-        timersHeld = { WebViewTimerHolds.held || soundIsPlaying },
+        timersHeld = { WebViewTimerHolds.held || soundIsPlaying || sound.state == SoundHold.State.Lingering },
         keepsRunning = { (it as? PageMediaWebView)?.holdsWindowVisible == true },
     )
 
@@ -164,13 +172,25 @@ class DevelopmentWebViewEngine(
 
     fun hostStarted() {
         webViewLifecycle.enterFront()
+        sound.cameBack()
         mediaAway.cameBack()
+        sound.soundChanged()
     }
 
     fun hostStopped() {
         mediaAway.left()
-        holdPlayingVideo(android.os.SystemClock.uptimeMillis())
+        holdPlayingVideo(SystemClock.uptimeMillis())
         webViewLifecycle.leaveFront()
+        sound.left()
+    }
+
+    internal fun soundChanged() = sound.soundChanged()
+
+    private fun sessionCommand(pageId: String, command: String, seconds: Double?): Boolean {
+        if (command != "pause") return mediaCommand(pageId, command, seconds)
+        sound.pause()
+        mediaCommand(pageId, command, seconds)
+        return true
     }
 
     private fun recoverIfWaiting(id: String) {
@@ -181,7 +201,7 @@ class DevelopmentWebViewEngine(
         WebViewTimerHolds.changed = { mainHandler.post { webViewLifecycle.holdsChanged() } }
         audio?.registerAudioPlaybackCallback(object : AudioManager.AudioPlaybackCallback() {
             override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
-                webViewLifecycle.holdsChanged()
+                soundChanged()
             }
         }, mainHandler)
         Executors.newSingleThreadExecutor().also { executor ->
@@ -235,7 +255,7 @@ class DevelopmentWebViewEngine(
     private val mediaSettler: PageMediaSettler = PageMediaSettler(
         keeper = mediaKeeper,
         roster = roster,
-        clock = android.os.SystemClock::uptimeMillis,
+        clock = SystemClock::uptimeMillis,
         scheduleAt = { at ->
             mainHandler.removeCallbacks(mediaSettle)
             if (at != null) mainHandler.postAtTime(mediaSettle, at)
@@ -248,7 +268,7 @@ class DevelopmentWebViewEngine(
     )
 
     internal fun mediaHeard(pageId: String, heard: PageMediaIntake.Heard<*>) {
-        if (mediaKeeper.take(pageId, heard, android.os.SystemClock.uptimeMillis())) mediaSettleSoon()
+        if (mediaKeeper.take(pageId, heard, SystemClock.uptimeMillis())) mediaSettleSoon()
     }
 
     internal fun mediaEvent(payload: Map<String, Any?>) {
@@ -265,7 +285,8 @@ class DevelopmentWebViewEngine(
     private val mediaAway: PageMediaBackground = PageMediaBackground(
         settings = { mediaSettings.current },
         targets = { roster.allPages.map { it.media } },
-        clock = android.os.SystemClock::uptimeMillis,
+        clock = SystemClock::uptimeMillis,
+        wallClock = { System.currentTimeMillis().toDouble() },
         scheduleAt = { at ->
             mainHandler.removeCallbacks(mediaAwayCheck)
             if (at != null) mainHandler.postAtTime(mediaAwayCheck, at)
@@ -275,12 +296,11 @@ class DevelopmentWebViewEngine(
         session = { item, skip ->
             PageMediaSessionHub.host = { id -> roster.page(id)?.state?.value?.url?.let(BrowserUrl::host) ?: "" }
             PageMediaSessionHub.pageTitle = { id -> roster.page(id)?.state?.value?.title ?: "" }
-            PageMediaSessionHub.command = ::mediaCommand
+            PageMediaSessionHub.command = ::sessionCommand
             PageMediaSessionHub.publish(item, skip)
         },
-        playingPages = { now -> mediaKeeper.playingPages(now) },
-        lapsesAt = { id -> mediaKeeper.lapsesAt(id) },
-        outcome = { onPageMedia?.invoke(it) },
+        sound = { sound.state },
+        soundingPages = { sound.soundingPages() },
     )
 
     init {
@@ -290,7 +310,7 @@ class DevelopmentWebViewEngine(
     fun setMediaSettings(next: PageMediaSettings) {
         val keepsPlayingChanged = mediaSettings.apply(next)
         mediaAway.settingsChanged(keepsPlayingChanged)
-        holdPlayingVideo(android.os.SystemClock.uptimeMillis())
+        holdPlayingVideo(SystemClock.uptimeMillis())
     }
 
     private fun holdPlayingVideo(now: Long) {
@@ -314,7 +334,7 @@ class DevelopmentWebViewEngine(
 
     fun mediaCommand(pageId: String, command: String, seconds: Double?): Boolean {
         val page = roster.page(pageId) ?: return false
-        val now = android.os.SystemClock.uptimeMillis()
+        val now = SystemClock.uptimeMillis()
         if (command == "play") {
             mediaKeeper.playAsked(pageId, now)
             settleParking(page, now)

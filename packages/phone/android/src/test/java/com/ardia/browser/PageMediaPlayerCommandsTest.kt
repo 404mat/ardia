@@ -27,7 +27,7 @@ class PageMediaPlayerCommandsTest {
     }
 
     @Test
-    fun aWatcherTheReleasedPlayerRemovesLeavesTheHubAsItWasAfterManyServiceLives() {
+    fun theHubDropsAWatcherOnceItIsUnwatchedSoOnlyTheDeviceLogShowsMedia3CallsRelease() {
         val before = PageMediaSessionHub.watching
         repeat(50) {
             val watcher: () -> Unit = { }

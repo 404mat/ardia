@@ -15,26 +15,28 @@ enum class PageMediaServiceOrder { Start, Promote, Stop }
 
 data class PageMediaServiceState(val exists: Boolean, val foreground: Boolean)
 
-class PageMediaBackground(
+data class PageMediaSoundingPage(val pageId: String, val isPrivate: Boolean)
+
+internal class PageMediaBackground(
     private val settings: () -> PageMediaSettings,
     private val targets: () -> List<PageMediaAwayTarget>,
     private val clock: () -> Long,
+    private val wallClock: () -> Double,
     private val scheduleAt: (Long?) -> Unit,
     private val service: (PageMediaServiceOrder) -> Unit,
     private val serviceState: () -> PageMediaServiceState,
     private val session: (item: PageMediaSessionItem?, skipSeconds: Int) -> Unit,
-    private val playingPages: (now: Long) -> Set<String>,
-    private val lapsesAt: (pageId: String) -> Long?,
-    private val outcome: (Map<String, Any?>) -> Unit,
+    private val sound: () -> SoundHold.State,
+    private val soundingPages: () -> List<PageMediaSoundingPage>,
 ) {
     private val nowPlaying = PageMediaNowPlaying()
     private var inFront = true
     private var departure = 0
-    private var keptCheckAt: Long? = null
-    private var idleSince: Long? = null
     private val askedAt = HashMap<PageMediaServiceOrder, Long>()
 
     val departures: Int get() = departure
+
+    val isInFront: Boolean get() = inFront
 
     fun took(payload: Map<String, Any?>) {
         nowPlaying.take(payload)
@@ -50,20 +52,22 @@ class PageMediaBackground(
         settle()
     }
 
+    fun soundChanged() {
+        settle()
+    }
+
     fun left() {
         if (!inFront) return
         inFront = false
         departure = if (departure >= Int.MAX_VALUE - 1) 1 else departure + 1
         val keeps = settings().keepsPlaying
         for (target in targets()) target.leave(departure, keeps)
-        keptCheckAt = if (keeps && playingPages(clock()).isNotEmpty()) clock() + KEPT_PLAYING_CHECK_MS else null
         settle()
     }
 
     fun cameBack() {
         if (inFront) return
         inFront = true
-        keptCheckAt = null
         for (target in targets()) target.returned()
         settle()
     }
@@ -72,55 +76,43 @@ class PageMediaBackground(
         if (keepsPlayingChanged) {
             val keeps = settings().keepsPlaying
             for (target in targets()) target.settingChanged(keeps)
-            if (!keeps) keptCheckAt = null
         }
         settle()
     }
 
     fun fire() {
-        val now = clock()
-        keptCheckAt?.let { at ->
-            if (now >= at) {
-                keptCheckAt = null
-                val playing = playingPages(now)
-                if (!inFront && settings().keepsPlaying && playing.isNotEmpty()) {
-                    val private = targets().any { it.pageId in playing && it.isPrivate }
-                    outcome(mapOf("name" to PageMediaPublisher.WEB_VIDEO_EVENT, "outcome" to PageMediaAway.Outcome.PlayingInBackground.wire, "isPrivate" to private))
-                }
-            }
-        }
         settle()
     }
 
-    private fun valid(item: PageMediaSessionItem, now: Long): Boolean = !item.playing || (lapsesAt(item.pageId)?.let { now < it } ?: false)
+    private fun shown(sound: SoundHold.State): PageMediaSessionItem? {
+        val sounding = soundingPages()
+        val heard = sounding.map { it.pageId }.toSet()
+        return when (sound) {
+            SoundHold.State.Heard -> nowPlaying.front { it.playing && it.pageId in heard } ?: sounding.firstOrNull()?.let(::plain)
+            SoundHold.State.Lingering -> nowPlaying.front { (it.playing && it.pageId in heard) || resumable(it) }
+            SoundHold.State.Down -> null
+        }
+    }
+
+    private fun resumable(item: PageMediaSessionItem): Boolean =
+        !item.playing && !item.ended && wallClock() - item.sampledAtWallMs in 0.0..SoundHold.GRACE_MILLIS.toDouble()
+
+    private fun plain(page: PageMediaSoundingPage): PageMediaSessionItem =
+        PageMediaSessionItem(page.pageId, page.isPrivate, true, false, "", "", null, null, 0, 0f, wallClock(), wallClock(), false, false)
 
     private fun settle() {
         val now = clock()
         val keeps = settings().keepsPlaying
-        val front = nowPlaying.front { valid(it, now) }
+        val sound = sound()
         val state = serviceState()
         var wakeAt: Long? = null
         when {
-            !keeps -> {
-                idleSince = null
-                if (state.exists) ask(PageMediaServiceOrder.Stop, now)
-            }
-            front != null -> {
-                idleSince = null
-                if (inFront && front.playing) {
-                    if (!state.exists) wakeAt = ask(PageMediaServiceOrder.Start, now)
-                    else if (!state.foreground) wakeAt = ask(PageMediaServiceOrder.Promote, now)
-                }
-            }
-            state.exists -> {
-                val due = (idleSince ?: now.also { idleSince = it }) + STOP_AFTER_MS
-                if (now >= due) ask(PageMediaServiceOrder.Stop, now) else wakeAt = due
-            }
-            else -> idleSince = null
+            !keeps || sound == SoundHold.State.Down -> if (state.exists) ask(PageMediaServiceOrder.Stop, now)
+            sound == SoundHold.State.Heard && inFront ->
+                wakeAt = if (!state.exists) ask(PageMediaServiceOrder.Start, now) else if (!state.foreground) ask(PageMediaServiceOrder.Promote, now) else null
         }
-        session(if (keeps) front else null, settings().skipSeconds)
-        val lapse = nowPlaying.playingPages().mapNotNull(lapsesAt).filter { it > now }.minOrNull()
-        scheduleAt(listOfNotNull(keptCheckAt, wakeAt, lapse).minOrNull())
+        session(if (keeps) shown(sound) else null, settings().skipSeconds)
+        scheduleAt(wakeAt)
     }
 
     private fun ask(order: PageMediaServiceOrder, now: Long): Long? {
@@ -132,8 +124,6 @@ class PageMediaBackground(
     }
 
     companion object {
-        const val KEPT_PLAYING_CHECK_MS = 5_000L
-        const val STOP_AFTER_MS = 10_000L
         const val ORDER_SPACING_MS = 2_000L
     }
 }

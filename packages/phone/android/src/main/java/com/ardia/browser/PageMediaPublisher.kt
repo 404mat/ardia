@@ -137,6 +137,7 @@ class PageMediaPublisher<R : Any>(
                 "startedAt" to frame.startedWallMs,
                 "canPrevious" to report.canPrevious,
                 "canNext" to report.canNext,
+                "ended" to report.ended,
                 "canPictureInPicture" to false,
                 "inPictureInPicture" to false,
             )

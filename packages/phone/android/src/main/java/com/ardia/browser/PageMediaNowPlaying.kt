@@ -15,6 +15,7 @@ data class PageMediaSessionItem(
     val startedAtWallMs: Double,
     val canPrevious: Boolean,
     val canNext: Boolean,
+    val ended: Boolean = false,
 )
 
 class PageMediaNowPlaying {
@@ -38,7 +39,6 @@ class PageMediaNowPlaying {
     fun front(valid: (PageMediaSessionItem) -> Boolean = { true }): PageMediaSessionItem? =
         latest.values.filter(valid).maxWithOrNull(compareBy<PageMediaSessionItem> { it.playing }.thenBy { it.startedAtWallMs })
 
-    fun playingPages(): List<String> = latest.values.filter { it.playing }.map { it.pageId }
 
     private fun item(pageId: String, payload: Map<String, Any?>): PageMediaSessionItem? {
         val state = payload["state"]
@@ -59,6 +59,7 @@ class PageMediaNowPlaying {
             startedAtWallMs = (payload["startedAt"] as? Number)?.toDouble() ?: 0.0,
             canPrevious = payload["canPrevious"] == true,
             canNext = payload["canNext"] == true,
+            ended = payload["ended"] == true,
         )
     }
 }

@@ -38,10 +38,6 @@ class PageMediaKeeper {
         return true
     }
 
-    fun lapsesAt(id: String): Long? = claims[id]?.takeIf { it.claim.playing }?.let { it.at + CLAIM_LIFETIME_MS }
-
-    fun playingPages(now: Long): Set<String> = claims.entries.filter { fresh(it.value, now) }.map { it.key }.toSet()
-
     private fun holdAfterPause(claim: Claim): Long = if (claim.ended) LINGER_MS else PAUSED_FOR_MS
 
     private fun heldPaused(now: Long): Pair<String, Long>? = claims.entries

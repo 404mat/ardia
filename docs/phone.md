@@ -4922,35 +4922,52 @@ titles and phrases that post links instead.
       `depart` it sent (by answer id, frame and token), a `left` that echoes the departure number its `leave` carried
       from the frame it was sent to, and an `undone` for the generation it asked that frame to undo; each once per
       departure.
-    - **The service.** A media3 `MediaSessionService` (`PageMediaSessionService`, `androidx.media3:media3-session`
-      1.9.1) with a `SimpleBasePlayer` over the page that plays (`PageMediaPlayer`, `PageMediaNowPlaying`, the mini
-      player's front rule) keeps Ardia a foreground service while media plays, so Android doesn't freeze it (10
-      minutes, three apps in front and the screen locked: never frozen). It runs only with Keep playing on, starts
-      only while Ardia is in front and something plays (never from the background), and stops 10 s after nothing is
-      left to show, at once when the setting goes off (`PageMediaBackground`). The rule keeps no belief about the
-      service: it reads two facts the service owns, whether an instance exists (set in `onCreate`, cleared in
-      `onDestroy`) and whether it is in the foreground (media3's `isPlaybackOngoing()`, read on the main thread), and is
-      woken on creation, destruction, a refused foreground and every notification update. From those it asks for one
-      of three things: start, when Keep playing is on, no instance exists, Ardia is in front and something plays;
-      promote, when an instance exists but isn't in the foreground (a promotion Android refused while Ardia was away
-      leaves media3's instance alive), which calls media3's `triggerNotificationUpdate()` so that instance runs
-      `startForeground` again; and stop, whenever an instance exists and nothing is wanted, whatever was asked before.
-      A start or promotion that doesn't take is asked again only on a later settle while Ardia is in front, and no
-      sooner than 2 s after the last (`ORDER_SPACING_MS`). A service swiped from Recents (media3 pauses the page and
-      stops) is started again the next time Ardia is in front with something playing. A playing item lasts
-      as long as its page's claim (60 s from its last report), so a page that falls silent lets the service go. The
-      controls show a page that is playing whenever one is, the newest started first, and run at the page's rate.
-      The service is not exported and answers only Ardia and the system's trusted controllers (`onGetSession` and
-      `onConnect` take Ardia's own uid or what media3 marks trusted: the system, SystemUI, apps holding
-      `MEDIA_CONTENT_CONTROL` and enabled notification listeners), and the media id it hands them is an opaque
-      counter, never the page id. Media buttons run through media3's own notification controller, which calls no
-      `onConnect` for the sender, so a caller that already holds the platform session token isn't filtered; no new way
-      for an ordinary app to get that token was found. Its notification, the lock screen and
-      Bluetooth show the page's title and host and play, pause and skip by the Skip length; an Incognito tab shows
-      "Playing in Incognito", with no site, title or artwork, and its controls still work. A media notification needs
-      no notification permission, so there is no prompt. Chromium in the WebView already takes audio focus and pauses
-      on losing it (Chrome playing took the focus and the page paused), so Ardia adds no focus code; a memory warning
-      keeps the newest playing page (`RUNNING_LOW` to `COMPLETE`: still playing).
+    - **The service** (one design with #5889, which fixed #5727). Two inputs with separate jobs:
+      - **What sounds.** #5889's per-frame sound report (`PageSound`, its own document-start script): a frame is
+        sounding while one of its players is unpaused, not ended, without an error, unmuted and above zero volume,
+        including players outside the document and in attached shadow trees. A sounding frame repeats `sound:1` every
+        5 s, says `sound:0` on pagehide, and is forgotten after 90 s of real time without one; at most 64 frames a
+        page, reset on navigation and teardown, and messages that aren't strings are never read. `SoundHold` turns
+        that into the one fact the service, the timers and the count read: Heard while a page reports sound and
+        Android's `activePlaybackConfigurations` lists a player, then Lingering for a 30 s grace that nothing a page
+        sends can stretch, then Down. So a page's claim alone (a silent video-only stream, a stalled player, a page
+        posting `sound:1` over nothing) starts nothing.
+      - **What the controls show.** The page media records (`PageMediaNowPlaying`, the mini player's own) give the
+        title, artwork, position, rate and track buttons. While Heard the controls show a playing record whose page
+        sounds, and when none has one (a detached `new Audio()`, a frame the media script doesn't pick) the sounding
+        page by its tab title and host, playing, so media3 keeps the foreground. During the grace they show Play only
+        for a record paused within those 30 s and never for an ended track; afterwards nothing.
+      - **The service itself.** A media3 `MediaSessionService` (`PageMediaSessionService`, `androidx.media3:media3-session`
+        1.9.1) with a `SimpleBasePlayer` (`PageMediaPlayer`) is the only foreground service (#5889's
+        `PageSoundService` is gone). It runs only with Keep playing on, starts only while Ardia is in front and the
+        hold is Heard (never from the background), and stops when the hold is Down or the setting goes off
+        (`PageMediaBackground`). The rule keeps no belief about the service: it reads two facts the service owns,
+        whether an instance exists (set in `onCreate`, cleared in `onDestroy`) and whether it is in the foreground
+        (media3's `isPlaybackOngoing()`), and is woken on creation, destruction, a refused foreground and every
+        notification update. From those it asks to start, to promote an existing instance Android left in the
+        background (media3's `triggerNotificationUpdate()`, which runs `startForeground` again), or to stop whenever
+        an instance exists and nothing is wanted; a start or promotion is checked again 2 s later while Ardia is in
+        front. The service is started with `startService` from the front, so it has no promotion deadline, and media3
+        calls `startForegroundService` and `startForeground` together. A service swiped from Recents (media3 pauses
+        and stops) is started again the next time Ardia is in front with sound. The player offers `COMMAND_RELEASE`
+        in every state, since media3's `release()` does nothing without it; the service logs the hub's watcher count
+        on each start.
+      - **Controls.** Pause pauses every audible player in every reporting frame (`sound:pause`) and the shown page's
+        own record; Play, skip and the track buttons go to the shown page's record. The service is not exported and
+        answers only Ardia and the system's trusted controllers (`onGetSession` and `onConnect` take Ardia's own uid
+        or what media3 marks trusted: the system, SystemUI, apps holding `MEDIA_CONTENT_CONTROL` and enabled
+        notification listeners), and the media id it hands them is an opaque counter, never the page id. Media
+        buttons run through media3's own notification controller, which calls no `onConnect` for the sender, so a
+        caller that already holds the platform session token isn't filtered; no new way for an ordinary app to get
+        that token was found. Its notification, the lock screen and Bluetooth show the page's title and host and
+        play, pause and skip by the Skip length; an Incognito tab shows "Playing in Incognito", with no site, title
+        or artwork. A media notification needs no notification permission. Chromium in the WebView already takes
+        audio focus and pauses on losing it, so Ardia adds no focus code.
+      - **Timers.** One rule, `WebViewLifecyclePause`: page timers keep running while Android lists a player, through
+        the 30 s grace, while a held video's view is live, and while anything else holds them.
+      - **Count.** `media_kept_playing_background` once, 5 s after leaving, only when the service is in the
+        foreground and the hold is Heard, and never while any private tab is live (the device's player list can't
+        say whose a player is), with the consent window read when it happens (`PendingCounts.counter`).
     - **Not built:** playback resumption after Ardia's process dies (no media button receiver and no
       `onPlaybackResumption`), so a Bluetooth play after that does nothing.
     - **Not shown on the emulator:** OEM battery managers, streaming during deep Doze, unplugging headphones,
