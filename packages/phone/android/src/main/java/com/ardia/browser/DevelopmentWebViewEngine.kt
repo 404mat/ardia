@@ -145,6 +145,7 @@ class DevelopmentWebViewEngine(
         pauseTimers = WebView::pauseTimers,
         resumeTimers = WebView::resumeTimers,
         timersHeld = { WebViewTimerHolds.held || soundIsPlaying },
+        keepsRunning = { (it as? PageMediaWebView)?.holdsWindowVisible == true },
     )
 
     fun isShown(id: String): Boolean = shownPage.isShown(id)
@@ -163,9 +164,12 @@ class DevelopmentWebViewEngine(
 
     fun hostStarted() {
         webViewLifecycle.enterFront()
+        mediaAway.cameBack()
     }
 
     fun hostStopped() {
+        mediaAway.left()
+        holdPlayingVideo(android.os.SystemClock.uptimeMillis())
         webViewLifecycle.leaveFront()
     }
 
@@ -236,7 +240,10 @@ class DevelopmentWebViewEngine(
             mainHandler.removeCallbacks(mediaSettle)
             if (at != null) mainHandler.postAtTime(mediaSettle, at)
         },
-        parkAll = { now -> for (page in roster.allPages) settleParking(page, now) },
+        parkAll = { now ->
+            for (page in roster.allPages) settleParking(page, now)
+            holdPlayingVideo(now)
+        },
         refresh = { id -> roster.page(id)?.media?.refresh() },
     )
 
@@ -246,6 +253,43 @@ class DevelopmentWebViewEngine(
 
     internal fun mediaEvent(payload: Map<String, Any?>) {
         onPageMedia?.invoke(payload)
+        mediaAway.took(payload)
+    }
+
+    private val mediaSettings = PageMediaSettingsStore(appContext)
+
+    internal fun mediaKeepsPlaying(): Boolean = mediaSettings.current.keepsPlaying
+
+    private val mediaAwayCheck: Runnable = Runnable { mediaAway.fire() }
+
+    private val mediaAway: PageMediaBackground = PageMediaBackground(
+        settings = { mediaSettings.current },
+        targets = { roster.allPages.map { it.media } },
+        clock = android.os.SystemClock::uptimeMillis,
+        scheduleAt = { at ->
+            mainHandler.removeCallbacks(mediaAwayCheck)
+            if (at != null) mainHandler.postAtTime(mediaAwayCheck, at)
+        },
+        service = { run -> PageMediaServiceControl.run(appContext, run) },
+        session = { item, skip ->
+            PageMediaSessionHub.host = { id -> roster.page(id)?.state?.value?.url?.let(BrowserUrl::host) ?: "" }
+            PageMediaSessionHub.command = ::mediaCommand
+            PageMediaSessionHub.publish(item, skip)
+        },
+        playingNow = { now -> mediaKeeper.kept(now).firm.isNotEmpty() },
+        outcome = { onPageMedia?.invoke(it) },
+    )
+
+    fun setMediaSettings(next: PageMediaSettings) {
+        val keepsPlayingChanged = mediaSettings.apply(next)
+        mediaAway.settingsChanged(keepsPlayingChanged)
+        holdPlayingVideo(android.os.SystemClock.uptimeMillis())
+    }
+
+    private fun holdPlayingVideo(now: Long) {
+        val held = mediaKeeper.visibleHold(now, mediaSettings.current.keepsPlaying)
+        for (page in roster.allPages) (page.webViewOrNull as? PageMediaWebView)?.holdsWindowVisible = page.id == held
+        webViewLifecycle.keepsRunningChanged()
     }
 
     internal fun mediaSettleSoon() {
@@ -276,6 +320,7 @@ class DevelopmentWebViewEngine(
 
     override fun close(id: String) {
         mediaKeeper.forget(id)
+        mediaAway.forgot(id)
         val page = roster.remove(id) ?: return
         page.release()
         if (page.isPrivate && roster.allPages.none { it.isPrivate }) endPrivateBrowsing()
@@ -359,7 +404,7 @@ class DevelopmentWebViewEngine(
         prepareProfiles()
         val wrapper = MutableContextWrapper(pageNightBinding.forNewPage())
         contextWrappers[wrapper] = Unit
-        val webView = WebView(wrapper)
+        val webView = PageMediaWebView(wrapper)
         if (isPrivate) WebViewCompat.setProfile(webView, privateProfile())
         val passkeys = PagePasskeys.allowForAnySite(webView.settings, passkeysSupported ?: passkeysFeature)
         if (passkeys != passkeysNoted) {

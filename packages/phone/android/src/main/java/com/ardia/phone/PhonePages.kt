@@ -221,6 +221,11 @@ object PhonePages {
 
     fun mediaCommand(pageId: String, command: String, seconds: Double?): Boolean = shared?.mediaCommand(pageId, command, seconds) ?: false
 
+    fun setMediaSettings(context: android.content.Context, settings: Map<String, Any?>) {
+        val next = com.ardia.browser.PageMediaSettings.of(settings["keepsPlaying"], settings["skipSeconds"], settings["automaticPictureInPicture"])
+        shared?.setMediaSettings(next) ?: com.ardia.browser.PageMediaSettingsStore(context).apply(next)
+    }
+
     fun parksMedia(view: android.view.View): Boolean = shared?.parksMedia(view) == true
 
     fun setShownPage(pageId: String?) {

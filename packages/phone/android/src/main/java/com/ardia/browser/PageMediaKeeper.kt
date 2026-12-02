@@ -13,12 +13,14 @@ class PageMediaKeeper {
 
     private val claims = HashMap<String, Heard>()
     private val playAsked = HashMap<String, Long>()
+    private val lingering = HashMap<String, Long>()
 
     fun claim(id: String, claim: Claim?, now: Long) {
         if (claim == null) {
-            claims.remove(id)
+            if (claims.remove(id)?.claim?.hasVideo == true) lingering[id] = now + LINGER_MS
             return
         }
+        lingering.remove(id)
         claims[id] = Heard(claim, now, now)
         if (claim.playing) playAsked.remove(id)
     }
@@ -39,6 +41,17 @@ class PageMediaKeeper {
     fun forget(id: String) {
         claims.remove(id)
         playAsked.remove(id)
+        lingering.remove(id)
+    }
+
+    fun visibleHold(now: Long, keepsPlaying: Boolean): String? {
+        lingering.entries.removeAll { it.value <= now }
+        if (!keepsPlaying) return null
+        val video = claims.entries.filter { it.value.claim.hasVideo }
+        video.filter { fresh(it.value, now) }.maxByOrNull { it.value.claim.startedAt }?.let { return it.key }
+        video.filter { !it.value.claim.playing && now - (it.value.claim.pausedAt ?: now) < PAUSED_FOR_MS }
+            .maxByOrNull { it.value.claim.pausedAt ?: 0L }?.let { return it.key }
+        return lingering.maxByOrNull { it.value }?.key
     }
 
     private fun fresh(heard: Heard, now: Long): Boolean = heard.claim.playing && now - heard.at < CLAIM_LIFETIME_MS
@@ -90,6 +103,10 @@ class PageMediaKeeper {
             if (id in kept.whileMemoryAllows && pausedAt != null) times += pausedAt + PAUSED_FOR_MS
         }
         for (until in playAsked.values) if (until > now) times += until
+        claims.values.filter { it.claim.hasVideo && !it.claim.playing }.mapNotNull { it.claim.pausedAt }.maxOrNull()?.let { pausedAt ->
+            if (pausedAt + PAUSED_FOR_MS > now) times += pausedAt + PAUSED_FOR_MS
+        }
+        for (until in lingering.values) if (until > now) times += until
         return times.minOrNull()
     }
 
@@ -100,5 +117,6 @@ class PageMediaKeeper {
         const val CLAIM_LIFETIME_MS = 60_000L
         const val REFRESH_MS = 20_000L
         const val PLAY_CONFIRM_MS = 3_000L
+        const val LINGER_MS = 1_000L
     }
 }

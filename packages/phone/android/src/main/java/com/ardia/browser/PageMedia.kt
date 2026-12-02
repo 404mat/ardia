@@ -5,12 +5,13 @@ import android.os.SystemClock
 import androidx.webkit.JavaScriptReplyProxy
 
 internal class PageMedia(
-    pageId: String,
-    isPrivate: Boolean,
+    override val pageId: String,
+    override val isPrivate: Boolean,
     private val handler: Handler,
     heardBy: (pageId: String, heard: PageMediaIntake.Heard<*>) -> Unit,
     emit: (Map<String, Any?>) -> Unit,
-) {
+    keepsPlaying: () -> Boolean,
+) : PageMediaAwayTarget {
     private val runs: Map<PageMediaPublisher.Timer, Runnable> = PageMediaPublisher.Timer.values().associateWith { timer -> Runnable { publisher.fire(timer) } }
 
     private val publisher: PageMediaPublisher<JavaScriptReplyProxy> = PageMediaPublisher(
@@ -26,6 +27,7 @@ internal class PageMedia(
         post = { reply, message -> runCatching { reply.postMessage(message) }.isSuccess },
         heardBy = heardBy,
         emit = emit,
+        keepsPlaying = keepsPlaying,
     )
 
     val generation: Int get() = publisher.currentGeneration
@@ -39,4 +41,10 @@ internal class PageMedia(
     fun refresh(): Boolean = publisher.refresh()
 
     fun ended() = publisher.ended()
+
+    override fun leave(departure: Int, keepsPlaying: Boolean): Boolean = publisher.leave(departure, keepsPlaying)
+
+    override fun returned() = publisher.returned()
+
+    override fun settingChanged(keepsPlaying: Boolean) = publisher.settingChanged(keepsPlaying)
 }

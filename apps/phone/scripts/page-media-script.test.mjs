@@ -146,10 +146,12 @@ function page({ keepsPlaying = true, android = false } = {}) {
   window.MediaSession = MediaSession;
   window.webkit = { messageHandlers: { ardiaMedia: { postMessage: (body) => sent.push({ ...body }) } } };
   window.HTMLMediaElement = Media;
+  const bridgeListeners = [];
   const ardiaPage = { postMessage: (text) => {
     posted.push(text);
     if (text.startsWith(androidPrefix)) sent.push(JSON.parse(text.slice(androidPrefix.length)));
-  }, addEventListener: () => {} };
+  }, addEventListener: (name, listener) => { if (name === "message") bridgeListeners.push(listener); } };
+  const deliver = (order) => bridgeListeners.forEach((listener) => listener({ data: androidPrefix + JSON.stringify(order) }));
   const context = vm.createContext({ ...(android ? { ardiaPage } : {}), window, document, Document, HTMLMediaElement: Media, HTMLVideoElement: Video, MediaSession, navigator: { mediaSession }, performance: { now: () => clock }, console, Event, URL, queueMicrotask, Math, JSON, Map, Set, WeakMap, WeakSet, Object, Array, Number, String, isFinite, setTimeout: (run, delay = 0) => timers.push({ run, at: clock + delay }), Date: class extends Date {
     static now() {
       return clock;
@@ -187,7 +189,7 @@ function page({ keepsPlaying = true, android = false } = {}) {
   const leave = () => {
     window.dispatchEvent(new Event("pagehide"));
   };
-  return { Media, Video, Event, flush, sent, posted, command, now: () => clock, wait, mediaSession, show, hide, leave };
+  return { Media, Video, Event, flush, sent, posted, deliver, command, now: () => clock, wait, mediaSession, show, hide, leave };
 }
 
 async function retained(refs) {
@@ -724,4 +726,32 @@ test("on Android every media report starts with the head the Kotlin first-report
   for (const text of posted.filter((one) => !media.includes(one))) assert.ok(!text.startsWith(firstReportHead), text.slice(0, 60));
   const token = media[0].slice(firstReportHead.length).split('"')[0];
   assert.match(token, /^[0-9a-z]{6,16}$/);
+});
+
+test("on Android a depart order is answered with what it paused, and its generation and clock reach the script", async () => {
+  const { Media, flush, sent, deliver, wait } = page({ android: true });
+  const token = sent.find((one) => one.type === "hello").token;
+  const one = new Media();
+  one.play();
+  flush();
+  deliver({ token, name: "sync", clock: 10_000 });
+  deliver({ token, name: "depart", seconds: 0, stamp: 5, clock: 10_000, answer: 7 });
+  flush();
+  const answer = sent.find((message) => message.type === "answer");
+  assert.deepEqual(answer, { type: "answer", token, answer: 7, value: 1 });
+  assert.equal(one.paused, true);
+  wait(50);
+  deliver({ token, name: "returned", stamp: 5, clock: 9_000 });
+  flush(1_000);
+  await new Promise(setImmediate);
+  flush(1_000);
+  assert.equal(one.paused, false);
+  assert.ok(sent.some((message) => message.type === "undone" && message.generation === 5 && message.resumed === 1), JSON.stringify(sent.slice(-4)));
+  deliver({ token, name: "report", answer: 8 });
+  flush();
+  assert.deepEqual(sent.filter((message) => message.type === "answer").at(-1), { type: "answer", token, answer: 8, value: 1 });
+  deliver({ token: "someoneelse", name: "depart", seconds: 0, stamp: 6, clock: 20_000, answer: 9 });
+  flush();
+  assert.deepEqual(sent.filter((message) => message.type === "answer").at(-1), { type: "answer", token: "someoneelse", answer: 9, value: 0 });
+  assert.equal(one.paused, false);
 });

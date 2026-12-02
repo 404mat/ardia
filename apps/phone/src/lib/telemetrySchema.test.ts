@@ -126,17 +126,24 @@ test("Android's Capture more outcomes count once each, and the shared hostile li
   for (const hostile of [...HOSTILE_VALUES, "toString", "__proto__", "hasOwnProperty", "Started", " started", "started "]) assert.deepEqual(scrollCaptureCount(hostile), [], String(hostile));
 });
 
-test("the Picture in Picture settings go out only where the phone offers them, so Android sends none of the fields its What's Sent leaves out", async () => {
+test("the Picture in Picture settings go out only where the phone offers them, and Android sends only the fields its What's Sent lists", async () => {
   const { launchMediaSettings } = await import("./telemetrySchema.ts");
   const { shownWhatsSent } = await import("./shownWhatsSent.ts");
   const values = { autoPictureInPicture: true, keepsPlaying: false, miniPlayer: true, miniPlayerEverySpace: false, mediaSkipSeconds: 30 } as const;
-  assert.deepEqual(launchMediaSettings(false, values), {});
-  const iphone = launchMediaSettings(true, values);
+  assert.deepEqual(launchMediaSettings("ios", false, values), {});
+  assert.deepEqual(launchMediaSettings("android", false, values), {});
+  const iphone = launchMediaSettings("ios", true, values);
   assert.deepEqual(iphone, { auto_pip: true, background_play: false, mini_player: true, mini_player_every_space: false, media_skip_seconds: "30" });
   const listed = new Set(shownWhatsSent("ios", true).flatMap((section) => section.items.flatMap((item) => item.fields)));
   for (const field of Object.keys(iphone)) assert.ok(listed.has(field), field);
+  const android = launchMediaSettings("android", true, values);
+  assert.deepEqual(android, { background_play: false, mini_player: true, mini_player_every_space: false, media_skip_seconds: "30" });
   const androidListed = new Set(shownWhatsSent("android", false).flatMap((section) => section.items.flatMap((item) => item.fields)));
-  for (const field of Object.keys(iphone)) assert.ok(!androidListed.has(field), field);
+  for (const field of Object.keys(android)) assert.ok(androidListed.has(field), field);
+  assert.ok(!androidListed.has("auto_pip"));
+  for (const field of ["media_kept_playing_background", "media_resumes_refused", "media_paused_on_leaving", "media_departure_answers_late", "media_departures_undone", "media_departure_undo_refused"]) assert.ok(androidListed.has(field), field);
+  const iphoneItems = shownWhatsSent("ios", true).flatMap((section) => section.items);
+  assert.ok(!iphoneItems.some((item) => item.os === "android"));
   const { recordProblems } = await import("./telemetrySchema.ts");
   const record = (properties: Record<string, string | number | boolean>) => ({ uuid: "00000000-0000-4000-8000-000000000001", event: "app_launched" as const, distinct_id: "00000000-0000-4000-8000-000000000002", timestamp: "2026-11-28T00:00:00.000Z", properties });
   const base = { $lib: "ardia-phone-telemetry", $lib_version: "1", $app_name: "Ardia", app: "phone", platform: "android", $app_version: "1.0", $os: "Android", $os_version: "15", $environment: "test", $process_person_profile: false, $geoip_disable: true, $session_id: "00000000-0000-4000-8000-000000000003", legacy_import: "none", legacy_import_failures: 0, look_mode: "full", interface_style: "glass", mac_interface_style: "none", color_scheme: "match_mac", material_colors: "wallpaper", material_inks_fixed: 0, color_choice: "match_mac", theme_fixed_scheme: false, glass_render: "lens", page_border: true, page_corner_radius: 16, glass_clarity: "0.5", previous_session: "clean" };

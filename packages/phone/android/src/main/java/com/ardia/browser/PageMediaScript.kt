@@ -28,26 +28,27 @@ object PageMediaScript {
       if (!data.startsWith(prefix)) return;
       let order = null;
       try { order = parse(data.slice(prefix.length)); } catch (_) { return; }
-      if (order && typeof order === "object") command(order.token, order.name, order.seconds, 0, 0);
+      if (!order || typeof order !== "object") return;
+      const value = command(order.token, order.name, order.seconds, order.stamp, order.clock);
+      if (typeof order.answer === "number") post(prefix + stringify({ type: "answer", token: order.token, answer: order.answer, value: typeof value === "number" ? value : value === true ? 1 : 0 }));
     }),
   };
 })()
 """.trim()
 
-    fun source(core: String): String? {
+    fun source(core: String, keepsPlaying: Boolean): String? {
         if (!core.contains(TRANSPORT_PLACEHOLDER)) return null
         return core
             .replace(TRANSPORT_PLACEHOLDER, transport)
-            .replace(KEEPS_PLAYING_PLACEHOLDER, "false")
+            .replace(KEEPS_PLAYING_PLACEHOLDER, keepsPlaying.toString())
             .replace(PAUSED_HOLD_PLACEHOLDER, PAUSED_HOLD_MS.toString())
     }
 
     @Volatile
     private var loaded: String? = null
 
-    fun load(assets: AssetManager): String? {
-        loaded?.let { return it }
-        val core = runCatching { assets.open(ASSET).bufferedReader().use { it.readText() } }.getOrNull() ?: return null
-        return source(core)?.also { loaded = it }
+    fun load(assets: AssetManager, keepsPlaying: Boolean): String? {
+        val core = loaded ?: runCatching { assets.open(ASSET).bufferedReader().use { it.readText() } }.getOrNull()?.also { loaded = it } ?: return null
+        return source(core, keepsPlaying)
     }
 }

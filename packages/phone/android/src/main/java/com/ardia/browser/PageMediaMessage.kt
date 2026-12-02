@@ -24,16 +24,28 @@ data class PageMediaReport(
     val plays: Int = 0,
 )
 
+enum class PageMediaLeaveOutcome(val wire: String) {
+    Held("held"),
+    Resumed("resumed"),
+    Refused("refused"),
+}
+
 sealed interface PageMediaMessage {
     val token: String
 
-    data class Report(val report: PageMediaReport) : PageMediaMessage {
+    data class Report(val report: PageMediaReport, val keepsPlaying: Boolean? = null) : PageMediaMessage {
         override val token: String get() = report.token
     }
 
-    data class Hello(override val token: String) : PageMediaMessage
+    data class Hello(override val token: String, val keepsPlaying: Boolean? = null) : PageMediaMessage
 
     data class Gone(override val token: String) : PageMediaMessage
+
+    data class Left(override val token: String, val outcome: PageMediaLeaveOutcome) : PageMediaMessage
+
+    data class Undone(override val token: String, val generation: Int, val resumed: Int, val refused: Int) : PageMediaMessage
+
+    data class Answer(override val token: String, val asked: Int, val value: Int) : PageMediaMessage
 
     companion object {
         const val LONGEST_MESSAGE = 16_384
@@ -42,6 +54,7 @@ sealed interface PageMediaMessage {
         const val LONGEST_DURATION = 7.0 * 24 * 3600
         const val FASTEST_RATE = 16.0
         const val MOST_PLAYS = 1_000_000
+        const val MOST_COUNTED = 1_000
 
         private const val FIRST_REPORT_HEAD = PageMediaScript.PREFIX + "{\"type\":\"media\",\"token\":\""
         private const val SHORTEST_TOKEN = 6
@@ -63,12 +76,37 @@ sealed interface PageMediaMessage {
             val fields = runCatching { JSONObject(data.substring(PageMediaScript.PREFIX.length)) }.getOrNull() ?: return null
             val token = token(fields.opt("token")) ?: return null
             return when (fields.opt("type")) {
-                "hello" -> Hello(token)
+                "hello" -> Hello(token, setting(fields.opt("keepsPlaying")))
                 "gone" -> Gone(token)
-                "media" -> report(token, fields)?.let(::Report)
+                "media" -> report(token, fields)?.let { Report(it, setting(fields.opt("keepsPlaying"))) }
+                "left" -> PageMediaLeaveOutcome.entries.firstOrNull { it.wire == fields.opt("outcome") }?.let { Left(token, it) }
+                "undone" -> undone(token, fields)
+                "answer" -> answer(token, fields)
                 else -> null
             }
         }
+
+        private fun undone(token: String, fields: JSONObject): Undone? {
+            val generation = wholeCount(fields.opt("generation"), Int.MAX_VALUE)
+            val resumed = wholeCount(fields.opt("resumed"), MOST_COUNTED)
+            val refused = wholeCount(fields.opt("refused"), MOST_COUNTED)
+            if (generation <= 0 || resumed + refused <= 0) return null
+            return Undone(token, generation, resumed, refused)
+        }
+
+        private fun answer(token: String, fields: JSONObject): Answer? {
+            val asked = wholeCount(fields.opt("answer"), Int.MAX_VALUE)
+            if (asked <= 0) return null
+            return Answer(token, asked, wholeCount(fields.opt("value"), MOST_COUNTED))
+        }
+
+        fun wholeCount(value: Any?, most: Int): Int {
+            val number = finite(value) ?: return 0
+            if (number < 1) return 0
+            return minOf(kotlin.math.floor(number), most.toDouble()).toInt()
+        }
+
+        private fun setting(value: Any?): Boolean? = value as? Boolean
 
         private fun report(token: String, fields: JSONObject): PageMediaReport? {
             val state = PageMediaState.entries.firstOrNull { it.wire == fields.opt("state") } ?: return null
