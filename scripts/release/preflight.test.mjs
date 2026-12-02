@@ -442,6 +442,8 @@ test("release preflight ignores release.yml runs on gpui_ref without masking oth
       "101\tcompleted\tsuccess\tchecks\thttps://github.com/ardia-browser/ardia/actions/runs/8001/job/2",
       "200\tcompleted\tfailure\tpreflight\thttps://github.com/ardia-browser/ardia/actions/runs/9001/job/3",
       "201\tin_progress\tnull\tpreflight\thttps://github.com/ardia-browser/ardia/actions/runs/9002/job/4",
+      "202\tin_progress\tnull\tCommand\thttps://github.com/ardia-browser/ardia/actions/runs/9003/job/5",
+      "203\tcompleted\tfailure\tCommand\thttps://github.com/ardia-browser/ardia/actions/runs/9004/job/6",
     ].join("\n"),
   });
   assert.equal(selfAndPrior.status, 0, selfAndPrior.output);
