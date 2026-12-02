@@ -90,6 +90,10 @@ class LoginIndexTest {
         val login = SyncedLogin("https://shop.example", "ada", seal)
         val rows = LoginRows.eligible(listOf(owner("o".repeat(LoginRows.LONGEST_OWNER_ESCAPED_BYTES), login), owner("o".repeat(LoginRows.LONGEST_OWNER_ESCAPED_BYTES + 1), login), owner("\"".repeat(LoginRows.LONGEST_OWNER_ESCAPED_BYTES / 2 + 1), login)), emptyList(), false).rows
         assertEquals(listOf("o".repeat(LoginRows.LONGEST_OWNER_ESCAPED_BYTES)), rows.map { it.owner })
+    }
+
+    @Test
+    fun theWriterRefusesAnIndexOverItsCapAndLeavesNoFile() {
         val directory: File = Files.createTempDirectory("index").toFile()
         val huge = IndexRow(LoginRows.recordId("p1", "https://shop.example", "ada"), "p1", null, "https://shop.example", "ada", "A".repeat(LoginRows.MOST_INDEX_BYTES.toInt() + 8))
         assertFalse(LoginFiles(directory).writeIndex(IndexFile(activation = "a".repeat(22), connection = "s1", rows = listOf(huge))))
