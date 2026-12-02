@@ -723,9 +723,11 @@ pub fn render_panels(
                 if watcher.ui.read(cx).spot != watched_spot {
                     return;
                 }
-                if !cx.has_active_drag()
-                    || !watched_probe.uncovered_at(window.mouse_position(), window)
-                {
+                let dragging = cx.has_active_drag();
+                if !dragging || !watched_probe.uncovered_at(window.mouse_position(), window) {
+                    if dragging {
+                        ardia_telemetry::counts::count("bookmark_menu_covered_drop_markers");
+                    }
                     let dragged = watcher.ui.read(cx).dragging.clone();
                     super::set_spot(&watcher, None, dragged, level, cx);
                 }
