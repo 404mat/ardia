@@ -43,6 +43,7 @@ class TalkSpeaker internal constructor(
         fun now(): Long
         fun audioPriority() {}
         fun recordingFile(file: File): RandomAccessFile = RandomAccessFile(file, "rw")
+        fun beforeRecording() {}
     }
 
     var isSpeaking = false
@@ -78,6 +79,7 @@ class TalkSpeaker internal constructor(
 
     private var playback: Playback? = null
     private var needsRestart = false
+    private var pendingCut: Long? = null
     private var deadRestarts = 0
     private var stallSince = 0L
     private var stallAnchored = false
@@ -134,7 +136,7 @@ class TalkSpeaker internal constructor(
         pausedAt = -1L
         val current = playback
         if (needsRestart || current == null) {
-            start(blocks, currentBlock)
+            start(blocks, currentBlock, pendingCut)
             return
         }
         if (!current.resume()) restartAfterDeadTrack(current)
@@ -146,8 +148,16 @@ class TalkSpeaker internal constructor(
         val current = playback ?: return
         if (!isSpeaking) return
         current.blockAt(current.head())?.takeIf { it > currentBlock }?.let { currentBlock = it }
-        current.rewindRecording(currentBlock)
-        if (isPaused) needsRestart = true else start(blocks, currentBlock)
+        restartAt(current.recordingOffset(currentBlock))
+    }
+
+    private fun restartAt(cut: Long?) {
+        if (isPaused) {
+            needsRestart = true
+            pendingCut = cut
+        } else {
+            start(blocks, currentBlock, cut)
+        }
     }
 
     fun stop() {
@@ -166,14 +176,15 @@ class TalkSpeaker internal constructor(
         seams.stopWork()
     }
 
-    private fun start(texts: List<String>, from: Int) {
+    private fun start(texts: List<String>, from: Int, cutTo: Long? = null) {
         halt()
         if (closed) return
+        val begun = recorder?.begin(cutTo)
         blocks = texts.map { it.trim() }.filter { it.isNotEmpty() }
         val first = from.coerceAtLeast(0)
         if (first >= blocks.size) return
         val current = try {
-            Playback(rate, recorder)
+            Playback(rate, recorder, begun)
         } catch (failure: Exception) {
             blocks = emptyList()
             onFailure?.invoke("the audio output didn't start: ${failure.message ?: failure.javaClass.simpleName}")
@@ -197,6 +208,7 @@ class TalkSpeaker internal constructor(
 
     private fun halt() {
         needsRestart = false
+        pendingCut = null
         isSpeaking = false
         isPaused = false
         val ending = playback ?: return
@@ -278,13 +290,13 @@ class TalkSpeaker internal constructor(
     private fun restartAfterDeadTrack(current: Playback) {
         if (playback !== current || !isSpeaking) return
         current.blockAt(current.head())?.takeIf { it > currentBlock }?.let { currentBlock = it }
-        current.rewindRecording(currentBlock)
+        val cut = current.recordingOffset(currentBlock)
         deadRestarts += 1
         if (deadRestarts > MAX_DEAD_RESTARTS) {
             failed(current, "the audio output stopped")
             return
         }
-        if (isPaused) needsRestart = true else start(blocks, currentBlock)
+        restartAt(cut)
     }
 
     private fun failed(current: Playback, message: String) {
@@ -327,12 +339,12 @@ class TalkSpeaker internal constructor(
         finished?.invoke()
     }
 
-    private inner class Playback(rate: Float, private val recorder: TalkRecorder?) {
+    private inner class Playback(rate: Float, private val recorder: TalkRecorder?, private val begun: TalkRecorder.Begun?) {
         private val lock = ReentrantLock()
         private val room = lock.newCondition()
         private val askedAt = seams.now()
         private val starts = mutableListOf<Pair<Long, Int>>()
-        private val recordedBefore = recorder?.recorded ?: 0L
+        private val recordedBefore = begun?.recorded ?: 0L
         private var written = 0L
         private var total = -1L
         private var started = false
@@ -373,7 +385,8 @@ class TalkSpeaker internal constructor(
                 if (ended) return false
                 if (starts.lastOrNull()?.second != block) starts += written to block
             }
-            recorder?.write(pcm)
+            seams.beforeRecording()
+            begun?.let { recorder?.write(pcm, it.generation) }
             return push(pcm)
         }
 
@@ -430,10 +443,7 @@ class TalkSpeaker internal constructor(
 
         fun blockAt(head: Long): Int? = lock.withLock { starts.lastOrNull { it.first <= head }?.second }
 
-        fun rewindRecording(block: Int) {
-            val frame = lock.withLock { starts.firstOrNull { it.second == block }?.first } ?: return
-            recorder?.rewindTo(recordedBefore + frame)
-        }
+        fun recordingOffset(block: Int): Long? = lock.withLock { starts.firstOrNull { it.second == block }?.first }?.let { recordedBefore + it }
 
         fun pause() {
             lock.withLock {

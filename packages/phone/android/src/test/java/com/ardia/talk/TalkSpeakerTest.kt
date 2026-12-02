@@ -59,6 +59,8 @@ class TalkSpeakerTest {
         var recordingFailsAfterHeader = false
         var recordingFailsAtHeader = false
         var recordingsClosed = 0
+        var beforeEachRecordingWrite: ((Int) -> Unit)? = null
+        private var recordingWrites = 0
         var stopped = false
 
         override fun track(output: TalkSpeaker.Output, onHead: () -> Unit): TalkSpeaker.Track {
@@ -83,6 +85,10 @@ class TalkSpeakerTest {
             later += (clock + millis) to task
         }
         override fun now(): Long = clock
+        override fun beforeRecording() {
+            recordingWrites += 1
+            beforeEachRecordingWrite?.invoke(recordingWrites)
+        }
 
         override fun recordingFile(file: File): RandomAccessFile {
             val failAt = when {
@@ -370,6 +376,35 @@ class TalkSpeakerTest {
         seams.runAll()
         assertEquals(TalkSpeaker.Output.Earpiece, seams.tracks.last().output)
         assertEquals(2, seams.tracks.size)
+    }
+
+    @Test
+    fun audioTheOldPlaybackWritesAfterAMoveToTheEarNeverReachesTheRecording() {
+        val folder = Files.createTempDirectory("talk-generations").toFile()
+        val wav = File(folder, "out.wav")
+        assertTrue(speaker.record(wav).isSuccess)
+        seams.beforeEachRecordingWrite = { write -> if (write == 4) speaker.route(TalkSpeaker.Output.Earpiece) }
+        speaker.play(listOf("first", "second"))
+        seams.runAll()
+        assertEquals(2, seams.tracks.size)
+        assertTrue(speaker.finishRecording().isSuccess)
+        val data = java.nio.ByteBuffer.wrap(wav.readBytes(), 40, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).int
+        assertEquals("the replay from the first block, and nothing the old worker wrote after the cut", 2 * 3 * TalkSpeaker.PREROLL_FRAMES * 2, data)
+        folder.deleteRecursively()
+    }
+
+    @Test
+    fun aNewAnswerNeverRecordsTheOldAnswersLateAudio() {
+        val folder = Files.createTempDirectory("talk-new-answer").toFile()
+        val wav = File(folder, "out.wav")
+        assertTrue(speaker.record(wav).isSuccess)
+        seams.beforeEachRecordingWrite = { write -> if (write == 2) speaker.play(listOf("next")) }
+        speaker.play(listOf("first"))
+        seams.runAll()
+        assertTrue(speaker.finishRecording().isSuccess)
+        val data = java.nio.ByteBuffer.wrap(wav.readBytes(), 40, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).int
+        assertEquals("one chunk of the first answer before it was replaced, then all of the next", (1 + 3) * TalkSpeaker.PREROLL_FRAMES * 2, data)
+        folder.deleteRecursively()
     }
 
     @Test
