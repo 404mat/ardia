@@ -1,7 +1,30 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
-import { blankFrame, runScenario, transition } from "./gpui-ux-invariants.mjs";
+import { blankFrame, isGpuiBundle, runScenario, transition } from "./gpui-ux-invariants.mjs";
+
+const onMac = { skip: process.platform !== "darwin" && "macOS only" };
+
+test("isGpuiBundle accepts local ardia builds and packaged GPUI release bundles only", onMac, () => {
+  const dir = mkdtempSync(join(tmpdir(), "ac-gpui-bundle-"));
+  const writePlist = (name, entries) => {
+    const file = join(dir, name);
+    const body = Object.entries(entries).map(([k, v]) => `<key>${k}</key><string>${v}</string>`).join("");
+    writeFileSync(file, `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>${body}</dict></plist>`);
+    return file;
+  };
+  try {
+    assert.equal(isGpuiBundle(writePlist("local.plist", { CFBundleExecutable: "ardia" })), true);
+    assert.equal(isGpuiBundle(writePlist("release.plist", { CFBundleExecutable: "Ardia", ArdiaMacApp: "gpui" })), true);
+    assert.equal(isGpuiBundle(writePlist("legacy.plist", { CFBundleExecutable: "Ardia" })), false);
+    assert.equal(isGpuiBundle(writePlist("rn.plist", { CFBundleExecutable: "Ardia", ArdiaMacApp: "react-native" })), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("one white, black or transparent compositor frame counts as a flash", () => {
   const fixture = { total: 10_000, white: 110, black: 340, transparent: 0 };
