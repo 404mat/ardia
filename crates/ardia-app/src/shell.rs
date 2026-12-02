@@ -244,6 +244,7 @@ impl Shell {
                     ardia_ui::settings::request(destination, cx);
                 }
                 self.open_utility(UtilityWindowKind::Settings, cx);
+                self.coordinator.note_settings_opened();
             }
             ShellEffect::OpenPluginSettings(name) => {
                 ardia_ui::settings::request_plugin_page(&name, cx);

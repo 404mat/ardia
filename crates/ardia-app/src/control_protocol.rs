@@ -403,7 +403,7 @@ pub const CATALOG: &[MethodSpec] = &[
         area: "tabs",
         mutates: true,
         description: "Open the links another launch left in the launch queue, its own record first.",
-        params: || json!({ "type": "object", "properties": { "record": { "type": "string" } }, "additionalProperties": false }),
+        params: || json!({ "type": "object", "properties": { "record": { "type": "string" }, "defer_unlink": { "type": "boolean" } }, "additionalProperties": false }),
         result: "{ opened, accepted }",
     },
     MethodSpec {

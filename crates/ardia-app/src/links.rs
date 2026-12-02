@@ -51,52 +51,45 @@ impl BatchOpened {
 }
 
 pub type SettledLink = Box<dyn FnOnce(&crate::AppCoordinator, &BatchOpened) + Send>;
-pub type BatchComplete = Box<dyn FnOnce(&crate::AppCoordinator) + Send>;
+
+pub enum LinkSettler {
+    Immediate(SettledLink),
+    Deferred(SettledLink),
+}
 
 #[derive(Default)]
 pub struct BatchSlots {
     next: usize,
-    ready: std::collections::BTreeMap<usize, Option<SettledLink>>,
+    ready: std::collections::BTreeMap<usize, Option<LinkSettler>>,
     opened: BatchOpened,
 }
 
 #[derive(Default)]
 pub struct LinkBatches {
     slots: std::collections::HashMap<u64, BatchSlots>,
-    on_complete: std::collections::HashMap<u64, BatchComplete>,
 }
 
 impl LinkBatches {
-    pub fn on_complete(&mut self, batch_id: u64, complete: BatchComplete) {
-        self.on_complete.insert(batch_id, complete);
-    }
-
     pub fn settle(
         &mut self,
         batch: Batch,
-        link: Option<SettledLink>,
-    ) -> (Vec<SettledLink>, BatchOpened, Option<BatchComplete>) {
+        link: Option<LinkSettler>,
+    ) -> (Vec<(usize, Option<LinkSettler>)>, BatchOpened) {
         if batch.len <= 1 {
-            let complete = (batch.id != 0)
-                .then(|| self.on_complete.remove(&batch.id))
-                .flatten();
-            return (link.into_iter().collect(), BatchOpened::default(), complete);
+            return (vec![(batch.index, link)], BatchOpened::default());
         }
         let slots = self.slots.entry(batch.id).or_default();
         let opened = slots.opened.clone();
         slots.ready.insert(batch.index, link);
         let mut due = Vec::new();
         while let Some(link) = slots.ready.remove(&slots.next) {
-            due.extend(link);
+            due.push((slots.next, link));
             slots.next += 1;
         }
-        let complete = if slots.next >= batch.len {
+        if slots.next >= batch.len {
             self.slots.remove(&batch.id);
-            self.on_complete.remove(&batch.id)
-        } else {
-            None
-        };
-        (due, opened, complete)
+        }
+        (due, opened)
     }
 }
 

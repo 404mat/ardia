@@ -317,7 +317,7 @@ impl AppCoordinator {
     pub(super) fn open_queued(&self, params: &Value) -> Result<Value, ControlError> {
         use crate::control_protocol::OPEN_QUEUED;
         if let Some(problem) =
-            crate::control_methods::params_problem(OPEN_QUEUED, params, &["record"])
+            crate::control_methods::params_problem(OPEN_QUEUED, params, &["record", "defer_unlink"])
         {
             return Err(problem);
         }
@@ -333,6 +333,16 @@ impl AppCoordinator {
                 ));
             }
         };
+        let defer_unlink = match params.get("defer_unlink") {
+            None => false,
+            Some(Value::Bool(value)) => *value,
+            Some(_) => {
+                return Err(ControlError::new(
+                    "bad_request",
+                    format!("{OPEN_QUEUED}: defer_unlink must be a boolean."),
+                ));
+            }
+        };
         if self.is_shutting_down() {
             return Err(ControlError::new(
                 "failed",
@@ -344,6 +354,22 @@ impl AppCoordinator {
             .map_or_else(Default::default, |queue| {
                 crate::instance::deliver_queued_in(&queue, record, self)
             });
+        if !defer_unlink
+            && delivered.accepted
+            && let Some(tracker) = delivered.named_tracker.as_ref()
+        {
+            let unlinked = if self.is_started() && !self.on_main_thread() {
+                tracker.wait_until_unlinked(
+                    self.control_wait(std::time::Duration::from_millis(500)),
+                    || self.is_shutting_down(),
+                )
+            } else {
+                false
+            };
+            if !unlinked && !self.is_shutting_down() {
+                let _ = tracker.legacy_unlink();
+            }
+        }
         if self.is_shutting_down() {
             return Err(ControlError::new(
                 "failed",

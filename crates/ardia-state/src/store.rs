@@ -107,6 +107,8 @@ impl Dirty {
     }
 }
 
+type AfterSessionSave = Box<dyn FnOnce(u64) + Send>;
+
 #[derive(Default)]
 struct SaveQueue {
     dirty: Dirty,
@@ -115,6 +117,9 @@ struct SaveQueue {
     due: Option<Instant>,
     flush_requested: u64,
     flush_done: u64,
+    session_revision: u64,
+    persisted_session_revision: u64,
+    after_session_save: Vec<(u64, AfterSessionSave)>,
     shutdown: bool,
     abandoned: bool,
     closed: bool,
@@ -571,6 +576,9 @@ impl BrowserStore {
             return;
         }
         queue.dirty = queue.dirty.union(dirty);
+        if dirty.session {
+            queue.session_revision += 1;
+        }
         let due = Instant::now() + delay;
         queue.due = Some(queue.due.map_or(due, |d| d.min(due)));
         drop(queue);
@@ -735,6 +743,36 @@ impl BrowserStore {
         self.shared.wake.notify_one();
     }
 
+    pub fn session_revision(&self) -> u64 {
+        if !self.shared.persists {
+            return 0;
+        }
+        self.shared.queue.lock().session_revision
+    }
+
+    pub fn after_session_saved(
+        &self,
+        target_revision: u64,
+        on_saved: impl FnOnce(u64) + Send + 'static,
+    ) {
+        if !self.shared.persists {
+            if !self.shared.queue.lock().closed {
+                on_saved(target_revision);
+            }
+            return;
+        }
+        let mut queue = self.shared.queue.lock();
+        if queue.closed || queue.stopped {
+            return;
+        }
+        queue
+            .after_session_save
+            .push((target_revision, Box::new(on_saved)));
+        queue.flush_requested += 1;
+        drop(queue);
+        self.shared.wake.notify_one();
+    }
+
     pub fn write_fenced<T>(
         &self,
         write: impl FnOnce() -> std::io::Result<T>,
@@ -769,7 +807,11 @@ impl BrowserStore {
         if queue.stopped {
             return !queue.dirty.any() && !queue.saving;
         }
-        if !queue.dirty.any() && !queue.saving {
+        if !queue.dirty.any()
+            && !queue.saving
+            && queue.after_session_save.is_empty()
+            && queue.flush_done >= queue.flush_requested
+        {
             return true;
         }
         queue.flush_requested += 1;
@@ -918,7 +960,7 @@ fn persist_loop(shared: &Shared, files: SessionFiles, pin_guard: PinGuard) {
 fn save_until_shutdown(shared: &Shared, mut files: SessionFiles, mut pin_guard: PinGuard) {
     let dir = files.dir().clone();
     loop {
-        let (dirty, ticket, stopping) = {
+        let (dirty, ticket, stopping, saving_session_rev) = {
             let mut queue = shared.queue.lock();
             loop {
                 if queue.abandoned || (queue.held && queue.shutdown) {
@@ -946,6 +988,7 @@ fn save_until_shutdown(shared: &Shared, mut files: SessionFiles, mut pin_guard: 
                 std::mem::take(&mut queue.dirty),
                 queue.flush_requested,
                 queue.shutdown,
+                queue.session_revision,
             )
         };
         let outcome = if dirty.any() {
@@ -972,29 +1015,51 @@ fn save_until_shutdown(shared: &Shared, mut files: SessionFiles, mut pin_guard: 
                 pin_backup_failed: false,
             }
         };
-        let mut queue = shared.queue.lock();
-        queue.saving = false;
-        if let Some(bytes) = outcome.downloads_written {
-            queue.download_history.writes += 1;
-            queue.download_history.bytes += bytes as u64;
-        }
-        match outcome.pin_backup {
-            PinBackupOutcome::None => {}
-            PinBackupOutcome::BackedUp { pins, beside } => {
-                queue.pin_backups.backups += 1;
-                queue.pin_backups.pins_backed_up =
-                    queue.pin_backups.pins_backed_up.saturating_add(pins);
-                if beside {
-                    queue.pin_backups.beside += 1;
+        let (due_callbacks, persisted_rev) = {
+            let mut queue = shared.queue.lock();
+            if let Some(bytes) = outcome.downloads_written {
+                queue.download_history.writes += 1;
+                queue.download_history.bytes += bytes as u64;
+            }
+            match outcome.pin_backup {
+                PinBackupOutcome::None => {}
+                PinBackupOutcome::BackedUp { pins, beside } => {
+                    queue.pin_backups.backups += 1;
+                    queue.pin_backups.pins_backed_up =
+                        queue.pin_backups.pins_backed_up.saturating_add(pins);
+                    if beside {
+                        queue.pin_backups.beside += 1;
+                    }
                 }
             }
+            if outcome.pin_backup_failed {
+                queue.pin_backups.failures += 1;
+            }
+            if dirty.any() {
+                queue.saves += 1;
+            }
+            if dirty.session && !outcome.failed.session {
+                queue.persisted_session_revision =
+                    queue.persisted_session_revision.max(saving_session_rev);
+            }
+            let persisted = queue.persisted_session_revision;
+            let mut due = Vec::new();
+            let mut kept = Vec::new();
+            for entry in std::mem::take(&mut queue.after_session_save) {
+                if entry.0 <= persisted {
+                    due.push(entry.1);
+                } else {
+                    kept.push(entry);
+                }
+            }
+            queue.after_session_save = kept;
+            (due, persisted)
+        };
+        for callback in due_callbacks {
+            let _ = catch_unwind(AssertUnwindSafe(move || callback(persisted_rev)));
         }
-        if outcome.pin_backup_failed {
-            queue.pin_backups.failures += 1;
-        }
-        if dirty.any() {
-            queue.saves += 1;
-        }
+        let mut queue = shared.queue.lock();
+        queue.saving = false;
         queue.flush_done = queue.flush_done.max(ticket);
         if outcome.failed.any() && !stopping {
             queue.dirty = queue.dirty.union(outcome.failed);

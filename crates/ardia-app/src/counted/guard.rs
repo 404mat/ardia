@@ -271,6 +271,7 @@ const REVIEWED_QUEUES: &[(&str, &str)] = &[
     ("coordinator.rs jobs", "token-captured"),
     ("coordinator.rs page_icon_queue", "no-telemetry"),
     ("coordinator.rs pending_restores", "data"),
+    ("coordinator.rs recently_opened_records", "data"),
     ("download_hooks.rs order", "data"),
     ("download_mover.rs record_order", "data"),
     ("events_pump.rs outer", "data"),
