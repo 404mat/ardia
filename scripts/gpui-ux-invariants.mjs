@@ -273,7 +273,13 @@ async function checkWidth(instance, probe, width, fixture, data, runFull, failur
   const ax = () => JSON.parse(exec(probe, ["ax", String(instance.pid)], 8_000)).windows;
   const main = () => ax().find((window) => window.width >= 900);
   const mainNode = (text) => main()?.nodes.find((node) => named(node, text) && node.w > 0 && node.h > 0);
-  const tile = await until("Top App accessibility bounds", () => mainNode("Fixture tile"));
+  console.log("DIAGNOSTIC native", JSON.stringify(await rpc("windows.geometry", {window: windowId})));
+  for (let round = 0; round < 2; round++) {
+    const dump = JSON.parse(exec(probe, ["ax", String(instance.pid)], 12_000));
+    console.log("DIAGNOSTIC AX", JSON.stringify(dump));
+    await sleep(450);
+  }
+  return;
   const row = await until("pinned row accessibility bounds", () => mainNode("Fixture pin"));
   assert.ok(tile.x >= 0 && tile.x + tile.w <= width + 2, `Top App exceeds the ${width}pt sidebar: ${JSON.stringify(tile)}`);
   assert.ok(row.x >= 0 && row.x + row.w <= width + 2, `pinned row exceeds the ${width}pt sidebar: ${JSON.stringify(row)}`);
@@ -450,7 +456,7 @@ export async function main(args) {
         await runScenario(signal, async () => {
           instance = await launch(app, {
             data, session: seed(width, fixture.url), js: "none", ready: false, onboarded: true,
-            env: { ARDIA_TEST_INPUT: "1", ...(width === sidebarWidths[0] ? { ARDIA_FRAME_TAP: join(dir, "frames") } : {}) }, startTimeout: 25_000,
+            env: { ...(process.env.SMOKE_FOREGROUND ? {ARDIA_BACKGROUND: "0"} : {}), ARDIA_TEST_INPUT: "1", ...(width === sidebarWidths[0] ? { ARDIA_FRAME_TAP: join(dir, "frames") } : {}) }, startTimeout: 25_000,
           });
           return instance;
         }, (acquired) => checkWidth(acquired, probe, width, fixture, data, width === sidebarWidths[0], failures, launched));

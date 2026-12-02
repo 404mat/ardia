@@ -51,33 +51,65 @@ func accessibility(_ pid: Int32) throws {
     guard AXIsProcessTrusted() else { throw ProbeError(description: "the runner lacks Accessibility permission") }
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 2)
-    let windows = attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
-    let snapshots = windows.map { window -> [String: Any] in
-        let origin = elementPoint(window) ?? .zero
-        let size = elementSize(window) ?? .zero
-        var rows: [[String: Any]] = []
-        func visit(_ element: AXUIElement, _ depth: Int) {
-            guard depth < 15, rows.count < 800 else { return }
-            let role = attribute(element, kAXRoleAttribute) as? String ?? ""
-            let title = attribute(element, kAXTitleAttribute) as? String ?? ""
-            let label = attribute(element, kAXDescriptionAttribute) as? String ?? ""
-            let value = attribute(element, kAXValueAttribute) as? String ?? ""
-            let placeholder = attribute(element, kAXPlaceholderValueAttribute) as? String ?? ""
-            if let at = elementPoint(element), let size = elementSize(element) {
-                rows.append([
-                    "role": role, "title": title, "label": label, "value": value, "placeholder": placeholder,
-                    "x": at.x - origin.x, "y": at.y - origin.y, "w": size.width, "h": size.height,
-                ])
-            }
-            if role == "AXWebArea" { return }
-            for child in attribute(element, kAXChildrenAttribute) as? [AXUIElement] ?? [] {
-                visit(child, depth + 1)
+    func summary(_ e: AXUIElement) -> [String: Any] {
+        var names: CFArray?
+        let status = AXUIElementCopyAttributeNames(e, &names)
+        let children = attribute(e, kAXChildrenAttribute) as? [AXUIElement] ?? []
+        var owner: pid_t = 0
+        AXUIElementGetPid(e, &owner)
+        return [
+            "owner": owner,
+            "role": attribute(e, kAXRoleAttribute) as? String ?? "",
+            "subrole": attribute(e, kAXSubroleAttribute) as? String ?? "",
+            "title": attribute(e, kAXTitleAttribute) as? String ?? "",
+            "label": attribute(e, kAXDescriptionAttribute) as? String ?? "",
+            "position": elementPoint(e).map { "\($0)" } ?? "unset",
+            "size": elementSize(e).map { "\($0)" } ?? "unset",
+            "attributes": names as? [String] ?? [],
+            "attributeStatus": status.rawValue,
+            "children": children.prefix(12).map { attribute($0, kAXRoleAttribute) as? String ?? "" },
+        ]
+    }
+    var attrs: [String: Any] = [:]
+    for key in [kAXWindowsAttribute, kAXChildrenAttribute, kAXMainWindowAttribute, kAXFocusedWindowAttribute, kAXMenuBarAttribute] {
+        var value: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(app, key as CFString, &value)
+        if let value, let list = value as? [AXUIElement] {
+            attrs[key] = list.prefix(6).map(summary)
+        } else if let value, CFGetTypeID(value) == AXUIElementGetTypeID() {
+            attrs[key] = summary(value as! AXUIElement)
+        } else {
+            attrs[key] = status.rawValue
+        }
+    }
+    let ownWindows = (CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]] ?? [])
+        .filter { ($0[kCGWindowOwnerPID as String] as? Int32) == pid }
+    let appState = NSRunningApplication(processIdentifier: pid)
+    let frames = ownWindows.compactMap { ($0[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) } }
+    for point in frames.prefix(2).flatMap({ frame in
+        [CGPoint(x: frame.minX + 40, y: frame.minY + 100), CGPoint(x: frame.midX, y: frame.midY)]
+    }) {
+        var hit: AXUIElement?
+        let status = AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit)
+        attrs["hit \(point)"] = hit.map(summary) ?? ["status": status.rawValue]
+        if let hit {
+            for key in [kAXWindowAttribute, kAXTopLevelUIElementAttribute, kAXParentAttribute] {
+                if let candidate = attribute(hit, key), CFGetTypeID(candidate) == AXUIElementGetTypeID() {
+                    attrs["hit \(point) \(key)"] = summary(candidate as! AXUIElement)
+                }
             }
         }
-        visit(window, 0)
-        return ["width": size.width, "height": size.height, "nodes": rows]
     }
-    emit(["windows": snapshots])
+    emit([
+        "app": summary(app),
+        "attributes": attrs,
+        "cg": ownWindows,
+        "bundle": appState?.bundleIdentifier ?? "",
+        "frontmostPid": NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0,
+        "pid": pid,
+        "hidden": appState?.isHidden ?? false,
+        "policy": appState?.activationPolicy.rawValue ?? -1,
+    ])
 }
 
 final class Samples: NSObject, SCStreamOutput, Sendable {
