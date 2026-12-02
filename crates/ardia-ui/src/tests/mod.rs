@@ -122,5 +122,6 @@ pub(crate) mod usage_sharing;
 mod visual_invariants;
 mod webkit_focus_restores;
 mod window_forget;
+mod window_frame_drag;
 mod window_keys;
 mod windows;
