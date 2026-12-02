@@ -1208,6 +1208,7 @@ fn site_moves_in_webkit_only_a_held_copy_of_a_chromium_page_stays_in_chromium() 
         .app
         .dispatch_action(Action::DuplicateTab {
             tab: source.tab.clone(),
+            background: false,
         })
         .expect("the tab is copied")
         .tab

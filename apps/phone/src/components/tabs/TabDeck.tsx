@@ -352,6 +352,7 @@ export const TabDeck = memo(function TabDeck() {
   const spacesOpener = useRef<(() => void) | null>(null);
   const searchOpener = useRef<(() => void) | null>(null);
   const restsPosed = cutsAway && pulls;
+  const handsPageBar = cutsAway && redesigned;
   const phoneTurn = usePhoneTurn((s) => s.generation);
   const deckRevision = deckRevisionOf(incognito, shownSpace);
   useLayoutEffect(() => {
@@ -792,7 +793,7 @@ export const TabDeck = memo(function TabDeck() {
     if (reduceMotion || deckAwaitsEntrance()) {
       scaleProgress.value = 0;
       positionProgress.value = 0;
-      liftDestination(cardId);
+      if (handsPageBar) liftDestination(cardId);
       runOnJS(openPosedCard)(cardId, claimed.token, lift);
       return;
     }
@@ -805,7 +806,7 @@ export const TabDeck = memo(function TabDeck() {
         return;
       }
       positionProgress.value = 0;
-      liftDestination(cardId);
+      if (handsPageBar) liftDestination(cardId);
       runOnJS(openPosedCard)(cardId, claimed.token, lift);
     };
     positionProgress.value = withSpring(0, { ...DECK_PULL_SPRING.grow, reduceMotion: ReduceMotion.Never });
@@ -1272,7 +1273,7 @@ export const TabDeck = memo(function TabDeck() {
         const touch = e.allTouches[0];
         if (!touch) return;
         tapFrom.value = { x: touch.x, y: touch.y };
-        if (!cutsAway || grid || deckCommandPending() || deckPhase.value === DECK_PHASE.closing) return;
+        if (!handsPageBar || grid || deckCommandPending() || deckPhase.value === DECK_PHASE.closing) return;
         const pressed = deckCardAt(g, count, scroll.value, touch.x, touch.y, anchor, DECK_MOUNT_REACH);
         const pressedId = pressed >= 0 ? orderIds.value[pressed] : undefined;
         if (pressedId !== undefined) runOnJS(pressDestination)(pressedId);

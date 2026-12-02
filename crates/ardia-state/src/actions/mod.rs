@@ -554,7 +554,9 @@ impl<'a> Tx<'a> {
                 self.forget_pages(&tabs);
                 Ok(())
             }
-            Action::DuplicateTab { tab } => self.duplicate(&tab).map(|_| ()),
+            Action::DuplicateTab { tab, background } => {
+                self.duplicate(&tab, background).map(|_| ())
+            }
             Action::SelectTabs { window, tabs } => {
                 let valid: Vec<TabId> = tabs
                     .into_iter()
