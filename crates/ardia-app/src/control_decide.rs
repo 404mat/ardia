@@ -1543,6 +1543,7 @@ pub fn passing_gate<R>(run: impl FnOnce() -> R) -> R {
 pub enum Gated {
     Proceed(Action),
     Done(Outcome),
+    Fail(ardia_state::ActionError),
 }
 
 type Settled = std::rc::Rc<std::cell::RefCell<Option<Option<Opening>>>>;
@@ -1675,10 +1676,13 @@ impl AppCoordinator {
                             window,
                             tab: NewTab { url: None, ..tab },
                         };
-                        let outcome =
-                            passing_gate(|| self.dispatch_action(blank)).unwrap_or_default();
-                        *opened.borrow_mut() = outcome.tab.clone();
-                        Gated::Done(outcome)
+                        match passing_gate(|| self.dispatch_action(blank)) {
+                            Ok(outcome) => {
+                                *opened.borrow_mut() = outcome.tab.clone();
+                                Gated::Done(outcome)
+                            }
+                            Err(err) => Gated::Fail(err),
+                        }
                     }
                 }
             }
@@ -1748,12 +1752,13 @@ impl AppCoordinator {
             Some(Some(Opening::Cancel)) => Gated::Proceed(window(None)),
             Some(Some(Opening::Url(target))) => Gated::Proceed(window(Some(target))),
             Some(None) => Gated::Proceed(window(Some(url))),
-            None => {
-                let outcome =
-                    passing_gate(|| self.dispatch_action(window(None))).unwrap_or_default();
-                *opened.borrow_mut() = outcome.tab.clone();
-                Gated::Done(outcome)
-            }
+            None => match passing_gate(|| self.dispatch_action(window(None))) {
+                Ok(outcome) => {
+                    *opened.borrow_mut() = outcome.tab.clone();
+                    Gated::Done(outcome)
+                }
+                Err(err) => Gated::Fail(err),
+            },
         }
     }
 }
@@ -1830,6 +1835,7 @@ mod tests {
 
     #[test]
     fn another_coordinators_first_hook_load_leaves_pending_decisions_alone() {
+        let _serial = serial();
         let connection = 9_310_002;
         let (sender, _receiver) = oneshot::channel();
         with_desk(|desk| {
@@ -1859,6 +1865,7 @@ mod tests {
     #[test]
     fn an_answer_that_waits_for_the_desk_past_its_deadline_is_refused() {
         let _serial = serial();
+        let scope = ControlScope::current();
         let connection = 9_310_001;
         let (sender, mut receiver) = oneshot::channel();
         with_desk(|desk| {
@@ -1883,17 +1890,21 @@ mod tests {
         });
         let (held, holding) = std::sync::mpsc::channel();
         let holder = std::thread::spawn(move || {
-            with_desk(|_| {
-                let _ = held.send(());
-                std::thread::sleep(std::time::Duration::from_millis(400));
+            scope.run(|| {
+                with_desk(|_| {
+                    let _ = held.send(());
+                    std::thread::sleep(std::time::Duration::from_millis(400));
+                });
             });
         });
         holding.recv().expect("the desk is held");
         let answered = std::thread::spawn(move || {
-            answer(
-                connection,
-                &json!({"decide": "late-1", "answer": {"url": "https://x.test/"}}),
-            )
+            scope.run(|| {
+                answer(
+                    connection,
+                    &json!({"decide": "late-1", "answer": {"url": "https://x.test/"}}),
+                )
+            })
         });
         holder.join().expect("holder");
         let answered = answered.join().expect("answer");

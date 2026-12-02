@@ -377,6 +377,9 @@ fn menu_material(p: &crate::look::Palette) -> [AnyElement; 2] {
     [
         gpui::visual_effect(gpui::VisualEffectMaterial::Menu)
             .blending(gpui::VisualEffectBlending::WithinWindow)
+            .appearance(crate::primitives::theme_bridge::backdrop_appearance(
+                p.surface_dark,
+            ))
             .absolute()
             .inset_0()
             .rounded(radius)

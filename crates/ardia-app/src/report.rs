@@ -389,7 +389,10 @@ pub fn system_line() -> String {
     } else {
         "Intel"
     };
-    format!("Ardia {} · macOS · {arch}", env!("CARGO_PKG_VERSION"))
+    format!(
+        "Ardia {} · macOS · {arch}",
+        crate::cli::current_app_version()
+    )
 }
 
 impl ReportHub {
@@ -677,8 +680,8 @@ impl ReportHub {
         PayloadContext {
             install_id: install_id.to_owned(),
             session_id: None,
-            app_version: env!("CARGO_PKG_VERSION").to_owned(),
-            app_build: env!("CARGO_PKG_VERSION").to_owned(),
+            app_version: crate::cli::current_app_version(),
+            app_build: crate::cli::current_app_version(),
             channel: None,
             os_version: "macOS".to_owned(),
             arch: std::env::consts::ARCH.to_owned(),
@@ -1654,7 +1657,7 @@ mod tests {
 
     #[test]
     fn sending_a_report_that_asks_for_the_watch_starts_it() {
-        let started = crate::telemetry::test_client::start(false);
+        let started = crate::telemetry::test_client::start_shared(false);
         let stub = StubTransport::new(Box::new(|method, url, _| {
             if method == "POST" && url.ends_with("/feedback") {
                 reply(201, json!({"id": "FB-31", "upload_token": "tok"}))

@@ -1,5 +1,6 @@
 package com.ardia.phone
 
+import com.ardia.browser.NightShadeVerdictUse
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -84,6 +85,25 @@ class PendingCountsConsentTest {
     }
 
     @Test
+    fun pageCountsWrittenLaterKeepTheConsentTheyHappenedIn() {
+        val waiting = mutableListOf<() -> Unit>()
+        val keptPlaying = PendingCounts.mediaKeptPlaying(app) { waiting += it }
+        val verdict = PendingCounts.nightShadeVerdicts(app) { waiting += it }
+        UsageConsent.set(app, true)
+        keptPlaying()
+        verdict(NightShadeVerdictUse.Learned)
+        waiting.forEach { it() }
+        waiting.clear()
+        assertEquals(mapOf("media_kept_playing_background" to 1, "night_shade_verdicts_learned" to 1), PendingCounts.take(app))
+        keptPlaying()
+        verdict(NightShadeVerdictUse.Reused)
+        UsageConsent.set(app, false)
+        UsageConsent.set(app, true)
+        waiting.forEach { it() }
+        assertEquals("sharing went off and on again before the counts were written", emptyMap<String, Int>(), PendingCounts.take(app))
+    }
+
+    @Test
     fun turningSharingOffClearsWhatWasPending() {
         UsageConsent.set(app, true)
         PendingCounts.add(app, PendingCounts.TABS_SENT, UsageConsent.window(app))
@@ -100,8 +120,15 @@ class PendingCountsConsentTest {
         PendingCounts.storeForTests = object : PendingCounts.Store {
             override fun all(): Map<String, Int> = kept.toMap()
             override fun add(field: String, by: Int): Boolean {
-                turnOff = Thread { UsageConsent.set(app, false) }.also { it.start() }
-                turnOff!!.join(300)
+                val writer = Thread.currentThread()
+                val thread = Thread { UsageConsent.set(app, false) }.also { it.start() }
+                turnOff = thread
+                val givesUp = System.nanoTime() + 60_000_000_000L
+                while (!Monitors.waitsHoldingNothingFor(thread, PendingCounts, writer)) {
+                    check(thread.isAlive) { "the turn-off finished without waiting for the write" }
+                    check(System.nanoTime() < givesUp) { "the turn-off never came to wait on the write's lock" }
+                    Thread.sleep(1)
+                }
                 consentDuringTheWrite = UsageConsent.window(app)
                 kept[field] = (kept[field] ?: 0) + by
                 return true
@@ -114,11 +141,11 @@ class PendingCountsConsentTest {
         UsageConsent.set(app, true)
         val window = UsageConsent.window(app)
         PendingCounts.add(app, PendingCounts.TABS_SENT, window)
-        turnOff!!.join(5_000)
+        turnOff!!.join(60_000)
+        assertEquals("the turn-off finished once the write let go", false, turnOff!!.isAlive)
         assertEquals("the turn-off waited for the write it raced", window, consentDuringTheWrite)
-        assertEquals(false, turnOff!!.isAlive)
         assertEquals(false to window!! + 1, UsageConsent.state(app))
-        assertEquals("the turn-off cleared the count written before it", emptyMap<String, Int>(), PendingCounts.take(app))
+        assertEquals("the turn-off cleared the count written before it", emptyMap<String, Int>(), kept)
     }
 
     @Test
@@ -136,5 +163,21 @@ class PendingCountsConsentTest {
         PendingCounts.add(app, PendingCounts.TABS_SENT, UsageConsent.window(app))
         assertEquals(emptyMap<String, Int>(), PendingCounts.take(app))
         assertEquals(mapOf("tabs_sent" to 1), kept)
+    }
+}
+
+private object Monitors {
+    private val bean = Class.forName("java.lang.management.ManagementFactory").getMethod("getThreadMXBean").invoke(null)
+    private val threadInfo = Class.forName("java.lang.management.ThreadMXBean").getMethod("getThreadInfo", LongArray::class.java, Boolean::class.javaPrimitiveType, Boolean::class.javaPrimitiveType)
+    private val info = Class.forName("java.lang.management.ThreadInfo")
+    private val lockName = info.getMethod("getLockName")
+    private val lockOwnerId = info.getMethod("getLockOwnerId")
+    private val lockedMonitors = info.getMethod("getLockedMonitors")
+
+    fun waitsHoldingNothingFor(thread: Thread, lock: Any, owner: Thread): Boolean {
+        val found = (threadInfo.invoke(bean, longArrayOf(thread.id), true, false) as Array<*>).firstOrNull() ?: return false
+        return lockName.invoke(found) == "${lock.javaClass.name}@${Integer.toHexString(System.identityHashCode(lock))}" &&
+            lockOwnerId.invoke(found) == owner.id &&
+            (lockedMonitors.invoke(found) as Array<*>).isEmpty()
     }
 }

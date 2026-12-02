@@ -103,8 +103,12 @@ object PhonePages {
         made.onPrivateBrowsingEnded = ::privateBrowsingEnded
         made.addPrivateSessionEndListener { session -> downloadNotices(context).endPrivateSession(session) }
         made.onPageNightChange = { night -> pageSink?.invoke(mapOf("name" to "pages.dark", "dark" to night)) }
+        made.onPageMedia = { payload -> pageSink?.invoke(payload) }
+        made.onScriptletPage = { isPrivate -> pageSink?.invoke(mapOf("name" to "pages.scriptlets", "isPrivate" to isPrivate)) }
         made.pageNight = sitePreferences.pageNight
-        made.onNightShadeVerdict = { use -> scope.launch(Dispatchers.IO) { PendingCounts.add(context, PendingCounts.nightShadeField(use), UsageConsent.window(context)) } }
+        val countOffMain: (() -> Unit) -> Unit = { write -> scope.launch(Dispatchers.IO) { write() } }
+        made.onNightShadeVerdict = PendingCounts.nightShadeVerdicts(context, countOffMain)
+        made.onSoundKeptPlaying = PendingCounts.mediaKeptPlaying(context, countOffMain)
         if (PhoneLab.isOn) {
             made.desktopTrace = { pageId, line ->
                 android.util.Log.i("PAGELAB", line)
@@ -130,6 +134,7 @@ object PhonePages {
                 downloadSink?.invoke(finished(identified.id, identified.outcome))
             }
         }
+        scope.launch { blocking.scriptletChanges.drop(1).collect { made.mainHandler.post(made::refreshScriptlets) } }
         scope.launch { blocking.changes.collect { blockingSink?.invoke(mapOf("name" to "blocking.state", "state" to blocking.state())) } }
         return made
     }
@@ -215,6 +220,10 @@ object PhonePages {
     fun require(pageId: String): Page = page(pageId) ?: throw CodedException("ERR_NO_PAGE", "No page is open with id $pageId", null)
 
     private var shownPageId: String? = null
+
+    fun mediaCommand(pageId: String, command: String, seconds: Double?): Boolean = shared?.mediaCommand(pageId, command, seconds) ?: false
+
+    fun parksMedia(view: android.view.View): Boolean = shared?.parksMedia(view) == true
 
     fun setShownPage(pageId: String?) {
         shownPageId = pageId
