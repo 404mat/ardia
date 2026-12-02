@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use crate::scale::px;
 use ardia_state::ProfileId;
-use base64::Engine as _;
 use gpui::{
     AnyElement, FontWeight, Image, ImageFormat, IntoElement, ObjectFit, SharedString, div, img,
     prelude::*,
@@ -109,19 +108,22 @@ pub fn decode_data_uri(uri: &str) -> Option<Arc<Image>> {
     if uri.len() > MAX_DATA_URI {
         return None;
     }
-    let rest = uri.strip_prefix("data:")?;
-    let (meta, payload) = rest.split_once(',')?;
-    let mut parts = meta.split(';');
-    let format = format_of(parts.next()?)?;
-    let base64 = parts.any(|part| part.eq_ignore_ascii_case("base64"));
-    let payload: Vec<u8> = percent_encoding::percent_decode_str(payload).collect();
-    let bytes = if base64 {
-        base64::engine::general_purpose::STANDARD
-            .decode(payload.trim_ascii())
-            .ok()?
-    } else {
-        payload
-    };
+    let decoded = read_data_uri(uri);
+    match &decoded {
+        None => ardia_telemetry::counts::count("inline_icons_unreadable"),
+        Some(image) if image.format == ImageFormat::Svg => {
+            ardia_telemetry::counts::count("inline_svg_icons_read")
+        }
+        Some(_) => {}
+    }
+    decoded
+}
+
+fn read_data_uri(uri: &str) -> Option<Arc<Image>> {
+    let url = data_url::DataUrl::process(uri).ok()?;
+    let mime = url.mime_type();
+    let format = format_of(&format!("{}/{}", mime.type_, mime.subtype))?;
+    let (bytes, _) = url.decode_to_vec().ok()?;
     if bytes.is_empty() {
         return None;
     }
@@ -574,12 +576,12 @@ mod tests {
         )
         .expect("a percent-encoded svg");
         assert_eq!(svg.bytes, br#"<svg xmlns="http://www.w3.org/2000/svg"/>"#);
-        let dot = DOT.replace('+', "%2B").replace('=', "%3D");
+        let dot = format!("{}#icon", DOT.replace('+', "%2B").replace('=', "%3D"));
         assert_eq!(
             decode_data_uri(&dot)
-                .expect("a percent-encoded base64 png")
+                .expect("a percent-encoded base64 png with a fragment")
                 .bytes,
-            decode_data_uri(DOT).expect("a png").bytes
+            image.bytes
         );
         let huge = format!("data:image/png;base64,{}", "A".repeat(MAX_DATA_URI));
         assert!(decode_data_uri(&huge).is_none());
