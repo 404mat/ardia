@@ -116,6 +116,13 @@ class TalkSpeakerTest {
             while (mainQueue.isNotEmpty()) mainQueue.removeFirst()()
         }
 
+        fun tickOnly(at: Long) {
+            val next = later.minByOrNull { it.first } ?: error("no timer is waiting")
+            later.remove(next)
+            clock = at
+            next.second()
+        }
+
         fun advance(millis: Long) {
             val until = clock + millis
             while (true) {
@@ -281,6 +288,48 @@ class TalkSpeakerTest {
         speaker.resume()
         seams.advance(TalkSpeaker.STALL_MILLIS - 1)
         assertEquals(1, seams.tracks.size)
+    }
+
+    @Test
+    fun aLateWatchTickRightAfterAudioArrivesLeavesAHealthyTrackAlone() {
+        speaker.play(listOf("only"))
+        seams.tickOnly(1_000)
+        seams.clock = 3_999
+        seams.runAll()
+        seams.tickOnly(4_000)
+        assertEquals("the queue was empty at 1 s and audio arrived at 3.999 s, so nothing has stalled for 3 s", 1, seams.tracks.size)
+        seams.advance(TalkSpeaker.STALL_MILLIS)
+        assertEquals("3 s of queued audio with the head still now is a stall", 2, seams.tracks.size)
+    }
+
+    @Test
+    fun firstAudioIsReportedOncePerAnswerEvenWhenATrackIsReplaced() {
+        var reports = 0
+        speaker.onFirstAudio = { reports++ }
+        seams.deadOnPadding = 1
+        speaker.play(listOf("only"))
+        seams.runAll()
+        assertEquals(2, seams.tracks.size)
+        assertEquals(1, reports)
+        speaker.play(listOf("again"))
+        seams.runAll()
+        assertEquals(2, reports)
+    }
+
+    @Test
+    fun aBlockReplayedOnANewTrackIsRecordedOnce() {
+        val folder = Files.createTempDirectory("talk-replay").toFile()
+        val wav = File(folder, "out.wav")
+        seams.deadOnPadding = 1
+        assertTrue(speaker.record(wav).isSuccess)
+        speaker.play(listOf("first", "second"))
+        seams.runAll()
+        assertEquals(2, seams.tracks.size)
+        assertTrue(speaker.finishRecording().isSuccess)
+        val header = java.nio.ByteBuffer.wrap(wav.readBytes(), 40, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).int
+        assertEquals("two blocks of three chunks, each once", 2 * 3 * TalkSpeaker.PREROLL_FRAMES * 2, header)
+        assertEquals(44L + header, wav.length())
+        folder.deleteRecursively()
     }
 
     @Test

@@ -85,6 +85,8 @@ class TalkSpeaker internal constructor(
     private var needsRestart = false
     private var deadRestarts = 0
     private var stallSince = 0L
+    private var stallAnchored = false
+    private var answerHeard = false
     private var pausedAt = -1L
     private var closed = false
     private var recorder: TalkRecorder? = null
@@ -119,6 +121,7 @@ class TalkSpeaker internal constructor(
 
     fun play(texts: List<String>, from: Int = 0) {
         deadRestarts = 0
+        answerHeard = false
         start(texts, from)
     }
 
@@ -182,6 +185,7 @@ class TalkSpeaker internal constructor(
             return
         }
         stallSince = seams.now()
+        stallAnchored = false
         pausedAt = -1L
         watch(current, -1L)
     }
@@ -252,8 +256,12 @@ class TalkSpeaker internal constructor(
             }
             val now = seams.now()
             val head = current.head()
-            if (head != lastHead || !current.hasQueuedAudio(head)) stallSince = now
-            if (now - stallSince >= STALL_MILLIS) {
+            val queued = current.hasQueuedAudio(head)
+            if (head != lastHead || !queued || !stallAnchored) {
+                stallSince = now
+                stallAnchored = queued
+            }
+            if (stallAnchored && now - stallSince >= STALL_MILLIS) {
                 current.markDead()
                 restartAfterDeadTrack(current)
             } else {
@@ -265,6 +273,7 @@ class TalkSpeaker internal constructor(
     private fun restartAfterDeadTrack(current: Playback) {
         if (playback !== current || !isSpeaking) return
         current.blockAt(current.head())?.takeIf { it > currentBlock }?.let { currentBlock = it }
+        current.rewindRecording(currentBlock)
         deadRestarts += 1
         if (deadRestarts > MAX_DEAD_RESTARTS) {
             failed(current, "the audio output stopped")
@@ -290,7 +299,9 @@ class TalkSpeaker internal constructor(
     }
 
     private fun firstAudio(current: Playback, waited: Long) {
-        if (playback === current) onFirstAudio?.invoke(waited)
+        if (playback !== current || answerHeard) return
+        answerHeard = true
+        onFirstAudio?.invoke(waited)
     }
 
     private fun reportProgress() {
@@ -316,6 +327,7 @@ class TalkSpeaker internal constructor(
         private val room = lock.newCondition()
         private val askedAt = seams.now()
         private val starts = mutableListOf<Pair<Long, Int>>()
+        private val recordedBefore = recorder?.recorded ?: 0L
         private var written = 0L
         private var total = -1L
         private var started = false
@@ -412,6 +424,11 @@ class TalkSpeaker internal constructor(
         }
 
         fun blockAt(head: Long): Int? = lock.withLock { starts.lastOrNull { it.first <= head }?.second }
+
+        fun rewindRecording(block: Int) {
+            val frame = lock.withLock { starts.firstOrNull { it.second == block }?.first } ?: return
+            recorder?.rewindTo(recordedBefore + frame)
+        }
 
         fun pause() {
             lock.withLock {

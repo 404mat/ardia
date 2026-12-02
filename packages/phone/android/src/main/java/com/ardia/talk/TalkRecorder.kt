@@ -30,6 +30,24 @@ internal class TalkRecorder private constructor(file: RandomAccessFile) {
         }
     }
 
+    val recorded: Long get() = synchronized(lock) { samples }
+
+    fun rewindTo(sample: Long) {
+        synchronized(lock) {
+            val target = out ?: return
+            if (sample < 0 || sample >= samples) return
+            try {
+                target.setLength(WAV_HEADER + sample * 2)
+                target.seek(WAV_HEADER + sample * 2)
+                samples = sample
+            } catch (error: IOException) {
+                failure = error
+                out = null
+                runCatching { target.close() }
+            }
+        }
+    }
+
     fun finish(): Result<Unit> {
         synchronized(lock) {
             failure?.let { return Result.failure(it) }
