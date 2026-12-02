@@ -19,7 +19,7 @@ import com.ardia.browser.PageMediaPublisher
 object PictureInPicture {
     private const val TAG = "ArdiaFloat"
     private val main = Handler(Looper.getMainLooper())
-    private val due = Runnable { rule.fire() }
+    private val due: Runnable = Runnable { rule.fire() }
     private var engine: () -> DevelopmentWebViewEngine? = { null }
     private var activity: () -> Activity? = { null }
     private var sink: (Map<String, Any?>) -> Unit = { }
@@ -71,13 +71,13 @@ object PictureInPicture {
         }
     }
 
-    private val rule = PageMediaFloat(
+    private val rule: PageMediaFloat = PageMediaFloat(
         clock = SystemClock::uptimeMillis,
         scheduleAt = { at ->
             main.removeCallbacks(due)
             if (at != null) main.postAtTime(due, at)
         },
-        supported = ::supported,
+        supported = { supported() },
         automatic = { engine()?.mediaAutomaticPictureInPicture() ?: true },
         systemEntersByItself = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
         io = io,
