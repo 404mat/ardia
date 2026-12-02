@@ -63,6 +63,34 @@ fn leaving_a_playing_tab_shows_the_sidebar_player_and_going_back_ends_it(cx: &mu
 }
 
 #[gpui::test]
+fn the_sidebar_player_has_room_above_it_with_new_tab_at_the_top(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set("newTabButtonPosition", "top"),
+            from_sync: false,
+        },
+    );
+    let first = browser.active();
+    let music = browser.new_tab(cx, "https://music.example.com/play");
+    for n in 0..20 {
+        browser.new_tab(cx, &format!("https://example.com/{n}"));
+    }
+    browser.act(cx, Action::ActivateTab { tab: music.clone() });
+    browser
+        .host
+        .set_now_playing(&music, Some(playing()), crate::media::mini_player::now_ms());
+    browser.act(cx, Action::ActivateTab { tab: first });
+    browser.redraw(cx);
+
+    let list = browser.bounds(cx, "sidebar-list").expect("sidebar list");
+    let card = browser.bounds(cx, "sidebar-player").expect("media card");
+    let gap = crate::scale::points(card.top() - list.bottom());
+    assert!((gap - crate::media::sidebar_player::SLOT_PAD).abs() < 0.5);
+}
+
+#[gpui::test]
 fn dismissing_the_player_hides_it_without_pausing(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let first = browser.active();
@@ -568,16 +596,20 @@ fn a_drop_installs_nothing_unless_every_file_is_a_crx_on_disk(cx: &mut TestAppCo
     std::fs::write(&page, b"<p>").unwrap();
     let folder = root.join("folder.crx");
     std::fs::create_dir(&folder).unwrap();
-    let socket = root.join("socket.crx");
-    let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-    let refused: [Vec<std::path::PathBuf>; 6] = [
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut refused: Vec<Vec<std::path::PathBuf>> = vec![
         vec![crx, page],
         vec![root.join("missing.crx")],
         vec![folder],
-        vec![socket],
         vec![std::path::PathBuf::from("relative.crx")],
         vec![],
     ];
+    #[cfg(unix)]
+    let socket = root.join("socket.crx");
+    #[cfg(unix)]
+    let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    #[cfg(unix)]
+    refused.push(vec![socket]);
     for paths in refused {
         assert!(
             drop_paths(cx, &paths).is_empty(),

@@ -218,7 +218,7 @@ impl AppCoordinator {
             };
             match answer {
                 Ok(answer) => {
-                    for item in listed_items(&answer) {
+                    for item in listed_items(&answer).into_iter().rev() {
                         if first || relisted_still_applies(&me.store().snapshot().downloads, &item)
                         {
                             me.engine_download_listed(Some(dir.clone()), item);
