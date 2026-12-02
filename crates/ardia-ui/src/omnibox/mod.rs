@@ -251,7 +251,11 @@ fn window_actions(state: &BrowserState, window: Option<&str>) -> Vec<CommandActi
 }
 
 fn mute_actions(state: &BrowserState, window: &str) -> Vec<CommandAction> {
-    let Some(tab) = state.active_tab(window) else {
+    let tab = state
+        .shown_peek(window)
+        .and_then(|peek| state.tab(peek.tab_id.as_str()))
+        .or_else(|| state.active_tab(window));
+    let Some(tab) = tab else {
         return Vec::new();
     };
     let mute = ardia_state::mute::mute_state(state, tab);

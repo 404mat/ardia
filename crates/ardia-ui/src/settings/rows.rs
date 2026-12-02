@@ -121,6 +121,7 @@ impl Pane {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Act {
     Url(&'static str),
+    ProfileUrl(&'static str),
     Utility(UtilityWindowKind),
     Command(&'static str),
     DeleteProfile,
@@ -747,7 +748,7 @@ pub const ROWS: &[Row] = &[
     row("profiles.extensions", Profiles, "Extensions", "Installed extensions", Control::Custom(C::InstalledExtensions))
         .says("From the Chrome Web Store. Each profile has its own.")
         .keys("add ons plugins installed extensions install extension url add from a link developer mode load unpacked extension"),
-    row("profiles.webStore", Profiles, "Extensions", "Get extensions", Button("Open Web Store", Act::Url("https://chromewebstore.google.com")))
+    row("profiles.webStore", Profiles, "Extensions", "Get extensions", Button("Open Web Store", Act::ProfileUrl("https://chromewebstore.google.com")))
         .says("Add to Ardia installs into this profile.")
         .keys("install extension chrome web store"),
     row("profiles.exportBookmarks", Profiles, "Data", "Export bookmarks", Control::Custom(C::ExportBookmarks))

@@ -453,8 +453,10 @@ impl Look {
     fn with_theme(state: &BrowserState, key: LookKey, theme: Theme) -> Self {
         let ink = theme.sidebar_ink();
         let mut look = Look::painted(state, key.clone(), theme);
-        if ink != look.theme {
+        if ink.dark() != look.dark {
             ardia_telemetry::counts::count("sidebar_ink_flips");
+        }
+        if ink != look.theme {
             let mut tinted = Look::painted(state, key, ink);
             tinted.p.surface_dark = look.p.surface_dark;
             tinted.surface = Some(Rc::new(look.clone()));
@@ -629,7 +631,8 @@ mod tests {
                 .set("spacesFollowAppearance", false),
             from_sync: false,
         });
-        let green = serde_json::json!({"a": 1, "r": 0.239, "g": 0.741, "b": 0.471});
+        let green =
+            serde_json::json!({"a": 1, "r": 86.0 / 255.0, "g": 164.0 / 255.0, "b": 112.0 / 255.0});
         let theme: ardia_theme::ProfileTheme = serde_json::from_value(serde_json::json!({
             "intensity": 1, "translucency": 0, "mode": "dark",
             "stops": [{"color": green, "x": 0.3, "y": 0.3}, {"color": green, "x": 0.7, "y": 0.7}]
@@ -651,10 +654,18 @@ mod tests {
         );
         let ink = look.ink();
         assert!(look.dark && look.p.text.l > 0.9, "the window stays dark");
-        assert!(
-            !ink.dark && ink.p.text.l < 0.1,
-            "sidebar text turns dark on the bright green"
-        );
+        assert!(!ink.dark, "folders take the dark sidebar ink");
+        for color in [
+            ink.p.text,
+            ink.p.text_tab,
+            ink.p.text_secondary,
+            ink.p.text_selected,
+            ink.p.icon,
+            ink.p.mark,
+            ink.p.divider,
+        ] {
+            assert!(color.l < 0.1, "sidebar ink stays dark: {color:?}");
+        }
         assert!(
             ink.p.surface_dark && look.p.surface_dark,
             "tooltips and popover tints opened from the sidebar keep the window's dark appearance"

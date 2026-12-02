@@ -13,7 +13,6 @@ use ardia_engine::{
     PermissionResult, Rect, Services,
 };
 use ardia_state::actions::{Action, ActionError, Outcome, PageUpdate};
-use ardia_state::model::PageKind;
 use ardia_state::tabs::FindState;
 use ardia_state::windows::WindowKind;
 use ardia_state::{BrowserStore, Interest, ProfileId, TabId, Topics, Update, WindowId};
@@ -137,6 +136,7 @@ pub enum ShellEffect {
         window: WindowId,
         window_number: Option<isize>,
         command: String,
+        mouse_flags: Option<u64>,
     },
     AskControlPeer {
         question: crate::control_doorbell::Question,
@@ -176,6 +176,7 @@ pub struct Applied {
     pub zoom: f64,
     pub pinned: bool,
     pub asleep: bool,
+    pub contents_background: Option<ardia_engine::Rgba>,
 }
 
 impl Default for Applied {
@@ -185,6 +186,7 @@ impl Default for Applied {
             zoom: 1.0,
             pinned: false,
             asleep: false,
+            contents_background: None,
         }
     }
 }
@@ -195,13 +197,18 @@ pub struct Bridge {
     pub tabs: BiMap<TabId, EngineTabId>,
     pub tab_homes: HashMap<TabId, WindowId>,
     pub tab_profiles: HashMap<TabId, EngineProfileId>,
+    pub tab_engine_profiles: HashMap<TabId, (EngineProfileId, Option<u64>)>,
     pub profiles: ProfileMap,
     pub profile_keys: HashMap<ProfileId, String>,
     pub profile_paths: HashMap<ProfileId, String>,
     pub profile_waits: HashMap<ProfileId, u64>,
     pub next_profile_wait: u64,
+    pub profile_generations: HashMap<ProfileId, u64>,
+    pub stale_profile_recoveries: HashMap<ProfileId, u32>,
+    pub recovering_stale_folders: HashSet<String>,
     pub profile_failures: HashMap<ProfileId, u32>,
-    pub pending_tabs: HashSet<TabId>,
+    pub pending_restores: HashMap<TabId, u64>,
+    pub next_restore: u64,
     pub launch_cards: HashSet<TabId>,
     pub placeholders: HashMap<WindowId, TabId>,
     pub(crate) pending_links:
@@ -215,6 +222,9 @@ pub struct Bridge {
     pub(crate) page_notes: crate::page_notifications::Book,
     pub shown: HashMap<WindowId, Vec<TabId>>,
     pub offscreen: crate::control_ops::offscreen::Offscreen,
+    pub hidden: crate::hidden_windows::HiddenWindows,
+    pub confirm_hold: Option<Vec<futures::channel::oneshot::Sender<bool>>>,
+    pub control_wait_cap: Option<std::time::Duration>,
     pub engine_active: HashMap<WindowId, EngineTabId>,
     pub strip_follow: crate::strip_follow::StripFollow,
     pub window_profiles: HashMap<WindowId, ProfileId>,
@@ -257,8 +267,7 @@ pub struct Bridge {
     pub cast_routes: Vec<CastRoute>,
     pub extension_lists: HashMap<ProfileId, Vec<(ExtensionItem, bool)>>,
     pub password_app_asks: crate::password_app_pairing::Asks,
-    pub extension_loading: HashSet<ProfileId>,
-    pub extension_reload: HashSet<ProfileId>,
+    pub(crate) extension_loads: HashMap<ProfileId, crate::extensions::ExtensionLoad>,
     pub extension_watched: HashSet<ProfileId>,
     pub(crate) crx_installs: Arc<AtomicUsize>,
     pub action_states: HashMap<TabId, ardia_engine::ExtensionActionStates>,
@@ -287,10 +296,12 @@ pub struct Bridge {
     pub import_browsers: Option<Vec<ardia_ui::host_data::ImportBrowser>>,
     pub sync_status: SyncStatus,
     pub sync_refreshing: bool,
+    pub sync_refresh_queued: bool,
     pub sync_folder_probe: crate::sync_status::FolderProbe,
     pub cast_screens: HashSet<i32>,
     pub imported_folders: Option<crate::bookmark_merge::ImportedFolders>,
     pub window_failures: HashMap<WindowId, u32>,
+    pub unattached: HashMap<WindowId, (u64, ardia_engine::Rect)>,
     pub menu_signature: Option<u64>,
     pub replace_notes: HashMap<TabId, ardia_ui::host::ReplaceNote>,
     pub pin_handoffs: crate::pin_handoff::Handoffs,
@@ -488,6 +499,13 @@ impl AppCoordinator {
         self.backend
     }
 
+    pub fn hands_out_page_views(&self) -> bool {
+        matches!(
+            self.backend,
+            EngineBackend::Mac | EngineBackend::Windows | EngineBackend::Linux
+        )
+    }
+
     pub fn config(&self) -> &CoordinatorConfig {
         &self.config
     }
@@ -506,6 +524,18 @@ impl AppCoordinator {
 
     pub fn is_shutting_down(&self) -> bool {
         self.shutting_down.load(Ordering::Acquire)
+    }
+
+    pub fn set_clock(&self, reading: impl Fn() -> std::time::Instant + Send + Sync + 'static) {
+        self.feed.clock.set(reading);
+    }
+
+    pub(crate) fn clock(&self) -> crate::clock::Clock {
+        self.feed.clock.clone()
+    }
+
+    pub(crate) fn clock_now(&self) -> std::time::Instant {
+        self.feed.clock.now()
     }
 
     fn flush_frames_of(&self, tabs: &[TabId]) {
@@ -650,8 +680,7 @@ impl AppCoordinator {
         self.post_under(crate::counted::token(), job);
     }
 
-    #[cfg(test)]
-    pub(crate) fn queued_jobs(&self) -> usize {
+    pub fn queued_jobs(&self) -> usize {
         self.jobs.lock().len()
     }
 
@@ -679,6 +708,13 @@ impl AppCoordinator {
     }
 
     fn note_store_update(&self, update: &Update) {
+        for &id in &update.changes.closed_cast_dialogs {
+            if self.side.is_owner() {
+                self.close_cast_dialog(id);
+            } else {
+                self.post(move |coordinator| coordinator.close_cast_dialog(id));
+            }
+        }
         {
             let mut touched = self.touched.lock();
             touched.extend(update.changes.windows.iter().cloned());
@@ -879,9 +915,18 @@ impl AppCoordinator {
 
     pub(crate) fn dispatch_quietly(&self, action: Action) -> Option<Outcome> {
         let name = action_name(&action);
+        let closing = self.pages_closed_by(&action);
+        let intent = match &action {
+            Action::DeleteProfile { .. } | Action::ShareProfileData { .. } => {
+                Intent::of(&action, self)
+            }
+            _ => Intent::None,
+        };
         match self.store.dispatch(action) {
             Ok(outcome) => {
                 self.cancel_ended_downloads(&outcome);
+                self.retire_unloaded(&closing.unloaded);
+                self.follow_through(intent, &outcome);
                 Some(outcome)
             }
             Err(problem) => {
@@ -985,8 +1030,13 @@ impl AppCoordinator {
             return Ok(Outcome::default());
         }
         let intent = Intent::of(&action, self);
+        let retry_hint = self.profile_retried_by(&action);
         let counted = dispatched_counts(&action);
         let outcome = self.store.dispatch(action)?;
+        let retry_profile = self.resolved_retry_profile(retry_hint, &outcome);
+        if let Some(profile) = retry_profile {
+            self.clear_profile_failures(&profile);
+        }
         self.cancel_ended_downloads(&outcome);
         for (field, by) in counted.into_iter().chain(outcome.counts.iter().copied()) {
             ardia_telemetry::counts::add(field, by);
@@ -1015,33 +1065,200 @@ impl AppCoordinator {
                     self.duplicate_in_engine(&source, &copy);
                 }
             }
-            Intent::DeleteProfile(Some(profile)) => {
-                if let Some(engine) = self.engine() {
-                    let reply = engine.delete_profile(profile);
-                    let consent = crate::counted::token();
-                    self.spawn(async move {
-                        let result = reply.await;
-                        let removed = matches!(result, Ok(true));
-                        ardia_telemetry::counts::add_for(
-                            consent.as_ref(),
-                            if removed {
-                                "profile_data_removed"
-                            } else {
-                                "profile_data_left"
-                            },
-                            1,
-                        );
-                        if let Err(problem) = result {
-                            log::warn!("the engine kept a deleted profile's data: {problem}");
-                        }
-                    });
+            Intent::DeleteProfile {
+                profile,
+                folder,
+                engine_profile,
+                shared_engine,
+            } => {
+                self.forget_profile_binding(&profile);
+                if let Some(engine_profile) = engine_profile {
+                    self.bridge
+                        .lock()
+                        .lifecycle
+                        .profiles
+                        .orphaned
+                        .retain(|_, current| *current != engine_profile);
+                    self.delete_engine_profile(engine_profile);
+                    self.release_hidden_of_profile(engine_profile);
+                } else if let Some(shared_engine) = shared_engine
+                    && crate::idle_profiles::unloadable(&folder)
+                {
+                    let mut bridge = self.bridge.lock();
+                    if !bridge.profiles.iter().any(|(_, id)| id == shared_engine) {
+                        bridge
+                            .lifecycle
+                            .profiles
+                            .orphaned
+                            .insert(folder.clone(), shared_engine);
+                        bridge.lifecycle.profiles.had_pages.insert(folder);
+                    }
                 }
             }
-            Intent::DeleteProfile(None) => {}
+            Intent::ShareProfileData {
+                profile,
+                previous_key,
+                previous_folder,
+                previous_engine,
+            } => {
+                let state = self.store.snapshot();
+                if crate::reconcile::canonical_profile_folder(&state, &profile) != previous_folder {
+                    self.forget_profile_binding(&profile);
+                    self.signal
+                        .emit(ardia_ui::host_data::HostTopics::EXTENSIONS);
+                    self.signal.emit(ardia_ui::host_data::HostTopics::SYNC);
+                    let moved_tabs: Vec<(TabId, EngineTabId)> = {
+                        let bridge = self.bridge.lock();
+                        bridge
+                            .tabs
+                            .iter()
+                            .filter(|(tab, _)| {
+                                state.tab(tab.as_str()).is_some_and(|listed| {
+                                    listed.profile_id == profile
+                                        || (listed.profile_id.is_incognito()
+                                            && listed.profile_id.incognito_original() == profile)
+                                })
+                            })
+                            .map(|(tab, engine_tab)| (tab.clone(), *engine_tab))
+                            .collect()
+                    };
+                    let engine = self.engine().filter(|engine| engine.is_started());
+                    if let Some(engine) = &engine {
+                        for (tab, engine_tab) in moved_tabs {
+                            self.retire_engine_tab(&tab, engine_tab, engine);
+                        }
+                    }
+                    let still_used = state.profiles.keys().any(|other| {
+                        crate::idle_profiles::same_profile_folder(
+                            &state,
+                            other,
+                            &previous_folder,
+                            engine.as_deref(),
+                        )
+                    });
+                    if let Some(old_engine) = previous_engine {
+                        let bound_elsewhere = self
+                            .bridge
+                            .lock()
+                            .profiles
+                            .iter()
+                            .any(|(_, id)| id == old_engine);
+                        if !still_used && !bound_elsewhere {
+                            self.release_abandoned_engine_profile(
+                                &previous_folder,
+                                old_engine,
+                                engine.as_deref(),
+                            );
+                        } else if !bound_elsewhere
+                            && crate::idle_profiles::unloadable(&previous_folder)
+                        {
+                            let mut bridge = self.bridge.lock();
+                            bridge
+                                .lifecycle
+                                .profiles
+                                .orphaned
+                                .insert(previous_folder.clone(), old_engine);
+                            bridge.lifecycle.profiles.had_pages.insert(previous_folder);
+                        }
+                    }
+                } else {
+                    let current_key = state.engine_profile(&profile);
+                    if previous_key != current_key {
+                        {
+                            let mut bridge = self.bridge.lock();
+                            if bridge.profile_keys.contains_key(&profile) {
+                                bridge
+                                    .profile_keys
+                                    .insert(profile.clone(), current_key.clone());
+                            }
+                            bridge.history_loaded.remove(&profile);
+                        }
+                        if let Some(previous_history) = state.history.get(&previous_key) {
+                            let existing: Vec<ardia_state::history::HistoryEntry> = state
+                                .history
+                                .get(&current_key)
+                                .map(|history| history.entries().cloned().collect())
+                                .unwrap_or_default();
+                            let carried: Vec<ardia_state::history::HistoryEntry> =
+                                previous_history.entries().cloned().collect();
+                            if !carried.is_empty() {
+                                self.dispatch_quietly(Action::ReplaceHistory {
+                                    entries: crate::history_sync::merged_history(
+                                        carried, &existing,
+                                    ),
+                                    profile,
+                                });
+                            }
+                        }
+                        self.signal.emit(ardia_ui::host_data::HostTopics::SYNC);
+                    }
+                }
+            }
         }
     }
 
+    fn profile_retried_by(&self, action: &Action) -> Option<ProfileId> {
+        match action {
+            Action::SwitchProfile { profile, .. }
+            | Action::ShareProfileData { profile, .. }
+            | Action::OpenWindow {
+                profile: Some(profile),
+                ..
+            } => Some(profile.clone()),
+            Action::ActivateTab { tab } | Action::Navigate { tab, .. } => self
+                .store
+                .snapshot()
+                .tab(tab.as_str())
+                .map(|listed| listed.profile_id.clone()),
+            _ => None,
+        }
+    }
+
+    fn resolved_retry_profile(
+        &self,
+        hint: Option<ProfileId>,
+        outcome: &Outcome,
+    ) -> Option<ProfileId> {
+        let state = self.store.snapshot();
+        if let Some(tab) = outcome.tab.as_ref().and_then(|id| state.tab(id.as_str())) {
+            return Some(tab.profile_id.clone());
+        }
+        if let Some(window) = outcome
+            .window
+            .as_ref()
+            .and_then(|id| state.window(id.as_str()))
+        {
+            return Some(window.profile_id.clone());
+        }
+        hint
+    }
+
     pub(crate) fn pages_closed_by(&self, action: &Action) -> ClosingPages {
+        if let Action::ShareProfileData { profile, with } = action {
+            let state = self.store.snapshot();
+            if state.profiles.contains_key(profile)
+                && state.profiles.contains_key(with)
+                && crate::reconcile::canonical_profile_folder(&state, profile)
+                    != crate::reconcile::canonical_profile_folder(&state, with)
+            {
+                let mut unloaded: Vec<TabId> = state
+                    .tabs
+                    .values()
+                    .filter(|tab| {
+                        &tab.profile_id == profile
+                            || (tab.profile_id.is_incognito()
+                                && &tab.profile_id.incognito_original() == profile)
+                    })
+                    .map(|tab| tab.id.clone())
+                    .collect();
+                unloaded.sort();
+                return ClosingPages {
+                    unloaded,
+                    ..ClosingPages::default()
+                };
+            }
+            return ClosingPages::default();
+        }
         let closes = match action {
             Action::CloseTabs { .. }
             | Action::UnloadTopApp { .. }
@@ -1071,10 +1288,7 @@ impl AppCoordinator {
         for (id, before) in state.tabs.iter() {
             match next.tabs.get(id) {
                 None => pages.removed.push(id.clone()),
-                Some(after)
-                    if before.page.kind != PageKind::Asleep
-                        && after.page.kind == PageKind::Asleep =>
-                {
+                Some(after) if !before.is_unloaded() && after.is_unloaded() => {
                     pages.unloaded.push(id.clone())
                 }
                 Some(_) => {}
@@ -1146,7 +1360,10 @@ impl AppCoordinator {
         let me = self.weak();
         let action = action.clone();
         let consent = ardia_telemetry::counts::consent_in_scope();
-        let all_or_nothing = matches!(action, Action::SwitchProfile { .. });
+        let all_or_nothing = matches!(
+            action,
+            Action::SwitchProfile { .. } | Action::ShareProfileData { .. }
+        );
         self.spawn(ardia_telemetry::counts::counting_in(consent, async move {
             let mut staying = Vec::new();
             let mut leaving = Vec::new();
@@ -1314,7 +1531,10 @@ impl AppCoordinator {
         };
         let matches_expected =
             |candidate: &Action| same_tabs(&self.pages_closed_by(candidate).all(), expected);
-        if matches!(action, Action::SwitchProfile { .. }) {
+        if matches!(
+            action,
+            Action::SwitchProfile { .. } | Action::ShareProfileData { .. }
+        ) {
             return (staying.is_empty() && matches_expected(&action)).then_some(action);
         }
         let replay = match &action {
@@ -1361,13 +1581,23 @@ impl AppCoordinator {
         if tabs.is_empty() {
             return;
         }
-        let Some(engine) = self.engine() else {
-            return;
-        };
+        let engine = self.engine();
         let state = self.store.snapshot();
-        for tab in tabs.iter().filter(|tab| state.tab(tab.as_str()).is_some()) {
-            if let Some(engine_tab) = self.engine_tab(tab) {
-                self.retire_engine_tab(tab, engine_tab, &engine);
+        for tab in tabs
+            .iter()
+            .filter(|tab| state.tab(tab.as_str()).is_some_and(|t| t.is_unloaded()))
+        {
+            self.bridge.lock().pending_restores.remove(tab);
+            let chromium = engine.as_ref().zip(self.engine_tab(tab));
+            let webkit = self.is_webkit_page(tab);
+            if let Some((engine, engine_tab)) = chromium {
+                self.retire_engine_tab(tab, engine_tab, engine);
+            }
+            if webkit {
+                self.close_webkit_page(tab);
+            }
+            if chromium.is_none() && !webkit {
+                self.clear_page_media(tab);
             }
         }
     }
@@ -1576,10 +1806,11 @@ impl AppCoordinator {
             return;
         }
         let engine_tab = self.bridge.lock().tabs.by_left(tab).copied();
-        if let (Some(engine_tab), Some(engine)) = (engine_tab, self.engine())
-            && let Err(problem) = engine.load_url(engine_tab, url, true)
-        {
-            log::warn!("{tab} couldn't load {url}: {problem}");
+        if let (Some(engine_tab), Some(engine)) = (engine_tab, self.engine()) {
+            let target = ardia_state::omnibox::url::to_engine_url(url);
+            if let Err(problem) = engine.load_url(engine_tab, &target, true) {
+                log::warn!("{tab} couldn't load {url}: {problem}");
+            }
         }
     }
 
@@ -1991,7 +2222,7 @@ impl AppCoordinator {
             page_view: None,
             devtools_view: None,
         };
-        if self.backend != EngineBackend::Mac {
+        if !self.hands_out_page_views() {
             return Some(empty);
         }
         let engine_tab = self.engine_tab(tab)?;
@@ -2393,6 +2624,7 @@ impl AppCoordinator {
         }
         self.download_quit_holds.lock().clear();
         self.shutting_down.store(false, Ordering::Release);
+        self.hidden_wake();
         self.control_quit_cancelled();
     }
 
@@ -2696,7 +2928,18 @@ enum Intent {
     Navigate(TabId),
     NavigateIfMoved,
     Duplicate(TabId),
-    DeleteProfile(Option<EngineProfileId>),
+    DeleteProfile {
+        profile: ProfileId,
+        folder: String,
+        engine_profile: Option<EngineProfileId>,
+        shared_engine: Option<EngineProfileId>,
+    },
+    ShareProfileData {
+        profile: ProfileId,
+        previous_key: String,
+        previous_folder: String,
+        previous_engine: Option<EngineProfileId>,
+    },
 }
 
 impl Intent {
@@ -2706,7 +2949,78 @@ impl Intent {
             Action::SetPinnedUrl { url: Some(_), .. } => Intent::NavigateIfMoved,
             Action::DuplicateTab { tab } => Intent::Duplicate(tab.clone()),
             Action::DeleteProfile { profile } => {
-                Intent::DeleteProfile(coordinator.engine_profile(profile))
+                let state = coordinator.store.snapshot();
+                let folder = crate::reconcile::canonical_profile_folder(&state, profile);
+                let engine = coordinator.engine();
+                let current_engine = coordinator
+                    .engine_profile(profile)
+                    .map(|id| (folder.clone(), id))
+                    .or_else(|| {
+                        coordinator
+                            .bridge
+                            .lock()
+                            .lifecycle
+                            .profiles
+                            .orphaned
+                            .iter()
+                            .find(|(other, _)| {
+                                crate::idle_profiles::same_folder(other, &folder, engine.as_deref())
+                            })
+                            .map(|(other, id)| (other.clone(), *id))
+                    });
+                let shared = state.profiles.keys().any(|other| {
+                    other != profile
+                        && (crate::idle_profiles::same_profile_folder(
+                            &state,
+                            other,
+                            &folder,
+                            engine.as_deref(),
+                        ) || current_engine.as_ref().is_some_and(|(owner_folder, id)| {
+                            coordinator.engine_profile(other) == Some(*id)
+                                || crate::idle_profiles::same_profile_folder(
+                                    &state,
+                                    other,
+                                    owner_folder,
+                                    engine.as_deref(),
+                                )
+                        }))
+                });
+                let current_engine = current_engine.map(|(_, id)| id);
+                Intent::DeleteProfile {
+                    profile: profile.clone(),
+                    folder,
+                    engine_profile: (!shared).then_some(current_engine).flatten(),
+                    shared_engine: shared.then_some(current_engine).flatten(),
+                }
+            }
+            Action::ShareProfileData { profile, .. } => {
+                let state = coordinator.store.snapshot();
+                let previous_key = state.engine_profile(profile);
+                let previous_folder = crate::reconcile::canonical_profile_folder(&state, profile);
+                let engine = coordinator.engine();
+                let previous_engine = coordinator.engine_profile(profile).or_else(|| {
+                    coordinator
+                        .bridge
+                        .lock()
+                        .lifecycle
+                        .profiles
+                        .orphaned
+                        .iter()
+                        .find(|(other, _)| {
+                            crate::idle_profiles::same_folder(
+                                other,
+                                &previous_folder,
+                                engine.as_deref(),
+                            )
+                        })
+                        .map(|(_, id)| *id)
+                });
+                Intent::ShareProfileData {
+                    profile: profile.clone(),
+                    previous_key,
+                    previous_folder,
+                    previous_engine,
+                }
             }
             _ => Intent::None,
         }
@@ -2976,8 +3290,12 @@ impl UiHost for AppCoordinator {
     }
 
     fn dispatch(&self, action: Action) {
-        if let Action::SetPopover { window, popover } = &action {
-            self.note_popover_change(window, popover.as_ref());
+        if let Action::SetPopover {
+            window,
+            popover: Some(_),
+        } = &action
+        {
+            self.close_popup(window);
         }
         if let Action::ActivateTab { tab } = &action {
             crate::launch_journey::note_switch_asked(&self.store.snapshot(), tab);
@@ -4371,8 +4689,8 @@ impl UiHost for AppCoordinator {
         self.remember_picture(tab_id);
     }
 
-    fn switcher_keys_held(&self) -> bool {
-        crate::synthetic_input::enabled() || crate::menu_tracking::switcher_keys_held()
+    fn switcher_keys_held(&self, binding: ardia_state::shortcuts::Modifiers) -> bool {
+        crate::synthetic_input::enabled() || crate::menu_tracking::switcher_keys_held(binding)
     }
 
     fn video_tour(&self) -> bool {
