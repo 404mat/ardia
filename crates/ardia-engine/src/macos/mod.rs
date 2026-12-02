@@ -1507,6 +1507,27 @@ impl BrowserEngine for MacEngine {
         )
     }
 
+    fn copy_capture_image(&self, png: Vec<u8>, backing: f64) -> Reply<crate::CapturedImage> {
+        let (id, reply) = REQUESTS.register_reply(|completion: Completion| {
+            let encoded = completion.bytes.clone().unwrap_or_default();
+            let reply = payload(completion)?;
+            Ok(crate::CapturedImage {
+                width: field(&reply, "width")?,
+                height: field(&reply, "height")?,
+                png: encoded,
+            })
+        });
+        let status =
+            unsafe { ffi::ardia_bridge_capture_copy_image(png.as_ptr(), png.len(), backing, id) };
+        if status != ffi::OK {
+            REQUESTS.withdraw(id);
+            return Reply::err(status_error(status, || {
+                EngineError::BadReply("the image couldn't be copied".into())
+            }));
+        }
+        reply
+    }
+
     fn release_capture(&self, frame: u64) {
         let _ = unsafe { ffi::ardia_bridge_capture_release(frame) };
     }

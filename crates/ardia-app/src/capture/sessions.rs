@@ -15,6 +15,7 @@ pub struct Captures {
     sessions: HashMap<WindowId, Session>,
     next_attempt: u64,
     pub(crate) kept: super::save::Kept,
+    pub(crate) pages: super::full_page::FullPages,
 }
 
 struct Session {

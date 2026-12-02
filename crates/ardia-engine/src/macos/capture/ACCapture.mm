@@ -153,6 +153,27 @@ void ACCaptureCopyArea(uint64_t frame, CGRect pixels, CGSize points, ACCaptureRe
   CGImageRelease(cropped);
 }
 
+void ACCaptureCopyImage(NSData *encoded, CGFloat backing, ACCaptureReply reply) {
+  dispatch_async(CaptureWork(), ^{
+    CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)encoded, NULL);
+    CGImageRef decoded = source ? CGImageSourceCreateImageAtIndex(source, 0, NULL) : NULL;
+    if (source) CFRelease(source);
+    NSMutableData *pixels = nil;
+    CGImageRef frame = decoded ? CreateSRGBFrame(decoded, &pixels) : NULL;
+    if (decoded) CGImageRelease(decoded);
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (!frame) {
+        reply(nil, nil, @"undecodable");
+        return;
+      }
+      const CGFloat scale = backing > 0 ? backing : 1;
+      const CGSize points = CGSizeMake(CGImageGetWidth(frame) / scale, CGImageGetHeight(frame) / scale);
+      EncodeAndCopy(frame, points, reply);
+      CGImageRelease(frame);
+    });
+  });
+}
+
 void ACCaptureRelease(uint64_t frame) {
   [KeptFrames() removeObjectForKey:@(frame)];
   [KeptOrder() removeObject:@(frame)];

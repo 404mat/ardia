@@ -3064,6 +3064,19 @@ extern "C" ArdiaBridgeStatus ardia_bridge_capture_copy(uint64_t frame, const cha
   });
 }
 
+extern "C" ArdiaBridgeStatus ardia_bridge_capture_copy_image(const uint8_t *bytes, size_t length, double backing, uint64_t request) {
+  return Guarded([&]() -> ArdiaBridgeStatus {
+    if (!bytes || length == 0) return ARDIA_BRIDGE_BAD_ARGUMENT;
+    NSData *encoded = [NSData dataWithBytes:bytes length:length];
+    ABCompletion *done = [[ABCompletion alloc] initWithRequest:request];
+    ACCaptureCopyImage(encoded, backing, ^(NSDictionary *payload, NSData *png, NSString *error) {
+      if (error) [done fail:error];
+      else [done finish:payload bytes:png];
+    });
+    return ARDIA_BRIDGE_OK;
+  });
+}
+
 extern "C" ArdiaBridgeStatus ardia_bridge_capture_release(uint64_t frame) {
   return Guarded([&]() -> ArdiaBridgeStatus {
     ACCaptureRelease(frame);

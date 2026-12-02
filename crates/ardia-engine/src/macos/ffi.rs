@@ -124,6 +124,12 @@ unsafe extern "C" {
     ) -> Status;
     pub fn ardia_bridge_tab_async(tab: u64, json: *const c_char, request: u64) -> Status;
     pub fn ardia_bridge_capture_copy(frame: u64, json: *const c_char, request: u64) -> Status;
+    pub fn ardia_bridge_capture_copy_image(
+        bytes: *const u8,
+        length: usize,
+        backing: f64,
+        request: u64,
+    ) -> Status;
     pub fn ardia_bridge_capture_release(frame: u64) -> Status;
     pub fn ardia_bridge_tab_view(tab: u64, which: u32, out_view: *mut *mut c_void) -> Status;
     pub fn ardia_bridge_tab_password(

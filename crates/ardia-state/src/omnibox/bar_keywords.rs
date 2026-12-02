@@ -4,6 +4,14 @@ pub const BAR_KEYWORDS: &[(&str, &[&str])] = &[
         "capture",
         &["screenshot", "capture area", "screen grab", "snip"],
     ),
+    (
+        "captureFullPage",
+        &[
+            "full page screenshot",
+            "long screenshot",
+            "screenshot whole page",
+        ],
+    ),
     ("newIncognitoWindow", &["private window", "incognito"]),
     (
         "closeAllTabs",

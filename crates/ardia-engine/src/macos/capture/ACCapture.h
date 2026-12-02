@@ -1,4 +1,5 @@
 #import <AppKit/AppKit.h>
+#import <ImageIO/ImageIO.h>
 
 #import "ArdiaCore.h"
 
@@ -8,6 +9,7 @@ typedef void (^ACCaptureReply)(NSDictionary *_Nullable payload, NSData *_Nullabl
 
 void ACCaptureTakeFrame(ArdiaCoreTab *tab, ACCaptureReply reply);
 void ACCaptureCopyArea(uint64_t frame, CGRect pixels, CGSize points, ACCaptureReply reply);
+void ACCaptureCopyImage(NSData *encoded, CGFloat backing, ACCaptureReply reply);
 void ACCaptureRelease(uint64_t frame);
 
 NS_ASSUME_NONNULL_END

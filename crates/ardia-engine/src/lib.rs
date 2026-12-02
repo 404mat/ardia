@@ -247,6 +247,10 @@ pub trait BrowserEngine {
         let _ = (frame, area);
         Reply::err(EngineError::Unsupported("capture pages on this platform"))
     }
+    fn copy_capture_image(&self, png: Vec<u8>, backing: f64) -> Reply<CapturedImage> {
+        let _ = (png, backing);
+        Reply::err(EngineError::Unsupported("capture pages on this platform"))
+    }
     fn release_capture(&self, frame: u64) {
         let _ = frame;
     }
