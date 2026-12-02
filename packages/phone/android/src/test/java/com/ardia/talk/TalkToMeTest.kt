@@ -434,6 +434,48 @@ class TalkToMeTest {
     }
 
     @Test
+    fun pausingAndResumingWhileTheVoiceLoadsPlaysTheAnswerOnce() {
+        seams.deferLoads = true
+        val talk = talk()
+        talk.watch("a", true, english)
+        talk.toggleSpeaker("a")
+        talk.toggleSpeaker("a")
+        talk.toggleSpeaker("a")
+        assertEquals(EarListening.State.Playing(ListeningOutput.Speaker), talk.bar.value.state)
+        seams.finishLoad(fails = false)
+        assertEquals("one load, one reading", 1, seams.loads)
+        assertEquals(1, seams.speaker.played.size)
+    }
+
+    @Test
+    fun aLoadThatFailsAfterAPauseAndResumeIsCountedOnce() {
+        seams.deferLoads = true
+        val talk = talk()
+        talk.watch("a", true, english)
+        talk.toggleSpeaker("a")
+        talk.toggleSpeaker("a")
+        talk.toggleSpeaker("a")
+        seams.finishLoad(fails = true)
+        assertEquals(listOf("failed"), seams.counts.filter { it == "failed" })
+        assertFalse(seams.held)
+    }
+
+    @Test
+    fun movingToTheEarWhileTheVoiceLoadsPlaysOnceAtTheEar() {
+        seams.deferLoads = true
+        val talk = talk()
+        talk.watch("a", true, english)
+        talk.toggleSpeaker("a")
+        talk.proximityChanged(true)
+        seams.finishLoad(fails = false)
+        assertEquals(1, seams.speaker.played.size)
+        assertEquals(ListeningOutput.Earpiece, seams.speaker.routes.last())
+        talk.proximityChanged(false)
+        talk.proximityChanged(true)
+        assertEquals("resuming a reading that started plays nothing again", 1, seams.speaker.played.size)
+    }
+
+    @Test
     fun aFailedMoveToTheEarOrBackGivesBackTheAudio() {
         val talk = talk()
         talk.watch("a", true, english)

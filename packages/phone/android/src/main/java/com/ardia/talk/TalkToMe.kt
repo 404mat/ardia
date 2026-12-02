@@ -55,6 +55,7 @@ class TalkToMe(private val seams: Seams, private val download: TalkToMeVoice) {
     private var blocks: List<String> = emptyList()
     private var readable = false
     private var request = 0
+    private var reading = 0
     private var startedAtEar = false
     private var countedRead = false
     private var preparing = false
@@ -297,10 +298,12 @@ class TalkToMe(private val seams: Seams, private val download: TalkToMeVoice) {
     private fun speak() {
         val id = session
         val asked = request
+        val mine = ++reading
         val texts = blocks
         preparing = speaker == null
         publishBar()
         withSpeaker { result ->
+            if (reading != mine) return@withSpeaker
             val made = result.getOrNull()
             preparing = false
             if (made == null) {
@@ -314,7 +317,7 @@ class TalkToMe(private val seams: Seams, private val download: TalkToMeVoice) {
             val chosen = _settings.value.voice
             val play = play@{
                 val output = listening.output
-                if (request != asked || session != id || !listening.isPlaying || output == null) return@play publishBar()
+                if (reading != mine || request != asked || session != id || !listening.isPlaying || output == null) return@play publishBar()
                 if (!seams.route(output)) {
                     listening.routeFailed()
                     seams.releaseAudio()
