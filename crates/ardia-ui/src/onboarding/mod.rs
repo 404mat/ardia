@@ -490,8 +490,12 @@ impl OnboardingWindowView {
         );
         let weak = cx.weak_entity();
         let start = original.clone();
+        let had_theme = profile.theme.is_some();
         let on_change: crate::theme_editor::Change = Rc::new(move |next, _settle, _window, cx| {
             let kept = (!crate::theme_editor::is_untouched(&next, &start)).then_some(next);
+            if !had_theme && kept.is_none() {
+                return;
+            }
             let _ = weak.update(cx, |this, cx| this.preview_theme(kept, cx));
         });
         let weak = cx.weak_entity();

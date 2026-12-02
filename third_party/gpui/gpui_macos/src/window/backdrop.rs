@@ -160,11 +160,14 @@ impl Backdrop {
     }
 
     pub(super) fn set_keeps_key(&self, keeps_key: bool) {
-        self.blur.setState(if keeps_key {
+        let state = if keeps_key {
             NSVisualEffectState::Active
         } else {
             NSVisualEffectState::FollowsWindowActiveState
-        });
+        };
+        if self.blur.state() != state {
+            self.blur.setState(state);
+        }
     }
 
     pub(super) fn views(&self) -> impl Iterator<Item = &NSView> {
@@ -923,6 +926,33 @@ mod tests {
         assert_eq!(grain_alpha(GrainTexture::Grain, 0), tiles[0]);
     }
 
+    fn render_grain_pixels(layer: &AnyObject, side: usize) -> Vec<u8> {
+        let space = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB })).expect("sRGB");
+        let context = unsafe {
+            CGBitmapContextCreate(
+                ptr::null_mut(),
+                side,
+                side,
+                8,
+                side * 4,
+                Some(&space),
+                CGImageAlphaInfo::PremultipliedLast.0,
+            )
+        }
+        .expect("bitmap context");
+        unsafe {
+            let _: () = msg_send![layer, renderInContext: &*context];
+        }
+        let data = CGBitmapContextGetData(Some(&context)).cast::<u8>();
+        let row = CGBitmapContextGetBytesPerRow(Some(&context));
+        let raw = unsafe { std::slice::from_raw_parts(data, row * side) };
+        let mut pixels = Vec::with_capacity(side * side * 4);
+        for y in 0..side {
+            pixels.extend_from_slice(&raw[y * row..y * row + side * 4]);
+        }
+        pixels
+    }
+
     #[test]
     fn dark_backdrop_rebuilds_grain_pattern_and_keeps_key_activates_blur() {
         let frame = NSRect::new(NSPoint::new(0., 0.), NSSize::new(320., 180.));
@@ -948,14 +978,49 @@ mod tests {
         let (is_dark, light_color) = grain(&backdrop);
         assert_eq!(is_dark, Some(false));
         assert!(!light_color.is_null());
+        let light_pixels =
+            render_grain_pixels(&backdrop.overlay.as_ref().unwrap().layers.grain, 64);
+        assert!(
+            light_pixels
+                .chunks_exact(4)
+                .all(|px| px[0] == 0 && px[1] == 0 && px[2] == 0),
+            "light grain paints pure black darkening"
+        );
+        assert!(
+            light_pixels.chunks_exact(4).any(|px| px[3] > 0),
+            "light grain carries non-zero alpha"
+        );
 
         backdrop.update(&host, Some(&dark), &BackdropGradients::default(), 2., true);
         let (is_dark, dark_color) = grain(&backdrop);
         assert_eq!(is_dark, Some(true));
         assert_ne!(dark_color, light_color);
+        let dark_pixels = render_grain_pixels(&backdrop.overlay.as_ref().unwrap().layers.grain, 64);
+        let max_rgb = dark_pixels
+            .chunks_exact(4)
+            .map(|px| px[0].max(px[1]).max(px[2]))
+            .max()
+            .unwrap_or(0);
+        let min_rgb = dark_pixels
+            .chunks_exact(4)
+            .map(|px| px[0].min(px[1]).min(px[2]))
+            .min()
+            .unwrap_or(255);
+        assert!(
+            max_rgb >= 15 && min_rgb == 0,
+            "dark grain paints luminous highlights over dark valleys: min={min_rgb} max={max_rgb}"
+        );
+        assert!(
+            dark_pixels
+                .chunks_exact(4)
+                .all(|px| px[0] <= px[3] && px[1] <= px[3] && px[2] <= px[3]),
+            "dark grain pixels remain valid premultiplied RGBA"
+        );
 
         backdrop.set_keeps_key(true);
+        backdrop.set_keeps_key(true);
         assert_eq!(backdrop.blur.state(), NSVisualEffectState::Active);
+        backdrop.set_keeps_key(false);
         backdrop.set_keeps_key(false);
         assert_eq!(
             backdrop.blur.state(),

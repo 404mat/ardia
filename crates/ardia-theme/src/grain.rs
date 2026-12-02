@@ -88,6 +88,21 @@ pub struct GrainTile {
     pub texture: GrainTexture,
     pub side: usize,
     pub alpha: Box<[u8]>,
+    dark_pivot: u8,
+}
+
+fn compute_dark_pivot(alpha: &[u8]) -> u8 {
+    if alpha.is_empty() {
+        return 0;
+    }
+    let mut min = u8::MAX;
+    let mut total = 0u64;
+    for &a in alpha {
+        min = min.min(a);
+        total += u64::from(a);
+    }
+    let mean = (total / alpha.len() as u64) as u8;
+    min.max(mean / 3)
 }
 
 impl GrainTile {
@@ -107,10 +122,12 @@ impl GrainTile {
             GrainTexture::Film => film_alpha(),
             _ => theme_alpha(texture),
         };
+        let dark_pivot = compute_dark_pivot(&alpha);
         GrainTile {
             texture,
             side: TILE_SIDE,
             alpha,
+            dark_pivot,
         }
     }
 
@@ -128,21 +145,15 @@ impl GrainTile {
         (total as f64 / (self.alpha.len().max(1) as f64 * 255.0)) as f32
     }
 
-    pub fn dark_pivot(&self) -> u8 {
-        if self.alpha.is_empty() {
-            return 0;
-        }
-        let min = *self.alpha.iter().min().unwrap_or(&0);
-        let total: u64 = self.alpha.iter().map(|&a| u64::from(a)).sum();
-        let mean = (total / self.alpha.len() as u64) as u8;
-        min.max(mean / 3)
+    pub const fn dark_pivot(&self) -> u8 {
+        self.dark_pivot
     }
 
     pub fn composite_channel(&self, channel: f32, tile_alpha: u8, opacity: f32, dark: bool) -> f32 {
         let op = film_grain_opacity(opacity);
         let a = f32::from(tile_alpha) / 255.0 * op;
         let rgb = if dark {
-            f32::from(tile_alpha.saturating_sub(self.dark_pivot())) / 255.0 * op
+            f32::from(tile_alpha.saturating_sub(self.dark_pivot)) / 255.0 * op
         } else {
             0.0
         };

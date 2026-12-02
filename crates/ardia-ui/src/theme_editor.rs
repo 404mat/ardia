@@ -805,15 +805,17 @@ impl ThemeEditor {
         let look = &self.theme.look;
         let start = self.start.as_ref().map(|s| s.look.clone());
         let menu = self.on_texture_menu.clone();
-        let noise_pop = PopUp::new(
-            SharedString::from(format!("{}-texture", self.id)),
-            texture_name(look.texture),
-            &self.p,
-        )
-        .min_width(78.)
-        .native(self.native_form)
-        .on_click(move |_, window, cx| menu(window, cx))
-        .into_any_element();
+        let texture_id = SharedString::from(format!("{}-texture", self.id));
+        let texture_debug = texture_id.clone();
+        let noise_pop = div()
+            .debug_selector(move || texture_debug.to_string())
+            .child(
+                PopUp::new(texture_id, texture_name(look.texture), &self.p)
+                    .min_width(78.)
+                    .native(self.native_form)
+                    .on_click(move |_, window, cx| menu(window, cx)),
+            )
+            .into_any_element();
         let stops = div()
             .when(full, |this| this.flex_none())
             .flex()

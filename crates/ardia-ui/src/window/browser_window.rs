@@ -157,6 +157,7 @@ pub struct BrowserWindowView {
     card_pane: PaneSlot<CardSpec>,
     overlay_was_occluding: bool,
     pointer_exited: bool,
+    keeps_key_appearance: Option<bool>,
     _store: StoreLink,
     _host: HostLink,
     _subscriptions: Vec<Subscription>,
@@ -393,6 +394,7 @@ impl BrowserWindowView {
             card_pane: PaneSlot::new(crate::window::panes::draw_card, cx),
             overlay_was_occluding: false,
             pointer_exited: false,
+            keeps_key_appearance: None,
             synced: None,
             _store: store,
             _host: host_link,
@@ -471,9 +473,17 @@ impl BrowserWindowView {
         )
     }
 
-    fn sync_key_appearance(&self, window: &Window, cx: &App) {
-        let keep = crate::window::keeps_key_look()
-            || (crate::window::holding_theme_key_look(cx) && self.look.treatment.custom.is_some());
+    fn holds_key_appearance(&self, cx: &App) -> bool {
+        crate::window::keeps_key_look()
+            || (crate::window::holding_theme_key_look(cx) && self.look.treatment.custom.is_some())
+    }
+
+    fn sync_key_appearance(&mut self, window: &Window, cx: &App) {
+        let keep = self.holds_key_appearance(cx);
+        if self.keeps_key_appearance == Some(keep) {
+            return;
+        }
+        self.keeps_key_appearance = Some(keep);
         window.set_keeps_key_appearance(keep);
     }
 
@@ -4362,6 +4372,7 @@ impl BrowserWindowView {
                     &chrome,
                     rect,
                     crate::window::looks_active_in(window, cx),
+                    self.holds_key_appearance(cx),
                 ))
             })
             .when(downloads_open || downloads_appear > 0.0, |this| {

@@ -33,9 +33,28 @@ pub struct ThemeTarget {
     pub preset: ProfileColor,
     pub follows_app: bool,
     pub app_dark: bool,
+    pub system_dark: bool,
 }
 
 impl ThemeTarget {
+    pub fn from_state(
+        state: &ardia_state::BrowserState,
+        profile_id: &ProfileId,
+        system_dark: bool,
+    ) -> Option<Self> {
+        let profile = state.profile(profile_id.as_str())?;
+        let preset = profile.color.preset();
+        Some(ThemeTarget {
+            profile: profile_id.clone(),
+            stored: profile.theme.clone(),
+            original: ProfileTheme::starting(preset.spec().swatch),
+            preset,
+            follows_app: state.settings.spaces_follow_appearance,
+            app_dark: state.app_dark(system_dark),
+            system_dark,
+        })
+    }
+
     pub fn source(&self) -> LookSource {
         if self.follows_app {
             LookSource::App
@@ -343,11 +362,11 @@ pub fn editor(
         let target = Rc::clone(&target);
         Rc::new(move |next, _settle, window, cx| {
             let merged = merged_into_stored(&target, next);
-            emit.send(
-                store_theme(&target.profile, target.kept(merged)),
-                window,
-                cx,
-            );
+            let kept = target.kept(merged);
+            if target.stored.is_none() && kept.is_none() {
+                return;
+            }
+            emit.send(store_theme(&target.profile, kept), window, cx);
         })
     };
     let on_select: shared::Pick = {
@@ -372,31 +391,36 @@ pub fn editor(
     let on_texture_menu: shared::Action = {
         let emit = emit.clone();
         let host = Arc::clone(host);
-        let target = Rc::clone(&target);
-        let current = editing.clone();
+        let profile = target.profile.clone();
+        let system_dark = target.system_dark;
+        let current_texture = editing.look.texture;
         Rc::new(move |window, cx| {
-            let Some(reply) = host.show_menu(shared::texture_menu_items(current.look.texture))
-            else {
+            let Some(reply) = host.show_menu(shared::texture_menu_items(current_texture)) else {
                 return;
             };
             let emit = emit.clone();
-            let next = current.clone();
-            let profile = target.profile.clone();
-            let kept_target = Rc::clone(&target);
-            let chosen = move |id: String| -> Option<Msg> {
-                let texture = ardia_theme::ThemeTexture::from_key(&id)?;
-                let textured = shared::with_texture(&next, texture);
-                let merged = merged_into_stored(&kept_target, textured);
-                Some(store_theme(&profile, kept_target.kept(merged)))
-            };
+            let menu_host = Arc::clone(&host);
+            let profile = profile.clone();
             window
                 .spawn(cx, async move |cx| {
                     let Ok(Some(id)) = reply.await else {
                         return;
                     };
-                    let Some(msg) = chosen(id) else {
+                    let Some(texture) = ardia_theme::ThemeTexture::from_key(&id) else {
                         return;
                     };
+                    let state = menu_host.store().snapshot();
+                    let Some(live_target) = ThemeTarget::from_state(&state, &profile, system_dark)
+                    else {
+                        return;
+                    };
+                    let textured = shared::with_texture(&live_target.editing(), texture);
+                    let merged = merged_into_stored(&live_target, textured);
+                    let kept = live_target.kept(merged);
+                    if live_target.stored.is_none() && kept.is_none() {
+                        return;
+                    }
+                    let msg = store_theme(&profile, kept);
                     let _ = cx.update(|window, cx| emit.send(msg, window, cx));
                 })
                 .detach();
