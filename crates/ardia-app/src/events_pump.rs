@@ -1901,8 +1901,15 @@ impl AppCoordinator {
         url: Option<String>,
         by_page: bool,
     ) -> Option<TabId> {
-        let page_opener = opener.clone();
         let splits = disposition == "split_view";
+        let opener = match opener {
+            Some(tab) if splits => {
+                let page = self.store.snapshot().peek_source_of(&tab).cloned();
+                Some(page.unwrap_or(tab))
+            }
+            other => other,
+        };
+        let page_opener = opener.clone();
         let outcome = self.store.dispatch(Action::NewTab {
             window: window.clone(),
             tab: NewTab {

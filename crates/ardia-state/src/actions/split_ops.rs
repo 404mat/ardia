@@ -158,15 +158,8 @@ impl Tx<'_> {
         !lead.pin.as_ref().is_some_and(TabPin::is_row) || settled_rows >= 2
     }
 
-    fn peek_source_of(&self, tab: &TabId) -> Option<TabId> {
-        self.s.windows.values().find_map(|w| {
-            let peek = w.chrome.peek.as_ref().filter(|p| p.tab_id == *tab)?;
-            peek.source_tab_id.clone()
-        })
-    }
-
     pub(super) fn split_link_tab(&mut self, tab: &TabId, page: &TabId) -> Result<(), ActionError> {
-        let anchor = self.peek_source_of(page).unwrap_or_else(|| page.clone());
+        let anchor = self.s.peek_source_of(page).unwrap_or(page).clone();
         self.require_listed_tab(tab)?;
         let _ = self.split_beside_page(tab, &anchor);
         Ok(())
