@@ -4748,9 +4748,10 @@ titles and phrases that post links instead.
     page's messages: when the move begins it notes which frame was playing and since when, and a playing report from that
     frame within 600 ms keeps that session whatever was reported in between, so a closed mini player stays closed and
     `mini_player_shown` isn't counted again. A pause still standing when the 600 ms end ends the session. A real pause
-    and play inside those 600 ms also counts as the same session; that is accepted. Since nothing is held back,
-    native's picture of every frame is current whenever a timed step (the move window's end, a claim's lapse, the
-    keeper's settle, a trim) reads the clock. The settler reads it once for its own checks; the roster reads it again
+    and play inside those 600 ms also counts as the same session; that is accepted. Nothing is held back:
+    every accepted message is applied at once, so a timed step (the move window's end, a claim's lapse, the keeper's
+    settle, a trim) judges each frame by its last accepted message. A frame over its budget can be behind until it is
+    asked to report again or its claim lapses. The settler reads it once for its own checks; the roster reads it again
     when it asks which pages are kept, which can only see the same state or later. Every
     other background page stays detached and hidden as before, and leaving Ardia still pauses every WebView (#5571).
   - The System WebView has no Media Session API, so the mini player shows the tab's title and host, and no track
