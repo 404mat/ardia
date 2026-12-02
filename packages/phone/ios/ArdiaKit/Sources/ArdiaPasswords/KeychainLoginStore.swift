@@ -68,8 +68,7 @@ public struct KeychainLoginStore: LoginStore {
   public func addKey(_ key: inout Data, tag: KeyTag) throws {
     defer { VaultSecrets.wipe(&key) }
     guard key.count == 32 else { throw StoreFailure(errSecParam) }
-    var error: Unmanaged<CFError>?
-    guard let access = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly, .userPresence, &error) else { throw StoreFailure(errSecParam) }
+    guard let access = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly, .userPresence, nil) else { throw StoreFailure(errSecParam) }
     var query = item(Self.keyAccount)
     query[kSecAttrGeneric as String] = try JSONEncoder().encode(tag)
     query[kSecAttrAccessControl as String] = access

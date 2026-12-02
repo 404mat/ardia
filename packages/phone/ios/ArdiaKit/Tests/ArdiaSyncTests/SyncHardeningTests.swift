@@ -213,7 +213,11 @@ import Testing
     j.service.holdFolderCheck = { await gate.wait() }
     let change = Task { await j.service.changeFolder(j.sandbox.root) }
     while gate.arrived == 0 { await Task.yield() }
+    let asked = j.service.transitionsAskedFor
     let stop = Task { await j.service.stopSyncing() }
+    let since = ContinuousClock.now
+    while j.service.transitionsAskedFor == asked, ContinuousClock.now - since < .seconds(30) { await Task.yield() }
+    try #require(j.service.transitionsAskedFor == asked + 1, "Stop entered the queue while the first transition was held")
     gate.open()
     #expect(await change.value == .connected, "Change Folder finishes before Stop starts")
     await stop.value
@@ -229,7 +233,11 @@ import Testing
     let words = RecoveryPhrase.words(for: j.entropy).joined(separator: " ")
     let connect = Task { await j.service.connect(phrase: words, folder: j.sandbox.root) }
     while gate.arrived == 0 { await Task.yield() }
+    let asked = j.service.transitionsAskedFor
     let stop = Task { await j.service.stopSyncing() }
+    let since = ContinuousClock.now
+    while j.service.transitionsAskedFor == asked, ContinuousClock.now - since < .seconds(30) { await Task.yield() }
+    try #require(j.service.transitionsAskedFor == asked + 1, "Stop entered the queue while the first transition was held")
     gate.open()
     #expect(await connect.value == .connected, "the phrase finishes connecting before Stop starts")
     await stop.value
@@ -468,9 +476,17 @@ import Testing
     let j = try await joined()
     defer { j.sandbox.remove() }
     let service = j.service
+    let gate = Gate()
+    service.holdFolderCheck = { await gate.wait() }
     let connecting = Task { await service.connect(phrase: RecoveryPhrase.words(for: j.entropy).joined(separator: " "), folder: j.sandbox.root) }
-    for _ in 0..<50 { await Task.yield() }
+    let held = ContinuousClock.now
+    while gate.arrived == 0, ContinuousClock.now - held < .seconds(30) { await Task.yield() }
+    try #require(gate.arrived == 1, "Connect is held at its folder check")
+    let asked = service.transitionsAskedFor
     let stopped = Task { await service.stopSyncing() }
+    while service.transitionsAskedFor == asked, ContinuousClock.now - held < .seconds(30) { await Task.yield() }
+    try #require(service.transitionsAskedFor == asked + 1, "Stop entered the queue while Connect was held")
+    gate.open()
     #expect(await connecting.value == .connected)
     await stopped.value
     #expect(j.service.phase == .off)

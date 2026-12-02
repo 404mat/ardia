@@ -6,73 +6,6 @@ import JavaScriptCore
 import Testing
 @testable import ArdiaSync
 
-final class SyncTestStore: LoginStore, @unchecked Sendable {
-  private let lock = NSLock()
-  private var storedState: LoginsState?
-  private var storedKey: (Data, KeyTag)?
-  private var written: [String] = []
-  var log: [String] { lock.withLock { written } }
-  var state: LoginsState? { lock.withLock { storedState } }
-  var hasKey: Bool { lock.withLock { storedKey != nil } }
-
-  func readState() -> StoreRead<LoginsState> { lock.withLock { storedState.map { .value($0) } ?? .missing } }
-  func addState(_ state: LoginsState) throws {
-    lock.withLock {
-      storedState = state
-      written.append("add state \(state.connection) \(state.content.prefix(8))")
-    }
-  }
-  func deleteState() throws {
-    lock.withLock {
-      storedState = nil
-      written.append("delete state")
-    }
-  }
-  func denyState() throws {
-    lock.withLock { written.append("deny state") }
-  }
-  func addKey(_ key: inout Data, tag: KeyTag) throws {
-    let copy = Data(key)
-    VaultSecrets.wipe(&key)
-    lock.withLock {
-      storedKey = (copy, tag)
-      written.append("add key")
-    }
-  }
-  func keyTag() -> StoreRead<KeyTag> { lock.withLock { storedKey.map { .value($0.1) } ?? .missing } }
-  func readKey(authenticatedWith context: AnyObject) -> KeyRead { lock.withLock { storedKey.map { .key(Data($0.0), $0.1) } ?? .missing } }
-  func deleteAll() throws {
-    lock.withLock {
-      storedState = nil
-      storedKey = nil
-      written.append("delete all")
-    }
-  }
-}
-
-struct LoginsKit {
-  let store = SyncTestStore()
-  let files = LoginFiles(directory: FileManager.default.temporaryDirectory.appending(path: "sync-logins-\(UUID().uuidString)", directoryHint: .isDirectory))
-  var lock: VaultLock { VaultLock(url: files.directory.deletingLastPathComponent().appending(path: "\(files.directory.lastPathComponent).lock")) }
-  var publisher: LoginsPublisher { LoginsPublisher(store: store, files: files, lock: lock) }
-
-  var shelf: LoginShelf? { LoginsFill.shelf(store: store, files: files) }
-
-  func filled() -> [String: String] {
-    guard let shelf else { return [:] }
-    var out: [String: String] = [:]
-    for entry in shelf.index.entries {
-      var opened = "refused"
-      let outcome = LoginsFill.complete(shelf.pick(entry), requestOrigin: entry.origin, context: NSObject(), store: store, files: files, lock: lock) { _, password in
-        opened = password
-        return true
-      }
-      out["\(entry.origin) \(entry.username) \(entry.profile)"] = outcome == .filled ? opened : "\(outcome)"
-    }
-    return out
-  }
-}
-
 @MainActor
 @Suite struct SyncLoginsTests {
   static let personal = "personal000000000000000000"
@@ -156,6 +89,19 @@ struct LoginsKit {
         #expect(scalars(got) == scalars(expected), "\(item.name)")
       }
     }
+  }
+
+  func firstTransitionTimesOutOn(_ service: SyncService) -> Gate {
+    let deadline = Gate()
+    let transitions = Counter()
+    service.transitionDeadlineElapsed = {
+      if transitions.next() == 0 {
+        await deadline.wait()
+      } else {
+        try? await Task.sleep(for: SyncService.transitionDeadline)
+      }
+    }
+    return deadline
   }
 
   func settle(_ driver: LoginsDriver) async {
@@ -353,12 +299,12 @@ struct LoginsKit {
     _ = try seeded(first, entropy: entropy)
     let service = try await joined(first, entropy: entropy)
     let kit = LoginsKit()
-    let driver = LoginsDriver(service: service, publisher: kit.publisher, provider: { _ in .on })
+    let publisher = kit.publisher
+    let driver = LoginsDriver(service: service, publisher: publisher, provider: { _ in .on })
     driver.start()
     await settle(driver)
     try FileManager.default.removeItem(at: second.folder)
     try FileManager.default.copyItem(at: first.folder, to: second.folder)
-    let publisher = kit.publisher
     let revoking = Gate()
     let revokes = Counter()
     service.loginsRevoker = { serial in
@@ -374,9 +320,11 @@ struct LoginsKit {
     #expect(cycles.value == 0, "no cycle starts while Change Folder waits on its revoke")
     revoking.release()
     #expect(await changing.value == .connected)
-    await service.syncNow()
+    let since = ContinuousClock.now
+    while cycles.value == 0, ContinuousClock.now - since < .seconds(30) { await Task.yield() }
+    try #require(cycles.value >= 1, "the cycle asked for while Change Folder ran came after it")
+    await service.untilIdle()
     await settle(driver)
-    #expect(cycles.value >= 1)
     #expect(!service.awaitsFolderRead && service.loginsViewIsCurrent && kit.filled().count == 4)
     await service.stopSyncing()
   }
@@ -629,7 +577,7 @@ struct LoginsKit {
     let entropy = RecoveryPhrase.generateEntropy()
     _ = try seeded(sandbox, entropy: entropy)
     let service = try await joined(sandbox, entropy: entropy)
-    service.transitionDeadline = .milliseconds(300)
+    let firstDeadline = firstTransitionTimesOutOn(service)
     let never = Gate()
     let revokes = Counter()
     service.loginsRevoker = { _ in
@@ -639,6 +587,7 @@ struct LoginsKit {
     let started = ContinuousClock.now
     let change = Task { @MainActor in await service.changeFolder(sandbox.root) }
     await never.untilWaiting()
+    firstDeadline.release()
     let stopped = await service.stopSyncing()
     #expect(await change.value == .busy, "the stuck transition gave up at its deadline")
     #expect(stopped && revokes.value == 2)
@@ -669,13 +618,171 @@ struct LoginsKit {
     #expect(await publisher.providerTurnedOff() == .removed)
     let driver = LoginsDriver(service: service, publisher: publisher, provider: { epoch in await lookup.state(epoch: epoch, within: 10) })
     driver.start()
-    for _ in 0..<100_000 where await lookup.waiters < 2 { await Task.yield() }
+    let joining = ContinuousClock.now
+    while await lookup.waiters < 2, ContinuousClock.now - joining < .seconds(30) { await Task.yield() }
+    try #require(await lookup.waiters >= 2, "the driver joined the older lookup before its answer came")
     let mark = kit.store.log.count
     statusRead.release()
     #expect(await status.value == .on)
     await settle(driver)
     #expect(reads.value >= 2, "the pass read the provider again under its own epoch")
     #expect(!kit.store.log.dropFirst(mark).contains { $0.hasPrefix("add") } && kit.shelf == nil, "\(kit.store.log.dropFirst(mark))")
+    await service.stopSyncing()
+  }
+
+  @Test func review_aPassNeverPublishesAViewTheDesktopReplacedWhileItWaitedForTheKey() async throws {
+    let sandbox = try Sandbox()
+    defer { sandbox.remove() }
+    let entropy = RecoveryPhrase.generateEntropy()
+    let mac = try seeded(sandbox, entropy: entropy)
+    let service = try await joined(sandbox, entropy: entropy)
+    let kit = LoginsKit()
+    let held = Gate()
+    let keys = Counter()
+    let driver = LoginsDriver(service: service, publisher: kit.publisher, provider: { _ in .on }, key: { [weak service] in
+      if keys.next() == 0 { await held.wait() }
+      return await service?.loginsPasswordKey()
+    })
+    var published: [Int] = []
+    driver.onReport = { _, report in published.append(report.published) }
+    driver.start()
+    await held.untilWaiting()
+    try mac.delete("p:\(Self.personal)", key("https://shop.example", "ada"))
+    try mac.sync(["p:\(Self.personal)"])
+    await service.syncNow()
+    guard case .current(let newer) = service.loginsView else { throw CancellationError() }
+    #expect(newer.entries.count == 3, "the newer view arrived while the pass waited")
+    held.release()
+    await settle(driver)
+    #expect(!published.contains(4), "the view read before the key never landed: \(published)")
+    #expect(kit.filled().count == 3 && kit.filled()["https://shop.example ada Personal"] == nil)
+    #expect(kit.store.log.filter { $0.hasPrefix("add state") }.count == 1, "\(kit.store.log)")
+    await service.stopSyncing()
+  }
+
+  @Test func review_aDeletionReadJustBeforeAnAbortedChangeFolderStillReachesAutoFill() async throws {
+    let sandbox = try Sandbox()
+    defer { sandbox.remove() }
+    let entropy = RecoveryPhrase.generateEntropy()
+    let mac = try seeded(sandbox, entropy: entropy)
+    let service = try await joined(sandbox, entropy: entropy)
+    let kit = LoginsKit()
+    let publisher = kit.publisher
+    let driver = LoginsDriver(service: service, publisher: publisher, provider: { _ in .on })
+    driver.start()
+    await settle(driver)
+    #expect(kit.filled()["https://shop.example ada Personal"] == "shop-secret")
+    try mac.delete("p:\(Self.personal)", key("https://shop.example", "ada"))
+    try mac.sync(["p:\(Self.personal)"])
+    let oldCycle = Gate()
+    let cycles = Counter()
+    service.cycleReturned = {
+      if cycles.next() == 0 { await oldCycle.wait() }
+    }
+    let cycling = Task { @MainActor in await service.syncNow() }
+    await oldCycle.untilWaiting()
+    let firstDeadline = firstTransitionTimesOutOn(service)
+    let never = Gate()
+    let revokes = Counter()
+    service.loginsRevoker = { serial in
+      if revokes.next() == 0 { await never.wait() }
+      return await publisher.revoke(serial: serial) == .removed
+    }
+    var published: [Int] = []
+    driver.onReport = { _, report in published.append(report.published) }
+    let change = Task { @MainActor in await service.changeFolder(sandbox.root) }
+    await never.untilWaiting()
+    firstDeadline.release()
+    #expect(await change.value == .busy, "Change Folder gave up at its deadline")
+    #expect(!service.awaitsFolderRead)
+    oldCycle.release()
+    await cycling.value
+    never.release()
+    let since = ContinuousClock.now
+    while service.loginsConnection.id == nil, ContinuousClock.now - since < .seconds(30) { await Task.yield() }
+    try #require(service.loginsConnection.id != nil, "the aborted Change Folder handed the connection back")
+    await service.syncNow()
+    await settle(driver)
+    #expect(service.loginsViewIsCurrent)
+    #expect(kit.filled()["https://shop.example ada Personal"] == nil, "the deletion shows: \(kit.filled().keys.sorted())")
+    #expect(kit.filled().count == 3)
+    #expect(!published.contains(4), "the list from before the deletion was never published again: \(published)")
+    await service.stopSyncing()
+  }
+
+  @Test func review_aPassThatFoundTheVaultBusyRetriesOnItsOwn() async throws {
+    let sandbox = try Sandbox()
+    defer { sandbox.remove() }
+    let entropy = RecoveryPhrase.generateEntropy()
+    _ = try seeded(sandbox, entropy: entropy)
+    let service = try await joined(sandbox, entropy: entropy)
+    let kit = LoginsKit()
+    let publisher = LoginsPublisher(store: kit.store, files: kit.files, lock: kit.lock, lockWait: 0.05)
+    let driver = LoginsDriver(service: service, publisher: publisher, provider: { _ in .on })
+    driver.retryAfter = .milliseconds(200)
+    let lock = kit.lock
+    let held = Counter()
+    let letGo = DispatchSemaphore(value: 0)
+    Thread {
+      _ = lock.held(within: 5) {
+        _ = held.next()
+        letGo.wait()
+      }
+    }.start()
+    let since = ContinuousClock.now
+    while held.value == 0, ContinuousClock.now - since < .seconds(10) { await Task.yield() }
+    try #require(held.value == 1)
+    driver.start()
+    await settle(driver)
+    #expect(driver.lastReport.lockBusy && kit.shelf == nil, "the first pass found the vault busy")
+    letGo.signal()
+    let waiting = ContinuousClock.now
+    while kit.shelf == nil, ContinuousClock.now - waiting < .seconds(10) { try await Task.sleep(for: .milliseconds(20)) }
+    #expect(kit.filled().count == 4, "a later pass published without any sync change")
+    await service.stopSyncing()
+  }
+
+  @Test func review_anUnknownProviderIsAskedAgainWithoutASyncChange() async throws {
+    let sandbox = try Sandbox()
+    defer { sandbox.remove() }
+    let entropy = RecoveryPhrase.generateEntropy()
+    _ = try seeded(sandbox, entropy: entropy)
+    let service = try await joined(sandbox, entropy: entropy)
+    let kit = LoginsKit()
+    let answer = Answer()
+    answer.value = .unknown
+    let driver = LoginsDriver(service: service, publisher: kit.publisher, provider: { _ in answer.value })
+    driver.retryAfter = .milliseconds(200)
+    driver.start()
+    await settle(driver)
+    #expect(kit.shelf == nil)
+    answer.value = .on
+    let waiting = ContinuousClock.now
+    while kit.shelf == nil, ContinuousClock.now - waiting < .seconds(10) { try await Task.sleep(for: .milliseconds(20)) }
+    #expect(kit.filled().count == 4, "the provider was read again once its answer came")
+    await service.stopSyncing()
+  }
+
+  @Test func review_aDriverStoppedDuringAPassNeverReports() async throws {
+    let sandbox = try Sandbox()
+    defer { sandbox.remove() }
+    let entropy = RecoveryPhrase.generateEntropy()
+    _ = try seeded(sandbox, entropy: entropy)
+    let service = try await joined(sandbox, entropy: entropy)
+    let kit = LoginsKit()
+    let held = Gate()
+    let driver = LoginsDriver(service: service, publisher: kit.publisher, provider: { _ in .on }, key: { [weak service] in
+      await held.wait()
+      return await service?.loginsPasswordKey()
+    })
+    var reports = 0
+    driver.onReport = { _, _ in reports += 1 }
+    driver.start()
+    await held.untilWaiting()
+    driver.stop()
+    held.release()
+    await settle(driver)
+    #expect(reports == 0 && driver.lastInputs == nil, "a stopped driver reports nothing")
     await service.stopSyncing()
   }
 
@@ -786,91 +893,5 @@ struct LoginsKit {
     }
     #expect(disagreements == [])
     #expect(candidates.count > 400)
-  }
-}
-
-enum HostileStrings {
-  static let all: [String] = {
-    var url = URL(filePath: #filePath)
-    while url.path != "/", !FileManager.default.fileExists(atPath: url.appending(path: "scripts/security/hostile-inputs.mjs").path) { url.deleteLastPathComponent() }
-    let source = (try? String(contentsOf: url.appending(path: "scripts/security/hostile-inputs.mjs"), encoding: .utf8)) ?? ""
-    let context = JSContext()!
-    context.evaluateScript(source.replacingOccurrences(of: "export const ", with: "var ").replacingOccurrences(of: "export function ", with: "function "))
-    return context.evaluateScript("HOSTILE_STRINGS.map((entry) => entry.value)")?.toArray() as? [String] ?? []
-  }()
-}
-
-
-final class Gate: @unchecked Sendable {
-  private let lock = NSLock()
-  private var released = false
-  private var waiting = 0
-  private var continuations: [CheckedContinuation<Void, Never>] = []
-
-  func wait() async {
-    await withCheckedContinuation { continuation in
-      let now = lock.withLock { () -> Bool in
-        waiting += 1
-        if released { return true }
-        continuations.append(continuation)
-        return false
-      }
-      if now { continuation.resume() }
-    }
-  }
-
-  func untilWaiting() async {
-    while lock.withLock({ waiting == 0 }) { await Task.yield() }
-  }
-
-  func release() {
-    let pending = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
-      released = true
-      defer { continuations = [] }
-      return continuations
-    }
-    for continuation in pending { continuation.resume() }
-  }
-}
-
-final class Counter: @unchecked Sendable {
-  private let lock = NSLock()
-  private var count = 0
-  var value: Int { lock.withLock { count } }
-
-  func next() -> Int {
-    lock.withLock {
-      defer { count += 1 }
-      return count
-    }
-  }
-}
-
-final class RecordingKeys: SyncKeyStore, @unchecked Sendable {
-  private let base: FileKeyStore
-  private let lock = NSLock()
-  private var accounts: [String] = []
-  var saved: [String] { lock.withLock { accounts } }
-
-  init(_ base: FileKeyStore) {
-    self.base = base
-  }
-
-  func load(account: String) -> Data? { base.load(account: account) }
-
-  func save(_ secret: Data, account: String) -> Bool {
-    lock.withLock { accounts.append(account) }
-    return base.save(secret, account: account)
-  }
-
-  func delete(account: String) { base.delete(account: account) }
-}
-
-final class Answer: @unchecked Sendable {
-  private let lock = NSLock()
-  private var stored: ProviderState = .on
-  var value: ProviderState {
-    get { lock.withLock { stored } }
-    set { lock.withLock { stored = newValue } }
   }
 }

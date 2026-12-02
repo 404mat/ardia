@@ -6203,7 +6203,8 @@ saved for; the keyboard bar's own suggestions (identities) wait for a device run
   Every sync transition (connect, Stop Syncing, start-over, a reset from elsewhere, acknowledging a reset, Change
   Folder, finishing a pending retirement, and closing the service, which is how demo mode starts) runs through one
   serial queue in `SyncService`: a second transition starts only when the first has returned, so none can interleave.
-  Each one revokes first, then cancels and waits out a sync cycle in flight before it switches anything, and no cycle
+  Each one that changes the connection revokes first (closing the service and finishing a pending retirement change
+  no connection and revoke nothing), then cancels and waits out a sync cycle in flight before it switches anything, and no cycle
   starts until it returns (one asked for meanwhile runs right after). A cycle that hits unreadable state or a missing
   chain queues start-over or the reset instead of running it inline. Each transition has a deadline (120 s); one
   whose await never ends gives up, its engine generation moves so its later steps do nothing, and the queue moves on,

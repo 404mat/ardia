@@ -103,7 +103,7 @@ public final class SyncService {
   @ObservationIgnored var afterLoginsRevoked: (@MainActor () async -> Void)?
   @ObservationIgnored var cycleReturned: (@MainActor () async -> Void)?
   @ObservationIgnored var retirementWillForget: (@MainActor () async -> Void)?
-  @ObservationIgnored var transitionDeadline = SyncService.transitionDeadline
+  @ObservationIgnored var transitionDeadlineElapsed: @Sendable () async -> Void = { try? await Task.sleep(for: SyncService.transitionDeadline) }
   @ObservationIgnored var companionForgetsViewOnFolderChange = true
   var hasPendingRetirement: Bool { meta.retiringDeviceId != nil }
   var awaitsFolderRead: Bool { meta.loginsAwaitFolderRead == true }
@@ -222,6 +222,7 @@ public final class SyncService {
   @ObservationIgnored private var transitioning = false
   @ObservationIgnored private var cycleOwed = false
   @ObservationIgnored private var transitionsRun = 0
+  @ObservationIgnored private(set) var transitionsAskedFor = 0
   @ObservationIgnored private var recoveryOwed: Recovery?
   @ObservationIgnored var holdFolderCheck: (@MainActor () async -> Void)?
   @ObservationIgnored public var labFolderCheckDelay: Duration = .zero
@@ -301,8 +302,9 @@ public final class SyncService {
 
   @discardableResult
   private func enqueue<Value: Sendable>(ifTimedOut fallback: Value, _ body: @escaping @MainActor () async -> Value) -> Task<Value, Never> {
+    transitionsAskedFor += 1
     let previous = transitionTail
-    let deadline = transitionDeadline
+    let deadline = transitionDeadlineElapsed
     let run = Task { @MainActor [weak self] () -> Value in
       await previous?.value
       guard let self else { return fallback }
@@ -312,10 +314,10 @@ public final class SyncService {
     return run
   }
 
-  private func runTransition<Value: Sendable>(within deadline: Duration, ifTimedOut fallback: Value, _ body: @escaping @MainActor () async -> Value) async -> Value {
+  private func runTransition<Value: Sendable>(within deadline: @escaping @Sendable () async -> Void, ifTimedOut fallback: Value, _ body: @escaping @MainActor () async -> Value) async -> Value {
     transitioning = true
     let work = Task { @MainActor in await body() }
-    let finished = await DeadlineRace.value(of: work, within: deadline)
+    let finished = await DeadlineRace.value(of: work, until: deadline)
     if finished == nil {
       work.cancel()
       engineGeneration += 1
@@ -651,7 +653,7 @@ public final class SyncService {
     await engine.retire()
   }
 
-  private func untilIdle() async {
+  func untilIdle() async {
     guard running else { return }
     await withCheckedContinuation { idle.append($0) }
   }
@@ -940,6 +942,10 @@ public final class SyncService {
       if folderGeneration == loginsConnection.serial {
         takeSnapshot(outcome.snapshot, from: engine, readFromFolder: true)
       } else {
+        if outcome.snapshot != nil {
+          snapshotConnection = nil
+          await engine.forgetView()
+        }
         again = true
       }
       spacesKnownGeneration = engineGeneration
@@ -1212,34 +1218,4 @@ private struct DemoKeyStore: SyncKeyStore {
 private struct PinnedPage: Hashable {
   var profile: String
   var url: String
-}
-
-private enum DeadlineRace {
-  static func value<Value: Sendable>(of work: Task<Value, Never>, within deadline: Duration) async -> Value? {
-    let race = Race()
-    return await withCheckedContinuation { (continuation: CheckedContinuation<Value?, Never>) in
-      let timer = Task {
-        try? await Task.sleep(for: deadline)
-        if !Task.isCancelled, race.claim() { continuation.resume(returning: nil) }
-      }
-      Task {
-        let value = await work.value
-        timer.cancel()
-        if race.claim() { continuation.resume(returning: value) }
-      }
-    }
-  }
-
-  private final class Race: @unchecked Sendable {
-    private let lock = NSLock()
-    private var done = false
-
-    func claim() -> Bool {
-      lock.withLock {
-        guard !done else { return false }
-        done = true
-        return true
-      }
-    }
-  }
 }

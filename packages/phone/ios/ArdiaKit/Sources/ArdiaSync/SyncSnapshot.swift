@@ -83,28 +83,6 @@ public struct SyncedProfile: Codable, Equatable, Hashable, Identifiable, Sendabl
   }
 }
 
-public struct SyncedLoginOwner: Codable, Equatable, Hashable, Sendable {
-  public var owner: String
-  public var logins: [SyncedLogin]
-
-  public init(owner: String, logins: [SyncedLogin]) {
-    self.owner = owner
-    self.logins = logins
-  }
-}
-
-public struct SyncedLogin: Codable, Equatable, Hashable, Sendable {
-  public var origin: String
-  public var username: String
-  public var sealed: String
-
-  public init(origin: String, username: String, sealed: String) {
-    self.origin = origin
-    self.username = username
-    self.sealed = sealed
-  }
-}
-
 public struct SyncedTheme: Codable, Equatable, Hashable, Sendable {
   public var colors: [String]
   public var darkColors: [String]?

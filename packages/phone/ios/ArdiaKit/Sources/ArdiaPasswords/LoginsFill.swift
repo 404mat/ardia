@@ -1,48 +1,5 @@
 import Foundation
 
-public struct LoginPick: Sendable, Equatable {
-  public var activation: String
-  public var id: String
-  public var origin: String
-  public var username: String
-
-  public init(activation: String, id: String, origin: String, username: String) {
-    self.activation = activation
-    self.id = id
-    self.origin = origin
-    self.username = username
-  }
-}
-
-public struct LoginShelf: Sendable, Equatable {
-  public let state: LoginsState
-  public let index: LoginIndex
-
-  public func pick(_ entry: IndexEntry) -> LoginPick {
-    LoginPick(activation: state.activation, id: entry.id, origin: entry.origin, username: entry.username)
-  }
-
-  public func entry(id: String) -> IndexEntry? {
-    index.entries.first { $0.id == id }
-  }
-}
-
-public enum FillRefusal: String, Sendable, Equatable {
-  case origin
-  case key
-  case cancelled
-  case lockBusy
-  case off
-  case stale
-  case open
-  case claimed
-}
-
-public enum FillOutcome: Sendable, Equatable {
-  case filled
-  case refused(FillRefusal)
-}
-
 public enum LoginsFill {
   public static let lockWait = 2.0
 

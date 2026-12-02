@@ -20,6 +20,12 @@ export function parsePlist(document, convert = plutil) {
   return JSON.parse(stdout);
 }
 
+const onlyItsOwnGroup = (entitlements, team, logins) => {
+  const own = entitlements["application-identifier"];
+  const groups = entitlements["keychain-access-groups"];
+  return Boolean(team) && typeof own === "string" && own.startsWith(`${team}.com.ardia.browser.ios.`) && own !== logins && same(groups, [own]);
+};
+
 const same = (actual, expected) => JSON.stringify(actual) === JSON.stringify(expected);
 
 function signed(read, path, name, problems, convert) {
@@ -41,11 +47,11 @@ export function signingProblems({ app, defaultBrowser, entitlementsOf, infoValue
   const autofill = join(app, "PlugIns", "ArdiaAutoFill.appex");
   const main = signed(entitlementsOf, app, "Ardia.app", problems, convert);
   const extension = signed(entitlementsOf, autofill, "ArdiaAutoFill", problems, convert);
+  const appId = main?.["application-identifier"];
+  const team = typeof appId === "string" ? appId.split(".")[0] : "";
+  const logins = `${team}.com.ardia.browser.ios.logins`;
   if (main) {
-    const appId = main["application-identifier"];
-    const team = typeof appId === "string" ? appId.split(".")[0] : "";
     if (!team || appId !== `${team}.com.ardia.browser.ios`) problems.push(`the app's application-identifier is ${appId}`);
-    const logins = `${team}.com.ardia.browser.ios.logins`;
     if (!same(main["com.apple.security.application-groups"], [APP_GROUP])) problems.push(`the app's app groups are ${JSON.stringify(main["com.apple.security.application-groups"])}, expected exactly ["${APP_GROUP}"]`);
     if (main[PROVIDER] !== true) problems.push("the app's signature lacks the AutoFill credential provider entitlement, without which iOS doesn't list ArdiaAutoFill");
     if (!same(main["keychain-access-groups"], [`${team}.com.ardia.browser.ios`, logins])) problems.push(`the app's keychain groups are ${JSON.stringify(main["keychain-access-groups"])}, expected its own group first, then ${logins}`);
@@ -61,7 +67,9 @@ export function signingProblems({ app, defaultBrowser, entitlementsOf, infoValue
   }
   for (const sibling of SIBLINGS) {
     const entitlements = signed(entitlementsOf, join(app, "PlugIns", `${sibling}.appex`), sibling, problems, convert);
-    if (entitlements && "keychain-access-groups" in entitlements) problems.push(`${sibling} can read a keychain group; only the app and ArdiaAutoFill may`);
+    if (entitlements && "keychain-access-groups" in entitlements && !onlyItsOwnGroup(entitlements, team, logins)) {
+      problems.push(`${sibling} can read a keychain group other than its own default (${JSON.stringify(entitlements["keychain-access-groups"])}); only the app and ArdiaAutoFill may hold ${logins}`);
+    }
   }
   return problems;
 }

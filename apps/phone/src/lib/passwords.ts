@@ -27,6 +27,9 @@ export const passwordsLeftAfterStop = (removed: unknown) => removed === false;
 
 export const passwordsLeftByStopAfter = (leftByStop: boolean, state: PasswordsState | null) => leftByStop && state?.leftOnPhone !== false;
 
+export const passwordsAfterRefresh = <State extends PasswordsState>(previous: { state: State | null; leftByStop: boolean }, read: State | null) =>
+  read ? { state: read, leftByStop: passwordsLeftByStopAfter(previous.leftByStop, read) } : previous;
+
 export const passwordsStillOnPhone = (state: PasswordsState | null, leftByStop: boolean) => leftByStop || state?.leftOnPhone === true;
 
 export type PasswordsLeftCopy = { title: string; footer: string; action: string };

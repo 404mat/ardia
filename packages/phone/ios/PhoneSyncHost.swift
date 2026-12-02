@@ -165,7 +165,7 @@ public final class PhoneSyncHost {
     labScheduled = true
     let seconds: (String) -> Double? = { key in
       let value = PhoneTestBuild.launchArguments[key]
-      return ((value as? String).flatMap(Double.init) ?? (value as? Double)).flatMap { $0 > 0 ? $0 : nil }
+      return ((value as? String).flatMap(Double.init) ?? (value as? Double)).flatMap { $0.isFinite && $0 > 0 && $0 <= 3600 ? $0 : nil }
     }
     if let slow = seconds("ArdiaLabSlowFolderCheck") {
       service.labFolderCheckDelay = .seconds(slow)

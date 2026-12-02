@@ -14,6 +14,8 @@ public final class LoginsDriver {
   private var again = false
   private var waiters: [CheckedContinuation<Void, Never>] = []
   private var generation = 0
+  private var retry: Task<Void, Never>?
+  public var retryAfter: Duration = .seconds(10)
   public var canRun: () -> Bool = { true }
   public var onReport: ((LoginsInputs, PublishReport) -> Void)?
   public private(set) var lastInputs: LoginsInputs?
@@ -35,6 +37,8 @@ public final class LoginsDriver {
 
   public func stop() {
     generation += 1
+    retry?.cancel()
+    retry = nil
     service.loginsRevoker = nil
   }
 
@@ -45,22 +49,43 @@ public final class LoginsDriver {
       return
     }
     running = true
+    let owner = generation
+    let service = service
+    let latestView: LoginsPublisher.LatestView = { @MainActor [weak service] in service?.loginsView }
     Task { @MainActor in
+      var unsettled = false
       repeat {
         again = false
         let begun = await publisher.currentEpoch
         let state = await provider(begun)
         let inputs = LoginsInputs(provider: state, connection: service.loginsConnection, view: service.loginsView)
-        let report = await publisher.run(inputs, key: key, since: begun)
+        let report = await publisher.run(inputs, key: key, since: begun, latestView: latestView)
+        guard generation == owner else {
+          again = false
+          break
+        }
         lastInputs = inputs
         lastReport = report
         if report.superseded { again = true }
+        unsettled = report.lockBusy || (state == .unknown && inputs.connection.id != nil)
         onReport?(inputs, report)
       } while again
       running = false
+      if unsettled, generation == owner { retrySoon(owner) }
       let done = waiters
       waiters = []
       for waiter in done { waiter.resume() }
+    }
+  }
+
+  private func retrySoon(_ owner: Int) {
+    retry?.cancel()
+    let delay = retryAfter
+    retry = Task { @MainActor [weak self] in
+      try? await Task.sleep(for: delay)
+      guard !Task.isCancelled, let self, self.generation == owner else { return }
+      self.retry = nil
+      self.refresh()
     }
   }
 

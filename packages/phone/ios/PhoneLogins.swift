@@ -24,6 +24,8 @@ final class PhoneLogins {
   private let lookup = ProviderLookup { await ASCredentialIdentityStore.shared.state().isEnabled }
   private var driver: LoginsDriver?
   private(set) var state: State
+  private var tickets = 0
+  private var publishedTicket = 0
   var listener: ((State) -> Void)?
 
   private init() {
@@ -62,14 +64,14 @@ final class PhoneLogins {
     }
     let next = LoginsDriver(service: service, publisher: publisher, provider: { [weak self] epoch in await self?.providerState(epoch: epoch) ?? .unknown })
     next.canRun = { UIApplication.shared.isProtectedDataAvailable }
-    next.onReport = { [weak self] inputs, report in
+    next.onReport = { [weak self, weak next] inputs, report in
       if PhoneTestBuild.isOn {
         let view = switch inputs.view { case .unread: "unread"; case .current(let offered): "current \(offered.entries.count)" }
         NSLog("PAGELAB logins provider=%@ connection=%@ serial=%d view=%@ decision=%@ revoke=%@ published=%d storeFailed=%d superseded=%@ stale=%@ lockBusy=%@ leftOnPhone=%@", inputs.provider.rawValue, inputs.connection.id == nil ? "none" : "set", inputs.connection.serial, view, report.decision?.rawValue ?? "none", report.revoke?.rawValue ?? "none", report.published, report.storeFailed, report.superseded ? "yes" : "no", report.stale ? "yes" : "no", report.lockBusy ? "yes" : "no", report.leftOnPhone ? "yes" : "no")
       }
-      guard let self, !report.stale else { return }
+      guard let self, let next, self.driver === next, !report.stale else { return }
       let enabled = switch inputs.provider { case .on: true; case .off: false; case .unknown: self.state.providerEnabled }
-      self.publish(State(supported: true, providerEnabled: enabled, count: enabled ? report.published : 0, leftOnPhone: report.leftOnPhone))
+      self.publish(State(supported: true, providerEnabled: enabled, count: enabled ? report.published : 0, leftOnPhone: report.leftOnPhone), ticket: self.takeTicket())
     }
     driver = next
     next.start()
@@ -81,6 +83,7 @@ final class PhoneLogins {
 
   func currentState() async -> State {
     guard let publisher else { return state }
+    let ticket = takeTicket()
     let status = await LoginsStatus.sample(publisher) { epoch in await self.providerState(epoch: epoch) }
     let enabled: Bool
     switch status.provider {
@@ -90,12 +93,10 @@ final class PhoneLogins {
       refresh()
     case .unknown:
       let held = State(supported: true, providerEnabled: state.providerEnabled, count: state.count, leftOnPhone: status.leftOnPhone)
-      publish(held)
-      return held
+      return publish(held, ticket: ticket)
     }
     let fresh = State(supported: true, providerEnabled: enabled, count: status.count, leftOnPhone: status.leftOnPhone)
-    publish(fresh)
-    return fresh
+    return publish(fresh, ticket: ticket)
   }
 
   func removeFromPhone() async -> State {
@@ -121,41 +122,18 @@ final class PhoneLogins {
     }
   }
 
-  private func publish(_ fresh: State) {
-    guard fresh != state else { return }
+  private func takeTicket() -> Int {
+    tickets += 1
+    return tickets
+  }
+
+  @discardableResult
+  private func publish(_ fresh: State, ticket: Int) -> State {
+    guard ticket > publishedTicket else { return state }
+    publishedTicket = ticket
+    guard fresh != state else { return state }
     state = fresh
     listener?(fresh)
-  }
-}
-
-public final class LoginsModule: Module {
-  public func definition() -> ModuleDefinition {
-    Name("ArdiaLogins")
-    Events("onLoginsChange")
-
-    OnStartObserving {
-      onMain { [weak self] in
-        PhoneLogins.shared.listener = { state in self?.sendEvent("onLoginsChange", state.payload) }
-      }
-    }
-
-    OnStopObserving {
-      onMain { PhoneLogins.shared.listener = nil }
-    }
-
-    AsyncFunction("state") { (promise: Promise) in
-      PageViewModule.main(promise) { await PhoneLogins.shared.currentState().payload }
-    }
-
-    AsyncFunction("removeFromPhone") { (promise: Promise) in
-      PageViewModule.main(promise) { await PhoneLogins.shared.removeFromPhone().payload }
-    }
-
-    AsyncFunction("openProviderSettings") { (promise: Promise) in
-      PageViewModule.main(promise) { () -> Bool in
-        await PhoneLogins.shared.openProviderSettings()
-        return true
-      }
-    }
+    return fresh
   }
 }

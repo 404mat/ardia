@@ -2,6 +2,7 @@ import Foundation
 
 public struct VaultLock: Sendable {
   public let url: URL
+  public var pause: @Sendable () -> Void = { usleep(5_000) }
 
   public init(url: URL) {
     self.url = url
@@ -18,7 +19,8 @@ public struct VaultLock: Sendable {
     let deadline = DispatchTime.now().uptimeNanoseconds + UInt64(max(0, seconds) * 1_000_000_000)
     while flock(descriptor, LOCK_EX | LOCK_NB) != 0 {
       guard errno == EWOULDBLOCK || errno == EINTR, DispatchTime.now().uptimeNanoseconds < deadline else { return nil }
-      usleep(5_000)
+      pause()
+      guard DispatchTime.now().uptimeNanoseconds < deadline else { return nil }
     }
     defer { flock(descriptor, LOCK_UN) }
     return try body()

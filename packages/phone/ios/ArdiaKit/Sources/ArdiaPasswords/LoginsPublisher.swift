@@ -1,119 +1,9 @@
 import CryptoKit
 import Foundation
 
-public enum ProviderState: String, Sendable, Equatable, CaseIterable {
-  case on
-  case off
-  case unknown
-}
-
-public enum LoginsView: Sendable, Equatable {
-  case unread
-  case current(OfferedLogins)
-}
-
-public struct LoginsConnection: Sendable, Equatable {
-  public var id: String?
-  public var serial: Int
-
-  public init(id: String?, serial: Int) {
-    self.id = id
-    self.serial = serial
-  }
-}
-
-public struct LoginsInputs: Sendable, Equatable {
-  public var provider: ProviderState
-  public var connection: LoginsConnection
-  public var view: LoginsView
-
-  public init(provider: ProviderState, connection: LoginsConnection, view: LoginsView) {
-    self.provider = provider
-    self.connection = connection
-    self.view = view
-  }
-}
-
-public enum StateBinding: Sendable, Equatable {
-  case none
-  case bound(connection: String, content: String)
-  case unavailable
-  case malformed
-}
-
-public enum PublishDecision: String, Sendable, Equatable {
-  case revoke
-  case hold
-  case activate
-  case replace
-}
-
-public enum RevokeOutcome: String, Sendable, Equatable {
-  case removed
-  case denied
-  case pending
-  case failed
-}
-
-public enum LoginsRules {
-  public static func decide(revokeOwed: Bool, provider: ProviderState, connection: String?, state: StateBinding, view: LoginsView) -> PublishDecision {
-    if revokeOwed { return .revoke }
-    guard let connection else { return .revoke }
-    if provider == .off { return .revoke }
-    switch state {
-    case .malformed: return .revoke
-    case .bound(let written, _) where written != connection: return .revoke
-    case .unavailable: return .hold
-    case .none, .bound: break
-    }
-    if provider == .unknown { return .hold }
-    guard case .current(let offered) = view else { return .hold }
-    guard case .bound(_, let content) = state else { return .activate }
-    return content == offered.content ? .hold : .replace
-  }
-}
-
-public enum MirrorCount: String, Sendable {
-  case storeFailed = "passwords_store_failed"
-}
-
-public struct PublishReport: Sendable, Equatable {
-  public var decision: PublishDecision?
-  public var revoke: RevokeOutcome?
-  public var published = 0
-  public var storeFailed = 0
-  public var superseded = false
-  public var stale = false
-  public var lockBusy = false
-  public var leftOnPhone = false
-
-  public init(decision: PublishDecision? = nil) {
-    self.decision = decision
-  }
-}
-
-public struct LoginsStatus: Sendable, Equatable {
-  public var provider: ProviderState
-  public var leftOnPhone: Bool
-  public var count: Int
-
-  public init(provider: ProviderState, leftOnPhone: Bool, count: Int) {
-    self.provider = provider
-    self.leftOnPhone = leftOnPhone
-    self.count = count
-  }
-
-  @MainActor
-  public static func sample(_ publisher: LoginsPublisher, provider: @MainActor (Int) async -> ProviderState) async -> LoginsStatus {
-    let state = await provider(publisher.currentEpoch)
-    let left = await publisher.leftOnPhone
-    let count = state == .on ? await publisher.publishedCount() : 0
-    return LoginsStatus(provider: state, leftOnPhone: left, count: count)
-  }
-}
-
 public actor LoginsPublisher {
   public typealias KeySource = @Sendable () async -> Data?
+  public typealias LatestView = @Sendable () async -> LoginsView?
 
   public static let lockWait = 3.0
   public static let retryEvery: Duration = .seconds(2)
@@ -176,13 +66,13 @@ public actor LoginsPublisher {
   }
 
   @discardableResult
-  public func run(_ inputs: LoginsInputs, key: KeySource, since begun: Int? = nil) async -> PublishReport {
-    var report = await pass(inputs, key: key, since: begun ?? epoch)
+  public func run(_ inputs: LoginsInputs, key: KeySource, since begun: Int? = nil, latestView: LatestView? = nil) async -> PublishReport {
+    var report = await pass(inputs, key: key, since: begun ?? epoch, latestView: latestView)
     report.leftOnPhone = leftOnPhone
     return report
   }
 
-  private func pass(_ inputs: LoginsInputs, key: KeySource, since: Int) async -> PublishReport {
+  private func pass(_ inputs: LoginsInputs, key: KeySource, since: Int, latestView: LatestView?) async -> PublishReport {
     var begun = since
     guard inputs.connection.serial >= latestSerial else {
       var report = PublishReport()
@@ -223,6 +113,14 @@ public actor LoginsPublisher {
       report.superseded = true
       return report
     }
+    if let latestView, await latestView() != inputs.view {
+      report.superseded = true
+      return report
+    }
+    guard begun == epoch, inputs.connection.serial == latestSerial else {
+      report.superseded = true
+      return report
+    }
     activate(offered, connection: connection, serial: inputs.connection.serial, key: password, report: &report)
     return report
   }
@@ -250,9 +148,11 @@ public actor LoginsPublisher {
     }
     if denial.markerFailed { note(.storeFailed) }
     files.removeStrandedTemps()
+    var reported = outcome
     if outcome == .removed {
-      files.removeIndex()
-      revokeOwed = (try? files.clearOff()) == nil
+      let indexGone = files.removeIndex()
+      revokeOwed = !indexGone || (try? files.clearOff()) == nil
+      if !indexGone { reported = .pending }
     } else {
       revokeOwed = true
     }
@@ -261,7 +161,7 @@ public actor LoginsPublisher {
     } else if wasOwed {
       settled?()
     }
-    return outcome
+    return reported
   }
 
   private struct Denial {

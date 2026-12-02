@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { parsePlist, plutil, signingProblems } from "./ios-signing-check.mjs";
 
-const onMac = spawnSync("plutil", ["-help"]).status !== null;
+const onMac = process.platform === "darwin";
 const needsPlutil = { skip: onMac ? false : "plutil exists only on macOS, where release-ios runs this check" };
 
 const TEAM = "ABCDE12345";
@@ -110,7 +109,30 @@ test("round 3 finding 12: a sibling whose signature can't be read fails instead 
   }
   const reading = good();
   reading["ArdiaShare.appex"]["keychain-access-groups"] = [LOGINS];
-  assert.match(check(reading).join("\n"), /ArdiaShare can read a keychain group/);
+  assert.match(check(reading).join("\n"), /ArdiaShare can read a keychain group other than its own/);
+});
+
+test("a sibling may carry only Xcode's default keychain group, its own identifier, never the logins group", () => {
+  const defaults = good();
+  for (const name of ["ArdiaShare", "ArdiaWidgets", "ArdiaOpen"]) {
+    const bundle = `${name}.appex`;
+    defaults[bundle]["keychain-access-groups"] = [defaults[bundle]["application-identifier"]];
+  }
+  assert.deepEqual(check(defaults), [], "the default group Xcode signs into each extension passes");
+  const cases = [
+    [LOGINS],
+    [`${TEAM}.com.ardia.browser.ios.share`, LOGINS],
+    [`${TEAM}.com.ardia.browser.ios`],
+    [`${TEAM}.com.ardia.browser.ios.open`],
+    [`OTHER12345.com.ardia.browser.ios.share`],
+    [],
+    "not-a-list",
+  ];
+  for (const groups of cases) {
+    const bundles = good();
+    bundles["ArdiaShare.appex"]["keychain-access-groups"] = groups;
+    assert.match(check(bundles).join("\n"), /ArdiaShare can read a keychain group other than its own/, JSON.stringify(groups));
+  }
 });
 
 test("round 3 finding 12: app groups and keychain groups must be exactly the expected values", () => {

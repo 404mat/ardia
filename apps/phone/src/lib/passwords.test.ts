@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { passwordsLeftAfterStop, passwordsLeftByStopAfter, passwordsLeftCopy, passwordsMirroredBucket, passwordsOffered, passwordsReadyLine, passwordsStillOnPhone, passwordsTelemetry } from "./passwords.ts";
+import { passwordsAfterRefresh, passwordsLeftAfterStop, passwordsLeftByStopAfter, passwordsLeftCopy, passwordsMirroredBucket, passwordsOffered, passwordsReadyLine, passwordsStillOnPhone, passwordsTelemetry } from "./passwords.ts";
 import { buildRecord, EVENT_FIELDS, recordProblems } from "./telemetrySchema.ts";
 
 test("the mirrored count is sent only as a coarse bucket", () => {
@@ -69,4 +69,14 @@ test("the row a failed Stop Syncing left clears once a later retry removed the p
   assert.equal(passwordsLeftByStopAfter(true, { ...left, leftOnPhone: false }), false, "an automatic retry succeeded");
   assert.equal(passwordsLeftByStopAfter(true, null), true, "no fresh state yet");
   assert.equal(passwordsLeftByStopAfter(false, left), false);
+});
+
+test("a refresh that fails keeps the known leftover state, and one that reads a clean phone clears it", () => {
+  const left = { supported: true, providerEnabled: true, count: 0, leftOnPhone: true };
+  const before = { state: left, leftByStop: false };
+  const failed = passwordsAfterRefresh(before, null);
+  assert.equal(passwordsStillOnPhone(failed.state, failed.leftByStop), true, "Remove Passwords stays offered when the read fails");
+  const clean = passwordsAfterRefresh(before, { ...left, leftOnPhone: false });
+  assert.equal(passwordsStillOnPhone(clean.state, clean.leftByStop), false);
+  assert.equal(passwordsAfterRefresh({ state: null, leftByStop: true }, null).leftByStop, true);
 });

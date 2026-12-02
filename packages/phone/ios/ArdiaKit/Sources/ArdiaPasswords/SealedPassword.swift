@@ -8,6 +8,7 @@ public enum SealedPassword {
   }
 
   static let version: UInt8 = 1
+  static let shortestSeal = 1 + 12 + 16 + 4
   static let magic = Data("NNS1".utf8)
   public static let longestPassword = 4096
 
@@ -18,7 +19,7 @@ public enum SealedPassword {
 
   public static func open(_ sealed: String, origin: String, username: String, key: Data) throws -> String {
     guard key.count == 32, sealed.utf8.count <= LoginRecords.longestSealed, origin.utf8.count <= LoginOrigin.longest, username.utf8.count <= LoginRecords.longestUsername,
-          var data = Data(base64Encoded: sealed), data.count >= 1 + 12 + 16 + 4, data.first == version
+          var data = Data(base64Encoded: sealed), data.count >= shortestSeal, data.first == version
     else { throw Failure.format }
     defer { VaultSecrets.wipe(&data) }
     let body = data.dropFirst()
@@ -36,15 +37,5 @@ public enum SealedPassword {
     guard let password = text else { throw Failure.format }
     guard !password.isEmpty, password.utf8.count <= longestPassword else { throw Failure.format }
     return password
-  }
-}
-
-public enum VaultSecrets {
-  public static func wipe(_ data: inout Data) {
-    data.withUnsafeMutableBytes { bytes in
-      guard let base = bytes.baseAddress else { return }
-      memset_s(base, bytes.count, 0, bytes.count)
-    }
-    data = Data()
   }
 }

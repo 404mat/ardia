@@ -32,6 +32,7 @@ On iPhone, missing on Android:
 | Clearing cookies and cache for a time range | all time only; history follows the range |
 | Incognito on every phone | needs a System WebView with profiles, else it asks for a WebView update |
 | Open and archived tabs in system search (#5712) | absent |
+| AutoFill of the desktop's synced passwords in the browser and other apps (#5700) | absent until #5701 lands |
 
 On Android, missing on iPhone:
 
