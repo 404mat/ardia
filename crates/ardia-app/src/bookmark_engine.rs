@@ -599,6 +599,7 @@ pub struct BookmarkSync {
 }
 
 static READ: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+const LOOK_PROBES_PER_READ: usize = 64;
 
 pub fn engine_read(engine: &str) -> bool {
     READ.lock()
@@ -794,7 +795,11 @@ impl AppCoordinator {
                 mark_read(&engine);
                 if edits.is_empty() {
                     let mut gone = Vec::new();
-                    for folder in me.looks_missing_from(&engine, &merged) {
+                    for folder in me
+                        .looks_missing_from(&engine, &merged)
+                        .into_iter()
+                        .take(LOOK_PROBES_PER_READ)
+                    {
                         let probe = Services::new(apply_core.as_ref(), &dir)
                             .bookmarks()
                             .apply(json!([{ "op": "update", "id": folder.as_str() }]));
