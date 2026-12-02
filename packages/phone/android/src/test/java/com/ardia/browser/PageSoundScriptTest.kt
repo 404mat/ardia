@@ -39,6 +39,7 @@ class HTMLMediaElement extends EventTarget {
   play() { this.plays++; this.paused = false; this.fire("play"); this.fire("playing"); return Promise.resolve(); }
   pause() { this.pauses++; this.paused = true; this.fire("pause"); }
 }
+const playUnwrapped = HTMLMediaElement.prototype.play;
 const context = {
   ardiaPage: { postMessage: (text) => posted.push(text), addEventListener: (type, listener) => bridgeListeners.push(listener) },
   HTMLMediaElement,
@@ -115,6 +116,15 @@ seen.shadowedSaid = posted[posted.length - 1];
 shadowed.paused = true;
 shadowed.fire("pause");
 seen.shadowedPausedSaid = posted[posted.length - 1];
+const kept = new HTMLMediaElement(true);
+kept.paused = false;
+kept.fire("playing");
+seen.keptSeenSaid = posted[posted.length - 1];
+kept.pause();
+kept.attached = false;
+playUnwrapped.call(kept);
+seen.detachedResumedSaid = posted[posted.length - 1];
+kept.pause();
 console.log(JSON.stringify(seen));
 """.trimIndent()
 
@@ -187,6 +197,12 @@ console.log(JSON.stringify(seen));
     fun aPlayerInsideAShadowTreeIsHeardWithoutCallingPlay() {
         assertEquals("sound:1", seen.getString("shadowedSaid"))
         assertEquals("sound:0", seen.getString("shadowedPausedSaid"))
+    }
+
+    @Test
+    fun aPlayerFirstSeenInTheDocumentIsStillHeardOnceDetachedAndPlayedWithoutTheWrapper() {
+        assertEquals("sound:1", seen.getString("keptSeenSaid"))
+        assertEquals("sound:1", seen.getString("detachedResumedSaid"))
     }
 
     @Test

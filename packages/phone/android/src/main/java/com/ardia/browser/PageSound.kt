@@ -73,6 +73,7 @@ internal class PageSound<F : Any>(private val tell: (F, String) -> Unit, private
   const heard = (event) => {
     const media = event.target;
     if (!(media instanceof HTMLMediaElement)) return;
+    watch(media);
     if (audible(media)) sounding.add(media);
     say();
   };
