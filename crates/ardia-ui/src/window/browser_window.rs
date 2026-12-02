@@ -155,6 +155,8 @@ pub struct BrowserWindowView {
     uncover_tick: Option<Task<()>>,
     sidebar_pane: PaneSlot<SidebarSpec>,
     card_pane: PaneSlot<CardSpec>,
+    overlay_was_occluding: bool,
+    pointer_exited: bool,
     _store: StoreLink,
     _host: HostLink,
     _subscriptions: Vec<Subscription>,
@@ -386,6 +388,8 @@ impl BrowserWindowView {
             uncover_tick: None,
             sidebar_pane: PaneSlot::new(crate::window::panes::draw_sidebar, cx),
             card_pane: PaneSlot::new(crate::window::panes::draw_card, cx),
+            overlay_was_occluding: false,
+            pointer_exited: false,
             synced: None,
             _store: store,
             _host: host_link,
@@ -3873,7 +3877,67 @@ impl BrowserWindowView {
         } else {
             None
         };
+        let popover = browser.chrome.popover.clone();
+        let command_bar_open = self.panel.is_open() && !self.panel.is_hero();
+        let catcher_occludes = self.ui.menu.is_some()
+            || self.overlays.history_open()
+            || popup.is_some()
+            || matches!(
+                popover,
+                Some(Popover::SiteControls | Popover::Extensions | Popover::Cast(..))
+            )
+            || popover.as_ref().is_some_and(|popover| {
+                crate::site::render::closes_on_outside_press(popover, self.site.zoom_bubble)
+            });
+        let plugin_popover_open = self
+            .host
+            .plugins()
+            .is_some_and(|plugins| plugins.popover(&self.window_id).is_some());
+        let modal_occludes = self.confirm_close
+            || self.host.extension_install(&self.window_id).is_some()
+            || self.host.pin_dialog_open(&self.window_id)
+            || crate::sidebar::tab_switcher::is_open(self.window_id.as_str())
+            || crate::sidebar::search_tabs::is_open(self.window_id.as_str())
+            || crate::sidebar::icon_picker::is_open(self.window_id.as_str());
+        let overlay_occludes =
+            catcher_occludes || command_bar_open || plugin_popover_open || modal_occludes;
+        let sidebar_address_visible =
+            layout.sidebar_shows_address() && (layout.sidebar.is_some() || layout.peek.is_some());
+        let toolbar_address_visible = !layout.sidebar_shows_address() && layout.toolbar > 0.0;
+        if !sidebar_address_visible {
+            crate::window::hover_hold::clear_sidebar_field(self.window_id.as_str());
+        }
+        if !toolbar_address_visible {
+            crate::window::hover_hold::clear_toolbar_field(self.window_id.as_str());
+        } else {
+            let shown_tabs = self.shown_split_panes();
+            crate::window::hover_hold::retain_toolbar_fields(self.window_id.as_str(), |tab| {
+                active.as_ref().is_some_and(|a| &a.id == tab) || shown_tabs.contains(tab)
+            });
+        }
+        let overlay_just_closed = self.overlay_was_occluding && !overlay_occludes;
+        self.overlay_was_occluding = overlay_occludes;
+        if overlay_just_closed
+            && !self.pointer_exited
+            && !cx.has_active_drag()
+            && !window.last_input_was_keyboard()
+        {
+            let pos = window.mouse_position();
+            let over_field = if sidebar_address_visible {
+                crate::window::hover_hold::pointer_in_sidebar_field(self.window_id.as_str(), pos)
+            } else if toolbar_address_visible {
+                crate::window::hover_hold::pointer_in_toolbar_field(self.window_id.as_str(), pos)
+            } else {
+                false
+            };
+            if over_field {
+                self.ui.url_hover = true;
+            }
+            self.ui.overlay_closed_epoch =
+                crate::primitives::hover_fill::note_overlay_closed(self.gpui_window);
+        }
         let mut ui = self.ui.clone();
+        ui.zoom_bubble = self.site.zoom_bubble;
         ui.scale_bits = window.scale_factor().to_bits();
         ui.snapshot_epoch = window.scene_snapshot_epoch();
         ui.a11y_active = window.is_a11y_active();
@@ -3939,7 +4003,6 @@ impl BrowserWindowView {
             .filter(|_| !page_full)
             .and_then(|peek| state.tab(peek.tab_id.as_str()).cloned());
         let peek_shown = peek_tab.as_ref().and_then(|_| self.peek_shown(cx));
-        let popover = browser.chrome.popover.clone();
         let site_leaving = crate::popovers::closing::site_panel_leaving(
             self.window_id.as_str(),
             popover.as_ref(),
@@ -3978,17 +4041,6 @@ impl BrowserWindowView {
         let edge = layout.trailing;
         let sidebar_x = layout.sidebar.map_or(0.0, |s| s.x);
         let sidebar_w = layout.sidebar_width;
-        let command_bar_open = self.panel.is_open() && !self.panel.is_hero();
-        let catcher_occludes = self.ui.menu.is_some()
-            || self.overlays.history_open()
-            || popup.is_some()
-            || matches!(
-                popover,
-                Some(Popover::SiteControls | Popover::Extensions | Popover::Cast(..))
-            )
-            || popover.as_ref().is_some_and(|popover| {
-                crate::site::render::closes_on_outside_press(popover, self.site.zoom_bubble)
-            });
         let downloads_press_away =
             downloads_open && !command_bar_open && !catcher_occludes && !self.confirm_close;
         let catcher_emit = self.emit.clone();
@@ -4071,6 +4123,7 @@ impl BrowserWindowView {
             .track_focus(&self.focus)
             .on_any_mouse_down(cx.listener(Self::keep_focus_on_chrome_press))
             .capture_any_mouse_down(cx.listener(|view, _, window, _cx| {
+                view.pointer_exited = false;
                 let key = view.window_id.as_str();
                 if crate::sidebar::tab_switcher::is_open(key)
                     && !crate::sidebar::tab_switcher::panel_showing(key)
@@ -4080,6 +4133,8 @@ impl BrowserWindowView {
                     window.refresh();
                 }
             }))
+            .on_mouse_move(cx.listener(|view, _, _, _| view.pointer_exited = false))
+            .on_mouse_exit(cx.listener(|view, _, _, _| view.pointer_exited = true))
             .size_full()
             .relative()
             .overflow_hidden()
