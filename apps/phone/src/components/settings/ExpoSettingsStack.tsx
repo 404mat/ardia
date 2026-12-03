@@ -22,7 +22,7 @@ import { ExpoSearchEnginePage } from "./ExpoSearchEnginePage";
 import { ExpoBrowseForMePage } from "./ExpoBrowseForMePage";
 import { ExpoFilterListPage, ExpoFilterListsPage, ExpoMyFiltersPage, ExpoTrustedSitesPage } from "./ExpoBlockingPages";
 import { ExpoClearDataPage } from "./ExpoClearDataPage";
-import { ExpoAboutPage, ExpoLicensesPage } from "./ExpoAboutPages";
+import { ExpoAboutPage, ExpoLicensesPage, ExpoPhononNoticesPage, PHONON_NOTICES_TITLE } from "./ExpoAboutPages";
 import { ExpoDefaultBrowserPage, ExpoWhatsSentPage } from "./ExpoInfoPages";
 import { ExpoSettingsRoot } from "./ExpoSettingsRoot";
 import { ExpoExperimentalPane, ExpoGeneralPane, ExpoPictureInPicturePane, ExpoSearchPane, ExpoTabsPane } from "./ExpoSettingsPanes";
@@ -54,6 +54,7 @@ const CONVERTED: Partial<Record<SettingsRoute["page"], (props: { route: Settings
   defaultBrowser: ExpoDefaultBrowserPage,
   about: ExpoAboutPage,
   licenses: ExpoLicensesPage,
+  phononNotices: ExpoPhononNoticesPage,
   whatsSent: ExpoWhatsSentPage,
 };
 
@@ -83,6 +84,7 @@ const TITLES: Record<SettingsRoute["page"], string> = {
   syncScan: syncWords.scanCode,
   about: "About Ardia",
   licenses: "Open Source Licenses",
+  phononNotices: PHONON_NOTICES_TITLE,
   whatsSent: PHONE_SHARING_COPY.whatsSent,
 };
 

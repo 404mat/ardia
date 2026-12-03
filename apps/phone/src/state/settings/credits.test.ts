@@ -64,3 +64,12 @@ test("patching a dependency leaves the licenses page's inputs alone, while a new
   assert.equal(creditInputsOf(lockfile("58.1.0(patch_hash=1db248bfbcb6a99f294a575596dd17f735efea80f8c3348e7c5e9e8f44fd16aa)(react-native@0.88.1)"), ""), plain);
   assert.notEqual(creditInputsOf(lockfile("58.2.0(react-native@0.88.1)"), ""), plain);
 });
+
+test("the iPhone's Talk to Me crate notices are for the xn-ptts revision ArdiaTalk pins", () => {
+  const resolved = JSON.parse(readFileSync(new URL("../../../../../packages/phone/ios/ArdiaTalk/Package.resolved", import.meta.url), "utf8"));
+  const notices = JSON.parse(readFileSync(new URL("./phononNotices.json", import.meta.url), "utf8"));
+  const pinned = resolved.pins.find((pin: { identity: string }) => pin.identity === "xn-ptts").state.revision;
+  assert.equal(notices.revision, pinned, "the xn-ptts pin moved: run apps/phone/scripts/phonon-notices-ios");
+  assert.ok(notices.crates.some((crate: { name: string }) => crate.name === "ptts-coreml"));
+  for (const crate of notices.crates) assert.ok(crate.texts.every((number: number) => number >= 1 && number <= notices.texts.length), crate.name);
+});

@@ -90,6 +90,7 @@ export function SettingsPageFor({ route }: { route: SettingsRoute }) {
     case "pageSummary":
       return <PageSummaryPage />;
     case "pictureInPicture":
+    case "phononNotices":
       return null;
   }
 }

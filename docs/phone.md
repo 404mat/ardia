@@ -2175,6 +2175,15 @@ phone. The owner chose Phonon over Apple's voices and Kokoro, and the model must
   Each answer block is one `tts.stream(_:)` call, consumed in order; `pause()` and `resume()` pause the player node,
   cancelling the consuming task stops generation, `stop()` clears what was scheduled, and when the engine stops on a
   route change it restarts at the block being heard.
+- **Third-party notices.** PhononCore is built by upstream's `ios/build-xcframework.sh` from `ptts-ffi` with its
+  default features, so it carries the crates `cargo tree -p ptts-ffi --target aarch64-apple-ios` lists (141 at
+  0.7.1: Android's 118 plus the Core ML side, `ptts-coreml`, `objc2`, `prost` and the rest). Every crate named in
+  the shipped `libptts_ffi.a`'s symbols is among them. `apps/phone/scripts/phonon-notices-ios` writes their licences
+  and licence texts (each distinct text once) with `phonon-notices.py --json` into
+  `apps/phone/src/state/settings/phononNotices.json`, which only the iPhone's bundle carries
+  (`phononNotices.ios.ts`; Android's is the APK asset below). Settings › About Ardia › Open Source Licenses › Talk to
+  Me's Rust Crates shows them. Rerun it whenever the pin moves: `credits.test.ts` fails until the file names the
+  revision `Package.resolved` pins.
 - **Distribution: our own download from GitHub, on demand.** The voice is one LZFSE Apple Archive,
   `phonon-31m-en.aar` in the `phonon-31m-en-v0.7.1` release of `ardia-browser/ardia-voices` (132,936,282 bytes, SHA-256
   `f72408f2…6579`). It unpacks to `TalkToMe/`: the three Core ML models compiled to `.mlmodelc`, `host.safetensors`,

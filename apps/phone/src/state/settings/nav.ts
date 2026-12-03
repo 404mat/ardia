@@ -26,6 +26,7 @@ export type SettingsRoute =
   | { page: "syncScan" }
   | { page: "about" }
   | { page: "licenses" }
+  | { page: "phononNotices" }
   | { page: "whatsSent" };
 
 type SettingsNav = { generation: number; open: boolean; stack: SettingsRoute[]; popping: boolean };
@@ -116,7 +117,7 @@ export function closeSettingsFrom(generation: number) {
   if (useSettingsNav.getState().generation === generation) closeSettings();
 }
 
-const SIMPLE_PAGES = new Set<SettingsRoute["page"]>(["root", "general", "tabs", "pictureInPicture", "search", "experimental", "appearance", "theme", "appIcon", "searchEngine", "browseForMe", "pageSummary", "siteSettings", "filterLists", "myFilters", "trustedSites", "clearData", "sync", "defaultBrowser", "syncConnect", "syncWords", "syncScan", "about", "licenses", "whatsSent"]);
+const SIMPLE_PAGES = new Set<SettingsRoute["page"]>(["root", "general", "tabs", "pictureInPicture", "search", "experimental", "appearance", "theme", "appIcon", "searchEngine", "browseForMe", "pageSummary", "siteSettings", "filterLists", "myFilters", "trustedSites", "clearData", "sync", "defaultBrowser", "syncConnect", "syncWords", "syncScan", "about", "licenses", "phononNotices", "whatsSent"]);
 
 export const settingsRouteKey = (route: SettingsRoute): string => (route.page === "filterList" ? `filterList:${route.id}` : route.page);
 
@@ -137,6 +138,7 @@ const LINKED_PAGES: Partial<Record<SettingsRoute["page"], readonly SettingsRoute
   filterLists: ["myFilters"],
   sync: ["syncConnect"],
   about: ["licenses"],
+  licenses: ["phononNotices"],
 };
 
 export function settingsDestinationKeys(stack: readonly SettingsRoute[]): string[] {

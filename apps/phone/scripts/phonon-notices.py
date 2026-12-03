@@ -10,7 +10,8 @@ HELP = """Writes the third-party notices for every crate linked into libptts_ffi
 METADATA.json (`cargo metadata --format-version 1`) gives each one's licence, repository and folder. Each crate gets
 its name, version, licence expression and repository, and the text of its LICENSE, LICENCE, COPYING, NOTICE and
 UNLICENSE files, each distinct text written once and referred to by number; a workspace crate without its own files
-gets the workspace's. Exits 1 when a linked crate is missing from the metadata or its licence expression names a
+gets the workspace's. --json writes the same as JSON for the iPhone's Licenses page instead: the crates, each with
+the numbers of its texts, and the texts in that numbering, with --revision recorded beside them. Exits 1 when a linked crate is missing from the metadata or its licence expression names a
 licence outside ALLOWED."""
 
 ALLOWED = {
@@ -37,6 +38,8 @@ def main():
     parser.add_argument("--root", required=True)
     parser.add_argument("--metadata", required=True)
     parser.add_argument("--out", required=True)
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--revision")
     parser.add_argument("trees", nargs="+")
     args = parser.parse_args()
     root = pathlib.Path(args.root).resolve()
@@ -56,6 +59,7 @@ def main():
     problems = []
     texts = {}
     sections = []
+    crates = []
     for name, version in sorted(linked):
         package = by_name.get((name, version))
         if package is None:
@@ -71,10 +75,13 @@ def main():
         if not files and package.get("source") is None:
             files = licence_files(root)
         references = []
+        numbers = []
         for file in files:
             text = file.read_text(errors="replace").strip()
             number = texts.setdefault(text, (len(texts) + 1, file.name))[0]
             references.append(f"[{number}] {file.name}")
+            numbers.append(number)
+        crates.append({"name": name, "version": version, "license": expression, "source": package.get("repository") or "", "texts": numbers})
         lines = [f"{name} {version}", f"Licence: {expression}"]
         if package.get("repository"):
             lines.append(f"Source: {package['repository']}")
@@ -83,13 +90,19 @@ def main():
     if problems:
         print("crates the notices can't cover:\n  " + "\n  ".join(problems), file=sys.stderr)
         return 1
+    ordered = sorted(texts.items(), key=lambda item: item[1][0])
+    if args.json:
+        document = {"revision": args.revision or "", "crates": crates, "texts": [{"file": name, "text": text} for text, (_, name) in ordered]}
+        pathlib.Path(args.out).write_text(json.dumps(document, indent=1, ensure_ascii=False) + "\n")
+        print(f"third-party notices: {len(crates)} crates, {len(texts)} distinct licence texts, {pathlib.Path(args.out).stat().st_size} bytes")
+        return 0
     intro = (
         "Talk to Me on Android speaks through libptts_ffi.so, built from Gradium's xn-ptts "
         "(https://github.com/gradium-ai/xn-ptts, MIT or Apache-2.0). It links the "
         f"{len(sections)} Rust crates below. Each lists its licence and the numbers of its licence texts, "
         "which follow the list, each written once."
     )
-    bodies = [f"[{number}] {name}\n\n{text}" for text, (number, name) in sorted(texts.items(), key=lambda item: item[1][0])]
+    bodies = [f"[{number}] {name}\n\n{text}" for text, (number, name) in ordered]
     divider = "\n\n" + "=" * 80 + "\n\n"
     pathlib.Path(args.out).write_text(intro + divider + "\n\n".join(sections) + divider + divider.join(bodies) + "\n")
     print(f"third-party notices: {len(sections)} crates, {len(texts)} distinct licence texts, {pathlib.Path(args.out).stat().st_size} bytes")
