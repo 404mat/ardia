@@ -1243,7 +1243,22 @@ impl PaneOverlays {
 
 fn history_popover_in(c: &Chrome, menu: &HistoryMenu, page: Rect, want: f32) -> AnyElement {
     let left = fit_left(want, page.w, HISTORY_MENU_WIDTH);
-    history_popover(c, menu, page.x + left, page.y + panel::POPOVER_MARGIN)
+    history_popover(
+        c,
+        menu,
+        history_rows_that_fit(page.h),
+        page.x + left,
+        page.y + panel::POPOVER_MARGIN,
+    )
+}
+
+fn history_rows_that_fit(height: f32) -> usize {
+    let frame = 2.0 * panel::POPOVER_MARGIN
+        + 2.0 * panel::LIST_PADDING
+        + 2.0 * panel::SEPARATOR_GAP
+        + HAIRLINE
+        + panel::ROW_HEIGHT;
+    ((height - frame) / panel::ROW_HEIGHT).floor().max(1.0) as usize
 }
 
 fn status_bubble(c: &Chrome, page: Rect, text: &str, at_top: bool, opacity: f32) -> AnyElement {
@@ -1675,11 +1690,12 @@ fn history_open_mode(event: &ClickEvent) -> OpenMode {
     open_mode_for(modifiers.platform, modifiers.shift, modifiers.alt, false)
 }
 
-fn history_popover(c: &Chrome, menu: &HistoryMenu, left: f32, top: f32) -> AnyElement {
+fn history_popover(c: &Chrome, menu: &HistoryMenu, fits: usize, left: f32, top: f32) -> AnyElement {
     let p = *c.p;
     let profile = c.window.profile_id.clone();
     let history = c.state.history_of(&profile).cloned();
-    let rows = menu.items.iter().enumerate().map(|(index, item)| {
+    let shown = menu.items.iter().take(fits);
+    let rows = shown.enumerate().map(|(index, item)| {
         let favicon_url = history
             .as_ref()
             .and_then(|history| history.get(&item.url))

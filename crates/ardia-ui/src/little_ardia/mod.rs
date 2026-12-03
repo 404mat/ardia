@@ -636,12 +636,13 @@ impl LittleArdiaWindowView {
                 | PaneOverlayMsg::PickHistory { .. }
                 | PaneOverlayMsg::ShowFullHistory),
             ) => self.history(msg, cx),
-            Msg::CloseOverlays if self.history_menu.close_history() => cx.notify(),
-            Msg::CloseOverlays if self.menu.is_some() => {
-                self.menu = None;
-                cx.notify();
+            Msg::CloseOverlays => {
+                if self.history_menu.close_history() || self.menu.take().is_some() {
+                    cx.notify();
+                } else {
+                    self.close_panel(window, cx);
+                }
             }
-            Msg::CloseOverlays => self.close_panel(window, cx),
             Msg::Menu(menu) => {
                 self.menu = menu;
                 cx.notify();
@@ -669,6 +670,7 @@ impl LittleArdiaWindowView {
     }
 
     fn run_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.history_menu.close_history();
         let tab = self
             .state
             .active_tab(self.window_id.as_str())
