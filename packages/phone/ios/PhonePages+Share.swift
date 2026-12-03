@@ -54,11 +54,13 @@ extension PhonePages {
     Self.present(UIActivityViewController(activityItems: [request], applicationActivities: nil))
   }
 
-  static func present(_ controller: UIViewController) {
+  @discardableResult
+  static func present(_ controller: UIViewController) -> Bool {
     let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-    guard var top = scenes.flatMap(\.windows).first(where: \.isKeyWindow)?.rootViewController else { return }
+    guard var top = scenes.flatMap(\.windows).first(where: \.isKeyWindow)?.rootViewController else { return false }
     while let presented = top.presentedViewController { top = presented }
     top.present(controller, animated: true)
+    return true
   }
 }
 

@@ -96,7 +96,7 @@ async function run(link: IncomingLink, expired: () => boolean = () => false) {
       return;
     }
     case "previewFile":
-      await settled(() => downloads.preview(action.uri), false);
+      await settled(() => downloads.openNotified(action.id), false);
       return;
     case "none":
       return;

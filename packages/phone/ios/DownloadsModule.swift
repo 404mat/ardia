@@ -58,8 +58,7 @@ enum DownloadedFiles {
     controller.delegate = source
     controller.currentPreviewItemIndex = source.urls.firstIndex(of: url) ?? 0
     DownloadPreviewSource.showing = source
-    PhonePages.present(controller)
-    return true
+    return PhonePages.present(controller)
   }
 }
 
@@ -105,6 +104,10 @@ public final class DownloadsModule: Module {
         guard let uuid = UUID(uuidString: id) else { return }
         DownloadNotifications.shared.cancel(uuid)
       }
+    }.runOnQueue(.main)
+
+    AsyncFunction("openNotified") { (id: String) -> Bool in
+      MainActor.assumeIsolated { DownloadNotifications.openNotified(id) }
     }.runOnQueue(.main)
 
     AsyncFunction("askForDownloadNotifications") { () async -> Bool in

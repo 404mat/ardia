@@ -11,7 +11,7 @@ export type SystemLink = (
   | { kind: "tab"; id: string }
   | { kind: "macTabs" }
   | { kind: "inbox" }
-  | { kind: "downloadFile"; uri: string }
+  | { kind: "downloadFile"; id: string }
 ) & { source: SystemLinkSource };
 
 type NativeLink = Omit<SystemLink, "query"> & { query?: string };

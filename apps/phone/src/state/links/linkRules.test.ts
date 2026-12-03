@@ -48,7 +48,7 @@ test("Mac tabs opens Spaces while syncing and Sync With Mac otherwise; the inbox
   assert.deepEqual(linkAction({ kind: "macTabs" }, browsing), { kind: "spaces" });
   assert.deepEqual(linkAction({ kind: "macTabs" }, { ...browsing, syncEnabled: false }), { kind: "syncSettings" });
   assert.deepEqual(linkAction({ kind: "inbox" }, browsing), { kind: "inbox" });
-  assert.deepEqual(linkAction({ kind: "downloadFile", uri: "file:///d/a.pdf" }, browsing), { kind: "previewFile", uri: "file:///d/a.pdf" });
+  assert.deepEqual(linkAction({ kind: "downloadFile", id: "d1" }, browsing), { kind: "previewFile", id: "d1" });
 });
 
 test("while onboarding is up a link waits, except the inbox, and only the last one runs after it ends", () => {

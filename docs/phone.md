@@ -2630,25 +2630,26 @@ every look (#4721, from the owner's approved mockup):
   Activity and its outcome a notification (`DownloadNotifications.swift` from `PhonePages`, the wording and attributes in
   ArdiaBrowser's `DownloadNotices.swift`, the views in the widget extension's `DownloadActivityWidget.swift`):
   - running: a Live Activity per download on the Lock Screen and in the Dynamic Island (a download glyph and a ring),
-    with the file name, the site (none for blob and data links or a private download), a bar and "3.1 MB of 7.4 MB"
-    (the size alone when it's unknown), updated at most once a second and once per percent, and Cancel, a
-    `LiveActivityIntent` that runs in the app and cancels as the Downloads row does. Tapping it opens Ardia. A
-    background task keeps Ardia running while downloads do; when iOS ends it, the Live Activity goes stale and says
-    "Open Ardia to see its progress", and coming back to Ardia takes a new one;
+    with the file name, the site (none for blob and data links), a bar and "3.1 MB of 7.4 MB" (the size alone when it's
+    unknown), updated at most once a second, on each percent and at least every 10 s, and Cancel, a
+    `LiveActivityIntent` that runs in the app and cancels as the Downloads row does. Tapping it opens Ardia. Each update
+    marks it stale 30 s ahead, so if iOS ever stops Ardia it says "Open Ardia to see its progress" instead of a frozen
+    bar. A background task keeps Ardia running while downloads do, taken again when Ardia comes back;
   - finished: the Live Activity ends and a quiet notification ("Download complete", the file name and size) takes its
-    place; a tap opens that file in Ardia's Quick Look preview, at its place in Downloads, and opens nothing when the
-    file was deleted or replaced by a newer one of the same name (its creation date is checked). The tap goes through
-    the same queue as Ardia's other links (`downloadFile` → `previewFile`), so one that launches Ardia waits until the
-    app is ready and closes the search panel it opens with, instead of covering it half-built;
+    place. The file is tagged with its download id (an extended attribute) and the notification carries only that id,
+    so a tap opens that very file in Ardia's Quick Look preview, at its place in Downloads, and nothing when it was
+    deleted or replaced. The tap goes through the same queue as Ardia's other links (`downloadFile` → `previewFile` →
+    `openNotified`), so one that launches Ardia waits until the app is ready and closes the search panel it opens with;
   - failed: "Couldn’t download <file>" with the Downloads list's reason (checked word for word by
     `downloadText.test.ts`) and Retry where the list offers it. Retry opens Ardia and runs the list's own retry
-    (`downloads.retryRequested`); when that can't run (its tab is closed), it opens Downloads instead. The retry is
-    kept in memory, as on Android, so failed notifications with Retry are removed when Ardia launches again;
+    (`downloads.retryRequested`), which clears the failure only once the page has taken the download again; when it
+    can't (the tab or its page is gone), Downloads opens instead. The retry is kept in memory, as on Android, so failed
+    notifications with Retry are removed when Ardia launches again;
   - cancelled: the Live Activity ends at once and nothing is posted;
-  - Incognito: no file name, site or size leaves the app. The Live Activity says only "Incognito download" with a
-    bar, the notifications only "Incognito download" and the outcome, and the finished file's address stays in memory
-    for the tap. They go when the private session ends, or at the next launch, found by their private flag rather than
-    a list kept in memory, and never linger as an ended Live Activity.
+  - Incognito: no file name, site or size leaves the app. The Live Activity says only "Incognito download" with a bar
+    ("Downloading…" when the size is unknown) and ends with the download or the private session. A private download
+    posts no notification: iOS has no redacted version of a notification for the Lock Screen, as Android's public
+    version is, so its outcome stays inside Ardia (the address bar and Downloads).
   Notifications are quiet (`.passive`, and only listed while Ardia is open). The permission is asked once, when the
   first download starts, as on Android. Live Activities need no permission and can be turned off in Settings › Ardia.
   With notifications off (or still being asked about), a finished or failed Live Activity stays on the Lock Screen with

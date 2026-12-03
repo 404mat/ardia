@@ -92,7 +92,8 @@ private struct DownloadProgressRow: View {
 
   private var caption: String? {
     if isStale { return "Open Ardia to see its progress" }
-    return attributes.isPrivate ? nil : DownloadNotices.progressText(state)
+    if attributes.isPrivate { return state.fraction == nil ? "Downloading…" : nil }
+    return DownloadNotices.progressText(state)
   }
 
   var body: some View {

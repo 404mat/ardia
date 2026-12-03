@@ -1,5 +1,6 @@
 import ActivityKit
 import ArdiaBrowser
+import Darwin
 import Foundation
 import UIKit
 import UserNotifications
@@ -15,7 +16,10 @@ public final class DownloadNotifications: NSObject {
   static let opened = "download_notifications_opened"
   static let cancels = "download_notification_cancels"
   private static let askedKey = "ardia.downloadNotifications.asked"
+  private static let fileTag = "com.ardia.download-id"
   private static let minimumGap: TimeInterval = 1
+  private static let heartbeat: TimeInterval = 10
+  private static let staleAfter: TimeInterval = 30
 
   private struct Running {
     let attributes: DownloadActivityAttributes
@@ -27,10 +31,8 @@ public final class DownloadNotifications: NSObject {
   }
 
   private var running: [UUID: Running] = [:]
-  private var privateFiles: [String: URL] = [:]
   private var finishing = 0
   private var starts = 0
-  private var privateSession = 0
   private var background: UIBackgroundTaskIdentifier = .invalid
   private var activeObserver: NSObjectProtocol?
 
@@ -45,7 +47,10 @@ public final class DownloadNotifications: NSObject {
     ])
     for activity in Activity<DownloadActivityAttributes>.activities { Self.end(activity) }
     let retryCategory = Self.retryCategory
-    Self.removeDelivered { $0.content.userInfo["private"] as? Bool != false || $0.content.categoryIdentifier == retryCategory }
+    center.getDeliveredNotifications { delivered in
+      let ids = delivered.map(\.request).filter { $0.identifier.hasPrefix("ardia-download-") && $0.content.categoryIdentifier == retryCategory }.map(\.identifier)
+      if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
+    }
     activeObserver = NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
       MainActor.assumeIsolated { self?.returned() }
     }
@@ -69,8 +74,10 @@ public final class DownloadNotifications: NSObject {
     var entry = Running(attributes: attributes, url: start.url, total: start.contentLength)
     for ended in Activity<DownloadActivityAttributes>.activities where ended.activityState == .ended { Self.end(ended) }
     if ActivityAuthorizationInfo().areActivitiesEnabled {
-      entry.activity = try? Activity.request(attributes: attributes, content: ActivityContent(state: Self.state(bytes: 0, total: start.contentLength, isPrivate: isPrivate), staleDate: nil))
+      let content = ActivityContent(state: Self.state(bytes: 0, total: start.contentLength, isPrivate: isPrivate), staleDate: Date().addingTimeInterval(Self.staleAfter))
+      entry.activity = try? Activity.request(attributes: attributes, content: content)
       entry.step = DownloadNotices.step(bytes: 0, total: start.contentLength)
+      entry.updated = Date()
     }
     running[start.id] = entry
     holdBackground()
@@ -82,12 +89,13 @@ public final class DownloadNotifications: NSObject {
       guard var entry = running[item.id], let activity = entry.activity else { continue }
       if let total = item.total, total > 0 { entry.total = total }
       let step = DownloadNotices.step(bytes: item.bytes, total: entry.total)
-      guard step != entry.step, now.timeIntervalSince(entry.updated) >= Self.minimumGap else { continue }
+      let since = now.timeIntervalSince(entry.updated)
+      guard since >= Self.minimumGap, step != entry.step || since >= Self.heartbeat else { continue }
       entry.step = step
       entry.updated = now
       running[item.id] = entry
-      let state = Self.state(bytes: item.bytes, total: entry.total, isPrivate: entry.attributes.isPrivate)
-      Task { await activity.update(ActivityContent(state: state, staleDate: nil)) }
+      let content = ActivityContent(state: Self.state(bytes: item.bytes, total: entry.total, isPrivate: entry.attributes.isPrivate), staleDate: now.addingTimeInterval(Self.staleAfter))
+      Task { await activity.update(content) }
     }
   }
 
@@ -96,40 +104,39 @@ public final class DownloadNotifications: NSObject {
       releaseBackgroundWhenIdle()
       return
     }
-    let isPrivate = entry.attributes.isPrivate
+    guard !entry.attributes.isPrivate else {
+      Self.end(entry.activity)
+      releaseBackgroundWhenIdle()
+      return
+    }
     let content = UNMutableNotificationContent()
     content.interruptionLevel = .passive
     content.threadIdentifier = "ardia.downloads"
-    content.userInfo = ["download": id.uuidString, "private": isPrivate]
+    content.userInfo = ["download": id.uuidString]
     let final: DownloadActivityAttributes.ContentState
     switch outcome {
     case .finished(let url):
-      let values = try? url.resourceValues(forKeys: [.fileSizeKey, .creationDateKey])
-      let size = values?.fileSize.map(Int64.init) ?? entry.total
-      content.title = isPrivate ? DownloadNotices.privateTitle : DownloadNotices.completeTitle
-      content.body = isPrivate ? DownloadNotices.completeTitle : DownloadNotices.doneText(fileName: url.lastPathComponent, size: size)
+      Self.tag(url, id: id.uuidString)
+      let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? entry.total
+      content.title = DownloadNotices.completeTitle
+      content.body = DownloadNotices.doneText(fileName: url.lastPathComponent, size: size)
       content.categoryIdentifier = Self.doneCategory
-      if let created = values?.creationDate { content.userInfo["created"] = created.timeIntervalSince1970 }
-      if isPrivate { privateFiles[id.uuidString] = url } else { content.userInfo["uri"] = url.absoluteString }
       final = .init(bytes: 0, total: nil, phase: .done, detail: DownloadNotices.completeTitle)
     case .failed(let fileName, let reason):
       let title = DownloadNotices.failedTitle(fileName)
-      content.title = isPrivate ? DownloadNotices.privateTitle : title
-      content.body = isPrivate ? DownloadNotices.failedTitle("") : DownloadNotices.failureWhy[reason] ?? ""
-      content.categoryIdentifier = DownloadNotices.retries(reason, url: entry.url, isPrivate: isPrivate) ? Self.retryCategory : Self.failedCategory
-      final = .init(bytes: 0, total: nil, phase: .failed, detail: isPrivate ? DownloadNotices.failedTitle("") : title)
+      content.title = title
+      content.body = DownloadNotices.failureWhy[reason] ?? ""
+      content.categoryIdentifier = DownloadNotices.retries(reason, url: entry.url, isPrivate: false) ? Self.retryCategory : Self.failedCategory
+      final = .init(bytes: 0, total: nil, phase: .failed, detail: title)
     }
-    let identifier = Self.identifier(id.uuidString)
-    let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
+    let request = UNNotificationRequest(identifier: Self.identifier(id.uuidString), content: content, trigger: nil)
     let activity = entry.activity
-    let session = privateSession
     let startsThen = starts
     finishing += 1
     Task {
       let posted = await Self.post(request)
-      let lingers = !posted && !isPrivate && startsThen == starts
+      let lingers = !posted && startsThen == starts
       await activity?.end(ActivityContent(state: final, staleDate: nil), dismissalPolicy: lingers ? .default : .immediate)
-      if isPrivate, session != privateSession { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [identifier]) }
       if lingers, startsThen != starts { await activity?.end(nil, dismissalPolicy: .immediate) }
       finishing -= 1
       releaseBackgroundWhenIdle()
@@ -157,49 +164,41 @@ public final class DownloadNotifications: NSObject {
   }
 
   func endPrivateSession() {
-    privateSession += 1
-    privateFiles.removeAll()
     for (id, entry) in running where entry.attributes.isPrivate {
       running[id] = nil
       Self.end(entry.activity)
     }
-    Self.removeDelivered { $0.content.userInfo["private"] as? Bool != false }
     releaseBackgroundWhenIdle()
+  }
+
+  static func openNotified(_ downloadID: String) -> Bool {
+    guard !downloadID.isEmpty else { return false }
+    let urls = (try? FileManager.default.contentsOfDirectory(at: DownloadedFiles.directory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
+    guard let file = urls.first(where: { tagOf($0) == downloadID }), DownloadedFiles.preview(file.absoluteString) else { return false }
+    PendingCounts.add(opened)
+    return true
   }
 
   private func returned() {
     guard !running.isEmpty else { return }
     holdBackground()
-    for id in running.keys { running[id]?.step = .min }
   }
 
-  private func respond(action: String, downloadID: String, uri: String?, created: Double?, isPrivate: Bool) {
+  private func respond(action: String, downloadID: String) {
     if action == Self.retryAction {
       UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Self.identifier(downloadID)])
       PhonePages.shared.downloadSink?(["name": "downloads.retryRequested", "id": downloadID])
       return
     }
-    guard action == UNNotificationDefaultActionIdentifier, let uri = uri ?? privateFiles[downloadID]?.absoluteString, let file = DownloadedFiles.file(uri) else { return }
-    if let created, let now = (try? file.resourceValues(forKeys: [.creationDateKey]))?.creationDate, abs(now.timeIntervalSince1970 - created) > 1 { return }
-    if !isPrivate { PendingCounts.add(Self.opened) }
-    PhoneSystemLinks.shared.openDownload(uri)
+    guard action == UNNotificationDefaultActionIdentifier else { return }
+    PhoneSystemLinks.shared.openDownload(downloadID)
   }
 
   private func holdBackground() {
     guard background == .invalid else { return }
     background = UIApplication.shared.beginBackgroundTask(withName: "Ardia downloads") { [weak self] in
-      MainActor.assumeIsolated { self?.backgroundExpired() }
+      MainActor.assumeIsolated { self?.releaseBackground() }
     }
-  }
-
-  private func backgroundExpired() {
-    let now = Date()
-    for entry in running.values {
-      guard let activity = entry.activity else { continue }
-      let content = ActivityContent(state: activity.content.state, staleDate: now)
-      Task { await activity.update(content) }
-    }
-    releaseBackground()
   }
 
   private func releaseBackgroundWhenIdle() {
@@ -220,11 +219,19 @@ public final class DownloadNotifications: NSObject {
 
   private static func identifier(_ id: String) -> String { "ardia-download-\(id)" }
 
-  private static func removeDelivered(where matches: @escaping @Sendable (UNNotificationRequest) -> Bool) {
-    let center = UNUserNotificationCenter.current()
-    center.getDeliveredNotifications { delivered in
-      let ids = delivered.map(\.request).filter { $0.identifier.hasPrefix("ardia-download-") && matches($0) }.map(\.identifier)
-      if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
+  private static func tag(_ url: URL, id: String) {
+    let value = Array(id.utf8)
+    _ = url.withUnsafeFileSystemRepresentation { path in
+      path.map { setxattr($0, fileTag, value, value.count, 0, 0) }
+    }
+  }
+
+  private static func tagOf(_ url: URL) -> String? {
+    url.withUnsafeFileSystemRepresentation { path -> String? in
+      guard let path else { return nil }
+      var buffer = [UInt8](repeating: 0, count: 64)
+      let count = getxattr(path, fileTag, &buffer, buffer.count, 0, 0)
+      return count > 0 ? String(decoding: buffer.prefix(count), as: UTF8.self) : nil
     }
   }
 
@@ -247,12 +254,8 @@ extension DownloadNotifications: UNUserNotificationCenterDelegate {
   }
 
   public nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-    let info = response.notification.request.content.userInfo
-    guard let downloadID = info["download"] as? String else { return }
-    let uri = info["uri"] as? String
-    let created = info["created"] as? Double
-    let isPrivate = info["private"] as? Bool ?? true
+    guard let downloadID = response.notification.request.content.userInfo["download"] as? String else { return }
     let action = response.actionIdentifier
-    await MainActor.run { self.respond(action: action, downloadID: downloadID, uri: uri, created: created, isPrivate: isPrivate) }
+    await MainActor.run { self.respond(action: action, downloadID: downloadID) }
   }
 }
