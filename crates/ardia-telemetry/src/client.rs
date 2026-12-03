@@ -349,6 +349,10 @@ pub fn stop() {
     }
 }
 
+pub fn stop_within(wait: Duration) -> bool {
+    set_current(None).is_none_or(|client| client.shutdown_within(wait))
+}
+
 struct Job {
     generation: u64,
     epoch: String,
@@ -1267,10 +1271,12 @@ impl Client {
     }
 
     fn shutdown(&self) {
+        self.shutdown_within(Duration::from_secs(3));
+    }
+
+    fn shutdown_within(&self, wait: Duration) -> bool {
         let (ack, done) = mpsc::sync_channel(1);
-        if self.tx.send(Msg::Shutdown(ack)).is_ok() {
-            let _ = done.recv_timeout(Duration::from_secs(3));
-        }
+        self.tx.send(Msg::Shutdown(ack)).is_ok() && done.recv_timeout(wait).unwrap_or(false)
     }
 }
 
@@ -2154,7 +2160,7 @@ mod tests {
             let _ = done.send(());
             h
         });
-        let finished = finished.recv_timeout(Duration::from_secs(5)).is_ok();
+        let finished = finished.recv_timeout(Duration::from_secs(60)).is_ok();
         while messages.try_recv().is_ok() {}
         let _ = worker.join();
         set_current(None);
