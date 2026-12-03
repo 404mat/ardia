@@ -85,6 +85,7 @@ impl Default for CoordinatorConfig {
 pub(crate) struct QuitAttempt {
     pub id: u64,
     pub from_system: bool,
+    pub from_app: bool,
     pub downloads_confirmed: bool,
     pub handed_to_engine: bool,
     pub update_hold_until: Option<std::time::Instant>,
@@ -2490,6 +2491,7 @@ impl AppCoordinator {
                 *attempt = Some(QuitAttempt {
                     id,
                     from_system,
+                    from_app: !from_system,
                     downloads_confirmed: false,
                     handed_to_engine: false,
                     update_hold_until: None,
@@ -2711,8 +2713,12 @@ impl AppCoordinator {
         let Some(engine_attempt) =
             decided.filter(|engine_attempt| self.engine_quit_is_open(engine_attempt))
         else {
-            self.system_quit.lock().answer_refused();
+            let ended = self.system_quit.lock().answer_refused();
             self.engine_quit_ended(Some(attempt.id));
+            if self.quit_attempt_is(attempt.id) {
+                return self.finish_quit_now();
+            }
+            self.apply_quit_end(ended);
             ardia_telemetry::counts::count("quit_answers_for_ended_attempts");
             log::info!("the system quit was answered after the engine had already ended it");
             return;
@@ -2797,7 +2803,12 @@ impl AppCoordinator {
             return;
         };
         let mut attempt = self.quit_attempt.lock();
-        if attempt.is_some_and(|open| open.id == app) {
+        let Some(open) = attempt.as_mut().filter(|open| open.id == app) else {
+            return;
+        };
+        if open.from_app {
+            open.from_system = false;
+        } else {
             attempt.take();
         }
     }
@@ -6297,6 +6308,29 @@ mod tests {
         assert!(!app.is_shutting_down());
         app.quit_with_downloads_confirmed(second);
         assert!(app.take_effects().contains(&ShellEffect::Quit));
+    }
+
+    #[test]
+    fn the_users_own_quit_outlives_a_system_quit_that_joined_it() {
+        let (app, mock) = quitting_app();
+        app.request_quit_from_user();
+        assert_eq!(download_questions(&app), [(1, true)]);
+        let own = current_attempt(&app);
+        mock.emit(system_quit_attempt("terminateRequested", "1"));
+        app.pump();
+        assert!(
+            download_questions(&app).is_empty(),
+            "the system quit joins the open question"
+        );
+        mock.emit(ardia_engine::EngineEvent::QuitCancelled);
+        app.pump();
+        assert_eq!(current_attempt(&app), own, "the user's question stays live");
+        app.quit_with_downloads_confirmed(own);
+        assert!(
+            app.take_effects().contains(&ShellEffect::Quit),
+            "answering Quit quits"
+        );
+        assert!(terminate_answers(&mock).is_empty());
     }
 
     fn terminate_answers(mock: &ardia_engine::MockBrowserEngine) -> Vec<bool> {

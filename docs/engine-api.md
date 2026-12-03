@@ -312,7 +312,9 @@ only the fields its `size` covers. The table itself starts with `version` and th
    - Every way out of `Asking` (an answer, a cancel, a notice, a replacement, a shutdown, the app's own quit) ends
      the app's question for it, and a new system request never joins a question left from an older one. A yes given after the engine
      ended its quit enters no shutdown. A question bound to a system quit lives and dies with that quit, even
-     when the user also asked to quit while it was up, and a new system request never joins it.
+     when the user also asked to quit while it was up, and a new system request never joins it. The reverse order keeps
+     the user's question: when a system request joins a quit the user asked for first (⌘Q) and that system quit
+     ends, the question goes back to being the app's own, and its Quit quits the app.
    - **Resync rebuilds from the engine.** The ledger counts every `quitCancelled` it observed
      (`EventBus::quit_cancellations`). When that count is ahead of the cancels the app applied plus the ones still in
      flight (queued in its subscription, or later in the batch being applied: every batch keeps the events it has yet
