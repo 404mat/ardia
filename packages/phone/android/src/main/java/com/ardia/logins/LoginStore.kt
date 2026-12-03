@@ -227,7 +227,7 @@ class LoginStore(
         queuedCounts += field to runCatching(window).getOrNull()
     }
 
-    fun <T> dispatch(entry: LoginEntry, authorized: Cipher, authorizedFor: String = entry.activation, broken: () -> Unit = {}, deliver: (CharArray) -> T?): T? = locked {
+    fun <T> dispatch(entry: LoginEntry, authorized: Cipher, authorizedFor: String = entry.activation, countFailure: Boolean = true, broken: () -> Unit = {}, deliver: (CharArray) -> T?): T? = locked {
         val now = published ?: return@locked null
         val connection = session ?: return@locked null
         if (authorizedFor != entry.activation) return@locked null
@@ -235,7 +235,7 @@ class LoginStore(
         val row = now.rows[entry.id] ?: return@locked null
         if (row.origin != entry.origin.serialized || row.username != entry.username) return@locked null
         val fail = { why: String ->
-            count(PendingCounts.PASSWORDS_OPEN_FAILED)
+            if (countFailure) count(PendingCounts.PASSWORDS_OPEN_FAILED)
             brokenLocked(entry.activation, why)
             broken()
             null

@@ -60,6 +60,7 @@ val DialogLoginChooser = LoginChooser { activity, site, entries, onPick, onDismi
 
 class PageLogins(
     private val context: Context,
+    private val isPrivate: Boolean,
     private val committedUrl: () -> String?,
     private val store: () -> LoginStore = { LoginStore.shared(context) },
     private val clock: () -> Long = SystemClock::uptimeMillis,
@@ -288,7 +289,7 @@ class PageLogins(
         if (authorized == null || filling !== cancellation || cancellation.isCanceled || !current(offer, view) || !offer.origin.admits(entry.origin) || entry.activation != offer.activation) {
             return ended(cancellation, null)
         }
-        val sent = store().dispatch(entry, authorized, authorizedFor = offer.activation, broken = ::fillFailed) { password ->
+        val sent = store().dispatch(entry, authorized, authorizedFor = offer.activation, countFailure = !isPrivate, broken = ::fillFailed) { password ->
             if (filling !== cancellation || cancellation.isCanceled || !current(offer, view)) return@dispatch null
             runCatching { offer.reply.postMessage(LoginFields.fill(offer.token, offer.field, entry.username, password)) }.isSuccess.takeIf { it }
         }
@@ -334,9 +335,10 @@ class PageLogins(
     }
 
     private fun count(field: String) {
+        if (isPrivate) return
         val app = context.applicationContext ?: context
         val window = UsageConsent.window(app) ?: return
-        Thread { PendingCounts.add(app, field, window) }.start()
+        Thread({ PendingCounts.add(app, field, window) }, "ardia-logins-count").start()
     }
 
     companion object {

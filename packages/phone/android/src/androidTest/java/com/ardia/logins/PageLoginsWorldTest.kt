@@ -161,7 +161,7 @@ class PageLoginsWorldTest {
                     return WebResourceResponse("text/html", "utf-8", if (body.isEmpty()) 404 else 200, if (body.isEmpty()) "Not Found" else "OK", emptyMap(), body.byteInputStream())
                 }
             }
-            logins = PageLogins(activity, { web.url }, { store }, authenticator = authenticator, chooser = chooser)
+            logins = PageLogins(activity, false, { web.url }, { store }, authenticator = authenticator, chooser = chooser)
             installed = PageLoginScript.install(web, { true }, { data, origin, isMainFrame, reply ->
                 heard.put(Heard(data, origin, isMainFrame, reply))
                 logins.heard(data, origin, isMainFrame, reply, web)
