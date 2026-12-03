@@ -794,10 +794,23 @@ test("release workflow run-names and stage definitions stay aligned and leak-fre
             "Archive, sign${{ inputs.mode == 'upload' && ', upload' || '' }}",
             "Archive, sign, upload",
           );
+          const stepsMatch = /^([ \t]+)steps:\s*$/m.exec(normalizedBlock);
+          assert.ok(stepsMatch, `${kind.workflow} job "${jobName}" must define steps`);
+          const stepsIndent = stepsMatch[1]!;
+          const afterSteps = normalizedBlock.slice(stepsMatch.index + stepsMatch[0].length);
+          const nextSibling = afterSteps.search(new RegExp(`\\n${stepsIndent}[A-Za-z0-9_-]+:`));
+          const stepsBlock = nextSibling === -1 ? afterSteps : afterSteps.slice(0, nextSibling);
+          const firstStep = /^([ \t]+)-[ \t]+/m.exec(stepsBlock);
+          assert.ok(firstStep, `${kind.workflow} job "${jobName}" steps must contain step items`);
+          const bulletIndent = firstStep[1]!;
+          const propIndent = `${bulletIndent}  `;
           const escapedStep = stepName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-          const stepPattern = new RegExp(`^\\s+-?\\s*name:\\s*(?:"${escapedStep}"|'${escapedStep}'|${escapedStep})\\s*$`, "m");
+          const stepPattern = new RegExp(
+            `^(?:${bulletIndent}-[ \\t]+|${propIndent})name:[ \\t]*(?:"${escapedStep}"|'${escapedStep}'|${escapedStep})[ \\t]*$`,
+            "m",
+          );
           assert.match(
-            normalizedBlock,
+            stepsBlock,
             stepPattern,
             `${kind.workflow} job "${jobName}" must contain exact step "${stepName}"`,
           );
@@ -1202,4 +1215,350 @@ test("createReleaseStatusTracker paginates beyond 25 messages during restart rec
   assert.equal(fetchCalls[1]?.before, "noise-1");
   assert.equal(targetEdits.length, 1);
   assert.equal(targetEdits[0]?.title, "macOS Release v0.2.72 · Release live");
+});
+
+test("restart recovery paginates workflow runs to update an active run displaced off page 1", async () => {
+  const clock = Date.parse("2026-12-03T00:00:00Z");
+  const createdAt = "2026-12-02T23:00:00Z";
+  const channel = new FakeChannel();
+
+  const initial = new ReleaseStatusTracker(
+    async () => channel,
+    "tok",
+    makeGitHubMock({
+      runs: {
+        "ios-release.yml": [
+          {
+            id: 980,
+            display_title: "Upload iOS TestFlight build",
+            status: "in_progress",
+            conclusion: null,
+            created_at: createdAt,
+            updated_at: "2026-12-02T23:05:00Z",
+          },
+        ],
+      },
+      jobs: {
+        980: [{ name: "release", status: "in_progress", conclusion: null, steps: [] }],
+      },
+    }).fetcher,
+    () => clock,
+  );
+  await initial.poll();
+  initial.stop();
+  assert.equal(channel.messages.length, 1);
+  assert.equal(channel.messages[0]!.embeds[0]?.title, "iOS TestFlight Release · In Progress");
+
+  const page1Noise = Array.from({ length: 30 }, (_, index) => ({
+    id: 2000 + index,
+    event: "workflow_dispatch",
+    display_title: "Dry run iOS build",
+    status: "completed",
+    conclusion: "success",
+    created_at: "2026-12-02T23:40:00Z",
+    updated_at: "2026-12-02T23:45:00Z",
+  }));
+  const page2Runs = [
+    {
+      id: 980,
+      event: "workflow_dispatch",
+      display_title: "Upload iOS TestFlight build",
+      status: "completed",
+      conclusion: "success",
+      created_at: createdAt,
+      updated_at: "2026-12-02T23:50:00Z",
+    },
+  ];
+  let page2Fetches = 0;
+  const fetcher: typeof fetch = async (input) => {
+    const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+    if (url.pathname.endsWith("/actions/workflows/ios-release.yml/runs")) {
+      const page = url.searchParams.get("page");
+      if (page === "2") {
+        page2Fetches++;
+        return Response.json({ workflow_runs: page2Runs });
+      }
+      return Response.json({ workflow_runs: page1Noise });
+    }
+    return Response.json({ workflow_runs: [] });
+  };
+
+  const restarted = new ReleaseStatusTracker(async () => channel, "tok", fetcher, () => clock);
+  await restarted.poll();
+  await restarted.poll();
+  restarted.stop();
+
+  assert.equal(page2Fetches, 1);
+  assert.equal(channel.messages.length, 1);
+  assert.equal(channel.messages[0]!.embeds[0]?.title, "iOS TestFlight Release · TestFlight build ready");
+});
+
+test("ambiguous legacy embed stays unclaimed after one same-second run becomes tracked", async () => {
+  const clock = Date.parse("2026-12-03T01:00:00Z");
+  const createdAt = "2026-12-03T00:55:00Z";
+  const startedField = `<t:${Math.floor(Date.parse(createdAt) / 1000)}:R>`;
+  const channel = new FakeChannel();
+  const legacyMsg = channel.seed(channel.botId, {
+    title: "macOS Release v0.2.73 · In Progress",
+    description: "▱▱▱▱▱▱▱▱▱▱ 0%\n\n🔄 Preflight",
+    fields: [{ name: "Started", value: startedField, inline: true }],
+  });
+
+  let runBFails = true;
+  const { fetcher } = makeGitHubMock({
+    runs: {
+      "release.yml": [
+        {
+          id: 982,
+          display_title: "Publish macOS release 0.2.73",
+          status: "in_progress",
+          conclusion: null,
+          created_at: createdAt,
+          updated_at: "2026-12-03T00:57:00Z",
+        },
+        {
+          id: 981,
+          display_title: "Publish macOS release 0.2.73",
+          status: "in_progress",
+          conclusion: null,
+          created_at: createdAt,
+          updated_at: "2026-12-03T00:56:00Z",
+        },
+      ],
+    },
+    jobs: {
+      981: [{ name: "preflight", status: "in_progress", conclusion: null }],
+      982: [{ name: "preflight", status: "in_progress", conclusion: null }],
+    },
+    overrides: {
+      "/repos/ardia-browser/ardia/actions/runs/982/jobs": () => {
+        if (runBFails) {
+          runBFails = false;
+          return new Response("unavailable", { status: 503 });
+        }
+        return Response.json({ jobs: [{ name: "preflight", status: "in_progress", conclusion: null }] });
+      },
+    },
+  });
+
+  const tracker = new ReleaseStatusTracker(async () => channel, "tok", fetcher, () => clock);
+  await tracker.poll();
+  await tracker.poll();
+  tracker.stop();
+
+  assert.equal(legacyMsg.edits.length, 0);
+  assert.equal(channel.messages.length, 3);
+});
+
+test("failed Android and iOS runs render Release paused when jobs return 503 and refine on retry", async () => {
+  const clock = Date.parse("2026-12-03T02:00:00Z");
+  const channel = new FakeChannel();
+  let failJobs = true;
+  const { fetcher } = makeGitHubMock({
+    runs: {
+      "android-release.yml": [
+        {
+          id: 985,
+          display_title: "Prepare Android release draft 0.2.74",
+          status: "completed",
+          conclusion: "failure",
+          created_at: "2026-12-03T01:55:00Z",
+          updated_at: "2026-12-03T02:00:00Z",
+        },
+      ],
+      "release.yml": [
+        {
+          id: 986,
+          display_title: "Publish macOS release 0.2.74",
+          status: "completed",
+          conclusion: "failure",
+          created_at: "2026-12-03T01:55:00Z",
+          updated_at: "2026-12-03T02:00:00Z",
+        },
+      ],
+    },
+    jobs: {},
+    overrides: {
+      "/repos/ardia-browser/ardia/actions/runs/985/jobs": () => {
+        if (failJobs) return new Response("unavailable", { status: 503 });
+        return Response.json({
+          jobs: [
+            {
+              name: "release",
+              status: "completed",
+              conclusion: "failure",
+              steps: [
+                { name: "Commit, version and tag", status: "completed", conclusion: "success" },
+                { name: "Build the release APK (lab off, sync not offered)", status: "completed", conclusion: "success" },
+              ],
+            },
+          ],
+        });
+      },
+      "/repos/ardia-browser/ardia/actions/runs/986/jobs": () => {
+        if (failJobs) return new Response("unavailable", { status: 503 });
+        return Response.json({
+          jobs: [{ name: "publish", status: "completed", conclusion: "success" }],
+        });
+      },
+    },
+  });
+
+  const tracker = new ReleaseStatusTracker(async () => channel, "tok", fetcher, () => clock);
+  await tracker.poll();
+  assert.equal(channel.messages.length, 1);
+  const androidMsg = channel.messages[0]!;
+  assert.equal(androidMsg.embeds[0]?.title, "Android Release v0.2.74 · Release paused");
+  assert.match(androidMsg.embeds[0]?.description ?? "", /^▱{10} 0%/);
+
+  failJobs = false;
+  await tracker.poll();
+  tracker.stop();
+
+  assert.equal(channel.messages.length, 2);
+  assert.match(androidMsg.embeds[0]?.description ?? "", /^▰{4}▱{6} 40%/);
+  const macMsg = channel.messages.find((msg) => msg !== androidMsg);
+  assert.equal(macMsg?.embeds[0]?.title, "macOS Release v0.2.74 · Release live");
+});
+
+test("all workflow lists are fetched before job details consume remaining anonymous quota", async () => {
+  const clock = Date.parse("2026-12-03T03:00:00Z");
+  const resetSeconds = Math.floor((clock + 1_800_000) / 1_000);
+  const channel = new FakeChannel();
+  let remaining = 6;
+  const { fetcher } = makeGitHubMock({
+    runs: {
+      "release.yml": [
+        { id: 991, display_title: "Publish macOS release 0.2.75", status: "in_progress", conclusion: null, created_at: "2026-12-03T02:55:00Z", updated_at: "2026-12-03T03:00:00Z" },
+        { id: 992, display_title: "Publish macOS release 0.2.76", status: "in_progress", conclusion: null, created_at: "2026-12-03T02:56:00Z", updated_at: "2026-12-03T03:00:00Z" },
+        { id: 993, display_title: "Publish macOS release 0.2.77", status: "in_progress", conclusion: null, created_at: "2026-12-03T02:57:00Z", updated_at: "2026-12-03T03:00:00Z" },
+        { id: 994, display_title: "Publish macOS release 0.2.78", status: "in_progress", conclusion: null, created_at: "2026-12-03T02:58:00Z", updated_at: "2026-12-03T03:00:00Z" },
+      ],
+      "android-release.yml": [
+        { id: 995, display_title: "Prepare Android release draft 0.2.75", status: "completed", conclusion: "success", created_at: "2026-12-03T02:55:00Z", updated_at: "2026-12-03T03:00:00Z" },
+      ],
+    },
+    jobs: {
+      991: [{ name: "preflight", status: "in_progress", conclusion: null }],
+      992: [{ name: "preflight", status: "in_progress", conclusion: null }],
+      993: [{ name: "preflight", status: "in_progress", conclusion: null }],
+      994: [{ name: "preflight", status: "in_progress", conclusion: null }],
+    },
+  });
+
+  const quotaFetcher: typeof fetch = async (input, init) => {
+    const response = await fetcher(input, init);
+    remaining = Math.max(0, remaining - 1);
+    const headers = new Headers(response.headers);
+    headers.set("X-RateLimit-Remaining", String(remaining));
+    headers.set("X-RateLimit-Reset", String(resetSeconds));
+    return new Response(response.body, { status: response.status, headers });
+  };
+
+  const tracker = new ReleaseStatusTracker(async () => channel, undefined, quotaFetcher, () => clock);
+  await tracker.poll();
+  tracker.stop();
+
+  assert.ok(
+    channel.messages.some((msg) => msg.embeds[0]?.title === "Android Release v0.2.75 · Draft ready"),
+    "Android workflow list must still be polled before macOS job reads exhaust quota",
+  );
+});
+
+test("stop during nonce-deduplicated send skips reconciliation edit, and edit failures retry cleanly", async () => {
+  const clock = Date.parse("2026-12-03T04:00:00Z");
+  const createdAt = "2026-12-03T03:55:00Z";
+  const staleEmbed: APIEmbed = {
+    title: "macOS Release v0.2.79 · Queued",
+    description: "▱▱▱▱▱▱▱▱▱▱ 0%\n\n◻️ Preflight",
+    fields: [{ name: "Started", value: `<t:${Math.floor(Date.parse(createdAt) / 1000)}:R>`, inline: true }],
+  };
+
+  let stopEdits = 0;
+  let releaseSend!: () => void;
+  const sendStarted = new Promise<void>((resolve) => {
+    releaseSend = resolve;
+  });
+  let finishSend!: () => void;
+  const sendGate = new Promise<void>((resolve) => {
+    finishSend = resolve;
+  });
+  const stopChannel: ReleaseChannel = {
+    botId: "bot-1",
+    recent: async () => [],
+    send: async () => {
+      releaseSend();
+      await sendGate;
+      return {
+        id: "dedup-stop",
+        author: { id: "bot-1" },
+        embeds: [staleEmbed],
+        edit: async () => {
+          stopEdits++;
+        },
+      };
+    },
+  };
+  const { fetcher: stopFetcher } = makeGitHubMock({
+    runs: {
+      "release.yml": [
+        {
+          id: 997,
+          display_title: "Publish macOS release 0.2.79",
+          status: "completed",
+          conclusion: "success",
+          created_at: createdAt,
+          updated_at: "2026-12-03T04:00:00Z",
+        },
+      ],
+    },
+    jobs: {},
+  });
+  const stopTracker = new ReleaseStatusTracker(async () => stopChannel, "tok", stopFetcher, () => clock);
+  const pollPromise = stopTracker.poll();
+  await sendStarted;
+  stopTracker.stop();
+  finishSend();
+  await pollPromise;
+  assert.equal(stopEdits, 0);
+
+  let editAttempts = 0;
+  let reconciledEmbed: APIEmbed | undefined;
+  const retryChannel: ReleaseChannel = {
+    botId: "bot-1",
+    recent: async () => [],
+    send: async () => ({
+      id: "dedup-retry",
+      author: { id: "bot-1" },
+      embeds: [staleEmbed],
+      edit: async ({ embeds }) => {
+        editAttempts++;
+        if (editAttempts === 1) throw new Error("transient discord edit error");
+        reconciledEmbed = embeds[0];
+      },
+    }),
+  };
+  const { fetcher: retryFetcher } = makeGitHubMock({
+    runs: {
+      "release.yml": [
+        {
+          id: 998,
+          display_title: "Publish macOS release 0.2.79",
+          status: "completed",
+          conclusion: "success",
+          created_at: createdAt,
+          updated_at: "2026-12-03T04:00:00Z",
+        },
+      ],
+    },
+    jobs: {},
+  });
+  const retryTracker = new ReleaseStatusTracker(async () => retryChannel, "tok", retryFetcher, () => clock);
+  await retryTracker.poll();
+  assert.equal(editAttempts, 1);
+  assert.equal(reconciledEmbed, undefined);
+  await retryTracker.poll();
+  retryTracker.stop();
+  assert.equal(editAttempts, 2);
+  assert.equal(reconciledEmbed?.title, "macOS Release v0.2.79 · Release live");
 });

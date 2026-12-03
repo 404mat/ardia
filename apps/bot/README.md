@@ -37,7 +37,7 @@ The bot edits one status embed per release run in Discord's `#release` channel. 
 
 - `RELEASE_CHANNEL_ID` defaults to `1577688638186065930`. Give the bot **View Channel**, **Read Message History**, **Send Messages**, and **Embed Links** in that channel.
 - Set `RELEASE_CHANNEL_ID` to an empty string or `RELEASE_STATUS_ENABLED=false` to disable tracking.
-- Set `GITHUB_TOKEN` to an optional token with read access to Actions for `ardia-browser/ardia`. Authenticated polling runs every minute when idle and every 20 seconds during a release. Anonymous polling runs every five minutes when idle and dynamically budgets active polls across all workflow and job requests to stay within GitHub's 60 requests/hour unauthenticated quota.
+- Set `GITHUB_TOKEN` to an optional token with read access to Actions for `ardia-browser/ardia`. Authenticated polling runs every minute when idle and every 20 seconds during a release. Anonymous idle polls wait at least five minutes and can wait longer because of rate-limit pacing or backoff; active polls dynamically budget across all workflow and job requests to stay within GitHub's 60 requests/hour unauthenticated quota.
 
 The tracker uses the release workflows' run names (marker plus optional validated public version) to recognize publishing, draft, and submission runs from the queue. Dry runs, unrelated dispatches, and historical completions without an existing status message are skipped on startup.
 

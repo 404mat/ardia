@@ -20,6 +20,8 @@ const QUEUED_STATUSES = new Set(["queued", "requested", "pending", "waiting"]);
 const NO_JOBS_YET_STATUSES = new Set(["queued", "requested", "pending"]);
 const RUN_MARKER_PATTERN = /^Ref ([A-Za-z0-9_-]{12})$/;
 const ANON_MS_PER_REQUEST = 75_000;
+const LIST_PAGE_SIZE = 30;
+const RECOVERY_MAX_PAGES = 5;
 const HISTORY_PAGE_SIZE = 100;
 const HISTORY_MAX_PAGES = 5;
 
@@ -240,9 +242,13 @@ export interface ReleaseChannel {
 interface RecoveredMessage {
   message: ReleaseMessage;
   status: string;
+  workflow?: Workflow;
+  active: boolean;
 }
 
-interface PostedRelease extends RecoveredMessage {
+interface PostedRelease {
+  message: ReleaseMessage;
+  status: string;
   workflow: Workflow;
   terminal: boolean;
   completedAt?: string;
@@ -295,10 +301,45 @@ class GitHubReleases {
   list(workflow: Workflow): Promise<Run[] | undefined> {
     return this.read(
       workflow,
-      `/actions/workflows/${workflow}/runs?event=workflow_dispatch&per_page=30`,
+      `/actions/workflows/${workflow}/runs?event=workflow_dispatch&per_page=${LIST_PAGE_SIZE}`,
       this.runs,
       (body) => workflowRuns.parse(body).workflow_runs,
     );
+  }
+
+  async listPage(workflow: Workflow, page: number): Promise<Run[] | undefined> {
+    if (this.signal.aborted || this.remainingBackoff > 0) return;
+    const headers = this.requestHeaders();
+    this.requestsInPoll++;
+    try {
+      const response = await this.fetcher(
+        `https://api.github.com/repos/${REPOSITORY}/actions/workflows/${workflow}/runs?event=workflow_dispatch&per_page=${LIST_PAGE_SIZE}&page=${page}`,
+        {
+          headers,
+          redirect: "error",
+          signal: AbortSignal.any([this.signal, AbortSignal.timeout(8_000)]),
+        },
+      );
+      if (response.status === 403 || response.status === 429) {
+        this.hadErrorInPoll = true;
+        this.backOff(response.headers);
+        await response.body?.cancel();
+        return;
+      }
+      if (!response.ok) {
+        this.hadErrorInPoll = true;
+        await response.body?.cancel();
+        return;
+      }
+      this.consecutiveLimits = 0;
+      this.noteRateLimit(response.headers);
+      return workflowRuns.parse(await response.json()).workflow_runs;
+    } catch {
+      if (!this.signal.aborted) {
+        this.hadErrorInPoll = true;
+        console.warn("Could not refresh release status from GitHub");
+      }
+    }
   }
 
   async getRun(id: number): Promise<Run | "not_found" | undefined> {
@@ -452,19 +493,25 @@ class GitHubReleases {
   }
 }
 
-function messageKey(embed: ReleaseMessage["embeds"][number]): string | undefined {
+function embedMeta(embed: ReleaseMessage["embeds"][number]): { workflow: Workflow; active: boolean; legacyKey?: string } | undefined {
   const title = embed.title;
   if (!title) return;
   const separator = title.indexOf(" · ");
   if (separator <= 0) return;
   const heading = title.slice(0, separator);
+  const label = title.slice(separator + 3);
   const kind = RELEASE_KINDS.find((entry) => {
     if (heading === entry.title) return true;
     if (!heading.startsWith(`${entry.title} v`)) return false;
     return PUBLIC_VERSION.test(heading.slice(entry.title.length + 2));
   });
+  if (!kind) return;
   const started = embed.fields?.find((field) => field.name === "Started")?.value;
-  if (kind && started) return `${heading} ${started}`;
+  return {
+    workflow: kind.workflow,
+    active: label === "In Progress" || label === "Queued",
+    legacyKey: started ? `${heading} ${started}` : undefined,
+  };
 }
 
 function messageStatus(embed: ReleaseMessage["embeds"][number]): string {
@@ -479,6 +526,7 @@ export class ReleaseStatusTracker {
   private readonly recentByMarker = new Map<string, RecoveredMessage>();
   private readonly recentLegacy = new Map<string, RecoveredMessage[]>();
   private readonly activeWorkflows = new Set<Workflow>();
+  private readonly recoveredOffPage = new Set<Workflow>();
   private activeRunCount = 0;
   private channel?: ReleaseChannel;
   private timer?: ReturnType<typeof setTimeout>;
@@ -552,16 +600,23 @@ export class ReleaseStatusTracker {
       const managedIds = new Set([...this.messages.values()].map(({ message }) => message.id));
       this.recentByMarker.clear();
       this.recentLegacy.clear();
+      this.recoveredOffPage.clear();
       for (const message of history) {
         const embed = message.embeds[0];
         if (!embed || message.author.id !== channel.botId || managedIds.has(message.id)) continue;
-        const entry: RecoveredMessage = { message, status: messageStatus(embed) };
+        const meta = embedMeta(embed);
+        const entry: RecoveredMessage = {
+          message,
+          status: messageStatus(embed),
+          workflow: meta?.workflow,
+          active: meta?.active ?? false,
+        };
         const marker = extractRunMarker(embed);
         if (marker) {
           if (!this.recentByMarker.has(marker)) this.recentByMarker.set(marker, entry);
           continue;
         }
-        const key = messageKey(embed);
+        const key = meta?.legacyKey;
         if (!key) continue;
         const recovered = this.recentLegacy.get(key) ?? [];
         recovered.push(entry);
@@ -570,15 +625,17 @@ export class ReleaseStatusTracker {
       this.channel = channel;
     }
 
-    const seen = new Set<number>();
-    let listedWorkflows = 0;
-    let totalActiveRuns = 0;
+    const listed = new Map<Workflow, Run[]>();
     for (const workflow of WORKFLOWS) {
       const runs = await this.api.list(workflow);
       if (this.controller.signal.aborted) return;
       if (!runs) continue;
-      listedWorkflows++;
+      listed.set(workflow, runs);
+    }
 
+    const seen = new Set<number>();
+    let totalActiveRuns = 0;
+    for (const [workflow, runs] of listed) {
       const batch: Array<{ run: Run; matched: MatchedRelease }> = [];
       const listedIds = new Set<number>();
       for (const run of runs.toReversed()) {
@@ -586,6 +643,29 @@ export class ReleaseStatusTracker {
         if (!matched) continue;
         listedIds.add(run.id);
         batch.push({ run, matched });
+      }
+
+      if (!this.recoveredOffPage.has(workflow) && runs.length === LIST_PAGE_SIZE) {
+        let incomplete = false;
+        for (let page = 2; page <= RECOVERY_MAX_PAGES; page++) {
+          if (!this.hasUnmatchedActiveRecovery(workflow, batch)) break;
+          const extra = await this.api.listPage(workflow, page);
+          if (this.controller.signal.aborted) return;
+          if (!extra) {
+            incomplete = true;
+            break;
+          }
+          for (const run of extra.toReversed()) {
+            const matched = matchRelease(workflow, run);
+            if (!matched || listedIds.has(run.id)) continue;
+            const legacyKey = `${releaseHeading(matched.kind, matched.version)} ${startedAt(run)}`;
+            if (!this.recentByMarker.has(runMarker(run.id)) && !this.recentLegacy.has(legacyKey)) continue;
+            listedIds.add(run.id);
+            batch.push({ run, matched });
+          }
+          if (extra.length < LIST_PAGE_SIZE) break;
+        }
+        if (!incomplete) this.recoveredOffPage.add(workflow);
       }
 
       let active = false;
@@ -613,7 +693,6 @@ export class ReleaseStatusTracker {
 
       const legacyKeyCounts = new Map<string, number>();
       for (const { run, matched } of batch) {
-        if (this.messages.has(run.id) || this.recentByMarker.has(runMarker(run.id))) continue;
         const key = `${releaseHeading(matched.kind, matched.version)} ${startedAt(run)}`;
         legacyKeyCounts.set(key, (legacyKeyCounts.get(key) ?? 0) + 1);
       }
@@ -635,6 +714,10 @@ export class ReleaseStatusTracker {
         if (!jobs) {
           active = true;
           totalActiveRuns++;
+          if (run.status === "completed" && workflow !== "release.yml") {
+            const snapshot = releaseSnapshot(matched, run, []);
+            await this.show(workflow, run, posted, snapshot.embed, false);
+          }
           continue;
         }
         const snapshot = releaseSnapshot(matched, run, jobs);
@@ -648,7 +731,7 @@ export class ReleaseStatusTracker {
       else this.activeWorkflows.delete(workflow);
     }
     this.activeRunCount = totalActiveRuns;
-    if (listedWorkflows === WORKFLOWS.length) {
+    if (listed.size === WORKFLOWS.length) {
       for (const [id, posted] of this.messages.entries()) {
         if (!seen.has(id) && posted.terminal) {
           this.messages.delete(id);
@@ -658,6 +741,25 @@ export class ReleaseStatusTracker {
       }
       this.api.rememberRuns(seen);
     }
+  }
+
+  private hasUnmatchedActiveRecovery(
+    workflow: Workflow,
+    batch: ReadonlyArray<{ run: Run; matched: MatchedRelease }>,
+  ): boolean {
+    const batchMarkers = new Set(batch.map(({ run }) => runMarker(run.id)));
+    for (const [marker, entry] of this.recentByMarker) {
+      if (entry.workflow === workflow && entry.active && !batchMarkers.has(marker)) return true;
+    }
+    const batchLegacyKeys = new Set(
+      batch.map(({ run, matched }) => `${releaseHeading(matched.kind, matched.version)} ${startedAt(run)}`),
+    );
+    for (const [key, entries] of this.recentLegacy) {
+      if (entries.some((entry) => entry.workflow === workflow && entry.active) && !batchLegacyKeys.has(key)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private recoverPosted(
@@ -673,7 +775,7 @@ export class ReleaseStatusTracker {
     const byMarker = this.recentByMarker.get(marker);
     if (byMarker) {
       this.recentByMarker.delete(marker);
-      const recovered: PostedRelease = { ...byMarker, workflow, terminal: false };
+      const recovered: PostedRelease = { message: byMarker.message, status: byMarker.status, workflow, terminal: false };
       this.messages.set(run.id, recovered);
       return recovered;
     }
@@ -683,7 +785,7 @@ export class ReleaseStatusTracker {
     if (legacyMatches?.length === 1 && legacyKeyCounts.get(key) === 1) {
       const legacy = legacyMatches.pop();
       if (legacy) {
-        const recovered: PostedRelease = { ...legacy, workflow, terminal: false };
+        const recovered: PostedRelease = { message: legacy.message, status: legacy.status, workflow, terminal: false };
         this.messages.set(run.id, recovered);
         return recovered;
       }
@@ -699,14 +801,14 @@ export class ReleaseStatusTracker {
     isTerminal: boolean,
   ): Promise<void> {
     const status = messageStatus(embed);
-    const completedAt = run.status === "completed" ? run.updated_at : undefined;
+    const completedAt = isTerminal && run.status === "completed" ? run.updated_at : undefined;
     if (stored?.status === status) {
       stored.completedAt = completedAt;
       stored.terminal = isTerminal;
       return;
     }
     embed.fields?.push({ name: "Updated", value: `<t:${Math.floor(this.now() / 1000)}:R>`, inline: true });
-    const action = stored ? "edited" : "created";
+    let action: "created" | "edited" = stored ? "edited" : "created";
     try {
       if (stored) {
         await stored.message.edit({ embeds: [embed] });
@@ -727,7 +829,8 @@ export class ReleaseStatusTracker {
         };
         this.messages.set(run.id, entry);
         recordReleaseStatusUpdate("created", "ok");
-        if (returnedStatus !== status) {
+        if (returnedStatus !== status && !this.controller.signal.aborted) {
+          action = "edited";
           await message.edit({ embeds: [embed] });
           entry.status = status;
           entry.completedAt = completedAt;
@@ -737,7 +840,7 @@ export class ReleaseStatusTracker {
       }
     } catch (error) {
       recordReleaseStatusUpdate(action, "error");
-      if (stored && error instanceof DiscordAPIError && error.code === RESTJSONErrorCodes.UnknownMessage) {
+      if (action === "edited" && error instanceof DiscordAPIError && error.code === RESTJSONErrorCodes.UnknownMessage) {
         this.messages.delete(run.id);
         return;
       }
