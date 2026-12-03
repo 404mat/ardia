@@ -3148,6 +3148,17 @@
     "packages/phone/android/src/test/java/com/ardia/talk/TalkVoiceDownloadTest.kt#theSharedHostileStringsAsEntryNamesAreRefused"
    ],
    "detected": false
+  },
+  {
+   "id": "gpui-live:google-sign-in-listener",
+   "source": "other-app",
+   "guard": "GPUI's Google Drive sign-in listens on 127.0.0.1:53682 only while one sign-in waits, reads at most 8 KiB of request head with a 2-second timeout per connection, takes only a GET whose path is exactly /ardia-oauth and whose state matches the 32-hex value this sign-in sent, answers that with 204 No Content so no page commits and the code never reaches the tab, session or history, and answers anything else 404 and keeps waiting",
+   "checks": [
+    "crates/ardia-app/src/live/oauth.rs#fn request_target",
+    "crates/ardia-app/src/live/oauth.rs#fn google_callback_of",
+    "crates/ardia-app/src/live/tests.rs#the_google_sign_in_takes_its_code_from_the_loopback_listener_not_the_tab"
+   ],
+   "detected": false
   }
  ]
 }
