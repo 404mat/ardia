@@ -14,20 +14,20 @@ public enum PagePasswordFields {
     await withCheckedContinuation { continuation in
       let reply = PagePasswordReply { continuation.resume(returning: $0) }
       reply.expire()
-      webView.callAsyncJavaScript(prepareScript, arguments: ["origin": origin, "nonce": nonce], in: nil, contentWorld: world) { result in
+      webView.callAsyncJavaScript(prepareScript, arguments: ["origin": origin, "nonce": nonce], in: nil, in: world) { result in
         MainActor.assumeIsolated { reply.finish((try? result.get()) as? Bool == true) }
       }
     }
   }
 
   public static func dispatch(in webView: WKWebView, origin: String, nonce: String, username: String, password: String, completion: @escaping @MainActor (Bool) -> Void) {
-    webView.callAsyncJavaScript(commitScript, arguments: ["origin": origin, "nonce": nonce, "username": username, "password": password], in: nil, contentWorld: world) { result in
+    webView.callAsyncJavaScript(commitScript, arguments: ["origin": origin, "nonce": nonce, "username": username, "password": password], in: nil, in: world) { result in
       MainActor.assumeIsolated { completion((try? result.get()) as? Bool == true) }
     }
   }
 
   public static func clear(in webView: WKWebView, nonce: String) {
-    webView.callAsyncJavaScript(clearScript, arguments: ["nonce": nonce], in: nil, contentWorld: world, completionHandler: nil)
+    webView.callAsyncJavaScript(clearScript, arguments: ["nonce": nonce], in: nil, in: world, completionHandler: nil)
   }
 
   public static let prepareScript = #"""
