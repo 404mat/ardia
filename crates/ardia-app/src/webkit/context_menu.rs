@@ -1597,6 +1597,43 @@ mod tests {
     }
 
     #[test]
+    fn the_shared_hostile_inputs_give_a_plain_png_name_and_only_png_bytes() {
+        for value in crate::control_ops::tests::shared_hostile_values() {
+            let Some(text) = value.as_str() else {
+                continue;
+            };
+            for media in [text.to_owned(), format!("https://v.example/{text}")] {
+                let name = frame_file_name(&media);
+                let stem = name.strip_suffix(".png").expect("a png name");
+                assert!(!stem.is_empty(), "{media:?}");
+                assert!(!stem.starts_with('.'), "{name:?}");
+                assert!(stem.chars().count() <= 80, "{name:?}");
+                assert!(
+                    !stem
+                        .chars()
+                        .any(|c| c == '/' || c == '\\' || c == ':' || c.is_control()),
+                    "{name:?}"
+                );
+            }
+            if png_of_data_url(text).is_some() {
+                assert!(text.starts_with("data:image/png;base64,"), "{text:?}");
+            }
+        }
+        assert_eq!(
+            frame_file_name("https://v.example/a/My%20Clip.mp4"),
+            "My Clip.png"
+        );
+        assert_eq!(
+            frame_file_name("blob:https://v.example/1234"),
+            "Video Frame.png"
+        );
+        assert_eq!(
+            png_of_data_url("data:image/png;base64,AAEC"),
+            Some(vec![0, 1, 2])
+        );
+    }
+
+    #[test]
     fn a_video_gets_the_media_items() {
         let target = Target {
             media: Some("https://example.com/v.mp4".into()),
