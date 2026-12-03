@@ -34,6 +34,7 @@ const CLOSING_REFERENCE = /(?:^|[^A-Za-z0-9_])(?:close[sd]?|fix(?:e[sd])?|resolv
 const NO_ISSUE = "Closes no issue";
 const ISSUE_UNCHECKED = "Couldn't check which issue it closes";
 const HEAD_UNREAD = "Couldn't read this head's pull requests";
+const GATE_UNCONFIRMED = "The Land gate hasn't written this verdict on the head yet";
 const SWEEP_DAYS = 3;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const STATE_ORDER = { success: 0, pending: 1, failure: 2 };
@@ -317,6 +318,13 @@ function evaluate({ isDraft = false, labels = [], contexts = [], suites = [], co
   return { state, reasons: [...failures, ...waits] };
 }
 
+function confirmedVerdict(verdict, contexts) {
+  if (verdict.state !== "success") return verdict;
+  const written = latestGateRun(contexts || []);
+  if (written && written.status === "COMPLETED" && written.conclusion === "SUCCESS") return verdict;
+  return { state: "pending", reasons: [GATE_UNCONFIRMED] };
+}
+
 function combineVerdicts(entries) {
   if (entries.length === 1) return entries[0][1];
   let state = "success";
@@ -527,8 +535,7 @@ async function sweep(github, repo, core, { now = Date.now(), dispatch }) {
       try {
         if (await unchanged(await readPull(github, repo, node.number, issueCache))) continue;
       } catch (error) {
-        failed.push(`#${node.number}: ${error.message}`);
-        continue;
+        if (core) core.warning(`#${node.number} couldn't be read (${error.message}), so its own run reads it again`);
       }
       await send(node.headRefOid, `#${node.number}`, [node.number]);
     }
@@ -586,6 +593,8 @@ module.exports = {
   GATE_WORKFLOW,
   ANCHOR_WORKFLOW,
   HEAD_UNREAD,
+  GATE_UNCONFIRMED,
+  confirmedVerdict,
   GREPTILE_APP,
   GREPTILE_CHECK,
   HOLD,

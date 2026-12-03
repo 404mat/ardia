@@ -468,7 +468,7 @@ async function run({ github, context, core, now = Date.now(), appToken = process
     prs.map((pr) => {
       const known = byHead.get(pr.head).map((sibling) => [sibling.number, gate.evaluate(sibling)]);
       const unseen = (unseenSiblings.get(pr.head) || []).map((sibling) => [sibling.number, gate.evaluate({ ...pr, ...sibling })]);
-      return [pr.number, gate.combineVerdicts([...known, ...unseen])];
+      return [pr.number, gate.confirmedVerdict(gate.combineVerdicts([...known, ...unseen]), pr.contexts)];
     }),
   );
   const actions = [];

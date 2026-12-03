@@ -20,7 +20,8 @@ whether a PR can go in. The design and the settings it needs are in #5613.
      branch, where GitHub links none, it reads up to 100 `Closes`, `Fixes` or `Resolves` references from the
      description and counts those that name an issue here. Dependabot's PRs are exempt;
    - the gate could read the head's PRs. When a read fails, the head goes pending and the run fails, so an earlier
-     green never stands in for it; the next event or the 15-minute sweep reads it again;
+     green never stands in for it; the next event or the 15-minute sweep reads it again. The PR board shows a head
+     green only once the gate wrote success on it;
    - Vouch labelled the author `vouch:trusted`;
    - Greptile's `Greptile Review` check passed on the head (or the PR has `greptile-waived`);
    - the PR carries `land`, has no `hold` label and isn't a draft;

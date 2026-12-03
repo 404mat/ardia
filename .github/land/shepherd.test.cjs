@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const shepherd = require("./shepherd.cjs");
+const gate = require("./gate.cjs");
 const appToken = require("./app-token.cjs");
 
 const NOW = Date.parse("2026-11-30T20:00:00Z");
@@ -173,7 +174,8 @@ test("review threads past the first page count as unresolved", () => {
 const conventionsNode = { __typename: "CheckRun", databaseId: 1, name: "conventions", status: "COMPLETED", conclusion: "SUCCESS", checkSuite: { databaseId: 10, app: { slug: "github-actions" }, workflowRun: { databaseId: 5, event: "pull_request", workflow: { name: "Conventions" } } } };
 const greptileNode = { __typename: "CheckRun", databaseId: 2, name: "Greptile Review", status: "COMPLETED", conclusion: "SUCCESS", checkSuite: { databaseId: 20, app: { slug: "greptile-apps" }, workflowRun: null } };
 const failedNode = { __typename: "CheckRun", databaseId: 3, name: "GPUI crates", status: "COMPLETED", conclusion: "FAILURE", checkSuite: { databaseId: 30, app: { slug: "github-actions" }, workflowRun: { databaseId: 77, event: "pull_request", workflow: { name: "GPUI" } } } };
-const passing = [conventionsNode, greptileNode];
+const gateNode = (status = "COMPLETED", conclusion = "SUCCESS") => ({ __typename: "CheckRun", databaseId: 9, name: gate.GATE, status, conclusion, title: "", checkSuite: { databaseId: 90, app: { slug: "github-actions" }, workflowRun: null } });
+const passing = [conventionsNode, greptileNode, gateNode()];
 
 function node({ number = 1, updatedAt = ago(45), mergeable = "MERGEABLE", base = "main", threads = [], totalThreads, labels = ["vouch:trusted", "land"], author = "mantrakp04", autoMerge = true, contexts = passing, hasNextPage = false, state = "OPEN", body = "Closes #12", closing = [12] } = {}) {
   const head = String(number).repeat(40).slice(0, 40);
@@ -529,6 +531,17 @@ test("the board judges the closing issue as the gate does: a PR that closes none
   const entry = shared.prs.find((item) => item.number === 3);
   assert.equal(entry.gate, "failure");
   assert.match(entry.gateReasons.join("\n"), /#78: Closes no issue/);
+});
+
+test("the board never shows a head greener than its Land gate check: one the gate marked unread, or hasn't written yet, reads pending", async () => {
+  const pages = [[node({ number: 1 }), node({ number: 2, contexts: [conventionsNode, greptileNode, gateNode("IN_PROGRESS", null)] }), node({ number: 3, contexts: [conventionsNode, greptileNode] })]];
+  const board = await shepherd.run({ github: fakeGithub({ pages }), context, core, now: NOW, appToken: "", dryRun: true });
+  const entry = (number) => board.prs.find((item) => item.number === number);
+  assert.equal(entry(1).gate, "success");
+  for (const number of [2, 3]) {
+    assert.equal(entry(number).gate, "pending", String(number));
+    assert.deepEqual(entry(number).gateReasons, [gate.GATE_UNCONFIRMED]);
+  }
 });
 
 test("a JSON merge is refused at the last moment when trust was revoked, even with vouch:trusted still on", async () => {

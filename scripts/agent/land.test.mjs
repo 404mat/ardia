@@ -309,7 +309,7 @@ test("every reason the gate waits on reads as waiting to land, and every reason 
   const fresh = "2026-11-30T20:01:00Z";
   const waitOnly = setup({ prs: [entry({ gate: "failure", gateReasons: waiting.reasons, labels: ["land"] })], generatedAt: fresh });
   assert.equal(run(["--status", "7"], waitOnly.env).status, 0, waiting.reasons.join(" | "));
-  const unread = setup({ prs: [entry({ gate: "pending", gateReasons: [`${gate.HEAD_UNREAD}: Server Error`], labels: ["land"] })], generatedAt: fresh });
+  const unread = setup({ prs: [entry({ gate: "pending", gateReasons: [gate.GATE_UNCONFIRMED], labels: ["land"] })], generatedAt: fresh });
   assert.equal(run(["--status", "7"], unread.env).status, 0);
   const failed = setup({ prs: [entry({ gate: "failure", gateReasons: [...failing.reasons, ...waiting.reasons], labels: ["land"] })], generatedAt: fresh });
   const result = run(["--status", "7"], failed.env);

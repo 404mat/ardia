@@ -603,6 +603,25 @@ test("a head whose pull request can't be read goes pending, so an old green neve
   assert.deepEqual(writes(unknown), [], "a head no pull request is known for gets no check");
 });
 
+test("a queued PR the sweep can't read is handed to its own run anyway, which marks the head pending, so its old green doesn't stand sweep after sweep", async () => {
+  const now = Date.parse("2026-11-30T12:00:00Z");
+  const old = new Date(now - (gate.SWEEP_DAYS + 1) * 24 * 60 * 60 * 1000).toISOString();
+  const github = fakeGithub({ sweepPages: [{ nodes: [] }], listPages: [[{ number: 6, headRefOid: sha(6), autoMergeRequest: { enabledAt: old } }]], pullError: Object.assign(new Error("Server Error"), { status: 502 }) });
+  const dispatched = [];
+  await gate.sweep(github, REPO, null, { now, dispatch: async (head, numbers) => dispatched.push([head, numbers]) });
+  assert.deepEqual(dispatched, [[sha(6), [6]]]);
+});
+
+test("a verdict is confirmed only once the Land gate wrote success on the head, so nothing reports a head greener than its check", () => {
+  const ready = { state: "success", reasons: [] };
+  assert.equal(gate.confirmedVerdict(ready, [run("", gate.GATE)]).state, "success");
+  for (const contexts of [[], [run("", gate.GATE, { status: "IN_PROGRESS", conclusion: "" })], [run("", gate.GATE, { conclusion: "FAILURE" })], [run("", gate.GATE, { id: 1 }), run("", gate.GATE, { id: 2, status: "IN_PROGRESS", conclusion: "" })]]) {
+    assert.deepEqual(gate.confirmedVerdict(ready, contexts), { state: "pending", reasons: [gate.GATE_UNCONFIRMED] });
+  }
+  const failed = { state: "failure", reasons: ["On hold"] };
+  assert.equal(gate.confirmedVerdict(failed, []), failed);
+});
+
 test("only the retired workflow's own runs are ignored: the same name on another event still blocks", () => {
   const renamed = run("Linked issue", "tests", { conclusion: "FAILURE" });
   assert.equal(evalGate({ contexts: [...green(), renamed] }).state, "failure");
