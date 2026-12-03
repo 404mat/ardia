@@ -2861,6 +2861,7 @@ mod tests {
                 style: Default::default(),
                 group_id: None,
                 alpha,
+                triangle: None,
             });
         }
         let bounds = scaled_bounds(8., 8., 8.);
@@ -3100,6 +3101,7 @@ mod tests {
             style: Default::default(),
             group_id: None,
             alpha: 1.,
+            triangle: None,
         };
         let mut scene = Scene::default();
         scene.insert_primitive(gpui::Quad {
@@ -3180,6 +3182,7 @@ mod tests {
                         style: Default::default(),
                         group_id: None,
                         alpha: 1.,
+                        triangle: None,
                     });
                 } else {
                     scene.insert_primitive(gpui::Quad {
@@ -3807,6 +3810,7 @@ mod tests {
             style: Default::default(),
             group_id: None,
             alpha: 1.,
+            triangle: None,
         });
         glass.finish();
         assert!(renderer.draw(&glass).is_some());
