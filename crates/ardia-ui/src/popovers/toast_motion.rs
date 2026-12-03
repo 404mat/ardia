@@ -466,8 +466,8 @@ mod tests {
             0.0
         );
         assert_eq!(copied_frame(COPIED_CHECK_AT + COPIED_CHECK_MS).check, 1.0);
-        assert!(COPIED_CHECK_AT + COPIED_CHECK_MS <= COPIED_SETTLED);
-        assert!(COPIED_DOTS_AT + COPIED_DOTS_MS <= COPIED_SETTLED);
+        const { assert!(COPIED_CHECK_AT + COPIED_CHECK_MS <= COPIED_SETTLED) };
+        const { assert!(COPIED_DOTS_AT + COPIED_DOTS_MS <= COPIED_SETTLED) };
         assert!(!IconMotion::Copied.running(COPIED_SETTLED));
         let mut previous = 0.0;
         for ms in (0..=700).step_by(5) {
