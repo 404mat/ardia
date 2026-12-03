@@ -462,11 +462,6 @@ impl LiveHub {
         verifier: &str,
         cancel: &AtomicBool,
     ) -> Result<(), LiveError> {
-        let cancelled = || {
-            cancel
-                .load(Ordering::Acquire)
-                .then(|| signed_out("Cancelled"))
-        };
         let net = self.net()?;
         let body = form(&[
             ("client_id", client_id),
@@ -504,18 +499,6 @@ impl LiveHub {
             expires_at: now_ms() + expires_in * 1000,
             client_secret: client_secret.to_owned(),
         };
-        if let Some(cancelled) = cancelled() {
-            return Err(cancelled);
-        }
-        if !self.secrets.set(
-            &self.endpoints.account(LiveSourceId::Gdrive),
-            &stored_google_tokens(&tokens),
-        ) {
-            return Err(LiveError::new(
-                LiveErrorKind::Other,
-                "The Keychain didn't save the sign-in",
-            ));
-        }
         let about = net
             .request(
                 "GET",
@@ -534,8 +517,17 @@ impl LiveHub {
         };
         let login = user("emailAddress").unwrap_or_else(|| "Google Drive".into());
         let linked = account(login, user("displayName"), user("photoLink"), now_ms());
-        if let Some(cancelled) = cancelled() {
-            return Err(cancelled);
+        if cancel.load(Ordering::Acquire) {
+            return Err(signed_out("Cancelled"));
+        }
+        if !self.secrets.set(
+            &self.endpoints.account(LiveSourceId::Gdrive),
+            &stored_google_tokens(&tokens),
+        ) {
+            return Err(LiveError::new(
+                LiveErrorKind::Other,
+                "The Keychain didn't save the sign-in",
+            ));
         }
         self.update(true, |s| {
             s.config.google_client_id = client_id.to_owned();

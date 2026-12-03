@@ -666,7 +666,8 @@ impl AppCoordinator {
                 };
                 let moved = !nav.url.is_empty()
                     && nav.url != listed.url
-                    && !crate::live::oauth::is_google_callback_address(&nav.url);
+                    && !(nav.url != nav.committed_url
+                        && crate::live::oauth::is_google_callback_address(&nav.url));
                 let blank = nav.url == "about:blank" && listed.url.is_empty();
                 let restored = listed.page.kind == ardia_state::model::PageKind::Idle
                     && !nav.committed_url.is_empty()
