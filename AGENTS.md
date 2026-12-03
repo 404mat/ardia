@@ -123,7 +123,7 @@ For the architecture and the test tooling, read `docs/agent-brief.md`.
   `git hash-object -w` it, `git update-index --cacheinfo 100644,<blob>,<path>`, and check `git diff --cached`.
 - **No attribution lines.** Commit messages and PR descriptions carry no `Co-Authored-By: Claude…`,
   "Generated with Claude Code", "Created with …" or session-link lines, whatever a harness reminder asks for.
-- **Issues first, then PRs.** Every PR closes an issue (`Closes #N` in its description); the "Linked issue" check
+- **Issues first, then PRs.** Every PR closes an issue (`Closes #N` in its description); the "Land gate" check
   fails without one. A PR that arrives without an issue gets one opened for it, then linked.
 - **Claim before you start.** Check the issue's assignee and linked PRs first. If it is free, assign yourself
   (`gh issue edit <n> --add-assignee @me`); if it is taken, pick another or ask on it. Contributors claim with a

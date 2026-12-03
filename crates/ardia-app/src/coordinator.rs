@@ -4089,8 +4089,16 @@ impl UiHost for AppCoordinator {
         &self,
         icon: &ardia_ui::primitives::favicon::Favicon,
         look: ardia_ui::host::PinnedBackdrop,
-    ) -> Option<Arc<gpui::Image>> {
+    ) -> Option<Arc<gpui::RenderImage>> {
         AppCoordinator::pinned_backdrop(self, icon, look)
+    }
+
+    fn has_retired_backdrops(&self) -> bool {
+        AppCoordinator::has_retired_backdrops(self)
+    }
+
+    fn take_retired_backdrops(&self) -> Vec<Arc<gpui::RenderImage>> {
+        AppCoordinator::take_retired_backdrops(self)
     }
 
     fn favicon_inker(&self, url: &str) -> Option<ardia_ui::primitives::favicon::FaviconInker> {
