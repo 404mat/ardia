@@ -4,7 +4,7 @@ import { accessibilityAddTraits, accessibilityHidden, accessibilityHint, font, f
 import { copy } from "../../lib/platformCopy";
 import { appVersion, openFromSettings } from "../../state/settings/actions";
 import { PHONON_NOTICES, type PhononNotices } from "../../state/settings/phononNotices";
-import { offerPhononNoticesPage, settingsRouteKey } from "../../state/settings/nav";
+import { settingsRouteKey } from "../../state/settings/nav";
 import { AppIconPreview, bouncesWhenLong, modifierList, neverBounces, settingsChrome, settingsUIAvailable, useTheme } from "../ui";
 import { dataCredits, LIBRARY_CREDITS } from "./DataPages";
 
@@ -73,10 +73,10 @@ export function ExpoLicensesPage() {
       ))}
       {PHONON_NOTICES ? (
         <Section>
-          <NavigationLink value={settingsRouteKey({ page: "phononNotices" })}>
+          <NavigationLink value={settingsRouteKey({ page: "talkToMeNotices" })}>
             <VStack alignment="leading" spacing={2} modifiers={[frame({ maxWidth: FILL, alignment: "leading" })]}>
-              <Text>{PHONON_NOTICES_TITLE}</Text>
-              <Text modifiers={[font({ textStyle: "footnote" }), foregroundStyle(SECONDARY)]}>{`${PHONON_NOTICES.crates.length} crates in Gradium’s ptts ${PHONON_NOTICES.version}, with their licenses`}</Text>
+              <Text>{TALK_TO_ME_NOTICES_TITLE}</Text>
+              <Text modifiers={[font({ textStyle: "footnote" }), foregroundStyle(SECONDARY)]}>The licenses of the Rust crates Phonon links</Text>
             </VStack>
           </NavigationLink>
         </Section>
@@ -99,16 +99,14 @@ export function ExpoLicensesPage() {
   );
 }
 
-export const PHONON_NOTICES_TITLE = "Talk to Me’s Rust Crates";
-
-offerPhononNoticesPage(() => PHONON_NOTICES !== null);
+const TALK_TO_ME_NOTICES_TITLE = "Talk to Me’s Engine";
 
 const crateLicense = (crate: PhononNotices["crates"][number]) => `${crate.license} · texts ${crate.texts.join(", ")}`;
 
-export function ExpoPhononNoticesPage() {
+export function ExpoTalkToMeNoticesPage() {
   const notices = PHONON_NOTICES;
   return (
-    <Form modifiers={longPage(PHONON_NOTICES_TITLE)}>
+    <Form modifiers={longPage(TALK_TO_ME_NOTICES_TITLE)}>
       {notices ? (
         <>
           <Section>

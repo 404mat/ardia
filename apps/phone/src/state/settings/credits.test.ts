@@ -75,3 +75,12 @@ test("the iPhone's Talk to Me crate notices are for the xn-ptts revision ArdiaTa
   assert.ok(notices.crates.some((crate: { name: string }) => crate.name === "ptts-coreml"));
   for (const crate of notices.crates) assert.ok(crate.texts.length > 0 && crate.texts.every((number: number) => Number.isInteger(number) && number >= 1 && number <= notices.texts.length), crate.name);
 });
+
+test("Android credits Phonon's engine and voice for Talk to Me, as iPhone does", () => {
+  const source = readFileSync(new URL("./libraryCredits.ts", import.meta.url), "utf8");
+  const talk = source.slice(source.indexOf("export const TALK_TO_ME_CREDITS"), source.indexOf("export const IPHONE_NATIVE_CREDITS"));
+  assert.match(talk, /name: "ptts \(PhononTTS\)"/);
+  assert.match(talk, /name: "Phonon 31M"/);
+  assert.match(source, /const androidNative = \(\): LibraryCredit\[\] => \[\.\.\.credits\.native\.map\([^\n]*\), \.\.\.TALK_TO_ME_CREDITS\];/);
+  assert.match(source.slice(source.indexOf("export const IPHONE_NATIVE_CREDITS")), /\.\.\.TALK_TO_ME_CREDITS,/);
+});

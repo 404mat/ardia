@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Write the iPhone's Talk to Me notices: apps/phone/src/state/settings/phononNotices.json, the licence of every Rust
-# crate in PhononCore.xcframework, which Settings › About Ardia › Open Source Licenses › Talk to Me's Rust Crates shows.
+# crate in PhononCore.xcframework, which Settings › About Ardia › Open Source Licenses › Talk to Me's Engine shows.
 #
 #   apps/phone/scripts/phonon-notices-ios [--out FILE]
 #   apps/phone/scripts/phonon-notices-ios -h | --help

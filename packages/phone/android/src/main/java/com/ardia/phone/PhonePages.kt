@@ -106,7 +106,9 @@ object PhonePages {
         made.onPageMedia = { payload -> pageSink?.invoke(payload) }
         made.onScriptletPage = { isPrivate -> pageSink?.invoke(mapOf("name" to "pages.scriptlets", "isPrivate" to isPrivate)) }
         made.pageNight = sitePreferences.pageNight
-        made.onNightShadeVerdict = { use -> scope.launch(Dispatchers.IO) { PendingCounts.add(context, PendingCounts.nightShadeField(use), UsageConsent.window(context)) } }
+        val countOffMain: (() -> Unit) -> Unit = { write -> scope.launch(Dispatchers.IO) { write() } }
+        made.onNightShadeVerdict = PendingCounts.nightShadeVerdicts(context, countOffMain)
+        made.onSoundKeptPlaying = PendingCounts.mediaKeptPlaying(context, countOffMain)
         if (PhoneLab.isOn) {
             made.desktopTrace = { pageId, line ->
                 android.util.Log.i("PAGELAB", line)

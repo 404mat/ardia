@@ -26,7 +26,7 @@ export type SettingsRoute =
   | { page: "syncScan" }
   | { page: "about" }
   | { page: "licenses" }
-  | { page: "phononNotices" }
+  | { page: "talkToMeNotices" }
   | { page: "whatsSent" };
 
 type SettingsNav = { generation: number; open: boolean; stack: SettingsRoute[]; popping: boolean };
@@ -72,20 +72,20 @@ export const offerPageSummaryPage = (offered: () => boolean) => {
   pageSummaryPageOffered = offered;
 };
 
+let talkToMeNoticesOffered: () => boolean = () => false;
+
+export const offerTalkToMeNotices = (offered: () => boolean) => {
+  talkToMeNoticesOffered = offered;
+};
+
 let appIconPageOffered: () => boolean = () => false;
 
 export const offerAppIconPage = (offered: () => boolean) => {
   appIconPageOffered = offered;
 };
 
-let phononNoticesPageOffered: () => boolean = () => false;
-
-export const offerPhononNoticesPage = (offered: () => boolean) => {
-  phononNoticesPageOffered = offered;
-};
-
 export const settingsRouteOffered = (route: SettingsRoute) =>
-  route.page === "phononNotices" ? phononNoticesPageOffered() : route.page === "appIcon" ? appIconPageOffered() : route.page === "browseForMe" ? browseForMePageOffered() : route.page === "pageSummary" ? pageSummaryPageOffered() : route.page === "pictureInPicture" ? pictureInPicturePageOffered() : !SYNC_PAGES.has(route.page) || syncPagesOffered();
+  route.page === "appIcon" ? appIconPageOffered() : route.page === "talkToMeNotices" ? talkToMeNoticesOffered() : route.page === "browseForMe" ? browseForMePageOffered() : route.page === "pageSummary" ? pageSummaryPageOffered() : route.page === "pictureInPicture" ? pictureInPicturePageOffered() : !SYNC_PAGES.has(route.page) || syncPagesOffered();
 
 export function openSettings(route: SettingsRoute = { page: "root" }, { direct = false } = {}) {
   if (!settingsRouteOffered(route)) return;
@@ -123,7 +123,7 @@ export function closeSettingsFrom(generation: number) {
   if (useSettingsNav.getState().generation === generation) closeSettings();
 }
 
-const SIMPLE_PAGES = new Set<SettingsRoute["page"]>(["root", "general", "tabs", "pictureInPicture", "search", "experimental", "appearance", "theme", "appIcon", "searchEngine", "browseForMe", "pageSummary", "siteSettings", "filterLists", "myFilters", "trustedSites", "clearData", "sync", "defaultBrowser", "syncConnect", "syncWords", "syncScan", "about", "licenses", "phononNotices", "whatsSent"]);
+const SIMPLE_PAGES = new Set<SettingsRoute["page"]>(["root", "general", "tabs", "pictureInPicture", "search", "experimental", "appearance", "theme", "appIcon", "searchEngine", "browseForMe", "pageSummary", "siteSettings", "filterLists", "myFilters", "trustedSites", "clearData", "sync", "defaultBrowser", "syncConnect", "syncWords", "syncScan", "about", "licenses", "talkToMeNotices", "whatsSent"]);
 
 export const settingsRouteKey = (route: SettingsRoute): string => (route.page === "filterList" ? `filterList:${route.id}` : route.page);
 
@@ -144,7 +144,7 @@ const LINKED_PAGES: Partial<Record<SettingsRoute["page"], readonly SettingsRoute
   filterLists: ["myFilters"],
   sync: ["syncConnect"],
   about: ["licenses"],
-  licenses: ["phononNotices"],
+  licenses: ["talkToMeNotices"],
 };
 
 export function settingsDestinationKeys(stack: readonly SettingsRoute[]): string[] {
