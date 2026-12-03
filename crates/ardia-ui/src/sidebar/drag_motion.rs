@@ -545,10 +545,11 @@ pub fn note_order(window: &str, order: &[TabId], lanes: &crate::sidebar::drag::D
         if let Some(settle) = s.borrow_mut().get_mut(window)
             && !settle.released
             && (settle.order.as_slice() != order
-                || settle
-                    .lanes
-                    .as_ref()
-                    .is_some_and(|at_drop| **at_drop != *lanes))
+                || (order.contains(&settle.source)
+                    && settle
+                        .lanes
+                        .as_ref()
+                        .is_some_and(|at_drop| **at_drop != *lanes)))
         {
             settle.released = true;
             settle.released_pass = Some(crate::sidebar::list_motion::pass(window));

@@ -2940,7 +2940,7 @@ pub fn settle_after(
         (Some(pointer), Some(ghost))
             if state.kind != Some(DragKind::Tile)
                 && (state.kind == Some(DragKind::Row) || rows)
-                && (to.is_some() || rows) =>
+                && (to.is_some() || (rows && lanes.is_some())) =>
         {
             let from = {
                 let (dx, dy) = ghost.landing_shift();
