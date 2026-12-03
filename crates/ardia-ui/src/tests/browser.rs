@@ -2284,3 +2284,60 @@ fn a_new_toast_stacks_under_a_held_one_and_each_keeps_its_own_timer(cx: &mut Tes
         "let go, it gets its full time and goes"
     );
 }
+
+fn update_in_place_during_the_rise_out(cx: &mut TestAppContext, later: Option<i64>) {
+    let browser = Browser::open(cx);
+    crate::sidebar::motion_clock::step_by_hand();
+    let now = crate::sidebar::motion_clock::now_ms();
+    let progress = |expires_at: Option<i64>| ardia_state::windows::Toast {
+        id: 6001,
+        kind: ardia_state::windows::ToastKind::Info,
+        message: "Translating to English…\n40%".into(),
+        action: None,
+        icon: None,
+        created_at: now,
+        expires_at,
+    };
+    let push = |toast: ardia_state::windows::Toast, cx: &mut TestAppContext| {
+        browser.act(
+            cx,
+            Action::PushToast {
+                window: browser.window.clone(),
+                toast,
+            },
+        );
+    };
+    push(progress(Some(now + 1_000)), cx);
+    browser.redraw(cx);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(1_001));
+    cx.run_until_parked();
+    let leaving = browser.view(cx, |view| view.toast_leaving_since(6001));
+    push(progress(later.map(|later| now + later)), cx);
+    browser.redraw(cx);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(
+            crate::popovers::toast_motion::LEAVE_MS as u64 + 50,
+        ));
+    cx.run_until_parked();
+    browser.redraw(cx);
+    let still_shown = window_toasts(&browser).iter().any(|toast| toast.id == 6001);
+    let leaving_after = browser.view(cx, |view| view.toast_leaving_since(6001));
+    crate::sidebar::motion_clock::run_freely();
+    assert!(leaving.is_some(), "its deadline started the rise-out");
+    assert!(still_shown, "the update in place keeps the toast");
+    assert_eq!(
+        leaving_after, None,
+        "and it shows again instead of staying faded out"
+    );
+}
+
+#[gpui::test]
+fn a_later_expiry_arriving_during_the_rise_out_keeps_the_toast(cx: &mut TestAppContext) {
+    update_in_place_during_the_rise_out(cx, Some(60_000));
+}
+
+#[gpui::test]
+fn an_update_without_expiry_arriving_during_the_rise_out_keeps_the_toast(cx: &mut TestAppContext) {
+    update_in_place_during_the_rise_out(cx, None);
+}

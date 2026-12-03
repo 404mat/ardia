@@ -281,12 +281,16 @@ impl ToastHold {
     }
 
     pub fn deadline(&self, toast: &Toast) -> Option<i64> {
-        let expires = toast.expires_at?;
+        self.deadline_late(toast, 0)
+    }
+
+    pub fn deadline_late(&self, toast: &Toast, late: i64) -> Option<i64> {
+        let expires = toast.expires_at? + late;
         if self.holds(toast) {
             return None;
         }
         match self.restarted(toast.id) {
-            Some(at) => Some(at + (expires - toast.created_at).max(0)),
+            Some(at) => Some(at + (expires - toast.created_at - late).max(0)),
             None => Some(expires),
         }
     }
@@ -393,7 +397,18 @@ pub fn toast_pose_now(
     still: bool,
     leave_start: Option<i64>,
 ) -> Pose {
-    let age = (now - toast.created_at).max(0) as f32;
+    toast_pose_late(toast, 0, hold, now, still, leave_start)
+}
+
+pub fn toast_pose_late(
+    toast: &Toast,
+    late: i64,
+    hold: &ToastHold,
+    now: i64,
+    still: bool,
+    leave_start: Option<i64>,
+) -> Pose {
+    let age = (now - toast.created_at - late).max(0) as f32;
     let arriving = if still {
         Pose::REST
     } else {
@@ -403,7 +418,7 @@ pub fn toast_pose_now(
         opacity: 0.0,
         dy: 0.0,
     };
-    let leaving = match (leave_start, hold.deadline(toast)) {
+    let leaving = match (leave_start, hold.deadline_late(toast, late)) {
         (_, Some(deadline)) if still && now >= deadline => gone,
         (Some(_), _) if still => gone,
         (Some(start), _) => toast_motion::leave((now - start) as f32),
@@ -425,7 +440,11 @@ pub fn toast_opacity_now(
 }
 
 pub fn toast_moving(toast: &Toast, now: i64, leave_start: Option<i64>) -> bool {
-    let age = (now - toast.created_at) as f32;
+    toast_moving_late(toast, 0, now, leave_start)
+}
+
+pub fn toast_moving_late(toast: &Toast, late: i64, now: i64, leave_start: Option<i64>) -> bool {
+    let age = (now - toast.created_at - late) as f32;
     age < toast_motion::ARRIVE_MS
         || icon_motion(toast).is_some_and(|motion| motion.running(age))
         || leave_start.is_some_and(|start| now < start + toast_motion::LEAVE_MS)
@@ -527,10 +546,16 @@ pub fn fits_capsule(toast: &Toast, room: Option<f32>) -> bool {
             .is_none_or(|_| opened_tab(toast).is_some())
 }
 
-fn toast_glyph_of(c: &Chrome, toast: &Toast, still: bool, now: i64) -> Option<AnyElement> {
+fn toast_glyph_of(
+    c: &Chrome,
+    toast: &Toast,
+    late: i64,
+    still: bool,
+    now: i64,
+) -> Option<AnyElement> {
     let (symbol, fallback) = toast_icon(toast)?;
     let color = c.p.icon;
-    let age = (now - toast.created_at).max(0) as f32;
+    let age = (now - toast.created_at - late).max(0) as f32;
     let motion = icon_motion(toast).filter(|motion| !still && motion.running(age));
     let glyph = symbol_icon(symbol, fallback, TOAST_ICON, color);
     let Some(motion) = motion else {
@@ -565,19 +590,31 @@ fn toast_glyph_of(c: &Chrome, toast: &Toast, still: bool, now: i64) -> Option<An
     )
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CardMotion {
+    late: i64,
+    now: i64,
+    still: bool,
+    leave_start: Option<i64>,
+}
+
 fn toast_card(
     c: &Chrome,
     toast: &Toast,
     room: f32,
     focusable: bool,
-    still: bool,
-    now: i64,
-    leave_start: Option<i64>,
+    motion: CardMotion,
 ) -> AnyElement {
+    let CardMotion {
+        late,
+        now,
+        still,
+        leave_start,
+    } = motion;
     let p = *c.p;
     let actions = chips(c, toast, focusable);
     let hold = c.ui.toast_hold;
-    let pose = toast_pose_now(toast, &hold, now, still, leave_start);
+    let pose = toast_pose_late(toast, late, &hold, now, still, leave_start);
     let hoverable = holds_on_hover(toast) && leave_start.is_none();
     let lines = title_lines(toast);
     let (title, detail) = match toast.message.split_once('\n') {
@@ -588,7 +625,7 @@ fn toast_card(
         None => (toast.message.clone(), None),
     };
     let id = toast.id;
-    let glyph = toast_glyph_of(c, toast, still, now);
+    let glyph = toast_glyph_of(c, toast, late, still, now);
     let opened = opened_tab(toast).map(str::to_owned);
     let pressed_hover = window_colors(c.look.dark).notice_hover;
     let card = if fits_capsule(toast, Some(room)) {
@@ -753,14 +790,38 @@ impl ToastStack {
         self.leaving.get(&id).copied()
     }
 
-    pub fn as_shown(&self, toast: &Toast) -> Toast {
-        let late = self
-            .clocks
+    pub fn lateness(&self, toast: &Toast) -> i64 {
+        self.clocks
             .get(&toast.id)
             .filter(|clock| clock.created_at == toast.created_at)
             .map_or(0, |clock| {
                 (clock.painted_at - clock.age - toast.created_at).max(0)
-            });
+            })
+    }
+
+    pub fn leaving_still_matches(&self, toast: &Toast) -> bool {
+        self.leaving.contains_key(&toast.id)
+            && self
+                .clocks
+                .get(&toast.id)
+                .is_some_and(|clock| clock.created_at == toast.created_at)
+    }
+
+    pub fn finished_leaving(&self, shown: &[&Toast], now_ms: i64) -> Vec<u64> {
+        shown
+            .iter()
+            .filter(|toast| {
+                self.leaving_still_matches(toast)
+                    && self
+                        .leaving_since(toast.id)
+                        .is_some_and(|start| now_ms >= start + toast_motion::LEAVE_MS)
+            })
+            .map(|toast| toast.id)
+            .collect()
+    }
+
+    pub fn as_shown(&self, toast: &Toast) -> Toast {
+        let late = self.lateness(toast);
         Toast {
             created_at: toast.created_at + late,
             expires_at: toast.expires_at.map(|expires| expires + late),
@@ -772,7 +833,12 @@ impl ToastStack {
         !still
             && (sliding
                 || shown.iter().any(|toast| {
-                    toast_moving(&self.as_shown(toast), now_ms, self.leaving_since(toast.id))
+                    toast_moving_late(
+                        toast,
+                        self.lateness(toast),
+                        now_ms,
+                        self.leaving_since(toast.id),
+                    )
                 }))
     }
 
@@ -853,7 +919,7 @@ pub fn toasts(c: &Chrome, page: Rect, stack: &ToastStack) -> Option<AnyElement> 
             .items_center()
             .gap(px(toast_layout::STACK_GAP))
             .children(shown.into_iter().enumerate().map(|(index, toast)| {
-                let toast = &stack.as_shown(toast);
+                let late = stack.lateness(toast);
                 div()
                     .debug_selector(move || format!("toast-slot:{index}"))
                     .relative()
@@ -863,9 +929,12 @@ pub fn toasts(c: &Chrome, page: Rect, stack: &ToastStack) -> Option<AnyElement> 
                         toast,
                         page.w,
                         focus_owner == Some(toast.id),
-                        still,
-                        now_ms,
-                        stack.leaving_since(toast.id),
+                        CardMotion {
+                            late,
+                            now: now_ms,
+                            still,
+                            leave_start: stack.leaving_since(toast.id),
+                        },
                     ))
                     .child(measure(toast.id))
                     .into_any_element()
