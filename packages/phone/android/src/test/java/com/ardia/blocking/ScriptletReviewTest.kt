@@ -24,9 +24,13 @@ class ScriptletReviewTest {
 
     @Test
     fun anIndentedDirectiveLongerThanTheLineCapStillOpensItsBlock() {
-        val list = FilterParser.parse(" !#if env_firefox" + " ".repeat(16_384) + "\n$rule\n!#endif\nafter.example##+js(trusted-ra, a.b, 0, x)", "ublock-filters")
-        assertTrue(list.scriptlets.bodies("example.com").isEmpty())
-        assertEquals(1, list.scriptlets.bodies("after.example").size)
+        for (indent in listOf(" ", " ".repeat(257))) {
+            val list = FilterParser.parse("$indent!#if env_firefox" + " ".repeat(16_384) + "\n$rule\n!#endif\nafter.example##+js(trusted-ra, a.b, 0, x)", "ublock-filters")
+            assertTrue(list.scriptlets.bodies("example.com").isEmpty())
+            assertEquals(1, list.scriptlets.bodies("after.example").size)
+        }
+        val indentedPastTheCap = FilterParser.parse(" ".repeat(16_384) + "!#if env_chromium\n$rule\n!#endif", "ublock-filters")
+        assertTrue(indentedPastTheCap.scriptlets.bodies("example.com").isEmpty())
     }
 
     @Test
