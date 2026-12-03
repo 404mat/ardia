@@ -323,7 +323,7 @@ mod tests {
             .lock()
             .capture
             .pages
-            .begin(&hidden, &window, None);
+            .begin(&hidden, &window, None, None);
         assert!(began.is_some());
         world.app.unbind_tab(&hidden);
         assert!(!world.app.bridge.lock().capture.pages.is_running(&hidden));

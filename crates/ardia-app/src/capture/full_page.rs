@@ -21,6 +21,7 @@ pub struct Run {
     pub attempt: u64,
     pub window: WindowId,
     pub consent: crate::counted::Token,
+    pub source: Option<super::save::CaptureSource>,
 }
 
 #[derive(Default)]
@@ -47,6 +48,7 @@ impl FullPages {
         tab: &TabId,
         window: &WindowId,
         consent: crate::counted::Token,
+        source: Option<super::save::CaptureSource>,
     ) -> Option<(u64, bool)> {
         if self.runs.contains_key(tab) {
             return None;
@@ -58,6 +60,7 @@ impl FullPages {
                 attempt: self.last,
                 window: window.clone(),
                 consent,
+                source,
             },
         );
         let progress = self.progress.entry(window.clone()).or_default();
@@ -81,9 +84,8 @@ impl FullPages {
             .push(toast);
     }
 
-    pub fn finish(&mut self, tab: &TabId, attempt: u64) -> Option<(WindowId, Finished)> {
+    pub fn finish(&mut self, tab: &TabId, attempt: u64) -> Option<(Run, Finished)> {
         self.end(tab, attempt)
-            .map(|(run, finished)| (run.window, finished))
     }
 
     fn end(&mut self, tab: &TabId, attempt: u64) -> Option<(Run, Finished)> {
@@ -164,12 +166,16 @@ impl AppCoordinator {
             return;
         };
         let consent = crate::counted::token();
+        let source = Some(super::save::CaptureSource {
+            profile: listed.profile_id.clone(),
+            url: listed.url.clone(),
+        });
         let Some((attempt, first)) =
             self.bridge
                 .lock()
                 .capture
                 .pages
-                .begin(tab, &window, consent.clone())
+                .begin(tab, &window, consent.clone(), source)
         else {
             return;
         };
@@ -303,9 +309,10 @@ impl AppCoordinator {
         if let Some(engine) = self.engine() {
             engine.cancel_capture_copy(attempt);
         }
-        let Some((window, finished)) = self.bridge.lock().capture.pages.finish(tab, attempt) else {
+        let Some((run, finished)) = self.bridge.lock().capture.pages.finish(tab, attempt) else {
             return;
         };
+        let window = run.window;
         for toast in finished.dismiss {
             let _ = self.dispatch_quietly(Action::DismissToast {
                 window: window.clone(),
@@ -319,7 +326,7 @@ impl AppCoordinator {
                 let detail = note
                     .as_ref()
                     .map_or(size.clone(), |note| format!("{size} · {note}"));
-                let save = self.keep_capture(&window, tab, image.png);
+                let save = self.keep_capture(&window, run.source, image.png);
                 (
                     format!("{}\n{detail}", super::COPIED),
                     super::COPIED_SYMBOL,
@@ -404,13 +411,24 @@ mod tests {
     #[test]
     fn one_run_per_tab_and_only_the_first_in_a_window_shows_progress() {
         let mut pages = FullPages::default();
-        let (first, shows) = pages.begin(&tab("a"), &window(), None).unwrap();
+        let source = super::super::save::CaptureSource {
+            profile: ardia_state::ProfileId::new("source-profile"),
+            url: "https://source.example/page".to_owned(),
+        };
+        let (first, shows) = pages
+            .begin(&tab("a"), &window(), None, Some(source))
+            .unwrap();
         assert!(shows);
         pages.note_sticky(&window(), 10);
-        assert!(pages.begin(&tab("a"), &window(), None).is_none());
-        let (_, shows) = pages.begin(&tab("b"), &window(), None).unwrap();
+        assert!(pages.begin(&tab("a"), &window(), None, None).is_none());
+        let (_, shows) = pages.begin(&tab("b"), &window(), None, None).unwrap();
         assert!(!shows);
-        let (_, finished) = pages.finish(&tab("a"), first).unwrap();
+        let (run, finished) = pages.finish(&tab("a"), first).unwrap();
+        let source = run
+            .source
+            .expect("the original source is kept through completion");
+        assert_eq!(source.profile.as_str(), "source-profile");
+        assert_eq!(source.url, "https://source.example/page");
         assert_eq!(finished.still_coming, 1);
         assert!(finished.dismiss.is_empty());
     }
@@ -418,9 +436,9 @@ mod tests {
     #[test]
     fn the_last_result_in_a_window_dismisses_every_sticky_toast() {
         let mut pages = FullPages::default();
-        let (a, _) = pages.begin(&tab("a"), &window(), None).unwrap();
+        let (a, _) = pages.begin(&tab("a"), &window(), None, None).unwrap();
         pages.note_sticky(&window(), 10);
-        let (b, _) = pages.begin(&tab("b"), &window(), None).unwrap();
+        let (b, _) = pages.begin(&tab("b"), &window(), None, None).unwrap();
         pages.finish(&tab("a"), a).unwrap();
         pages.note_sticky(&window(), 11);
         let (_, finished) = pages.finish(&tab("b"), b).unwrap();
@@ -431,7 +449,7 @@ mod tests {
     #[test]
     fn a_dropped_run_never_finishes_again() {
         let mut pages = FullPages::default();
-        let (a, _) = pages.begin(&tab("a"), &window(), None).unwrap();
+        let (a, _) = pages.begin(&tab("a"), &window(), None, None).unwrap();
         assert_eq!(
             pages.drop_tab(&tab("a")).map(|(run, _)| run.attempt),
             Some(a)
