@@ -350,7 +350,9 @@ fn close_in(
             match futures::future::select(&mut reply, timer(POLL)).await {
                 futures::future::Either::Left((answer, _)) => break answer.unwrap_or_default(),
                 futures::future::Either::Right((Err(_), _)) => {
-                    let _ = ask.take_away();
+                    if !taken_away && !serving.serving() {
+                        let _ = ask.take_away();
+                    }
                     break (&mut reply).await.unwrap_or_default();
                 }
                 futures::future::Either::Right((Ok(()), _)) => {
@@ -367,6 +369,14 @@ fn close_in(
             )));
         }
         let Ok(coordinator) = serving.still() else {
+            if crate::request_ticket::current().is_some_and(|ticket| ticket.left().is_zero()) {
+                return finish(Err(ControlError::new(
+                    "refused",
+                    format!(
+                        "Window {w} stayed open: nobody answered before the request ran out of time, so Ardia took the question away."
+                    ),
+                )));
+            }
             return finish(Err(ControlError::new(
                 "refused",
                 format!(
