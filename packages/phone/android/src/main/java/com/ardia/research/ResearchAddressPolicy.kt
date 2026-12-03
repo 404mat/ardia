@@ -18,9 +18,10 @@ object ResearchAddressPolicy {
     }
 
     fun allowsHost(rawHost: String): Boolean {
-        val host = rawHost.lowercase(Locale.ROOT).removePrefix("[").removeSuffix("]").trimEnd('.')
+        val exact = rawHost.lowercase(Locale.ROOT).removePrefix("[").removeSuffix("]")
+        val host = exact.trimEnd('.')
         if (host.isEmpty()) return false
-        literalAddress(host)?.let { return isPublic(it) && (host.contains(':') || isDottedDecimal(host)) }
+        literalAddress(host)?.let { return isPublic(it) && (host.contains(':') || isDottedDecimal(exact)) }
         if (host.contains(':') || host.contains('%') || endsInNumber(host)) return false
         if (!host.contains('.')) return false
         return localSuffixes.none { host == it || host.endsWith(".$it") }
