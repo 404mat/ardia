@@ -344,6 +344,20 @@ impl PromptBook {
         self.others.iter().map(|(_, event)| event.clone()).collect()
     }
 
+    pub fn forget_requests_of(&mut self, tab: &TabId) -> Vec<(String, RequestKind)> {
+        let dropped: Vec<(String, RequestKind)> = self
+            .requests
+            .iter()
+            .filter(|(_, (owner, _))| owner == tab)
+            .map(|(id, (_, kind))| (id.clone(), *kind))
+            .collect();
+        for (id, _) in &dropped {
+            self.requests.remove(id);
+        }
+        self.remove_where(tab, |entry| entry.request_id().is_some());
+        dropped
+    }
+
     pub fn forget_tab(&mut self, tab: &TabId) -> bool {
         self.popups.remove(tab);
         self.requests.retain(|_, (owner, _)| owner != tab);
@@ -369,12 +383,18 @@ impl PromptBook {
         dropped
     }
 
-    pub fn clear_requests(&mut self) -> Vec<TabId> {
-        let tabs: Vec<TabId> = self.requests.values().map(|(tab, _)| tab.clone()).collect();
-        for tab in &tabs {
-            self.remove_where(tab, |entry| entry.request_id().is_some());
+    pub fn clear_requests(&mut self, still_open: impl Fn(&str) -> bool) -> Vec<TabId> {
+        let closed: Vec<(String, TabId)> = self
+            .requests
+            .iter()
+            .filter(|(id, _)| !still_open(id))
+            .map(|(id, (tab, _))| (id.clone(), tab.clone()))
+            .collect();
+        for (id, tab) in &closed {
+            self.requests.remove(id);
+            self.remove_where(tab, |entry| entry.request_id() == Some(id.as_str()));
         }
-        self.requests.clear();
+        let tabs: Vec<TabId> = closed.into_iter().map(|(_, tab)| tab).collect();
         self.others
             .retain(|(key, _)| matches!(key, PromptKey::CloseWithDownloads(_)));
         tabs

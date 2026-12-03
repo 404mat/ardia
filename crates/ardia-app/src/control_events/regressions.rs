@@ -51,7 +51,8 @@ impl Write for Gated {
 
 const HOOKS: &str = r#"{"hooks": [
     {"name": "Ask", "on": "tab.opening", "match": ["*://ask.test/*"], "run": ["/bin/cat"]},
-    {"name": "Block", "on": "tab.opening", "match": ["*://blocked.test/*"], "cancel": true}
+    {"name": "Block", "on": "tab.opening", "match": ["*://blocked.test/*"], "cancel": true},
+    {"name": "Camera", "on": "permission.requested", "kinds": ["camera"], "run": ["/bin/cat"]}
 ]}"#;
 
 struct Fixture {
@@ -497,6 +498,46 @@ fn a_decide_request_that_cannot_be_sent_settles_at_once() {
         "nobody can hear it, so Ardia uses its default now"
     );
     crate::control_decide::drop_responder(f.connection);
+}
+
+#[test]
+fn an_event_overflow_never_asks_a_permission_hook_twice_for_one_request() {
+    let _scope = ControlScope::isolated();
+    let f = Fixture::new("s31");
+    f.subscribe(json!([]));
+    let page = f.app.engine_tab(&f.active_tab()).expect("a page");
+    f.engine.emit(EngineEvent::PermissionRequested {
+        tab: Some(page),
+        request: ardia_engine::PermissionRequest {
+            id: "cam-1".into(),
+            origin: "https://cam.test".into(),
+            permissions: vec!["camera".into()],
+            ..Default::default()
+        },
+    });
+    let _ = f.wait_for(Duration::from_secs(3), |_| !f.decides().is_empty());
+    let overflow = || {
+        for n in 0..(ardia_engine::DEFAULT_EVENT_CAPACITY as u64 * 4 + 1) {
+            f.engine.emit(EngineEvent::TabWillClose {
+                tab: ardia_engine::EngineTabId::from_raw(20_000_000 + n).expect("an id"),
+            });
+        }
+        let _ = f.wait_for(Duration::from_millis(300), |_| false);
+    };
+    overflow();
+    assert_eq!(
+        f.decides().len(),
+        1,
+        "asked again while the hook still decides"
+    );
+    let asked = f.decides()[0]["decide"].clone();
+    crate::control_decide::answer(f.connection, &json!({"decide": asked, "answer": null}))
+        .expect("answered");
+    let _ = f.wait_for(Duration::from_millis(300), |_| false);
+    overflow();
+    assert_eq!(f.decides().len(), 1, "asked again after the hook answered");
+    let state = f.app.store().snapshot();
+    assert_eq!(state.tabs[&f.active_tab()].live.prompts.len(), 1);
 }
 
 #[test]

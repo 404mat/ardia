@@ -508,6 +508,7 @@ impl AppCoordinator {
     ) {
         self.note_shown_tab_closing(engine_tab);
         self.drop_tab_held_prompts(engine_tab);
+        self.drop_page_requests(tab);
         self.unbind_tab(tab);
         let confirmed = {
             let mut bridge = self.bridge.lock();

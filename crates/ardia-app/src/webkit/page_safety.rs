@@ -864,6 +864,13 @@ fn external_request(delegate: &PageDelegate, url: &NSURL, text_url: &str, origin
     delegate.emit(WebKitEvent::Page(PageEvent::ExternalApp(request)));
 }
 
+pub fn forget_external_asks(tab: &TabId) {
+    PENDING_EXTERNAL.with(|p| {
+        p.borrow_mut()
+            .retain(|_, (_, _, from)| from.as_ref() != Some(tab))
+    });
+}
+
 pub fn resolve_external(id: &str, open: bool, remember: bool) {
     let Some((url, rememberable, from)) = PENDING_EXTERNAL.with(|p| p.borrow_mut().remove(id))
     else {

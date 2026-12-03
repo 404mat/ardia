@@ -18,7 +18,7 @@ use ardia_ui::{Confirmation, UiHost as _};
 use serde_json::Value;
 
 use crate::coordinator::AppCoordinator;
-use crate::prompts::PromptEntry;
+use crate::prompts::{PromptEntry, RequestKind};
 
 pub const SELECTION_FOR_FIND_SCRIPT: &str = "post(\"result\", JSON.stringify((() => { const field = document.activeElement; const tag = field && field.tagName; if (tag === 'INPUT' && field.type === 'password') return ''; if ((tag === 'INPUT' || tag === 'TEXTAREA') && typeof field.selectionStart === 'number') return String(field.value || '').slice(field.selectionStart, field.selectionEnd).trim().slice(0, 500); return String(getSelection() || '').trim().slice(0, 500); })()))";
 
@@ -864,6 +864,31 @@ impl AppCoordinator {
         }
     }
 
+    pub(crate) fn drop_page_requests(&self, tab: &TabId) {
+        let dropped = self.bridge.lock().prompts.forget_requests_of(tab);
+        if dropped.is_empty() {
+            return;
+        }
+        ardia_telemetry::counts::add("site_prompts_dropped_with_page", dropped.len() as u64);
+        let engine = self.engine();
+        for (id, kind) in &dropped {
+            match kind {
+                RequestKind::Permission => crate::control_decide::forget_permission(id),
+                RequestKind::ExternalApp if id.starts_with("wk-external-") => {
+                    crate::webkit::page::resolve_external(id, false, false);
+                }
+                RequestKind::ExternalApp => {
+                    if let Some(engine) = &engine
+                        && let Err(problem) = engine.resolve_external_app(id, false, false)
+                    {
+                        log::debug!("the retired page's app link ask was already gone: {problem}");
+                    }
+                }
+            }
+        }
+        self.publish_prompts(tab);
+    }
+
     fn resolve_external(&self, request_id: &str, open: bool, remember: bool) {
         if request_id.starts_with("wk-external-") {
             crate::webkit::page::resolve_external(request_id, open, remember);
@@ -911,6 +936,46 @@ mod tests {
         assert_eq!(field("external_app_prompts"), 1);
         assert_eq!(field("external_app_requests_without_app"), 2);
         drop(started);
+    }
+
+    #[test]
+    fn an_app_link_ask_leaves_with_the_page_a_profile_move_retires() {
+        use ardia_state::actions::Action;
+        let world = crate::tab_lifecycle::tests::World::new(1);
+        let tab = world.hidden[0].clone();
+        let work = world
+            .app
+            .dispatch_quietly(Action::CreateProfile {
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            })
+            .and_then(|outcome| outcome.profile)
+            .expect("a profile");
+        world.pump();
+        let old_page = world.engine_tab(&tab);
+        world.engine.emit(EngineEvent::ExternalAppRequest {
+            tab: old_page,
+            request: json!({ "id": "x-moved", "app": "Zoom", "title": "Open Zoom?" }),
+        });
+        world.pump();
+        let asks = |world: &crate::tab_lifecycle::tests::World| {
+            world.app.store().snapshot().tabs[&tab].live.prompts.len()
+        };
+        assert_eq!(asks(&world), 1);
+        world.app.dispatch_quietly(Action::MoveTabsToProfile {
+            tabs: vec![tab.clone()],
+            profile: work,
+            before: None,
+            background: true,
+        });
+        world.pump();
+        assert_ne!(world.app.engine_tab(&tab), Some(old_page));
+        assert_eq!(
+            asks(&world),
+            0,
+            "the new page doesn't inherit the old page's ask"
+        );
     }
 
     #[test]

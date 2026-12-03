@@ -712,6 +712,11 @@ impl AppCoordinator {
                 }
             }
             EngineEvent::PermissionRequested { ref request, .. }
+                if self.permission_already_asked(&request.id) =>
+            {
+                ardia_telemetry::counts::count("permission_asks_repeated");
+            }
+            EngineEvent::PermissionRequested { ref request, .. }
                 if self.turned_down_unasked(request) => {}
             EngineEvent::PermissionRequested { tab, ref request } => {
                 match tab.and_then(|tab| self.state_tab(tab)) {
@@ -2658,6 +2663,12 @@ impl AppCoordinator {
         true
     }
 
+    fn permission_already_asked(&self, request_id: &str) -> bool {
+        !request_id.is_empty()
+            && (self.bridge.lock().prompts.request(request_id).is_some()
+                || crate::control_decide::permission_being_decided(request_id))
+    }
+
     pub(crate) fn resync(&self) {
         self.resync_system_quit();
         let Some(engine) = self.engine() else {
@@ -2674,7 +2685,15 @@ impl AppCoordinator {
                 crate::counted::Counted::under(crate::counted::token_of(stamp.as_deref()), event)
             })
             .collect();
-        let stale = self.bridge.lock().prompts.clear_requests();
+        let still_asked: std::collections::HashSet<String> = held
+            .iter()
+            .filter_map(|event| open_request_id(event.get()))
+            .collect();
+        let stale = self
+            .bridge
+            .lock()
+            .prompts
+            .clear_requests(|id| id.starts_with("wk-") || still_asked.contains(id));
         for tab in stale {
             self.publish_prompts(&tab);
         }
@@ -2851,6 +2870,17 @@ fn allowlisted_engine_app_url(url: &str) -> bool {
             ALLOWED_APP_WEBUI_HOSTS.contains(&host.as_str())
         }
         _ => false,
+    }
+}
+
+fn open_request_id(event: &EngineEvent) -> Option<String> {
+    match event {
+        EngineEvent::PermissionRequested { request, .. } => Some(request.id.clone()),
+        EngineEvent::ExternalAppRequest { request, .. } => request
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned),
+        _ => None,
     }
 }
 

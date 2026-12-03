@@ -3238,8 +3238,8 @@ pub use stub::*;
 
 #[cfg(target_os = "macos")]
 pub use mac::{
-    capture_history, close_main_pump, flush_history, history_saved_by, open_blocked,
-    resolve_external, set_history_dir,
+    capture_history, close_main_pump, flush_history, forget_external_asks, history_saved_by,
+    open_blocked, resolve_external, set_history_dir,
 };
 
 #[cfg(not(target_os = "macos"))]
@@ -3249,6 +3249,9 @@ pub fn open_blocked(_: &TabId, _: &str, _: bool) -> bool {
 
 #[cfg(not(target_os = "macos"))]
 pub fn resolve_external(_: &str, _: bool, _: bool) {}
+
+#[cfg(not(target_os = "macos"))]
+pub fn forget_external_asks(_: &TabId) {}
 
 #[cfg(not(target_os = "macos"))]
 pub fn set_history_dir(_: Option<PathBuf>) {}
