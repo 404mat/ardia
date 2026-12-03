@@ -76,13 +76,17 @@ final class PagePasswordAttempt {
     guard current(), prepared else { return false }
     let rows = await PhoneLogins.shared.rows(for: session, origin: origin)
     guard current() else { return false }
-    guard let pick = await choose(rows), current(), pick.origin == origin else { return false }
+    let chosen = await choose(rows)
+    trace(chosen == nil ? "picker-cancelled" : "picked")
+    guard let pick = chosen, current(), pick.origin == origin else { return false }
     var error: NSError?
     guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
+      if PhoneTestBuild.isOn { NSLog("PAGELAB password auth-unavailable=%ld", error?.code ?? 0) }
       PendingCounts.add(AutoFillCounts.Field.authFailed.rawValue, sampledWindow: sampledWindow)
       return false
     }
     guard current() else { return false }
+    trace("authenticating")
     context.touchIDAuthenticationAllowableReuseDuration = 0
     do {
       guard current() else { return false }
@@ -204,12 +208,18 @@ final class PagePasswordAttempt {
 
   func cancel() {
     guard !cancelled else { return }
+    trace("cancelled")
     cancelled = true
     context.invalidate()
     let shown = picker
     deliverPick(nil)
     shown?.dismiss(animated: false)
     if !dispatched { delivery?.finish(false) }
+  }
+
+  private func trace(_ stage: String) {
+    guard PhoneTestBuild.isOn else { return }
+    NSLog("PAGELAB password stage=%@ scene=%ld attached=%d visible=%d resting=%d shown=%d navigation=%d document=%d session=%d", stage, scene?.activationState.rawValue ?? -1, webView.window === window, host?.isHidden == false && !webView.isHidden, host?.showsPageAtRest(webView) == true, PhonePages.shared.engine.shownTabID == page.id && PhonePages.shared.engine.shownTabGeneration == shownGeneration, page.navigationGeneration == navigation, page.committedDocuments == document, PhoneLogins.shared.isCurrent(session))
   }
 
   func finish() {

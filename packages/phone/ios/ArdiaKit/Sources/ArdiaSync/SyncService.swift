@@ -578,12 +578,16 @@ public final class SyncService {
     await quiesceCycles()
     guard unchanged(since: generation) else { return .busy }
     clearSnapshot()
-    meta.loginsAwaitFolderRead = true
-    meta.folder = prepared.location
-    meta.chainSeen = false
-    saveMeta()
-    folderName = prepared.location.name
-    missingSince = nil
+    var waiting = meta
+    waiting.loginsAwaitFolderRead = true
+    do {
+      try files.saveMeta(waiting)
+      meta = waiting
+    } catch {
+      return .folderUnavailable
+    }
+    let selected: SyncEngine
+    let opened: Bool
     if let engine {
       do {
         try await engine.changeFolder(prepared.grant)
@@ -591,13 +595,29 @@ public final class SyncService {
         return .folderUnavailable
       }
       guard unchanged(since: generation) else { return .busy }
-      set(\.phase, .starting)
-      Task { await runCycle() }
-      return .connected
+      selected = engine
+      opened = false
+    } else {
+      guard let engine = makeEngine(deviceId: deviceId, entropy: entropy, grant: prepared.grant) else { return .folderUnavailable }
+      selected = engine
+      opened = true
     }
-    guard let engine = makeEngine(deviceId: deviceId, entropy: entropy, grant: prepared.grant) else { return .connected }
+    var changed = meta
+    changed.folder = prepared.location
+    changed.chainSeen = false
+    do {
+      try files.saveMeta(changed)
+      meta = changed
+    } catch {
+      selected.disown()
+      if engine === selected { engine = nil }
+      set(\.phase, .stalled(Self.stalledMessage))
+      return .folderUnavailable
+    }
+    folderName = prepared.location.name
+    missingSince = nil
     set(\.phase, .starting)
-    adopt(engine)
+    if opened { adopt(selected) } else { Task { await runCycle() } }
     return .connected
   }
 
