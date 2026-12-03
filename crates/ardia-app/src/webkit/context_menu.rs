@@ -1597,7 +1597,7 @@ mod tests {
     }
 
     #[test]
-    fn the_shared_hostile_inputs_give_a_plain_png_name_and_only_png_bytes() {
+    fn the_shared_hostile_inputs_give_a_plain_png_name_and_decode_only_png_data_urls() {
         for value in crate::control_ops::tests::shared_hostile_values() {
             let Some(text) = value.as_str() else {
                 continue;
