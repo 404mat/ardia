@@ -435,8 +435,9 @@ It covers profiles that share another's data (tabs are each profile's own).
 - **Closing.** Only a close made here goes out as a deletion: a store watcher (`openTabCloses.ts`) records each regular
   tab (whatever its page, so one that navigated to a page that doesn't sync still closes its old record) that leaves while its window stays, while another main window still shows the profile, or by ⌘W on a window's last
   tab, and keeps the list in `sync.json` (`tabCloses`) until its batch is on disk. A tab moved to another profile, or whose
-  key changes, counts as closed in the profile it left. A deletion from another Mac closes the tab here without a
-  Recently Closed entry; a selected tab hands the selection to its neighbour as a normal close does, and a window left
+  key changes, counts as closed in the profile it left. Clean Up, by hand or automatic, stays on this Mac: a tab that
+  goes to Recently Cleaned sends no deletion, so one Mac's clean-up never closes tabs another Mac is using (tested). A
+  deletion from another Mac closes the tab here and puts it in Recently Closed, so it can be reopened; a selected tab hands the selection to its neighbour as a normal close does, and a window left
   with nothing gets a New Tab page instead of closing.
 - **Quiet profiles.** When no main window here shows or holds the profile (its last window closed, the app windowless,
   a launch without session restore), its adapter publishes only the closes it has recorded and applies nothing. Every

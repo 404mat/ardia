@@ -1062,3 +1062,124 @@ fn moving_an_ancestor_toward_the_root_keeps_a_phones_folded_pinned_nest() {
         "the pin keeps its deep group"
     );
 }
+
+fn idle_tabs_on_both(folder: &Folder, a: &mut Device, b: &mut Device, ids: &[String]) {
+    const HOUR: i64 = 60 * 60 * 1000;
+    for id in ids {
+        add_regular(a, "wA", id, &format!("https://{id}.example/"));
+    }
+    a.edit(|s| {
+        for id in ids {
+            let tab = Arc::make_mut(&mut s.tabs).get_mut(id.as_str()).unwrap();
+            Arc::make_mut(tab).last_active_at = NOW - 13 * HOUR;
+        }
+    });
+    for _ in 0..2 {
+        a.sync(folder);
+        b.sync(folder);
+    }
+    for id in ids {
+        assert!(b.state().tabs.contains_key(id.as_str()), "{id} reached B");
+    }
+}
+
+fn send_closes_made_between(d: &Device, before: &BrowserState) -> usize {
+    let closes = closed_open_tabs(before, &d.state(), false);
+    crate::sync_engine::adapters::tabs::record_open_tab_closes(&mut d.cx.doc.lock(), &closes);
+    closes.len()
+}
+
+fn reopenable(d: &Device, id: &str) -> bool {
+    let url = format!("https://{id}.example/");
+    let s = d.state();
+    s.closed
+        .tabs
+        .iter()
+        .chain(s.closed.cleaned_tabs.iter())
+        .any(|c| c.tab.url == url)
+}
+
+#[test]
+fn another_macs_automatic_clean_up_does_not_wipe_open_tabs_on_this_mac() {
+    let folder = Folder::default();
+    let mut a = open_tabs_device("devA", "wA");
+    let mut b = open_tabs_device("devB", "wB");
+    let ids: Vec<String> = (1..=6).map(|n| format!("w{n}")).collect();
+    idle_tabs_on_both(&folder, &mut a, &mut b, &ids);
+
+    let before_sweep = b.state();
+    let _timer = crate::auto_clean_up::start_with(&b.store, Box::new(|| NOW))
+        .expect("B's automatic clean-up starts");
+    b.store
+        .dispatch(ardia_state::Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new()
+                .set("cleanUpInactiveTabsAfterMinutes", 720.0),
+            from_sync: false,
+        })
+        .expect("B turns on clean-up after 12 hours");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while ids
+        .iter()
+        .any(|id| b.state().tabs.contains_key(id.as_str()))
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "B's timer never swept the idle tabs"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(
+        ids.iter().all(|id| reopenable(&b, id)),
+        "B keeps them in Recently Cleaned"
+    );
+    assert_eq!(
+        send_closes_made_between(&b, &before_sweep),
+        0,
+        "a clean-up isn't a close for other Macs"
+    );
+    for _ in 0..2 {
+        b.sync(&folder);
+        a.sync(&folder);
+    }
+    let a_state = a.state();
+    let wiped: Vec<&String> = ids
+        .iter()
+        .filter(|id| !a_state.tabs.contains_key(id.as_str()))
+        .collect();
+    assert!(
+        wiped.is_empty(),
+        "B's automatic clean-up closed {wiped:?} on A, in a profile A never left"
+    );
+}
+
+#[test]
+fn a_close_from_another_mac_can_be_reopened_here() {
+    let folder = Folder::default();
+    let mut a = open_tabs_device("devA", "wA");
+    let mut b = open_tabs_device("devB", "wB");
+    let ids: Vec<String> = (1..=6).map(|n| format!("c{n}")).collect();
+    idle_tabs_on_both(&folder, &mut a, &mut b, &ids);
+
+    let before = b.state();
+    b.store
+        .dispatch(ardia_state::Action::CloseTabs {
+            tabs: ids.iter().map(|id| TabId::new(id.as_str())).collect(),
+            last_closes_window: false,
+        })
+        .unwrap();
+    assert_eq!(send_closes_made_between(&b, &before), ids.len());
+    for _ in 0..2 {
+        b.sync(&folder);
+        a.sync(&folder);
+    }
+    let a_state = a.state();
+    assert!(
+        ids.iter().all(|id| !a_state.tabs.contains_key(id.as_str())),
+        "a real close still closes the tab on A"
+    );
+    let lost: Vec<&String> = ids.iter().filter(|id| !reopenable(&a, id)).collect();
+    assert!(
+        lost.is_empty(),
+        "A can't reopen {lost:?} from Recently Closed"
+    );
+}

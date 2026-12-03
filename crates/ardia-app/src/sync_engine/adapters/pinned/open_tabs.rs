@@ -995,7 +995,9 @@ fn apply_open_tabs(
     super::note_folds(cx, profile, folds);
     with_pages(cx, profile, |pages| pages.seen = seen);
     if !gone.is_empty() {
-        let _ = cx.host.dispatch(Action::CloseSyncedTabs { tabs: gone });
+        let _ = cx
+            .host
+            .dispatch(Action::CloseTabsClosedElsewhere { tabs: gone });
     }
     true
 }
@@ -1188,6 +1190,8 @@ pub fn closed_open_tabs(
         return Vec::new();
     }
     let members = pinned_members(prev);
+    let cleaned_up = newly_cleaned_up(prev, next);
+    let mut kept_local = 0u64;
     let families: HashSet<(ProfileId, String)> = next
         .tabs
         .values()
@@ -1223,6 +1227,10 @@ pub fn closed_open_tabs(
         if families.contains(&(was.profile_id.clone(), key.clone())) {
             continue;
         }
+        if now.is_none() && cleaned_up.contains(id) {
+            kept_local += 1;
+            continue;
+        }
         if now.is_some()
             || next.windows.contains_key(&was.window_id)
             || holds_open_tabs(next, &was.profile_id)
@@ -1230,5 +1238,24 @@ pub fn closed_open_tabs(
             out.push((was.profile_id.clone(), key));
         }
     }
+    ardia_telemetry::counts::add("sync_open_tabs_clean_ups_kept_local", kept_local);
     out
+}
+
+fn newly_cleaned_up(prev: &BrowserState, next: &BrowserState) -> HashSet<TabId> {
+    if Arc::ptr_eq(&prev.closed, &next.closed) {
+        return HashSet::new();
+    }
+    let before: HashSet<&str> = prev
+        .closed
+        .cleaned_tabs
+        .iter()
+        .map(|c| c.id.as_str())
+        .collect();
+    next.closed
+        .cleaned_tabs
+        .iter()
+        .filter(|c| !before.contains(c.id.as_str()))
+        .filter_map(|c| c.tab_id.clone())
+        .collect()
 }
