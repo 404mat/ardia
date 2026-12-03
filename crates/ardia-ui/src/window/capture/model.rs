@@ -19,6 +19,16 @@ pub struct CaptureShown {
     pub current: bool,
     pub picture: Option<Arc<gpui::RenderImage>>,
     pub picture_points: (f32, f32),
+    pub lookup: Option<CaptureLookup>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CaptureLookup {
+    pub ask: u64,
+    pub point: (f32, f32),
+    pub blocks: Vec<CaptureRect>,
+    pub best: Option<usize>,
+    pub timed_out: bool,
 }
 
 impl CaptureShown {
@@ -51,6 +61,42 @@ impl CaptureRect {
 
     pub fn copies(&self) -> bool {
         self.w > SMALLEST_DRAG && self.h > SMALLEST_DRAG
+    }
+
+    pub fn at(point: (f32, f32)) -> CaptureRect {
+        CaptureRect {
+            x: point.0,
+            y: point.1,
+            w: 0.0,
+            h: 0.0,
+        }
+    }
+
+    pub fn contains(&self, point: (f32, f32)) -> bool {
+        point.0 >= self.x
+            && point.0 < self.x + self.w
+            && point.1 >= self.y
+            && point.1 < self.y + self.h
+    }
+
+    pub fn matches(&self, other: &CaptureRect) -> bool {
+        (self.x - other.x).abs() < 1.0
+            && (self.y - other.y).abs() < 1.0
+            && (self.w - other.w).abs() < 1.0
+            && (self.h - other.h).abs() < 1.0
+    }
+
+    pub fn grown(&self, by: f32) -> CaptureRect {
+        CaptureRect {
+            x: self.x - by,
+            y: self.y - by,
+            w: (self.w + 2.0 * by).max(0.0),
+            h: (self.h + 2.0 * by).max(0.0),
+        }
+    }
+
+    pub fn center(&self) -> (f32, f32) {
+        (self.x + self.w / 2.0, self.y + self.h / 2.0)
     }
 
     pub fn in_frame(&self, pane: (f32, f32), frame: (f32, f32)) -> CaptureRect {
@@ -281,5 +327,30 @@ mod tests {
     fn a_frame_fits_a_pane_within_a_point() {
         assert!(frame_fits((800.0, 600.0), (800.5, 599.2)));
         assert!(!frame_fits((800.0, 600.0), (800.0, 640.0)));
+    }
+
+    #[test]
+    fn a_rect_holds_its_top_left_edge_but_not_its_far_edge() {
+        let rect = CaptureRect {
+            x: 10.0,
+            y: 20.0,
+            w: 100.0,
+            h: 50.0,
+        };
+        assert!(rect.contains((10.0, 20.0)));
+        assert!(rect.contains((109.5, 69.5)));
+        assert!(!rect.contains((110.0, 40.0)));
+        assert!(!rect.contains((50.0, 19.0)));
+        assert!(rect.matches(&CaptureRect { x: 10.5, ..rect }));
+        assert!(!rect.matches(&CaptureRect { w: 102.0, ..rect }));
+        assert_eq!(
+            rect.grown(6.0),
+            CaptureRect {
+                x: 4.0,
+                y: 14.0,
+                w: 112.0,
+                h: 62.0
+            }
+        );
     }
 }

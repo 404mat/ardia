@@ -157,7 +157,7 @@ pub struct BrowserWindowView {
     sidebar_pane: PaneSlot<SidebarSpec>,
     card_pane: PaneSlot<CardSpec>,
     overlay_was_occluding: bool,
-    pointer_exited: bool,
+    pub(crate) pointer_exited: bool,
     keeps_key_appearance: Option<bool>,
     _store: StoreLink,
     _host: HostLink,
@@ -180,6 +180,32 @@ fn input_style(look: &Look, surface: FieldSurface, font_size: f32) -> InputStyle
         font_size,
         weight: gpui::FontWeight::NORMAL,
     }
+}
+
+fn pointer_tracker(cx: &Context<BrowserWindowView>) -> AnyElement {
+    let moved = cx.listener(|view, event: &gpui::MouseMoveEvent, window, _| {
+        let inside = gpui::Bounds::new(gpui::Point::default(), window.viewport_size());
+        view.pointer_exited = !inside.contains(&event.position);
+    });
+    let exited = cx.listener(|view, _: &gpui::MouseExitEvent, _, _| view.pointer_exited = true);
+    gpui::canvas(
+        |_, _, _| {},
+        move |_, _, window: &mut Window, _: &mut App| {
+            window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, cx| {
+                if phase == gpui::DispatchPhase::Capture {
+                    moved(event, window, cx)
+                }
+            });
+            window.on_mouse_event(move |event: &gpui::MouseExitEvent, phase, window, cx| {
+                if phase == gpui::DispatchPhase::Capture {
+                    exited(event, window, cx)
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_full()
+    .into_any_element()
 }
 
 fn backdrop_frame(window: &Window, layout: Option<&ChromeLayout>) -> [f32; 4] {
@@ -4207,8 +4233,7 @@ impl BrowserWindowView {
                     window.refresh();
                 }
             }))
-            .on_mouse_move(cx.listener(|view, _, _, _| view.pointer_exited = false))
-            .on_mouse_exit(cx.listener(|view, _, _, _| view.pointer_exited = true))
+            .child(pointer_tracker(cx))
             .size_full()
             .relative()
             .overflow_hidden()

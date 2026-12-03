@@ -12,13 +12,13 @@ use crate::host::UiHost;
 use crate::mock::HostCall;
 use crate::window::capture::{CaptureRect, CaptureShown};
 
-fn picture() -> Arc<gpui::RenderImage> {
+pub(super) fn picture() -> Arc<gpui::RenderImage> {
     Arc::new(gpui::RenderImage::new([image::Frame::new(
         image::RgbaImage::new(8, 6),
     )]))
 }
 
-fn capture_calls(browser: &Browser) -> Vec<HostCall> {
+pub(super) fn capture_calls(browser: &Browser) -> Vec<HostCall> {
     browser
         .host
         .take_calls()
@@ -31,6 +31,8 @@ fn capture_calls(browser: &Browser) -> Vec<HostCall> {
                     | HostCall::CaptureArea { .. }
                     | HostCall::CaptureScrolled(_)
                     | HostCall::RefreshCapture(_)
+                    | HostCall::CaptureLookup { .. }
+                    | HostCall::CaptureBlock { .. }
             )
         })
         .collect()
@@ -38,34 +40,39 @@ fn capture_calls(browser: &Browser) -> Vec<HostCall> {
 
 static NEXT_FRAME: AtomicU64 = AtomicU64::new(1);
 
-fn offer(browser: &Browser, picture_points: (f32, f32)) {
+pub(super) fn offer(browser: &Browser, picture_points: (f32, f32)) {
+    offer_as(browser, picture_points, true);
+}
+
+pub(super) fn offer_as(browser: &Browser, picture_points: (f32, f32), current: bool) {
     browser.host.set_capture_shown(Some(CaptureShown {
         tab: browser.active(),
         frame: NEXT_FRAME.fetch_add(1, Ordering::Relaxed),
-        current: true,
+        current,
         picture: Some(picture()),
         picture_points,
+        lookup: None,
     }));
 }
 
-fn show(browser: &Browser, cx: &mut TestAppContext, picture_points: (f32, f32)) {
+pub(super) fn show(browser: &Browser, cx: &mut TestAppContext, picture_points: (f32, f32)) {
     offer(browser, picture_points);
     browser.redraw(cx);
 }
 
-fn shown_frame(browser: &Browser) -> u64 {
+pub(super) fn shown_frame(browser: &Browser) -> u64 {
     browser
         .host
         .capture_shown(&browser.window)
         .map_or(0, |shown| shown.frame)
 }
 
-fn overlay(browser: &Browser, cx: &mut TestAppContext) -> Option<Bounds<Pixels>> {
+pub(super) fn overlay(browser: &Browser, cx: &mut TestAppContext) -> Option<Bounds<Pixels>> {
     browser.redraw(cx);
     browser.bounds(cx, "capture-overlay")
 }
 
-fn capture_up(browser: &Browser, cx: &mut TestAppContext) -> Bounds<Pixels> {
+pub(super) fn capture_up(browser: &Browser, cx: &mut TestAppContext) -> Bounds<Pixels> {
     show(browser, cx, (1.0, 1.0));
     let pane = overlay(browser, cx).expect("the capture overlay is up");
     show(
@@ -77,11 +84,16 @@ fn capture_up(browser: &Browser, cx: &mut TestAppContext) -> Bounds<Pixels> {
     pane
 }
 
-fn visual(browser: &Browser, cx: &mut TestAppContext) -> VisualTestContext {
+pub(super) fn visual(browser: &Browser, cx: &mut TestAppContext) -> VisualTestContext {
     VisualTestContext::from_window(browser.handle.into(), cx)
 }
 
-fn drag(browser: &Browser, cx: &mut TestAppContext, from: Point<Pixels>, to: Point<Pixels>) {
+pub(super) fn drag(
+    browser: &Browser,
+    cx: &mut TestAppContext,
+    from: Point<Pixels>,
+    to: Point<Pixels>,
+) {
     let mut visual = visual(browser, cx);
     visual.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
     let halfway = point((from.x + to.x) / 2.0, (from.y + to.y) / 2.0);
@@ -173,14 +185,20 @@ fn a_drag_that_ends_outside_the_page_is_clamped_to_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_short_drag_copies_nothing_and_capture_stays_up(cx: &mut TestAppContext) {
+fn a_short_drag_copies_no_area_and_capture_stays_up(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let pane = capture_up(&browser, cx);
     let from = pane.origin + point(px(100.0), px(100.0));
     drag(&browser, cx, from, from + point(px(20.0), px(20.0)));
-    assert_eq!(capture_calls(&browser), Vec::<HostCall>::new());
+    assert_eq!(
+        capture_calls(&browser),
+        vec![HostCall::CaptureLookup {
+            window: browser.window.clone(),
+            ask: 1,
+            point: (120.0, 120.0),
+        }]
+    );
     assert_eq!(overlay(&browser, cx), Some(pane));
-    assert_eq!(browser.bounds(cx, "capture-selection"), None);
 }
 
 #[gpui::test]

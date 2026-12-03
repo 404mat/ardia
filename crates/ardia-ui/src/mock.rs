@@ -236,6 +236,16 @@ pub enum HostCall {
     },
     CaptureScrolled(WindowId),
     RefreshCapture(WindowId),
+    CaptureLookup {
+        window: WindowId,
+        ask: u64,
+        point: (f32, f32),
+    },
+    CaptureBlock {
+        window: WindowId,
+        frame: u64,
+        block: crate::window::capture::CaptureRect,
+    },
 }
 
 type PopupRecord = (String, String, usize, (f32, f32), bool);
@@ -373,6 +383,13 @@ impl MockUiHost {
 
     pub fn set_capture_shown(&self, shown: Option<crate::window::capture::CaptureShown>) {
         self.recorded.lock().capture_shown = shown;
+        self.signal.emit(HostTopics::PAGE | HostTopics::PICTURES);
+    }
+
+    pub fn answer_capture_lookup(&self, lookup: crate::window::capture::CaptureLookup) {
+        if let Some(shown) = self.recorded.lock().capture_shown.as_mut() {
+            shown.lookup = Some(lookup);
+        }
         self.signal.emit(HostTopics::PAGE | HostTopics::PICTURES);
     }
 
@@ -1007,11 +1024,50 @@ impl UiHost for MockUiHost {
     }
 
     fn capture_scrolled(&self, window_id: &WindowId) {
+        if let Some(shown) = self.recorded.lock().capture_shown.as_mut() {
+            shown.current = false;
+        }
         self.record(HostCall::CaptureScrolled(window_id.clone()));
     }
 
     fn refresh_capture(&self, window_id: &WindowId) {
         self.record(HostCall::RefreshCapture(window_id.clone()));
+    }
+
+    fn capture_lookup(&self, window_id: &WindowId, ask: u64, point: (f32, f32)) {
+        self.record(HostCall::CaptureLookup {
+            window: window_id.clone(),
+            ask,
+            point,
+        });
+    }
+
+    fn capture_block(
+        &self,
+        window_id: &WindowId,
+        frame: u64,
+        block: crate::window::capture::CaptureRect,
+    ) -> bool {
+        let accepted = {
+            let mut recorded = self.recorded.lock();
+            let accepted = recorded
+                .capture_shown
+                .as_ref()
+                .is_some_and(|shown| shown.frame == frame);
+            recorded.calls.push(HostCall::CaptureBlock {
+                window: window_id.clone(),
+                frame,
+                block,
+            });
+            if accepted {
+                recorded.capture_shown = None;
+            }
+            accepted
+        };
+        if accepted {
+            self.signal.emit(HostTopics::PAGE | HostTopics::PICTURES);
+        }
+        accepted
     }
 
     fn switcher_keys_held(&self, _binding: ardia_state::shortcuts::Modifiers) -> bool {

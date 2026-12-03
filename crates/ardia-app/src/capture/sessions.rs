@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use ardia_engine::CaptureArea;
 use ardia_state::{TabId, WindowId};
-use ardia_ui::window::capture::{CaptureRect, CaptureShown};
+use ardia_ui::window::capture::{CaptureLookup, CaptureRect, CaptureShown};
 use gpui::RenderImage;
 
 use crate::counted::Token;
@@ -27,6 +27,8 @@ struct Session {
     scrolls: u64,
     asked_at_scroll: u64,
     shown: Option<Shown>,
+    lookup: Option<CaptureLookup>,
+    world: Option<i64>,
 }
 
 struct Shown {
@@ -41,8 +43,8 @@ pub struct Ended {
     pub tab: TabId,
     pub consent: Token,
     pub frame: Option<u64>,
-    pixels: (u32, u32),
-    points: (f32, f32),
+    pub pixels: (u32, u32),
+    pub points: (f32, f32),
 }
 
 impl Ended {
@@ -95,6 +97,8 @@ impl Captures {
                 scrolls: 0,
                 asked_at_scroll: 0,
                 shown: None,
+                lookup: None,
+                world: None,
             },
         );
         true
@@ -117,7 +121,40 @@ impl Captures {
                 .shown
                 .as_ref()
                 .map_or((0.0, 0.0), |shown| shown.points),
+            lookup: session.lookup.clone(),
         })
+    }
+
+    pub fn lookup_target(&self, window: &WindowId) -> Option<(TabId, Option<i64>, f32)> {
+        let session = self.sessions.get(window)?;
+        let shown = session.shown.as_ref()?;
+        let backing = if shown.points.0 > 0.0 {
+            shown.pixels.0 as f32 / shown.points.0
+        } else {
+            2.0
+        };
+        Some((session.tab.clone(), session.world, backing))
+    }
+
+    pub fn answered(
+        &mut self,
+        window: &WindowId,
+        lookup: CaptureLookup,
+        world: Option<i64>,
+    ) -> bool {
+        let Some(session) = self.sessions.get_mut(window) else {
+            return false;
+        };
+        session.world = world;
+        if session
+            .lookup
+            .as_ref()
+            .is_some_and(|kept| kept.ask > lookup.ask)
+        {
+            return false;
+        }
+        session.lookup = Some(lookup);
+        true
     }
 
     pub fn tab_of(&self, window: &WindowId) -> Option<TabId> {
@@ -195,6 +232,7 @@ impl Captures {
         let scroll = self.next_scroll;
         self.sessions.get_mut(window).map_or(0, |session| {
             session.scrolls = scroll;
+            session.lookup = None;
             scroll
         })
     }
@@ -386,7 +424,7 @@ mod tests {
     }
 
     #[test]
-    fn an_area_copies_only_from_the_frame_it_was_drawn_on() {
+    fn a_copy_comes_only_from_the_frame_it_was_drawn_on() {
         let mut captures = Captures::default();
         captures.begin(&window(), &tab(), None);
         let (_, first) = captures.ask_frame(&window()).unwrap();

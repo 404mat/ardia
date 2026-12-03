@@ -1,3 +1,4 @@
+mod lookup;
 mod save;
 #[cfg(target_os = "macos")]
 mod scroll;
@@ -20,6 +21,7 @@ use crate::coordinator::AppCoordinator;
 
 pub const STARTED: &str = "captures_started";
 pub const OF_AREAS: &str = "captures_of_areas";
+pub const OF_BLOCKS: &str = "captures_of_blocks";
 pub const CANCELLED: &str = "captures_cancelled";
 pub const FAILED: &str = "captures_failed";
 pub const SAVED: &str = "captures_saved";
@@ -128,26 +130,50 @@ impl AppCoordinator {
         self.signal.emit(HostTopics::PAGE | HostTopics::PICTURES);
     }
 
-    pub(crate) fn capture_area_in(&self, window: &WindowId, shown: u64, rect: CaptureRect) -> bool {
+    pub(crate) fn copy_shown_capture_in(
+        &self,
+        window: &WindowId,
+        shown: u64,
+        rect: CaptureRect,
+        copied_field: &'static str,
+    ) -> bool {
         let Some(ended) = self.bridge.lock().capture.end_showing(window, shown) else {
             return false;
         };
         self.signal.emit(HostTopics::PAGE | HostTopics::PICTURES);
-        let (Some(engine), Some(frame), Some(area)) =
-            (self.engine(), ended.frame, ended.area(rect))
-        else {
-            if let (Some(engine), Some(frame)) = (self.engine(), ended.frame) {
+        let area = ended.area(rect);
+        let source = self.capture_source(&ended.tab);
+        self.copy_capture_frame(
+            window,
+            source,
+            ended.consent,
+            ended.frame,
+            area,
+            copied_field,
+        );
+        true
+    }
+
+    fn copy_capture_frame(
+        &self,
+        window: &WindowId,
+        source: Option<save::CaptureSource>,
+        consent: crate::counted::Token,
+        frame: Option<u64>,
+        area: Option<ardia_engine::CaptureArea>,
+        copied_field: &'static str,
+    ) {
+        let (Some(engine), Some(frame), Some(area)) = (self.engine(), frame, area) else {
+            if let (Some(engine), Some(frame)) = (self.engine(), frame) {
                 engine.release_capture(frame);
             }
-            ardia_telemetry::counts::add_for(ended.consent.as_ref(), FAILED, 1);
+            ardia_telemetry::counts::add_for(consent.as_ref(), FAILED, 1);
             self.capture_toast(window, NOT_CAPTURED.to_owned(), FAILED_SYMBOL, None);
-            return true;
+            return;
         };
         let reply = engine.copy_capture(frame, area);
         let me = self.weak();
         let window = window.clone();
-        let consent = ended.consent;
-        let source = self.capture_source(&ended.tab);
         self.spawn(async move {
             let copied = reply.await;
             let Some(me) = me.upgrade() else {
@@ -158,7 +184,7 @@ impl AppCoordinator {
             }
             match copied {
                 Ok(image) => {
-                    ardia_telemetry::counts::add_for(consent.as_ref(), OF_AREAS, 1);
+                    ardia_telemetry::counts::add_for(consent.as_ref(), copied_field, 1);
                     let save = me.keep_capture(&window, source, image.png);
                     me.capture_toast(
                         &window,
@@ -174,7 +200,6 @@ impl AppCoordinator {
                 }
             }
         });
-        true
     }
 
     pub(crate) fn capture_scrolled_in(&self, window: &WindowId) {
