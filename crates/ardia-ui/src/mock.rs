@@ -1048,12 +1048,26 @@ impl UiHost for MockUiHost {
         frame: u64,
         block: crate::window::capture::CaptureRect,
     ) -> bool {
-        self.close_capture(HostCall::CaptureBlock {
-            window: window_id.clone(),
-            frame,
-            block,
-        });
-        true
+        let accepted = {
+            let mut recorded = self.recorded.lock();
+            let accepted = recorded
+                .capture_shown
+                .as_ref()
+                .is_some_and(|shown| shown.frame == frame);
+            recorded.calls.push(HostCall::CaptureBlock {
+                window: window_id.clone(),
+                frame,
+                block,
+            });
+            if accepted {
+                recorded.capture_shown = None;
+            }
+            accepted
+        };
+        if accepted {
+            self.signal.emit(HostTopics::PAGE | HostTopics::PICTURES);
+        }
+        accepted
     }
 
     fn switcher_keys_held(&self, _binding: ardia_state::shortcuts::Modifiers) -> bool {

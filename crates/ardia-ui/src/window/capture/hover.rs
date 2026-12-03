@@ -47,6 +47,7 @@ impl BrowserWindowView {
     pub(super) fn follow_frame(
         &mut self,
         pane: Rect,
+        frame: u64,
         ready: bool,
         window: &Window,
         cx: &mut Context<Self>,
@@ -55,7 +56,7 @@ impl BrowserWindowView {
             .then(|| page_point(pane, window.mouse_position()))
             .filter(|point| inside(pane, *point));
         let viewport = (pane.x, pane.y, pane.w, pane.h);
-        let outcome = self.capture.blocks.sync(viewport, ready, pointer);
+        let outcome = self.capture.blocks.sync(viewport, frame, ready, pointer);
         self.apply_blocks(outcome, cx);
     }
 
