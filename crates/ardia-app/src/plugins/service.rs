@@ -1188,9 +1188,6 @@ impl PluginService {
         }) else {
             return Err(changed());
         };
-        if self.env.document_of(&page.id) != read.document {
-            return Err(changed());
-        }
         if !(page.url.starts_with("http://") || page.url.starts_with("https://")) {
             return Err(failure(
                 "refused",
@@ -2851,42 +2848,43 @@ impl PluginService {
         let me = self.me.clone();
         let consent = ardia_telemetry::counts::consent_in_scope();
         let (plugin, reply_id, tab_id) = (name.to_owned(), id.clone(), page.id.clone());
-        self.env.evaluate(
-            &page.id,
-            PAGE_READ_SCRIPT,
-            Box::new(move |read| {
-                let Some(service) = me.upgrade() else {
-                    return;
-                };
-                service.forget_outlived_page_reads();
-                let still = service
-                    .state
-                    .lock()
-                    .active(&plugin)
-                    .is_some_and(|m| m.permissions.active_page);
-                let after = if !service.accepts(&plugin, run) || !still {
-                    Err(failure(
-                        "refused",
-                        "The plugin stopped while the page was being read.",
-                    ))
-                } else {
-                    service.readable_page(&plugin, &gesture).and_then(|after| {
-                        if after.id == tab_id {
-                            Ok(())
-                        } else {
-                            Err(failure(
-                                "refused",
-                                "The page changed since you used the plugin.",
-                            ))
-                        }
-                    })
-                };
-                let body = match (after, read.filter(|r| r.get("text").is_some_and(Value::is_string))) {
-                    (Err(body), _) => body,
-                    (Ok(()), None) => failure("failed", "The page didn't answer."),
-                    (Ok(()), Some(read)) => {
-                        ardia_telemetry::counts::add_for(consent.as_ref(), "plugin_page_reads", 1);
-                        ok(json!({
+        let (gestured_document, reading) = (gesture.document, page.id.clone());
+        let answer: Box<dyn FnOnce(Option<Value>) + Send> = Box::new(move |read| {
+            let Some(service) = me.upgrade() else {
+                return;
+            };
+            service.forget_outlived_page_reads();
+            let still = service
+                .state
+                .lock()
+                .active(&plugin)
+                .is_some_and(|m| m.permissions.active_page);
+            let after = if !service.accepts(&plugin, run) || !still {
+                Err(failure(
+                    "refused",
+                    "The plugin stopped while the page was being read.",
+                ))
+            } else {
+                service.readable_page(&plugin, &gesture).and_then(|after| {
+                    if after.id == tab_id && service.env.document_of(&tab_id) == gesture.document {
+                        Ok(())
+                    } else {
+                        Err(failure(
+                            "refused",
+                            "The page changed since you used the plugin.",
+                        ))
+                    }
+                })
+            };
+            let body = match (
+                after,
+                read.filter(|r| r.get("text").is_some_and(Value::is_string)),
+            ) {
+                (Err(body), _) => body,
+                (Ok(()), None) => failure("failed", "The page didn't answer."),
+                (Ok(()), Some(read)) => {
+                    ardia_telemetry::counts::add_for(consent.as_ref(), "plugin_page_reads", 1);
+                    ok(json!({
                         "tabId": tab_id.to_string(),
                         "url": url,
                         "title": title,
@@ -2894,11 +2892,21 @@ impl PluginService {
                         "selection": read.get("selection").filter(|s| s.is_string()).cloned().unwrap_or(json!("")),
                         "lang": read.get("lang").and_then(Value::as_str).map(|l| l.chars().take(35).collect::<String>()).unwrap_or_default(),
                     }))
-                    }
-                };
-                service.reply(&plugin, run, &reply_id, body);
-            }),
-        );
+                }
+            };
+            service.reply(&plugin, run, &reply_id, body);
+        });
+        let me = self.me.clone();
+        self.env.on_main(Box::new(move || {
+            let Some(service) = me.upgrade() else {
+                return;
+            };
+            if service.env.document_of(&reading) == gestured_document {
+                service.env.evaluate(&reading, PAGE_READ_SCRIPT, answer);
+            } else {
+                answer(None);
+            }
+        }));
         None
     }
 
