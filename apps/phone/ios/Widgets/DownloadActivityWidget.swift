@@ -4,7 +4,7 @@ import ArdiaBrowser
 import SwiftUI
 import WidgetKit
 
-nonisolated struct CancelDownloadIntent: LiveActivityIntent {
+struct CancelDownloadIntent: LiveActivityIntent {
   static let title: LocalizedStringResource = "Cancel Download"
   static let isDiscoverable = false
 
