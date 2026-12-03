@@ -5038,8 +5038,9 @@ titles and phrases that post links instead.
         most 8 for 2 s until it has one), and the intake accepts only the current one. The epoch moves on each page
         start and on a main-frame hello no page start matches within 2 s, so a page restored from the back/forward
         cache, which says hello again on `pageshow`, gets a new one, and a hello that beats its `onPageStarted` keeps
-        its own. A new document clears the page's sound report before it clears its records, so the controls never
-        pick up the old page as a bare item between the two. The page's sound report (`sound:1`) has no epoch: a stale one from the old document lasts at most
+        its own. A new document clears the page's sound report and drops whatever the controls show for that page:
+        a page that unloads while playing ends its record a moment before its sound goes quiet, and in that gap the
+        controls fall back to a bare item with the tab's old title, which the grace would otherwise keep for 30 s. The page's sound report (`sound:1`) has no epoch: a stale one from the old document lasts at most
         90 s and counts only while the device lists an active player.
       - **The service itself.** A media3 `MediaSessionService` (`PageMediaSessionService`, `androidx.media3:media3-session`
         1.9.1) with a `SimpleBasePlayer` (`PageMediaPlayer`) is the only foreground service (#5889's

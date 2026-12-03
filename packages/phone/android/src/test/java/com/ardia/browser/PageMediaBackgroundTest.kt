@@ -351,6 +351,22 @@ class PageMediaBackgroundTest {
     }
 
     @Test
+    fun aPageThatEndsItsRecordBeforeItsSoundGoesQuietIsForgottenWhenItsNextDocumentStarts() {
+        val bench = Bench()
+        bench.heard("music")
+        bench.media("music", "playing")
+        assertFalse(bench.item!!.bare)
+        bench.media("music", "none")
+        assertTrue(bench.item!!.bare && bench.item!!.playing)
+        bench.lingering()
+        assertTrue(bench.item!!.bare && !bench.item!!.playing)
+        bench.background.forgot("music")
+        assertNull(bench.item)
+        bench.heard("music")
+        assertTrue(bench.item!!.bare && bench.item!!.playing)
+    }
+
+    @Test
     fun theGraceKeepsANonEmptyPlaylistSoMedia3KeepsTheForegroundAndDownEmptiesIt() {
         val bench = Bench()
         bench.heard("clip")

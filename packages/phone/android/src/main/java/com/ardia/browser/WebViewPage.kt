@@ -99,7 +99,10 @@ internal class WebViewPage(
     private var isNavigatingHistory = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private val blobs = PageBlobs({ mainHandler.post(it) })
-    internal val media = PageMedia(id, isPrivate, mainHandler, engine::mediaHeard, engine::mediaEvent, engine::mediaKeepsPlaying) { sound.reset() }
+    internal val media = PageMedia(id, isPrivate, mainHandler, engine::mediaHeard, engine::mediaEvent, engine::mediaKeepsPlaying) {
+        sound.reset()
+        engine.mediaDocumentStarted(id)
+    }
     private val sound = PageSound<JavaScriptReplyProxy>({ frame, text -> frame.postMessage(text) }, SystemClock::elapsedRealtime) { engine.soundChanged() }
 
     internal val isSounding: Boolean get() = sound.isSounding

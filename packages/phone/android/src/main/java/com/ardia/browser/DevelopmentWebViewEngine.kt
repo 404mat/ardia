@@ -276,6 +276,8 @@ class DevelopmentWebViewEngine(
 
     internal fun mediaKeepsPlaying(): Boolean = mediaSettings.current.keepsPlaying
 
+    internal fun mediaDocumentStarted(pageId: String) = mediaAway.forgot(pageId)
+
     private val mediaAwayCheck: Runnable = Runnable { mediaAway.fire() }
 
     private val mediaAway: PageMediaBackground = PageMediaBackground(
