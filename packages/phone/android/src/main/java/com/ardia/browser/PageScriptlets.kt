@@ -23,6 +23,8 @@ internal class PageScriptlets(
 
     val isInstalled: Boolean get() = installed != null
 
+    fun startedWithScriptlets(url: String): Boolean = if (listened) policyFor(url) != null else isInstalled
+
     fun navigate(url: String) {
         generation++
         show(url)

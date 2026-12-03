@@ -169,6 +169,8 @@ class PageScriptletsTest {
         page.scriptlets.navigationStarted("https://posted.example/")
         page.scriptlets.pageStarted("https://trusted.example/")
         assertEquals(listOf("scriptlets"), page.registered)
+        page.scriptlets.navigationStarted("https://trusted.example/next")
+        assertTrue("a late page start is counted by its own address", page.scriptlets.startedWithScriptlets("https://posted.example/"))
     }
 
     @Test

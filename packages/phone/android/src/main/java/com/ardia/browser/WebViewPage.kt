@@ -771,7 +771,7 @@ internal class WebViewPage(
         installNightShade(web, url)
         val changed = installFilterScripts(web, url)
         installScriptlets(web, url)
-        if (scriptlets.isInstalled && engine.filterFor(isPrivate)?.hasScriptlets(url) == true) engine.onScriptletPage?.invoke(isPrivate)
+        if (engine.filterFor(isPrivate)?.hasScriptlets(url) == true && scriptlets.startedWithScriptlets(url)) engine.onScriptletPage?.invoke(isPrivate)
         if (!engine.supportsDocumentStartScripts) {
             nightShadeSource?.let { web.evaluateJavascript(it, null) }
             if (desktopSite) web.evaluateJavascript(PageScripts.desktopViewport, null)
