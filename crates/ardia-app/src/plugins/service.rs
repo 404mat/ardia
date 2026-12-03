@@ -2895,12 +2895,13 @@ impl PluginService {
         tab: &TabId,
     ) -> Result<(), Value> {
         self.forget_outlived_page_reads();
-        let still = self
-            .state
-            .lock()
-            .active(plugin)
-            .is_some_and(|m| m.permissions.active_page);
-        if !self.accepts(plugin, run) || !still {
+        let still = {
+            let state = self.state.lock();
+            hooks::live_run(&state, plugin, run)
+                && hooks::active_for_run(&state, plugin, run)
+                    .is_some_and(|m| m.permissions.active_page)
+        };
+        if !still {
             return Err(failure(
                 "refused",
                 "The plugin stopped while the page was being read.",
