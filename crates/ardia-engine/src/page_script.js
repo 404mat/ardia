@@ -1556,6 +1556,7 @@
     const pageHost = location.hostname;
     const pageIsWeb = apply(test, /^https?:$/, [location.protocol]);
     const hostnameOf = getter(URL.prototype, "hostname");
+    const urlHref = getter(URL.prototype, "href");
     const querySelector = Document.prototype.querySelector;
     const selectionOf = Document.prototype.getSelection;
     const collapsed = getter(Selection.prototype, "isCollapsed");
@@ -1565,7 +1566,7 @@
       if (name !== "a" && name !== "area") return null;
       if (namespace(el) === SVG) {
         const raw = apply(getAttribute, el, ["href"]) ?? apply(getAttributeNS, el, ["http://www.w3.org/1999/xlink", "href"]);
-        return raw === null ? "" : new URLCtor(raw, baseURI(el)).href;
+        return raw === null ? "" : urlHref(new URLCtor(raw, baseURI(el)));
       }
       if (!apply(hasAttribute, el, ["href"])) return "";
       return name === "a" ? anchorHref(el) : areaHref(el);
@@ -1813,7 +1814,7 @@
       const openedByUser = (args) => {
         const raw = addressOf(args);
         if (!raw || !activated()) return;
-        const url = new URLCtor(raw, baseURI(document)).href;
+        const url = urlHref(new URLCtor(raw, baseURI(document)));
         if (apply(test, /^https?:/i, [url])) noteOpening(url);
       };
       const windowsSeen = new WeakSet();
