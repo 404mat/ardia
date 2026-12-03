@@ -5,6 +5,7 @@ use crate::coordinator::AppCoordinator;
 
 const OF_VISIBLE_PAGES: &str = "captures_of_visible_pages";
 const NOTHING_TO_CAPTURE: &str = "this tab has no page to capture";
+const FULL_PAGE_RUNNING: &str = "a full page capture of this tab is still running";
 
 fn whole_frame(frame: &CaptureFrame) -> Option<CaptureArea> {
     let sized = frame.frame > 0
@@ -32,6 +33,9 @@ impl AppCoordinator {
         let (Some(engine), Some(engine_tab)) = (self.engine(), self.engine_tab(tab)) else {
             return Err(NOTHING_TO_CAPTURE.to_owned());
         };
+        if self.bridge.lock().capture.pages.is_running(tab) {
+            return Err(FULL_PAGE_RUNNING.to_owned());
+        }
         let window = listed.window_id.clone();
         if self.bridge.lock().capture.tab_of(&window).as_ref() == Some(tab) {
             self.end_capture_in(&window);
