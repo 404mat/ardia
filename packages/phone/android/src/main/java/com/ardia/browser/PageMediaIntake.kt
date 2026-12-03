@@ -5,7 +5,7 @@ class PageMediaIntake<R : Any> {
 
     private var top: R? = null
     val frames = PageMediaFrames<R> { it == top }
-    private val budget = PageMediaBudget<R>(frames::holds) { it == top }
+    private val budget = PageMediaBudget<R>(frames::holds, isTop = { it == top })
     private val owed = LinkedHashSet<R>()
     private val unheard = LinkedHashMap<R, String>()
     private var sent: Pair<PageMediaReport, Double>? = null
