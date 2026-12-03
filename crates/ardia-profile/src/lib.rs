@@ -10,7 +10,7 @@ pub mod trace;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
@@ -74,6 +74,24 @@ struct Started {
 static STARTED: OnceLock<Started> = OnceLock::new();
 static TELEMETRY: Mutex<Option<(Consent, Sink)>> = Mutex::new(None);
 static STOPPING: AtomicBool = AtomicBool::new(false);
+static REPORT_WAKE: OnceLock<(Mutex<bool>, Condvar)> = OnceLock::new();
+
+fn report_wake() -> &'static (Mutex<bool>, Condvar) {
+    REPORT_WAKE.get_or_init(|| (Mutex::new(false), Condvar::new()))
+}
+
+pub(crate) fn wake_reporter() {
+    if let Some((lock, condvar)) = REPORT_WAKE.get()
+        && let Ok(mut woken) = lock.lock()
+    {
+        *woken = true;
+        condvar.notify_all();
+    }
+}
+
+pub fn notify_consent_change() {
+    wake_reporter();
+}
 
 pub fn start(mode: Mode, data_dir: Option<&Path>) -> bool {
     if !ENABLED {
@@ -149,6 +167,7 @@ pub fn set_telemetry(consent: Consent, sink: Sink) {
     if let Ok(mut slot) = TELEMETRY.lock() {
         *slot = Some((consent, sink));
     }
+    wake_reporter();
 }
 
 pub fn flush() {
@@ -165,6 +184,7 @@ fn write_trace(write: fn(&Path) -> std::io::Result<usize>) {
 
 pub fn stop() {
     STOPPING.store(true, Ordering::Relaxed);
+    wake_reporter();
     write_trace(trace::finish);
 }
 
@@ -176,13 +196,36 @@ pub(crate) fn reset_telemetry_for_tests() {
     }
 }
 
+fn wait_report_wake(timeout: Duration) {
+    let (lock, condvar) = report_wake();
+    let Ok(mut woken) = lock.lock() else {
+        std::thread::sleep(timeout);
+        return;
+    };
+    if !*woken && !STOPPING.load(Ordering::Relaxed) {
+        if let Ok((mut guard, _)) = condvar.wait_timeout(woken, timeout) {
+            *guard = false;
+        }
+    } else {
+        *woken = false;
+    }
+}
+
 fn report_loop(mode: Mode, started: Instant) {
     let mut telemetry = report::Telemetry::new(started);
     let mut last_summary: Option<report::Totals> = None;
     let mut written = 0;
     let mut last_telemetry = Instant::now();
+    send_telemetry(&mut telemetry, Instant::now(), TELEMETRY_INTERVAL);
     while !STOPPING.load(Ordering::Relaxed) {
-        std::thread::sleep(mode.tick());
+        let wait = match mode {
+            Mode::On => TELEMETRY_INTERVAL.saturating_sub(last_telemetry.elapsed()),
+            Mode::Summary | Mode::Trace => mode.tick(),
+        };
+        wait_report_wake(wait.max(Duration::from_secs(1)));
+        if STOPPING.load(Ordering::Relaxed) {
+            break;
+        }
         if mode == Mode::Summary {
             let now = report::totals();
             log::info!(target: "ardia::profile", "{}", report::summary_text(last_summary.as_ref(), &now, 10));
@@ -192,7 +235,7 @@ fn report_loop(mode: Mode, started: Instant) {
             written = trace::pushed();
             flush();
         }
-        if last_telemetry.elapsed() >= Duration::from_secs(60) {
+        if mode == Mode::On || last_telemetry.elapsed() >= Duration::from_secs(60) {
             last_telemetry = Instant::now();
             send_telemetry(&mut telemetry, Instant::now(), TELEMETRY_INTERVAL);
         }

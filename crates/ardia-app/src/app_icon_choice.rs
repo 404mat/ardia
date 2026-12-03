@@ -697,11 +697,11 @@ mod platform {
 
     pub fn apply(id: &str, chosen: bool) {
         if id == "default" {
-            let restored = LAUNCHED_WITH_CUSTOM_ICON
-                .load(Ordering::Relaxed)
-                .then(resource_icon)
-                .flatten();
-            set_app_icon(restored.as_deref());
+            let launched_custom = LAUNCHED_WITH_CUSTOM_ICON.load(Ordering::Relaxed);
+            if chosen || launched_custom {
+                let restored = launched_custom.then(resource_icon).flatten();
+                set_app_icon(restored.as_deref());
+            }
         } else {
             set_app_icon(image_of(id).as_deref());
         }

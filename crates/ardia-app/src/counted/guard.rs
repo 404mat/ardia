@@ -166,6 +166,8 @@ const REVIEWED: &[(&str, &str)] = &[
         "system_permissions.rs ask_for_notifications block",
         "no-telemetry",
     ),
+    ("system_state.rs start_notifications block", "no-telemetry"),
+    ("system_state.rs start_notifications block", "no-telemetry"),
     ("tab_lifecycle.rs start_tab_lifecycle thread", "per-event"),
     ("telemetry.rs warm_off_main thread", "no-telemetry"),
     ("telemetry.rs warm_off_main thread", "no-telemetry"),

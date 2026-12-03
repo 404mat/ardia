@@ -677,6 +677,7 @@ impl AppCoordinator {
         if !self.shutting_down.swap(true, Ordering::AcqRel) {
             crate::control_events::emit_quitting();
         }
+        self.wake_lifecycle();
         crate::webkit::page::capture_history();
     }
 

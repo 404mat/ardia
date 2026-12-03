@@ -134,6 +134,10 @@ impl IdleProfiles {
                 .get(profile)
                 .is_some_and(|since| now - since >= delay)
     }
+
+    pub fn is_empty(&self) -> bool {
+        self.idle_since.is_empty() && self.shown.is_empty()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -260,6 +264,8 @@ impl AppCoordinator {
         let mut bridge = self.bridge.lock();
         bridge.lifecycle.profiles.had_pages.insert(folder.clone());
         bridge.lifecycle.profiles.unloaded.remove(&folder);
+        drop(bridge);
+        self.wake_lifecycle();
     }
 
     pub(crate) fn load_profiles_eagerly(&self) {
@@ -280,6 +286,15 @@ impl AppCoordinator {
     }
 
     pub(crate) fn note_profiles_in_use(&self, state: &BrowserState, now: Millis) {
+        if profile_unload_delay(&state.settings).is_none() {
+            let mut bridge = self.bridge.lock();
+            bridge
+                .lifecycle
+                .profiles
+                .idle
+                .ready(&HashSet::new(), &HashSet::new(), now, None);
+            return;
+        }
         let held = cli_held_engine_profiles(state);
         let mut in_use = shown_engine_profiles(state);
         in_use.extend(held.iter().cloned());
@@ -725,6 +740,8 @@ impl AppCoordinator {
                 .profiles
                 .had_pages
                 .insert(folder.to_owned());
+            drop(bridge);
+            self.wake_lifecycle();
             return;
         };
         let pending_links: Vec<EngineTabId> =
@@ -748,6 +765,8 @@ impl AppCoordinator {
                 .profiles
                 .had_pages
                 .insert(folder.to_owned());
+            drop(bridge);
+            self.wake_lifecycle();
             return;
         }
         self.close_blocker_for_profile(engine_profile);
@@ -783,6 +802,8 @@ impl AppCoordinator {
                     .profiles
                     .had_pages
                     .insert(folder.to_owned());
+                drop(bridge);
+                self.wake_lifecycle();
             }
         }
     }

@@ -29,7 +29,7 @@ use scripts::{PickerKeys, PickerOp};
 pub const OP_SECONDS: Duration = Duration::from_secs(20);
 pub const ATTEMPTS: u32 = 40;
 pub const RETRY_AFTER: Duration = Duration::from_millis(250);
-pub const PAGE_IDLE: Duration = Duration::from_secs(30);
+pub const PAGE_IDLE: Duration = Duration::from_secs(10);
 pub const SETTLE_AFTER_LAUNCH: Duration = Duration::from_millis(1500);
 pub const INHERIT_ATTEMPTS: u32 = 6;
 pub const PAGE_LOAD_LIMIT: Duration = Duration::from_secs(10);
@@ -51,6 +51,8 @@ pub struct BlockerBook {
     pages: HashMap<EngineProfileId, (EngineWindowId, EngineTabId)>,
     locks: HashMap<EngineProfileId, ProfileLock>,
     uses: HashMap<EngineProfileId, u64>,
+    idle_deadlines: HashMap<EngineProfileId, Instant>,
+    idle_watching: HashSet<EngineProfileId>,
     default_profile: Option<EngineProfileId>,
     default_settled: bool,
     waiting: Vec<EngineProfileId>,
@@ -95,6 +97,8 @@ impl BlockerBook {
         self.pages.remove(&profile);
         self.locks.remove(&profile);
         self.uses.remove(&profile);
+        self.idle_deadlines.remove(&profile);
+        self.idle_watching.remove(&profile);
         self.waiting.retain(|id| *id != profile);
         if self.default_profile == Some(profile) {
             self.default_profile = None;
@@ -541,26 +545,58 @@ impl AppCoordinator {
     }
 
     fn close_blocker_page_when_idle(&self, profile: EngineProfileId) {
-        let use_count = {
+        let now = self.clock_now();
+        let (should_spawn, mut wait) = {
             let mut bridge = self.bridge.lock();
+            let idle = bridge.blocker.idle_after.unwrap_or(PAGE_IDLE);
             let uses = bridge.blocker.uses.entry(profile).or_default();
             *uses += 1;
-            *uses
+            bridge.blocker.idle_deadlines.insert(profile, now + idle);
+            let should_spawn = bridge.blocker.idle_watching.insert(profile);
+            (should_spawn, idle)
         };
+        if !should_spawn {
+            return;
+        }
         let me = self.weak();
-        let idle = self.bridge.lock().blocker.idle_after.unwrap_or(PAGE_IDLE);
         self.spawn(async move {
-            let _ = delay(idle).await;
-            let Some(me) = me.upgrade() else {
+            loop {
+                let _ = delay(wait).await;
+                let Some(me) = me.upgrade() else {
+                    return;
+                };
+                let now = me.clock_now();
+                let next = {
+                    let mut bridge = me.bridge.lock();
+                    let Some(&deadline) = bridge.blocker.idle_deadlines.get(&profile) else {
+                        bridge.blocker.idle_watching.remove(&profile);
+                        return;
+                    };
+                    if deadline > now {
+                        Some(deadline - now)
+                    } else {
+                        bridge.blocker.idle_deadlines.remove(&profile);
+                        bridge.blocker.idle_watching.remove(&profile);
+                        None
+                    }
+                };
+                if let Some(remaining) = next {
+                    wait = remaining;
+                    continue;
+                }
+                let lock = me.bridge.lock().blocker.lock_for(profile);
+                if let Some(_idle) = lock.try_lock() {
+                    let still_due = !me
+                        .bridge
+                        .lock()
+                        .blocker
+                        .idle_deadlines
+                        .contains_key(&profile);
+                    if still_due {
+                        me.close_blocker_window(profile);
+                    }
+                }
                 return;
-            };
-            let (unchanged, lock) = {
-                let mut bridge = me.bridge.lock();
-                let unchanged = bridge.blocker.uses.get(&profile).copied() == Some(use_count);
-                (unchanged, bridge.blocker.lock_for(profile))
-            };
-            if unchanged && let Some(_idle) = lock.try_lock() {
-                me.close_blocker_window(profile);
             }
         });
     }

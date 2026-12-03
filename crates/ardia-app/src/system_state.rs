@@ -1,3 +1,8 @@
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+
+use parking_lot::Mutex;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MemoryPressure {
     #[default]
@@ -51,6 +56,114 @@ pub fn read() -> SystemState {
     {
         SystemState::default()
     }
+}
+
+type Listener = Arc<dyn Fn() + Send + Sync>;
+
+struct WatchHub {
+    state: Mutex<SystemState>,
+    listeners: Mutex<Vec<(u64, Listener)>>,
+    next_id: AtomicU64,
+    active: AtomicBool,
+}
+
+static WATCH_HUB: OnceLock<WatchHub> = OnceLock::new();
+
+impl WatchHub {
+    fn global() -> &'static Self {
+        WATCH_HUB.get_or_init(|| {
+            let hub = WatchHub {
+                state: Mutex::new(read()),
+                listeners: Mutex::new(Vec::new()),
+                next_id: AtomicU64::new(1),
+                active: AtomicBool::new(false),
+            };
+            #[cfg(target_os = "macos")]
+            {
+                if mac::start_notifications() {
+                    hub.active.store(true, Ordering::Release);
+                }
+            }
+            hub
+        })
+    }
+
+    fn refresh(&self) {
+        self.apply(read());
+    }
+
+    fn apply(&self, next: SystemState) {
+        let changed = {
+            let mut guard = self.state.lock();
+            if *guard == next {
+                false
+            } else {
+                *guard = next;
+                true
+            }
+        };
+        if !changed {
+            return;
+        }
+        let targets: Vec<Listener> = self
+            .listeners
+            .lock()
+            .iter()
+            .map(|(_, listener)| Arc::clone(listener))
+            .collect();
+        for listener in targets {
+            listener();
+        }
+    }
+
+    fn subscribe(&self, listener: Listener) -> u64 {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        self.listeners.lock().push((id, listener));
+        id
+    }
+
+    fn unsubscribe(&self, id: u64) {
+        self.listeners.lock().retain(|(known, _)| *known != id);
+    }
+}
+
+pub struct WatchGuard {
+    id: u64,
+}
+
+impl std::fmt::Debug for WatchGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WatchGuard").field("id", &self.id).finish()
+    }
+}
+
+impl Drop for WatchGuard {
+    fn drop(&mut self) {
+        if let Some(hub) = WATCH_HUB.get() {
+            hub.unsubscribe(self.id);
+        }
+    }
+}
+
+pub fn watch(on_change: Listener) -> WatchGuard {
+    let hub = WatchHub::global();
+    let id = hub.subscribe(on_change);
+    WatchGuard { id }
+}
+
+pub fn is_watching() -> bool {
+    WATCH_HUB
+        .get()
+        .is_some_and(|hub| hub.active.load(Ordering::Acquire))
+}
+
+pub fn current() -> SystemState {
+    if let Some(hub) = WATCH_HUB.get()
+        && hub.active.load(Ordering::Acquire)
+    {
+        return *hub.state.lock();
+    }
+    read()
 }
 
 #[cfg(target_os = "macos")]
@@ -199,6 +312,113 @@ mod mac {
             _ => None,
         }
     }
+
+    const DISPATCH_MEMORYPRESSURE_ALL: usize = 0x01 | 0x02 | 0x04;
+    const NOTIFY_STATUS_OK: u32 = 0;
+
+    #[repr(C)]
+    struct DispatchSourceType {
+        _private: [u8; 0],
+    }
+
+    unsafe extern "C" {
+        static _dispatch_source_type_memorypressure: DispatchSourceType;
+        fn dispatch_queue_create(label: *const c_char, attr: *const c_void) -> *mut c_void;
+        fn dispatch_source_create(
+            kind: *const DispatchSourceType,
+            handle: usize,
+            mask: usize,
+            queue: *mut c_void,
+        ) -> *mut c_void;
+        fn dispatch_source_set_event_handler_f(
+            source: *mut c_void,
+            handler: extern "C" fn(*mut c_void),
+        );
+        fn dispatch_resume(object: *mut c_void);
+        fn notify_register_dispatch(
+            name: *const c_char,
+            out_token: *mut i32,
+            queue: *mut c_void,
+            handler: &block2::Block<dyn Fn(i32)>,
+        ) -> u32;
+    }
+
+    extern "C" fn refresh_from_source(_context: *mut c_void) {
+        if let Some(hub) = super::WATCH_HUB.get() {
+            hub.refresh();
+        }
+    }
+
+    pub fn start_notifications() -> bool {
+        let queue =
+            unsafe { dispatch_queue_create(c"com.ardia.system-state".as_ptr(), std::ptr::null()) };
+        if queue.is_null() {
+            return false;
+        }
+        let power_block = block2::RcBlock::new(|_token: i32| {
+            if let Some(hub) = super::WATCH_HUB.get() {
+                hub.refresh();
+            }
+        });
+        let mut power_token = 0i32;
+        let power_ok = unsafe {
+            notify_register_dispatch(
+                c"com.apple.system.powersources".as_ptr(),
+                &raw mut power_token,
+                queue,
+                &power_block,
+            ) == NOTIFY_STATUS_OK
+        };
+        if !power_ok {
+            return false;
+        }
+        std::mem::forget(power_block);
+
+        let pressure = unsafe {
+            dispatch_source_create(
+                &raw const _dispatch_source_type_memorypressure,
+                0,
+                DISPATCH_MEMORYPRESSURE_ALL,
+                queue,
+            )
+        };
+        if pressure.is_null() {
+            return false;
+        }
+        unsafe {
+            dispatch_source_set_event_handler_f(pressure, refresh_from_source);
+            dispatch_resume(pressure);
+        }
+
+        let low_power_block = block2::RcBlock::new(|_note: std::ptr::NonNull<AnyObject>| {
+            if let Some(hub) = super::WATCH_HUB.get() {
+                hub.refresh();
+            }
+        });
+        let center: Option<Retained<AnyObject>> =
+            unsafe { msg_send![class!(NSNotificationCenter), defaultCenter] };
+        let Some(center) = center else {
+            return false;
+        };
+        let name =
+            objc2_foundation::NSString::from_str("NSProcessInfoPowerStateDidChangeNotification");
+        let observer: Option<Retained<AnyObject>> = unsafe {
+            msg_send![
+                &*center,
+                addObserverForName: &*name,
+                object: std::ptr::null::<AnyObject>(),
+                queue: std::ptr::null::<AnyObject>(),
+                usingBlock: &*low_power_block
+            ]
+        };
+        if let Some(observer) = observer {
+            std::mem::forget(observer);
+            std::mem::forget(low_power_block);
+            true
+        } else {
+            false
+        }
+    }
 }
 
 #[cfg(test)]
@@ -223,5 +443,37 @@ mod tests {
                 .battery_level
                 .is_none_or(|level| (0.0..=1.5).contains(&level))
         );
+    }
+
+    #[test]
+    fn watch_hub_notifies_only_on_state_change_and_unsubscribes() {
+        let initial = SystemState {
+            on_battery: false,
+            battery_level: Some(1.0),
+            low_power_mode: false,
+            memory_pressure: MemoryPressure::Normal,
+            physical_memory: 16 << 30,
+        };
+        let hub = WatchHub {
+            state: Mutex::new(initial),
+            listeners: Mutex::new(Vec::new()),
+            next_id: AtomicU64::new(1),
+            active: AtomicBool::new(true),
+        };
+        let hits = Arc::new(AtomicU64::new(0));
+        let counter = Arc::clone(&hits);
+        let id = hub.subscribe(Arc::new(move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+        }));
+        hub.apply(initial);
+        assert_eq!(hits.load(Ordering::Relaxed), 0);
+        hub.apply(SystemState {
+            on_battery: true,
+            ..initial
+        });
+        assert_eq!(hits.load(Ordering::Relaxed), 1);
+        hub.unsubscribe(id);
+        hub.apply(initial);
+        assert_eq!(hits.load(Ordering::Relaxed), 1);
     }
 }

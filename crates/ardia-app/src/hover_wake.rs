@@ -89,6 +89,13 @@ impl HoverWakes {
         self.woken.is_empty()
     }
 
+    pub fn next_due_at(&self) -> Option<Millis> {
+        self.woken
+            .values()
+            .map(|wake| wake.at + HOVER_WAKE_KEPT_MS)
+            .min()
+    }
+
     pub fn has(&self, tab: &TabId) -> bool {
         self.woken.contains_key(tab)
     }
@@ -241,6 +248,7 @@ impl AppCoordinator {
             .lifecycle
             .hover_wakes
             .note_woken(tab, Wake::new(now, consent.clone(), kind));
+        self.wake_lifecycle();
         ardia_telemetry::counts::add_for(consent.as_ref(), "tabs_woken_on_hover", 1);
         log::info!("{tab} started waking: the pointer rested on it ({kind:?})");
         Some(kind)

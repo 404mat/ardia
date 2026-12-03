@@ -1215,6 +1215,7 @@ void StyleBrowserWindow(NSWindow *window) {
   window.title = @"Ardia";
   window.contentMinSize = NSMakeSize(500, 460);
   window.releasedWhenClosed = NO;
+  window.restorable = NO;
   window.tabbingMode = NSWindowTabbingModeDisallowed;
 }
 
@@ -1913,6 +1914,7 @@ NSMutableSet<ABPopupWindow *> *PopupWindows() {
   _coreWindow.delegate = self;
   window.styleMask |= NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
   window.releasedWhenClosed = NO;
+  window.restorable = NO;
   window.tabbingMode = NSWindowTabbingModeDisallowed;
   window.minSize = NSMakeSize(200, 150);
   [window setContentSize:size];
