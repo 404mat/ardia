@@ -94,7 +94,8 @@
   const askedPause = new WeakMap();
   let sessionPauseAt = -Infinity;
   let unaskedPause = null;
-  const unaskedPauses = new Map(), RETURN_GUARD_MS = 2000;
+  const unaskedPauses = new Map(), pausedHere = new WeakSet(), RETURN_GUARD_MS = 2000;
+  const claimsHiddenPauses = transport.claimsHiddenPauses === true;
   let autoFloat = null;
   let nativeLead = -Infinity;
   const PROOF_MARGIN_MS = 5;
@@ -331,8 +332,8 @@
       else playingNow.delete(element);
       trimRecent();
       const tapped = typeof navigator === "object" && !!navigator.userActivation && navigator.userActivation.isActive === true;
-      if (kind === "play" && departed && departed.elements.has(element) && !tapped && Date.now() < departed.until) { askedPause.set(element, Date.now()); try { originalPause.call(element); } catch (_) {} } else if (kind === "play" && departed) departed.elements.delete(element);
-      if (kind === "play") unaskedPauses.delete(element);
+      if (claimsHiddenPauses && kind === "play" && departed && departed.elements.has(element) && !tapped && Date.now() < departed.until) { askedPause.set(element, Date.now()); try { originalPause.call(element); } catch (_) {} } else if (kind === "play" && departed) departed.elements.delete(element);
+      if (kind === "play") { unaskedPauses.delete(element); pausedHere.delete(element); }
       if (kind === "pause" && Date.now() - Math.max(askedPause.get(element) ?? -Infinity, sessionPauseAt) > ASKED_PAUSE_MS) {
         unaskedPause = { element, at: Date.now() };
         unaskedPauses.forEach((at, one) => { if (Date.now() - at > CAUGHT_PAUSE_MS) unaskedPauses.delete(one); });
@@ -377,7 +378,7 @@
   };
   Media.prototype.play = function () {
     if (this instanceof Media) listen(this);
-    if (departed && this instanceof Media) departed.elements.delete(this);
+    if (claimsHiddenPauses && departed && this instanceof Media) departed.elements.delete(this);
     return originalPlay.apply(this, arguments);
   };
 
@@ -466,7 +467,7 @@
         const undo = generationOf(stamp);
         const back = Number(clock);
         const record = departed && undo > 0 && departed.generation === undo ? departed : null;
-        if (departed) departed.until = Date.now() + RETURN_GUARD_MS;
+        departed = claimsHiddenPauses && departed ? Object.assign(departed, { until: Date.now() + RETURN_GUARD_MS }) : null;
         leaving = null;
         if (held && !reallyHidden()) unhold();
         if (autoFloat && undo > 0 && autoFloat.generation === undo) {
@@ -504,14 +505,15 @@
         const ranAt = nativeNow();
         const flags = Number(seconds) || 0;
         const spared = flags & 1 ? element : null;
-        const everyOne = new Set([...playingNow, ...unaskedPauses.keys()]);
+        const everyOne = new Set([...playingNow, ...(claimsHiddenPauses ? unaskedPauses.keys() : [])]);
         try { document.querySelectorAll("audio, video").forEach((one) => everyOne.add(one)); } catch (_) {}
         let paused = 0;
         everyOne.forEach((one) => {
-          if (!isPlaying(one) && !isEnded(one) && (playingNow.has(one) || Date.now() - (unaskedPauses.get(one) ?? -Infinity) <= CAUGHT_PAUSE_MS)) { departed.elements.set(one, -Infinity); paused += 1; }
+          const browserPaused = !isPlaying(one) && !isEnded(one) && !pausedHere.has(one) && Date.now() - (askedPause.get(one) ?? -Infinity) > ASKED_PAUSE_MS;
+          if (claimsHiddenPauses && browserPaused && (playingNow.has(one) || Date.now() - (unaskedPauses.get(one) ?? -Infinity) <= CAUGHT_PAUSE_MS)) { departed.elements.set(one, -Infinity); pausedHere.add(one); paused += 1; }
           if (!isPlaying(one)) { playingNow.delete(one); return; }
           if (one === spared || inPictureInPicture(one) || (flags & 2 && one.webkitDisplayingFullscreen === true)) return;
-          try { originalPause.call(one); paused += 1; departed.elements.set(one, ranAt); } catch (_) {}
+          try { originalPause.call(one); paused += 1; departed.elements.set(one, ranAt); pausedHere.add(one); } catch (_) {}
         });
         leaving = null;
         return paused;
@@ -528,7 +530,7 @@
     if (!element) { lastSent = ""; schedule(); return false; }
     switch (name) {
       case "play": {
-        if (departed) departed.elements.delete(element);
+        if (claimsHiddenPauses && departed) departed.elements.delete(element);
         const refused = () => { lastSent = ""; schedule(); };
         let answer;
         try { answer = originalPlay.call(element); } catch (_) { refused(); return false; }

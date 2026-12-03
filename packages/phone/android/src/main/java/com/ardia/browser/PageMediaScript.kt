@@ -46,6 +46,7 @@ object PageMediaScript {
   };
   return {
     post: send,
+    claimsHiddenPauses: true,
     soundPaused: (handler) => { soundPaused = handler; },
     listen: (command) => listenTo("message", (event) => {
       const data = event && typeof event.data === "string" ? event.data : "";

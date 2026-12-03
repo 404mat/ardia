@@ -4789,9 +4789,11 @@ titles and phrases that post links instead.
   playing, audio included: `WebMedia` sends every frame it knows (reporting or announced) the script's `depart`
   command, which pauses every element it has seen play plus every `audio` and `video` in the document, reported or
   not (a second stream, a short looping sound), and answers how many it paused; `media_paused_on_leaving` counts a
-  page only when that answer is above zero. It also claims an element it finds paused that it last saw playing (the engine's
-  `pause` event is held while the page is hidden, so it may not have arrived) or that the engine paused unasked within
-  2 s before it ran: Android's Chromium pauses a hidden video with sound itself and resumes that pause when the page is shown again,
+  page only when that answer is above zero. On Android only (the transport's `claimsHiddenPauses`; iPhone's is
+  unchanged and its question is separate), it also claims an element it finds paused that nobody but the engine paused
+  (not this script, not the page's `pause()` within 1 s) and that it last saw playing (the engine's `pause` event is
+  held while the page is hidden, so it may not have arrived) or that the engine paused unasked within 2 s before it
+  ran: Android's Chromium pauses a hidden video with sound itself and resumes that pause when the page is shown again,
   and on a real phone (POCO F4, WebView 157) that pause lands before `depart`, which then found nothing playing. Until
   2 s after `returned`, a play of a claimed element that came from neither the page's `play()`, Ardia's play command
   nor a tap (`navigator.userActivation`) is paused again, so what was playing when Ardia left stays paused whichever
