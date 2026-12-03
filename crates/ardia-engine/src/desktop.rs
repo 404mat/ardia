@@ -1417,6 +1417,10 @@ impl DesktopShared {
                         });
                     }
                 }
+                "hiddenByExtension" => events.push(EngineEvent::HiddenByExtensionChanged {
+                    tab,
+                    hidden: flag("hidden"),
+                }),
                 "downloadNavigation" => events.push(EngineEvent::NavigationBecameDownload {
                     tab,
                     url: text("url"),

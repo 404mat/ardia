@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "Tab Hide Demo",
+  "version": "1.0",
+  "description": "Hides and shows tabs with chrome.tabs.hide and chrome.tabs.show, as Firefox's tabs.hide() does.",
+  "permissions": ["tabs", "tabHide"],
+  "action": { "default_title": "Tab Hide Demo", "default_popup": "popup.html" }
+}

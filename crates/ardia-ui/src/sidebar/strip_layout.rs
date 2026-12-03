@@ -168,7 +168,7 @@ pub fn strip_entries(state: &BrowserState, window: &str) -> Vec<Entry> {
         }
     }
     for tab in state.view_tabs(window, None) {
-        if tab.live.peek || state.hidden_empty_card(tab) {
+        if tab.live.peek || tab.live.hidden_by_extension || state.hidden_empty_card(tab) {
             continue;
         }
         if tab.pin.is_some() {

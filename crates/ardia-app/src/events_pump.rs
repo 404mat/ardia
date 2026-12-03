@@ -254,6 +254,7 @@ fn merge_update(into: &mut PageUpdate, from: PageUpdate) {
         engine_tab_id,
         fullscreen,
         requested,
+        hidden_by_extension,
     } = from;
     macro_rules! take {
         ($($field:ident),+) => {$(
@@ -279,7 +280,8 @@ fn merge_update(into: &mut PageUpdate, from: PageUpdate) {
         blocked_requests,
         engine_tab_id,
         fullscreen,
-        requested
+        requested,
+        hidden_by_extension
     );
 }
 
@@ -902,6 +904,21 @@ impl AppCoordinator {
                         ardia_telemetry::counts::count("pinned_tabs_slept_by_memory_saver");
                     }
                     self.mark_slept(&tab);
+                }
+            }
+            EngineEvent::HiddenByExtensionChanged { tab, hidden } => {
+                if let Some(tab) = self.state_tab(tab) {
+                    if hidden {
+                        ardia_telemetry::counts::count("tabs_hidden_by_extension");
+                    }
+                    self.dispatch_quietly(Action::UpdatePage {
+                        tab,
+                        update: PageUpdate {
+                            hidden_by_extension: Some(hidden),
+                            ..PageUpdate::default()
+                        },
+                    });
+                    self.mark_dirty();
                 }
             }
             EngineEvent::AppUrlRequested {

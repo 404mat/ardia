@@ -1,0 +1,1 @@
+Tabs an extension hid from the sidebar with chrome.tabs.hide (Firefox-style tabs.hide, the tabHide permission); counted once per tab each time it is hidden, never which extension or tab

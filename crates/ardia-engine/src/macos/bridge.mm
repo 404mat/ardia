@@ -1633,6 +1633,10 @@ static void EmitTitle(ArdiaCoreTab *tab, NSString *event) {
   Emit(@{@"event" : @"audio", @"tab" : @(TabIdent(tab)), @"audible" : @(tab.audible), @"muted" : @(tab.muted)});
 }
 
+- (void)tabDidChangeHiddenByExtension:(ArdiaCoreTab *)tab {
+  Emit(@{@"event" : @"hiddenByExtension", @"tab" : @(TabIdent(tab)), @"hidden" : @(tab.hiddenByExtension)});
+}
+
 - (void)tabDidChangeSecurity:(ArdiaCoreTab *)tab {
   Emit(@{@"event" : @"security", @"tab" : @(TabIdent(tab))});
   [ABPopupWindow tabChanged:tab];

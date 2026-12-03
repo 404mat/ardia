@@ -85,6 +85,7 @@ pub struct TabLive {
     pub fullscreen: bool,
     pub navigation: Option<String>,
     pub discarded: bool,
+    pub hidden_by_extension: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

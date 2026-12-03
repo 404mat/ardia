@@ -106,6 +106,7 @@ pub const TAB_TOPIC_EVENTS: &[&str] = &[
     "security",
     "focus",
     "discarded",
+    "hiddenByExtension",
     "becameDownload",
     "popupBlocked",
     "unresponsive",
@@ -475,6 +476,10 @@ fn decode_tab_event(name: &str, tab: EngineTabId, event: &Value) -> Option<Engin
             discarded: flag(event, "discarded"),
             reason: optional_text(event, "reason"),
         },
+        "hiddenByExtension" => EngineEvent::HiddenByExtensionChanged {
+            tab,
+            hidden: flag(event, "hidden"),
+        },
         "unresponsive" => EngineEvent::Unresponsive { tab },
         "responsive" => EngineEvent::Responsive { tab },
         "mediaAccess" => EngineEvent::MediaAccessChanged {
@@ -679,6 +684,20 @@ mod tests {
                         microphone: false,
                         screen: false,
                     },
+                },
+            ),
+            (
+                json!({"event": "hiddenByExtension", "tab": 4, "hidden": true}),
+                EngineEvent::HiddenByExtensionChanged {
+                    tab: tab(4),
+                    hidden: true,
+                },
+            ),
+            (
+                json!({"event": "hiddenByExtension", "tab": 4, "hidden": 0}),
+                EngineEvent::HiddenByExtensionChanged {
+                    tab: tab(4),
+                    hidden: false,
                 },
             ),
             (

@@ -256,6 +256,7 @@ ARDIACORE_EXPORT
 - (void)tabDidCommitDocument:(ArdiaCoreTab*)tab;
 - (void)tabDidGainFocus:(ArdiaCoreTab*)tab;
 - (void)tabDidChangeAudio:(ArdiaCoreTab*)tab;
+- (void)tabDidChangeHiddenByExtension:(ArdiaCoreTab*)tab;
 - (void)tabDidChangeSecurity:(ArdiaCoreTab*)tab;
 - (void)tabDidChangeZoom:(ArdiaCoreTab*)tab;
 - (void)tab:(ArdiaCoreTab*)tab didBlockPopup:(NSDictionary<NSString*, NSString*>*)popup;
@@ -334,6 +335,7 @@ ARDIACORE_EXPORT
 - (NSArray<NSNumber*>*)sleepIfHiddenFor:(NSTimeInterval)seconds;
 - (NSArray<NSNumber*>*)sleepIfUnusedFor:(NSTimeInterval)seconds;
 @property(readonly) BOOL discarded;
+@property(readonly) BOOL hiddenByExtension;
 - (BOOL)unloadKeepingHistory;
 @property(readonly, nullable) NSString* discardReason;
 @property(nonatomic) BOOL frozen;

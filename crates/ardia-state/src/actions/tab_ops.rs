@@ -751,6 +751,9 @@ impl Tx<'_> {
             if let Some(v) = update.discarded {
                 live.discarded = v;
             }
+            if let Some(v) = update.hidden_by_extension {
+                live.hidden_by_extension = v;
+            }
             if let Some(v) = update.theme_color {
                 live.theme_color = v;
             }

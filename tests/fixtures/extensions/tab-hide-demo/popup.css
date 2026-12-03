@@ -1,0 +1,9 @@
+body { font: 13px system-ui, sans-serif; width: 340px; margin: 0; padding: 10px; }
+header { display: flex; gap: 6px; margin-bottom: 8px; }
+button { font: inherit; padding: 4px 8px; }
+#status { min-height: 1.2em; margin: 0 0 6px; color: #555; }
+ul { list-style: none; margin: 0; padding: 0; }
+li { display: flex; align-items: center; gap: 6px; padding: 3px 0; }
+li.hidden .title { opacity: 0.45; text-decoration: line-through; }
+.title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.badge { font-size: 11px; color: #888; }

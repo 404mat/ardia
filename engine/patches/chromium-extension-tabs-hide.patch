@@ -1,0 +1,611 @@
+Firefox's tabs.hide() for Chrome extensions: chrome.tabs.hide(tabIds) and chrome.tabs.show(tabIds), behind a new
+tabHide permission ("Hide and show tabs"), so extensions built on it (Simple Tab Groups, Panorama-style tab
+managers) can keep tabs open and loaded while they leave the browser's tab list.
+
+As in Firefox: tabs.hide resolves with the ids it hid, and leaves pinned tabs, the active tab, a tab shown on screen
+(a split pane), a tab sharing the screen, camera or microphone and a closing tab alone. tabs.show shows any hidden
+tab, whichever extension hid it. A hidden tab that becomes visible (activated by the user, by tabs.update or by a
+split) is shown again, and every tab an extension hid is shown when it unloads (disabled, removed, updated), never
+at profile shutdown. Tab.hidden reports it, tabs.query({hidden}) filters on it, and tabs.onUpdated fires with
+changeInfo.hidden. Unknown ids fail the whole call before anything changes, with the usual "No tab with id" error.
+
+ExtensionTabUtil holds the state (a WebContentsUserData naming the extension that hid the tab) and a callback list,
+RegisterTabHiddenChangedCallback, that ArdiaCore subscribes to so the sidebar leaves hidden tabs out. The state is
+not saved: after a restart every tab is shown, and the extension hides them again from its own storage, as Simple
+Tab Groups does. The permission and histogram ids are in Ardia's own range (2000, 20000-20001), past Helium's.
+
+--- a/chrome/app/generated_resources.grd
++++ b/chrome/app/generated_resources.grd
+@@ -5677,6 +5677,9 @@ are declared in tools/grit/grit_args.gni.
+         <message name="IDS_EXTENSION_PROMPT_WARNING_TAB_GROUPS" desc="Permission string for access to tab groups.">
+           View and manage your tab groups
+         </message>
++        <message name="IDS_EXTENSION_PROMPT_WARNING_TAB_HIDE" desc="Permission string for hiding and showing tabs.">
++          Hide and show tabs
++        </message>
+         <message name="IDS_EXTENSION_PROMPT_WARNING_TOPSITES" desc="Permission string for access to the list of most frequently visited websites.">
+           Read a list of your most frequently visited websites
+         </message>
+--- a/chrome/browser/extensions/api/tabs/tabs_api.cc
++++ b/chrome/browser/extensions/api/tabs/tabs_api.cc
+@@ -739,6 +739,11 @@ bool TabsQueryFunction::MatchesTab(::tabs::TabInterface* candidate_tab,
+     return false;
+   }
+ 
++  if (!MatchesBool(query_info_.hidden,
++                   ExtensionTabUtil::IsTabHidden(web_contents))) {
++    return false;
++  }
++
+   if (query_info_.group_id.has_value()) {
+     std::optional<tab_groups::TabGroupId> group = candidate_tab->GetGroup();
+     if (query_info_.group_id.value() == -1) {
+@@ -2319,6 +2324,82 @@ bool TabsUngroupFunction::UngroupTab(int tab_id, std::string* error) {
+   return true;
+ }
+ 
++namespace {
++
++std::vector<int> TabIdsOf(const tabs::Hide::Params::TabIds& tab_ids) {
++  if (tab_ids.as_integers) {
++    return *tab_ids.as_integers;
++  }
++  return {*tab_ids.as_integer};
++}
++
++std::vector<int> TabIdsOf(const tabs::Show::Params::TabIds& tab_ids) {
++  if (tab_ids.as_integers) {
++    return *tab_ids.as_integers;
++  }
++  return {*tab_ids.as_integer};
++}
++
++base::expected<std::vector<content::WebContents*>, std::string> TabsWithIds(
++    const std::vector<int>& tab_ids,
++    content::BrowserContext* context,
++    bool include_incognito) {
++  std::vector<content::WebContents*> found;
++  for (int tab_id : tab_ids) {
++    content::WebContents* contents = nullptr;
++    std::string error;
++    if (!tabs_util::GetTabById(tab_id, context, include_incognito, nullptr,
++                               &contents, nullptr, &error) ||
++        !contents) {
++      return base::unexpected(std::move(error));
++    }
++    found.push_back(contents);
++  }
++  return found;
++}
++
++}  // namespace
++
++ExtensionFunction::ResponseAction TabsHideFunction::Run() {
++  std::optional<tabs::Hide::Params> params = tabs::Hide::Params::Create(args());
++  EXTENSION_FUNCTION_VALIDATE(params);
++  EXTENSION_FUNCTION_VALIDATE(params->tab_ids.as_integers ||
++                              params->tab_ids.as_integer);
++
++  const std::vector<int> tab_ids = TabIdsOf(params->tab_ids);
++  auto found = TabsWithIds(tab_ids, browser_context(),
++                           include_incognito_information());
++  if (!found.has_value()) {
++    return RespondNow(Error(std::move(found.error())));
++  }
++
++  std::vector<int> hidden;
++  for (size_t i = 0; i < found->size(); ++i) {
++    if (ExtensionTabUtil::HideTab((*found)[i], extension_id())) {
++      hidden.push_back(tab_ids[i]);
++    }
++  }
++  return RespondNow(ArgumentList(tabs::Hide::Results::Create(hidden)));
++}
++
++ExtensionFunction::ResponseAction TabsShowFunction::Run() {
++  std::optional<tabs::Show::Params> params = tabs::Show::Params::Create(args());
++  EXTENSION_FUNCTION_VALIDATE(params);
++  EXTENSION_FUNCTION_VALIDATE(params->tab_ids.as_integers ||
++                              params->tab_ids.as_integer);
++
++  auto found = TabsWithIds(TabIdsOf(params->tab_ids), browser_context(),
++                           include_incognito_information());
++  if (!found.has_value()) {
++    return RespondNow(Error(std::move(found.error())));
++  }
++
++  for (content::WebContents* contents : *found) {
++    ExtensionTabUtil::ShowTab(contents);
++  }
++  return RespondNow(NoArguments());
++}
++
+ TabsCreateSplitFunction::~TabsCreateSplitFunction() = default;
+ 
+ ExtensionFunction::ResponseAction TabsCreateSplitFunction::Run() {
+--- a/chrome/browser/extensions/api/tabs/tabs_api.h
++++ b/chrome/browser/extensions/api/tabs/tabs_api.h
+@@ -229,6 +229,16 @@ class TabsUngroupFunction : public ExtensionFunction {
+   bool UngroupTab(int tab_id, std::string* error);
+   DECLARE_EXTENSION_FUNCTION("tabs.ungroup", TABS_UNGROUP)
+ };
++class TabsHideFunction : public ExtensionFunction {
++  ~TabsHideFunction() override = default;
++  ResponseAction Run() override;
++  DECLARE_EXTENSION_FUNCTION("tabs.hide", TABS_HIDE)
++};
++class TabsShowFunction : public ExtensionFunction {
++  ~TabsShowFunction() override = default;
++  ResponseAction Run() override;
++  DECLARE_EXTENSION_FUNCTION("tabs.show", TABS_SHOW)
++};
+ class TabsCreateSplitFunction : public ExtensionFunction {
+  private:
+   ~TabsCreateSplitFunction() override;
+--- a/chrome/browser/extensions/api/tabs/tabs_event_router.cc
++++ b/chrome/browser/extensions/api/tabs/tabs_event_router.cc
+@@ -38,6 +38,7 @@ constexpr char kAudibleKey[] = "audible";
+ constexpr char kAutoDiscardableKey[] = "autoDiscardable";
+ constexpr char kFromIndexKey[] = "fromIndex";
+ constexpr char kGroupIdKey[] = "groupId";
++constexpr char kHiddenKey[] = "hidden";
+ constexpr char kMutedInfoKey[] = "mutedInfo";
+ constexpr char kNewPositionKey[] = "newPosition";
+ constexpr char kNewWindowIdKey[] = "newWindowId";
+@@ -228,6 +229,10 @@ TabsEventRouter::TabsEventRouter(Profile* profile) : profile_(profile) {
+   // are fully instantiated before those methods are called.
+   platform_delegate_.emplace(*this, *profile);
+ 
++  tab_hidden_subscription_ = ExtensionTabUtil::RegisterTabHiddenChangedCallback(
++      base::BindRepeating(&TabsEventRouter::OnTabHiddenChanged,
++                          base::Unretained(this)));
++
+   initialized_ = true;
+ }
+ 
+@@ -700,6 +705,12 @@ void TabsEventRouter::FaviconUrlUpdated(content::WebContents* contents) {
+   DispatchTabUpdatedEvent(contents, std::move(changed_property_names));
+ }
+ 
++void TabsEventRouter::OnTabHiddenChanged(content::WebContents* contents) {
++  if (GetTabEntry(*contents)) {
++    DispatchTabUpdatedEvent(contents, {kHiddenKey});
++  }
++}
++
+ void TabsEventRouter::OnIsAutoDiscardableChanged(
+     const performance_manager::PageNode* page_node) {
+   DispatchTabUpdatedEvent(page_node->GetWebContents().get(),
+--- a/chrome/browser/extensions/api/tabs/tabs_event_router.h
++++ b/chrome/browser/extensions/api/tabs/tabs_event_router.h
+@@ -11,6 +11,7 @@
+ #include <set>
+ #include <string>
+ 
++#include "base/callback_list.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/raw_ref.h"
+ #include "base/memory/scoped_refptr.h"
+@@ -245,6 +246,10 @@ class TabsEventRouter : public favicon::FaviconDriverObserver,
+   void OnIsAutoDiscardableChanged(
+       const performance_manager::PageNode* page_node) override;
+ 
++  void OnTabHiddenChanged(content::WebContents* contents);
++
++  base::CallbackListSubscription tab_hidden_subscription_;
++
+   // Whether this event router has been fully initialized.
+   bool initialized_ = false;
+ 
+--- a/chrome/browser/extensions/extension_tab_util.cc
++++ b/chrome/browser/extensions/extension_tab_util.cc
+@@ -15,7 +15,11 @@
+ 
+ #include "base/auto_reset.h"
+ #include "base/containers/fixed_flat_set.h"
++#include "base/no_destructor.h"
++#include "base/scoped_observation.h"
++#include "base/supports_user_data.h"
+ #include "base/hash/hash.h"
++#include "base/memory/raw_ptr.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/notimplemented.h"
+ #include "base/strings/string_number_conversions.h"
+@@ -27,6 +31,8 @@
+ #include "chrome/browser/extensions/chrome_extension_function_details.h"
+ #include "chrome/browser/extensions/extension_management.h"
+ #include "chrome/browser/extensions/window_controller_list.h"
++#include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
++#include "chrome/browser/media/webrtc/media_stream_capture_indicator.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/tab_group_sync/tab_group_sync_service_factory.h"
+ #include "chrome/browser/tab_list/tab_list_interface.h"
+@@ -52,9 +58,15 @@
+ #include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/navigation_entry.h"
+ #include "content/public/browser/render_process_host.h"
++#include "content/public/browser/visibility.h"
+ #include "content/public/browser/web_contents.h"
++#include "content/public/browser/web_contents_observer.h"
++#include "content/public/browser/web_contents_user_data.h"
+ #include "extensions/browser/extension_function.h"
++#include "extensions/browser/extension_registry.h"
++#include "extensions/browser/extension_registry_observer.h"
+ #include "extensions/browser/extension_util.h"
++#include "extensions/browser/unloaded_extension_reason.h"
+ #include "extensions/buildflags/buildflags.h"
+ #include "extensions/common/constants.h"
+ #include "extensions/common/error_utils.h"
+@@ -297,6 +309,83 @@ bool HiddenFromExtensions(WindowController* window) {
+          g_ardia_hidden_from_extensions(window->GetBrowserWindowInterface());
+ }
+ 
++base::RepeatingCallbackList<void(content::WebContents*)>&
++TabHiddenChangedCallbacks() {
++  static base::NoDestructor<
++      base::RepeatingCallbackList<void(content::WebContents*)>>
++      callbacks;
++  return *callbacks;
++}
++
++class TabHiddenState : public content::WebContentsObserver,
++                       public content::WebContentsUserData<TabHiddenState> {
++ public:
++  TabHiddenState(const TabHiddenState&) = delete;
++  TabHiddenState& operator=(const TabHiddenState&) = delete;
++  ~TabHiddenState() override = default;
++
++  const ExtensionId& hidden_by() const { return hidden_by_; }
++
++  void OnVisibilityChanged(content::Visibility visibility) override {
++    if (visibility == content::Visibility::VISIBLE) {
++      ExtensionTabUtil::ShowTab(web_contents());
++    }
++  }
++
++ private:
++  friend class content::WebContentsUserData<TabHiddenState>;
++
++  TabHiddenState(content::WebContents* contents, const ExtensionId& hidden_by)
++      : content::WebContentsObserver(contents),
++        content::WebContentsUserData<TabHiddenState>(*contents),
++        hidden_by_(hidden_by) {}
++
++  const ExtensionId hidden_by_;
++
++  WEB_CONTENTS_USER_DATA_KEY_DECL();
++};
++
++WEB_CONTENTS_USER_DATA_KEY_IMPL(TabHiddenState);
++
++class HiddenTabsRestorer : public base::SupportsUserData::Data,
++                           public ExtensionRegistryObserver {
++ public:
++  static void EnsureFor(content::BrowserContext* context) {
++    Profile* profile =
++        Profile::FromBrowserContext(context)->GetOriginalProfile();
++    if (!profile->GetUserData(&kUserDataKey)) {
++      profile->SetUserData(&kUserDataKey,
++                           std::make_unique<HiddenTabsRestorer>(profile));
++    }
++  }
++
++  explicit HiddenTabsRestorer(Profile* profile) : profile_(profile) {
++    observation_.Observe(ExtensionRegistry::Get(profile));
++  }
++  HiddenTabsRestorer(const HiddenTabsRestorer&) = delete;
++  HiddenTabsRestorer& operator=(const HiddenTabsRestorer&) = delete;
++  ~HiddenTabsRestorer() override = default;
++
++  void OnExtensionUnloaded(content::BrowserContext* browser_context,
++                           const Extension* extension,
++                           UnloadedExtensionReason reason) override {
++    if (reason != UnloadedExtensionReason::PROFILE_SHUTDOWN) {
++      ExtensionTabUtil::ShowTabsHiddenBy(profile_, extension->id());
++    }
++  }
++
++  void OnShutdown(ExtensionRegistry* registry) override {
++    observation_.Reset();
++  }
++
++ private:
++  static constexpr int kUserDataKey = 0;
++
++  raw_ptr<Profile> profile_;
++  base::ScopedObservation<ExtensionRegistry, ExtensionRegistryObserver>
++      observation_{this};
++};
++
+ }  // namespace
+ 
+ WindowController* ExtensionTabUtil::GetControllerFromWindowID(
+@@ -385,6 +474,7 @@ api::tabs::Tab ExtensionTabUtil::CreateTabObject(
+   tab_object.selected = is_active;
+   tab_object.highlighted = tab_interface && tab_interface->IsSelected();
+   tab_object.pinned = tab_interface && tab_interface->IsPinned();
++  tab_object.hidden = IsTabHidden(contents);
+ 
+   tab_object.group_id = -1;
+   if (tab_interface) {
+@@ -1338,4 +1428,70 @@ base::AutoReset<bool> ExtensionTabUtil::DisableTabListEditingForTesting() {
+   return base::AutoReset<bool>(&g_disable_tab_list_editing_for_testing, true);
+ }
+ 
++bool ExtensionTabUtil::IsTabHidden(content::WebContents* contents) {
++  return contents && TabHiddenState::FromWebContents(contents);
++}
++
++bool ExtensionTabUtil::CanHideTab(content::WebContents* contents) {
++  if (!contents || contents->IsBeingDestroyed() || IsTabHidden(contents) ||
++      contents->GetVisibility() == content::Visibility::VISIBLE) {
++    return false;
++  }
++  tabs::TabInterface* tab = tabs::TabInterface::MaybeGetFromContents(contents);
++  if (!tab || tab->IsActivated() || tab->IsPinned()) {
++    return false;
++  }
++  scoped_refptr<MediaStreamCaptureIndicator> capture =
++      MediaCaptureDevicesDispatcher::GetInstance()
++          ->GetMediaStreamCaptureIndicator();
++  return !capture->IsCapturingUserMedia(contents) &&
++         !capture->IsCapturingTab(contents) &&
++         !capture->IsCapturingWindow(contents) &&
++         !capture->IsCapturingDisplay(contents) &&
++         !capture->IsBeingMirrored(contents);
++}
++
++bool ExtensionTabUtil::HideTab(content::WebContents* contents,
++                               const ExtensionId& extension_id) {
++  if (!CanHideTab(contents)) {
++    return false;
++  }
++  HiddenTabsRestorer::EnsureFor(contents->GetBrowserContext());
++  TabHiddenState::CreateForWebContents(contents, extension_id);
++  TabHiddenChangedCallbacks().Notify(contents);
++  return true;
++}
++
++bool ExtensionTabUtil::ShowTab(content::WebContents* contents) {
++  if (!IsTabHidden(contents)) {
++    return false;
++  }
++  contents->RemoveUserData(TabHiddenState::UserDataKey());
++  TabHiddenChangedCallbacks().Notify(contents);
++  return true;
++}
++
++void ExtensionTabUtil::ShowTabsHiddenBy(content::BrowserContext* context,
++                                        const ExtensionId& extension_id) {
++  Profile* profile = Profile::FromBrowserContext(context);
++  std::vector<content::WebContents*> hidden;
++  for (content::WebContents* contents : AllTabContentses()) {
++    const TabHiddenState* state = TabHiddenState::FromWebContents(contents);
++    if (state && state->hidden_by() == extension_id &&
++        profile->IsSameOrParent(
++            Profile::FromBrowserContext(contents->GetBrowserContext()))) {
++      hidden.push_back(contents);
++    }
++  }
++  for (content::WebContents* contents : hidden) {
++    ShowTab(contents);
++  }
++}
++
++base::CallbackListSubscription
++ExtensionTabUtil::RegisterTabHiddenChangedCallback(
++    base::RepeatingCallback<void(content::WebContents*)> callback) {
++  return TabHiddenChangedCallbacks().Add(std::move(callback));
++}
++
+ }  // namespace extensions
+--- a/chrome/browser/extensions/extension_tab_util.h
++++ b/chrome/browser/extensions/extension_tab_util.h
+@@ -10,6 +10,7 @@
+ #include <vector>
+ 
+ #include "base/auto_reset.h"
++#include "base/callback_list.h"
+ #include "base/functional/callback.h"
+ #include "base/types/expected.h"
+ #include "base/values.h"
+@@ -20,6 +21,7 @@
+ #include "components/tab_groups/tab_group_color.h"  // nogncheck
+ #include "components/tab_groups/tab_group_id.h"     // nogncheck
+ #include "extensions/buildflags/buildflags.h"
++#include "extensions/common/extension_id.h"
+ #include "extensions/common/mojom/context_type.mojom-forward.h"
+ #include "ui/base/window_open_disposition.h"
+ 
+@@ -330,6 +332,16 @@ class ExtensionTabUtil {
+   // Disables editing of the tab list for testing purposes. This will be reset
+   // when the returned AutoReset<> goes out of scope.
+   static base::AutoReset<bool> DisableTabListEditingForTesting();
++
++  static bool IsTabHidden(content::WebContents* contents);
++  static bool CanHideTab(content::WebContents* contents);
++  static bool HideTab(content::WebContents* contents,
++                      const ExtensionId& extension_id);
++  static bool ShowTab(content::WebContents* contents);
++  static void ShowTabsHiddenBy(content::BrowserContext* context,
++                               const ExtensionId& extension_id);
++  static base::CallbackListSubscription RegisterTabHiddenChangedCallback(
++      base::RepeatingCallback<void(content::WebContents*)> callback);
+ };
+ 
+ }  // namespace extensions
+--- a/chrome/common/extensions/api/_api_features.json
++++ b/chrome/common/extensions/api/_api_features.json
+@@ -842,6 +842,14 @@
+     ],
+     "platforms": ["chromeos"]
+   }],
++  "tabs.hide": {
++    "dependencies": ["permission:tabHide"],
++    "contexts": ["privileged_extension"]
++  },
++  "tabs.show": {
++    "dependencies": ["permission:tabHide"],
++    "contexts": ["privileged_extension"]
++  },
+   "tabs.createSplit": {
+     "feature_flag": "ApiTabsSplitView"
+   },
+--- a/chrome/common/extensions/api/_permission_features.json
++++ b/chrome/common/extensions/api/_permission_features.json
+@@ -941,6 +941,10 @@
+     "extension_types": ["extension"],
+     "min_manifest_version": 3
+   },
++  "tabHide": {
++    "channel": "stable",
++    "extension_types": ["extension"]
++  },
+   "tabs": [
+     {
+       "channel": "stable",
+--- a/chrome/common/extensions/api/tabs.json
++++ b/chrome/common/extensions/api/tabs.json
+@@ -65,6 +65,7 @@
+           "highlighted": {"type": "boolean", "description": "Whether the tab is highlighted."},
+           "active": {"type": "boolean", "description": "Whether the tab is active in its window. Does not necessarily mean the window is focused."},
+           "pinned": {"type": "boolean", "description": "Whether the tab is pinned."},
++          "hidden": {"type": "boolean", "description": "Whether the tab is hidden by an extension with $(ref:tabs.hide). A hidden tab stays open and loaded but is left out of the browser's tab list until it is shown again."},
+           "audible": {"type": "boolean", "optional": true, "description": "Whether the tab has produced sound over the past couple of seconds (but it might not be heard if also muted). Equivalent to whether the 'speaker audio' indicator is showing."},
+           "frozen": {"type": "boolean", "description": "Whether the tab is frozen. A frozen tab cannot execute tasks, including event handlers or timers. It is visible in the tab strip and its content is loaded in memory.  It is unfrozen on activation."},
+           "discarded": {"type": "boolean", "description": "Whether the tab is discarded. A discarded tab is one whose content has been unloaded from memory, but is still visible in the tab strip. Its content is reloaded the next time it is activated."},
+@@ -519,6 +520,11 @@
+                 "optional": true,
+                 "description": "Whether the tabs are discarded. A discarded tab is one whose content has been unloaded from memory, but is still visible in the tab strip. Its content is reloaded the next time it is activated."
+               },
++              "hidden": {
++                "type": "boolean",
++                "optional": true,
++                "description": "Whether the tabs are hidden by $(ref:tabs.hide)."
++              },
+               "autoDiscardable": {
+                 "type": "boolean",
+                 "optional": true,
+@@ -858,6 +864,49 @@
+         ],
+         "returns_async": {"name": "callback", "optional": true, "parameters": []}
+       },
++      {
++        "name": "hide",
++        "type": "function",
++        "description": "Hides one or more tabs. A hidden tab stays open, loaded and in its window, and is left out of the browser's tab list. Pinned tabs, active tabs, tabs shown on screen, tabs sharing the screen, camera or microphone, and tabs that are closing are not hidden. Showing or activating a hidden tab shows it again, and the tabs an extension hid are shown when it is disabled or removed.",
++        "parameters": [
++          {
++            "name": "tabIds",
++            "description": "The tab ID or list of tab IDs to hide.",
++            "choices": [
++              {"type": "integer", "minimum": 0},
++              {"type": "array", "items": {"type": "integer", "minimum": 0}}
++            ]
++          }
++        ],
++        "returns_async": {
++          "name": "callback",
++          "optional": true,
++          "parameters": [
++            {
++              "name": "hiddenTabIds",
++              "type": "array",
++              "items": {"type": "integer", "minimum": 0},
++              "description": "The IDs of the tabs this call hid."
++            }
++          ]
++        }
++      },
++      {
++        "name": "show",
++        "type": "function",
++        "description": "Shows one or more tabs hidden by $(ref:tabs.hide).",
++        "parameters": [
++          {
++            "name": "tabIds",
++            "description": "The tab ID or list of tab IDs to show.",
++            "choices": [
++              {"type": "integer", "minimum": 0},
++              {"type": "array", "items": {"type": "integer", "minimum": 0}}
++            ]
++          }
++        ],
++        "returns_async": {"name": "callback", "optional": true, "parameters": []}
++      },
+       {
+         "name": "unsplit",
+         "type": "function",
+@@ -1235,6 +1284,11 @@
+                 "optional": true,
+                 "description": "The tab's new discarded state."
+               },
++              "hidden": {
++                "type": "boolean",
++                "optional": true,
++                "description": "The tab's new hidden state."
++              },
+               "autoDiscardable": {
+                 "type": "boolean",
+                 "optional": true,
+--- a/chrome/common/extensions/permissions/chrome_api_permissions.cc
++++ b/chrome/common/extensions/permissions/chrome_api_permissions.cc
+@@ -123,6 +123,8 @@ constexpr APIPermissionInfo::InitInfo permissions_to_register[] = {
+      APIPermissionInfo::kFlagRequiresManagementUIWarning},
+     {APIPermissionID::kTabGroups, "tabGroups",
+      APIPermissionInfo::kFlagRequiresManagementUIWarning},
++    {APIPermissionID::kTabHide, "tabHide",
++     APIPermissionInfo::kFlagRequiresManagementUIWarning},
+     {APIPermissionID::kTopSites, "topSites",
+      APIPermissionInfo::kFlagRequiresManagementUIWarning},
+     {APIPermissionID::kTransientBackground, "transientBackground",
+--- a/chrome/common/extensions/permissions/chrome_permission_message_rules.cc
++++ b/chrome/common/extensions/permissions/chrome_permission_message_rules.cc
+@@ -711,6 +711,9 @@ ChromePermissionMessageRule::GetAllRules() {
+       {IDS_EXTENSION_PROMPT_WARNING_TAB_GROUPS,
+        {APIPermissionID::kTabGroups},
+        {}},
++      {IDS_EXTENSION_PROMPT_WARNING_TAB_HIDE,
++       {APIPermissionID::kTabHide},
++       {}},
+       {IDS_EXTENSION_PROMPT_WARNING_TTS_ENGINE,
+        {APIPermissionID::kTtsEngine},
+        {}},
+--- a/extensions/browser/extension_function_histogram_value.h
++++ b/extensions/browser/extension_function_histogram_value.h
+@@ -61,6 +61,8 @@ enum HistogramValue {
+   SYNCVAULTPROVIDER_RESPOND = 10000,
+   SYNCVAULTPROVIDER_NOTIFYVAULTCHANGED = 10001,
+   SYNCVAULTPROVIDER_NOTIFYPROVIDERSTATECHANGED = 10002,
++  TABS_HIDE = 20000,
++  TABS_SHOW = 20001,
+ 
+   UNKNOWN = 0,
+   WEBNAVIGATION_GETALLFRAMES = 1,
+--- a/extensions/common/mojom/api_permission_id.mojom
++++ b/extensions/common/mojom/api_permission_id.mojom
+@@ -306,4 +306,5 @@ enum APIPermissionID {
+   // tools/metrics/histograms/metadata/extensions/enums.xml (by running
+   // update_extension_permission.py).
+   kSyncVaultProvider = 1000,
++  kTabHide = 2000,
+ };
+--- a/tools/metrics/histograms/metadata/extensions/enums.xml
++++ b/tools/metrics/histograms/metadata/extensions/enums.xml
+@@ -2953,6 +2953,8 @@ Called by update_extension_histograms.py.-->
+   <int value="1991" label="AUTOFILLPRIVATE_PRELOADDETAILSFORUPSERTPASS"/>
+   <int value="1992" label="EXPERIMENTALAIDATA_GETAPCSNAPSHOT"/>
+   <int value="1993" label="EXPERIMENTALAIDATA_GETTEXTSURROUNDINGSELECTION"/>
++  <int value="20000" label="TABS_HIDE"/>
++  <int value="20001" label="TABS_SHOW"/>
+ </enum>
+ 
+ <!-- LINT.ThenChange(//extensions/browser/extension_function_histogram_value.h:HistogramValue) -->
+@@ -3355,6 +3357,7 @@ Called by update_extension_permission.py.-->
+   <int value="274" label="kEnterpriseWebrtc"/>
+   <int value="275" label="kMimeTypesHandlerPdf"/>
+   <int value="1000" label="kSyncVaultProvider"/>
++  <int value="2000" label="kTabHide"/>
+ </enum>
+ 
+ <enum name="ExtensionPinReason">

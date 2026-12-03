@@ -162,6 +162,7 @@
 #include "chrome/browser/devtools/devtools_contents_resizing_strategy.h"
 #include "chrome/browser/devtools/devtools_window.h"
 #include "chrome/browser/download/download_core_service.h"
+#include "chrome/browser/extensions/extension_tab_util.h"
 #include "chrome/browser/lifetime/application_lifetime.h"
 #include "chrome/browser/lifetime/application_lifetime_desktop.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
@@ -1286,6 +1287,7 @@ class TabBinding : public content::WebContentsObserver {
   bool frozen = false;
   bool discard_reported = false;
   bool wake_ready_pending = false;
+  base::CallbackListSubscription hidden_subscription;
   std::unique_ptr<ardiacore::LinuxPageCommands> page_commands;
   std::optional<ardiacore::LinuxPageRequest> page_command_request;
   std::unique_ptr<DevToolsFrontendWatch> devtools_watch;
@@ -8266,6 +8268,12 @@ TabBinding::TabBinding(ShellHostView* owner, content::WebContents* contents,
       key_(std::move(key)) {
   StartMedia();
   ardiacore::TrackLinuxAutofillFocus(contents_);
+  hidden_subscription = extensions::ExtensionTabUtil::RegisterTabHiddenChangedCallback(
+      base::BindRepeating([](base::WeakPtr<TabBinding> binding, content::WebContents* contents) {
+        if (!binding || contents != binding->contents()) return;
+        binding->ReportPresentation("hiddenByExtension", base::DictValue().Set(
+            "hidden", extensions::ExtensionTabUtil::IsTabHidden(contents)));
+      }, GetWeakPtr()));
 }
 
 TabBinding::~TabBinding() {
@@ -8496,6 +8504,9 @@ std::vector<std::pair<std::string, base::Value>> TabBinding::SnapshotExtras() {
   if (contents_ && contents_->WasDiscarded()) {
     discard_reported = true;
     events.emplace_back("discarded", base::Value(base::DictValue().Set("url", DiscardedUrl(contents_))));
+  }
+  if (extensions::ExtensionTabUtil::IsTabHidden(contents_)) {
+    events.emplace_back("hiddenByExtension", base::Value(base::DictValue().Set("hidden", true)));
   }
   for (auto& prompt : ardiacore::LinuxPagePromptSnapshot(contents_)) events.push_back(std::move(prompt));
   return events;

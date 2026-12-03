@@ -9,6 +9,7 @@
 #include "base/strings/sys_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
+#include "chrome/browser/extensions/extension_tab_util.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/recently_audible_helper.h"
@@ -425,6 +426,22 @@ void TabBridge::EnsureAudibleObserved() {
 
 void TabBridge::OnRecentlyAudibleChanged(bool was_recently_audible) {
   [tab_ notify:@selector(tabDidChangeAudio:)];
+}
+
+void TabBridge::EnsureHiddenObserved() {
+  if (hidden_subscription_) {
+    return;
+  }
+  hidden_subscription_ =
+      extensions::ExtensionTabUtil::RegisterTabHiddenChangedCallback(
+          base::BindRepeating(&TabBridge::OnHiddenByExtensionChanged,
+                              base::Unretained(this)));
+}
+
+void TabBridge::OnHiddenByExtensionChanged(content::WebContents* contents) {
+  if (contents == web_contents()) {
+    [tab_ notify:@selector(tabDidChangeHiddenByExtension:)];
+  }
 }
 
 void TabBridge::OnAudioStateChanged(bool audible) {

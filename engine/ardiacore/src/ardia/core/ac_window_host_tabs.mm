@@ -49,6 +49,7 @@ void WindowHost::OnTabStripModelChanged(
       bridge->EnsurePopupsObserved();
       bridge->EnsureZoomObserved();
       bridge->EnsureAudibleObserved();
+      bridge->EnsureHiddenObserved();
       std::optional<WindowOpenDisposition> disposition =
           bridge->TakeOpenDisposition();
       content::WebContents* source = bridge->open_source();
