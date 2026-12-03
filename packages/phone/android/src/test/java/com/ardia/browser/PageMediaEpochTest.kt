@@ -181,6 +181,31 @@ class PageMediaEpochTest {
     }
 
     @Test
+    fun aNewDocumentStopsThePagesSoundBeforeItSaysNothingPlaysWhicheverSignalStartedIt() {
+        for (helloFirst in listOf(false, true)) {
+            val steps = ArrayList<String>()
+            val page = PageMediaPublisher<String>(
+                pageId = "page",
+                isPrivate = false,
+                clock = { 5_000L },
+                wallClock = { 5_000.0 },
+                timers = { _, _ -> },
+                post = { _, _ -> true },
+                heardBy = { _, _ -> },
+                emit = { if (it["name"] == PageMediaPublisher.EVENT) steps += "media ${it["state"]}" },
+                documentStarting = { steps += "sound reset" },
+            )
+            page.documentChanged()
+            page.hears(PageMediaScript.PREFIX + """{"type":"hello","token":"oldframe"}""", "top", page.currentGeneration, isMainFrame = true)
+            page.hears(PageMediaScript.PREFIX + """{"type":"media","token":"oldframe","state":"playing","plays":1,"duration":900,"position":5}""", "top", page.currentGeneration)
+            steps.clear()
+            if (helloFirst) page.hears(PageMediaScript.PREFIX + """{"type":"hello","token":"newframe"}""", "top", page.currentGeneration, isMainFrame = true)
+            page.documentChanged()
+            assertEquals(listOf("sound reset", "media none"), steps)
+        }
+    }
+
+    @Test
     fun onlyTheMainFramesHelloStartsADocumentAndTearingDownAlwaysDoes() {
         val bench = Bench()
         val first = bench.navigate(token = "topframe")

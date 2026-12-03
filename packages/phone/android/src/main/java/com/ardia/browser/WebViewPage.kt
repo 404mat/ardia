@@ -99,7 +99,7 @@ internal class WebViewPage(
     private var isNavigatingHistory = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private val blobs = PageBlobs({ mainHandler.post(it) })
-    internal val media = PageMedia(id, isPrivate, mainHandler, engine::mediaHeard, engine::mediaEvent, engine::mediaKeepsPlaying)
+    internal val media = PageMedia(id, isPrivate, mainHandler, engine::mediaHeard, engine::mediaEvent, engine::mediaKeepsPlaying) { sound.reset() }
     private val sound = PageSound<JavaScriptReplyProxy>({ frame, text -> frame.postMessage(text) }, SystemClock::elapsedRealtime) { engine.soundChanged() }
 
     internal val isSounding: Boolean get() = sound.isSounding
@@ -745,7 +745,6 @@ internal class WebViewPage(
     internal fun pageStarted(web: WebView, url: String) {
         if (web !== webView) return
         media.documentChanged()
-        sound.reset()
         viewMoved()
         filterPageUrl = url
         reportsContent = false

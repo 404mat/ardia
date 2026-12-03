@@ -11,6 +11,7 @@ internal class PageMedia(
     heardBy: (pageId: String, heard: PageMediaIntake.Heard<*>) -> Unit,
     emit: (Map<String, Any?>) -> Unit,
     keepsPlaying: () -> Boolean,
+    documentStarting: () -> Unit,
 ) : PageMediaAwayTarget {
     private val runs: Map<PageMediaPublisher.Timer, Runnable> = PageMediaPublisher.Timer.values().associateWith { timer -> Runnable { publisher.fire(timer) } }
 
@@ -28,6 +29,7 @@ internal class PageMedia(
         heardBy = heardBy,
         emit = emit,
         keepsPlaying = keepsPlaying,
+        documentStarting = documentStarting,
     )
 
     val generation: Int get() = publisher.currentGeneration

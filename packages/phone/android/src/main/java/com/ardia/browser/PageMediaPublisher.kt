@@ -10,6 +10,7 @@ class PageMediaPublisher<R : Any>(
     private val heardBy: (pageId: String, heard: PageMediaIntake.Heard<*>) -> Unit,
     private val emit: (Map<String, Any?>) -> Unit,
     private val keepsPlaying: () -> Boolean = { false },
+    private val documentStarting: () -> Unit = { },
 ) {
     enum class Timer { Settle, AskAgain, Event, Departure }
 
@@ -116,6 +117,7 @@ class PageMediaPublisher<R : Any>(
     private fun newDocument() {
         epoch = if (epoch >= Int.MAX_VALUE - 1) FIRST_EPOCH else epoch + 1
         intake.epoch = epoch
+        documentStarting()
         away.forget()
         events.clear()
         for (timer in Timer.values()) timers(timer, null)
