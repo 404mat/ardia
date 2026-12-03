@@ -9,6 +9,7 @@ struct PhoneLoginSession: Equatable, Sendable {
   let revision: Int
   let driver: ObjectIdentifier
   let connection: LoginsConnection
+  let content: String
 }
 
 @MainActor
@@ -188,9 +189,9 @@ final class PhoneLogins {
 
   func session() -> PhoneLoginSession? {
     guard enabled, UIApplication.shared.isProtectedDataAvailable, let driver, driver.isActive,
-          driver.service.isEnabled, driver.service.loginsConnection.id != nil
+          driver.service.isEnabled, driver.service.loginsConnection.id != nil, let content = driver.service.loginsContent
     else { return nil }
-    return PhoneLoginSession(revision: revision, driver: ObjectIdentifier(driver), connection: driver.service.loginsConnection)
+    return PhoneLoginSession(revision: revision, driver: ObjectIdentifier(driver), connection: driver.service.loginsConnection, content: content)
   }
 
   func isCurrent(_ asked: PhoneLoginSession) -> Bool {
@@ -200,7 +201,7 @@ final class PhoneLogins {
   func rows(for asked: PhoneLoginSession, origin: String) async -> [PickerRow] {
     guard isCurrent(asked), let store, let files else { return [] }
     let found = await Task.detached(priority: .userInitiated) { () -> [PickerRow] in
-      guard let shelf = LoginsFill.shelf(store: store, files: files), shelf.state.connection == asked.connection.id else { return [] }
+      guard let shelf = LoginsFill.shelf(store: store, files: files), shelf.state.connection == asked.connection.id, shelf.state.content == asked.content else { return [] }
       return LoginPicker.rows(shelf: shelf, requestOrigin: origin)
     }.value
     return isCurrent(asked) ? found : []
@@ -209,7 +210,7 @@ final class PhoneLogins {
   func dispatch(_ pick: LoginPick, session asked: PhoneLoginSession, origin: String, context: LAContext, deliver: (String, String) -> Bool) -> FillOutcome {
     guard isCurrent(asked), let store, let files, let lock else { return .refused(.off) }
     context.interactionNotAllowed = true
-    return LoginsFill.complete(pick, requestOrigin: origin, context: context, store: store, files: files, lock: lock, lockWait: 0) { user, password in
+    return LoginsFill.complete(pick, requestOrigin: origin, context: context, store: store, files: files, lock: lock, lockWait: 0, expectedContent: asked.content) { user, password in
       guard self.isCurrent(asked) else { return false }
       return deliver(user, password)
     }

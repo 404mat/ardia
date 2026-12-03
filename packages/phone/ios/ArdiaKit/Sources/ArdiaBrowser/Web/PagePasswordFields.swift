@@ -78,8 +78,13 @@ public enum PagePasswordFields {
       if (action === null) return null;
       const overrides = document.querySelectorAll("button[formaction], input[formaction]");
       if (overrides.length > 2000) return null;
-      for (const button of overrides) if (button.form === form && allowed(button.getAttribute("formaction")) === null) return null;
-      return action;
+      const actions = [action];
+      for (const button of overrides) if (button.form === form) {
+        const target = allowed(button.getAttribute("formaction"));
+        if (target === null) return null;
+        actions.push(target);
+      }
+      return JSON.stringify(actions);
     };
     const focusMatches = node => document.activeElement === node || focused === node && (document.activeElement === document.body || document.activeElement === document.documentElement);
     const pair = node => {
@@ -120,6 +125,11 @@ public enum PagePasswordFields {
       if (!focusMatches(saved.selected) || !usernameInput(saved.username) || !passwordInput(saved.password) || saved.username.form !== saved.form || saved.password.form !== saved.form || destination(saved.form, origin) !== saved.action) return false;
       const fields = pair(saved.selected);
       if (!fields || fields.username !== saved.username || fields.password !== saved.password || fields.form !== saved.form || value.get.call(saved.username) !== saved.usernameValue || value.get.call(saved.password) !== saved.passwordValue) return false;
+      for (const [input, text] of [[saved.username, username], [saved.password, password]]) {
+        const probe = input.cloneNode(false);
+        value.set.call(probe, text);
+        if (value.get.call(probe) !== text) return false;
+      }
       value.set.call(saved.username, username);
       value.set.call(saved.password, password);
       for (const input of [saved.username, saved.password]) {

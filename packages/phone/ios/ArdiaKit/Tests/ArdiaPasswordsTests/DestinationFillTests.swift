@@ -11,6 +11,10 @@ import Testing
     func origin(_ page: String) -> String? { RequestedOrigin.of([RequestIdentifier(identifier: page, isURL: true)]) }
     let requested = try #require(origin("https://shop.example:8443/login"))
     #expect(await kit.fill(pick, request: requested).0 == .filled)
+    #expect(LoginsFill.complete(pick, requestOrigin: requested, context: NSObject(), store: kit.store, files: kit.files, lock: kit.lock, expectedContent: "different-folder") { _, _ in
+      Issue.record("A shelf from another sync view reached the page")
+      return true
+    } == .refused(.stale))
     for page in ["https://shop.example/login", "https://shop.example:9443/login", "https://login.shop.example:8443/", "https://example:8443/", "https://other.example:8443/", "https://shop.example.:8443/", "https://shop.example:9223372036854775808/", "https://shop.example:/", "http://shop.example:8443/"] {
       #expect(await kit.fill(pick, request: origin(page) ?? "none").0 == .refused(.origin), "\(page)")
     }

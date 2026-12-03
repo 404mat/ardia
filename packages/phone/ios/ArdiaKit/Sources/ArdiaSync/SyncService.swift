@@ -113,12 +113,17 @@ public final class SyncService {
   var deviceIdNow: String? { meta.deviceId }
   public private(set) var loginsRevokeFailed = false
   public private(set) var loginsConnection = LoginsConnection(id: nil, serial: 0)
+  private var snapshotContent: String?
   private var snapshotConnection: String?
   public var isStarted: Bool { started }
 
   public var loginsViewIsCurrent: Bool {
-    guard engine != nil, hasReadCache, let id = loginsConnection.id else { return false }
+    guard !awaitsFolderRead, engine != nil, hasReadCache, let id = loginsConnection.id else { return false }
     return snapshotConnection == id
+  }
+
+  public var loginsContent: String? {
+    loginsViewIsCurrent ? snapshotContent : nil
   }
 
   public var loginsView: LoginsView {
@@ -184,7 +189,10 @@ public final class SyncService {
   }
 
   private func takeSnapshot(_ fresh: SyncSnapshot?, from engine: SyncEngine, readFromFolder: Bool) {
-    if let fresh, !Self.same(fresh, snapshot) { snapshot = fresh }
+    if let fresh {
+      if !Self.same(fresh, snapshot) { snapshot = fresh }
+      if case .current(let offered) = Self.loginsView(in: snapshot) { snapshotContent = offered.content } else { snapshotContent = nil }
+    }
     if readFromFolder, fresh != nil, meta.loginsAwaitFolderRead == true {
       meta.loginsAwaitFolderRead = nil
       saveMeta()
@@ -196,6 +204,7 @@ public final class SyncService {
   private func clearSnapshot() {
     snapshot = .empty
     snapshotConnection = nil
+    snapshotContent = nil
   }
 
   public func isPinned(_ url: URL, profileSyncId: String? = nil) -> Bool {
@@ -933,6 +942,15 @@ public final class SyncService {
         cycleStarted?()
         let outcome = try await engine.cycle(local)
         await cycleReturned?()
+        guard self.engine === engine, folderGeneration == loginsConnection.serial else {
+          if self.engine === engine {
+            snapshotConnection = nil
+            await engine.forgetView()
+            if self.engine === engine { again = true }
+          }
+          slow.cancel()
+          continue
+        }
         if local.visits != nil, outcome.status == .ok {
           if generation == visitGeneration { visitsDue = false }
           if !(outcome.snapshot ?? snapshot).profiles.isEmpty {
@@ -950,15 +968,18 @@ public final class SyncService {
       } catch SyncError.stateUnreadable {
         localDirty = localDirty || dirty
         await cycleReturned?()
+        guard self.engine === engine, folderGeneration == loginsConnection.serial else { slow.cancel(); continue }
         recoveryOwed = .startOver(engine)
         slow.cancel()
         break
       } catch SyncError.stateUnavailable {
+        guard self.engine === engine, folderGeneration == loginsConnection.serial else { slow.cancel(); continue }
         localDirty = localDirty || dirty
         set(\.phase, .stalled(Self.unavailableMessage))
       } catch is CancellationError {
         localDirty = localDirty || dirty
       } catch {
+        guard self.engine === engine, folderGeneration == loginsConnection.serial else { slow.cancel(); continue }
         localDirty = localDirty || dirty
         set(\.phase, .stalled(Self.stalledMessage))
       }
@@ -968,7 +989,7 @@ public final class SyncService {
   }
 
   private func apply(_ outcome: CycleOutcome, engine: SyncEngine, folderGeneration: Int) async {
-    guard self.engine === engine else { return }
+    guard self.engine === engine, folderGeneration == loginsConnection.serial else { return }
     if outcome.chainSeen, !meta.chainSeen {
       meta.chainSeen = true
       saveMeta()
@@ -992,15 +1013,7 @@ public final class SyncService {
       recoveryOwed = .reset(engine, serial: folderGeneration)
     case .ok:
       missingSince = nil
-      if folderGeneration == loginsConnection.serial {
-        takeSnapshot(outcome.snapshot, from: engine, readFromFolder: true)
-      } else {
-        if outcome.snapshot != nil {
-          snapshotConnection = nil
-          await engine.forgetView()
-        }
-        again = true
-      }
+      takeSnapshot(outcome.snapshot, from: engine, readFromFolder: true)
       spacesKnownGeneration = engineGeneration
       set(\.pendingDownloads, outcome.pending)
       set(\.phase, .updated)
@@ -1013,10 +1026,12 @@ public final class SyncService {
           }
           try? await engine.acknowledgeRemovals(outcome.historyRemoved)
         } catch {
+          guard self.engine === engine, folderGeneration == loginsConnection.serial else { return }
           set(\.phase, .stalled(Self.localWriteMessage))
         }
       }
-      if !outcome.received.isEmpty, let source, self.engine === engine {
+      guard self.engine === engine, folderGeneration == loginsConnection.serial else { return }
+      if !outcome.received.isEmpty, let source {
         if source.receive(outcome.received) {
           try? await engine.acknowledge(outcome.received)
         } else {
