@@ -315,6 +315,12 @@ pub fn on_bundle() -> Option<&'static str> {
     platform::on_bundle(shown())
 }
 
+pub fn reclaim_dock_tile() {
+    if platform::clear_dock_tile_view() {
+        ardia_telemetry::counts::count("dock_tile_reclaims");
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod platform {
     use std::path::PathBuf;
@@ -415,6 +421,26 @@ mod platform {
         }
         let name = NSString::from_str("AppIcon");
         unsafe { msg_send![&*bundle, imageForResource: &*name] }
+    }
+
+    pub fn clear_dock_tile_view() -> bool {
+        if objc2::MainThreadMarker::new().is_none() {
+            return false;
+        }
+        let Some(app) = app() else {
+            return false;
+        };
+        let tile: Option<Retained<AnyObject>> = unsafe { msg_send![&*app, dockTile] };
+        let Some(tile) = tile else {
+            return false;
+        };
+        let view: Option<Retained<AnyObject>> = unsafe { msg_send![&*tile, contentView] };
+        if view.is_none() {
+            return false;
+        }
+        let _: () = unsafe { msg_send![&*tile, setContentView: std::ptr::null::<AnyObject>()] };
+        let _: () = unsafe { msg_send![&*tile, display] };
+        true
     }
 
     fn set_app_icon(image: Option<&AnyObject>) {
@@ -820,6 +846,10 @@ mod platform {
 
     pub fn on_bundle(_shown: &str) -> Option<&'static str> {
         None
+    }
+
+    pub fn clear_dock_tile_view() -> bool {
+        false
     }
 
     pub fn bundle_icon_png() -> Option<Vec<u8>> {

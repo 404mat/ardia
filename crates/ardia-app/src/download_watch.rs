@@ -121,6 +121,7 @@ async fn keep_downloads_in(
 
 impl AppCoordinator {
     pub(crate) fn engine_download_changed(&self, profile: Option<String>, item: DownloadItem) {
+        crate::app_icon_choice::reclaim_dock_tile();
         self.engine_download_seen(profile, item, false);
     }
 
