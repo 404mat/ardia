@@ -53,13 +53,19 @@ impl AppCoordinator {
         let Some(listed) = state.tab(tab.as_str()) else {
             return;
         };
-        if !may_copy_screenshot(&state, tab)
-            || !super::captures_page(&listed.url)
-            || self.bridge.lock().capture.pages.is_running(tab)
-        {
+        if !may_copy_screenshot(&state, tab) || !super::captures_page(&listed.url) {
             return;
         }
         let window = listed.window_id.clone();
+        if self.bridge.lock().capture.pages.is_running(tab) {
+            self.capture_toast(
+                &window,
+                super::full_page::CAPTURING.to_owned(),
+                super::COPIED_SYMBOL,
+                None,
+            );
+            return;
+        }
         let source = self.capture_source(tab);
         let consent = crate::counted::token();
         ardia_telemetry::counts::add_for(consent.as_ref(), super::STARTED, 1);
