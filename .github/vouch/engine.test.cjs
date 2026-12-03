@@ -86,6 +86,12 @@ test("denounced in either list loses, before team, write access or vouching", ()
   assert.equal(engine.engineAllowed({ status: "denounced", approvedHead: true }).run, false);
   assert.equal(engine.engineAllowed({ status: "unknown", approvedHead: true }).run, true);
   assert.equal(engine.engineAllowed({ status: "unknown", approvedHead: false }).run, false);
+  for (const text of ["- alice", "-alice\tspam", "-@alice", "alice\n-alice", "-helper[bot]"]) {
+    const login = text.includes("helper") ? "helper[bot]" : "alice";
+    const denied = engine.engineStatus({ vouched: engine.parseList(text), team: new Map(), login, permission: "write" });
+    assert.equal(denied, "denounced", text);
+    assert.equal(engine.engineAllowed({ status: denied, approvedHead: true }).run, false, text);
+  }
 });
 
 test("the gate builds for the team, vouched authors and write collaborators, and nobody else unapproved", async () => {

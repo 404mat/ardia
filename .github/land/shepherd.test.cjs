@@ -29,6 +29,7 @@ function pr(overrides = {}) {
     threads: 0,
     contexts: [],
     complete: true,
+    issue: { state: "linked", numbers: [1] },
     ...overrides,
   };
 }
@@ -188,6 +189,9 @@ function node({ number = 1, updatedAt = ago(45), mergeable = "MERGEABLE", base =
     headRefName: `branch-${number}`,
     headRefOid: head,
     baseRefName: base,
+    body: "Closes #12",
+    baseRepository: { defaultBranchRef: { name: "main" } },
+    closingIssuesReferences: { totalCount: 1, nodes: [{ number: 12 }] },
     mergeable,
     state,
     author: { login: author },
@@ -198,7 +202,7 @@ function node({ number = 1, updatedAt = ago(45), mergeable = "MERGEABLE", base =
   };
 }
 
-function fakeGithub({ pages, landed = {}, state = null, boardBranch = Boolean(state), stalledSearch = [], singles = {}, comments = {}, pulls = {}, runs = {}, jobs = {}, logs = {}, refs = {}, siblings = {} }) {
+function fakeGithub({ pages, landed = {}, state = null, boardBranch = Boolean(state), stalledSearch = [], singles = {}, comments = {}, pulls = {}, runs = {}, jobs = {}, logs = {}, refs = {}, openPages = [pages.flat()] }) {
   const refShas = { "pr-board": boardBranch ? "board1" : null, ...Object.fromEntries(Object.keys(landed).map((name) => [name, "tip"])), ...refs };
   const calls = [];
   const queue = [...pages];
@@ -251,11 +255,6 @@ function fakeGithub({ pages, landed = {}, state = null, boardBranch = Boolean(st
     rest,
     paginate: async (method, params) => (await method(params)).data,
     graphql: async (query, variables) => {
-      if (query.includes("associatedPullRequests") && /h0: object/.test(query)) {
-        const repository = {};
-        for (const [, index, head] of query.matchAll(/h(\d+): object\(oid: "([0-9a-f]{40})"\)/g)) repository[`h${index}`] = { associatedPullRequests: { nodes: siblings[head] || [] } };
-        return { repository };
-      }
       if (query.includes("qualifiedName")) {
         const repository = {};
         Object.keys(variables).filter((key) => /^b\d+$/.test(key)).forEach((key) => {
@@ -266,6 +265,11 @@ function fakeGithub({ pages, landed = {}, state = null, boardBranch = Boolean(st
       }
       if (query.includes("search(")) return { search: { nodes: stalledSearch.map((number) => ({ number })) } };
       if (query.includes("pullRequest(number")) return { repository: { pullRequest: singles[variables.number] || null } };
+      if (query.includes("field: CREATED_AT")) {
+        const index = Number(variables.cursor || "0");
+        const pageInfo = { hasNextPage: index + 1 < openPages.length, endCursor: String(index + 1) };
+        return { repository: { pullRequests: { pageInfo, nodes: openPages[index] } } };
+      }
       const page = queue.shift();
       if (!page) throw new Error("unexpected query");
       return { repository: { autoMergeAllowed: true, defaultBranchRef: { name: "main", target: { oid: "mainsha" } }, pullRequests: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: page } } };
@@ -383,40 +387,34 @@ test("a dry run still checks JSON merges, without a token or a push", async () =
 
 test("a known flake on a pull request run is re-run once, and anything else is left alone", async () => {
   const today = new Date(NOW).toISOString().slice(0, 10);
-  const flakyPath = path.join(__dirname, "flaky.json");
-  const saved = fs.readFileSync(flakyPath, "utf8");
-  fs.writeFileSync(flakyPath, JSON.stringify([{ issue: 1, workflow: "GPUI", job: "GPUI crates", pattern: "watcher timed out", added: today, expires: today }]));
-  try {
-    const head = "1".repeat(40);
-    const pages = [[node({ number: 1, contexts: [...passing, failedNode] })]];
-    const runs = { 77: { event: "pull_request", head_sha: head, run_attempt: 1, status: "completed", name: "GPUI" } };
-    const jobs = { 77: [{ id: 700, name: "GPUI crates", conclusion: "failure" }] };
-    const flaky = fakeGithub({ pages, runs, jobs, logs: { 700: "x\nwatcher timed out\n" } });
-    const board = await shepherd.run({ github: flaky, context, core, now: NOW, appToken: "" });
-    assert.deepEqual(flaky.calls.filter((call) => call.kind === "rerun").map((call) => call.params.run_id), [77]);
-    assert.deepEqual(board.state.examinedRuns, ["77"]);
+  const flakyEntries = [{ issue: 1, workflow: "GPUI", job: "GPUI crates", pattern: "watcher timed out", added: today, expires: today }];
+  const head = "1".repeat(40);
+  const pages = [[node({ number: 1, contexts: [...passing, failedNode] })]];
+  const runs = { 77: { event: "pull_request", head_sha: head, run_attempt: 1, status: "completed", name: "GPUI" } };
+  const jobs = { 77: [{ id: 700, name: "GPUI crates", conclusion: "failure" }] };
+  const flaky = fakeGithub({ pages, runs, jobs, logs: { 700: "x\nwatcher timed out\n" } });
+  const board = await shepherd.run({ github: flaky, context, core, now: NOW, appToken: "", flakyEntries });
+  assert.deepEqual(flaky.calls.filter((call) => call.kind === "rerun").map((call) => call.params.run_id), [77]);
+  assert.deepEqual(board.state.examinedRuns, ["77"]);
 
-    const real = fakeGithub({ pages: [[node({ number: 1, contexts: [...passing, failedNode] })]], runs, jobs, logs: { 700: "assertion failed" } });
-    await shepherd.run({ github: real, context, core, now: NOW, appToken: "" });
-    assert.ok(!real.calls.some((call) => call.kind === "rerun"));
+  const real = fakeGithub({ pages: [[node({ number: 1, contexts: [...passing, failedNode] })]], runs, jobs, logs: { 700: "assertion failed" } });
+  await shepherd.run({ github: real, context, core, now: NOW, appToken: "", flakyEntries });
+  assert.ok(!real.calls.some((call) => call.kind === "rerun"));
 
-    const pushRun = fakeGithub({ pages: [[node({ number: 1, contexts: [...passing, failedNode] })]], runs: { 77: { ...runs[77], event: "push" } }, jobs, logs: { 700: "watcher timed out" } });
-    await shepherd.run({ github: pushRun, context, core, now: NOW, appToken: "" });
-    assert.ok(!pushRun.calls.some((call) => call.kind === "rerun"));
+  const pushRun = fakeGithub({ pages: [[node({ number: 1, contexts: [...passing, failedNode] })]], runs: { 77: { ...runs[77], event: "push" } }, jobs, logs: { 700: "watcher timed out" } });
+  await shepherd.run({ github: pushRun, context, core, now: NOW, appToken: "", flakyEntries });
+  assert.ok(!pushRun.calls.some((call) => call.kind === "rerun"));
 
-    const running = fakeGithub({ pages: [[node({ number: 1, contexts: [...passing, failedNode] })]], runs: { 77: { ...runs[77], status: "in_progress" } }, jobs, logs: { 700: "watcher timed out" } });
-    const waiting = await shepherd.run({ github: running, context, core, now: NOW, appToken: "" });
-    assert.ok(!running.calls.some((call) => call.kind === "rerun"));
-    assert.deepEqual(waiting.state.examinedRuns, [], "a run whose other jobs are still going is looked at again once it finishes");
+  const running = fakeGithub({ pages: [[node({ number: 1, contexts: [...passing, failedNode] })]], runs: { 77: { ...runs[77], status: "in_progress" } }, jobs, logs: { 700: "watcher timed out" } });
+  const waiting = await shepherd.run({ github: running, context, core, now: NOW, appToken: "", flakyEntries });
+  assert.ok(!running.calls.some((call) => call.kind === "rerun"));
+  assert.deepEqual(waiting.state.examinedRuns, [], "a run whose other jobs are still going is looked at again once it finishes");
 
-    const broken = fakeGithub({ pages: [[node({ number: 1, contexts: [...passing, failedNode] })]], runs: {}, jobs, logs: {} });
-    const error = await shepherd.run({ github: broken, context, core, now: NOW, appToken: "" }).catch((caught) => caught);
-    assert.match(error.message, /flake check of run 77/);
-    const written = JSON.parse(broken.calls.find((call) => call.kind === "tree").params.tree[0].content);
-    assert.deepEqual(written.state.examinedRuns, [], "a run that couldn't be examined is tried again");
-  } finally {
-    fs.writeFileSync(flakyPath, saved);
-  }
+  const broken = fakeGithub({ pages: [[node({ number: 1, contexts: [...passing, failedNode] })]], runs: {}, jobs, logs: {} });
+  const error = await shepherd.run({ github: broken, context, core, now: NOW, appToken: "", flakyEntries }).catch((caught) => caught);
+  assert.match(error.message, /flake check of run 77/);
+  const written = JSON.parse(broken.calls.find((call) => call.kind === "tree").params.tree[0].content);
+  assert.deepEqual(written.state.examinedRuns, [], "a run that couldn't be examined is tried again");
 });
 
 test("at most a handful of PRs are newly flagged in one run", async () => {
@@ -507,12 +505,27 @@ test("a PR the shepherd just merged main into shows its new head and isn't flagg
 
 test("a held PR outside the read that shares a green head turns the board red, as the gate would", async () => {
   const shown = node({ number: 1 });
-  const github = fakeGithub({ pages: [[shown]], siblings: { [shown.headRefOid]: [{ number: 1, state: "OPEN", isDraft: false, headRefOid: shown.headRefOid, labels: { totalCount: 1, nodes: [{ name: "vouch:trusted" }] } }, { number: 77, state: "OPEN", isDraft: false, headRefOid: shown.headRefOid, labels: { totalCount: 2, nodes: [{ name: "vouch:trusted" }, { name: "hold" }] } }] } });
+  const held = { ...shown, number: 77, labels: { totalCount: 2, nodes: [{ name: "vouch:trusted" }, { name: "hold" }] } };
+  const github = fakeGithub({ pages: [[shown]], openPages: [[shown, held]], singles: { 77: held } });
   const board = await shepherd.run({ github, context, core, now: NOW, appToken: "", dryRun: true });
   const entry = board.prs.find((item) => item.number === 1);
   assert.equal(entry.gate, "failure");
   assert.match(entry.gateReasons.join("\n"), /#77: On hold/);
   assert.equal(board.autoMergeAllowed, true);
+});
+
+test("a PR outside the read that shares a green head but closes no issue turns the board red, judged on its own description", async () => {
+  const shown = node({ number: 1 });
+  const sibling = { ...shown, number: 78, baseRefName: "stack/a", body: "", closingIssuesReferences: { totalCount: 0, nodes: [] } };
+  const openPages = [[shown], [sibling]];
+  const github = fakeGithub({ pages: [[shown]], openPages, singles: { 78: sibling } });
+  const board = await shepherd.run({ github, context, core, now: NOW, appToken: "", dryRun: true });
+  assert.equal(board.prs[0].gate, "failure");
+  assert.match(board.prs[0].gateReasons.join("\n"), /#78: Closes no issue/);
+  const unread = fakeGithub({ pages: [[shown]], openPages });
+  const unreadBoard = await shepherd.run({ github: unread, context, core, now: NOW, appToken: "", dryRun: true });
+  assert.equal(unreadBoard.prs[0].gate, "pending");
+  assert.match(unreadBoard.prs[0].gateReasons.join("\n"), /Couldn't read every PR sharing this head/);
 });
 
 test("a JSON merge is refused at the last moment when trust was revoked, even with vouch:trusted still on", async () => {

@@ -221,7 +221,7 @@ issue.
 
 - **Issue first.** Every PR closes an issue. Open one (or find the existing one) describing the bug or the request
   before you open the PR, then put `Closes #<issue>` in the PR description. A PR with no linked issue fails the
-  "Linked issue" check and won't be reviewed. Take the issue first ([Claiming an issue](#claiming-an-issue)): one
+  "Land gate" check and won't be reviewed. Take the issue first ([Claiming an issue](#claiming-an-issue)): one
   person's PRs may close the same issue, but a PR for an issue someone else holds gets `already-claimed`. GitHub
   links an issue only for a PR into `main`; for a PR stacked on another PR's branch the check reads
   `Closes #<issue>` from the description itself.
@@ -248,11 +248,11 @@ issue.
   comment or review for 7 days gets a note saying what's missing and the `stale` label; after 7 more quiet days it
   closes. Any push or comment takes the label off, and commenting on a PR it closed reopens it. `ready`, `pinned`
   and `keep-open` PRs are never touched.
-- **Getting vouched.** Maintainers vouch for contributors with [vouch](https://github.com/mitchellh/vouch). The list
-  is `.github/VOUCHED.td`; collaborators and bots always count as vouched. Being vouched means we take features from
+- **Getting vouched.** Maintainers manage contributor trust in `.github/VOUCHED.td`. Team members, collaborators
+  and bots count as trusted unless explicitly denounced. Being vouched means we take features from
   you, so it follows a few good bug fixes, not a first pull request. A maintainer comments `vouch` on your issue or
   pull request (`vouch @you` on someone else's), which adds you to the list until a maintainer removes you. Until
-  then your PR carries `vouch:unvouched`, and the iOS and Android builds and CodeRabbit wait for a maintainer to
+  then your PR carries `vouch:unvouched`, and the platform builds and CodeRabbit wait for a maintainer to
   start them with the `run-ci` label; you don't need to push again.
 - **Denouncing is for spam and abuse.** A maintainer does it by hand. No automation denounces anyone, and breaking a
   rule on this page never does. Apart from quiet PRs closing, it is the only thing that closes pull requests and

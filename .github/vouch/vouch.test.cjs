@@ -38,7 +38,12 @@ const WRITE_METHODS = new Set([
   "pulls.update",
   "actions.reRunWorkflow",
   "repos.createCommitStatus",
+  "repos.createOrUpdateFileContents",
 ]);
+
+function idOf(login) {
+  return [...login.toLowerCase()].reduce((sum, char) => sum * 31 + char.charCodeAt(0), 7) % 1000003;
+}
 
 function restUser(login) {
   return { login, type: login.endsWith("[bot]") ? "Bot" : "User" };
@@ -175,10 +180,16 @@ function fakeGithub({
   gpuiRuns = {},
   jobs = {},
   currentList = FILES.list,
+  currentTeam = FILES.team,
   defaultBranch = "main",
   unassignable = [],
+  roles = {},
+  missingUsers = [],
+  beforeListWrite = () => {},
 } = {}) {
   const calls = [];
+  const listFile = { text: currentList, version: 0 };
+  const listSha = () => `list${listFile.version}`;
   let commentSeq = 9000;
   const issueByNumber = (number) => issues.find((issue) => issue.number === number);
   const assignedTo = (issue, login) => issue.assignees.some((assignee) => assignee.login.toLowerCase() === login.toLowerCase());
@@ -189,13 +200,23 @@ function fakeGithub({
   const notFound = () => Object.assign(new Error("Not Found"), { status: 404 });
   const rest = {
     repos: {
-      getContent: record("repos.getContent", () => ({
-        data: { content: Buffer.from(currentList).toString("base64"), encoding: "base64" },
+      get: record("repos.get", () => ({ data: { default_branch: defaultBranch } })),
+      getContent: record("repos.getContent", ({ path: file }) => ({
+        data: file === ".github/TEAM.td"
+          ? { content: Buffer.from(currentTeam).toString("base64"), encoding: "base64", sha: "team0" }
+          : { content: Buffer.from(listFile.text).toString("base64"), encoding: "base64", sha: listSha() },
       })),
+      createOrUpdateFileContents: record("repos.createOrUpdateFileContents", (params) => {
+        beforeListWrite(listFile);
+        if (params.sha !== listSha()) throw Object.assign(new Error("does not match"), { status: 409 });
+        listFile.text = Buffer.from(params.content, "base64").toString("utf8");
+        listFile.version += 1;
+        return { data: { content: { sha: listSha() } } };
+      }),
       getCollaboratorPermissionLevel: record("repos.getCollaboratorPermissionLevel", ({ username }) => {
         const permission = permissions[username];
         if (!permission) throw notFound();
-        return { data: { permission } };
+        return { data: { permission, role_name: roles[username] || permission, user: { login: username, id: idOf(username) } } };
       }),
       createCommitStatus: record("repos.createCommitStatus", () => ({ data: {} })),
     },
@@ -212,6 +233,13 @@ function fakeGithub({
       addLabels: record("issues.addLabels", () => ({ data: [] })),
       removeLabel: record("issues.removeLabel", () => ({ data: [] })),
       listComments: record("issues.listComments", ({ issue_number }) => ({ data: comments[issue_number] || [] })),
+      getComment: record("issues.getComment", ({ comment_id }) => {
+        const number = Object.keys(comments).find((key) => comments[key].some((item) => item.id === comment_id));
+        if (!number) throw notFound();
+        const found = comments[number].find((item) => item.id === comment_id);
+        const user = found.user && { ...restUser(found.user.login), id: idOf(found.user.login), ...found.user };
+        return { data: { ...found, user, issue_url: `https://api.github.com/repos/acme/ardia/issues/${number}` } };
+      }),
       createComment: record("issues.createComment", ({ issue_number, body }) => {
         commentSeq += 1;
         const created = { id: commentSeq, node_id: `IC_${commentSeq}`, user: { login: "github-actions[bot]" }, body, created_at: "2026-11-18T00:00:00Z" };
@@ -241,6 +269,12 @@ function fakeGithub({
         const issue = issueByNumber(issue_number);
         issue.assignees = issue.assignees.filter((assignee) => !assignees.some((login) => login.toLowerCase() === assignee.login.toLowerCase()));
         return { data: { ...issue, assignees: [...issue.assignees] } };
+      }),
+    },
+    users: {
+      getByUsername: record("users.getByUsername", ({ username }) => {
+        if (missingUsers.includes(username)) throw notFound();
+        return { data: { login: username, id: idOf(username) } };
       }),
     },
     reactions: {
@@ -314,7 +348,7 @@ function fakeGithub({
   const paginate = async (method, params) => (await method(params)).data;
   const writes = () => calls.filter((call) => WRITE_METHODS.has(call.name));
   const named = (name) => calls.filter((call) => call.name === name);
-  return { rest, graphql, paginate, calls, writes, named };
+  return { rest, graphql, paginate, calls, writes, named, listFile };
 }
 
 function fakeCore() {
@@ -344,9 +378,8 @@ function context(eventName, payload = {}) {
   };
 }
 
-async function invoke(entry, { github, eventName, payload, env = {}, now = () => Date.parse(NOW) }) {
-  const core = fakeCore();
-  const result = await vouch[entry]({ github, context: context(eventName, payload), core, files: FILES, env, now, pace: async () => {}, settle: async () => {} });
+async function invoke(entry, { github, eventName, payload, env = {}, now = () => Date.parse(NOW), files = FILES, core = fakeCore() }) {
+  const result = await vouch[entry]({ github, context: context(eventName, payload), core, files, env, now, pace: async () => {}, settle: async () => {} });
   return { core, result };
 }
 
@@ -358,13 +391,18 @@ test("the list parser handles plain names, the github prefix, denounced reasons,
   assert.deepEqual(list.get("alice"), { denounced: false, reason: null });
   assert.equal(vouch.listStatus(list, "ALICE"), "vouched");
   assert.equal(vouch.listStatus(list, "dave"), "unknown");
+  const sloppy = vouch.parseVouchedList("alice\n-Alice\n- mallory\n-eve\tspam\n-@trent\nbob\nbob");
+  for (const login of ["alice", "mallory", "eve", "trent"]) assert.equal(vouch.listStatus(sloppy, login), "denounced", login);
+  assert.equal(vouch.listStatus(sloppy, "bob"), "vouched");
 });
 
-test("status order: bot, then collaborator, then the list, then unknown", () => {
-  const list = vouch.parseVouchedList(FILES.list);
+test("status order: denounced, then bot, then collaborator, then the list, then unknown", () => {
+  const list = vouch.parseVouchedList(`${FILES.list}\n-evil[bot]`);
   assert.equal(vouch.authorStatus({ list, login: "mallory[bot]", permission: "none" }), "bot");
-  assert.equal(vouch.authorStatus({ list, login: "mallory", permission: "admin" }), "collaborator");
-  assert.equal(vouch.authorStatus({ list, login: "mallory", permission: "write" }), "collaborator");
+  assert.equal(vouch.authorStatus({ list, login: "evil[bot]", permission: "none" }), "denounced");
+  assert.equal(vouch.authorStatus({ list, login: "mallory", permission: "admin" }), "denounced");
+  assert.equal(vouch.authorStatus({ list, login: "mallory", permission: "write" }), "denounced");
+  assert.equal(vouch.authorStatus({ list, login: "alice", permission: "write" }), "collaborator");
   assert.equal(vouch.authorStatus({ list, login: "Mallory", permission: "read" }), "denounced");
   assert.equal(vouch.authorStatus({ list, login: "alice", permission: "none" }), "vouched");
   assert.equal(vouch.authorStatus({ list, login: "stranger", permission: "read" }), "unknown");
@@ -537,7 +575,7 @@ test("collaborator permission is looked up once per login", async () => {
   const github = fakeGithub({ pulls: [pr(1, "Stranger"), pr(2, "stranger"), pr(3, "STRANGER")] });
   await invoke("run", { github, eventName: "schedule" });
   const usernames = github.named("repos.getCollaboratorPermissionLevel").map((call) => call.params.username.toLowerCase());
-  assert.deepEqual(usernames.sort(), ["eve", "mallory", "stranger"]);
+  assert.deepEqual(usernames.sort(), ["stranger"]);
 });
 
 function rerunFixture() {
@@ -702,15 +740,15 @@ test("the run-ci label re-runs the skipped build of every gated workflow", async
   assert.deepEqual(github.named("actions.reRunWorkflow").map((call) => call.params.run_id), [900, 950, 970, 990]);
 });
 
-test("every gated workflow has a gate job that only fork pull requests run, and builds when it is skipped", () => {
+test("every gated workflow checks every pull request and builds when a non-PR event skips the gate", () => {
   const workflows = path.join(__dirname, "..", "workflows");
-  const forkOnly = "if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository";
+  const pullRequests = "if: github.event_name == 'pull_request'";
   const buildsWhenSkipped = "needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')";
   for (const workflow of vouch.GATED_WORKFLOWS) {
     const text = fs.readFileSync(path.join(workflows, workflow), "utf8");
     const gateJob = text.match(/^  gate:\n((?:    .*\n|\n)*)/m);
     assert.ok(gateJob, `${workflow} has a gate job`);
-    assert.ok(gateJob[1].includes(`    ${forkOnly}\n`), `${workflow}'s gate runs for fork pull requests only`);
+    assert.ok(gateJob[1].includes(`    ${pullRequests}\n`), `${workflow}'s gate checks every pull request`);
     assert.ok(gateJob[1].includes("vouch.gate("), `${workflow}'s gate asks vouch.gate`);
     assert.ok(text.includes(buildsWhenSkipped), `${workflow} builds when its gate is skipped`);
     assert.ok(!/^    if: needs\.gate\.outputs\.run == 'true'$/m.test(text), `${workflow} has no job that a skipped gate would skip`);
@@ -1859,4 +1897,184 @@ test("a dry-run sweep releases nothing but reports the claims it would release",
   assert.deepEqual(github.writes(), []);
   assert.deepEqual(result.claims.released, [{ number: 150, logins: ["quiet"] }]);
   assert.match(core.summaries[0], /Would release after 5 quiet days \(1\)/);
+});
+
+test("an explicit denial wins over the team, write access, bots and a maintainer's build approval", async () => {
+  const list = `${FILES.list}\n-shivamhwp account taken over\n-evil[bot]`;
+  const team = `${FILES.team}-formerdev\n`;
+  const files = { ...FILES, list, team };
+  const authors = [["shivamhwp", "MEMBER"], ["mallory", "COLLABORATOR"], ["evil[bot]", "NONE"], ["formerdev", "MEMBER"]];
+  for (const [login, association] of authors) {
+    const permissions = { mallory: "admin", shivamhwp: "admin", formerdev: "write", owner: "admin" };
+    const github = fakeGithub({ permissions, currentList: list, currentTeam: team, pulls: [pr(42, login, { labels: [vouch.RUN_CI] })] });
+    await invoke("run", { github, files, eventName: "pull_request_target", payload: { action: "opened", pull_request: pr(42, login, { association }) } });
+    assert.deepEqual(github.named("issues.addLabels").map((call) => call.params.labels), [[vouch.DENOUNCED]], login);
+    assert.equal(github.named("pulls.update").length, 1, login);
+    const env = { GITHUB_RUN_ATTEMPT: "2", GITHUB_TRIGGERING_ACTOR: "owner" };
+    const payload = { pull_request: pr(42, login, { association, labels: [vouch.RUN_CI] }) };
+    const { result } = await invoke("gate", { github, files, eventName: "pull_request", payload, env });
+    assert.equal(result.run, false, login);
+  }
+});
+
+test("the run-ci label never starts a denounced author's build", async () => {
+  const github = fakeGithub({ permissions: { mallory: "admin" }, runs: { s9: [runOf(9, 900)] }, jobs: { 900: GATE_SKIPPED } });
+  const pull = pr(9, "mallory", { sha: "s9", association: "COLLABORATOR" });
+  await invoke("run", { github, eventName: "pull_request_target", payload: { action: "labeled", label: { name: "run-ci" }, pull_request: pull } });
+  assert.deepEqual(github.named("actions.reRunWorkflow"), []);
+});
+
+const MANAGED_LIST = "# vouched below\nalice\n-mallory spam and abuse\nzed\n";
+const MANAGED_ISSUE = { ...pr(5, "Stranger"), user: { login: "Stranger", id: idOf("Stranger") } };
+
+function manageFixture({ body, by = "maint", permission = "write", role, ...options }) {
+  return fakeGithub({
+    currentList: MANAGED_LIST,
+    permissions: { [by]: permission },
+    roles: role ? { [by]: role } : {},
+    issues: [MANAGED_ISSUE],
+    comments: { 5: [comment(77, by, body)] },
+    ...options,
+  });
+}
+
+async function manage(github, { by = "maint", body, id = idOf(by), commentId = 77, core } = {}) {
+  const stored = github.calls.length;
+  const payload = { action: "created", issue: MANAGED_ISSUE, comment: { id: commentId, body, user: { login: by, id } } };
+  const outcome = await invoke("manage", { github, eventName: "issue_comment", payload, core });
+  return { ...outcome, calls: github.calls.slice(stored) };
+}
+
+test("vouch, denounce and unvouch from a maintainer change only their own line of the default branch's list", async () => {
+  const cases = [
+    ["vouch", "vouched", "# vouched below\nalice\n-mallory spam and abuse\nstranger\nzed\n# vouch-command stranger 77\n"],
+    ["denounce @Alice ships malware", "denounced", "# vouched below\n-alice ships malware\n-mallory spam and abuse\nzed\n# vouch-command alice 77\n"],
+    ["unvouch @mallory", "unvouched", "# vouched below\nalice\nzed\n# vouch-command mallory 77\n"],
+    ["Vouch @zed\nthanks for the fixes", "unchanged", `${MANAGED_LIST}# vouch-command zed 77\n`],
+    ["unvouch @mallory", "unvouched", "# vouched below\r\nalice\nzed\r\n# keep this\n# vouch-command mallory 77\r\n", "# vouched below\r\nalice\n-mallory spam and abuse\nzed\r\n# keep this\n"],
+  ];
+  for (const [body, status, text, currentList = MANAGED_LIST] of cases) {
+    const github = manageFixture({ body, role: "maintain", currentList });
+    const { core, result } = await manage(github, { body });
+    assert.equal(result.status, status, body);
+    assert.equal(github.listFile.text, text, body);
+    const writes = github.named("repos.createOrUpdateFileContents").map(({ params }) => [params.path, params.branch, params.sha]);
+    assert.deepEqual(writes, [[".github/VOUCHED.td", "main", "list0"]], body);
+    assert.equal(core.outputs.reconcile, "true", body);
+  }
+});
+
+test("only a commenter who can write now manages the list, and an unclear target or identity changes nothing", async () => {
+  const refused = [
+    { body: "vouch", permission: "read", role: "triage" },
+    { body: "vouch", permission: "read" },
+    { body: "denounce @alice", by: "outsider", permissions: {} },
+    { body: "vouch", by: "helper[bot]", permission: "write" },
+    { body: "vouch @bad!name", permission: "admin" },
+    { body: "vouch @", permission: "admin" },
+    { body: "vouch @ghost", permission: "admin", missingUsers: ["ghost"] },
+    { body: "vouch", issues: [{ ...MANAGED_ISSUE, user: { ...MANAGED_ISSUE.user, login: "Renamed" } }] },
+  ];
+  for (const fixture of refused) {
+    const github = manageFixture(fixture);
+    const { core, result } = await manage(github, { by: fixture.by, body: fixture.body });
+    assert.equal(result.status, "refused", JSON.stringify(fixture));
+    assert.equal(github.listFile.text, MANAGED_LIST);
+    assert.deepEqual(github.writes(), [], JSON.stringify(fixture));
+    assert.equal(core.outputs.reconcile, undefined);
+  }
+  const spoofed = manageFixture({ body: "vouch", permission: "admin" });
+  await assert.rejects(manage(spoofed, { body: "vouch", id: 1 }), /identity/);
+  assert.deepEqual(spoofed.writes(), []);
+  const edited = manageFixture({ body: "vouch @bob" });
+  const { core, result } = await manage(edited, { body: "vouch @carol" });
+  assert.equal(result.status, "refused");
+  assert.equal(core.outputs.reconcile, undefined);
+  assert.deepEqual(edited.writes(), []);
+});
+
+test("a list change made meanwhile is kept: the command is applied again to the fresh list", async () => {
+  let raced = false;
+  const github = manageFixture({
+    body: "vouch",
+    beforeListWrite: (file) => {
+      if (raced) return;
+      raced = true;
+      file.text = file.text.replace("alice\n", "-alice revoked meanwhile\n");
+      file.version += 1;
+    },
+  });
+  const { result } = await manage(github, { body: "vouch" });
+  assert.equal(result.status, "vouched");
+  assert.equal(github.listFile.text, "# vouched below\n-alice revoked meanwhile\n-mallory spam and abuse\nstranger\nzed\n# vouch-command stranger 77\n");
+  assert.deepEqual(github.named("repos.createOrUpdateFileContents").map((call) => call.params.sha), ["list0", "list1"]);
+});
+
+test("a competing change to the same account wins without a second write", async () => {
+  const body = "vouch";
+  const denied = MANAGED_LIST.replace("zed\n", "-stranger revoked meanwhile\nzed\n");
+  const github = manageFixture({
+    body,
+    beforeListWrite: (file) => {
+      if (file.version !== 0) return;
+      file.text = denied;
+      file.version += 1;
+    },
+  });
+  const { core, result } = await manage(github, { body });
+  assert.equal(result.status, "superseded");
+  assert.equal(core.outputs.reconcile, "true");
+  assert.equal(github.listFile.text, denied);
+  assert.equal(github.named("repos.createOrUpdateFileContents").length, 1);
+});
+
+test("a replay cannot undo a later command, and a new comment can reverse it", async () => {
+  const bodies = ["vouch", "denounce @stranger spam", "vouch", "unvouch @stranger", "denounce @stranger", "unvouch @stranger"];
+  const github = manageFixture({ comments: { 5: bodies.map((body, index) => comment(77 + index, "maint", body)) } });
+  const apply = (index) => manage(github, { body: bodies[index], commentId: 77 + index });
+  const status = () => vouch.listStatus(vouch.parseVouchedList(github.listFile.text), "stranger");
+  assert.equal((await apply(0)).core.outputs.reconcile, "true");
+  await apply(1);
+  assert.equal(status(), "denounced");
+  await apply(0);
+  assert.equal(status(), "denounced");
+  await apply(2);
+  assert.equal(status(), "vouched");
+  await apply(3);
+  await apply(2);
+  assert.equal(status(), "unknown");
+  assert.equal((await apply(5)).result.status, "unchanged");
+  await apply(4);
+  assert.equal(status(), "unknown");
+  assert.equal(github.listFile.text, `${MANAGED_LIST}# vouch-command stranger 82\n`);
+  assert.equal(github.named("repos.createOrUpdateFileContents").length, 5);
+});
+
+test("a lost write response leaves the run failed but can still reconcile on that run or a rerun", async () => {
+  const body = "vouch";
+  const github = manageFixture({ body, pulls: [pr(9, "stranger", { labels: [vouch.UNVOUCHED] })] });
+  const core = fakeCore();
+  const write = github.rest.repos.createOrUpdateFileContents;
+  const error = Object.assign(new Error("Lost write response"), { status: 502 });
+  github.rest.repos.createOrUpdateFileContents = async (params) => {
+    await write(params);
+    throw error;
+  };
+  await assert.rejects(manage(github, { body, core }), (failure) => failure === error);
+  const rerun = await manage(github, { body });
+  assert.equal(rerun.result.status, "unchanged");
+  assert.equal(github.named("repos.createOrUpdateFileContents").length, 1);
+  assert.equal(core.outputs.reconcile, "true");
+  assert.equal(rerun.core.outputs.reconcile, "true");
+  const files = { ...FILES, list: github.listFile.text };
+  const { result } = await invoke("listChanged", { github, eventName: "issue_comment", files });
+  assert.deepEqual(result.changes.map(({ number, to }) => [number, to]), [[9, vouch.TRUSTED]]);
+});
+
+test("a list that keeps changing under the command fails the run without writing", async () => {
+  const github = manageFixture({ body: "unvouch @alice", beforeListWrite: (file) => { file.version += 1; } });
+  await assert.rejects(manage(github, { body: "unvouch @alice" }), /changed/);
+  assert.equal(github.named("repos.createOrUpdateFileContents").length, 5);
+  assert.equal(github.listFile.text, MANAGED_LIST);
+  assert.deepEqual(github.named("reactions.createForIssueComment"), []);
 });
