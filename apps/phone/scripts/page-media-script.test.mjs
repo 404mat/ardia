@@ -31,6 +31,14 @@ v8.setFlagsFromString("--expose-gc");
 const collect = vm.runInNewContext("gc");
 
 function page({ keepsPlaying = true, android = false } = {}) {
+  const mutationObservers = [];
+  class MutationObserver {
+    constructor(callback) {
+      this.callback = callback;
+      mutationObservers.push(this);
+    }
+    observe() {}
+  }
   let hidden = true;
   const timers = [];
   let clock = 0;
@@ -161,7 +169,7 @@ function page({ keepsPlaying = true, android = false } = {}) {
   }, addEventListener: (name, listener) => { if (name === "message") bridgeListeners.push(listener); } };
   const deliver = (order) => bridgeListeners.forEach((listener) => listener({ data: androidPrefix + JSON.stringify(order) }));
   const deliverRaw = (data) => bridgeListeners.forEach((listener) => listener({ data }));
-  const context = vm.createContext({ ...(android ? { ardiaPage } : {}), window, document, Document, HTMLMediaElement: Media, HTMLVideoElement: Video, MediaSession, navigator: { mediaSession }, performance: { now: () => clock }, console, Event, URL, queueMicrotask, Math, JSON, Map, Set, WeakMap, WeakSet, Object, Array, Number, String, isFinite, setTimeout: (run, delay = 0) => { timerIds += 1; timers.push({ id: timerIds, run, at: clock + delay }); return timerIds; }, clearTimeout: (id) => { const at = timers.findIndex((one) => one.id === id); if (at >= 0) timers.splice(at, 1); }, Date: class extends Date {
+  const context = vm.createContext({ ...(android ? { ardiaPage } : {}), window, document, Document, HTMLMediaElement: Media, HTMLVideoElement: Video, MediaSession, navigator: { mediaSession }, MutationObserver, performance: { now: () => clock }, console, Event, URL, queueMicrotask, Math, JSON, Map, Set, WeakMap, WeakSet, Object, Array, Number, String, isFinite, setTimeout: (run, delay = 0) => { timerIds += 1; timers.push({ id: timerIds, run, at: clock + delay }); return timerIds; }, clearTimeout: (id) => { const at = timers.findIndex((one) => one.id === id); if (at >= 0) timers.splice(at, 1); }, Date: class extends Date {
     static now() {
       return clock;
     }
@@ -199,7 +207,7 @@ function page({ keepsPlaying = true, android = false } = {}) {
   const leave = () => {
     window.dispatchEvent(new Event("pagehide"));
   };
-  return { Media, Video, Event, flush, sent, posted, deliver, deliverRaw, command, now: () => clock, wait, mediaSession, show, hide, leave, tap: (name = "pointerdown", isTrusted = true) => window.dispatchEvent(new Event(name, { isTrusted })) };
+  return { Media, Video, Event, flush, sent, posted, deliver, deliverRaw, command, now: () => clock, wait, mediaSession, show, hide, leave, tap: (name = "pointerdown", isTrusted = true) => window.dispatchEvent(new Event(name, { isTrusted })), remove: (element) => { element.isConnected = false; mutationObservers.forEach((one) => one.callback([{ removedNodes: [element] }])); }, pendingTimers: () => timers.length };
 }
 
 async function retained(refs) {
@@ -935,20 +943,19 @@ test("a pause that names another playback does nothing", () => {
 
 const engineResumes = (one, ...elements) => elements.forEach((element) => browserResumes(one, element));
 const allPaused = (...elements) => elements.every((element) => element.paused);
+const leaveAndReturn = (one, generation) => { one.act("depart", 0, generation); one.act("returned", 0, generation); };
 
-const orders = { "its pause event delivered before the departure": "event", "its pause event held while hidden": "silent", "the departure pausing first": "none" };
+const orders = { "its pause event delivered before the departure": "event", "its pause event held while hidden": "silent" };
 for (const [order, browserFirst] of Object.entries(orders)) {
   test(`on Android with Keep playing off, what was playing when Ardia left stays paused when the engine resumes its own hidden pause (${order})`, () => {
     const one = androidDeparting();
     if (browserFirst === "event") { browserPauses(one, one.music); one.wait(300); }
     if (browserFirst === "silent") { one.music.stopped = true; one.wait(300); }
     one.act("depart", 0, 7);
-    engineResumes(one, one.music);
-    assert.equal(one.music.paused, true, "resumed while away");
     one.wait(20_000);
     one.act("returned", 0, 7);
-    engineResumes(one, one.music, one.stream);
-    assert.equal(allPaused(one.music, one.stream), true, "resumed on return");
+    engineResumes(one, one.music);
+    assert.equal(allPaused(one.music, one.stream), true);
   });
 }
 
@@ -958,110 +965,162 @@ for (const count of [5, 10]) {
     const players = Array.from({ length: count }, () => new one.Media());
     for (const element of players) { element.play(); one.flush(); }
     for (const element of players) browserPauses(one, element);
-    one.act("depart", 0, 7);
-    one.act("returned", 0, 7);
+    leaveAndReturn(one, 7);
     engineResumes(one, ...players);
     assert.equal(allPaused(...players), true);
   });
 }
 
-test("on Android an engine pause long before a late departure is still claimed, and the engine's resume is held however late it is processed", () => {
-  for (const late of [3_000, 30_000]) {
-    const one = androidDeparting();
-    browserPauses(one, one.music);
-    one.wait(5_000);
-    one.act("depart", 0, 7);
-    one.act("returned", 0, 7);
-    one.wait(late);
-    engineResumes(one, one.music);
-    assert.equal(one.music.paused, true, `resume processed ${late} ms after the return`);
+test("on Android the engine's resume is held whenever it is processed, frozen or not, and the claim runs no timer", () => {
+  for (const late of [200, 3_000, 30_000, 600_000]) {
+    for (const frozen of [true, false]) {
+      const one = androidDeparting();
+      browserPauses(one, one.music);
+      one.wait(5_000);
+      const timers = one.pendingTimers();
+      leaveAndReturn(one, 7);
+      assert.ok(one.pendingTimers() <= timers);
+      if (frozen) one.wait(late);
+      else one.flush(late);
+      engineResumes(one, one.music);
+      assert.equal(one.music.paused, true, `resume processed ${late} ms after the return, ${frozen ? "frozen" : "running"}`);
+    }
   }
 });
 
-test("on Android the hold ends after 2 s of page time actually run after the return, so a hardware play key then plays", () => {
+test("on Android a claim absorbs one unasked play and is spent: the next one, a hardware play key, plays", () => {
   const one = androidDeparting();
   browserPauses(one, one.music);
-  one.act("depart", 0, 7);
-  one.act("returned", 0, 7);
-  one.flush(1_900);
+  leaveAndReturn(one, 7);
   engineResumes(one, one.music);
   assert.equal(one.music.paused, true);
-  one.flush(200);
   engineResumes(one, one.music);
   assert.equal(one.music.paused, false);
 });
 
-test("on Android only trusted input after the return releases the hold: a tap before leaving or a synthetic event doesn't, a click alone does", () => {
+test("on Android a frame that never gets returned still holds the engine's resume once", () => {
+  const one = androidDeparting();
+  browserPauses(one, one.music);
+  one.act("depart", 0, 7);
+  one.flush(600_000);
+  engineResumes(one, one.music);
+  assert.equal(one.music.paused, true);
+});
+
+test("on Android leaving again before the engine's resume carries the claim over, its pause event delivered or still held", () => {
+  for (const held of [false, true]) {
+    const one = androidDeparting();
+    if (held) one.music.stopped = true;
+    else browserPauses(one, one.music);
+    leaveAndReturn(one, 7);
+    leaveAndReturn(one, 8);
+    engineResumes(one, one.music);
+    assert.equal(one.music.paused, true, held ? "held" : "delivered");
+  }
+});
+
+test("on Android the page's own pause, its event delivered, is not claimed", () => {
+  const one = androidDeparting();
+  one.music.pause();
+  one.wait(5_000);
+  leaveAndReturn(one, 7);
+  engineResumes(one, one.music);
+  assert.equal(one.music.paused, false);
+});
+
+test("on Android only trusted input releases the claims: a tap before leaving or a synthetic event doesn't, a click alone does", () => {
   const one = androidDeparting();
   one.tap();
   browserPauses(one, one.music);
-  one.act("depart", 0, 7);
-  one.act("returned", 0, 7);
+  leaveAndReturn(one, 7);
   one.tap("pointerdown", false);
   one.tap("click", false);
   engineResumes(one, one.music);
   assert.equal(one.music.paused, true);
-  one.tap("click");
-  engineResumes(one, one.music);
-  one.flush(5_000);
-  assert.equal(one.music.paused, false, "the person's play stays playing");
+  const clicked = androidDeparting();
+  browserPauses(clicked, clicked.music);
+  leaveAndReturn(clicked, 7);
+  clicked.tap("click");
+  engineResumes(clicked, clicked.music);
+  clicked.flush(5_000);
+  assert.equal(clicked.music.paused, false, "the person's play stays playing");
   for (const name of ["pointerdown", "keydown"]) {
     const other = androidDeparting();
     browserPauses(other, other.music);
-    other.act("depart", 0, 7);
-    other.act("returned", 0, 7);
+    leaveAndReturn(other, 7);
     other.tap(name);
     engineResumes(other, other.music);
     assert.equal(other.music.paused, false, name);
   }
 });
 
-test("on Android the page's own play(), Ardia's play command, an element leaving the document or Keep playing turning on release the hold", () => {
-  const own = androidDeparting();
-  browserPauses(own, own.music);
-  own.act("depart", 0, 7);
-  own.act("returned", 0, 7);
-  own.music.play();
-  assert.equal(own.music.paused, false);
-  const command = androidDeparting();
-  command.act("depart", 0, 7);
-  command.act("returned", 0, 7);
-  assert.equal(command.act("play"), 1);
-  assert.equal(command.music.paused && command.stream.paused, false);
-  const gone = androidDeparting();
-  gone.act("depart", 0, 7);
-  gone.act("returned", 0, 7);
-  gone.music.isConnected = false;
-  engineResumes(gone, gone.music);
-  assert.equal(gone.music.paused, false);
-  const setting = androidDeparting();
-  setting.act("depart", 0, 7);
-  setting.act("keepPlaying", 1);
-  engineResumes(setting, setting.music);
-  assert.equal(setting.music.paused, false);
+test("on Android the page's play(), Ardia's play command, a new source, removal from the document, Keep playing on and navigating release a claim", () => {
+  const release = {
+    "the page's play()": (one) => one.music.play(),
+    "a new source or load()": (one) => one.music.dispatchEvent(new one.Event("emptied")),
+    "removal, even reattached before playing": (one) => { one.remove(one.music); one.music.isConnected = true; },
+    "Keep playing turning on": (one) => one.act("keepPlaying", 1),
+    "a navigation": (one) => one.leave(),
+  };
+  for (const [what, act] of Object.entries(release)) {
+    const one = androidDeparting();
+    browserPauses(one, one.music);
+    leaveAndReturn(one, 7);
+    act(one);
+    engineResumes(one, one.music);
+    assert.equal(one.music.paused, false, what);
+  }
+});
+
+test("on Android Ardia's play command releases the claim of what it plays", () => {
+  const one = androidDeparting();
+  browserPauses(one, one.music);
+  browserPauses(one, one.stream);
+  leaveAndReturn(one, 7);
+  assert.equal(one.act("play"), 1);
+  assert.equal(one.music.paused && one.stream.paused, false);
 });
 
 test("on Android a page that restarts itself with play() when it shows again is not held back, as on iPhone", () => {
   const one = androidDeparting();
-  one.act("depart", 0, 7);
-  one.act("returned", 0, 7);
+  browserPauses(one, one.music);
+  leaveAndReturn(one, 7);
   one.show();
   one.music.play();
-  one.stream.play();
-  assert.equal(one.music.paused || one.stream.paused, false);
+  assert.equal(one.music.paused, false);
 });
 
-test("on Android a second departure answers 0 and doesn't take over what the first one paused, and the page's own pause isn't claimed", () => {
+test("on Android a play clears an old unasked pause, so the page's own pause whose event is still queued isn't claimed", () => {
+  const one = androidDeparting();
+  browserPauses(one, one.music);
+  one.wait(5_000);
+  one.music.play();
+  one.wait(5_000);
+  const deliver = one.music.dispatchEvent;
+  one.music.dispatchEvent = () => true;
+  one.music.pause();
+  one.music.dispatchEvent = deliver;
+  leaveAndReturn(one, 7);
+  engineResumes(one, one.music);
+  assert.equal(one.music.paused, false);
+});
+
+test("on Android an element the departure paused and the person played again is claimed when the engine pauses it at the next leave", () => {
+  const one = androidDeparting();
+  leaveAndReturn(one, 7);
+  one.music.play();
+  one.wait(5_000);
+  one.music.stopped = true;
+  leaveAndReturn(one, 8);
+  engineResumes(one, one.music);
+  assert.equal(one.music.paused, true);
+});
+
+test("on Android a second departure answers 0 and claims are not counted", () => {
   const one = androidDeparting();
   one.music.stopped = true;
   assert.equal(one.act("depart", 0, 7), 1);
   assert.equal(one.act("depart", 0, 7), 0);
-  const asked = androidDeparting();
-  asked.music.pause();
-  asked.act("depart", 0, 7);
-  asked.act("returned", 0, 7);
-  engineResumes(asked, asked.music);
-  assert.equal(asked.music.paused, false);
 });
 
 test("on Android a repeated departure keeps when the first one paused, so a return before it still undoes that pause", () => {
@@ -1093,21 +1152,18 @@ const engineHidesDetached = (one, count) => {
   return detached;
 };
 
-test("on Android detached players the engine paused are claimed, and nothing keeps them once the hold is over", async () => {
+test("on Android detached players the engine paused are claimed and held, and nothing keeps them alive, even with no return", async () => {
   const one = androidDeparting();
   let detached = engineHidesDetached(one, 6);
   one.act("depart", 0, 7);
-  one.act("returned", 0, 7);
-  engineResumes(one, ...detached);
-  assert.equal(allPaused(...detached), true);
-  one.flush(3_000);
-  for (let filler = 0; filler < 12; filler += 1) { const other = new one.Media(); other.play(); one.flush(); other.pause(); one.flush(); }
   const refs = detached.map((element) => new WeakRef(element));
   detached = null;
   assert.ok((await retained(refs)) <= 1);
-  const waiting = androidDeparting();
-  const refsWaiting = engineHidesDetached(waiting, 20).map((element) => new WeakRef(element));
-  assert.ok((await retained(refsWaiting)) <= 1);
+  const held = androidDeparting();
+  const players = engineHidesDetached(held, 3);
+  leaveAndReturn(held, 7);
+  engineResumes(held, ...players);
+  assert.equal(allPaused(...players), true);
 });
 
 test("on iPhone unasked pauses are not collected: only main's single last-unasked slot holds one", async () => {

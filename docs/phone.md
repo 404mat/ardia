@@ -4795,16 +4795,21 @@ titles and phrases that post links instead.
   that hasn't played since, however long ago, and one it last saw playing that is now paused with no pause event yet
   (the engine's event is held while the page is hidden). Android's Chromium pauses a hidden video with sound itself and
   resumes that pause when the page is shown again; on a POCO F4 (WebView 157) that pause landed before `depart`, which
-  then found nothing playing, and the video started again on return. A claimed element's play that nobody asked for is
-  paused again, while away and after the return, until something asks: a trusted `pointerdown`, `keydown` or `click` in
-  that document (a TalkBack activation arrives as a click), the page's own `play()` (so a page that restarts itself on
-  `visibilitychange` is not held back, as on iPhone), or Ardia's play command. The element leaving the document, a
-  navigation, a new departure or Keep playing turning on drops the claim. Nothing reads the wall clock: the hold ends
-  after eight 250 ms timers have run one after another once `returned` arrives, 2 s of the page actually running, so a
-  stalled or frozen page can't run it down while the engine's resume waits in its queue. The bound is there for what
-  gives the page no input: after it, a hardware play key or the engine's own default media-session play plays. The
-  bookkeeping is per element and weak (a `WeakMap`, and `WeakRef`s for players outside the document), so it keeps
-  nothing alive, and a claimed element doesn't count in the departure's answer. Spared: a video already floating, a full-screen one AVKit floats, and the
+  then found nothing playing, and the video started again on return. A claim absorbs that element's first play that nobody asked for,
+  whenever its event is processed (it is paused again where it was), and is then spent: the engine resumes its own
+  pause once per hide and show, and a second unasked play, such as a hardware play key or the engine's default
+  media-session play, plays. Nothing reads a clock and no timer runs. A claim is released by a trusted `pointerdown`,
+  `keydown` or `click` anywhere in that document (a TalkBack activation arrives as a click; typing in any field releases
+  every claim there too), the page's own `play()` (so a page that restarts itself on `visibilitychange` is not held
+  back, as on iPhone), Ardia's play command, `emptied` (a new source or `load()`), the element leaving the document (a
+  `MutationObserver`, even if it is put back before playing), a navigation, or Keep playing turning on. A new departure
+  keeps every claim not yet released or spent and claims what else applies. At the edges: an element the engine never
+  resumes (the person paused it through its own controls long ago) costs one swallowed hardware-key play, and nothing
+  else; a muted looping video the page restarts outside `play()` (as `autoplay` does) is held once, which main doesn't
+  do. The claims, the unasked-pause marks and the players outside the document are kept in `WeakMap`s and `WeakRef`s,
+  so nothing is kept alive by them, and nothing waits for `returned`. A claimed element doesn't count in the
+  departure's answer, so a page whose media only the engine paused answers 0 and isn't counted in
+  `media_paused_on_leaving`. Spared: a video already floating, a full-screen one AVKit floats, and the
   Automatic Picture in Picture pick, but only once its request answered yes; refused or thrown, it is paused with the
   rest. A full-screen video is spared only for the same grace: at 1.5 s, while still away, a follow-up with no
   exemptions pauses anything that didn't really float, since the script spares only what is in Picture in Picture by

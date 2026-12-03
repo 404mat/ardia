@@ -95,14 +95,24 @@
   let sessionPauseAt = -Infinity;
   let unaskedPause = null;
   const claimsHiddenPauses = transport.claimsHiddenPauses === true && typeof WeakRef === "function";
-  const pausedHere = claimsHiddenPauses ? new WeakSet() : null, unasked = claimsHiddenPauses ? { of: new WeakMap(), refs: new Set() } : null;
-  const RELEASE_TICKS = 8, RELEASE_TICK_MS = 250;
+  const engine = claimsHiddenPauses ? { claims: new WeakMap(), era: 0, pausedHere: new WeakSet(), unasked: new WeakMap(), refs: new Set(), watching: false } : null;
+  const claimed = (element) => !!engine && engine.claims.get(element) === engine.era;
+  const unclaim = (element) => { if (engine) engine.claims.delete(element); };
+  const releaseClaims = () => { if (engine) engine.era += 1; };
   const noteUnasked = (element, paused) => {
-    const ref = unasked && unasked.of.get(element);
-    if (unasked && paused && !ref) { const made = new WeakRef(element); unasked.of.set(element, made); unasked.refs.add(made); }
-    if (ref && !paused) { unasked.refs.delete(ref); unasked.of.delete(element); }
+    const ref = engine && engine.unasked.get(element);
+    if (ref && !paused) { engine.refs.delete(ref); engine.unasked.delete(element); }
+    if (!engine || !paused || ref) return;
+    engine.refs.forEach((one) => { if (!one.deref()) engine.refs.delete(one); });
+    engine.unasked.set(element, new WeakRef(element));
+    engine.refs.add(engine.unasked.get(element));
   };
-  if (claimsHiddenPauses) ["pointerdown", "keydown", "click"].forEach((name) => window.addEventListener(name, (event) => { if (event.isTrusted) departed = null; }, true));
+  const removed = (node) => { unclaim(node); if (node && typeof node.querySelectorAll === "function") node.querySelectorAll("audio, video").forEach(unclaim); };
+  const claim = (element) => {
+    engine.claims.set(element, engine.era);
+    if (!engine.watching && typeof MutationObserver === "function") try { new MutationObserver((records) => records.forEach((record) => record.removedNodes.forEach(removed))).observe(document, { childList: true, subtree: true }); engine.watching = true; } catch (_) {}
+  };
+  if (engine) ["pointerdown", "keydown", "click"].forEach((name) => window.addEventListener(name, (event) => { if (event.isTrusted) releaseClaims(); }, true));
   let autoFloat = null;
   let nativeLead = -Infinity;
   const PROOF_MARGIN_MS = 5;
@@ -338,9 +348,13 @@
       if (isPlaying(element)) playingNow.add(element);
       else playingNow.delete(element);
       trimRecent();
-      const heldBack = claimsHiddenPauses && kind === "play" && departed && departed.elements.has(element) && !(departed.inDocument.has(element) && !element.isConnected);
-      if (heldBack) { askedPause.set(element, Date.now()); try { originalPause.call(element); } catch (_) {} } else if (kind === "play" && departed) departed.elements.delete(element);
-      if (kind === "play" && pausedHere) { pausedHere.delete(element); noteUnasked(element, false); }
+      if (kind === "play" && claimed(element)) {
+        unclaim(element);
+        askedPause.set(element, Date.now());
+        try { originalPause.call(element); } catch (_) {}
+      } else if (kind === "play" && departed) departed.elements.delete(element);
+      if (kind === "play" && engine) { engine.pausedHere.delete(element); noteUnasked(element, false); }
+      if (kind === "emptied") unclaim(element);
       const unaskedNow = kind === "pause" && Date.now() - Math.max(askedPause.get(element) ?? -Infinity, sessionPauseAt) > ASKED_PAUSE_MS;
       if (unaskedNow) unaskedPause = { element, at: Date.now() };
       if (kind === "pause") noteUnasked(element, unaskedNow);
@@ -383,7 +397,7 @@
   };
   Media.prototype.play = function () {
     if (this instanceof Media) listen(this);
-    if (claimsHiddenPauses && departed && this instanceof Media) departed.elements.delete(this);
+    unclaim(this);
     return originalPlay.apply(this, arguments);
   };
 
@@ -449,7 +463,7 @@
     }
   };
   window.addEventListener("visibilitychange", onVisibility, true);
-  window.addEventListener("pagehide", () => { unhold(); leaving = null; departed = null; autoFloat = null; lastSent = ""; send({ type: "media", token, state: "none", plays, keepsPlaying }); send({ type: "gone", token }); }, true);
+  window.addEventListener("pagehide", () => { unhold(); leaving = null; departed = null; releaseClaims(); autoFloat = null; lastSent = ""; send({ type: "media", token, state: "none", plays, keepsPlaying }); send({ type: "gone", token }); }, true);
   window.addEventListener("pageshow", (event) => { if (event.persisted) { send({ type: "hello", token, keepsPlaying }); schedule(); } }, true);
   window.addEventListener("webkitvisibilitychange", (event) => { if (held) event.stopImmediatePropagation(); }, true);
 
@@ -472,12 +486,7 @@
         const undo = generationOf(stamp);
         const back = Number(clock);
         const record = departed && undo > 0 && departed.generation === undo ? departed : null;
-        if (claimsHiddenPauses && departed) {
-          const ending = departed;
-          let ticks = RELEASE_TICKS;
-          const tick = () => { if (departed !== ending) return; ticks -= 1; if (ticks > 0) setTimeout(tick, RELEASE_TICK_MS); else departed = null; };
-          setTimeout(tick, RELEASE_TICK_MS);
-        } else departed = null;
+        departed = null;
         leaving = null;
         if (held && !reallyHidden()) unhold();
         if (autoFloat && undo > 0 && autoFloat.generation === undo) {
@@ -492,7 +501,6 @@
         if (record && isFinite(back)) {
           const due = [];
           record.elements.forEach((ranAt, one) => { if (ranAt > back + PROOF_MARGIN_MS && isPaused(one) && !isEnded(one)) due.push(one); });
-          due.forEach((one) => record.elements.delete(one));
           if (due.length) resumeUndone(due, undo);
         }
         lastSent = "";
@@ -508,24 +516,23 @@
       case "keepPlaying":
         keepsPlaying = Number(seconds) === 1;
         if (!keepsPlaying) { leaving = null; release(); }
-        if (claimsHiddenPauses && keepsPlaying) departed = null;
+        if (keepsPlaying) releaseClaims();
         return true;
       case "depart": {
         const generation = generationOf(stamp);
-        if (!departed || departed.generation !== generation) departed = claimsHiddenPauses ? { generation, elements: new Map(), inDocument: new WeakSet() } : { generation, elements: new Map() };
+        if (!departed || departed.generation !== generation) departed = { generation, elements: new Map() };
         const ranAt = nativeNow();
         const flags = Number(seconds) || 0;
         const spared = flags & 1 ? element : null;
         const everyOne = new Set(playingNow);
-        if (unasked) unasked.refs.forEach((ref) => { const one = ref.deref(); if (one) everyOne.add(one); else unasked.refs.delete(ref); });
+        if (engine) engine.refs.forEach((ref) => { const one = ref.deref(); if (one) everyOne.add(one); else engine.refs.delete(ref); });
         try { document.querySelectorAll("audio, video").forEach((one) => everyOne.add(one)); } catch (_) {}
         let paused = 0;
         everyOne.forEach((one) => {
-          const engineHeld = claimsHiddenPauses && !isPlaying(one) && !isEnded(one) && !pausedHere.has(one) && (unasked.of.has(one) || (playingNow.has(one) && Date.now() - (askedPause.get(one) ?? -Infinity) > ASKED_PAUSE_MS));
-          if (engineHeld) { departed.elements.set(one, -Infinity); pausedHere.add(one); if (one.isConnected) departed.inDocument.add(one); }
+          if (engine && !isPlaying(one) && !isEnded(one) && !engine.pausedHere.has(one) && (engine.unasked.has(one) || (playingNow.has(one) && Date.now() - (askedPause.get(one) ?? -Infinity) > ASKED_PAUSE_MS))) claim(one);
           if (!isPlaying(one)) { playingNow.delete(one); return; }
           if (one === spared || inPictureInPicture(one) || (flags & 2 && one.webkitDisplayingFullscreen === true)) return;
-          try { originalPause.call(one); paused += 1; departed.elements.set(one, ranAt); if (claimsHiddenPauses) { pausedHere.add(one); if (one.isConnected) departed.inDocument.add(one); } } catch (_) {}
+          try { originalPause.call(one); paused += 1; departed.elements.set(one, ranAt); if (engine) engine.pausedHere.add(one); } catch (_) {}
         });
         leaving = null;
         return paused;
@@ -542,7 +549,7 @@
     if (!element) { lastSent = ""; schedule(); return false; }
     switch (name) {
       case "play": {
-        if (claimsHiddenPauses && departed) departed.elements.delete(element);
+        unclaim(element);
         const refused = () => { lastSent = ""; schedule(); };
         let answer;
         try { answer = originalPlay.call(element); } catch (_) { refused(); return false; }
