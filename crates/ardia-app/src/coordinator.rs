@@ -4912,13 +4912,6 @@ impl UiHost for AppCoordinator {
         self.page_overlay_of(tab_id)
     }
 
-    fn new_tab_notice(
-        &self,
-        window_id: &WindowId,
-    ) -> Option<ardia_ui::window::page_overlays::NewTabNotice> {
-        self.new_tab_notice_of(window_id)
-    }
-
     fn frozen_picture(&self, window_id: &WindowId) -> Option<Arc<gpui::Image>> {
         self.frozen_picture_in(window_id)
     }

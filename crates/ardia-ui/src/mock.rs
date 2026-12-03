@@ -269,7 +269,6 @@ pub struct SuggestionAsk {
 pub struct Staged {
     pub video_tour: bool,
     pub ntp_extras: Option<ardia_state::ntp_extras::NtpExtras>,
-    pub new_tab_notice: Option<crate::window::page_overlays::NewTabNotice>,
     pub navigation: HashMap<TabId, Vec<crate::window::page_overlays::NavigationStep>>,
     pub program_control: Option<crate::window::page_overlays::ProgramControl>,
     pub open_at_login: Option<crate::host::LoginItemState>,
@@ -949,13 +948,6 @@ impl UiHost for MockUiHost {
 
     fn ntp_extras(&self) -> ardia_state::ntp_extras::NtpExtras {
         self.staged().ntp_extras.unwrap_or_default()
-    }
-
-    fn new_tab_notice(
-        &self,
-        _window_id: &WindowId,
-    ) -> Option<crate::window::page_overlays::NewTabNotice> {
-        self.staged().new_tab_notice
     }
 
     fn navigation_steps(

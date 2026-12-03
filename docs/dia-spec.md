@@ -356,9 +356,22 @@ recording: of three unpinned tabs, the two unselected close and the selected one
   A New Tab card's lift and a finished live item's check mark settle on `springs.snappy` too. Since 2026-11-19,
   pressing Reload highlights the toolbar plate while the glyph stays the same size. `springs.bouncy` stays for rare, larger moves: an unread or
   live badge appearing, import's check mark, and the sidebar's edge springing back from a resize past its limit.
-- **Toast.** Fades in place: in over `duration.base` on `curve.enter`, out over `duration.slow` on `curve.exit`
-  (`ui/Toast.tsx`). Its 10 pt rise, 0.96 scale and `springs.bouncy` arrival were removed on 2026-11-19 (the owner's
-  review of 0.2.47-nightly.6).
+- **Toast.** Every toast (Copied Current URL, New Tab Created, Undo, warnings) sits in one stack at the top centre
+  of the page, `POPOVER_MARGIN` (8 pt) under the toolbar, as in Dia (`popovers/toast.rs`, 2026-12-03, #6427). The oldest
+  is on top and a new one joins at the bottom, so nothing already shown moves when one arrives; at most 3 show, and a
+  toast like one already shown (same text, icon and kind of action) replaces it at the bottom with a fresh timer, so
+  ⇧⌘C pressed five times shows one toast. Each keeps its own timer and fades in place: in over `duration.base` on
+  `curve.enter`, out over `duration.slow` on `curve.exit`. Once one has faded, the ones under it slide up into its
+  place over `duration.base` on `curve.enter` (no overshoot; at once with Reduce Motion). A one-line toast with no
+  buttons is a 32 pt capsule (12 pt sides, 10 pt before the icon, 6 pt icon gap, 6 pt between toasts); one with a
+  second line or buttons is the 16 × 10 pt card. Both use the HUD material with `toast_fill`, a hairline
+  `popover_border` and the card shadow. New Tab Created (`plus.square.on.square`, 3.5 s, held while pointed at) is
+  pressed whole: it switches to the tab, and it leaves as soon as that tab is shown or closed. Copied toasts show
+  `checkmark.circle.fill`, as Dia's do. Their icon and New Tab Created's arrive as Dia's `ToastLinkCopiedIconView` /
+  `ToastTabCreatedIconView` do, in our own form: the glyph grows from 0.6 to 1 and fades in over 250 ms on
+  `curve.enter` while six 2 pt dots burst from 7 to 13 pt around it and fade by 400 ms. The toast itself doesn't move.
+  None of it plays with Reduce Motion. Its 10 pt rise, 0.96 scale and `springs.bouncy` arrival were removed on
+  2026-11-19 (the owner's review of 0.2.47-nightly.6).
 - **Hover.** A highlight lights in 50 ms and fades out over 200 ms, so the pointer leaves a short trail down a list:
   sidebar rows, top-strip tabs and pins, icon and text buttons, settings and list rows. The pressed colour replaces
   the hover colour at once. A row that becomes selected drops the highlight with no fade (the selected fill is

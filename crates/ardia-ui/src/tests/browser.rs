@@ -697,6 +697,137 @@ fn toasts_expire_on_their_own(cx: &mut TestAppContext) {
     );
 }
 
+fn window_toasts(browser: &Browser) -> Vec<ardia_state::windows::Toast> {
+    browser
+        .state()
+        .window(browser.window.as_str())
+        .expect("window")
+        .chrome
+        .toasts
+        .iter()
+        .cloned()
+        .collect()
+}
+
+fn open_behind(browser: &Browser, cx: &mut TestAppContext, url: &str) -> ardia_state::TabId {
+    let tab = browser
+        .host
+        .store()
+        .dispatch(Action::NewTab {
+            window: browser.window.clone(),
+            tab: ardia_state::NewTab {
+                url: Some(url.into()),
+                background: true,
+                ..ardia_state::NewTab::default()
+            },
+        })
+        .expect("a tab")
+        .tab
+        .expect("a tab id");
+    cx.run_until_parked();
+    tab
+}
+
+fn note_opened_behind(browser: &Browser, cx: &mut TestAppContext, tab: &ardia_state::TabId) {
+    browser.act(
+        cx,
+        Action::PushToast {
+            window: browser.window.clone(),
+            toast: crate::popovers::toast::new_tab_toast(tab, ardia_state::store::now_ms()),
+        },
+    );
+}
+
+#[gpui::test]
+fn copied_and_new_tab_toasts_stack_top_centre_and_the_new_tab_one_goes_to_its_tab(
+    cx: &mut TestAppContext,
+) {
+    let browser = Browser::open(cx);
+    browser.keys(cx, "shift-cmd-c");
+    browser.keys(cx, "shift-cmd-c");
+    let shown = window_toasts(&browser);
+    assert_eq!(shown.len(), 1, "copying twice shows one toast");
+    assert_eq!(
+        shown[0].icon.as_deref(),
+        Some(crate::popovers::toast::COPIED_ICON)
+    );
+    let opened = open_behind(&browser, cx, "https://opened.example/");
+    note_opened_behind(&browser, cx, &opened);
+    assert_eq!(window_toasts(&browser).len(), 2);
+    browser.redraw(cx);
+    let page = browser.bounds(cx, "page").expect("the page");
+    let bars = [
+        browser.bounds(cx, "toolbar"),
+        browser.bounds(cx, "bookmarks-bar"),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|bar| bar.bottom())
+    .fold(page.top(), gpui::Pixels::max);
+    let first = browser
+        .bounds(cx, "toast-slot:0")
+        .expect("the copied toast");
+    let second = browser
+        .bounds(cx, "toast-slot:1")
+        .expect("the new tab toast");
+    let margin = gpui::px(ardia_theme::layout::panel::POPOVER_MARGIN);
+    assert!(
+        (first.center().x - page.center().x).abs() <= gpui::px(1.0),
+        "centred on the page: {first:?} in {page:?}"
+    );
+    assert!((second.center().x - page.center().x).abs() <= gpui::px(1.0));
+    assert!(
+        (first.top() - (bars + margin)).abs() <= gpui::px(1.0),
+        "at the page's top, under its bars: {first:?} under {bars:?}"
+    );
+    assert!(
+        second.top() >= first.bottom(),
+        "the newer one below the older: {second:?} under {first:?}"
+    );
+    assert_eq!(
+        first.size.height,
+        gpui::px(ardia_theme::tokens::toast_layout::CAPSULE_HEIGHT),
+        "a one-line toast is a capsule"
+    );
+    browser.click(cx, "new-tab-toast");
+    assert_eq!(browser.active(), opened);
+    assert!(
+        window_toasts(&browser)
+            .iter()
+            .all(|toast| crate::popovers::toast::opened_tab(toast).is_none()),
+        "pressing it goes to the tab and takes it away"
+    );
+}
+
+#[gpui::test]
+fn the_new_tab_toast_leaves_when_its_tab_is_shown_or_closed(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let shown_tab = open_behind(&browser, cx, "https://shown.example/");
+    note_opened_behind(&browser, cx, &shown_tab);
+    assert_eq!(window_toasts(&browser).len(), 1);
+    browser.act(cx, Action::ActivateTab { tab: shown_tab });
+    browser.redraw(cx);
+    assert!(
+        window_toasts(&browser).is_empty(),
+        "showing the tab another way takes its toast away"
+    );
+    let closed_tab = open_behind(&browser, cx, "https://closed.example/");
+    note_opened_behind(&browser, cx, &closed_tab);
+    assert_eq!(window_toasts(&browser).len(), 1);
+    browser.act(
+        cx,
+        Action::CloseTabs {
+            tabs: vec![closed_tab],
+            last_closes_window: false,
+        },
+    );
+    browser.redraw(cx);
+    assert!(
+        window_toasts(&browser).is_empty(),
+        "closing the tab takes it away"
+    );
+}
+
 #[gpui::test]
 fn a_focused_toast_button_keeps_a_two_button_toast_open(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
@@ -2064,7 +2195,7 @@ fn a_provider_or_history_scope_asks_no_engine_for_suggestions(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn a_new_toast_retires_the_one_it_replaces_and_its_hold(cx: &mut TestAppContext) {
+fn a_new_toast_stacks_under_a_held_one_and_each_keeps_its_own_timer(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let now = ardia_state::store::now_ms();
     let toast = |id: u64, life: i64| ardia_state::windows::Toast {
@@ -2116,15 +2247,40 @@ fn a_new_toast_retires_the_one_it_replaces_and_its_hold(cx: &mut TestAppContext)
     };
     assert_eq!(
         ids(&browser),
-        vec![5002],
-        "one toast slot, like the old app"
+        vec![5001, 5002],
+        "the newer toast joins the stack under the older"
     );
-    assert_eq!(browser.view(cx, |view| view.ui().toast_hold.hovered), None);
+    assert_eq!(
+        browser.view(cx, |view| view.ui().toast_hold.hovered),
+        Some(5001)
+    );
     cx.executor()
         .advance_clock(std::time::Duration::from_millis(10_000));
     cx.run_until_parked();
+    assert_eq!(
+        ids(&browser),
+        vec![5001],
+        "the newer one runs out while the held one stays"
+    );
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            view.handle(
+                crate::msg::Msg::ToastHeld {
+                    id: 5001,
+                    by: crate::popovers::toast::HoldBy::Pointer,
+                    held: false,
+                },
+                window,
+                cx,
+            )
+        })
+        .expect("open");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(61_000));
+    cx.run_until_parked();
     assert!(
         ids(&browser).is_empty(),
-        "nothing comes back after it expires"
+        "let go, it gets its full time and goes"
     );
 }

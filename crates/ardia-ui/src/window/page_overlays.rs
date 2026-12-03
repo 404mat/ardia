@@ -77,13 +77,6 @@ pub struct NavigationStep {
     pub current: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NewTabNotice {
-    pub id: u64,
-    pub tab: TabId,
-    pub source: TabId,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HistoryDirection {
     Back,
@@ -121,8 +114,6 @@ pub enum SwipeSurface {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum PaneOverlayMsg {
-    HoldNotice(bool),
-    GoToNotice,
     ToggleHistory {
         tab: TabId,
         direction: HistoryDirection,
@@ -182,15 +173,6 @@ pub const LOADING_REST: Duration = Duration::from_millis(330);
 pub const LOADING_SHOW: Duration = Duration::from_millis(150);
 pub const LOADING_HIDE: Duration = Duration::from_millis(250);
 pub const NOTICE_HEIGHT: f32 = 28.0;
-pub const NOTICE_RISE: f32 = 6.0;
-pub const NOTICE_PRESSED_OPACITY: f32 = 0.7;
-pub const NOTICE_REST_SCALE: f32 = 0.96;
-
-pub fn notice_scale(appear: f32) -> f32 {
-    NOTICE_REST_SCALE + (1.0 - NOTICE_REST_SCALE) * appear
-}
-pub const NOTICE_MOTION: Duration = Duration::from_millis(150);
-pub const NOTICE_LASTS: Duration = Duration::from_millis(3500);
 pub const TAB_SWIPE_DISTANCE: f32 = 16.0;
 pub const HAIRLINE: f32 = 0.5;
 const UNRESPONSIVE_WIDTH: f32 = 320.0;
@@ -804,64 +786,6 @@ impl LoadingPresence {
 }
 
 #[derive(Clone, Debug, Default)]
-struct NoticePresence {
-    shown: Option<NewTabNotice>,
-    live: bool,
-    appear: Option<Motion>,
-    deadline: Option<Instant>,
-    held: bool,
-    ended: HashSet<u64>,
-}
-
-impl NoticePresence {
-    fn sync(&mut self, notice: Option<NewTabNotice>, now: Instant) -> bool {
-        let notice = notice.filter(|notice| !self.ended.contains(&notice.id));
-        if let (Some(deadline), Some(shown)) = (self.deadline, self.shown.as_ref())
-            && !self.held
-            && now >= deadline
-            && self.live
-        {
-            self.ended.insert(shown.id);
-        }
-        let notice = notice.filter(|notice| !self.ended.contains(&notice.id));
-        let appear = self.appear.get_or_insert(Motion::rest(0.0));
-        match notice {
-            Some(notice) => {
-                if self.shown.as_ref().map(|shown| shown.id) != Some(notice.id) {
-                    self.deadline = Some(now + NOTICE_LASTS);
-                    self.held = false;
-                }
-                self.shown = Some(notice);
-                self.live = true;
-                if appear.target() < 1.0 {
-                    appear.go(1.0, NOTICE_MOTION, Curve::EaseOut, now);
-                }
-            }
-            None => {
-                self.live = false;
-                self.deadline = None;
-                if appear.target() > 0.0 {
-                    appear.go(0.0, NOTICE_MOTION, Curve::EaseInQuad, now);
-                } else if !appear.running(now) {
-                    self.shown = None;
-                }
-            }
-        }
-        appear.running(now) || (self.live && !self.held) || (!self.live && self.shown.is_some())
-    }
-
-    fn hold(&mut self, held: bool, now: Instant) {
-        if !self.live || self.held == held {
-            return;
-        }
-        self.held = held;
-        if !held {
-            self.deadline = Some(now + NOTICE_LASTS);
-        }
-    }
-}
-
-#[derive(Clone, Debug, Default)]
 struct ControlPresence {
     shown: Option<ProgramControl>,
     seen_runs: Option<u64>,
@@ -936,7 +860,6 @@ struct SwipeTrack {
 pub struct PaneOverlays {
     status: StatusPresence,
     loading: LoadingPresence,
-    notice: NoticePresence,
     history: Option<HistoryMenu>,
     swipe: SwipeTrack,
     empty_cards: HashSet<TabId>,
@@ -953,23 +876,7 @@ pub struct OverlayInput<'a> {
     pub overlay: &'a PageOverlay,
     pub loading: bool,
     pub reduce_motion: bool,
-    pub notice: Option<NewTabNotice>,
     pub control: ProgramControl,
-}
-
-pub fn shown_notice(
-    state: &BrowserState,
-    window: &str,
-    active: Option<&TabId>,
-    notice: Option<NewTabNotice>,
-) -> Option<NewTabNotice> {
-    notice.filter(|notice| {
-        Some(&notice.source) == active
-            && Some(&notice.tab) != active
-            && state
-                .tab(notice.tab.as_str())
-                .is_some_and(|tab| tab.window_id.as_str() == window)
-    })
 }
 
 impl PaneOverlays {
@@ -981,9 +888,8 @@ impl PaneOverlays {
             now,
         );
         let loading = self.loading.sync(input.loading, input.reduce_motion, now);
-        let notice = self.notice.sync(input.notice, now);
         let control = self.control.sync(&input.control, now);
-        status || loading || notice || control
+        status || loading || control
     }
 
     pub fn first_time_over_empty_card(&mut self, tab: &TabId) -> bool {
@@ -1024,16 +930,6 @@ impl PaneOverlays {
         now: Instant,
     ) -> Option<&'static str> {
         match msg {
-            PaneOverlayMsg::HoldNotice(held) => self.notice.hold(held, now),
-            PaneOverlayMsg::GoToNotice => {
-                if let Some(notice) = self.notice.shown.clone().filter(|_| self.notice.live) {
-                    ardia_telemetry::counts::count("new_tab_notice_presses");
-                    self.notice.ended.insert(notice.id);
-                    if state.tab(notice.tab.as_str()).is_some() {
-                        host.dispatch(Action::ActivateTab { tab: notice.tab });
-                    }
-                }
-            }
             PaneOverlayMsg::ToggleHistory { tab, direction } => {
                 if self
                     .history
@@ -1191,17 +1087,6 @@ impl PaneOverlays {
                     self.control.interactive(),
                 ));
             }
-        }
-        if let Some(notice) = self.notice.shown.as_ref() {
-            let appear = self.notice.appear.map_or(0.0, |a| a.value(now));
-            out.push(new_tab_notice(
-                c,
-                page,
-                notice,
-                appear,
-                self.notice.live,
-                self.notice.live && self.notice.held,
-            ));
         }
         out
     }
@@ -1442,80 +1327,6 @@ fn loading_pill(c: &Chrome, page: Rect, opacity: f32, scale: f32, sweep: f32) ->
                                 .bg(p.text.opacity(0.8)),
                         ),
                 ),
-        )
-        .into_any_element()
-}
-
-fn new_tab_notice(
-    c: &Chrome,
-    page: Rect,
-    notice: &NewTabNotice,
-    appear: f32,
-    live: bool,
-    hovered: bool,
-) -> AnyElement {
-    let p = c.p;
-    let colors = window_colors(c.look.dark);
-    let hold = c.emit.clone();
-    let id = SharedString::from(format!("new-tab-notice-{}", notice.id));
-    div()
-        .absolute()
-        .right(px(c.layout.width - page.x - page.w + panel::POPOVER_MARGIN))
-        .top(px(
-            page.y + panel::POPOVER_MARGIN - NOTICE_RISE * (1.0 - appear)
-        ))
-        .opacity(appear)
-        .when(appear < 1.0, |this| this.scale(notice_scale(appear)))
-        .child(
-            hud_plate(HudShape::Capsule, NOTICE_HEIGHT, c.look.dark).child(
-                div()
-                    .id(id)
-                    .a11y_button("New tab opened. Go to the new tab.")
-                    .debug_selector(|| "new-tab-notice".into())
-                    .h(px(NOTICE_HEIGHT))
-                    .px(px(space::L))
-                    .rounded(px(NOTICE_HEIGHT / 2.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(space::S))
-                    .text_size(px(crate::primitives::tokens::type_size::small()))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.text)
-                    .when(live, |this| {
-                        this.cursor_pointer()
-                            .hover(move |style| style.bg(colors.notice_hover))
-                            .active(|style| style.opacity(NOTICE_PRESSED_OPACITY))
-                            .on_hover(move |hovered, window, cx| {
-                                hold.send(
-                                    Msg::PaneOverlay(PaneOverlayMsg::HoldNotice(*hovered)),
-                                    window,
-                                    cx,
-                                )
-                            })
-                            .on_click(c.emit.click(Msg::PaneOverlay(PaneOverlayMsg::GoToNotice)))
-                    })
-                    .child(
-                        div()
-                            .size(px(14.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(icon(Icon::PlusSquareOnSquare, 12.0, p.icon)),
-                    )
-                    .child(div().whitespace_nowrap().child("New tab opened"))
-                    .child(
-                        div()
-                            .size(px(14.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(icon(
-                                Icon::ArrowRight,
-                                10.0,
-                                if hovered { p.text } else { p.text_secondary },
-                            )),
-                    ),
-            ),
         )
         .into_any_element()
 }
@@ -2120,34 +1931,6 @@ mod tests {
         pill.dismissed(start + Duration::from_millis(200));
         assert!(!pill.live);
         assert!(!pill.interactive());
-    }
-
-    #[test]
-    fn the_new_tab_notice_lasts_unless_held() {
-        let start = Instant::now();
-        let notice = NewTabNotice {
-            id: 1,
-            tab: TabId::new("b"),
-            source: TabId::new("a"),
-        };
-        let mut presence = NoticePresence::default();
-        presence.sync(Some(notice.clone()), start);
-        assert!(presence.live);
-        presence.hold(true, start + Duration::from_secs(1));
-        presence.sync(Some(notice.clone()), start + Duration::from_secs(10));
-        assert!(presence.live);
-        let released = start + Duration::from_secs(10);
-        presence.hold(false, released);
-        presence.sync(Some(notice.clone()), released + NOTICE_LASTS);
-        assert!(!presence.live);
-        presence.sync(Some(notice), released + NOTICE_LASTS + NOTICE_MOTION);
-        assert!(presence.shown.is_none());
-    }
-
-    #[test]
-    fn the_new_tab_notice_grows_from_ninety_six_percent() {
-        assert_eq!(notice_scale(0.0), 0.96);
-        assert_eq!(notice_scale(1.0), 1.0);
     }
 
     #[test]

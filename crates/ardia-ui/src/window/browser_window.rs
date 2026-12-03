@@ -50,9 +50,7 @@ use crate::window::layout::{ChromeLayout, LayoutInput, Rect, chrome_layout};
 use crate::window::motion::{Curve, DOCK_SLIDE_MS, DockMove, Motion, dock_move};
 use crate::window::native_views::NativeViews;
 use crate::window::page_full_screen::entry_kind;
-use crate::window::page_overlays::{
-    OverlayInput, PaneOverlayMsg, PaneOverlays, shown_notice, shows_empty_card,
-};
+use crate::window::page_overlays::{OverlayInput, PaneOverlayMsg, PaneOverlays, shows_empty_card};
 use crate::window::panes::{CardSpec, ChromeSource, PaneSlot, SidebarSpec};
 use crate::window::profile_pager::{PagerOutcome, ProfilePager, neighbour_backdrop};
 use crate::window::retiring_page::{RETIRING_SUFFIX, retiring_slot, retiring_swap, shows_retiring};
@@ -134,6 +132,8 @@ pub struct BrowserWindowView {
     webkit_focus_restore: Option<Option<ardia_telemetry::consent::Consent>>,
     title: String,
     toast_timers: HashMap<u64, Task<()>>,
+    toast_seen: std::collections::HashSet<u64>,
+    toast_stack: crate::popovers::toast::ToastStack,
     toast_focus: [FocusHandle; 2],
     removed: bool,
     sidebar_field: bool,
@@ -407,6 +407,8 @@ impl BrowserWindowView {
             webkit_focus_restore: None,
             title: String::new(),
             toast_timers: HashMap::new(),
+            toast_seen: std::collections::HashSet::new(),
+            toast_stack: crate::popovers::toast::ToastStack::default(),
             toast_focus,
             removed: false,
             sidebar_field: false,
@@ -962,10 +964,10 @@ impl BrowserWindowView {
     }
 
     fn shown_two_button_toast(&self) -> Option<u64> {
-        self.state
-            .window(self.window_id.as_str())
-            .and_then(|w| w.chrome.toasts.back())
-            .filter(|toast| crate::popovers::toast::holds_on_hover(toast))
+        let browser = self.state.window(self.window_id.as_str())?;
+        crate::popovers::toast::shown_toasts(&self.state, browser)
+            .filter(|toast| crate::popovers::toast::has_two_buttons(toast))
+            .last()
             .map(|toast| toast.id)
     }
 
@@ -1025,17 +1027,18 @@ impl BrowserWindowView {
         toasts: &std::collections::VecDeque<ardia_state::windows::Toast>,
         cx: &mut Context<Self>,
     ) {
-        let shown = toasts.back().map(|toast| toast.id);
-        let replaced: Vec<u64> = toasts
-            .iter()
-            .map(|toast| toast.id)
-            .filter(|id| Some(*id) != shown)
-            .collect();
-        if !replaced.is_empty() {
+        let (live, withdrawn): (
+            Vec<&ardia_state::windows::Toast>,
+            Vec<&ardia_state::windows::Toast>,
+        ) = toasts.iter().partition(|toast| {
+            crate::popovers::toast::still_shown(&self.state, &self.window_id, toast)
+        });
+        if !withdrawn.is_empty() {
             let host = std::sync::Arc::clone(&self.host);
             let window = self.window_id.clone();
+            let ids: Vec<u64> = withdrawn.iter().map(|toast| toast.id).collect();
             cx.defer(move |_| {
-                for id in replaced {
+                for id in ids {
                     host.dispatch(Action::DismissToast {
                         window: window.clone(),
                         id,
@@ -1043,17 +1046,25 @@ impl BrowserWindowView {
                 }
             });
         }
-        self.toast_timers.retain(|id, _| Some(*id) == shown);
+        let alive = |id: u64| live.iter().any(|toast| toast.id == id);
+        let joined_a_stack = live.iter().any(|toast| self.toast_seen.contains(&toast.id));
+        for toast in &live {
+            if self.toast_seen.insert(toast.id) && joined_a_stack {
+                ardia_telemetry::counts::count("toasts_stacked");
+            }
+        }
+        self.toast_seen.retain(|id| alive(*id));
+        self.toast_timers.retain(|id, _| alive(*id));
         let now = ardia_state::store::now_ms();
-        self.ui.toast_hold.forget(|id| Some(id) == shown);
+        self.ui.toast_hold.forget(alive);
         let hold = self.ui.toast_hold;
-        if let Some(toast) = toasts.back() {
+        for toast in live {
             let Some(expires) = hold.deadline(toast) else {
                 self.toast_timers.remove(&toast.id);
-                return;
+                continue;
             };
             if self.toast_timers.contains_key(&toast.id) {
-                return;
+                continue;
             }
             let wait = Duration::from_millis(expires.saturating_sub(now).max(0) as u64)
                 + crate::primitives::sheets::TOAST_FADE_OUT.0;
@@ -1535,21 +1546,16 @@ impl BrowserWindowView {
         );
     }
 
-    pub(crate) fn notify_toast(
+    pub(crate) fn push_toast(
         &mut self,
-        message: impl Into<String>,
+        toast: ardia_state::windows::Toast,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.dispatch(
             Action::PushToast {
                 window: self.window_id.clone(),
-                toast: crate::popovers::toast::toast(
-                    message,
-                    ardia_state::windows::ToastKind::Info,
-                    None,
-                    ardia_state::store::now_ms(),
-                ),
+                toast,
             },
             window,
             cx,
@@ -3902,12 +3908,6 @@ impl BrowserWindowView {
                         .active_tab(self.window_id.as_str())
                         .is_some_and(|tab| tab.live.loading && !is_new_tab_page(Some(tab))),
                 reduce_motion: self.reduce_motion(cx),
-                notice: shown_notice(
-                    &state,
-                    self.window_id.as_str(),
-                    active_id.as_ref(),
-                    self.host.new_tab_notice(&self.window_id),
-                ),
                 control: self.host.program_control(),
             },
             now,
@@ -3926,6 +3926,12 @@ impl BrowserWindowView {
             self.handle(msg, window, cx);
         }
         let swipe_motion = self.swipe.animating(now);
+        let toast_ids: Vec<u64> = crate::popovers::toast::shown_toasts(&state, &browser)
+            .map(|toast| toast.id)
+            .collect();
+        let toast_motion = self
+            .toast_stack
+            .sync(&toast_ids, self.reduce_motion(cx), now);
         let swipe_closes = crate::window::swipe_overlay::back_closes(
             &state,
             self.host.as_ref(),
@@ -3940,6 +3946,7 @@ impl BrowserWindowView {
         if fading
             || sliding
             || overlay_motion
+            || toast_motion
             || swipe_motion
             || panel_motion.moving
             || share_moving
@@ -4549,7 +4556,7 @@ impl BrowserWindowView {
             .when_some(menu, |this, (target, at)| {
                 this.child(context_menu_cached(&chrome, &state, &target, at))
             })
-            .when_some(toasts(&chrome, page), |this, toasts| {
+            .when_some(toasts(&chrome, page, &self.toast_stack), |this, toasts| {
                 this.child(deferred(toasts).with_priority(2))
             })
             .when_some(

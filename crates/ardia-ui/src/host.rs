@@ -818,14 +818,6 @@ pub trait UiHost: Send + Sync + 'static {
         crate::window::page_overlays::PageOverlay::default()
     }
 
-    fn new_tab_notice(
-        &self,
-        window_id: &WindowId,
-    ) -> Option<crate::window::page_overlays::NewTabNotice> {
-        let _ = window_id;
-        None
-    }
-
     fn navigation_steps(
         &self,
         tab_id: &TabId,

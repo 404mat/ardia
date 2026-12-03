@@ -119,6 +119,19 @@ pub struct Toast {
 
 pub const MAX_TOASTS: usize = 3;
 
+impl Toast {
+    pub fn is_twin_of(&self, other: &Toast) -> bool {
+        self.kind == other.kind
+            && self.message == other.message
+            && self.icon == other.icon
+            && self.action.as_deref().map(action_verb) == other.action.as_deref().map(action_verb)
+    }
+}
+
+fn action_verb(action: &str) -> &str {
+    action.split_once(':').map_or(action, |(verb, _)| verb)
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WindowChrome {
     pub engine_window: Option<String>,
@@ -246,6 +259,7 @@ impl BrowserWindow {
     }
 
     pub fn push_toast(&mut self, toast: Toast) {
+        self.chrome.toasts.retain(|shown| !shown.is_twin_of(&toast));
         self.chrome.toasts.push_back(toast);
         while self.chrome.toasts.len() > MAX_TOASTS {
             self.chrome.toasts.pop_front();
@@ -323,5 +337,44 @@ mod tests {
         );
         assert!(WindowKind::Main.is_saved() && !WindowKind::LittleArdia.is_saved());
         assert_eq!(WindowKind::Incognito.key(), "private");
+    }
+
+    #[test]
+    fn a_toast_like_one_already_shown_replaces_it_at_the_end() {
+        let mut w = BrowserWindow::new(
+            WindowId::new("w"),
+            WindowKind::Main,
+            ProfileId::default_profile(),
+            0,
+        );
+        let toast = |id: u64, message: &str, action: Option<&str>| Toast {
+            id,
+            kind: ToastKind::Info,
+            message: message.into(),
+            action: action.map(str::to_owned),
+            icon: Some("checkmark.circle.fill".into()),
+            created_at: id as i64,
+            expires_at: Some(id as i64 + 2_600),
+        };
+        w.push_toast(toast(1, "Copied Current URL", None));
+        w.push_toast(toast(2, "New Tab Created", Some("showNewTab:a")));
+        w.push_toast(toast(3, "Copied Current URL", None));
+        assert_eq!(
+            w.chrome.toasts.iter().map(|t| t.id).collect::<Vec<_>>(),
+            vec![2, 3],
+            "copying again leaves one Copied toast, the newest, with a fresh timer"
+        );
+        w.push_toast(toast(4, "New Tab Created", Some("showNewTab:b")));
+        assert_eq!(
+            w.chrome
+                .toasts
+                .iter()
+                .map(|t| (t.id, t.action.clone()))
+                .collect::<Vec<_>>(),
+            vec![(3, None), (4, Some("showNewTab:b".into()))],
+            "a second tab opened behind points the one New Tab toast at the newer tab"
+        );
+        w.push_toast(toast(5, "Copied 2 Links", None));
+        assert_eq!(w.chrome.toasts.len(), 3);
     }
 }
