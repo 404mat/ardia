@@ -26,7 +26,7 @@ static GOOGLE_SIGN_IN: parking_lot::Mutex<()> = parking_lot::const_mutex(());
 const GOOGLE_SCOPE: &str = "https://www.googleapis.com/auth/drive.metadata.readonly";
 const GOOGLE_WAIT: Duration = Duration::from_secs(15 * 60);
 const POLL: Duration = Duration::from_millis(250);
-const ACCEPT_POLL: Duration = Duration::from_millis(20);
+const ACCEPT_POLL: Duration = Duration::from_millis(50);
 const REQUESTS_AT_ONCE: usize = 8;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,6 +56,11 @@ pub fn pkce_challenge(verifier: &str) -> String {
         .encode(sha2::Sha256::digest(verifier.as_bytes()))
 }
 
+pub fn is_google_callback_address(url: &str) -> bool {
+    url.strip_prefix(GOOGLE_REDIRECT)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['?', '#']))
+}
+
 pub fn query_of(url: &str) -> Vec<(String, String)> {
     let search = url
         .split('#')
@@ -66,13 +71,6 @@ pub fn query_of(url: &str) -> Vec<(String, String)> {
     url::form_urlencoded::parse(search.as_bytes())
         .map(|(k, v)| (k.into_owned(), v.into_owned()))
         .collect()
-}
-
-fn param<'a>(params: &'a [(String, String)], key: &str) -> Option<&'a str> {
-    params
-        .iter()
-        .find(|(k, _)| k == key)
-        .map(|(_, v)| v.as_str())
 }
 
 fn read_request_head(stream: &mut TcpStream) -> Option<Vec<u8>> {
@@ -96,7 +94,11 @@ fn read_request_head(stream: &mut TcpStream) -> Option<Vec<u8>> {
 }
 
 fn request_target(head: &[u8]) -> Option<&str> {
-    let line = head.split(|&b| b == b'\r').next()?;
+    let end = head.windows(2).position(|w| w == b"\r\n")?;
+    let line = &head[..end];
+    if line.iter().any(|&b| b == b'\r' || b == b'\n') {
+        return None;
+    }
     let mut parts = std::str::from_utf8(line).ok()?.split(' ');
     let (method, target, version) = (parts.next()?, parts.next()?, parts.next()?);
     (method == "GET" && matches!(version, "HTTP/1.0" | "HTTP/1.1") && parts.next().is_none())
@@ -406,7 +408,12 @@ impl LiveHub {
                 return Err(signed_out("Sign-in was cancelled"));
             }
             match listener.accept() {
-                Ok((stream, _)) if answering.load(Ordering::Acquire) < REQUESTS_AT_ONCE => {
+                Ok((stream, _)) if answering.load(Ordering::Acquire) >= REQUESTS_AT_ONCE => {
+                    if let Some(callback) = answer_google_request(stream, &state) {
+                        break callback;
+                    }
+                }
+                Ok((stream, _)) => {
                     answering.fetch_add(1, Ordering::AcqRel);
                     let (state, replied, answering) =
                         (Arc::clone(&state), replied.clone(), Arc::clone(&answering));
@@ -421,9 +428,11 @@ impl LiveHub {
                     if spawned.is_err() {
                         answering.fetch_sub(1, Ordering::AcqRel);
                     }
+                    if let Ok(callback) = replies.try_recv() {
+                        break callback;
+                    }
                     continue;
                 }
-                Ok(_) => {}
                 Err(problem) if problem.kind() == ErrorKind::WouldBlock => {}
                 Err(problem) => {
                     if !std::mem::replace(&mut accept_failed, true) {
@@ -442,7 +451,7 @@ impl LiveHub {
         if cancel.load(Ordering::Relaxed) {
             return Err(signed_out("Cancelled"));
         }
-        self.exchange_google_code(client_id, client_secret, &callback?, &verifier)
+        self.exchange_google_code(client_id, client_secret, &callback?, &verifier, cancel)
     }
 
     fn exchange_google_code(
@@ -451,7 +460,13 @@ impl LiveHub {
         client_secret: &str,
         code: &str,
         verifier: &str,
+        cancel: &AtomicBool,
     ) -> Result<(), LiveError> {
+        let cancelled = || {
+            cancel
+                .load(Ordering::Acquire)
+                .then(|| signed_out("Cancelled"))
+        };
         let net = self.net()?;
         let body = form(&[
             ("client_id", client_id),
@@ -489,6 +504,9 @@ impl LiveHub {
             expires_at: now_ms() + expires_in * 1000,
             client_secret: client_secret.to_owned(),
         };
+        if let Some(cancelled) = cancelled() {
+            return Err(cancelled);
+        }
         if !self.secrets.set(
             &self.endpoints.account(LiveSourceId::Gdrive),
             &stored_google_tokens(&tokens),
@@ -516,6 +534,9 @@ impl LiveHub {
         };
         let login = user("emailAddress").unwrap_or_else(|| "Google Drive".into());
         let linked = account(login, user("displayName"), user("photoLink"), now_ms());
+        if let Some(cancelled) = cancelled() {
+            return Err(cancelled);
+        }
         self.update(true, |s| {
             s.config.google_client_id = client_id.to_owned();
             s.set_account(LiveSourceId::Gdrive, Some(linked));
@@ -529,6 +550,13 @@ impl LiveHub {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn param<'a>(params: &'a [(String, String)], key: &str) -> Option<&'a str> {
+        params
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    }
 
     #[test]
     fn pkce_challenges_match_rfc_7636() {
@@ -570,6 +598,8 @@ mod tests {
                 format!("GET /ardia-oauth?state={state}&code=4/x HTTP/{value}\r\n\r\n"),
                 format!("{raw} /ardia-oauth?state={state}&code=4/x HTTP/1.1\r\n\r\n"),
                 format!("GET {raw} HTTP/1.1\r\n\r\n"),
+                format!("GET /ardia-oauth?state={state}&code=4/x HTTP/1.1\r{value}\r\n\r\n"),
+                format!("GET /ardia-oauth?state={state}&code=4/x HTTP/1.1\n{value}\r\n\r\n"),
             ] {
                 assert_eq!(exchanged(&head), None, "{head:?}");
             }
