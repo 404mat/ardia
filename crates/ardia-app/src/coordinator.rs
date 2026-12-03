@@ -2880,8 +2880,13 @@ impl AppCoordinator {
     }
 
     pub(crate) fn engine_will_shut_down(&self) {
-        let ended = self.system_quit.lock().will_shut_down();
-        self.drop_quit_attempt(ended.app);
+        self.system_quit.lock().will_shut_down();
+        {
+            let mut attempt = self.quit_attempt.lock();
+            if attempt.is_some_and(|open| !open.handed_to_engine) {
+                attempt.take();
+            }
+        }
         self.shutting_down.store(true, Ordering::Release);
         crate::webkit::page::flush_history();
     }
@@ -6341,6 +6346,24 @@ mod tests {
             "answering Quit quits"
         );
         assert!(terminate_answers(&mock).is_empty());
+    }
+
+    #[test]
+    fn a_shutdown_after_the_system_quit_ended_ends_the_users_question_too() {
+        let (app, mock) = quitting_app();
+        app.request_quit_from_user();
+        assert_eq!(download_questions(&app), [(1, true)]);
+        let own = current_attempt(&app);
+        mock.emit(system_quit_attempt("terminateRequested", "1"));
+        app.pump();
+        mock.emit(ardia_engine::EngineEvent::QuitCancelled);
+        mock.emit(ardia_engine::EngineEvent::WillShutDown);
+        app.pump();
+        app.quit_with_downloads_confirmed(own);
+        assert!(
+            !app.take_effects().contains(&ShellEffect::Quit),
+            "the engine is already shutting down"
+        );
     }
 
     fn terminate_answers(mock: &ardia_engine::MockBrowserEngine) -> Vec<bool> {
