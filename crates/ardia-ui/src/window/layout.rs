@@ -97,6 +97,16 @@ impl ChromeLayout {
         (1.0 - (peek.x - rest).abs() / travel).clamp(0.0, 1.0)
     }
 
+    pub fn floating_band(&self) -> Option<Rect> {
+        let peek = self.peek?;
+        Some(if self.trailing {
+            let left = peek.x.min(self.width);
+            Rect::new(left, 0.0, (self.width - left).max(0.0), self.height)
+        } else {
+            Rect::new(0.0, 0.0, peek.right().max(0.0), self.height)
+        })
+    }
+
     pub fn sidebar_shows_address(&self) -> bool {
         self.layout == EffectiveLayout::ArcSidebar
     }
