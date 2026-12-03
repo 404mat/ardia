@@ -846,8 +846,16 @@ pub trait UiHost: Send + Sync + 'static {
         true
     }
 
-    fn key_window_belongs_to(&self, window: &gpui::Window) -> bool {
-        let _ = window;
+    fn tracks_key_families(&self) -> bool {
+        false
+    }
+
+    fn watch_key_family(&self, window_id: &WindowId, window: &gpui::Window) {
+        let _ = (window_id, window);
+    }
+
+    fn take_left_key(&self, window_id: &WindowId) -> bool {
+        let _ = window_id;
         false
     }
 

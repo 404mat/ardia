@@ -13,16 +13,25 @@ pub fn closes_on_leaving_key(popover: &Popover) -> bool {
 }
 
 impl BrowserWindowView {
+    pub(crate) fn window_left_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.host.tracks_key_families() || window.is_window_active() {
+            return;
+        }
+        self.close_popovers_on_leaving_key(window, cx);
+    }
+
+    pub(crate) fn family_left_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.host.take_left_key(&self.window_id) {
+            self.close_popovers_on_leaving_key(window, cx);
+        }
+    }
+
     pub(crate) fn close_popovers_on_leaving_key(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.removed
-            || crate::window::keeps_key_look()
-            || window.is_window_active()
-            || self.host.key_window_belongs_to(window)
-        {
+        if self.removed {
             return;
         }
         let popover = self.close_popover_left_open();

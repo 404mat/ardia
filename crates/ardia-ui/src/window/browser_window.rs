@@ -276,7 +276,7 @@ impl BrowserWindowView {
                     ardia_telemetry::counts::count("tab_switcher_dismissed_by_leaving");
                     cx.notify();
                 }
-                this.close_popovers_on_leaving_key(window, cx);
+                this.window_left_key(window, cx);
                 if !window.is_window_active()
                     && this.keeps_calendar_alert_with_pip()
                     && this
@@ -327,6 +327,7 @@ impl BrowserWindowView {
             .window(window_id.as_str())
             .map(|w| w.profile_id.clone())
             .unwrap_or_else(ProfileId::default_profile);
+        host.watch_key_family(&window_id, window);
         let closer = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             closer
@@ -545,7 +546,7 @@ impl BrowserWindowView {
 
     fn on_host_data(&mut self, topics: HostTopics, window: &mut Window, cx: &mut Context<Self>) {
         if topics.contains(HostTopics::KEY_WINDOW) {
-            self.close_popovers_on_leaving_key(window, cx);
+            self.family_left_key(window, cx);
         }
         let switcher_open = crate::sidebar::tab_switcher::is_open(self.window_id.as_str());
         if topics.contains(HostTopics::MENU_CLOSED)

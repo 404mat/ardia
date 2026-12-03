@@ -7,6 +7,7 @@ use gpui::{TestAppContext, VisualTestContext};
 use super::support::Browser;
 use super::usage_sharing::sharing_on;
 use crate::UiHost;
+use crate::host_data::HostTopics;
 use crate::msg::Msg;
 use crate::pages::bookmarks::edits;
 
@@ -39,6 +40,16 @@ fn come_back(browser: &Browser, cx: &mut TestAppContext) {
         .handle
         .update(cx, |_, window, _| window.activate_window())
         .expect("the window is open");
+    cx.run_until_parked();
+    browser.redraw(cx);
+}
+
+fn emit(browser: &Browser, cx: &mut TestAppContext, topics: HostTopics) {
+    browser
+        .host
+        .host_signal()
+        .expect("a host signal")
+        .emit(topics);
     cx.run_until_parked();
     browser.redraw(cx);
 }
@@ -93,11 +104,11 @@ fn leaving_with_nothing_open_counts_nothing(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_sheet_or_child_window_of_this_window_taking_key_keeps_the_popover(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
+    browser.host.track_key_families();
     toggle(&browser, cx, Popover::Downloads);
-    browser.host.keep_key_window_in(true);
     leave(&browser, cx);
+    emit(&browser, cx, HostTopics::KEY_WINDOW);
     assert_eq!(popover(&browser), Some(Popover::Downloads));
-    browser.host.keep_key_window_in(false);
 }
 
 #[gpui::test]
@@ -200,29 +211,92 @@ fn key_handed_to_an_owned_sheet_keeps_downloads_and_leaving_the_app_from_the_she
 ) {
     let sharing = sharing_on("popover-closes-after-sheet");
     let browser = Browser::open(cx);
+    browser.host.track_key_families();
     toggle(&browser, cx, Popover::Downloads);
     let _ = sharing.taken();
-    browser.host.keep_key_window_in(true);
     leave(&browser, cx);
+    emit(&browser, cx, HostTopics::KEY_WINDOW);
     assert_eq!(
         popover(&browser),
         Some(Popover::Downloads),
         "the window's own sheet took key"
     );
     assert_eq!(sharing.take_one("popover_closes_on_deactivate"), 0);
-    browser.host.keep_key_window_in(false);
-    browser
-        .host
-        .host_signal()
-        .expect("a host signal")
-        .emit(crate::host_data::HostTopics::KEY_WINDOW);
-    cx.run_until_parked();
+    browser.host.record_left_key(&browser.window);
+    emit(&browser, cx, HostTopics::KEY_WINDOW);
     assert_eq!(
         popover(&browser),
         None,
         "Finder took key from the sheet, so the app was left"
     );
     assert_eq!(sharing.take_one("popover_closes_on_deactivate"), 1);
+}
+
+#[gpui::test]
+fn key_that_went_to_another_window_and_came_back_before_the_window_heard_still_closes_the_panel(
+    cx: &mut TestAppContext,
+) {
+    let sharing = sharing_on("popover-closes-coalesced");
+    let browser = Browser::open(cx);
+    browser.host.track_key_families();
+    toggle(&browser, cx, Popover::Downloads);
+    leave(&browser, cx);
+    let _ = sharing.taken();
+    browser.host.record_left_key(&browser.window);
+    emit(&browser, cx, HostTopics::KEY_WINDOW);
+    assert_eq!(popover(&browser), None);
+    assert_eq!(sharing.take_one("popover_closes_on_deactivate"), 1);
+    emit(&browser, cx, HostTopics::KEY_WINDOW);
+    assert_eq!(
+        sharing.take_one("popover_closes_on_deactivate"),
+        0,
+        "one leave closes once"
+    );
+}
+
+#[gpui::test]
+fn a_broad_host_refresh_with_no_key_change_closes_nothing(cx: &mut TestAppContext) {
+    let sharing = sharing_on("popover-closes-broad-refresh");
+    let browser = Browser::open(cx);
+    leave(&browser, cx);
+    browser.act(
+        cx,
+        Action::SetPopover {
+            window: browser.window.clone(),
+            popover: Some(Popover::Downloads),
+        },
+    );
+    browser.redraw(cx);
+    let _ = sharing.taken();
+    browser
+        .host
+        .host_signal()
+        .expect("a host signal")
+        .emit(crate::host_data::HostTopics::ALL);
+    cx.run_until_parked();
+    assert_eq!(
+        popover(&browser),
+        Some(Popover::Downloads),
+        "a passkey reply or any broad refresh is not a key change"
+    );
+    assert_eq!(sharing.take_one("popover_closes_on_deactivate"), 0);
+}
+
+#[gpui::test]
+fn a_key_change_that_left_no_event_for_this_window_closes_nothing(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    browser.host.track_key_families();
+    leave(&browser, cx);
+    browser.act(
+        cx,
+        Action::SetPopover {
+            window: browser.window.clone(),
+            popover: Some(Popover::Downloads),
+        },
+    );
+    browser.redraw(cx);
+    emit(&browser, cx, HostTopics::KEY_WINDOW);
+    assert_eq!(popover(&browser), Some(Popover::Downloads));
 }
 
 #[gpui::test]
