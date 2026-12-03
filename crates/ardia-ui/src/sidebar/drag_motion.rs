@@ -302,13 +302,15 @@ fn aim_among(
         if !above.open_group && above.lane != below.lane {
             let mut spots = levels_after(frames, above, below.lane.group.as_ref());
             spots.push(DropSpot::BeforeRow(below.tab.clone()));
+            let opens = |f: &RowFrame| {
+                shown_top(f, frames, None, gap, m) - shown_top(f, frames, None, None, m)
+            };
             let from = mid(above);
-            let to = match gap {
-                Some(g) if !spots.contains(g) => mid(below),
-                _ => {
-                    let lifted = source.is_some_and(|s| above.top < s.top && s.top < below.top);
-                    from + below.top - above.top - if lifted { m.pitch } else { 0.0 }
-                }
+            let to = if gap.is_none() || opens(below) > opens(above) {
+                let lifted = source.is_some_and(|s| above.top < s.top && s.top < below.top);
+                from + below.top - above.top - if lifted { m.pitch } else { 0.0 }
+            } else {
+                mid(below)
             };
             return Some(level_at(spots, from, to, y));
         }
@@ -1188,7 +1190,7 @@ mod tests {
     }
 
     #[test]
-    fn entering_a_folded_groups_kept_rows_offers_no_slot_outside_its_parent() {
+    fn around_a_folded_groups_kept_rows_its_open_gap_aims_inside_its_parent() {
         let in_lane = |id: &str, top: f32, group: &str| RowFrame {
             lane: Lane {
                 pinned: false,
@@ -1209,6 +1211,12 @@ mod tests {
         assert_eq!(
             aim_rows(&frames, None, Some(&after_fold), 70.0, m()),
             after_fold
+        );
+        let mut frames = frames;
+        frames.push(in_lane("b", 111.0, "p"));
+        assert_eq!(
+            aim_rows(&frames, None, Some(&after_fold), 116.0, m()),
+            DropSpot::BeforeRow(TabId::from("b"))
         );
     }
 
