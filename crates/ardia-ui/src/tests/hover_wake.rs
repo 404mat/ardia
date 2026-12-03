@@ -216,3 +216,67 @@ fn a_rest_timer_that_comes_due_before_the_pointer_moves_are_delivered_wakes_noth
     );
     browser.host.set_live_pointer(None);
 }
+
+#[gpui::test]
+fn a_row_that_slides_under_a_still_pointer_wakes_only_once_the_pointer_moves(
+    cx: &mut TestAppContext,
+) {
+    let browser = Browser::open(cx);
+    let tabs: Vec<TabId> = (0..3)
+        .map(|index| browser.new_tab(cx, &format!("https://slide-{index}.example/")))
+        .collect();
+    browser.settle_rows(cx);
+    let resting = tabs[1].clone();
+    let row = browser.bounds(cx, selector(&resting)).expect("the row");
+    let pointer = row.center();
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_move(pointer, None, Modifiers::none());
+    visual
+        .executor()
+        .advance_clock(Duration::from_millis(HOVER_WAKE_MS * 2));
+    visual.run_until_parked();
+    browser.host.take_calls();
+    crate::UiHost::dispatch(
+        browser.host.as_ref(),
+        ardia_state::actions::Action::CloseTabs {
+            tabs: vec![resting.clone()],
+            last_closes_window: false,
+        },
+    );
+    visual.run_until_parked();
+    browser.settle_rows(&mut visual);
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual
+        .executor()
+        .advance_clock(Duration::from_millis(HOVER_WAKE_MS * 4));
+    visual.run_until_parked();
+    let arrived = tabs
+        .iter()
+        .filter(|tab| **tab != resting)
+        .find(|tab| {
+            visual
+                .debug_bounds(selector(tab))
+                .is_some_and(|bounds| bounds.contains(&pointer))
+        })
+        .cloned()
+        .expect("another row slid under the pointer");
+    assert_eq!(
+        wakes(&browser),
+        Vec::<TabId>::new(),
+        "a row that slides under a pointer that never moved isn't being pointed at"
+    );
+    visual.simulate_mouse_move(
+        pointer + gpui::point(gpui::px(2.), gpui::px(0.)),
+        None,
+        Modifiers::none(),
+    );
+    visual
+        .executor()
+        .advance_clock(Duration::from_millis(HOVER_WAKE_MS));
+    visual.run_until_parked();
+    assert_eq!(
+        wakes(&browser),
+        vec![arrived],
+        "moving onto it and resting there wakes it"
+    );
+}

@@ -558,10 +558,17 @@ pub fn attach(
                     if *hovered {
                         note_skipped_hover_player(&key, host.as_ref(), &id);
                     }
-                    crate::sidebar::hover_wake::pointed(&id, *hovered, &host, window, cx);
+                    if !*hovered {
+                        crate::sidebar::hover_wake::left(&id);
+                    }
                     row_look::set_hovered(&key, id.as_str(), *hovered, redraw, window, cx)
                 },
             ))
+            .on_mouse_move({
+                let id = tab.id.clone();
+                let host = Arc::clone(c.host);
+                move |_, window, cx| crate::sidebar::hover_wake::moved_onto(&id, &host, window, cx)
+            })
             .tooltip(crate::primitives::controls::tooltip(
                 row_look::plain_tooltip(tab).into(),
                 c.p,
@@ -579,7 +586,9 @@ pub fn attach(
             if *hovered {
                 note_skipped_hover_player(&key, host.as_ref(), &id);
             }
-            crate::sidebar::hover_wake::pointed(&id, *hovered, &host, window, cx);
+            if !*hovered {
+                crate::sidebar::hover_wake::left(&id);
+            }
             row_look::set_hovered(&key, id.as_str(), *hovered, redraw, window, cx);
             row_hovered(&key, &id, *hovered, side, calendar_preview, window, cx)
         },
@@ -587,12 +596,14 @@ pub fn attach(
     .on_mouse_move({
         let key = c.window.id.as_str().to_owned();
         let id = tab.id.clone();
-        move |_, _, _| {
+        let host = Arc::clone(c.host);
+        move |_, window, cx| {
             with_state(&key, |s| {
                 if s.pending.as_ref() == Some(&id) {
                     s.pointer_moved = true;
                 }
-            })
+            });
+            crate::sidebar::hover_wake::moved_onto(&id, &host, window, cx)
         }
     })
     .child(anchor_probe(c.window.id.as_str(), &tab.id))

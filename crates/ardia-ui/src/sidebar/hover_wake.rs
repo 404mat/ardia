@@ -79,17 +79,11 @@ fn take_if_rested(serial: u64, pointer: Point<Pixels>) -> bool {
     })
 }
 
-pub fn pointed(
-    tab: &TabId,
-    hovered: bool,
-    host: &Arc<dyn UiHost>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    if !hovered {
-        cancel(Some(tab));
-        return;
-    }
+pub fn left(tab: &TabId) {
+    cancel(Some(tab));
+}
+
+pub fn moved_onto(tab: &TabId, host: &Arc<dyn UiHost>, window: &mut Window, cx: &mut App) {
     if cx.has_active_drag() {
         cancel(None);
         return;
