@@ -2629,24 +2629,31 @@ every look (#4721, from the owner's approved mockup):
 - **Download notifications (iPhone).** iPhone has no progress bar in a notification, so a running download is a Live
   Activity and its outcome a notification (`DownloadNotifications.swift` from `PhonePages`, the wording and attributes in
   ArdiaBrowser's `DownloadNotices.swift`, the views in the widget extension's `DownloadActivityWidget.swift`):
-  - running: a Live Activity per download on the Lock Screen and in the Dynamic Island, with the file name, the site
-    (none for blob and data links or a private download), a bar and "3.1 MB of 7.4 MB" (the size alone when it's
-    unknown), updated at most once a second and once per percent, and Cancel, a `LiveActivityIntent` that runs in the
-    app and cancels as the Downloads row does. Tapping it opens Ardia;
+  - running: a Live Activity per download on the Lock Screen and in the Dynamic Island (a download glyph and a ring),
+    with the file name, the site (none for blob and data links or a private download), a bar and "3.1 MB of 7.4 MB"
+    (the size alone when it's unknown), updated at most once a second and once per percent, and Cancel, a
+    `LiveActivityIntent` that runs in the app and cancels as the Downloads row does. Tapping it opens Ardia. A
+    background task keeps Ardia running while downloads do; when iOS ends it, the Live Activity goes stale and says
+    "Open Ardia to see its progress", and coming back to Ardia takes a new one;
   - finished: the Live Activity ends and a quiet notification ("Download complete", the file name and size) takes its
-    place; a tap opens that file in Ardia's Quick Look preview, at its place in Downloads;
+    place; a tap opens that file in Ardia's Quick Look preview, at its place in Downloads, and opens nothing when the
+    file was deleted or replaced by a newer one of the same name (its creation date is checked);
   - failed: "Couldn’t download <file>" with the Downloads list's reason (checked word for word by
     `downloadText.test.ts`) and Retry where the list offers it. Retry opens Ardia and runs the list's own retry
-    (`downloads.retryRequested`), so it needs the tab the download came from, as on Android;
+    (`downloads.retryRequested`); when that can't run (its tab is closed), it opens Downloads instead. The retry is
+    kept in memory, as on Android, so failed notifications with Retry are removed when Ardia launches again;
   - cancelled: the Live Activity ends at once and nothing is posted;
-  - Incognito: no file name or site leaves the app. The Live Activity and the notifications say only "Incognito
-    download", since the Lock Screen has no redacted version to fall back on, and they go when the private session ends.
+  - Incognito: no file name, site or size leaves the app. The Live Activity says only "Incognito download" with a
+    bar, the notifications only "Incognito download" and the outcome, and the finished file's address stays in memory
+    for the tap. They go when the private session ends, or at the next launch, found by their private flag rather than
+    a list kept in memory, and never linger as an ended Live Activity.
   Notifications are quiet (`.passive`, and only listed while Ardia is open). The permission is asked once, when the
   first download starts, as on Android. Live Activities need no permission and can be turned off in Settings › Ardia.
-  With notifications off, a finished or failed Live Activity stays on the Lock Screen with its outcome (and the file
-  name) instead of ending at once, until the next download starts; with both off, downloads and the in-app controls
-  work as before. Live Activities left over from a
-  launch that ended are ended at the next launch.
+  With notifications off (or still being asked about), a finished or failed Live Activity stays on the Lock Screen with
+  its outcome and the file name instead of ending at once, until the next download starts; with both off, downloads
+  and the in-app controls work as before. Live Activities left over from a launch that ended are ended at the next
+  launch. The system's `BGContinuedProcessingTask`, which would keep a download going in the background with its own
+  progress and Cancel, isn't used: it can't run in the Simulator, so nothing here could prove it.
 - **Downloads alone.** Opened from the download slot (ring, check or warning), the Library shows only Downloads
   (`openLibrary("downloads", { alone: true })`): titled Downloads, with no History / Bookmarks / Downloads switcher
   (the drawn segments, Material You's tabs, iPhone's segmented toolbar picker) and no way to switch from there (the

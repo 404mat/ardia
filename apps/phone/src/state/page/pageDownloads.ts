@@ -84,17 +84,20 @@ export function downloadCancelledElsewhere(id: string) {
   noteDownloadStopped();
 }
 
-export function retryDownload(id: string) {
+export function retryDownload(id: string): boolean {
   const retry = retries.get(id);
-  if (!retry || !findTab(currentTabs(), retry.pageId)) return;
+  if (!retry || !findTab(currentTabs(), retry.pageId)) return false;
   retries.delete(id);
   forgetFailedDownload(id);
-  countUsage("downloads_retried");
+  if (!browsingPrivately()) countUsage("downloads_retried");
   retrying.set(retryKey(retry.pageId, retry.url), retry.fileName);
   quietly(() => pages.download(retry.pageId, retry.url, retry.fileName || null));
+  return true;
 }
 
-export const downloadRetryRequested = retryDownload;
+export function downloadRetryRequested(id: string) {
+  if (!retryDownload(id)) openDownloadsAlone();
+}
 
 export const removeFailedDownload = forgetFailedDownload;
 

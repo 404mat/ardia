@@ -97,6 +97,6 @@ public enum DownloadNotices {
 
   public static func step(bytes: Int64, total: Int64?) -> Int64 {
     guard let total, total > 0 else { return -1 - max(bytes, 0) / 1_000_000 }
-    return min(max(bytes, 0), total) * progressSteps / total
+    return Int64(Double(min(max(bytes, 0), total)) / Double(total) * Double(progressSteps))
   }
 }

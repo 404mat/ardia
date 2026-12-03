@@ -25,7 +25,7 @@ struct CancelDownloadIntent: LiveActivityIntent {
 struct DownloadActivityWidget: Widget {
   var body: some WidgetConfiguration {
     ActivityConfiguration(for: DownloadActivityAttributes.self) { context in
-      DownloadLockScreen(attributes: context.attributes, state: context.state)
+      DownloadLockScreen(attributes: context.attributes, state: context.state, isStale: context.isStale)
         .padding(16)
     } dynamicIsland: { context in
       DynamicIsland {
@@ -45,7 +45,7 @@ struct DownloadActivityWidget: Widget {
             .lineLimit(1)
         }
         DynamicIslandExpandedRegion(.bottom) {
-          DownloadProgressRow(attributes: context.attributes, state: context.state)
+          DownloadProgressRow(attributes: context.attributes, state: context.state, isStale: context.isStale)
         }
       } compactLeading: {
         DownloadGlyph(phase: context.state.phase)
@@ -61,6 +61,7 @@ struct DownloadActivityWidget: Widget {
 private struct DownloadLockScreen: View {
   let attributes: DownloadActivityAttributes
   let state: DownloadActivityAttributes.ContentState
+  let isStale: Bool
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
@@ -79,7 +80,7 @@ private struct DownloadLockScreen: View {
           }
         }
       }
-      DownloadProgressRow(attributes: attributes, state: state)
+      DownloadProgressRow(attributes: attributes, state: state, isStale: isStale)
     }
   }
 }
@@ -87,6 +88,12 @@ private struct DownloadLockScreen: View {
 private struct DownloadProgressRow: View {
   let attributes: DownloadActivityAttributes
   let state: DownloadActivityAttributes.ContentState
+  let isStale: Bool
+
+  private var caption: String? {
+    if isStale { return "Open Ardia to see its progress" }
+    return attributes.isPrivate ? nil : DownloadNotices.progressText(state)
+  }
 
   var body: some View {
     if state.phase == .running {
@@ -95,9 +102,11 @@ private struct DownloadProgressRow: View {
           if let fraction = state.fraction {
             ProgressView(value: fraction)
           }
-          Text(DownloadNotices.progressText(state))
-            .font(.caption.monospacedDigit())
-            .foregroundStyle(.secondary)
+          if let caption {
+            Text(caption)
+              .font(.caption.monospacedDigit())
+              .foregroundStyle(.secondary)
+          }
         }
         Button(intent: CancelDownloadIntent(downloadID: attributes.downloadID)) {
           Text("Cancel")
@@ -114,8 +123,12 @@ private struct DownloadRing: View {
 
   var body: some View {
     if state.phase == .running, let fraction = state.fraction {
-      ProgressView(value: fraction)
-        .progressViewStyle(.circular)
+      ZStack {
+        Circle().stroke(.white.opacity(0.25), lineWidth: 3)
+        Circle().trim(from: 0, to: fraction).stroke(.tint, style: StrokeStyle(lineWidth: 3, lineCap: .round)).rotationEffect(.degrees(-90))
+      }
+      .frame(width: 18, height: 18)
+      .accessibilityLabel(Text(fraction, format: .percent.precision(.fractionLength(0))))
     } else {
       DownloadGlyph(phase: state.phase)
     }
