@@ -25,6 +25,11 @@ mod mac {
     const GROUP_EDIT_SETTLES_WITHIN: usize = 60;
     const TAB_SWITCH_SETTLES_WITHIN: usize = 40;
     const SIDEBAR_TOGGLE_SETTLES_WITHIN: usize = 90;
+    const STRIP_PEEK_SETTLES_WITHIN: usize = 60;
+    const STRIP_PEEK_AT_X: f32 = 400.0;
+    const STRIP_PEEK_EDGE_Y: f32 = 2.0;
+    const STRIP_PEEK_PANEL_Y: f32 = 24.0;
+    const STRIP_PEEK_AWAY_Y: f32 = 450.0;
     const FRAME: Duration = Duration::from_micros(8_333);
     const QUIET_TAIL_FRAMES: usize = 60;
     const SWIPE_STEPS: u32 = 30;
@@ -40,6 +45,7 @@ mod mac {
         pub tiles: usize,
         pub pinned_rows: usize,
         pub auto_hide: bool,
+        pub tabs_on_top: bool,
     }
 
     impl Shape {
@@ -52,12 +58,21 @@ mod mac {
                 tiles: 12,
                 pinned_rows: 6,
                 auto_hide: false,
+                tabs_on_top: false,
             }
         }
 
         pub fn auto_hiding(self) -> Shape {
             Shape {
                 auto_hide: true,
+                ..self
+            }
+        }
+
+        pub fn on_top(self) -> Shape {
+            Shape {
+                auto_hide: true,
+                tabs_on_top: true,
                 ..self
             }
         }
@@ -71,6 +86,7 @@ mod mac {
                 tiles: self.tiles,
                 pinned_rows: self.pinned_rows * k,
                 auto_hide: self.auto_hide,
+                tabs_on_top: self.tabs_on_top,
             }
         }
     }
@@ -175,7 +191,10 @@ mod mac {
             "version": 11,
             "profiles": profiles,
             "profileOrder": order,
-            "settings": { "tabLayout": "sidebar", "autoHideTabs": shape.auto_hide },
+            "settings": {
+                "tabLayout": if shape.tabs_on_top { "top" } else { "sidebar" },
+                "autoHideTabs": shape.auto_hide,
+            },
             "windows": [{
                 "id": window,
                 "kind": "main",
@@ -551,6 +570,16 @@ mod mac {
             )
         }
 
+        pub fn point_at_top(&mut self, y: f32, linger: Duration) -> Frames {
+            let y_fraction = self
+                .cx
+                .update_window(self.handle, |_, window, _| {
+                    y / f32::from(window.viewport_size().height)
+                })
+                .expect("the window is open");
+            self.point_at(STRIP_PEEK_AT_X, y_fraction, linger)
+        }
+
         pub fn act(&mut self, action: Action) -> Frames {
             self.measured(|run| run.host.dispatch(action), Duration::ZERO)
         }
@@ -629,6 +658,24 @@ mod mac {
         }
     }
 
+    fn peek_strip(run: &mut Run, out: &mut Vec<Interaction>, suffix: &str) {
+        for n in 0..2 {
+            let reveal = run.point_at_top(STRIP_PEEK_EDGE_Y, Duration::from_secs(2));
+            run.settle();
+            run.point_at_top(STRIP_PEEK_PANEL_Y, Duration::ZERO);
+            run.settle();
+            let hide = run.point_at_top(STRIP_PEEK_AWAY_Y, Duration::from_secs(2));
+            run.settle();
+            for (name, frames) in [("strip peek reveal", reveal), ("strip peek hide", hide)] {
+                out.push(Interaction {
+                    name: format!("{name} {n}{suffix}"),
+                    budget: STRIP_PEEK_SETTLES_WITHIN,
+                    frames,
+                });
+            }
+        }
+    }
+
     pub fn measure(label: &str, dir: &Path) -> Report {
         let mut run = Run::open(dir);
         let settle = run.settle();
@@ -650,7 +697,25 @@ mod mac {
             .store()
             .snapshot()
             .auto_hides_tabs(run.window.as_str());
+        let tabs_on_top = run.host.store().snapshot().tab_layout(run.window.as_str())
+            == ardia_state::model::TabLayout::Top;
         let profiles = run.profiles();
+        if tabs_on_top {
+            peek_strip(&mut run, &mut Vec::new(), "");
+            peek_strip(&mut run, &mut interactions, "");
+            run.slow = SLOWED_FRAME;
+            peek_strip(&mut run, &mut interactions, SLOWED);
+            run.slow = Duration::ZERO;
+            let report = Report {
+                label: label.to_owned(),
+                settle,
+                idle,
+                steady,
+                interactions,
+            };
+            report.print();
+            return report;
+        }
         swipe_through(&mut run, &mut interactions, profiles.len(), auto_hide, "");
         let edited = ardia_state::GroupId::new("g-0-0");
         if run
@@ -811,14 +876,16 @@ mod mac {
         let small_dir = fixture(Shape::owner(), "1x");
         let large_dir = fixture(Shape::owner().times(4), "4x");
         let hiding_dir = fixture(Shape::owner().auto_hiding(), "1x-auto-hide");
+        let top_dir = fixture(Shape::owner().on_top(), "1x-top");
         let small = measure("owner-sized", &small_dir);
         let large = measure("4x owner", &large_dir);
         let hiding = measure("owner-sized, auto-hiding sidebar", &hiding_dir);
-        for dir in [&small_dir, &large_dir, &hiding_dir] {
+        let top = measure("owner-sized, auto-hiding tabs on top", &top_dir);
+        for dir in [&small_dir, &large_dir, &hiding_dir, &top_dir] {
             let _ = std::fs::remove_dir_all(dir);
         }
         let mut problems = Vec::new();
-        for report in [&small, &large, &hiding] {
+        for report in [&small, &large, &hiding, &top] {
             if report.idle.drawn > 0 {
                 problems.push(format!(
                     "{}: an idle window drew {} frames, requested by {}",
