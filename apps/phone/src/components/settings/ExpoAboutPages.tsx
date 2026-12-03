@@ -71,6 +71,16 @@ export function ExpoLicensesPage() {
           </Button>
         </Section>
       ))}
+      {PHONON_NOTICES ? (
+        <Section>
+          <NavigationLink value={settingsRouteKey({ page: "phononNotices" })}>
+            <VStack alignment="leading" spacing={2} modifiers={[frame({ maxWidth: FILL, alignment: "leading" })]}>
+              <Text>{PHONON_NOTICES_TITLE}</Text>
+              <Text modifiers={[font({ textStyle: "footnote" }), foregroundStyle(SECONDARY)]}>{`${PHONON_NOTICES.crates.length} crates in Gradium’s ptts ${PHONON_NOTICES.version}, with their licenses`}</Text>
+            </VStack>
+          </NavigationLink>
+        </Section>
+      ) : null}
       <Section title="Code in This App">
         {LIBRARY_CREDITS.flatMap((credit) => [
           <Button key={`${credit.name}@${credit.detail}`} onPress={() => openFromSettings(credit.url)} modifiers={[tint("primary"), accessibilityHint("Opens in a new tab")]}>
@@ -85,16 +95,6 @@ export function ExpoLicensesPage() {
           ...(credit.notice ? [<Text key={`${credit.name}@${credit.detail}:notice`} modifiers={[font({ textStyle: "caption" }), foregroundStyle(SECONDARY), textSelection(true)]}>{credit.notice}</Text>] : []),
         ])}
       </Section>
-      {PHONON_NOTICES ? (
-        <Section>
-          <NavigationLink value={settingsRouteKey({ page: "phononNotices" })}>
-            <VStack alignment="leading" spacing={2} modifiers={[frame({ maxWidth: FILL, alignment: "leading" })]}>
-              <Text>{PHONON_NOTICES_TITLE}</Text>
-              <Text modifiers={[font({ textStyle: "footnote" }), foregroundStyle(SECONDARY)]}>{`${PHONON_NOTICES.crates.length} crates in Gradium’s ptts ${PHONON_NOTICES.version}, with their licenses`}</Text>
-            </VStack>
-          </NavigationLink>
-        </Section>
-      ) : null}
     </Form>
   );
 }
