@@ -13,6 +13,7 @@ import com.google.common.util.concurrent.SettableFuture
 
 class PageMediaPlayer(looper: Looper) : SimpleBasePlayer(looper) {
     private val changed: () -> Unit = { invalidateState() }
+    private var displayed: Pair<String, Int>? = null
 
     init {
         PageMediaSessionHub.watch(changed)
@@ -20,6 +21,7 @@ class PageMediaPlayer(looper: Looper) : SimpleBasePlayer(looper) {
 
     override fun getState(): State {
         val view = PageMediaSessionHub.view(System.currentTimeMillis().toDouble())
+        displayed = PageMediaSessionHub.item?.let { shown -> view?.let { shown.pageId to it.playback } }
         if (view == null) {
             return State.Builder().setAvailableCommands(commandsOf(PageMediaPlayerCommands.of(null))).setPlaybackState(Player.STATE_IDLE).build()
         }
@@ -52,7 +54,8 @@ class PageMediaPlayer(looper: Looper) : SimpleBasePlayer(looper) {
             return Futures.immediateVoidFuture()
         }
         val answered = SettableFuture.create<Boolean>()
-        PageMediaSessionHub.play { accepted -> answered.set(accepted) }
+        val shown = displayed ?: return Futures.immediateFuture(false)
+        PageMediaSessionHub.play(shown.first, shown.second) { accepted -> answered.set(accepted) }
         return answered
     }
 
@@ -64,12 +67,17 @@ class PageMediaPlayer(looper: Looper) : SimpleBasePlayer(looper) {
     override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {
         val skip = PageMediaSessionHub.skipSeconds.toDouble()
         when (seekCommand) {
-            Player.COMMAND_SEEK_BACK -> PageMediaSessionHub.send("skip", -skip)
-            Player.COMMAND_SEEK_FORWARD -> PageMediaSessionHub.send("skip", skip)
-            Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> PageMediaSessionHub.send("next")
-            Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> PageMediaSessionHub.send("previous")
+            Player.COMMAND_SEEK_BACK -> sendShown("skip", -skip)
+            Player.COMMAND_SEEK_FORWARD -> sendShown("skip", skip)
+            Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> sendShown("next")
+            Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> sendShown("previous")
         }
         return Futures.immediateVoidFuture()
+    }
+
+    private fun sendShown(name: String, seconds: Double? = null) {
+        val shown = displayed ?: return
+        PageMediaSessionHub.sendFor(shown.first, shown.second, name, seconds)
     }
 
     override fun handleRelease(): ListenableFuture<*> {

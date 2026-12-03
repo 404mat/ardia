@@ -39,6 +39,31 @@ class PageMediaPlayerCommandsTest {
     }
 
     @Test
+    fun aSkipOrPlayForWhatThePlayerDisplayedDoesNothingOnceTheHubShowsAnotherPlayback() {
+        val sent = ArrayList<String>()
+        val command = PageMediaSessionHub.command
+        val play = PageMediaSessionHub.playAsked
+        PageMediaSessionHub.command = { pageId, name, _, playback -> sent += "$pageId:$name:$playback"; true }
+        PageMediaSessionHub.playAsked = { pageId, playback, done -> sent += "$pageId:play:$playback"; done(true) }
+        fun item(pageId: String, playback: Int) = PageMediaSessionItem(pageId, false, false, true, "", "", null, null, 0, 1f, 0.0, 1.0, false, false, playback = playback, resumable = true)
+        try {
+            PageMediaSessionHub.publish(item("a", 3), 15)
+            assertTrue(PageMediaSessionHub.sendFor("a", 3, "skip", 15.0))
+            PageMediaSessionHub.publish(item("b", 8), 15)
+            assertFalse(PageMediaSessionHub.sendFor("a", 3, "skip", 15.0))
+            val answers = ArrayList<Boolean>()
+            PageMediaSessionHub.play("a", 3) { answers += it }
+            PageMediaSessionHub.play("b", 8) { answers += it }
+            assertEquals(listOf(false, true), answers)
+            assertEquals(listOf("a:skip:3", "b:play:8"), sent)
+        } finally {
+            PageMediaSessionHub.command = command
+            PageMediaSessionHub.playAsked = play
+            PageMediaSessionHub.publish(null, 15)
+        }
+    }
+
+    @Test
     fun theHubDropsAWatcherOnceItIsUnwatchedSoOnlyTheDeviceLogShowsMedia3CallsRelease() {
         val before = PageMediaSessionHub.watching
         repeat(50) {

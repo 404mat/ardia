@@ -91,8 +91,14 @@ object PageMediaSessionHub {
         return command(shown.pageId, name, seconds, shown.playback)
     }
 
-    fun play(done: (Boolean) -> Unit) {
-        val shown = item?.takeIf { it.resumable && it.playback > 0 } ?: return done(false)
+    fun sendFor(pageId: String, playback: Int, name: String, seconds: Double? = null): Boolean {
+        val shown = item ?: return false
+        if (shown.pageId != pageId || shown.playback != playback) return false
+        return command(pageId, name, seconds, playback)
+    }
+
+    fun play(pageId: String, playback: Int, done: (Boolean) -> Unit) {
+        val shown = item?.takeIf { it.resumable && it.playback > 0 && it.pageId == pageId && it.playback == playback } ?: return done(false)
         playAsked(shown.pageId, shown.playback, done)
     }
 }

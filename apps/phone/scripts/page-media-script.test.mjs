@@ -121,6 +121,7 @@ function page({ keepsPlaying = true, android = false } = {}) {
     }
     play() {
       if (this.refuses) return Promise.reject(new Error("NotAllowedError"));
+      if (this.hangs) return new Promise(() => {});
       this.stopped = false;
       this.dispatchEvent(new Event("play"));
       this.dispatchEvent(new Event("playing"));
@@ -884,10 +885,17 @@ test("a checked play names its playback: another playback or a refused or unansw
   one.video.pause();
   Object.defineProperty(one.video, "refuses", { configurable: true, get() { return true; } });
   assert.equal(await one.command("playChecked", 0, playback), false);
-  one.video.play = () => new Promise(() => {});
-  const waiting = one.command("playChecked", 0, playback);
-  one.wait(2000);
-  assert.equal(await waiting, false);
+  Object.defineProperty(one.video, "refuses", { configurable: true, get() { return false; } });
+  one.video.hangs = true;
+  let settled;
+  one.command("playChecked", 0, playback).then((value) => { settled = value; });
+  one.flush(1999);
+  for (let turn = 0; turn < 4; turn += 1) await new Promise(setImmediate);
+  assert.equal(settled, undefined);
+  one.flush(1);
+  for (let turn = 0; turn < 4; turn += 1) await new Promise(setImmediate);
+  assert.equal(settled, false);
+  one.video.hangs = false;
   one.video.dispatchEvent(new one.Event("emptied"));
   one.flush();
   assert.notEqual(one.sent.filter((body) => body.type === "media").at(-1).playback, playback);

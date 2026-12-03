@@ -382,8 +382,36 @@ class PageMediaBackgroundTest {
         bench.media("music", "paused", playback = 3)
         bench.lingering()
         assertTrue(bench.item!!.resumable)
-        bench.background.playRefused()
+        bench.background.playRefused("music", 3)
         assertEquals("music", bench.item?.pageId)
+        assertFalse(bench.item!!.resumable)
+    }
+
+    @Test
+    fun aRefusalWithdrawsPlayOnlyForThePlaybackItWasFor() {
+        val bench = Bench()
+        bench.media("b", "playing", playback = 5)
+        bench.heard("b")
+        bench.media("b", "paused", playback = 5)
+        bench.lingering()
+        assertTrue(bench.item!!.resumable)
+        bench.background.playRefused("a", 3)
+        bench.background.playRefused("b", 4)
+        assertTrue(bench.item!!.resumable)
+        bench.background.playRefused("b", null)
+        assertFalse(bench.item!!.resumable)
+    }
+
+    @Test
+    fun anotherPlaybackShownAfterAPauseReplacesItsProvenance() {
+        val bench = Bench()
+        bench.media("a", "playing", playback = 3)
+        bench.heard("a")
+        bench.media("a", "paused", playback = 3)
+        bench.heard("b")
+        assertEquals("b", bench.item?.pageId)
+        bench.lingering()
+        assertEquals("b", bench.item?.pageId)
         assertFalse(bench.item!!.resumable)
     }
 

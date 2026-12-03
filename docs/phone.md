@@ -4960,10 +4960,11 @@ titles and phrases that post links instead.
         and stops) is started again the next time Ardia is in front with sound. The player offers `COMMAND_RELEASE`
         in every state, since media3's `release()` does nothing without it; the service logs the hub's watcher count
         on each start.
-      - **One Pause.** The controls' Pause, media3's `onTaskRemoved` (it pauses the player) and leaving with Keep
-        playing off each first send every known frame `standDown`, which ends the script's 4 s leave window so its
-        recovery can't undo the pause, then `sound:pause` to every frame that said it sounds, which pauses every
-        audible player, those outside the document and in shadow trees included. The service is not exported and
+      - **One Pause.** The controls' Pause and media3's `onTaskRemoved` (it pauses the player) first send every known
+        frame `standDown`, which ends the script's 4 s leave window so its recovery can't undo the pause, then
+        `sound:pause` to every frame that said it sounds, which pauses every audible player, those outside the document
+        and in shadow trees included. Leaving with Keep playing off sends `depart` and then `sound:pause`; with the
+        setting off no leave window opens, so there is nothing to stand down. The service is not exported and
         answers only Ardia and the system's trusted controllers (`onGetSession` and `onConnect` take Ardia's own uid
         or what media3 marks trusted: the system, SystemUI, apps holding `MEDIA_CONTENT_CONTROL` and enabled
         notification listeners), and the media id it hands them is an opaque counter, never the page id. Media

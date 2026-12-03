@@ -52,7 +52,9 @@ internal class PageMediaBackground(
         settle()
     }
 
-    fun playRefused() {
+    fun playRefused(pageId: String, playback: Int?) {
+        val held = provenance ?: return
+        if (held.pageId != pageId || (playback != null && held.playback != playback)) return
         provenance = null
         settle()
     }
@@ -112,6 +114,8 @@ internal class PageMediaBackground(
                 val heard = sounding.map { it.pageId }.toSet()
                 val playing = nowPlaying.front { it.playing && it.pageId in heard } ?: sounding.firstOrNull()?.let(::plain)
                 if (playing != null) shownPlaying = playing
+                val held = provenance
+                if (playing != null && held != null && (held.pageId != playing.pageId || (!playing.bare && held.playback != playing.playback))) provenance = null
                 return playing
             }
             SoundHold.State.Lingering -> {

@@ -221,6 +221,21 @@ class PageMediaAwayTest {
     }
 
     @Test
+    fun aNewDocumentResetsTheRecordsButTheListenersGenerationStillHearsItWhileTeardownSilencesIt() {
+        val bench = Bench(keepsPlaying = true)
+        val listening = bench.page.currentGeneration
+        bench.page.heard(report("pppppppp"), "player", listening)
+        bench.page.documentChanged()
+        assertEquals(listening, bench.page.currentGeneration)
+        assertTrue(bench.page.heard(report("nnnnnnnn"), "player", listening))
+        assertTrue(bench.page.command("pause", null))
+        bench.page.ended()
+        bench.posted.clear()
+        bench.page.heard(report("qqqqqqqq"), "player", listening)
+        assertEquals(false, bench.page.command("pause", null))
+    }
+
+    @Test
     fun aCheckedPlayNamesTheShownPlaybackAndIsAnsweredOnlyByThatFrameAndAsk() {
         val bench = Bench(keepsPlaying = true)
         val answers = ArrayList<Boolean>()

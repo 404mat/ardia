@@ -187,7 +187,7 @@ class DevelopmentWebViewEngine(
 
     internal fun soundChanged() = sound.soundChanged()
 
-    private val sessionCommands = PageMediaSessionCommands(mainHandler, { roster.allPages }, roster::page, { sound.pause() }, { parkForPlay(it) }) { mediaAway.playRefused() }
+    private val sessionCommands = PageMediaSessionCommands(mainHandler, { roster.allPages }, roster::page, { sound.pause() }, { parkForPlay(it) }) { pageId, playback -> mediaAway.playRefused(pageId, playback) }
 
     private fun recoverIfWaiting(id: String) {
         if (roster.page(id)?.revivesWhenShown == true) roster.activate(id)
@@ -339,7 +339,7 @@ class DevelopmentWebViewEngine(
         val page = roster.page(pageId) ?: return false
         if (command == "play") parkForPlay(page)
         val sent = page.media.command(command, seconds)
-        if (!sent && command == "play") mediaKeeper.playRefused(pageId)
+        if (!sent && command == "play") { mediaKeeper.playRefused(pageId); mediaAway.playRefused(pageId, null) }
         mediaSettleSoon()
         return sent
     }

@@ -46,6 +46,8 @@ internal class PageMedia(
 
     fun ended() = publisher.ended()
 
+    fun documentChanged() = publisher.documentChanged()
+
     override fun leave(departure: Int, keepsPlaying: Boolean): Boolean = publisher.leave(departure, keepsPlaying)
 
     override fun returned() = publisher.returned()

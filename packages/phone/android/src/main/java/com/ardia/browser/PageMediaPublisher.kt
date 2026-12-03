@@ -113,6 +113,10 @@ class PageMediaPublisher<R : Any>(
 
     fun ended() {
         generation += 1
+        documentChanged()
+    }
+
+    fun documentChanged() {
         playAsk?.answered?.invoke(false)
         playAsk = null
         away.forget()

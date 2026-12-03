@@ -8,7 +8,7 @@ internal class PageMediaSessionCommands(
     private val page: (String) -> WebViewPage?,
     private val pauseSound: () -> Unit,
     private val prepareToPlay: (WebViewPage) -> Unit,
-    private val refused: () -> Unit,
+    private val refused: (pageId: String, playback: Int) -> Unit,
 ) {
     fun command(pageId: String, name: String, seconds: Double?, playback: Int): Boolean {
         if (name == "pause") {
@@ -29,7 +29,7 @@ internal class PageMediaSessionCommands(
         val finish: (Boolean) -> Unit = { accepted ->
             if (!settled) {
                 settled = true
-                if (!accepted) refused()
+                if (!accepted) refused(pageId, playback)
                 done(accepted)
             }
         }

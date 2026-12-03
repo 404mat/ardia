@@ -744,7 +744,7 @@ internal class WebViewPage(
 
     internal fun pageStarted(web: WebView, url: String) {
         if (web !== webView) return
-        media.ended()
+        media.documentChanged()
         viewMoved()
         filterPageUrl = url
         reportsContent = false
