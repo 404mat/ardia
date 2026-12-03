@@ -6,4 +6,4 @@ The artwork is Copyright Google and licensed under Apache-2.0. See `material-sym
 
 `Symbol` selects these paths only on Android with Material You on. iOS, and Android with the switch off, keep Ardia's own symbols. Ardia's app artwork, favicons, Incognito eyes and Browse for Me glyph stay its own in both designs. The Compose screens keep `ArdiaSymbols` (`com.ardia.design`), which this manifest never writes.
 
-After editing the manifest, run `node apps/phone/scripts/material-symbols.mjs`: it checks that every mapped symbol has its artwork and that no artwork is left unmapped, and writes nothing.
+After editing the manifest, run `node --test apps/phone/scripts/material-symbols.test.mjs`: it checks that every mapped symbol has its artwork and that no artwork is left unmapped.
