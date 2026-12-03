@@ -6,14 +6,14 @@ import DownloadButton from "../components/DownloadButton.astro";
 import Closing from "../components/Closing.astro";
 import Footer from "../components/Footer.astro";
 import { compareAgainst } from "../data/benchCompare";
-import { ANDROID_APK, ANDROID_VERSION, MIN_MACOS, TESTFLIGHT } from "../data/release";
+import { ANDROID_APK, ANDROID_VERSION, LINUX_NIGHTLY, MIN_MACOS, TESTFLIGHT } from "../data/release";
 import { aboutArdiaPage, breadcrumbs, faqPageJsonLd, howToJsonLd } from "../data/jsonLd";
 
 const home = homeUrl(Astro.site);
 const url = new URL("arc/", home).href;
 const title = "Moving from Arc? The free open-source Arc replacement · Ardia";
 const description =
-  "Arc stops opening on December 22, 2026. Ardia is the free, open-source Chromium browser with Arc’s sidebar and Dia’s polish that imports your spaces, pinned tabs, nested folders, themes, passwords and Air Traffic Control rules in one click — on Mac, Windows, Linux, iPhone and Android.";
+  "Arc stops opening on December 22, 2026. Ardia is the free, open-source Chromium browser with Arc’s sidebar and Dia’s polish that imports your Arc spaces, pinned tabs, nested folders, themes, passwords and Air Traffic Control rules on Mac. Windows, Linux and mobile builds are also available.";
 
 const vsDia = compareAgainst("dia");
 const vsHelium = compareAgainst("helium");
@@ -40,19 +40,19 @@ const carried = [
 const steps = [
   {
     name: "Download Ardia",
-    text: "Download Ardia for Mac, Windows, or Linux (or install on macOS via brew install ardia-browser/tap/ardia).",
+    text: "For this migration path, install the stable Mac build on Apple silicon. Try Windows, Linux or mobile from the downloads page; their import paths can differ.",
   },
   {
     name: "Open the Arc importer",
-    text: "Keep Arc installed. In Ardia, open Ardia › Import from Another Browser… and pick Arc.",
+    text: "Keep Arc installed. Choose Arc when Ardia asks where you’re coming from to start with tabs and the address bar in the sidebar. If Ardia is already set up, open Ardia › Import from Another Browser… and pick Arc.",
   },
   {
     name: "Pick your spaces",
-    text: "Select the spaces you want to bring over. macOS asks once to unlock Arc’s saved passwords so your logins and cookies move cleanly too.",
+    text: "Select the spaces you want to bring over. macOS may ask to unlock Arc’s Safe Storage key if you choose passwords or cookies.",
   },
   {
-    name: "Set Ardia as default",
-    text: "Make Ardia your default browser in Settings › General, and optionally turn on encrypted iCloud Drive or folder Sync for your phone and other devices.",
+    name: "Check your sidebar, then set Ardia as default",
+    text: "Switch between imported Spaces and check your Favorites, pins, and folders. When you’re ready, make Ardia your default browser in Settings › General.",
   },
 ];
 
@@ -65,7 +65,7 @@ const comparison = [
   { feature: `Cold launch (${vsDia.date})`, ardia: launchDia?.ardiaText ?? "278 ms", arc: "—", dia: launchDia?.rivalText ?? "1,811 ms", helium: launchHelium?.rivalText ?? "450 ms", zen: "—" },
   { feature: `10-tab memory (${vsDia.date})`, ardia: mem10Dia?.ardiaText ?? "504 MB", arc: "—", dia: mem10Dia?.rivalText ?? "709 MB", helium: mem10Helium?.rivalText ?? "569 MB", zen: "—" },
   { feature: `Idle power, 11 tabs (${vsDia.date})`, ardia: powerIdleDia?.ardiaText ?? "3.5 mW", arc: "—", dia: powerIdleDia?.rivalText ?? "848 mW", helium: powerIdleHelium?.rivalText ?? "4 mW", zen: "—" },
-  { feature: "Platforms", ardia: "Mac, Windows, Linux, iOS, Android", arc: "Mac, Windows, iOS", dia: "Mac", helium: "Mac, Windows, Linux", zen: "Mac, Windows, Linux" },
+  { feature: "Platforms", ardia: `Mac stable, Windows preview, Linux${LINUX_NIGHTLY ? " preview" : ""}, iOS TestFlight, Android APK`, arc: "Mac, Windows, iOS", dia: "Mac", helium: "Mac, Windows, Linux", zen: "Mac, Windows, Linux" },
   { feature: "License & price", ardia: "Free · Open source (GPL-3.0)", arc: "Closed source", dia: "Closed source", helium: "Open source", zen: "Open source" },
 ];
 
@@ -129,14 +129,14 @@ const jsonLd = [
           <a class="link" href={pagePath("try")}>Try the sidebar live</a>
         </div>
         <p class="label fine bits not-phone">
-          <span>{MIN_MACOS}+ (Apple Silicon)</span><span>Windows &amp; Linux</span><span>iPhone &amp; Android</span><span>GPL-3.0 open source</span>
+          <span>Stable Mac: {MIN_MACOS}+ (Apple Silicon)</span><span>Windows preview</span><span>Linux{LINUX_NIGHTLY ? " preview" : ""}</span><span>iOS TestFlight · Android APK</span><span>GPL-3.0 open source</span>
         </p>
       </div>
     </section>
 
     <section class="block" aria-labelledby="carried-title">
       <div class="wrap">
-        <h2 class="poster" id="carried-title">Everything that comes over in one click</h2>
+        <h2 class="poster" id="carried-title">What moves over on Mac</h2>
         <dl class="rows">
           {
             carried.map((row) => (

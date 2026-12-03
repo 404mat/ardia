@@ -14,26 +14,28 @@ const title = "How to import Arc spaces, pinned tabs, passwords and themes · Ar
 const description =
   "Step-by-step guide to exporting and importing your Arc spaces, pinned tabs, nested folders, favorites, split views, passwords, cookies, gradient themes, and Air Traffic Control rules into Ardia before December 22, 2026.";
 
+const arcExport = "https://resources.arc.net/hc/en-us/articles/25583851606039-How-Do-I-Export-My-Data-from-Arc";
+
 const steps = [
   {
     name: "Keep Arc installed until import finishes",
-    text: "Leave Arc in Applications and signed in so Ardia can read your local spaces, sidebar structure, bookmarks, history, themes, and Air Traffic Control rules directly on your Mac.",
+    text: "Keep Arc installed and signed in until you’ve checked your import. In Arc, save a second copy from Settings › Advanced › Export Data. The Markdown backup lists links and folders; it isn’t a copy of your passwords or cookies.",
   },
   {
-    name: "Install and launch Ardia",
-    text: "Download Ardia from ardia.dev/downloads/ or install with brew install ardia-browser/tap/ardia, then drag Ardia into Applications and open it.",
+    name: "Install Ardia for Mac",
+    text: "Download the stable Mac build for Apple silicon (macOS 14 or newer), drag Ardia into Applications, and open it. This checklist is for the Mac importer.",
   },
   {
-    name: "Run Ardia › Import from Another Browser…",
-    text: "Choose Arc in the importer (available during onboarding or anytime from the menu bar). Pick every space you want to migrate.",
+    name: "Choose Arc on first launch",
+    text: "When Ardia asks where you’re coming from, choose Arc. That starts you with tabs and the address bar in the sidebar and a centered command bar. If you already set up Ardia, open Ardia › Import from Another Browser… and pick Arc instead.",
   },
   {
-    name: "Approve macOS Keychain access once",
-    text: "Click Allow when macOS asks to unlock Arc’s Safe Storage key so your saved passwords and signed-in session cookies transfer cleanly into Ardia.",
+    name: "Pick your spaces and what to bring",
+    text: "Select the Arc spaces you want to move. If you choose passwords or cookies, macOS may ask to unlock Arc’s Safe Storage key; you can decline and continue without that protected data.",
   },
   {
-    name: "Review your spaces, themes, and extensions",
-    text: "Each selected Arc space becomes its own Ardia profile with its icon, color, and gradient theme. Use the post-import extensions list to add your Chrome Web Store extensions back in seconds.",
+    name: "Check the imported sidebar",
+    text: "Switch to two imported Spaces and check Favorites, pinned tabs, and a nested folder against Arc. Favorites appear as Top Apps. Open a site you use regularly if you imported cookies, and reinstall the Chrome Web Store extensions you need from the post-import list.",
   },
   {
     name: "Turn on encrypted Sync and set Ardia as default",
@@ -48,7 +50,7 @@ const mapping = [
   { arc: "Favorites", ardia: "Top sidebar tiles", note: "Pinned at the top of the sidebar for instant switching." },
   { arc: "Split views", ardia: "Multi-pane splits", note: "Pinned and open splits up to three panes." },
   { arc: "Air Traffic Control", ardia: "Link routing rules", note: "Preserves Arc’s exact rule order into matching profiles or Little Ardia." },
-  { arc: "Passwords & cookies", ardia: "Chromium password store & active sessions", note: "Stay signed in to your daily sites after approving Keychain once." },
+  { arc: "Passwords & cookies", ardia: "Chromium password store & active sessions", note: "Import requires access to Arc’s Safe Storage key. Some sites may ask you to sign in again." },
   { arc: "Gradient themes", ardia: "Per-profile OKLab gradient themes with grain", note: "Also importable anytime via Settings › Profiles › Theme › Import from Arc…" },
   { arc: "Archived tabs", ardia: "Recently Cleaned", note: "Newest 100 archived tabs kept ready for a week." },
   { arc: "Chrome extensions", ardia: "Post-import Chrome Web Store list", note: "Full Chrome Web Store compatibility, plus uBlock Origin already built in." },
@@ -68,7 +70,7 @@ const faq = [
   {
     question: "Can I make Ardia’s sidebar layout match Arc even more closely?",
     answer:
-      "Yes. Ardia ships with Dia’s clean look by default and includes an Arc sidebar layout option right inside Settings, along with moving the address bar into the sidebar.",
+      "Choose Arc on the first-run screen to start with the sidebar layout. If you already set up Ardia, use Settings › Appearance to move the tabs and address bar into the sidebar.",
   },
   {
     question: "How do I bring my tabs and spaces to iPhone or Android?",
@@ -96,10 +98,10 @@ const jsonLd = [
     <section class="intro" aria-labelledby="guide-title">
       <div class="wrap">
         <p class="label kicker">Migration playbook · Before December 22, 2026</p>
-        <h1 class="poster" id="guide-title">Import everything from Arc in two minutes.</h1>
+        <h1 class="poster" id="guide-title">Move your Arc setup to Ardia.</h1>
         <p class="lede">
-          Keep every space, pinned tab, nested folder, favorite, split view, saved password, signed-in cookie, gradient theme,
-          and Air Traffic Control rule when moving from Arc to Ardia.
+          On your Mac, bring your Spaces, Favorites, pinned folders and themes over before Arc shuts down. Check the
+          result before you make Ardia your default browser.
         </p>
         <div class="cta">
           <DownloadButton location="arc_guide" />
@@ -121,6 +123,10 @@ const jsonLd = [
             ))
           }
         </ol>
+        <p class="note">
+          <a class="link" href={arcExport}>Arc’s official export instructions →</a>
+          Keep the exported Markdown as a backup. It is not a substitute for the direct browser import.
+        </p>
       </div>
     </section>
 
