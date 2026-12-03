@@ -123,6 +123,8 @@ mod tests {
             "window/swipe_overlay.rs",
             "window/page_overlays.rs",
             "popovers/downloads.rs",
+            "onboarding/anon.rs",
+            "media/sidebar_player.rs",
         ] {
             let text = std::fs::read_to_string(src.join(file)).expect("the motion source");
             let product = production_code(&text);

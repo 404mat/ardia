@@ -28,7 +28,6 @@ mod mac {
     const STRIP_PEEK_SETTLES_WITHIN: usize = 60;
     const STRIP_PEEK_AT_X: f32 = 400.0;
     const STRIP_PEEK_EDGE_Y: f32 = 2.0;
-    const STRIP_PEEK_PANEL_Y: f32 = 24.0;
     const STRIP_PEEK_AWAY_Y: f32 = 450.0;
     const FRAME: Duration = Duration::from_micros(8_333);
     const QUIET_TAIL_FRAMES: usize = 60;
@@ -580,6 +579,14 @@ mod mac {
             self.point_at(STRIP_PEEK_AT_X, y_fraction, linger)
         }
 
+        pub fn strip_peek(&mut self) -> Option<gpui::Bounds<gpui::Pixels>> {
+            self.cx
+                .update_window(self.handle, |_, window, _| {
+                    window.debug_bounds("strip-peek")
+                })
+                .expect("the window is open")
+        }
+
         pub fn act(&mut self, action: Action) -> Frames {
             self.measured(|run| run.host.dispatch(action), Duration::ZERO)
         }
@@ -662,10 +669,18 @@ mod mac {
         for n in 0..2 {
             let reveal = run.point_at_top(STRIP_PEEK_EDGE_Y, Duration::from_secs(2));
             run.settle();
-            run.point_at_top(STRIP_PEEK_PANEL_Y, Duration::ZERO);
+            let shown = run.strip_peek().unwrap_or_else(|| {
+                panic!("strip peek {n}{suffix}: pointing at the top edge didn't open the peek")
+            });
+            let inside = f32::from(shown.origin.y + shown.size.height / 2.0);
+            run.point_at_top(inside, Duration::ZERO);
             run.settle();
             let hide = run.point_at_top(STRIP_PEEK_AWAY_Y, Duration::from_secs(2));
             run.settle();
+            assert!(
+                run.strip_peek().is_none(),
+                "strip peek {n}{suffix}: leaving the open peek didn't close it"
+            );
             for (name, frames) in [("strip peek reveal", reveal), ("strip peek hide", hide)] {
                 out.push(Interaction {
                     name: format!("{name} {n}{suffix}"),
@@ -701,11 +716,13 @@ mod mac {
             == ardia_state::model::TabLayout::Top;
         let profiles = run.profiles();
         if tabs_on_top {
-            peek_strip(&mut run, &mut Vec::new(), "");
-            peek_strip(&mut run, &mut interactions, "");
-            run.slow = SLOWED_FRAME;
-            peek_strip(&mut run, &mut interactions, SLOWED);
-            run.slow = Duration::ZERO;
+            if auto_hide {
+                peek_strip(&mut run, &mut Vec::new(), "");
+                peek_strip(&mut run, &mut interactions, "");
+                run.slow = SLOWED_FRAME;
+                peek_strip(&mut run, &mut interactions, SLOWED);
+                run.slow = Duration::ZERO;
+            }
             let report = Report {
                 label: label.to_owned(),
                 settle,
