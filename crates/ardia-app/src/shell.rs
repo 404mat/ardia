@@ -1022,6 +1022,7 @@ pub fn install(
     crate::little_handoff::install(&coordinator);
     crate::updater::start_for(&coordinator);
     crate::menu_tracking::install(&coordinator);
+    crate::key_window::install(&coordinator);
     {
         let coordinator = coordinator.clone();
         cx.on_action(move |action: &MenuCommand, cx| {

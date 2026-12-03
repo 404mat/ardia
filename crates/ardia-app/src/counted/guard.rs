@@ -70,6 +70,7 @@ const REVIEWED: &[(&str, &str)] = &[
     ("ipc.rs admit thread", "per-event"),
     ("ipc.rs start thread", "per-event"),
     ("ipc_pipe.rs start thread", "per-event"),
+    ("key_window.rs observe block", "per-event"),
     ("link_activation.rs hold block", "per-event"),
     ("link_activation.rs install_hook block", "no-telemetry"),
     ("link_activation.rs observe block", "per-event"),

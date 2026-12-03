@@ -193,3 +193,152 @@ fn switching_to_another_app_closes_a_pinned_folder_panel(cx: &mut TestAppContext
     leave(&browser, cx);
     assert!(browser.bounds(cx, "folder-panel").is_none());
 }
+
+#[gpui::test]
+fn key_handed_to_an_owned_sheet_keeps_downloads_and_leaving_the_app_from_the_sheet_closes_it(
+    cx: &mut TestAppContext,
+) {
+    let sharing = sharing_on("popover-closes-after-sheet");
+    let browser = Browser::open(cx);
+    toggle(&browser, cx, Popover::Downloads);
+    let _ = sharing.taken();
+    browser.host.keep_key_window_in(true);
+    leave(&browser, cx);
+    assert_eq!(
+        popover(&browser),
+        Some(Popover::Downloads),
+        "the window's own sheet took key"
+    );
+    assert_eq!(sharing.take_one("popover_closes_on_deactivate"), 0);
+    browser.host.keep_key_window_in(false);
+    browser
+        .host
+        .host_signal()
+        .expect("a host signal")
+        .emit(crate::host_data::HostTopics::KEY_WINDOW);
+    cx.run_until_parked();
+    assert_eq!(
+        popover(&browser),
+        None,
+        "Finder took key from the sheet, so the app was left"
+    );
+    assert_eq!(sharing.take_one("popover_closes_on_deactivate"), 1);
+}
+
+#[gpui::test]
+fn a_popover_committed_after_the_window_last_drew_is_neither_cleared_nor_counted(
+    cx: &mut TestAppContext,
+) {
+    let sharing = sharing_on("popover-closes-stale-snapshot");
+    let browser = Browser::open(cx);
+    let tab = browser.active();
+    leave(&browser, cx);
+    toggle(&browser, cx, Popover::Downloads);
+    let _ = sharing.taken();
+    let cast = Popover::Cast(tab, 0);
+    let window_id = browser.window.clone();
+    let committed = cast.clone();
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            let _ = view.host.store().dispatch(Action::SetPopover {
+                window: window_id,
+                popover: Some(committed),
+            });
+            view.close_popovers_on_leaving_key(window, cx);
+        })
+        .expect("the window is open");
+    cx.run_until_parked();
+    assert_eq!(popover(&browser), Some(cast));
+    assert_eq!(sharing.take_one("popover_closes_on_deactivate"), 0);
+}
+
+#[gpui::test]
+fn nothing_is_counted_when_the_store_already_closed_the_popover(cx: &mut TestAppContext) {
+    let sharing = sharing_on("popover-closes-already-closed");
+    let browser = Browser::open(cx);
+    leave(&browser, cx);
+    toggle(&browser, cx, Popover::SiteControls);
+    let _ = sharing.taken();
+    let window_id = browser.window.clone();
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            let _ = view.host.store().dispatch(Action::SetPopover {
+                window: window_id,
+                popover: None,
+            });
+            view.close_popovers_on_leaving_key(window, cx);
+        })
+        .expect("the window is open");
+    cx.run_until_parked();
+    assert_eq!(popover(&browser), None);
+    assert_eq!(sharing.take_one("popover_closes_on_deactivate"), 0);
+}
+
+#[gpui::test]
+fn switching_to_another_app_closes_the_back_history_menu(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let tab = browser.active();
+    let steps = ["https://one.example/", "https://two.example/"]
+        .iter()
+        .enumerate()
+        .map(|(i, url)| crate::window::page_overlays::NavigationStep {
+            url: (*url).into(),
+            title: String::new(),
+            current: i == 1,
+        })
+        .collect();
+    let staged_tab = tab.clone();
+    browser.host.stage(move |staged| {
+        staged.navigation.insert(staged_tab, steps);
+    });
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            view.handle(
+                Msg::PaneOverlay(
+                    crate::window::page_overlays::PaneOverlayMsg::ToggleHistory {
+                        tab,
+                        direction: crate::window::page_overlays::HistoryDirection::Back,
+                    },
+                ),
+                window,
+                cx,
+            )
+        })
+        .expect("the window is open");
+    cx.run_until_parked();
+    assert!(browser.view(cx, |view| view.overlays.history_open()));
+    leave(&browser, cx);
+    assert!(
+        !browser.view(cx, |view| view.overlays.history_open()),
+        "the history menu closes when the app is left"
+    );
+}
+
+#[gpui::test]
+fn switching_to_another_app_closes_the_tab_icon_picker(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let tab = browser.active();
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            crate::sidebar::icon_picker::open(
+                view,
+                crate::sidebar::icon_picker::Target::Tab(tab),
+                window,
+                cx,
+            )
+        })
+        .expect("the window is open");
+    cx.run_until_parked();
+    assert!(crate::sidebar::icon_picker::is_open(
+        browser.window.as_str()
+    ));
+    leave(&browser, cx);
+    assert!(
+        !crate::sidebar::icon_picker::is_open(browser.window.as_str()),
+        "the icon picker closes when the app is left"
+    );
+}

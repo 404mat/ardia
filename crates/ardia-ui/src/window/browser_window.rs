@@ -134,7 +134,7 @@ pub struct BrowserWindowView {
     title: String,
     toast_timers: HashMap<u64, Task<()>>,
     toast_focus: [FocusHandle; 2],
-    removed: bool,
+    pub(crate) removed: bool,
     sidebar_field: bool,
     sidebar_state: Option<(Arc<BrowserState>, Rc<Sections>)>,
     applied_revision: u64,
@@ -316,7 +316,8 @@ impl BrowserWindowView {
                 | HostTopics::SITE
                 | HostTopics::UPDATES
                 | HostTopics::PICTURES
-                | HostTopics::MENU_CLOSED,
+                | HostTopics::MENU_CLOSED
+                | HostTopics::KEY_WINDOW,
             window,
             cx,
             Self::on_host_data,
@@ -543,6 +544,9 @@ impl BrowserWindowView {
     }
 
     fn on_host_data(&mut self, topics: HostTopics, window: &mut Window, cx: &mut Context<Self>) {
+        if topics.contains(HostTopics::KEY_WINDOW) {
+            self.close_popovers_on_leaving_key(window, cx);
+        }
         let switcher_open = crate::sidebar::tab_switcher::is_open(self.window_id.as_str());
         if topics.contains(HostTopics::MENU_CLOSED)
             && switcher_open

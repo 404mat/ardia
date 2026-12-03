@@ -1,3 +1,18 @@
+use std::sync::Arc;
+
+use ardia_ui::host_data::HostTopics;
+
+use crate::coordinator::AppCoordinator;
+
+pub fn install(coordinator: &Arc<AppCoordinator>) {
+    let weak = Arc::downgrade(coordinator);
+    observe(move || {
+        if let Some(coordinator) = weak.upgrade() {
+            coordinator.signal.emit(HostTopics::KEY_WINDOW);
+        }
+    });
+}
+
 #[cfg(target_os = "macos")]
 pub fn belongs_to(window: &gpui::Window) -> bool {
     mac::belongs_to(window)
@@ -7,6 +22,52 @@ pub fn belongs_to(window: &gpui::Window) -> bool {
 pub fn belongs_to(window: &gpui::Window) -> bool {
     let _ = window;
     false
+}
+
+#[cfg(target_os = "macos")]
+fn observe(changed: impl Fn() + 'static) {
+    use std::ptr::NonNull;
+    use std::rc::Rc;
+
+    use block2::RcBlock;
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use objc2_foundation::NSString;
+
+    const KEY_CHANGES: [&str; 2] = [
+        "NSWindowDidBecomeKeyNotification",
+        "NSApplicationDidResignActiveNotification",
+    ];
+    let changed = Rc::new(changed);
+    unsafe {
+        let center: Option<Retained<AnyObject>> =
+            msg_send![class!(NSNotificationCenter), defaultCenter];
+        let queue: Option<Retained<AnyObject>> = msg_send![class!(NSOperationQueue), mainQueue];
+        let (Some(center), Some(queue)) = (center, queue) else {
+            return;
+        };
+        for name in KEY_CHANGES {
+            let changed = Rc::clone(&changed);
+            let block = RcBlock::new(move |_: NonNull<AnyObject>| changed());
+            let name = NSString::from_str(name);
+            let nothing: *const AnyObject = std::ptr::null();
+            let observer: Option<Retained<AnyObject>> = msg_send![
+                &*center,
+                addObserverForName: &*name,
+                object: nothing,
+                queue: &*queue,
+                usingBlock: &*block
+            ];
+            std::mem::forget(observer);
+            std::mem::forget(block);
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn observe(changed: impl Fn() + 'static) {
+    let _ = changed;
 }
 
 #[cfg(target_os = "macos")]
