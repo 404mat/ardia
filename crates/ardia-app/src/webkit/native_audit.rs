@@ -155,7 +155,6 @@ fn message_sends(a: &mut Audit) {
     inst!(a, c"NSTextField", "setStringValue:", (&NSString) -> ());
     inst!(a, c"NSAlert", "setAccessoryView:", (Object) -> ());
     inst!(a, c"NSAlert", "window", () -> Got);
-    inst!(a, c"NSWindow", "setInitialFirstResponder:", (Object) -> ());
     inst!(a, c"NSAlert", "setShowsSuppressionButton:", (Bool) -> ());
     inst!(a, c"NSAlert", "suppressionButton", () -> MaybeGot);
     inst!(a, c"NSButton", "setTitle:", (&NSString) -> ());
@@ -194,6 +193,14 @@ fn message_sends(a: &mut Audit) {
     inst!(a, c"NSShadow", "setShadowBlurRadius:", (f64) -> ());
     inst!(a, c"NSShadow", "setShadowOffset:", (NSSize) -> ());
     inst!(a, c"NSShadow", "setShadowColor:", (Object) -> ());
+    inst!(a, c"NSView", "isDescendantOf:", (Object) -> Bool);
+    inst!(a, c"NSView", "subviews", () -> Got);
+    inst!(a, c"NSView", "setBoundsSize:", (NSSize) -> ());
+    inst!(a, c"NSView", "accessibilityFrame", () -> NSRect);
+    inst!(a, c"NSView", "accessibilityHitTest:", (NSPoint) -> MaybeGot);
+    inst!(a, c"NSView", "accessibilityAttributeValue:", (&NSString) -> MaybeGot);
+    class!(a, c"NSMutableArray", "new", () -> Got);
+    inst!(a, c"NSMutableArray", "addObjectsFromArray:", (Object) -> ());
     class!(a, c"NSColor", "blackColor", () -> Got);
     inst!(a, c"NSColor", "colorWithAlphaComponent:", (f64) -> Got);
     class!(a, c"NSVisualEffectView", "new", () -> Got);

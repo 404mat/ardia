@@ -35,6 +35,7 @@ struct DialogViews {
 }
 
 const DIALOG_FIRST_BUTTON: isize = 1000;
+const DIALOG_SUPPRESSION_TAG: isize = 999;
 const DIALOG_CARD_MARGIN: f64 = 12.0;
 
 define_class!(
@@ -46,6 +47,11 @@ define_class!(
     unsafe impl NSObjectProtocol for DialogShade {}
 
     impl DialogShade {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> Bool {
+            Bool::YES
+        }
+
         #[unsafe(method(acceptsFirstResponder))]
         fn accepts_first_responder(&self) -> Bool {
             Bool::YES
@@ -68,6 +74,7 @@ define_class!(
             match event.keyCode() {
                 36 | 76 => self.press(DIALOG_FIRST_BUTTON),
                 53 => self.press_cancel(),
+                48 => self.focus_suppression(),
                 _ => {}
             }
         }
@@ -75,6 +82,16 @@ define_class!(
         #[unsafe(method(cancelOperation:))]
         fn cancel_operation(&self, _sender: Option<&AnyObject>) {
             self.press_cancel();
+        }
+
+        #[unsafe(method(resizeSubviewsWithOldSize:))]
+        fn resize_subviews(&self, _old: NSSize) {
+            self.place_card();
+        }
+
+        #[unsafe(method(viewDidHide))]
+        fn view_did_hide(&self) {
+            crate::webkit::telemetry::note_webkit_count("dialogHeldWhileHidden");
         }
     }
 );
@@ -100,6 +117,73 @@ impl DialogShade {
             unsafe {
                 let _: () = msg_send![&*button, performClick: None::<&AnyObject>];
             }
+        }
+    }
+
+    fn focus_suppression(&self) {
+        let Some(check) = self.button(DIALOG_SUPPRESSION_TAG) else {
+            return;
+        };
+        unsafe {
+            let window: Option<Retained<AnyObject>> = msg_send![self, window];
+            if let Some(window) = window {
+                let _: bool = msg_send![&*window, makeFirstResponder: &*check];
+            }
+        }
+    }
+
+    fn holds(&self, control: &AnyObject) -> bool {
+        unsafe { msg_send![control, isDescendantOf: self] }
+    }
+
+    fn card(&self) -> Option<Retained<AnyObject>> {
+        unsafe {
+            let subviews: Retained<AnyObject> = msg_send![self, subviews];
+            let count: usize = msg_send![&*subviews, count];
+            if count == 0 {
+                return None;
+            }
+            Some(msg_send![&*subviews, objectAtIndex: 0usize])
+        }
+    }
+
+    fn dialog_element(&self) -> Option<Retained<AnyObject>> {
+        let holder = self.card()?;
+        unsafe {
+            let subviews: Retained<AnyObject> = msg_send![&*holder, subviews];
+            let count: usize = msg_send![&*subviews, count];
+            if count == 0 {
+                return None;
+            }
+            Some(msg_send![&*subviews, objectAtIndex: 0usize])
+        }
+    }
+
+    fn place_card(&self) {
+        let Some(card) = self.card() else {
+            return;
+        };
+        unsafe {
+            let natural: NSRect = msg_send![&*card, bounds];
+            let area: NSRect = msg_send![self, bounds];
+            let natural = natural.size;
+            if natural.width <= 0.0 || natural.height <= 0.0 {
+                return;
+            }
+            let room_x = (area.size.width - 2.0 * DIALOG_CARD_MARGIN).max(1.0);
+            let room_y = (area.size.height - 2.0 * DIALOG_CARD_MARGIN).max(1.0);
+            let scale = (room_x / natural.width)
+                .min(room_y / natural.height)
+                .min(1.0);
+            let size = NSSize::new(natural.width * scale, natural.height * scale);
+            let origin = NSPoint::new(
+                ((area.size.width - size.width) / 2.0).max(0.0),
+                DIALOG_CARD_MARGIN
+                    .min(area.size.height - size.height)
+                    .max(0.0),
+            );
+            let _: () = msg_send![&*card, setFrame: NSRect::new(origin, size)];
+            let _: () = msg_send![&*card, setBoundsSize: natural];
         }
     }
 }
@@ -472,11 +556,7 @@ fn retry_dialogs_later(delegate: &PageDelegate) {
 }
 
 fn show_next_dialog(delegate: &PageDelegate) {
-    let retired = with_safety(delegate, |s| {
-        s.retry_queued = false;
-        s.retired_dialog.take()
-    });
-    drop(retired);
+    with_safety(delegate, |s| s.retry_queued = false);
     let busy = with_safety(delegate, |s| s.shown.is_some() || s.waiting.is_empty());
     if busy {
         return;
@@ -492,6 +572,7 @@ fn show_next_dialog(delegate: &PageDelegate) {
         (request.cancelled)();
         return;
     };
+    reveal_initial_page(&web);
     with_safety(delegate, |s| {
         s.shown = Some(ShownDialog {
             answered: request.answered,
@@ -501,6 +582,12 @@ fn show_next_dialog(delegate: &PageDelegate) {
         })
     });
     focus_dialog(delegate);
+}
+
+fn show_next_dialog_later(delegate: &PageDelegate) {
+    let retired = with_safety(delegate, |s| s.retired_dialog.take());
+    drop(retired);
+    show_next_dialog(delegate);
 }
 
 unsafe fn build_dialog(
@@ -531,6 +618,7 @@ unsafe fn build_dialog(
             let button: Option<Retained<AnyObject>> = msg_send![&*alert, suppressionButton];
             if let Some(button) = button {
                 let _: () = msg_send![&*button, setTitle: &*ns(text::SUPPRESS_DIALOGS)];
+                let _: () = msg_send![&*button, setTag: DIALOG_SUPPRESSION_TAG];
             }
         }
         let _: () = msg_send![&*alert, layout];
@@ -553,24 +641,14 @@ unsafe fn build_dialog(
         let _: () = msg_send![&*alert_window, setContentView: &*placeholder];
 
         let bounds: NSRect = msg_send![web, bounds];
-        let flipped: bool = msg_send![web, isFlipped];
         let shade: Retained<DialogShade> =
             msg_send![DialogShade::alloc(delegate.mtm()), initWithFrame: bounds];
         let _: () = msg_send![&*shade, setAutoresizingMask: 18usize];
-
-        let top = if flipped {
-            DIALOG_CARD_MARGIN
-        } else {
-            bounds.size.height - size.height - DIALOG_CARD_MARGIN
-        };
-        let card_frame = NSRect::new(
-            NSPoint::new(((bounds.size.width - size.width) / 2.0).max(0.0), top),
-            size,
-        );
         let holder: Retained<AnyObject> = msg_send![objc2::class!(NSView), new];
-        let _: () = msg_send![&*holder, setFrame: card_frame];
-        let _: () =
-            msg_send![&*holder, setAutoresizingMask: if flipped { 37usize } else { 13usize }];
+        let _: () = msg_send![
+            &*holder,
+            setFrame: NSRect::new(NSPoint::new(0.0, 0.0), size)
+        ];
         let _: () = msg_send![&*holder, setWantsLayer: Bool::YES];
         let shadow: Retained<AnyObject> = msg_send![objc2::class!(NSShadow), new];
         let _: () = msg_send![&*shadow, setShadowBlurRadius: 18.0f64];
@@ -603,6 +681,7 @@ unsafe fn build_dialog(
         let _: () = msg_send![&*card, addSubview: &*body];
         let _: () = msg_send![&*holder, addSubview: &*card];
         let _: () = msg_send![&*shade, addSubview: &*holder];
+        shade.place_card();
         let _: () = msg_send![web, addSubview: &*shade];
         Some(DialogViews {
             alert,
@@ -612,36 +691,85 @@ unsafe fn build_dialog(
     }
 }
 
-fn focus_dialog(delegate: &PageDelegate) {
+fn dialog_element_of(web: &NSView) -> Option<Retained<AnyObject>> {
+    let shade_class = DialogShade::class();
+    let subviews: Retained<objc2_foundation::NSArray<NSView>> = unsafe { msg_send![web, subviews] };
+    subviews
+        .iter()
+        .filter_map(|view| {
+            let shade: bool = unsafe { msg_send![&*view, isKindOfClass: shade_class] };
+            if !shade {
+                return None;
+            }
+            let shade: &DialogShade = unsafe { &*(Retained::as_ptr(&view).cast::<DialogShade>()) };
+            shade.dialog_element()
+        })
+        .last()
+}
+
+fn dialog_accessibility_children(
+    web: &NSView,
+    base: Option<Retained<AnyObject>>,
+) -> Option<Retained<AnyObject>> {
+    let Some(card) = dialog_element_of(web) else {
+        return base;
+    };
+    unsafe {
+        let list: Retained<AnyObject> = msg_send![objc2::class!(NSMutableArray), new];
+        if let Some(base) = &base {
+            let _: () = msg_send![&*list, addObjectsFromArray: &**base];
+        }
+        let _: () = msg_send![&*list, addObject: &*card];
+        Some(list)
+    }
+}
+
+fn dialog_accessibility_hit(web: &NSView, point: NSPoint) -> Option<Retained<AnyObject>> {
+    let card = dialog_element_of(web)?;
+    unsafe {
+        let frame: NSRect = msg_send![&*card, accessibilityFrame];
+        let inside = point.x >= frame.origin.x
+            && point.y >= frame.origin.y
+            && point.x < frame.origin.x + frame.size.width
+            && point.y < frame.origin.y + frame.size.height;
+        if !inside {
+            return None;
+        }
+        msg_send![&*card, accessibilityHitTest: point]
+    }
+}
+
+fn focus_dialog(delegate: &PageDelegate) -> bool {
     let Some((shade, field)) = known_safety(delegate, |s| {
         s.shown
             .as_ref()
             .map(|shown| (shown.views.shade.clone(), shown.views.field.clone()))
     })
     .flatten() else {
-        return;
+        return false;
     };
     unsafe {
         let hidden: bool = msg_send![&*shade, isHiddenOrHasHiddenAncestor];
         let window: Option<Retained<AnyObject>> = msg_send![&*shade, window];
         let (Some(window), false) = (window, hidden) else {
-            return;
+            return true;
         };
-        let _: bool = match &field {
+        match &field {
             Some(field) => msg_send![&*window, makeFirstResponder: &**field],
             None => msg_send![&*window, makeFirstResponder: &*shade],
-        };
+        }
     }
 }
 
-fn dialog_visibility_changed(delegate: &PageDelegate, visible: bool) {
-    if known_safety(delegate, |s| s.shown.is_none()).unwrap_or(true) {
-        return;
-    }
-    if visible {
-        focus_dialog(delegate);
-    } else {
-        crate::webkit::telemetry::note_webkit_count("dialogHeldWhileHidden");
+fn answer_dialog_from(delegate: &PageDelegate, control: &AnyObject, response: isize) {
+    let current = known_safety(delegate, |s| {
+        s.shown
+            .as_ref()
+            .is_some_and(|shown| shown.views.shade.holds(control))
+    })
+    .unwrap_or(false);
+    if current {
+        answer_dialog(delegate, response);
     }
 }
 
@@ -656,7 +784,13 @@ fn answer_dialog(delegate: &PageDelegate, response: isize) {
             .map(|b| unsafe { msg_send![&*b, state] })
             .unwrap_or(0);
         if on == 1 {
-            with_safety(delegate, |s| s.suppressed = true);
+            let dropped = with_safety(delegate, |s| {
+                s.suppressed = true;
+                std::mem::take(&mut s.waiting)
+            });
+            for request in dropped {
+                (request.cancelled)();
+            }
         }
     }
     let value = shown.views.field.as_ref().map(|f| {
@@ -676,7 +810,7 @@ fn answer_dialog(delegate: &PageDelegate, response: isize) {
     }
 }
 
-fn dialog_field_command(delegate: &PageDelegate, command: Sel) -> bool {
+fn dialog_field_command(delegate: &PageDelegate, control: &AnyObject, command: Sel) -> bool {
     let has_cancel = known_safety(delegate, |s| {
         s.shown
             .as_ref()
@@ -684,7 +818,7 @@ fn dialog_field_command(delegate: &PageDelegate, command: Sel) -> bool {
     })
     .unwrap_or(false);
     if command == sel!(insertNewline:) {
-        answer_dialog(delegate, DIALOG_FIRST_BUTTON);
+        answer_dialog_from(delegate, control, DIALOG_FIRST_BUTTON);
         true
     } else if command == sel!(cancelOperation:) {
         let response = if has_cancel {
@@ -692,7 +826,7 @@ fn dialog_field_command(delegate: &PageDelegate, command: Sel) -> bool {
         } else {
             DIALOG_FIRST_BUTTON
         };
-        answer_dialog(delegate, response);
+        answer_dialog_from(delegate, control, response);
         true
     } else {
         false

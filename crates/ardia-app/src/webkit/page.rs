@@ -752,23 +752,23 @@ mod mac {
 
             #[unsafe(method(ardiaShowNextDialog))]
             fn show_next_dialog_now(&self) {
-                show_next_dialog(self);
+                show_next_dialog_later(self);
             }
 
             #[unsafe(method(ardiaAnswerDialog:))]
             fn answer_dialog_button(&self, sender: &AnyObject) {
                 let response: isize = unsafe { msg_send![sender, tag] };
-                answer_dialog(self, response);
+                answer_dialog_from(self, sender, response);
             }
 
             #[unsafe(method(control:textView:doCommandBySelector:))]
             fn dialog_field_command_now(
                 &self,
-                _control: &AnyObject,
+                control: &AnyObject,
                 _view: &AnyObject,
                 command: Sel,
             ) -> Bool {
-                Bool::new(dialog_field_command(self, command))
+                Bool::new(dialog_field_command(self, control, command))
             }
 
             #[unsafe(method(ardiaSaveHistory))]
@@ -1788,6 +1788,28 @@ mod mac {
                 unsafe { msg_send![super(self), resignFirstResponder] }
             }
 
+            #[unsafe(method_id(accessibilityAttributeValue:))]
+            fn accessibility_attribute_value(
+                &self,
+                attribute: &NSString,
+            ) -> Option<Retained<AnyObject>> {
+                let base: Option<Retained<AnyObject>> =
+                    unsafe { msg_send![super(self), accessibilityAttributeValue: attribute] };
+                if attribute.to_string() == "AXChildren" {
+                    dialog_accessibility_children(self, base)
+                } else {
+                    base
+                }
+            }
+
+            #[unsafe(method_id(accessibilityHitTest:))]
+            fn accessibility_hit_test(&self, point: NSPoint) -> Option<Retained<AnyObject>> {
+                match dialog_accessibility_hit(self, point) {
+                    Some(hit) => Some(hit),
+                    None => unsafe { msg_send![super(self), accessibilityHitTest: point] },
+                }
+            }
+
             #[unsafe(method(cancelOperation:))]
             fn cancel_operation(&self, _sender: Option<&AnyObject>) {
                 let key = self as *const Self as usize;
@@ -2532,6 +2554,7 @@ mod mac {
 
     pub fn hold_retiring(tab: &TabId) -> Option<NativeViewHandle> {
         let page = PAGES.with(|pages| pages.borrow_mut().remove(tab))?;
+        cancel_dialogs(&page.delegate);
         *page.delegate.ivars().sink.borrow_mut() = None;
         let handle = handle_of(&page.web);
         if let Some(old) = RETIRING.with(|r| r.borrow_mut().insert(tab.clone(), page)) {
@@ -2551,19 +2574,29 @@ mod mac {
     }
 
     pub fn load(tab: &TabId, url: &str) {
-        with_page(tab, |page| start_loading(&page.web, url));
+        with_page(tab, |page| {
+            cancel_dialogs(&page.delegate);
+            start_loading(&page.web, url);
+        });
     }
 
     pub fn go_back(tab: &TabId) {
-        with_page(tab, |page| unsafe { page.web.goBack() });
+        with_page(tab, |page| unsafe {
+            cancel_dialogs(&page.delegate);
+            page.web.goBack();
+        });
     }
 
     pub fn go_forward(tab: &TabId) {
-        with_page(tab, |page| unsafe { page.web.goForward() });
+        with_page(tab, |page| unsafe {
+            cancel_dialogs(&page.delegate);
+            page.web.goForward();
+        });
     }
 
     pub fn reload(tab: &TabId, ignore_cache: bool) {
         with_page(tab, |page| unsafe {
+            cancel_dialogs(&page.delegate);
             if reload_error(&page.delegate, &page.web) {
                 return;
             }
@@ -2816,10 +2849,7 @@ mod mac {
     }
 
     pub fn set_visible(tab: &TabId, visible: bool) {
-        with_page(tab, |page| {
-            page.web.setHidden(!visible);
-            dialog_visibility_changed(&page.delegate, visible);
-        });
+        with_page(tab, |page| page.web.setHidden(!visible));
     }
 
     pub fn stop_capture(tab: &TabId, kind: &str) {
@@ -2847,6 +2877,9 @@ mod mac {
 
     pub fn focus(tab: &TabId) -> Option<bool> {
         with_page(tab, |page| unsafe {
+            if focus_dialog(&page.delegate) {
+                return Some(true);
+            }
             let window: Option<Retained<AnyObject>> = msg_send![&*page.web, window];
             window.map(|window| -> bool { msg_send![&*window, makeFirstResponder: &*page.web] })
         })
