@@ -1,4 +1,4 @@
-use gpui::{TestAppContext, VisualTestContext, point, px};
+use gpui::{AppContext as _, TestAppContext, VisualTestContext, point, px};
 
 use crate::tests::support::Browser;
 
