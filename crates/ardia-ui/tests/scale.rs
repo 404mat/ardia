@@ -664,8 +664,14 @@ mod mac {
                 PEEK_CLOSE_DELAY, PEEK_HEIGHT, PEEK_IN, PEEK_OUT, PEEK_TOP,
             };
             let at_least = |motion: Duration| (motion.as_micros() / FRAME.as_micros()) as usize;
+            let closed = run.demand().layout_nodes_last_frame;
             let reveal = run.point_at_top(STRIP_PEEK_EDGE_Y, Duration::from_secs(2));
             run.settle();
+            let open = run.demand().layout_nodes_last_frame;
+            assert!(
+                open > closed,
+                "strip peek reveal {n}{suffix} left {open} layout nodes on screen, no more than the {closed} before it; the peek isn't drawn"
+            );
             assert!(
                 reveal.drawn >= at_least(PEEK_IN),
                 "strip peek reveal {n}{suffix} drew {} frames, fewer than its {} ms slide; the peek didn't open or skipped ahead",
@@ -676,6 +682,11 @@ mod mac {
             run.settle();
             let hide = run.point_at_top(STRIP_PEEK_AWAY_Y, Duration::from_secs(2));
             run.settle();
+            let left = run.demand().layout_nodes_last_frame;
+            assert!(
+                left < open,
+                "strip peek hide {n}{suffix} left {left} layout nodes on screen, as many as the open peek's {open}; the peek is still drawn"
+            );
             assert!(
                 hide.drawn >= at_least(PEEK_CLOSE_DELAY + PEEK_OUT),
                 "strip peek hide {n}{suffix} drew {} frames, fewer than its {} ms delay and slide; the open peek didn't close from there or skipped ahead",
