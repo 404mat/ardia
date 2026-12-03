@@ -319,8 +319,9 @@ pub fn on_bundle() -> Option<&'static str> {
 }
 
 pub fn reclaim_dock_tile() {
-    if platform::clear_dock_tile_view() {
+    if platform::clear_engine_dock_tile_view() {
         ardia_telemetry::counts::count("dock_tile_reclaims");
+        platform::show(shown());
     }
 }
 
@@ -440,11 +441,11 @@ mod platform {
             return false;
         }
         let _: Option<Retained<AnyObject>> = unsafe { msg_send![engine_dock_icon, sharedDockIcon] };
-        clear_dock_tile_view();
+        clear_engine_dock_tile_view();
         true
     }
 
-    pub fn clear_dock_tile_view() -> bool {
+    pub fn clear_engine_dock_tile_view() -> bool {
         if objc2::MainThreadMarker::new().is_none() {
             return false;
         }
@@ -456,7 +457,14 @@ mod platform {
             return false;
         };
         let view: Option<Retained<AnyObject>> = unsafe { msg_send![&*tile, contentView] };
-        if view.is_none() {
+        let Some(view) = view else {
+            return false;
+        };
+        let Some(engine_view) = objc2::runtime::AnyClass::get(c"DockTileView") else {
+            return false;
+        };
+        let is_engine_view: Bool = unsafe { msg_send![&*view, isKindOfClass: engine_view] };
+        if !is_engine_view.as_bool() {
             return false;
         }
         let _: () = unsafe { msg_send![&*tile, setContentView: std::ptr::null::<AnyObject>()] };
@@ -742,7 +750,7 @@ mod platform {
         }
     }
 
-    pub fn apply(id: &str, chosen: bool) {
+    pub fn show(id: &str) {
         if id == "default" {
             let restored = LAUNCHED_WITH_CUSTOM_ICON
                 .load(Ordering::Relaxed)
@@ -752,6 +760,10 @@ mod platform {
         } else {
             set_app_icon(image_of(id).as_deref());
         }
+    }
+
+    pub fn apply(id: &str, chosen: bool) {
+        show(id);
         if let Some(writer) = writer() {
             writer.sync(id, chosen);
         }
@@ -873,9 +885,11 @@ mod platform {
         true
     }
 
-    pub fn clear_dock_tile_view() -> bool {
+    pub fn clear_engine_dock_tile_view() -> bool {
         false
     }
+
+    pub fn show(_id: &str) {}
 
     pub fn bundle_icon_png() -> Option<Vec<u8>> {
         None
