@@ -1754,6 +1754,8 @@ enum HistoryOutcome {
     StillOnDisk(PathBuf),
     StillInTrash(PathBuf),
     TrashEmptied(PathBuf),
+    RangeCleared(PathBuf),
+    RangeInTrash(PathBuf),
     Answer(PathBuf, ClearAnswer),
 }
 
@@ -1780,13 +1782,13 @@ fn run_history_job(job: HistoryJob) -> HistoryOutcome {
             }
         },
         HistoryJob::RemoveSince(folder, cutoff) => match remove_history(&folder, Some(cutoff)) {
-            Ok(()) => HistoryOutcome::Done,
+            Ok(()) => HistoryOutcome::RangeCleared(folder),
             Err(not_removed) => {
                 log::warn!(
                     "[webkit] tab history inside a cleared range is still on disk: {not_removed}"
                 );
                 if not_removed.moved {
-                    HistoryOutcome::StillInTrash(folder)
+                    HistoryOutcome::RangeInTrash(folder)
                 } else {
                     HistoryOutcome::StillOnDisk(folder)
                 }
@@ -1893,6 +1895,7 @@ struct HistoryBacklog {
     snapshot_failed: bool,
     uncleared: HashSet<PathBuf>,
     in_trash: HashSet<PathBuf>,
+    last_removal: HashMap<PathBuf, bool>,
 }
 
 #[derive(Default)]
@@ -1968,7 +1971,6 @@ impl HistoryQueue {
                 loop {
                     #[cfg(test)]
                     if self.refuse_start.load(std::sync::atomic::Ordering::Acquire) {
-                        backlog.serviced = false;
                         return;
                     }
                     if let Some(job) = backlog.jobs.pop_front() {
@@ -1999,7 +2001,7 @@ impl HistoryQueue {
         let mut backlog = self.backlog();
         match outcome {
             HistoryOutcome::Answer(folder, answer) => {
-                let ok = !backlog.uncleared.contains(&folder);
+                let ok = backlog.last_removal.remove(&folder).unwrap_or(false);
                 drop(backlog);
                 answer.give(ok);
             }
@@ -2007,13 +2009,25 @@ impl HistoryQueue {
             HistoryOutcome::SnapshotFailed => backlog.snapshot_failed = true,
             HistoryOutcome::Cleared(folder) => {
                 backlog.uncleared.remove(&folder);
+                backlog.in_trash.remove(&folder);
+                backlog.last_removal.insert(folder, true);
             }
             HistoryOutcome::StillOnDisk(folder) => {
-                backlog.uncleared.insert(folder);
+                backlog.uncleared.insert(folder.clone());
+                backlog.last_removal.insert(folder, false);
             }
             HistoryOutcome::StillInTrash(folder) => {
                 backlog.uncleared.remove(&folder);
-                backlog.in_trash.insert(folder);
+                backlog.in_trash.insert(folder.clone());
+                backlog.last_removal.insert(folder, true);
+            }
+            HistoryOutcome::RangeCleared(folder) => {
+                backlog.in_trash.remove(&folder);
+                backlog.last_removal.insert(folder, true);
+            }
+            HistoryOutcome::RangeInTrash(folder) => {
+                backlog.in_trash.insert(folder.clone());
+                backlog.last_removal.insert(folder, true);
             }
             HistoryOutcome::TrashEmptied(tabs) => {
                 backlog.uncleared.remove(&tabs);
@@ -2275,8 +2289,13 @@ fn remove_history(
         }
         Some(_) if since.is_none() && trash_live_history(&parent, &name) => {}
         Some(_) if since.is_none() => {
-            clear_files(&parent.folder_at(&name)?, None, None)?;
-            parent.remove_folder(&name)?;
+            let own = parent.folder_at(&name)?;
+            clear_files(&own, None, None)?;
+            if let Err(problem) = parent.remove_folder(&name)
+                && !own.all_names()?.is_empty()
+            {
+                return Err(problem.into());
+            }
         }
         Some(_) => {
             let trash = trash_name(&name);
@@ -2461,7 +2480,8 @@ fn clear_history(profile: &str, since_ms: Option<f64>, done: Box<dyn FnOnce(bool
     }
     let cutoff = since_ms
         .filter(|ms| ms.is_finite() && *ms > 0.0)
-        .map(|ms| std::time::UNIX_EPOCH + std::time::Duration::from_secs_f64(ms / 1000.0));
+        .and_then(|ms| std::time::Duration::try_from_secs_f64(ms / 1000.0).ok())
+        .and_then(|since| std::time::UNIX_EPOCH.checked_add(since));
     if let Some(cutoff) = cutoff {
         queue_history(HistoryJob::RemoveSince(folder.clone(), cutoff));
     } else {
@@ -2470,8 +2490,18 @@ fn clear_history(profile: &str, since_ms: Option<f64>, done: Box<dyn FnOnce(bool
     }
     if !queue_history(HistoryJob::Answer(folder, answer.clone())) {
         answer.give(false);
+        return;
     }
+    let late = answer.clone();
+    let _ = std::thread::Builder::new()
+        .name("ardia-webkit-history-clear".into())
+        .spawn(move || {
+            std::thread::sleep(HISTORY_CLEAR_ANSWER_DEADLINE);
+            late.give(false);
+        });
 }
+
+const HISTORY_CLEAR_ANSWER_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
 
 fn mark_history_cleared(folder: &std::path::Path) {
     let epoch = objc2_foundation::NSUUID::new().UUIDString().to_string();
@@ -2561,7 +2591,20 @@ fn write_history(save: HistorySave) -> std::io::Result<()> {
     }
     let _ = std::fs::create_dir_all(folder);
     let partial = file.with_extension("partial");
-    std::fs::write(&partial, data).and_then(|()| std::fs::rename(&partial, file))
+    let written = std::fs::write(&partial, data);
+    let writes = history_writes().lock();
+    let current = writes
+        .as_ref()
+        .is_ok_and(|w| w.generations.get(folder).copied().unwrap_or(0) == generation);
+    if !current {
+        drop(writes);
+        let _ = std::fs::remove_file(&partial);
+        return Ok(());
+    }
+    written?;
+    let published = std::fs::rename(&partial, file);
+    drop(writes);
+    published
 }
 
 fn history_snapshot(delegate: &PageDelegate) -> Option<HistorySave> {
@@ -3406,15 +3449,19 @@ mod history_tests {
         std::fs::create_dir_all(&folder).unwrap();
         saved(&folder, "BEFORE", None);
         let soon = || std::time::Instant::now() + std::time::Duration::from_secs(5);
-        let answer = {
+        let (drained, answered) = {
             let _tabs = lock_down(folder.parent().unwrap());
             let _own = lock_down(&folder);
             let answer = clear_default(None);
-            let _ = history_saved_by(soon());
-            answer
+            let drained = history_saved_by(soon());
+            (drained, answer.recv_timeout(std::time::Duration::from_secs(5)))
         };
+        assert!(
+            drained.finished && !drained.succeeded,
+            "the history left on disk wasn't reported"
+        );
         assert_eq!(
-            answer.recv_timeout(std::time::Duration::from_secs(5)),
+            answered,
             Ok(false),
             "a clear that couldn't move, remove or mark its history reported success"
         );
@@ -3600,6 +3647,34 @@ mod history_tests {
             trash_left.is_empty(),
             "launch left the cleared history on disk"
         );
+    }
+
+    #[test]
+    fn a_write_checked_before_a_clear_never_lands_in_the_live_folder_after_it() {
+        let _alone = drain_alone();
+        let dir = tempfile::tempdir().unwrap();
+        let soon = || std::time::Instant::now() + std::time::Duration::from_secs(5);
+        set_history_dir(Some(dir.path().to_path_buf()));
+        assert!(history_saved_by(soon()).succeeded);
+        let folder = history_folder("Default").unwrap();
+        std::fs::create_dir_all(&folder).unwrap();
+        refuse_history_worker(true);
+        hook_history(&folder, HistoryHookPoint::Checked, || {
+            clear_default(None);
+        });
+        let wrote = write_history(snapshot(&folder, "https://before-the-clear.example"));
+        unhook_history(&folder);
+        let landed = folder.join("TAB").exists() || folder.join("TAB.partial").exists();
+        refuse_history_worker(false);
+        set_history_dir(Some(dir.path().to_path_buf()));
+        let relaunched = history_saved_by(soon());
+        set_history_dir(None);
+        assert!(wrote.is_ok());
+        assert!(
+            !landed,
+            "a write that passed its check before the clear recreated the live history after it"
+        );
+        assert!(relaunched.succeeded);
     }
 
     #[test]
