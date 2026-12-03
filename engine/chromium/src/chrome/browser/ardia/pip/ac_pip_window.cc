@@ -349,10 +349,12 @@ void ArdiaVideoOverlayWindow::FinishHide() {
 
 void ArdiaVideoOverlayWindow::OnCloseButtonPressed() {
   ac_hide_fade_ = kCloseFade;
+  if (g_ardia_pip_close_pauses_video) {
+    CloseAndPauseIfAvailable();
+    return;
+  }
   PictureInPictureWindowManager::GetInstance()->ExitPictureInPictureViaWindowUi(
-      g_ardia_pip_close_pauses_video
-          ? PictureInPictureWindowManager::UiBehavior::kCloseWindowAndPauseVideo
-          : PictureInPictureWindowManager::UiBehavior::kCloseWindowOnly);
+      PictureInPictureWindowManager::UiBehavior::kCloseWindowOnly);
 }
 
 void ArdiaVideoOverlayWindow::HideIdleControlsUnlessPointerOnControl() {
