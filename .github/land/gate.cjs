@@ -3,7 +3,7 @@ const GATE_WORKFLOW = "Land";
 const ACTIONS_APP = "github-actions";
 const ANCHOR_WORKFLOW = "Conventions";
 const ANCHOR_EVENT = "pull_request";
-const RETIRED_WORKFLOWS = new Set(["Linked issue"]);
+const RETIRED_WORKFLOWS = new Map([["Linked issue", "pull_request_target"]]);
 const ISSUE_EXEMPT_BOTS = new Set(["dependabot"]);
 const TRUSTED = "vouch:trusted";
 const GREPTILE_APP = "greptile-apps";
@@ -27,12 +27,13 @@ const LABEL_PAGE = 100;
 const SWEEP_PAGE = 20;
 const LIST_PAGE = 100;
 const TITLE_LIMIT = 120;
-const CLOSING_PAGE = 10;
-const BODY_REFERENCE_LIMIT = 20;
+const CLOSING_PAGE = 100;
+const BODY_REFERENCE_LIMIT = 100;
 const MAX_ISSUE_NUMBER = 2147483647;
 const CLOSING_REFERENCE = /(?:^|[^A-Za-z0-9_])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?[^\S\n]+#(\d+)/gim;
 const NO_ISSUE = "Closes no issue";
 const ISSUE_UNCHECKED = "Couldn't check which issue it closes";
+const HEAD_UNREAD = "Couldn't read this head's pull requests";
 const SWEEP_DAYS = 3;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const STATE_ORDER = { success: 0, pending: 1, failure: 2 };
@@ -47,7 +48,7 @@ const CONTEXT_FIELDS = `
 
 const SUITE_FIELDS = `checkSuites(first: ${SUITE_PAGE}) { totalCount nodes { databaseId status conclusion app { slug } workflowRun { databaseId event workflow { name } } } }`;
 
-const ISSUE_FIELDS = `baseRefName body author { __typename login } baseRepository { defaultBranchRef { name } } closingIssuesReferences(first: ${CLOSING_PAGE}) { totalCount nodes { number } }`;
+const ISSUE_FIELDS = `baseRefName body author { __typename login } baseRepository { nameWithOwner defaultBranchRef { name } } closingIssuesReferences(first: ${CLOSING_PAGE}) { totalCount nodes { number repository { nameWithOwner } } }`;
 
 const PULL_FIELDS = `
   number state isDraft headRefOid updatedAt ${ISSUE_FIELDS}
@@ -129,7 +130,7 @@ function isOwnWorkflow(context) {
 }
 
 function isRetired(context) {
-  return context.app === ACTIONS_APP && RETIRED_WORKFLOWS.has(context.workflow);
+  return context.app === ACTIONS_APP && RETIRED_WORKFLOWS.has(context.workflow) && RETIRED_WORKFLOWS.get(context.workflow) === context.event;
 }
 
 function label(context) {
@@ -181,13 +182,13 @@ function issueFacts(node) {
   const author = node && node.author;
   if (author && author.__typename === "Bot" && ISSUE_EXEMPT_BOTS.has(author.login)) return { state: "exempt" };
   const references = node && node.closingIssuesReferences;
+  const here = node && node.baseRepository && node.baseRepository.nameWithOwner;
   const defaultBranch = node && node.baseRepository && node.baseRepository.defaultBranchRef && node.baseRepository.defaultBranchRef.name;
   const unavailable = { state: "unknown", detail: "its closing issue references weren't read" };
-  if (!references || !Array.isArray(references.nodes) || !Number.isInteger(references.totalCount) || references.totalCount < 0 || typeof node.baseRefName !== "string" || !defaultBranch) return unavailable;
-  const linked = references.nodes.filter((issue) => issue && Number.isInteger(issue.number) && issue.number > 0).map((issue) => issue.number);
+  if (!references || !Array.isArray(references.nodes) || !Number.isInteger(references.totalCount) || references.totalCount < 0 || typeof node.baseRefName !== "string" || !defaultBranch || !here) return unavailable;
+  const linked = references.nodes.filter((issue) => issue && Number.isInteger(issue.number) && issue.number > 0 && issue.repository && issue.repository.nameWithOwner === here).map((issue) => issue.number);
   if (linked.length) return { state: "linked", numbers: linked };
-  if (references.totalCount > 0) return { state: "unreadable", count: references.totalCount };
-  if (node.baseRefName === defaultBranch) return { state: "missing" };
+  if (node.baseRefName === defaultBranch) return references.totalCount > 0 ? { state: "unreadable", count: references.totalCount } : { state: "missing" };
   if (typeof node.body !== "string") return unavailable;
   const numbers = closingIssueNumbers(node.body).filter((number) => number > 0 && number <= MAX_ISSUE_NUMBER);
   if (!numbers.length) return { state: "missing", base: node.baseRefName };
@@ -236,7 +237,7 @@ async function resolveIssue(github, repo, pull, cache = new Map()) {
   if (issues.length) return { ...pull, issue: { state: "linked", numbers: issues } };
   if (kinds.includes("Unknown")) return { ...pull, issue: { state: "unknown", detail: "GitHub didn't return every issue lookup result" } };
   const why = checked.map((number, index) => (kinds[index] === "PullRequest" ? `#${number} is a pull request` : `#${number} doesn't exist`));
-  if (numbers.length > checked.length) why.push(`it names ${numbers.length} and only the first ${BODY_REFERENCE_LIMIT} were checked`);
+  if (numbers.length > checked.length) why.push(`it names ${numbers.length} and only the ${BODY_REFERENCE_LIMIT} lowest-numbered were checked`);
   return { ...pull, issue: { state: "missing", base, why } };
 }
 
@@ -246,7 +247,7 @@ function issueReason(issue) {
     return { wait: `${ISSUE_UNCHECKED}: ${detail}` };
   }
   if (issue.state === "linked" || issue.state === "exempt") return {};
-  if (issue.state === "unreadable") return { fail: `${NO_ISSUE} it can read: GitHub counts ${issue.count} closing issue(s) the gate couldn't read; close an issue in this repository` };
+  if (issue.state === "unreadable") return { fail: `${NO_ISSUE} here: GitHub counts ${issue.count} closing issue(s), none of them an issue the gate can read in this repository` };
   if (!issue.base) return { fail: `${NO_ISSUE}: open one first, then put \`Closes #<issue>\` in the PR description (CONTRIBUTING.md, Pull requests)` };
   const why = issue.why && issue.why.length ? ` (${issue.why.join(", ")})` : "";
   return { fail: `${NO_ISSUE}: it's based on \`${issue.base}\`, where GitHub links none, so its description needs \`Closes #<issue>\` naming an issue in this repository${why}` };
@@ -440,11 +441,24 @@ async function openPullsAtHead(github, repo, sha) {
 }
 
 async function gateHead(github, repo, sha, known, core) {
-  const numbers = [...new Set([...(known || []), ...(await openPullsAtHead(github, repo, sha))])].sort((a, b) => a - b);
+  let numbers = [...new Set(known || [])];
   const pulls = [];
-  for (const number of numbers) {
-    const pull = await readPull(github, repo, number);
-    if (pull && pull.state === "OPEN" && pull.head === sha) pulls.push(pull);
+  try {
+    numbers = [...new Set([...numbers, ...(await openPullsAtHead(github, repo, sha))])].sort((a, b) => a - b);
+    for (const number of numbers) {
+      const pull = await readPull(github, repo, number);
+      if (!pull) throw new Error(`#${number} couldn't be read`);
+      if (pull.state === "OPEN" && pull.head === sha) pulls.push(pull);
+    }
+  } catch (error) {
+    if (numbers.length && /^[0-9a-f]{40}$/.test(sha || "")) {
+      const verdict = { state: "pending", reasons: [`${HEAD_UNREAD}: ${String((error && error.message) || error).slice(0, 200)}`] };
+      const contexts = pulls.flatMap((pull) => pull.contexts);
+      await writeGate(github, repo, sha, contexts, verdict, core, numbers.map((number) => `#${number}`).join(",")).catch((unwritten) => {
+        if (core) core.warning(`Couldn't mark ${sha.slice(0, 9)} pending: ${unwritten.message}`);
+      });
+    }
+    throw error;
   }
   if (!pulls.length) return null;
   const verdict = combineVerdicts(pulls.map((pull) => [pull.number, evaluate(pull)]));
@@ -571,6 +585,7 @@ module.exports = {
   GATE,
   GATE_WORKFLOW,
   ANCHOR_WORKFLOW,
+  HEAD_UNREAD,
   GREPTILE_APP,
   GREPTILE_CHECK,
   HOLD,

@@ -15,10 +15,12 @@ whether a PR can go in. The design and the settings it needs are in #5613.
    - only the newest run of each workflow counts, and every workflow run on the head has finished. A run that never
      started fails the gate and names its run ID: look there for a workflow file error or an Actions policy that
      blocks its event;
-   - it closes an issue. The gate reads GitHub's closing references each time it runs, so editing the description
-     re-checks it. For a PR stacked on another branch, where GitHub links none, it reads up to 20 `Closes`, `Fixes`
-     or `Resolves` references from the description and counts those that name an issue in this repository.
-     Dependabot's PRs are exempt;
+   - it closes an issue in this repository; one in another repository doesn't count. The gate reads GitHub's
+     closing references each time it runs, so editing the description re-checks it. For a PR stacked on another
+     branch, where GitHub links none, it reads up to 100 `Closes`, `Fixes` or `Resolves` references from the
+     description and counts those that name an issue here. Dependabot's PRs are exempt;
+   - the gate could read the head's PRs. When a read fails, the head goes pending and the run fails, so an earlier
+     green never stands in for it; the next event or the 15-minute sweep reads it again;
    - Vouch labelled the author `vouch:trusted`;
    - Greptile's `Greptile Review` check passed on the head (or the PR has `greptile-waived`);
    - the PR carries `land`, has no `hold` label and isn't a draft;

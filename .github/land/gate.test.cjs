@@ -274,15 +274,15 @@ function graphNode({ number = 1, state = "OPEN", isDraft = false, head = sha(num
     baseRefName: base,
     body,
     author,
-    baseRepository: { defaultBranchRef: { name: "main" } },
-    closingIssuesReferences: { totalCount: closingTotal === undefined ? closing.length : closingTotal, nodes: closing.map((issue) => ({ number: issue })) },
+    baseRepository: { nameWithOwner: "o/r", defaultBranchRef: { name: "main" } },
+    closingIssuesReferences: { totalCount: closingTotal === undefined ? closing.length : closingTotal, nodes: closing.map((issue) => (typeof issue === "number" ? { number: issue, repository: { nameWithOwner: "o/r" } } : issue)) },
     autoMergeRequest: autoMerge ? { enabledAt: updatedAt } : null,
     labels: { totalCount: labels.length + 2, nodes: ["vouch:trusted", "land", ...labels].map((name) => ({ name })) },
     commits: { nodes: [{ commit: { oid: oid || head, checkSuites: { totalCount: suites.length, nodes: suites }, statusCheckRollup: { contexts: { pageInfo: { hasNextPage, endCursor: "c" }, nodes: contexts } } } }] },
   };
 }
 
-function fakeGithub({ pulls = {}, search = {}, sweepPages = [], listPages = [[]], pages = {}, issues = {}, issueError = null } = {}) {
+function fakeGithub({ pulls = {}, search = {}, sweepPages = [], listPages = [[]], pages = {}, issues = {}, issueError = null, pullError = null } = {}) {
   const calls = [];
   const sweepQueue = [...sweepPages];
   const listQueue = [...listPages];
@@ -306,6 +306,7 @@ function fakeGithub({ pulls = {}, search = {}, sweepPages = [], listPages = [[]]
         return { repository: { object: { associatedPullRequests: { nodes: (search[variables.sha] || []).map((number) => ({ number, state: "OPEN", headRefOid: variables.sha })) } } } };
       }
       if (query.includes("pullRequest(number")) {
+        if (pullError) throw pullError;
         if (variables.after && pages[variables.number]) return { repository: { pullRequest: pages[variables.number] } };
         return { repository: { pullRequest: pulls[variables.number] || null } };
       }
@@ -564,6 +565,53 @@ test("Dependabot's pull requests close no issue and still land, as they did when
   }
 });
 
+test("a closing reference to an issue in another repository doesn't count: the PR must close an issue here", async () => {
+  const elsewhere = { number: 12, repository: { nameWithOwner: "else/where" } };
+  const verdictFor = async (options) => {
+    const github = fakeGithub({ pulls: { 5: graphNode({ number: 5, ...options }) }, issues: { 14: "Issue" } });
+    await gate.gateHead(github, REPO, sha(5), [5], null);
+    return writes(github)[0].params;
+  };
+  const foreign = await verdictFor({ closing: [elsewhere] });
+  assert.equal(foreign.conclusion, "failure");
+  assert.match(foreign.output.summary, /Closes no issue here: GitHub counts 1 closing issue\(s\), none of them an issue the gate can read in this repository/);
+  assert.equal((await verdictFor({ closing: [elsewhere, { number: 9 }] })).conclusion, "failure", "a reference with no repository isn't taken as local");
+  assert.equal((await verdictFor({ closing: [elsewhere, 14] })).conclusion, "success");
+  assert.equal((await verdictFor({ closing: [elsewhere], base: "stack/a", body: "Closes #14" })).conclusion, "success", "a stacked PR still falls back to its description");
+  assert.equal((await verdictFor({ closing: [elsewhere], base: "stack/a", body: "Closes else/where#12" })).conclusion, "failure");
+});
+
+test("a head whose pull request can't be read goes pending, so an old green never outlives a failed read, and the run fails", async () => {
+  const error = Object.assign(new Error("Server Error"), { status: 502 });
+  const github = fakeGithub({ pulls: { 5: graphNode({ number: 5 }) }, pullError: error });
+  await assert.rejects(gate.gateHead(github, REPO, sha(5), [5], null), (failure) => failure === error);
+  assert.equal(writes(github).length, 1);
+  assert.equal(writes(github)[0].params.status, "in_progress");
+  assert.equal(writes(github)[0].params.head_sha, sha(5));
+  assert.match(writes(github)[0].params.output.summary, /Couldn't read this head's pull requests: Server Error/);
+  const partial = fakeGithub({ pulls: { 5: graphNode({ number: 5, head: sha(7) }) } });
+  await assert.rejects(gate.gateHead(partial, REPO, sha(7), [5, 6], null), /#6 couldn't be read/);
+  assert.equal(writes(partial)[0].params.status, "in_progress");
+  const found = fakeGithub({ search: { [sha(8)]: [8] }, pullError: error });
+  await assert.rejects(gate.gateHead(found, REPO, sha(8), [], null), (failure) => failure === error);
+  assert.equal(writes(found)[0].params.status, "in_progress");
+  const unknown = fakeGithub({ pullError: error });
+  unknown.graphql = async () => {
+    throw error;
+  };
+  await assert.rejects(gate.gateHead(unknown, REPO, sha(9), [], null), (failure) => failure === error);
+  assert.deepEqual(writes(unknown), [], "a head no pull request is known for gets no check");
+});
+
+test("only the retired workflow's own runs are ignored: the same name on another event still blocks", () => {
+  const renamed = run("Linked issue", "tests", { conclusion: "FAILURE" });
+  assert.equal(evalGate({ contexts: [...green(), renamed] }).state, "failure");
+  const suite = { id: 78, runId: 9, status: "COMPLETED", conclusion: "STARTUP_FAILURE", app: "github-actions", workflow: "Linked issue", hasRun: true };
+  assert.equal(evalGate({ contexts: green(), suites: [{ ...suite, event: "pull_request" }] }).state, "failure");
+  assert.equal(evalGate({ contexts: green(), suites: [{ ...suite, event: "pull_request_target" }] }).state, "success");
+  assert.equal(evalGate({ contexts: [...green(), run("Linked issue", "linked-issue", { conclusion: "FAILURE", event: "pull_request_target" })] }).state, "success");
+});
+
 test("a stacked PR's own Closes references count only when they name an issue here, not a pull request or a missing number", async () => {
   const stacked = (body) => graphNode({ number: 5, base: "stack/a", closing: [], body });
   const verdictFor = async (body, options = {}) => {
@@ -590,18 +638,22 @@ test("closing references GitHub counts but the gate can't read never pass, and a
   const hidden = fakeGithub({ pulls: { 5: graphNode({ number: 5, closing: [], closingTotal: 2 }) } });
   await gate.gateHead(hidden, REPO, sha(5), [5], null);
   assert.equal(writes(hidden)[0].params.conclusion, "failure");
-  assert.match(writes(hidden)[0].params.output.summary, /GitHub counts 2 closing issue\(s\) the gate couldn't read/);
+  assert.match(writes(hidden)[0].params.output.summary, /GitHub counts 2 closing issue\(s\), none of them an issue the gate can read in this repository/);
+  assert.match(gate.ISSUE_FIELDS, /closingIssuesReferences\(first: 100\)/);
   const stacked = (number) => graphNode({ number, head: sha(7), base: "stack/a", closing: [], body: number === 6 ? "Docs only" : "Closes #12" });
   const github = fakeGithub({ pulls: { 5: stacked(5), 6: stacked(6) }, issues: { 12: "Issue" } });
   await gate.gateHead(github, REPO, sha(7), [5, 6], null);
   assert.equal(writes(github)[0].params.conclusion, "failure");
   assert.match(writes(github)[0].params.output.summary, /#6: Closes no issue/);
   assert.doesNotMatch(writes(github)[0].params.output.summary, /#5: Closes no issue/);
-  const many = Array.from({ length: 25 }, (_, index) => `Closes #${100 + index}`).join("\n");
-  const capped = fakeGithub({ pulls: { 5: graphNode({ number: 5, base: "stack/a", closing: [], body: many }) } });
+  const references = (count) => Array.from({ length: count }, (_, index) => `Closes #${100 + index}`).join("\n");
+  const last = fakeGithub({ pulls: { 5: graphNode({ number: 5, base: "stack/a", closing: [], body: references(25) }) }, issues: { 124: "Issue" } });
+  await gate.gateHead(last, REPO, sha(5), [5], null);
+  assert.equal(writes(last)[0].params.conclusion, "success", "an issue named after twenty references that aren't issues still counts");
+  const capped = fakeGithub({ pulls: { 5: graphNode({ number: 5, base: "stack/a", closing: [], body: references(105) }) } });
   await gate.gateHead(capped, REPO, sha(5), [5], null);
   assert.equal(writes(capped)[0].params.conclusion, "failure");
-  assert.match(writes(capped)[0].params.output.summary, /only the first 20 were checked/);
+  assert.match(writes(capped)[0].params.output.summary, /it names 105 and only the 100 lowest-numbered were checked/);
   assert.equal(capped.calls.filter((call) => call.kind === "graphql" && call.query.includes("issueOrPullRequest")).length, 1);
 });
 
@@ -620,7 +672,9 @@ test("checking the closing issue costs a PR into the default branch no extra que
   assert.equal(github.calls.filter((call) => call.kind === "graphql" && call.query.includes("issueOrPullRequest")).length, 0);
 });
 
-const PRIVILEGED_TRIGGERS = ["pull_request_target", "workflow_run", "issue_comment", "issues", "check_run", "check_suite", "pull_request_review", "pull_request_review_comment", "discussion_comment"];
+const PRIVILEGED_TRIGGERS = ["pull_request_target", "workflow_run", "issue_comment", "issues", "check_run", "check_suite", "pull_request_review", "pull_request_review_comment", "discussion", "discussion_comment", "status", "watch", "fork", "gollum"];
+const REVIEWED_RUNNERS = ["blacksmith-2vcpu-ubuntu-2404"];
+const isPrivileged = (doc) => triggersOf(doc).some((trigger) => PRIVILEGED_TRIGGERS.includes(trigger));
 const ACTION_PINS = {
   "actions/checkout": "3d3c42e5aac5ba805825da76410c181273ba90b1",
   "actions/github-script": "ed597411d8f924073f98dfc5c65a23a2325f34cd",
@@ -681,7 +735,7 @@ function privilegeProblems(file, doc) {
       continue;
     }
     if (job.permissions !== undefined && !explicit(job.permissions)) flag(name, `permissions ${JSON.stringify(job.permissions)} aren't an explicit list`);
-    if (job.container || job.services || job.defaults || job.env || job.strategy || typeof job["runs-on"] !== "string" || job["runs-on"].includes("${{")) flag(name, "changes the execution environment");
+    if (job.container || job.services || job.defaults || job.env || job.strategy || !REVIEWED_RUNNERS.includes(job["runs-on"])) flag(name, "changes the execution environment");
     const engineStore = file === "engine-store.yml" && name === "store";
     const vouchManage = file === "vouch-manage.yml" && name === "manage";
     let trustedCheckout = false;
@@ -728,7 +782,7 @@ test("every job an event from a pull request, comment, issue, check or another r
     .readdirSync(WORKFLOWS)
     .filter((name) => /\.ya?ml$/.test(name))
     .map((file) => ({ file, doc: YAML.parse(fs.readFileSync(path.join(WORKFLOWS, file), "utf8")) }))
-    .filter(({ doc }) => triggersOf(doc).some((trigger) => PRIVILEGED_TRIGGERS.includes(trigger)));
+    .filter(({ doc }) => isPrivileged(doc));
   for (const file of ["land.yml", "cla.yml", "stale.yml", "vouch-check-pr.yml", "vouch-manage.yml", "engine-command.yml", "engine-store.yml"]) assert.ok(workflows.some((workflow) => workflow.file === file), file);
   assert.deepEqual(workflows.flatMap(({ file, doc }) => privilegeProblems(file, doc)), []);
   const vouchRules = { contents: "read", issues: "write", "pull-requests": "write", actions: "write", statuses: "write", checks: "read" };
@@ -771,10 +825,14 @@ test("the privilege check catches a head checkout, an unpinned or unknown action
       artifact: job([checkout(), { run: "gh run download \"$RUN\"" }]),
       injected: job([checkout(), { run: "echo ${{ github.event.pull_request.title }}" }]),
       broad: job([checkout()], { permissions: "write-all" }),
+      runner: job([checkout(), call], { "runs-on": "self-hosted" }),
+      labels: job([checkout(), call], { "runs-on": ["self-hosted", "blacksmith-2vcpu-ubuntu-2404"] }),
     },
   };
   const flagged = new Set(Object.entries(doc.jobs).filter(([, job]) => privilegeProblems("land.yml", { permissions: doc.permissions, jobs: { sweep: job } }).length).map(([name]) => name));
-  assert.deepEqual([...flagged].sort(), ["artifact", "broad", "early", "env", "head", "injected", "module", "newPin", "skipped", "unknown", "unpinned", "unsafe"]);
+  assert.deepEqual([...flagged].sort(), ["artifact", "broad", "early", "env", "head", "injected", "labels", "module", "newPin", "runner", "skipped", "unknown", "unpinned", "unsafe"]);
+  for (const trigger of ["pull_request_target", "discussion", "issues", "fork"]) assert.ok(isPrivileged({ on: { [trigger]: {} } }) && isPrivileged({ on: [trigger] }) && isPrivileged({ on: trigger }), trigger);
+  assert.ok(!isPrivileged({ on: { pull_request: {}, push: {} } }));
   assert.match(privilegeProblems("x.yml", { permissions: "read-all", jobs: {} }).join("\n"), /top-level permissions/);
   const land = YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "land.yml"), "utf8"));
   const evaluate = land.jobs.evaluate.steps[1];
