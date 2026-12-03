@@ -1,7 +1,7 @@
 mod common;
 
 use ardia_state::actions::{Action, ActionError, NewTab, PageUpdate, Topics};
-use ardia_state::model::{Orientation, PageKind, TabPin};
+use ardia_state::model::{Orientation, PageKind, SidebarSide, TabLayout, TabPin};
 use ardia_state::settings::{AfterClosingTab, NewTabPosition, SettingsPatch};
 use ardia_state::splits::SplitSide;
 use ardia_state::windows::WindowKind;
@@ -512,6 +512,41 @@ fn turning_auto_hide_on_everywhere_drops_window_overrides() {
         from_sync: false,
     });
     assert!(rejected.changes.is_empty());
+}
+
+#[test]
+fn setting_global_tab_layout_clears_per_window_overrides_even_when_setting_matches() {
+    let mut w = World::new();
+    let win = w.open();
+    assert_eq!(w.state.settings.tab_layout, TabLayout::Sidebar);
+    w.act(Action::SetTabLayout {
+        window: Some(win.clone()),
+        layout: TabLayout::Top,
+    });
+    assert_eq!(w.state.windows[&win].tab_layout, Some(TabLayout::Top));
+    assert_eq!(w.state.tab_layout(win.as_str()), TabLayout::Top);
+
+    w.act(Action::SetTabLayout {
+        window: None,
+        layout: TabLayout::Sidebar,
+    });
+    assert_eq!(w.state.windows[&win].tab_layout, None);
+    assert_eq!(w.state.tab_layout(win.as_str()), TabLayout::Sidebar);
+
+    w.act(Action::SetTabLayout {
+        window: Some(win.clone()),
+        layout: TabLayout::Top,
+    });
+    assert_eq!(w.state.tab_layout(win.as_str()), TabLayout::Top);
+    w.act(Action::UpdateSettings {
+        patch: SettingsPatch::new()
+            .set("tabLayout", TabLayout::Sidebar)
+            .set("sidebarSide", SidebarSide::Right),
+        from_sync: false,
+    });
+    assert_eq!(w.state.windows[&win].tab_layout, None);
+    assert_eq!(w.state.tab_layout(win.as_str()), TabLayout::Sidebar);
+    assert_eq!(w.state.sidebar_side(win.as_str()), SidebarSide::Right);
 }
 
 #[test]

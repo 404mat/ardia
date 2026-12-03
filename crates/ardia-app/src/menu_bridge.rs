@@ -757,7 +757,10 @@ impl AppCoordinator {
                 _ => Err("which layout?".into()),
             },
             "toggleTabLayout" => {
-                let layout = match state.settings.tab_layout {
+                let current = window.as_ref().map_or(state.settings.tab_layout, |id| {
+                    state.tab_layout(id.as_str())
+                });
+                let layout = match current {
                     TabLayout::Sidebar => TabLayout::Top,
                     TabLayout::Top => TabLayout::Sidebar,
                 };

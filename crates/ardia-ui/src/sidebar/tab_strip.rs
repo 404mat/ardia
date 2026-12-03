@@ -3760,7 +3760,13 @@ pub fn forget_window(window: &WindowId) {
     crate::sidebar::strip_counts::forget(window);
 }
 
-fn with_peek<R>(window: &WindowId, f: impl FnOnce(&mut PeekState) -> R) -> R {
+pub fn reset_peek(window: &WindowId) {
+    PEEKS.with(|p| {
+        p.borrow_mut().remove(window);
+    });
+}
+
+pub(crate) fn with_peek<R>(window: &WindowId, f: impl FnOnce(&mut PeekState) -> R) -> R {
     PEEKS.with(|p| f(p.borrow_mut().entry(window.clone()).or_default()))
 }
 
@@ -3782,6 +3788,7 @@ pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
         .child(
             div()
                 .id("strip-peek-edge")
+                .debug_selector(|| "strip-peek-edge".into())
                 .absolute()
                 .left(px(TRAFFIC_LIGHTS_WIDTH))
                 .right_0()
@@ -3801,6 +3808,12 @@ pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
                             }
                         }
                         w.refresh();
+                    } else {
+                        let y = crate::scale::points(w.mouse_position().y);
+                        if y < 0.0 || y >= PEEK_TOP + PEEK_HEIGHT {
+                            with_peek(&enter_window, |p| p.leave(std::time::Instant::now()));
+                            w.refresh();
+                        }
                     }
                 }),
         )

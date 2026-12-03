@@ -165,3 +165,134 @@ fn opening_a_wide_group_reveals_the_selected_member_not_the_group_start(cx: &mut
     fold(&browser, cx, &wide, false);
     in_view(&browser, cx, &tabs[33]).unwrap_or_else(|e| panic!("after the wide group opens: {e}"));
 }
+
+#[gpui::test]
+fn auto_hidden_top_strip_reveals_above_toolbar_and_sidebar_location_moves_tabs(
+    cx: &mut TestAppContext,
+) {
+    use ardia_state::model::SidebarSide;
+    use ardia_state::settings::SettingsPatch;
+    use gpui::{AppContext as _, Modifiers, VisualTestContext, point, px};
+    use std::time::Instant;
+
+    let browser = Browser::open(cx);
+    let tab = browser.active();
+    browser.host.set_native_views(
+        tab,
+        Some(ardia_engine::NativeViewHandle(
+            0x4200_0200 as *mut std::ffi::c_void,
+        )),
+        None,
+    );
+    browser.act(
+        cx,
+        Action::SetTabLayout {
+            window: Some(browser.window.clone()),
+            layout: TabLayout::Top,
+        },
+    );
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: SettingsPatch::new()
+                .set("autoHideTabs", true)
+                .set("pageFrameZeroWhenTabsHidden", true),
+            from_sync: false,
+        },
+    );
+    assert!(browser.bounds(cx, "strip-peek-edge").is_some());
+    assert!(browser.bounds(cx, "strip-peek").is_none());
+    let toolbar = browser.bounds(cx, "toolbar").expect("the toolbar");
+
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_move(point(px(200.0), px(2.0)), None, Modifiers::none());
+    crate::sidebar::tab_strip::with_peek(&browser.window, |peek| {
+        assert!(
+            peek.out,
+            "hovering the top edge opens the auto-hidden strip"
+        );
+        peek.moved_at = Some(Instant::now() - crate::sidebar::tab_strip::PEEK_IN);
+    });
+    browser.redraw(cx);
+
+    let peek = browser
+        .bounds(cx, "strip-peek")
+        .expect("the peeking top tab bar");
+    let overlap = point(
+        toolbar.origin.x + px(40.0),
+        (peek.bottom().min(toolbar.bottom()) + peek.top().max(toolbar.top())) / 2.0,
+    );
+    cx.update_window(browser.handle.into(), |_, window, _| {
+        let scene = window.rendered_scene().flatten_groups();
+        let at = overlap.scale(window.scale_factor());
+        let peek_scaled = peek.scale(window.scale_factor());
+        let toolbar_scaled = toolbar.scale(window.scale_factor());
+        let top_quad = scene
+            .quads
+            .iter()
+            .filter(|q| q.bounds.contains(&at) && q.content_mask.bounds.contains(&at))
+            .max_by_key(|q| q.order)
+            .expect("a top quad at the overlap");
+        let peek_bg_order = scene
+            .quads
+            .iter()
+            .filter(|q| {
+                q.bounds.contains(&at)
+                    && q.content_mask.bounds.contains(&at)
+                    && (q.bounds.origin.y - peek_scaled.origin.y).0.abs() <= 1.0
+                    && (q.bounds.bottom() - peek_scaled.bottom()).0.abs() <= 1.0
+                    && q.background
+                        .as_solid()
+                        .is_some_and(|color| color.is_opaque())
+            })
+            .map(|q| q.order)
+            .max()
+            .expect("an opaque strip-peek background quad");
+        let toolbar_max_order = scene
+            .quads
+            .iter()
+            .filter(|q| {
+                q.bounds.contains(&at)
+                    && q.content_mask.bounds.contains(&at)
+                    && (q.bounds.origin.y - toolbar_scaled.origin.y).0.abs() <= 1.0
+                    && (q.bounds.bottom() - toolbar_scaled.bottom()).0.abs() <= 1.0
+            })
+            .map(|q| q.order)
+            .max()
+            .unwrap_or(0);
+        assert!(
+            peek_bg_order > toolbar_max_order,
+            "strip-peek background ({peek_bg_order}) must paint above toolbar ({toolbar_max_order})"
+        );
+        assert!(
+            top_quad.order >= peek_bg_order,
+            "the top quad at {at:?} should belong to strip-peek, not the toolbar"
+        );
+    })
+    .expect("the window is open");
+    assert!(
+        cx.hit_test_native_view(browser.handle.into(), overlap)
+            .is_none()
+    );
+
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: SettingsPatch::new()
+                .set("autoHideTabs", false)
+                .set("tabLayout", TabLayout::Sidebar)
+                .set("sidebarSide", SidebarSide::Right),
+            from_sync: false,
+        },
+    );
+    let state = browser.state();
+    assert_eq!(
+        state.tab_layout(browser.window.as_str()),
+        TabLayout::Sidebar
+    );
+    assert_eq!(
+        state.sidebar_side(browser.window.as_str()),
+        SidebarSide::Right
+    );
+    assert!(browser.bounds(cx, "strip-peek").is_none());
+}

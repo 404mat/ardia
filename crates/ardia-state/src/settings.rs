@@ -560,6 +560,7 @@ pub struct AppliedPatch {
     pub keys: Vec<String>,
     pub rejected: Vec<String>,
     pub auto_hide_changed: bool,
+    pub tab_layout_changed: bool,
 }
 
 impl Settings {
@@ -687,6 +688,7 @@ impl Settings {
         inferring: bool,
     ) -> AppliedPatch {
         let before_auto_hide = self.auto_hide_tabs;
+        let before_tab_layout = self.tab_layout;
         let mut keys = Vec::new();
         let mut rejected = Vec::new();
         for (key, value) in &patch.0 {
@@ -736,6 +738,7 @@ impl Settings {
         }
         AppliedPatch {
             auto_hide_changed: self.auto_hide_tabs != before_auto_hide,
+            tab_layout_changed: self.tab_layout != before_tab_layout,
             keys,
             rejected,
         }

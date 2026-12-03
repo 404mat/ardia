@@ -1417,23 +1417,11 @@ pub fn shown_tab_layout(state: &ardia_state::BrowserState) -> TabLayout {
         })
 }
 
-pub fn choose_tab_layout(state: &ardia_state::BrowserState, layout: TabLayout) -> Vec<Action> {
-    let own_layouts = state.window_order.iter().filter(|id| {
-        state
-            .windows
-            .get(*id)
-            .and_then(|window| window.tab_layout)
-            .is_some_and(|own| own != layout)
-    });
-    std::iter::once(Action::SetTabLayout {
+pub fn choose_tab_layout(_state: &ardia_state::BrowserState, layout: TabLayout) -> Vec<Action> {
+    vec![Action::SetTabLayout {
         window: None,
         layout,
-    })
-    .chain(own_layouts.map(|id| Action::SetTabLayout {
-        window: Some(id.clone()),
-        layout,
-    }))
-    .collect()
+    }]
 }
 
 fn tab_layout(view: &SettingsWindowView, row: &'static Row) -> AnyElement {

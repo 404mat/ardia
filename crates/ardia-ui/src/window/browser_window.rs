@@ -3800,6 +3800,9 @@ impl BrowserWindowView {
         if layout.layout != EffectiveLayout::TopStrip {
             crate::sidebar::strip_modes::forget(&self.window_id);
         }
+        if layout.layout != EffectiveLayout::TopStrip || layout.strip.is_some() {
+            crate::sidebar::tab_strip::reset_peek(&self.window_id);
+        }
         let developer_bar =
             crate::content::developer_bar::shows(&state, &self.window_id, &layout, page_full);
         let plugin_page_bar =
@@ -4310,10 +4313,6 @@ impl BrowserWindowView {
             .when_some(layout.strip, |this, rect| {
                 this.child(tab_strip::tab_strip(&chrome.ink(), rect))
             })
-            .when(
-                layout.layout == EffectiveLayout::TopStrip && layout.strip.is_none() && !page_full,
-                |this| this.child(tab_strip::strip_peek(&chrome.ink(), layout.width)),
-            )
             .children(docked_resize.map(&resize_handle))
             .child(card_view)
             .child(crate::window::swipe_tracker::swipe_area(
@@ -4441,6 +4440,10 @@ impl BrowserWindowView {
                 ))
             })
             .children(floating_resize.map(&resize_handle))
+            .when(
+                layout.layout == EffectiveLayout::TopStrip && layout.strip.is_none() && !page_full,
+                |this| this.child(tab_strip::strip_peek(&chrome.ink(), layout.width)),
+            )
             .when(downloads_open || downloads_appear > 0.0, |this| {
                 this.child(
                     deferred(downloads(&chrome, downloads_appear, downloads_press_away))

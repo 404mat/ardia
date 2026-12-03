@@ -331,20 +331,23 @@ impl Tx<'_> {
                 .filter(|key| !was.chosen_here(key) || before.get(key) != settings.get(key));
             meta.stamp_chosen(newly, self.now as f64);
         }
-        if settings == *self.s.settings && meta == *self.s.settings_meta {
-            return;
+        let clear_auto_hide = (!from_sync && !inferring && patch.contains("autoHideTabs"))
+            || applied.auto_hide_changed;
+        let clear_tab_layouts =
+            (!from_sync && !inferring && patch.contains("tabLayout")) || applied.tab_layout_changed;
+        if settings != *self.s.settings || meta != *self.s.settings_meta {
+            if !from_sync {
+                self.out.counts.extend(setting_choice_counts(
+                    &self.s.settings,
+                    &settings,
+                    inferring,
+                ));
+            }
+            self.s.settings = Arc::new(settings);
+            self.s.settings_meta = Arc::new(meta);
+            self.out.changes.note(Topics::SETTINGS, false);
         }
-        if !from_sync {
-            self.out.counts.extend(setting_choice_counts(
-                &self.s.settings,
-                &settings,
-                inferring,
-            ));
-        }
-        self.s.settings = Arc::new(settings);
-        self.s.settings_meta = Arc::new(meta);
-        self.out.changes.note(Topics::SETTINGS, false);
-        if applied.auto_hide_changed {
+        if clear_auto_hide {
             let overridden: Vec<WindowId> = self
                 .s
                 .windows
@@ -355,6 +358,20 @@ impl Tx<'_> {
             for id in overridden {
                 if let Some(w) = self.window_mut(&id) {
                     w.auto_hide_tabs = None;
+                }
+            }
+        }
+        if clear_tab_layouts {
+            let overridden: Vec<WindowId> = self
+                .s
+                .windows
+                .values()
+                .filter(|w| w.tab_layout.is_some())
+                .map(|w| w.id.clone())
+                .collect();
+            for id in overridden {
+                if let Some(w) = self.window_mut(&id) {
+                    w.tab_layout = None;
                 }
             }
         }
