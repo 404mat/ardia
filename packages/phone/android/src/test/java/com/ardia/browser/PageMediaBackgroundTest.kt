@@ -439,6 +439,50 @@ class PageMediaBackgroundTest {
     }
 
     @Test
+    fun oneBudgetBoundsTheWholeCarryAndAClockCorrectionBetweenSettlesChangesNothing() {
+        val live = Bench()
+        live.heard("radio")
+        live.media("radio", "playing", position = 4.0, duration = 0.0)
+        live.pass(60_000)
+        live.heard("radio")
+        live.pass(60_000)
+        live.lingering()
+        assertEquals(4_000L + PageMediaKeeper.CLAIM_LIFETIME_MS, live.item!!.positionMs)
+        for (jump in listOf(3_600_000.0, -3_600_000.0)) {
+            val bench = Bench()
+            bench.heard("music")
+            bench.media("music", "playing", position = 4.0)
+            bench.pass(1_000)
+            bench.heard("music")
+            bench.wall += jump
+            bench.heard("music")
+            bench.pass(1_000)
+            bench.lingering()
+            assertEquals(6_000L, bench.item!!.positionMs)
+        }
+    }
+
+    @Test
+    fun theSamePlaybackResumingTakesItsCardBackFromABareItemWithItsNewReport() {
+        val bench = Bench()
+        bench.heard("music")
+        bench.media("music", "playing", position = 4.0, playback = 7)
+        bench.media("music", "paused", position = 6.0, playback = 7)
+        bench.lingering()
+        assertEquals(6_000L, bench.item!!.positionMs)
+        bench.pass(1_000)
+        bench.heard("music")
+        assertTrue(bench.item!!.bare)
+        bench.pass(1_000)
+        bench.lingering()
+        assertTrue(bench.item!!.bare)
+        bench.pass(1_000)
+        bench.media("music", "paused", position = 9.0, playback = 7)
+        assertFalse(bench.item!!.bare)
+        assertEquals(9_000L, bench.item!!.positionMs)
+    }
+
+    @Test
     fun theCarryForwardIgnoresWallClockChangesAndIsBoundedWhenTheDurationIsUnknown() {
         for (jump in listOf(3_600_000.0, -3_600_000.0)) {
             val bench = Bench()

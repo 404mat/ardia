@@ -5047,8 +5047,9 @@ titles and phrases that post links instead.
         one (a detached `new Audio()`, a frame the media script doesn't pick) the sounding page by its tab title and
         host as a bare item, playing, so media3 keeps the foreground. Through the grace the playlist stays non-empty:
         the item that was sounding, shown paused where its playback stopped (its own paused or ended report once that arrives,
-        until then its last report carried forward at its rate to the moment the sound stopped on the clock that counts
-        through sleep, never past the duration nor by more than 60 s; a new sound on the page ends that tail),
+        until then its last report carried forward at its rate from when Ardia received it to the moment the sound
+        stopped, on the clock that counts through sleep, never past the duration nor by more than 60 s in all; a new sound
+        on the page ends that tail unless a report of the same playback arrives after it began),
         so media3 keeps the notification and the foreground for the 30 s;
         Down empties it and the service stops.
       - **No Play after a pause.** The controls offer Pause and Stop, and skip, next and previous for an identified
