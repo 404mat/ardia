@@ -1,6 +1,5 @@
 const fs = require("fs");
 const path = require("path");
-const { parseVouchedList } = require("./vouch.cjs");
 
 const APPROVAL_CONTEXT = "engine-ci/approved";
 const ENGINE_WORKFLOW = "engine-ci.yml";
@@ -9,16 +8,30 @@ const ENGINE_PLATFORMS = ["linux-x64", "win-x64", "mac-arm64"];
 const ROOT = path.resolve(__dirname, "..", "..");
 
 function parseList(text) {
-  return new Map([...parseVouchedList(text)].map(([login, entry]) => [login, { denounced: entry.denounced }]));
+  const entries = new Map();
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    const denounced = line.startsWith("-");
+    const rest = denounced ? line.slice(1) : line;
+    const space = rest.indexOf(" ");
+    const handle = (space === -1 ? rest : rest.slice(0, space)).toLowerCase();
+    const colon = handle.indexOf(":");
+    const platform = colon === -1 ? null : handle.slice(0, colon);
+    const login = colon === -1 ? handle : handle.slice(colon + 1);
+    if (!login || (platform && platform !== "github")) continue;
+    const seen = entries.get(login);
+    entries.set(login, { denounced: denounced || Boolean(seen && seen.denounced) });
+  }
+  return entries;
 }
 
 function engineStatus({ vouched, team, login, permission }) {
-  if (!login) return "unknown";
+  if (!login || login.endsWith("[bot]")) return "unknown";
   const key = login.toLowerCase();
   const listed = vouched.get(key);
   const teamEntry = team.get(key);
   if ((listed && listed.denounced) || (teamEntry && teamEntry.denounced)) return "denounced";
-  if (login.endsWith("[bot]")) return "unknown";
   if (teamEntry) return "team";
   if (MAINTAINER_PERMISSIONS.includes(permission)) return "collaborator";
   if (listed) return "vouched";

@@ -15,7 +15,7 @@ function run(workflow, name, { app = "github-actions", status = "COMPLETED", con
 const conventions = (options = {}) => run("Conventions", "conventions across the repository", options);
 const greptile = (options = {}) => run("", gate.GREPTILE_CHECK, { app: gate.GREPTILE_APP, ...options });
 const LINKED = { state: "linked", numbers: [12] };
-const evalGate = ({ trusted = true, optedIn = true, issue = LINKED, ...options }) => gate.evaluate({ ...options, issue, labels: [...(options.labels || []), ...(trusted ? ["vouch:trusted"] : []), ...(optedIn ? ["land"] : [])], contexts: options.contexts || [] });
+const evalGate = ({ trusted = true, optedIn = true, issue = LINKED, ...options }) => gate.evaluate({ ...options, issue, labels: [...(options.labels || []), ...(trusted ? ["vouch:trusted"] : []), ...(optedIn ? ["land"] : [])] });
 const green = () => [conventions(), greptile(), run("Checks", "repository, vouch and stale tests")];
 
 test("a head whose checks passed, that Greptile reviewed and nothing holds is ready", () => {
@@ -145,13 +145,10 @@ test("commit statuses count: failed fails, pending waits", () => {
   assert.equal(evalGate({ contexts: [...green(), { kind: "status", name: "bug-fix-only", state: "SUCCESS" }] }).state, "success");
 });
 
-test("the gate ignores its own running job and keeps Land startup failures until a newer run", () => {
+test("the gate's own check and the Land workflow's job never block the gate", () => {
   const own = [run("", gate.GATE, { status: "IN_PROGRESS", conclusion: "" }), run("Land", "evaluate", { status: "IN_PROGRESS", conclusion: "" })];
   assert.equal(evalGate({ contexts: [...green(), ...own] }).state, "success");
   assert.equal(evalGate({ contexts: [...green(), run("", gate.GATE, { app: "impostor", conclusion: "FAILURE" })] }).state, "failure");
-  const startup = { id: 2, status: "COMPLETED", conclusion: "STARTUP_FAILURE", app: "github-actions", workflow: "Land", event: "pull_request_target", hasRun: true };
-  assert.equal(evalGate({ contexts: green(), suites: [startup] }).state, "failure");
-  assert.equal(evalGate({ contexts: green(), suites: [startup, { ...startup, id: 3, status: "IN_PROGRESS", conclusion: "" }] }).state, "success");
 });
 
 test("a check list that couldn't be read whole never reads as green", () => {
@@ -267,7 +264,7 @@ const linkedNode = { __typename: "CheckRun", databaseId: 4, name: "linked-issue"
 const failedNode = { __typename: "CheckRun", databaseId: 40, name: "late", status: "COMPLETED", conclusion: "FAILURE", checkSuite: { databaseId: 41, app: { slug: "github-actions" }, workflowRun: { databaseId: 400, event: "pull_request", workflow: { name: "Mac" } } } };
 const gateNode = (status, conclusion, title, id = 9) => ({ __typename: "CheckRun", databaseId: id, name: gate.GATE, status, conclusion, title, checkSuite: { databaseId: 90, app: { slug: "github-actions" }, workflowRun: null } });
 
-function graphNode({ number = 1, state = "OPEN", isDraft = false, head = sha(number), labels = [], contexts = [conventionsNode, greptileNode, linkedNode], hasNextPage = false, oid, updatedAt = new Date().toISOString(), suites = [], autoMerge = false, base = "main", body = "Closes #12", closing = [12], closingTotal } = {}) {
+function graphNode({ number = 1, state = "OPEN", isDraft = false, head = sha(number), labels = [], contexts = [conventionsNode, greptileNode], hasNextPage = false, oid, updatedAt = new Date().toISOString(), suites = [], autoMerge = false, base = "main", body = "Closes #12", closing = [12], closingTotal, author = { __typename: "User", login: "someone" } } = {}) {
   return {
     number,
     updatedAt,
@@ -276,6 +273,7 @@ function graphNode({ number = 1, state = "OPEN", isDraft = false, head = sha(num
     headRefOid: head,
     baseRefName: base,
     body,
+    author,
     baseRepository: { defaultBranchRef: { name: "main" } },
     closingIssuesReferences: { totalCount: closingTotal === undefined ? closing.length : closingTotal, nodes: closing.map((issue) => ({ number: issue })) },
     autoMergeRequest: autoMerge ? { enabledAt: updatedAt } : null,
@@ -284,11 +282,10 @@ function graphNode({ number = 1, state = "OPEN", isDraft = false, head = sha(num
   };
 }
 
-function fakeGithub({ pulls = {}, sweepPages = [], listPages, pages = {}, issues = {}, issueError = null, pullError = null } = {}) {
+function fakeGithub({ pulls = {}, search = {}, sweepPages = [], listPages = [[]], pages = {}, issues = {}, issueError = null } = {}) {
   const calls = [];
   const sweepQueue = [...sweepPages];
-  const open = new Map([...sweepPages.flatMap(({ nodes }) => nodes), ...Object.values(pulls)].filter(Boolean).map((pull) => [pull.number, pull]));
-  const index = listPages || [[...open.values()].filter((pull) => pull.state === "OPEN")];
+  const listQueue = [...listPages];
   return {
     calls,
     graphql: async (query, variables) => {
@@ -305,16 +302,16 @@ function fakeGithub({ pulls = {}, sweepPages = [], listPages, pages = {}, issues
         if (errors.length) throw Object.assign(new Error(errors[0].message), { errors, data: { repository } });
         return { repository };
       }
+      if (query.includes("associatedPullRequests")) {
+        return { repository: { object: { associatedPullRequests: { nodes: (search[variables.sha] || []).map((number) => ({ number, state: "OPEN", headRefOid: variables.sha })) } } } };
+      }
       if (query.includes("pullRequest(number")) {
-        if (pullError) throw pullError;
         if (variables.after && pages[variables.number]) return { repository: { pullRequest: pages[variables.number] } };
         return { repository: { pullRequest: pulls[variables.number] || null } };
       }
-      if (query.includes("field: CREATED_AT")) {
-        const page = Number(variables.cursor || "0");
-        const nodes = index[page];
-        const endCursor = String(page + 1);
-        return { repository: { pullRequests: { pageInfo: { hasNextPage: page + 1 < index.length, endCursor }, nodes } } };
+      if (query.includes("autoMergeRequest { enabledAt } }")) {
+        const nodes = listQueue.shift() || [];
+        return { repository: { pullRequests: { pageInfo: { hasNextPage: false }, nodes } } };
       }
       const page = sweepQueue.shift();
       if (!page) throw new Error("unexpected sweep query");
@@ -322,7 +319,7 @@ function fakeGithub({ pulls = {}, sweepPages = [], listPages, pages = {}, issues
     },
     rest: {
       checks: {
-        create: async (params) => (calls.push({ kind: "create", params }), { data: { id: 101 } }),
+        create: async (params) => calls.push({ kind: "create", params }),
         update: async (params) => calls.push({ kind: "update", params }),
       },
       issues: {
@@ -346,45 +343,17 @@ test("a pull request event writes the gate on its head", async () => {
 });
 
 test("two open PRs on one head share the strictest verdict, so a hold on either holds both", async () => {
-  const github = fakeGithub({ pulls: { 5: graphNode({ number: 5, head: sha(7) }), 6: graphNode({ number: 6, head: sha(7), labels: ["hold"] }) } });
+  const github = fakeGithub({ pulls: { 5: graphNode({ number: 5, head: sha(7) }), 6: graphNode({ number: 6, head: sha(7), labels: ["hold"] }) }, search: { [sha(7)]: [5, 6] } });
   await gate.gateHead(github, REPO, sha(7), [5], null);
   const [create] = writes(github);
   assert.equal(create.params.conclusion, "failure");
   assert.match(create.params.output.summary, /#6: On hold/);
-  const mergedHead = fakeGithub({ pulls: { 5: graphNode({ number: 5, head: sha(7) }), 6: graphNode({ number: 6, head: sha(7), base: "stack/a", closing: [] }) } });
-  await gate.gateHead(mergedHead, REPO, sha(7), [5], null);
-  assert.match(writes(mergedHead)[0].params.output.summary, /#6: Closes no issue/);
-});
-
-test("a failed metadata read after an edit replaces the old green on the same head and fails the run", async () => {
-  const head = sha(5);
-  const oldGreen = graphNode({ number: 5, contexts: [conventionsNode, greptileNode, gateNode("COMPLETED", "SUCCESS", "Ready to land")] });
-  const github = fakeGithub({ pulls: { 5: oldGreen }, pullError: new Error("metadata unavailable") });
-  const payload = { action: "edited", pull_request: { number: 5, head: { sha: head } } };
-  await assert.rejects(gate.run({ github, context: { repo: REPO, eventName: "pull_request_target", payload }, core: null }), /metadata unavailable/);
-  assert.equal(github.calls[0].kind, "create");
-  assert.deepEqual(writes(github).map(({ params }) => [params.head_sha, params.status]), [[head, "in_progress"]]);
-  const edited = fakeGithub({ pulls: { 5: graphNode({ number: 5, closing: [] }) } });
-  await gate.run({ github: edited, context: { repo: REPO, eventName: "pull_request_target", payload }, core: null });
-  const [, update] = writes(edited);
-  assert.equal(update.params.check_run_id, 101);
-  assert.equal(update.params.conclusion, "failure");
 });
 
 test("an event re-reads the PR, so a verdict is never written for a head the PR left", async () => {
   const github = fakeGithub({ pulls: { 5: graphNode({ number: 5, head: sha(8) }) } });
   await gate.gateHead(github, REPO, sha(5), [5], null);
   assert.deepEqual(writes(github), []);
-});
-
-test("a failed dispatch read only marks pending after GitHub identifies the head as an open PR", async () => {
-  const context = { repo: REPO, eventName: "workflow_dispatch", payload: {} };
-  for (const matches of [true, false]) {
-    const github = fakeGithub({ pullError: new Error("metadata unavailable") });
-    github.rest.pulls = { get: async () => ({ data: { state: "open", head: { sha: matches ? sha(5) : sha(6) } } }) };
-    await assert.rejects(gate.run({ github, context, core: null, sha: sha(5), numbers: "5" }), /metadata unavailable/);
-    assert.deepEqual(writes(github).map(({ params }) => [params.head_sha, params.status]), matches ? [[sha(5), "in_progress"]] : []);
-  }
 });
 
 test("a pending verdict updates the open gate run instead of adding one", async () => {
@@ -398,7 +367,7 @@ test("a pending verdict updates the open gate run instead of adding one", async 
 });
 
 test("an unchanged verdict writes nothing, which keeps the token's budget", async () => {
-  const github = fakeGithub({ pulls: { 1: graphNode({ contexts: [conventionsNode, greptileNode, linkedNode, gateNode("COMPLETED", "SUCCESS", "Ready to land")] }) } });
+  const github = fakeGithub({ pulls: { 1: graphNode({ contexts: [conventionsNode, greptileNode, gateNode("COMPLETED", "SUCCESS", "Ready to land")] }) } });
   await gate.gateHead(github, REPO, sha(1), [1], null);
   assert.deepEqual(writes(github), []);
 });
@@ -421,50 +390,18 @@ test("a head that moved between pages is never read as complete", async () => {
   assert.equal((await gate.readPull(moved, REPO, 1)).complete, false);
   const mid = fakeGithub({ pulls: { 1: graphNode({ hasNextPage: true }) }, pages: { 1: graphNode({ head: sha(4) }) } });
   assert.equal((await gate.readPull(mid, REPO, 1)).complete, false);
-  await gate.gateHead(mid, REPO, sha(1), [1], null);
-  assert.deepEqual(writes(mid), []);
-});
-
-test("a later page uses the live closing references when the PR keeps its head", async () => {
-  const github = fakeGithub({ pulls: { 1: graphNode({ hasNextPage: true }) }, pages: { 1: graphNode({ contexts: [], closing: [] }) } });
-  await gate.gateHead(github, REPO, sha(1), [1], null);
-  assert.equal(writes(github)[0].params.conclusion, "failure");
-  assert.match(writes(github)[0].params.output.summary, /Closes no issue/);
-});
-
-test("a shared head waits for unread siblings and fails if a later sibling closes no issue", async () => {
-  const head = sha(1);
-  const pulls = { 1: graphNode(), 2: graphNode({ number: 2, head, closing: [] }) };
-  const github = fakeGithub({ pulls, listPages: [[pulls[1]], [pulls[2]]] });
-  await gate.gateHead(github, REPO, head, [1], null);
-  assert.equal(writes(github)[0].params.conclusion, "failure");
-  assert.match(writes(github)[0].params.output.summary, /#2: Closes no issue/);
-  const incomplete = fakeGithub({ pulls, listPages: [[pulls[1]], ...Array.from({ length: 19 }, () => []), [pulls[2]]] });
-  await gate.gateHead(incomplete, REPO, head, [1], null);
-  assert.equal(writes(incomplete)[0].params.status, "in_progress");
-  assert.match(writes(incomplete)[0].params.output.summary, /Couldn't read every PR sharing this head/);
-  const missing = fakeGithub({ pulls: { 1: graphNode() }, listPages: [[pulls[1], pulls[2]]] });
-  await gate.gateHead(missing, REPO, head, [1], null);
-  assert.equal(writes(missing)[0].params.status, "in_progress");
-  assert.match(writes(missing)[0].params.output.summary, /Couldn't read every PR sharing this head/);
-  for (const sibling of [graphNode({ number: 2, head, state: "CLOSED" }), graphNode({ number: 2, head: sha(3) })]) {
-    const moved = fakeGithub({ pulls: { 1: pulls[1], 2: sibling }, listPages: [[pulls[1], pulls[2]]] });
-    await gate.gateHead(moved, REPO, head, [1], null);
-    assert.equal(writes(moved)[0].params.conclusion, "success");
-  }
 });
 
 test("a fork's run, which lists no pull requests, is found by its head", async () => {
-  const github = fakeGithub({ pulls: { 4: graphNode({ number: 4 }) } });
-  const context = { repo: REPO, eventName: "workflow_run", payload: { workflow_run: { head_sha: sha(4), pull_requests: [] } } };
-  await gate.run({ github, context, core: null });
-  assert.equal(writes(github)[0].params.head_sha, sha(4));
-  assert.equal(writes(github)[0].params.conclusion, "success");
+  const github = fakeGithub({ search: { [sha(4)]: [4] } });
+  assert.deepEqual(await gate.openPullsAtHead(github, REPO, sha(4)), [4]);
+  assert.equal(github.calls[0].variables.sha, sha(4));
+  assert.deepEqual(await gate.openPullsAtHead(github, REPO, "not-a-sha"), []);
 });
 
 test("the sweep writes nothing itself: it hands each changed head to a run serialized with that head's events", async () => {
   const github = fakeGithub({
-    sweepPages: [{ nodes: [graphNode({ number: 1, contexts: [conventionsNode, greptileNode, linkedNode, gateNode("COMPLETED", "SUCCESS", "Ready to land")] }), graphNode({ number: 2, labels: ["hold"] }), graphNode({ number: 3, hasNextPage: true })] }],
+    sweepPages: [{ nodes: [graphNode({ number: 1, contexts: [conventionsNode, greptileNode, gateNode("COMPLETED", "SUCCESS", "Ready to land")] }), graphNode({ number: 2, labels: ["hold"] }), graphNode({ number: 3, hasNextPage: true })] }],
   });
   const dispatched = [];
   await gate.sweep(github, REPO, null, { dispatch: async (head) => dispatched.push(head) });
@@ -473,7 +410,7 @@ test("the sweep writes nothing itself: it hands each changed head to a run seria
 });
 
 test("a scheduled run dispatches land.yml on the default branch with the head, and a dispatched run gates only that head", async () => {
-  const github = fakeGithub({ sweepPages: [{ nodes: [graphNode({ number: 2, labels: ["hold"] })] }], pulls: { 2: graphNode({ number: 2, labels: ["hold"] }) } });
+  const github = fakeGithub({ sweepPages: [{ nodes: [graphNode({ number: 2, labels: ["hold"] })] }], pulls: { 2: graphNode({ number: 2, labels: ["hold"] }) }, search: { [sha(2)]: [2] } });
   const dispatches = [];
   github.rest.actions = { createWorkflowDispatch: async (params) => dispatches.push(params) };
   await gate.run({ github, context: { repo: REPO, eventName: "schedule", payload: { repository: { default_branch: "main" } } }, core: null });
@@ -513,26 +450,19 @@ test("the sweep stops at PRs quiet for days but still gates any with auto-merge 
   const github = fakeGithub({
     sweepPages: [{ more: true, nodes: [graphNode({ number: 1, labels: ["hold"], updatedAt: new Date(now).toISOString() }), graphNode({ number: 2, labels: ["hold"], updatedAt: old })] }],
     listPages: [[{ number: 1, headRefOid: sha(1), autoMergeRequest: { enabledAt: old } }, { number: 2, headRefOid: sha(2), autoMergeRequest: null }, { number: 6, headRefOid: sha(6), autoMergeRequest: { enabledAt: old } }, { number: 7, headRefOid: sha(7), autoMergeRequest: { enabledAt: old } }]],
-    pulls: { 6: graphNode({ number: 6, labels: ["hold"], updatedAt: old }), 7: graphNode({ number: 7, updatedAt: old, contexts: [conventionsNode, greptileNode, linkedNode, gateNode("COMPLETED", "SUCCESS", "Ready to land")] }) },
+    pulls: { 6: graphNode({ number: 6, labels: ["hold"], updatedAt: old }), 7: graphNode({ number: 7, updatedAt: old, contexts: [conventionsNode, greptileNode, gateNode("COMPLETED", "SUCCESS", "Ready to land")] }) },
   });
   const dispatched = [];
   await gate.sweep(github, REPO, null, { now, dispatch: async (head) => dispatched.push(head) });
   assert.deepEqual(dispatched, [sha(1), sha(6)]);
 });
 
-test("the sweep checks older siblings before keeping an existing green verdict", async () => {
-  const head = sha(1);
-  const recent = graphNode({ number: 1, contexts: [conventionsNode, greptileNode, gateNode("COMPLETED", "SUCCESS", "Ready to land")] });
-  const older = graphNode({ number: 2, head, base: "stack/a", closing: [], updatedAt: "2026-01-01T00:00:00Z" });
-  const github = fakeGithub({ sweepPages: [{ nodes: [recent] }], pulls: { 2: older }, listPages: [[recent, older]] });
-  const dispatched = [];
-  await gate.sweep(github, REPO, null, { dispatch: async (sha, numbers) => dispatched.push([sha, numbers]) });
-  assert.deepEqual(dispatched, [[head, [1, 2]]]);
-});
-
-test("a head waits until Vouch has labelled its author", () => {
+test("a head waits until Vouch has labelled its author, and until the gate has read which issue it closes", () => {
   assert.match(evalGate({ contexts: green(), trusted: false }).reasons.join("\n"), /Vouch hasn't labelled/);
   assert.equal(evalGate({ contexts: green(), trusted: false }).state, "pending");
+  const unread = evalGate({ contexts: green(), issue: null });
+  assert.equal(unread.state, "pending");
+  assert.match(unread.reasons.join("\n"), /Couldn't check which issue it closes/);
 });
 
 test("a skipped Conventions run never stands in for one that passed", () => {
@@ -541,13 +471,13 @@ test("a skipped Conventions run never stands in for one that passed", () => {
   assert.match(verdict.reasons.join("\n"), /Conventions didn't run/);
 });
 
-test("a workflow that failed before any job ran fails the gate, and a startup failure points at its run without guessing why", () => {
-  const suites = [{ id: 77, status: "COMPLETED", conclusion: "STARTUP_FAILURE", app: "github-actions", workflow: "Mac", event: "pull_request", hasRun: true, runId: 4242 }];
+test("a workflow that failed before any job ran fails the gate, and a startup failure points at its run and the two things that cause one", () => {
+  const suites = [{ id: 77, status: "COMPLETED", conclusion: "STARTUP_FAILURE", app: "github-actions", workflow: "Vouch", event: "pull_request_target", hasRun: true, runId: 4242 }];
   const verdict = evalGate({ contexts: green(), suites });
   assert.equal(verdict.state, "failure");
-  assert.match(verdict.reasons.join("\n"), /Mac didn't start \(run 4242: a workflow file error or an Actions policy can stop a run before its jobs\)/);
+  assert.match(verdict.reasons.join("\n"), /Vouch didn't start \(run 4242: a workflow file error or an Actions policy stops a run before its jobs\)/);
   const cancelled = evalGate({ contexts: green(), suites: [{ ...suites[0], conclusion: "CANCELLED" }] });
-  assert.match(cancelled.reasons.join("\n"), /Mac \(no jobs ran\)/);
+  assert.match(cancelled.reasons.join("\n"), /Vouch \(no jobs ran\)/);
   assert.equal(gate.normalizeSuite({ databaseId: 5, status: "COMPLETED", conclusion: "STARTUP_FAILURE", app: { slug: "github-actions" }, workflowRun: { databaseId: 4242, event: "pull_request", workflow: { name: "Mac" } } }).runId, 4242);
 });
 
@@ -559,10 +489,17 @@ test("only the newest run of each workflow counts, so a job renamed in a re-run 
 });
 
 test("PRs sharing a head on different sweep pages are judged together", async () => {
-  const github = fakeGithub({ sweepPages: [{ more: true, nodes: [graphNode({ number: 1, head: sha(9), contexts: [conventionsNode, greptileNode, linkedNode, gateNode("COMPLETED", "SUCCESS", "Ready to land")] })] }, { nodes: [graphNode({ number: 2, head: sha(9), labels: ["hold"] })] }] });
+  const github = fakeGithub({ sweepPages: [{ more: true, nodes: [graphNode({ number: 1, head: sha(9), contexts: [conventionsNode, greptileNode, gateNode("COMPLETED", "SUCCESS", "Ready to land")] })] }, { nodes: [graphNode({ number: 2, head: sha(9), labels: ["hold"] })] }] });
   const dispatched = [];
   await gate.sweep(github, REPO, null, { dispatch: async (head) => dispatched.push(head) });
   assert.deepEqual(dispatched, [sha(9)]);
+});
+
+test("an edited description, title or base re-runs the gate, which checks the closing issue itself", () => {
+  const land = fs.readFileSync(path.join(WORKFLOWS, "land.yml"), "utf8");
+  assert.match(land, /pull_request_target:\n {4}types: \[[^\]]*\bedited\b[^\]]*\]/);
+  assert.match(land, /pull_request_target:\n {4}types: \[[^\]]*\bsynchronize\b[^\]]*\]/);
+  assert.ok(!fs.existsSync(path.join(WORKFLOWS, "linked-issue.yml")), "the gate replaced the Linked issue workflow");
 });
 
 test("a dispatched run gates the PRs the sweep named, so a fork PR the commit lookup misses is still found", async () => {
@@ -594,8 +531,7 @@ test("adding or removing the land label re-runs the gate", () => {
   assert.ok(land.includes(`"${gate.LAND}"`));
 });
 
-
-test("the gate checks the closing issue itself, so an old Linked issue pass on the head doesn't outlive a description that dropped its Closes", async () => {
+test("the gate checks the closing issue itself on every run, so a description that dropped its Closes fails without a new push", async () => {
   const github = fakeGithub({ pulls: { 5: graphNode({ number: 5, body: "No reference any more", closing: [] }) } });
   await gate.gateHead(github, REPO, sha(5), [5], null);
   const [create] = writes(github);
@@ -603,15 +539,29 @@ test("the gate checks the closing issue itself, so an old Linked issue pass on t
   assert.match(create.params.output.summary, /Closes no issue: open one first, then put `Closes #<issue>` in the PR description/);
 });
 
-test("a Linked issue workflow that never started on the head no longer holds the gate", async () => {
-  const github = fakeGithub({ pulls: { 5: graphNode({ number: 5, contexts: [conventionsNode, greptileNode] }) } });
+test("the retired Linked issue workflow's old runs on a head, failed or never started, no longer hold the gate", async () => {
+  const suites = [{ databaseId: 77, status: "COMPLETED", conclusion: "STARTUP_FAILURE", app: { slug: "github-actions" }, workflowRun: { databaseId: 4242, event: "pull_request_target", workflow: { name: "Linked issue" } } }];
+  const failedCheck = { ...linkedNode, conclusion: "FAILURE" };
+  const github = fakeGithub({ pulls: { 5: graphNode({ number: 5, contexts: [conventionsNode, greptileNode, failedCheck], suites }) } });
   await gate.gateHead(github, REPO, sha(5), [5], null);
   assert.equal(writes(github)[0].params.conclusion, "success");
-  const suites = [{ databaseId: 77, status: "COMPLETED", conclusion: "STARTUP_FAILURE", app: { slug: "github-actions" }, workflowRun: { databaseId: 4242, event: "pull_request_target", workflow: { name: "Linked issue" } } }];
-  const startup = fakeGithub({ pulls: { 5: graphNode({ number: 5, contexts: [conventionsNode, greptileNode], suites }) } });
-  await gate.gateHead(startup, REPO, sha(5), [5], null);
-  assert.equal(writes(startup)[0].params.conclusion, "failure");
-  assert.match(writes(startup)[0].params.output.summary, /Linked issue didn't start \(run 4242/);
+  const other = [{ ...suites[0], workflowRun: { ...suites[0].workflowRun, workflow: { name: "Vouch" } } }];
+  const blocked = fakeGithub({ pulls: { 5: graphNode({ number: 5, suites: other }) } });
+  await gate.gateHead(blocked, REPO, sha(5), [5], null);
+  assert.equal(writes(blocked)[0].params.conclusion, "failure");
+  assert.match(writes(blocked)[0].params.output.summary, /Vouch didn't start \(run 4242/);
+});
+
+test("Dependabot's pull requests close no issue and still land, as they did when Linked issue skipped them", async () => {
+  const bump = (author) => graphNode({ number: 5, body: "Bumps a dependency", closing: [], author });
+  const github = fakeGithub({ pulls: { 5: bump({ __typename: "Bot", login: "dependabot" }) } });
+  await gate.gateHead(github, REPO, sha(5), [5], null);
+  assert.equal(writes(github)[0].params.conclusion, "success");
+  for (const author of [{ __typename: "User", login: "dependabot" }, { __typename: "Bot", login: "other" }, null]) {
+    const refused = fakeGithub({ pulls: { 5: bump(author) } });
+    await gate.gateHead(refused, REPO, sha(5), [5], null);
+    assert.equal(writes(refused)[0].params.conclusion, "failure", JSON.stringify(author));
+  }
 });
 
 test("a stacked PR's own Closes references count only when they name an issue here, not a pull request or a missing number", async () => {
@@ -636,14 +586,14 @@ test("a stacked PR's own Closes references count only when they name an issue he
   assert.match(untyped.output.summary, /Couldn't check which issue it closes/);
 });
 
-test("closing references GitHub counts but the gate can't read never pass, and a closing reference a stacked PR names is read only once per run", async () => {
+test("closing references GitHub counts but the gate can't read never pass, and a long list of references is read in one query", async () => {
   const hidden = fakeGithub({ pulls: { 5: graphNode({ number: 5, closing: [], closingTotal: 2 }) } });
   await gate.gateHead(hidden, REPO, sha(5), [5], null);
   assert.equal(writes(hidden)[0].params.conclusion, "failure");
   assert.match(writes(hidden)[0].params.output.summary, /GitHub counts 2 closing issue\(s\) the gate couldn't read/);
   const stacked = (number) => graphNode({ number, head: sha(7), base: "stack/a", closing: [], body: number === 6 ? "Docs only" : "Closes #12" });
   const github = fakeGithub({ pulls: { 5: stacked(5), 6: stacked(6) }, issues: { 12: "Issue" } });
-  await gate.gateHead(github, REPO, sha(7), [5], null);
+  await gate.gateHead(github, REPO, sha(7), [5, 6], null);
   assert.equal(writes(github)[0].params.conclusion, "failure");
   assert.match(writes(github)[0].params.output.summary, /#6: Closes no issue/);
   assert.doesNotMatch(writes(github)[0].params.output.summary, /#5: Closes no issue/);
@@ -663,10 +613,11 @@ test("the sweep judges a stacked PR's closing references the way its own run doe
   assert.deepEqual(dispatched, []);
 });
 
-test("an edited description, title or base re-runs the gate, which now checks the closing issue", () => {
-  const land = fs.readFileSync(path.join(WORKFLOWS, "land.yml"), "utf8");
-  assert.match(land, /pull_request_target:\n {4}types: \[[^\]]*\bedited\b[^\]]*\]/);
-  assert.ok(!fs.existsSync(path.join(WORKFLOWS, "linked-issue.yml")), "the gate replaced the Linked issue workflow");
+test("checking the closing issue costs a PR into the default branch no extra query", async () => {
+  const github = fakeGithub({ pulls: { 5: graphNode({ number: 5 }) } });
+  await gate.gateHead(github, REPO, sha(5), [5], null);
+  assert.equal(github.calls.filter((call) => call.kind === "graphql" && call.query.includes("pullRequest(number")).length, 1);
+  assert.equal(github.calls.filter((call) => call.kind === "graphql" && call.query.includes("issueOrPullRequest")).length, 0);
 });
 
 const PRIVILEGED_TRIGGERS = ["pull_request_target", "workflow_run", "issue_comment", "issues", "check_run", "check_suite", "pull_request_review", "pull_request_review_comment", "discussion_comment"];
@@ -674,24 +625,23 @@ const ACTION_PINS = {
   "actions/checkout": "3d3c42e5aac5ba805825da76410c181273ba90b1",
   "actions/github-script": "ed597411d8f924073f98dfc5c65a23a2325f34cd",
   "actions/create-github-app-token": "64ab729a6294000f5aa4a4bc0b73d1f32bc45510",
+  "mitchellh/vouch/action/manage-by-issue": "d66fa29a64600490892131ad87597c30c91fcac4",
 };
 const DEFAULT_BRANCH_REF = "${{ github.event.repository.default_branch }}";
 const metadataScript = (name, file, method, args = "") =>
   `const ${name} = require(\`\${process.env.GITHUB_WORKSPACE}/.github/${file}.cjs\`);\nawait ${name}.${method}({ github, context, core${args} });`;
 const LAND_INPUTS = { LAND_SHA: "${{ inputs.sha }}", LAND_NUMBERS: "${{ inputs.numbers }}" };
-const VOUCH_TOKEN = "${{ steps.writer.outputs.token || github.token }}";
+const VOUCH_MANAGE_INPUTS = { "issue-id": "${{ github.event.issue.number }}", "comment-id": "${{ github.event.comment.id }}", "vouched-file": ".github/VOUCHED.td" };
+const VOUCH_MANAGE_ENV = { GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}" };
 const METADATA_SCRIPTS = {
   "land.yml": {
     evaluate: [[metadataScript("gate", "land/gate", "run", ", sha: process.env.LAND_SHA, numbers: process.env.LAND_NUMBERS"), LAND_INPUTS]],
     sweep: [[metadataScript("gate", "land/gate", "run")]],
   },
-  "cla.yml": { cla: [[metadataScript("cla", "cla/cla", "run")]], sign: [[metadataScript("cla", "cla/cla", "run")]] },
+  "cla.yml": { cla: [[metadataScript("cla", "cla/cla", "run")]] },
   "stale.yml": { stale: [[metadataScript("stale", "stale/stale", "run")]] },
   "vouch-check-pr.yml": { vouch: [[metadataScript("vouch", "vouch/vouch", "run")]] },
-  "vouch-manage.yml": {
-    manage: [[metadataScript("vouch", "vouch/vouch", "manage")]],
-    sweep: [[metadataScript("vouch", "vouch/vouch", "listChanged")]],
-  },
+  "vouch-manage.yml": { manage: [[metadataScript("vouch", "vouch/vouch", "listChanged")]] },
   "engine-command.yml": { engine: [[metadataScript("engine", "vouch/engine", "engineCommand")]] },
   "engine-store.yml": {
     store: [
@@ -706,14 +656,6 @@ const ENGINE_TOKEN_INPUTS = {
   owner: "${{ github.repository_owner }}",
   repositories: "${{ vars.ENGINES_REPO_NAME || 'engines' }}",
   "permission-contents": "write",
-};
-const VOUCH_TOKEN_INPUTS = {
-  "app-id": "${{ vars.VOUCH_APP_ID }}",
-  "private-key": "${{ secrets.VOUCH_APP_PRIVATE_KEY }}",
-  owner: "${{ github.repository_owner }}",
-  repositories: "${{ github.event.repository.name }}",
-  "permission-contents": "write",
-  "permission-issues": "write",
 };
 const ENGINE_STORE_RUN = 'scripts/engine/ci/store-pr-engines.sh --run "$RUN_ID" --attempt "$ATTEMPT" --pr "$PR" --head "$HEAD" --engines "$ENGINES" --work "$RUNNER_TEMP/store"';
 const STEP_KEYS = ["id", "name", "if", "env", "uses", "with", "run"];
@@ -742,7 +684,6 @@ function privilegeProblems(file, doc) {
     if (job.container || job.services || job.defaults || job.env || job.strategy || typeof job["runs-on"] !== "string" || job["runs-on"].includes("${{")) flag(name, "changes the execution environment");
     const engineStore = file === "engine-store.yml" && name === "store";
     const vouchManage = file === "vouch-manage.yml" && name === "manage";
-    if (vouchManage && job.environment !== "vouch-management") flag(name, "doesn't use the vouch-management environment");
     let trustedCheckout = false;
     for (const [index, step] of (job.steps || []).entries()) {
       const label = step.name || step.id || `step ${index + 1}`;
@@ -757,22 +698,25 @@ function privilegeProblems(file, doc) {
       const inputs = step.with || {};
       if (action === "actions/checkout") {
         const paths = String(inputs["sparse-checkout"] || "").trim();
-        trustedCheckout = !step.if && !step.env && inputs.ref === DEFAULT_BRANCH_REF && inputs["persist-credentials"] === false &&
-          hasOnlyKeys(inputs, ["ref", "persist-credentials", "sparse-checkout"]) &&
+        const forListWriter = vouchManage && hasOnlyKeys(inputs, ["ref"]);
+        const withoutCredentials = inputs["persist-credentials"] === false && hasOnlyKeys(inputs, ["ref", "persist-credentials", "sparse-checkout"]) &&
           ([".github", ".github/land"].includes(paths) || (engineStore && paths === ".github\nscripts/engine/ci"));
+        trustedCheckout = !step.if && !step.env && inputs.ref === DEFAULT_BRANCH_REF && (forListWriter || withoutCredentials);
         if (!trustedCheckout) flag(name, `${label} doesn't check out the default branch with reviewed inputs`);
       }
       if (action === "actions/github-script") {
         const scripts = METADATA_SCRIPTS[file]?.[name] || [];
         const reviewed = scripts.some(([script, env = {}]) => String(inputs.script || "").trim() === script && matchesInputs(step.env, env));
         const allowed = ["script", "retries", "retry-exempt-status-codes"];
-        if (vouchManage) allowed.push("github-token");
-        if (!trustedCheckout || !reviewed || !hasOnlyKeys(inputs, allowed) || (vouchManage && inputs["github-token"] !== VOUCH_TOKEN)) flag(name, `${label} doesn't call a checked-out metadata entry point with reviewed inputs`);
+        if (!trustedCheckout || !reviewed || !hasOnlyKeys(inputs, allowed)) flag(name, `${label} doesn't call a checked-out metadata entry point with reviewed inputs`);
       }
       if (action === "actions/create-github-app-token") {
-        const reviewed = (engineStore && step.id === "token" && step.if === "steps.who.outputs.store == 'true'" && matchesInputs(inputs, ENGINE_TOKEN_INPUTS)) ||
-          (vouchManage && step.id === "writer" && step.if === "vars.VOUCH_APP_ID != ''" && matchesInputs(inputs, VOUCH_TOKEN_INPUTS));
+        const reviewed = engineStore && step.id === "token" && step.if === "steps.who.outputs.store == 'true'" && matchesInputs(inputs, ENGINE_TOKEN_INPUTS);
         if (!reviewed || !trustedCheckout || step.env) flag(name, `${label} requests an App token outside the reviewed scope`);
+      }
+      if (action === "mitchellh/vouch/action/manage-by-issue") {
+        const reviewed = vouchManage && !step.if && matchesInputs(inputs, VOUCH_MANAGE_INPUTS) && matchesInputs(step.env, VOUCH_MANAGE_ENV);
+        if (!reviewed || !trustedCheckout) flag(name, `${label} runs the list writer outside its reviewed job and inputs`);
       }
     }
   }
@@ -787,17 +731,16 @@ test("every job an event from a pull request, comment, issue, check or another r
     .filter(({ doc }) => triggersOf(doc).some((trigger) => PRIVILEGED_TRIGGERS.includes(trigger)));
   for (const file of ["land.yml", "cla.yml", "stale.yml", "vouch-check-pr.yml", "vouch-manage.yml", "engine-command.yml", "engine-store.yml"]) assert.ok(workflows.some((workflow) => workflow.file === file), file);
   assert.deepEqual(workflows.flatMap(({ file, doc }) => privilegeProblems(file, doc)), []);
-  const docs = Object.fromEntries(workflows.map(({ file, doc }) => [file, doc]));
-  const vouchSweep = { contents: "read", issues: "write", "pull-requests": "write", actions: "write", statuses: "write", checks: "read" };
+  const vouchRules = { contents: "read", issues: "write", "pull-requests": "write", actions: "write", statuses: "write", checks: "read" };
   const permissions = {
     "land.yml": {
       evaluate: { checks: "write", issues: "read", "pull-requests": "read", statuses: "read", contents: "read" },
       sweep: { actions: "write", checks: "read", issues: "write", "pull-requests": "read", statuses: "read", contents: "read" },
     },
-    "cla.yml": { cla: { contents: "write", "pull-requests": "write" }, sign: { actions: "write", contents: "write", "pull-requests": "write" } },
+    "cla.yml": { cla: { actions: "write", contents: "write", "pull-requests": "write" } },
     "stale.yml": { stale: { contents: "read", issues: "write", "pull-requests": "write" } },
-    "vouch-check-pr.yml": { vouch: vouchSweep },
-    "vouch-manage.yml": { manage: { contents: "write", issues: "write" }, sweep: vouchSweep },
+    "vouch-check-pr.yml": { vouch: vouchRules },
+    "vouch-manage.yml": { manage: { ...vouchRules, contents: "write" } },
     "engine-command.yml": { engine: { contents: "read", issues: "write", "pull-requests": "write", actions: "write", statuses: "write" } },
     "engine-store.yml": { store: { contents: "read", actions: "write", "pull-requests": "write", statuses: "read" } },
   };
@@ -805,7 +748,6 @@ test("every job an event from a pull request, comment, issue, check or another r
     const effective = Object.fromEntries(Object.entries(doc.jobs).map(([name, job]) => [name, job.permissions || doc.permissions]));
     assert.deepEqual(effective, permissions[file], file);
   }
-  assert.match(docs["cla.yml"].jobs.sign.if, /^github\.event_name == 'issue_comment' &&/);
 });
 
 test("the privilege check catches a head checkout, an unpinned or unknown action, a module from the PR, a downloaded artifact and undeclared permissions", () => {
@@ -846,7 +788,11 @@ test("the privilege check catches a head checkout, an unpinned or unknown action
     Object.assign(store.jobs.store.steps.find(({ id }) => id === "token").with, inputs);
     assert.match(privilegeProblems("engine-store.yml", store).join("\n"), /App token.*scope/);
   }
-  const vouch = YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "vouch-manage.yml"), "utf8"));
-  vouch.jobs.manage.steps.find(({ id }) => id === "writer").with["permission-actions"] = "write";
-  assert.match(privilegeProblems("vouch-manage.yml", vouch).join("\n"), /App token.*scope/);
+  for (const change of [(step) => (step.with["vouched-file"] = "other.td"), (step) => (step.uses = `mitchellh/vouch/action/manage-by-issue@${"1".repeat(40)}`)]) {
+    const manage = YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "vouch-manage.yml"), "utf8"));
+    change(manage.jobs.manage.steps.find(({ id }) => id === "manage"));
+    assert.notDeepEqual(privilegeProblems("vouch-manage.yml", manage), []);
+  }
+  const moved = YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "vouch-manage.yml"), "utf8"));
+  assert.match(privilegeProblems("land.yml", { permissions: {}, jobs: { sweep: moved.jobs.manage } }).join("\n"), /list writer outside/);
 });

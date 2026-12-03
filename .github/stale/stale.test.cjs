@@ -117,7 +117,7 @@ async function runWith(github, eventName, payload, options = {}) {
     github,
     context: context(eventName, payload),
     core: options.core || fakeCore(),
-    team: options.team === undefined ? TEAM : options.team,
+    team: TEAM,
     vouched: VOUCHED,
     now: () => NOW,
     pace: async () => {
@@ -531,20 +531,17 @@ test("a denounced author's pull request closed by Vouch is never reopened", asyn
       1: closedPull(1, "spammer", { labels: ["incomplete", "stale", "vouch:denounced"] }),
       2: closedPull(2, "spammer"),
       3: closedPull(3, "outsider", { labels: ["incomplete", "stale", "vouch:denounced"] }),
-      4: closedPull(4, "team-denied"),
     },
     timelines: {
       1: [warned(15), closeNote(1), closed(1)],
       2: [warned(15), closeNote(8), closed(8)],
       3: [warned(15), closeNote(8), closed(8)],
-      4: [warned(15), closeNote(8), closed(8)],
     },
   });
   const labelled = closedPull(1, "spammer", { labels: ["incomplete", "stale", "vouch:denounced"] });
   assert.equal(await runWith(github, "issue_comment", { issue: labelled, comment: { user: human("spammer") } }), null);
   assert.equal(await runWith(github, "issue_comment", { issue: closedPull(2, "spammer"), comment: { user: human("spammer") } }), null);
   assert.equal(await runWith(github, "issue_comment", { issue: closedPull(3, "outsider"), comment: { user: human("outsider") } }), null);
-  assert.equal(await runWith(github, "issue_comment", { issue: closedPull(4, "team-denied"), comment: { user: human("team-denied") } }, { team: `${TEAM}\n-team-denied` }), null);
   assert.deepEqual(writes(github), []);
 });
 

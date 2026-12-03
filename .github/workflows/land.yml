@@ -30,7 +30,7 @@ on:
         type: string
         default: ""
       numbers:
-        description: The open PRs the sweep saw on that head, comma-separated
+        description: The open PRs the sweep saw on that head, comma-separated (fork PRs aren't found from the commit)
         type: string
         default: ""
 

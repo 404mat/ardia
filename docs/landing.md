@@ -12,51 +12,38 @@ whether a PR can go in. The design and the settings it needs are in #5613.
 2. The **Land gate** check (`.github/workflows/land.yml`, `.github/land/gate.cjs`) is green only when all of these hold:
    - the latest run of every other check and status on the head passed or was skipped, and none is running;
    - `Conventions` ran on the head (it runs on every PR, so its run proves the PR's workflows started);
-   - the newest run of each workflow on the head has finished. Startup failures block the gate and include the run
-     ID when available. Check that run for a workflow file error or an Actions policy denial. Existing failures from
-     the retired Linked issue workflow still count on their original head;
-   - it closes an issue. Each gate run reads GitHub's closing references. If a stacked PR has none, the gate checks
-     up to 20 numeric `Closes`, `Fixes` or `Resolves` references in its description for an issue in this repository.
-     Editing the description, title or base puts a pending check on the event's head before the gate reads updated
-     metadata. If an API read throws, the check stays pending and the Actions run records the error.
+   - only the newest run of each workflow counts, and every workflow run on the head has finished. A run that never
+     started fails the gate and names its run ID: look there for a workflow file error or an Actions policy that
+     blocks its event;
+   - it closes an issue. The gate reads GitHub's closing references each time it runs, so editing the description
+     re-checks it. For a PR stacked on another branch, where GitHub links none, it reads up to 20 `Closes`, `Fixes`
+     or `Resolves` references from the description and counts those that name an issue in this repository.
+     Dependabot's PRs are exempt;
    - Vouch labelled the author `vouch:trusted`;
    - Greptile's `Greptile Review` check passed on the head (or the PR has `greptile-waived`);
    - the PR carries `land`, has no `hold` label and isn't a draft;
    - its author isn't unvouched or denounced. An unvouched author's PR lands only by a maintainer's hand, even after
      `run-ci`.
-   - When several open PRs share a head, they share the strictest verdict. The gate, sweep and board each use one
-     paginated list of open PRs, including forks and stacked PRs. A list that reaches its 2,000-PR limit without
-     reaching the end, or a listed PR whose state can't be read, keeps the head from going green.
+   - When several open PRs share a head, they share the strictest verdict.
 3. The ruleset "land on green" requires the Land gate and resolved conversations. GitHub merges the moment both hold.
-   GitHub reads PR metadata and writes checks in separate API calls. A metadata change can race with a merge before
-   its pending check is published. An Actions or Checks API outage can also delay that update.
 4. `scripts/agent/land --watch <pr> --deadline 3600`, run with `run_in_background`, reads the PR board and exits:
    - 0 when the PR landed;
-   - 3 when it needs you, printing why (a failed check, no closing issue, a conflict, an open thread, a base that
-     isn't `main`);
+   - 3 when it needs you, printing why (a failed check, a workflow that didn't start, no closing issue, a conflict,
+     an open thread, a base that isn't `main`);
    - 4 when it was closed without landing;
    - 124 at the deadline.
 
    It costs no API quota until the PR leaves the board.
 
-## Turning it on
+## The events these workflows need
 
-Land, CLA, Vouch and stale run code from the default branch. Land the hardened workflows before expanding who can
-trigger them. If landing requires a temporary exception, allow one named trusted maintainer with
-`restrict_actions_actors.allowed_actors` and use `conditions.workflow_path.include` to name the exact workflow paths.
-For each path, grant only the events it needs in `restrict_action_events.allowed_events`. Verify that the hardened
-workflows are on `main` before expanding the actor allowlist.
-
-Before requiring checks on `main`, install a dedicated Vouch App on this repository only, with Contents and Issues
-write access. Set `VOUCH_APP_ID` and the `VOUCH_APP_PRIVATE_KEY` secret in the `vouch-management` environment and
-restrict deployments to the default branch. Give the Vouch App the main ruleset bypass it needs to write
-`.github/VOUCHED.td`. Keep the GitHub Actions app subject to the ruleset. Without the Vouch App, the workflow uses
-`GITHUB_TOKEN` and can write the list on unprotected `main`. Test the Vouch write on protected `main` before expanding
-the metadata actor allowlist or enabling auto-merge.
-
-The tests in `.github/land/gate.test.cjs` check explicit permissions, pinned actions, default-branch checkouts with
-credential persistence disabled, and the reviewed entry points for each job. Engine store reads artifacts as data
-and requests an App token with contents write permission for the configured engines repository.
+Land, CLA, Vouch and Stale run on `pull_request_target`, which GitHub blocks by default in public repositories
+since 2026-12-02. They need it allowed in the repository's Actions policy (Settings, Actions, Policies). The event
+is dangerous only when a workflow runs the pull request's code with the repository's token. None of ours does:
+each checks out the default branch and reads the PR through the API. `.github/land/gate.test.cjs` fails CI when a
+workflow on this or another privileged event checks out anything but the default branch, sets
+`allow-unsafe-pr-checkout`, uses an action that isn't on its reviewed pin, runs a shell step that wasn't reviewed,
+or calls a script other than its reviewed entry point.
 
 ## Opt-in, holds and waivers
 

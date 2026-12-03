@@ -18,6 +18,7 @@ const MAX_FLAKY_DAYS = 14;
 const MAX_JSON_MERGES = 5;
 const MAX_FLAKE_RUNS = 10;
 const MAX_NEW_FLAGS = 15;
+const SIBLING_BATCH = 50;
 const EXAMINED_KEEP = 500;
 const BOARD_BRANCH = "pr-board";
 const BOARD_FILE = "board.json";
@@ -35,7 +36,6 @@ const TEAM_PATH = path.join(__dirname, "..", "TEAM.td");
 
 const PR_FIELDS = `
   number title url updatedAt isDraft isCrossRepository headRefName headRefOid mergeable state ${gate.ISSUE_FIELDS}
-  author { login }
   autoMergeRequest { enabledAt }
   labels(first: 100) { totalCount nodes { name } }
   reviewThreads(first: ${THREAD_PAGE}) { totalCount nodes { isResolved } }
@@ -153,8 +153,8 @@ function validateFlaky(entries, now = Date.now()) {
   return { active, expired };
 }
 
-function loadFlaky(now, entries) {
-  return validateFlaky(entries === undefined ? JSON.parse(fs.readFileSync(FLAKY_PATH, "utf8")) : entries, now);
+function loadFlaky(now) {
+  return validateFlaky(JSON.parse(fs.readFileSync(FLAKY_PATH, "utf8")), now);
 }
 
 function matchFlake(entries, workflow, job, log) {
@@ -274,26 +274,24 @@ async function writeBoard(github, repo, board, expectedSha) {
   await github.rest.git.updateRef({ owner: repo.owner, repo: repo.repo, ref: `heads/${BOARD_BRANCH}`, sha: commit.sha, force: true });
 }
 
-async function contextsFor(github, repo, node, issueCache) {
+async function contextsFor(github, repo, node) {
   const pulled = gate.pullFromSweepNode(node);
-  if (pulled) return pulled;
-  const full = await gate.readPull(github, repo, node.number, issueCache);
-  if (full && full.head === node.headRefOid && full.state === "OPEN") return full;
-  return { contexts: [], complete: false, issue: { state: "unknown", detail: "the pull request changed while the board was reading it" } };
-}
-
-async function describeRead(github, repo, node, issueCache) {
-  const read = await contextsFor(github, repo, node, issueCache);
-  return gate.resolveIssue(github, repo, { ...describe(node, read.contexts, read.complete), issue: read.issue }, issueCache);
+  if (pulled) return { contexts: pulled.contexts, complete: true };
+  const full = await gate.readPull(github, repo, node.number);
+  return full && full.head === node.headRefOid ? { contexts: full.contexts, complete: full.complete } : { contexts: [], complete: false };
 }
 
 async function readPrs(github, repo, now) {
   const prs = [];
+  const issueCache = new Map();
+  const read = async (node) => {
+    const { contexts, complete } = await contextsFor(github, repo, node);
+    return gate.resolveIssue(github, repo, describe(node, contexts, complete), issueCache);
+  };
   let cursor = null;
   let defaultBranch = "main";
   let mainSha = "";
   let autoMergeAllowed = false;
-  const issueCache = new Map();
   for (let page = 0; page < 50; page += 1) {
     const data = await github.graphql(BOARD_QUERY, { owner: repo.owner, name: repo.repo, cursor });
     defaultBranch = data.repository.defaultBranchRef.name;
@@ -306,7 +304,7 @@ async function readPrs(github, repo, now) {
         older = true;
         break;
       }
-      prs.push(await describeRead(github, repo, node, issueCache));
+      prs.push(await read(node));
     }
     if (older || !connection.pageInfo.hasNextPage) break;
     cursor = connection.pageInfo.endCursor;
@@ -318,28 +316,36 @@ async function readPrs(github, repo, now) {
     const data = await github.graphql(ONE_PR_QUERY, { owner: repo.owner, name: repo.repo, number: hit.number });
     const node = data.repository.pullRequest;
     if (!node || node.state !== "OPEN") continue;
-    prs.push(await describeRead(github, repo, node, issueCache));
+    prs.push(await read(node));
     seen.add(hit.number);
   }
   return { prs, defaultBranch, mainSha, autoMergeAllowed };
 }
 
-async function readVerdicts(github, repo, prs, attempt) {
-  const verdicts = new Map();
-  if (!prs.length) return verdicts;
-  const open = await attempt("open PR list", () => gate.listOpenPulls(github, repo)) || { byHead: new Map(), complete: false };
-  const byHead = new Map();
-  for (const pr of prs) {
-    if (!byHead.has(pr.head)) byHead.set(pr.head, new Map());
-    byHead.get(pr.head).set(pr.number, pr);
+async function siblingsOutsideRead(github, repo, prs, byHead) {
+  const greenHeads = [...byHead.keys()].filter((head) => /^[0-9a-f]{40}$/.test(head) && byHead.get(head).every((pr) => gate.evaluate(pr).state === "success"));
+  const found = new Map();
+  for (let start = 0; start < greenHeads.length; start += SIBLING_BATCH) {
+    const batch = greenHeads.slice(start, start + SIBLING_BATCH);
+    const fields = batch.map((head, index) => `h${index}: object(oid: "${head}") { ... on Commit { associatedPullRequests(first: 20) { nodes { number state isDraft headRefOid ${gate.ISSUE_FIELDS} labels(first: 100) { totalCount nodes { name } } } } } }`);
+    const data = await github.graphql(`query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${fields.join(" ")} } }`, { owner: repo.owner, name: repo.repo });
+    batch.forEach((head, index) => {
+      const known = new Set(byHead.get(head).map((pr) => pr.number));
+      const commit = data.repository[`h${index}`];
+      const nodes = (commit && commit.associatedPullRequests && commit.associatedPullRequests.nodes) || [];
+      const extra = nodes
+        .filter((node) => node && node.state === "OPEN" && node.headRefOid === head && !known.has(node.number))
+        .map((node) => ({ number: node.number, isDraft: node.isDraft, labels: node.labels.nodes.map((item) => item.name), labelsComplete: node.labels.totalCount <= node.labels.nodes.length, issue: gate.issueFacts(node) }));
+      if (extra.length) found.set(head, extra);
+    });
   }
   const issueCache = new Map();
-  for (const [head, cached] of byHead) {
-    const read = await attempt(`siblings on ${head.slice(0, 9)}`, () => gate.readHeadPulls(github, repo, head, open, cached, issueCache)) || { pulls: [...cached.values()], complete: false };
-    const verdict = gate.headVerdict(read);
-    for (const number of cached.keys()) verdicts.set(number, verdict);
+  for (const [head, extra] of found) {
+    const resolved = [];
+    for (const sibling of extra) resolved.push(await gate.resolveIssue(github, repo, sibling, issueCache));
+    found.set(head, resolved);
   }
-  return verdicts;
+  return found;
 }
 
 async function ownedStalledComment(github, repo, number, commentId) {
@@ -436,7 +442,7 @@ async function stillMergeable(github, repo, candidate, defaultBranch) {
   return data.state === "open" && !data.draft && data.head.sha === candidate.head && data.base.ref === defaultBranch && !vetoed && labels.includes(TRUSTED) && labels.includes(LAND);
 }
 
-async function run({ github, context, core, now = Date.now(), appToken = process.env.LAND_APP_TOKEN || "", dryRun = false, mergeCandidates = mergeMainModule.mergeCandidates, flakyEntries }) {
+async function run({ github, context, core, now = Date.now(), appToken = process.env.LAND_APP_TOKEN || "", dryRun = false, mergeCandidates = mergeMainModule.mergeCandidates }) {
   const repo = context.repo;
   const repoName = `${repo.owner}/${repo.repo}`;
   const failures = [];
@@ -455,7 +461,16 @@ async function run({ github, context, core, now = Date.now(), appToken = process
   const examined = [...(state.examinedRuns || [])];
   const { prs, defaultBranch, mainSha, autoMergeAllowed } = await readPrs(github, repo, now);
   const team = loadTeam();
-  const verdicts = await readVerdicts(github, repo, prs, attempt);
+  const byHead = new Map();
+  for (const pr of prs) byHead.set(pr.head, [...(byHead.get(pr.head) || []), pr]);
+  const unseenSiblings = await siblingsOutsideRead(github, repo, prs, byHead);
+  const verdicts = new Map(
+    prs.map((pr) => {
+      const known = byHead.get(pr.head).map((sibling) => [sibling.number, gate.evaluate(sibling)]);
+      const unseen = (unseenSiblings.get(pr.head) || []).map((sibling) => [sibling.number, gate.evaluate({ ...pr, ...sibling })]);
+      return [pr.number, gate.combineVerdicts([...known, ...unseen])];
+    }),
+  );
   const actions = [];
 
   const bases = [...new Set(prs.map((pr) => pr.base).filter((base) => base !== defaultBranch))].slice(0, 50);
@@ -480,7 +495,7 @@ async function run({ github, context, core, now = Date.now(), appToken = process
     }
   }
 
-  const flaky = loadFlaky(now, flakyEntries);
+  const flaky = loadFlaky(now);
   if (flaky.expired.length) core.warning(`Expired flaky.json entries, no longer retried: ${flaky.expired.map((entry) => `#${entry.issue}`).join(", ")}`);
   if (flaky.active.length) {
     const rerun = await rerunFlakes(github, repo, failedRuns(prs, examined), flaky.active, examined, core, dryRun, failures);

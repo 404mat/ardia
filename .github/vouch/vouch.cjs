@@ -68,11 +68,6 @@ const WRITE_PERMISSIONS = ["admin", "write"];
 const COLLABORATOR_ASSOCIATIONS = ["OWNER", "MEMBER", "COLLABORATOR"];
 const VOUCHED_LIST_PATH = ".github/VOUCHED.td";
 const TEAM_LIST_PATH = ".github/TEAM.td";
-const MANAGER_ROLES = ["admin", "maintain", "write"];
-const MANAGE_ATTEMPTS = 5;
-const MANAGE_ACTIONS = ["vouch", "denounce", "unvouch"];
-const MANAGE_STATUS = { vouch: "vouched", denounce: "denounced", unvouch: "unvouched" };
-const GITHUB_LOGIN = /^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){0,38}(?:\[bot\])?$/i;
 const SWEEP_WRITE_INTERVAL_MS = 1000;
 const RUN_SETTLE_INTERVAL_MS = 15000;
 const RUN_SETTLE_ATTEMPTS = 6;
@@ -93,39 +88,23 @@ function loadRepoFiles(root = REPO_ROOT) {
   };
 }
 
-function parseListLine(rawLine) {
-  const line = String(rawLine).trim();
-  if (!line || line.startsWith("#")) return null;
-  const denounced = line.startsWith("-");
-  const rest = (denounced ? line.slice(1) : line).trimStart();
-  const [, handleText, reasonText] = /^(\S*)\s*([\s\S]*)$/.exec(rest);
-  const handle = handleText.toLowerCase();
-  const colonAt = handle.indexOf(":");
-  const platform = colonAt === -1 ? null : handle.slice(0, colonAt);
-  const login = (colonAt === -1 ? handle : handle.slice(colonAt + 1)).replace(/^@/, "");
-  return { denounced, platform, login, reason: reasonText.trim() || null };
-}
-
-function isGithubEntry(entry) {
-  return Boolean(entry) && Boolean(entry.login) && (!entry.platform || entry.platform === "github");
-}
-
 function parseVouchedList(text) {
   const entries = new Map();
-  for (const rawLine of String(text || "").split(/\r?\n/)) {
-    const entry = parseListLine(rawLine);
-    if (!isGithubEntry(entry)) continue;
-    const seen = entries.get(entry.login);
-    if (seen && (seen.denounced || !entry.denounced)) continue;
-    entries.set(entry.login, { denounced: entry.denounced, reason: entry.reason });
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const denounced = line.startsWith("-");
+    const rest = denounced ? line.slice(1) : line;
+    const spaceAt = rest.indexOf(" ");
+    const handle = (spaceAt === -1 ? rest : rest.slice(0, spaceAt)).toLowerCase();
+    const reason = spaceAt === -1 ? null : rest.slice(spaceAt + 1).trim() || null;
+    const colonAt = handle.indexOf(":");
+    const platform = colonAt === -1 ? null : handle.slice(0, colonAt);
+    const login = colonAt === -1 ? handle : handle.slice(colonAt + 1);
+    if (!login || (platform && platform !== "github") || entries.has(login)) continue;
+    entries.set(login, { denounced, reason });
   }
   return entries;
-}
-
-function withTeamDenials(list, team) {
-  const merged = new Map(list);
-  for (const [login, entry] of team) if (entry.denounced) merged.set(login, entry);
-  return merged;
 }
 
 function listStatus(list, login) {
@@ -136,7 +115,6 @@ function listStatus(list, login) {
 
 function authorStatus({ list, login, permission }) {
   if (!login) return "unknown";
-  if (listStatus(list, login) === "denounced") return "denounced";
   if (login.endsWith("[bot]")) return "bot";
   if (WRITE_PERMISSIONS.includes(permission)) return "collaborator";
   return listStatus(list, login);
@@ -368,7 +346,6 @@ function ignoreStatus(...statuses) {
 
 function createSession({ github, context, core, files, env = process.env, pace, settle, now }) {
   const loaded = files || loadRepoFiles();
-  const teamEntries = parseVouchedList(loaded.team || "");
   return {
     github,
     context,
@@ -380,8 +357,10 @@ function createSession({ github, context, core, files, env = process.env, pace, 
     now: now || (() => Date.now()),
     pacing: false,
     repo: { owner: context.repo.owner, repo: context.repo.repo },
-    list: withTeamDenials(parseVouchedList(loaded.list), teamEntries),
-    team: new Set([...teamEntries].filter(([, entry]) => !entry.denounced).map(([login]) => login)),
+    list: parseVouchedList(loaded.list),
+    team: new Set(
+      [...parseVouchedList(loaded.team || "")].filter(([, entry]) => !entry.denounced).map(([login]) => login),
+    ),
     permissions: new Map(),
     issues: new Map(),
     openPulls: null,
@@ -408,28 +387,18 @@ function permissionOf(session, login) {
   return session.permissions.get(key);
 }
 
-function isDenied(session, login) {
-  return listStatus(session.list, login) === "denounced";
-}
-
 async function statusOf(session, login, association) {
-  if (!login || login.endsWith("[bot]") || isDenied(session, login)) return authorStatus({ list: session.list, login });
+  if (!login || login.endsWith("[bot]")) return authorStatus({ list: session.list, login });
   if (session.team.has(login.toLowerCase())) return "team";
   const mayHavePermission = association === undefined || COLLABORATOR_ASSOCIATIONS.includes(association);
   const permission = mayHavePermission ? await permissionOf(session, login) : "none";
   return authorStatus({ list: session.list, login, permission });
 }
 
-function decodeContent(data) {
-  return Buffer.from(data.content, data.encoding || "base64").toString("utf8");
-}
-
 async function stillDenounced(session, login) {
-  for (const file of [VOUCHED_LIST_PATH, TEAM_LIST_PATH]) {
-    const { data } = await session.github.rest.repos.getContent({ ...session.repo, path: file });
-    if (listStatus(parseVouchedList(decodeContent(data)), login) === "denounced") return true;
-  }
-  return false;
+  const { data } = await session.github.rest.repos.getContent({ ...session.repo, path: VOUCHED_LIST_PATH });
+  const current = parseVouchedList(Buffer.from(data.content, data.encoding || "base64").toString("utf8"));
+  return listStatus(current, login) === "denounced";
 }
 
 function ensureLabels(session) {
@@ -1372,13 +1341,8 @@ async function run(args) {
   const { eventName, payload } = session.context;
   const action = payload.action;
   if (eventName === "pull_request_target" && action === "labeled") {
-    const pull = payload.pull_request;
-    if (payload.label && payload.label.name === RUN_CI && pull.state === "open") {
-      if (isDenied(session, loginOf(pull))) {
-        session.core.info(`#${pull.number}: the author is denounced, so ${RUN_CI} starts no build`);
-        return [];
-      }
-      return rerunSkippedBuilds(session, pull, { waitForCompletion: true });
+    if (payload.label && payload.label.name === RUN_CI && payload.pull_request.state === "open") {
+      return rerunSkippedBuilds(session, payload.pull_request, { waitForCompletion: true });
     }
     return null;
   }
@@ -1464,168 +1428,6 @@ async function gate(args) {
   return decision;
 }
 
-function parseManageCommand(body) {
-  const first = String(body || "").trim().split(/\r?\n/)[0].trim();
-  for (const action of MANAGE_ACTIONS) {
-    const tail = action === "unvouch" ? "[ \\t]*" : "(?:[ \\t]+(.+))?";
-    const match = new RegExp(`^${action}(?:[ \\t]+@(\\S+))?${tail}$`, "i").exec(first);
-    if (match) return { action, target: match[1] || null, reason: (match[2] || "").trim() };
-  }
-  return null;
-}
-
-function readListTarget(text, login) {
-  const lines = (text.match(/[^\n]*\n|[^\n]+/g) || []).map((raw) => {
-    const entry = parseListLine(raw);
-    const marker = /^# vouch-command (\S+) ([1-9]\d*)\r?\n?$/.exec(raw);
-    const markerId = marker?.[1] === login ? Number(marker[2]) : 0;
-    return { raw, entry, markerId: Number.isSafeInteger(markerId) ? markerId : 0, target: isGithubEntry(entry) && entry.login === login };
-  });
-  const targetLines = lines.filter(({ target, markerId }) => target || markerId);
-  return {
-    lines,
-    lastCommentId: targetLines.reduce((last, { markerId }) => Math.max(last, markerId), 0),
-    snapshot: JSON.stringify(targetLines.map(({ raw }) => raw.replace(/\r?\n$/, ""))),
-  };
-}
-
-function applyListCommand(text, list, { action, login, reason, commentId }, preserve = false) {
-  const eol = text.match(/\r?\n/)?.[0] || "\n";
-  const status = listStatus(parseVouchedList(text), login);
-  const unchanged = preserve || status === (action === "unvouch" ? "unknown" : MANAGE_STATUS[action]);
-  const lines = list.lines.filter(({ target, markerId }) => !markerId && (unchanged || !target));
-  if (!unchanged && action !== "unvouch") {
-    const raw = `${action === "denounce" ? "-" : ""}${login}${reason ? ` ${reason}` : ""}${eol}`;
-    const next = lines.findIndex(({ entry }) => entry?.login && entry.login > login);
-    const last = lines.findLastIndex(({ entry }) => entry?.login);
-    lines.splice(next >= 0 ? next : last >= 0 ? last + 1 : lines.length, 0, { raw });
-  }
-  const body = lines.map(({ raw }) => raw.endsWith("\n") ? raw : raw + eol).join("");
-  const marker = `# vouch-command ${login} ${commentId}`;
-  const ending = !text || text.endsWith("\n") ? eol : "";
-  return { text: `${body}${marker}${ending}`, status: preserve ? "superseded" : unchanged ? "unchanged" : MANAGE_STATUS[action] };
-}
-
-function isWriteConflict(error) {
-  return error.status === 409 || (error.status === 422 && /\bsha\b/i.test(String(error.message || "")));
-}
-
-async function manageTarget(github, repo, eventIssue, command) {
-  if (command.target) {
-    if (!GITHUB_LOGIN.test(command.target)) return null;
-    if (command.action !== "vouch") return command.target;
-    const found = await github.rest.users.getByUsername({ username: command.target }).catch(ignoreStatus(404));
-    return found ? command.target : null;
-  }
-  if (command.reason.startsWith("@")) return null;
-  const { data: issue } = await github.rest.issues.get({ ...repo, issue_number: eventIssue.number });
-  const author = issue.user;
-  const original = eventIssue.user;
-  if (!author || !original || author.id !== original.id || !sameLogin(author.login, original.login)) return null;
-  return GITHUB_LOGIN.test(author.login) ? author.login : null;
-}
-
-async function managerRefusal(github, repo, author) {
-  if (author.type !== "User" || !author.login || author.login.endsWith("[bot]")) return "a bot or unknown account";
-  const permission = await github.rest.repos
-    .getCollaboratorPermissionLevel({ ...repo, username: author.login })
-    .then(({ data }) => data, ignoreStatus(404));
-  if (!permission) return `@${author.login} has no access to this repository`;
-  if (!permission.user || permission.user.id !== author.id) {
-    throw new Error(`Could not confirm the identity of @${author.login}: the permission lookup names another account`);
-  }
-  if (MANAGER_ROLES.includes(permission.role_name) || WRITE_PERMISSIONS.includes(permission.permission)) return null;
-  return `@${author.login} has ${permission.role_name || permission.permission} access, and managing the list needs ${MANAGER_ROLES.join(", ")}`;
-}
-
-async function manage({ github, context, core, env = process.env }) {
-  const repo = { owner: context.repo.owner, repo: context.repo.repo };
-  const payload = context.payload || {};
-  const number = (payload.issue || {}).number;
-  const commentId = (payload.comment || {}).id;
-  const signedAuthorId = ((payload.comment || {}).user || {}).id;
-  const finish = (status) => {
-    core.setOutput("status", status);
-    return { status };
-  };
-  if (![number, commentId, signedAuthorId].every((id) => Number.isSafeInteger(id) && id > 0)) {
-    throw new Error("The event names no issue comment with an author identity");
-  }
-  const { data: comment } = await github.rest.issues.getComment({ ...repo, comment_id: commentId });
-  const author = comment.user || {};
-  const issuePath = `/repos/${repo.owner}/${repo.repo}/issues/${number}`.toLowerCase();
-  if (comment.id !== commentId || author.id !== signedAuthorId || !String(comment.issue_url || "").toLowerCase().endsWith(issuePath)) {
-    throw new Error("The comment's author identity or issue no longer matches the event");
-  }
-  const command = parseManageCommand(comment.body);
-  if (!command) {
-    core.info("The comment is not a vouch, denounce or unvouch command");
-    return finish("unchanged");
-  }
-  if (comment.body !== payload.comment.body) {
-    core.warning("Ignored the command because the comment has changed since the event");
-    return finish("refused");
-  }
-  const refusal = await managerRefusal(github, repo, author);
-  if (refusal) {
-    core.warning(`Ignored ${command.action}: ${refusal}`);
-    return finish("refused");
-  }
-  const target = await manageTarget(github, repo, payload.issue, command);
-  if (!target) {
-    core.warning(`Ignored ${command.action}: the target is not an existing GitHub account named as @login`);
-    return finish("refused");
-  }
-  core.setOutput("reconcile", "true");
-  if (Number(env.GITHUB_RUN_ATTEMPT || 1) !== 1) {
-    core.warning("A rerun reconciles the current list only. Post a new comment to request a new trust decision.");
-    return finish("unchanged");
-  }
-  const { data: repository } = await github.rest.repos.get(repo);
-  const branch = repository.default_branch;
-  if (!branch) throw new Error("Could not read the default branch");
-  const change = { action: command.action, login: target.toLowerCase(), reason: command.reason, commentId };
-  const message = `Update VOUCHED list\n\n${comment.html_url || `https://github.com${issuePath}#issuecomment-${commentId}`}`;
-  let initialTarget;
-  let superseded = false;
-  for (let attempt = 1; attempt <= MANAGE_ATTEMPTS; attempt += 1) {
-    const { data } = await github.rest.repos.getContent({ ...repo, path: VOUCHED_LIST_PATH, ref: branch });
-    if (Array.isArray(data) || typeof data.content !== "string" || !data.sha) {
-      throw new Error(`${VOUCHED_LIST_PATH} on ${branch} is not a file`);
-    }
-    const text = decodeContent(data);
-    const list = readListTarget(text, change.login);
-    if (commentId <= list.lastCommentId) {
-      core.info(`Comment ${commentId} was already applied or superseded for ${target}`);
-      return finish("unchanged");
-    }
-    initialTarget ??= list.snapshot;
-    if (list.snapshot !== initialTarget) {
-      core.warning(`${target}'s list entry changed during the command, so the competing change was kept`);
-      superseded = true;
-    }
-    const next = applyListCommand(text, list, change, superseded);
-    const content = Buffer.from(next.text, "utf8").toString("base64");
-    const written = await github.rest.repos
-      .createOrUpdateFileContents({ ...repo, path: VOUCHED_LIST_PATH, branch, sha: data.sha, message, content })
-      .then(() => true, (error) => {
-        if (isWriteConflict(error)) return false;
-        throw error;
-      });
-    if (written) {
-      if (!["unchanged", "superseded"].includes(next.status)) {
-        core.info(`${next.status} ${target} on ${branch}`);
-        await github.rest.reactions
-          .createForIssueComment({ ...repo, comment_id: commentId, content: "+1" })
-          .catch((error) => core.warning(`Could not react to the comment: ${error.message}`));
-      }
-      return finish(next.status);
-    }
-    core.info(`${VOUCHED_LIST_PATH} changed during attempt ${attempt}`);
-  }
-  throw new Error(`${VOUCHED_LIST_PATH} changed under the command ${MANAGE_ATTEMPTS} times, so nothing was written`);
-}
-
 module.exports = {
   TRUSTED,
   UNVOUCHED,
@@ -1647,7 +1449,6 @@ module.exports = {
   BUG_FIX_STATUS_CONTEXT,
   loadRepoFiles,
   parseVouchedList,
-  parseManageCommand,
   listStatus,
   authorStatus,
   labelForStatus,
@@ -1668,6 +1469,5 @@ module.exports = {
   claimIsStale,
   run,
   listChanged,
-  manage,
   gate,
 };

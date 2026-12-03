@@ -203,15 +203,13 @@ function runLimit(context, limit) {
 }
 
 function createSession({ github, context, core, team, vouched, now, pace, limit }) {
-  const teamText = team === undefined ? readRepoFile(TEAM_LIST_PATH) : team;
-  const vouchedText = vouched === undefined ? readRepoFile(VOUCHED_LIST_PATH) : vouched;
   return {
     github,
     context,
     core,
     repo: { owner: context.repo.owner, repo: context.repo.repo },
-    team: parseTeam(teamText),
-    vouched: vouch.parseVouchedList(`${vouchedText}\n${teamText}`),
+    team: parseTeam(team === undefined ? readRepoFile(TEAM_LIST_PATH) : team),
+    vouched: vouch.parseVouchedList(vouched === undefined ? readRepoFile(VOUCHED_LIST_PATH) : vouched),
     now: now || (() => Date.now()),
     pace: pace || (() => sleep(SWEEP_WRITE_INTERVAL_MS)),
     limit: runLimit(context, limit),

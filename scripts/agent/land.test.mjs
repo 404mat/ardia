@@ -304,7 +304,7 @@ test("a stale not-queued reason beside checks still running keeps the watch wait
 });
 
 test("every reason the gate waits on reads as waiting to land, and every reason it fails on still needs the agent", () => {
-  const waiting = gate.headVerdict({ pulls: [{ number: 7, labels: ["land"], issue: { state: "unknown", detail: "Server Error" }, contexts: [gateCheck("Mac", "build", { status: "IN_PROGRESS", conclusion: "" })], complete: false, labelsComplete: false, suitesComplete: false }], complete: false });
+  const waiting = gate.evaluate({ labels: ["land"], issue: { state: "unknown", detail: "Server Error" }, contexts: [gateCheck("Mac", "build", { status: "IN_PROGRESS", conclusion: "" })], complete: false, labelsComplete: false, suitesComplete: false });
   const failing = gate.evaluate({ labels: ["vouch:trusted", "land"], issue: linkedIssue, contexts: [...gateGreen(), gateCheck("Mac", "build", { id: 3, suiteId: 3, conclusion: "FAILURE" })] });
   const fresh = "2026-11-30T20:01:00Z";
   const waitOnly = setup({ prs: [entry({ gate: "failure", gateReasons: waiting.reasons, labels: ["land"] })], generatedAt: fresh });
