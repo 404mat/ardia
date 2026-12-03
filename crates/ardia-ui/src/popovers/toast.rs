@@ -27,6 +27,7 @@ pub const SHOW_SYNCED_TAB: &str = "showSyncedTab:";
 pub const OPEN_SETTINGS_ACTION: &str = "openSettings";
 pub const ENGINE_VIDEO_SETTINGS_ACTION: &str = "engineVideoSettings";
 pub const BUSY_TAB_ACTION: &str = "busyTab:";
+pub const CAPTURE_SAVE_ACTION: &str = "captureSave:";
 
 pub fn open_settings_action(section: &str) -> String {
     format!("{OPEN_SETTINGS_ACTION}:{section}")
@@ -65,6 +66,9 @@ fn action_title(toast: &Toast, action: &str) -> &'static str {
     }
     if action.starts_with(QUOTE_LINK_ACTION) {
         return "Copy Quote Link";
+    }
+    if action.starts_with(CAPTURE_SAVE_ACTION) {
+        return "Save";
     }
     if reveal_target(action).is_some() {
         if cfg!(target_os = "macos") {

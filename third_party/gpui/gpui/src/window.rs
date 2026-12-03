@@ -8,16 +8,16 @@ use crate::subscription::SingleSubscriberSet;
 use crate::taffy::TaffyLayoutEngine;
 use crate::{
     Action, AnyDrag, AnyElement, AnyImageCache, AnyTooltip, AnyView, App, AppContext, Arena, Asset,
-    AsyncWindowContext, AtlasTile, AvailableSpace, BackdropLayerSpec, Background, BorderStyle,
-    Bounds, BoxShadow, Capslock, Context, Corners, CursorHideMode, CursorStyle, Decorations,
-    DevicePixels, DispatchActionListener, DispatchNodeId, DispatchTree, DisplayId, DrawPhases,
-    Edges, Effect, Entity, EntityId, EventEmitter, FileDropEvent, FontId, Global, GlobalElementId,
-    GlyphId, GpuSpecs, Hsla, InputHandler, InputLatencySample, InputPreference, IsZero, KeyBinding,
-    KeyContext, KeyDownEvent, KeyEvent, Keystroke, KeystrokeEvent, LayoutId, LineLayoutIndex,
-    Modifiers, ModifiersChangedEvent, MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent,
-    MouseUpEvent, PaintedPath, Path, PathHash, Pixels, PlatformAtlas, PlatformDisplay,
-    PlatformInput, PlatformInputHandler, PlatformWindow, Point, PolychromeSprite, Priority,
-    PromptButton, PromptLevel, Quad, Radians, Render, RenderGlyphParams, RenderImage,
+    AsyncApp, AsyncWindowContext, AtlasTile, AvailableSpace, BackdropLayerSpec, Background,
+    BorderStyle, Bounds, BoxShadow, Capslock, Context, Corners, CursorHideMode, CursorStyle,
+    Decorations, DevicePixels, DispatchActionListener, DispatchNodeId, DispatchTree, DisplayId,
+    DrawPhases, Edges, Effect, Entity, EntityId, EventEmitter, FileDropEvent, FontId, Global,
+    GlobalElementId, GlyphId, GpuSpecs, Hsla, InputHandler, InputLatencySample, InputPreference,
+    IsZero, KeyBinding, KeyContext, KeyDownEvent, KeyEvent, Keystroke, KeystrokeEvent, LayoutId,
+    LineLayoutIndex, Modifiers, ModifiersChangedEvent, MonochromeSprite, MouseButton, MouseEvent,
+    MouseMoveEvent, MouseUpEvent, PaintedPath, Path, PathHash, Pixels, PlatformAtlas,
+    PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PolychromeSprite,
+    Priority, PromptButton, PromptLevel, Quad, Radians, Render, RenderGlyphParams, RenderImage,
     RenderImageParams, RenderSvgParams, Replay, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR,
     SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, Shadow, SharedString, Size,
     SpriteAnimation, SpriteAnimationId, StrikethroughStyle, Style, SubpixelSprite, Subscription,
@@ -2629,23 +2629,17 @@ impl Window {
                     .log_err();
             }
         }));
+        let queued_bounds_change = Rc::new(Cell::new(false));
         platform_window.on_resize(Box::new({
             let mut cx = cx.to_async();
+            let queued_bounds_change = queued_bounds_change.clone();
             move |_, _| {
-                handle
-                    .update(&mut cx, |_, window, cx| window.bounds_changed(cx))
-                    .with_context(|| format!("handling resize for window {:?}", handle.window_id()))
-                    .log_err();
+                Window::deliver_bounds_change(handle, &mut cx, &queued_bounds_change, "resize")
             }
         }));
         platform_window.on_moved(Box::new({
             let mut cx = cx.to_async();
-            move || {
-                handle
-                    .update(&mut cx, |_, window, cx| window.bounds_changed(cx))
-                    .with_context(|| format!("handling move for window {:?}", handle.window_id()))
-                    .log_err();
-            }
+            move || Window::deliver_bounds_change(handle, &mut cx, &queued_bounds_change, "move")
         }));
         platform_window.on_display_changed(Box::new({
             let cx = cx.to_async();
@@ -3806,6 +3800,38 @@ impl Window {
         self.bounds_observers
             .clone()
             .retain(|callback| callback(self, cx));
+    }
+
+    fn deliver_bounds_change(
+        handle: AnyWindowHandle,
+        cx: &mut AsyncApp,
+        queued: &Rc<Cell<bool>>,
+        event: &'static str,
+    ) {
+        if cx.app_is_borrowed() {
+            if !queued.replace(true) {
+                let executor = cx.foreground_executor().clone();
+                let mut cx = cx.clone();
+                let queued = queued.clone();
+                executor
+                    .spawn(async move {
+                        if queued.replace(false) {
+                            Window::apply_bounds_change(handle, &mut cx, "queued bounds change");
+                        }
+                    })
+                    .detach();
+            }
+            return;
+        }
+        queued.set(false);
+        Window::apply_bounds_change(handle, cx, event);
+    }
+
+    fn apply_bounds_change(handle: AnyWindowHandle, cx: &mut AsyncApp, event: &'static str) {
+        handle
+            .update(cx, |_, window, cx| window.bounds_changed(cx))
+            .with_context(|| format!("handling {event} for window {:?}", handle.window_id()))
+            .log_err();
     }
 
     fn display_changed(handle: AnyWindowHandle, cx: &mut App) {
@@ -11593,6 +11619,45 @@ mod tests {
         cx.run_until_parked();
 
         assert_eq!(observed_appearance.get(), Some(WindowAppearance::Dark));
+    }
+
+    #[gpui::test]
+    fn resize_inside_app_update_reaches_the_window_once_after_it(cx: &mut TestAppContext) {
+        let window = cx.add_window(|_, _| EmptyView);
+        let bounds_changes = Rc::new(Cell::new(0));
+        let _subscription = window
+            .update(cx, {
+                let bounds_changes = bounds_changes.clone();
+                move |_, window, cx| {
+                    cx.observe_window_bounds(window, move |_, _, _| {
+                        bounds_changes.set(bounds_changes.get() + 1);
+                    })
+                }
+            })
+            .unwrap();
+        let mut test_window = cx.test_window(window.into());
+        let viewport = |cx: &mut TestAppContext| {
+            window
+                .update(cx, |_, window, _| window.viewport_size())
+                .unwrap()
+        };
+
+        cx.update(|_| {
+            test_window.simulate_resize(size(px(1000.), px(700.)));
+            test_window.simulate_scale_factor_change(1.);
+            test_window.simulate_resize(size(px(800.), px(600.)));
+            assert_eq!(bounds_changes.get(), 0);
+        });
+        cx.run_until_parked();
+
+        assert_eq!(bounds_changes.get(), 1);
+        assert_eq!(viewport(cx), size(px(800.), px(600.)));
+
+        test_window.simulate_resize(size(px(1200.), px(900.)));
+        assert_eq!(bounds_changes.get(), 2);
+        assert_eq!(viewport(cx), size(px(1200.), px(900.)));
+        cx.run_until_parked();
+        assert_eq!(bounds_changes.get(), 2);
     }
 
     #[gpui::test]

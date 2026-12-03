@@ -230,6 +230,7 @@ pub enum Msg {
     },
     Find(FindMsg),
     FindIn(TabId, FindMsg),
+    Capture(crate::window::capture::CaptureMsg),
     SettingsPane(usize),
     OpenSettingsUrl {
         url: String,

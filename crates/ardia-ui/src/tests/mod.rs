@@ -9,6 +9,8 @@ mod bar_key_loss;
 mod bookmarks_bar;
 mod bookmarks_page;
 mod browser;
+mod capture;
+mod capture_blocks;
 mod close_tab_entry;
 mod command_routes;
 mod config_matrix;
