@@ -109,6 +109,12 @@ class SystemModule : Module() {
 
         Function("processStartedAt") { ProcessStart.epochMillis() }
 
+        Function("launchInterfaceDrawn") {
+            LaunchSplash.interfaceDrawn()
+            val decor = appContext.currentActivity?.window?.decorView
+            decor?.post { decor.invalidate() }
+        }
+
         Function("restoredValue") { key: String -> RestorableState.get(key) }
 
         Function("setRestorableValue") { key: String, value: String? -> RestorableState.set(key, value) }

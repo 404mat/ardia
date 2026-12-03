@@ -279,7 +279,7 @@ impl AppCoordinator {
         let state = self.store().snapshot();
         format!(
             "Ardia {}\nengine: {:?}\nwindows: {}\ntabs: {}\nprofiles: {}\n{}",
-            crate::cli::APP_VERSION,
+            crate::cli::current_app_version(),
             self.backend(),
             state.windows.len(),
             state.tabs.len(),
@@ -804,6 +804,10 @@ impl AppCoordinator {
                 self.toggle_reader_in(&need_tab()?);
                 ran
             }
+            "captureFullPage" => {
+                self.capture_full_page_in(&need_tab()?);
+                ran
+            }
             "openFile" => {
                 if let Some(window) = window.clone() {
                     if state.shown_peek(window.as_str()).is_some() {
@@ -1050,6 +1054,7 @@ impl AppCoordinator {
 
 #[cfg(target_os = "macos")]
 pub mod native {
+    use std::collections::HashSet;
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
 
@@ -1058,6 +1063,7 @@ pub mod native {
         MenuBar, MenuBookmark, MenuBookmarks, MenuContext, MenuEntry, Shortcut, dia_menu_bar,
     };
     use ardia_state::BrowserState;
+    use ardia_state::shortcuts::{self, ShortcutMap};
 
     use super::focused_window;
 
@@ -1398,6 +1404,80 @@ pub mod native {
         dia_menu_bar(context)
     }
 
+    fn appkit_shortcut(shortcut: &shortcuts::Shortcut) -> Shortcut {
+        let mods = shortcut.modifiers;
+        let modifiers = [
+            (mods.control, Modifiers::CONTROL),
+            (mods.option, Modifiers::OPTION),
+            (mods.shift, Modifiers::SHIFT),
+            (mods.command, Modifiers::COMMAND),
+            (mods.function, Modifiers::FUNCTION),
+        ]
+        .into_iter()
+        .filter_map(|(on, flag)| on.then_some(flag))
+        .fold(Modifiers::NONE, Modifiers::union);
+        Shortcut::new(&shortcut.key.appkit(), modifiers)
+    }
+
+    pub fn apply_shortcuts(bar: &mut MenuBar, map: &ShortcutMap) {
+        use ardia_engine::macos::menu::MenuItem;
+
+        fn walk(items: &mut Vec<MenuItem>, map: &ShortcutMap, seen: &mut HashSet<String>) {
+            let mut aliases = Vec::new();
+            for item in items.iter_mut() {
+                let (id, primary) = match item {
+                    MenuItem::Command(command) => {
+                        let id = match (command.command.as_str(), command.arg.as_deref()) {
+                            ("quit", None) => "std:quit:".to_owned(),
+                            ("closeWindow", None) => "std:closeWindow:".to_owned(),
+                            (command, Some(arg)) => format!("{command}:{arg}"),
+                            (command, None) => command.to_owned(),
+                        };
+                        (id, &mut command.shortcut)
+                    }
+                    MenuItem::Standard(standard) => (
+                        standard_shortcut_id(&standard.action),
+                        &mut standard.shortcut,
+                    ),
+                    MenuItem::Submenu(menu) => {
+                        walk(&mut menu.items, map, seen);
+                        continue;
+                    }
+                    MenuItem::Separator => continue,
+                };
+                let Some(keys) = map.bindings_for(&id) else {
+                    continue;
+                };
+                *primary = keys.first().map(appkit_shortcut);
+                if keys.len() > 1 && seen.insert(id) {
+                    aliases.extend(keys[1..].iter().map(|key| {
+                        let mut alias = item.clone();
+                        match &mut alias {
+                            MenuItem::Command(command) => {
+                                command.shortcut = Some(appkit_shortcut(key));
+                                command.hidden = true;
+                                command.alternate = false;
+                            }
+                            MenuItem::Standard(standard) => {
+                                standard.shortcut = Some(appkit_shortcut(key));
+                                standard.hidden = true;
+                                standard.alternate = false;
+                            }
+                            _ => unreachable!(),
+                        }
+                        alias
+                    }));
+                }
+            }
+            items.extend(aliases);
+        }
+
+        let mut seen = HashSet::new();
+        for menu in &mut bar.menus {
+            walk(&mut menu.items, map, &mut seen);
+        }
+    }
+
     pub fn keystroke(shortcut: &Shortcut) -> Option<String> {
         let key = match shortcut.key.as_str() {
             "\u{F700}" => "up".to_owned(),
@@ -1439,12 +1519,16 @@ pub mod native {
         Some(out)
     }
 
-    pub fn standard_command(action: &str) -> Option<String> {
-        use ardia_ui::window::command_home::{CommandHome, home};
-        let id = match action {
+    fn standard_shortcut_id(action: &str) -> String {
+        match action {
             "arrangeInFront:" => "std:arrangeWindowsInFront:".to_owned(),
             other => format!("std:{other}"),
-        };
+        }
+    }
+
+    pub fn standard_command(action: &str) -> Option<String> {
+        use ardia_ui::window::command_home::{CommandHome, home};
+        let id = standard_shortcut_id(action);
         let command = ardia_state::commands::Command::from_key(&id)?;
         (home(command) != CommandHome::Platform).then_some(id)
     }
@@ -1828,6 +1912,169 @@ mod tests {
                 .any(|(command, arg, keys)| command == "selectTab"
                     && arg.as_deref() == Some("1")
                     && keys == "cmd-1")
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_menu_commands_keep_their_primary_and_every_resolved_alias() {
+        use ardia_engine::macos::menu::MenuContext;
+        use ardia_state::shortcuts::{Platform, ShortcutMap, default_sources};
+
+        let map = ShortcutMap::resolve(&default_sources(Platform::Mac, &[]), &Default::default());
+        let mut bar = native::menu_bar(&MenuContext::default());
+        native::apply_shortcuts(&mut bar, &map);
+        assert!(
+            bar.shortcut_conflicts().is_empty(),
+            "{:?}",
+            bar.shortcut_conflicts()
+        );
+        for id in [
+            "back",
+            "forward",
+            "toggleSidebar",
+            "zoomIn",
+            "nextTab",
+            "previousTab",
+            "downloads",
+            "focusCommandBar",
+            "newTabInGroup",
+            "newGroupWithTabs",
+            "openSplitPane",
+            "openSplitPaneBelow",
+            "focusNextPane",
+            "focusPreviousPane",
+        ] {
+            let commands = bar.commands();
+            let items: Vec<_> = commands.iter().filter(|item| item.command == id).collect();
+            assert!(items.len() > 1, "{id}");
+            assert_eq!(items.len(), map.bindings(id).len(), "{id}");
+            assert!(!items[0].hidden, "{id}");
+            for (index, (item, key)) in items.iter().zip(map.bindings(id)).enumerate() {
+                let shortcut = item.shortcut.as_ref().unwrap();
+                assert_eq!(shortcut.key, key.key.appkit(), "{id}");
+                assert_eq!(
+                    native::keystroke(shortcut),
+                    ardia_ui::keybindings::keystroke(key),
+                    "{id}"
+                );
+                assert_eq!(item.hidden, index > 0, "{id}");
+                assert!(!item.alternate, "{id}");
+            }
+        }
+        let reserved = crate::policy::reserved_chords(&bar);
+        for (id, expected) in [("back", false), ("forward", false), ("nextTab", true)] {
+            for item in bar.commands().into_iter().filter(|item| item.command == id) {
+                let shortcut = item.shortcut.as_ref().unwrap();
+                assert_eq!(
+                    reserved.contains(&ardia_engine::KeyChord::new(
+                        &shortcut.key,
+                        ardia_engine::Modifiers(shortcut.modifiers)
+                    )),
+                    expected,
+                    "{id}"
+                );
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn custom_keys_replace_aliases_and_can_claim_another_commands_default() {
+        use ardia_engine::macos::menu::MenuContext;
+        use ardia_state::shortcuts::{
+            Platform, Shortcut, ShortcutMap, default_sources, set_override,
+        };
+
+        let mut overrides = Default::default();
+        for (id, key) in [
+            ("back", Some("⌥⌘B")),
+            ("forward", None),
+            ("downloads", Some("⇧⌘L")),
+            ("nextTab", Some("⌥⌘T")),
+            ("std:copy:", Some("⌃⌘X")),
+        ] {
+            set_override(
+                &mut overrides,
+                id,
+                key.and_then(Shortcut::parse_glyphs).as_ref(),
+            );
+        }
+        let mut bar = native::menu_bar(&MenuContext::default());
+        native::apply_shortcuts(
+            &mut bar,
+            &ShortcutMap::resolve(&default_sources(Platform::Mac, &[]), &overrides),
+        );
+        for (id, expected) in [
+            ("back", vec![Some("alt-cmd-b")]),
+            ("forward", vec![None]),
+            ("downloads", vec![Some("shift-cmd-l")]),
+            ("toggleSidebar", vec![Some("cmd-s"), Some("shift-cmd-f")]),
+            ("nextTab", vec![Some("alt-cmd-t")]),
+            ("newTabInGroup", vec![Some("ctrl-cmd-c")]),
+        ] {
+            let shortcuts: Vec<_> = bar
+                .commands()
+                .into_iter()
+                .filter(|item| item.command == id)
+                .map(|item| item.shortcut.as_ref().and_then(native::keystroke))
+                .collect();
+            assert_eq!(
+                shortcuts.iter().map(Option::as_deref).collect::<Vec<_>>(),
+                expected,
+                "{id}"
+            );
+        }
+        let copy = native::standard_items(&bar)
+            .into_iter()
+            .find(|item| item.action == "copy:")
+            .unwrap();
+        assert_eq!(
+            copy.shortcut
+                .as_ref()
+                .and_then(native::keystroke)
+                .as_deref(),
+            Some("ctrl-cmd-x")
+        );
+        assert!(ardia_ui::keybindings::handled_by_platform("std:copy:"));
+        assert!(
+            bar.shortcut_conflicts().is_empty(),
+            "{:?}",
+            bar.shortcut_conflicts()
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn duplicate_menu_rows_share_one_hidden_alias_per_key() {
+        use ardia_engine::macos::menu::MenuContext;
+        use ardia_state::shortcuts::{Platform, Shortcut, ShortcutMap, default_sources};
+
+        let mut sources = default_sources(Platform::Mac, &[]);
+        let bookmark = sources
+            .iter_mut()
+            .find(|source| source.id == "bookmarkPage")
+            .unwrap();
+        let alias = Shortcut::parse_glyphs("⌃⌘B").unwrap();
+        bookmark.keys.extend([alias, alias]);
+        let map = ShortcutMap::resolve(&sources, &Default::default());
+        let mut bar = native::menu_bar(&MenuContext::default());
+        native::apply_shortcuts(&mut bar, &map);
+        let items: Vec<_> = bar
+            .commands()
+            .into_iter()
+            .filter(|item| item.command == "bookmarkPage")
+            .collect();
+        assert_eq!(items.iter().filter(|item| !item.hidden).count(), 2);
+        let aliases: Vec<_> = items.iter().filter(|item| item.hidden).collect();
+        assert_eq!(aliases.len(), 1);
+        assert_eq!(
+            aliases[0]
+                .shortcut
+                .as_ref()
+                .and_then(native::keystroke)
+                .as_deref(),
+            Some("ctrl-cmd-b")
         );
     }
 }

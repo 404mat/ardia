@@ -2650,10 +2650,11 @@ fn incoming_gap(width: f32) -> AnyElement {
         .into_any_element()
 }
 
-fn bounds_probe(window: WindowId) -> AnyElement {
+fn bounds_probe(window: WindowId, order: std::sync::Arc<Vec<WindowId>>) -> AnyElement {
     canvas(
         move |_, w, cx| {
             let b = w.bounds();
+            crate::sidebar::strip_drag::note_window_order(order.clone());
             crate::sidebar::strip_drag::note_bounds(
                 &window,
                 crate::sidebar::strip_drag::ScreenRect {
@@ -3194,7 +3195,8 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
     });
     let dragging_in =
         crate::sidebar::strip_drag::external(&c.window.id).map(|(x, y)| (x - frame.origin, y));
-    let incoming = crate::sidebar::strip_drag::incoming(&c.window.id)
+    let state = c.host.store().snapshot();
+    let incoming = crate::sidebar::strip_drag::incoming(&c.window.id, &state.focus_order)
         .map(|(x, y)| (x - frame.origin, y))
         .or(dragging_in);
     let insert = incoming.and_then(|(x, y)| {
@@ -3358,26 +3360,31 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
     let end_out_window = c.window.id.clone();
     let end_emit = c.emit.clone();
     let end_out_emit = c.emit.clone();
-    let land =
-        |window: &WindowId, emit: &crate::msg::Emit, w: &mut gpui::Window, cx: &mut gpui::App| {
-            let msg = match crate::sidebar::strip_drag::release(window) {
-                Some(crate::sidebar::strip_drag::Release::Across(landing)) => Msg::Stores(vec![
-                    Action::MoveTab {
-                        tab: landing.tab.clone(),
-                        window: landing.window,
-                        index: landing.index.unwrap_or(usize::MAX),
-                    },
-                    Action::ActivateTab { tab: landing.tab },
-                ]),
-                Some(crate::sidebar::strip_drag::Release::Outside { tab, at }) => Msg::TearOff {
-                    tabs: vec![tab],
-                    at,
+    let end_store = c.host.store().clone();
+    let end_out_store = end_store.clone();
+    let land = |window: &WindowId,
+                store: &ardia_state::BrowserStore,
+                emit: &crate::msg::Emit,
+                w: &mut gpui::Window,
+                cx: &mut gpui::App| {
+        let msg = match crate::sidebar::strip_drag::release(window, &store.snapshot().focus_order) {
+            Some(crate::sidebar::strip_drag::Release::Across(landing)) => Msg::Stores(vec![
+                Action::MoveTab {
+                    tab: landing.tab.clone(),
+                    window: landing.window,
+                    index: landing.index.unwrap_or(usize::MAX),
                 },
-                None => return,
-            };
-            emit.send(msg, w, cx);
-            cx.refresh_windows();
+                Action::ActivateTab { tab: landing.tab },
+            ]),
+            Some(crate::sidebar::strip_drag::Release::Outside { tab, at }) => Msg::TearOff {
+                tabs: vec![tab],
+                at,
+            },
+            None => return,
         };
+        emit.send(msg, w, cx);
+        cx.refresh_windows();
+    };
     let p = *c.p;
     let ring = (left - 4.0, frame.right - 4.0);
     div()
@@ -3490,10 +3497,10 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
             }
         })
         .on_mouse_up(MouseButton::Left, move |_, w, cx| {
-            land(&end_window, &end_emit, w, cx)
+            land(&end_window, &end_store, &end_emit, w, cx)
         })
         .on_mouse_up_out(MouseButton::Left, move |_, w, cx| {
-            land(&end_out_window, &end_out_emit, w, cx)
+            land(&end_out_window, &end_out_store, &end_out_emit, w, cx)
         })
         .on_mouse_down(MouseButton::Right, move |event, window, cx| {
             menu_emit.send(
@@ -3503,7 +3510,10 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
             )
         })
         .child(measure_probe(probes))
-        .child(bounds_probe(c.window.id.clone()))
+        .child(bounds_probe(
+            c.window.id.clone(),
+            c.state.focus_order.clone(),
+        ))
         .child(crate::sidebar::strip_motion::frame_driver(
             running
                 || revealing
@@ -3810,6 +3820,7 @@ pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
                     .border_color(p.popover_border)
                     .bg(hsla(c.look.theme.window_tint[0]))
                     .shadow(crate::primitives::controls::panel_shadows(&p))
+                    .occlude()
                     .overflow_hidden()
                     .on_hover(move |hovered, w, _| {
                         let y = crate::scale::points(w.mouse_position().y);

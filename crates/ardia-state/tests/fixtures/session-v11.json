@@ -714,6 +714,7 @@
   "autoGroupMeetingTabs": true,
   "autoHideTabs": false,
   "autoPictureInPicture": true,
+  "pipClosePausesVideo": false,
   "balancedTopApps": false,
   "batterySaverWhen": "lowBattery",
   "blockAutoplayEverywhere": false,

@@ -47,14 +47,19 @@ free_port() {
 }
 
 serve_dir() {
-  local dir="$1" port_file
+  local dir="$1" port_file err_file
   port_file="$(mktemp "${TMPDIR:-/tmp}/ac-serve.XXXXXX")"
-  python3 -c '
-import functools, http.server, sys
-server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(http.server.SimpleHTTPRequestHandler, directory=sys.argv[1]))
+  err_file="$(mktemp "${TMPDIR:-/tmp}/ac-serve-err.XXXXXX")"
+  python3 -I -u -c '
+import functools, http.server, socketserver, sys
+class LocalServer(http.server.ThreadingHTTPServer):
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+server = LocalServer(("127.0.0.1", 0), functools.partial(http.server.SimpleHTTPRequestHandler, directory=sys.argv[1]))
 print(server.server_port, flush=True)
 server.serve_forever()
-' "$dir" >"$port_file" 2>/dev/null &
+' "$dir" >"$port_file" 2>"$err_file" &
   server=$!
   served_port=""
   for _ in $(seq 1 100); do
@@ -63,7 +68,10 @@ server.serve_forever()
     kill -0 "$server" 2>/dev/null || break
     sleep 0.1
   done
-  rm -f "$port_file"
+  if [ -z "$served_port" ] && [ -s "$err_file" ]; then
+    cat "$err_file" >&2
+  fi
+  rm -f "$port_file" "$err_file"
   [ -n "$served_port" ] || { echo "error: couldn't serve $dir" >&2; return 1; }
 }
 

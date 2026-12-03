@@ -7,7 +7,7 @@ export const PHONE_SHARING_COPY = {
   onboardingNote: "Off unless you turn it on. Change it any time in Settings.",
 } as const;
 
-export type SentItem = { text: string; fields: readonly string[] };
+export type SentItem = { text: string; fields: readonly string[]; os?: "ios" | "android" };
 
 export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
   {
@@ -32,6 +32,11 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
       {
         text: "Each launch, and whether Ardia has brought over the previous version’s tabs and history, started without them after it couldn’t, or had nothing to bring over, and how many tries failed before it opened. Never what it brought or why",
         fields: ["app_launched", "legacy_import", "legacy_import_failures", "look_mode"],
+      },
+      {
+        text: "With each launch, your Picture in Picture settings: whether Keep playing in the background, the mini player and showing it in every space are on, and the skip length you chose",
+        fields: ["background_play", "mini_player", "mini_player_every_space", "media_skip_seconds"],
+        os: "android",
       },
       {
         text: "With each launch, the Appearance you chose: Glass or Classic, and Light, Dark, System or Match My Mac, and whether your Mac uses Glass or Classic",
@@ -122,7 +127,7 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
         fields: ["browse_for_me_opened", "browse_answers_chatgpt", "browse_answers_on_device", "browse_answers_excerpts", "browse_answers_failed", "browse_chatgpt_fallbacks", "browse_pages_refused"],
       },
       {
-        text: "In the same daily counts, on iPhone: how many Browse for Me answers Talk to Me read aloud and how many of those you started by holding the phone to your ear, how often its voice finished downloading or failed to, and how often it couldn’t speak. Counts only, never what it read",
+        text: "In the same daily counts: how many Browse for Me answers Talk to Me read aloud and how many of those you started by holding the phone to your ear, how often its voice finished downloading or failed to, and how often it couldn’t speak. Counts only, never what it read",
         fields: ["talk_to_me_answers_read", "talk_to_me_ear_listens", "talk_to_me_voice_downloads", "talk_to_me_download_failed", "talk_to_me_failed"],
       },
       {
@@ -238,6 +243,11 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
         fields: ["media_kept_playing_background", "media_resumes_refused", "media_paused_on_leaving", "media_departure_answers_late", "media_departures_undone", "media_departure_undo_refused", "auto_pip_started", "auto_pip_refused", "pip_returned_to_tab", "page_blanks_recovered"],
       },
       {
+        text: "In the same daily counts, on Android: how often a video or song was still playing 5 seconds after you left Ardia, how often a page refused to keep playing, how often leaving Ardia paused something playing because Keep playing in the background was off, how often a page took more than half a second to answer that pause, and how often that pause only landed after you’d come back, so the page played again or refused to. Counts only, never which video, song or page, and never while browsing privately",
+        fields: ["media_kept_playing_background", "media_resumes_refused", "media_paused_on_leaving", "media_departure_answers_late", "media_departures_undone", "media_departure_undo_refused"],
+        os: "android",
+      },
+      {
         text: "In the same daily counts: how many pages you opened on a site your filter lists have a fix for that stops it putting its ads back. Counts only, never which page or site, and never while browsing privately",
         fields: ["scriptlet_pages"],
       },
@@ -290,8 +300,8 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
         fields: ["bar_load_washes"],
       },
       {
-        text: "In the same daily counts, on Android: how often the content blocker built and installed its rule engine. Counts only, never which lists or sites",
-        fields: ["blocker_engines_installed"],
+        text: "In the same daily counts, on Android: how often the content blocker built and installed its rule engine, and for each engine, how many distinct list regex rules it left out as too costly to build or because building one ran out of room. Counts only, never which lists, rules or sites",
+        fields: ["blocker_engines_installed", "blocker_regex_rules_over_budget"],
       },
       {
         text: "In the same daily counts: how often you retried a failed download, cancelled one in Downloads, opened Downloads from the download ring or check in the address bar, or opened it from the warning a failed download leaves there, never while browsing privately or for a private download. Counts only, never which file or site",

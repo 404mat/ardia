@@ -1150,11 +1150,8 @@ pub fn run(
         let on = on == "true";
         let commands = blocking_category_commands(&blocker, category, on);
         if !on && category == "ads" {
-            let Some(main) = view.state.main_window_for(None).cloned() else {
-                return true;
-            };
-            let answer = view.host.confirm_in_window(
-                main,
+            let answer = view.host.confirm_attached(
+                window,
                 crate::host::Confirmation {
                     title: "Turn Off Ad Blocker?".to_owned(),
                     message: "Ardia's Ad Blocker hides ads so pages load faster and feel cleaner."
