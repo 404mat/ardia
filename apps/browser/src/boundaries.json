@@ -3084,6 +3084,22 @@
    "detected": false
   },
   {
+   "id": "phone-blocking:listRegex",
+   "source": "filter-list",
+   "guard": "Android compiles a filter list's /regex/ network rules with RE2J, whose matching runs with an explicit stack and a step budget per request (MeteredRegex). ListRegex.check takes a rule only when it is 1 to 8,192 characters with no \\Q or \\E, then parses it with RE2J's own parser (ArdiaRegexCosts, in RE2J's package, with the same flags Pattern.compile uses) and walks the parsed tree with an explicit stack, before anything is simplified or compiled, to get two numbers: the depth the simplified tree will have, where x{n,m} with m > n nests its optional copies 2(m - n) - 1 levels below x, plus one level when n > 0 for the leading copies (x{n,} counts 2 levels, x* x+ x? and each group 1), and the expansion, the nodes the compiler will visit with every repeat multiplied out. A rule deeper than 1,536 or expanding past 16,384 is left out as over budget, so the hand-written scan that once read \\p{L}{0,1000} as shallow is gone and a nested-repeat rule worth a billion visits is refused in microseconds. RE2J's parser, simplifier and compiler recurse over that tree, so all list parsing and engine building runs on one blocking worker thread with an explicit 32 MB stack (BlockingWorker, #6236: Android 11 overflowed a 1 MB worker at every cold start), and a StackOverflowError while a rule is parsed, measured or compiled is still caught as the backstop and counted as over budget. Each installed engine reports the distinct rules it left out (blocker_regex_rules_over_budget, keyed by rule across lines, lists and the compiled cache); the parser marks them REGEX_OVER_BUDGET when the list is read. The compiled cache carries ListRegex.POLICY, a fingerprint of these budgets and the check's version, so a cache written under another policy is parsed again instead of reused. A compiled program over 4,096 instructions is refused. RegexCostTest checks the numbers against RE2J's real simplified tree; RegexEquivalenceTest keeps every default-list rule",
+   "checks": [
+    "packages/phone/android/src/main/java/com/ardia/blocking/ListSafety.kt#fun check(source: String, matchCase: Boolean): Checked",
+    "packages/phone/android/src/main/java/com/google/re2j/ArdiaRegexCost.kt#fun of(root: Regexp): ArdiaRegexCost",
+    "packages/phone/android/src/main/java/com/ardia/blocking/ListSafety.kt#catch (overflow: StackOverflowError)",
+    "packages/phone/android/src/main/java/com/ardia/blocking/BlockingWorker.kt#Thread(null, task, \"blocking-worker\", STACK_BYTES)",
+    "packages/phone/android/src/main/java/com/ardia/blocking/NetworkMatcher.kt#ListRegex.check(filter.pattern, filter.matchCase)",
+    "packages/phone/android/src/main/java/com/ardia/blocking/FilterParser.kt#ListRegex.check(body.substring(1, body.length - 1), matchCase)",
+    "packages/phone/android/src/test/java/com/google/re2j/RegexCostTest.kt#ourNumbersAreNeverBelowRe2jsOwnTree",
+    "packages/phone/android/src/test/java/com/ardia/blocking/RegexEquivalenceTest.kt#everyDefaultListRegexRuleRunsAndOnlyBacktrackingFeaturesAreRefused"
+   ],
+   "detected": false
+  },
+  {
    "id": "import:chromium-secrets-linux-windows",
    "source": "import",
    "guard": "GPUI Chromium import on Linux and Windows: Local State is read as a regular file of at most 16 MiB, its os_crypt.encrypted_key must be base64 starting with DPAPI and unseal for this user to exactly 32 bytes; v10 values on Windows open only through AES-256-GCM with a 12-byte nonce and a matching tag, v20 (app-bound) and unknown prefixes are refused, Linux v10 tries Chromium's built-in and empty keys then the keyring key and v11 only the keyring key, both as AES-128-CBC with PKCS#7 checked; a cookie's host digest must match, and keyring answers over 256 KiB are refused",
