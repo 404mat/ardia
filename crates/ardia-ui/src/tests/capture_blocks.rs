@@ -216,28 +216,42 @@ fn an_answer_outlines_the_best_block_and_a_click_inside_copies_it(cx: &mut TestA
 }
 
 #[gpui::test]
-fn a_waiting_click_copies_the_frame_on_screen_not_one_that_comes_with_its_answer(
+fn a_replacement_frame_drops_a_click_waiting_for_the_previous_frames_answer(
     cx: &mut TestAppContext,
 ) {
-    let browser = Browser::open(cx);
-    let pane = still(&browser, cx);
-    let painted = shown_frame(&browser);
-    click(&browser, cx, pane, (150.0, 100.0));
-    assert_eq!(
-        capture_calls(&browser),
-        vec![lookup(&browser, 1, (150.0, 100.0))]
-    );
-    offer_as(
-        &browser,
-        (f32::from(pane.size.width), f32::from(pane.size.height)),
-        true,
-    );
-    assert_ne!(shown_frame(&browser), painted);
-    answer(&browser, cx, 1, (150.0, 100.0), &[INNER, MIDDLE], Some(0));
-    assert_eq!(
-        capture_calls(&browser),
-        vec![copied(&browser, painted, INNER)]
-    );
+    for painted_before_answer in [false, true] {
+        let browser = Browser::open(cx);
+        let pane = still(&browser, cx);
+        let painted = shown_frame(&browser);
+        click(&browser, cx, pane, (150.0, 100.0));
+        assert_eq!(
+            capture_calls(&browser),
+            vec![lookup(&browser, 1, (150.0, 100.0))]
+        );
+        offer_as(
+            &browser,
+            (f32::from(pane.size.width), f32::from(pane.size.height)),
+            true,
+        );
+        let replacement = shown_frame(&browser);
+        assert_ne!(replacement, painted);
+        if painted_before_answer {
+            browser.redraw(cx);
+        }
+        answer(&browser, cx, 1, (150.0, 100.0), &[INNER, MIDDLE], Some(0));
+        assert_eq!(
+            capture_calls(&browser),
+            vec![lookup(&browser, 2, (150.0, 100.0))]
+        );
+        answer(&browser, cx, 2, (150.0, 100.0), &[OUTER], Some(0));
+        assert!(capture_calls(&browser).is_empty());
+        browser.keys(cx, "enter");
+        assert_eq!(
+            capture_calls(&browser),
+            vec![copied(&browser, replacement, OUTER)]
+        );
+        assert_eq!(overlay(&browser, cx), None);
+    }
 }
 
 #[gpui::test]

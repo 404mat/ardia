@@ -151,7 +151,7 @@ impl BrowserWindowView {
         if !self.capture.held_focus || self.natives.holds_focus(window, cx) {
             self.take_capture_focus(window, cx);
         }
-        self.follow_frame(pane, fits && shown.current, window, cx);
+        self.follow_frame(pane, shown.frame, fits && shown.current, window, cx);
         if let Some(lookup) = shown.lookup.as_ref() {
             let pressing = self.capture.press.is_some();
             let outcome = self.capture.blocks.answer(lookup, pressing);

@@ -48,6 +48,7 @@ pub struct Blocks {
     asks: u64,
     generation: u64,
     viewport: Option<Viewport>,
+    frame: Option<u64>,
     ready: bool,
     asked: Option<Asked>,
     hover: Option<(f32, f32)>,
@@ -69,6 +70,7 @@ impl Default for Blocks {
             asks: 0,
             generation: 0,
             viewport: None,
+            frame: None,
             ready: true,
             asked: None,
             hover: None,
@@ -109,15 +111,18 @@ impl Blocks {
     pub fn sync(
         &mut self,
         viewport: Viewport,
+        frame: u64,
         ready: bool,
         pointer: Option<(f32, f32)>,
     ) -> Outcome {
         let moved = self.viewport.is_some_and(|before| before != viewport);
-        if moved || (self.ready && !ready) {
+        let replaced = self.ready && ready && self.frame.is_some_and(|old| old != frame);
+        if moved || replaced || (self.ready && !ready) {
             self.invalidate();
         }
-        let opened = ready && (moved || !self.ready || self.viewport.is_none());
+        let opened = ready && (moved || replaced || !self.ready || self.viewport.is_none());
         self.viewport = Some(viewport);
+        self.frame = Some(frame);
         self.ready = ready;
         if !opened {
             return Outcome::default();
@@ -340,7 +345,7 @@ mod tests {
 
     fn ready() -> Blocks {
         let mut blocks = Blocks::default();
-        blocks.sync(VIEW, true, None);
+        blocks.sync(VIEW, 1, true, None);
         blocks
     }
 
@@ -440,7 +445,7 @@ mod tests {
         assert!(!blocks.step(true));
         assert_eq!(blocks.hover_at((115.0, 110.0)).ask, None);
         assert_eq!(
-            blocks.sync(VIEW, true, Some((115.0, 110.0))).ask,
+            blocks.sync(VIEW, 1, true, Some((115.0, 110.0))).ask,
             Some(Ask {
                 ask: 2,
                 point: (115.0, 110.0)
@@ -463,10 +468,10 @@ mod tests {
         let mut blocks = ready();
         let first = blocks.hover_at((110.0, 110.0)).ask.expect("asks");
         blocks.answer(&answer(first, nested(), Some(1)), false);
-        blocks.sync(WIDER, false, None);
+        blocks.sync(WIDER, 1, false, None);
         assert_eq!(blocks.confirm(), Outcome::default());
         assert_eq!(
-            blocks.sync(WIDER, true, Some((110.0, 110.0))).ask,
+            blocks.sync(WIDER, 1, true, Some((110.0, 110.0))).ask,
             Some(Ask {
                 ask: 2,
                 point: (110.0, 110.0)
@@ -506,7 +511,7 @@ mod tests {
         blocks.answer(&answer(first, nested(), Some(0)), false);
         assert_eq!(blocks.lens(), Some(nested()[0]));
         assert_eq!(
-            blocks.sync(MOVED, true, Some((70.0, 110.0))).ask,
+            blocks.sync(MOVED, 1, true, Some((70.0, 110.0))).ask,
             Some(Ask {
                 ask: 2,
                 point: (70.0, 110.0)
@@ -549,7 +554,7 @@ mod tests {
         let first = blocks.hover_at((110.0, 110.0)).ask.expect("asks");
         blocks.answer(&answer(first, nested(), Some(0)), false);
         assert!(blocks.step(true));
-        assert_eq!(blocks.sync(MOVED, true, None), Outcome::default());
+        assert_eq!(blocks.sync(MOVED, 1, true, None), Outcome::default());
         assert_eq!(blocks.confirm(), Outcome::default());
     }
 }
