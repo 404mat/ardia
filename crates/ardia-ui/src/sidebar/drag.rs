@@ -2005,7 +2005,9 @@ impl DropContext {
                         &tables.3,
                     );
                 }
-                drag_motion::note_order(&key.4, &tables.3, &tables.0, &tables.1);
+                drag_motion::note_order(&key.4, &tables.3, |item| {
+                    item_spot(item, &tables.3, &tables.0, &tables.1, &tables.4, &tables.5)
+                });
                 DROP_TABLES.with(|cell| *cell.borrow_mut() = Some((key, tables.clone())));
                 tables
             }
@@ -2948,29 +2950,55 @@ pub fn settle_after(window: &str, tab: &TabId, state: &DragState, cancel: bool) 
         }
         _ => None,
     };
+    let item = state
+        .group
+        .as_ref()
+        .map(drag_motion::group_row_key)
+        .unwrap_or_else(|| tab.clone());
     drag_motion::settle(
         window,
         drag_motion::Settle {
             source: tab.clone(),
             room,
             order: state.order.clone(),
-            pins: state
-                .lanes
-                .as_ref()
-                .map(|lanes| lanes.0.clone())
-                .unwrap_or_default(),
-            groups: state
-                .lanes
-                .as_ref()
-                .map(|lanes| lanes.1.clone())
-                .unwrap_or_default(),
+            item: item.clone(),
+            spot: state.lanes.as_ref().map_or_else(Default::default, |lanes| {
+                item_spot(&item, &state.order, &lanes.0, &lanes.1, &lanes.2, &lanes.3)
+            }),
             since: now,
+            released_pass: None,
             released: state.kind == Some(DragKind::Tile),
             until_landed: cancel || landing.is_some(),
             landing,
             group: state.group.clone(),
         },
     );
+}
+
+fn item_spot(
+    item: &TabId,
+    order: &[TabId],
+    pins: &HashMap<TabId, Option<TabPin>>,
+    groups: &HashMap<TabId, GroupId>,
+    splits: &HashMap<TabId, SplitRow>,
+    folded: &HashMap<TabId, FoldedHead>,
+) -> drag_motion::ItemSpot {
+    let head = folded.get(item);
+    let lead = head
+        .map(|h| &h.first)
+        .or_else(|| splits.get(item).and_then(|s| s.panes.first()))
+        .unwrap_or(item);
+    let after = order
+        .iter()
+        .position(|t| t == lead)
+        .and_then(|at| at.checked_sub(1))
+        .map(|at| order[at].clone());
+    drag_motion::ItemSpot {
+        after,
+        pin: pins.get(item).or_else(|| pins.get(lead)).cloned(),
+        group: groups.get(lead).cloned(),
+        parent: head.map(|h| h.parent.clone()),
+    }
 }
 
 fn pinned_tail_slot(state: &DragState) -> Option<Point<f32>> {

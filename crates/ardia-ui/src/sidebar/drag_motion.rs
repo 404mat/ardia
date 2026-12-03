@@ -488,10 +488,12 @@ impl Landing {
         )
     }
 
-    fn follow_row(&mut self, window: &str, now: Instant) {
-        let Some(placed) = self.row.as_ref().and_then(|row| {
-            crate::sidebar::list_motion::row_origin_since(window, row, self.dropped_pass)
-        }) else {
+    fn follow_row(&mut self, window: &str, since: u64, now: Instant) {
+        let Some(placed) = self
+            .row
+            .as_ref()
+            .and_then(|row| crate::sidebar::list_motion::row_origin_since(window, row, since))
+        else {
             return;
         };
         self.placed = true;
@@ -518,10 +520,11 @@ pub struct Settle {
     pub source: TabId,
     pub room: Room,
     pub order: Rc<Vec<TabId>>,
-    pub pins: Rc<HashMap<TabId, Option<TabPin>>>,
-    pub groups: Rc<HashMap<TabId, GroupId>>,
+    pub item: TabId,
+    pub spot: ItemSpot,
     pub since: Instant,
     pub released: bool,
+    pub released_pass: Option<u64>,
     pub until_landed: bool,
     pub landing: Option<Landing>,
     pub group: Option<ardia_state::GroupId>,
@@ -539,19 +542,22 @@ pub fn clear_settle(window: &str) {
     SETTLES.with(|s| s.borrow_mut().remove(window));
 }
 
-pub fn note_order(
-    window: &str,
-    order: &[TabId],
-    pins: &HashMap<TabId, Option<TabPin>>,
-    groups: &HashMap<TabId, GroupId>,
-) {
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ItemSpot {
+    pub after: Option<TabId>,
+    pub pin: Option<Option<TabPin>>,
+    pub group: Option<GroupId>,
+    pub parent: Option<Option<GroupId>>,
+}
+
+pub fn note_order(window: &str, order: &[TabId], spot_of: impl Fn(&TabId) -> ItemSpot) {
     SETTLES.with(|s| {
         if let Some(settle) = s.borrow_mut().get_mut(window)
-            && (settle.order.as_slice() != order
-                || *settle.pins != *pins
-                || *settle.groups != *groups)
+            && !settle.released
+            && (settle.order.as_slice() != order || spot_of(&settle.item) != settle.spot)
         {
             settle.released = true;
+            settle.released_pass = Some(crate::sidebar::list_motion::pass(window));
         }
     });
 }
@@ -782,14 +788,16 @@ fn open_room(window: &str, key: &RoomKey) -> Option<(f32, bool)> {
 pub fn landing_ghost(window: &str) -> Option<AnyElement> {
     let (landing, p) = with_settle(window, |settle, now| {
         let released = settle.released;
+        let released_pass = settle.released_pass;
         let landing = settle.landing.as_mut()?;
+        let since = released_pass.unwrap_or(landing.dropped_pass);
         if released {
-            landing.follow_row(window, now);
+            landing.follow_row(window, since, now);
         }
         if landing.row.is_some()
             && !landing.placed
             && (landing.guessed || released)
-            && crate::sidebar::list_motion::pass(window) >= landing.dropped_pass + 2
+            && crate::sidebar::list_motion::pass(window) >= since + 2
         {
             settle.landing = None;
             return None;
@@ -1168,8 +1176,9 @@ mod tests {
                 source: TabId::from("t"),
                 room: Room::default(),
                 order: Rc::new(vec![TabId::from("t")]),
-                pins: Rc::default(),
-                groups: Rc::default(),
+                item: TabId::from("t"),
+                spot: ItemSpot::default(),
+                released_pass: None,
                 since: Instant::now(),
                 released: false,
                 until_landed,
@@ -1185,7 +1194,7 @@ mod tests {
         assert!(row_room("refused", &TabId::from("t")).is_none());
         waiting_settle("pinning", false);
         assert!(row_room("pinning", &TabId::from("t")).is_some_and(|r| r.hidden));
-        note_order("pinning", &[], &HashMap::new(), &HashMap::new());
+        note_order("pinning", &[], |_| ItemSpot::default());
         assert!(row_room("pinning", &TabId::from("t")).is_none());
     }
 
