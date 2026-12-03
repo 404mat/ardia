@@ -36,6 +36,7 @@ struct DialogViews {
 
 const DIALOG_FIRST_BUTTON: isize = 1000;
 const DIALOG_SUPPRESSION_TAG: isize = 999;
+const DIALOG_FIELD_TAG: isize = 998;
 const DIALOG_CARD_MARGIN: f64 = 12.0;
 
 define_class!(
@@ -71,12 +72,12 @@ define_class!(
 
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &NSEvent) {
-            match event.keyCode() {
-                36 | 76 => self.press(DIALOG_FIRST_BUTTON),
-                53 => self.press_cancel(),
-                48 => self.focus_suppression(),
-                _ => {}
-            }
+            self.answer_key(event);
+        }
+
+        #[unsafe(method(ardiaTakeFocus))]
+        fn take_focus_now(&self) {
+            self.take_focus();
         }
 
         #[unsafe(method(cancelOperation:))]
@@ -120,14 +121,49 @@ impl DialogShade {
         }
     }
 
+    fn answer_key(&self, event: &NSEvent) {
+        match event.keyCode() {
+            36 | 76 => self.press(DIALOG_FIRST_BUTTON),
+            53 => self.press_cancel(),
+            48 => self.focus_suppression(),
+            _ => {}
+        }
+    }
+
     fn focus_suppression(&self) {
         let Some(check) = self.button(DIALOG_SUPPRESSION_TAG) else {
             return;
         };
+        let accepts: bool = unsafe { msg_send![&*check, acceptsFirstResponder] };
+        if accepts {
+            self.make_first_responder(&check);
+        }
+    }
+
+    fn take_focus(&self) {
+        match self.button(DIALOG_FIELD_TAG) {
+            Some(field) => self.make_first_responder(&field),
+            None => self.make_first_responder(self),
+        }
+    }
+
+    fn take_focus_later(&self) {
         unsafe {
+            let _: () = msg_send![
+                self,
+                performSelector: sel!(ardiaTakeFocus),
+                withObject: None::<&AnyObject>,
+                afterDelay: 0.0f64
+            ];
+        }
+    }
+
+    fn make_first_responder(&self, view: &AnyObject) {
+        unsafe {
+            let hidden: bool = msg_send![self, isHiddenOrHasHiddenAncestor];
             let window: Option<Retained<AnyObject>> = msg_send![self, window];
-            if let Some(window) = window {
-                let _: bool = msg_send![&*window, makeFirstResponder: &*check];
+            if let (Some(window), false) = (window, hidden) {
+                let _: bool = msg_send![&*window, makeFirstResponder: view];
             }
         }
     }
@@ -612,6 +648,7 @@ unsafe fn build_dialog(
                 setFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(260.0, 24.0))
             ];
             let _: () = msg_send![&*field, setStringValue: &*ns(value)];
+            let _: () = msg_send![&*field, setTag: DIALOG_FIELD_TAG];
             let _: () = msg_send![&*field, setDelegate: delegate];
             let _: () = msg_send![&*alert, setAccessoryView: &*field];
             field
@@ -694,7 +731,7 @@ unsafe fn build_dialog(
     }
 }
 
-fn dialog_element_of(web: &NSView) -> Option<Retained<AnyObject>> {
+fn visible_dialog_shade(web: &NSView) -> Option<Retained<DialogShade>> {
     let hidden: bool = unsafe { msg_send![web, isHiddenOrHasHiddenAncestor] };
     if hidden {
         return None;
@@ -703,15 +740,28 @@ fn dialog_element_of(web: &NSView) -> Option<Retained<AnyObject>> {
     let subviews: Retained<objc2_foundation::NSArray<NSView>> = unsafe { msg_send![web, subviews] };
     subviews
         .iter()
-        .filter_map(|view| {
-            let shade: bool = unsafe { msg_send![&*view, isKindOfClass: shade_class] };
-            if !shade {
-                return None;
-            }
-            let shade: &DialogShade = unsafe { &*(Retained::as_ptr(&view).cast::<DialogShade>()) };
-            shade.dialog_element()
-        })
+        .filter(|view| unsafe { msg_send![&**view, isKindOfClass: shade_class] })
         .last()
+        .map(|view| unsafe { Retained::cast_unchecked::<DialogShade>(view) })
+}
+
+fn dialog_element_of(web: &NSView) -> Option<Retained<AnyObject>> {
+    visible_dialog_shade(web)?.dialog_element()
+}
+
+fn dialog_takes_focus_from(web: &NSView) {
+    if let Some(shade) = visible_dialog_shade(web) {
+        shade.take_focus_later();
+    }
+}
+
+fn dialog_takes_key(web: &NSView, event: &NSEvent) -> bool {
+    let Some(shade) = visible_dialog_shade(web) else {
+        return false;
+    };
+    shade.take_focus();
+    shade.answer_key(event);
+    true
 }
 
 fn dialog_accessibility_children(
@@ -723,9 +773,6 @@ fn dialog_accessibility_children(
     };
     unsafe {
         let list: Retained<AnyObject> = msg_send![objc2::class!(NSMutableArray), new];
-        if let Some(base) = &base {
-            let _: () = msg_send![&*list, addObjectsFromArray: &**base];
-        }
         let _: () = msg_send![&*list, addObject: &*card];
         Some(list)
     }
@@ -740,33 +787,21 @@ fn dialog_accessibility_hit(web: &NSView, point: NSPoint) -> Option<Retained<Any
             && point.x < frame.origin.x + frame.size.width
             && point.y < frame.origin.y + frame.size.height;
         if !inside {
-            return None;
+            return Some(card);
         }
         msg_send![&*card, accessibilityHitTest: point]
     }
 }
 
 fn focus_dialog(delegate: &PageDelegate) -> bool {
-    let Some((shade, field)) = known_safety(delegate, |s| {
-        s.shown
-            .as_ref()
-            .map(|shown| (shown.views.shade.clone(), shown.views.field.clone()))
+    let Some(shade) = known_safety(delegate, |s| {
+        s.shown.as_ref().map(|shown| shown.views.shade.clone())
     })
     .flatten() else {
         return false;
     };
-    unsafe {
-        let hidden: bool = msg_send![&*shade, isHiddenOrHasHiddenAncestor];
-        let window: Option<Retained<AnyObject>> = msg_send![&*shade, window];
-        let (Some(window), false) = (window, hidden) else {
-            return true;
-        };
-        let _: bool = match &field {
-            Some(field) => msg_send![&*window, makeFirstResponder: &**field],
-            None => msg_send![&*window, makeFirstResponder: &*shade],
-        };
-        true
-    }
+    shade.take_focus();
+    true
 }
 
 fn answer_dialog_from(delegate: &PageDelegate, control: &AnyObject, response: isize) {
@@ -833,14 +868,10 @@ fn dialog_field_command(delegate: &PageDelegate, control: &AnyObject, command: S
                 .map(|shown| shown.views.shade.clone())
         })
         .flatten();
-        let has_check = shade
-            .as_ref()
-            .is_some_and(|shade| shade.button(DIALOG_SUPPRESSION_TAG).is_some());
-        if let (Some(shade), true) = (shade, has_check) {
+        if let Some(shade) = shade {
             shade.focus_suppression();
-            return true;
         }
-        false
+        true
     } else if command == sel!(insertNewline:) {
         answer_dialog_from(delegate, control, DIALOG_FIRST_BUTTON);
         true

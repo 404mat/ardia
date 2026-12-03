@@ -1751,8 +1751,20 @@ mod mac {
                 hit
             }
 
+            #[unsafe(method(becomeFirstResponder))]
+            fn become_first_responder(&self) -> Bool {
+                let became: Bool = unsafe { msg_send![super(self), becomeFirstResponder] };
+                if became.as_bool() {
+                    dialog_takes_focus_from(self);
+                }
+                became
+            }
+
             #[unsafe(method(keyDown:))]
             fn key_down(&self, event: &NSEvent) {
+                if dialog_takes_key(self, event) {
+                    return;
+                }
                 let key = self as *const Self as usize;
                 let plain = event_is_plain_escape(event);
                 PLAIN_ESCAPE_PENDING.with(|pending| {
