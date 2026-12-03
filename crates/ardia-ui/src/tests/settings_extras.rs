@@ -154,6 +154,24 @@ fn settings_lists_and_records_a_shortcut_for_each_profile(cx: &mut TestAppContex
         vec![(work.clone(), "Work".to_owned())]
     );
 
+    handle
+        .update(cx, |view, _, cx| {
+            view.shortcut_query = "switch work".into();
+            cx.notify();
+        })
+        .expect("settings open");
+    cx.run_until_parked();
+    let found = handle
+        .read_with(cx, |view, _| crate::settings::panes::shortcut_entries(view))
+        .expect("settings open");
+    assert_eq!(
+        found
+            .iter()
+            .map(|row| row.id.to_string())
+            .collect::<Vec<_>>(),
+        vec![work.clone()]
+    );
+
     let selector: &'static str = format!("shortcut:{work}").leak();
     click(cx, handle.into(), selector);
     cx.simulate_keystrokes(handle.into(), "cmd-shift-k");

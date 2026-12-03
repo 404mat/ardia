@@ -1817,6 +1817,8 @@ fn conflict_names(conflicts: &[SharedString]) -> String {
         .join(", ")
 }
 
+const PROFILE_ROW_KEYWORDS: &str = "switch to profile";
+
 fn fallback_path(id: &str) -> Vec<String> {
     if menu_path_id(id) == id {
         Vec::new()
@@ -2121,9 +2123,13 @@ fn resolve_shortcuts(view: &SettingsWindowView) -> Vec<ResolvedShortcut> {
             ]
             .join("\n")
             .to_lowercase(),
-            keywords_lower: ardia_state::omnibox::bar_keywords::command_bar_keywords(&entry.id)
-                .join("\n")
-                .to_lowercase(),
+            keywords_lower: if menu_path_id(&entry.id) == entry.id.as_ref() {
+                ardia_state::omnibox::bar_keywords::command_bar_keywords(&entry.id)
+                    .join("\n")
+                    .to_lowercase()
+            } else {
+                PROFILE_ROW_KEYWORDS.to_owned()
+            },
             entry,
         })
         .collect()
