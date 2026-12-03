@@ -347,6 +347,15 @@
    "guard": "media state only"
   },
   {
+   "id": "gpui-capture-block-lookup",
+   "source": "page",
+   "guard": "crates/ardia-app/src/capture/lookup.rs: the block lookup runs in a DevTools isolated world, so the page's scripts can't rewrite what it reads; parse_blocks keeps at most 12 boxes of four finite numbers under 100,000 points with a positive size, and a best index only among the boxes it kept; anything else answers no blocks",
+   "detected": false,
+   "checks": [
+    "crates/ardia-app/src/capture/lookup.rs#pub fn parse_blocks"
+   ]
+  },
+  {
    "id": "gpui-page-script-listener:fullscreenerror",
    "source": "page",
    "guard": "crates/ardia-engine/src/page_script.js: trusted events only; sends one boolean, read through Document.prototype.hasFocus saved before page code runs",

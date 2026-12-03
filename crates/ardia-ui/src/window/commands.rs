@@ -971,6 +971,12 @@ impl BrowserWindowView {
                 }
             }
             Command::FindInPage => send(self, Msg::Find(FindMsg::Open), window, cx),
+            Command::Capture => send(
+                self,
+                Msg::Capture(crate::window::capture::CaptureMsg::Toggle),
+                window,
+                cx,
+            ),
             Command::UseSelectionForFind => {
                 if let Some(tab) = arg.map(TabId::new).or(tab) {
                     self.use_selection_for_find(tab, window, cx);
@@ -1594,6 +1600,7 @@ impl BrowserWindowView {
             | Command::CaretBrowsing
             | Command::EmailPageLocation
             | Command::MinimizeAll
+            | Command::CaptureFullPage
             | Command::ArrangeInFront => self.host.run_app_command(window_id, id),
             Command::Undo
             | Command::Redo
