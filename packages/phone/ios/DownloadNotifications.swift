@@ -171,9 +171,8 @@ public final class DownloadNotifications: NSObject {
   static func openNotified(_ downloadID: String) -> Bool {
     guard !downloadID.isEmpty else { return false }
     let urls = (try? FileManager.default.contentsOfDirectory(at: DownloadedFiles.directory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
-    guard let file = urls.first(where: { file in tagOf(file).map { $0 == tagValue(downloadID, inode: inode(file)) } ?? false }), DownloadedFiles.preview(file.absoluteString) else { return false }
-    PendingCounts.add(opened)
-    return true
+    guard let file = urls.first(where: { file in tagOf(file).map { $0 == tagValue(downloadID, inode: inode(file)) } ?? false }) else { return false }
+    return DownloadedFiles.preview(file.absoluteString) { PendingCounts.add(opened) }
   }
 
   private func returned() {

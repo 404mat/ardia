@@ -55,12 +55,12 @@ extension PhonePages {
   }
 
   @discardableResult
-  static func present(_ controller: UIViewController) -> Bool {
+  static func present(_ controller: UIViewController, shown: (@MainActor () -> Void)? = nil) -> Bool {
     let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
     guard var top = scenes.flatMap(\.windows).first(where: \.isKeyWindow)?.rootViewController else { return false }
     while let presented = top.presentedViewController, !presented.isBeingDismissed { top = presented }
     guard top.presentedViewController == nil, top.viewIfLoaded?.window != nil else { return false }
-    top.present(controller, animated: true)
+    top.present(controller, animated: true) { MainActor.assumeIsolated { shown?() } }
     return true
   }
 }

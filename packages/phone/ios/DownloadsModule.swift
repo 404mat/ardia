@@ -49,7 +49,7 @@ enum DownloadedFiles {
     list().compactMap { $0["uri"] as? String }.filter(delete).count
   }
 
-  static func preview(_ uri: String) -> Bool {
+  static func preview(_ uri: String, shown: (@MainActor () -> Void)? = nil) -> Bool {
     guard let url = file(uri) else { return false }
     let urls = list().compactMap { ($0["uri"] as? String).flatMap(file) }
     let source = DownloadPreviewSource(urls: urls.isEmpty ? [url] : urls)
@@ -58,7 +58,7 @@ enum DownloadedFiles {
     controller.delegate = source
     controller.currentPreviewItemIndex = source.urls.firstIndex(of: url) ?? 0
     DownloadPreviewSource.showing = source
-    return PhonePages.present(controller)
+    return PhonePages.present(controller, shown: shown)
   }
 }
 
