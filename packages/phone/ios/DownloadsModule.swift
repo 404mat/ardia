@@ -103,9 +103,13 @@ public final class DownloadsModule: Module {
     AsyncFunction("cancel") { (id: String) in
       MainActor.assumeIsolated {
         guard let uuid = UUID(uuidString: id) else { return }
-        PhonePages.shared.engine.downloads.cancel(uuid)
+        DownloadNotifications.shared.cancel(uuid)
       }
     }.runOnQueue(.main)
+
+    AsyncFunction("askForDownloadNotifications") { () async -> Bool in
+      await DownloadNotifications.askOnce()
+    }
 
     AsyncFunction("open") { (uri: String) -> Bool in
       MainActor.assumeIsolated {

@@ -87,6 +87,7 @@ final class PhonePages {
     media = makeMedia()
     engine.downloads.onStart = { [weak self] start, webView in self?.downloadStarted(start, in: webView) }
     engine.downloads.onProgress = { [weak self] list in
+      DownloadNotifications.shared.progressed(list)
       self?.downloadSink?(["name": "downloads.progress", "downloads": list.map(PagePayloads.download)])
     }
     engine.downloads.onOutcome = { [weak self] outcome, id in self?.downloadFinished(outcome, id: id) }
@@ -252,6 +253,7 @@ final class PhonePages {
   }
 
   private func privateBrowsingEnded() {
+    DownloadNotifications.shared.endPrivateSession()
     popups = popups.filter { !$0.value.isPrivate }
     PageSnapshots.endPrivateBrowsing()
     pageSink?(["name": "pages.privateSessionEnded"])
@@ -402,7 +404,9 @@ final class PhonePages {
   }
 
   private func downloadStarted(_ start: DownloadStart, in webView: WKWebView?) {
-    guard let webView, let entry = tabIDs.first(where: { engine.existingWebTab($0.value)?.webView === webView }) else { return }
+    let entry = webView.flatMap { webView in tabIDs.first(where: { engine.existingWebTab($0.value)?.webView === webView }) }
+    DownloadNotifications.shared.started(start, isPrivate: entry.map { engine.tabs.isPrivate($0.value) } ?? true)
+    guard let entry else { return }
     send(entry.key, "page.download", [
       "downloadId": start.id.uuidString,
       "url": start.url?.absoluteString ?? "",
@@ -414,6 +418,7 @@ final class PhonePages {
   }
 
   private func downloadFinished(_ outcome: DownloadOutcome, id: UUID) {
+    DownloadNotifications.shared.finished(outcome, id: id)
     switch outcome {
     case .finished(let url):
       downloadSink?(["name": "downloads.finished", "id": id.uuidString, "fileName": url.lastPathComponent, "uri": url.absoluteString, "failure": nil])

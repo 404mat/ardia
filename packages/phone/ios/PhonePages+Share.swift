@@ -54,6 +54,10 @@ extension PhonePages {
     Self.present(UIActivityViewController(activityItems: [request], applicationActivities: nil))
   }
 
+  static var hasKeyWindow: Bool {
+    UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).contains(where: \.isKeyWindow)
+  }
+
   static func present(_ controller: UIViewController) {
     let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
     guard var top = scenes.flatMap(\.windows).first(where: \.isKeyWindow)?.rootViewController else { return }

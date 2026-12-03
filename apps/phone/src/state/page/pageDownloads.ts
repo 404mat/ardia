@@ -105,7 +105,7 @@ export function useFailedCanRetry(entry: FailedDownload) {
 }
 
 function askForNotificationsOnce() {
-  if (askedForNotifications || Platform.OS !== "android") return;
+  if (askedForNotifications) return;
   askedForNotifications = true;
   quietly(() => downloads.askForDownloadNotifications());
 }
