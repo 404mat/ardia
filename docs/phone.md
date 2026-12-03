@@ -2511,7 +2511,7 @@ The same action, card and menu row, with a choice of writer in Settings › Expe
   `com.ardia.browsing` (`PagePinchTest`, `PagePinchWatcherTest`): the iPhone's span rules, plus a latched `WebView.scale`
   at the second finger that must still hold when the viewport is measured and at the end (a pinch the WebView zoomed
   never opens the card), and a viewport check (`visualViewport.width` against the root's `clientWidth`, which also
-  holds for a desktop page shown in overview) at the start and the end. Text zoom (`pageZoom`) plays no part. The
+  holds for a desktop page shown in overview) at the start and the end. Page Zoom (`pageZoom`, CSS zoom on the root) plays no part. The
   one-finger swipe that was waiting to claim a drag is dropped when a second finger lands (`PageGestures`).
 - **The document.** `PageDocument` counts a new address, a same-document navigation, a load starting (a same-URL
   reload) and a new WebView (a discard or a renderer crash). A summary or a pinch from an older document is dropped.
@@ -2644,6 +2644,33 @@ every look (#4721, from the owner's approved mockup):
     newest first; Incognito ones go when the private session ends. A failure that lands while Downloads is open
     counts as seen and raises no warning.
   - **Downloaded** last: the finished files, opened with a tap as before, reloaded when a download lands.
+
+## Page Zoom on Android
+
+Page Zoom scales the whole page on Android, as `WKWebView.pageZoom` does on iPhone (#5711): text, images and layout
+together, at the same levels (`PageZoom.levels`), kept per site and per Incognito session (`PhoneSitePreferences`),
+so `pageZoomScalesTextOnly` is false on both phones. Android's WebView has no page-zoom call, so the level is CSS
+`zoom` on the root element.
+
+- **How it is applied.** `PageZoomCss.script` puts `html { zoom: <level> !important }` into one constructed
+  stylesheet it adds to `document.adoptedStyleSheets` (a page's CSP doesn't block it, and the page's own sheets stay),
+  and rewrites the same sheet on a change; at 100% the sheet is emptied. `WebViewPage.installPageZoom` registers it as
+  a document-start script for the main frame on every navigation, and evaluates it at `onPageStarted` and on a change.
+  The script only touches a document whose host (lowercased, without `www.` or a trailing dot) is the site the level
+  was saved for, so a redirect to another site isn't zoomed. Text zoom stays at 100%.
+- **Every tab on the site.** A change in Site Settings goes through `DevelopmentWebViewEngine.pageZoomChanged`, which
+  re-reads the level for every other live tab (`WebViewPage.refreshPageZoom`); a tab that isn't live reads it when it
+  loads (`WebViewPageZoomTest`).
+- **What it leaves alone.** The page scale stays 1 (`visualViewport.scale`), so Capture more and Pinch to Summarize
+  don't take the level for a pinch, and pinch zoom works on top of it. The level isn't a boundary input: it comes from
+  the app's own preferences, is clamped to the levels and written as a number, and the host is a quoted JSON string
+  (`PageZoomCssTest`).
+- **Known differences from iPhone.** A page that sets its own `zoom` on the root gets ours instead of the product of
+  both. A page that replaces `document.adoptedStyleSheets` outright drops the level until its next load or change. A
+  fixed-width page (`width=1024`) below 100% leaves a blank strip on the right, and a wide page above 100% can pan
+  sideways, as text and boxes grow past the layout width.
+- **Telemetry.** No new event: watch `site_settings_zoom_changed` in the daily counts for use, and page process
+  losses and Capture more failures (`scroll_capture_failed`) for a regression on zoomed sites.
 
 ## Capture more on Android
 
