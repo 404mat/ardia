@@ -41,6 +41,7 @@ export const Favicon = memo(function Favicon({ iconUrl, pageUrl, size }: Props) 
   const [failures, setFailures] = useState(0);
   const candidates = useMemo(() => faviconCandidates(iconUrl, pageUrl).filter((url) => !failedIcons.has(url)), [iconUrl, pageUrl, failures]);
   const site = pageUrl ? origin(pageUrl) : null;
+  const sitesOwnIcon = site ? `${site}/favicon.ico` : null;
   const asked = `${dark ? "d" : "l"}|${site ?? ""}|${candidates.join(" ")}`;
   const [answer, setAnswer] = useState<{ asked: string; chosen: Chosen }>({ asked: "", chosen: null });
   const chosen = answer.asked === asked ? answer.chosen : (settledAnswers.get(asked) ?? null);
@@ -58,9 +59,10 @@ export const Favicon = memo(function Favicon({ iconUrl, pageUrl, size }: Props) 
       return;
     }
     let live = true;
-    void firstUsable(candidates, (url) => lookOf(url, dark, site), () => live).then((found) => {
+    const checkedLook = (url: string) => lookOf(url, dark, url === sitesOwnIcon ? site : null).then((look) => (look?.image ? look : null));
+    void firstUsable(candidates, checkedLook, () => live).then((found) => {
       if (!live) return;
-      const chosen: Chosen = found?.image ? found : "none";
+      const chosen: Chosen = found ?? "none";
       remember(settledAnswers, asked, chosen);
       setAnswer({ asked, chosen });
     });

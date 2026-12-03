@@ -71,8 +71,8 @@ class SystemSnapshotExporter(private val context: Context, private val store: Sy
         for (tab in snapshot.macTabs.flatMap { it.tabs }) {
             val host = tab.host ?: continue
             val name = tab.favicon ?: continue
-            if (store.hasFavicon(name) || host in failedHosts || host in hosts) continue
-            hosts[host] = tab
+            if (store.hasFavicon(name) || host in failedHosts) continue
+            if (host !in hosts || (tab.url.startsWith("https://", ignoreCase = true) && !hosts.getValue(host).url.startsWith("https://", ignoreCase = true))) hosts[host] = tab
         }
         var saved = 0
         for ((host, tab) in hosts.entries.take(FAVICON_BUDGET)) {
