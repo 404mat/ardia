@@ -403,6 +403,17 @@ pub fn toast_opacity_now(toast: &Toast, hold: &ToastHold, now: i64, entered: boo
     entering.min(leaving).clamp(0.0, 1.0)
 }
 
+pub fn fade_entered(
+    toast: &Toast,
+    hold: &ToastHold,
+    now: i64,
+    end: i64,
+    finished: bool,
+    still: bool,
+) -> bool {
+    still || (finished && (hold.deadline(toast).is_none() || now < end - fade_out_ms() as i64))
+}
+
 pub fn fade_window(toast: &Toast, hold: &ToastHold) -> (i64, Duration) {
     let start = hold.restarted(toast.id).unwrap_or(toast.created_at);
     let end = match hold.deadline(toast) {
@@ -655,7 +666,7 @@ fn toast_card(c: &Chrome, toast: &Toast, room: f32, focusable: bool, still: bool
             Animation::new(span),
             move |card, delta| {
                 let now = ardia_state::store::now_ms();
-                let entered = delta >= 1.0 && now < end - fade_out_ms() as i64;
+                let entered = fade_entered(&shown, &hold, now, end, delta >= 1.0, still);
                 card.opacity(toast_opacity_now(&shown, &hold, now, entered))
             },
         )
@@ -734,16 +745,20 @@ impl ToastStack {
                 }
             }
             if !still {
-                let mut lowest = None;
                 for (id, lift) in lifts {
                     let from = self.offset(id, now) + lift;
                     self.shifts.insert(id, Shift { from, at: now });
-                    lowest = Some((id, from));
                 }
-                let last_survivor = ids.iter().rev().find(|id| self.shown.contains(id));
-                if let Some((_, from)) = lowest.filter(|(id, _)| Some(id) == last_survivor) {
+                let sliding = ids
+                    .iter()
+                    .rev()
+                    .find(|id| self.shown.contains(id))
+                    .and_then(|id| self.shifts.get(id))
+                    .filter(|shift| shift.running(now))
+                    .copied();
+                if let Some(shift) = sliding {
                     for id in ids.iter().filter(|id| !self.shown.contains(id)) {
-                        self.shifts.insert(*id, Shift { from, at: now });
+                        self.shifts.insert(*id, shift);
                     }
                 }
             }
@@ -912,6 +927,34 @@ mod tests {
                 "the newcomer never overlaps the toast above it at step {step}"
             );
         }
+    }
+
+    #[test]
+    fn a_toast_arriving_while_the_last_one_still_slides_slides_with_it() {
+        let start = Instant::now();
+        let mut stack = ToastStack::default();
+        let height = |_| Some(32.0);
+        stack.sync_with(&[1, 2], false, start, height);
+        assert!(stack.sync_with(&[2], false, start, height));
+        let mid = start + STACK_SLIDE / 3;
+        assert!(stack.sync_with(&[2, 3], false, mid, height));
+        let slot = 32.0 + toast_layout::STACK_GAP;
+        for step in 0..=10 {
+            let at = mid + STACK_SLIDE * step / 10;
+            let gap = slot + stack.offset(3, at) - stack.offset(2, at);
+            assert!(
+                (gap - slot).abs() < 0.01,
+                "the newcomer keeps one slot under the one sliding up at step {step}"
+            );
+        }
+        let later = start + STACK_SLIDE * 2;
+        assert!(!stack.sync_with(&[2, 3], false, later, height));
+        assert!(!stack.sync_with(&[2, 3, 4], false, later, height));
+        assert_eq!(
+            stack.offset(4, later),
+            0.0,
+            "once the slide ends, arrivals land in place"
+        );
     }
 
     #[test]
@@ -1145,6 +1188,39 @@ mod tests {
             "A got a fresh hold when B took the pointer"
         );
         assert_eq!(hold.deadline(&b), None, "B is held");
+    }
+
+    #[test]
+    fn a_toast_without_a_deadline_is_fully_shown_once_its_fade_in_ends_or_with_reduce_motion() {
+        let mut progress = timed(9, 1_000, 0, None);
+        progress.expires_at = None;
+        let hold = ToastHold::default();
+        let (end, _) = fade_window(&progress, &hold);
+        assert!(
+            fade_entered(&progress, &hold, 1_000, end, true, true),
+            "Reduce Motion skips the fade-in"
+        );
+        assert_eq!(
+            toast_opacity_now(
+                &progress,
+                &hold,
+                1_000,
+                fade_entered(&progress, &hold, 1_000, end, true, true)
+            ),
+            1.0
+        );
+        assert!(
+            fade_entered(&progress, &hold, 1_200, end, true, false),
+            "its fade-in span passed, so it stays fully shown"
+        );
+        assert!(!fade_entered(&progress, &hold, 1_050, end, false, false));
+        let timed_out = timed(7, 1_000, 3_600, None);
+        let (end, _) = fade_window(&timed_out, &hold);
+        assert!(
+            !fade_entered(&timed_out, &hold, end, end, true, false),
+            "a timed toast at the end of its span is fading out, not entered"
+        );
+        assert!(fade_entered(&timed_out, &hold, 3_000, end, true, false));
     }
 
     #[test]

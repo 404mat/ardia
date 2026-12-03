@@ -121,6 +121,7 @@ pub struct TranslateBook {
     supported: Option<Vec<String>>,
     loading_supported: bool,
     worlds: HashMap<TabId, i64>,
+    progress_owners: HashMap<WindowId, TabId>,
 }
 
 impl Default for TranslateBook {
@@ -142,7 +143,22 @@ impl TranslateBook {
             supported: None,
             loading_supported: false,
             worlds: HashMap::new(),
+            progress_owners: HashMap::new(),
         }
+    }
+
+    fn note_progress(&mut self, window: WindowId, tab: TabId) {
+        self.progress_owners.insert(window, tab);
+    }
+
+    fn take_progress(&mut self, tab: &TabId) -> Option<WindowId> {
+        let window = self
+            .progress_owners
+            .iter()
+            .find(|(_, owner)| *owner == tab)
+            .map(|(window, _)| window.clone())?;
+        self.progress_owners.remove(&window);
+        Some(window)
     }
 
     pub fn state(&self, tab: &TabId) -> TranslateState {
@@ -797,6 +813,10 @@ impl AppCoordinator {
         };
         let now = ardia_state::store::now_ms();
         let id = if progress {
+            self.bridge
+                .lock()
+                .translate
+                .note_progress(window.clone(), tab.clone());
             PROGRESS_TOAST_ID
         } else {
             now.max(0) as u64
@@ -818,9 +838,12 @@ impl AppCoordinator {
         });
     }
 
-    fn hide_progress_toast(&self, window: &WindowId) {
+    fn hide_progress_toast(&self, tab: &TabId) {
+        let Some(window) = self.bridge.lock().translate.take_progress(tab) else {
+            return;
+        };
         self.dispatch_quietly(Action::DismissToast {
-            window: window.clone(),
+            window,
             id: PROGRESS_TOAST_ID,
         });
     }
@@ -986,7 +1009,7 @@ impl AppCoordinator {
         let consent = crate::counted::token();
         let translator = self.translator();
         let window = self.window_of(tab);
-        let (Some(window), true, Some(_)) = (window, translator.available(), self.engine_tab(tab))
+        let (Some(_), true, Some(_)) = (window, translator.available(), self.engine_tab(tab))
         else {
             return;
         };
@@ -1046,7 +1069,7 @@ impl AppCoordinator {
             Ok(true) => {
                 let mine = token.unwrap_or_default();
                 if self.translate_holds(tab, &mine) {
-                    self.hide_progress_toast(&window);
+                    self.hide_progress_toast(tab);
                     self.set_translate_state(
                         tab,
                         TranslateState::Translated {
@@ -1069,7 +1092,7 @@ impl AppCoordinator {
                     self.translate_to_idle(tab);
                 }
                 if self.translate_state(tab).is_idle() {
-                    self.hide_progress_toast(&window);
+                    self.hide_progress_toast(tab);
                 }
             }
             Err(error) => {
@@ -1077,7 +1100,7 @@ impl AppCoordinator {
                     .as_deref()
                     .is_some_and(|mine| !self.translate_holds(tab, mine));
                 if !replaced || self.translate_state(tab).is_idle() {
-                    self.hide_progress_toast(&window);
+                    self.hide_progress_toast(tab);
                 }
                 if replaced {
                     return;
@@ -1349,6 +1372,33 @@ impl AppCoordinator {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_the_tab_that_showed_a_window_s_progress_toast_takes_it_away() {
+        let mut book = TranslateBook::with(Arc::new(native::NoTranslator));
+        let window = WindowId::new("w1");
+        let (a, b) = (TabId::new("a"), TabId::new("b"));
+        book.note_progress(window.clone(), a.clone());
+        assert_eq!(
+            book.take_progress(&b),
+            None,
+            "B failing before its first progress leaves A's toast up"
+        );
+        assert_eq!(
+            book.take_progress(&a),
+            Some(window.clone()),
+            "a run on A, even a restarted one, takes A's toast away"
+        );
+        assert_eq!(book.take_progress(&a), None);
+        book.note_progress(window.clone(), a.clone());
+        book.note_progress(window.clone(), b.clone());
+        assert_eq!(
+            book.take_progress(&a),
+            None,
+            "once B's progress took the window's toast over, A ending leaves it"
+        );
+        assert_eq!(book.take_progress(&b), Some(window));
+    }
 
     #[test]
     fn base_languages_fold_regions_and_chinese_scripts() {
