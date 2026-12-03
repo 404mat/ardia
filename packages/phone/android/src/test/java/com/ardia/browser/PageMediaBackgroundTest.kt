@@ -416,6 +416,38 @@ class PageMediaBackgroundTest {
     }
 
     @Test
+    fun everyEventThatEndsAPlaybackClearsItsProvenanceAndItsShownSnapshot() {
+        val pageGone = setOf("page closed", "page navigated or its renderer gone", "setting off", "sound Down")
+        val events = linkedMapOf<String, (Bench) -> Unit>(
+            "page closed" to { it.background.forgot("a") },
+            "page navigated or its renderer gone" to { it.media("a", "none") },
+            "Play refused or timed out" to { it.background.playRefused("a", 3) },
+            "in-app Play refused" to { it.background.playRefused("a", null) },
+            "another item shown" to { it.heard("b") },
+            "setting off" to {
+                it.settings = it.settings.copy(keepsPlaying = false)
+                it.background.settingsChanged(keepsPlayingChanged = true)
+                it.settings = it.settings.copy(keepsPlaying = true)
+                it.background.settingsChanged(keepsPlayingChanged = true)
+            },
+            "sound Down" to { it.heard() },
+        )
+        for ((event, happen) in events) {
+            val bench = Bench()
+            bench.media("a", "playing", playback = 3)
+            bench.heard("a")
+            bench.media("a", "paused", playback = 3)
+            bench.lingering()
+            assertTrue(event, bench.item!!.resumable)
+            happen(bench)
+            bench.lingering()
+            val shown = bench.item
+            assertFalse(event, shown != null && shown.pageId == "a" && shown.resumable)
+            if (event in pageGone) assertFalse(event, shown?.pageId == "a")
+        }
+    }
+
+    @Test
     fun theGraceKeepsANonEmptyPlaylistSoMedia3KeepsTheForegroundAndDownEmptiesIt() {
         val bench = Bench()
         bench.heard("clip")

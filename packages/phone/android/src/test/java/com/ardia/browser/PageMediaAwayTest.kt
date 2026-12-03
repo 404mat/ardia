@@ -236,6 +236,23 @@ class PageMediaAwayTest {
     }
 
     @Test
+    fun aPendingCheckedPlayIsAnsweredNoByEveryEventThatEndsIt() {
+        val events = linkedMapOf<String, (PageMediaPublisher<String>) -> Unit>(
+            "page navigated" to { it.documentChanged() },
+            "page closed or its renderer gone" to { it.ended() },
+            "another Play asked" to { it.playChecked(5) { } },
+        )
+        for ((event, happen) in events) {
+            val bench = Bench(keepsPlaying = true)
+            bench.hear("player", report("pppppppp").removePrefix(PageMediaScript.PREFIX).let { PageMediaScript.PREFIX + JSONObject(it).put("playback", 5) })
+            val answers = ArrayList<Boolean>()
+            assertTrue(event, bench.page.playChecked(5) { answers += it })
+            happen(bench.page)
+            assertEquals(event, listOf(false), answers)
+        }
+    }
+
+    @Test
     fun aCheckedPlayNamesTheShownPlaybackAndIsAnsweredOnlyByThatFrameAndAsk() {
         val bench = Bench(keepsPlaying = true)
         val answers = ArrayList<Boolean>()

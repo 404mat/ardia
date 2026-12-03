@@ -61,6 +61,7 @@ internal class PageMediaBackground(
 
     private fun reckon(pageId: String) {
         val record = nowPlaying.of(pageId)
+        if (record == null && shownPlaying?.pageId == pageId) shownPlaying = null
         val shown = shownPlaying
         if (shown != null && shown.pageId == pageId && !shown.bare && record != null && !record.playing && !record.ended && record.playback > 0 && record.playback == shown.playback) {
             provenance = record
@@ -143,6 +144,10 @@ internal class PageMediaBackground(
             !keeps || sound == SoundHold.State.Down -> if (state.exists) ask(PageMediaServiceOrder.Stop, now)
             sound == SoundHold.State.Heard && inFront ->
                 wakeAt = if (!state.exists) ask(PageMediaServiceOrder.Start, now) else if (!state.foreground) ask(PageMediaServiceOrder.Promote, now) else null
+        }
+        if (!keeps) {
+            shownPlaying = null
+            provenance = null
         }
         session(if (keeps) shown(sound) else null, settings().skipSeconds)
         scheduleAt(wakeAt)

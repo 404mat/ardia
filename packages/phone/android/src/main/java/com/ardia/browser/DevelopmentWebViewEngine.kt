@@ -187,7 +187,7 @@ class DevelopmentWebViewEngine(
 
     internal fun soundChanged() = sound.soundChanged()
 
-    private val sessionCommands = PageMediaSessionCommands(mainHandler, { roster.allPages }, roster::page, { sound.pause() }, { parkForPlay(it) }) { pageId, playback -> mediaAway.playRefused(pageId, playback) }
+    private val sessionCommands = PageMediaSessionCommands(mainHandler, { roster.allPages }, roster::page, { sound.pause() }, { parkForPlay(it) }, ::mediaPlayRefused)
 
     private fun recoverIfWaiting(id: String) {
         if (roster.page(id)?.revivesWhenShown == true) roster.activate(id)
@@ -329,17 +329,15 @@ class DevelopmentWebViewEngine(
 
     fun parksMedia(view: android.view.View): Boolean = mediaParking.holds(view)
 
-    private fun parkForPlay(page: WebViewPage) {
-        val now = SystemClock.uptimeMillis()
-        mediaKeeper.playAsked(page.id, now)
-        settleParking(page, now)
-    }
+    private fun parkForPlay(page: WebViewPage) = SystemClock.uptimeMillis().let { now -> mediaKeeper.playAsked(page.id, now); settleParking(page, now); mediaSettleSoon() }
+
+    private fun mediaPlayRefused(pageId: String, playback: Int?) { mediaKeeper.playRefused(pageId); mediaAway.playRefused(pageId, playback); mediaSettleSoon() }
 
     fun mediaCommand(pageId: String, command: String, seconds: Double?): Boolean {
         val page = roster.page(pageId) ?: return false
         if (command == "play") parkForPlay(page)
         val sent = page.media.command(command, seconds)
-        if (!sent && command == "play") { mediaKeeper.playRefused(pageId); mediaAway.playRefused(pageId, null) }
+        if (!sent && command == "play") mediaPlayRefused(pageId, null)
         mediaSettleSoon()
         return sent
     }
