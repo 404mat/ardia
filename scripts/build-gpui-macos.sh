@@ -325,7 +325,11 @@ if [[ $skip_build -eq 0 ]]; then
   [[ -z "${CI:-}" && -x "$repo/scripts/agent/locked" ]] && slot=("$repo/scripts/agent/locked" cargo --wait 1500 --)
   host_flags=(build -p ardia-plugin-host)
   [[ $release -eq 1 ]] && host_flags+=(--release)
-  run ${slot[@]+"${slot[@]}"} env CARGO_TARGET_DIR="$target_dir" cargo "${cargo_flags[@]}" --manifest-path "$repo/Cargo.toml"
+  link_fw=""
+  if [[ $bundle_framework -eq 1 && -n "$framework" && -x "$framework/Chromium Framework" ]]; then
+    link_fw="$framework/Chromium Framework"
+  fi
+  run ${slot[@]+"${slot[@]}"} env CARGO_TARGET_DIR="$target_dir" ARDIA_LINK_CHROMIUM_FRAMEWORK="$link_fw" cargo "${cargo_flags[@]}" --manifest-path "$repo/Cargo.toml"
   run ${slot[@]+"${slot[@]}"} env CARGO_TARGET_DIR="$target_dir" cargo "${host_flags[@]}" --manifest-path "$repo/packages/plugin-broker/Cargo.toml"
 fi
 if [[ $dry -eq 0 && ! -x "$binary" ]]; then

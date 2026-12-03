@@ -153,10 +153,12 @@ pub struct InstanceBufferPool {
     buffers: Vec<InstanceBuffer>,
 }
 
+const MAX_POOLED_INSTANCE_BUFFERS: usize = 2;
+
 impl Default for InstanceBufferPool {
     fn default() -> Self {
         Self {
-            buffer_size: 2 * 1024 * 1024,
+            buffer_size: 256 * 1024,
             buffers: Vec::new(),
         }
     }
@@ -202,7 +204,7 @@ impl InstanceBufferPool {
     }
 
     fn release(&mut self, buffer: InstanceBuffer) {
-        if buffer.size == self.buffer_size {
+        if buffer.size == self.buffer_size && self.buffers.len() < MAX_POOLED_INSTANCE_BUFFERS {
             self.buffers.push(buffer)
         }
     }
@@ -384,7 +386,7 @@ pub struct MetalRenderer {
     composited_frames: u64,
     command_queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
     library: Retained<ProtocolObject<dyn MTLLibrary>>,
-    #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
+    use_display_p3: bool,
     drawable_format: MTLPixelFormat,
     pipelines: Rc<Pipelines>,
     mask_pipelines: Option<Rc<Pipelines>>,
@@ -430,14 +432,12 @@ impl MetalRenderer {
             device,
             Some(layer),
             !transparent,
+            use_display_p3,
             drawable_pixel_format(deep_color),
             instance_buffer_pool,
         )
     }
 
-    /// Creates a renderer for a CAMetalLayer owned by a platform view, such as
-    /// the backing layer UIKit creates for a view whose `layerClass` is
-    /// `CAMetalLayer`. The renderer retains the layer.
     pub fn from_layer(
         instance_buffer_pool: Arc<Mutex<InstanceBufferPool>>,
         layer: &CAMetalLayer,
@@ -450,6 +450,7 @@ impl MetalRenderer {
             device,
             Some(layer),
             !transparent,
+            false,
             drawable_pixel_format(false),
             instance_buffer_pool,
         )
@@ -505,22 +506,57 @@ impl MetalRenderer {
             device,
             None,
             true,
+            false,
             drawable_pixel_format(false),
             instance_buffer_pool,
         )
     }
 
-    #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
-    fn set_drawable_format(&mut self, format: MTLPixelFormat) -> Result<()> {
-        if format != self.drawable_format {
-            self.pipelines = Rc::new(Pipelines::new(&self.device, &self.library, format)?);
-            self.mask_pipelines = None;
-            self.group_pipelines = None;
-            self.mask_group_pipelines = None;
-            self.drawable_format = format;
+    fn set_drawable_format(&mut self, format: MTLPixelFormat) -> Result<bool> {
+        if format == self.drawable_format {
+            return Ok(false);
+        }
+        self.pipelines = Rc::new(Pipelines::new(&self.device, &self.library, format)?);
+        self.mask_pipelines = None;
+        self.group_pipelines = None;
+        self.mask_group_pipelines = None;
+        self.group_textures.clear();
+        self.group_masks.clear();
+        self.drawable_format = format;
+        #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
+        {
             self.headless_render_target = None;
         }
-        Ok(())
+        Ok(true)
+    }
+
+    #[allow(missing_docs)]
+    pub fn set_deep_color(&mut self, deep_color: bool) -> Result<bool> {
+        let format = drawable_pixel_format(deep_color);
+        if !self.set_drawable_format(format)? {
+            return Ok(false);
+        }
+        if let Some(layer) = &self.layer {
+            layer.setPixelFormat(format);
+            match layer_color_space_name(self.use_display_p3, deep_color) {
+                Some(name) => {
+                    if let Some(color_space) = CGColorSpace::with_name(Some(name)) {
+                        layer.setColorspace(Some(&color_space));
+                    } else {
+                        log::error!("unable to create the {name} color space");
+                    }
+                }
+                None => layer.setColorspace(None),
+            }
+        }
+        if let DisplayLinkMode::Attached { drawable } = &mut self.display_link_mode
+            && drawable
+                .as_ref()
+                .is_some_and(|supplied| supplied.texture().pixelFormat() != format)
+        {
+            *drawable = None;
+        }
+        Ok(true)
     }
 
     #[cfg(target_os = "macos")]
@@ -556,6 +592,7 @@ impl MetalRenderer {
         device: Retained<ProtocolObject<dyn MTLDevice>>,
         layer: Option<Retained<CAMetalLayer>>,
         opaque: bool,
+        use_display_p3: bool,
         drawable_format: MTLPixelFormat,
         instance_buffer_pool: Arc<Mutex<InstanceBufferPool>>,
     ) -> Result<Self> {
@@ -628,7 +665,7 @@ impl MetalRenderer {
             composited_frames: 0,
             command_queue,
             library,
-            #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
+            use_display_p3,
             drawable_format,
             pipelines,
             mask_pipelines: None,
@@ -1202,6 +1239,12 @@ impl MetalRenderer {
         writer: &mut InstanceBufferWriter,
         composited: &[CompositedTarget],
     ) -> Result<Retained<ProtocolObject<dyn MTLCommandBuffer>>> {
+        anyhow::ensure!(
+            texture.pixelFormat() == self.drawable_format,
+            "target texture pixel format {:?} does not match pipeline format {:?}",
+            texture.pixelFormat(),
+            self.drawable_format
+        );
         let command_queue = self.command_queue.clone();
         let command_buffer = command_queue
             .commandBuffer()
@@ -2783,6 +2826,7 @@ impl gpui::PlatformHeadlessRenderer for MetalHeadlessRenderer {
     fn set_deep_color(&mut self, deep_color: bool) -> anyhow::Result<()> {
         self.renderer
             .set_drawable_format(drawable_pixel_format(deep_color))
+            .map(|_| ())
     }
 
     fn sprite_atlas(&self) -> Arc<dyn gpui::PlatformAtlas> {

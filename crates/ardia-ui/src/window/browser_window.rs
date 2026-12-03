@@ -3729,6 +3729,11 @@ pub fn peek_page_of(page: Rect, toolbar_lift: f32) -> Rect {
 impl Render for BrowserWindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::sidebar::drag::note_frame();
+        let wants_deep_color = self
+            .visible_tabs()
+            .iter()
+            .any(|tab| crate::ntp::needs_deep_color(tab, &self.look));
+        window.set_deep_color(wants_deep_color);
         let root = self.render_root(window, cx);
         if self.switcher_took_page_focus
             && !crate::sidebar::tab_switcher::is_open(self.window_id.as_str())

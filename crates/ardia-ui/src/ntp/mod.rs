@@ -266,6 +266,12 @@ impl RenderOnce for Mark {
     }
 }
 
+pub fn needs_deep_color(tab: &Tab, look: &crate::look::Look) -> bool {
+    crate::content::toolbar::is_new_tab_page(Some(tab))
+        && !look.theme.power_up_palette.is_empty()
+        && intro_seconds(&tab.id, fresh(tab)) < f64::from(power_up::PAGE_SECONDS)
+}
+
 fn power_up(c: &Chrome, tab: &Tab, page: Rect, bar: Rect) -> Option<AnyElement> {
     let palette = &c.look.theme.power_up_palette;
     if palette.is_empty() || intro_seconds(&tab.id, fresh(tab)) >= f64::from(power_up::PAGE_SECONDS)

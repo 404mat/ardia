@@ -598,6 +598,7 @@ mod platform {
     }
 
     static LAUNCHED_WITH_CUSTOM_ICON: AtomicBool = AtomicBool::new(false);
+    static APPLIED_CUSTOM_ICON: AtomicBool = AtomicBool::new(false);
 
     pub const ICON_THEME_KEY: &str = "AppleIconAppearanceTheme";
 
@@ -697,12 +698,14 @@ mod platform {
 
     pub fn apply(id: &str, chosen: bool) {
         if id == "default" {
-            let restored = LAUNCHED_WITH_CUSTOM_ICON
-                .load(Ordering::Relaxed)
-                .then(resource_icon)
-                .flatten();
-            set_app_icon(restored.as_deref());
+            let launched_custom = LAUNCHED_WITH_CUSTOM_ICON.load(Ordering::Relaxed);
+            let applied_custom = APPLIED_CUSTOM_ICON.swap(false, Ordering::AcqRel);
+            if launched_custom || applied_custom {
+                let restored = launched_custom.then(resource_icon).flatten();
+                set_app_icon(restored.as_deref());
+            }
         } else {
+            APPLIED_CUSTOM_ICON.store(true, Ordering::Release);
             set_app_icon(image_of(id).as_deref());
         }
         if let Some(writer) = writer() {

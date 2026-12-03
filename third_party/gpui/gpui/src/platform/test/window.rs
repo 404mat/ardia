@@ -813,6 +813,10 @@ impl PlatformWindow for TestWindow {
         self.0.lock().key_down_before_native_view_callback = Some(callback);
     }
 
+    fn set_deep_color(&self, deep_color: bool) {
+        self.0.lock().deep_color = deep_color;
+    }
+
     fn on_hit_test_native_view(
         &self,
         callback: Box<dyn FnMut(Point<Pixels>) -> Option<NativeViewId>>,

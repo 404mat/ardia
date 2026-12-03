@@ -302,6 +302,10 @@ impl CompositedHost {
                 };
                 self.layers[index].prepared = preparation;
                 let layer = &self.layers[index].layer;
+                if layer.pixelFormat() != like.pixelFormat() {
+                    layer.setPixelFormat(like.pixelFormat());
+                    layer.setColorspace(like.colorspace().as_deref());
+                }
                 let in_use = self.layers[index].in_use.clone();
                 let size = NSSize::new(f64::from(pixels.width), f64::from(pixels.height));
                 if layer.drawableSize() != size {
