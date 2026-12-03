@@ -4789,17 +4789,22 @@ titles and phrases that post links instead.
   playing, audio included: `WebMedia` sends every frame it knows (reporting or announced) the script's `depart`
   command, which pauses every element it has seen play plus every `audio` and `video` in the document, reported or
   not (a second stream, a short looping sound), and answers how many it paused; `media_paused_on_leaving` counts a
-  page only when that answer is above zero. On Android only (the transport's `claimsHiddenPauses`; iPhone's is
-  unchanged and its question is separate), it also claims an element it finds paused that nobody but the engine paused
-  (not this script, not the page's `pause()` within 1 s) and that it last saw playing (the engine's `pause` event is
-  held while the page is hidden, so it may not have arrived) or that the engine paused unasked within 2 s before it
-  ran: Android's Chromium pauses a hidden video with sound itself and resumes that pause when the page is shown again,
-  and on a real phone (POCO F4, WebView 157) that pause lands before `depart`, which then found nothing playing. Until
-  2 s after `returned`, a play of a claimed element that came from neither the page's `play()`, Ardia's play command
-  nor a pointer or key event in that document after `returned` (leftover user activation from before leaving doesn't
-  count) is paused again, so what was playing when Ardia left stays paused whichever of the engine or the script
-  paused it first. The bookkeeping is Android's only: at most the 4 latest unasked pauses of the last 2 s, emptied by
-  each departure, and the departure's record let go when its guard ends. Spared: a video already floating, a full-screen one AVKit floats, and the
+  page only when that answer is above zero. On Android only (the transport's `claimsHiddenPauses`; iPhone runs none
+  of it, and whether WebKit resumes its own hidden pause is #6339), it also claims every element the engine left paused:
+  one whose latest pause nobody asked for (not this script, the page's `pause()`, a Media Session handler or Ardia) and
+  that hasn't played since, however long ago, and one it last saw playing that is now paused with no pause event yet
+  (the engine's event is held while the page is hidden). Android's Chromium pauses a hidden video with sound itself and
+  resumes that pause when the page is shown again; on a POCO F4 (WebView 157) that pause landed before `depart`, which
+  then found nothing playing, and the video started again on return. A claimed element's play that nobody asked for is
+  paused again, while away and after the return, until something asks: a trusted `pointerdown`, `keydown` or `click` in
+  that document (a TalkBack activation arrives as a click), the page's own `play()` (so a page that restarts itself on
+  `visibilitychange` is not held back, as on iPhone), or Ardia's play command. The element leaving the document, a
+  navigation, a new departure or Keep playing turning on drops the claim. Nothing reads the wall clock: the hold ends
+  after eight 250 ms timers have run one after another once `returned` arrives, 2 s of the page actually running, so a
+  stalled or frozen page can't run it down while the engine's resume waits in its queue. The bound is there for what
+  gives the page no input: after it, a hardware play key or the engine's own default media-session play plays. The
+  bookkeeping is per element and weak (a `WeakMap`, and `WeakRef`s for players outside the document), so it keeps
+  nothing alive, and a claimed element doesn't count in the departure's answer. Spared: a video already floating, a full-screen one AVKit floats, and the
   Automatic Picture in Picture pick, but only once its request answered yes; refused or thrown, it is paused with the
   rest. A full-screen video is spared only for the same grace: at 1.5 s, while still away, a follow-up with no
   exemptions pauses anything that didn't really float, since the script spares only what is in Picture in Picture by
@@ -5045,8 +5050,10 @@ titles and phrases that post links instead.
         their playbacks the same). A bare item offers Pause and Stop only. A page start retires every frame token the page knew
         (the newest 64), so a late message carrying one is refused. That is best effort, not a document identity: a
         previous document's late message still gets through with a token native never saw, with one its frame dropped
-        (gone, replaced or evicted) before the navigation, or once 64 newer tokens pushed its out, and its record then
-        shows for that tab until it lapses. A page restored from the back/forward cache keeps its retired token and isn't
+        (gone, replaced or evicted) before the navigation, or once 64 newer tokens pushed its out. Such a record then
+        stays shown for that tab while it is live, until another report or event replaces it or the tab is discarded:
+        the keeper's hold on it lapses, but neither the frames nor the mini player's shelf expire a displayed record. The
+        fix, identity from the reply proxy a message arrives on, is #6336. A page restored from the back/forward cache keeps its retired token and isn't
         heard; WebView 124 and 157 reloaded such pages instead. A page start also clears the page's sound report and
         drops whatever the controls show for that page: a page that unloads while playing ends its record a moment
         before its sound goes quiet, and in that gap the controls fall back to a bare item with the tab's old title,

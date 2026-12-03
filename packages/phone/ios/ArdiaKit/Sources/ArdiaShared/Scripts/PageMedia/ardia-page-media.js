@@ -94,10 +94,15 @@
   const askedPause = new WeakMap();
   let sessionPauseAt = -Infinity;
   let unaskedPause = null;
-  let unaskedPauses = [], inputAt = -Infinity;
-  const pausedHere = new WeakSet(), RETURN_GUARD_MS = 2000, UNASKED_KEPT = 4;
-  const claimsHiddenPauses = transport.claimsHiddenPauses === true;
-  if (claimsHiddenPauses) ["pointerdown", "keydown"].forEach((name) => window.addEventListener(name, () => { inputAt = Date.now(); }, true));
+  const claimsHiddenPauses = transport.claimsHiddenPauses === true && typeof WeakRef === "function";
+  const pausedHere = claimsHiddenPauses ? new WeakSet() : null, unasked = claimsHiddenPauses ? { of: new WeakMap(), refs: new Set() } : null;
+  const RELEASE_TICKS = 8, RELEASE_TICK_MS = 250;
+  const noteUnasked = (element, paused) => {
+    const ref = unasked && unasked.of.get(element);
+    if (unasked && paused && !ref) { const made = new WeakRef(element); unasked.of.set(element, made); unasked.refs.add(made); }
+    if (ref && !paused) { unasked.refs.delete(ref); unasked.of.delete(element); }
+  };
+  if (claimsHiddenPauses) ["pointerdown", "keydown", "click"].forEach((name) => window.addEventListener(name, (event) => { if (event.isTrusted) departed = null; }, true));
   let autoFloat = null;
   let nativeLead = -Infinity;
   const PROOF_MARGIN_MS = 5;
@@ -333,13 +338,12 @@
       if (isPlaying(element)) playingNow.add(element);
       else playingNow.delete(element);
       trimRecent();
-      if (departed && Date.now() >= departed.until + RETURN_GUARD_MS) departed = null;
-      if (claimsHiddenPauses && kind === "play" && departed && departed.elements.has(element) && inputAt < departed.until - RETURN_GUARD_MS && Date.now() < departed.until) { askedPause.set(element, Date.now()); try { originalPause.call(element); } catch (_) {} } else if (kind === "play" && departed) departed.elements.delete(element);
-      if (kind === "play") pausedHere.delete(element);
-      if (kind === "pause" && Date.now() - Math.max(askedPause.get(element) ?? -Infinity, sessionPauseAt) > ASKED_PAUSE_MS) {
-        unaskedPause = { element, at: Date.now() };
-        if (claimsHiddenPauses) unaskedPauses = [...unaskedPauses.filter((one) => one.element !== element && Date.now() - one.at <= CAUGHT_PAUSE_MS), { element, at: Date.now() }].slice(-UNASKED_KEPT);
-      }
+      const heldBack = claimsHiddenPauses && kind === "play" && departed && departed.elements.has(element) && !(departed.inDocument.has(element) && !element.isConnected);
+      if (heldBack) { askedPause.set(element, Date.now()); try { originalPause.call(element); } catch (_) {} } else if (kind === "play" && departed) departed.elements.delete(element);
+      if (kind === "play" && pausedHere) { pausedHere.delete(element); noteUnasked(element, false); }
+      const unaskedNow = kind === "pause" && Date.now() - Math.max(askedPause.get(element) ?? -Infinity, sessionPauseAt) > ASKED_PAUSE_MS;
+      if (unaskedNow) unaskedPause = { element, at: Date.now() };
+      if (kind === "pause") noteUnasked(element, unaskedNow);
       if (kind === "webkitpresentationmodechanged" || kind === "enterpictureinpicture" || kind === "leavepictureinpicture" || kind === "webkitbeginfullscreen" || kind === "webkitendfullscreen") notePresentation(element);
       if ((kind === "webkitpresentationmodechanged" || kind === "enterpictureinpicture") && autoFloat && autoFloat.element === element && autoFloat.returnedUntil > -Infinity && inPictureInPicture(element)) {
         const late = autoFloat.returnedUntil > hereNow();
@@ -468,8 +472,12 @@
         const undo = generationOf(stamp);
         const back = Number(clock);
         const record = departed && undo > 0 && departed.generation === undo ? departed : null;
-        departed = claimsHiddenPauses && departed ? Object.assign(departed, { until: Date.now() + RETURN_GUARD_MS }) : null;
-        if (departed) { const ending = departed; setTimeout(() => { if (departed === ending) departed = null; }, RETURN_GUARD_MS); }
+        if (claimsHiddenPauses && departed) {
+          const ending = departed;
+          let ticks = RELEASE_TICKS;
+          const tick = () => { if (departed !== ending) return; ticks -= 1; if (ticks > 0) setTimeout(tick, RELEASE_TICK_MS); else departed = null; };
+          setTimeout(tick, RELEASE_TICK_MS);
+        } else departed = null;
         leaving = null;
         if (held && !reallyHidden()) unhold();
         if (autoFloat && undo > 0 && autoFloat.generation === undo) {
@@ -500,24 +508,24 @@
       case "keepPlaying":
         keepsPlaying = Number(seconds) === 1;
         if (!keepsPlaying) { leaving = null; release(); }
+        if (claimsHiddenPauses && keepsPlaying) departed = null;
         return true;
       case "depart": {
         const generation = generationOf(stamp);
-        if (!departed || departed.generation !== generation) departed = { generation, elements: new Map(), until: Infinity };
+        if (!departed || departed.generation !== generation) departed = claimsHiddenPauses ? { generation, elements: new Map(), inDocument: new WeakSet() } : { generation, elements: new Map() };
         const ranAt = nativeNow();
         const flags = Number(seconds) || 0;
         const spared = flags & 1 ? element : null;
-        const recentlyUnasked = new Set(unaskedPauses.filter((one) => Date.now() - one.at <= CAUGHT_PAUSE_MS).map((one) => one.element));
-        unaskedPauses = [];
-        const everyOne = new Set([...playingNow, ...recentlyUnasked]);
+        const everyOne = new Set(playingNow);
+        if (unasked) unasked.refs.forEach((ref) => { const one = ref.deref(); if (one) everyOne.add(one); else unasked.refs.delete(ref); });
         try { document.querySelectorAll("audio, video").forEach((one) => everyOne.add(one)); } catch (_) {}
         let paused = 0;
         everyOne.forEach((one) => {
-          const browserPaused = !isPlaying(one) && !isEnded(one) && !pausedHere.has(one) && Date.now() - (askedPause.get(one) ?? -Infinity) > ASKED_PAUSE_MS;
-          if (claimsHiddenPauses && browserPaused && (playingNow.has(one) || recentlyUnasked.has(one))) { departed.elements.set(one, -Infinity); pausedHere.add(one); paused += 1; }
+          const engineHeld = claimsHiddenPauses && !isPlaying(one) && !isEnded(one) && !pausedHere.has(one) && (unasked.of.has(one) || (playingNow.has(one) && Date.now() - (askedPause.get(one) ?? -Infinity) > ASKED_PAUSE_MS));
+          if (engineHeld) { departed.elements.set(one, -Infinity); pausedHere.add(one); if (one.isConnected) departed.inDocument.add(one); }
           if (!isPlaying(one)) { playingNow.delete(one); return; }
           if (one === spared || inPictureInPicture(one) || (flags & 2 && one.webkitDisplayingFullscreen === true)) return;
-          try { originalPause.call(one); paused += 1; departed.elements.set(one, ranAt); pausedHere.add(one); } catch (_) {}
+          try { originalPause.call(one); paused += 1; departed.elements.set(one, ranAt); if (claimsHiddenPauses) { pausedHere.add(one); if (one.isConnected) departed.inDocument.add(one); } } catch (_) {}
         });
         leaving = null;
         return paused;
