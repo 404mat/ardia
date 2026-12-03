@@ -265,6 +265,9 @@ fn message_sends(a: &mut Audit) {
     inst!(a, c"WKWebView", "createWebArchiveDataWithCompletionHandler:", (&block2::DynBlock<dyn Fn(*mut AnyObject, *mut NSError)>) -> ());
     inst!(a, c"WKWebView", "printOperationWithPrintInfo:", (Object) -> MaybeGot);
     class!(a, c"NSPrintInfo", "sharedPrintInfo", () -> Got);
+    inst!(a, c"NSPrintOperation", "view", () -> MaybeGot);
+    inst!(a, c"NSPrintOperation", "runOperation", () -> Bool);
+    inst!(a, c"NSPrintOperation", "runOperationModalForWindow:delegate:didRunSelector:contextInfo:", (Object, Maybe, Option<Sel>, *mut c_void) -> ());
     inst!(a, ?c"WKWebView", "_inspector", () -> MaybeGot);
     inst!(a, ?c"WKPreferences", "_setDeveloperExtrasEnabled:", (Bool) -> ());
     inst!(a, ?c"_WKInspector", "isVisible", () -> Bool);

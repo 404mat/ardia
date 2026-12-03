@@ -815,7 +815,8 @@ impl crate::coordinator::AppCoordinator {
             }
             MenuCommand::SaveFile { name, bytes } => {
                 let source = (!listed.profile_id.is_incognito()).then(|| listed.url.clone());
-                self.save_webkit_file(&tab, name, bytes, source, false);
+                let view = super::page::generation(&tab);
+                self.save_webkit_file(&tab, view, name, bytes, source, false);
                 return;
             }
         };

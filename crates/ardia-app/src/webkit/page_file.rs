@@ -3,6 +3,7 @@ use super::page_text::safe_download_name;
 pub const WEB_ARCHIVE_EXTENSION: &str = "webarchive";
 pub const VIDEO_FRAME_NAME: &str = "Video Frame";
 pub const SAVING_SUFFIX: &str = ".ardia-saving";
+const MAX_NAME_BYTES: usize = 255;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InspectorPanel {
@@ -31,7 +32,15 @@ pub fn page_file_name(title: &str, url: &str) -> String {
                 .and_then(|u| u.host_str().map(str::to_owned))
         })
         .unwrap_or_else(|| "Untitled".into());
-    safe_download_name(&format!("{named}.{WEB_ARCHIVE_EXTENSION}"))
+    let stem = safe_download_name(&named);
+    let mut budget = MAX_NAME_BYTES - WEB_ARCHIVE_EXTENSION.len() - 1;
+    while !stem.is_char_boundary(budget.min(stem.len())) {
+        budget -= 1;
+    }
+    format!(
+        "{}.{WEB_ARCHIVE_EXTENSION}",
+        &stem[..budget.min(stem.len())]
+    )
 }
 
 pub fn video_frame_name(media: Option<&str>) -> String {

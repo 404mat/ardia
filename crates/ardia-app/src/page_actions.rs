@@ -82,10 +82,13 @@ impl AppCoordinator {
         let source = (!page.profile_id.is_incognito()).then(|| page.url.clone());
         let me = self.weak();
         let saving = tab.clone();
+        let view = crate::webkit::page::generation(tab);
         Ok(page_file::web_archive(
             tab,
             Box::new(move |archive| match (me.upgrade(), archive) {
-                (Some(me), Some(bytes)) => me.save_webkit_file(&saving, name, bytes, source, true),
+                (Some(me), Some(bytes)) => {
+                    me.save_webkit_file(&saving, view, name, bytes, source, true)
+                }
                 _ => crate::webkit::telemetry::note_webkit_count("savePageFailure"),
             }),
         ))
@@ -94,6 +97,7 @@ impl AppCoordinator {
     pub(crate) fn save_webkit_file(
         &self,
         tab: &TabId,
+        view: Option<u64>,
         name: String,
         bytes: Vec<u8>,
         source: Option<String>,
@@ -106,6 +110,13 @@ impl AppCoordinator {
         self.resolve_webkit_download_folder(
             &profile,
             Box::new(move |folder, _| {
+                if view.is_none() || crate::webkit::page::generation(&tab) != view {
+                    log::info!("[webkit] the page changed before it could be saved");
+                    if whole_page {
+                        crate::webkit::telemetry::note_webkit_count("savePageFailure");
+                    }
+                    return;
+                }
                 let folder = folder.unwrap_or_else(|| {
                     std::env::var_os("HOME")
                         .map(PathBuf::from)
