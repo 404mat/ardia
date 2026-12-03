@@ -606,11 +606,11 @@ chmodSync(join(fakeGhBin, "gh"), 0o755);
 
 let ciRuns = 4200;
 
-function ciRun(fixture, sha, { conclusion = "success", path = ".github/workflows/agent-check.yml", steps = "fmt clippy test schema", branch = "main", crates = "all" } = {}) {
+function ciRun(fixture, sha, { conclusion = "success", path = ".github/workflows/agent-check.yml", steps = "fmt clippy test schema", branch = "main", crates = "all", runner = "", keep = false } = {}) {
   const id = String(++ciRuns);
   const dir = join(fixture.base, "gh");
   mkdirSync(dir, { recursive: true });
-  const title = `agent-check ${sha} slottest-1-2: scripts/gpui-checks.sh --crates ${crates} ${steps}`;
+  const title = `agent-check ${sha} slottest-1-2${runner && ` ${runner}`}: scripts/gpui-checks.sh --crates ${crates} ${steps}`;
   writeFileSync(join(dir, `${id}.json`), JSON.stringify({ id: Number(id), path, event: "workflow_dispatch", conclusion, head_branch: branch, display_title: title }));
   const graphql = existsSync(join(dir, "graphql.json")) ? JSON.parse(readFileSync(join(dir, "graphql.json"), "utf8")) : { data: {} };
   graphql.data[`r${id}`] = {
@@ -621,7 +621,7 @@ function ciRun(fixture, sha, { conclusion = "success", path = ".github/workflows
     checkSuite: { conclusion: conclusion.toUpperCase(), branch: { name: branch } },
   };
   writeFileSync(join(dir, "graphql.json"), JSON.stringify(graphql));
-  writeFileSync(ciRecordOf(fixture.tree), `run ${id}\n`);
+  (keep ? appendFileSync : writeFileSync)(ciRecordOf(fixture.tree), `run ${id}\n`);
   return id;
 }
 
@@ -662,6 +662,18 @@ test("a passing Agent check run on CI lets the push through only for the Rust ch
   const passing = ciRun(fixture, pushed);
   assert.equal(pushWithGh(fixture), "allowed");
   assert.match(ghCalls(fixture), new RegExp(`actions/runs/${passing}`));
+});
+
+test("a Rust change under a cfg that leaves macOS out also needs a passing Linux run", () => {
+  const fixture = rustFixture();
+  mkdirSync(join(fixture.base, "gh"), { recursive: true });
+  commitFile(fixture.tree, "crates/ardia-ui/src/lib.rs", '#[cfg(not(target_os = "macos"))]\nfn linux_only() {\n    let _unused = 1;\n}\n');
+  const pushed = rustGit(fixture.tree, "rev-parse", "HEAD");
+  ciRun(fixture, pushed);
+  assert.equal(pushWithGh(fixture), "blocked", "a macOS run alone");
+  assert.match(blockMessageWithGh(fixture), /macOS does not compile .*crates\/ardia-ui\/src\/lib\.rs.*--runner ubuntu/);
+  ciRun(fixture, pushed, { runner: "ubuntu", keep: true });
+  assert.equal(pushWithGh(fixture), "allowed");
 });
 
 test("a passing Agent check run in this Mac's shared CI status cache counts without a GitHub call", () => {

@@ -365,6 +365,9 @@ exists. **`mini`** does ARM64 Windows engine cross-builds. Don't spin up Boat VM
   `scripts/agent/guard-launch` (origin/main's copy, so old worktrees get today's rules), and the common git dir's
   `pre-push` hook runs it for every plain `git push` too.
   On 2026-11-30 four PRs failed CI only on Clippy or a test that never compiled locally.
+  Rust under a `cfg` that leaves macOS out also needs a passing Linux run
+  (`scripts/agent/run --ci --runner ubuntu -- scripts/gpui-checks.sh --touched fmt clippy test`): #5687 and #5716 each
+  lost a CI round to Linux-only Clippy.
   It also refuses a push that changes a generator's inputs without the regenerated copy (`GENERATED_COPIES` in the
   guard, `docs/agent-brief.md`): a1cbb90c3 left the meadow copies stale on main and failed every later PR's shaders check.
   And it refuses a push that breaks the house conventions (`node apps/browser/src/conventions.test.mjs`, scoped to

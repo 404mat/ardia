@@ -1,5 +1,5 @@
 name: Agent check
-run-name: "agent-check ${{ inputs.sha }} ${{ inputs.nonce }}: ${{ inputs.command }}"
+run-name: "agent-check ${{ inputs.sha }} ${{ inputs.nonce }} ${{ inputs.runner }}: ${{ inputs.command }}"
 
 on:
   workflow_dispatch:
@@ -67,6 +67,9 @@ jobs:
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - run: echo /.agent-check-tools/ >> .git/info/exclude
+      - name: GPUI's Linux system packages
+        if: inputs.runner == 'ubuntu'
+        run: .agent-check-tools/scripts/ci/gpui-linux-dev-packages.sh "$RUNNER_TEMP/gpui-apt"
       - id: xcode
         if: inputs.runner != 'ubuntu'
         run: .agent-check-tools/scripts/ci/xcode-cache-build.sh
@@ -98,7 +101,11 @@ jobs:
           npm install --no-save --no-package-lock --prefix "$RUNNER_TEMP/ast-grep" @ast-grep/cli@0.51.3
           echo "$RUNNER_TEMP/ast-grep/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Run
-        run: bash -c "$AGENT_COMMAND"
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            exec dbus-run-session -- bash -c 'printf ardia-ci | gnome-keyring-daemon --unlock --components=secrets >/dev/null && exec bash -c "$AGENT_COMMAND"'
+          fi
+          bash -c "$AGENT_COMMAND"
       - name: Pack the artifact
         if: inputs.artifact != ''
         run: |

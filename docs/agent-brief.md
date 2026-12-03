@@ -198,6 +198,9 @@ git history.
   On a Mac it runs through `scripts/agent/run`: a free cargo slot (`scripts/agent/locked cargo --who`), else the Agent
   check workflow on CI, whose passing run (recorded in `gpui-checks-ci`, verified against GitHub) the guard accepts too;
   `GPUI_CHECKS_CI=1` sends it to CI on purpose, for a test that fails only because of this Mac (FSEvents under load).
+  A push whose own Rust changes sit under a `cfg` that leaves macOS out (`not(target_os = "macos")`, `target_os =
+  "linux"`, `windows`, or a module declared under one) also needs a passing Linux run: `scripts/agent/run --ci --runner ubuntu -- scripts/gpui-checks.sh --touched fmt clippy test`, or
+  the same checks recorded on a Linux host. The run's title names its runner, so the guard reads it with no extra call.
   Only the owner can skip it, by starting the session with `ARDIA_SKIP_PUSH_CHECKS=1`; each skip is logged in
   `ardia-skipped-push-checks.log` in the git common dir. `.claude/settings.json` runs the guards through
   `scripts/agent/guard-launch <guard>`, which execs origin/main's copy (cached by blob in `<git common dir>/ardia-guard/`)
