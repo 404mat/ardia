@@ -1145,6 +1145,7 @@ uint64_t gNextConfirm = 0;
 + (BOOL)openTab:(ArdiaCoreTab *)tab home:(ArdiaCoreWindow *)home opener:(ArdiaCoreTab *)opener;
 + (void)tabChanged:(ArdiaCoreTab *)tab;
 + (NSUInteger)openCount;
++ (BOOL)askExternalApp:(NSDictionary<NSString *, id> *)request forTab:(ArdiaCoreTab *)tab;
 @end
 
 namespace {
@@ -1643,7 +1644,9 @@ static void EmitTitle(ArdiaCoreTab *tab, NSString *event) {
 }
 
 - (void)tab:(ArdiaCoreTab *)tab externalAppRequest:(NSDictionary<NSString *, id> *)request {
-  Emit(@{@"event" : @"externalApp", @"tab" : @(TabIdent(tab)), @"request" : request ?: @{}});
+  NSMutableDictionary *sent = [request ?: @{} mutableCopy];
+  if ([ABPopupWindow askExternalApp:request forTab:tab]) sent[@"askedInPopupWindow"] = @YES;
+  Emit(@{@"event" : @"externalApp", @"tab" : @(TabIdent(tab)), @"request" : sent});
 }
 
 - (void)tab:(ArdiaCoreTab *)tab requestsActivation:(NSString *)reason {
@@ -1897,6 +1900,32 @@ NSMutableSet<ABPopupWindow *> *PopupWindows() {
   return PopupWindows().count;
 }
 
++ (BOOL)askExternalApp:(NSDictionary<NSString *, id> *)request forTab:(ArdiaCoreTab *)tab {
+  NSString *requestId = OptStr(request, @"id");
+  if (!requestId.length || !OptStr(request, @"app").length) return NO;
+  for (ABPopupWindow *popup in PopupWindows()) {
+    NSWindow *window = popup->_coreWindow.window;
+    if (popup->_tab != tab || !window) continue;
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = OptStr(request, @"title") ?: @"";
+    alert.informativeText = OptStr(request, @"message") ?: @"";
+    [alert addButtonWithTitle:@"Open"];
+    [alert addButtonWithTitle:@"Cancel"].keyEquivalent = @"\e";
+    if (NSString *remember = OptStr(request, @"remember")) {
+      alert.showsSuppressionButton = YES;
+      alert.suppressionButton.title = remember;
+    }
+    [alert beginSheetModalForWindow:window
+                  completionHandler:^(NSModalResponse response) {
+                    const BOOL open = response == NSAlertFirstButtonReturn;
+                    const BOOL remember = open && alert.showsSuppressionButton && alert.suppressionButton.state == NSControlStateValueOn;
+                    [EngineClass() resolveExternalApp:requestId open:open remember:remember];
+                  }];
+    return YES;
+  }
+  return NO;
+}
+
 - (instancetype)initWithTab:(ArdiaCoreTab *)tab home:(ArdiaCoreWindow *)home opener:(ArdiaCoreTab *)opener {
   if (!(self = [super init])) return nil;
   Class windowClass = WindowClass();
@@ -2005,6 +2034,8 @@ NSMutableSet<ABPopupWindow *> *PopupWindows() {
 }
 
 - (void)windowWillClose {
+  NSWindow *closing = _coreWindow.window;
+  if (NSWindow *sheet = closing.attachedSheet) [closing endSheet:sheet returnCode:NSAlertSecondButtonReturn];
   if (_closeObserver) [NSNotificationCenter.defaultCenter removeObserver:_closeObserver];
   _closeObserver = nil;
   __weak NSWindow *parent = _home.window;

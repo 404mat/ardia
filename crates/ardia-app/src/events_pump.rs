@@ -773,6 +773,18 @@ impl AppCoordinator {
                     log::warn!("couldn't turn down {id}: {problem}");
                 }
             }
+            EngineEvent::ExternalAppRequest { ref request, .. }
+                if request.get("askedInPopupWindow") == Some(&serde_json::Value::Bool(true)) =>
+            {
+                ardia_telemetry::counts::count("external_app_prompts_in_popup_windows");
+                if let Some(id) = request.get("id").and_then(serde_json::Value::as_str)
+                    && let Some(engine) = self.engine()
+                {
+                    engine
+                        .events()
+                        .settle_prompt(&PromptKey::ExternalApp(id.to_owned()));
+                }
+            }
             EngineEvent::ExternalAppRequest { tab, ref request } => {
                 ardia_telemetry::counts::count("external_app_prompts");
                 match self.state_tab(tab) {
