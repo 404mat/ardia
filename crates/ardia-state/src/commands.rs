@@ -23,6 +23,7 @@ string_enum!(Command {
     HideElement = "hideElement",
     ShowHiddenElements = "showHiddenElements",
     Capture = "capture",
+    CaptureVisiblePage = "captureVisiblePage",
     CaptureFullPage = "captureFullPage",
     SetAppearance = "setAppearance",
     Reload = "reload",
@@ -460,6 +461,10 @@ pub const COMMANDS: &[CommandSpec] = &[
         .bar("Capture Part of Page")
         .symbol("camera.viewfinder")
         .keys(&["⇧⌘2", "⌘@"])
+        .page(),
+    spec(Command::CaptureVisiblePage, "Capture Visible Page")
+        .symbol("camera.viewfinder")
+        .keys(&["⇧⌘1", "⌘!"])
         .page(),
     spec(Command::CaptureFullPage, "Capture Full Page")
         .symbol("camera.viewfinder")

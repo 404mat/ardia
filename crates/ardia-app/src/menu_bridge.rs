@@ -804,6 +804,10 @@ impl AppCoordinator {
                 self.toggle_reader_in(&need_tab()?);
                 ran
             }
+            "captureVisiblePage" => {
+                self.capture_visible_page_in(&need_tab()?)?;
+                ran
+            }
             "captureFullPage" => {
                 self.capture_full_page_in(&need_tab()?);
                 ran
