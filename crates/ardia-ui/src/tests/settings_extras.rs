@@ -111,6 +111,45 @@ fn settings_lists_and_can_clear_both_tab_switcher_shortcuts(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn settings_records_side_buttons_for_the_profile_commands(cx: &mut TestAppContext) {
+    use gpui::{MouseButton, NavigationDirection};
+
+    let host = MockUiHost::fresh();
+    let handle = settings(cx, host.clone());
+    send(cx, handle, "keyboardShortcuts");
+    for (id, direction, number) in [
+        ("previousProfile", NavigationDirection::Back, 3),
+        ("nextProfile", NavigationDirection::Forward, 4),
+    ] {
+        handle
+            .update(cx, |view, window, cx| {
+                assert!(
+                    crate::settings::panes::shortcut_entries(view)
+                        .iter()
+                        .any(|row| row.id == id)
+                );
+                view.handle(
+                    Msg::Recording(Some(SharedString::new_static(id))),
+                    window,
+                    cx,
+                );
+            })
+            .expect("settings open");
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.run_until_parked();
+        let at = gpui::point(gpui::px(200.), gpui::px(100.));
+        let button = MouseButton::Navigate(direction);
+        visual.simulate_mouse_down(at, button, Modifiers::none());
+        visual.simulate_mouse_up(at, button, Modifiers::none());
+        visual.run_until_parked();
+
+        let state = host.store().snapshot();
+        let shortcuts = crate::keybindings::MouseShortcutTable::of(&state);
+        assert_eq!(shortcuts.command(number, 0), Some(id));
+    }
+}
+
+#[gpui::test]
 fn tab_switcher_mouse_bindings_resolve_to_directional_commands(cx: &mut TestAppContext) {
     use ardia_state::ctrl_tab_keys::{SWITCHER_BACKWARD, SWITCHER_FORWARD};
     use ardia_state::{Action, settings::SettingsPatch};

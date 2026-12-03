@@ -70,6 +70,8 @@ extern int g_ardia_drags_ended[kArdiaDragEndKinds];
 
 extern bool g_ardia_auto_picture_in_picture_off;
 
+extern bool g_ardia_pip_close_pauses_video;
+
 extern bool g_ardia_widevine_without_cdm;
 
 extern bool (*g_ardia_safe_storage_key_may_be_created)();
@@ -161,10 +163,6 @@ extern std::unique_ptr<ArdiaDevToolsTokenClient> (*g_ardia_devtools_token_client
 extern bool (*g_ardia_devtools_may_attach)(
     content::DevToolsAgentHostClient* root_client,
     content::DevToolsAgentHost* host);
-
-extern bool (*g_ardia_devtools_may_input)(
-    content::DevToolsAgentHostClient* root_client,
-    content::RenderFrameHost* frame);
 
 extern void (*g_ardia_devtools_session_attached)(
     content::DevToolsAgentHostClient* root_client,

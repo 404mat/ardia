@@ -1245,7 +1245,6 @@ impl AppCoordinator {
             .sleep_if_hidden(engine_tab, 0.0)
             .unwrap_or_else(|_| vec![-1]);
         if kept_by.is_empty() {
-            self.bridge.lock().lifecycle.note_slept_by_hand(id);
             return SleepOutcome::Asleep;
         }
         if !crate::tab_lifecycle::only_automatic_protections(&kept_by) {
@@ -1265,10 +1264,7 @@ impl AppCoordinator {
             return SleepOutcome::Dropped;
         }
         match engine.discard(engine_tab) {
-            Ok(true) => {
-                self.bridge.lock().lifecycle.note_slept_by_hand(id);
-                SleepOutcome::Asleep
-            }
+            Ok(true) => SleepOutcome::Asleep,
             _ => SleepOutcome::Kept,
         }
     }

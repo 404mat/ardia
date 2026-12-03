@@ -210,12 +210,16 @@ fn http_cookie(cookie: &PageCookie, now_seconds: f64) -> Option<Retained<NSHTTPC
     unsafe { NSHTTPCookie::cookieWithProperties(&dictionary) }
 }
 
-fn all_cookies(cookie_store: &WKHTTPCookieStore) -> oneshot::Receiver<Vec<Retained<NSHTTPCookie>>> {
+fn all_cookies(
+    cookie_store: &WKHTTPCookieStore,
+    completed: impl FnOnce() + 'static,
+) -> oneshot::Receiver<Vec<Retained<NSHTTPCookie>>> {
     let (answer, reply) = oneshot::channel();
-    let answer = RefCell::new(Some(answer));
+    let answer = RefCell::new(Some((answer, completed)));
     let block = RcBlock::new(move |cookies: NonNull<NSArray<NSHTTPCookie>>| {
         let list = unsafe { cookies.as_ref() }.to_vec();
-        if let Some(answer) = answer.borrow_mut().take() {
+        if let Some((answer, completed)) = answer.borrow_mut().take() {
+            completed();
             let _ = answer.send(list);
         }
     });
@@ -247,7 +251,18 @@ pub fn read(
     domains: &[String],
     origins: &[String],
 ) -> LocalBoxFuture<'static, Option<WebKitRead>> {
-    let Some(store) = store(profile) else {
+    read_with_cookie_completion(profile, domains, origins, || {}, Rc::new(|| true), || true)
+}
+
+pub(super) fn read_with_cookie_completion(
+    profile: &str,
+    domains: &[String],
+    origins: &[String],
+    completed: impl FnOnce() + 'static,
+    still: super::StillWanted,
+    foreground: impl Fn() -> bool + 'static,
+) -> LocalBoxFuture<'static, Option<WebKitRead>> {
+    let Some(store) = still().then(|| store(profile)).flatten() else {
         return futures::future::ready(None).boxed_local();
     };
     let wanted: Vec<String> = domains
@@ -258,33 +273,45 @@ pub fn read(
     let profile = profile.to_owned();
     let origins = origins.to_vec();
     async move {
+        if !still() {
+            return None;
+        }
         let cookie_store = unsafe { store.httpCookieStore() };
-        let all = all_cookies(&cookie_store).await.ok()?;
+        let all = all_cookies(&cookie_store, completed).await.ok()?;
+        if !still() {
+            return None;
+        }
         let cookies: Vec<PageCookie> = all
             .iter()
             .filter(|c| super::covered_by(&c.domain().to_string(), &wanted) && !partitioned(c))
             .take(MAX_WEBKIT_COOKIES)
             .map(|c| engine_entry(c))
             .collect();
-        let mut storage = BTreeMap::new();
         let mut seen = std::collections::HashSet::new();
-        for origin in origins {
-            let Some(root) = root_url(&origin) else {
-                continue;
-            };
-            if !seen.insert(root.clone()) {
-                continue;
-            }
-            let value = run_job(&profile, &store, root, read_script(), None, None).await;
-            let items: Option<StorageItems> = value
-                .ok()
-                .flatten()
-                .as_deref()
-                .and_then(|text| serde_json::from_str::<Option<Vec<(String, String)>>>(text).ok())
-                .flatten();
-            storage.insert(origin, items);
-        }
-        Some(WebKitRead { cookies, storage })
+        let origins = origins.into_iter().filter_map(|origin| {
+            let root = root_url(&origin)?;
+            seen.insert(root.clone()).then_some((origin, root))
+        });
+        super::finish_webkit_read(cookies, origins, &still, |root| {
+            run_job(
+                reader_key(&profile, foreground()),
+                &store,
+                root,
+                read_script(),
+                None,
+                Some(still.clone()),
+                None,
+            )
+            .map(|value| {
+                value
+                    .ok()
+                    .flatten()
+                    .as_deref()
+                    .and_then(|text| serde_json::from_str::<Option<StorageItems>>(text).ok())
+                    .flatten()
+            })
+        })
+        .await
     }
     .boxed_local()
 }
@@ -332,7 +359,7 @@ pub fn snapshot_site_clear(
         let cookie_store = unsafe { store.httpCookieStore() };
         let mut candidates = Vec::new();
         let mut ok = true;
-        let cookies = match all_cookies(&cookie_store).await {
+        let cookies = match all_cookies(&cookie_store, || {}).await {
             Ok(all) => {
                 for cookie in &all {
                     if let Some(host) =
@@ -477,6 +504,18 @@ pub fn write(
     storage: BTreeMap<String, StorageChange>,
     still: Option<super::StillWanted>,
 ) -> LocalBoxFuture<'static, Option<WebKitWritten>> {
+    write_tracked(profile, epoch, set, remove, storage, still, None)
+}
+
+pub(super) fn write_tracked(
+    profile: &str,
+    epoch: u64,
+    set: Vec<PageCookie>,
+    remove: Vec<PageCookie>,
+    storage: BTreeMap<String, StorageChange>,
+    still: Option<super::StillWanted>,
+    submitted: Option<super::MutationSubmitted>,
+) -> LocalBoxFuture<'static, Option<WebKitWritten>> {
     let Some(store) = store(profile) else {
         return futures::future::ready(None).boxed_local();
     };
@@ -492,7 +531,7 @@ pub fn write(
             .unwrap_or(0.0);
         let made: Vec<Retained<NSHTTPCookie>> =
             set.iter().filter_map(|c| http_cookie(c, now)).collect();
-        let all = all_cookies(&cookie_store).await.ok()?;
+        let all = all_cookies(&cookie_store, || {}).await.ok()?;
         if !super::write_allowed(&profile, epoch) || still.as_ref().is_some_and(|still| !still()) {
             return None;
         }
@@ -516,6 +555,11 @@ pub fn write(
                 let _ = finished.send(());
             }
         });
+        if (!doomed.is_empty() || !made.is_empty())
+            && let Some(submitted) = &submitted
+        {
+            submitted();
+        }
         for cookie in doomed {
             let tick = tick.clone();
             let block = RcBlock::new(move || tick());
@@ -527,35 +571,44 @@ pub fn write(
             unsafe { cookie_store.setCookie_completionHandler(cookie, Some(&block)) };
         }
         let _ = wait.await;
-        let mut stored = 0u64;
-        for (origin, change) in storage {
-            let Some(root) = root_url(&origin) else {
-                continue;
-            };
-            if change.set.is_empty() && change.remove.is_empty() {
-                continue;
-            }
-            let value = run_job(
-                &profile,
-                &store,
-                root,
-                write_script(&change),
-                Some(epoch),
-                still.clone(),
-            )
-            .await;
-            stored += value
-                .ok()
-                .flatten()
-                .as_deref()
-                .and_then(|text| serde_json::from_str::<u64>(text).ok())
-                .unwrap_or(0);
-        }
-        Some(WebKitWritten {
+        let result = WebKitWritten {
             cookies: made.len() as u64,
             removed,
-            storage: stored,
-        })
+            ..WebKitWritten::default()
+        };
+        let written = super::write_webkit_storage(
+            result,
+            storage,
+            || super::write_allowed(&profile, epoch) && still.as_ref().is_none_or(|still| still()),
+            |origin, change| {
+                let reply = root_url(origin).map(|root| {
+                    run_job(
+                        ReaderKey {
+                            profile: profile.clone(),
+                            lane: ReaderLane::Write,
+                        },
+                        &store,
+                        root,
+                        write_script(change),
+                        Some(epoch),
+                        still.clone(),
+                        submitted.clone(),
+                    )
+                });
+                async move {
+                    let Some(reply) = reply else { return 0 };
+                    reply
+                        .await
+                        .ok()
+                        .flatten()
+                        .as_deref()
+                        .and_then(|text| serde_json::from_str::<u64>(text).ok())
+                        .unwrap_or(0)
+                }
+            },
+        )
+        .await;
+        Some(written)
     }
     .boxed_local()
 }
@@ -565,33 +618,84 @@ struct Job {
     script: String,
     writes_under: Option<u64>,
     still: Option<super::StillWanted>,
+    submitted: Option<super::MutationSubmitted>,
     done: oneshot::Sender<Option<String>>,
 }
 
 impl Job {
     fn may_write(&self, profile: &str) -> bool {
-        self.writes_under
-            .is_none_or(|epoch| super::write_allowed(profile, epoch))
+        !self.done.is_canceled()
+            && self
+                .writes_under
+                .is_none_or(|epoch| super::write_allowed(profile, epoch))
             && self.still.as_ref().is_none_or(|still| still())
+    }
+}
+
+#[derive(Default)]
+struct ReaderQueue {
+    queue: VecDeque<Job>,
+    running: Option<Job>,
+}
+
+impl ReaderQueue {
+    fn start(&mut self, profile: &str) -> Option<&Job> {
+        if self.running.is_some() {
+            return None;
+        }
+        self.running = next_allowed(profile, &mut self.queue);
+        self.running.as_ref()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum ReaderLane {
+    Foreground,
+    Background,
+    Write,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ReaderKey {
+    profile: String,
+    lane: ReaderLane,
+}
+
+fn reader_key(profile: &str, foreground: bool) -> ReaderKey {
+    ReaderKey {
+        profile: profile.to_owned(),
+        lane: if foreground {
+            ReaderLane::Foreground
+        } else {
+            ReaderLane::Background
+        },
     }
 }
 
 struct Reader {
     view: Retained<WKWebView>,
     delegate: Retained<ReaderDelegate>,
-    queue: VecDeque<Job>,
-    running: Option<Job>,
+    jobs: ReaderQueue,
     loaded: Option<String>,
     generation: u64,
     idle: u64,
 }
 
 thread_local! {
-    static READERS: RefCell<HashMap<String, Reader>> = RefCell::new(HashMap::new());
+    static READERS: RefCell<HashMap<ReaderKey, Reader>> = RefCell::new(HashMap::new());
+    static READER_GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn next_reader_generation() -> u64 {
+    READER_GENERATION.with(|next| {
+        let generation = next.get() + 1;
+        next.set(generation);
+        generation
+    })
 }
 
 pub struct ReaderIvars {
-    profile: String,
+    key: ReaderKey,
 }
 
 define_class!(
@@ -610,38 +714,56 @@ define_class!(
                 .and_then(|u| u.absoluteString())
                 .map(|s| s.to_string())
                 .unwrap_or_default();
-            loaded(&self.ivars().profile, &url);
+            let key = &self.ivars().key;
+            if is_current_view(key, web) {
+                loaded(key, &url);
+            }
         }
 
         #[unsafe(method(webView:didFailNavigation:withError:))]
         unsafe fn failed(
             &self,
-            _web: &WKWebView,
+            web: &WKWebView,
             _navigation: Option<&WKNavigation>,
             _error: &NSError,
         ) {
-            fail_running(&self.ivars().profile);
+            let key = &self.ivars().key;
+            if is_current_view(key, web) {
+                fail_running(key);
+            }
         }
 
         #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
         unsafe fn failed_early(
             &self,
-            _web: &WKWebView,
+            web: &WKWebView,
             _navigation: Option<&WKNavigation>,
             _error: &NSError,
         ) {
-            fail_running(&self.ivars().profile);
+            let key = &self.ivars().key;
+            if is_current_view(key, web) {
+                fail_running(key);
+            }
         }
     }
 );
 
-fn reader_for(profile: &str, store: &WKWebsiteDataStore) {
+fn is_current_view(key: &ReaderKey, view: &WKWebView) -> bool {
+    READERS.with(|readers| {
+        readers
+            .borrow()
+            .get(key)
+            .is_some_and(|reader| std::ptr::eq(&*reader.view, view))
+    })
+}
+
+fn reader_for(key: &ReaderKey, store: &WKWebsiteDataStore) {
     let mtm = match MainThreadMarker::new() {
         Some(mtm) => mtm,
         None => return,
     };
     let same = READERS.with(|readers| {
-        readers.borrow().get(profile).is_some_and(|reader| {
+        readers.borrow().get(key).is_some_and(|reader| {
             let current = unsafe { reader.view.configuration().websiteDataStore() };
             std::ptr::eq(&*current, store)
         })
@@ -649,10 +771,8 @@ fn reader_for(profile: &str, store: &WKWebsiteDataStore) {
     if same {
         return;
     }
-    close(profile);
-    let delegate = ReaderDelegate::alloc(mtm).set_ivars(ReaderIvars {
-        profile: profile.to_owned(),
-    });
+    close_reader(key);
+    let delegate = ReaderDelegate::alloc(mtm).set_ivars(ReaderIvars { key: key.clone() });
     let delegate: Retained<ReaderDelegate> = unsafe { msg_send![super(delegate), init] };
     let view = unsafe {
         let configuration = WKWebViewConfiguration::new(mtm);
@@ -666,14 +786,13 @@ fn reader_for(profile: &str, store: &WKWebsiteDataStore) {
     unsafe { view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate))) };
     READERS.with(|readers| {
         readers.borrow_mut().insert(
-            profile.to_owned(),
+            key.clone(),
             Reader {
                 view,
                 delegate,
-                queue: VecDeque::new(),
-                running: None,
+                jobs: ReaderQueue::default(),
                 loaded: None,
-                generation: 0,
+                generation: next_reader_generation(),
                 idle: 0,
             },
         );
@@ -704,17 +823,31 @@ pub fn every_cookie(
 }
 
 pub fn close(profile: &str) {
-    let removed = READERS.with(|readers| readers.borrow_mut().remove(profile));
+    let keys: Vec<_> = READERS.with(|readers| {
+        readers
+            .borrow()
+            .keys()
+            .filter(|key| key.profile == profile)
+            .cloned()
+            .collect()
+    });
+    for key in keys {
+        close_reader(&key);
+    }
+}
+
+fn close_reader(key: &ReaderKey) {
+    let removed = READERS.with(|readers| readers.borrow_mut().remove(key));
     if let Some(mut reader) = removed {
         unsafe {
             reader.view.setNavigationDelegate(None);
             reader.view.stopLoading();
         }
         let _ = &reader.delegate;
-        if let Some(job) = reader.running.take() {
+        if let Some(job) = reader.jobs.running.take() {
             let _ = job.done.send(None);
         }
-        for job in reader.queue.drain(..) {
+        for job in reader.jobs.queue.drain(..) {
             let _ = job.done.send(None);
         }
     }
@@ -723,15 +856,14 @@ pub fn close(profile: &str) {
 pub fn cancel_queued_writes(profile: &str) -> usize {
     let cancelled: Vec<Job> = READERS.with(|readers| {
         let mut readers = readers.borrow_mut();
-        let Some(reader) = readers.get_mut(profile) else {
+        let key = ReaderKey {
+            profile: profile.to_owned(),
+            lane: ReaderLane::Write,
+        };
+        let Some(reader) = readers.get_mut(&key) else {
             return Vec::new();
         };
-        let (writes, reads): (VecDeque<Job>, VecDeque<Job>) = reader
-            .queue
-            .drain(..)
-            .partition(|job| job.writes_under.is_some());
-        reader.queue = reads;
-        writes.into_iter().collect()
+        reader.jobs.queue.drain(..).collect()
     });
     let count = cancelled.len();
     for job in cancelled {
@@ -741,32 +873,34 @@ pub fn cancel_queued_writes(profile: &str) -> usize {
 }
 
 fn run_job(
-    profile: &str,
+    key: ReaderKey,
     store: &WKWebsiteDataStore,
     origin: String,
     script: String,
     writes_under: Option<u64>,
     still: Option<super::StillWanted>,
+    submitted: Option<super::MutationSubmitted>,
 ) -> oneshot::Receiver<Option<String>> {
     let (done, reply) = oneshot::channel();
-    reader_for(profile, store);
+    reader_for(&key, store);
     let queued = READERS.with(|readers| {
         let mut readers = readers.borrow_mut();
-        let Some(reader) = readers.get_mut(profile) else {
+        let Some(reader) = readers.get_mut(&key) else {
             return Err(done);
         };
         reader.idle += 1;
-        reader.queue.push_back(Job {
+        reader.jobs.queue.push_back(Job {
             origin,
             script,
             writes_under,
             still,
+            submitted,
             done,
         });
         Ok(())
     });
     match queued {
-        Ok(()) => run_next(profile),
+        Ok(()) => run_next(&key),
         Err(done) => {
             let _ = done.send(None);
         }
@@ -788,36 +922,39 @@ fn next_allowed(profile: &str, queue: &mut VecDeque<Job>) -> Option<Job> {
     None
 }
 
-fn run_next(profile: &str) {
+fn run_next(key: &ReaderKey) {
     let start = READERS.with(|readers| {
         let mut readers = readers.borrow_mut();
-        let reader = readers.get_mut(profile)?;
-        if reader.running.is_some() {
+        let reader = readers.get_mut(key)?;
+        if reader.jobs.running.is_some() {
             return None;
         }
-        let Some(job) = next_allowed(profile, &mut reader.queue) else {
+        let Some(job) = reader.jobs.start(&key.profile) else {
             let idle = reader.idle;
-            let profile = profile.to_owned();
+            let generation = reader.generation;
+            let key = key.clone();
             later(IDLE_CLOSE, move || {
                 let quiet = READERS.with(|readers| {
-                    readers.borrow().get(&profile).is_some_and(|r| {
-                        r.idle == idle && r.running.is_none() && r.queue.is_empty()
+                    readers.borrow().get(&key).is_some_and(|r| {
+                        r.generation == generation
+                            && r.idle == idle
+                            && r.jobs.running.is_none()
+                            && r.jobs.queue.is_empty()
                     })
                 });
                 if quiet {
-                    close(&profile);
+                    close_reader(&key);
                 }
             });
             return None;
         };
-        reader.generation += 1;
+        reader.generation = next_reader_generation();
         let generation = reader.generation;
         let ready = reader.loaded.as_deref() == Some(job.origin.as_str())
             && unsafe { reader.view.URL() }
                 .and_then(|u| u.absoluteString())
                 .is_some_and(|u| u.to_string() == job.origin);
         let origin = job.origin.clone();
-        reader.running = Some(job);
         if !ready {
             reader.loaded = None;
         }
@@ -826,24 +963,24 @@ fn run_next(profile: &str) {
     let Some((generation, ready, origin, view)) = start else {
         return;
     };
-    let watched = profile.to_owned();
+    let watched = key.clone();
     later(JOB_DEADLINE, move || {
         let stuck = READERS.with(|readers| {
             readers
                 .borrow()
                 .get(&watched)
-                .is_some_and(|r| r.generation == generation && r.running.is_some())
+                .is_some_and(|r| r.generation == generation && r.jobs.running.is_some())
         });
         if stuck {
-            close(&watched);
+            close_reader(&watched);
         }
     });
     if ready {
-        evaluate(profile, generation);
+        evaluate(key, generation);
         return;
     }
     let Some(url) = NSURL::URLWithString(&NSString::from_str(&origin)) else {
-        fail_running(profile);
+        fail_running(key);
         return;
     };
     let request = NSURLRequest::requestWithURL(&url);
@@ -852,44 +989,45 @@ fn run_next(profile: &str) {
     }
 }
 
-fn loaded(profile: &str, url: &str) {
+fn loaded(key: &ReaderKey, url: &str) {
     let generation = READERS.with(|readers| {
         let mut readers = readers.borrow_mut();
-        let reader = readers.get_mut(profile)?;
-        let job = reader.running.as_ref()?;
+        let reader = readers.get_mut(key)?;
+        let job = reader.jobs.running.as_ref()?;
         (job.origin == url).then(|| {
             reader.loaded = Some(url.to_owned());
             reader.generation
         })
     });
     if let Some(generation) = generation {
-        evaluate(profile, generation);
+        evaluate(key, generation);
     }
 }
 
-fn evaluate(profile: &str, generation: u64) {
+fn evaluate(key: &ReaderKey, generation: u64) {
     let found = READERS.with(|readers| {
         let readers = readers.borrow();
-        let reader = readers.get(profile)?;
-        let job = reader.running.as_ref()?;
+        let reader = readers.get(key)?;
+        let job = reader.jobs.running.as_ref()?;
         Some((
             reader.view.clone(),
             job.script.clone(),
-            job.may_write(profile),
+            job.may_write(&key.profile),
+            job.submitted.clone(),
         ))
     });
-    let Some((view, script, may_write)) = found else {
+    let Some((view, script, may_write, submitted)) = found else {
         return;
     };
     if !may_write {
-        fail_running(profile);
+        fail_running(key);
         return;
     }
     let mtm = match MainThreadMarker::new() {
         Some(mtm) => mtm,
         None => return,
     };
-    let owner = profile.to_owned();
+    let owner = key.clone();
     let block = RcBlock::new(move |value: *mut AnyObject, _error: *mut NSError| {
         let text = unsafe { value.as_ref() }
             .and_then(|v| v.downcast_ref::<NSString>())
@@ -898,7 +1036,7 @@ fn evaluate(profile: &str, generation: u64) {
             let mut readers = readers.borrow_mut();
             let reader = readers.get_mut(&owner)?;
             (reader.generation == generation)
-                .then(|| reader.running.take())
+                .then(|| reader.jobs.running.take())
                 .flatten()
         });
         if let Some(job) = job {
@@ -906,6 +1044,9 @@ fn evaluate(profile: &str, generation: u64) {
             run_next(&owner);
         }
     });
+    if let Some(submitted) = submitted {
+        submitted();
+    }
     unsafe {
         view.callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
             &NSString::from_str(&script),
@@ -917,16 +1058,16 @@ fn evaluate(profile: &str, generation: u64) {
     }
 }
 
-fn fail_running(profile: &str) {
+fn fail_running(key: &ReaderKey) {
     let job = READERS.with(|readers| {
         let mut readers = readers.borrow_mut();
-        let reader = readers.get_mut(profile)?;
+        let reader = readers.get_mut(key)?;
         reader.loaded = None;
-        reader.running.take()
+        reader.jobs.running.take()
     });
     if let Some(job) = job {
         let _ = job.done.send(None);
-        run_next(profile);
+        run_next(key);
     }
 }
 
@@ -943,6 +1084,39 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn foreground_storage_read_starts_while_a_background_reader_is_busy() {
+        let profile = "native-reader-priority-test";
+        let mut readers: HashMap<_, ReaderQueue> = HashMap::new();
+        let background = readers.entry(reader_key(profile, false)).or_default();
+        let (background_done, _background_reply) = oneshot::channel();
+        background.queue.push_back(Job {
+            origin: "https://a.example.test/".into(),
+            script: read_script(),
+            writes_under: None,
+            still: None,
+            submitted: None,
+            done: background_done,
+        });
+        assert!(background.start(profile).is_some());
+
+        let foreground = readers.entry(reader_key(profile, true)).or_default();
+        let (foreground_done, _foreground_reply) = oneshot::channel();
+        foreground.queue.push_back(Job {
+            origin: "https://b.example.test/".into(),
+            script: read_script(),
+            writes_under: None,
+            still: None,
+            submitted: None,
+            done: foreground_done,
+        });
+        assert_eq!(
+            foreground.start(profile).map(|job| job.origin.as_str()),
+            Some("https://b.example.test/"),
+            "a foreground storage read must start before the background reader completes"
+        );
+    }
 
     #[test]
     fn storage_scripts_embed_their_arguments_as_json() {

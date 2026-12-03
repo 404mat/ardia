@@ -1,12 +1,18 @@
+use std::time::Duration;
+
+use ardia_state::model::TabLayout;
 use ardia_state::settings::SettingsPatch;
+use ardia_state::windows::WindowKind;
 use ardia_state::{Action, ProfileId};
 use gpui::{
-    InputEvent, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, NavigationDirection,
-    TestAppContext, VisualTestContext, point,
+    InputEvent, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, NavigationDirection, Pixels,
+    Point, TestAppContext, VisualTestContext,
 };
 
 use super::page_chrome_counts::{sharing_on, taken};
 use super::support::Browser;
+use crate::UiHost;
+use crate::mock::MockUiHost;
 use crate::sidebar::mouse_buttons::STEP_COUNT;
 
 const BACK: MouseButton = MouseButton::Navigate(NavigationDirection::Back);
@@ -21,26 +27,18 @@ fn profile_of(browser: &Browser) -> ProfileId {
         .clone()
 }
 
-fn three_profiles(cx: &mut TestAppContext) -> (Browser, Vec<ProfileId>) {
-    let browser = Browser::open(cx);
-    let first = profile_of(&browser);
+fn add_profiles(host: &MockUiHost) {
     for name in ["Work", "Play"] {
-        browser.act(
-            cx,
-            Action::CreateProfile {
-                name: name.into(),
-                color: Some(ardia_theme::ProfileColor::Green),
-                icon: None,
-            },
-        );
+        host.dispatch(Action::CreateProfile {
+            name: name.into(),
+            color: Some(ardia_theme::ProfileColor::Green),
+            icon: None,
+        });
     }
-    browser.act(
-        cx,
-        Action::SwitchProfile {
-            window: browser.window.clone(),
-            profile: first,
-        },
-    );
+}
+
+fn three_profiles(cx: &mut TestAppContext) -> (Browser, Vec<ProfileId>) {
+    let browser = Browser::open_with(cx, add_profiles);
     browser.redraw(cx);
     let order = browser.state().profile_order.clone();
     assert_eq!(order.len(), 3);
@@ -52,21 +50,20 @@ fn press_over(
     browser: &Browser,
     cx: &mut TestAppContext,
     button: MouseButton,
-    x_past_sidebar: f32,
+    at: Point<Pixels>,
+    modifiers: Modifiers,
 ) {
-    let sidebar = browser.bounds(cx, "sidebar").expect("the sidebar");
-    let center = sidebar.center();
-    let at = point(center.x + gpui::px(x_past_sidebar), center.y);
     let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
-    visual.simulate_mouse_move(at, None, Modifiers::none());
-    visual.simulate_mouse_down(at, button, Modifiers::none());
-    visual.simulate_mouse_up(at, button, Modifiers::none());
+    visual.simulate_mouse_move(at, None, modifiers);
+    visual.simulate_mouse_down(at, button, modifiers);
+    visual.simulate_mouse_up(at, button, modifiers);
     visual.run_until_parked();
     browser.redraw(cx);
 }
 
 fn press(browser: &Browser, cx: &mut TestAppContext, button: MouseButton) {
-    press_over(browser, cx, button, 0.0);
+    let at = browser.bounds(cx, "sidebar").expect("the sidebar").center();
+    press_over(browser, cx, button, at, Modifiers::none());
 }
 
 #[gpui::test]
@@ -131,16 +128,24 @@ fn presses_away_from_the_sidebar_or_with_the_setting_off_leave_the_profile_alone
     cx: &mut TestAppContext,
 ) {
     let (browser, order) = three_profiles(cx);
-    let sidebar = browser.bounds(cx, "sidebar").expect("the sidebar");
-    press_over(&browser, cx, FORWARD, f32::from(sidebar.size.width) + 120.0);
-    assert_eq!(
-        profile_of(&browser),
-        order[0],
-        "over the page the buttons stay the page's"
+    browser.act(
+        cx,
+        Action::SwitchProfile {
+            window: browser.window.clone(),
+            profile: order[1].clone(),
+        },
     );
+    browser.redraw(cx);
+    browser.new_tab(cx, "https://example.com/other-space");
+    browser.redraw(cx);
+    let page = browser.bounds(cx, "page").expect("the page").center();
+    for button in [BACK, FORWARD] {
+        press_over(&browser, cx, button, page, Modifiers::none());
+        assert_eq!(profile_of(&browser), order[1], "over the page: {button:?}");
+    }
     for button in [MouseButton::Middle, MouseButton::Right] {
         press(&browser, cx, button);
-        assert_eq!(profile_of(&browser), order[0], "{button:?}");
+        assert_eq!(profile_of(&browser), order[1], "{button:?}");
     }
     browser.act(
         cx,
@@ -151,7 +156,7 @@ fn presses_away_from_the_sidebar_or_with_the_setting_off_leave_the_profile_alone
     );
     browser.redraw(cx);
     press(&browser, cx, FORWARD);
-    assert_eq!(profile_of(&browser), order[0], "the setting turns it off");
+    assert_eq!(profile_of(&browser), order[1], "the setting turns it off");
 }
 
 #[gpui::test]
@@ -195,26 +200,134 @@ fn a_button_bound_to_a_mouse_shortcut_is_left_to_the_shortcut(cx: &mut TestAppCo
     let (browser, order) = three_profiles(cx);
     browser.act(
         cx,
+        Action::SwitchProfile {
+            window: browser.window.clone(),
+            profile: order[1].clone(),
+        },
+    );
+    browser.act(
+        cx,
         Action::UpdateSettings {
             patch: SettingsPatch::new().set(
                 "mouseShortcuts",
-                serde_json::json!({ "newTab": ["mouse:5", "shift"] }),
+                serde_json::json!({ "newTab": ["mouse:5"], "closeTab": ["mouse:4"] }),
             ),
             from_sync: false,
         },
     );
     browser.redraw(cx);
+    for button in [BACK, FORWARD] {
+        press(&browser, cx, button);
+        assert_eq!(profile_of(&browser), order[1], "{button:?} is bound");
+    }
+}
+
+#[gpui::test]
+fn modified_side_buttons_do_not_page_the_sidebar(cx: &mut TestAppContext) {
+    let (browser, order) = three_profiles(cx);
     let at = browser.bounds(cx, "sidebar").expect("the sidebar").center();
-    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
-    visual.simulate_mouse_move(at, None, Modifiers::none());
-    visual.simulate_mouse_down(at, FORWARD, Modifiers::shift());
-    visual.run_until_parked();
-    assert_eq!(
-        profile_of(&browser),
-        order[0],
-        "⇧ forward is the shortcut's"
-    );
-    visual.simulate_mouse_up(at, FORWARD, Modifiers::shift());
+    for modifiers in [
+        Modifiers::shift(),
+        Modifiers {
+            control: true,
+            ..Modifiers::none()
+        },
+        Modifiers {
+            alt: true,
+            ..Modifiers::none()
+        },
+        Modifiers {
+            platform: true,
+            ..Modifiers::none()
+        },
+    ] {
+        press_over(&browser, cx, FORWARD, at, modifiers);
+        assert_eq!(profile_of(&browser), order[0], "{modifiers:?}");
+    }
     press(&browser, cx, FORWARD);
     assert_eq!(profile_of(&browser), order[1], "plain forward still pages");
+}
+
+#[gpui::test]
+fn side_buttons_page_a_hovered_floating_sidebar_without_closing_it(cx: &mut TestAppContext) {
+    let (browser, order) = three_profiles(cx);
+    let page = browser.bounds(cx, "page").expect("the page").center();
+    browser.keys(cx, "cmd-s");
+    browser
+        .handle
+        .update(cx, |view, _, _| view.dock.snap(0.0))
+        .expect("the browser window");
+    browser.redraw(cx);
+    assert!(browser.bounds(cx, "sidebar").is_none());
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_move(page, None, Modifiers::none());
+    visual.simulate_mouse_move(gpui::point(gpui::px(1.), page.y), None, Modifiers::none());
+    visual.run_until_parked();
+    let peeking = || {
+        browser
+            .state()
+            .window(browser.window.as_str())
+            .expect("the window")
+            .chrome
+            .sidebar_peeking
+    };
+    assert!(peeking(), "moving to the edge opened the sidebar");
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            view.peek.snap(1.0);
+            window.refresh();
+            cx.notify();
+        })
+        .expect("the browser window");
+    browser.redraw(cx);
+    let at = browser
+        .bounds(cx, "peek-sidebar")
+        .expect("the floating sidebar")
+        .center();
+    for (button, expected) in [(FORWARD, &order[1]), (BACK, &order[0])] {
+        press_over(&browser, cx, button, at, Modifiers::none());
+        cx.executor().advance_clock(Duration::from_millis(400));
+        cx.run_until_parked();
+        assert_eq!(&profile_of(&browser), expected);
+        assert!(peeking(), "{button:?} left the sidebar open");
+        assert!(browser.bounds(cx, "peek-sidebar").is_some());
+    }
+}
+
+#[gpui::test]
+fn a_private_window_and_a_single_profile_window_do_not_page(cx: &mut TestAppContext) {
+    let sharing = sharing_on("mouse-button-one-profile");
+    let single = Browser::open(cx);
+    assert_eq!(single.state().profile_order.len(), 1);
+    let private = Browser::open_kind(cx, WindowKind::Incognito, add_profiles);
+    assert!(private.state().profile_order.len() > 1);
+    let _ = taken(&sharing);
+    for browser in [&single, &private] {
+        let profile = profile_of(browser);
+        for button in [BACK, FORWARD] {
+            press(browser, cx, button);
+            assert_eq!(profile_of(browser), profile);
+        }
+    }
+    assert_eq!(taken(&sharing)(STEP_COUNT), 0);
+}
+
+#[gpui::test]
+fn the_horizontal_tab_strip_leaves_side_buttons_alone(cx: &mut TestAppContext) {
+    let (browser, order) = three_profiles(cx);
+    browser.act(
+        cx,
+        Action::SetTabLayout {
+            window: Some(browser.window.clone()),
+            layout: TabLayout::Top,
+        },
+    );
+    browser.redraw(cx);
+    let at = browser
+        .bounds(cx, "tab-strip")
+        .expect("the top tabs")
+        .center();
+    press_over(&browser, cx, FORWARD, at, Modifiers::none());
+    assert_eq!(profile_of(&browser), order[0]);
 }

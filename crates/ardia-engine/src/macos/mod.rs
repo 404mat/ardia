@@ -376,6 +376,18 @@ fn payload(completion: Completion) -> EngineResult<Value> {
     completion.into_json()
 }
 
+fn captured_frame(reply: &Value, frame: u64, bgra: Vec<u8>) -> Option<crate::CaptureFrame> {
+    let frame = crate::CaptureFrame {
+        frame,
+        width: field(reply, "width").ok()?,
+        height: field(reply, "height").ok()?,
+        points_width: field(reply, "pointsWidth").ok()?,
+        points_height: field(reply, "pointsHeight").ok()?,
+        bgra,
+    };
+    frame.is_whole().then_some(frame)
+}
+
 fn page_window_drag_eligible(reply: &Value) -> EngineResult<bool> {
     field(reply, "eligible")
 }
@@ -1463,6 +1475,91 @@ impl BrowserEngine for MacEngine {
             false,
         )
         .map(|_| ())
+    }
+
+    fn capture_frame(&self, tab: EngineTabId) -> Reply<Option<crate::CaptureFrame>> {
+        self.tab_async(tab, &json!({ "op": "captureFrame" }), |mut completion| {
+            let bgra = completion.bytes.take().unwrap_or_default();
+            let reply = payload(completion)?;
+            if !field::<bool>(&reply, "taken")? {
+                return Ok(None);
+            }
+            let kept: u64 = field(&reply, "frame")?;
+            let frame = captured_frame(&reply, kept, bgra);
+            if frame.is_none() && kept > 0 {
+                let _ = unsafe { ffi::ardia_bridge_capture_release(kept) };
+            }
+            frame
+                .map(Some)
+                .ok_or_else(|| EngineError::BadReply("the frame's pixels don't fill it".into()))
+        })
+    }
+
+    fn copy_capture(&self, frame: u64, area: crate::CaptureArea) -> Reply<crate::CapturedImage> {
+        submit_async(
+            |json, id| unsafe { ffi::ardia_bridge_capture_copy(frame, json, id) },
+            &area,
+            |mut completion| {
+                let png = completion.bytes.take().unwrap_or_default();
+                let reply = payload(completion)?;
+                Ok(crate::CapturedImage {
+                    width: field(&reply, "width")?,
+                    height: field(&reply, "height")?,
+                    png,
+                })
+            },
+            || EngineError::BadReply("the capture's frame is gone".into()),
+        )
+    }
+
+    fn copy_capture_image(
+        &self,
+        png: Vec<u8>,
+        points: (f64, f64),
+        job: u64,
+    ) -> Reply<crate::CapturedImage> {
+        let (id, reply) = REQUESTS.register_reply(|completion: Completion| {
+            let encoded = completion.bytes.clone().unwrap_or_default();
+            let reply = payload(completion)?;
+            Ok(crate::CapturedImage {
+                width: field(&reply, "width")?,
+                height: field(&reply, "height")?,
+                png: encoded,
+            })
+        });
+        let status = unsafe {
+            ffi::ardia_bridge_capture_copy_image(
+                png.as_ptr(),
+                png.len(),
+                points.0,
+                points.1,
+                job,
+                id,
+            )
+        };
+        if status != ffi::OK {
+            REQUESTS.withdraw(id);
+            return Reply::err(status_error(status, || {
+                EngineError::BadReply("the image couldn't be copied".into())
+            }));
+        }
+        reply
+    }
+
+    fn begin_capture_copy(&self, tab: EngineTabId, job: u64) -> bool {
+        unsafe { ffi::ardia_bridge_capture_begin_copy(tab.get(), job) == ffi::OK }
+    }
+
+    fn cancel_capture_copy(&self, job: u64) {
+        let _ = unsafe { ffi::ardia_bridge_capture_cancel_copy(job) };
+    }
+
+    fn capture_copy_is_live(&self, job: u64) -> bool {
+        unsafe { ffi::ardia_bridge_capture_copy_is_live(job) == ffi::OK }
+    }
+
+    fn release_capture(&self, frame: u64) {
+        let _ = unsafe { ffi::ardia_bridge_capture_release(frame) };
     }
 
     fn ask_before_leaving(&self, tab: EngineTabId) -> Reply<bool> {
