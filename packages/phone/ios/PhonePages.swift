@@ -119,6 +119,7 @@ final class PhonePages {
   }
 
   func setShownPage(_ pageID: String?) {
+    if pageID == nil, let shownPageID, PageView.host(of: shownPageID)?.passwordFill?.keepsShownPageDuringAuthentication == true { return }
     shownPageID = pageID
     engine.show(pageID.flatMap { tabIDs[$0] })
   }

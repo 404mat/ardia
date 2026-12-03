@@ -41,6 +41,7 @@ final class PagePasswordAttempt {
   private let sampledWindow: Int?
   private var cancelled = false
   private var dispatched = false
+  private var authenticating = false
   private var watcher: Task<Void, Never>?
   private var notifications: [NSObjectProtocol] = []
   private var picker: UINavigationController?
@@ -70,6 +71,7 @@ final class PagePasswordAttempt {
   }
 
   func run() async -> Bool {
+    defer { authenticating = false }
     watch()
     guard current() else { return false }
     let prepared = await PagePasswordFields.prepare(in: webView, origin: origin, nonce: nonce)
@@ -86,6 +88,7 @@ final class PagePasswordAttempt {
       return false
     }
     guard current() else { return false }
+    authenticating = true
     trace("authenticating")
     context.touchIDAuthenticationAllowableReuseDuration = 0
     do {
@@ -104,6 +107,7 @@ final class PagePasswordAttempt {
       return false
     }
     guard current(requiresActive: false), await foreground(), current() else { return false }
+    authenticating = false
     context.interactionNotAllowed = true
     let answer = PagePasswordDelivery()
     delivery = answer
@@ -200,6 +204,10 @@ final class PagePasswordAttempt {
     pickAnswer = nil
     picker = nil
     answer.resume(returning: current() ? pick : nil)
+  }
+
+  var keepsShownPageDuringAuthentication: Bool {
+    authenticating && scene?.activationState == .foregroundInactive && current(requiresActive: false)
   }
 
   func matches(_ page: WebTab) -> Bool {
