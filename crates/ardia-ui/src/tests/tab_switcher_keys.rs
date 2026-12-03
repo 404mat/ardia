@@ -488,6 +488,16 @@ fn a_click_on_the_page_before_the_panel_is_drawn_cancels_the_switch(cx: &mut Tes
         None,
     );
     browser.redraw(cx);
+    let attached = browser
+        .handle
+        .update(cx, |view, _, cx| {
+            view.natives.focus_handle(&before, cx).is_some()
+        })
+        .expect("the window is open");
+    assert!(
+        attached,
+        "the page's native view is attached, so the press lands on it"
+    );
     let page = browser.bounds(cx, "page").expect("the page");
     let key = browser.window.as_str().to_owned();
     cx.update_window(browser.handle.into(), |_, window, cx| {
