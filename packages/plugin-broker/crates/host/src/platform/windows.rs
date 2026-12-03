@@ -727,6 +727,8 @@ pub fn test_write_all(handle: RawHandle, mut bytes: &[u8]) {
 mod tests {
     use super::*;
 
+    static WAKE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn usable_size_handles_null() {
         assert_eq!(unsafe { usable_size(null_mut()) }, 0);
@@ -734,6 +736,9 @@ mod tests {
 
     #[test]
     fn wake_install_and_drop_unregisters_handler() {
+        let _guard = WAKE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let wake = Wake::install().unwrap();
         assert_ne!(
             *WAKE_LOCK
@@ -752,6 +757,9 @@ mod tests {
 
     #[test]
     fn wait_reports_writable_for_completed_overlapped_write_with_queued_input() {
+        let _guard = WAKE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let (left, right) = test_pair();
         let mut transport = Transport::new(left);
         transport.open().unwrap();

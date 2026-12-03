@@ -1087,17 +1087,15 @@ pub(super) fn launch(launch: &Launch) -> Result<Spawned, String> {
                 &mut info,
             )
         };
+        let error = (ok == 0).then(io::Error::last_os_error);
         drop(_inherit_guard);
         drop(client_pipe);
         drop(nul);
         drop(log);
-        ok
+        error
     };
-    if created == 0 {
-        return Err(format!(
-            "it couldn't start ({})",
-            io::Error::last_os_error()
-        ));
+    if let Some(error) = created {
+        return Err(format!("it couldn't start ({error})"));
     }
     let process = OwnedHandle(info.hProcess);
     let thread = OwnedHandle(info.hThread);

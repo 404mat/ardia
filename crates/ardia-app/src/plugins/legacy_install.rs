@@ -842,6 +842,7 @@ mod windows_tests {
             std::fs::write(cli_root.join("current"), "0.6.0").unwrap();
         }
         let entry = LegacyInstall {
+            owner: "cli".into(),
             base: tmp.path().to_path_buf(),
             relative: "AppData/Local/Ardia/CLI".into(),
             current: "current".into(),
