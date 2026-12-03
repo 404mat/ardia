@@ -2263,7 +2263,11 @@ impl DropContext {
                 crate::press_telemetry::note_split_joined_lane(pinned);
             }
         }
-        let lanes = self.current.then(|| DropLanes {
+        let home_page = state
+            .page
+            .as_ref()
+            .is_none_or(|p| Some(p) == state.home.as_ref());
+        let lanes = (self.current && home_page).then(|| DropLanes {
             order: self.order.clone(),
             pins: self.pins.clone(),
             groups: self.groups.clone(),
