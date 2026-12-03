@@ -1,5 +1,7 @@
 package com.ardia.browser
 
+import android.os.SystemClock
+
 interface PageMediaAwayTarget {
     val pageId: String
     val isPrivate: Boolean
@@ -28,12 +30,15 @@ internal class PageMediaBackground(
     private val session: (item: PageMediaSessionItem?, skipSeconds: Int) -> Unit,
     private val sound: () -> SoundHold.State,
     private val soundingPages: () -> List<PageMediaSoundingPage>,
+    private val elapsed: () -> Long = SystemClock::elapsedRealtime,
 ) {
     private val nowPlaying = PageMediaNowPlaying()
     private var inFront = true
     private var departure = 0
     private val askedAt = HashMap<PageMediaServiceOrder, Long>()
     private var shownPlaying: PageMediaSessionItem? = null
+    private var shownAt: Pair<Long, Long>? = null
+    private var lastSound = SoundHold.State.Down
 
     val departures: Int get() = departure
 
@@ -92,18 +97,25 @@ internal class PageMediaBackground(
     }
 
     private fun shown(sound: SoundHold.State): PageMediaSessionItem? {
+        val sameEpisode = lastSound == SoundHold.State.Heard
+        lastSound = sound
         when (sound) {
             SoundHold.State.Heard -> {
                 val sounding = soundingPages()
                 val heard = sounding.map { it.pageId }.toSet()
                 val playing = nowPlaying.front { it.playing && it.pageId in heard } ?: sounding.firstOrNull()?.let(::plain)
-                val keepsItsRecord = playing?.bare == true && shownPlaying?.let { !it.bare && it.pageId == playing.pageId } == true
-                if (playing != null && !keepsItsRecord) shownPlaying = playing
+                val keepsItsRecord = sameEpisode && playing?.bare == true && shownPlaying?.let { !it.bare && it.pageId == playing.pageId } == true
+                if (playing != null && !keepsItsRecord) {
+                    shownPlaying = playing
+                    shownAt = carried(playing) to elapsed()
+                }
                 return playing
             }
             SoundHold.State.Lingering -> {
                 val kept = shownPlaying?.let { if (it.playing) stopped(it).also { frozen -> shownPlaying = frozen } else it } ?: return null
-                return nowPlaying.of(kept.pageId)?.takeIf { !it.playing && !kept.bare && it.frame == kept.frame && it.playback == kept.playback } ?: kept
+                val report = nowPlaying.of(kept.pageId)?.takeIf { !it.playing && !kept.bare && it.frame == kept.frame && it.playback == kept.playback } ?: return kept
+                shownPlaying = report
+                return report
             }
             SoundHold.State.Down -> {
                 shownPlaying = null
@@ -112,11 +124,16 @@ internal class PageMediaBackground(
         }
     }
 
+    private fun carried(item: PageMediaSessionItem): Long {
+        val since = if (item.playing) (wallClock() - item.sampledAtWallMs).coerceIn(0.0, CARRIED_MOST_MS.toDouble()) else 0.0
+        return item.positionMs + (since * item.rate).toLong()
+    }
+
     private fun stopped(item: PageMediaSessionItem): PageMediaSessionItem {
-        val now = wallClock()
-        val moved = ((now - item.sampledAtWallMs).coerceAtLeast(0.0) * item.rate).toLong()
-        val position = (item.positionMs + moved).let { at -> item.durationMs?.let { at.coerceAtMost(it) } ?: at }
-        return item.copy(playing = false, positionMs = position, sampledAtWallMs = now)
+        val (at, since) = shownAt ?: (item.positionMs to elapsed())
+        val moved = ((elapsed() - since).coerceIn(0L, CARRIED_MOST_MS) * item.rate).toLong()
+        val position = (at + moved).let { here -> item.durationMs?.let { here.coerceAtMost(it) } ?: here }
+        return item.copy(playing = false, positionMs = position, sampledAtWallMs = wallClock())
     }
 
     private fun plain(page: PageMediaSoundingPage): PageMediaSessionItem =
@@ -148,5 +165,6 @@ internal class PageMediaBackground(
 
     companion object {
         const val ORDER_SPACING_MS = 2_000L
+        const val CARRIED_MOST_MS = PageMediaKeeper.CLAIM_LIFETIME_MS
     }
 }

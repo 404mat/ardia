@@ -87,6 +87,7 @@ class PageMediaBackgroundTest {
     private class Bench(keepsPlaying: Boolean = true) {
         var now = 0L
         var wall = 1_000_000.0
+        var elapsed = 5_000_000L
         var inFront = true
         var settings = PageMediaSettings(keepsPlaying = keepsPlaying)
         var sound = SoundHold.State.Down
@@ -108,7 +109,13 @@ class PageMediaBackgroundTest {
             session = { next, seconds -> item = next; skip = seconds; android.published(next) },
             sound = { sound },
             soundingPages = { sounding.toList() },
+            elapsed = { elapsed },
         )
+
+        fun pass(ms: Long) {
+            wall += ms.toDouble()
+            elapsed += ms
+        }
 
         fun leave() {
             inFront = false
@@ -133,8 +140,8 @@ class PageMediaBackgroundTest {
             background.soundChanged()
         }
 
-        fun media(pageId: String, state: String, startedAt: Double = 1.0, isPrivate: Boolean = false, ended: Boolean = false, playback: Int = 7, title: String = "Song", position: Double = 3.0) {
-            background.took(mapOf("name" to "pages.media", "pageId" to pageId, "state" to state, "isPrivate" to isPrivate, "title" to title, "artist" to "Band", "startedAt" to startedAt, "at" to wall, "position" to position, "rate" to 1.0, "duration" to 200.0, "ended" to ended, "playback" to playback))
+        fun media(pageId: String, state: String, startedAt: Double = 1.0, isPrivate: Boolean = false, ended: Boolean = false, playback: Int = 7, title: String = "Song", position: Double = 3.0, duration: Double = 200.0) {
+            background.took(mapOf("name" to "pages.media", "pageId" to pageId, "state" to state, "isPrivate" to isPrivate, "title" to title, "artist" to "Band", "startedAt" to startedAt, "at" to wall, "position" to position, "rate" to 1.0, "duration" to duration, "ended" to ended, "playback" to playback))
         }
 
         fun runScheduled() {
@@ -371,11 +378,11 @@ class PageMediaBackgroundTest {
         val bench = Bench()
         bench.heard("music")
         bench.media("music", "playing", position = 4.0)
-        bench.wall += 9_000.0
+        bench.pass(9_000)
         bench.lingering()
         assertEquals(13_000L, bench.item!!.positionMs)
         assertFalse(bench.item!!.playing)
-        bench.wall += 5_000.0
+        bench.pass(5_000)
         bench.lingering()
         assertEquals(13_000L, bench.item!!.positionMs)
         bench.media("music", "paused", position = 13.4)
@@ -384,23 +391,70 @@ class PageMediaBackgroundTest {
         val ended = Bench()
         ended.heard("clip")
         ended.media("clip", "playing", position = 190.0)
-        ended.wall += 9_000.0
+        ended.pass(9_000)
         ended.media("clip", "paused", ended = true, position = 200.0)
         ended.lingering()
         assertEquals(200_000L, ended.item!!.positionMs)
         val capped = Bench()
         capped.heard("clip")
         capped.media("clip", "playing", position = 195.0)
-        capped.wall += 60_000.0
+        capped.pass(60_000)
         capped.lingering()
         assertEquals(200_000L, capped.item!!.positionMs)
         val other = Bench()
         other.heard("music")
         other.media("music", "playing", position = 4.0, playback = 7)
-        other.wall += 2_000.0
+        other.pass(2_000)
         other.lingering()
         other.media("music", "paused", position = 50.0, playback = 8)
         assertEquals(6_000L, other.item!!.positionMs)
+    }
+
+    @Test
+    fun anAcceptedPausedReportStaysTheGracesItemWhenAnotherPlaybackOnThePageReportsLater() {
+        val bench = Bench()
+        bench.heard("music")
+        bench.media("music", "playing", position = 4.0, playback = 7)
+        bench.pass(9_000)
+        bench.lingering()
+        bench.media("music", "paused", position = 100.0, playback = 7)
+        assertEquals(100_000L, bench.item!!.positionMs)
+        bench.media("music", "paused", position = 50.0, playback = 8)
+        assertEquals(100_000L, bench.item!!.positionMs)
+        assertEquals(7, bench.item!!.playback)
+    }
+
+    @Test
+    fun aNewSoundOnThePageEndsTheOldRecordsTailSoItsCardDoesntComeBack() {
+        val bench = Bench()
+        bench.heard("music")
+        bench.media("music", "playing", position = 4.0)
+        bench.media("music", "paused", position = 6.0)
+        bench.lingering()
+        assertFalse(bench.item!!.bare)
+        bench.heard("music")
+        assertTrue(bench.item!!.bare)
+        bench.lingering()
+        assertTrue(bench.item!!.bare)
+    }
+
+    @Test
+    fun theCarryForwardIgnoresWallClockChangesAndIsBoundedWhenTheDurationIsUnknown() {
+        for (jump in listOf(3_600_000.0, -3_600_000.0)) {
+            val bench = Bench()
+            bench.heard("music")
+            bench.media("music", "playing", position = 4.0)
+            bench.wall += jump
+            bench.pass(2_000)
+            bench.lingering()
+            assertEquals(6_000L, bench.item!!.positionMs)
+        }
+        val live = Bench()
+        live.heard("radio")
+        live.media("radio", "playing", position = 4.0, duration = 0.0)
+        live.pass(600_000)
+        live.lingering()
+        assertEquals(4_000L + PageMediaKeeper.CLAIM_LIFETIME_MS, live.item!!.positionMs)
     }
 
     @Test
