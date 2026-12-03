@@ -20,6 +20,8 @@ pub const GOOGLE_LISTEN: (&str, u16) = ("127.0.0.1", 53682);
 const GOOGLE_PATH: &str = "/ardia-oauth";
 const REQUEST_HEAD_LIMIT: usize = 8 * 1024;
 const REQUEST_WAIT: Duration = Duration::from_secs(2);
+const SIGN_IN_HANDOFF: Duration = Duration::from_secs(5);
+static GOOGLE_SIGN_IN: parking_lot::Mutex<()> = parking_lot::const_mutex(());
 const GOOGLE_SCOPE: &str = "https://www.googleapis.com/auth/drive.metadata.readonly";
 const GOOGLE_WAIT: Duration = Duration::from_secs(15 * 60);
 const POLL: Duration = Duration::from_millis(250);
@@ -328,15 +330,21 @@ impl LiveHub {
             .store
             .clone()
             .ok_or_else(|| LiveError::new(LiveErrorKind::Other, "Open a browser window first"))?;
+        let port_busy = || {
+            ardia_telemetry::counts::count("live_google_sign_in_port_busy");
+            LiveError::new(
+                LiveErrorKind::Other,
+                "Another sign-in is using Google's sign-in port",
+            )
+        };
+        let one_sign_in = GOOGLE_SIGN_IN
+            .try_lock_for(SIGN_IN_HANDOFF)
+            .ok_or_else(port_busy)?;
         let listener = TcpListener::bind(GOOGLE_LISTEN)
             .and_then(|listener| listener.set_nonblocking(true).map(|()| listener))
             .map_err(|problem| {
                 log::warn!("couldn't listen for Google's sign-in reply: {problem}");
-                ardia_telemetry::counts::count("live_google_sign_in_port_busy");
-                LiveError::new(
-                    LiveErrorKind::Other,
-                    "Another sign-in is using Google's sign-in port",
-                )
+                port_busy()
             })?;
         let verifier = random_hex(64);
         let state = random_hex(32);
@@ -388,6 +396,7 @@ impl LiveHub {
             }
         };
         drop(listener);
+        drop(one_sign_in);
         close(&store);
         ardia_telemetry::counts::count("live_google_sign_in_replies");
         self.exchange_google_code(client_id, client_secret, &callback?, &verifier)
