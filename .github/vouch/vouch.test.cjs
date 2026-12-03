@@ -1938,10 +1938,10 @@ function manageFixture({ body, by = "maint", permission = "write", role, ...opti
   });
 }
 
-async function manage(github, { by = "maint", body, id = idOf(by), commentId = 77, core } = {}) {
+async function manage(github, { by = "maint", body, id = idOf(by), commentId = 77, core, env } = {}) {
   const stored = github.calls.length;
   const payload = { action: "created", issue: MANAGED_ISSUE, comment: { id: commentId, body, user: { login: by, id } } };
-  const outcome = await invoke("manage", { github, eventName: "issue_comment", payload, core });
+  const outcome = await invoke("manage", { github, eventName: "issue_comment", payload, core, env });
   return { ...outcome, calls: github.calls.slice(stored) };
 }
 
@@ -2010,7 +2010,7 @@ test("a list change made meanwhile is kept: the command is applied again to the 
   assert.deepEqual(github.named("repos.createOrUpdateFileContents").map((call) => call.params.sha), ["list0", "list1"]);
 });
 
-test("a competing change to the same account wins without a second write", async () => {
+test("a competing change to the same account survives a replay of the superseded command", async () => {
   const body = "vouch";
   const denied = MANAGED_LIST.replace("zed\n", "-stranger revoked meanwhile\nzed\n");
   const github = manageFixture({
@@ -2024,8 +2024,11 @@ test("a competing change to the same account wins without a second write", async
   const { core, result } = await manage(github, { body });
   assert.equal(result.status, "superseded");
   assert.equal(core.outputs.reconcile, "true");
-  assert.equal(github.listFile.text, denied);
-  assert.equal(github.named("repos.createOrUpdateFileContents").length, 1);
+  const recorded = `${denied}# vouch-command stranger 77\n`;
+  assert.equal(github.listFile.text, recorded);
+  assert.equal((await manage(github, { body })).result.status, "unchanged");
+  assert.equal(github.listFile.text, recorded);
+  assert.equal(github.named("repos.createOrUpdateFileContents").length, 2);
 });
 
 test("a replay cannot undo a later command, and a new comment can reverse it", async () => {
@@ -2061,7 +2064,7 @@ test("a lost write response leaves the run failed but can still reconcile on tha
     throw error;
   };
   await assert.rejects(manage(github, { body, core }), (failure) => failure === error);
-  const rerun = await manage(github, { body });
+  const rerun = await manage(github, { body, env: { GITHUB_RUN_ATTEMPT: "2" } });
   assert.equal(rerun.result.status, "unchanged");
   assert.equal(github.named("repos.createOrUpdateFileContents").length, 1);
   assert.equal(core.outputs.reconcile, "true");
@@ -2077,4 +2080,10 @@ test("a list that keeps changing under the command fails the run without writing
   assert.equal(github.named("repos.createOrUpdateFileContents").length, 5);
   assert.equal(github.listFile.text, MANAGED_LIST);
   assert.deepEqual(github.named("reactions.createForIssueComment"), []);
+  github.listFile.text = MANAGED_LIST.replace("alice\n", "-alice revoked by hand\n");
+  github.rest.repos.createOrUpdateFileContents = async () => assert.fail("A rerun must not apply an unrecorded command");
+  const rerun = await manage(github, { body: "unvouch @alice", env: { GITHUB_RUN_ATTEMPT: "2" } });
+  assert.equal(rerun.result.status, "unchanged");
+  assert.equal(rerun.core.outputs.reconcile, "true");
+  assert.match(github.listFile.text, /-alice revoked by hand/);
 });

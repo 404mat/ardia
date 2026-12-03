@@ -253,7 +253,8 @@ issue.
   you, so it follows a few good bug fixes, not a first pull request. A maintainer comments `vouch` on your issue or
   pull request (`vouch @you` on someone else's), which adds you to the list until a maintainer removes you. Until
   then your PR carries `vouch:unvouched`, and the platform builds and CodeRabbit wait for a maintainer to
-  start them with the `run-ci` label; you don't need to push again.
+  start them with the `run-ci` label; you don't need to push again. Maintainers retry a failed trust change with a new
+  comment. Re-running management refreshes labels using the current list.
 - **Denouncing is for spam and abuse.** A maintainer does it by hand. No automation denounces anyone, and breaking a
   rule on this page never does. Apart from quiet PRs closing, it is the only thing that closes pull requests and
   issues automatically.

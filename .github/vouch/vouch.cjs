@@ -1489,10 +1489,10 @@ function readListTarget(text, login) {
   };
 }
 
-function applyListCommand(text, list, { action, login, reason, commentId }) {
+function applyListCommand(text, list, { action, login, reason, commentId }, preserve = false) {
   const eol = text.match(/\r?\n/)?.[0] || "\n";
   const status = listStatus(parseVouchedList(text), login);
-  const unchanged = status === (action === "unvouch" ? "unknown" : MANAGE_STATUS[action]);
+  const unchanged = preserve || status === (action === "unvouch" ? "unknown" : MANAGE_STATUS[action]);
   const lines = list.lines.filter(({ target, markerId }) => !markerId && (unchanged || !target));
   if (!unchanged && action !== "unvouch") {
     const raw = `${action === "denounce" ? "-" : ""}${login}${reason ? ` ${reason}` : ""}${eol}`;
@@ -1503,7 +1503,7 @@ function applyListCommand(text, list, { action, login, reason, commentId }) {
   const body = lines.map(({ raw }) => raw.endsWith("\n") ? raw : raw + eol).join("");
   const marker = `# vouch-command ${login} ${commentId}`;
   const ending = !text || text.endsWith("\n") ? eol : "";
-  return { text: `${body}${marker}${ending}`, status: unchanged ? "unchanged" : MANAGE_STATUS[action] };
+  return { text: `${body}${marker}${ending}`, status: preserve ? "superseded" : unchanged ? "unchanged" : MANAGE_STATUS[action] };
 }
 
 function isWriteConflict(error) {
@@ -1538,7 +1538,7 @@ async function managerRefusal(github, repo, author) {
   return `@${author.login} has ${permission.role_name || permission.permission} access, and managing the list needs ${MANAGER_ROLES.join(", ")}`;
 }
 
-async function manage({ github, context, core }) {
+async function manage({ github, context, core, env = process.env }) {
   const repo = { owner: context.repo.owner, repo: context.repo.repo };
   const payload = context.payload || {};
   const number = (payload.issue || {}).number;
@@ -1577,12 +1577,17 @@ async function manage({ github, context, core }) {
     return finish("refused");
   }
   core.setOutput("reconcile", "true");
+  if (Number(env.GITHUB_RUN_ATTEMPT || 1) !== 1) {
+    core.warning("A rerun reconciles the current list only. Post a new comment to request a new trust decision.");
+    return finish("unchanged");
+  }
   const { data: repository } = await github.rest.repos.get(repo);
   const branch = repository.default_branch;
   if (!branch) throw new Error("Could not read the default branch");
   const change = { action: command.action, login: target.toLowerCase(), reason: command.reason, commentId };
   const message = `Update VOUCHED list\n\n${comment.html_url || `https://github.com${issuePath}#issuecomment-${commentId}`}`;
   let initialTarget;
+  let superseded = false;
   for (let attempt = 1; attempt <= MANAGE_ATTEMPTS; attempt += 1) {
     const { data } = await github.rest.repos.getContent({ ...repo, path: VOUCHED_LIST_PATH, ref: branch });
     if (Array.isArray(data) || typeof data.content !== "string" || !data.sha) {
@@ -1597,9 +1602,9 @@ async function manage({ github, context, core }) {
     initialTarget ??= list.snapshot;
     if (list.snapshot !== initialTarget) {
       core.warning(`${target}'s list entry changed during the command, so the competing change was kept`);
-      return finish("superseded");
+      superseded = true;
     }
-    const next = applyListCommand(text, list, change);
+    const next = applyListCommand(text, list, change, superseded);
     const content = Buffer.from(next.text, "utf8").toString("base64");
     const written = await github.rest.repos
       .createOrUpdateFileContents({ ...repo, path: VOUCHED_LIST_PATH, branch, sha: data.sha, message, content })
@@ -1608,7 +1613,7 @@ async function manage({ github, context, core }) {
         throw error;
       });
     if (written) {
-      if (next.status !== "unchanged") {
+      if (!["unchanged", "superseded"].includes(next.status)) {
         core.info(`${next.status} ${target} on ${branch}`);
         await github.rest.reactions
           .createForIssueComment({ ...repo, comment_id: commentId, content: "+1" })
