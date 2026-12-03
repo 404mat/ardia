@@ -32,6 +32,10 @@ impl TabPictures {
         self.asks
     }
 
+    pub fn cancel_asks(&mut self, tab: &TabId) {
+        self.asked.remove(tab);
+    }
+
     pub fn is_latest_ask(&self, tab: &TabId, ask: u64) -> bool {
         self.asked.get(tab) == Some(&ask)
     }
@@ -290,6 +294,11 @@ mod tests {
             "an older reply is dropped"
         );
         assert!(pictures.is_latest_ask(&tab, opening));
+        pictures.cancel_asks(&tab);
+        assert!(
+            !pictures.is_latest_ask(&tab, opening),
+            "a reply from a retired page is dropped"
+        );
         assert!(!pictures.is_latest_ask(&TabId::new("other"), opening));
     }
 
