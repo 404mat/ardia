@@ -1447,7 +1447,9 @@ impl UiHost for MockUiHost {
 
     #[cfg(test)]
     fn reveal_toolbar(&self, tab_id: &TabId) {
-        self.recorded.lock().scrolled_down.remove(tab_id);
+        if self.recorded.lock().scrolled_down.remove(tab_id) {
+            self.signal.emit(HostTopics::PAGE);
+        }
     }
 
     fn tab_native_views(&self, tab_id: TabId) -> Option<HostTabView> {
