@@ -755,6 +755,22 @@ mod mac {
                 show_next_dialog(self);
             }
 
+            #[unsafe(method(ardiaAnswerDialog:))]
+            fn answer_dialog_button(&self, sender: &AnyObject) {
+                let response: isize = unsafe { msg_send![sender, tag] };
+                answer_dialog(self, response);
+            }
+
+            #[unsafe(method(control:textView:doCommandBySelector:))]
+            fn dialog_field_command_now(
+                &self,
+                _control: &AnyObject,
+                _view: &AnyObject,
+                command: Sel,
+            ) -> Bool {
+                Bool::new(dialog_field_command(self, command))
+            }
+
             #[unsafe(method(ardiaSaveHistory))]
             fn save_history(&self) {
                 save_history_now(self);
@@ -2800,7 +2816,10 @@ mod mac {
     }
 
     pub fn set_visible(tab: &TabId, visible: bool) {
-        with_page(tab, |page| page.web.setHidden(!visible));
+        with_page(tab, |page| {
+            page.web.setHidden(!visible);
+            dialog_visibility_changed(&page.delegate, visible);
+        });
     }
 
     pub fn stop_capture(tab: &TabId, kind: &str) {
