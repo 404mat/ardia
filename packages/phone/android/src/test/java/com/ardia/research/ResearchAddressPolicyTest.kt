@@ -102,8 +102,9 @@ class ResearchAddressPolicyTest {
                 assertNull(fetcher.fetch("http://public.example/rebound.ico"))
                 assertNull(fetcher.fetch("http://rebind.example/favicon.ico"))
                 assertNull(fetcher.fetch("http://192.168.0.1/favicon.ico"))
+                assertNull(fetcher.fetch("http://010.0.0.1/favicon.ico"))
             }
-            assertTrue(web.requested.none { it.startsWith("rebind.example") || it.startsWith("192.168.0.1") })
+            assertTrue(web.requested.none { it.startsWith("rebind.example") || it.startsWith("192.168.0.1") || it.startsWith("010.0.0.1") })
         }
     }
 

@@ -1,7 +1,7 @@
 import { favicons } from "@ardia/phone-native";
 import { requireOptionalNativeModule } from "expo-modules-core";
 import { createContext, memo, useContext, useEffect, useMemo, useState } from "react";
-import { Image, StyleSheet, Text, View } from "react-native";
+import { Image, Platform, StyleSheet, Text, View } from "react-native";
 import { FAVICON_USER_AGENT, faviconCandidates, firstUsable, monogram, type FaviconBacking, type FaviconLookResult } from "../../lib/favicon";
 import { linearGradientCss } from "../../lib/gradient";
 import { Symbol } from "./Symbol";
@@ -51,7 +51,7 @@ export const Favicon = memo(function Favicon({ iconUrl, pageUrl, size }: Props) 
     }
     if (!loads) return;
     if (!readsLooks) {
-      const chosen: Chosen = candidates[0] ? { url: candidates[0], backing: null, image: null } : "none";
+      const chosen: Chosen = candidates[0] && Platform.OS !== "android" ? { url: candidates[0], backing: null, image: null } : "none";
       remember(settledAnswers, asked, chosen);
       setAnswer({ asked, chosen });
       return;
