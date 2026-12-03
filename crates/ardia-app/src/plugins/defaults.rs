@@ -62,7 +62,6 @@ pub const CONFIG_SETTING_KEYS: &[&str] = &[
     "developerModeSites",
     "pinnedTabsReopenAtPinnedUrl",
     "autoPictureInPicture",
-    "pipClosePausesVideo",
     "playingNowAcrossProfiles",
     "sidebarMediaControls",
     "commandScrollZoom",
