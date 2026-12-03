@@ -2,6 +2,7 @@ package com.ardia.browser.android.system
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.net.Uri
 import com.ardia.browser.BrowserUrl
 import com.ardia.design.FaviconPixels
 import com.ardia.design.HttpFaviconFetcher
@@ -83,7 +84,7 @@ class SystemSnapshotExporter(private val context: Context, private val store: Sy
         saved
     }
 
-    private fun attempt(host: String, tab: SystemTab): String = "${tab.url.substringBefore(':').lowercase()} $host"
+    private fun attempt(host: String, tab: SystemTab): String = Uri.parse(tab.url).let { page -> "$host ${page.scheme} ${page.host} ${page.port}" }
 
     companion object {
         const val FAVICON_SIDE = 64
