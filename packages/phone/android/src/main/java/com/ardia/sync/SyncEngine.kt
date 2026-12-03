@@ -90,6 +90,7 @@ class SyncEngine(
         checkLive()
         if (folderIdentity != null && folderIdentity == this.folderIdentity) {
             host.use(storage)
+            forgetView()
             return
         }
         load()
@@ -146,7 +147,12 @@ class SyncEngine(
         var snapshot = output.view
         if (snapshot != null) {
             snapshot = snapshot.copy(syncedAt = now())
-            runCatching { host.files.writeSealed(syncJson.encodeToString(snapshot).toByteArray(), host.files.snapshotFile, host.keys, SyncFiles.SNAPSHOT_FILE) }
+            try {
+                host.files.writeSealed(syncJson.encodeToString(snapshot).toByteArray(), host.files.snapshotFile, host.keys, SyncFiles.SNAPSHOT_FILE)
+            } catch (error: Exception) {
+                forgetView()
+                throw SyncError.CouldNotSave
+            }
         }
         return CycleOutcome(
             status = when (output.status) {
