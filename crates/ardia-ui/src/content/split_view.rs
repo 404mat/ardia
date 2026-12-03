@@ -594,7 +594,7 @@ struct HeldDrop {
     on_page: bool,
     landing: LandingPresence,
     layer: Option<gpui::HitboxLayer>,
-    counted_under_band: bool,
+    counted_under_band: Option<u64>,
 }
 
 impl HeldDrop {
@@ -602,7 +602,7 @@ impl HeldDrop {
         self.dragged = None;
         self.target = None;
         self.on_page = false;
-        self.counted_under_band = false;
+        self.counted_under_band = None;
     }
 }
 
@@ -802,17 +802,17 @@ impl PaneLanding {
         self.aim_at(drag, window.mouse_position(), window, cx)
     }
 
-    fn note_target_under_band(&self, window: &Window, cx: &mut App) {
+    fn note_zone_under_band(&self, window: &Window, cx: &mut App) {
         let (x, y) = crate::scale::logical_point(window.mouse_position());
-        let held = self.held.read(cx);
-        if held.target.is_none()
-            || held.counted_under_band
-            || !self.band.is_some_and(|band| band.contains(x, y))
-        {
+        if !self.band.is_some_and(|band| band.contains(x, y)) {
+            return;
+        }
+        let serial = crate::sidebar::drag::drag_serial(&self.window_key).or(Some(u64::MAX));
+        if self.held.read(cx).counted_under_band == serial {
             return;
         }
         self.held
-            .update(cx, |held, _| held.counted_under_band = true);
+            .update(cx, |held, _| held.counted_under_band = serial);
         ardia_telemetry::counts::add("pane_zone_under_floating_sidebar", 1);
     }
 
@@ -885,7 +885,9 @@ impl PaneLanding {
     }
 
     fn land_on_pane(&self, tab: &TabId, window: &mut Window, cx: &mut App) {
-        self.note_target_under_band(window, cx);
+        if self.held.read(cx).target.is_some() {
+            self.note_zone_under_band(window, cx);
+        }
         let (target, on_page) = self.release_held(cx);
         let actions = target
             .filter(|_| drop_rules(&self.ctx, &self.panes, tab).is_some())
@@ -939,7 +941,6 @@ impl RenderOnce for PaneDropTargets {
         if lander.aim_pointer(window, cx) {
             window.refresh();
         }
-        lander.note_target_under_band(window, cx);
         let landing = {
             let now = held.read(cx);
             now.target.clone().and_then(|target| {
@@ -962,6 +963,9 @@ impl RenderOnce for PaneDropTargets {
                 ))
             })
         };
+        if landing.is_some() {
+            lander.note_zone_under_band(window, cx);
+        }
         let shown = held.update(cx, |held, _| {
             held.landing.aim(landing, now);
             held.landing.visible(now)
