@@ -1756,6 +1756,7 @@ enum HistoryOutcome {
     TrashEmptied(PathBuf),
     RangeCleared(PathBuf),
     RangeInTrash(PathBuf),
+    RangeOnDisk(PathBuf),
     Answer(PathBuf, ClearAnswer),
 }
 
@@ -1790,7 +1791,7 @@ fn run_history_job(job: HistoryJob) -> HistoryOutcome {
                 if not_removed.moved {
                     HistoryOutcome::RangeInTrash(folder)
                 } else {
-                    HistoryOutcome::StillOnDisk(folder)
+                    HistoryOutcome::RangeOnDisk(folder)
                 }
             }
         },
@@ -1894,6 +1895,7 @@ struct HistoryBacklog {
     serviced: bool,
     snapshot_failed: bool,
     uncleared: HashSet<PathBuf>,
+    ranges_uncleared: HashSet<PathBuf>,
     in_trash: HashSet<PathBuf>,
     last_removal: HashMap<PathBuf, bool>,
 }
@@ -2009,6 +2011,7 @@ impl HistoryQueue {
             HistoryOutcome::SnapshotFailed => backlog.snapshot_failed = true,
             HistoryOutcome::Cleared(folder) => {
                 backlog.uncleared.remove(&folder);
+                backlog.ranges_uncleared.remove(&folder);
                 backlog.in_trash.remove(&folder);
                 backlog.last_removal.insert(folder, true);
             }
@@ -2022,12 +2025,18 @@ impl HistoryQueue {
                 backlog.last_removal.insert(folder, true);
             }
             HistoryOutcome::RangeCleared(folder) => {
+                backlog.ranges_uncleared.remove(&folder);
                 backlog.in_trash.remove(&folder);
                 backlog.last_removal.insert(folder, true);
             }
             HistoryOutcome::RangeInTrash(folder) => {
+                backlog.ranges_uncleared.remove(&folder);
                 backlog.in_trash.insert(folder.clone());
                 backlog.last_removal.insert(folder, true);
+            }
+            HistoryOutcome::RangeOnDisk(folder) => {
+                backlog.ranges_uncleared.insert(folder.clone());
+                backlog.last_removal.insert(folder, false);
             }
             HistoryOutcome::TrashEmptied(tabs) => {
                 backlog.uncleared.remove(&tabs);
@@ -2067,7 +2076,10 @@ impl HistoryQueue {
         let backlog = self.backlog();
         Settled::of(
             true,
-            !backlog.snapshot_failed && backlog.uncleared.is_empty() && backlog.in_trash.is_empty(),
+            !backlog.snapshot_failed
+                && backlog.uncleared.is_empty()
+                && backlog.ranges_uncleared.is_empty()
+                && backlog.in_trash.is_empty(),
         )
     }
 }
@@ -2460,6 +2472,19 @@ fn clear_history(profile: &str, since_ms: Option<f64>, done: Box<dyn FnOnce(bool
         answer.give(true);
         return;
     };
+    let cutoff = match since_ms.filter(|ms| ms.is_finite() && *ms > 0.0) {
+        None => None,
+        Some(ms) => match std::time::Duration::try_from_secs_f64(ms / 1000.0)
+            .ok()
+            .and_then(|since| std::time::UNIX_EPOCH.checked_add(since))
+        {
+            Some(cutoff) => Some(cutoff),
+            None => {
+                answer.give(true);
+                return;
+            }
+        },
+    };
     let delegates: Vec<Retained<PageDelegate>> = PAGES.with(|pages| {
         pages
             .borrow()
@@ -2472,16 +2497,13 @@ fn clear_history(profile: &str, since_ms: Option<f64>, done: Box<dyn FnOnce(bool
         cancel_history_save(delegate);
     }
     {
+        let _publishing = history_publishing();
         let Ok(mut writes) = history_writes().lock() else {
             return;
         };
         *writes.generations.entry(folder.clone()).or_insert(0) += 1;
         writes.written.retain(|file, _| !file.starts_with(&folder));
     }
-    let cutoff = since_ms
-        .filter(|ms| ms.is_finite() && *ms > 0.0)
-        .and_then(|ms| std::time::Duration::try_from_secs_f64(ms / 1000.0).ok())
-        .and_then(|since| std::time::UNIX_EPOCH.checked_add(since));
     if let Some(cutoff) = cutoff {
         queue_history(HistoryJob::RemoveSince(folder.clone(), cutoff));
     } else {
@@ -2492,12 +2514,23 @@ fn clear_history(profile: &str, since_ms: Option<f64>, done: Box<dyn FnOnce(bool
         answer.give(false);
         return;
     }
-    let _ = std::thread::Builder::new()
+    let late = answer.clone();
+    let deadline = std::thread::Builder::new()
         .name("ardia-webkit-history-clear".into())
         .spawn(move || {
             std::thread::sleep(HISTORY_CLEAR_ANSWER_DEADLINE);
-            answer.give(false);
+            late.give(false);
         });
+    if deadline.is_err() {
+        answer.give(false);
+    }
+}
+
+fn history_publishing() -> std::sync::MutexGuard<'static, ()> {
+    static PUBLISHING: SafetyMutex<()> = SafetyMutex::new(());
+    PUBLISHING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 const HISTORY_CLEAR_ANSWER_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
@@ -2591,18 +2624,18 @@ fn write_history(save: HistorySave) -> std::io::Result<()> {
     let _ = std::fs::create_dir_all(folder);
     let partial = file.with_extension("partial");
     let written = std::fs::write(&partial, data);
-    let writes = history_writes().lock();
-    let current = writes
-        .as_ref()
+    let publishing = history_publishing();
+    let current = history_writes()
+        .lock()
         .is_ok_and(|w| w.generations.get(folder).copied().unwrap_or(0) == generation);
     if !current {
-        drop(writes);
+        drop(publishing);
         let _ = std::fs::remove_file(&partial);
         return Ok(());
     }
     written?;
     let published = std::fs::rename(&partial, file);
-    drop(writes);
+    drop(publishing);
     published
 }
 
