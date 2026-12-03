@@ -2848,34 +2848,12 @@ impl PluginService {
         let me = self.me.clone();
         let consent = ardia_telemetry::counts::consent_in_scope();
         let (plugin, reply_id, tab_id) = (name.to_owned(), id.clone(), page.id.clone());
-        let (gestured_document, reading) = (gesture.document, page.id.clone());
+        let (checking, gestured, reading) = (name.to_owned(), gesture.clone(), page.id.clone());
         let answer: Box<dyn FnOnce(Option<Value>) + Send> = Box::new(move |read| {
             let Some(service) = me.upgrade() else {
                 return;
             };
-            service.forget_outlived_page_reads();
-            let still = service
-                .state
-                .lock()
-                .active(&plugin)
-                .is_some_and(|m| m.permissions.active_page);
-            let after = if !service.accepts(&plugin, run) || !still {
-                Err(failure(
-                    "refused",
-                    "The plugin stopped while the page was being read.",
-                ))
-            } else {
-                service.readable_page(&plugin, &gesture).and_then(|after| {
-                    if after.id == tab_id && service.env.document_of(&tab_id) == gesture.document {
-                        Ok(())
-                    } else {
-                        Err(failure(
-                            "refused",
-                            "The page changed since you used the plugin.",
-                        ))
-                    }
-                })
-            };
+            let after = service.page_read_still_granted(&plugin, run, &gesture, &tab_id);
             let body = match (
                 after,
                 read.filter(|r| r.get("text").is_some_and(Value::is_string)),
@@ -2901,13 +2879,42 @@ impl PluginService {
             let Some(service) = me.upgrade() else {
                 return;
             };
-            if service.env.document_of(&reading) == gestured_document {
-                service.env.evaluate(&reading, PAGE_READ_SCRIPT, answer);
-            } else {
-                answer(None);
+            match service.page_read_still_granted(&checking, run, &gestured, &reading) {
+                Ok(()) => service.env.evaluate(&reading, PAGE_READ_SCRIPT, answer),
+                Err(_) => answer(None),
             }
         }));
         None
+    }
+
+    fn page_read_still_granted(
+        &self,
+        plugin: &str,
+        run: u64,
+        gesture: &PageRead,
+        tab: &TabId,
+    ) -> Result<(), Value> {
+        self.forget_outlived_page_reads();
+        let still = self
+            .state
+            .lock()
+            .active(plugin)
+            .is_some_and(|m| m.permissions.active_page);
+        if !self.accepts(plugin, run) || !still {
+            return Err(failure(
+                "refused",
+                "The plugin stopped while the page was being read.",
+            ));
+        }
+        let page = self.readable_page(plugin, gesture)?;
+        if page.id == *tab && self.env.document_of(tab) == gesture.document {
+            Ok(())
+        } else {
+            Err(failure(
+                "refused",
+                "The page changed since you used the plugin.",
+            ))
+        }
     }
 
     fn page_post(&self, name: &str, m: &PluginManifest, params: &Map<String, Value>) -> Value {
