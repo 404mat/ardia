@@ -31,6 +31,9 @@ class ScriptletReviewTest {
         }
         val indentedPastTheCap = FilterParser.parse(" ".repeat(16_384) + "!#if env_chromium\n$rule\n!#endif", "ublock-filters")
         assertTrue(indentedPastTheCap.scriptlets.bodies("example.com").isEmpty())
+        val atTheCap = " !#if env_chromium".padEnd(16_384) + "\r\n!#else\r\n$rule\r\n!#endif"
+        assertTrue(FilterParser.parse(atTheCap, "ublock-filters").scriptlets.bodies("example.com").isEmpty())
+        assertTrue(FilterParser.parse(atTheCap.reader().buffered(), "ublock-filters").scriptlets.bodies("example.com").isEmpty())
     }
 
     @Test

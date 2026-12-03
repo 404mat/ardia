@@ -123,7 +123,7 @@ object FilterParser {
         while (start <= length) {
             var end = text.indexOf('\n', start)
             if (end < 0) end = length
-            builder.line(text, start, end)
+            builder.line(text, start, if (end > start && text[end - 1] == '\r') end - 1 else end)
             start = end + 1
         }
         return builder.build()
