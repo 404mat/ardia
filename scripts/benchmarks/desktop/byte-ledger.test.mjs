@@ -27,16 +27,22 @@ test("counts Apple tcpdump IPv4 and IPv6 IP lengths inside the capture window", 
 
 test("keeps bytes from before a helper PID was observed in another process", () => {
   const helpers = new Map();
+  const otherPids = new Set();
   const app = { pid: 4, parent: 1, args: "/scratch/ardia --data-dir=/tmp/profile" };
   const chromium = { pid: 42, parent: 4, args: "/scratch/framework/helper" };
-  observeHelpers([app, chromium], app.args, "/scratch/framework/", helpers, 1000);
+  observeHelpers([app, chromium], app.args, "/scratch/framework/", helpers, otherPids, 1000);
   const rows = new Map();
   record(rows, "0.900000 (proc 42, out) IP (tos 0x0, length 64)", window);
   record(rows, "0.950000 (proc 42, in) IP (tos 0x0, length 60)", window);
-  observeHelpers([app], app.args, "/scratch/framework/", helpers, 1250);
+  observeHelpers([app], app.args, "/scratch/framework/", helpers, otherPids, 1250);
   assert.deepEqual(ledger(rows, 4, helpers).total, { sent: 64, received: 60, packets: 2 });
   record(rows, "1.100000 (proc 42, out) IP (tos 0x0, length 52)", window);
   assert.throws(() => ledger(rows, 4, helpers), /Packet ownership changed/);
+
+  const unrelated = { pid: 77, parent: 1, args: "/some/unrelated/process" };
+  observeHelpers([app, unrelated], app.args, "/scratch/framework/", helpers, otherPids, 1300);
+  assert.throws(() => observeHelpers([app, { ...chromium, pid: 77 }], app.args,
+    "/scratch/framework/", helpers, otherPids, 1400), /Helper PID 77 was observed on another process/);
 });
 
 test("rejects captures that saw only a packet or a handshake", () => {

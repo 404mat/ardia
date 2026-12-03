@@ -154,17 +154,21 @@ function processes() {
     .map(([, pid, parent, args]) => ({ pid: Number(pid), parent: Number(parent), args }));
 }
 
-export function observeHelpers(rows, command, helperPrefix, helpers, now) {
+export function observeHelpers(rows, command, helperPrefix, helpers, otherPids, now) {
   const app = rows.find(({ args }) => args === command);
   const visible = new Set(rows.filter(({ parent, args }) => parent === app?.pid && args.startsWith(helperPrefix)).map(({ pid }) => pid));
   const activePids = new Set(rows.map(({ pid }) => pid));
+  if (otherPids.has(app?.pid)) throw new Error(`App PID ${app.pid} was observed on another process during the run`);
   for (const [pid, seen] of helpers) {
     if (visible.has(pid) && seen.until === Infinity) seen.last = now;
     else if (seen.until === Infinity || activePids.has(pid)) seen.until = seen.last;
   }
   for (const pid of visible) {
-    if (!helpers.has(pid)) helpers.set(pid, { last: now, until: Infinity });
+    if (helpers.has(pid)) continue;
+    if (otherPids.has(pid)) throw new Error(`Helper PID ${pid} was observed on another process during the run`);
+    helpers.set(pid, { last: now, until: Infinity });
   }
+  for (const pid of activePids) if (pid !== app?.pid && !visible.has(pid)) otherPids.add(pid);
 }
 
 export function ledger(rows, pid, helpers) {
@@ -311,12 +315,13 @@ async function main() {
   const tcpdumpVersion = execFileSync("/usr/sbin/tcpdump", ["--version"], { encoding: "utf8" }).split("\n")[0];
 
   const helpers = new Map();
+  const otherPids = new Set();
   const helperPrefix = `${app}/Contents/Frameworks/Chromium Framework.framework/`;
   const netLog = values["net-log"] ? join(data, "chromium-net-log.json") : undefined;
   const args = [`--data-dir=${data}`];
   if (netLog) args.push(`--log-net-log=${netLog}`);
   const command = [binary, ...args].join(" ");
-  const sample = () => observeHelpers(processes(), command, helperPrefix, helpers, Date.now());
+  const sample = () => observeHelpers(processes(), command, helperPrefix, helpers, otherPids, Date.now());
   const tap = await capture(values.interface, data, signal.signal);
   let instance;
   let started;
@@ -324,6 +329,7 @@ async function main() {
   let kernelDrops;
   await withCleanup(async () => {
     await withCleanup(async () => {
+      sample();
       instance = await launch(app, { data, js: "none", ready: false, onboarded: true,
         env: { ARDIACORE_FRAMEWORK: chromiumBinary },
         args, session: gpuiSeedSession(page.href), startTimeout: seconds * 1000,
