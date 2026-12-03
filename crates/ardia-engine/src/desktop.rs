@@ -205,6 +205,14 @@ static NEXT_ATTACHMENT: AtomicU64 = AtomicU64::new(1);
 static NEXT_TAB_KEY: AtomicU64 = AtomicU64::new(1);
 static NEXT_TRANSPORT: AtomicU64 = AtomicU64::new(1);
 
+thread_local! {
+    static ANSWERING: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+fn answering_a_question() -> bool {
+    ANSWERING.with(|depth| depth.get() > 0)
+}
+
 pub fn wire_profile_name(folder: &str) -> &str {
     if folder == "Default" {
         ""
@@ -298,9 +306,11 @@ unsafe extern "C" fn desktop_ask(
         let Ok(question) = serde_json::from_slice::<Value>(bytes) else {
             return;
         };
-        let Some(reply) =
-            questions(&question).and_then(|reply| CString::new(reply.to_string()).ok())
-        else {
+        ANSWERING.with(|depth| depth.set(depth.get() + 1));
+        let answered = Finally::new(|| ANSWERING.with(|depth| depth.set(depth.get() - 1)));
+        let reply = questions(&question);
+        drop(answered);
+        let Some(reply) = reply.and_then(|reply| CString::new(reply.to_string()).ok()) else {
             return;
         };
         unsafe { answer(answer_context, reply.as_ptr()) };
@@ -433,7 +443,11 @@ impl ApiTransport {
 
     fn usable(&self) -> EngineResult<()> {
         self.link.check()?;
-        if self.stopped.load(Ordering::Acquire) {
+        if answering_a_question() {
+            Err(EngineError::failed(
+                "the app called the engine while answering one of its questions",
+            ))
+        } else if self.stopped.load(Ordering::Acquire) {
             Err(EngineError::NotStarted)
         } else {
             Ok(())
@@ -1049,19 +1063,21 @@ impl DesktopShared {
         let mut question = question.clone();
         {
             let state = self.state.try_lock()?;
-            let tab = question
-                .remove("tab")
-                .and_then(|key| key.as_str().and_then(|key| state.keys.get(key)).copied());
-            let window = question
-                .remove("window")
-                .and_then(|handle| wire_u64(&handle))
-                .and_then(|native| {
-                    state
+            let tab = match question.remove("tab") {
+                None | Some(Value::Null) => None,
+                Some(key) => Some(*state.keys.get(key.as_str()?)?),
+            };
+            let window = match question.remove("window") {
+                None | Some(Value::Null) => None,
+                Some(handle) => {
+                    let native = wire_u64(&handle)?;
+                    let (id, _) = state
                         .windows
                         .iter()
-                        .find(|(_, window)| window.native == native)
-                        .map(|(id, _)| *id)
-                });
+                        .find(|(_, window)| window.native == native)?;
+                    Some(*id)
+                }
+            };
             if let Some(tab) = tab {
                 question.insert("tab".into(), json!(tab.get()));
             }
@@ -1072,7 +1088,7 @@ impl DesktopShared {
         let policy = self.policy.read().clone();
         crate::policy::answer(
             &*policy,
-            self.bus.has_subscribers(),
+            &|| self.bus.has_subscribers(),
             &Value::Object(question),
         )
     }

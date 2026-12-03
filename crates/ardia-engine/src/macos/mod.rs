@@ -105,7 +105,7 @@ unsafe extern "C" fn host_event(_: *mut c_void, json: *const c_char) {
 
 fn answer_question(shared: &MacShared, question: &Value) -> Option<bool> {
     let policy = shared.policy.read().clone();
-    crate::policy::decide(&*policy, shared.bus.has_subscribers(), question)
+    crate::policy::decide(&*policy, &|| shared.bus.has_subscribers(), question)
 }
 
 unsafe extern "C" fn host_decide(_: *mut c_void, json: *const c_char) -> i32 {

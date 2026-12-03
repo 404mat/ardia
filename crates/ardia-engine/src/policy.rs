@@ -210,7 +210,11 @@ fn key_event(question: &Value) -> Option<KeyEvent> {
         .and_then(|event| serde_json::from_value(event.clone()).ok())
 }
 
-pub fn decide(policy: &dyn HostPolicy, listening: bool, question: &Value) -> Option<bool> {
+pub fn decide(
+    policy: &dyn HostPolicy,
+    listening: &dyn Fn() -> bool,
+    question: &Value,
+) -> Option<bool> {
     let window = question
         .get("window")
         .and_then(Value::as_u64)
@@ -221,7 +225,7 @@ pub fn decide(policy: &dyn HostPolicy, listening: bool, question: &Value) -> Opt
         .and_then(EngineTabId::from_raw);
     let payload = question.get("payload").cloned().unwrap_or(Value::Null);
     Some(match question.get("question")?.as_str()? {
-        "listening" => listening,
+        "listening" => listening(),
         "reservedKey" => {
             let modifiers = Modifiers(
                 question
@@ -240,8 +244,8 @@ pub fn decide(policy: &dyn HostPolicy, listening: bool, question: &Value) -> Opt
         "windowShouldClose" => policy.window_should_close(window?),
         "preHandleKey" => policy.pre_handle_key(window?, &key_event(question)?),
         "handleKey" => policy.handle_key(window?, &key_event(question)?),
-        "extensionActionPopup" => listening && policy.takes_extension_popup(tab, &payload),
-        "extensionActionShortcut" => listening && policy.takes_extension_shortcut(tab, &payload),
+        "extensionActionPopup" => listening() && policy.takes_extension_popup(tab, &payload),
+        "extensionActionShortcut" => listening() && policy.takes_extension_shortcut(tab, &payload),
         "holdsTerminate" => policy.holds_terminate(),
         "validateMenuItem" => policy.menu_item_enabled(
             question.get("command")?.as_str()?,
@@ -289,7 +293,11 @@ pub fn answer_json(policy: &dyn HostPolicy, question: &Value) -> Option<Value> {
     }
 }
 
-pub fn answer(policy: &dyn HostPolicy, listening: bool, question: &Value) -> Option<Value> {
+pub fn answer(
+    policy: &dyn HostPolicy,
+    listening: &dyn Fn() -> bool,
+    question: &Value,
+) -> Option<Value> {
     decide(policy, listening, question)
         .map(Value::Bool)
         .or_else(|| answer_json(policy, question))
