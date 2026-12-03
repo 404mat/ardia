@@ -4139,8 +4139,23 @@ impl BrowserWindowView {
             .count();
         let resize_emit = self.emit.clone();
         let edge = layout.trailing;
-        let sidebar_x = layout.sidebar.map_or(0.0, |s| s.x);
+        let sidebar_x = layout.peek.or(layout.sidebar).map_or(0.0, |s| s.x);
         let sidebar_w = layout.sidebar_width;
+        let resize_window = self.window_id.as_str().to_owned();
+        let resize_handle = |rect| {
+            crate::sidebar::resize::resize_handle(
+                &resize_emit,
+                crate::sidebar::resize::HandleSpec {
+                    window: resize_window.clone(),
+                    rect,
+                    trailing: edge,
+                    sidebar_x,
+                    sidebar_width: sidebar_w,
+                },
+            )
+        };
+        let floating_resize = layout.resize.filter(|_| layout.peek.is_some());
+        let docked_resize = layout.resize.filter(|_| layout.peek.is_none());
         let downloads_press_away =
             downloads_open && !command_bar_open && !catcher_occludes && !self.confirm_close;
         let catcher_emit = self.emit.clone();
@@ -4296,18 +4311,7 @@ impl BrowserWindowView {
                 layout.layout == EffectiveLayout::TopStrip && layout.strip.is_none() && !page_full,
                 |this| this.child(tab_strip::strip_peek(&chrome.ink(), layout.width)),
             )
-            .when_some(layout.resize, |this, rect| {
-                this.child(crate::sidebar::resize::resize_handle(
-                    &resize_emit,
-                    crate::sidebar::resize::HandleSpec {
-                        window: self.window_id.as_str().to_owned(),
-                        rect,
-                        trailing: edge,
-                        sidebar_x,
-                        sidebar_width: sidebar_w,
-                    },
-                ))
-            })
+            .children(docked_resize.map(&resize_handle))
             .child(card_view)
             .child(crate::window::swipe_tracker::swipe_area(
                 Arc::clone(&self.host),
@@ -4433,6 +4437,7 @@ impl BrowserWindowView {
                     self.holds_key_appearance(cx),
                 ))
             })
+            .children(floating_resize.map(&resize_handle))
             .when(downloads_open || downloads_appear > 0.0, |this| {
                 this.child(
                     deferred(downloads(&chrome, downloads_appear, downloads_press_away))
