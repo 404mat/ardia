@@ -3,7 +3,7 @@ package com.ardia.phone
 import android.view.View
 
 internal class PageVisuals(private val clock: () -> Long = android.os.SystemClock::uptimeMillis) {
-    enum class Change(val word: String) { Drew("drew"), State("changed state") }
+    enum class Change(val word: String) { Drew("drew"), Scrolled("scrolled"), State("changed state") }
 
     private class Record {
         var generation = 0L

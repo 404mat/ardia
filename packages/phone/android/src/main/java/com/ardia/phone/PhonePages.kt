@@ -185,6 +185,8 @@ object PhonePages {
 
     fun snapshotIsCurrent(pageId: String): Boolean? = visuals.isCurrent(pageId)
 
+    fun pageScrolled(pageId: String) = visuals.changed(pageId, PageVisuals.Change.Scrolled)
+
     fun forgetSnapshots(pageId: String) = visuals.forget(pageId)
 
     fun open(context: Context, pageId: String, setup: PageSetup): Page {
@@ -335,7 +337,8 @@ object PhonePages {
         val bare = if (route == CaptureRoute.WindowCopy && web != null && web.width > 0 && insets != null) withoutCovered(drawn, web.width, web.resources.displayMetrics.density, insets) else drawn
         val banded = kotlinx.coroutines.withContext(Dispatchers.Main.immediate) { shown?.let { view -> view.bands().takeUnless { it.isEmpty }?.let { view to it } } }
         val picture = banded?.let { (view, bands) -> PageBands.compose(bare, view.width, view.height, bands, view.bandColours().first, view.bandColours().second) } ?: bare
-        if (picture !== bare && picture !== drawn) bare.takeIf { it !== drawn }?.recycle()
+        if (bare !== drawn) drawn.recycle()
+        if (picture !== bare) bare.recycle()
         val frame = kotlinx.coroutines.withContext(Dispatchers.Main.immediate) { views[pageId]?.get()?.takeIf { it.isAttachedToWindow }?.let(::frameInWindow) } ?: frameAtStart
         val decoded = picture.copy(Bitmap.Config.ARGB_8888, false)
         val writeStarted = android.os.SystemClock.uptimeMillis()

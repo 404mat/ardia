@@ -22,8 +22,6 @@ internal enum class CaptureRoute {
     ViewDraw,
 }
 
-internal class Capture(val bitmap: Bitmap, val route: CaptureRoute)
-
 internal object PageCapture {
     private const val PROBE_GRID = 12
     private const val UNIFORM_GRID = 32
@@ -45,6 +43,16 @@ internal object PageCapture {
         canvas.translate(-(region.left + view.scrollX).toFloat(), -(region.top + view.scrollY).toFloat())
         view.draw(canvas)
         return bitmap
+    }
+
+    fun drawAtNativeScale(view: View, region: Rect, width: Int, height: Int): Bitmap {
+        val frame = drawView(view, region, region.width(), region.height())
+        if (frame.width == width && frame.height == height) return frame
+        return try {
+            Bitmap.createScaledBitmap(frame, width, height, true)
+        } finally {
+            frame.recycle()
+        }
     }
 
     fun windowCopyIsTrustworthy(view: View): Boolean {

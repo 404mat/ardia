@@ -88,7 +88,10 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
         val web = PageDrawnWatch.webViewIn(host)
         val x = web?.scrollX ?: 0
         val y = web?.scrollY ?: 0
-        if (web === observedWeb && (x != observedScrollX || y != observedScrollY)) insetSettlement.scrolled(SystemClock.uptimeMillis())
+        if (web != null && web === observedWeb && (x != observedScrollX || y != observedScrollY)) {
+            insetSettlement.scrolled(SystemClock.uptimeMillis())
+            page?.let { PhonePages.pageScrolled(it.id) }
+        }
         observedWeb = web
         observedScrollX = x
         observedScrollY = y

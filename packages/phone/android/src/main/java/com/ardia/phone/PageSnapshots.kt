@@ -59,8 +59,7 @@ class PageSnapshots(
 
     private fun generationOf(file: File, stem: String): Long? = file.name.removePrefix("$stem-").substringBefore('-').toLongOrNull()
 
-    private fun nextGeneration(pageId: String, folder: File, stem: String): Long = synchronized(this) {
-        val onDisk = older(folder, stem, keep = null).mapNotNull { generationOf(it, stem) }.maxOrNull() ?: 0L
+    private fun nextGeneration(pageId: String, onDisk: Long): Long = synchronized(this) {
         val next = maxOf(clock(), onDisk + 1, (lastGeneration[pageId] ?: 0L) + 1)
         lastGeneration[pageId] = next
         next
@@ -88,8 +87,7 @@ class PageSnapshots(
             sweepPartials()
             if (!folder.isDirectory && !folder.mkdirs()) return@withContext null
             val previous = older(folder, stem, keep = null).maxByOrNull { generationOf(it, stem) ?: 0L }
-            if (previous != null && looksBlank(bitmap)) return@withContext previous to true
-            null to false
+            previous to (previous != null && looksBlank(bitmap))
         }
         if (prepared == null) {
             bitmap.recycle()
@@ -102,7 +100,7 @@ class PageSnapshots(
             decoded?.recycle()
             return describe(previous) + ("kept" to true) + ("durable" to true)
         }
-        val generation = nextGeneration(pageId, folder, stem)
+        val generation = nextGeneration(pageId, previous?.let { generationOf(it, stem) } ?: 0L)
         val width = bitmap.width
         val height = bitmap.height
         val target = File(folder, "$stem-$generation-${width}x$height.jpg")
@@ -114,7 +112,7 @@ class PageSnapshots(
         launchWrite { finish(pageId, stem, folder, entry, writeFile(target, bitmap, quality), landed) }
         val result = mapOf("path" to target.absolutePath, "uri" to uri, "width" to width, "height" to height, "bytes" to 0.0, "generation" to generation.toDouble())
         if (held != null) return result + ("durable" to false)
-        if (!entry.done.await()) return previous?.let { describe(it) + ("kept" to true) + ("durable" to true) }
+        if (!entry.done.await()) return null
         return result + ("bytes" to target.length().toDouble()) + ("durable" to true)
     }
 

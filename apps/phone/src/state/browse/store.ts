@@ -65,7 +65,7 @@ import { deckOrder, findTab, isPrivateOnScreen, isPrivateTab, selectedTab, tabBe
 import { setHidesFromRecents } from "../../platform/links";
 import { copyText, pasteForGo } from "../../platform/system";
 import { pasteTap } from "../search/pasteRow";
-import { anyPicturePainted, noteSnapshotPageTop, noteSnapshotShown, pictureKey, picturePainted } from "../../lib/shownSnapshots";
+import { anyPicturePainted, noteSnapshotPageTop, noteSnapshotShown, pictureKey, picturePainted, whenPicturePainted } from "../../lib/shownSnapshots";
 import { DECK_PULL } from "../../lib/deckPull";
 import { tabWords } from "../../lib/sharedWords";
 import { runOnJS, runOnUI } from "react-native-reanimated";
@@ -196,6 +196,7 @@ const show = (surface: Surface) => {
 };
 
 export function openPage(url: string, origin: TabOrigin) {
+  pendingDeckOpen = null;
   showPulledPage();
   takeLeavingPicture(null);
   dismissSearch("submitted");
@@ -591,6 +592,7 @@ export function takeCommittedBarAction(id: string): BarAction | null {
 }
 
 export function openTab(id: string) {
+  pendingDeckOpen = null;
   heldBarAction = null;
   committedBarAction = null;
   const tabs = currentTabs();
@@ -682,9 +684,11 @@ export function tabsPressedOnPhone(phone: number, press: () => void) {
   press();
 }
 
+const CUT_DECK_DIRECTLY_FROM_TAP = Platform.OS !== "android";
+
 export function canCutDeckFromTap(id: string): boolean {
   "worklet";
-  return deckPull.target.value?.id === id && deckPull.stage.value === PULL_STAGE.idle && deckReadyFor(id);
+  return CUT_DECK_DIRECTLY_FROM_TAP && deckPull.target.value?.id === id && deckPull.stage.value === PULL_STAGE.idle && deckReadyFor(id);
 }
 
 export function cutDeckFromTabsTap(id: string) {
@@ -693,6 +697,9 @@ export function cutDeckFromTabsTap(id: string) {
   cutDeckPullFromRest(id, deckPullSettled, deckTapCutRefused);
 }
 
+const ANDROID_DECK_CAPTURE_CAP_MS = 120;
+let pendingDeckOpen: { id: string; seq: number } | null = null;
+
 export async function showDeck() {
   markTiming("deck press");
   const { surface } = useBrowse.getState();
@@ -700,6 +707,25 @@ export async function showDeck() {
   if (selected && pullBusyWith(selected)) return;
   if (surface === "deck" && deckPullGrowing() !== null) return;
   if (surface === "browsing" && deckPullGrowing() !== null) endDeckPull();
+  if (
+    Platform.OS === "android" &&
+    surface === "browsing" &&
+    selected &&
+    !pageCovered() &&
+    coverIsCapturable(loading.get(selected) === false, false) &&
+    frontPageShown(selected) &&
+    !pictureIsCurrent(selected)
+  ) {
+    if (pendingDeckOpen?.id === selected) return;
+    const seq = ++entranceSeq;
+    pendingDeckOpen = { id: selected, seq };
+    latchDeckCapture(selected, false, null, false);
+    const capture = deckCapture?.id === selected ? deckCapture.done : null;
+    if (capture) await waitForDeckPicture(selected, capture);
+    if (pendingDeckOpen?.seq !== seq) return;
+    pendingDeckOpen = null;
+    if (useBrowse.getState().surface !== "browsing" || currentTabs().selectedId !== selected) return;
+  }
   if (surface === "browsing" && selected && deckPullArmed() === selected && !pageCovered()) {
     landDeckFromRest(selected);
     return;
@@ -707,9 +733,26 @@ export async function showDeck() {
   enterDeck();
 }
 
+async function waitForDeckPicture(id: string, capture: Promise<void>) {
+  const deadline = Date.now() + ANDROID_DECK_CAPTURE_CAP_MS;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    capture,
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, ANDROID_DECK_CAPTURE_CAP_MS);
+    }),
+  ]);
+  clearTimeout(timer);
+  const remaining = deadline - Date.now();
+  if (remaining <= 0 || deckPullArmed() !== id || deckStandbyId() !== id) return;
+  const picture = findTab(currentTabs(), id)?.snapshotFileName;
+  if (picture) await new Promise<void>((resolve) => whenPicturePainted(pictureKey(`deck:${id}`, picture), remaining, () => resolve()));
+}
+
 let entranceSeq = 0;
 
 function enterDeck() {
+  pendingDeckOpen = null;
   entranceSeq += 1;
   cutCard = null;
   const { surface } = useBrowse.getState();
@@ -747,6 +790,7 @@ function revokePhoneTurnOnUI() {
 }
 
 export function screenLayoutChanged() {
+  pendingDeckOpen = null;
   landingFromRest = null;
   trackedPull = null;
   heldBarAction = null;
@@ -814,6 +858,7 @@ export function keepFrontPictureCurrent() {
 }
 
 function latchDeckCapture(id: string, covered: boolean, pageTop: number | null, afterMotion: boolean) {
+  if (deckCapture?.id === id && deckCapture.pageTop === pageTop && deckCapture.done) return;
   deckCapture = null;
   if (!coverIsCapturable(loading.get(id) === false, covered) || !frontPageShown(id) || pictureIsCurrent(id)) return;
   if (pullCounts(id)) countUsage("deck_pictures_at_press");
@@ -1384,6 +1429,7 @@ function scheduleSnapshot(id: string, tries = SNAPSHOT_RETRIES) {
       if (!findTab(currentTabs(), id)) return;
       const selected = currentTabs().selectedId === id;
       if (selected && useBrowse.getState().surface !== "browsing") return;
+      if (Platform.OS === "android" && pictureIsCurrent(id)) return;
       if (snapshotAllowed(id)) void captureSnapshot(id, null, false, "quiet");
       else if (tries > 0) scheduleSnapshot(id, tries - 1);
     }, SNAPSHOT_SETTLE_MS),

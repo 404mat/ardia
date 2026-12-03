@@ -44,7 +44,7 @@ class PageVisualsTest {
     @Test
     fun aChangeDuringTheCaptureLeavesItStale() {
         val before = visuals.generation("a")
-        visuals.changed("a", PageVisuals.Change.Drew)
+        visuals.changed("a", PageVisuals.Change.Scrolled)
         visuals.captured("a", before)
         assertEquals(false, visuals.isCurrent("a"))
     }
