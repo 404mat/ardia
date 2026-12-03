@@ -793,6 +793,14 @@ pub fn alert_right_clearance(layout: &ChromeLayout, on_right: bool) -> Option<f3
     layout.peek.map(|peek| layout.frame.peek.left + peek.w)
 }
 
+fn alert_calendar_tab(c: &crate::window::chrome::Chrome) -> Option<TabId> {
+    c.state
+        .view_tabs(c.window.id.as_str(), None)
+        .into_iter()
+        .find(|t| calendar_tab(t))
+        .map(|t| t.id.clone())
+}
+
 pub fn sidebar_at_rest(layout: &ChromeLayout) -> bool {
     layout.sidebar.is_some() || layout.peek_shown() >= 1.0
 }
@@ -802,8 +810,12 @@ pub fn tile_badge(c: &crate::window::chrome::Chrome, tab: &Tab) -> Option<AnyEle
         return None;
     }
     let key = c.window.id.as_str().to_owned();
+    let alerts_from_here = alert_calendar_tab(c).as_ref() == Some(&tab.id);
     let probe = gpui::canvas(
         move |bounds, window, _| {
+            if !alerts_from_here {
+                return;
+            }
             let rect = (
                 crate::scale::points(bounds.origin.x),
                 crate::scale::points(bounds.origin.y),
@@ -813,7 +825,7 @@ pub fn tile_badge(c: &crate::window::chrome::Chrome, tab: &Tab) -> Option<AnyEle
             let moved =
                 CALENDAR_ANCHORS.with(|a| a.borrow_mut().insert(key.clone(), rect)) != Some(rect);
             if moved {
-                window.refresh();
+                window.request_animation_frame();
             }
         },
         |_, _, _, _| {},
@@ -879,12 +891,7 @@ pub fn window_alert(
     let view = c.host.calendar()?;
     view.alert.as_ref()?;
     let now = chrono::Utc::now().timestamp_millis();
-    let calendar_tab = c
-        .state
-        .view_tabs(c.window.id.as_str(), None)
-        .into_iter()
-        .find(|t| calendar_tab(t))
-        .map(|t| t.id.clone());
+    let calendar_tab = alert_calendar_tab(c);
     let on_right = c.state.settings.sidebar_side == ardia_state::model::SidebarSide::Right;
     let right = alert_right_clearance(c.layout, on_right);
     let anchor = (sidebar_at_rest(c.layout) && calendar_tab.is_some())

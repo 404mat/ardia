@@ -109,15 +109,11 @@ impl SidebarEdge {
     }
 
     pub fn holds(self, x: f32, y: f32) -> bool {
-        let past_edge = if self.trailing {
-            x > self.x
-        } else {
-            x < self.x
-        };
-        past_edge
-            && self
-                .floating
-                .is_none_or(|rect| y >= rect.y && y < rect.bottom())
+        match self.floating {
+            Some(rect) => rect.contains(x, y),
+            None if self.trailing => x > self.x,
+            None => x < self.x,
+        }
     }
 }
 
@@ -163,7 +159,6 @@ impl BarUi {
 
     pub fn folder_over_sidebar(&self, folder: bool) -> bool {
         folder
-            && self.spot.is_none()
             && self
                 .drag_at
                 .is_some_and(|(x, y)| self.sidebar_edge.holds(x, y))
@@ -523,6 +518,15 @@ pub fn add_folder_to_sidebar(
     window: &WindowId,
     profile: &ProfileId,
 ) {
+    place_folder_in_sidebar(host, folder, window, profile);
+}
+
+fn place_folder_in_sidebar(
+    host: &Arc<dyn UiHost>,
+    folder: &BookmarkId,
+    window: &WindowId,
+    profile: &ProfileId,
+) -> bool {
     let made = groups::add_folder_groups(
         host,
         Some(window),
@@ -531,6 +535,7 @@ pub fn add_folder_to_sidebar(
         false,
     );
     groups::note_left_out(host, &made);
+    !made.groups.is_empty()
 }
 
 pub fn restore_arc(
@@ -1660,11 +1665,11 @@ fn finish_stray_drag(ctx: &BarCtx, tree: &BookmarkTree, cx: &mut App) {
     let floating = ctx.ui.read(cx).sidebar_edge.floating.is_some();
     ctx.ui.update(cx, |ui, _| ui.spot = None);
     end_drag(ctx, cx);
-    if let Some(folder) = dragged.filter(|_| to_sidebar) {
-        if floating {
-            ardia_telemetry::counts::count("bookmarks_bar_folders_to_floating_sidebar");
-        }
-        add_folder_to_sidebar(&ctx.host, &folder, &ctx.window, &ctx.profile);
+    if let Some(folder) = dragged.filter(|_| to_sidebar)
+        && place_folder_in_sidebar(&ctx.host, &folder, &ctx.window, &ctx.profile)
+        && floating
+    {
+        ardia_telemetry::counts::count("bookmarks_bar_folders_to_floating_sidebar");
     }
 }
 
@@ -2070,7 +2075,7 @@ mod tests {
         let leading = SidebarEdge::of(&crate::window::layout::floating_for_tests(false, 1.0));
         assert!(!leading.trailing);
         assert!(leading.holds(100.0, 60.0) && !leading.holds(400.0, 60.0));
-        assert!(!leading.holds(100.0, 855.0));
+        assert!(!leading.holds(100.0, 855.0) && !leading.holds(2.0, 60.0));
         let trailing = SidebarEdge::of(&crate::window::layout::floating_for_tests(true, 1.0));
         assert!(trailing.trailing);
         assert!(trailing.holds(1300.0, 60.0) && !trailing.holds(900.0, 60.0));
