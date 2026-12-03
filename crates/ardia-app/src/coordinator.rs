@@ -3818,6 +3818,13 @@ impl UiHost for AppCoordinator {
     }
 
     fn toggle_devtools(&self, tab: TabId) {
+        if crate::webkit::page::has(&tab) {
+            let _ = crate::app_commands::show_web_inspector(
+                &tab,
+                crate::webkit::page_file::InspectorPanel::Toggle,
+            );
+            return;
+        }
         let open = self.devtools_open(&tab);
         self.with_engine_tab(&tab, "toggle DevTools", |engine, id| {
             if open {

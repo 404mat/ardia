@@ -12,6 +12,7 @@ use ardia_ui::{PageCommand, UiHost, UtilityWindowKind};
 use serde_json::Value;
 
 use crate::coordinator::{AppCoordinator, ShellEffect};
+use crate::webkit::page_file::InspectorPanel;
 
 pub const IDC_VIEW_SOURCE: i32 = 35002;
 pub const IDC_PRINT: i32 = 35003;
@@ -857,6 +858,10 @@ impl AppCoordinator {
             }
             "devTools" => {
                 let tab = need_tab()?;
+                if crate::webkit::page::has(&tab) {
+                    return crate::app_commands::show_web_inspector(&tab, InspectorPanel::Show)
+                        .map(|()| CommandOutcome::Ran);
+                }
                 let (Some(engine), Some(engine_tab)) = (self.engine(), self.engine_tab(&tab))
                 else {
                     return Err("the page isn't open in the engine".into());

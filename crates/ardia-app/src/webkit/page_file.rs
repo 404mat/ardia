@@ -1,0 +1,313 @@
+use super::page_text::safe_download_name;
+
+pub const WEB_ARCHIVE_EXTENSION: &str = "webarchive";
+pub const VIDEO_FRAME_NAME: &str = "Video Frame";
+pub const SAVING_SUFFIX: &str = ".ardia-saving";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InspectorPanel {
+    Show,
+    Toggle,
+    Inspect,
+    Console,
+}
+
+pub fn saves_page(url: &str) -> bool {
+    url.split_once(':').is_some_and(|(scheme, _)| {
+        matches!(
+            scheme.to_ascii_lowercase().as_str(),
+            "http" | "https" | "file"
+        )
+    })
+}
+
+pub fn page_file_name(title: &str, url: &str) -> String {
+    let named = Some(title.trim())
+        .filter(|title| !title.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            url::Url::parse(url)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_owned))
+        })
+        .unwrap_or_else(|| "Untitled".into());
+    format!("{}.{WEB_ARCHIVE_EXTENSION}", safe_download_name(&named))
+}
+
+pub fn video_frame_name(media: Option<&str>) -> String {
+    crate::context_menu_share::named_after(media, VIDEO_FRAME_NAME, "png")
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::cell::RefCell;
+    use std::ffi::c_void;
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+
+    use ardia_state::TabId;
+    use block2::RcBlock;
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyObject, Sel};
+    use objc2::{class, msg_send, sel};
+    use objc2_foundation::{NSData, NSError, NSRect, NSString, NSURL};
+    use objc2_web_kit::WKWebView;
+
+    use super::{InspectorPanel, SAVING_SUFFIX};
+    use crate::webkit::{downloads, page};
+
+    const SELECT_AFTER_SHOWING: Duration = Duration::from_millis(500);
+
+    fn background() -> bool {
+        std::env::var("ARDIA_BACKGROUND").is_ok_and(|v| !v.is_empty() && v != "0")
+    }
+
+    fn responds(object: &AnyObject, selector: Sel) -> bool {
+        unsafe { msg_send![object, respondsToSelector: selector] }
+    }
+
+    pub fn print_web(web: &WKWebView) {
+        if background() {
+            log::info!("[webkit] print panel (background mode, not shown)");
+            return;
+        }
+        unsafe {
+            let info: Retained<AnyObject> = msg_send![class!(NSPrintInfo), sharedPrintInfo];
+            let operation: Retained<AnyObject> =
+                msg_send![web, printOperationWithPrintInfo: &*info];
+            let view: Option<Retained<AnyObject>> = msg_send![&*operation, view];
+            let bounds: NSRect = msg_send![web, bounds];
+            if let Some(view) = view {
+                let _: () = msg_send![&*view, setFrame: bounds];
+            }
+            let window: Option<Retained<AnyObject>> = msg_send![web, window];
+            match window {
+                Some(window) => {
+                    let _: () = msg_send![
+                        &*operation,
+                        runOperationModalForWindow: &*window,
+                        delegate: Option::<&AnyObject>::None,
+                        didRunSelector: Option::<Sel>::None,
+                        contextInfo: std::ptr::null_mut::<c_void>()
+                    ];
+                }
+                None => {
+                    let _: bool = msg_send![&*operation, runOperation];
+                }
+            }
+        }
+    }
+
+    pub fn print(tab: &TabId) -> bool {
+        page::web_of(tab).map(|web| print_web(&web)).is_some()
+    }
+
+    fn inspector_of(tab: &TabId) -> Option<Retained<AnyObject>> {
+        let web = page::web_of(tab)?;
+        if !responds(&web, sel!(_inspector)) {
+            return None;
+        }
+        unsafe { msg_send![&*web, _inspector] }
+    }
+
+    fn inspector_flag(inspector: &AnyObject, flag: Sel) -> bool {
+        if !responds(inspector, flag) {
+            return false;
+        }
+        if flag == sel!(isVisible) {
+            unsafe { msg_send![inspector, isVisible] }
+        } else {
+            unsafe { msg_send![inspector, isElementSelectionActive] }
+        }
+    }
+
+    fn send(inspector: &AnyObject, selector: Sel) {
+        if responds(inspector, selector) {
+            let _: *mut AnyObject = unsafe { msg_send![inspector, performSelector: selector] };
+        }
+    }
+
+    fn select_element(tab: &TabId) {
+        if let Some(inspector) = inspector_of(tab)
+            && !inspector_flag(&inspector, sel!(isElementSelectionActive))
+        {
+            send(&inspector, sel!(toggleElementSelection));
+        }
+    }
+
+    pub fn show_inspector(tab: &TabId, panel: InspectorPanel) -> bool {
+        let Some(web) = page::web_of(tab) else {
+            return false;
+        };
+        unsafe {
+            let preferences = web.configuration().preferences();
+            if responds(&preferences, sel!(_setDeveloperExtrasEnabled:)) {
+                let _: () = msg_send![&*preferences, _setDeveloperExtrasEnabled: true];
+            }
+        }
+        let Some(inspector) = inspector_of(tab) else {
+            log::info!("[webkit] Web Inspector isn't available");
+            return false;
+        };
+        let visible = inspector_flag(&inspector, sel!(isVisible));
+        match panel {
+            InspectorPanel::Toggle if visible => send(&inspector, sel!(close)),
+            InspectorPanel::Console => send(&inspector, sel!(showConsole)),
+            InspectorPanel::Inspect => {
+                send(&inspector, sel!(show));
+                if visible {
+                    select_element(tab);
+                } else {
+                    let tab = tab.clone();
+                    crate::counted::main_queue::later_under(
+                        crate::counted::token(),
+                        SELECT_AFTER_SHOWING,
+                        move || select_element(&tab),
+                    );
+                }
+            }
+            InspectorPanel::Show | InspectorPanel::Toggle => send(&inspector, sel!(show)),
+        }
+        log::info!(
+            "[webkit] Web Inspector {panel:?} (was visible: {visible}, now: {})",
+            inspector_flag(&inspector, sel!(isVisible))
+        );
+        crate::webkit::telemetry::note_webkit_count("devTools");
+        true
+    }
+
+    pub fn web_archive(tab: &TabId, done: Box<dyn FnOnce(Option<Vec<u8>>)>) -> bool {
+        let Some(web) = page::web_of(tab) else {
+            return false;
+        };
+        let done = RefCell::new(Some(done));
+        let carried = crate::counted::carried();
+        let block = RcBlock::new(move |data: *mut NSData, _error: *mut NSError| {
+            let _counting = carried.enter();
+            let bytes = unsafe { data.as_ref() }.map(|data| data.to_vec());
+            if let Some(done) = done.borrow_mut().take() {
+                done(bytes);
+            }
+        });
+        unsafe {
+            let _: () = msg_send![&*web, createWebArchiveDataWithCompletionHandler: &*block];
+        }
+        true
+    }
+
+    fn write_file(bytes: &[u8], target: &Path, replace: bool, source: Option<&str>) -> bool {
+        let Some((folder, name)) = target.parent().zip(target.file_name()) else {
+            return false;
+        };
+        let staged = folder.join(format!(
+            ".{}-{}{SAVING_SUFFIX}",
+            name.to_string_lossy(),
+            uuid::Uuid::new_v4()
+        ));
+        if std::fs::write(&staged, bytes).is_err() {
+            let _ = std::fs::remove_file(&staged);
+            return false;
+        }
+        downloads::mark_downloaded(&staged, source.unwrap_or_default(), None, source.is_none());
+        let placed = if replace {
+            std::fs::rename(&staged, target).is_ok()
+        } else {
+            downloads::place_checked(&staged, target, None, || {}, || {}).is_some()
+        };
+        if !placed {
+            let _ = std::fs::remove_file(&staged);
+        }
+        placed
+    }
+
+    pub fn save(
+        tab: &TabId,
+        folder: PathBuf,
+        name: String,
+        bytes: Vec<u8>,
+        source: Option<String>,
+        saved: Box<dyn FnOnce(bool)>,
+    ) {
+        if background() {
+            log::info!("[webkit] save panel (background mode, not shown): {name}");
+            saved(write_file(
+                &bytes,
+                &folder.join(&name),
+                false,
+                source.as_deref(),
+            ));
+            return;
+        }
+        let window: Option<Retained<AnyObject>> =
+            page::web_of(tab).and_then(|web| unsafe { msg_send![&*web, window] });
+        unsafe {
+            let panel: Retained<AnyObject> = msg_send![class!(NSSavePanel), savePanel];
+            let directory = NSURL::fileURLWithPath(&NSString::from_str(&folder.to_string_lossy()));
+            let _: () = msg_send![&*panel, setDirectoryURL: &*directory];
+            let _: () = msg_send![&*panel, setNameFieldStringValue: &*NSString::from_str(&name)];
+            let _: () = msg_send![&*panel, setCanCreateDirectories: true];
+            let keep = panel.clone();
+            let saved = RefCell::new(Some(saved));
+            let carried = crate::counted::carried();
+            let block = RcBlock::new(move |response: isize| {
+                let _counting = carried.enter();
+                let Some(saved) = saved.borrow_mut().take() else {
+                    return;
+                };
+                if response != 1 {
+                    return;
+                }
+                let url: Option<Retained<NSURL>> = msg_send![&*keep, URL];
+                let target = url
+                    .and_then(|url| url.path())
+                    .map(|p| PathBuf::from(p.to_string()));
+                saved(
+                    target
+                        .is_some_and(|target| write_file(&bytes, &target, true, source.as_deref())),
+                );
+            });
+            match window {
+                Some(window) => {
+                    let _: () = msg_send![
+                        &*panel,
+                        beginSheetModalForWindow: &*window,
+                        completionHandler: &*block
+                    ];
+                }
+                None => {
+                    let _: () = msg_send![&*panel, beginWithCompletionHandler: &*block];
+                }
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub use mac::{print, print_web, save, show_inspector, web_archive};
+
+#[cfg(not(target_os = "macos"))]
+pub fn print(_: &ardia_state::TabId) -> bool {
+    false
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn show_inspector(_: &ardia_state::TabId, _: InspectorPanel) -> bool {
+    false
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn web_archive(_: &ardia_state::TabId, _: Box<dyn FnOnce(Option<Vec<u8>>)>) -> bool {
+    false
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn save(
+    _: &ardia_state::TabId,
+    _: std::path::PathBuf,
+    _: String,
+    _: Vec<u8>,
+    _: Option<String>,
+    saved: Box<dyn FnOnce(bool)>,
+) {
+    saved(false);
+}

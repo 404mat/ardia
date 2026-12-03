@@ -135,6 +135,10 @@ fn extension(mime: &str) -> &'static str {
 }
 
 pub fn image_name(source: Option<&str>, mime: &str) -> String {
+    named_after(source, "Image", extension(mime))
+}
+
+pub fn named_after(source: Option<&str>, fallback: &str, extension: &str) -> String {
     let stem = source
         .and_then(|source| url::Url::parse(source).ok())
         .and_then(|url| {
@@ -163,8 +167,8 @@ pub fn image_name(source: Option<&str>, mime: &str) -> String {
                 .collect::<String>()
         })
         .filter(|stem| !stem.is_empty())
-        .unwrap_or_else(|| "Image".to_owned());
-    format!("{stem}.{}", extension(mime))
+        .unwrap_or_else(|| fallback.to_owned());
+    format!("{stem}.{extension}")
 }
 
 fn percent_decoded(text: &str) -> String {

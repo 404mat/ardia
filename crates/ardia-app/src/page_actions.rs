@@ -12,6 +12,7 @@ use crate::coordinator::AppCoordinator;
 use crate::menu_bridge::{
     IDC_BASIC_PRINT, IDC_PRINT, IDC_SAVE_PAGE, IDC_VIEW_SOURCE, focused_window,
 };
+use crate::webkit::page_file;
 
 pub const MAX_FILES_OPENED_AT_ONCE: usize = 20;
 
@@ -36,10 +37,8 @@ impl AppCoordinator {
         if self.internal_page_of(tab).is_some() {
             return Err("Ardia's own pages don't support this command".into());
         }
-        if command == PageCommand::ViewSource
-            && tab_engine(&self.store.snapshot(), tab.as_str()) == PageEngine::Webkit
-        {
-            return self.open_source_url(tab);
+        if tab_engine(&self.store.snapshot(), tab.as_str()) == PageEngine::Webkit {
+            return self.run_webkit_page_command(tab, command);
         }
         let (Some(engine), Some(engine_tab)) = (self.engine(), self.engine_tab(tab)) else {
             return Err("the page isn't open in the engine".into());
@@ -57,6 +56,78 @@ impl AppCoordinator {
             }
             Err(problem) => Err(problem.to_string()),
         }
+    }
+
+    fn run_webkit_page_command(&self, tab: &TabId, command: PageCommand) -> Result<(), String> {
+        let opened = match command {
+            PageCommand::ViewSource => return self.open_source_url(tab),
+            PageCommand::Print | PageCommand::PrintWithSystemDialog => page_file::print(tab),
+            PageCommand::SavePage => self.save_webkit_page(tab)?,
+        };
+        opened
+            .then_some(())
+            .ok_or_else(|| "the page isn't open".into())
+    }
+
+    fn save_webkit_page(&self, tab: &TabId) -> Result<bool, String> {
+        let state = self.store.snapshot();
+        let page = state
+            .tab(tab.as_str())
+            .filter(|page| page_file::saves_page(&page.url))
+            .ok_or("there's no web page to save")?;
+        let name = page_file::page_file_name(&page.title, &page.url);
+        let source = (!page.profile_id.is_incognito()).then(|| page.url.clone());
+        let me = self.weak();
+        let saving = tab.clone();
+        Ok(page_file::web_archive(
+            tab,
+            Box::new(move |archive| match (me.upgrade(), archive) {
+                (Some(me), Some(bytes)) => me.save_webkit_file(&saving, name, bytes, source, true),
+                _ => crate::webkit::telemetry::note_webkit_count("savePageFailure"),
+            }),
+        ))
+    }
+
+    pub(crate) fn save_webkit_file(
+        &self,
+        tab: &TabId,
+        name: String,
+        bytes: Vec<u8>,
+        source: Option<String>,
+        whole_page: bool,
+    ) {
+        let Some(profile) = crate::webkit::page::profile_of(tab) else {
+            return;
+        };
+        let tab = tab.clone();
+        self.resolve_webkit_download_folder(
+            &profile,
+            Box::new(move |folder, _| {
+                let folder = folder.unwrap_or_else(|| {
+                    std::env::var_os("HOME")
+                        .map(PathBuf::from)
+                        .unwrap_or_default()
+                        .join("Downloads")
+                });
+                page_file::save(
+                    &tab,
+                    folder,
+                    name,
+                    bytes,
+                    source,
+                    Box::new(move |saved| {
+                        if !whole_page {
+                            return;
+                        }
+                        crate::webkit::telemetry::note_webkit_count(if saved {
+                            "savePage"
+                        } else {
+                            "savePageFailure"
+                        });
+                    }),
+                );
+            }),
+        );
     }
 
     fn open_source_url(&self, tab: &TabId) -> Result<(), String> {
