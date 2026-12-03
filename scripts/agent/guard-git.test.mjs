@@ -437,7 +437,7 @@ test("a manifest change among thousands of crate changes still asks for every cr
   assert.equal(push(tree), "allowed");
 });
 
-test("stopping the tests between two selections leaves no selection running", () => {
+test("a test lane stopped mid-selection starts no further selection and leaves none running", () => {
   const { base, tree } = rustFixture();
   const lane = join(base, "lane");
   const bin = join(lane, "bin");
