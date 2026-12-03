@@ -3818,7 +3818,7 @@ impl UiHost for AppCoordinator {
     }
 
     fn toggle_devtools(&self, tab: TabId) {
-        if crate::webkit::page::has(&tab) {
+        if self.runs_in_webkit(&tab) {
             let _ = crate::app_commands::show_web_inspector(
                 &tab,
                 crate::webkit::page_file::InspectorPanel::Toggle,

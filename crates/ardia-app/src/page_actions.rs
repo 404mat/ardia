@@ -2,7 +2,6 @@ use std::path::{Path, PathBuf};
 
 use ardia_engine::{EngineError, TabAction};
 use ardia_state::actions::{Action, NewTab};
-use ardia_state::engines::tab_engine;
 use ardia_state::model::PageEngine;
 use ardia_state::windows::WindowKind;
 use ardia_state::{TabId, WindowId};
@@ -37,7 +36,7 @@ impl AppCoordinator {
         if self.internal_page_of(tab).is_some() {
             return Err("Ardia's own pages don't support this command".into());
         }
-        if tab_engine(&self.store.snapshot(), tab.as_str()) == PageEngine::Webkit {
+        if self.runs_in_webkit(tab) {
             return self.run_webkit_page_command(tab, command);
         }
         let (Some(engine), Some(engine_tab)) = (self.engine(), self.engine_tab(tab)) else {
@@ -56,6 +55,10 @@ impl AppCoordinator {
             }
             Err(problem) => Err(problem.to_string()),
         }
+    }
+
+    pub(crate) fn runs_in_webkit(&self, tab: &TabId) -> bool {
+        self.page_engine_of(&self.store.snapshot(), tab) == PageEngine::Webkit
     }
 
     fn run_webkit_page_command(&self, tab: &TabId, command: PageCommand) -> Result<(), String> {

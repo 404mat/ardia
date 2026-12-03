@@ -31,7 +31,7 @@ pub fn page_file_name(title: &str, url: &str) -> String {
                 .and_then(|u| u.host_str().map(str::to_owned))
         })
         .unwrap_or_else(|| "Untitled".into());
-    format!("{}.{WEB_ARCHIVE_EXTENSION}", safe_download_name(&named))
+    safe_download_name(&format!("{named}.{WEB_ARCHIVE_EXTENSION}"))
 }
 
 pub fn video_frame_name(media: Option<&str>) -> String {
@@ -66,15 +66,19 @@ mod mac {
         unsafe { msg_send![object, respondsToSelector: selector] }
     }
 
-    pub fn print_web(web: &WKWebView) {
+    pub fn print_web(web: &WKWebView) -> bool {
         if background() {
             log::info!("[webkit] print panel (background mode, not shown)");
-            return;
+            return true;
         }
         unsafe {
             let info: Retained<AnyObject> = msg_send![class!(NSPrintInfo), sharedPrintInfo];
-            let operation: Retained<AnyObject> =
+            let operation: Option<Retained<AnyObject>> =
                 msg_send![web, printOperationWithPrintInfo: &*info];
+            let Some(operation) = operation else {
+                log::info!("[webkit] the page has nothing to print yet");
+                return false;
+            };
             let view: Option<Retained<AnyObject>> = msg_send![&*operation, view];
             let bounds: NSRect = msg_send![web, bounds];
             if let Some(view) = view {
@@ -96,10 +100,19 @@ mod mac {
                 }
             }
         }
+        true
     }
 
     pub fn print(tab: &TabId) -> bool {
-        page::web_of(tab).map(|web| print_web(&web)).is_some()
+        page::web_of(tab).is_some_and(|web| print_web(&web))
+    }
+
+    #[derive(Clone, Copy)]
+    enum Verb {
+        Show,
+        Close,
+        ShowConsole,
+        ToggleElementSelection,
     }
 
     fn inspector_of(tab: &TabId) -> Option<Retained<AnyObject>> {
@@ -110,28 +123,41 @@ mod mac {
         unsafe { msg_send![&*web, _inspector] }
     }
 
-    fn inspector_flag(inspector: &AnyObject, flag: Sel) -> bool {
-        if !responds(inspector, flag) {
-            return false;
-        }
-        if flag == sel!(isVisible) {
-            unsafe { msg_send![inspector, isVisible] }
-        } else {
-            unsafe { msg_send![inspector, isElementSelectionActive] }
-        }
+    fn is_visible(inspector: &AnyObject) -> bool {
+        responds(inspector, sel!(isVisible)) && unsafe { msg_send![inspector, isVisible] }
     }
 
-    fn send(inspector: &AnyObject, selector: Sel) {
-        if responds(inspector, selector) {
-            let _: *mut AnyObject = unsafe { msg_send![inspector, performSelector: selector] };
+    fn is_selecting(inspector: &AnyObject) -> bool {
+        responds(inspector, sel!(isElementSelectionActive))
+            && unsafe { msg_send![inspector, isElementSelectionActive] }
+    }
+
+    fn send(inspector: &AnyObject, verb: Verb) {
+        let selector = match verb {
+            Verb::Show => sel!(show),
+            Verb::Close => sel!(close),
+            Verb::ShowConsole => sel!(showConsole),
+            Verb::ToggleElementSelection => sel!(toggleElementSelection),
+        };
+        if !responds(inspector, selector) {
+            return;
+        }
+        unsafe {
+            match verb {
+                Verb::Show => msg_send![inspector, show],
+                Verb::Close => msg_send![inspector, close],
+                Verb::ShowConsole => msg_send![inspector, showConsole],
+                Verb::ToggleElementSelection => msg_send![inspector, toggleElementSelection],
+            }
         }
     }
 
     fn select_element(tab: &TabId) {
         if let Some(inspector) = inspector_of(tab)
-            && !inspector_flag(&inspector, sel!(isElementSelectionActive))
+            && is_visible(&inspector)
+            && !is_selecting(&inspector)
         {
-            send(&inspector, sel!(toggleElementSelection));
+            send(&inspector, Verb::ToggleElementSelection);
         }
     }
 
@@ -149,12 +175,20 @@ mod mac {
             log::info!("[webkit] Web Inspector isn't available");
             return false;
         };
-        let visible = inspector_flag(&inspector, sel!(isVisible));
+        let visible = is_visible(&inspector);
+        let closing = panel == InspectorPanel::Toggle && visible;
+        if !closing {
+            crate::webkit::telemetry::note_webkit_count("devTools");
+        }
+        if background() {
+            log::info!("[webkit] Web Inspector (background mode, not shown): {panel:?}");
+            return true;
+        }
         match panel {
-            InspectorPanel::Toggle if visible => send(&inspector, sel!(close)),
-            InspectorPanel::Console => send(&inspector, sel!(showConsole)),
+            _ if closing => send(&inspector, Verb::Close),
+            InspectorPanel::Console => send(&inspector, Verb::ShowConsole),
             InspectorPanel::Inspect => {
-                send(&inspector, sel!(show));
+                send(&inspector, Verb::Show);
                 if visible {
                     select_element(tab);
                 } else {
@@ -166,13 +200,8 @@ mod mac {
                     );
                 }
             }
-            InspectorPanel::Show | InspectorPanel::Toggle => send(&inspector, sel!(show)),
+            InspectorPanel::Show | InspectorPanel::Toggle => send(&inspector, Verb::Show),
         }
-        log::info!(
-            "[webkit] Web Inspector {panel:?} (was visible: {visible}, now: {})",
-            inspector_flag(&inspector, sel!(isVisible))
-        );
-        crate::webkit::telemetry::note_webkit_count("devTools");
         true
     }
 
@@ -195,25 +224,22 @@ mod mac {
         true
     }
 
-    fn write_file(bytes: &[u8], target: &Path, replace: bool, source: Option<&str>) -> bool {
-        let Some((folder, name)) = target.parent().zip(target.file_name()) else {
+    fn write_file(
+        bytes: &[u8],
+        target: &Path,
+        replacing: Option<downloads::FileIdentity>,
+        source: Option<&str>,
+    ) -> bool {
+        let Some(folder) = target.parent() else {
             return false;
         };
-        let staged = folder.join(format!(
-            ".{}-{}{SAVING_SUFFIX}",
-            name.to_string_lossy(),
-            uuid::Uuid::new_v4()
-        ));
+        let staged = folder.join(format!(".{}{SAVING_SUFFIX}", uuid::Uuid::new_v4()));
         if std::fs::write(&staged, bytes).is_err() {
             let _ = std::fs::remove_file(&staged);
             return false;
         }
         downloads::mark_downloaded(&staged, source.unwrap_or_default(), None, source.is_none());
-        let placed = if replace {
-            std::fs::rename(&staged, target).is_ok()
-        } else {
-            downloads::place_checked(&staged, target, None, || {}, || {}).is_some()
-        };
+        let placed = downloads::place_checked(&staged, target, replacing, || {}, || {}).is_some();
         if !placed {
             let _ = std::fs::remove_file(&staged);
         }
@@ -233,13 +259,18 @@ mod mac {
             saved(write_file(
                 &bytes,
                 &folder.join(&name),
-                false,
+                None,
                 source.as_deref(),
             ));
             return;
         }
         let window: Option<Retained<AnyObject>> =
             page::web_of(tab).and_then(|web| unsafe { msg_send![&*web, window] });
+        let Some(window) = window else {
+            log::info!("[webkit] the page left its window before it could be saved");
+            saved(false);
+            return;
+        };
         unsafe {
             let panel: Retained<AnyObject> = msg_send![class!(NSSavePanel), savePanel];
             let directory = NSURL::fileURLWithPath(&NSString::from_str(&folder.to_string_lossy()));
@@ -261,23 +292,16 @@ mod mac {
                 let target = url
                     .and_then(|url| url.path())
                     .map(|p| PathBuf::from(p.to_string()));
-                saved(
-                    target
-                        .is_some_and(|target| write_file(&bytes, &target, true, source.as_deref())),
-                );
+                saved(target.is_some_and(|target| {
+                    let replacing = downloads::identity(&target);
+                    write_file(&bytes, &target, replacing, source.as_deref())
+                }));
             });
-            match window {
-                Some(window) => {
-                    let _: () = msg_send![
-                        &*panel,
-                        beginSheetModalForWindow: &*window,
-                        completionHandler: &*block
-                    ];
-                }
-                None => {
-                    let _: () = msg_send![&*panel, beginWithCompletionHandler: &*block];
-                }
-            }
+            let _: () = msg_send![
+                &*panel,
+                beginSheetModalForWindow: &*window,
+                completionHandler: &*block
+            ];
         }
     }
 }

@@ -536,7 +536,7 @@ impl AppCoordinator {
     }
 
     pub fn show_devtools_for(&self, tab: &TabId, panel: DevToolsPanel) -> Result<(), String> {
-        if crate::webkit::page::has(tab) {
+        if self.runs_in_webkit(tab) {
             let panel = match panel {
                 DevToolsPanel::Console => InspectorPanel::Console,
                 DevToolsPanel::Inspect => InspectorPanel::Inspect,

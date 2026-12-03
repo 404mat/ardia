@@ -644,10 +644,15 @@ pub fn build(target: &Target) -> Vec<Entry> {
     }
     b.separate();
     if !target.editable && target.is_plain_page() {
-        b.push(item(
-            "View Page Source",
-            Act::Command(MenuCommand::ViewSource),
-        ));
+        b.push(Entry::Item {
+            title: "View Page Source".into(),
+            act: Act::Command(MenuCommand::ViewSource),
+            enabled: target
+                .page
+                .as_deref()
+                .is_some_and(crate::history_sync::is_web_page_url),
+            checked: None,
+        });
     }
     let inspect = b
         .take("InspectElement", Some("Inspect"))

@@ -858,7 +858,7 @@ impl AppCoordinator {
             }
             "devTools" => {
                 let tab = need_tab()?;
-                if crate::webkit::page::has(&tab) {
+                if self.runs_in_webkit(&tab) {
                     return crate::app_commands::show_web_inspector(&tab, InspectorPanel::Show)
                         .map(|()| CommandOutcome::Ran);
                 }
