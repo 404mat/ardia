@@ -83,8 +83,8 @@ fn settings_lists_and_can_clear_both_tab_switcher_shortcuts(cx: &mut TestAppCont
                 (SWITCHER_FORWARD, "Tab Switcher (forward)"),
                 (SWITCHER_BACKWARD, "Tab Switcher (backward)"),
             ] {
-                let row = rows.iter().find(|row| row.id == id).expect(title);
-                assert_eq!(row.title, title);
+                let row = rows.iter().find(|row| row.id.as_ref() == id).expect(title);
+                assert_eq!(row.title.as_ref(), title);
                 let combo = map.primary(id).expect("the runtime binding");
                 assert_eq!(row.shown, combo.format(platform));
             }
@@ -94,7 +94,9 @@ fn settings_lists_and_can_clear_both_tab_switcher_shortcuts(cx: &mut TestAppCont
     for id in [SWITCHER_FORWARD, SWITCHER_BACKWARD] {
         send(cx, handle, &format!("settings:hoverShortcut:in:{id}"));
         handle
-            .read_with(cx, |view, _| assert_eq!(view.hovered_shortcut, Some(id)))
+            .read_with(cx, |view, _| {
+                assert_eq!(view.hovered_shortcut.as_deref(), Some(id))
+            })
             .expect("settings open");
         send(cx, handle, &format!("settings:clearShortcut:{id}"));
         handle
@@ -108,6 +110,50 @@ fn settings_lists_and_can_clear_both_tab_switcher_shortcuts(cx: &mut TestAppCont
             })
             .expect("settings open");
     }
+}
+
+#[gpui::test]
+fn settings_lists_and_records_a_shortcut_for_each_profile(cx: &mut TestAppContext) {
+    use ardia_state::shortcuts::{Platform, Shortcut};
+
+    let host = MockUiHost::fresh();
+    let handle = settings(cx, host.clone());
+    send(cx, handle, "keyboardShortcuts");
+    let state = host.store().snapshot();
+    let profile = state.profile_order.first().expect("a profile").clone();
+    let id = format!("switchProfile:{profile}");
+    let name = &state.profiles[&profile].name;
+    handle
+        .update(cx, |view, window, cx| {
+            let rows = crate::settings::panes::shortcut_entries(view);
+            let row = rows
+                .iter()
+                .find(|row| row.id.as_ref() == id)
+                .expect("a row for the profile");
+            assert_eq!(row.title.as_ref(), format!("Switch to {name}"));
+            assert_eq!(
+                row.shown,
+                state
+                    .shortcut_map(Platform::current())
+                    .primary(&id)
+                    .expect("the default digit")
+                    .format(Platform::current())
+            );
+            view.handle(Msg::Recording(Some(row.id.clone())), window, cx);
+        })
+        .expect("settings open");
+    cx.run_until_parked();
+    cx.simulate_keystrokes(handle.into(), "cmd-shift-9");
+    cx.run_until_parked();
+
+    assert_eq!(
+        host.store()
+            .snapshot()
+            .shortcut_map(Platform::current())
+            .primary(&id)
+            .copied(),
+        Shortcut::parse_glyphs("⇧⌘9")
+    );
 }
 
 #[gpui::test]
@@ -126,7 +172,7 @@ fn settings_records_side_buttons_for_the_profile_commands(cx: &mut TestAppContex
                 assert!(
                     crate::settings::panes::shortcut_entries(view)
                         .iter()
-                        .any(|row| row.id == id)
+                        .any(|row| row.id.as_ref() == id)
                 );
                 view.handle(
                     Msg::Recording(Some(SharedString::new_static(id))),

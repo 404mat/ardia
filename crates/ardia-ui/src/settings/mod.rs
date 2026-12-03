@@ -89,14 +89,27 @@ fn bold() -> gpui::HighlightStyle {
 const REVEAL_COMMAND: &str = "settings:reveal:";
 const FILTER_COMMAND: &str = "settings:shortcutFilter:";
 
-fn listed_shortcut(id: &str) -> Option<(&'static str, bool)> {
+fn listed_shortcut(state: &ardia_state::BrowserState, id: &str) -> Option<(SharedString, bool)> {
     match id {
-        SWITCHER_FORWARD => Some((SWITCHER_FORWARD, true)),
-        SWITCHER_BACKWARD => Some((SWITCHER_BACKWARD, true)),
+        SWITCHER_FORWARD | SWITCHER_BACKWARD => Some((SharedString::from(id.to_owned()), true)),
         _ => ardia_state::commands::COMMANDS
             .iter()
             .find(|spec| spec.command.id() == id)
-            .map(|spec| (spec.command.id(), !spec.keys.is_empty())),
+            .map(|spec| {
+                (
+                    SharedString::new_static(spec.command.id()),
+                    !spec.keys.is_empty(),
+                )
+            })
+            .or_else(|| {
+                let source = ardia_state::shortcuts::default_sources(
+                    ardia_state::shortcuts::Platform::current(),
+                    &state.profile_order,
+                )
+                .into_iter()
+                .find(|source| source.id == id)?;
+                Some((SharedString::from(id.to_owned()), !source.keys.is_empty()))
+            }),
     }
 }
 pub const SETTINGS_SIZE: [f32; 2] = [820.0, 640.0];
@@ -185,7 +198,7 @@ pub struct SettingsWindowView {
     pub(crate) profile: Option<ardia_state::ProfileId>,
     pub(crate) selected_result: usize,
     pub(crate) shortcut_search: Entity<TextInput>,
-    pub(crate) hovered_shortcut: Option<&'static str>,
+    pub(crate) hovered_shortcut: Option<SharedString>,
     pub(crate) key_searching: bool,
     pub(crate) theme_stop: usize,
     previewing: bool,
@@ -1666,9 +1679,9 @@ impl SettingsWindowView {
             other if other.starts_with("settings:hoverShortcut:") => {
                 let rest = &other["settings:hoverShortcut:".len()..];
                 let next = match rest.split_once(':') {
-                    Some(("in", id)) => listed_shortcut(id).map(|(id, _)| id),
-                    Some(("out", id)) if self.hovered_shortcut == Some(id) => None,
-                    _ => self.hovered_shortcut,
+                    Some(("in", id)) => listed_shortcut(&self.state, id).map(|(id, _)| id),
+                    Some(("out", id)) if self.hovered_shortcut.as_deref() == Some(id) => None,
+                    _ => self.hovered_shortcut.clone(),
                 };
                 if next != self.hovered_shortcut {
                     self.hovered_shortcut = next;
@@ -1787,8 +1800,8 @@ impl SettingsWindowView {
                 if self.hide_tabs_keys_here(id).flatten().is_some() {
                     ardia_telemetry::counts::count("auto_hide_tabs_keys_cleared");
                 }
-                if let Some((id, has_default)) = listed_shortcut(id) {
-                    let id = id.to_owned();
+                if let Some((id, has_default)) = listed_shortcut(&self.state, id) {
+                    let id = id.to_string();
                     self.host.dispatch(if has_default {
                         Action::SetShortcut { id, shortcut: None }
                     } else {

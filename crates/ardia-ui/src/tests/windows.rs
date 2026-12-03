@@ -631,12 +631,12 @@ fn search_by_keys_filters_the_shortcut_list_to_that_combo(cx: &mut TestAppContex
 fn the_app_menu_group_lists_show_all_like_the_old_pane(cx: &mut TestAppContext) {
     let (_, handle) = settings(cx);
     click(cx, handle.into(), "settings-pane:Shortcuts");
-    let ids: Vec<&str> = handle
+    let ids: Vec<String> = handle
         .read_with(cx, |view, _| {
             crate::settings::panes::shortcut_entries(view)
                 .into_iter()
                 .filter(|entry| entry.menu == "Ardia")
-                .map(|entry| entry.id)
+                .map(|entry| entry.id.to_string())
                 .collect()
         })
         .expect("open");
