@@ -158,12 +158,16 @@ def rust_packages(names):
     return library, revision, result
 
 
-def rust_licences(library, revision, packages):
+def rust_source_text(base, filename):
+    with urllib.request.urlopen(base + filename, timeout=60) as response:
+        return response.read().decode()
+
+
+def rust_licences(library, revision, packages, scratch):
     base = f"https://raw.githubusercontent.com/rust-lang/rust/{revision}/"
-    root_licences = []
-    for filename in ("COPYRIGHT", "LICENSE-APACHE", "LICENSE-MIT"):
-        with urllib.request.urlopen(base + filename, timeout=60) as response:
-            root_licences.append((f"{filename} (Rust at {revision[:12]})", response.read().decode()))
+    root_licences = [(f"{filename} (Rust at {revision[:12]})", rust_source_text(base, filename))
+                     for filename in ("COPYRIGHT", "LICENSE-APACHE", "LICENSE-MIT")]
+    annotations = tomllib.loads(rust_source_text(base, "REUSE.toml"))["annotations"]
     files = {}
     for crate, package in packages.items():
         if package["source"] is not None:
@@ -171,6 +175,21 @@ def rust_licences(library, revision, packages):
         texts = list(root_licences)
         for directory in EMBEDDED_LICENCES.get(crate, ()):
             texts.extend((f"{directory}/{name}", text) for name, text in licence_files(library / directory, nested=False))
+        directory = pathlib.Path(package["manifest_path"]).parent.relative_to(library).as_posix()
+        for annotation in annotations:
+            paths = annotation["path"]
+            paths = [paths] if isinstance(paths, str) else paths
+            for path in paths:
+                if not path.startswith(f"library/{directory}/"):
+                    continue
+                expression = annotation["SPDX-License-Identifier"]
+                if licences(expression) - ALLOWED:
+                    raise ValueError(f"{path}: {expression}")
+                holders = annotation["SPDX-FileCopyrightText"]
+                holders = [holders] if isinstance(holders, str) else holders
+                attribution = "\n".join(holders)
+                texts.append((f"{path} (Rust REUSE.toml)", f"{path}\n\nCopyright: {attribution}\nLicense: {expression}"))
+                texts.extend(standard_texts(expression, scratch))
         files[package["name"], package["version"]] = texts
     return files
 
@@ -202,10 +221,11 @@ def main():
                 return 1
             linked.add((match.group(1), match.group(2)))
     cargo_names = {name.replace("-", "_") for name, _ in linked}
+    scratch = tempfile.TemporaryDirectory()
     try:
         archives = [(target, *archive_crates(args.ar, target, archive)) for target, archive in args.archive]
         library, revision, runtime = rust_packages(set.union(*(crates for _, _, crates in archives)))
-        extra_files = rust_licences(library, revision, runtime)
+        extra_files = rust_licences(library, revision, runtime, scratch.name)
         for target, cargo_crates, runtime_crates in archives:
             missing = cargo_crates - cargo_names
             if missing:
@@ -224,7 +244,6 @@ def main():
     texts = {}
     sections = []
     crates = []
-    scratch = tempfile.TemporaryDirectory()
     for name, version in sorted(linked):
         package = by_name.get((name, version))
         if package is None:

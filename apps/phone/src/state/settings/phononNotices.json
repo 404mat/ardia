@@ -272,6 +272,8 @@
     33,
     34,
     35,
+    36,
+    37,
     3,
     4
    ]
@@ -283,7 +285,7 @@
    "source": "https://github.com/crossbeam-rs/crossbeam",
    "texts": [
     1,
-    36,
+    38,
     3,
     4
    ]
@@ -295,7 +297,7 @@
    "source": "https://github.com/crossbeam-rs/crossbeam",
    "texts": [
     1,
-    36,
+    38,
     3,
     4
    ]
@@ -307,7 +309,7 @@
    "source": "https://github.com/crossbeam-rs/crossbeam",
    "texts": [
     1,
-    36,
+    38,
     3,
     4
    ]
@@ -330,7 +332,7 @@
    "license": "MIT",
    "source": "https://github.com/TedDriggs/darling",
    "texts": [
-    37,
+    39,
     4
    ]
   },
@@ -340,7 +342,7 @@
    "license": "MIT",
    "source": "https://github.com/TedDriggs/darling",
    "texts": [
-    37,
+    39,
     4
    ]
   },
@@ -350,7 +352,7 @@
    "license": "MIT",
    "source": "https://github.com/TedDriggs/darling",
    "texts": [
-    37,
+    39,
     4
    ]
   },
@@ -372,8 +374,8 @@
    "license": "MIT OR Apache-2.0",
    "source": "https://github.com/rustaudio/dasp.git",
    "texts": [
-    38,
-    39,
+    40,
+    41,
     3,
     4
    ]
@@ -384,8 +386,8 @@
    "license": "MIT OR Apache-2.0",
    "source": "https://github.com/rustaudio/sample.git",
    "texts": [
-    38,
-    39,
+    40,
+    41,
     3,
     4
    ]
@@ -396,8 +398,8 @@
    "license": "MIT OR Apache-2.0",
    "source": "https://github.com/colin-kiegel/rust-derive-builder",
    "texts": [
-    40,
-    41,
+    42,
+    43,
     3,
     4
    ]
@@ -408,8 +410,8 @@
    "license": "MIT OR Apache-2.0",
    "source": "https://github.com/colin-kiegel/rust-derive-builder",
    "texts": [
-    40,
-    41,
+    42,
+    43,
     3,
     4
    ]
@@ -420,8 +422,8 @@
    "license": "MIT OR Apache-2.0",
    "source": "https://github.com/colin-kiegel/rust-derive-builder",
    "texts": [
-    40,
-    41,
+    42,
+    43,
     3,
     4
    ]
@@ -444,7 +446,7 @@
    "license": "MIT",
    "source": "https://codeberg.org/sarah-quinones/dyn-stack",
    "texts": [
-    42,
+    44,
     4
    ]
   },
@@ -454,7 +456,7 @@
    "license": "MIT",
    "source": "https://github.com/kitegi/dynstack/",
    "texts": [
-    43,
+    45,
     4
    ]
   },
@@ -464,7 +466,7 @@
    "license": "MIT",
    "source": "https://github.com/sdroege/ebur128",
    "texts": [
-    44,
+    46,
     4
    ]
   },
@@ -475,7 +477,7 @@
    "source": "https://github.com/rayon-rs/either",
    "texts": [
     1,
-    45,
+    47,
     3,
     4
    ]
@@ -486,9 +488,9 @@
    "license": "MIT/Apache-2.0",
    "source": "https://github.com/bluejekyll/enum-as-inner",
    "texts": [
-    40,
-    46,
-    47,
+    42,
+    48,
+    49,
     3,
     4
    ]
@@ -500,7 +502,7 @@
    "source": "https://github.com/indexmap-rs/equivalent",
    "texts": [
     1,
-    48,
+    50,
     3,
     4
    ]
@@ -521,7 +523,7 @@
    "license": "MIT",
    "source": "https://github.com/fancy-regex/fancy-regex",
    "texts": [
-    49,
+    51,
     4
    ]
   },
@@ -532,7 +534,7 @@
    "source": "https://github.com/servo/rust-fnv",
    "texts": [
     1,
-    50,
+    52,
     3,
     4
    ]
@@ -543,7 +545,7 @@
    "license": "Zlib",
    "source": "https://github.com/orlp/foldhash",
    "texts": [
-    51,
+    53,
     25
    ]
   },
@@ -553,8 +555,8 @@
    "license": "MIT OR Apache-2.0",
    "source": "https://github.com/rust-random/getrandom",
    "texts": [
-    52,
-    53,
+    54,
+    55,
     3,
     4
    ]
@@ -565,8 +567,8 @@
    "license": "MIT OR Apache-2.0",
    "source": "https://github.com/rust-random/getrandom",
    "texts": [
-    52,
     54,
+    56,
     3,
     4
    ]
@@ -578,7 +580,7 @@
    "source": "https://github.com/gimli-rs/gimli",
    "texts": [
     1,
-    55,
+    57,
     3,
     4
    ]
@@ -589,8 +591,8 @@
    "license": "MIT OR Apache-2.0",
    "source": "https://github.com/VoidStarKat/half-rs",
    "texts": [
-    56,
-    57,
+    58,
+    59,
     3,
     4
    ]
@@ -602,7 +604,7 @@
    "source": "https://github.com/rust-lang/hashbrown",
    "texts": [
     1,
-    58,
+    60,
     3,
     4
    ]
@@ -614,7 +616,7 @@
    "source": "https://github.com/rust-lang/hashbrown",
    "texts": [
     1,
-    58,
+    60,
     3,
     4
    ]
@@ -626,7 +628,7 @@
    "source": "https://github.com/withoutboats/heck",
    "texts": [
     1,
-    55,
+    57,
     3,
     4
    ]
@@ -637,7 +639,7 @@
    "license": "MIT/Apache-2.0",
    "source": "https://github.com/TedDriggs/ident_case",
    "texts": [
-    57,
+    59,
     3,
     4
    ]
@@ -649,7 +651,7 @@
    "source": "https://github.com/rust-itertools/itertools",
    "texts": [
     1,
-    45,
+    47,
     3,
     4
    ]
@@ -673,7 +675,7 @@
    "source": "https://github.com/rust-lang/libc",
    "texts": [
     15,
-    59,
+    61,
     3,
     4
    ]
@@ -685,7 +687,7 @@
    "source": "https://github.com/rust-lang/libc",
    "texts": [
     15,
-    59,
+    61,
     3,
     4
    ]
@@ -718,9 +720,9 @@
    "license": "Apache-2.0 OR MIT OR Zlib",
    "source": "https://github.com/danielhenrymantilla/macro_rules_attribute-rs",
    "texts": [
-    60,
-    61,
     62,
+    63,
+    64,
     3,
     4,
     25
@@ -732,9 +734,9 @@
    "license": "Apache-2.0 OR MIT OR Zlib",
    "source": "https://github.com/danielhenrymantilla/macro_rules_attribute-rs",
    "texts": [
-    60,
-    61,
     62,
+    63,
+    64,
     3,
     4,
     25
@@ -772,8 +774,8 @@
    "license": "MIT OR Apache-2.0",
    "source": "https://github.com/RazrFalcon/memmap2-rs",
    "texts": [
-    63,
-    64,
+    65,
+    66,
     3,
     4
    ]
@@ -786,7 +788,7 @@
    "texts": [
     18,
     7,
-    65,
+    67,
     3,
     4
    ]
@@ -797,10 +799,10 @@
    "license": "MIT OR Zlib OR Apache-2.0",
    "source": "https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide",
    "texts": [
-    66,
-    56,
-    67,
     68,
+    58,
+    69,
+    70,
     3,
     4,
     25
@@ -836,7 +838,7 @@
    "license": "MIT",
    "source": "https://github.com/Geal/nom",
    "texts": [
-    69,
+    71,
     4
    ]
   },
@@ -871,7 +873,7 @@
    "source": "https://github.com/seanmonstar/num_cpus",
    "texts": [
     1,
-    70,
+    72,
     3,
     4
    ]
@@ -985,7 +987,7 @@
    "source": "https://github.com/gimli-rs/object",
    "texts": [
     1,
-    71,
+    73,
     3,
     4
    ]
@@ -1033,7 +1035,7 @@
    "license": "Apache-2.0 OR MIT",
    "source": "https://github.com/taiki-e/pin-project-lite",
    "texts": [
-    56,
+    58,
     7,
     3,
     4
@@ -1045,8 +1047,8 @@
    "license": "MIT OR Apache-2.0",
    "source": "https://github.com/cryptocorrosion/cryptocorrosion",
    "texts": [
-    72,
-    73,
+    74,
+    75,
     3,
     4
    ]
@@ -1125,7 +1127,7 @@
    "license": "MIT",
    "source": "https://github.com/sarah-quinones/pulp/",
    "texts": [
-    74,
+    76,
     4
    ]
   },
@@ -1135,7 +1137,7 @@
    "license": "MIT",
    "source": "https://github.com/sarah-quinones/pulp/",
    "texts": [
-    74,
+    76,
     4
    ]
   },
@@ -1157,9 +1159,9 @@
    "license": "MIT OR Apache-2.0",
    "source": "https://github.com/rust-random/rand",
    "texts": [
-    75,
-    76,
     77,
+    78,
+    79,
     3,
     4
    ]
@@ -1170,9 +1172,9 @@
    "license": "MIT OR Apache-2.0",
    "source": "https://github.com/rust-random/rand",
    "texts": [
-    75,
-    76,
     77,
+    78,
+    79,
     3,
     4
    ]
@@ -1183,9 +1185,9 @@
    "license": "MIT OR Apache-2.0",
    "source": "https://github.com/rust-random/rand",
    "texts": [
-    75,
-    78,
     77,
+    80,
+    79,
     3,
     4
    ]
@@ -1196,9 +1198,9 @@
    "license": "MIT OR Apache-2.0",
    "source": "https://github.com/rust-random/rand_distr",
    "texts": [
-    75,
-    78,
-    79,
+    77,
+    80,
+    81,
     3,
     4
    ]
@@ -1209,7 +1211,7 @@
    "license": "MIT",
    "source": "https://github.com/gz/rust-cpuid",
    "texts": [
-    80,
+    82,
     4
    ]
   },
@@ -1220,7 +1222,7 @@
    "source": "https://github.com/rayon-rs/rayon",
    "texts": [
     1,
-    81,
+    83,
     3,
     4
    ]
@@ -1232,7 +1234,7 @@
    "source": "https://github.com/cuviper/rayon-cond",
    "texts": [
     1,
-    82,
+    84,
     3,
     4
    ]
@@ -1244,7 +1246,7 @@
    "source": "https://github.com/rayon-rs/rayon",
    "texts": [
     1,
-    81,
+    83,
     3,
     4
    ]
@@ -1255,7 +1257,7 @@
    "license": "MIT",
    "source": "https://github.com/sarah-ek/reborrow/",
    "texts": [
-    42,
+    44,
     4
    ]
   },
@@ -1291,7 +1293,7 @@
    "texts": [
     1,
     20,
-    83,
+    85,
     3,
     4
    ]
@@ -1353,9 +1355,9 @@
    "source": "https://github.com/dtolnay/ryu",
    "texts": [
     15,
-    84,
+    86,
     3,
-    85
+    87
    ]
   },
   {
@@ -1435,7 +1437,7 @@
    "source": "https://github.com/servo/rust-smallvec",
    "texts": [
     1,
-    86,
+    88,
     3,
     4
    ]
@@ -1457,7 +1459,7 @@
    "source": "https://github.com/storyyeller/stable_deref_trait",
    "texts": [
     1,
-    87,
+    89,
     3,
     4
    ]
@@ -1469,7 +1471,7 @@
    "source": "https://github.com/nvzqz/static-assertions-rs",
    "texts": [
     34,
-    88,
+    90,
     3,
     4
    ]
@@ -1487,8 +1489,11 @@
     28,
     34,
     35,
+    91,
     3,
-    4
+    4,
+    92,
+    93
    ]
   },
   {
@@ -1510,7 +1515,7 @@
    "license": "MIT",
    "source": "https://github.com/rapidfuzz/strsim-rs",
    "texts": [
-    89,
+    94,
     4
    ]
   },
@@ -1532,7 +1537,7 @@
    "license": "MIT",
    "source": "https://github.com/mystor/synstructure",
    "texts": [
-    90,
+    95,
     4
    ]
   },
@@ -1542,7 +1547,7 @@
    "license": "MIT",
    "source": "https://github.com/johalun/sysctl-rs",
    "texts": [
-    91,
+    96,
     4
    ]
   },
@@ -1610,7 +1615,7 @@
    "license": "MIT",
    "source": "https://github.com/tokio-rs/tracing",
    "texts": [
-    92,
+    97,
     4
    ]
   },
@@ -1620,7 +1625,7 @@
    "license": "MIT",
    "source": "https://github.com/tokio-rs/tracing",
    "texts": [
-    92,
+    97,
     4
    ]
   },
@@ -1630,8 +1635,8 @@
    "license": "MIT",
    "source": "https://github.com/tokio-rs/tracing",
    "texts": [
-    92,
-    93,
+    97,
+    98,
     4
    ]
   },
@@ -1643,7 +1648,7 @@
    "texts": [
     15,
     7,
-    94,
+    37,
     3,
     4
    ]
@@ -1654,9 +1659,9 @@
    "license": "MIT/Apache-2.0",
    "source": "https://github.com/n1t0/unicode-normalization",
    "texts": [
-    95,
+    99,
     1,
-    55,
+    57,
     3,
     4
    ]
@@ -1667,9 +1672,9 @@
    "license": "MIT OR Apache-2.0",
    "source": "https://github.com/unicode-rs/unicode-segmentation",
    "texts": [
-    95,
+    99,
     1,
-    55,
+    57,
     3,
     4
    ]
@@ -1680,8 +1685,8 @@
    "license": "MIT OR Apache-2.0",
    "source": "https://github.com/swgillespie/unicode-categories",
    "texts": [
-    40,
-    96,
+    42,
+    100,
     3,
     4
    ]
@@ -1706,7 +1711,7 @@
    "source": "https://github.com/uuid-rs/uuid",
    "texts": [
     1,
-    97,
+    101,
     3,
     4
    ]
@@ -1729,7 +1734,7 @@
    "license": "MIT",
    "source": "https://github.com/gradium-ai/gemm/",
    "texts": [
-    74,
+    76,
     4
    ]
   },
@@ -1739,7 +1744,7 @@
    "license": "MIT",
    "source": "https://github.com/gradium-ai/gemm/",
    "texts": [
-    74,
+    76,
     4
    ]
   },
@@ -1749,7 +1754,7 @@
    "license": "MIT",
    "source": "https://github.com/gradium-ai/gemm/",
    "texts": [
-    74,
+    76,
     4
    ]
   },
@@ -1759,7 +1764,7 @@
    "license": "MIT",
    "source": "https://github.com/gradium-ai/gemm/",
    "texts": [
-    74,
+    76,
     4
    ]
   },
@@ -1769,7 +1774,7 @@
    "license": "MIT",
    "source": "https://github.com/gradium-ai/gemm/",
    "texts": [
-    74,
+    76,
     4
    ]
   },
@@ -1779,7 +1784,7 @@
    "license": "MIT",
    "source": "https://github.com/gradium-ai/gemm/",
    "texts": [
-    74,
+    76,
     4
    ]
   },
@@ -1789,7 +1794,7 @@
    "license": "MIT",
    "source": "https://github.com/gradium-ai/gemm/",
    "texts": [
-    74,
+    76,
     4
    ]
   },
@@ -1799,8 +1804,8 @@
    "license": "Unicode-3.0",
    "source": "https://github.com/unicode-org/icu4x",
    "texts": [
-    98,
-    94
+    102,
+    37
    ]
   },
   {
@@ -1809,8 +1814,8 @@
    "license": "Unicode-3.0",
    "source": "https://github.com/unicode-org/icu4x",
    "texts": [
-    98,
-    94
+    102,
+    37
    ]
   },
   {
@@ -1819,11 +1824,11 @@
    "license": "BSD-2-Clause OR Apache-2.0 OR MIT",
    "source": "https://github.com/google/zerocopy",
    "texts": [
-    99,
-    100,
-    101,
+    103,
+    104,
+    105,
     3,
-    102,
+    93,
     4
    ]
   },
@@ -1833,11 +1838,11 @@
    "license": "BSD-2-Clause OR Apache-2.0 OR MIT",
    "source": "https://github.com/google/zerocopy",
    "texts": [
-    99,
-    100,
-    101,
+    103,
+    104,
+    105,
     3,
-    102,
+    93,
     4
    ]
   },
@@ -1847,8 +1852,8 @@
    "license": "Unicode-3.0",
    "source": "https://github.com/unicode-org/icu4x",
    "texts": [
-    98,
-    94
+    102,
+    37
    ]
   },
   {
@@ -1857,8 +1862,8 @@
    "license": "Unicode-3.0",
    "source": "https://github.com/unicode-org/icu4x",
    "texts": [
-    98,
-    94
+    102,
+    37
    ]
   },
   {
@@ -2012,6 +2017,14 @@
   {
    "file": "portable-simd/crates/core_simd/LICENSE-MIT",
    "text": "Copyright (c) 2020 The Rust Project Developers\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE."
+  },
+  {
+   "file": "library/core/src/unicode/unicode_data.rs (Rust REUSE.toml)",
+   "text": "library/core/src/unicode/unicode_data.rs\n\nCopyright: 1991-2024 Unicode, Inc.\nLicense: Unicode-3.0"
+  },
+  {
+   "file": "Unicode-3.0 (standard text, SPDX licence list v3.29.0)",
+   "text": "UNICODE LICENSE V3\n\nCOPYRIGHT AND PERMISSION NOTICE\n\nCopyright © 1991-2023 Unicode, Inc.\n\nNOTICE TO USER: Carefully read the following legal agreement. BY\nDOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR\nSOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE\nTERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT\nDOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.\n\nPermission is hereby granted, free of charge, to any person obtaining a\ncopy of data files and any associated documentation (the \"Data Files\") or\nsoftware and any associated documentation (the \"Software\") to deal in the\nData Files or Software without restriction, including without limitation\nthe rights to use, copy, modify, merge, publish, distribute, and/or sell\ncopies of the Data Files or Software, and to permit persons to whom the\nData Files or Software are furnished to do so, provided that either (a)\nthis copyright and permission notice appear with all copies of the Data\nFiles or Software, or (b) this copyright and permission notice appear in\nassociated Documentation.\n\nTHE DATA FILES AND SOFTWARE ARE PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY\nKIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF\nMERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF\nTHIRD PARTY RIGHTS.\n\nIN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE\nBE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,\nOR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,\nWHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,\nARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA\nFILES OR SOFTWARE.\n\nExcept as contained in this notice, the name of a copyright holder shall\nnot be used in advertising or otherwise to promote the sale, use or other\ndealings in these Data Files or Software without prior written\nauthorization of the copyright holder."
   },
   {
    "file": "LICENSE-MIT",
@@ -2226,6 +2239,18 @@
    "text": "MIT License\n\nCopyright (c) 2017 Nikolai Vazquez\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE."
   },
   {
+   "file": "library/std/src/sync/mpmc/** (Rust REUSE.toml)",
+   "text": "library/std/src/sync/mpmc/**\n\nCopyright: 2019 The Crossbeam Project Developers\nThe Rust Project Developers (see https://thanks.rust-lang.org)\nLicense: MIT OR Apache-2.0"
+  },
+  {
+   "file": "library/std/src/sys/sync/mutex/fuchsia.rs (Rust REUSE.toml)",
+   "text": "library/std/src/sys/sync/mutex/fuchsia.rs\n\nCopyright: 2016 The Fuchsia Authors\nThe Rust Project Developers (see https://thanks.rust-lang.org)\nLicense: BSD-2-Clause AND (MIT OR Apache-2.0)"
+  },
+  {
+   "file": "BSD-2-Clause (standard text, SPDX licence list v3.29.0)",
+   "text": "Copyright (c) <year> <owner> \n\nRedistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:\n\n1. Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.\n\n2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.\n\nTHIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS \"AS IS\" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE."
+  },
+  {
    "file": "LICENSE",
    "text": "The MIT License (MIT)\n\nCopyright (c) 2015 Danny Guo\nCopyright (c) 2016 Titus Wormer <tituswormer@gmail.com>\nCopyright (c) 2018 Akash Kurdekar\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE."
   },
@@ -2244,10 +2269,6 @@
   {
    "file": "src/spin/LICENSE",
    "text": "The MIT License (MIT)\n\nCopyright (c) 2014 Mathijs van de Nes\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE."
-  },
-  {
-   "file": "LICENSE-UNICODE",
-   "text": "UNICODE LICENSE V3\n\nCOPYRIGHT AND PERMISSION NOTICE\n\nCopyright © 1991-2023 Unicode, Inc.\n\nNOTICE TO USER: Carefully read the following legal agreement. BY\nDOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR\nSOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE\nTERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT\nDOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.\n\nPermission is hereby granted, free of charge, to any person obtaining a\ncopy of data files and any associated documentation (the \"Data Files\") or\nsoftware and any associated documentation (the \"Software\") to deal in the\nData Files or Software without restriction, including without limitation\nthe rights to use, copy, modify, merge, publish, distribute, and/or sell\ncopies of the Data Files or Software, and to permit persons to whom the\nData Files or Software are furnished to do so, provided that either (a)\nthis copyright and permission notice appear with all copies of the Data\nFiles or Software, or (b) this copyright and permission notice appear in\nassociated Documentation.\n\nTHE DATA FILES AND SOFTWARE ARE PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY\nKIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF\nMERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF\nTHIRD PARTY RIGHTS.\n\nIN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE\nBE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,\nOR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,\nWHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,\nARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA\nFILES OR SOFTWARE.\n\nExcept as contained in this notice, the name of a copyright holder shall\nnot be used in advertising or otherwise to promote the sale, use or other\ndealings in these Data Files or Software without prior written\nauthorization of the copyright holder."
   },
   {
    "file": "COPYRIGHT",
@@ -2276,10 +2297,6 @@
   {
    "file": "LICENSE-MIT",
    "text": "Copyright 2023 The Fuchsia Authors\n\nPermission is hereby granted, free of charge, to any\nperson obtaining a copy of this software and associated\ndocumentation files (the \"Software\"), to deal in the\nSoftware without restriction, including without\nlimitation the rights to use, copy, modify, merge,\npublish, distribute, sublicense, and/or sell copies of\nthe Software, and to permit persons to whom the Software\nis furnished to do so, subject to the following\nconditions:\n\nThe above copyright notice and this permission notice\nshall be included in all copies or substantial portions\nof the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF\nANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED\nTO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A\nPARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT\nSHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY\nCLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION\nOF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR\nIN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER\nDEALINGS IN THE SOFTWARE."
-  },
-  {
-   "file": "BSD-2-Clause (standard text, SPDX licence list v3.29.0)",
-   "text": "Copyright (c) <year> <owner> \n\nRedistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:\n\n1. Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.\n\n2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.\n\nTHIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS \"AS IS\" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE."
   }
  ]
 }
