@@ -440,7 +440,7 @@ mod tests {
         assert!(!blocks.step(true));
         assert_eq!(blocks.hover_at((115.0, 110.0)).ask, None);
         assert_eq!(
-            blocks.sync(VIEW, true, None).ask,
+            blocks.sync(VIEW, true, Some((115.0, 110.0))).ask,
             Some(Ask {
                 ask: 2,
                 point: (115.0, 110.0)
@@ -466,7 +466,7 @@ mod tests {
         blocks.sync(WIDER, false, None);
         assert_eq!(blocks.confirm(), Outcome::default());
         assert_eq!(
-            blocks.sync(WIDER, true, None).ask,
+            blocks.sync(WIDER, true, Some((110.0, 110.0))).ask,
             Some(Ask {
                 ask: 2,
                 point: (110.0, 110.0)
