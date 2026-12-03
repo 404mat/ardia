@@ -113,19 +113,24 @@ pub fn decode_data_uri(uri: &str) -> Option<Arc<Image>> {
     let (meta, payload) = rest.split_once(',')?;
     let mut parts = meta.split(';');
     let format = format_of(parts.next()?)?;
-    let base64 = parts.any(|part| part.eq_ignore_ascii_case("base64"));
+    let base64 = parts.any(|part| part.trim().eq_ignore_ascii_case("base64"));
+    let unescaped = percent_decode(payload);
     let bytes = if base64 {
+        let compact: Vec<u8> = unescaped
+            .into_iter()
+            .filter(|byte| !byte.is_ascii_whitespace())
+            .collect();
         base64::engine::general_purpose::STANDARD
-            .decode(payload.trim().as_bytes())
+            .decode(&compact)
             .ok()?
     } else {
-        payload.as_bytes().to_vec()
+        unescaped
     };
     if bytes.is_empty() {
         return None;
     }
     if format == ImageFormat::Svg {
-        return Some(Arc::new(Image::from_bytes(format, bytes)));
+        return svg_parses(&bytes).then(|| Arc::new(Image::from_bytes(format, bytes)));
     }
     let raster = super::web_image::thumbnail(&bytes, DATA_URI_SIDE)?;
     let mut png = std::io::Cursor::new(Vec::new());
@@ -134,6 +139,42 @@ pub fn decode_data_uri(uri: &str) -> Option<Arc<Image>> {
         ImageFormat::Png,
         png.into_inner(),
     )))
+}
+
+pub fn percent_decode(payload: &str) -> Vec<u8> {
+    let raw = payload.as_bytes();
+    let mut out = Vec::with_capacity(raw.len());
+    let mut at = 0;
+    while at < raw.len() {
+        let escaped = (raw[at] == b'%')
+            .then(|| raw.get(at + 1..at + 3))
+            .flatten()
+            .and_then(|hex| std::str::from_utf8(hex).ok())
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        match escaped {
+            Some(byte) => {
+                out.push(byte);
+                at += 3;
+            }
+            None => {
+                out.push(raw[at]);
+                at += 1;
+            }
+        }
+    }
+    out
+}
+
+fn svg_parses(bytes: &[u8]) -> bool {
+    let options = usvg::Options {
+        image_href_resolver: usvg::ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _| None),
+            resolve_string: Box::new(|_, _| None),
+        },
+        ..usvg::Options::default()
+    };
+    usvg::Tree::from_data(bytes, &options)
+        .is_ok_and(|tree| tree.size().width() > 0.0 && tree.size().height() > 0.0)
 }
 
 pub fn cached_data_uri(uri: &str) -> Option<Arc<Image>> {
@@ -575,6 +616,85 @@ mod tests {
         assert!(Arc::ptr_eq(
             &first.expect("cached"),
             &second.expect("cached")
+        ));
+    }
+
+    const SVG: &str = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='7' fill='#e33'/></svg>";
+
+    fn svg_bytes(uri: &str) -> Vec<u8> {
+        let image = decode_data_uri(uri).expect("an svg");
+        assert_eq!(image.format, ImageFormat::Svg);
+        image.bytes.clone()
+    }
+
+    #[test]
+    fn percent_encoded_svg_data_uris_decode_to_real_svg() {
+        let encoded = format!(
+            "data:image/svg+xml,{}",
+            SVG.replace('<', "%3C")
+                .replace('>', "%3E")
+                .replace('#', "%23")
+                .replace(' ', "%20")
+                .replace('\'', "%27")
+        );
+        assert!(encoded.starts_with("data:image/svg+xml,%3Csvg"));
+        assert_eq!(svg_bytes(&encoded), SVG.as_bytes());
+        let lower = encoded.replace("%3C", "%3c").replace("%3E", "%3e");
+        assert_eq!(svg_bytes(&lower), SVG.as_bytes());
+        let with_charset = format!(
+            "data:image/svg+xml;charset=utf-8,{}",
+            encoded.trim_start_matches("data:image/svg+xml,")
+        );
+        assert_eq!(svg_bytes(&with_charset), SVG.as_bytes());
+    }
+
+    #[test]
+    fn plain_utf8_svg_data_uris_decode_as_is() {
+        let plain = format!("data:image/svg+xml;utf8,{SVG}").replace('#', "%23");
+        assert_eq!(svg_bytes(&plain), SVG.as_bytes());
+        assert!(percent_decode("100%").ends_with(b"100%"));
+        assert_eq!(percent_decode("a%zzb%4"), b"a%zzb%4");
+    }
+
+    #[test]
+    fn base64_svg_data_uris_decode() {
+        let encoded = base64::engine::general_purpose::STANDARD.encode(SVG);
+        assert_eq!(
+            svg_bytes(&format!("data:image/svg+xml;base64,{encoded}")),
+            SVG.as_bytes()
+        );
+        let escaped_padding = encoded.replace('=', "%3D");
+        let wrapped = format!(
+            "data:image/svg+xml; base64 ,{}\n{}",
+            &escaped_padding[..10],
+            &escaped_padding[10..]
+        );
+        assert_eq!(svg_bytes(&wrapped), SVG.as_bytes());
+    }
+
+    #[test]
+    fn malformed_svg_data_uris_fall_back_to_the_letter() {
+        for broken in [
+            "data:image/svg+xml,%3Csvg",
+            "data:image/svg+xml,not an svg",
+            "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='0' height='0'/%3E",
+            "data:image/svg+xml;base64,PHN2Zw",
+            "data:image/svg+xml,",
+        ] {
+            assert!(decode_data_uri(broken).is_none(), "{broken}");
+            assert_eq!(
+                favicon_of("https://example.com", Some(broken), None, "example.com"),
+                Favicon::Letter('E'),
+                "{broken}"
+            );
+        }
+        let encoded = format!(
+            "data:image/svg+xml,{}",
+            SVG.replace('<', "%3C").replace('#', "%23")
+        );
+        assert!(matches!(
+            favicon_of("https://example.com", Some(&encoded), None, "example.com"),
+            Favicon::Image(image) if image.format == ImageFormat::Svg
         ));
     }
 

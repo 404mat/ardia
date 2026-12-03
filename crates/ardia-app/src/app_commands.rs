@@ -982,43 +982,87 @@ pub mod native {
         NSString::from_str(text)
     }
 
-    pub fn show_about() {
-        let version = crate::cli::current_app_version();
+    pub fn about_credits(version: &str) -> Option<Retained<AnyObject>> {
+        use objc2::rc::Allocated;
+        use objc2_app_kit::NSTextAlignment;
         unsafe {
             let small: f64 = msg_send![objc2::class!(NSFont), smallSystemFontSize];
             let font: *mut AnyObject = msg_send![objc2::class!(NSFont), systemFontOfSize: small];
             let color: *mut AnyObject = msg_send![objc2::class!(NSColor), secondaryLabelColor];
-            let centered: *mut AnyObject = msg_send![objc2::class!(NSMutableParagraphStyle), new];
-            let _: () = msg_send![centered, setAlignment: 2isize];
-            let plain: *mut AnyObject = msg_send![objc2::class!(NSMutableDictionary), new];
-            let _: () = msg_send![plain, setObject: font, forKey: &*ns("NSFont")];
-            let _: () = msg_send![plain, setObject: color, forKey: &*ns("NSColor")];
-            let _: () = msg_send![plain, setObject: centered, forKey: &*ns("NSParagraphStyle")];
-            let credits: *mut AnyObject =
-                msg_send![objc2::class!(NSMutableAttributedString), alloc];
+            let centered: Retained<AnyObject> =
+                msg_send![objc2::class!(NSMutableParagraphStyle), new];
+            let _: () = msg_send![&*centered, setAlignment: NSTextAlignment::Center];
+            let plain: Retained<AnyObject> = msg_send![objc2::class!(NSMutableDictionary), new];
+            let _: () = msg_send![&*plain, setObject: font, forKey: &*ns("NSFont")];
+            let _: () = msg_send![&*plain, setObject: color, forKey: &*ns("NSColor")];
+            let _: () = msg_send![&*plain, setObject: &*centered, forKey: &*ns("NSParagraphStyle")];
             let opening = ns(&format!("{}\n\n", super::ABOUT_NOTICE));
-            let credits: *mut AnyObject =
-                msg_send![credits, initWithString: &*opening, attributes: plain];
-            let append = |text: &str, attributes: *mut AnyObject| {
-                let part: *mut AnyObject = msg_send![objc2::class!(NSAttributedString), alloc];
-                let part: *mut AnyObject =
-                    msg_send![part, initWithString: &*ns(text), attributes: attributes];
-                let _: () = msg_send![credits, appendAttributedString: part];
-            };
-            for (index, (title, url)) in super::about_links(&version).iter().enumerate() {
-                if index > 0 {
-                    append("  ·  ", plain);
+            let fresh: Allocated<AnyObject> =
+                msg_send![objc2::class!(NSMutableAttributedString), alloc];
+            let credits: Option<Retained<AnyObject>> =
+                msg_send![fresh, initWithString: &*opening, attributes: &*plain];
+            let credits = credits?;
+            let append = |text: &str, attributes: &AnyObject| {
+                let fresh: Allocated<AnyObject> =
+                    msg_send![objc2::class!(NSAttributedString), alloc];
+                let part: Option<Retained<AnyObject>> =
+                    msg_send![fresh, initWithString: &*ns(text), attributes: attributes];
+                if let Some(part) = part {
+                    let _: () = msg_send![&*credits, appendAttributedString: &*part];
                 }
-                let linked: *mut AnyObject = msg_send![plain, mutableCopy];
-                let _: () = msg_send![linked, setObject: &*ns(url), forKey: &*ns("NSLink")];
-                append(title, linked);
+            };
+            for (index, (title, url)) in super::about_links(version).iter().enumerate() {
+                if index > 0 {
+                    append("  ·  ", &plain);
+                }
+                let linked: Retained<AnyObject> = msg_send![&*plain, mutableCopy];
+                let _: () = msg_send![&*linked, setObject: &*ns(url), forKey: &*ns("NSLink")];
+                append(title, &linked);
             }
-            let options: *mut AnyObject = msg_send![objc2::class!(NSMutableDictionary), new];
+            Some(credits)
+        }
+    }
+
+    pub fn show_about() {
+        let version = crate::cli::current_app_version();
+        let Some(credits) = about_credits(&version) else {
+            return;
+        };
+        unsafe {
+            let options: Retained<AnyObject> = msg_send![objc2::class!(NSMutableDictionary), new];
             let shown = ns(&super::display_version(&version));
-            let _: () = msg_send![options, setObject: &*shown, forKey: &*ns("ApplicationVersion")];
-            let _: () = msg_send![options, setObject: credits, forKey: &*ns("Credits")];
+            let _: () =
+                msg_send![&*options, setObject: &*shown, forKey: &*ns("ApplicationVersion")];
+            let _: () = msg_send![&*options, setObject: &*credits, forKey: &*ns("Credits")];
             let app: *mut AnyObject = msg_send![objc2::class!(NSApplication), sharedApplication];
-            let _: () = msg_send![app, orderFrontStandardAboutPanelWithOptions: options];
+            let _: () = msg_send![app, orderFrontStandardAboutPanelWithOptions: &*options];
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use objc2::msg_send;
+        use objc2::runtime::AnyObject;
+        use objc2_app_kit::NSTextAlignment;
+
+        #[test]
+        fn every_line_of_the_about_credits_is_centered_on_this_architecture() {
+            let credits = super::about_credits("0.9.0").expect("credits");
+            let text = super::ns("NSParagraphStyle");
+            let length: usize = unsafe { msg_send![&*credits, length] };
+            assert!(length > 0);
+            let mut at = 0;
+            while at < length {
+                let mut range = objc2_foundation::NSRange::new(0, 0);
+                let style: *mut AnyObject = unsafe {
+                    msg_send![&*credits, attribute: &*text, atIndex: at, effectiveRange: &mut range]
+                };
+                assert!(!style.is_null(), "character {at} has no paragraph style");
+                let alignment: NSTextAlignment = unsafe { msg_send![style, alignment] };
+                assert_eq!(alignment, NSTextAlignment::Center, "character {at}");
+                assert_ne!(alignment, NSTextAlignment::Right, "character {at}");
+                at = (range.location + range.length).max(at + 1);
+            }
         }
     }
 }

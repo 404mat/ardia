@@ -1272,8 +1272,10 @@ impl AppCoordinator {
 
     pub fn reopen(&self, cx: &mut gpui::App) {
         crate::link_activation::reopened();
-        let browser_shown = self.browser_window_shown(cx);
-        self.dock_clicked(browser_shown, floating_window_shown);
+        let shown = shown_windows();
+        let browser_shown =
+            self.browser_window_shown(cx) || shown.iter().any(own_window_shown_on_this_space);
+        self.dock_clicked(browser_shown, || shown.iter().any(floats_over_the_app));
     }
 
     pub fn dock_clicked(&self, browser_shown: bool, past_floating: impl FnOnce() -> bool) {
@@ -1349,8 +1351,17 @@ pub fn floats_over_the_app(window: &ShownWindow) -> bool {
         && window.level >= FLOATING_WINDOW_LEVEL
 }
 
+pub fn own_window_shown_on_this_space(window: &ShownWindow) -> bool {
+    window.visible
+        && !window.miniaturized
+        && window.on_active_space
+        && window.ours
+        && !window.panel
+        && !window.child
+}
+
 #[cfg(target_os = "macos")]
-fn floating_window_shown() -> bool {
+fn shown_windows() -> Vec<ShownWindow> {
     use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject, Bool};
     use objc2::{class, msg_send};
@@ -1358,37 +1369,37 @@ fn floating_window_shown() -> bool {
     let app: Option<Retained<AnyObject>> =
         unsafe { msg_send![class!(NSApplication), sharedApplication] };
     let Some(app) = app else {
-        return false;
+        return Vec::new();
     };
     let list: Option<Retained<AnyObject>> = unsafe { msg_send![&*app, windows] };
     let Some(list) = list else {
-        return false;
+        return Vec::new();
     };
     let count: usize = unsafe { msg_send![&*list, count] };
-    (0..count).any(|index| {
-        let window: Option<Retained<AnyObject>> =
-            unsafe { msg_send![&*list, objectAtIndex: index] };
-        let Some(window) = window else {
-            return false;
-        };
-        let class: &AnyClass = window.class();
-        let parent: *mut AnyObject = unsafe { msg_send![&*window, parentWindow] };
-        let flag = |value: Bool| value.as_bool();
-        floats_over_the_app(&ShownWindow {
-            visible: flag(unsafe { msg_send![&*window, isVisible] }),
-            miniaturized: flag(unsafe { msg_send![&*window, isMiniaturized] }),
-            on_active_space: flag(unsafe { msg_send![&*window, isOnActiveSpace] }),
-            panel: flag(unsafe { msg_send![&*window, isKindOfClass: class!(NSPanel)] }),
-            ours: class.name().to_bytes().starts_with(b"GPUI"),
-            child: !parent.is_null(),
-            level: unsafe { msg_send![&*window, level] },
+    (0..count)
+        .filter_map(|index| {
+            let window: Option<Retained<AnyObject>> =
+                unsafe { msg_send![&*list, objectAtIndex: index] };
+            let window = window?;
+            let class: &AnyClass = window.class();
+            let parent: *mut AnyObject = unsafe { msg_send![&*window, parentWindow] };
+            let flag = |value: Bool| value.as_bool();
+            Some(ShownWindow {
+                visible: flag(unsafe { msg_send![&*window, isVisible] }),
+                miniaturized: flag(unsafe { msg_send![&*window, isMiniaturized] }),
+                on_active_space: flag(unsafe { msg_send![&*window, isOnActiveSpace] }),
+                panel: flag(unsafe { msg_send![&*window, isKindOfClass: class!(NSPanel)] }),
+                ours: class.name().to_bytes().starts_with(b"GPUI"),
+                child: !parent.is_null(),
+                level: unsafe { msg_send![&*window, level] },
+            })
         })
-    })
+        .collect()
 }
 
 #[cfg(not(target_os = "macos"))]
-fn floating_window_shown() -> bool {
-    false
+fn shown_windows() -> Vec<ShownWindow> {
+    Vec::new()
 }
 
 #[cfg(target_os = "macos")]
@@ -1570,6 +1581,97 @@ mod tests {
         let counts = ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
         assert_eq!(counts["dock_reopens"], 2);
         assert_eq!(counts["dock_reopens_past_floating"], 1);
+    }
+
+    #[test]
+    fn a_minimized_or_hidden_window_does_not_count_as_shown_for_a_dock_click() {
+        use super::{ShownWindow, own_window_shown_on_this_space};
+        let main = ShownWindow {
+            visible: true,
+            on_active_space: true,
+            ours: true,
+            ..ShownWindow::default()
+        };
+        assert!(own_window_shown_on_this_space(&main));
+        for not in [
+            ShownWindow {
+                miniaturized: true,
+                ..main
+            },
+            ShownWindow {
+                visible: false,
+                ..main
+            },
+            ShownWindow {
+                on_active_space: false,
+                ..main
+            },
+            ShownWindow {
+                ours: false,
+                ..main
+            },
+            ShownWindow {
+                panel: true,
+                ..main
+            },
+            ShownWindow {
+                child: true,
+                ..main
+            },
+        ] {
+            assert!(!own_window_shown_on_this_space(&not), "{not:?}");
+        }
+    }
+
+    #[test]
+    fn a_dock_click_with_only_a_minimized_main_window_brings_that_window_back() {
+        use std::sync::Arc;
+
+        use ardia_engine::{BrowserEngine, MockBrowserEngine};
+        use ardia_state::actions::Action;
+
+        let store = Arc::new(ardia_state::BrowserStore::in_memory(
+            ardia_state::BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(
+                    ardia_state::persistence::session::LoadOptions::default(),
+                ),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch("dock-minimized"),
+        ));
+        let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
+        let app =
+            crate::AppCoordinator::new(store.clone(), engine, crate::CoordinatorConfig::default());
+        app.dispatch_action(Action::OpenWindow {
+            kind: ardia_state::windows::WindowKind::Main,
+            profile: None,
+            url: None,
+            frame: None,
+        })
+        .unwrap();
+        let state = store.snapshot();
+        let main = state
+            .focus_order
+            .iter()
+            .find(|window| {
+                state
+                    .window(window.as_str())
+                    .is_some_and(|w| w.kind.has_tabs())
+            })
+            .cloned()
+            .expect("a main window");
+        app.take_effects();
+        app.dock_clicked(false, || false);
+        let effects = app.take_effects();
+        assert!(
+            effects.iter().any(|effect| matches!(
+                effect,
+                crate::ShellEffect::FocusWindow { window } if *window == main
+            )),
+            "{effects:?}"
+        );
+        app.dock_clicked(true, || false);
+        assert!(app.take_effects().is_empty());
     }
 
     #[cfg(target_os = "macos")]

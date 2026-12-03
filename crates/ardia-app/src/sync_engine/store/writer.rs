@@ -12,7 +12,10 @@ use super::codec::{
     SnapshotBodyRef, SnapshotHeader, decode, encode, encoded_len, frame_name, gen_dir, hash_hex,
     open_body,
 };
-use super::durable::{Barrier, Durable, MAX_WRITE, WriteFailure, flush_dir_barrier, write_visible};
+use super::durable::{
+    Barrier, Durable, MAX_LOADED_STATE, MAX_WRITE, WriteFailure, flush_dir_barrier, too_large,
+    write_visible,
+};
 use super::effects::{Outside, run_listed, survives_new_setup};
 use super::fold::{Folding, chunk_counts};
 use super::invariants;
@@ -34,6 +37,7 @@ pub const FOREIGN_ENTRIES: &str = "sync_store_foreign_entries";
 pub const UBIQUITOUS_DIR: &str = "sync_store_ubiquitous_dir";
 pub const DAMAGED: &str = "sync_store_damaged";
 pub const OVERSIZED_WRITES: &str = "sync_store_oversized_writes";
+pub const OVERSIZED_OPENS: &str = "sync_store_oversized_opens";
 
 #[derive(Default)]
 struct Dirty {
@@ -102,6 +106,21 @@ pub fn one_link_per_sync_id(doc: &SyncDoc) -> Result<(), String> {
     Ok(())
 }
 
+pub fn loaded_state_cap(fs: &dyn Durable) -> u64 {
+    fs.read_cap().min(MAX_WRITE).min(MAX_LOADED_STATE)
+}
+
+fn oversized_or_io(problem: std::io::Error) -> OpenError {
+    if !too_large(&problem) {
+        return OpenError::Io(problem.to_string());
+    }
+    counts::add_for(counts::consent_in_scope().as_ref(), OVERSIZED_OPENS, 1);
+    log::error!("[sync] refused to load an oversized saved state: {problem}");
+    OpenError::Damaged(format!(
+        "it has grown past the {MAX_LOADED_STATE} bytes Ardia loads, so it was left on disk unread: {problem}"
+    ))
+}
+
 fn read_snapshot(
     fs: &dyn Durable,
     root: &Path,
@@ -109,8 +128,8 @@ fn read_snapshot(
 ) -> Result<ReadSnapshot, OpenError> {
     let path = root.join(gen_dir(generation)).join(SNAPSHOT);
     let bytes = fs
-        .read(&path)
-        .map_err(|e| OpenError::Io(e.to_string()))?
+        .read_up_to(&path, loaded_state_cap(fs))
+        .map_err(oversized_or_io)?
         .ok_or_else(|| OpenError::Damaged(format!("{} is missing", gen_dir(generation))))?;
     let Decoded {
         header,
@@ -146,11 +165,12 @@ fn read_frames(
     let mut frames = Vec::new();
     let mut prev = first_prev.to_owned();
     let mut n = 1;
+    let cap = loaded_state_cap(fs);
     loop {
-        let bytes = match fs.read(&dir.join(frame_name(n))) {
+        let bytes = match fs.read_up_to(&dir.join(frame_name(n)), cap) {
             Ok(Some(bytes)) => bytes,
             Ok(None) => break,
-            Err(problem) => return Err(OpenError::Io(problem.to_string())),
+            Err(problem) => return Err(oversized_or_io(problem)),
         };
         let decoded = decode::<FrameHeader>(&bytes);
         if let Some(read) = &decoded
@@ -626,7 +646,7 @@ impl SyncStore {
         what: &str,
         len: Option<u64>,
     ) -> Result<(), CommitError> {
-        let cap = self.fs.read_cap().min(MAX_WRITE);
+        let cap = loaded_state_cap(self.fs.as_ref());
         let Some(len) = len else {
             return Err(CommitError::Io(format!("{what} couldn't be measured")));
         };

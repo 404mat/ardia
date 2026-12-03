@@ -1690,3 +1690,76 @@ fn a_step_over_the_read_cap_is_never_written_and_the_store_still_opens() {
     again.unlock(keys()).unwrap();
     assert!(again.head().same_contents(&landed));
 }
+
+fn real_store_at(dir: &Path) -> SyncStore {
+    let mut store = SyncStore::open(dir, Arc::new(RealFs)).unwrap();
+    store
+        .install(Generation {
+            setup: None,
+            device: None,
+            doc: SyncDoc::default(),
+            scopes: Scopes::new(),
+            sgens: BTreeMap::new(),
+            clock: None,
+            effects: Vec::new(),
+            carry_effects: false,
+            keys: None,
+        })
+        .unwrap();
+    let base = store.head().id;
+    store
+        .begin_setup(base, "su-1".into(), "DEV1".into(), on_doc(), keys())
+        .unwrap();
+    store
+}
+
+fn oversized_opens_counted() -> u64 {
+    ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref())
+        .get(super::writer::OVERSIZED_OPENS)
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+}
+
+#[test]
+fn an_already_oversized_snapshot_on_disk_pauses_sync_without_being_read_or_deleted() {
+    let _started = crate::telemetry::test_client::start(true);
+    oversized_opens_counted();
+    let at = tempfile::tempdir().unwrap();
+    let mut store = real_store_at(at.path());
+    commit_scope(&mut store, "a", &bulky_scope("a", 2)).unwrap();
+    let generation = store.head().id.generation;
+    drop(store);
+    let snapshot = store_root(at.path())
+        .join(gen_dir(generation))
+        .join(super::codec::SNAPSHOT);
+    let bloated = 1_073_741_000;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&snapshot)
+        .unwrap()
+        .set_len(bloated)
+        .unwrap();
+    let started = std::time::Instant::now();
+    let opened = SyncStore::open(at.path(), Arc::new(RealFs));
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "the oversized snapshot was refused from its size, not read"
+    );
+    let Err(super::model::OpenError::Damaged(problem)) = opened else {
+        panic!("an oversized snapshot pauses sync instead of loading");
+    };
+    assert!(problem.contains("left on disk unread"), "{problem}");
+    assert_eq!(oversized_opens_counted(), 1);
+    assert_eq!(std::fs::metadata(&snapshot).unwrap().len(), bloated);
+}
+
+#[test]
+fn a_snapshot_the_store_would_refuse_to_load_is_never_written() {
+    use super::durable::MAX_LOADED_STATE;
+    assert!(MAX_LOADED_STATE < super::durable::MAX_WRITE);
+    assert_eq!(super::writer::loaded_state_cap(&RealFs), MAX_LOADED_STATE);
+    assert_eq!(
+        super::writer::loaded_state_cap(&SmallReads { cap: SMALL_CAP }),
+        SMALL_CAP
+    );
+}

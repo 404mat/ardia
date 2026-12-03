@@ -9,6 +9,20 @@ pub trait Durable: Send + Sync {
     fn read_cap(&self) -> u64 {
         MAX_READ
     }
+    fn read_up_to(&self, path: &Path, cap: u64) -> io::Result<Option<Vec<u8>>> {
+        let bytes = self.read(path)?;
+        match bytes {
+            Some(bytes) if bytes.len() as u64 > cap => Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                format!(
+                    "{} is {} bytes, over the {cap} a sync file may be",
+                    path.display(),
+                    bytes.len()
+                ),
+            )),
+            other => Ok(other),
+        }
+    }
     fn list(&self, dir: &Path) -> io::Result<Vec<String>>;
     fn exists(&self, path: &Path) -> bool;
     fn create_dir(&self, path: &Path) -> io::Result<()>;
@@ -79,6 +93,7 @@ pub struct RealFs;
 
 pub const MAX_READ: u64 = 2_147_483_648;
 pub const MAX_WRITE: u64 = 1_073_741_824;
+pub const MAX_LOADED_STATE: u64 = 268_435_456;
 
 pub fn too_large(problem: &io::Error) -> bool {
     problem.kind() == io::ErrorKind::FileTooLarge
@@ -285,6 +300,10 @@ impl Durable for RealFs {
 
     fn read_regular(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
         read_regular_capped(path, self.read_cap())
+    }
+
+    fn read_up_to(&self, path: &Path, cap: u64) -> io::Result<Option<Vec<u8>>> {
+        read_capped(path, cap.min(self.read_cap()))
     }
 
     fn list(&self, dir: &Path) -> io::Result<Vec<String>> {

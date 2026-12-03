@@ -516,6 +516,7 @@ dependencies = [
  "smallvec",
  "unicode-normalization",
  "unicode-segmentation",
+ "usvg",
 ]
 
 [[package]]

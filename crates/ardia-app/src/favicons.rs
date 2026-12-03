@@ -80,13 +80,17 @@ pub fn decode_rgba(width: usize, height: usize, rgba: &[u8]) -> Option<DecodedIc
 pub fn data_url_bytes(url: &str) -> Option<Vec<u8>> {
     let rest = url.strip_prefix("data:")?;
     let (meta, payload) = rest.split_once(',')?;
-    if !meta
-        .split(';')
-        .any(|part| part.eq_ignore_ascii_case("base64"))
-    {
+    if payload.len() > MAX_ICON_BYTES * 3 + 16 {
         return None;
     }
-    let compact: String = payload
+    let unescaped = ardia_ui::primitives::favicon::percent_decode(payload);
+    if !meta
+        .split(';')
+        .any(|part| part.trim().eq_ignore_ascii_case("base64"))
+    {
+        return (!unescaped.is_empty() && unescaped.len() <= MAX_ICON_BYTES).then_some(unescaped);
+    }
+    let compact: String = String::from_utf8_lossy(&unescaped)
         .chars()
         .filter(|c| !c.is_ascii_whitespace())
         .collect();
@@ -723,7 +727,23 @@ pub(crate) mod tests {
         let flat = png(4, 4, |_, _| [0, 200, 0, 255]);
         let url = data_url(&flat);
         assert_eq!(data_url_bytes(&url).as_deref(), Some(flat.as_slice()));
-        assert_eq!(data_url_bytes("data:image/png,plain"), None);
+        assert_eq!(
+            data_url_bytes("data:image/png,plain").as_deref(),
+            Some(&b"plain"[..])
+        );
+        assert_eq!(
+            data_url_bytes("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'/%3E")
+                .as_deref(),
+            Some(&b"<svg xmlns='http://www.w3.org/2000/svg'/>"[..])
+        );
+        assert_eq!(data_url_bytes("data:image/svg+xml,"), None);
+        let escaped_padding = url.replace('=', "%3D");
+        assert_eq!(
+            data_url_bytes(&escaped_padding).as_deref(),
+            Some(flat.as_slice())
+        );
+        let oversized = format!("data:image/svg+xml,{}", "%20".repeat(MAX_ICON_BYTES + 8));
+        assert_eq!(data_url_bytes(&oversized), None);
         assert_eq!(data_url_bytes("https://x/favicon.ico"), None);
         assert!(is_remote("https://x/favicon.ico") && !is_remote(&url));
         assert!(is_remote("HTTP://x/a.png"));
