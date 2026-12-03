@@ -1788,6 +1788,7 @@ pub struct ShortcutEntry {
     pub menu: String,
     pub submenu: String,
     pub shown: String,
+    pub also: Vec<String>,
     pub changed: bool,
     pub conflicts: Vec<&'static str>,
     pub mouse: Option<String>,
@@ -1918,7 +1919,7 @@ fn shortcut_sections(
             ShortcutFilter::Conflicts => !found.entry.conflicts.is_empty(),
         })
         .filter(|(_, found)| match &combo_keys {
-            Some(keys) => found.entry.shown == *keys,
+            Some(keys) => found.entry.shown == *keys || found.entry.also.contains(keys),
             None if words.is_empty() => true,
             None => match shortcut_hit(&words, &found.named_lower, &found.keywords_lower) {
                 Some(ShortcutHit::Keyword) => {
@@ -1978,6 +1979,26 @@ fn shortcut_sections(
     }
 }
 
+fn other_keys(
+    map: &ardia_state::shortcuts::ShortcutMap,
+    id: &str,
+    shown: Option<&str>,
+    platform: Platform,
+) -> Vec<String> {
+    let mut also: Vec<String> = Vec::new();
+    for keys in map
+        .bindings(id)
+        .iter()
+        .skip(1)
+        .map(|s| crate::keybindings::desktop_quit_modifiers(platform, id, *s).format(platform))
+    {
+        if Some(keys.as_str()) != shown && !also.contains(&keys) {
+            also.push(keys);
+        }
+    }
+    also
+}
+
 fn resolve_shortcuts(view: &SettingsWindowView) -> Vec<ResolvedShortcut> {
     let platform = Platform::current();
     let sources = ardia_state::shortcuts::default_sources(platform, &view.state.profile_order);
@@ -2031,6 +2052,7 @@ fn resolve_shortcuts(view: &SettingsWindowView) -> Vec<ResolvedShortcut> {
                     .unwrap_or_else(|| "Commands".to_owned()),
                 submenu: path.iter().skip(1).cloned().collect::<Vec<_>>().join(" › "),
                 shown: shown.clone().unwrap_or_default(),
+                also: other_keys(&map, id, shown.as_deref(), platform),
                 changed: overrides.contains_key(*id)
                     || view.state.settings.mouse_shortcuts.contains_key(*id),
                 conflicts,
@@ -2048,6 +2070,7 @@ fn resolve_shortcuts(view: &SettingsWindowView) -> Vec<ResolvedShortcut> {
                 entry.menu.as_str(),
                 entry.submenu.as_str(),
                 entry.shown.as_str(),
+                entry.also.join("\n").as_str(),
                 entry.mouse.as_deref().unwrap_or_default(),
             ]
             .join("\n")
@@ -2088,7 +2111,12 @@ fn shortcut_row(view: &SettingsWindowView, entry: &ShortcutEntry) -> AnyElement 
     let p = view.look.p;
     let id = entry.id;
     let detail = if entry.conflicts.is_empty() {
-        (!entry.submenu.is_empty()).then(|| entry.submenu.clone())
+        let also = (!entry.also.is_empty()).then(|| format!("Also {}", entry.also.join(", ")));
+        match (entry.submenu.is_empty(), also) {
+            (true, also) => also,
+            (false, None) => Some(entry.submenu.clone()),
+            (false, Some(also)) => Some(format!("{} \u{b7} {also}", entry.submenu)),
+        }
     } else {
         Some(format!("Also used by {}", entry.conflicts.join(", ")))
     };
@@ -3711,10 +3739,10 @@ fn resolve_key_hits(view: &SettingsWindowView) -> Vec<KeyHit> {
     COMMANDS
         .iter()
         .filter(|spec| {
-            map.primary(spec.command.id()).is_some_and(|primary| {
-                crate::keybindings::desktop_quit_modifiers(platform, spec.command.id(), *primary)
-                    == combo
-            })
+            let id = spec.command.id();
+            map.bindings(id)
+                .iter()
+                .any(|key| crate::keybindings::desktop_quit_modifiers(platform, id, *key) == combo)
         })
         .map(|spec| {
             let id = spec.command.id();
