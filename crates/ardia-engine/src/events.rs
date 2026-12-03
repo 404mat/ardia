@@ -2381,19 +2381,25 @@ mod tests {
             prompt,
         };
         bus.publish(shown.clone());
-        let closed = EngineEvent::DeviceChooser {
+        let closed = EngineEvent::CastDialog {
             tab: Some(tab(1)),
-            chooser: DeviceChooser {
+            dialog: CastDialog {
                 id: 3,
                 open: false,
-                url: Some("x".repeat(100 * 1024)),
-                ..DeviceChooser::default()
+                sinks: vec![
+                    CastSink {
+                        name: "x".repeat(100),
+                        ..CastSink::default()
+                    };
+                    1024
+                ],
+                ..CastDialog::default()
             },
         };
         bus.publish(closed.clone());
         let drained = stalled.drain();
         assert!(drained.contains(&shown), "the prompt waits in the queue");
-        assert!(drained.contains(&closed), "so does a chooser closing");
+        assert!(drained.contains(&closed), "so does a cast dialog closing");
     }
 
     #[test]

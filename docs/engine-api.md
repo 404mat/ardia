@@ -314,7 +314,9 @@ only the fields its `size` covers. The table itself starts with `version` and th
      ended its quit enters no shutdown. A question bound to a system quit lives and dies with that quit, even
      when the user also asked to quit while it was up, and a new system request never joins it. The reverse order keeps
      the user's question: when a system request joins a quit the user asked for first (⌘Q) and that system quit
-     ends, the question goes back to being the app's own, and its Quit quits the app.
+     ends, the question goes back to being the app's own, and its Quit quits the app (a Quit chosen while that system
+     quit's `quitCancelled` is still on its way waits until the app has applied it). `willShutDown` ends that question
+     too. This is the one answer given after the engine ended its quit that does enter shutdown.
    - **Resync rebuilds from the engine.** The ledger counts every `quitCancelled` it observed
      (`EventBus::quit_cancellations`). When that count is ahead of the cancels the app applied plus the ones still in
      flight (queued in its subscription, or later in the batch being applied: every batch keeps the events it has yet
@@ -635,7 +637,9 @@ changes:
   on screen (an update or a resync's replay) never opens a second dialog, so a replaced dialog can't answer for it,
   and a request the engine already took an answer for (an update queued behind it) is never asked again: the app
   keeps the last 64 answered request ids, since the ledger can't say (it may not hold a request at its bound). An answer to a
-  request that isn't open is not sent. Under that, the event bus's
+  request that isn't open is not sent. A host numbers each request once per engine instance and never reuses a
+  number: `DesktopEngine` keeps the last 64 answered request numbers too and drops a request that repeats one (a
+  request sent again after its answer), counted as refused host input. Under that, the event bus's
   prompt ledger holds at most `OPEN_PROMPT_LIMIT` (256) open prompts plus the open quit on every platform: it evicts the oldest prompt
   that may be asked again, and when only confirmations are left it doesn't hold a new confirmation for a resync
   instead of growing. The open quit is always held.

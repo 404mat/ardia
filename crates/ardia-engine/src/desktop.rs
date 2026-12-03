@@ -4390,8 +4390,12 @@ mod tests {
         assert_eq!(engine.rejected_host_input(), 2);
         confirm(8);
         assert_eq!(
-            events.drain().len(),
-            1,
+            events.drain(),
+            vec![EngineEvent::ConfirmCloseWithDownloads {
+                window,
+                count: 1,
+                request: 8
+            }],
             "nor does it hold a slot from the next one"
         );
     }
