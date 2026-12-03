@@ -60,8 +60,7 @@ final class TalkToMe {
   private(set) var spokenFraction: Double = 0
   private(set) var sampling: String?
 
-  @ObservationIgnored private var speaker: TalkSpeaker?
-  @ObservationIgnored private var loading: Task<TalkSpeaker, Error>?
+  @ObservationIgnored private let speakerLoad = TalkSpeakerLoad<TalkSpeaker>()
   @ObservationIgnored private var downloadTask: Task<Void, Never>?
   @ObservationIgnored private var downloadID: UUID?
   @ObservationIgnored private let proximity = ProximityFeed()
@@ -75,6 +74,8 @@ final class TalkToMe {
   @ObservationIgnored private var observers: [NSObjectProtocol] = []
   @ObservationIgnored private var transcript: FileHandle?
   @ObservationIgnored private var transcriptStart = ContinuousClock.now
+
+  private var speaker: TalkSpeaker? { speakerLoad.speaker }
 
   private init() {
     let defaults = UserDefaults.standard
@@ -147,9 +148,7 @@ final class TalkToMe {
 
   func removeDownload() {
     close()
-    loading?.cancel()
-    loading = nil
-    speaker = nil
+    speakerLoad.cancel()
     downloadTask?.cancel()
     downloadTask = nil
     downloadID = nil
@@ -340,30 +339,21 @@ final class TalkToMe {
   }
 
   private func prepareSpeaker() {
-    guard speaker == nil, loading == nil else { return }
+    guard speaker == nil, !speakerLoad.isLoading else { return }
     Task { _ = try? await loadSpeaker() }
   }
 
   private func loadSpeaker() async throws -> TalkSpeaker {
-    if let speaker { return speaker }
-    if let loading { return try await loading.value }
-    guard let directory = modelsDirectory() else { throw CancellationError() }
-    let chosen = voice
-    let task = Task {
-      do {
-        let made = try await TalkSpeaker.load(models: directory, voice: chosen)
-        try Task.checkCancellation()
-        loading = nil
-        configure(made)
-        speaker = made
-        return made
-      } catch {
-        if !Task.isCancelled { loading = nil }
-        throw error
-      }
-    }
-    loading = task
-    return try await task.value
+    try await speakerLoad.load(
+      input: {
+        guard let directory = modelsDirectory() else { throw CancellationError() }
+        return (directory: directory, voice: voice)
+      },
+      make: { input in
+        try await TalkSpeaker.load(models: input.directory, voice: input.voice)
+      },
+      configure: { self.configure($0) }
+    )
   }
 
   private func configure(_ made: TalkSpeaker) {
@@ -491,7 +481,7 @@ final class TalkToMe {
 
   private func servicesReset() {
     stop()
-    speaker = nil
+    speakerLoad.speaker = nil
   }
 
   private func overrideDirectory() -> URL? {

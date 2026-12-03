@@ -34,3 +34,42 @@ final class TalkReadings {
     }
   }
 }
+
+@MainActor
+final class TalkSpeakerLoad<Speaker: Sendable> {
+  var speaker: Speaker?
+  private var loading: Task<Speaker, Error>?
+
+  var isLoading: Bool { loading != nil }
+
+  func cancel() {
+    loading?.cancel()
+    loading = nil
+    speaker = nil
+  }
+
+  func load<Input>(
+    input: () throws -> Input,
+    make: @escaping @MainActor (Input) async throws -> Speaker,
+    configure: @escaping @MainActor (Speaker) -> Void
+  ) async throws -> Speaker {
+    if let speaker { return speaker }
+    if let loading { return try await loading.value }
+    let input = try input()
+    let task = Task {
+      do {
+        let made = try await make(input)
+        try Task.checkCancellation()
+        loading = nil
+        configure(made)
+        speaker = made
+        return made
+      } catch {
+        if !Task.isCancelled { loading = nil }
+        throw error
+      }
+    }
+    loading = task
+    return try await task.value
+  }
+}

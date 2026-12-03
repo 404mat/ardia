@@ -5,6 +5,54 @@ import Testing
 
 @MainActor
 struct TalkToMeTests {
+  @Test func cancelledSpeakerLoadCannotReplaceOrClearTheSharedLoad() async throws {
+    let loader = TalkSpeakerLoad<Int>()
+    let firstLoad = VoiceLoad()
+    let nextLoad = VoiceLoad()
+    var firstArrivals = firstLoad.arrivals.stream.makeAsyncIterator()
+    var nextArrivals = nextLoad.arrivals.stream.makeAsyncIterator()
+    var configured: [Int] = []
+
+    func load(_ speaker: Int, after gate: VoiceLoad? = nil) async throws -> Int {
+      let loaded = try await loader.load(
+        input: { speaker },
+        make: { speaker in
+          try await gate?.value()
+          return speaker
+        },
+        configure: { configured.append($0) }
+      )
+      #expect(loader.speaker == loaded)
+      return loaded
+    }
+
+    let cancelled = Task { try await load(1, after: firstLoad) }
+    await firstArrivals.next()
+    loader.cancel()
+
+    let replacement = Task { try await load(2, after: nextLoad) }
+    await nextArrivals.next()
+    firstLoad.finish(failing: false)
+    await #expect(throws: CancellationError.self) { try await cancelled.value }
+    #expect(loader.speaker == nil)
+    #expect(configured.isEmpty)
+    #expect(loader.isLoading)
+
+    let joining = AsyncStream<Void>.makeStream()
+    var joinArrivals = joining.stream.makeAsyncIterator()
+    let waiter = Task {
+      joining.continuation.yield(())
+      return try await load(3)
+    }
+    await joinArrivals.next()
+    nextLoad.finish(failing: false)
+    #expect(try await replacement.value == 2)
+    #expect(try await waiter.value == 2)
+    #expect(loader.speaker == 2)
+    #expect(configured == [2])
+    #expect(!loader.isLoading)
+  }
+
   @Test func pausingAndResumingWhileTheVoiceLoadsSettlesTheReadingOnce() async {
     for fails in [false, true] {
       let load = VoiceLoad()
