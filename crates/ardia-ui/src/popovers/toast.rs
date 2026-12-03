@@ -8,8 +8,8 @@ use ardia_state::windows::{BrowserWindow, Toast, ToastKind};
 use ardia_state::{BrowserState, TabId};
 use ardia_theme::layout::panel;
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, Hsla, IntoElement, ParentElement, SharedString,
-    Styled, Window, canvas, div, prelude::*,
+    AnyElement, App, Hsla, IntoElement, ParentElement, SharedString, Styled, Window, canvas, div,
+    prelude::*,
 };
 
 use crate::msg::Msg;
@@ -390,21 +390,23 @@ pub fn toast_pose_now(
     toast: &Toast,
     hold: &ToastHold,
     now: i64,
-    entered: bool,
     still: bool,
+    leave_start: Option<i64>,
 ) -> Pose {
     let age = (now - toast.created_at).max(0) as f32;
-    let arriving = if entered || still {
+    let arriving = if still {
         Pose::REST
     } else {
         toast_motion::arrive(age)
     };
-    let leaving = match hold.deadline(toast) {
-        Some(deadline) if now >= deadline && still => Pose {
-            opacity: 0.0,
-            dy: 0.0,
-        },
-        Some(deadline) if now >= deadline => toast_motion::leave((now - deadline) as f32),
+    let gone = Pose {
+        opacity: 0.0,
+        dy: 0.0,
+    };
+    let leaving = match (leave_start, hold.deadline(toast)) {
+        (_, Some(deadline)) if still && now >= deadline => gone,
+        (Some(_), _) if still => gone,
+        (Some(start), _) => toast_motion::leave((now - start) as f32),
         _ => Pose::REST,
     };
     Pose {
@@ -413,32 +415,25 @@ pub fn toast_pose_now(
     }
 }
 
-pub fn toast_opacity_now(toast: &Toast, hold: &ToastHold, now: i64, entered: bool) -> f32 {
-    toast_pose_now(toast, hold, now, entered, false).opacity
-}
-
-pub fn fade_entered(
+pub fn toast_opacity_now(
     toast: &Toast,
     hold: &ToastHold,
     now: i64,
-    end: i64,
-    finished: bool,
-    still: bool,
-) -> bool {
-    still || (finished && (hold.deadline(toast).is_none() || now < end - fade_out_ms() as i64))
+    leave_start: Option<i64>,
+) -> f32 {
+    toast_pose_now(toast, hold, now, false, leave_start).opacity
 }
 
-pub fn fade_window(toast: &Toast, hold: &ToastHold) -> (i64, Duration) {
-    let start = hold.restarted(toast.id).unwrap_or(toast.created_at);
-    let end = match hold.deadline(toast) {
-        Some(deadline) => deadline + fade_out_ms() as i64,
-        None => toast.created_at + toast_motion::ARRIVE_MS as i64,
-    };
-    (end, Duration::from_millis((end - start).max(1) as u64))
+pub fn toast_moving(toast: &Toast, now: i64, leave_start: Option<i64>) -> bool {
+    let age = (now - toast.created_at) as f32;
+    age < toast_motion::ARRIVE_MS
+        || icon_motion(toast).is_some_and(|motion| motion.running(age))
+        || leave_start.is_some_and(|start| now < start + toast_motion::LEAVE_MS)
 }
 
-pub fn fade_out_ms() -> f32 {
-    toast_motion::LEAVE_MS as f32
+pub fn motion_span_ms(toast: &Toast) -> i64 {
+    let arrive = toast_motion::ARRIVE_MS as i64;
+    icon_motion(toast).map_or(arrive, |motion| (motion.settled_ms() as i64).max(arrive))
 }
 
 fn chips(c: &Chrome, toast: &Toast, focusable: bool) -> Vec<AnyElement> {
@@ -532,70 +527,58 @@ pub fn fits_capsule(toast: &Toast, room: Option<f32>) -> bool {
             .is_none_or(|_| opened_tab(toast).is_some())
 }
 
-fn toast_glyph_of(c: &Chrome, toast: &Toast, still: bool) -> Option<AnyElement> {
+fn toast_glyph_of(c: &Chrome, toast: &Toast, still: bool, now: i64) -> Option<AnyElement> {
     let (symbol, fallback) = toast_icon(toast)?;
     let color = c.p.icon;
-    let created_at = toast.created_at;
-    let age = move |now: i64| (now - created_at).max(0) as f32;
-    let motion = icon_motion(toast)
-        .filter(|motion| !still && motion.running(age(ardia_state::store::now_ms())));
+    let age = (now - toast.created_at).max(0) as f32;
+    let motion = icon_motion(toast).filter(|motion| !still && motion.running(age));
+    let glyph = symbol_icon(symbol, fallback, TOAST_ICON, color);
     let Some(motion) = motion else {
-        return Some(
-            toast_glyph(symbol_icon(symbol, fallback, TOAST_ICON, color)).into_any_element(),
-        );
+        return Some(toast_glyph(glyph).into_any_element());
     };
     let cutout = Hsla {
         a: 1.0,
         ..c.p.toast_fill
     };
     Some(
-        toast_glyph(div())
+        toast_glyph(div().opacity(motion.static_opacity(age)).child(glyph))
             .relative()
-            .with_animation(
-                SharedString::from(format!("toast-icon:{}", toast.id)),
-                Animation::new(Duration::from_millis(motion.settled_ms() as u64)),
-                move |this, _| {
-                    let shown = motion.static_opacity(age(ardia_state::store::now_ms()));
-                    this.child(div().opacity(shown).child(symbol_icon(
-                        symbol.clone(),
-                        fallback,
-                        TOAST_ICON,
-                        color,
-                    )))
-                    .child(
-                        canvas(
-                            |_, _, _| {},
-                            move |bounds, _, window, _| {
-                                let drawn =
-                                    toast_motion::Canvas::new(bounds, TOAST_ICON, TOAST_ICON_BOX);
-                                let age = age(ardia_state::store::now_ms());
-                                match motion {
-                                    IconMotion::Copied => toast_motion::paint_copied(
-                                        window, &drawn, age, color, cutout,
-                                    ),
-                                    IconMotion::NewTab => {
-                                        toast_motion::paint_new_tab(window, &drawn, age, color)
-                                    }
-                                }
-                            },
-                        )
-                        .absolute()
-                        .inset_0(),
-                    )
-                },
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| {
+                        let drawn = toast_motion::Canvas::new(bounds, TOAST_ICON, TOAST_ICON_BOX);
+                        match motion {
+                            IconMotion::Copied => {
+                                toast_motion::paint_copied(window, &drawn, age, color, cutout)
+                            }
+                            IconMotion::NewTab => {
+                                toast_motion::paint_new_tab(window, &drawn, age, color)
+                            }
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0(),
             )
             .into_any_element(),
     )
 }
 
-fn toast_card(c: &Chrome, toast: &Toast, room: f32, focusable: bool, still: bool) -> AnyElement {
+fn toast_card(
+    c: &Chrome,
+    toast: &Toast,
+    room: f32,
+    focusable: bool,
+    still: bool,
+    now: i64,
+    leave_start: Option<i64>,
+) -> AnyElement {
     let p = *c.p;
     let actions = chips(c, toast, focusable);
     let hold = c.ui.toast_hold;
-    let (end, span) = fade_window(toast, &hold);
-    let restart = hold.restarted(toast.id).unwrap_or(0);
-    let held = hold.holds(toast);
-    let hoverable = holds_on_hover(toast);
+    let pose = toast_pose_now(toast, &hold, now, still, leave_start);
+    let hoverable = holds_on_hover(toast) && leave_start.is_none();
     let lines = title_lines(toast);
     let (title, detail) = match toast.message.split_once('\n') {
         Some((title, detail)) => (
@@ -605,7 +588,7 @@ fn toast_card(c: &Chrome, toast: &Toast, room: f32, focusable: bool, still: bool
         None => (toast.message.clone(), None),
     };
     let id = toast.id;
-    let glyph = toast_glyph_of(c, toast, still);
+    let glyph = toast_glyph_of(c, toast, still, now);
     let opened = opened_tab(toast).map(str::to_owned);
     let pressed_hover = window_colors(c.look.dark).notice_hover;
     let card = if fits_capsule(toast, Some(room)) {
@@ -628,7 +611,6 @@ fn toast_card(c: &Chrome, toast: &Toast, room: f32, focusable: bool, still: bool
         )
     };
     let emit = c.emit.clone();
-    let shown = toast.clone();
     card.id(SharedString::from(format!("toast:{id}")))
         .debug_selector(|| "toast".into())
         .occlude()
@@ -654,16 +636,8 @@ fn toast_card(c: &Chrome, toast: &Toast, room: f32, focusable: bool, still: bool
                 .active(|style| style.opacity(PRESSED_OPACITY))
                 .on_click(c.emit.click(Msg::ToastAction { id, command }))
         })
-        .with_animation(
-            SharedString::from(format!("toast-fade:{id}:{restart}:{held}")),
-            Animation::new(span),
-            move |card, delta| {
-                let now = ardia_state::store::now_ms();
-                let entered = fade_entered(&shown, &hold, now, end, delta >= 1.0, still);
-                let pose = toast_pose_now(&shown, &hold, now, entered, still);
-                card.opacity(pose.opacity).top(px(pose.dy))
-            },
-        )
+        .opacity(pose.opacity)
+        .top(px(pose.dy))
         .into_any_element()
 }
 
@@ -711,26 +685,36 @@ pub struct ToastStack {
     shown: Vec<u64>,
     shifts: HashMap<u64, Shift>,
     clocks: HashMap<u64, MotionClock>,
+    leaving: HashMap<u64, i64>,
+    frame_ms: i64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct MotionClock {
+    created_at: i64,
     painted_at: i64,
     age: i64,
 }
 
-pub const PACED_MS: i64 = 1_000;
 pub const MAX_FRAME_STEP_MS: i64 = 34;
 
 impl ToastStack {
-    pub fn note_painted(&mut self, ids: &[u64], now_ms: i64) -> Vec<u64> {
-        self.clocks.retain(|id, _| ids.contains(id));
+    pub fn note_painted(&mut self, shown: &[&Toast], now_ms: i64, still: bool) -> Vec<u64> {
+        self.frame_ms = now_ms;
+        self.clocks.retain(|id, clock| {
+            shown
+                .iter()
+                .any(|toast| toast.id == *id && toast.created_at == clock.created_at)
+        });
+        let clocks = &self.clocks;
+        self.leaving.retain(|id, _| clocks.contains_key(id));
         let mut fresh = Vec::new();
-        for id in ids {
-            match self.clocks.get_mut(id) {
+        for toast in shown {
+            match self.clocks.get_mut(&toast.id) {
                 Some(clock) => {
                     let step = (now_ms - clock.painted_at).max(0);
-                    clock.age += if clock.age < PACED_MS {
+                    let paced = !still && clock.age < motion_span_ms(toast);
+                    clock.age += if paced {
                         step.min(MAX_FRAME_STEP_MS)
                     } else {
                         step
@@ -739,28 +723,57 @@ impl ToastStack {
                 }
                 None => {
                     self.clocks.insert(
-                        *id,
+                        toast.id,
                         MotionClock {
+                            created_at: toast.created_at,
                             painted_at: now_ms,
                             age: 0,
                         },
                     );
-                    fresh.push(*id);
+                    fresh.push(toast.id);
                 }
             }
         }
         fresh
     }
 
+    pub fn frame_ms(&self) -> i64 {
+        self.frame_ms
+    }
+
+    pub fn start_leaving(&mut self, id: u64, now_ms: i64) {
+        self.leaving.entry(id).or_insert(now_ms);
+    }
+
+    pub fn stop_leaving(&mut self, id: u64) {
+        self.leaving.remove(&id);
+    }
+
+    pub fn leaving_since(&self, id: u64) -> Option<i64> {
+        self.leaving.get(&id).copied()
+    }
+
     pub fn as_shown(&self, toast: &Toast) -> Toast {
-        let late = self.clocks.get(&toast.id).map_or(0, |clock| {
-            (clock.painted_at - clock.age - toast.created_at).max(0)
-        });
+        let late = self
+            .clocks
+            .get(&toast.id)
+            .filter(|clock| clock.created_at == toast.created_at)
+            .map_or(0, |clock| {
+                (clock.painted_at - clock.age - toast.created_at).max(0)
+            });
         Toast {
             created_at: toast.created_at + late,
             expires_at: toast.expires_at.map(|expires| expires + late),
             ..toast.clone()
         }
+    }
+
+    pub fn moving(&self, shown: &[&Toast], now_ms: i64, still: bool, sliding: bool) -> bool {
+        !still
+            && (sliding
+                || shown.iter().any(|toast| {
+                    toast_moving(&self.as_shown(toast), now_ms, self.leaving_since(toast.id))
+                }))
     }
 
     pub fn sync(&mut self, ids: &[u64], still: bool, now: Instant) -> bool {
@@ -826,6 +839,7 @@ pub fn toasts(c: &Chrome, page: Rect, stack: &ToastStack) -> Option<AnyElement> 
     let focus_owner = focus_owner(shown.iter().copied(), &c.ui.toast_hold);
     let still = motion_clock::still();
     let now = motion_clock::now();
+    let now_ms = stack.frame_ms();
     Some(
         div()
             .id("toasts")
@@ -850,6 +864,8 @@ pub fn toasts(c: &Chrome, page: Rect, stack: &ToastStack) -> Option<AnyElement> 
                         page.w,
                         focus_owner == Some(toast.id),
                         still,
+                        now_ms,
+                        stack.leaving_since(toast.id),
                     ))
                     .child(measure(toast.id))
                     .into_any_element()
@@ -881,12 +897,15 @@ mod tests {
         assert_eq!(hold.deadline(&busy), Some(21_000));
         hold.press(7, HoldBy::Pointer, true, 5_000);
         assert_eq!(hold.deadline(&busy), None);
-        assert_eq!(toast_opacity_now(&busy, &hold, 60_000, false), 1.0);
+        assert_eq!(toast_opacity_now(&busy, &hold, 60_000, None), 1.0);
         hold.press(7, HoldBy::Pointer, false, 60_000);
         assert_eq!(hold.deadline(&busy), Some(80_000));
         assert_eq!(hold.restarted(7), Some(60_000));
-        assert_eq!(toast_opacity_now(&busy, &hold, 79_000, false), 1.0);
-        assert_eq!(toast_opacity_now(&busy, &hold, 80_000 + 400, false), 0.0);
+        assert_eq!(toast_opacity_now(&busy, &hold, 79_000, None), 1.0);
+        assert_eq!(
+            toast_opacity_now(&busy, &hold, 80_000 + 400, Some(80_000)),
+            0.0
+        );
         assert!(holds_on_hover(&busy));
         assert!(!holds_on_hover(&timed(8, 0, 4_000, Some("undoClearTabs"))));
         assert_eq!(title_lines(&busy), Some(2));
@@ -918,12 +937,16 @@ mod tests {
     fn a_toast_drawn_late_shows_the_opacity_for_its_age() {
         let toast = timed(9, 0, 2_600, None);
         let hold = ToastHold::default();
-        assert_eq!(toast_opacity_now(&toast, &hold, 0, false), 0.0);
-        assert_eq!(toast_opacity_now(&toast, &hold, 0, true), 1.0);
-        assert_eq!(toast_opacity_now(&toast, &hold, 1_300, false), 1.0);
-        assert_eq!(toast_opacity_now(&toast, &hold, 2_600, false), 1.0);
-        assert!(toast_opacity_now(&toast, &hold, 2_725, false) < 1.0);
-        assert_eq!(toast_opacity_now(&toast, &hold, 2_900, false), 0.0);
+        assert_eq!(toast_opacity_now(&toast, &hold, 0, None), 0.0);
+        assert_eq!(toast_opacity_now(&toast, &hold, 1_300, None), 1.0);
+        assert_eq!(toast_opacity_now(&toast, &hold, 2_600, None), 1.0);
+        assert_eq!(
+            toast_opacity_now(&toast, &hold, 2_725, None),
+            1.0,
+            "it stays until its rise-out has started"
+        );
+        assert!(toast_opacity_now(&toast, &hold, 2_650, Some(2_600)) < 1.0);
+        assert_eq!(toast_opacity_now(&toast, &hold, 2_900, Some(2_600)), 0.0);
     }
 
     #[test]
@@ -992,15 +1015,23 @@ mod tests {
         );
     }
 
+    fn paint_frames(stack: &mut ToastStack, toast: &Toast, from: i64, to: i64, still: bool) {
+        let mut at = from;
+        while at <= to {
+            stack.note_painted(&[toast], at, still);
+            at += 16;
+        }
+    }
+
     #[test]
     fn a_toast_first_painted_late_still_plays_its_whole_drop_in_and_keeps_its_time() {
         let toast = timed(4, 1_000, 4_500, None);
         let mut stack = ToastStack::default();
         let hold = ToastHold::default();
-        assert_eq!(stack.note_painted(&[4], 1_200), vec![4]);
+        assert_eq!(stack.note_painted(&[&toast], 1_200, false), vec![4]);
         let shown = stack.as_shown(&toast);
         assert_eq!((shown.created_at, shown.expires_at), (1_200, Some(4_700)));
-        let first = toast_pose_now(&shown, &hold, 1_200, false, false);
+        let first = toast_pose_now(&shown, &hold, 1_200, false, None);
         assert_eq!(
             (first.dy, first.opacity),
             (-toast_motion::ARRIVE_DROP, 0.0),
@@ -1012,21 +1043,16 @@ mod tests {
             "and keeps its full 3.5 s"
         );
         assert!(
-            stack.note_painted(&[4], 1_216).is_empty(),
+            stack.note_painted(&[&toast], 1_216, false).is_empty(),
             "a redraw or hover never restarts it"
         );
         assert_eq!(stack.as_shown(&toast).created_at, 1_200);
-        stack.note_painted(&[4], 1_366);
+        stack.note_painted(&[&toast], 1_366, false);
         let after_stall = stack.as_shown(&toast);
         assert_eq!(
             1_366 - after_stall.created_at,
             16 + MAX_FRAME_STEP_MS,
             "a 150 ms stall while the window opens the tab moves the drop-in on by two frames, not 150 ms"
-        );
-        assert_eq!(
-            hold.deadline(&after_stall),
-            Some(4_500 + (after_stall.created_at - 1_000)),
-            "and its time on screen waits for it"
         );
         let updated = Toast {
             message: "Translating to English…\n80%".into(),
@@ -1037,11 +1063,118 @@ mod tests {
             after_stall.created_at,
             "nor does an update in place"
         );
-        stack.note_painted(&[], 5_000);
+        let pushed_again = Toast {
+            created_at: 9_000,
+            expires_at: Some(12_500),
+            ..toast.clone()
+        };
+        assert_eq!(
+            stack.note_painted(&[&pushed_again], 9_000, false),
+            vec![4],
+            "a toast pushed again under the same id starts a clock of its own"
+        );
+        stack.note_painted(&[], 13_000, false);
         assert_eq!(
             stack.as_shown(&toast).created_at,
             1_000,
             "a toast that left is forgotten"
+        );
+    }
+
+    #[test]
+    fn after_a_stall_the_stack_keeps_asking_for_frames_through_the_rise_out() {
+        let toast = timed(5, 1_000, 3_600, None);
+        let mut stack = ToastStack::default();
+        let hold = ToastHold::default();
+        paint_frames(&mut stack, &toast, 1_000, 1_064, false);
+        stack.note_painted(&[&toast], 1_214, false);
+        let deadline = hold
+            .deadline(&stack.as_shown(&toast))
+            .expect("a timed toast");
+        assert!(deadline > 3_600, "the stall moved its deadline: {deadline}");
+        paint_frames(&mut stack, &toast, 1_230, deadline - 20, false);
+        assert!(
+            !stack.moving(&[&toast], stack.frame_ms(), false, false),
+            "at rest before its deadline it costs no frames"
+        );
+        let woke = deadline + 175;
+        stack.start_leaving(toast.id, woke);
+        paint_frames(&mut stack, &toast, woke, woke + 50, false);
+        let now = stack.frame_ms();
+        assert!(
+            stack.moving(&[&toast], now, false, false),
+            "a wake 175 ms late still asks for the frames of the whole rise-out"
+        );
+        let opacity = toast_opacity_now(
+            &stack.as_shown(&toast),
+            &hold,
+            now,
+            stack.leaving_since(toast.id),
+        );
+        assert!(
+            opacity > 0.0 && opacity < 1.0,
+            "half way through its rise-out it is half faded: {opacity}"
+        );
+        assert!(!stack.moving(&[&toast], woke + toast_motion::LEAVE_MS, false, false));
+    }
+
+    #[test]
+    fn a_held_toasts_icon_keeps_drawing_until_its_handoff_and_a_settled_stack_rests() {
+        let copy = copied("Copied Current URL", 1_000);
+        let mut stack = ToastStack::default();
+        let mut hold = ToastHold::default();
+        hold.press(copy.id, HoldBy::Pointer, true, 1_050);
+        assert_eq!(hold.deadline(&copy), None);
+        paint_frames(&mut stack, &copy, 1_000, 1_400, false);
+        assert!(
+            stack.moving(&[&copy], stack.frame_ms(), false, false),
+            "held, its icon still draws on"
+        );
+        paint_frames(
+            &mut stack,
+            &copy,
+            1_416,
+            1_000 + toast_motion::COPIED_SETTLED as i64 + 16,
+            false,
+        );
+        assert!(
+            !stack.moving(&[&copy], stack.frame_ms(), false, false),
+            "once its icon has handed off, a held toast asks for no frames"
+        );
+        let plain = timed(6, 1_000, 3_600, None);
+        let mut stack = ToastStack::default();
+        paint_frames(&mut stack, &plain, 1_000, 1_300, false);
+        assert!(
+            !stack.moving(&[&plain], stack.frame_ms(), false, false),
+            "a plain toast at rest before its deadline costs no frames"
+        );
+        assert!(
+            stack.moving(&[&plain], stack.frame_ms(), false, true),
+            "unless one is sliding"
+        );
+        assert!(
+            !stack.moving(&[&plain], 1_010, true, true),
+            "and nothing moves with Reduce Motion"
+        );
+    }
+
+    #[test]
+    fn with_reduce_motion_sparse_redraws_never_push_a_toast_out() {
+        let toast = timed(7, 1_000, 3_600, None);
+        let mut stack = ToastStack::default();
+        let hold = ToastHold::default();
+        stack.note_painted(&[&toast], 1_200, true);
+        for at in [2_200, 3_200, 4_200] {
+            stack.note_painted(&[&toast], at, true);
+            assert_eq!(
+                hold.deadline(&stack.as_shown(&toast)),
+                Some(3_800),
+                "only the late first paint moves it, never the redraws a second apart"
+            );
+        }
+        assert_eq!(
+            toast_pose_now(&stack.as_shown(&toast), &hold, 3_800, true, None).opacity,
+            0.0
         );
     }
 
@@ -1094,28 +1227,32 @@ mod tests {
     fn a_toast_drops_in_rises_out_and_shows_still_with_reduce_motion() {
         let toast = timed(9, 1_000, 3_600, None);
         let hold = ToastHold::default();
-        let arriving = toast_pose_now(&toast, &hold, 1_000, false, false);
+        let arriving = toast_pose_now(&toast, &hold, 1_000, false, None);
         assert_eq!(arriving.opacity, 0.0);
         assert_eq!(arriving.dy, -toast_motion::ARRIVE_DROP);
         assert_eq!(
-            toast_pose_now(&toast, &hold, 1_500, false, false),
+            toast_pose_now(&toast, &hold, 1_500, false, None),
             Pose::REST
         );
-        let leaving = toast_pose_now(&toast, &hold, 3_650, false, false);
+        let leaving = toast_pose_now(&toast, &hold, 3_650, false, Some(3_600));
         assert!(
             leaving.dy < 0.0 && leaving.opacity < 1.0,
             "it rises as it fades"
         );
         assert_eq!(
-            toast_pose_now(&toast, &hold, 3_600 + toast_motion::LEAVE_MS, false, false).opacity,
+            toast_pose_now(
+                &toast,
+                &hold,
+                3_600 + toast_motion::LEAVE_MS,
+                false,
+                Some(3_600)
+            )
+            .opacity,
             0.0
         );
+        assert_eq!(toast_pose_now(&toast, &hold, 1_000, true, None), Pose::REST);
         assert_eq!(
-            toast_pose_now(&toast, &hold, 1_000, false, true),
-            Pose::REST
-        );
-        assert_eq!(
-            toast_pose_now(&toast, &hold, 3_650, false, true),
+            toast_pose_now(&toast, &hold, 3_650, true, None),
             Pose {
                 opacity: 0.0,
                 dy: 0.0
@@ -1216,33 +1353,6 @@ mod tests {
     }
 
     #[test]
-    fn a_toast_s_fade_runs_for_a_span_fixed_by_its_key_not_by_now() {
-        let toast = timed(1, 1_000, 3_600, None);
-        let mut hold = ToastHold::default();
-        let out = fade_out_ms() as i64;
-        assert_eq!(
-            fade_window(&toast, &hold),
-            (3_600 + out, Duration::from_millis((2_600 + out) as u64)),
-            "frames keep coming from the toast's arrival until its fade-out ends"
-        );
-        hold.press(1, HoldBy::Pointer, true, 2_000);
-        let (held_end, _) = fade_window(&toast, &hold);
-        assert!(
-            held_end <= 1_000 + 250,
-            "a held toast only needs its fade-in"
-        );
-        hold.press(1, HoldBy::Pointer, false, 9_000);
-        assert_eq!(
-            fade_window(&toast, &hold),
-            (
-                9_000 + 2_600 + out,
-                Duration::from_millis((2_600 + out) as u64)
-            ),
-            "after a hold, the span runs from the restart"
-        );
-    }
-
-    #[test]
     fn letting_go_of_one_toast_keeps_the_restart_of_another() {
         let a = timed(1, 0, 4_000, None);
         let b = timed(2, 0, 4_000, None);
@@ -1276,39 +1386,6 @@ mod tests {
             "A got a fresh hold when B took the pointer"
         );
         assert_eq!(hold.deadline(&b), None, "B is held");
-    }
-
-    #[test]
-    fn a_toast_without_a_deadline_is_fully_shown_once_its_fade_in_ends_or_with_reduce_motion() {
-        let mut progress = timed(9, 1_000, 0, None);
-        progress.expires_at = None;
-        let hold = ToastHold::default();
-        let (end, _) = fade_window(&progress, &hold);
-        assert!(
-            fade_entered(&progress, &hold, 1_000, end, true, true),
-            "Reduce Motion skips the fade-in"
-        );
-        assert_eq!(
-            toast_opacity_now(
-                &progress,
-                &hold,
-                1_000,
-                fade_entered(&progress, &hold, 1_000, end, true, true)
-            ),
-            1.0
-        );
-        assert!(
-            fade_entered(&progress, &hold, 1_200, end, true, false),
-            "its fade-in span passed, so it stays fully shown"
-        );
-        assert!(!fade_entered(&progress, &hold, 1_050, end, false, false));
-        let timed_out = timed(7, 1_000, 3_600, None);
-        let (end, _) = fade_window(&timed_out, &hold);
-        assert!(
-            !fade_entered(&timed_out, &hold, end, end, true, false),
-            "a timed toast at the end of its span is fading out, not entered"
-        );
-        assert!(fade_entered(&timed_out, &hold, 3_000, end, true, false));
     }
 
     #[test]
