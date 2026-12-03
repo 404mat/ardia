@@ -261,10 +261,10 @@ fn hint(c: &Chrome, blocks: bool) -> AnyElement {
 }
 
 fn input_tracker(pane: Rect, cx: &Context<BrowserWindowView>) -> AnyElement {
-    let exited = cx.listener(|view, _: &MouseExitEvent, _, cx| view.capture_window_left(cx));
+    let exited = cx.listener(|view, _: &MouseExitEvent, _, cx| view.capture_left(cx));
     let moved = cx.listener(move |view, event: &MouseMoveEvent, _, cx| {
-        view.capture_hovered(pane, event, cx);
         view.capture_moved(pane, event, cx);
+        view.capture_hovered(pane, event, cx);
     });
     let released = cx
         .listener(move |view, event: &MouseUpEvent, _, cx| view.capture_released(pane, event, cx));
