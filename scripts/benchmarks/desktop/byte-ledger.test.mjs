@@ -1,20 +1,23 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { withCleanup } from "../../lib/instance.mjs";
-import { ledger, observeHelpers, record, requireOnlineCapture, summarizeNetLog } from "./byte-ledger.mjs";
+import { collectPacketRows, ledger, observeHelpers, record, requireOnlineCapture, summarizeNetLog } from "./byte-ledger.mjs";
 
 const window = { start: 500, end: 2000 };
 const active = new Map([[42, { last: 1000, until: Infinity }]]);
 
-test("counts Apple tcpdump IPv4 and IPv6 IP lengths inside the capture window", () => {
-  const rows = new Map();
-  record(rows, "0.500000 (proc 42, out) IP (tos 0x0, length 28, options (NOP,NOP))\n    192.0.2.1.3000 > 198.51.100.1.443: Flags [S]", window);
-  record(rows, "1.100000 (proc 240, eproc 42, in) IP6 (hlim 64, next-header TCP (6) payload length: 20) 2001:db8::2.443 > 2001:db8::1.3000: Flags [S.]", window);
-  record(rows, "1.200000 (proc 42, in) IP6 (hlim 64, next-header none (59) payload length: 0)", window);
-  record(rows, "2.000000 (proc 42, out) IP (tos 0x0, length 80)", window);
+test("joins Apple tcpdump lines and counts IPv4, IPv6 and port-53 bytes in the window", async () => {
+  const rows = await collectPacketRows([
+    "0.500000 (proc 42, out) IP (tos 0x0, length 28, options (NOP,NOP))",
+    "    192.0.2.1.3000 > 198.51.100.1.443: Flags [S]",
+    "1.100000 (proc 240, eproc 42, in) IP6 (hlim 64, next-header UDP (17) payload length: 20) 2001:db8::2.53 > 2001:db8::1.3000: UDP, length 12",
+    "1.200000 (proc 42, in) IP6 (hlim 64, next-header none (59) payload length: 0)",
+    "2.000000 (proc 42, out) IP (tos 0x0, length 80)",
+  ], window);
   const result = ledger(rows, 4, active);
   assert.deepEqual(result.total, { sent: 28, received: 100, packets: 3 });
   assert.deepEqual(result.viaEffectivePid, { sent: 0, received: 60, packets: 1 });
+  assert.deepEqual(result.dnsPort53, { sent: 0, received: 60, packets: 1, viaEffectivePid: result.viaEffectivePid });
   assert.deepEqual(result.peers, [
     { address: "2001:db8::2", sent: 0, received: 60, packets: 1 },
     { address: null, sent: 0, received: 40, packets: 1 },
@@ -25,7 +28,7 @@ test("counts Apple tcpdump IPv4 and IPv6 IP lengths inside the capture window", 
   assert.throws(() => ledger(rows, 4, active), /Could not read 2 attributed IP packet headers/);
 });
 
-test("keeps bytes from before a helper PID was observed in another process", () => {
+test("rejects packets beyond a helper's last sample and PID reuse by the app or a helper", () => {
   const helpers = new Map();
   const otherPids = new Set();
   const app = { pid: 4, parent: 1, args: "/scratch/ardia --data-dir=/tmp/profile" };
@@ -37,12 +40,14 @@ test("keeps bytes from before a helper PID was observed in another process", () 
   observeHelpers([app], app.args, "/scratch/framework/", helpers, otherPids, 1250);
   assert.deepEqual(ledger(rows, 4, helpers).total, { sent: 64, received: 60, packets: 2 });
   record(rows, "1.100000 (proc 42, out) IP (tos 0x0, length 52)", window);
-  assert.throws(() => ledger(rows, 4, helpers), /Packet ownership changed/);
+  assert.throws(() => ledger(rows, 4, helpers), /after the last verified process sample/);
 
   const unrelated = { pid: 77, parent: 1, args: "/some/unrelated/process" };
   observeHelpers([app, unrelated], app.args, "/scratch/framework/", helpers, otherPids, 1300);
   assert.throws(() => observeHelpers([app, { ...chromium, pid: 77 }], app.args,
     "/scratch/framework/", helpers, otherPids, 1400), /Helper PID 77 was observed on another process/);
+  assert.throws(() => observeHelpers([{ ...app, pid: 77 }], app.args,
+    "/scratch/framework/", helpers, otherPids, 1400), /App PID 77 was observed on another process/);
 });
 
 test("rejects captures that saw only a packet or a handshake", () => {

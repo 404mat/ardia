@@ -46,14 +46,14 @@ const add = (total, row) => {
   total.packets += row.packets;
 };
 
-function remotePeer(line, direction) {
+function remoteEndpoint(line, direction) {
   const endpoints = /(?:^|\s)(\S+) > (\S+):(?:\s|$)/.exec(line);
   const endpoint = endpoints?.[direction === "out" ? 2 : 1];
   if (!endpoint) return null;
-  const address = endpoint.split("%")[0];
-  if (isIP(address)) return address;
-  const host = address.replace(/\.\d+$/, "");
-  return isIP(host) ? host : null;
+  if (!endpoint.includes("%") && isIP(endpoint)) return { address: endpoint, port: null };
+  const withPort = /^(.+)\.(\d+)$/.exec(endpoint);
+  const address = (withPort?.[1] ?? endpoint).split("%")[0];
+  return isIP(address) ? { address, port: Number(withPort?.[2]) || null } : null;
 }
 
 export function record(rows, line, window) {
@@ -69,9 +69,11 @@ export function record(rows, line, window) {
   const v6 = header.startsWith("IP6 (");
   const length = Number((v6 ? /^IP6 \(.*?payload length: (\d+)/ : /^IP \(.*?\blength (\d+)(?=[,)])/)
     .exec(header)?.[1]);
-  const peer = remotePeer(line, direction);
-  const key = `${pid || 0},${effective || 0},${peer ?? ""}`;
-  const row = rows.get(key) ?? { pid, effective, peer, last: at, ...empty(), unreadable: 0 };
+  const endpoint = remoteEndpoint(line, direction);
+  const peer = endpoint?.address ?? null;
+  const dns = endpoint?.port === 53;
+  const key = `${pid || 0},${effective || 0},${peer ?? ""},${dns}`;
+  const row = rows.get(key) ?? { pid, effective, peer, dns, last: at, ...empty(), unreadable: 0 };
   row.last = Math.max(row.last, at);
   rows.set(key, row);
   const emptyV6 = v6 && length === 0 && /next-header [^(]*\(59\)/.test(header);
@@ -83,8 +85,24 @@ export function record(rows, line, window) {
   row.packets++;
 }
 
-async function capture(iface, data, signal) {
+export async function collectPacketRows(lines, window) {
   const rows = new Map();
+  let header;
+  const flush = (continuation = "") => {
+    if (header) record(rows, `${header}\n${continuation}`, window);
+    header = undefined;
+  };
+  for await (const line of lines) {
+    if (/^\d+\.\d+ /.test(line)) {
+      flush();
+      header = line;
+    } else if (/^\s/.test(line)) flush(line);
+  }
+  flush();
+  return rows;
+}
+
+async function capture(iface, data, signal) {
   const window = { start: Infinity, end: Infinity };
   const path = join(data, "packet-metadata.tmp");
   const output = openSync(path, "wx+", 0o600);
@@ -115,7 +133,6 @@ async function capture(iface, data, signal) {
     throw error;
   }
   return {
-    rows,
     begin(start, seconds) {
       window.start = start;
       window.end = window.start + seconds * 1000;
@@ -129,19 +146,8 @@ async function capture(iface, data, signal) {
           throw new Error(`tcpdump did not finish with zero kernel drops: ${failure ?? stderr.trim()}`);
         }
         const input = createReadStream(path, { fd: output, start: 0, autoClose: false });
-        let header;
-        const flush = (continuation = "") => {
-          if (header) record(rows, `${header}\n${continuation}`, window);
-          header = undefined;
-        };
-        for await (const line of createInterface({ input })) {
-          if (/^\d+\.\d+ /.test(line)) {
-            flush();
-            header = line;
-          } else if (/^\s/.test(line)) flush(line);
-        }
-        flush();
-        return kernelDrops;
+        const rows = await collectPacketRows(createInterface({ input }), window);
+        return { kernelDrops, rows };
       }, () => closeSync(output));
     },
   };
@@ -175,20 +181,26 @@ export function ledger(rows, pid, helpers) {
   const processes = { app: empty(), chromiumHelpers: empty() };
   const peers = new Map();
   const viaEffectivePid = empty();
+  const dnsPort53 = { ...empty(), viaEffectivePid: empty() };
   for (const row of rows.values()) {
     const owner = [row.effective, row.pid].find((id) => id === pid || helpers.has(id));
     if (!owner) continue;
-    if (row.last > (helpers.get(owner)?.until ?? Infinity)) throw new Error(`Packet ownership changed during the run for helper PID ${owner}`);
+    if (row.last > (helpers.get(owner)?.until ?? Infinity)) throw new Error(`Packet arrived after the last verified process sample for helper PID ${owner}`);
     if (row.unreadable) throw new Error(`Could not read ${row.unreadable} attributed IP packet headers`);
     add(owner === pid ? processes.app : processes.chromiumHelpers, row);
-    if (owner === row.effective && row.pid && row.pid !== owner) add(viaEffectivePid, row);
+    const delegated = owner === row.effective && row.pid && row.pid !== owner;
+    if (delegated) add(viaEffectivePid, row);
+    if (row.dns) {
+      add(dnsPort53, row);
+      if (delegated) add(dnsPort53.viaEffectivePid, row);
+    }
     const peer = peers.get(row.peer) ?? { address: row.peer, ...empty() };
     peers.set(row.peer, peer);
     add(peer, row);
   }
   const total = empty();
   for (const row of Object.values(processes)) add(total, row);
-  return { processes, total, viaEffectivePid, peers: [...peers.values()].sort((a, b) => b.received - a.received || b.sent - a.sent) };
+  return { processes, total, viaEffectivePid, dnsPort53, peers: [...peers.values()].sort((a, b) => b.received - a.received || b.sent - a.sent) };
 }
 
 export function requireOnlineCapture(chromium) {
@@ -261,8 +273,11 @@ async function sha256(path) {
 async function identity(app, binary, chromiumBinary, revision) {
   const read = (tool, args) => execFileSync(tool, args, { encoding: "utf8" }).trim();
   const plist = (key) => read("/usr/bin/plutil", ["-extract", key, "raw", join(app, "Contents/Info.plist")]);
-  const [binarySha256, chromiumSha256] = await Promise.all([sha256(binary), sha256(chromiumBinary)]);
+  const [binarySha256, chromiumSha256, scriptSha256] = await Promise.all([
+    sha256(binary), sha256(chromiumBinary), sha256(fileURLToPath(import.meta.url)),
+  ]);
   return {
+    benchmark: { scriptSha256 },
     build: {
       version: plist("CFBundleShortVersionString"), number: plist("CFBundleVersion"),
       reportedSourceRevision: revision, binarySha256, chromiumSha256,
@@ -326,7 +341,7 @@ async function main() {
   let instance;
   let started;
   let end;
-  let kernelDrops;
+  let result;
   await withCleanup(async () => {
     await withCleanup(async () => {
       sample();
@@ -350,17 +365,17 @@ async function main() {
       await delay(250, undefined, { signal: signal.signal });
       sample();
       if (!helpers.size || !instance.stillOwned()) throw new Error(`The Chromium instance did not run through the capture window: ${instance.log}`);
-    }, async () => { kernelDrops = await tap.finish(); });
+    }, async () => { result = await tap.finish(); });
     if (page.protocol === "https:") await verifyPage(instance, page.href, end);
   }, async () => {
     if (instance) await instance.quit();
     else await stopPendingApp(command);
   });
-  const totals = ledger(tap.rows, instance.pid, helpers);
+  const totals = ledger(result.rows, instance.pid, helpers);
   requireOnlineCapture(totals.processes.chromiumHelpers);
   const httpReceived = netLog ? summarizeNetLog(JSON.parse(readFileSync(netLog, "utf8")), started, end) : undefined;
   console.log(JSON.stringify({ ...provenance, startedAt: new Date(started).toISOString(),
-    url: page.href, interface: values.interface, seconds, capture: { tcpdumpVersion, kernelDrops, netLog }, ...totals, httpReceived }, null, 2));
+    url: page.href, interface: values.interface, seconds, capture: { tcpdumpVersion, kernelDrops: result.kernelDrops, netLog }, ...totals, httpReceived }, null, 2));
 }
 
 if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
