@@ -71,7 +71,7 @@ class ResearchFetch(private val dns: Dns = ResearchDns(), socketFactory: SocketF
             val call = calls.start(client.newBuilder().callTimeout(remaining, TimeUnit.MILLISECONDS).build().newCall(current))
             val response = call.execute()
             if (!response.isRedirect) return response
-            val next = response.header("Location")?.let { current.url.resolve(it) } ?: return response
+            val next = response.header("Location")?.let { location -> runCatching { current.url.resolve(location) }.getOrNull() } ?: return response
             response.close()
             if (++hops > MAXIMUM_REDIRECTS) throw ProtocolException("too many redirects")
             val sameOrigin = next.scheme == current.url.scheme && next.host == current.url.host && next.port == current.url.port

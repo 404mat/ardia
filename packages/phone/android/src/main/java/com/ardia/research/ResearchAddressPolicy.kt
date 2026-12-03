@@ -8,7 +8,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 object ResearchAddressPolicy {
     private val localSuffixes = listOf("localhost", "local", "internal", "lan", "home", "home.arpa", "localdomain", "intranet", "corp", "private")
 
-    fun allowsUrl(url: String): Boolean = url.toHttpUrlOrNull()?.let(::allowsUrl) ?: false
+    fun allowsUrl(url: String): Boolean = runCatching { url.toHttpUrlOrNull() }.getOrNull()?.let(::allowsUrl) ?: false
 
     fun allowsUrl(url: HttpUrl): Boolean {
         if (url.scheme != "http" && url.scheme != "https") return false

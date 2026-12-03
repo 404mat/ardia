@@ -65,7 +65,7 @@ class HttpFaviconFetcher(
     private val publicWeb = ResearchFetch(ResearchDns(names), sockets)
 
     suspend fun fetch(url: String): ByteArray? {
-        val icon = url.toHttpUrlOrNull() ?: return null
+        val icon = runCatching { url.toHttpUrlOrNull() }.getOrNull() ?: return null
         val request = runCatching { Request.Builder().url(icon).header("User-Agent", userAgent).header("Accept", "image/*").build() }.getOrNull() ?: return null
         return try {
             publicWeb.exchange(request, TIMEOUT_MILLIS, ::isPublicWeb, ::bytes)

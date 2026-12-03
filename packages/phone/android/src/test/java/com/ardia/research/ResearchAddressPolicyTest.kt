@@ -104,7 +104,11 @@ class ResearchAddressPolicyTest {
                 assertNull(fetcher.fetch("http://192.168.0.1/favicon.ico"))
                 assertNull(fetcher.fetch("http://010.0.0.1/favicon.ico"))
                 assertNull(fetcher.fetch("http://93.184.216.34./favicon.ico"))
+                assertNull(fetcher.fetch("https://[1:2:3:4:5:6:7::8]/favicon.ico"))
             }
+            assertFalse(ResearchAddressPolicy.allowsHost("010.0.0.1"))
+            assertFalse(ResearchAddressPolicy.allowsHost("93.184.216.34."))
+            assertFalse(ResearchAddressPolicy.allowsUrl("https://[1:2:3:4:5:6:7::8]/"))
             assertTrue(web.requested.none { it.startsWith("rebind.example") || it.startsWith("192.168.0.1") || it.startsWith("010.0.0.1") || it.startsWith("93.184.216.34.") })
         }
     }
