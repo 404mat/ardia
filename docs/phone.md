@@ -77,11 +77,16 @@ hook like dobreprogramy.pl's `RegExp.prototype.test` one never runs there. Andro
 its network and hiding rules still ignore `!#if`. On Android the table is part of each list's compiled cache
 (`CompiledListFile` format 7, checked again on read), merged by the category switches in `FilterEngine.scriptlets`,
 and registered with `addDocumentStartJavaScript` for all frames before each navigation (`PageScriptlets`, from
-`WebViewPage.prepareNavigation`, before a popup's WebView is handed over, and from the main-frame request for
-navigations that skip `shouldOverrideUrlLoading`, such as a form POST or a redirect). That request waits at most 500 ms
+`WebViewPage.prepareNavigation`, before a popup's WebView is handed over, and from androidx.webkit's
+`NavigationListener`, whose `onNavigationStarted` and `onNavigationRedirected` run on the main thread as each
+main-frame navigation starts or redirects, form POSTs and server redirects included, with the address of that
+navigation; same-document navigations are skipped). The listener is called directly, not posted, so the page is
+registered before its request goes out and a navigation that was replaced can't register after the newer one. A
+System WebView without `WebViewFeature.NAVIGATION_LISTENER` keeps the older path: the main-frame request registers
+for navigations that skip `shouldOverrideUrlLoading`. That request waits at most 500 ms
 for the main thread, which works out the script from the settings and lists of that moment and skips it after a newer
 navigation; when the main thread is busier than that, the page starts under the previous registration and the change
-reaches the frames and navigations that follow (logged as "main thread busy"). The request path is best effort:
+reaches the frames and navigations that follow (logged as "main thread busy"). That path is best effort:
 WebView gives a request no navigation identity, so a request from a navigation that was just replaced can arrive after
 the newer one was prepared and can't be told apart from it; the newer page can then start under the older request's
 registration, and `onPageStarted` registers again for the page's own address and retires every request asked before

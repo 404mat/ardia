@@ -22,6 +22,8 @@ import android.webkit.URLUtil
 import android.webkit.WebSettings
 import android.webkit.WebView
 import androidx.webkit.JavaScriptReplyProxy
+import androidx.webkit.Navigation
+import androidx.webkit.NavigationListener
 import androidx.webkit.ScriptHandler
 import androidx.webkit.UserAgentMetadata
 import androidx.webkit.WebSettingsCompat
@@ -505,6 +507,13 @@ internal class WebViewPage(
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false)
         web.webViewClient = WebViewPageClient(this)
         web.webChromeClient = WebViewPageChromeClient(this)
+        if (engine.supportsDocumentStartScripts && engine.supportsNavigationListener) {
+            WebViewCompat.addNavigationListener(web, Runnable::run, object : NavigationListener {
+                override fun onNavigationStarted(navigation: Navigation) = scriptletsForNavigation(web, navigation)
+
+                override fun onNavigationRedirected(navigation: Navigation) = scriptletsForNavigation(web, navigation)
+            })
+        }
         web.setDownloadListener { url, userAgent, contentDisposition, mimeType, contentLength ->
             emitDownload(url, userAgent, contentDisposition, mimeType, contentLength)
         }
@@ -690,8 +699,12 @@ internal class WebViewPage(
         if (webView != null && engine.supportsDocumentStartScripts) scriptlets.refresh()
     }
 
+    private fun scriptletsForNavigation(web: WebView, navigation: Navigation) {
+        if (web === webView && !navigation.isSameDocument) scriptlets.navigate(navigation.url)
+    }
+
     internal fun scriptletsBeforeMainFrameRequest(web: WebView, url: String) {
-        if (web !== webView || !engine.supportsDocumentStartScripts) return
+        if (web !== webView || !engine.supportsDocumentStartScripts || engine.supportsNavigationListener) return
         if (scriptlets.beforeRequest(url) { web === webView } == PageScriptlets.BeforeRequest.LATE) {
             Log.w(LOG_TAG, "main thread busy: this page started before its scriptlets caught up; later frames and navigations get the current state")
         }

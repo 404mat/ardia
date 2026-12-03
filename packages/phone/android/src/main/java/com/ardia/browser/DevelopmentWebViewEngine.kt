@@ -137,6 +137,8 @@ class DevelopmentWebViewEngine(
 
     internal val supportsMessageListener: Boolean by lazy { WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) }
 
+    internal val supportsNavigationListener: Boolean by lazy { WebViewFeature.isFeatureSupported(WebViewFeature.NAVIGATION_LISTENER) }
+
     override val livePageIds: List<String> get() = roster.liveIds
 
     private val shownPage = ShownPage()
