@@ -233,10 +233,9 @@ for step in "${steps[@]}"; do
       else
         read -r -a flags <<<"$(package_flags "${tested[@]}" | tr '\n' ' ')"
         logs="$(mktemp -d "${TMPDIR:-/tmp}/gpui-tests.XXXXXX")"
-        lanes=()
         stop_lanes() {
           local lane
-          for lane in ${lanes[@]+"${lanes[@]}"}; do kill -TERM "$lane" 2>/dev/null || true; done
+          for lane in $(jobs -p); do kill -TERM "$lane" 2>/dev/null || true; done
           wait 2>/dev/null || true
           rm -rf "$logs"
         }
@@ -283,21 +282,18 @@ PY
             current=$!
             [ "$stopped" = 0 ] || kill -TERM "$current" 2>/dev/null || true
             wait "$current" || status=$?
-            [ "$stopped" = 0 ] || wait "$current" 2>/dev/null || true
+            while [ "$stopped" = 1 ] && kill -0 "$current" 2>/dev/null; do wait "$current" 2>/dev/null || true; done
             current=""
           done
           echo "$status $((SECONDS - start))" >"$logs/$name.status"
         }
         run_group race-lab "--lib race_lab::" &
-        lanes+=($!)
         targets="--bins"
         if cargo metadata --locked --no-deps --format-version 1 | python3 -I -c 'import json, sys; tested = set(sys.argv[1:]); sys.exit(0 if any("test" in target["kind"] for package in json.load(sys.stdin)["packages"] if package["name"] in tested for target in package["targets"]) else 1)' "${tested[@]}"; then
           targets="--bins --test *"
         fi
         run_group rest "--lib -- --skip race_lab::" "$targets" "--doc" &
-        lanes+=($!)
-        wait ${lanes[@]+"${lanes[@]}"}
-        lanes=()
+        wait
         failed=0
         for name in "${groups[@]}"; do
           read -r status seconds <"$logs/$name.status"

@@ -42,6 +42,8 @@ flag="$(mktemp "${TMPDIR:-/tmp}/deadline.XXXXXX")"
 rm -f "$flag"
 sentinel="$(mktemp "${TMPDIR:-/tmp}/deadline-run.XXXXXX")"
 record="$(mktemp "${TMPDIR:-/tmp}/deadline-seen.XXXXXX")"
+stop_requested=""
+trap 'stop_requested=1' INT TERM HUP
 perl -e 'setpgrp(0, 0); exec { $ARGV[0] } @ARGV or do { print STDERR "deadline: can'"'"'t run $ARGV[0]: $!\n"; exit 127 }' "$@" 0<&0 223< "$sentinel" &
 leader=$!
 
@@ -98,6 +100,7 @@ finish() {
   fi
 }
 trap 'finish; rm -f "$flag" "$sentinel" "$record"; exit 130' INT TERM HUP
+[[ -z "$stop_requested" ]] || { finish; rm -f "$flag" "$sentinel" "$record"; exit 130; }
 
 wait "$leader"
 status=$?

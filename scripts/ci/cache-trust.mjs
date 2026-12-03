@@ -223,12 +223,17 @@ const resolveEnv = (name, scopes) => {
 };
 
 const flattenEnv = (scopes) => {
-  const vars = {};
+  const vars = new Map();
+  let opaque = null;
   for (const scope of scopes) {
-    if (scope !== undefined && scope !== null && typeof scope !== "object") return [vars, String(scope)];
-    if (scope) for (const [name, value] of Object.entries(scope)) if (!Object.hasOwn(vars, name)) vars[name] = String(value);
+    if (scope !== undefined && scope !== null && typeof scope !== "object") {
+      opaque = String(scope);
+      break;
+    }
+    if (scope) for (const [name, value] of Object.entries(scope)) if (!vars.has(name)) vars.set(name, value);
   }
-  return [vars];
+  const sorted = Object.fromEntries([...vars].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+  return opaque === null ? [sorted] : [sorted, opaque];
 };
 
 function prKeyed(key, scopes) {
