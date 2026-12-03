@@ -3,6 +3,13 @@
 Rules for `apps/phone` and `packages/phone`. The root `AGENTS.md` still applies; the phone's architecture and
 tooling are in `docs/phone.md`.
 
+## Platform capabilities
+
+Before adding an entitlement or a release signing requirement, read the vendor's documented platform availability.
+A macOS or Mac Catalyst entitlement is not evidence of an iOS requirement. Verify the supported browser API path,
+the effective signed binary and provisioning profile separately from simulator behavior. A successful simulator
+ceremony does not prove entitlement enforcement or that a newly added key caused the success.
+
 ## Both phones get the same features
 - **Every feature and fix reaches iPhone and Android.** Code in `apps/phone/src` is shared, so it is on both by
   default. When a change needs native code, write the Swift (`packages/phone/ios`, `apps/phone/ios`) and the Kotlin
@@ -30,11 +37,7 @@ On iPhone, missing on Android:
 | Incognito on every phone | needs a System WebView with profiles, else it asks for a WebView update |
 | Open and archived tabs in system search (#5712) | absent |
 
-On Android, missing on iPhone:
-
-| Feature | iPhone today |
-|---|---|
-| Download notifications with Cancel and Retry | progress inside the app only |
+On Android, missing on iPhone: none.
 
 Waiting on the owner (the other phone may have no way to match):
 - Handoff of the current page between iPhone and Mac.
