@@ -462,9 +462,6 @@ pub fn dia_menu_bar(context: &MenuContext) -> MenuBar {
             command("Copy URL as Markdown", "copyUrlAsMarkdown")
                 .key("c", OPT | SHIFT | CMD)
                 .item(),
-            command("Copy Screenshot", "copyScreenshot")
-                .key("1", SHIFT | CMD)
-                .item(),
             standard("Paste", "paste:").key("v", CMD).item(),
             standard("Paste and Match Style", "pasteAndMatchStyle:")
                 .menu_target()
@@ -492,6 +489,8 @@ pub fn dia_menu_bar(context: &MenuContext) -> MenuBar {
                         .item(),
                 ],
             ),
+            command("Capture…", "capture").key("2", SHIFT | CMD).item(),
+            command("Capture Full Page", "captureFullPage").item(),
             submenu(
                 "Spelling and Grammar",
                 vec![

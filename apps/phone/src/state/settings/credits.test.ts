@@ -64,3 +64,12 @@ test("patching a dependency leaves the licenses page's inputs alone, while a new
   assert.equal(creditInputsOf(lockfile("58.1.0(patch_hash=1db248bfbcb6a99f294a575596dd17f735efea80f8c3348e7c5e9e8f44fd16aa)(react-native@0.88.1)"), ""), plain);
   assert.notEqual(creditInputsOf(lockfile("58.2.0(react-native@0.88.1)"), ""), plain);
 });
+
+test("Android credits Phonon's engine and voice for Talk to Me, as iPhone does", () => {
+  const source = readFileSync(new URL("./libraryCredits.ts", import.meta.url), "utf8");
+  const talk = source.slice(source.indexOf("export const TALK_TO_ME_CREDITS"), source.indexOf("export const IPHONE_NATIVE_CREDITS"));
+  assert.match(talk, /name: "ptts \(PhononTTS\)"/);
+  assert.match(talk, /name: "Phonon 31M"/);
+  assert.match(source, /const androidNative = \(\): LibraryCredit\[\] => \[\.\.\.credits\.native\.map\([^\n]*\), \.\.\.TALK_TO_ME_CREDITS\];/);
+  assert.match(source.slice(source.indexOf("export const IPHONE_NATIVE_CREDITS")), /\.\.\.TALK_TO_ME_CREDITS,/);
+});

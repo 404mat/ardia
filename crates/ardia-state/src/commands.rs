@@ -17,12 +17,13 @@ string_enum!(Command {
     Print = "print",
     CopyUrl = "copyUrl",
     CopyUrlAsMarkdown = "copyUrlAsMarkdown",
-    CopyScreenshot = "copyScreenshot",
     FindInPage = "findInPage",
     FindNext = "findNext",
     FindPrevious = "findPrevious",
     HideElement = "hideElement",
     ShowHiddenElements = "showHiddenElements",
+    Capture = "capture",
+    CaptureFullPage = "captureFullPage",
     SetAppearance = "setAppearance",
     Reload = "reload",
     ForceReload = "forceReload",
@@ -436,11 +437,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         .keys(&["⌥⇧⌘C"])
         .page()
         .internal(),
-    spec(Command::CopyScreenshot, "Copy Screenshot")
-        .bar("Copy Screenshot of Page")
-        .symbol("camera.viewfinder")
-        .keys(&["⇧⌘1", "⌘!"])
-        .page(),
     spec(Command::FindInPage, "Find…")
         .bar("Find in Page")
         .symbol("text.magnifyingglass")
@@ -459,6 +455,14 @@ pub const COMMANDS: &[CommandSpec] = &[
         .bar("Show Hidden Elements on This Site")
         .symbol("eye")
         .keys(&["⇧⌘U"])
+        .page(),
+    spec(Command::Capture, "Capture…")
+        .bar("Capture Part of Page")
+        .symbol("camera.viewfinder")
+        .keys(&["⇧⌘2", "⌘@"])
+        .page(),
+    spec(Command::CaptureFullPage, "Capture Full Page")
+        .symbol("camera.viewfinder")
         .page(),
     spec(Command::SetAppearance, "Appearance").chooses("appearance", APPEARANCE),
     spec(Command::Reload, "Refresh")
@@ -775,7 +779,6 @@ pub const DESKTOP_KEYS: &[(&str, &[&str])] = &[
     ("forceReload", &["⇧⌘R", "⇧F5"]),
     ("devTools", &["⇧⌘I", "⌥⌘I"]),
     ("emailPageLocation", &[]),
-    ("copyScreenshot", &[]),
     ("jumpToSelection", &[]),
     ("downloads", &["⌘J", "⌥⌘L"]),
     ("javaScriptConsole", &["⇧⌘J", "⌥⌘J"]),

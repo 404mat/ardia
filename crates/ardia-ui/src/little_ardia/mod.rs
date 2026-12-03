@@ -677,7 +677,6 @@ impl LittleArdiaWindowView {
                 }
             }
             "littleArdia:copyLink" => self.copy_link(cx),
-            "copyScreenshot" => self.host.run_app_command(self.window_id.clone(), id),
             "littleArdia:profileMenu" => {}
             "copyUrl" => {
                 if let Some(url) = self
