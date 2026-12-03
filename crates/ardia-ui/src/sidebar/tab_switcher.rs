@@ -601,7 +601,6 @@ pub fn press_catcher(window: &str) -> AnyElement {
     gpui::canvas(
         |_, _, _| {},
         move |_, _, window: &mut Window, _: &mut App| {
-            let key = key.clone();
             window.on_mouse_event(move |_: &gpui::MouseDownEvent, phase, window, _| {
                 if phase == gpui::DispatchPhase::Capture && is_open(&key) && !panel_drawn(&key) {
                     cancel(&key);

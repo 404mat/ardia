@@ -489,25 +489,28 @@ fn a_click_on_the_page_before_the_panel_is_drawn_cancels_the_switch(cx: &mut Tes
     );
     browser.redraw(cx);
     let page = browser.bounds(cx, "page").expect("the page");
-    browser
-        .handle
-        .update(cx, |_, window, cx| {
-            window.dispatch_keystroke(gpui::Keystroke::parse("ctrl-tab").expect("a keystroke"), cx);
-            std::thread::sleep(
-                crate::sidebar::tab_switcher::SHOW_AFTER + std::time::Duration::from_millis(20),
-            );
-            window.dispatch_event(
-                gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
-                    position: page.center(),
-                    modifiers: gpui::Modifiers::control(),
-                    button: gpui::MouseButton::Left,
-                    click_count: 1,
-                    first_mouse: false,
-                }),
-                cx,
-            );
-        })
-        .expect("the window is open");
+    let key = browser.window.as_str().to_owned();
+    cx.update_window(browser.handle.into(), |_, window, cx| {
+        window.dispatch_keystroke(gpui::Keystroke::parse("ctrl-tab").expect("a keystroke"), cx);
+        assert!(
+            crate::sidebar::tab_switcher::is_open(&key),
+            "⌃Tab opened the switcher"
+        );
+        std::thread::sleep(
+            crate::sidebar::tab_switcher::SHOW_AFTER + std::time::Duration::from_millis(20),
+        );
+        window.dispatch_event(
+            gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                position: page.center(),
+                modifiers: gpui::Modifiers::control(),
+                button: gpui::MouseButton::Left,
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+    })
+    .expect("the window is open");
     cx.run_until_parked();
     let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
     visual.simulate_modifiers_change(gpui::Modifiers::none());
