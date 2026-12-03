@@ -1756,7 +1756,6 @@ enum HistoryOutcome {
     TrashEmptied(PathBuf),
     RangeCleared(PathBuf),
     RangeInTrash(PathBuf),
-    RangeOnDisk(PathBuf),
     Answer(PathBuf, ClearAnswer),
 }
 
@@ -1791,7 +1790,7 @@ fn run_history_job(job: HistoryJob) -> HistoryOutcome {
                 if not_removed.moved {
                     HistoryOutcome::RangeInTrash(folder)
                 } else {
-                    HistoryOutcome::RangeOnDisk(folder)
+                    HistoryOutcome::StillOnDisk(folder)
                 }
             }
         },
@@ -1895,7 +1894,6 @@ struct HistoryBacklog {
     serviced: bool,
     snapshot_failed: bool,
     uncleared: HashSet<PathBuf>,
-    ranges_uncleared: HashSet<PathBuf>,
     in_trash: HashSet<PathBuf>,
     last_removal: HashMap<PathBuf, bool>,
 }
@@ -2011,7 +2009,6 @@ impl HistoryQueue {
             HistoryOutcome::SnapshotFailed => backlog.snapshot_failed = true,
             HistoryOutcome::Cleared(folder) => {
                 backlog.uncleared.remove(&folder);
-                backlog.ranges_uncleared.remove(&folder);
                 backlog.in_trash.remove(&folder);
                 backlog.last_removal.insert(folder, true);
             }
@@ -2025,18 +2022,12 @@ impl HistoryQueue {
                 backlog.last_removal.insert(folder, true);
             }
             HistoryOutcome::RangeCleared(folder) => {
-                backlog.ranges_uncleared.remove(&folder);
                 backlog.in_trash.remove(&folder);
                 backlog.last_removal.insert(folder, true);
             }
             HistoryOutcome::RangeInTrash(folder) => {
-                backlog.ranges_uncleared.remove(&folder);
                 backlog.in_trash.insert(folder.clone());
                 backlog.last_removal.insert(folder, true);
-            }
-            HistoryOutcome::RangeOnDisk(folder) => {
-                backlog.ranges_uncleared.insert(folder.clone());
-                backlog.last_removal.insert(folder, false);
             }
             HistoryOutcome::TrashEmptied(tabs) => {
                 backlog.uncleared.remove(&tabs);
@@ -2076,10 +2067,7 @@ impl HistoryQueue {
         let backlog = self.backlog();
         Settled::of(
             true,
-            !backlog.snapshot_failed
-                && backlog.uncleared.is_empty()
-                && backlog.ranges_uncleared.is_empty()
-                && backlog.in_trash.is_empty(),
+            !backlog.snapshot_failed && backlog.uncleared.is_empty() && backlog.in_trash.is_empty(),
         )
     }
 }
