@@ -1564,6 +1564,15 @@ fn find_with_a_peek_open_searches_the_peek(cx: &mut TestAppContext) {
     let bar = browser.bounds(cx, "find-bar").expect("a find bar");
     let page = browser.bounds(cx, "peek-page").expect("the peek page");
     assert!(page.contains(&bar.origin));
+    gpui::VisualTestContext::from_window(browser.handle.into(), cx)
+        .simulate_resize(gpui::size(gpui::px(500.0), gpui::px(600.0)));
+    browser.redraw(cx);
+    let bar = browser.bounds(cx, "find-bar").expect("a find bar");
+    let page = browser.bounds(cx, "peek-page").expect("the peek page");
+    assert!(
+        bar.left() >= page.left() && bar.right() <= page.right(),
+        "a narrow Peek keeps its whole find bar: bar {bar:?}, page {page:?}"
+    );
     browser.keys(cx, "escape");
     assert!(!find_of(&peeked).open);
     assert!(
