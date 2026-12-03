@@ -351,7 +351,7 @@ fn close_in(
                 futures::future::Either::Left((answer, _)) => break answer.unwrap_or_default(),
                 futures::future::Either::Right((Err(_), _)) => {
                     if !taken_away && !serving.serving() {
-                        let _ = ask.take_away();
+                        taken_away = ask.take_away();
                     }
                     break (&mut reply).await.unwrap_or_default();
                 }
@@ -369,19 +369,20 @@ fn close_in(
             )));
         }
         let Ok(coordinator) = serving.still() else {
-            if crate::request_ticket::current().is_some_and(|ticket| ticket.left().is_zero()) {
-                return finish(Err(ControlError::new(
-                    "refused",
-                    format!(
-                        "Window {w} stayed open: nobody answered before the request ran out of time, so Ardia took the question away."
-                    ),
-                )));
-            }
+            let why =
+                if crate::request_ticket::current().is_some_and(|ticket| ticket.left().is_zero()) {
+                    "no answer came before the request ran out of time"
+                } else {
+                    "the client left or control was turned off before anyone answered"
+                };
+            let took = if taken_away {
+                ", so Ardia took the question away"
+            } else {
+                ""
+            };
             return finish(Err(ControlError::new(
                 "refused",
-                format!(
-                    "Window {w} stayed open: the client left or control was turned off before anyone answered, so Ardia took the question away."
-                ),
+                format!("Window {w} stayed open: {why}{took}."),
             )));
         };
         if answer.suppressed {

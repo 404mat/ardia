@@ -3817,9 +3817,15 @@ extern "C" ArdiaBridgeStatus ardia_bridge_alert(const char *json, void *window, 
     }
     dispatch_async(dispatch_get_main_queue(), ^{
       ShownAlerts()[key] = alert;
-      const NSModalResponse response = [alert runModal];
-      [ShownAlerts() removeObjectForKey:key];
-      [done finish:AlertAnswer(alert, response, field)];
+      @try {
+        const NSModalResponse response = [alert runModal];
+        [ShownAlerts() removeObjectForKey:key];
+        [done finish:AlertAnswer(alert, response, field)];
+      } @catch (NSException *exception) {
+        [ShownAlerts() removeObjectForKey:key];
+        NSLog(@"[ardia-engine] %@: %@", exception.name, exception.reason);
+        [done fail:exception.reason ?: exception.name];
+      }
     });
     return ARDIA_BRIDGE_OK;
   });
