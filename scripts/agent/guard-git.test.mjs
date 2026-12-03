@@ -360,7 +360,7 @@ test("the block names the command to run", () => {
   commitFile(tree, "crates/ardia-ui/src/lib.rs", "pub fn more() {}\n");
   const message = blockMessage(tree);
   assert.match(message, /merge base with origin\/main/);
-  assert.match(message, /scripts\/gpui-checks\.sh --touched fmt clippy test\b(?! schema)/);
+  assert.match(message, /scripts\/gpui-checks\.sh --touched fmt lint clippy test\b(?! schema)/);
   assert.match(message, /cargo clippy --locked --no-deps -p ardia-ui --all-targets -- -D warnings/);
   assert.match(message, /scripts\/gpui-checks\.sh --record/);
   assert.doesNotMatch(message, /predates the push record/);

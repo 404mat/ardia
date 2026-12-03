@@ -804,6 +804,10 @@ impl AppCoordinator {
                 self.toggle_reader_in(&need_tab()?);
                 ran
             }
+            "captureFullPage" => {
+                self.capture_full_page_in(&need_tab()?);
+                ran
+            }
             "openFile" => {
                 if let Some(window) = window.clone() {
                     if state.shown_peek(window.as_str()).is_some() {
