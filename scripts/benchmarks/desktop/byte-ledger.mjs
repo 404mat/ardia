@@ -1,10 +1,12 @@
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { createReadStream, existsSync, mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { binaryOf, devtools, launch, processInfo, processTable } from "../../lib/instance.mjs";
+import { binaryOf, devtools, launch, processInfo, processTable, withCleanup } from "../../lib/instance.mjs";
 import { gpuiSeedSession, isGpuiApp } from "./gpui-driver.mjs";
 
 const help = `Usage: node scripts/benchmarks/desktop/byte-ledger.mjs --app <scratch GPUI.app>
@@ -13,7 +15,8 @@ const help = `Usage: node scripts/benchmarks/desktop/byte-ledger.mjs --app <scra
 
 Launch a fresh hidden instance and print a JSON ledger of attributed IP bytes.
 Omit --url for an about:blank startup. The capture runs tcpdump under a Perl
-supervisor using noninteractive sudo.`;
+supervisor using noninteractive sudo. Use the Mac's active physical default
+interface. The run requires bidirectional Chromium traffic.`;
 
 const supervisor = `
 my $pid = fork();
@@ -41,7 +44,7 @@ const add = (total, row) => {
   total.packets += row.packets;
 };
 
-function record(rows, line, window) {
+export function record(rows, line, window) {
   const packet = /^(\d+\.\d+) \(([^)]*)\) (.*)$/.exec(line);
   if (!packet) return;
   const [, timestamp, meta, header] = packet;
@@ -114,20 +117,14 @@ async function capture(iface, signal) {
 function processes() {
   const table = processTable(["pid", "ppid", "command"]);
   if (table.status !== 0) throw new Error("ps could not list the benchmark's processes");
-  return table.stdout.split("\n").map((line) => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line)).filter(Boolean);
+  return table.stdout.split("\n").map((line) => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line)).filter(Boolean)
+    .map(([, pid, parent, args]) => ({ pid: Number(pid), parent: Number(parent), args }));
 }
 
-function sampleProcesses(command, helperPrefix, helpers) {
-  const rows = processes();
-  const app = rows.find(([, , , args]) => args === command);
-  const visible = new Set();
-  if (app) {
-    for (const [, pid, parent, args] of rows) {
-      if (parent === app[1] && args.startsWith(helperPrefix)) visible.add(Number(pid));
-    }
-  }
-  const now = Date.now();
-  const activePids = new Set(rows.map(([, pid]) => Number(pid)));
+export function observeHelpers(rows, command, helperPrefix, helpers, now) {
+  const app = rows.find(({ args }) => args === command);
+  const visible = new Set(rows.filter(({ parent, args }) => parent === app?.pid && args.startsWith(helperPrefix)).map(({ pid }) => pid));
+  const activePids = new Set(rows.map(({ pid }) => pid));
   for (const [pid, seen] of helpers) {
     if (visible.has(pid) && seen.until === Infinity) seen.last = now;
     else if (activePids.has(pid)) seen.until = seen.last;
@@ -138,7 +135,7 @@ function sampleProcesses(command, helperPrefix, helpers) {
   }
 }
 
-function ledger(rows, pid, helpers) {
+export function ledger(rows, pid, helpers) {
   const processes = { app: empty(), chromiumHelpers: empty() };
   for (const row of rows.values()) {
     const owner = [row.effective, row.pid].find((id) => id === pid || helpers.has(id));
@@ -149,6 +146,9 @@ function ledger(rows, pid, helpers) {
   }
   const total = empty();
   for (const row of Object.values(processes)) add(total, row);
+  if (!processes.chromiumHelpers.sent || !processes.chromiumHelpers.received) {
+    throw new Error("No bidirectional Chromium traffic was captured on the selected interface");
+  }
   return { processes, total };
 }
 
@@ -168,9 +168,9 @@ async function verifyPage(instance, url, end) {
 }
 
 async function stopPendingApp(command) {
-  const app = processes().find(([, , , args]) => args === command);
+  const app = processes().find(({ args }) => args === command);
   if (!app) return;
-  const pid = Number(app[1]);
+  const { pid } = app;
   const owned = () => processInfo(pid)?.command === command;
   const kill = (signal) => {
     if (!owned()) return;
@@ -180,6 +180,28 @@ async function stopPendingApp(command) {
   const end = Date.now() + 2000;
   while (owned() && Date.now() < end) await delay(50);
   kill("SIGKILL");
+}
+
+async function sha256(path) {
+  const hash = createHash("sha256");
+  for await (const bytes of createReadStream(path)) hash.update(bytes);
+  return hash.digest("hex");
+}
+
+async function identity(app, binary, chromiumBinary, revision) {
+  const read = (tool, args) => execFileSync(tool, args, { encoding: "utf8" }).trim();
+  const plist = (key) => read("/usr/bin/plutil", ["-extract", key, "raw", join(app, "Contents/Info.plist")]);
+  const [binarySha256, chromiumSha256] = await Promise.all([sha256(binary), sha256(chromiumBinary)]);
+  return {
+    build: {
+      version: plist("CFBundleShortVersionString"), number: plist("CFBundleVersion"),
+      reportedSourceRevision: revision, binarySha256, chromiumSha256,
+    },
+    host: {
+      model: read("/usr/sbin/sysctl", ["-n", "hw.model"]), arch: process.arch,
+      macOS: read("/usr/bin/sw_vers", ["-productVersion"]), osBuild: read("/usr/bin/sw_vers", ["-buildVersion"]),
+    },
+  };
 }
 
 async function main() {
@@ -209,51 +231,59 @@ async function main() {
     throw new Error(`Could not inspect ${values.interface}: ${error.stderr?.trim() || error.message}`);
   }
   if (!/^\s*status: active$/m.test(link)) throw new Error(`Interface ${values.interface} is inactive`);
+  const route = execFileSync("/sbin/route", ["-n", "get", "default"], { encoding: "utf8" });
+  const egress = /^\s*interface:\s+(\S+)\s*$/m.exec(route)?.[1];
+  if (egress !== values.interface) throw new Error(`The default route must use ${values.interface} (found ${egress ?? "no interface"})`);
   mkdirSync(values.out, { recursive: true, mode: 0o700 });
   const data = mkdtempSync(join(realpathSync(values.out), "ledger-"));
   const signal = new AbortController();
   for (const name of ["SIGINT", "SIGTERM"]) process.once(name, () => signal.abort());
-  const version = (key) => execFileSync("/usr/bin/plutil", ["-extract", key, "raw", join(app, "Contents/Info.plist")], { encoding: "utf8" }).trim();
-  const build = { version: version("CFBundleShortVersionString"), number: version("CFBundleVersion"), revision: values.revision };
+  const binary = binaryOf(app);
+  const chromiumBinary = join(app, "Contents/Frameworks/Chromium Framework.framework/Chromium Framework");
+  const provenance = await identity(app, binary, chromiumBinary, values.revision);
 
   const helpers = new Map();
   const helperPrefix = `${app}/Contents/Frameworks/Chromium Framework.framework/`;
   const dataArg = `--data-dir=${data}`;
-  const command = `${binaryOf(app)} ${dataArg}`;
+  const command = `${binary} ${dataArg}`;
+  const sample = () => observeHelpers(processes(), command, helperPrefix, helpers, Date.now());
   const tap = await capture(values.interface, signal.signal);
   let instance;
+  let started;
   let end;
-  try {
-    try {
+  await withCleanup(async () => {
+    await withCleanup(async () => {
       instance = await launch(app, { data, js: "none", ready: false, onboarded: true,
+        env: { ARDIACORE_FRAMEWORK: chromiumBinary },
         args: [dataArg], session: gpuiSeedSession(page.href), startTimeout: seconds * 1000,
         beforeOpen(start) {
           signal.signal.throwIfAborted();
+          started = start;
           end = tap.begin(start, seconds);
         },
         track() {
           signal.signal.throwIfAborted();
-          sampleProcesses(command, helperPrefix, helpers);
+          sample();
         },
         teardown() { return stopPendingApp(command); } });
       while (Date.now() < end) {
-        sampleProcesses(command, helperPrefix, helpers);
+        sample();
         await delay(Math.max(0, Math.min(250, end - Date.now())), undefined, { signal: signal.signal });
       }
       await delay(250, undefined, { signal: signal.signal });
-      sampleProcesses(command, helperPrefix, helpers);
+      sample();
       if (!helpers.size || !instance.stillOwned()) throw new Error(`The Chromium instance did not run through the capture window: ${instance.log}`);
-    } finally { await tap.finish(); }
+    }, () => tap.finish());
     if (page.protocol === "https:") await verifyPage(instance, page.href, end);
-  } finally {
+  }, async () => {
     if (instance) await instance.quit();
     else await stopPendingApp(command);
-  }
+  });
   const totals = ledger(tap.rows, instance.pid, helpers);
-  if (page.protocol === "https:" && (!totals.total.sent || !totals.total.received)) {
-    throw new Error("No bidirectional Ardia traffic was captured on the selected interface");
-  }
-  console.log(JSON.stringify({ build, url: page.href, interface: values.interface, seconds, ...totals }, null, 2));
+  console.log(JSON.stringify({ ...provenance, startedAt: new Date(started).toISOString(),
+    url: page.href, interface: values.interface, seconds, ...totals }, null, 2));
 }
 
-main().catch((error) => { console.error(error.message); process.exitCode = 1; });
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((error) => { console.error(error.message); process.exitCode = 1; });
+}

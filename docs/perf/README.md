@@ -61,7 +61,7 @@ Each bench drives the app through files in the instance's `ARDIA_DATA_DIR`:
 
 ## Desktop network bytes
 
-Run `byte-ledger.mjs` on macOS with a scratch GPUI bundle, Node 22 or newer, and noninteractive `sudo` for packet capture. Follow the [hidden build setup](../agent-brief.md#driving-a-hidden-gpui-build). Use the physical egress interface from `route -n get default`. For comparisons, use the same Mac, interface and time window and alternate the scenarios. Each run starts with a fresh profile.
+Run `byte-ledger.mjs` on macOS with a scratch GPUI bundle, Node 22 or newer, and noninteractive `sudo` for packet capture. Follow the [hidden build setup](../agent-brief.md#driving-a-hidden-gpui-build). `route -n get default` must show an active physical `en*` interface. If a VPN owns the default route, use a benchmark host with a direct route. For comparisons, use the same Mac, interface and time window and alternate the scenarios. Each run starts with a fresh profile.
 
 ```sh
 node scripts/benchmarks/desktop/byte-ledger.mjs --app "$scratch_app" \
@@ -69,9 +69,11 @@ node scripts/benchmarks/desktop/byte-ledger.mjs --app "$scratch_app" \
   --seconds 30 --url https://ardia.dev/
 ```
 
-Omit `--url` for the blank startup control. Supply the final HTTPS URL if the page redirects. The capture window starts when the launcher invokes `open`. The HTTPS run requires a successful document load before the window closes. The ledger prints sent and received IP bytes and packet counts for the app and its Chromium helpers. It counts IP headers, ACKs and retransmissions visible at the capture point. Frame overhead and segmentation offload can make physical link totals differ. The script discards packet addresses and writes no packet capture file.
+Omit `--url` for the blank startup control. Supply the final HTTPS URL if the page redirects. The capture window starts when the launcher invokes `open`. Both runs require bidirectional Chromium traffic, and the HTTPS run also requires a successful document load before the window closes. The ledger prints sent and received IP bytes and packet counts for the app and its Chromium helpers. It counts IP headers, ACKs and retransmissions visible at the capture point. Frame overhead and segmentation offload can make physical link totals differ. The script discards packet addresses and writes no packet capture file.
 
-Attribution uses the app PID and the Chromium helper PIDs seen during the run. Traffic on other interfaces, traffic without process attribution and helpers that exit between process samples fall outside the ledger. The HTTPS row includes startup traffic and any other requests on the capture interface during the same window. The app quits after capture, so exit beacons need their own scenario. Measure telemetry uploads, file-provider sync, updates, engine downloads and phone traffic in dedicated scenarios before drawing conclusions about their share.
+Attribution uses the app PID and the Chromium helper PIDs seen during the run. Traffic on other interfaces and helpers that exit between process samples fall outside the ledger. macOS can carry DNS, certificate checks and background requests in `mDNSResponder`, `trustd` and `nsurlsessiond`. Those bytes count only when pktap attributes them to an observed Ardia process. The HTTPS row includes startup traffic and any other attributed requests in the same window. The app quits after capture, so exit beacons need their own scenario. Measure telemetry uploads, file-provider sync, updates, engine downloads and phone traffic in dedicated scenarios before drawing conclusions about their share.
+
+The JSON records capture time, macOS build, hardware model, app version and SHA-256 hashes of the app and bundled Chromium executables. `--revision` records the source commit supplied by the build operator. The hashes identify the binaries independently of that label.
 
 ### First baseline
 
@@ -79,8 +81,10 @@ Three alternating runs per scenario on an M6 Mac mini running macOS 27.0.1 (`26A
 
 | Fresh profile scenario | Sent bytes, median (range) | Received bytes, median (range) |
 | --- | ---: | ---: |
-| Blank launch | 58,853 (43,459 to 71,290) | 3,756,911 (3,754,230 to 4,164,401) |
-| Launch with `https://ardia.dev/` | 130,302 (126,395 to 132,819) | 4,746,065 (4,723,550 to 4,755,563) |
+| Blank launch | 51,202 (46,424 to 61,204) | 3,722,101 (3,707,458 to 4,222,309) |
+| Launch with `https://ardia.dev/` | 128,542 (120,503 to 144,962) | 4,710,796 (4,251,983 to 4,746,661) |
+
+A separate 15-second pilot captured one 64-byte outbound packet and no inbound traffic. The cause was undetermined. The bidirectional check rejects that result.
 
 ## Gating a release
 

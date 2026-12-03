@@ -14,6 +14,19 @@ export { isAlive, launchVariables, mergeLaunchEnv };
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const here = fileURLToPath(import.meta.url);
 
+export async function withCleanup(run, cleanup) {
+  let failure;
+  try { return await run(); } catch (error) {
+    failure = error;
+    throw error;
+  } finally {
+    try { await cleanup(); } catch (error) {
+      if (!failure) throw error;
+      throw new AggregateError([failure, error], `${failure.message}\nCleanup failed: ${error.message}`);
+    }
+  }
+}
+
 export const freePort = () => new Promise((resolve) => {
   const probe = createNetServer();
   probe.listen(0, "127.0.0.1", () => {
@@ -404,10 +417,7 @@ export async function launch(app, opts = {}) {
     if (!owned) throw new Error(`the app didn't listen on DevTools port ${port} within ${(opts.startTimeout ?? 60000) / 1000} s (log: ${log})`);
     opts.track?.();
   } catch (e) {
-    if (opts.teardown) {
-      await opts.teardown();
-      throw e;
-    }
+    if (opts.teardown) return withCleanup(() => { throw e; }, () => opts.teardown());
     const dirs = [...new Set([data, realPath(data)])];
     let spawned = [];
     for (const end = Date.now() + 10000; !spawned.length && Date.now() < end; await sleep(250)) spawned = spawnedPids(binary, before, port, dirs);
