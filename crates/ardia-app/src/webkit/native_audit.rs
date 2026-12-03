@@ -200,7 +200,7 @@ fn message_sends(a: &mut Audit) {
     inst!(a, c"NSView", "accessibilityAttributeValue:", (&NSString) -> MaybeGot);
     class!(a, c"NSMutableArray", "new", () -> Got);
     inst!(a, c"NSMutableArray", "addObjectsFromArray:", (Object) -> ());
-    inst!(a, c"NSButton", "acceptsFirstResponder", () -> Bool);
+    inst!(a, c"NSView", "canBecomeKeyView", () -> Bool);
     inst!(a, c"NSView", "accessibilityFocusedUIElement", () -> MaybeGot);
     inst!(a, c"NSResponder", "keyDown:", (&NSEvent) -> ());
     class!(a, c"NSColor", "blackColor", () -> Got);

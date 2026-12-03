@@ -147,7 +147,7 @@ impl DialogShade {
             .into_iter()
             .chain(buttons)
             .chain(check)
-            .filter(|view| unsafe { msg_send![&**view, acceptsFirstResponder] })
+            .filter(|view| unsafe { msg_send![&**view, canBecomeKeyView] })
             .collect();
         if stops.is_empty() {
             return;
@@ -165,7 +165,9 @@ impl DialogShade {
             (None, true) => 0,
             (None, false) => stops.len() - 1,
         };
-        self.make_first_responder(&stops[next]);
+        if at != Some(next) {
+            self.make_first_responder(&stops[next]);
+        }
     }
 
     fn first_responder(&self) -> Option<Retained<AnyObject>> {
