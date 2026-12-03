@@ -61,4 +61,3 @@ export function dailyFacts(): DailyFacts {
 }
 
 export const setUsageConsent = (sharing: boolean) => system.setUsageConsent(sharing);
-
