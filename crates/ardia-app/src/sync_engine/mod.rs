@@ -2415,11 +2415,18 @@ impl SyncEngine {
         }
     }
 
-    pub fn record_open_tab_closes(&self, closes: &[(ProfileId, String)]) {
-        if closes.is_empty() || self.quitting.load(Ordering::Acquire) {
+    pub fn record_open_tabs_left(&self, left: &adapters::pinned::open_tabs::OpenTabsLeft) {
+        if (left.closed.is_empty() && left.cleaned_up.is_empty())
+            || self.quitting.load(Ordering::Acquire)
+        {
             return;
         }
-        let recorded = adapters::tabs::record_open_tab_closes(&mut self.doc.lock(), closes);
+        let recorded = {
+            let mut doc = self.doc.lock();
+            let closed = adapters::tabs::record_open_tab_closes(&mut doc, &left.closed);
+            let cleaned = adapters::tabs::record_open_tab_clean_ups(&mut doc, &left.cleaned_up);
+            closed || cleaned
+        };
         if recorded {
             self.schedule(Duration::from_millis(AFTER_EDIT_MS));
         }
@@ -2621,8 +2628,13 @@ fn note_session_writes(doc: &mut SyncDoc, scopes: &mut Scopes, writer: &mut Writ
 }
 
 fn merge_back(doc: &mut SyncDoc, mut meta: SyncDoc) {
-    if let Some(closes) = doc.extra.get("tabCloses").cloned() {
-        meta.extra.insert("tabCloses".into(), closes);
+    for queue in [
+        adapters::pinned::open_tabs::CLOSES,
+        adapters::pinned::open_tabs::CLEAN_UPS,
+    ] {
+        if let Some(keys) = doc.extra.get(queue).cloned() {
+            meta.extra.insert(queue.into(), keys);
+        }
     }
     *doc = meta;
 }

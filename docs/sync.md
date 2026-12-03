@@ -432,11 +432,15 @@ It covers profiles that share another's data (tabs are each profile's own).
   time takes the later of the two, so Clean Up agrees across Macs. Moves and group changes rearrange the synced tabs
   within each window; sync never moves a tab between windows, so a group whose tabs sit in two windows here is two
   groups with one key.
-- **Closing.** Only a close made here goes out as a deletion: a store watcher (`openTabCloses.ts`) records each regular
+- **Closing.** Only a close made here goes out as a deletion: a store watcher (`open_tabs_left` in
+  `crates/ardia-app/src/sync_engine/adapters/pinned/open_tabs.rs`) records each regular
   tab (whatever its page, so one that navigated to a page that doesn't sync still closes its old record) that leaves while its window stays, while another main window still shows the profile, or by ⌘W on a window's last
   tab, and keeps the list in `sync.json` (`tabCloses`) until its batch is on disk. A tab moved to another profile, or whose
   key changes, counts as closed in the profile it left. Clean Up, by hand or automatic, stays on this Mac: a tab that
-  goes to Recently Cleaned sends no deletion, so one Mac's clean-up never closes tabs another Mac is using (tested). A
+  goes to Recently Cleaned sends no deletion, so one Mac's clean-up never closes tabs another Mac is using. This Mac
+  keeps its key in `sync.json` (`tabCleanUps`) and doesn't reopen it while the record lives, even when another Mac
+  edits it; the key is dropped once the record is deleted or a tab here takes the key again (a tab opened at the
+  same page adopts it) (tested). A
   deletion from another Mac closes the tab here and puts it in Recently Closed, so it can be reopened; a selected tab hands the selection to its neighbour as a normal close does, and a window left
   with nothing gets a New Tab page instead of closing.
 - **Quiet profiles.** When no main window here shows or holds the profile (its last window closed, the app windowless,

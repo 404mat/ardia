@@ -252,14 +252,22 @@ pub fn queue_send(
 }
 
 pub fn record_open_tab_closes(doc: &mut SyncDoc, closes: &[(ProfileId, String)]) -> bool {
+    record_scoped_keys(doc, super::pinned::open_tabs::CLOSES, closes)
+}
+
+pub fn record_open_tab_clean_ups(doc: &mut SyncDoc, cleaned: &[(ProfileId, String)]) -> bool {
+    record_scoped_keys(doc, super::pinned::open_tabs::CLEAN_UPS, cleaned)
+}
+
+fn record_scoped_keys(doc: &mut SyncDoc, field: &str, keys: &[(ProfileId, String)]) -> bool {
     let mut all = doc
         .extra
-        .get("tabCloses")
+        .get(field)
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
     let mut changed = false;
-    for (profile, key) in closes {
+    for (profile, key) in keys {
         let Some(link) = doc.profiles.get(profile.as_str()) else {
             continue;
         };
@@ -273,7 +281,7 @@ pub fn record_open_tab_closes(doc: &mut SyncDoc, closes: &[(ProfileId, String)])
         }
     }
     if changed {
-        doc.extra.insert("tabCloses".into(), Value::Object(all));
+        doc.extra.insert(field.into(), Value::Object(all));
     }
     changed
 }

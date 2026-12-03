@@ -1083,10 +1083,19 @@ fn idle_tabs_on_both(folder: &Folder, a: &mut Device, b: &mut Device, ids: &[Str
     }
 }
 
-fn send_closes_made_between(d: &Device, before: &BrowserState) -> usize {
-    let closes = closed_open_tabs(before, &d.state(), false);
-    crate::sync_engine::adapters::tabs::record_open_tab_closes(&mut d.cx.doc.lock(), &closes);
-    closes.len()
+fn note_tabs_left_since(d: &Device, before: &BrowserState) -> super::open_tabs::OpenTabsLeft {
+    let left = super::open_tabs::open_tabs_left(before, &d.state(), false);
+    let mut doc = d.cx.doc.lock();
+    crate::sync_engine::adapters::tabs::record_open_tab_closes(&mut doc, &left.closed);
+    crate::sync_engine::adapters::tabs::record_open_tab_clean_ups(&mut doc, &left.cleaned_up);
+    left
+}
+
+fn retitle(d: &Device, id: &str, title: &str) {
+    d.edit(|s| {
+        let tab = Arc::make_mut(&mut s.tabs).get_mut(id).unwrap();
+        Arc::make_mut(tab).title = title.to_owned();
+    });
 }
 
 fn reopenable(d: &Device, id: &str) -> bool {
@@ -1132,11 +1141,12 @@ fn another_macs_automatic_clean_up_does_not_wipe_open_tabs_on_this_mac() {
         ids.iter().all(|id| reopenable(&b, id)),
         "B keeps them in Recently Cleaned"
     );
-    assert_eq!(
-        send_closes_made_between(&b, &before_sweep),
-        0,
+    let left = note_tabs_left_since(&b, &before_sweep);
+    assert!(
+        left.closed.is_empty(),
         "a clean-up isn't a close for other Macs"
     );
+    assert_eq!(left.cleaned_up.len(), ids.len());
     for _ in 0..2 {
         b.sync(&folder);
         a.sync(&folder);
@@ -1150,6 +1160,21 @@ fn another_macs_automatic_clean_up_does_not_wipe_open_tabs_on_this_mac() {
         wiped.is_empty(),
         "B's automatic clean-up closed {wiped:?} on A, in a profile A never left"
     );
+    retitle(&a, "w1", "edited on A");
+    for _ in 0..2 {
+        a.sync(&folder);
+        b.sync(&folder);
+    }
+    let back: Vec<&String> = ids
+        .iter()
+        .filter(|id| {
+            b.state()
+                .tabs
+                .values()
+                .any(|t| t.url == format!("https://{id}.example/"))
+        })
+        .collect();
+    assert!(back.is_empty(), "B reopened {back:?} it had cleaned up");
 }
 
 #[test]
@@ -1167,7 +1192,7 @@ fn a_close_from_another_mac_can_be_reopened_here() {
             last_closes_window: false,
         })
         .unwrap();
-    assert_eq!(send_closes_made_between(&b, &before), ids.len());
+    assert_eq!(note_tabs_left_since(&b, &before).closed.len(), ids.len());
     for _ in 0..2 {
         b.sync(&folder);
         a.sync(&folder);
@@ -1181,5 +1206,37 @@ fn a_close_from_another_mac_can_be_reopened_here() {
     assert!(
         lost.is_empty(),
         "A can't reopen {lost:?} from Recently Closed"
+    );
+
+    let url = "https://c1.example/";
+    let entry = a
+        .state()
+        .closed
+        .tabs
+        .iter()
+        .find(|c| c.tab.url == url)
+        .map(|c| c.id.clone())
+        .expect("c1 is in A's Recently Closed");
+    a.store
+        .dispatch(ardia_state::Action::RestoreClosed {
+            id: entry,
+            window: Some(WindowId::new("wA")),
+        })
+        .expect("A reopens c1");
+    let reopened = a
+        .state()
+        .tabs
+        .values()
+        .find(|t| t.url == url)
+        .map(|t| t.pin_key().to_owned())
+        .expect("c1 is open on A again");
+    assert_ne!(reopened, "c1", "the reopened tab syncs under a new key");
+    for _ in 0..2 {
+        a.sync(&folder);
+        b.sync(&folder);
+    }
+    assert!(
+        b.state().tabs.values().any(|t| t.url == url),
+        "the tab A reopened reaches B"
     );
 }
