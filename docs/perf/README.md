@@ -11,6 +11,7 @@ Current desktop benchmarks live in `scripts/benchmarks/desktop/`. The table also
 | File | Bench | What it is |
 |---|---|---|
 | `native-bench.mjs` | native | Launch, idle CPU and wakeups, memory, tab and window latency, throttling, on a Release app in hidden instances. Its header maps every section and output row to the function that measures it. |
+| `byte-ledger.mjs` | native | IP bytes sent and received by a fresh hidden GPUI instance during desktop startup or startup with one HTTPS page. See [Desktop network bytes](#desktop-network-bytes). |
 | `native-summary.mjs`, `gate-verdict.mjs`, `gate.sh` | native | The rows native-bench prints, the release gate's pooled verdict over its rounds, and the script that runs the whole gate under one perflab lock (below). |
 | `bench-sweep.mjs` | native, JS | Stops the app instances a gate's jobs launched with `open` (outside every process group, so no signal to a bench reaches them), found only by `ARDIA_DATA_DIR` or `HOME` in their environment naming a path inside the gate's own folders, never by executable or pid. The owner's Ardia never matches. |
 | `template-cache.mjs`, `template-state.mjs`, `ubo-cache.mjs` | native, cross-browser | The data folder every run copies: what a finished one must hold (uBO's saved engine, the startup components), and the cache that keeps it between rounds and gates, keyed by the app's build and code, uBO's version, the bench bundle and the page port. |
@@ -57,6 +58,29 @@ Each bench drives the app through files in the instance's `ARDIA_DATA_DIR`:
 | `telemetry.json`, `bench-offline` | native-bench `newtabkey`, `navigate` | the phase: diagnostics sharing on (the app times journeys only then) and the file that makes `bench-offline.js` guard `fetch` |
 | `dev-eval.js` → `dev-eval-result.json` | js-bench, render-bench | the dev harness (`src/components/dev/devHarness.ts`) |
 | `perf-probe` | js-bench, render-bench | the seed. Its contents turn on the probe's options: `selectors`, `renders`, `listeners` |
+
+## Desktop network bytes
+
+Run `byte-ledger.mjs` on macOS with a scratch GPUI bundle, Node 22 or newer, and noninteractive `sudo` for packet capture. Follow the [hidden build setup](../agent-brief.md#driving-a-hidden-gpui-build). Use the physical egress interface from `route -n get default`. For comparisons, use the same Mac, interface and time window and alternate the scenarios. Each run starts with a fresh profile.
+
+```sh
+node scripts/benchmarks/desktop/byte-ledger.mjs --app "$scratch_app" \
+  --out "$scratch_root" --interface en1 --revision "$app_commit" \
+  --seconds 15 --url https://ardia.dev/
+```
+
+Omit `--url` for the blank startup control. The HTTPS run requires a successful document load at the supplied URL within the capture window. The ledger prints sent and received IP bytes and packet counts for the app and its Chromium helpers. It counts IP headers, ACKs and retransmissions visible at the capture point. Frame overhead and segmentation offload can make physical link totals differ. The script discards packet addresses and writes no packet capture file.
+
+Attribution uses the app PID and the Chromium helper PIDs seen during the run. Traffic on other interfaces, traffic without process attribution and helpers that exit between process samples fall outside the ledger. The HTTPS row includes startup traffic and any other requests made during the same window. Treat it as a workload total. Measure telemetry uploads, file-provider sync, updates, engine downloads and phone traffic in dedicated scenarios before drawing conclusions about their share.
+
+### First baseline
+
+Three alternating runs per scenario on an M4 Mac mini running macOS 27.0.1 (`26A434`). The GPUI bundle was Ardia 0.3.0 (`9871`) from `019b2d6b33a034b880d23cbbecba40c9b9efd3f8`. Each capture used `en1` for 15 seconds with zero kernel drops. All attributed packets belonged to Chromium helpers.
+
+| Fresh profile scenario | Sent bytes, median (range) | Received bytes, median (range) |
+| --- | ---: | ---: |
+| Blank launch | 41,323 (34,323 to 45,452) | 3,012,548 (2,999,534 to 3,522,578) |
+| Launch with `https://ardia.dev/` | 124,118 (121,504 to 129,693) | 4,609,863 (4,066,751 to 4,646,859) |
 
 ## Gating a release
 
