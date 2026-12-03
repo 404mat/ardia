@@ -134,8 +134,8 @@ class PageMediaFrames<R : Any> {
             .thenBy { if (it.report.state == PageMediaState.Playing) it.startedAt else it.updatedAt },
     )
 
-    fun order(command: String, seconds: Double?, playback: Int? = null): Order<R>? {
-        val frame = best() ?: return null
+    fun order(command: String, seconds: Double?, playback: Int? = null, token: String? = null): Order<R>? {
+        val frame = (if (token.isNullOrEmpty()) best() else frames.values.firstOrNull { it.report.token == token }) ?: return null
         val report = frame.report
         val accepted = when (command) {
             "play", "pause" -> true
@@ -164,8 +164,6 @@ class PageMediaFrames<R : Any> {
 
     fun syncOrder(owner: R, token: String, clock: Long): Order<R> = order(owner, token, SYNC_COMMAND, clock = clock)
 
-    fun standDownOrder(owner: R, token: String): Order<R> = order(owner, token, STAND_DOWN_COMMAND)
-
     private fun build(frame: Frame<R>, command: String, seconds: Int?): Order<R> = order(frame.reply, frame.report.token, command, seconds)
 
     fun clear() {
@@ -187,8 +185,6 @@ class PageMediaFrames<R : Any> {
         }
 
         const val LEAVE_COMMAND = "leave"
-        const val STAND_DOWN_COMMAND = "standDown"
-        const val PLAY_CHECKED_COMMAND = "playChecked"
         const val DEPART_COMMAND = "depart"
         const val RETURNED_COMMAND = "returned"
         const val KEEP_PLAYING_COMMAND = "keepPlaying"

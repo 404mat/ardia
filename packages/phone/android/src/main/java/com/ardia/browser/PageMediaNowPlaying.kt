@@ -17,7 +17,7 @@ data class PageMediaSessionItem(
     val canNext: Boolean,
     val ended: Boolean = false,
     val playback: Int = 0,
-    val resumable: Boolean = false,
+    val frame: String = "",
     val bare: Boolean = false,
 )
 
@@ -66,6 +66,7 @@ class PageMediaNowPlaying {
             canNext = payload["canNext"] == true,
             ended = payload["ended"] == true,
             playback = (payload["playback"] as? Number)?.toInt()?.takeIf { it > 0 } ?: 0,
+            frame = payload["frame"] as? String ?: "",
         )
     }
 }
@@ -82,9 +83,7 @@ data class PageMediaSessionView(
     val canNext: Boolean,
     val speed: Float = 1f,
     val moving: Boolean = false,
-    val canPlay: Boolean = false,
     val bare: Boolean = false,
-    val playback: Int = 0,
 ) {
     companion object {
         const val INCOGNITO_TITLE = "Playing in Incognito"
@@ -96,12 +95,12 @@ data class PageMediaSessionView(
             val position = (item.positionMs + moved).let { at -> item.durationMs?.let { at.coerceAtMost(it) } ?: at }
             val skip = (PageMediaFrames.skipSeconds(skipSeconds.toDouble()) ?: PageMediaFrames.SKIP_CHOICES[1]) * 1000L
             if (item.isPrivate) {
-                return PageMediaSessionView(INCOGNITO_TITLE, null, null, item.durationMs, position, item.playing, skip, item.canPrevious, item.canNext, speed, moving, item.resumable, item.bare, item.playback)
+                return PageMediaSessionView(INCOGNITO_TITLE, null, null, item.durationMs, position, item.playing, skip, item.canPrevious, item.canNext, speed, moving, item.bare)
             }
             val site = host(item.pageId)
             val title = item.title.ifEmpty { pageTitle(item.pageId) }.ifEmpty { site }
             val artist = item.artist.ifEmpty { site }.takeIf { it.isNotEmpty() && it != title }
-            return PageMediaSessionView(title, artist, item.artworkUrl, item.durationMs, position, item.playing, skip, item.canPrevious, item.canNext, speed, moving, item.resumable, item.bare, item.playback)
+            return PageMediaSessionView(title, artist, item.artworkUrl, item.durationMs, position, item.playing, skip, item.canPrevious, item.canNext, speed, moving, item.bare)
         }
     }
 }

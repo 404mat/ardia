@@ -187,7 +187,7 @@ class DevelopmentWebViewEngine(
 
     internal fun soundChanged() = sound.soundChanged()
 
-    private val sessionCommands = PageMediaSessionCommands(mainHandler, { roster.allPages }, roster::page, { sound.pause() }, { parkForPlay(it) }, ::mediaPlayRefused)
+    private val sessionCommands = PageMediaSessionCommands(roster::page)
 
     private fun recoverIfWaiting(id: String) {
         if (roster.page(id)?.revivesWhenShown == true) roster.activate(id)
@@ -293,7 +293,7 @@ class DevelopmentWebViewEngine(
             PageMediaSessionHub.host = { id -> roster.page(id)?.state?.value?.url?.let(BrowserUrl::host) ?: "" }
             PageMediaSessionHub.pageTitle = { id -> roster.page(id)?.state?.value?.title ?: "" }
             PageMediaSessionHub.command = sessionCommands::command
-            PageMediaSessionHub.playAsked = sessionCommands::play
+            PageMediaSessionHub.pauseAll = { sound.pause() }
             PageMediaSessionHub.publish(item, skip)
         },
         sound = { sound.state },
@@ -329,15 +329,15 @@ class DevelopmentWebViewEngine(
 
     fun parksMedia(view: android.view.View): Boolean = mediaParking.holds(view)
 
-    private fun parkForPlay(page: WebViewPage) = SystemClock.uptimeMillis().let { now -> mediaKeeper.playAsked(page.id, now); settleParking(page, now); mediaSettleSoon() }
-
-    private fun mediaPlayRefused(pageId: String, playback: Int?) { mediaKeeper.playRefused(pageId); mediaAway.playRefused(pageId, playback); mediaSettleSoon() }
-
     fun mediaCommand(pageId: String, command: String, seconds: Double?): Boolean {
         val page = roster.page(pageId) ?: return false
-        if (command == "play") parkForPlay(page)
+        val now = SystemClock.uptimeMillis()
+        if (command == "play") {
+            mediaKeeper.playAsked(pageId, now)
+            settleParking(page, now)
+        }
         val sent = page.media.command(command, seconds)
-        if (!sent && command == "play") mediaPlayRefused(pageId, null)
+        if (!sent && command == "play") mediaKeeper.playRefused(pageId)
         mediaSettleSoon()
         return sent
     }

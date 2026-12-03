@@ -16,7 +16,9 @@ const scriptFor = (keepsPlaying) => body.replaceAll("__ARDIA_MEDIA_KEEPS_PLAYING
 const androidSource = (name) => readFileSync(join(repository, `packages/phone/android/src/main/java/com/ardia/browser/${name}.kt`), "utf8");
 const androidScript = androidSource("PageMediaScript");
 const androidPrefix = androidScript.match(/const val PREFIX = "([^"]+)"/)[1];
-const androidTransport = androidScript.split('val transport: String = """\n')[1].split('\n""".trim()')[0].replaceAll("$PREFIX", androidPrefix);
+const soundSource = androidSource("PageSound");
+const soundPauseMessage = soundSource.match(/const val PREFIX = "([^"]+)"/)[1] + soundSource.match(/const val PAUSE = "([^"]+)"/)[1];
+const androidTransport = androidScript.split('val transport: String = """\n')[1].split('\n""".trim()')[0].replaceAll("$PREFIX", androidPrefix).replaceAll("${PageSound.PAUSE_MESSAGE}", soundPauseMessage);
 const androidBody = core.replace("__ARDIA_MEDIA_TRANSPORT__", androidTransport).replaceAll("__ARDIA_MEDIA_PAUSED_HOLD_MS__", "600000").replaceAll("__ARDIA_MEDIA_KEEPS_PLAYING__", "false");
 const firstReportHead = androidPrefix + JSON.parse(`"${androidSource("PageMediaMessage").match(/FIRST_REPORT_HEAD = PageMediaScript\.PREFIX \+ "((?:[^"\\]|\\.)*)"/)[1]}"`);
 
@@ -153,6 +155,7 @@ function page({ keepsPlaying = true, android = false } = {}) {
     if (text.startsWith(androidPrefix)) sent.push(JSON.parse(text.slice(androidPrefix.length)));
   }, addEventListener: (name, listener) => { if (name === "message") bridgeListeners.push(listener); } };
   const deliver = (order) => bridgeListeners.forEach((listener) => listener({ data: androidPrefix + JSON.stringify(order) }));
+  const deliverRaw = (data) => bridgeListeners.forEach((listener) => listener({ data }));
   const context = vm.createContext({ ...(android ? { ardiaPage } : {}), window, document, Document, HTMLMediaElement: Media, HTMLVideoElement: Video, MediaSession, navigator: { mediaSession }, performance: { now: () => clock }, console, Event, URL, queueMicrotask, Math, JSON, Map, Set, WeakMap, WeakSet, Object, Array, Number, String, isFinite, setTimeout: (run, delay = 0) => { timerIds += 1; timers.push({ id: timerIds, run, at: clock + delay }); return timerIds; }, clearTimeout: (id) => { const at = timers.findIndex((one) => one.id === id); if (at >= 0) timers.splice(at, 1); }, Date: class extends Date {
     static now() {
       return clock;
@@ -191,7 +194,7 @@ function page({ keepsPlaying = true, android = false } = {}) {
   const leave = () => {
     window.dispatchEvent(new Event("pagehide"));
   };
-  return { Media, Video, Event, flush, sent, posted, deliver, command, now: () => clock, wait, mediaSession, show, hide, leave };
+  return { Media, Video, Event, flush, sent, posted, deliver, deliverRaw, command, now: () => clock, wait, mediaSession, show, hide, leave };
 }
 
 async function retained(refs) {
@@ -849,54 +852,56 @@ test("iPhone's report parser reads fields by name, so the ended field reaches iP
   assert.equal(/"ended"/.test(parser), false);
 });
 
-test("the controls' Pause stands every frame down first, so the sound path's pause in two frames inside the leave window is not undone", async () => {
-  const frames = [keptPlaying(), keptPlaying()];
-  for (const frame of frames) frame.command("leave", 0);
-  for (const frame of frames) frame.wait(500);
+const androidPlaying = (keepsPlaying) => {
+  const one = page({ android: true, keepsPlaying });
+  const token = one.sent.find((body) => body.type === "hello").token;
+  one.deliver({ token, name: "keepPlaying", seconds: keepsPlaying ? 1 : 0 });
+  const video = new one.Video(90);
+  video.audioTracks = { length: 1 };
+  video.play();
+  one.flush();
   let plays = 0;
-  for (const frame of frames) Object.defineProperty(frame.video, "refuses", { configurable: true, get() { plays += 1; return false; } });
-  for (const frame of frames) assert.equal(frame.command("standDown", 0), true);
-  for (const frame of frames) frame.pausedByWebKit();
+  Object.defineProperty(video, "refuses", { configurable: true, get() { plays += 1; return false; } });
+  const pausedBySound = () => { video.stopped = true; video.dispatchEvent(new one.Event("pause")); one.flush(); };
+  return { ...one, token, video, plays: () => plays, pausedBySound };
+};
+
+test("on Android the sound pause closes the leave window in the frame it reaches, so the recovery can't undo that pause", async () => {
+  const kept = androidPlaying(true);
+  kept.deliver({ token: kept.token, name: "leave", clock: 0 });
+  kept.wait(500);
+  kept.deliverRaw("sound:pause");
+  kept.pausedBySound();
   for (let turn = 0; turn < 4; turn += 1) await new Promise(setImmediate);
-  for (const frame of frames) frame.flush(1000);
-  assert.equal(plays, 0);
-  for (const frame of frames) assert.equal(frame.video.paused, true);
-  const unstood = keptPlaying();
-  unstood.command("leave", 0);
-  unstood.wait(500);
-  let replayed = 0;
-  Object.defineProperty(unstood.video, "refuses", { configurable: true, get() { replayed += 1; return false; } });
-  unstood.pausedByWebKit();
+  kept.flush(1000);
+  assert.equal(kept.plays(), 0);
+  assert.equal(kept.video.paused, true);
+  const unpaused = androidPlaying(true);
+  unpaused.deliver({ token: unpaused.token, name: "leave", clock: 0 });
+  unpaused.wait(500);
+  unpaused.pausedBySound();
   for (let turn = 0; turn < 4; turn += 1) await new Promise(setImmediate);
-  assert.equal(replayed, 1);
+  assert.equal(unpaused.plays(), 1);
 });
 
-test("a checked play names its playback: another playback or a refused or unanswered play says no, the same paused one plays", async () => {
-  const one = keptPlaying();
-  one.video.pause();
-  one.flush();
+test("with Keep playing off, depart and then the sound pause need no stand-down: no leave window opens, so nothing plays again", async () => {
+  const off = androidPlaying(false);
+  off.deliver({ token: off.token, name: "depart", seconds: 0, stamp: 3, clock: 0, answer: 4 });
+  off.deliverRaw("sound:pause");
+  off.pausedBySound();
+  for (let turn = 0; turn < 4; turn += 1) await new Promise(setImmediate);
+  off.flush(5000);
+  assert.equal(off.plays(), 0);
+  assert.equal(off.video.paused, true);
+});
+
+test("a pause that names another playback does nothing", () => {
+  const one = androidPlaying(true);
   const playback = one.sent.filter((body) => body.type === "media").at(-1).playback;
-  assert.ok(Number.isInteger(playback) && playback > 0);
-  assert.equal(one.command("playChecked", 0, playback + 1), false);
-  assert.equal(one.command("playChecked", 0, 0), false);
-  assert.equal(await one.command("playChecked", 0, playback), true);
+  one.deliver({ token: one.token, name: "pause", stamp: playback + 1, answer: 6 });
+  assert.equal(one.sent.filter((body) => body.type === "answer").at(-1).value, 0);
   assert.equal(one.video.paused, false);
-  assert.equal(one.command("playChecked", 0, playback), false);
-  one.video.pause();
-  Object.defineProperty(one.video, "refuses", { configurable: true, get() { return true; } });
-  assert.equal(await one.command("playChecked", 0, playback), false);
-  Object.defineProperty(one.video, "refuses", { configurable: true, get() { return false; } });
-  one.video.hangs = true;
-  let settled;
-  one.command("playChecked", 0, playback).then((value) => { settled = value; });
-  one.flush(1999);
-  for (let turn = 0; turn < 4; turn += 1) await new Promise(setImmediate);
-  assert.equal(settled, undefined);
-  one.flush(1);
-  for (let turn = 0; turn < 4; turn += 1) await new Promise(setImmediate);
-  assert.equal(settled, false);
-  one.video.hangs = false;
-  one.video.dispatchEvent(new one.Event("emptied"));
-  one.flush();
-  assert.notEqual(one.sent.filter((body) => body.type === "media").at(-1).playback, playback);
+  one.deliver({ token: one.token, name: "pause", stamp: playback, answer: 7 });
+  assert.equal(one.sent.filter((body) => body.type === "answer").at(-1).value, 1);
+  assert.equal(one.video.paused, true);
 });

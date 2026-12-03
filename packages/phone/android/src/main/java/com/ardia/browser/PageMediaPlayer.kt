@@ -9,11 +9,10 @@ import androidx.media3.common.Player
 import androidx.media3.common.SimpleBasePlayer
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
-import com.google.common.util.concurrent.SettableFuture
 
 class PageMediaPlayer(looper: Looper) : SimpleBasePlayer(looper) {
     private val changed: () -> Unit = { invalidateState() }
-    private var displayed: Pair<String, Int>? = null
+    private var displayed: PageMediaShown? = null
 
     init {
         PageMediaSessionHub.watch(changed)
@@ -21,7 +20,7 @@ class PageMediaPlayer(looper: Looper) : SimpleBasePlayer(looper) {
 
     override fun getState(): State {
         val view = PageMediaSessionHub.view(System.currentTimeMillis().toDouble())
-        displayed = PageMediaSessionHub.item?.let { shown -> view?.let { shown.pageId to it.playback } }
+        displayed = view?.let { PageMediaSessionHub.shown() }
         if (view == null) {
             return State.Builder().setAvailableCommands(commandsOf(PageMediaPlayerCommands.of(null))).setPlaybackState(Player.STATE_IDLE).build()
         }
@@ -49,18 +48,12 @@ class PageMediaPlayer(looper: Looper) : SimpleBasePlayer(looper) {
     private fun commandsOf(commands: Set<Int>): Player.Commands = Player.Commands.Builder().addAll(*commands.toIntArray()).build()
 
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
-        if (!playWhenReady) {
-            PageMediaSessionHub.send("pause")
-            return Futures.immediateVoidFuture()
-        }
-        val answered = SettableFuture.create<Boolean>()
-        val shown = displayed ?: return Futures.immediateFuture(false)
-        PageMediaSessionHub.play(shown.first, shown.second) { accepted -> answered.set(accepted) }
-        return answered
+        if (!playWhenReady) pauseEverywhere()
+        return Futures.immediateVoidFuture()
     }
 
     override fun handleStop(): ListenableFuture<*> {
-        PageMediaSessionHub.send("pause")
+        pauseEverywhere()
         return Futures.immediateVoidFuture()
     }
 
@@ -75,9 +68,14 @@ class PageMediaPlayer(looper: Looper) : SimpleBasePlayer(looper) {
         return Futures.immediateVoidFuture()
     }
 
+    private fun pauseEverywhere() {
+        PageMediaSessionHub.pauseAll()
+        sendShown("pause")
+    }
+
     private fun sendShown(name: String, seconds: Double? = null) {
         val shown = displayed ?: return
-        PageMediaSessionHub.sendFor(shown.first, shown.second, name, seconds)
+        PageMediaSessionHub.sendFor(shown, name, seconds)
     }
 
     override fun handleRelease(): ListenableFuture<*> {

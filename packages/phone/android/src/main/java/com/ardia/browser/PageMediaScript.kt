@@ -8,7 +8,7 @@ object PageMediaScript {
     private const val TRANSPORT_PLACEHOLDER = "__ARDIA_MEDIA_TRANSPORT__"
     private const val KEEPS_PLAYING_PLACEHOLDER = "__ARDIA_MEDIA_KEEPS_PLAYING__"
     private const val PAUSED_HOLD_PLACEHOLDER = "__ARDIA_MEDIA_PAUSED_HOLD_MS__"
-    private const val PAUSED_HOLD_MS = 600_000
+    private const val PAUSED_HOLD_MS = SoundHold.GRACE_MILLIS
 
     val transport: String = """
 (() => {
@@ -21,8 +21,13 @@ object PageMediaScript {
   const parse = JSON.parse;
   const prefix = "$PREFIX";
   Object.defineProperty(window, "__ardiaMediaBridge", { value: true, configurable: false, enumerable: false, writable: false });
+  let soundPaused = null;
+  listenTo("message", (event) => {
+    if (soundPaused && event && event.data === "${PageSound.PAUSE_MESSAGE}") soundPaused();
+  });
   return {
     post: (body) => post(prefix + stringify(body)),
+    soundPaused: (handler) => { soundPaused = handler; },
     listen: (command) => listenTo("message", (event) => {
       const data = event && typeof event.data === "string" ? event.data : "";
       if (!data.startsWith(prefix)) return;

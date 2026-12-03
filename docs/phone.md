@@ -4994,7 +4994,7 @@ titles and phrases that post links instead.
       again 2 ms later (the iPhone restart, tried with the page's own `play()` at 0 to 1500 ms: the media clock stayed
       at 13.46 s for 60 s). So the WebView that holds the newest playing video (`PageMediaWebView`) keeps telling
       Chromium its window is visible while Ardia is away (`PageMediaWindow`, `PageMediaKeeper.visibleHold`): only with
-      Keep playing on, only for a playing video, kept 10 minutes after a pause and 1 s after the video ends or goes
+      Keep playing on, only for a playing video, kept for the 30 s sound grace after a pause and 1 s after the video ends or goes
       (the script's report carries the element's own `ended`, so a pause at 89.8 s of 90 s, or after seeking to the
       end, is still a pause; iPhone's parser reads fields by name and ignores it), and dropped at once when the setting
       goes off; that view also skips the #5571
@@ -5028,12 +5028,12 @@ titles and phrases that post links instead.
         host as a bare item, playing, so media3 keeps the foreground. Through the grace the playlist stays non-empty:
         the item that was sounding, shown paused, so media3 keeps the notification and the foreground for the 30 s;
         Down empties it and the service stops.
-      - **Play has provenance.** Play is offered only for the record the controls showed playing when that same
-        playback paused, while it is paused and not ended. Another report for that page with another playback, a
-        refused Play, or the hold going Down withdraws it. Play is sent as `playChecked` naming the playback, and the
-        page answers whether the element played (no answer in 2 s is no, native gives up at 3 s); `handleSetPlayWhenReady`
-        returns that answer and a no withdraws Play. Skip and the track buttons also name the playback, and a page
-        whose current element is another playback does nothing. A bare item offers Pause and Stop only.
+      - **No Play after a pause.** The controls offer Pause and Stop, and skip, next and previous for an identified
+        playing record; nothing from them starts playback. Play from the system media controls after a pause is
+        #6269. Every record carries its frame's token and the script's playback id, and skip, the track buttons and
+        the record's own Pause name both, so they reach that frame's playback or do nothing (two frames may number
+        their playbacks the same). A bare item offers Pause and Stop only. A message from a document the tab has
+        navigated away from is refused: a document change retires every frame token the page knew.
       - **The service itself.** A media3 `MediaSessionService` (`PageMediaSessionService`, `androidx.media3:media3-session`
         1.9.1) with a `SimpleBasePlayer` (`PageMediaPlayer`) is the only foreground service (#5889's
         `PageSoundService` is gone). It runs only with Keep playing on, starts only while Ardia is in front and the
@@ -5049,20 +5049,12 @@ titles and phrases that post links instead.
         and stops) is started again the next time Ardia is in front with sound. The player offers `COMMAND_RELEASE`
         in every state, since media3's `release()` does nothing without it; the service logs the hub's watcher count
         on each start.
-      - **One Pause.** The controls' Pause and media3's `onTaskRemoved` (it pauses the player) first send every known
-        frame `standDown`, which ends the script's 4 s leave window so its recovery can't undo the pause, then
-        `sound:pause` to every frame that said it sounds, which pauses every audible player, those outside the document
-        and in shadow trees included. Leaving with Keep playing off sends `depart` and then `sound:pause`; with the
-        setting off no leave window opens, so there is nothing to stand down. The service is not exported and
-        answers only Ardia and the system's trusted controllers (`onGetSession` and `onConnect` take Ardia's own uid
-        or what media3 marks trusted: the system, SystemUI, apps holding `MEDIA_CONTENT_CONTROL` and enabled
-        notification listeners), and the media id it hands them is an opaque counter, never the page id. Media
-        buttons run through media3's own notification controller, which calls no `onConnect` for the sender, so a
-        caller that already holds the platform session token isn't filtered; no new way for an ordinary app to get
-        that token was found. Its notification, the lock screen and Bluetooth show the page's title and host and
-        play, pause and skip by the Skip length; an Incognito tab shows "Playing in Incognito", with no site, title
-        or artwork. A media notification needs no notification permission. Chromium in the WebView already takes
-        audio focus and pauses on losing it, so Ardia adds no focus code.
+      - **One Pause.** The controls' Pause and media3's `onTaskRemoved` (it pauses the player) send `sound:pause` to
+        every frame that said it sounds, which pauses every audible player, those outside the document and in shadow
+        trees included, and pause the shown record. The same message closes the page media script's 4 s leave window
+        in that frame (Android's transport hands it to the script), so exactly the frames that get the pause drop the
+        recovery that could undo it. Leaving with Keep playing off sends `depart` and then `sound:pause`; no leave
+        window opens with the setting off, which a test shows.
       - **Timers.** One rule, `WebViewLifecyclePause`: with Keep playing on, page timers keep running while Android lists
         a player and through the 30 s grace; with it on or off, while a held video's view is live and while anything
         else holds them. A page that starts a navigation ends its media records at once, so a held video's window is

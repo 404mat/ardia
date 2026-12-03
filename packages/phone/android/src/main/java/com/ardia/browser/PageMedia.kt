@@ -36,11 +36,7 @@ internal class PageMedia(
 
     fun transferring() = publisher.transferring()
 
-    fun command(name: String, seconds: Double?, playback: Int? = null): Boolean = publisher.command(name, seconds, playback)
-
-    fun playChecked(playback: Int, answered: (Boolean) -> Unit): Boolean = publisher.playChecked(playback, answered)
-
-    fun standDown() = publisher.standDown()
+    fun command(name: String, seconds: Double?, playback: Int? = null, frame: String? = null): Boolean = publisher.command(name, seconds, playback, frame)
 
     fun refresh(): Boolean = publisher.refresh()
 

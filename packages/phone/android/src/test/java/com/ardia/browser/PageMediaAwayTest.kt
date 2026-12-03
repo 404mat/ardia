@@ -236,44 +236,30 @@ class PageMediaAwayTest {
     }
 
     @Test
-    fun aPendingCheckedPlayIsAnsweredNoByEveryEventThatEndsIt() {
-        val events = linkedMapOf<String, (PageMediaPublisher<String>) -> Unit>(
-            "page navigated" to { it.documentChanged() },
-            "page closed or its renderer gone" to { it.ended() },
-            "another Play asked" to { it.playChecked(5) { } },
-        )
-        for ((event, happen) in events) {
-            val bench = Bench(keepsPlaying = true)
-            bench.hear("player", report("pppppppp").removePrefix(PageMediaScript.PREFIX).let { PageMediaScript.PREFIX + JSONObject(it).put("playback", 5) })
-            val answers = ArrayList<Boolean>()
-            assertTrue(event, bench.page.playChecked(5) { answers += it })
-            happen(bench.page)
-            assertEquals(event, listOf(false), answers)
-        }
+    fun aCommandForTheShownFrameReachesThatFrameEvenWhenAnotherFrameUsesTheSamePlaybackNumber() {
+        val bench = Bench(keepsPlaying = true)
+        fun numbered(token: String, state: String) = PageMediaScript.PREFIX + JSONObject(report(token, state).removePrefix(PageMediaScript.PREFIX)).put("playback", 1)
+        bench.hear("a", numbered("aaaaaaaa", "paused"))
+        bench.hear("b", numbered("bbbbbbbb", "playing"))
+        assertTrue(bench.page.command("skip", 15.0, 1, "aaaaaaaa"))
+        assertEquals("a", bench.sent("skip").single().first)
+        assertEquals(false, bench.page.command("skip", 15.0, 1, "cccccccc"))
     }
 
     @Test
-    fun aCheckedPlayNamesTheShownPlaybackAndIsAnsweredOnlyByThatFrameAndAsk() {
+    fun anOldDocumentsLateReportIsRefusedAfterANavigationWhileTheNewDocumentIsHeard() {
         val bench = Bench(keepsPlaying = true)
-        val answers = ArrayList<Boolean>()
-        bench.hear("player", report("pppppppp").removePrefix(PageMediaScript.PREFIX).let { PageMediaScript.PREFIX + JSONObject(it).put("playback", 5) })
-        assertEquals(false, bench.page.playChecked(6) { answers += it })
-        assertEquals(true, bench.page.playChecked(5) { answers += it })
-        val order = bench.sent("playChecked").single()
-        assertEquals(5, order.second.getInt("stamp"))
-        val asked = order.second.getInt("answer")
-        assertTrue(asked > PageMediaPublisher.PLAY_ASK_BASE)
-        bench.hear("intruder", hello("iiiiiiii"))
-        bench.hear("intruder", answer("pppppppp", asked, 1))
-        bench.hear("player", answer("pppppppp", asked + 1, 1))
-        assertTrue(answers.isEmpty())
-        bench.hear("player", answer("pppppppp", asked, 0))
-        bench.hear("player", answer("pppppppp", asked, 1))
-        assertEquals(listOf(false), answers)
-        assertTrue(bench.page.playChecked(5) { answers += it })
+        val listening = bench.page.currentGeneration
+        bench.page.heard(report("oldframe"), "player", listening)
+        bench.page.documentChanged()
+        bench.page.heard(report("oldframe", "paused"), "player", listening)
+        assertEquals(false, bench.page.command("pause", null))
+        bench.page.heard(report("newframe"), "player", listening)
+        assertTrue(bench.page.command("pause", null))
+        assertEquals("newframe", bench.sent("pause").single().second.getString("token"))
         bench.page.ended()
-        assertEquals(listOf(false, false), answers)
-        bench.page.standDown()
+        bench.page.heard(report("newframe"), "player", listening)
+        assertEquals(1, bench.sent("pause").size)
     }
 
     @Test

@@ -18,6 +18,8 @@ class PageMediaIntake<R : Any> {
         return listOfNotNull(frames, first).minOrNull()
     }
 
+    private val retired = LinkedHashSet<String>()
+
     fun answerExpected(until: Long) {
         answeredUntil = until
     }
@@ -30,6 +32,7 @@ class PageMediaIntake<R : Any> {
             return null
         }
         val message = PageMediaMessage.parse(data) ?: return null
+        if (message.token in retired) return null
         frames.settle(now)
         frames.heard(message, sender, now, wallMs)
         if (message is PageMediaMessage.Report) {
@@ -60,6 +63,11 @@ class PageMediaIntake<R : Any> {
     }
 
     fun end(): Heard<R> {
+        for ((_, token) in frames.knownFrames) {
+            retired -= token
+            retired += token
+        }
+        while (retired.size > RETIRED_TOKENS) retired.remove(retired.first())
         frames.clear()
         owed.clear()
         unheard.clear()
@@ -76,5 +84,6 @@ class PageMediaIntake<R : Any> {
 
     companion object {
         const val UNHEARD_FRAMES = 16
+        const val RETIRED_TOKENS = 64
     }
 }

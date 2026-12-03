@@ -18,10 +18,10 @@ object PageMediaSessionHub {
     var pageTitle: (String) -> String = { "" }
 
     @Volatile
-    var command: (pageId: String, name: String, seconds: Double?, playback: Int) -> Boolean = { _, _, _, _ -> false }
+    var command: (shown: PageMediaShown, name: String, seconds: Double?) -> Boolean = { _, _, _ -> false }
 
     @Volatile
-    var playAsked: (pageId: String, playback: Int, done: (Boolean) -> Unit) -> Unit = { _, _, done -> done(false) }
+    var pauseAll: () -> Unit = { }
 
     @Volatile
     var serviceChanged: () -> Unit = { }
@@ -86,19 +86,12 @@ object PageMediaSessionHub {
         if (serviceExists) servicePromote()
     }
 
-    fun send(name: String, seconds: Double? = null): Boolean {
-        val shown = item ?: return false
-        return command(shown.pageId, name, seconds, shown.playback)
-    }
+    fun shown(): PageMediaShown? = item?.let { PageMediaShown(it.pageId, it.frame, it.playback) }
 
-    fun sendFor(pageId: String, playback: Int, name: String, seconds: Double? = null): Boolean {
-        val shown = item ?: return false
-        if (shown.pageId != pageId || shown.playback != playback) return false
-        return command(pageId, name, seconds, playback)
-    }
-
-    fun play(pageId: String, playback: Int, done: (Boolean) -> Unit) {
-        val shown = item?.takeIf { it.resumable && it.playback > 0 && it.pageId == pageId && it.playback == playback } ?: return done(false)
-        playAsked(shown.pageId, shown.playback, done)
+    fun sendFor(shown: PageMediaShown, name: String, seconds: Double? = null): Boolean {
+        if (shown() != shown) return false
+        return command(shown, name, seconds)
     }
 }
+
+data class PageMediaShown(val pageId: String, val frame: String, val playback: Int)

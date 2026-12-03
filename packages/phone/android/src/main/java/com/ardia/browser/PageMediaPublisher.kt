@@ -18,10 +18,6 @@ class PageMediaPublisher<R : Any>(
     private val events = PageMediaEvents<Map<String, Any?>>()
     private var generation = 0
     private var shownState: Any? = PageMediaState.None.wire
-    private var playAsk: PlayAsk<R>? = null
-    private var playAsks = 0
-
-    private class PlayAsk<R>(val owner: R, val token: String, val asked: Int, val answered: (Boolean) -> Unit)
 
     val currentGeneration: Int get() = generation
 
@@ -72,38 +68,10 @@ class PageMediaPublisher<R : Any>(
         intake.frames.transferring(clock() + TRANSFER_MS)
     }
 
-    fun command(name: String, seconds: Double?, playback: Int? = null): Boolean {
-        val order = intake.frames.order(name, seconds, playback) ?: return false
+    fun command(name: String, seconds: Double?, playback: Int? = null, frame: String? = null): Boolean {
+        val order = intake.frames.order(name, seconds, playback, frame) ?: return false
         intake.answerExpected(clock() + ANSWER_WINDOW_MS)
         return post(order.reply, order.message)
-    }
-
-    fun playChecked(playback: Int, answered: (Boolean) -> Unit): Boolean {
-        val frame = intake.frames.best() ?: return false
-        if (playback <= 0 || frame.report.playback != playback) return false
-        playAsk?.answered?.invoke(false)
-        playAsks = if (playAsks >= PLAY_ASK_SPAN) 1 else playAsks + 1
-        val asked = PLAY_ASK_BASE + playAsks
-        playAsk = PlayAsk(frame.reply, frame.report.token, asked, answered)
-        val order = PageMediaFrames.order(frame.reply, frame.report.token, PageMediaFrames.PLAY_CHECKED_COMMAND, stamp = playback, asked = asked)
-        if (post(order.reply, order.message)) return true
-        playAsk = null
-        return false
-    }
-
-    private fun playAnswered(owner: R, answer: PageMediaMessage.Answer): Boolean {
-        val pending = playAsk ?: return false
-        if (pending.owner != owner || pending.token != answer.token || pending.asked != answer.asked) return false
-        playAsk = null
-        pending.answered(answer.value > 0)
-        return true
-    }
-
-    fun standDown() {
-        for ((owner, token) in intake.frames.knownFrames) {
-            val order = intake.frames.standDownOrder(owner, token)
-            post(order.reply, order.message)
-        }
     }
 
     fun refresh(): Boolean {
@@ -117,8 +85,6 @@ class PageMediaPublisher<R : Any>(
     }
 
     fun documentChanged() {
-        playAsk?.answered?.invoke(false)
-        playAsk = null
         away.forget()
         events.clear()
         for (timer in Timer.values()) timers(timer, null)
@@ -137,9 +103,7 @@ class PageMediaPublisher<R : Any>(
         result ?: return
         result.message?.let { message ->
             val owner = intake.frames.ownerOf(message.token)
-            if (owner != null && !(message is PageMediaMessage.Answer && playAnswered(owner, message))) {
-                run(if (message is PageMediaMessage.Answer) away.answered(owner, message) else away.heard(owner, message, keepsPlaying(), clock()))
-            }
+            if (owner != null) run(if (message is PageMediaMessage.Answer) away.answered(owner, message) else away.heard(owner, message, keepsPlaying(), clock()))
         }
         if (!result.publish && !result.renewed) return
         heardBy(pageId, result)
@@ -158,8 +122,6 @@ class PageMediaPublisher<R : Any>(
         const val WEB_VIDEO_EVENT = "pages.webVideo"
         const val ANSWER_WINDOW_MS = 3_000L
         const val TRANSFER_MS = 600L
-        const val PLAY_ASK_BASE = 2_000_000_000
-        const val PLAY_ASK_SPAN = 100_000_000
 
         fun payload(pageId: String, isPrivate: Boolean, frame: PageMediaFrames.Frame<*>?): Map<String, Any?> {
             val report = frame?.report ?: return mapOf("name" to EVENT, "pageId" to pageId, "state" to PageMediaState.None.wire, "isPrivate" to isPrivate)
@@ -180,6 +142,7 @@ class PageMediaPublisher<R : Any>(
                 "canPrevious" to report.canPrevious,
                 "canNext" to report.canNext,
                 "playback" to report.playback,
+                "frame" to report.token,
                 "ended" to report.ended,
                 "canPictureInPicture" to false,
                 "inPictureInPicture" to false,

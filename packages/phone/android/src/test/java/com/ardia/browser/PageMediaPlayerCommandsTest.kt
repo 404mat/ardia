@@ -27,38 +27,34 @@ class PageMediaPlayerCommandsTest {
     }
 
     @Test
-    fun aBareSoundingPageGetsPauseAndStopOnlyAndAPausedRecordWithoutProvenanceGetsNoPlay() {
+    fun nothingFromTheControlsStartsPlaybackAndABareSoundingPageGetsPauseAndStopOnly() {
+        val playing = PageMediaPlayerCommands.of(view(canPrevious = true, canNext = true))
+        assertTrue(listOf(Player.COMMAND_PLAY_PAUSE, Player.COMMAND_STOP, Player.COMMAND_SEEK_FORWARD, Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_PREVIOUS).all { it in playing })
+        val paused = PageMediaPlayerCommands.of(view(canPrevious = true, canNext = true).copy(playing = false))
+        assertFalse(listOf(Player.COMMAND_PLAY_PAUSE, Player.COMMAND_SEEK_FORWARD, Player.COMMAND_SEEK_TO_NEXT).any { it in paused })
+        assertTrue(Player.COMMAND_STOP in paused)
         val bare = PageMediaPlayerCommands.of(view().copy(bare = true))
         assertTrue(Player.COMMAND_PLAY_PAUSE in bare && Player.COMMAND_STOP in bare)
         assertFalse(listOf(Player.COMMAND_SEEK_BACK, Player.COMMAND_SEEK_FORWARD, Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_PREVIOUS).any { it in bare })
-        val stranger = PageMediaPlayerCommands.of(view(canPrevious = true, canNext = true).copy(playing = false))
-        assertFalse(Player.COMMAND_PLAY_PAUSE in stranger || Player.COMMAND_SEEK_FORWARD in stranger || Player.COMMAND_SEEK_TO_NEXT in stranger)
-        assertTrue(Player.COMMAND_STOP in stranger)
-        val resumable = PageMediaPlayerCommands.of(view(canNext = true).copy(playing = false, canPlay = true))
-        assertTrue(Player.COMMAND_PLAY_PAUSE in resumable && Player.COMMAND_SEEK_FORWARD in resumable && Player.COMMAND_SEEK_TO_NEXT in resumable)
     }
 
     @Test
-    fun aSkipOrPlayForWhatThePlayerDisplayedDoesNothingOnceTheHubShowsAnotherPlayback() {
+    fun aCommandForWhatThePlayerDisplayedDoesNothingOnceTheHubShowsAnotherFrameOrPlayback() {
         val sent = ArrayList<String>()
         val command = PageMediaSessionHub.command
-        val play = PageMediaSessionHub.playAsked
-        PageMediaSessionHub.command = { pageId, name, _, playback -> sent += "$pageId:$name:$playback"; true }
-        PageMediaSessionHub.playAsked = { pageId, playback, done -> sent += "$pageId:play:$playback"; done(true) }
-        fun item(pageId: String, playback: Int) = PageMediaSessionItem(pageId, false, false, true, "", "", null, null, 0, 1f, 0.0, 1.0, false, false, playback = playback, resumable = true)
+        PageMediaSessionHub.command = { shown, name, _ -> sent += "${shown.frame}:${shown.playback}:$name"; true }
+        fun item(frame: String, playback: Int) = PageMediaSessionItem("page", false, true, true, "", "", null, null, 0, 1f, 0.0, 1.0, false, false, playback = playback, frame = frame)
         try {
-            PageMediaSessionHub.publish(item("a", 3), 15)
-            assertTrue(PageMediaSessionHub.sendFor("a", 3, "skip", 15.0))
-            PageMediaSessionHub.publish(item("b", 8), 15)
-            assertFalse(PageMediaSessionHub.sendFor("a", 3, "skip", 15.0))
-            val answers = ArrayList<Boolean>()
-            PageMediaSessionHub.play("a", 3) { answers += it }
-            PageMediaSessionHub.play("b", 8) { answers += it }
-            assertEquals(listOf(false, true), answers)
-            assertEquals(listOf("a:skip:3", "b:play:8"), sent)
+            PageMediaSessionHub.publish(item("aaaaaaaa", 1), 15)
+            val displayed = PageMediaSessionHub.shown()!!
+            assertTrue(PageMediaSessionHub.sendFor(displayed, "skip", 15.0))
+            PageMediaSessionHub.publish(item("bbbbbbbb", 1), 15)
+            assertFalse(PageMediaSessionHub.sendFor(displayed, "skip", 15.0))
+            PageMediaSessionHub.publish(item("aaaaaaaa", 2), 15)
+            assertFalse(PageMediaSessionHub.sendFor(displayed, "next"))
+            assertEquals(listOf("aaaaaaaa:1:skip"), sent)
         } finally {
             PageMediaSessionHub.command = command
-            PageMediaSessionHub.playAsked = play
             PageMediaSessionHub.publish(null, 15)
         }
     }

@@ -36,7 +36,7 @@ class PageMediaBackgroundTest {
             when (order) {
                 PageMediaServiceOrder.Start -> if (!exists && startsArrive) creating = true
                 PageMediaServiceOrder.Promote -> if (exists) {
-                    foreground = bench.inFront && promotionsAllowedInFront
+                    foreground = foreground || mayPromote()
                     told = true
                 }
                 PageMediaServiceOrder.Stop -> if (exists || creating) destroying = true
@@ -45,16 +45,18 @@ class PageMediaBackgroundTest {
 
         fun state() = PageMediaServiceState(exists, exists && foreground)
 
+        private fun mayPromote() = bench.inFront && promotionsAllowedInFront && bench.item?.playing == true
+
         fun published(item: PageMediaSessionItem?) {
             if (!exists) return
-            if (item == null) foreground = false else if (item.playing && !foreground && bench.inFront && promotionsAllowedInFront) foreground = true
+            if (item == null) foreground = false else if (item.playing && !foreground) foreground = mayPromote()
         }
 
         fun runMainThread() {
             if (creating) {
                 creating = false
                 exists = true
-                foreground = bench.inFront && bench.sound == SoundHold.State.Heard
+                foreground = mayPromote()
                 bench.background.serviceChanged()
             }
             if (destroying) {
@@ -321,108 +323,10 @@ class PageMediaBackgroundTest {
     }
 
     @Test
-    fun playIsOfferedOnlyForTheShownPlayingRecordOnceThatSamePlaybackPauses() {
-        val bench = Bench()
-        bench.media("music", "playing", playback = 3)
-        bench.heard("music")
-        bench.media("music", "paused", playback = 3)
-        bench.lingering()
-        assertEquals("music", bench.item?.pageId)
-        assertTrue(bench.item!!.resumable && !bench.item!!.playing)
-        bench.media("music", "paused", playback = 3, title = "Next title")
-        assertTrue(bench.item!!.resumable)
-        bench.media("music", "paused", playback = 4)
-        assertFalse(bench.item!!.resumable)
-    }
-
-    @Test
-    fun playStartingATrackTheUserNeverPausedIsNotOfferedEvenForARecentPauseElsewhere() {
-        val bench = Bench()
-        bench.media("b", "paused", startedAt = 2.0, playback = 9)
-        bench.media("a", "playing", startedAt = 1.0, playback = 3)
-        bench.heard("a")
-        assertEquals("a", bench.item?.pageId)
-        bench.media("a", "paused", startedAt = 1.0, playback = 3, ended = true)
-        bench.lingering()
-        assertEquals("a", bench.item?.pageId)
-        assertFalse(bench.item!!.resumable)
-        bench.media("b", "paused", startedAt = 2.0, playback = 9, title = "Updated")
-        assertEquals("a", bench.item?.pageId)
-        assertFalse(bench.item!!.resumable)
-    }
-
-    @Test
-    fun aTrackThatEndedJustBeforePauseIsNeverOffered() {
-        val bench = Bench()
-        bench.media("music", "playing", playback = 3)
-        bench.heard("music")
-        bench.media("music", "paused", playback = 3, ended = true)
-        bench.lingering()
-        assertFalse(bench.item!!.resumable)
-    }
-
-    @Test
-    fun aQueuedQuietReportCannotEraseAPauseBecauseNoPauseIsRecordedButTheShownPlayback() {
-        val bench = Bench()
-        bench.media("music", "playing", playback = 3)
-        bench.heard("music")
-        bench.media("music", "paused", playback = 3)
-        bench.lingering()
-        bench.background.soundChanged()
-        assertTrue(bench.item!!.resumable)
-        bench.heard()
-        assertNull(bench.item)
-    }
-
-    @Test
-    fun aRefusedPlayWithdrawsPlayAtOnce() {
-        val bench = Bench()
-        bench.media("music", "playing", playback = 3)
-        bench.heard("music")
-        bench.media("music", "paused", playback = 3)
-        bench.lingering()
-        assertTrue(bench.item!!.resumable)
-        bench.background.playRefused("music", 3)
-        assertEquals("music", bench.item?.pageId)
-        assertFalse(bench.item!!.resumable)
-    }
-
-    @Test
-    fun aRefusalWithdrawsPlayOnlyForThePlaybackItWasFor() {
-        val bench = Bench()
-        bench.media("b", "playing", playback = 5)
-        bench.heard("b")
-        bench.media("b", "paused", playback = 5)
-        bench.lingering()
-        assertTrue(bench.item!!.resumable)
-        bench.background.playRefused("a", 3)
-        bench.background.playRefused("b", 4)
-        assertTrue(bench.item!!.resumable)
-        bench.background.playRefused("b", null)
-        assertFalse(bench.item!!.resumable)
-    }
-
-    @Test
-    fun anotherPlaybackShownAfterAPauseReplacesItsProvenance() {
-        val bench = Bench()
-        bench.media("a", "playing", playback = 3)
-        bench.heard("a")
-        bench.media("a", "paused", playback = 3)
-        bench.heard("b")
-        assertEquals("b", bench.item?.pageId)
-        bench.lingering()
-        assertEquals("b", bench.item?.pageId)
-        assertFalse(bench.item!!.resumable)
-    }
-
-    @Test
-    fun everyEventThatEndsAPlaybackClearsItsProvenanceAndItsShownSnapshot() {
-        val pageGone = setOf("page closed", "page navigated or its renderer gone", "setting off", "sound Down")
+    fun everyEventThatEndsAPlaybackClearsTheShownSnapshot() {
         val events = linkedMapOf<String, (Bench) -> Unit>(
             "page closed" to { it.background.forgot("a") },
             "page navigated or its renderer gone" to { it.media("a", "none") },
-            "Play refused or timed out" to { it.background.playRefused("a", 3) },
-            "in-app Play refused" to { it.background.playRefused("a", null) },
             "another item shown" to { it.heard("b") },
             "setting off" to {
                 it.settings = it.settings.copy(keepsPlaying = false)
@@ -438,12 +342,11 @@ class PageMediaBackgroundTest {
             bench.heard("a")
             bench.media("a", "paused", playback = 3)
             bench.lingering()
-            assertTrue(event, bench.item!!.resumable)
+            assertEquals(event, "a", bench.item?.pageId)
+            assertFalse(event, bench.item!!.playing)
             happen(bench)
             bench.lingering()
-            val shown = bench.item
-            assertFalse(event, shown != null && shown.pageId == "a" && shown.resumable)
-            if (event in pageGone) assertFalse(event, shown?.pageId == "a")
+            assertFalse(event, bench.item?.pageId == "a")
         }
     }
 
@@ -456,7 +359,8 @@ class PageMediaBackgroundTest {
         bench.leave()
         bench.lingering()
         assertEquals("clip", bench.item?.pageId)
-        assertTrue(bench.item!!.bare && !bench.item!!.resumable && !bench.item!!.playing)
+        assertTrue(bench.item!!.bare && !bench.item!!.playing)
+        assertFalse(androidx.media3.common.Player.COMMAND_PLAY_PAUSE in PageMediaPlayerCommands.of(PageMediaSessionView.of(bench.item!!, 15, { "" }, { "" }, 0.0)))
         assertTrue(bench.android.foreground)
         bench.heard("clip")
         assertTrue(bench.android.foreground)

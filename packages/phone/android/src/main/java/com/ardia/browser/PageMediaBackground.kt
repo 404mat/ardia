@@ -34,7 +34,6 @@ internal class PageMediaBackground(
     private var departure = 0
     private val askedAt = HashMap<PageMediaServiceOrder, Long>()
     private var shownPlaying: PageMediaSessionItem? = null
-    private var provenance: PageMediaSessionItem? = null
 
     val departures: Int get() = departure
 
@@ -52,24 +51,8 @@ internal class PageMediaBackground(
         settle()
     }
 
-    fun playRefused(pageId: String, playback: Int?) {
-        val held = provenance ?: return
-        if (held.pageId != pageId || (playback != null && held.playback != playback)) return
-        provenance = null
-        settle()
-    }
-
     private fun reckon(pageId: String) {
-        val record = nowPlaying.of(pageId)
-        if (record == null && shownPlaying?.pageId == pageId) shownPlaying = null
-        val shown = shownPlaying
-        if (shown != null && shown.pageId == pageId && !shown.bare && record != null && !record.playing && !record.ended && record.playback > 0 && record.playback == shown.playback) {
-            provenance = record
-            return
-        }
-        val held = provenance ?: return
-        if (held.pageId != pageId) return
-        if (record == null || record.playing || record.ended || record.playback != held.playback) provenance = null else provenance = record
+        if (nowPlaying.of(pageId) == null && shownPlaying?.pageId == pageId) shownPlaying = null
     }
 
     fun serviceChanged() {
@@ -115,17 +98,11 @@ internal class PageMediaBackground(
                 val heard = sounding.map { it.pageId }.toSet()
                 val playing = nowPlaying.front { it.playing && it.pageId in heard } ?: sounding.firstOrNull()?.let(::plain)
                 if (playing != null) shownPlaying = playing
-                val held = provenance
-                if (playing != null && held != null && (held.pageId != playing.pageId || (!playing.bare && held.playback != playing.playback))) provenance = null
                 return playing
             }
-            SoundHold.State.Lingering -> {
-                provenance?.let { return it.copy(resumable = true) }
-                return shownPlaying?.copy(playing = false, resumable = false)
-            }
+            SoundHold.State.Lingering -> return shownPlaying?.copy(playing = false)
             SoundHold.State.Down -> {
                 shownPlaying = null
-                provenance = null
                 return null
             }
         }
@@ -145,10 +122,7 @@ internal class PageMediaBackground(
             sound == SoundHold.State.Heard && inFront ->
                 wakeAt = if (!state.exists) ask(PageMediaServiceOrder.Start, now) else if (!state.foreground) ask(PageMediaServiceOrder.Promote, now) else null
         }
-        if (!keeps) {
-            shownPlaying = null
-            provenance = null
-        }
+        if (!keeps) shownPlaying = null
         session(if (keeps) shown(sound) else null, settings().skipSeconds)
         scheduleAt(wakeAt)
     }

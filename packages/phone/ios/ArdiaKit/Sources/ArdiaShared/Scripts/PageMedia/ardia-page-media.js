@@ -80,7 +80,6 @@
   let holdVersion = 0;
   let holdWhy = "";
   let leaving = null;
-  const PLAY_ANSWER_MS = 2000;
   const playbackIds = new WeakMap();
   let playbacks = 0;
   const playbackOf = (element) => {
@@ -507,20 +506,6 @@
         leaving = null;
         return paused;
       }
-      case "standDown":
-        leaving = null;
-        return true;
-      case "playChecked": {
-        if (!element || generationOf(stamp) === 0 || otherPlayback(element, stamp) || isEnded(element) || !isPaused(element)) return false;
-        leaving = null;
-        let asked;
-        try { asked = originalPlay.call(element); } catch (_) { return false; }
-        if (!asked || typeof asked.then !== "function") return true;
-        return new Promise((done) => {
-          const timer = setTimeout(() => done(false), PLAY_ANSWER_MS);
-          asked.then(() => { clearTimeout(timer); done(true); }, () => { clearTimeout(timer); lastSent = ""; schedule(); done(false); });
-        });
-      }
       case "previous":
       case "next": {
         if (otherPlayback(element, stamp)) return false;
@@ -540,6 +525,7 @@
         return true;
       }
       case "pause":
+        if (otherPlayback(element, stamp)) return false;
         leaving = null;
         if (element) askedPause.set(element, Date.now());
         if (departed) departed.elements.delete(element);
@@ -576,5 +562,6 @@
     return false;
   };
   transport.listen(command);
+  if (typeof transport.soundPaused === "function") transport.soundPaused(() => { leaving = null; });
   send({ type: "hello", token, keepsPlaying });
 })();

@@ -38,7 +38,7 @@ class PageMediaKeeper {
         return true
     }
 
-    private fun holdAfterPause(claim: Claim): Long = if (claim.ended) LINGER_MS else PAUSED_FOR_MS
+    private fun holdAfterPause(claim: Claim): Long = if (claim.ended) LINGER_MS else SoundHold.GRACE_MILLIS
 
     private fun heldPaused(now: Long): Pair<String, Long>? = claims.entries
         .mapNotNull { (id, heard) -> pausedHoldEnds(heard.claim)?.takeIf { it > now }?.let { Triple(id, it, heard.claim.pausedAt ?: 0L) } }
