@@ -45,6 +45,10 @@ record="$(mktemp "${TMPDIR:-/tmp}/deadline-seen.XXXXXX")"
 perl -e 'setpgrp(0, 0); exec { $ARGV[0] } @ARGV or do { print STDERR "deadline: can'"'"'t run $ARGV[0]: $!\n"; exit 127 }' "$@" 0<&0 223< "$sentinel" &
 leader=$!
 leader_reaped=0
+listing_complete=1
+if [[ -e /proc/self/mountinfo ]]; then
+  awk '$5 == "/proc" { procfs = 1 } $5 == "/proc" && / - proc [^ ]* .*hidepid=/ && !/hidepid=(0|off)(,|$| )/ { hidden = 1 } END { exit hidden || !procfs }' /proc/self/mountinfo 2> /dev/null || listing_complete=0
+fi
 
 holders() {
   if command -v lsof > /dev/null; then
@@ -80,7 +84,7 @@ finish() {
   }
   only_zombies() {
     local group="" signalled="" pid table
-    [[ "$leader_reaped" == 1 ]] || return 1
+    [[ "$leader_reaped" == 1 && "$listing_complete" == 1 ]] || return 1
     kill -0 -- "-$leader" 2> /dev/null && group="$leader"
     for pid in $pids; do kill -0 "$pid" 2> /dev/null && signalled="$signalled $pid"; done
     table="$(ps -A -o pid=,pgid=,stat= 2> /dev/null)" || return 1
@@ -101,7 +105,10 @@ finish() {
       sleep 0.5
       adopt
       still || break
-      only_zombies && break
+      if only_zombies; then
+        adopt
+        only_zombies && break
+      fi
     done
     adopt
     kill -KILL -- "-$leader" $pids 2> /dev/null
