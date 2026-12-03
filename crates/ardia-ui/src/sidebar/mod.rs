@@ -2000,6 +2000,7 @@ pub fn floating_sidebar(
         )])
         .when(fades, |this| this.opacity(shown).opacity_group())
         .on_hover(move |hovered, window, cx| emit.send(Msg::PeekHover(*hovered), window, cx))
+        .on_drop::<crate::bookmarks_bar::BarDrag>(crate::bookmarks_bar::drop_on_floating_sidebar(c))
         .child(
             gpui::visual_effect(backdrop.material)
                 .id("peek-sidebar-backdrop")

@@ -793,40 +793,20 @@ pub fn alert_right_clearance(layout: &ChromeLayout, on_right: bool) -> Option<f3
     layout.peek.map(|peek| layout.frame.peek.left + peek.w)
 }
 
-fn alert_calendar_tab(c: &crate::window::chrome::Chrome) -> Option<TabId> {
-    c.state
-        .view_tabs(c.window.id.as_str(), None)
-        .into_iter()
-        .find(|t| calendar_tab(t))
-        .map(|t| t.id.clone())
-}
-
-pub fn sidebar_at_rest(layout: &ChromeLayout) -> bool {
-    layout.sidebar.is_some() || layout.peek_shown() >= 1.0
-}
-
 pub fn tile_badge(c: &crate::window::chrome::Chrome, tab: &Tab) -> Option<AnyElement> {
     if !calendar_tab(tab) {
         return None;
     }
     let key = c.window.id.as_str().to_owned();
-    let alerts_from_here = alert_calendar_tab(c).as_ref() == Some(&tab.id);
     let probe = gpui::canvas(
-        move |bounds, window, _| {
-            if !alerts_from_here {
-                return;
-            }
+        move |bounds, _, _| {
             let rect = (
                 crate::scale::points(bounds.origin.x),
                 crate::scale::points(bounds.origin.y),
                 crate::scale::points(bounds.size.width),
                 crate::scale::points(bounds.size.height),
             );
-            let moved =
-                CALENDAR_ANCHORS.with(|a| a.borrow_mut().insert(key.clone(), rect)) != Some(rect);
-            if moved {
-                window.request_animation_frame();
-            }
+            CALENDAR_ANCHORS.with(|a| a.borrow_mut().insert(key.clone(), rect));
         },
         |_, _, _, _| {},
     )
@@ -891,12 +871,19 @@ pub fn window_alert(
     let view = c.host.calendar()?;
     view.alert.as_ref()?;
     let now = chrono::Utc::now().timestamp_millis();
-    let calendar_tab = alert_calendar_tab(c);
+    let calendar_tab = c
+        .state
+        .view_tabs(c.window.id.as_str(), None)
+        .into_iter()
+        .find(|t| calendar_tab(t))
+        .map(|t| t.id.clone());
     let on_right = c.state.settings.sidebar_side == ardia_state::model::SidebarSide::Right;
     let right = alert_right_clearance(c.layout, on_right);
-    let anchor = (sidebar_at_rest(c.layout) && calendar_tab.is_some())
-        .then(|| calendar_anchor(c.window.id.as_str()))
-        .flatten();
+    let anchor = c
+        .layout
+        .sidebar
+        .and(calendar_tab.as_ref())
+        .and_then(|_| calendar_anchor(c.window.id.as_str()));
     meeting_alert(
         c.host.as_ref(),
         c.p,
@@ -922,17 +909,8 @@ mod tests {
         assert_eq!(alert_right_clearance(&sliding, true), Some(clearance));
         let rest = resting.peek.expect("a floating sidebar");
         assert!(alert_position(1360.0, Some(clearance)).0 + tokens::ALERT_WIDTH < rest.x);
-        assert_eq!(
-            alert_right_clearance(
-                &crate::window::layout::floating_for_tests(false, 1.0),
-                false
-            ),
-            None
-        );
-        assert!(sidebar_at_rest(&resting) && !sidebar_at_rest(&sliding));
-        assert!(sidebar_at_rest(&crate::window::layout::floating_for_tests(
-            false, 1.0
-        )));
+        let leading = crate::window::layout::floating_for_tests(false, 1.0);
+        assert_eq!(alert_right_clearance(&leading, false), None);
     }
 
     fn event(start: i64, end: i64) -> CalendarEvent {

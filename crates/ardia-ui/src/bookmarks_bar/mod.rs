@@ -161,7 +161,25 @@ impl BarUi {
         folder
             && self
                 .drag_at
-                .is_some_and(|(x, y)| self.sidebar_edge.holds(x, y))
+                .is_some_and(|(x, y)| self.sidebar_edge.holds(x, y) && !self.over_open_menu(x, y))
+    }
+
+    fn over_open_menu(&self, x: f32, y: f32) -> bool {
+        self.panels.iter().any(|panel| {
+            self.rect(&format!("menu:{}", panel.level))
+                .is_some_and(|r| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)
+        })
+    }
+
+    fn end_drag(&mut self, cx: &mut gpui::Context<Self>) -> Option<Spot> {
+        self.dragging = None;
+        self.drag_at = None;
+        self.spring = None;
+        if self.sprung {
+            self.close_all(false);
+        }
+        cx.notify();
+        self.spot.take()
     }
 
     pub fn menu_open(&self) -> bool {
@@ -1660,30 +1678,30 @@ fn finish_stray_drag(ctx: &BarCtx, tree: &BookmarkTree, cx: &mut App) {
         let folder = dragged
             .as_ref()
             .is_some_and(|id| matches!(tree.get(id.as_str()), Some(BookmarkNode::Folder { .. })));
-        (dragged, ui.folder_over_sidebar(folder))
+        let docked = ui.sidebar_edge.floating.is_none();
+        (dragged, docked && ui.folder_over_sidebar(folder))
     });
-    let floating = ctx.ui.read(cx).sidebar_edge.floating.is_some();
     ctx.ui.update(cx, |ui, _| ui.spot = None);
     end_drag(ctx, cx);
-    if let Some(folder) = dragged.filter(|_| to_sidebar)
-        && place_folder_in_sidebar(&ctx.host, &folder, &ctx.window, &ctx.profile)
-        && floating
-    {
-        ardia_telemetry::counts::count("bookmarks_bar_folders_to_floating_sidebar");
+    if let Some(folder) = dragged.filter(|_| to_sidebar) {
+        add_folder_to_sidebar(&ctx.host, &folder, &ctx.window, &ctx.profile);
     }
 }
 
 pub fn end_drag(ctx: &BarCtx, cx: &mut App) -> Option<Spot> {
-    ctx.ui.update(cx, |ui, cx| {
-        ui.dragging = None;
-        ui.drag_at = None;
-        ui.spring = None;
-        if ui.sprung {
-            ui.close_all(false);
+    ctx.ui.update(cx, BarUi::end_drag)
+}
+
+pub fn drop_on_floating_sidebar(c: &Chrome) -> impl Fn(&BarDrag, &mut Window, &mut App) + 'static {
+    let host = Arc::clone(c.host);
+    let window = c.window.id.clone();
+    let profile = bookmark_profile(&c.window.profile_id);
+    move |drag, _, cx| {
+        drag.ui.update(cx, BarUi::end_drag);
+        if drag.folder && place_folder_in_sidebar(&host, &drag.id, &window, &profile) {
+            ardia_telemetry::counts::count("bookmarks_bar_folders_to_floating_sidebar");
         }
-        cx.notify();
-        ui.spot.take()
-    })
+    }
 }
 
 pub fn drop_bookmark(ctx: &BarCtx, id: &BookmarkId, cx: &mut App) {
