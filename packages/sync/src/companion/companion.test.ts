@@ -5,7 +5,7 @@ import { Clock } from "../hlc.ts";
 import { compact, syncScope, visible } from "../scope.ts";
 import { emptyScope, type Adapter, type SyncRecord, type Listing, type LogFile, type ScopeState, type Transport } from "../scopeState.ts";
 import { companionAcknowledge, companionAddBookmark, companionRemoveBookmark, companionRemovalsDone, companionSend, runCompanionCycle, type CycleInput } from "./cycle.ts";
-import { companionForgetView, companionLoad, companionUnload, type CompanionState, type Host } from "./state.ts";
+import { companionChangeFolder, companionForgetView, companionLoad, companionUnload, loaded, type CompanionState, type Host } from "./state.ts";
 import { escapedBytes, fillableOrigin, INDEX_HEADER_BYTES, LONGEST_PROFILE_ESCAPED_BYTES, LONGEST_SEALED, LONGEST_USERNAME, MOST_INDEX_BYTES, MOST_LOGIN_BYTES, MOST_LOGINS, ROW_OVERHEAD } from "./logins.ts";
 import { buildView, type ViewBookmark } from "./view.ts";
 import type { LocalTab, LocalVisit } from "./adapters.ts";
@@ -670,6 +670,86 @@ test("a phone that forgets the view it last emitted gets the next one even when 
   assert.deepEqual(again.view.profiles.map((p) => p.syncId), first.view.profiles.map((p) => p.syncId));
 });
 
+test("R1 changing the phone's folder forgets remote records while preserving its pending writes", async () => {
+  const { folder, phone } = await joined();
+  const first = await phone.cycle();
+  assert.equal(first.view!.logins.flatMap((owner) => owner.logins).length, 1);
+  const next = new Folder();
+  for (const [id, data] of folder.scope("app")) next.scope("app").set(id, data);
+  next.counter = folder.counter;
+  next.now = folder.now + 1000;
+  assert.equal(next.scope(s1).size, 0);
+  const freshPhone = new Phone(next, "other000000000000000000000").launch();
+  assert.equal((await freshPhone.cycle()).view!.logins.flatMap((owner) => owner.logins).length, 0);
+  phone.launch();
+  const originalState = phone.stateJSON;
+  for (const throwing of [false, true]) {
+    assert.equal((await phone.cycle()).view!.logins.flatMap((owner) => owner.logins).length, 1);
+    const original = loaded();
+    const originalScopes = original.scopes;
+    const unavailable = { ...phone.host(), saveState: () => {
+      if (throwing) throw new Error("disk full");
+      return "failed";
+    } };
+    (globalThis as { __host?: Host }).__host = unavailable;
+    if (throwing) assert.throws(() => companionChangeFolder({ folder: "new-folder" }), /disk full/);
+    else assert.deepEqual(companionChangeFolder({ folder: "new-folder" }), { saved: false });
+    const continued = loaded();
+    const continuedCycle = await phone.cycle();
+    const oldFolderState = phone.state();
+    Object.assign(phone, { folder: next });
+    (globalThis as { __host?: Host }).__host = phone.host();
+    companionLoad({ device: phone.id, folder: "new-folder", state: oldFolderState });
+    const restarted = await phone.cycle();
+    assert.equal(restarted.view!.logins.flatMap((owner) => owner.logins).length, 0);
+    assert.equal(continuedCycle.view, undefined);
+    assert.equal(continued, original);
+    assert.equal(continued.scopes, originalScopes);
+    assert.equal(original.folder, undefined);
+    Object.assign(phone, { folder });
+    phone.stateJSON = originalState;
+    phone.launch();
+  }
+  companionSend({ profile: P1, key: "pending-folder-send", u: "https://pending.example/", t: "Pending", to: MAC, at: folder.now });
+  phone.failWrite = "before";
+  await assert.rejects(phone.cycle());
+  const durable = structuredClone(phone.journal);
+  assert.ok(Object.keys(durable).length > 0);
+  const device = phone.state().device;
+  const clock = phone.state().clock;
+  const previous = { ...phone.state(), folder: "old-folder" };
+  const seqs = Object.fromEntries(Object.entries(phone.state().scopes).map(([name, state]) => [name, state.seq]));
+  assert.deepEqual(companionChangeFolder({ folder: "new-folder" }), { saved: true });
+  assert.equal(phone.state().device, device);
+  assert.ok(phone.state().clock! >= clock!);
+  for (const [name, seq] of Object.entries(seqs)) assert.ok(phone.state().scopes[name]!.seq >= seq);
+  const invalidated = phone.state();
+  Object.assign(phone, { folder: next });
+  phone.failWrite = null;
+  phone.launch();
+  const after = await phone.cycle();
+  assert.equal(after.status, "ok");
+  assert.equal(after.view!.logins.flatMap((owner) => owner.logins).length, 0);
+  assert.ok(Object.values(invalidated.scopes).every((state) => !Object.keys(state.records).some((key) => key.startsWith("pws:")) && !Object.keys(state.files).length));
+  assert.deepEqual(after.view!.profiles.find((profile) => profile.syncId === P1)!.bookmarks, []);
+  for (const [scope, batches] of Object.entries(durable)) for (const batch of batches) assert.ok([...next.scope(scope).values()].some((entry) => entry.payload === JSON.stringify(batch)));
+  const writes = next.logs(PHONE).flatMap((batch) => batch.ops);
+  assert.ok(writes.some((op) => op.k === "send:pending-folder-send"));
+  assert.ok(writes.every((op) => !op.k.startsWith("pws:") && !op.k.startsWith("set:") && !op.k.startsWith("prof:")));
+  for (const identity of ["old-folder", undefined]) {
+    companionLoad({ device, folder: "new-folder", state: { ...structuredClone(previous), folder: identity }, journal: durable });
+    assert.equal(phone.state().folder, "new-folder");
+    const relaunched = await phone.cycle();
+    assert.equal(relaunched.status, "ok");
+    assert.equal(relaunched.view!.logins.flatMap((owner) => owner.logins).length, 0);
+  }
+  for (const saveState of [() => "failed", () => { throw new Error("state unavailable"); }]) {
+    (globalThis as { __host?: Host }).__host = { ...phone.host(), saveState };
+    assert.equal(companionLoad({ device, folder: "new-folder", state: structuredClone(previous), journal: durable }).saved, false);
+    assert.equal(loaded().folder, previous.folder);
+  }
+});
+
 test("a damaged file is not applied until it is whole", async () => {
   const { folder, mac, phone } = await joined();
   await phone.cycle();
@@ -781,6 +861,7 @@ test("stopping removes the iPhone's device and tabs from the Mac's view", async 
   await mac.sync();
   assert.ok(mac.store.app!.has(`dev:${PHONE}`));
   folder.now += 1000;
+  companionChangeFolder({ folder: "same-folder-resolved-again" });
   await phone.cycle({ retiring: true });
   await mac.sync();
   assert.equal(mac.store.app!.has(`dev:${PHONE}`), false);

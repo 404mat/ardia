@@ -48,7 +48,7 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
         os: "ios",
       },
       {
-        text: "With each launch, while sync is on a phone that can fill passwords: whether Ardia is turned on to fill passwords, and roughly how many passwords from your Mac are ready to fill (none, up to 10, up to 100, up to 1,000, or more). Never which sites or usernames",
+        text: "With each launch, while sync is on a phone that can fill passwords: whether filling inside Ardia is turned on, and roughly how many synced passwords are ready to fill (none, up to 10, up to 100, up to 1,000, or more). Never which sites or usernames",
         fields: ["passwords_mirrored_bucket", "autofill_provider_enabled"],
       },
       {
@@ -208,7 +208,7 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
         fields: ["glass_doze_misses"],
       },
       {
-        text: "In the same daily counts: how often a password from your Mac was filled from the keyboard’s suggestion or from the list of passwords, how often you cancelled the face, fingerprint or passcode check before a fill or it failed, and how often a password from your Mac couldn’t be opened, or couldn’t be set up or removed on this phone. Counts only, never which site, username or how often each one",
+        text: "In the same daily counts: how often Ardia filled a synced password into its own page, directly or from its list of logins, how often you cancelled the face, fingerprint or passcode check before a fill or it failed, and how often a synced password couldn’t be opened, or couldn’t be set up or removed on this phone. Counts only, never which site, username, password or how often each one",
         fields: ["autofill_fills_suggestion", "autofill_fills_list", "autofill_auth_cancelled", "autofill_auth_failed", "passwords_open_failed", "passwords_store_failed"],
       },
       {

@@ -1,9 +1,9 @@
 import { AppState, PlatformColor } from "react-native";
-import { Button, Form, LabeledContent, Section, Text } from "@expo/ui/swift-ui";
+import { Form, Section, Text, Toggle } from "@expo/ui/swift-ui";
 import { navigationBarTitleDisplayMode, navigationTitle, tint } from "@expo/ui/swift-ui/modifiers";
 import { passwordsCopy, passwordsReadyLine } from "../../lib/passwords";
-import { openAutoFillSettings, refreshPasswords, usePasswords } from "../../state/settings/passwords";
-import { contentMargins, modifierList, neverBounces, settingsChrome, settingsLayout } from "../ui";
+import { refreshPasswords, setPasswordsFill, usePasswords } from "../../state/settings/passwords";
+import { contentMargins, modifierList, neverBounces, settingsChrome, settingsLayout, settingsSwitchStyle } from "../ui";
 import { ExpoRowText } from "./ExpoRowLabel";
 import { useWhenOpened } from "./settingsOpened";
 
@@ -22,11 +22,9 @@ export function ExpoPasswordsPage() {
     <Form modifiers={modifierList(navigationTitle(COPY.title), navigationBarTitleDisplayMode("inline"), tint(PlatformColor("systemBlue")), settingsChrome(), neverBounces(), contentMargins({ edges: "top", length: settingsLayout.expoListTop }))}>
       {state?.supported ? (
         <Section footer={<Text>{state.providerEnabled ? COPY.footerOn : COPY.footerOff}</Text>}>
-          <Button onPress={() => void openAutoFillSettings()} modifiers={[tint("primary")]}>
-            <LabeledContent label={<ExpoRowText title={COPY.autofill} description={passwordsReadyLine(state)} />}>
-              <Text>{state.providerEnabled ? COPY.on : COPY.off}</Text>
-            </LabeledContent>
-          </Button>
+          <Toggle isOn={state.providerEnabled} onIsOnChange={(on) => void setPasswordsFill(on)} modifiers={modifierList(settingsSwitchStyle())}>
+            <ExpoRowText title={COPY.autofill} description={passwordsReadyLine(state)} />
+          </Toggle>
         </Section>
       ) : null}
     </Form>
