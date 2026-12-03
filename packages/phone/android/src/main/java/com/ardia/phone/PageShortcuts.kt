@@ -36,7 +36,7 @@ internal object PageShortcuts {
     private const val SHARP_GLYPH_SIDE = 48
     private const val FETCH_DEADLINE_MILLIS = 2_000
     private const val DOCUMENT_DEADLINE_MILLIS = 2_000L
-    private const val READ_TITLE = "document.title.slice(0, 512)"
+    private const val READ_TITLE = "(function (title) { var kept = ''; if (typeof title === 'string') for (var at = 0; at < title.length && at < 512; at++) kept += title[at]; return kept; })(document.title)"
     private const val LONGEST_ANSWER = 4_096
     private const val LIGHT_GLYPH_BACKDROP = 0xFF202124.toInt()
     private val fetcher = HttpFaviconFetcher(timeoutMillis = FETCH_DEADLINE_MILLIS)
