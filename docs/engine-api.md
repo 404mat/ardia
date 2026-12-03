@@ -314,9 +314,9 @@ only the fields its `size` covers. The table itself starts with `version` and th
      ended its quit enters no shutdown. A question bound to a system quit lives and dies with that quit, even
      when the user also asked to quit while it was up, and a new system request never joins it. The reverse order keeps
      the user's question: when a system request joins a quit the user asked for first (⌘Q) and that system quit
-     ends, the question goes back to being the app's own, and its Quit quits the app (a Quit chosen while that system
-     quit's `quitCancelled` is still on its way waits until the app has applied it). `willShutDown` ends that question
-     too. This is the one answer given after the engine ended its quit that does enter shutdown.
+     ends, the question goes back to being the app's own once the app has applied that end, and its Quit quits the
+     app. A Quit chosen before the app applied the end still changes nothing, like any answer to an ended system
+     quit, so a cancel still on its way can't undo a quit already under way. `willShutDown` ends the question.
    - **Resync rebuilds from the engine.** The ledger counts every `quitCancelled` it observed
      (`EventBus::quit_cancellations`). When that count is ahead of the cancels the app applied plus the ones still in
      flight (queued in its subscription, or later in the batch being applied: every batch keeps the events it has yet

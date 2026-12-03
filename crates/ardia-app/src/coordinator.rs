@@ -86,7 +86,6 @@ pub(crate) struct QuitAttempt {
     pub id: u64,
     pub from_system: bool,
     pub from_app: bool,
-    pub waits_for_cancel: bool,
     pub downloads_confirmed: bool,
     pub handed_to_engine: bool,
     pub update_hold_until: Option<std::time::Instant>,
@@ -2493,7 +2492,6 @@ impl AppCoordinator {
                     id,
                     from_system,
                     from_app: !from_system,
-                    waits_for_cancel: false,
                     downloads_confirmed: false,
                     handed_to_engine: false,
                     update_hold_until: None,
@@ -2716,10 +2714,7 @@ impl AppCoordinator {
             decided.filter(|engine_attempt| self.engine_quit_is_open(engine_attempt))
         else {
             let ended = self.system_quit.lock().answer_refused();
-            self.engine_quit_ended(Some(attempt.id));
-            if self.quit_attempt_is(attempt.id) {
-                return self.finish_users_quit_after_cancels(attempt.id);
-            }
+            self.drop_quit_attempt(Some(attempt.id));
             self.apply_quit_end(ended);
             ardia_telemetry::counts::count("quit_answers_for_ended_attempts");
             log::info!("the system quit was answered after the engine had already ended it");
@@ -2734,34 +2729,6 @@ impl AppCoordinator {
             let ended = self.system_quit.lock().answer_refused();
             self.quit_attempt.lock().take();
             self.apply_quit_end(ended);
-        }
-    }
-
-    fn finish_users_quit_after_cancels(&self, id: u64) {
-        if !self.quit_cancel_in_flight() {
-            return self.finish_quit_now();
-        }
-        if let Some(attempt) = self.quit_attempt.lock().as_mut()
-            && attempt.id == id
-        {
-            attempt.waits_for_cancel = true;
-        }
-        log::info!("the user's quit goes on once the system quit's queued cancel is applied");
-    }
-
-    fn resume_quit_held_for_cancel(&self) {
-        if self.quit_cancel_in_flight() {
-            return;
-        }
-        let held = match self.quit_attempt.lock().as_mut() {
-            Some(attempt) if attempt.waits_for_cancel => {
-                attempt.waits_for_cancel = false;
-                true
-            }
-            _ => false,
-        };
-        if held {
-            self.finish_quit_now();
         }
     }
 
@@ -2846,7 +2813,7 @@ impl AppCoordinator {
         log::info!("the system quit ended, and the user's own quit question stays");
     }
 
-    fn engine_shutdown_ended_quit(&self, app: Option<u64>) {
+    fn drop_quit_attempt(&self, app: Option<u64>) {
         let Some(app) = app else {
             return;
         };
@@ -2900,7 +2867,6 @@ impl AppCoordinator {
                 self.terminate_requested(open.arg().as_deref());
             }
         }
-        self.resume_quit_held_for_cancel();
     }
 
     pub(crate) fn engine_still_shutting_down(&self) -> bool {
@@ -2915,7 +2881,7 @@ impl AppCoordinator {
 
     pub(crate) fn engine_will_shut_down(&self) {
         let ended = self.system_quit.lock().will_shut_down();
-        self.engine_shutdown_ended_quit(ended.app);
+        self.drop_quit_attempt(ended.app);
         self.shutting_down.store(true, Ordering::Release);
         crate::webkit::page::flush_history();
     }
@@ -2959,7 +2925,6 @@ impl AppCoordinator {
             log::info!("a system quit ended while its events were lost to an overflow");
         }
         self.apply_quit_end(ended);
-        self.resume_quit_held_for_cancel();
     }
 
     fn engine_quit_open(&self) -> Option<crate::system_quit::EngineAttempt> {
@@ -6376,25 +6341,6 @@ mod tests {
             "answering Quit quits"
         );
         assert!(terminate_answers(&mock).is_empty());
-    }
-
-    #[test]
-    fn the_users_quit_waits_for_a_system_cancel_still_queued_when_answered() {
-        let (app, mock) = quitting_app();
-        app.request_quit_from_user();
-        assert_eq!(download_questions(&app), [(1, true)]);
-        let own = current_attempt(&app);
-        mock.emit(system_quit_attempt("terminateRequested", "1"));
-        app.pump();
-        mock.emit(ardia_engine::EngineEvent::QuitCancelled);
-        app.quit_with_downloads_confirmed(own);
-        assert!(
-            !app.take_effects().contains(&ShellEffect::Quit),
-            "the queued cancel is applied first"
-        );
-        app.pump();
-        assert!(app.take_effects().contains(&ShellEffect::Quit));
-        assert!(app.is_shutting_down(), "the old cancel doesn't undo it");
     }
 
     fn terminate_answers(mock: &ardia_engine::MockBrowserEngine) -> Vec<bool> {
