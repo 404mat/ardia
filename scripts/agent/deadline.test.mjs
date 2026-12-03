@@ -65,6 +65,14 @@ test("a command that exits on its own keeps its status and its helpers are stopp
   assert.equal(alive(Number(readFileSync(pidFile, "utf8"))), false);
 });
 
+test("helpers left as zombies that nobody reaps don't hold the command's exit", { skip: process.platform !== "linux" && "subreapers are Linux-only" }, () => {
+  const subreaper = "import ctypes, subprocess, sys\nctypes.CDLL(None).prctl(36, 1)\nsys.exit(subprocess.run(sys.argv[1:]).returncode)\n";
+  const started = Date.now();
+  const run = spawnSync("python3", ["-c", subreaper, deadline, "--timeout", "60", "--", "bash", "-c", "sleep 30 & exit 0"]);
+  assert.equal(run.status, 0);
+  assert.ok(Date.now() - started < 2500, `took ${Date.now() - started} ms`);
+});
+
 test("a passing command exits 0 at once instead of waiting for its deadline", () => {
   const started = Date.now();
   assert.equal(spawnSync(deadline, ["--timeout", "60", "--", "true"]).status, 0);

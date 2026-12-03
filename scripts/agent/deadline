@@ -64,7 +64,7 @@ owned() {
   } | sort -u | grep -vx -e "$$" -e "$leader"
 }
 
-perl -MTime::HiRes=sleep,time -e 'my ($wait, $group, $flag, $sentinel, $record) = @ARGV; my $end = time + $wait; my %seen; sub tree { my %parent = map { split " " } `ps -A -o pid=,ppid=`; my %found = ($group => 1); for (my $grew = 1; $grew;) { $grew = 0; for my $p (keys %parent) { if (!$found{$p} && $found{$parent{$p}}) { $found{$p} = 1; $grew = 1 } } } delete $found{$group}; delete $found{$$}; keys %found } sub started { my $s = `ps -o lstart= -p $_[0] 2>/dev/null`; chomp $s; $s } sub remember { for my $p (@_) { next if $seen{$p}; my $s = started($p); next unless length $s; $seen{$p} = $s; open my $f, ">>", $record or next; print $f "$p\t$s\n"; close $f } } sub holders { my $l = `lsof -t -- "$sentinel" 2>/dev/null`; return $l unless ($? >> 8) == 127 && -d "/proc/self/fd"; join " ", map { (split m{/})[2] } split /\n/, `find /proc/[0-9]*/fd -lname "$sentinel" 2>/dev/null` } sub owned { my %all = map { $_ => 1 } tree(); $all{$_ + 0} = 1 for grep { /^\d+$/ } split /\s+/, holders(); for my $p (keys %seen) { $all{$p} = 1 if started($p) eq $seen{$p} } delete $all{$group}; delete $all{$$}; keys %all } while (time < $end) { exit 0 unless kill 0, $group; remember(tree()); sleep 0.1 } my @owned = owned(); exit 0 unless kill(0, -$group) || @owned; open my $f, ">", $flag; close $f; kill "TERM", -$group, @owned; sleep 3; kill "KILL", -$group, @owned, owned()' "$timeout" "$leader" "$flag" "$sentinel" "$record" &
+perl -MTime::HiRes=sleep,time -e 'my ($wait, $group, $flag, $sentinel, $record) = @ARGV; my $end = time + $wait; my %seen; sub tree { my %parent = map { split " " } `ps -A -o pid=,ppid=`; my %found = ($group => 1); for (my $grew = 1; $grew;) { $grew = 0; for my $p (keys %parent) { if (!$found{$p} && $found{$parent{$p}}) { $found{$p} = 1; $grew = 1 } } } delete $found{$group}; delete $found{$$}; keys %found } sub started { my $s = `ps -o lstart= -p $_[0] 2>/dev/null`; chomp $s; $s } sub remember { for my $p (@_) { next if $seen{$p}; my $s = started($p); next unless length $s; $seen{$p} = $s; open my $f, ">>", $record or next; print $f "$p\t$s\n"; close $f } } sub holders { my $l = `lsof -t -- "$sentinel" 2>/dev/null`; return $l unless ($? >> 8) == 127 && -d "/proc/self/fd"; join " ", map { (split m{/})[2] } split /\n/, `find /proc/[0-9]*/fd -lname "$sentinel" 2>/dev/null` } sub owned { my %all = map { $_ => 1 } tree(); $all{$_ + 0} = 1 for grep { /^\d+$/ } split /\s+/, holders(); for my $p (keys %seen) { $all{$p} = 1 if started($p) eq $seen{$p} } delete $all{$group}; delete $all{$$}; keys %all } sub running { my %want = map { $_ => 1 } grep { kill 0, $_ } @_; my $members = kill 0, -$group; return 0 unless $members || %want; my ($seen_group, %seen); for (`ps -A -o pid=,pgid=,stat= 2>/dev/null`) { my ($p, $g, $s) = split " "; my $up = $s !~ /^Z/ || $s =~ /l/; if ($members && $g == $group) { $seen_group = 1; return 1 if $up } if ($want{$p}) { $seen{$p} = 1; return 1 if $up } } return 1 if $members && !$seen_group; scalar grep { !$seen{$_} } keys %want } while (time < $end) { exit 0 unless kill 0, $group; remember(tree()); sleep 0.1 } my @owned = owned(); exit 0 unless running(@owned); open my $f, ">", $flag; close $f; kill "TERM", -$group, @owned; sleep 3; kill "KILL", -$group, @owned, owned()' "$timeout" "$leader" "$flag" "$sentinel" "$record" &
 watcher=$!
 
 finish() {
@@ -72,10 +72,12 @@ finish() {
   local pids
   pids="$(owned)"
   still() {
-    kill -0 -- "-$leader" 2> /dev/null && return 0
-    local pid
-    for pid in $pids; do kill -0 "$pid" 2> /dev/null && return 0; done
-    return 1
+    local group="" signalled="" pid table
+    kill -0 -- "-$leader" 2> /dev/null && group="$leader"
+    for pid in $pids; do kill -0 "$pid" 2> /dev/null && signalled="$signalled $pid"; done
+    [[ -n "$group$signalled" ]] || return 1
+    table="$(ps -A -o pid=,pgid=,stat= 2> /dev/null)"
+    awk -v group="$group" -v pids="$signalled" 'BEGIN { n = split(pids, list, " "); for (i = 1; i <= n; i++) want[list[i]] = 1 } { up = $3 !~ /^Z/ || $3 ~ /l/ } group != "" && $2 == group { seen_group = 1; if (up) alive = 1 } $1 in want { seen[$1] = 1; if (up) alive = 1 } END { if (group != "" && !seen_group) alive = 1; for (p in want) if (!(p in seen)) alive = 1; exit !alive }' <<< "$table"
   }
   adopt() {
     local fresh pid
