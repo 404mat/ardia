@@ -4948,11 +4948,15 @@ titles and phrases that post links instead.
   the page's frames and picks the one shown as `WebMedia` does, and a command goes back only to that frame's own
   `JavaScriptReplyProxy`, so a cross-origin iframe player is controlled where it plays. Each frame holds one current
   token and can't speak for another frame's. Each message is applied on arrival, never held back, within a per-page
-  budget (`PageMediaBudget`): each of the 8 frames holding media may send 20 in any second, all frames holding none
-  share another 20, a frame's first media report has 10 of its own that a hello can't use (told apart before parsing
-  by the script's fixed `{"type":"media","token":"…"` head, reading at most 17 characters for the token), and a frame
-  asked to report again answers on a single-use ticket, 2 a second; a message over budget is dropped before it is
-  parsed, so a page costs at most 192 parses a second. A media frame that lost a message is asked to report again
+  budget (`PageMediaBudget`): the page's own frame (the main frame, as the listener's `isMainFrame` says) has 20 a
+  second of its own, each of the 8 other frames holding media may send 20, all frames holding none share another 20, a
+  frame's first media report has 10 of its own that a hello can't use (told apart before parsing by the script's fixed
+  `{"type":"media","token":"…"` head, reading at most 17 characters for the token), and a frame asked to report again
+  answers on a single-use ticket, 2 a second; a message over budget is dropped before it is parsed, so a page costs at
+  most 212 parses a second. The main frame is never the one pushed out at the 8-frame or 16-token bounds, and wins a
+  tie between two sessions that started in the same millisecond (#6130): on cnn.com, foxnews.com, dailymail.co.uk and
+  timesofindia.com (35 to 101 frames each) every media element sat in the main frame, so embedded frames working
+  against it can no longer delay or displace it. A media frame that lost a message is asked to report again
   (`report`) once its budget frees, so those asks follow each frame's own 20 a second (at most 160 per page). Up to 16
   frames whose first report was refused are asked again by the token the peek read, at most 2 asks a second per
   page. Only the `pages.media` event is coalesced (`PageMediaEvents`): at most ten a second
