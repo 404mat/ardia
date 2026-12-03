@@ -1237,7 +1237,7 @@ RUNNER_CFG = {
 }
 CFG_TOKEN = re.compile(r'[A-Za-z_]\w*|"[^"]*"|[(),=]')
 CFG_ATTRIBUTE = re.compile(r"^(\s*)#(!?)\[\s*cfg\s*\(")
-COMMENT = re.compile(r"\s*(?://[^\n]*|/\*.*?\*/)")
+CODE_PIECE = re.compile(r'"(?:\\.|[^"\\])*"?|//.*|/\*.*?(?:\*/|$)|[^"/]+|/')
 PATH_ATTRIBUTE = re.compile(r'#\[\s*path\s*=\s*"([^"]+)"')
 MOD_LINE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(?:r#)?(\w+)\s*;")
 
@@ -1278,6 +1278,18 @@ def runners_left_out(predicate):
         return []
 
 
+def without_comments(line):
+    return "".join(piece for piece in CODE_PIECE.findall(line) if not piece.startswith(("//", "/*"))).rstrip()
+
+
+def under_path_attribute(lines, index):
+    while index > 0 and lines[index - 1].strip().startswith("#["):
+        index -= 1
+        if PATH_ATTRIBUTE.search(lines[index]):
+            return True
+    return False
+
+
 def balanced_end(lines, start):
     depth = 0
     for index in range(start, len(lines)):
@@ -1292,7 +1304,7 @@ def indent_of(line):
 
 
 def compiled_lines(text):
-    lines = [COMMENT.sub("", line).rstrip() for line in text.split("\n")]
+    lines = [without_comments(line) for line in text.split("\n")]
     compiled = {runner: [True] * len(lines) for runner in RUNNER_CFG}
     for index, line in enumerate(lines):
         found = CFG_ATTRIBUTE.match(line)
@@ -1328,7 +1340,8 @@ def declarations(top, revision, path, parent):
     name = os.path.basename(os.path.dirname(path)) if path.endswith("/mod.rs") else os.path.basename(path)[:-3]
     for parent_path in (f"{parent}.rs", f"{parent}/mod.rs", f"{parent}/lib.rs", f"{parent}/main.rs"):
         text = cached_blob(top, f"{revision}:{parent_path}")
-        lines = [] if text is None else [index for index, line in enumerate(text.split("\n")) if (MOD_LINE.match(line) or [None, None])[1] == name]
+        rows = [] if text is None else text.split("\n")
+        lines = [index for index, line in enumerate(rows) if (MOD_LINE.match(line) or [None, None])[1] == name and not under_path_attribute(rows, index)]
         if lines:
             yield parent_path, text, lines
             return
