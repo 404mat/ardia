@@ -4960,7 +4960,7 @@ titles and phrases that post links instead.
   still wins the mini player, as any newer session does. On cnn.com, foxnews.com, dailymail.co.uk and
   timesofindia.com (35 to 101 frames each, measured 2026-12-03) every media element sat in the main frame. A media
   frame that lost a message is asked to report again (`report`) once its budget frees, so those asks follow each frame's
-  own 20 a second (at most 160 per page). Up to 16 frames whose first report was refused are asked again by the token
+  own 20 a second. Up to 16 embedded frames whose first report was refused are asked again by the token
   the peek read, at most 2 asks a second per
   page. Only the `pages.media` event is coalesced (`PageMediaEvents`): at most ten a second
   per page, the latest payload, with a trailing send so the last state always arrives. When a page's WebView is torn
