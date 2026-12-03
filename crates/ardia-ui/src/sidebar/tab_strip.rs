@@ -2046,7 +2046,10 @@ fn pinned_dock(c: &Chrome, ids: &[TabId]) -> AnyElement {
             }
         })
         .when(
-            crate::sidebar::dock_drag::moving(c.window.id.as_str(), std::time::Instant::now()),
+            crate::sidebar::dock_drag::moving(
+                c.window.id.as_str(),
+                crate::sidebar::motion_clock::now(),
+            ),
             |this| this.child(crate::sidebar::tab_row::frame_pump()),
         )
         .children(ids.iter().enumerate().filter_map(|(index, id)| {
@@ -2055,7 +2058,7 @@ fn pinned_dock(c: &Chrome, ids: &[TabId]) -> AnyElement {
                 c.window.id.as_str(),
                 index,
                 id,
-                std::time::Instant::now(),
+                crate::sidebar::motion_clock::now(),
             );
             let cells = all_cells.clone();
             if let Some(ardia_state::model::TabPin::Tile {
@@ -2166,7 +2169,7 @@ fn dock_moved<T: 'static>(
     let window = c.window.id.as_str().to_owned();
     move |event, w, _| {
         let (x, y) = crate::scale::logical_point(event.event.position);
-        if crate::sidebar::dock_drag::moved(&window, x, y, std::time::Instant::now()) {
+        if crate::sidebar::dock_drag::moved(&window, x, y, crate::sidebar::motion_clock::now()) {
             w.refresh();
         }
     }
@@ -2182,7 +2185,7 @@ pub fn dock_commit(
         return false;
     }
     let Some((moving, before)) =
-        crate::sidebar::dock_drag::release(window, std::time::Instant::now())
+        crate::sidebar::dock_drag::release(window, crate::sidebar::motion_clock::now())
     else {
         return false;
     };
@@ -3765,7 +3768,7 @@ fn with_peek<R>(window: &WindowId, f: impl FnOnce(&mut PeekState) -> R) -> R {
 }
 
 pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
-    let now = std::time::Instant::now();
+    let now = crate::sidebar::motion_clock::now();
     let (slide, running) = with_peek(&c.window.id, |p| {
         p.tick(now);
         (p.value(now), p.running(now))
@@ -3791,7 +3794,7 @@ pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
                     if *hovered {
                         let opened = with_peek(&enter_window, |p| {
                             let was_out = p.out;
-                            p.show(std::time::Instant::now());
+                            p.show(crate::sidebar::motion_clock::now());
                             !was_out
                         });
                         if opened {
@@ -3825,7 +3828,7 @@ pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
                     .on_hover(move |hovered, w, _| {
                         let y = crate::scale::points(w.mouse_position().y);
                         with_peek(&leave_window, |p| {
-                            let now = std::time::Instant::now();
+                            let now = crate::sidebar::motion_clock::now();
                             if *hovered {
                                 p.show(now)
                             } else if y >= PEEK_HOVER_HEIGHT {

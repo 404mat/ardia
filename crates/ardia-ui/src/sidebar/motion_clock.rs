@@ -117,6 +117,12 @@ mod tests {
             "sidebar/selected_pill.rs",
             "primitives/hover_fill.rs",
             "sidebar/scroll_hold.rs",
+            "sidebar/dock_drag.rs",
+            "sidebar/strip_motion.rs",
+            "window/backdrop.rs",
+            "window/swipe_overlay.rs",
+            "window/page_overlays.rs",
+            "popovers/downloads.rs",
         ] {
             let text = std::fs::read_to_string(src.join(file)).expect("the motion source");
             let product = production_code(&text);
