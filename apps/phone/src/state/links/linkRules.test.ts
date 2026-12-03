@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ALL_COVERS, coversToClose, heldAfterOnboarding, keptLinks, linkAction, opensLaunchTray, replayed, restoredLinks, type LinkState } from "./linkRules.ts";
+import { ALL_COVERS, coversToClose, heldAfterOnboarding, keptLinks, linkAction, opensLaunchTray, replayed, restoredLinks, type IncomingLink, type LinkState } from "./linkRules.ts";
 
 const kinds: Record<string, "open" | "private" | "archived"> = { t1: "open", p1: "private", a1: "archived" };
 const browsing: LinkState = { onboarding: false, syncEnabled: true, canSearchByVoice: false, sharesAsShare: false, tabKind: (id) => kinds[id] ?? null };
@@ -25,6 +25,21 @@ test("a link held through onboarding or kept across a failed start is no longer 
   assert.deepEqual(linkAction(held, browsing), { kind: "openUrl", url: "https://x.com/jack/status/20", origin: "link", fromAnotherApp: false });
   assert.deepEqual(JSON.parse(keptLinks([held])), [{ kind: "open", url: "https://x.com/jack/status/20", source: "web", replayed: true }]);
   assert.deepEqual(restoredLinks(keptLinks([held])), [{ kind: "open", url: "https://x.com/jack/status/20", source: "web" }]);
+});
+
+test("every kind of link survives being kept across a failed start", () => {
+  const everyKind: { [Kind in IncomingLink["kind"]]: Extract<IncomingLink, { kind: Kind }> } = {
+    open: { kind: "open", url: "https://example.com/", source: "web" },
+    search: { kind: "search", query: "otters" },
+    voiceSearch: { kind: "voiceSearch" },
+    incognito: { kind: "incognito" },
+    tab: { kind: "tab", id: "t1" },
+    macTabs: { kind: "macTabs" },
+    inbox: { kind: "inbox" },
+    downloadFile: { kind: "downloadFile", id: "d1" },
+  };
+  const links = Object.values(everyKind);
+  assert.deepEqual(restoredLinks(keptLinks(links)), links);
 });
 
 test("search, voice search and incognito open the tray, with the query filled when given", () => {

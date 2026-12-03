@@ -110,7 +110,8 @@ function keptLink(value: unknown): IncomingLink | null {
     case "search":
       return link.query === null || isText(link.query) ? ({ kind: "search", query: link.query, ...source } as IncomingLink) : null;
     case "tab":
-      return isText(link.id) ? ({ kind: "tab", id: link.id, ...source } as IncomingLink) : null;
+    case "downloadFile":
+      return isText(link.id) ? ({ kind: link.kind, id: link.id, ...source } as IncomingLink) : null;
     case "voiceSearch":
     case "incognito":
     case "macTabs":

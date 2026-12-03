@@ -20,6 +20,7 @@ public final class DownloadNotifications: NSObject {
   private static let minimumGap: TimeInterval = 1
   private static let heartbeat: TimeInterval = 10
   private static let staleAfter: TimeInterval = 30
+  private static let previewDeadline: Duration = .seconds(4)
 
   private struct Running {
     let attributes: DownloadActivityAttributes
@@ -168,11 +169,13 @@ public final class DownloadNotifications: NSObject {
     endHoldingBackground(ending.values.compactMap(\.activity))
   }
 
-  static func openNotified(_ downloadID: String) -> Bool {
+  static func openNotified(_ downloadID: String) async -> Bool {
     guard !downloadID.isEmpty else { return false }
     let urls = (try? FileManager.default.contentsOfDirectory(at: DownloadedFiles.directory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
     guard let file = urls.first(where: { file in tagOf(file).map { $0 == tagValue(downloadID, inode: inode(file)) } ?? false }) else { return false }
-    return DownloadedFiles.preview(file.absoluteString) { PendingCounts.add(opened) }
+    guard await DownloadedFiles.previewShown(file.absoluteString, within: previewDeadline) else { return false }
+    PendingCounts.add(opened)
+    return true
   }
 
   private func returned() {
