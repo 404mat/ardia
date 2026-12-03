@@ -66,11 +66,22 @@ test("a command that exits on its own keeps its status and its helpers are stopp
 });
 
 test("helpers left as zombies that nobody reaps don't hold the command's exit", { skip: process.platform !== "linux" && "subreapers are Linux-only" }, () => {
-  const subreaper = "import ctypes, subprocess, sys\nctypes.CDLL(None).prctl(36, 1)\nsys.exit(subprocess.run(sys.argv[1:]).returncode)\n";
-  const started = Date.now();
-  const run = spawnSync("python3", ["-c", subreaper, deadline, "--timeout", "60", "--", "bash", "-c", "sleep 30 & exit 0"]);
-  assert.equal(run.status, 0);
-  assert.ok(Date.now() - started < 2500, `took ${Date.now() - started} ms`);
+  const subreaper = `import ctypes, os, subprocess, sys, time
+assert ctypes.CDLL(None, use_errno=True).prctl(36, 1) == 0, "prctl(PR_SET_CHILD_SUBREAPER) failed"
+started = time.monotonic()
+status = subprocess.run(sys.argv[1:]).returncode
+print(status, round((time.monotonic() - started) * 1000))
+while True:
+    try:
+        os.wait()
+    except ChildProcessError:
+        break
+`;
+  const run = spawnSync("python3", ["-c", subreaper, deadline, "--timeout", "60", "--", "bash", "-c", "sleep 30 & exit 0"], { encoding: "utf8", timeout: 40000 });
+  assert.equal(run.status, 0, run.stderr);
+  const [status, took] = run.stdout.trim().split(" ").map(Number);
+  assert.equal(status, 0);
+  assert.ok(took < 2500, `took ${took} ms`);
 });
 
 test("a passing command exits 0 at once instead of waiting for its deadline", () => {
