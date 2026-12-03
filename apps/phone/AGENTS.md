@@ -37,6 +37,7 @@ On Android, missing on iPhone:
 | Feature | iPhone today |
 |---|---|
 | Download notifications with Cancel and Retry | progress inside the app only |
+| The page's own player kept by the mini player while embedded frames crowd its 8-frame and 16-token bounds (#6377) | the entry updated longest ago is dropped, main frame or not |
 
 Waiting on the owner (the other phone may have no way to match):
 - Handoff of the current page between iPhone and Mac.
