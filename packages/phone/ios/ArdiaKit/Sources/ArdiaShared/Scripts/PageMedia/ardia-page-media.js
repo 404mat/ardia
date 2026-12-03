@@ -94,8 +94,10 @@
   const askedPause = new WeakMap();
   let sessionPauseAt = -Infinity;
   let unaskedPause = null;
-  const unaskedPauses = new Map(), pausedHere = new WeakSet(), RETURN_GUARD_MS = 2000;
+  let unaskedPauses = [], inputAt = -Infinity;
+  const pausedHere = new WeakSet(), RETURN_GUARD_MS = 2000, UNASKED_KEPT = 4;
   const claimsHiddenPauses = transport.claimsHiddenPauses === true;
+  if (claimsHiddenPauses) ["pointerdown", "keydown"].forEach((name) => window.addEventListener(name, () => { inputAt = Date.now(); }, true));
   let autoFloat = null;
   let nativeLead = -Infinity;
   const PROOF_MARGIN_MS = 5;
@@ -331,13 +333,12 @@
       if (isPlaying(element)) playingNow.add(element);
       else playingNow.delete(element);
       trimRecent();
-      const tapped = typeof navigator === "object" && !!navigator.userActivation && navigator.userActivation.isActive === true;
-      if (claimsHiddenPauses && kind === "play" && departed && departed.elements.has(element) && !tapped && Date.now() < departed.until) { askedPause.set(element, Date.now()); try { originalPause.call(element); } catch (_) {} } else if (kind === "play" && departed) departed.elements.delete(element);
-      if (kind === "play") { unaskedPauses.delete(element); pausedHere.delete(element); }
+      if (departed && Date.now() >= departed.until + RETURN_GUARD_MS) departed = null;
+      if (claimsHiddenPauses && kind === "play" && departed && departed.elements.has(element) && inputAt < departed.until - RETURN_GUARD_MS && Date.now() < departed.until) { askedPause.set(element, Date.now()); try { originalPause.call(element); } catch (_) {} } else if (kind === "play" && departed) departed.elements.delete(element);
+      if (kind === "play") pausedHere.delete(element);
       if (kind === "pause" && Date.now() - Math.max(askedPause.get(element) ?? -Infinity, sessionPauseAt) > ASKED_PAUSE_MS) {
         unaskedPause = { element, at: Date.now() };
-        unaskedPauses.forEach((at, one) => { if (Date.now() - at > CAUGHT_PAUSE_MS) unaskedPauses.delete(one); });
-        unaskedPauses.set(element, Date.now());
+        if (claimsHiddenPauses) unaskedPauses = [...unaskedPauses.filter((one) => one.element !== element && Date.now() - one.at <= CAUGHT_PAUSE_MS), { element, at: Date.now() }].slice(-UNASKED_KEPT);
       }
       if (kind === "webkitpresentationmodechanged" || kind === "enterpictureinpicture" || kind === "leavepictureinpicture" || kind === "webkitbeginfullscreen" || kind === "webkitendfullscreen") notePresentation(element);
       if ((kind === "webkitpresentationmodechanged" || kind === "enterpictureinpicture") && autoFloat && autoFloat.element === element && autoFloat.returnedUntil > -Infinity && inPictureInPicture(element)) {
@@ -468,6 +469,7 @@
         const back = Number(clock);
         const record = departed && undo > 0 && departed.generation === undo ? departed : null;
         departed = claimsHiddenPauses && departed ? Object.assign(departed, { until: Date.now() + RETURN_GUARD_MS }) : null;
+        if (departed) { const ending = departed; setTimeout(() => { if (departed === ending) departed = null; }, RETURN_GUARD_MS); }
         leaving = null;
         if (held && !reallyHidden()) unhold();
         if (autoFloat && undo > 0 && autoFloat.generation === undo) {
@@ -505,12 +507,14 @@
         const ranAt = nativeNow();
         const flags = Number(seconds) || 0;
         const spared = flags & 1 ? element : null;
-        const everyOne = new Set([...playingNow, ...(claimsHiddenPauses ? unaskedPauses.keys() : [])]);
+        const recentlyUnasked = new Set(unaskedPauses.filter((one) => Date.now() - one.at <= CAUGHT_PAUSE_MS).map((one) => one.element));
+        unaskedPauses = [];
+        const everyOne = new Set([...playingNow, ...recentlyUnasked]);
         try { document.querySelectorAll("audio, video").forEach((one) => everyOne.add(one)); } catch (_) {}
         let paused = 0;
         everyOne.forEach((one) => {
           const browserPaused = !isPlaying(one) && !isEnded(one) && !pausedHere.has(one) && Date.now() - (askedPause.get(one) ?? -Infinity) > ASKED_PAUSE_MS;
-          if (claimsHiddenPauses && browserPaused && (playingNow.has(one) || Date.now() - (unaskedPauses.get(one) ?? -Infinity) <= CAUGHT_PAUSE_MS)) { departed.elements.set(one, -Infinity); pausedHere.add(one); paused += 1; }
+          if (claimsHiddenPauses && browserPaused && (playingNow.has(one) || recentlyUnasked.has(one))) { departed.elements.set(one, -Infinity); pausedHere.add(one); paused += 1; }
           if (!isPlaying(one)) { playingNow.delete(one); return; }
           if (one === spared || inPictureInPicture(one) || (flags & 2 && one.webkitDisplayingFullscreen === true)) return;
           try { originalPause.call(one); paused += 1; departed.elements.set(one, ranAt); pausedHere.add(one); } catch (_) {}

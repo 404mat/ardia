@@ -73,13 +73,11 @@ sealed interface PageMediaMessage {
 
         private fun isTokenChar(char: Char): Boolean = char in '0'..'9' || char in 'a'..'z'
 
-        fun parse(data: String?): PageMediaMessage? = parseWithEpoch(data)?.first
-
-        fun parseWithEpoch(data: String?): Pair<PageMediaMessage, Int>? {
+        fun parse(data: String?): PageMediaMessage? {
             if (data == null || !data.startsWith(PageMediaScript.PREFIX) || data.length > LONGEST_MESSAGE + PageMediaScript.PREFIX.length) return null
             val fields = runCatching { JSONObject(data.substring(PageMediaScript.PREFIX.length)) }.getOrNull() ?: return null
             val token = token(fields.opt("token")) ?: return null
-            val message: PageMediaMessage = when (fields.opt("type")) {
+            return when (fields.opt("type")) {
                 "hello" -> Hello(token, setting(fields.opt("keepsPlaying")))
                 "gone" -> Gone(token)
                 "media" -> report(token, fields)?.let { Report(it, setting(fields.opt("keepsPlaying"))) }
@@ -87,8 +85,7 @@ sealed interface PageMediaMessage {
                 "undone" -> undone(token, fields)
                 "answer" -> answer(token, fields)
                 else -> null
-            } ?: return null
-            return message to exactCount(fields.opt("epoch"))
+            }
         }
 
         private fun undone(token: String, fields: JSONObject): Undone? {

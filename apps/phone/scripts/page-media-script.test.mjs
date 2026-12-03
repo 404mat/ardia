@@ -20,13 +20,9 @@ const androidPrefix = androidScript.match(/const val PREFIX = "([^"]+)"/)[1];
 const soundSource = androidSource("PageSound");
 const soundPauseMessage = soundSource.match(/const val PREFIX = "([^"]+)"/)[1] + soundSource.match(/const val PAUSE = "([^"]+)"/)[1];
 const kotlinNumber = (source, name) => Number(source.match(new RegExp(`const val ${name} = ([0-9_]+)L?`))[1].replaceAll("_", ""));
-const syncCommand = androidSource("PageMediaFrames").match(/const val SYNC_COMMAND = "([^"]+)"/)[1];
-const heldMs = kotlinNumber(androidScript, "HELD_MS");
-const heldMost = kotlinNumber(androidScript, "HELD_MOST");
 assert.match(androidScript, /PAUSED_HOLD_MS = SoundHold\.GRACE_MILLIS/);
 const androidPausedHoldMs = String(kotlinNumber(androidSource("SoundHold"), "GRACE_MILLIS"));
-const androidTransport = androidScript.split('val transport: String = """\n')[1].split('\n""".trim()')[0].replaceAll("$PREFIX", androidPrefix).replaceAll("${PageSound.PAUSE_MESSAGE}", soundPauseMessage)
-  .replaceAll("${PageMediaFrames.SYNC_COMMAND}", syncCommand).replaceAll("$HELD_MS", String(heldMs)).replaceAll("$HELD_MOST", String(heldMost));
+const androidTransport = androidScript.split('val transport: String = """\n')[1].split('\n""".trim()')[0].replaceAll("$PREFIX", androidPrefix).replaceAll("${PageSound.PAUSE_MESSAGE}", soundPauseMessage);
 assert.doesNotMatch(androidTransport, /\$/);
 const androidBody = core.replace("__ARDIA_MEDIA_TRANSPORT__", androidTransport).replaceAll("__ARDIA_MEDIA_PAUSED_HOLD_MS__", androidPausedHoldMs).replaceAll("__ARDIA_MEDIA_KEEPS_PLAYING__", "false");
 const firstReportHead = androidPrefix + JSON.parse(`"${androidSource("PageMediaMessage").match(/FIRST_REPORT_HEAD = PageMediaScript\.PREFIX \+ "((?:[^"\\]|\\.)*)"/)[1]}"`);
@@ -34,9 +30,7 @@ const firstReportHead = androidPrefix + JSON.parse(`"${androidSource("PageMediaM
 v8.setFlagsFromString("--expose-gc");
 const collect = vm.runInNewContext("gc");
 
-function page({ keepsPlaying = true, android = false, answersHello = true } = {}) {
-  let epochs = 0;
-  const userActivation = { isActive: false };
+function page({ keepsPlaying = true, android = false } = {}) {
   let hidden = true;
   const timers = [];
   let clock = 0;
@@ -163,14 +157,11 @@ function page({ keepsPlaying = true, android = false, answersHello = true } = {}
   const bridgeListeners = [];
   const ardiaPage = { postMessage: (text) => {
     posted.push(text);
-    if (!text.startsWith(androidPrefix)) return;
-    const body = JSON.parse(text.slice(androidPrefix.length));
-    sent.push(body);
-    if (answersHello && body.type === "hello") deliver({ token: body.token, name: syncCommand, stamp: (epochs += 1) });
+    if (text.startsWith(androidPrefix)) sent.push(JSON.parse(text.slice(androidPrefix.length)));
   }, addEventListener: (name, listener) => { if (name === "message") bridgeListeners.push(listener); } };
   const deliver = (order) => bridgeListeners.forEach((listener) => listener({ data: androidPrefix + JSON.stringify(order) }));
   const deliverRaw = (data) => bridgeListeners.forEach((listener) => listener({ data }));
-  const context = vm.createContext({ ...(android ? { ardiaPage } : {}), window, document, Document, HTMLMediaElement: Media, HTMLVideoElement: Video, MediaSession, navigator: { mediaSession, userActivation }, performance: { now: () => clock }, console, Event, URL, queueMicrotask, Math, JSON, Map, Set, WeakMap, WeakSet, Object, Array, Number, String, isFinite, setTimeout: (run, delay = 0) => { timerIds += 1; timers.push({ id: timerIds, run, at: clock + delay }); return timerIds; }, clearTimeout: (id) => { const at = timers.findIndex((one) => one.id === id); if (at >= 0) timers.splice(at, 1); }, Date: class extends Date {
+  const context = vm.createContext({ ...(android ? { ardiaPage } : {}), window, document, Document, HTMLMediaElement: Media, HTMLVideoElement: Video, MediaSession, navigator: { mediaSession }, performance: { now: () => clock }, console, Event, URL, queueMicrotask, Math, JSON, Map, Set, WeakMap, WeakSet, Object, Array, Number, String, isFinite, setTimeout: (run, delay = 0) => { timerIds += 1; timers.push({ id: timerIds, run, at: clock + delay }); return timerIds; }, clearTimeout: (id) => { const at = timers.findIndex((one) => one.id === id); if (at >= 0) timers.splice(at, 1); }, Date: class extends Date {
     static now() {
       return clock;
     }
@@ -208,8 +199,7 @@ function page({ keepsPlaying = true, android = false, answersHello = true } = {}
   const leave = () => {
     window.dispatchEvent(new Event("pagehide"));
   };
-  const restore = () => window.dispatchEvent(new Event("pageshow", { persisted: true }));
-  return { Media, Video, Event, flush, sent, posted, deliver, deliverRaw, command, now: () => clock, wait, mediaSession, show, hide, leave, restore, userActivation };
+  return { Media, Video, Event, flush, sent, posted, deliver, deliverRaw, command, now: () => clock, wait, mediaSession, show, hide, leave, tap: () => window.dispatchEvent(new Event("pointerdown")) };
 }
 
 async function retained(refs) {
@@ -334,9 +324,8 @@ test("on Android a second departure claims nothing the first one paused, nor any
   late.act("depart", 0, 7);
   late.act("returned", 0, 7);
   late.wait(5_000);
-  late.userActivation.isActive = true;
+  late.tap();
   browserResumes(late, late.music);
-  late.userActivation.isActive = false;
   late.music.pause();
   assert.equal(late.act("depart", 0, 8), 0);
 });
@@ -356,10 +345,9 @@ test("on Android with Keep playing off, the person's own play after the return p
   browserPauses(one, one.music);
   one.act("depart", 0, 7);
   one.act("returned", 0, 7);
-  one.userActivation.isActive = true;
+  one.tap();
   browserResumes(one, one.music);
   assert.equal(one.music.paused, false);
-  one.userActivation.isActive = false;
   one.stream.play();
   assert.equal(one.stream.paused, false);
   const again = androidDeparting();
@@ -920,7 +908,7 @@ test("on Android a depart order is answered with what it paused, and its generat
   deliver({ token, name: "depart", seconds: 0, stamp: 5, clock: 10_000, answer: 7 });
   flush();
   const answer = sent.find((message) => message.type === "answer");
-  assert.deepEqual(answer, { type: "answer", token, answer: 7, value: 1, epoch: 1 });
+  assert.deepEqual(answer, { type: "answer", token, answer: 7, value: 1 });
   assert.equal(one.paused, true);
   wait(50);
   deliver({ token, name: "returned", stamp: 5, clock: 9_000 });
@@ -931,10 +919,10 @@ test("on Android a depart order is answered with what it paused, and its generat
   assert.ok(sent.some((message) => message.type === "undone" && message.generation === 5 && message.resumed === 1), JSON.stringify(sent.slice(-4)));
   deliver({ token, name: "report", answer: 8 });
   flush();
-  assert.deepEqual(sent.filter((message) => message.type === "answer").at(-1), { type: "answer", token, answer: 8, value: 1, epoch: 1 });
+  assert.deepEqual(sent.filter((message) => message.type === "answer").at(-1), { type: "answer", token, answer: 8, value: 1 });
   deliver({ token: "someoneelse", name: "depart", seconds: 0, stamp: 6, clock: 20_000, answer: 9 });
   flush();
-  assert.deepEqual(sent.filter((message) => message.type === "answer").at(-1), { type: "answer", token: "someoneelse", answer: 9, value: 0, epoch: 1 });
+  assert.deepEqual(sent.filter((message) => message.type === "answer").at(-1), { type: "answer", token: "someoneelse", answer: 9, value: 0 });
   assert.equal(one.paused, false);
 });
 
@@ -1027,60 +1015,50 @@ test("a pause that names another playback does nothing", () => {
   assert.equal(one.video.paused, true);
 });
 
-const unanswered = () => {
-  const one = page({ android: true, answersHello: false });
-  const token = one.sent.find((body) => body.type === "hello").token;
-  const ask = (answer) => one.deliver({ token, name: "report", answer });
-  const answers = () => one.sent.filter((body) => body.type === "answer");
-  return { ...one, token, ask, answers, issue: (stamp) => one.deliver({ token, name: syncCommand, stamp }) };
+test("on Android a tap before leaving doesn't count as the person playing after the return, a tap after it does", () => {
+  const one = androidDeparting();
+  one.tap();
+  one.wait(1_000);
+  one.music.stopped = true;
+  one.act("depart", 0, 7);
+  one.act("returned", 0, 7);
+  browserResumes(one, one.music);
+  assert.equal(one.music.paused, true);
+  one.tap();
+  browserResumes(one, one.music);
+  assert.equal(one.music.paused, false);
+});
+
+const engineHidesDetached = (one, count) => {
+  const detached = Array.from({ length: count }, () => new one.Media());
+  for (const element of detached) { element.isConnected = false; element.play(); one.flush(); }
+  for (const element of detached) browserPauses(one, element);
+  for (let filler = 0; filler < 12; filler += 1) { const other = new one.Media(); other.play(); one.flush(); other.pause(); one.flush(); }
+  return detached.map((element) => new WeakRef(element));
 };
 
-test("on Android nothing but the hello leaves before native issues the epoch, and everything after carries it", () => {
-  const one = unanswered();
-  assert.equal(one.sent.at(-1).epoch, undefined);
-  one.ask(1);
-  one.ask(2);
-  assert.deepEqual(one.answers(), []);
-  for (const stamp of [0, -3, 1.5, "4", null]) one.issue(stamp);
-  one.ask(3);
-  assert.deepEqual(one.answers(), []);
-  one.issue(7);
-  assert.deepEqual(one.answers().map((body) => [body.answer, body.epoch]), [[1, 7], [2, 7], [3, 7]]);
-  one.ask(4);
-  assert.deepEqual(one.answers().at(-1), { type: "answer", token: one.token, answer: 4, value: 1, epoch: 7 });
+test("on Android at most 4 unasked pauses are remembered, and the departure lets go of what it claimed once its guard is over", async () => {
+  const waiting = androidDeparting();
+  assert.ok((await retained(engineHidesDetached(waiting, 20))) <= 4);
+  const one = androidDeparting();
+  const refs = engineHidesDetached(one, 4);
+  assert.equal(one.act("depart", 0, 7), 6);
+  one.act("returned", 0, 7);
+  one.flush(3_000);
+  assert.equal(await retained(refs), 0);
 });
 
-test("on Android at most the held handful waits for the epoch, and what waited past the deadline is dropped", () => {
-  const one = unanswered();
-  for (let answer = 1; answer <= heldMost + 4; answer += 1) one.ask(answer);
-  one.issue(2);
-  assert.deepEqual(one.answers().map((body) => body.answer), Array.from({ length: heldMost }, (_, index) => index + 1));
-  const late = unanswered();
-  late.ask(1);
-  late.wait(heldMs + 1);
-  late.issue(3);
-  assert.deepEqual(late.answers(), []);
-  late.ask(2);
-  assert.deepEqual(late.answers().map((body) => [body.answer, body.epoch]), [[2, 3]]);
-  const fresh = unanswered();
-  fresh.ask(1);
-  fresh.wait(heldMs + 1);
-  fresh.ask(2);
-  fresh.wait(heldMs - 1);
-  fresh.issue(4);
-  assert.deepEqual(fresh.answers().map((body) => body.answer), [2]);
+test("on iPhone unasked pauses are not collected: only main's single last-unasked slot holds one", async () => {
+  const one = departing();
+  assert.ok((await retained(engineHidesDetached(one, 4))) <= 1);
 });
 
-test("on Android a page restored from the back/forward cache says hello again and waits for its new epoch", () => {
-  const one = unanswered();
-  one.issue(7);
-  one.ask(1);
-  one.restore();
-  const hellos = one.sent.filter((body) => body.type === "hello");
-  assert.equal(hellos.length, 2);
-  assert.equal(hellos.at(-1).epoch, undefined);
-  one.ask(2);
-  assert.deepEqual(one.answers().map((body) => [body.answer, body.epoch]), [[1, 7]]);
-  one.issue(8);
-  assert.deepEqual(one.answers().map((body) => [body.answer, body.epoch]), [[1, 7], [2, 8]]);
+test("on Android the page's own play() after the return plays what the departure claimed", () => {
+  const one = androidDeparting();
+  one.music.stopped = true;
+  one.act("depart", 0, 7);
+  one.wait(1_000);
+  one.act("returned", 0, 7);
+  one.music.play();
+  assert.equal(one.music.paused, false);
 });

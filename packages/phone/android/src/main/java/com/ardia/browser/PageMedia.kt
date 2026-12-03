@@ -34,7 +34,7 @@ internal class PageMedia(
 
     val generation: Int get() = publisher.currentGeneration
 
-    fun heard(data: String?, reply: JavaScriptReplyProxy, from: Int, isMainFrame: Boolean): Boolean = publisher.heard(data, reply, from, isMainFrame)
+    fun heard(data: String?, reply: JavaScriptReplyProxy, from: Int): Boolean = publisher.heard(data, reply, from)
 
     fun transferring() = publisher.transferring()
 

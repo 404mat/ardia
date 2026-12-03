@@ -557,7 +557,7 @@ internal class WebViewPage(
                 val data = if (message.type == WebMessageCompat.TYPE_STRING) message.data else null
                 when {
                     blobs.heard(data, origin.toString(), isMainFrame, reply) { reply.postMessage(it) } -> Unit
-                    media.heard(data, reply, mediaGeneration, isMainFrame) -> Unit
+                    media.heard(data, reply, mediaGeneration) -> Unit
                     sound.heard(data, reply) -> Unit
                     data == PageScripts.NIGHT_SHADE_MESSAGE -> {
                         val host = BrowserUrl.host(origin.toString())

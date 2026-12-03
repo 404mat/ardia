@@ -4796,8 +4796,10 @@ titles and phrases that post links instead.
   ran: Android's Chromium pauses a hidden video with sound itself and resumes that pause when the page is shown again,
   and on a real phone (POCO F4, WebView 157) that pause lands before `depart`, which then found nothing playing. Until
   2 s after `returned`, a play of a claimed element that came from neither the page's `play()`, Ardia's play command
-  nor a tap (`navigator.userActivation`) is paused again, so what was playing when Ardia left stays paused whichever
-  of the engine or the script paused it first. Spared: a video already floating, a full-screen one AVKit floats, and the
+  nor a pointer or key event in that document after `returned` (leftover user activation from before leaving doesn't
+  count) is paused again, so what was playing when Ardia left stays paused whichever of the engine or the script
+  paused it first. The bookkeeping is Android's only: at most the 4 latest unasked pauses of the last 2 s, emptied by
+  each departure, and the departure's record let go when its guard ends. Spared: a video already floating, a full-screen one AVKit floats, and the
   Automatic Picture in Picture pick, but only once its request answered yes; refused or thrown, it is paused with the
   rest. A full-screen video is spared only for the same grace: at 1.5 s, while still away, a follow-up with no
   exemptions pauses anything that didn't really float, since the script spares only what is in Picture in Picture by
@@ -5040,16 +5042,15 @@ titles and phrases that post links instead.
         playing record; nothing from them starts playback. Play from the system media controls after a pause is
         #6269. Every record carries its frame's token and the script's playback id, and skip, the track buttons and
         the record's own Pause name both, so they reach that frame's playback or do nothing (two frames may number
-        their playbacks the same). A bare item offers Pause and Stop only. A message from a document the tab has
-        navigated away from is refused whatever its type: native issues each document an epoch, answering its hello
-        through that hello's own reply proxy, the transport stamps it on every message after the hello (holding at
-        most 8 for 2 s until it has one), and the intake accepts only the current one. The epoch moves on each page
-        start and on a main-frame hello no page start matches within 2 s, so a page restored from the back/forward
-        cache, which says hello again on `pageshow`, gets a new one, and a hello that beats its `onPageStarted` keeps
-        its own. A new document clears the page's sound report and drops whatever the controls show for that page:
-        a page that unloads while playing ends its record a moment before its sound goes quiet, and in that gap the
-        controls fall back to a bare item with the tab's old title, which the grace would otherwise keep for 30 s. The page's sound report (`sound:1`) has no epoch: a stale one from the old document lasts at most
-        90 s and counts only while the device lists an active player.
+        their playbacks the same). A bare item offers Pause and Stop only. A page start retires every frame token the page knew
+        (the newest 64), so a late message carrying one is refused. That is best effort, not a document identity: a
+        previous document's late message still gets through with a token native never saw, with one its frame dropped
+        (gone, replaced or evicted) before the navigation, or once 64 newer tokens pushed its out, and its record then
+        shows for that tab until it lapses. A page restored from the back/forward cache keeps its retired token and isn't
+        heard; WebView 124 and 157 reloaded such pages instead. A page start also clears the page's sound report and
+        drops whatever the controls show for that page: a page that unloads while playing ends its record a moment
+        before its sound goes quiet, and in that gap the controls fall back to a bare item with the tab's old title,
+        which the grace would otherwise keep for 30 s.
       - **The service itself.** A media3 `MediaSessionService` (`PageMediaSessionService`, `androidx.media3:media3-session`
         1.9.1) with a `SimpleBasePlayer` (`PageMediaPlayer`) is the only foreground service (#5889's
         `PageSoundService` is gone). It runs only with Keep playing on, starts only while Ardia is in front and the

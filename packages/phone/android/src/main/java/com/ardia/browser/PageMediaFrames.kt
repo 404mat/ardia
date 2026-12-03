@@ -162,7 +162,7 @@ class PageMediaFrames<R : Any> {
     fun keepPlayingOrder(owner: R, token: String, keepsPlaying: Boolean, clock: Long): Order<R> =
         order(owner, token, KEEP_PLAYING_COMMAND, seconds = if (keepsPlaying) 1 else 0, clock = clock)
 
-    fun syncOrder(owner: R, token: String, clock: Long, epoch: Int): Order<R> = order(owner, token, SYNC_COMMAND, stamp = epoch, clock = clock)
+    fun syncOrder(owner: R, token: String, clock: Long): Order<R> = order(owner, token, SYNC_COMMAND, clock = clock)
 
     private fun build(frame: Frame<R>, command: String, seconds: Int?): Order<R> = order(frame.reply, frame.report.token, command, seconds)
 
