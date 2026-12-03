@@ -2940,6 +2940,7 @@ pub fn settle_after(window: &str, tab: &TabId, state: &DragState, cancel: bool) 
                     .or_else(|| Some(tab.clone())),
                 dropped_pass: crate::sidebar::list_motion::pass(window),
                 followed: false,
+                guessed: to.is_none(),
             })
         }
         _ => None,

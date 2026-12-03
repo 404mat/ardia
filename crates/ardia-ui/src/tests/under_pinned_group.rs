@@ -421,7 +421,7 @@ fn landing_vs_settled(
     under: Point<Pixels>,
     key: &str,
 ) {
-    lands_where_it_settles(browser, cx, from, under, key, DropSpot::PinnedEnd);
+    lands_where_it_settles(browser, cx, from, under, key, DropSpot::PinnedEnd, None);
 }
 
 fn lands_where_it_settles(
@@ -431,9 +431,10 @@ fn lands_where_it_settles(
     under: Point<Pixels>,
     key: &str,
     aimed: DropSpot,
+    via: Option<Point<Pixels>>,
 ) {
     let mut visual = press(browser, cx, from);
-    creep(&mut visual, from, under);
+    creep(&mut visual, from, via.unwrap_or(under));
     to(&mut visual, under);
     let under = under + point(px(0.), px(0.5));
     to(&mut visual, under);
@@ -529,5 +530,30 @@ fn a_row_let_go_under_a_list_groups_last_row_lands_its_ghost_where_it_joins(
         under,
         t[3].as_str(),
         DropSpot::AfterRow(t[2].clone()),
+        None,
+    );
+}
+
+#[gpui::test]
+fn the_only_member_let_go_under_its_group_while_a_list_gap_closes_lands_on_the_row(
+    cx: &mut TestAppContext,
+) {
+    let browser = Browser::open(cx);
+    let t: Vec<TabId> = (0..4)
+        .map(|i| browser.new_tab(cx, &format!("https://c{i}.test/")))
+        .collect();
+    browser.settle_rows(cx);
+    group_of(&browser, cx, &[&t[0]], true);
+    let from = row(&browser, cx, &t[0]).center();
+    let into_list = point(from.x, row(&browser, cx, &t[2]).top() + px(4.));
+    let under = point(from.x, px(list_edge(&browser) - 8.0));
+    lands_where_it_settles(
+        &browser,
+        cx,
+        from,
+        under,
+        t[0].as_str(),
+        DropSpot::PinnedEnd,
+        Some(into_list),
     );
 }
