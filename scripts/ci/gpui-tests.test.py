@@ -55,6 +55,7 @@ class CoverageTest(unittest.TestCase):
         self.assertEqual(gpui.owner("ardia-engine", "ardia_engine", macos), "macos")
         self.assertEqual(gpui.owner("ardia-engine", "ardia_engine", portable), "support")
         self.assertEqual(gpui.owner("ardia-engine", "pip_zoom", "pip_magnification_keeps_one_session_and_respects_the_video_bounds"), "macos")
+        self.assertEqual(gpui.owner("ardia-engine", "host_answers", "host_answers_reach_ardiacore_with_every_field_the_host_sent"), "macos")
 
     def test_macos_keyboard_cases_are_preserved(self):
         macos = "tests::menus::holding_option_in_the_profiles_menu_opens_a_profile_in_a_new_window"

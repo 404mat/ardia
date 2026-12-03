@@ -17,7 +17,7 @@ PORTABLE = {
     "ui": ("ardia-ui",),
 }
 VISUAL = {("ardia-ui", "scale"), ("ardia-ui", "shots"), ("gpui_platform", "attached_macos")}
-MACOS_TARGETS = {("ardia-engine", "auto_pip_hold"), ("ardia-engine", "pip_zoom")}
+MACOS_TARGETS = {("ardia-engine", "auto_pip_hold"), ("ardia-engine", "host_answers"), ("ardia-engine", "pip_zoom")}
 MACOS_CASES = {
     ("ardia-state", "ardia_state"): {
         "downloads::tests::move_to_trash_only_moves_the_row_and_file_the_user_chose",
