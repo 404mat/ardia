@@ -492,6 +492,12 @@ class SyncEndToEndTest {
                 fresh.put("app", "prof:$PROFILE", """{"n":"Personal","c":"blue","i":null,"d":true}""")
                 fresh.sync(listOf("app"))
                 assertEquals(ConnectResult.Connected, j.service.changeFolder(SyncFolderPick.Folder(second)))
+                val snapshot = SyncFiles(j.sandbox.state).snapshotFile
+                assertTrue(snapshot.delete())
+                assertTrue(snapshot.mkdir())
+                j.service.syncNow()
+                assertTrue(j.service.phase is SyncPhase.Stalled)
+                assertTrue(snapshot.delete())
                 j.service.syncNow()
                 assertEquals(SyncPhase.Updated, j.service.phase)
                 assertEquals(0, j.service.snapshot.logins.orEmpty().sumOf { it.logins.size })
