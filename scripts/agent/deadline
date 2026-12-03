@@ -44,6 +44,7 @@ sentinel="$(mktemp "${TMPDIR:-/tmp}/deadline-run.XXXXXX")"
 record="$(mktemp "${TMPDIR:-/tmp}/deadline-seen.XXXXXX")"
 perl -e 'setpgrp(0, 0); exec { $ARGV[0] } @ARGV or do { print STDERR "deadline: can'"'"'t run $ARGV[0]: $!\n"; exit 127 }' "$@" 0<&0 223< "$sentinel" &
 leader=$!
+leader_reaped=0
 
 holders() {
   if command -v lsof > /dev/null; then
@@ -64,7 +65,7 @@ owned() {
   } | sort -u | grep -vx -e "$$" -e "$leader"
 }
 
-perl -MTime::HiRes=sleep,time -e 'my ($wait, $group, $flag, $sentinel, $record) = @ARGV; my $end = time + $wait; my %seen; sub tree { my %parent = map { split " " } `ps -A -o pid=,ppid=`; my %found = ($group => 1); for (my $grew = 1; $grew;) { $grew = 0; for my $p (keys %parent) { if (!$found{$p} && $found{$parent{$p}}) { $found{$p} = 1; $grew = 1 } } } delete $found{$group}; delete $found{$$}; keys %found } sub started { my $s = `ps -o lstart= -p $_[0] 2>/dev/null`; chomp $s; $s } sub remember { for my $p (@_) { next if $seen{$p}; my $s = started($p); next unless length $s; $seen{$p} = $s; open my $f, ">>", $record or next; print $f "$p\t$s\n"; close $f } } sub holders { my $l = `lsof -t -- "$sentinel" 2>/dev/null`; return $l unless ($? >> 8) == 127 && -d "/proc/self/fd"; join " ", map { (split m{/})[2] } split /\n/, `find /proc/[0-9]*/fd -lname "$sentinel" 2>/dev/null` } sub owned { my %all = map { $_ => 1 } tree(); $all{$_ + 0} = 1 for grep { /^\d+$/ } split /\s+/, holders(); for my $p (keys %seen) { $all{$p} = 1 if started($p) eq $seen{$p} } delete $all{$group}; delete $all{$$}; keys %all } while (time < $end) { exit 0 unless kill 0, $group; remember(tree()); sleep 0.1 } sub finished { return $!{ESRCH} unless kill 0, $group; my $s = `ps -o stat= -p $group 2>/dev/null`; $? == 0 && $s =~ /^\s*Z/ && $s !~ /l/ } my $finished = finished(); my @owned = owned(); exit 0 unless kill(0, -$group) || @owned; unless ($finished) { open my $f, ">", $flag; close $f } kill "TERM", -$group, @owned; sleep 3; kill "KILL", -$group, @owned, owned()' "$timeout" "$leader" "$flag" "$sentinel" "$record" &
+perl -MTime::HiRes=sleep,time -e 'my ($wait, $group, $flag, $sentinel, $record) = @ARGV; my $end = time + $wait; my %seen; sub tree { my %parent = map { split " " } `ps -A -o pid=,ppid=`; my %found = ($group => 1); for (my $grew = 1; $grew;) { $grew = 0; for my $p (keys %parent) { if (!$found{$p} && $found{$parent{$p}}) { $found{$p} = 1; $grew = 1 } } } delete $found{$group}; delete $found{$$}; keys %found } sub started { my $s = `ps -o lstart= -p $_[0] 2>/dev/null`; chomp $s; $s } sub remember { for my $p (@_) { next if $seen{$p}; my $s = started($p); next unless length $s; $seen{$p} = $s; open my $f, ">>", $record or next; print $f "$p\t$s\n"; close $f } } sub holders { my $l = `lsof -t -- "$sentinel" 2>/dev/null`; return $l unless ($? >> 8) == 127 && -d "/proc/self/fd"; join " ", map { (split m{/})[2] } split /\n/, `find /proc/[0-9]*/fd -lname "$sentinel" 2>/dev/null` } sub owned { my %all = map { $_ => 1 } tree(); $all{$_ + 0} = 1 for grep { /^\d+$/ } split /\s+/, holders(); for my $p (keys %seen) { $all{$p} = 1 if started($p) eq $seen{$p} } delete $all{$group}; delete $all{$$}; keys %all } while (time < $end) { exit 0 unless kill 0, $group; remember(tree()); sleep 0.1 } exit 0 if !kill(0, $group) && $!{ESRCH}; my @owned = owned(); exit 0 unless kill(0, -$group) || @owned; open my $f, ">", $flag; close $f; kill "TERM", -$group, @owned; sleep 3; kill "KILL", -$group, @owned, owned()' "$timeout" "$leader" "$flag" "$sentinel" "$record" &
 watcher=$!
 
 finish() {
@@ -79,7 +80,7 @@ finish() {
   }
   only_zombies() {
     local group="" signalled="" pid table
-    kill -0 "$leader" 2> /dev/null && return 1
+    [[ "$leader_reaped" == 1 ]] || return 1
     kill -0 -- "-$leader" 2> /dev/null && group="$leader"
     for pid in $pids; do kill -0 "$pid" 2> /dev/null && signalled="$signalled $pid"; done
     table="$(ps -A -o pid=,pgid=,stat= 2> /dev/null)" || return 1
@@ -110,6 +111,7 @@ trap 'finish; rm -f "$flag" "$sentinel" "$record"; exit 130' INT TERM HUP
 
 wait "$leader"
 status=$?
+leader_reaped=1
 finish
 if [[ -e "$flag" ]]; then
   echo "deadline: stopped $1 and everything it started at the $timeout s deadline" >&2
