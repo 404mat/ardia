@@ -170,19 +170,21 @@ export function observeHelpers(rows, command, helperPrefix, helpers, now) {
 export function ledger(rows, pid, helpers) {
   const processes = { app: empty(), chromiumHelpers: empty() };
   const peers = new Map();
+  const viaEffectivePid = empty();
   for (const row of rows.values()) {
     const owner = [row.effective, row.pid].find((id) => id === pid || helpers.has(id));
     if (!owner) continue;
     if (row.last > (helpers.get(owner)?.until ?? Infinity)) throw new Error(`Packet ownership changed during the run for helper PID ${owner}`);
     if (row.unreadable) throw new Error(`Could not read ${row.unreadable} attributed IP packet headers`);
     add(owner === pid ? processes.app : processes.chromiumHelpers, row);
+    if (owner === row.effective && row.pid && row.pid !== owner) add(viaEffectivePid, row);
     const peer = peers.get(row.peer) ?? { address: row.peer, ...empty() };
     peers.set(row.peer, peer);
     add(peer, row);
   }
   const total = empty();
   for (const row of Object.values(processes)) add(total, row);
-  return { processes, total, peers: [...peers.values()].sort((a, b) => b.received - a.received || b.sent - a.sent) };
+  return { processes, total, viaEffectivePid, peers: [...peers.values()].sort((a, b) => b.received - a.received || b.sent - a.sent) };
 }
 
 export function requireOnlineCapture(chromium) {
