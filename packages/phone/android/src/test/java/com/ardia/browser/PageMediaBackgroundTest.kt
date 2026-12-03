@@ -9,8 +9,8 @@ import org.junit.Test
 class PageMediaBackgroundTest {
     private class Target(override val pageId: String, override val isPrivate: Boolean = false) : PageMediaAwayTarget {
         val calls = ArrayList<String>()
-        override fun leave(departure: Int, keepsPlaying: Boolean): Boolean {
-            calls += "leave:$departure:$keepsPlaying"
+        override fun leave(departure: Int, keepsPlaying: Boolean, sparesFullscreen: Boolean): Boolean {
+            calls += if (sparesFullscreen) "leave:$departure:$keepsPlaying:spared" else "leave:$departure:$keepsPlaying"
             return true
         }
         override fun returned() {
@@ -545,6 +545,20 @@ class PageMediaBackgroundTest {
         bench.settings = bench.settings.copy(keepsPlaying = false)
         bench.leave()
         assertEquals(listOf("leave:1:true", "returned", "leave:2:false"), bench.targets[0].calls)
+        assertEquals(2, bench.background.departures)
+    }
+
+    @Test
+    fun leavingSparesOnlyTheFloatingPageAndASecondLeaveChangesNothing() {
+        val bench = Bench()
+        bench.background.left(sparing = "music")
+        assertEquals(listOf("leave:1:true:spared"), bench.targets[0].calls)
+        assertEquals(listOf("leave:1:true"), bench.targets[1].calls)
+        assertEquals(listOf("leave:1:true"), bench.targets[2].calls)
+        bench.back()
+        bench.background.left()
+        bench.background.left(sparing = "music")
+        assertEquals(listOf("leave:1:true:spared", "returned", "leave:2:true"), bench.targets[0].calls)
         assertEquals(2, bench.background.departures)
     }
 
