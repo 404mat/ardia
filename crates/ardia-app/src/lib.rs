@@ -70,7 +70,6 @@ mod host_idn;
 pub mod hosted_desktop;
 #[cfg(target_os = "macos")]
 pub mod hosted_input;
-pub mod hover_wake;
 mod icon_loader;
 pub mod idle_profiles;
 pub mod import;

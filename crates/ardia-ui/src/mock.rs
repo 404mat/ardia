@@ -47,7 +47,6 @@ pub fn zoom_after(current: f64, direction: i32) -> f64 {
 #[derive(Clone, Debug, PartialEq)]
 pub enum HostCall {
     RaiseWindow(WindowId),
-    WakeOnHover(TabId),
     Live(ardia_state::live::LiveCommand),
     Settings(crate::settings::data::SettingsCall),
     SiteAnswer(TabId, crate::site::SiteAnswer),
@@ -326,7 +325,6 @@ struct Recorded {
     approves_automation: bool,
     suggestion_asks: Vec<SuggestionAsk>,
     downloads: Option<crate::host::DownloadSettings>,
-    live_pointer: Option<gpui::Point<gpui::Pixels>>,
     #[cfg(test)]
     scrolled_down: std::collections::HashSet<TabId>,
 }
@@ -381,10 +379,6 @@ impl MockUiHost {
     pub fn scroll_toolbar_down(&self, tab: &TabId) {
         self.recorded.lock().scrolled_down.insert(tab.clone());
         self.signal.emit(HostTopics::PAGE);
-    }
-
-    pub fn set_live_pointer(&self, at: Option<gpui::Point<gpui::Pixels>>) {
-        self.recorded.lock().live_pointer = at;
     }
 
     pub fn set_settings_value(
@@ -1076,14 +1070,6 @@ impl UiHost for MockUiHost {
             tab: tab_id,
             action,
         });
-    }
-
-    fn wake_tab_on_hover(&self, tab_id: &TabId, _consent: Option<ardia_telemetry::Consent>) {
-        self.record(HostCall::WakeOnHover(tab_id.clone()));
-    }
-
-    fn live_pointer(&self, _window: &mut gpui::Window) -> Option<gpui::Point<gpui::Pixels>> {
-        self.recorded.lock().live_pointer
     }
 
     fn dismiss_player(&self, tab_id: TabId) {

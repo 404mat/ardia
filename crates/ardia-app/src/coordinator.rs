@@ -4583,17 +4583,6 @@ impl UiHost for AppCoordinator {
         self.dismiss_media_player(&tab_id);
     }
 
-    fn live_pointer(&self, window: &mut gpui::Window) -> Option<gpui::Point<gpui::Pixels>> {
-        crate::hover_wake::live_pointer_in(window)
-    }
-
-    fn wake_tab_on_hover(&self, tab_id: &TabId, consent: Option<ardia_telemetry::Consent>) {
-        let tab = tab_id.clone();
-        self.post(move |me| {
-            me.wake_on_hover(&tab, consent, ardia_state::store::now_ms());
-        });
-    }
-
     fn shows_mini_player(&self, tab_id: &TabId) -> bool {
         self.shows_mini_player_for(tab_id)
     }
