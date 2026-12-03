@@ -296,7 +296,11 @@ fn the_close_key_closes_the_focused_row_not_the_active_tab(cx: &mut TestAppConte
         count - 1,
         "a held key closes no second row"
     );
-    tab_switcher::close_key_up(browser.window.as_str());
+    let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("cmd-w").expect("a key"),
+    });
+    visual.run_until_parked();
     browser.keys(cx, "ctrl-w");
     browser.redraw(cx);
     assert_eq!(
