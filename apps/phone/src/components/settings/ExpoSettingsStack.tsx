@@ -83,6 +83,7 @@ const TITLES: Record<SettingsRoute["page"], string> = {
   syncScan: syncWords.scanCode,
   about: "About Ardia",
   licenses: "Open Source Licenses",
+  talkToMeNotices: "Talk to Me’s Engine",
   whatsSent: PHONE_SHARING_COPY.whatsSent,
 };
 

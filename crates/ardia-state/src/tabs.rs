@@ -191,11 +191,13 @@ pub struct Tab {
 }
 
 pub fn same_page_key(a: &str, b: &str) -> bool {
-    let key = |url: &str| {
+    fn key(url: &str) -> &str {
         let page = url.split_once('#').map_or(url, |(page, _)| page);
-        page.strip_suffix('/').unwrap_or(page).to_owned()
-    };
-    key(a) == key(b)
+        page.strip_suffix('/').unwrap_or(page)
+    }
+    let a = key(a);
+    let b = key(b);
+    a == b || crate::omnibox::url::same_page(a, b)
 }
 
 pub fn single_line(text: &str) -> String {

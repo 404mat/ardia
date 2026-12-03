@@ -1,7 +1,7 @@
 package com.ardia.browser
 
 class PageMediaKeeper {
-    data class Claim(val playing: Boolean, val hasVideo: Boolean, val startedAt: Long, val pausedAt: Long?)
+    data class Claim(val playing: Boolean, val hasVideo: Boolean, val startedAt: Long, val pausedAt: Long?, val ended: Boolean = false)
 
     data class Kept(val firm: Set<String>, val whileMemoryAllows: Set<String>, val underPressure: Set<String>) {
         companion object {
@@ -13,12 +13,14 @@ class PageMediaKeeper {
 
     private val claims = HashMap<String, Heard>()
     private val playAsked = HashMap<String, Long>()
+    private val lingering = HashMap<String, Long>()
 
     fun claim(id: String, claim: Claim?, now: Long) {
         if (claim == null) {
-            claims.remove(id)
+            if (claims.remove(id)?.claim?.hasVideo == true) lingering[id] = now + LINGER_MS
             return
         }
+        lingering.remove(id)
         claims[id] = Heard(claim, now, now)
         if (claim.playing) playAsked.remove(id)
     }
@@ -27,7 +29,7 @@ class PageMediaKeeper {
         val frame = heard.frame
         val at = frame?.updatedAt ?: now
         if (heard.publish) {
-            claim(id, frame?.let { Claim(it.report.state == PageMediaState.Playing, it.report.hasVideo, it.startedAt, it.pausedAt) }, at)
+            claim(id, frame?.let { Claim(it.report.state == PageMediaState.Playing, it.report.hasVideo, it.startedAt, it.pausedAt, it.report.ended) }, at)
             return true
         }
         if (!heard.renewed) return false
@@ -36,9 +38,31 @@ class PageMediaKeeper {
         return true
     }
 
+    private fun holdAfterPause(claim: Claim): Long = if (claim.ended) LINGER_MS else SoundHold.GRACE_MILLIS
+
+    private fun heldPaused(now: Long): Pair<String, Long>? = claims.entries
+        .mapNotNull { (id, heard) -> pausedHoldEnds(heard.claim)?.takeIf { it > now }?.let { Triple(id, it, heard.claim.pausedAt ?: 0L) } }
+        .maxByOrNull { it.third }
+        ?.let { it.first to it.second }
+
+    private fun pausedHoldEnds(claim: Claim): Long? {
+        if (!claim.hasVideo || claim.playing) return null
+        return claim.pausedAt?.let { it + holdAfterPause(claim) }
+    }
+
     fun forget(id: String) {
         claims.remove(id)
         playAsked.remove(id)
+        lingering.remove(id)
+    }
+
+    fun visibleHold(now: Long, keepsPlaying: Boolean): String? {
+        lingering.entries.removeAll { it.value <= now }
+        if (!keepsPlaying) return null
+        val video = claims.entries.filter { it.value.claim.hasVideo }
+        video.filter { fresh(it.value, now) }.maxByOrNull { it.value.claim.startedAt }?.let { return it.key }
+        heldPaused(now)?.let { return it.first }
+        return lingering.maxByOrNull { it.value }?.key
     }
 
     private fun fresh(heard: Heard, now: Long): Boolean = heard.claim.playing && now - heard.at < CLAIM_LIFETIME_MS
@@ -90,6 +114,8 @@ class PageMediaKeeper {
             if (id in kept.whileMemoryAllows && pausedAt != null) times += pausedAt + PAUSED_FOR_MS
         }
         for (until in playAsked.values) if (until > now) times += until
+        heldPaused(now)?.let { times += it.second }
+        for (until in lingering.values) if (until > now) times += until
         return times.minOrNull()
     }
 
@@ -100,5 +126,6 @@ class PageMediaKeeper {
         const val CLAIM_LIFETIME_MS = 60_000L
         const val REFRESH_MS = 20_000L
         const val PLAY_CONFIRM_MS = 3_000L
+        const val LINGER_MS = 1_000L
     }
 }

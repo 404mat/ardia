@@ -1,7 +1,7 @@
 package com.ardia.browser
 
 class PageMediaIntake<R : Any> {
-    data class Heard<R>(val publish: Boolean, val renewed: Boolean, val frame: PageMediaFrames.Frame<R>?)
+    data class Heard<R>(val publish: Boolean, val renewed: Boolean, val frame: PageMediaFrames.Frame<R>?, val message: PageMediaMessage? = null)
 
     val frames = PageMediaFrames<R>()
     private val budget = PageMediaBudget<R>(frames::holds)
@@ -18,6 +18,8 @@ class PageMediaIntake<R : Any> {
         return listOfNotNull(frames, first).minOrNull()
     }
 
+    private val retired = LinkedHashSet<String>()
+
     fun answerExpected(until: Long) {
         answeredUntil = until
     }
@@ -30,13 +32,15 @@ class PageMediaIntake<R : Any> {
             return null
         }
         val message = PageMediaMessage.parse(data) ?: return null
+        if (message.token in retired) return null
         frames.settle(now)
         frames.heard(message, sender, now, wallMs)
         if (message is PageMediaMessage.Report) {
             owed -= sender
             unheard -= sender
         }
-        return heard(message is PageMediaMessage.Report && frames.best()?.reply == sender, now < answeredUntil)
+        val owned = message.takeIf { frames.owns(sender, it.token) }
+        return heard(message is PageMediaMessage.Report && frames.best()?.reply == sender, now < answeredUntil).copy(message = owned)
     }
 
     fun settle(now: Long): Heard<R>? = if (frames.settle(now)) heard(renewed = false, answering = false) else null
@@ -59,6 +63,11 @@ class PageMediaIntake<R : Any> {
     }
 
     fun end(): Heard<R> {
+        for ((_, token) in frames.knownFrames) {
+            retired -= token
+            retired += token
+        }
+        while (retired.size > RETIRED_TOKENS) retired.remove(retired.first())
         frames.clear()
         owed.clear()
         unheard.clear()
@@ -75,5 +84,6 @@ class PageMediaIntake<R : Any> {
 
     companion object {
         const val UNHEARD_FRAMES = 16
+        const val RETIRED_TOKENS = 64
     }
 }

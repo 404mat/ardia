@@ -664,6 +664,31 @@ fn tile(
         .into_any_element()
 }
 
+fn retired_backdrop_sweep(c: &Chrome) -> impl IntoElement {
+    let host = Arc::clone(c.host);
+    gpui::canvas(
+        move |_, window, _| {
+            if !host.has_retired_backdrops() {
+                return;
+            }
+            window.on_next_frame(move |window, cx| {
+                let retired = host.take_retired_backdrops();
+                if retired.is_empty() {
+                    return;
+                }
+                for image in retired {
+                    cx.drop_image(image, Some(window));
+                }
+                window.refresh();
+                cx.refresh_windows();
+            });
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_0()
+}
+
 fn gap_tile(width: f32) -> AnyElement {
     div()
         .flex_none()
@@ -1054,6 +1079,7 @@ pub fn pinned_grid(
         .w(px(inner_width))
         .on_drag_move::<TabDrag>(move |event, window, cx| target.moved(event, window, cx))
         .child(resting)
+        .child(retired_backdrop_sweep(c))
         .on_drop(move |drag: &TabDrag, window, cx| drop_ctx.drop(drag, window, cx))
         .children(children)
         .when(rings_moving, |this| {

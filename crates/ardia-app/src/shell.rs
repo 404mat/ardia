@@ -113,10 +113,11 @@ pub struct Shell {
     coordinator: Arc<AppCoordinator>,
     mode: ShellMode,
     utility: HashMap<UtilityWindowKind, AnyWindowHandle>,
-    menu_signature: Option<u64>,
+    menu_signature: Option<(u64, Option<u64>)>,
     presented_browser: bool,
     opened_browser: bool,
     onboarding_waits: Option<UtilityWindowKind>,
+    pending_focus: Option<WindowId>,
     interface_scale: f32,
 }
 
@@ -139,6 +140,7 @@ impl Shell {
             presented_browser: false,
             opened_browser: false,
             onboarding_waits: None,
+            pending_focus: None,
             interface_scale: ardia_ui::scale::current(),
         }
     }
@@ -211,16 +213,35 @@ impl Shell {
                 self.open_browser_window(window, kind, host, cx)
             }
             ShellEffect::CloseWindow { window } => {
+                if self.pending_focus.as_ref() == Some(&window) {
+                    self.pending_focus = None;
+                }
                 if let Some(handle) = self.coordinator.gpui_window(&window) {
                     let _ = handle.update(cx, |_, window, _| window.remove_window());
                 }
                 self.coordinator.unregister_gpui_window(window);
             }
             ShellEffect::FocusWindow { window } => {
+                self.pending_focus = None;
+                if !self.coordinator.config().background {
+                    if let Some(handle) = self.coordinator.gpui_window(&window) {
+                        Self::focus_window(handle, cx);
+                    } else if self
+                        .coordinator
+                        .store()
+                        .read(|state| state.windows.contains_key(&window))
+                    {
+                        self.pending_focus = Some(window);
+                    }
+                }
+            }
+            ShellEffect::ActivateNotification { window, token } => {
                 if !self.coordinator.config().background
                     && let Some(handle) = self.coordinator.gpui_window(&window)
                 {
-                    let _ = handle.update(cx, |_, window, _| window.activate_window());
+                    let _ = handle.update(cx, |_, window, _| {
+                        window.activate_window_with_token(token.as_deref());
+                    });
                 }
             }
             ShellEffect::OpenUtility(
@@ -635,6 +656,14 @@ impl Shell {
         }
         self.coordinator
             .register_gpui_window(window.clone(), handle);
+        #[cfg(target_os = "macos")]
+        if kind == WindowKind::LittleArdia {
+            let _ = handle.update(cx, |_, native_window, _| {
+                if let Some(native) = crate::window_frames::utility_native(native_window) {
+                    crate::native_ui::route_little_zoom(native, &self.coordinator, &window);
+                }
+            });
+        }
         if host.is_none()
             && self
                 .coordinator
@@ -652,7 +681,10 @@ impl Shell {
             }
             opening
         });
-        if host.is_some() {
+        if self.pending_focus.as_ref() == Some(&window) {
+            self.pending_focus = None;
+            Self::focus_window(handle, cx);
+        } else if host.is_some() {
             self.present(&window, handle, opening.as_ref(), cx);
         }
         self.presented_browser = true;
@@ -660,6 +692,21 @@ impl Shell {
         if let Some(kind) = self.onboarding_waits.take() {
             self.open_utility(kind, cx);
         }
+    }
+
+    fn focus_window(handle: AnyWindowHandle, cx: &mut App) {
+        let _ = handle.update(cx, |_, window, cx| {
+            #[cfg(target_os = "macos")]
+            {
+                if let Some(native) = crate::window_frames::utility_native(window) {
+                    crate::window_frames::restore_minimized(native);
+                }
+                cx.activate(true);
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = cx;
+            window.activate_window();
+        });
     }
 
     fn present(
@@ -799,10 +846,12 @@ impl Shell {
             .wrapping_add(u64::from(on_top))
             .wrapping_add(native::marks_signature(&marks))
             .wrapping_add(availability);
+        let shortcuts = (!draws_its_own_menus).then(|| ardia_ui::keybindings::signature(&state));
+        let signature = (signature, shortcuts);
         if self.menu_signature == Some(signature) {
             return;
         }
-        self.menu_signature = Some(signature);
+        let shortcuts_changed = self.menu_signature.is_none_or(|(_, old)| old != shortcuts);
         let mut bar = initial_bar.unwrap_or_else(|| native::menu_bar(&context));
         native::retitle(&mut bar, &titles);
         crate::app_commands::native::check_command(&mut bar, "toggleKeepOnTop", on_top);
@@ -810,6 +859,11 @@ impl Shell {
         native::apply_marks(&mut bar, &marks);
         if draws_its_own_menus {
             native::apply_availability(&mut bar, &available);
+        } else {
+            native::apply_shortcuts(
+                &mut bar,
+                &state.shortcut_map(ardia_state::shortcuts::Platform::Mac),
+            );
         }
         if routes_undo {
             native::route_undo(&mut bar);
@@ -819,6 +873,13 @@ impl Shell {
             ShellMode::Hosted => {
                 if let Err(problem) = bar.install() {
                     log::warn!("the menu bar didn't install: {problem}");
+                    return;
+                }
+                if shortcuts_changed && let Some(engine) = self.coordinator.engine() {
+                    engine.set_policy(std::sync::Arc::new(crate::policy::AppPolicy::new(
+                        self.coordinator.weak(),
+                        crate::policy::reserved_chords(&bar),
+                    )));
                 }
                 if let Err(problem) = ardia_engine::macos::dock_menu::install_dock_menu(&dock) {
                     log::warn!("the Dock menu didn't install: {problem}");
@@ -829,6 +890,7 @@ impl Shell {
                 cx.set_dock_menu(gpui_dock_menu(&dock));
             }
         }
+        self.menu_signature = Some(signature);
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -1059,10 +1121,13 @@ fn float_utility(window: &mut gpui::Window, kind: UtilityWindowKind) {
 }
 
 fn follow_platform_focus(coordinator: &AppCoordinator, cx: &App) {
-    let active = cx
-        .active_window()
-        .and_then(|handle| coordinator.state_window_for_gpui(handle.window_id()));
-    coordinator.follow_platform_focus(active.as_ref());
+    let active = cx.active_window();
+    #[cfg(any(target_os = "linux", windows))]
+    if let Some(hub) = crate::calendar::hub() {
+        hub.note_app_active(coordinator.config().background || active.is_some());
+    }
+    let browser = active.and_then(|handle| coordinator.state_window_for_gpui(handle.window_id()));
+    coordinator.follow_platform_focus(browser.as_ref());
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1597,6 +1662,52 @@ mod tests {
             Vec::<bool>::new(),
             "a launch with open -g stays in the background, as the old app did"
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn a_focus_effect_activates_ardia_and_selects_its_destination(cx: &mut gpui::TestAppContext) {
+        use ardia_engine::{BrowserEngine, MockBrowserEngine};
+        use ardia_state::{BrowserState, BrowserStore, ids::IdGen};
+        use ardia_ui::UiHost;
+        use std::sync::Arc;
+
+        struct Blank;
+        impl gpui::Render for Blank {
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                _: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                gpui::div()
+            }
+        }
+
+        let store = Arc::new(BrowserStore::in_memory(
+            BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(
+                    ardia_state::persistence::session::LoadOptions::default(),
+                ),
+                1_795_000_000_000,
+            ),
+            IdGen::with_launch("explicit-focus"),
+        ));
+        let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
+        let app = crate::AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
+        let window = ardia_state::WindowId::new("target");
+        let handle: gpui::AnyWindowHandle = cx.add_window(|_, _| Blank).into();
+        app.register_gpui_window(window.clone(), handle);
+        let other: gpui::AnyWindowHandle = cx.add_window(|_, _| Blank).into();
+        let mut shell = super::Shell::new(app, super::ShellMode::Standalone);
+        cx.update(|cx| {
+            other
+                .update(cx, |_, window, _| window.activate_window())
+                .unwrap();
+            assert_eq!(cx.active_window(), Some(other));
+            shell.apply(crate::ShellEffect::FocusWindow { window }, cx);
+            assert_eq!(cx.active_window(), Some(handle));
+        });
+        assert_eq!(cx.app_activations(), vec![true]);
     }
 
     #[test]
