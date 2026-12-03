@@ -960,9 +960,12 @@ mod tests {
         });
         world.pump();
         let asks = |world: &crate::tab_lifecycle::tests::World| {
-            world.app.store().snapshot().tabs[&tab].live.prompts.len()
+            world
+                .app
+                .site_page_for(&tab)
+                .and_then(|page| page.external_app)
         };
-        assert_eq!(asks(&world), 1);
+        assert!(asks(&world).is_some());
         world.app.dispatch_quietly(Action::MoveTabsToProfile {
             tabs: vec![tab.clone()],
             profile: work,
@@ -971,9 +974,8 @@ mod tests {
         });
         world.pump();
         assert_ne!(world.app.engine_tab(&tab), Some(old_page));
-        assert_eq!(
-            asks(&world),
-            0,
+        assert!(
+            asks(&world).is_none(),
             "the new page doesn't inherit the old page's ask"
         );
     }
