@@ -120,8 +120,38 @@ pub struct SandboxSpec {
     pub kind: Kind,
 }
 
-fn normalize_path(path: &str) -> String {
-    let stripped = path.strip_prefix(r"\\?\").unwrap_or(path);
+pub(crate) fn strip_win32_verbatim(text: &str) -> String {
+    if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{unc}");
+    }
+    if let Some(local) = text.strip_prefix(r"\\?\") {
+        return local.to_owned();
+    }
+    text.to_owned()
+}
+
+pub(crate) fn strip_verbatim_str(text: &str) -> String {
+    if cfg!(windows) {
+        strip_win32_verbatim(text)
+    } else {
+        text.to_owned()
+    }
+}
+
+pub(crate) fn strip_verbatim_path(path: PathBuf) -> PathBuf {
+    if cfg!(windows)
+        && let Some(text) = path.to_str()
+    {
+        let stripped = strip_win32_verbatim(text);
+        if stripped.len() != text.len() {
+            return PathBuf::from(stripped);
+        }
+    }
+    path
+}
+
+pub(crate) fn normalize_path(path: &str) -> String {
+    let stripped = strip_win32_verbatim(path);
     let normalized = stripped.replace('\\', "/");
     let trimmed = normalized.trim_end_matches('/');
     let out = if trimmed.is_empty() && normalized.starts_with('/') {
@@ -209,17 +239,7 @@ impl SandboxSpec {
 
 pub fn resolved(path: &Path) -> Option<String> {
     let real = std::fs::canonicalize(path).ok()?;
-    let text = real.to_string_lossy();
-    #[cfg(windows)]
-    {
-        if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
-            return Some(format!(r"\\{unc}"));
-        }
-        if let Some(local) = text.strip_prefix(r"\\?\") {
-            return Some(local.to_owned());
-        }
-    }
-    Some(text.into_owned())
+    Some(strip_verbatim_str(&real.to_string_lossy()))
 }
 
 #[cfg(unix)]
@@ -246,10 +266,24 @@ pub fn host_binary() -> Option<PathBuf> {
         }
     }
     candidates.into_iter().find_map(|c| {
-        let real = std::fs::canonicalize(&c).ok()?;
+        let real = strip_verbatim_path(std::fs::canonicalize(&c).ok()?);
         let meta = std::fs::metadata(&real).ok()?;
         runnable(&meta).then_some(real)
     })
+}
+
+fn is_bare_program_name(first: &str, windows: bool) -> bool {
+    if first.is_empty()
+        || first == "."
+        || first == ".."
+        || first.contains('/')
+        || (windows && (first.contains('\\') || first.contains(':')))
+    {
+        return false;
+    }
+    let mut components = Path::new(first).components();
+    matches!(components.next(), Some(std::path::Component::Normal(_)))
+        && components.next().is_none()
 }
 
 pub fn local_program(first: &str, plugin: &Path) -> Option<String> {
@@ -257,10 +291,17 @@ pub fn local_program(first: &str, plugin: &Path) -> Option<String> {
     if as_path.is_absolute() {
         return resolved(as_path);
     }
+    if cfg!(windows) && first.contains(':') {
+        return None;
+    }
     if first.contains('/') || (cfg!(windows) && first.contains('\\')) {
         let real = resolved(&plugin.join(first))?;
-        let plugin_real = resolved(plugin).unwrap_or_else(|| plugin.to_string_lossy().into_owned());
+        let plugin_real =
+            resolved(plugin).unwrap_or_else(|| strip_verbatim_str(&plugin.to_string_lossy()));
         return is_inside(&real, &plugin_real).then_some(real);
+    }
+    if !is_bare_program_name(first, cfg!(windows)) {
+        return None;
     }
     #[cfg(unix)]
     {
@@ -875,5 +916,39 @@ mod portable_tests {
             ..ok
         };
         assert!(bad_in_app.checked().is_err());
+    }
+
+    #[test]
+    fn win32_verbatim_and_unc_paths_normalize_consistently() {
+        assert_eq!(
+            strip_win32_verbatim(r"\\?\C:\Users\me\plugin"),
+            r"C:\Users\me\plugin"
+        );
+        assert_eq!(
+            strip_win32_verbatim(r"\\?\UNC\server\share\plugin"),
+            r"\\server\share\plugin"
+        );
+        assert_eq!(
+            normalize_path(r"\\?\UNC\server\share\plugin\"),
+            normalize_path(r"\\server\share\plugin")
+        );
+        assert!(is_inside(
+            r"\\?\UNC\server\share\plugin\main.js",
+            r"\\server\share\plugin"
+        ));
+    }
+
+    #[test]
+    fn bare_program_name_rejects_drive_relative_and_traversal_names() {
+        assert!(is_bare_program_name("node", true));
+        assert!(is_bare_program_name("node.exe", true));
+        assert!(!is_bare_program_name("D:tool", true));
+        assert!(!is_bare_program_name("C:tool.exe", true));
+        assert!(!is_bare_program_name("tool:ads", true));
+        assert!(!is_bare_program_name(".", true));
+        assert!(!is_bare_program_name("..", true));
+        assert!(!is_bare_program_name("", true));
+        assert!(!is_bare_program_name(r"sub\tool", true));
+        assert!(!is_bare_program_name("sub/tool", false));
     }
 }

@@ -643,7 +643,9 @@ impl PluginFolders {
                 continue;
             }
             let folder = self.user_root().join(&name);
-            let real = std::fs::canonicalize(&folder).unwrap_or(folder);
+            let real = super::process::strip_verbatim_path(
+                std::fs::canonicalize(&folder).unwrap_or(folder),
+            );
             let Ok(opened) = Folder::open_read_only(&real) else {
                 continue;
             };

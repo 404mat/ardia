@@ -1343,7 +1343,10 @@ fn hash_at(folder: &Folder, name: &str, seen: &libc::stat) -> Result<String, Cop
 #[cfg(windows)]
 impl VerifiedCopy {
     pub fn checked_root(&self) -> Result<PathBuf, CopyProblem> {
-        self.folder.path().map_err(|_| CopyProblem::Unreadable)
+        self.folder
+            .path()
+            .map(super::process::strip_verbatim_path)
+            .map_err(|_| CopyProblem::Unreadable)
     }
 
     pub fn checked_file(&self, relative: &str) -> Result<PathBuf, CopyProblem> {
@@ -1363,7 +1366,9 @@ impl VerifiedCopy {
         if !hashed.matched() || meta_stamp(&before) != meta_stamp(&after) {
             return Err(CopyProblem::Changed);
         }
-        let path = super::beneath::file_path(&file).map_err(|_| CopyProblem::Unreadable)?;
+        let path = super::beneath::file_path(&file)
+            .map(super::process::strip_verbatim_path)
+            .map_err(|_| CopyProblem::Unreadable)?;
         if path != self.checked_root()?.join(relative.replace('/', "\\")) {
             return Err(CopyProblem::Changed);
         }

@@ -614,15 +614,18 @@ impl PluginService {
         approved: &str,
     ) -> Result<Launch, String> {
         let (folder, verified) = self.folders.launch_folder(listing, approved)?;
+        let folder = process::strip_verbatim_path(folder);
         let data = self
             .folders
             .data_folder(&listing.name)
+            .map(process::strip_verbatim_path)
             .ok_or("its data folder couldn't be made")?;
         let resolve = |p: &std::path::Path| {
-            process::resolved(p).unwrap_or_else(|| p.to_string_lossy().into_owned())
+            process::resolved(p)
+                .unwrap_or_else(|| process::strip_verbatim_str(&p.to_string_lossy()))
         };
         let plugin = match &verified {
-            Some(_) => folder.to_string_lossy().into_owned(),
+            Some(_) => process::strip_verbatim_str(&folder.to_string_lossy()),
             None => resolve(&folder),
         };
         let pinned_entry = |relative: &str| {

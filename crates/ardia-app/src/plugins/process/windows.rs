@@ -2,12 +2,14 @@ use std::ffi::OsStr;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::AsRawHandle;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use parking_lot::Mutex;
+use sha2::{Digest, Sha256};
 use windows_sys::Win32::Foundation as win;
 use windows_sys::Win32::Security as sec;
 use windows_sys::Win32::Security::Authorization as authz;
@@ -23,8 +25,13 @@ pub(super) const HOST_BINARY_CANDIDATES: [&str; 1] = ["ardia-plugin-host.exe"];
 
 const HRESULT_ALREADY_EXISTS: i32 = -2147024713;
 const SE_GROUP_ENABLED: u32 = 4;
+const ALL_APPLICATION_PACKAGES: &str = "S-1-15-2-1";
 const CAPABILITY_INTERNET_CLIENT: &str = "S-1-15-3-1";
 const CAPABILITY_PRIVATE_NETWORK: &str = "S-1-15-3-3";
+const ACE_TYPE_ACCESS_ALLOWED: u8 = 0;
+const ACE_TYPE_ACCESS_DENIED: u8 = 1;
+
+static INHERIT_LOCK: Mutex<()> = Mutex::new(());
 
 #[link(name = "userenv")]
 unsafe extern "system" {
@@ -71,6 +78,9 @@ impl Drop for OwnedHandle {
 
 struct EventHandle(win::HANDLE);
 
+unsafe impl Send for EventHandle {}
+unsafe impl Sync for EventHandle {}
+
 impl EventHandle {
     fn new_manual() -> io::Result<Self> {
         let handle = unsafe { proc::CreateEventW(null(), 1, 0, null()) };
@@ -87,6 +97,10 @@ impl EventHandle {
     fn reset(&self) {
         unsafe { proc::ResetEvent(self.0) };
     }
+
+    fn set(&self) {
+        unsafe { proc::SetEvent(self.0) };
+    }
 }
 
 impl Drop for EventHandle {
@@ -99,13 +113,18 @@ impl Drop for EventHandle {
 
 struct PipeCore {
     handle: OwnedHandle,
+    close_event: EventHandle,
     closed: AtomicBool,
 }
 
 impl PipeCore {
     fn close(&self) {
         if !self.closed.swap(true, Ordering::AcqRel) {
-            unsafe { winio::CancelIoEx(self.handle.raw(), null()) };
+            self.close_event.set();
+            unsafe {
+                winio::CancelIoEx(self.handle.raw(), null());
+                pipes::DisconnectNamedPipe(self.handle.raw());
+            }
         }
     }
 
@@ -147,22 +166,31 @@ impl Writer {
             let mut ov: winio::OVERLAPPED = unsafe { std::mem::zeroed() };
             ov.hEvent = event.raw();
             event.reset();
-            let mut written = 0u32;
             let ok = unsafe {
                 fs::WriteFile(
                     self.pipe.handle.raw(),
                     rest.as_ptr(),
                     chunk,
-                    &mut written,
+                    null_mut(),
                     &mut ov,
                 )
             };
-            if ok == 0 {
+            let mut written = 0u32;
+            if ok != 0 {
+                if unsafe {
+                    winio::GetOverlappedResult(self.pipe.handle.raw(), &ov, &mut written, 0)
+                } == 0
+                {
+                    return false;
+                }
+            } else {
                 if unsafe { win::GetLastError() } != win::ERROR_IO_PENDING {
                     return false;
                 }
                 let wait_ms = left.as_millis().clamp(1, u32::MAX as u128 - 1) as u32;
-                let waited = unsafe { proc::WaitForSingleObject(event.raw(), wait_ms) };
+                let handles = [event.raw(), self.pipe.close_event.raw()];
+                let waited =
+                    unsafe { proc::WaitForMultipleObjects(2, handles.as_ptr(), 0, wait_ms) };
                 if waited != win::WAIT_OBJECT_0 {
                     unsafe { winio::CancelIoEx(self.pipe.handle.raw(), &ov) };
                     let mut ignored = 0u32;
@@ -225,44 +253,59 @@ impl Reader {
                 start = 0;
             }
             if self.pipe.is_closed() {
-                return;
+                break;
             }
             let mut ov: winio::OVERLAPPED = unsafe { std::mem::zeroed() };
             ov.hEvent = event.raw();
             event.reset();
-            let mut read = 0u32;
             let ok = unsafe {
                 fs::ReadFile(
                     self.pipe.handle.raw(),
                     chunk.as_mut_ptr(),
                     chunk.len() as u32,
-                    &mut read,
+                    null_mut(),
                     &mut ov,
                 )
             };
-            if ok == 0 {
-                if unsafe { win::GetLastError() } != win::ERROR_IO_PENDING {
-                    return;
+            let mut read = 0u32;
+            if ok != 0 {
+                if unsafe { winio::GetOverlappedResult(self.pipe.handle.raw(), &ov, &mut read, 0) }
+                    == 0
+                {
+                    break;
                 }
-                let waited = unsafe { proc::WaitForSingleObject(event.raw(), proc::INFINITE) };
+            } else {
+                if unsafe { win::GetLastError() } != win::ERROR_IO_PENDING {
+                    break;
+                }
+                let handles = [event.raw(), self.pipe.close_event.raw()];
+                let waited =
+                    unsafe { proc::WaitForMultipleObjects(2, handles.as_ptr(), 0, proc::INFINITE) };
                 if waited != win::WAIT_OBJECT_0 {
                     unsafe { winio::CancelIoEx(self.pipe.handle.raw(), &ov) };
                     let mut ignored = 0u32;
                     unsafe {
                         winio::GetOverlappedResult(self.pipe.handle.raw(), &ov, &mut ignored, 1)
                     };
-                    return;
+                    break;
                 }
                 if unsafe { winio::GetOverlappedResult(self.pipe.handle.raw(), &ov, &mut read, 0) }
                     == 0
                 {
-                    return;
+                    break;
                 }
             }
             if read == 0 {
-                return;
+                break;
             }
             pending.extend_from_slice(&chunk[..read as usize]);
+        }
+        if start < pending.len() && pending.len() - start <= MAX_INCOMING_LINE {
+            let text = String::from_utf8_lossy(&pending[start..]);
+            let text = text.trim_end_matches('\r');
+            if !text.is_empty() {
+                on_line(text.to_owned());
+            }
         }
     }
 }
@@ -299,7 +342,7 @@ fn open_pipe_pair() -> io::Result<(Arc<PipeCore>, OwnedHandle)> {
     let sa = sec::SECURITY_ATTRIBUTES {
         nLength: std::mem::size_of::<sec::SECURITY_ATTRIBUTES>() as u32,
         lpSecurityDescriptor: null_mut(),
-        bInheritHandle: 1,
+        bInheritHandle: 0,
     };
     let client = unsafe {
         fs::CreateFileW(
@@ -328,9 +371,11 @@ fn open_pipe_pair() -> io::Result<(Arc<PipeCore>, OwnedHandle)> {
             return Err(io::Error::last_os_error());
         }
     }
+    let close_event = EventHandle::new_manual()?;
     Ok((
         Arc::new(PipeCore {
             handle: server,
+            close_event,
             closed: AtomicBool::new(false),
         }),
         client,
@@ -358,12 +403,18 @@ impl Drop for LocalSidGuard {
 }
 
 fn app_container_name(plugin_name: &str) -> String {
+    let digest = Sha256::digest(plugin_name.as_bytes());
+    let mut suffix = String::with_capacity(16);
+    for byte in &digest[..8] {
+        use std::fmt::Write;
+        let _ = write!(&mut suffix, "{byte:02x}");
+    }
     let cleaned: String = plugin_name
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .take(36)
+        .take(32)
         .collect();
-    format!("Ardia.Plugin.{cleaned}")
+    format!("Ardia.Plugin.{cleaned}.{suffix}")
 }
 
 fn ensure_app_container_sid(plugin_name: &str) -> Result<FreeSidGuard, String> {
@@ -410,6 +461,105 @@ fn parse_sid(text: &str) -> Result<LocalSidGuard, String> {
         ));
     }
     Ok(LocalSidGuard(sid))
+}
+
+fn map_file_rights(mask: u32) -> u32 {
+    let mut rights = mask;
+    if rights & win::GENERIC_ALL != 0 {
+        rights |= fs::FILE_ALL_ACCESS;
+    }
+    if rights & win::GENERIC_READ != 0 {
+        rights |= fs::FILE_GENERIC_READ;
+    }
+    if rights & win::GENERIC_WRITE != 0 {
+        rights |= fs::FILE_GENERIC_WRITE;
+    }
+    if rights & win::GENERIC_EXECUTE != 0 {
+        rights |= fs::FILE_GENERIC_EXECUTE;
+    }
+    rights
+}
+
+fn dacl_grants_to_any(dacl: *const sec::ACL, sids: &[sec::PSID], needed: u32) -> bool {
+    if dacl.is_null() {
+        return true;
+    }
+    let mut size_info: sec::ACL_SIZE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe {
+        sec::GetAclInformation(
+            dacl,
+            (&raw mut size_info).cast(),
+            std::mem::size_of_val(&size_info) as u32,
+            sec::AclSizeInformation,
+        )
+    } == 0
+    {
+        return false;
+    }
+    let mut allowed = 0u32;
+    let mut denied = 0u32;
+    for index in 0..size_info.AceCount {
+        let mut ace_ptr: *mut std::ffi::c_void = null_mut();
+        if unsafe { sec::GetAce(dacl, index, &mut ace_ptr) } == 0 || ace_ptr.is_null() {
+            return false;
+        }
+        let header = unsafe { *(ace_ptr as *const sec::ACE_HEADER) };
+        if header.AceFlags & (sec::INHERIT_ONLY_ACE as u8) != 0 {
+            continue;
+        }
+        match header.AceType {
+            ACE_TYPE_ACCESS_DENIED => {
+                let ace = ace_ptr as *const sec::ACCESS_DENIED_ACE;
+                let mask = map_file_rights(unsafe { (*ace).Mask });
+                let ace_sid = unsafe { (&raw const (*ace).SidStart) as sec::PSID };
+                if sids
+                    .iter()
+                    .any(|&s| unsafe { sec::EqualSid(ace_sid, s) } != 0)
+                {
+                    denied |= mask & !allowed;
+                }
+            }
+            ACE_TYPE_ACCESS_ALLOWED => {
+                let ace = ace_ptr as *const sec::ACCESS_ALLOWED_ACE;
+                let mask = map_file_rights(unsafe { (*ace).Mask });
+                let ace_sid = unsafe { (&raw const (*ace).SidStart) as sec::PSID };
+                if sids
+                    .iter()
+                    .any(|&s| unsafe { sec::EqualSid(ace_sid, s) } != 0)
+                {
+                    allowed |= mask & !denied;
+                }
+            }
+            _ => {}
+        }
+    }
+    (allowed & needed) == needed
+}
+
+fn path_already_grants(path: &Path, sids: &[sec::PSID], needed: u32) -> bool {
+    let wide = wide_os_nul(path.as_os_str());
+    let mut dacl: *mut sec::ACL = null_mut();
+    let mut sd: sec::PSECURITY_DESCRIPTOR = null_mut();
+    let read = unsafe {
+        authz::GetNamedSecurityInfoW(
+            wide.as_ptr(),
+            authz::SE_FILE_OBJECT,
+            sec::DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            &mut dacl,
+            null_mut(),
+            &mut sd,
+        )
+    };
+    if read != 0 {
+        return false;
+    }
+    let granted = dacl_grants_to_any(dacl, sids, needed);
+    if !sd.is_null() {
+        unsafe { win::LocalFree(sd) };
+    }
+    granted
 }
 
 fn grant_sid_access(path: &Path, sid: sec::PSID, rights: u32, inherit: bool) -> Result<(), String> {
@@ -604,12 +754,12 @@ fn build_environment_block(env: &[(String, String)], handle: win::HANDLE) -> Vec
     block
 }
 
-fn open_nul_inheritable() -> io::Result<OwnedHandle> {
+fn open_nul() -> io::Result<OwnedHandle> {
     let name = wide_nul("NUL");
     let sa = sec::SECURITY_ATTRIBUTES {
         nLength: std::mem::size_of::<sec::SECURITY_ATTRIBUTES>() as u32,
         lpSecurityDescriptor: null_mut(),
-        bInheritHandle: 1,
+        bInheritHandle: 0,
     };
     let handle = unsafe {
         fs::CreateFileW(
@@ -626,6 +776,40 @@ fn open_nul_inheritable() -> io::Result<OwnedHandle> {
         return Err(io::Error::last_os_error());
     }
     Ok(OwnedHandle(handle))
+}
+
+struct InheritGuard {
+    handles: Vec<win::HANDLE>,
+}
+
+impl InheritGuard {
+    fn enable(handles: &[win::HANDLE]) -> io::Result<Self> {
+        let mut guard = Self {
+            handles: Vec::with_capacity(handles.len()),
+        };
+        for &handle in handles {
+            if unsafe {
+                win::SetHandleInformation(
+                    handle,
+                    win::HANDLE_FLAG_INHERIT,
+                    win::HANDLE_FLAG_INHERIT,
+                )
+            } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            guard.handles.push(handle);
+        }
+        Ok(guard)
+    }
+}
+
+impl Drop for InheritGuard {
+    fn drop(&mut self) {
+        for &handle in &self.handles {
+            unsafe { win::SetHandleInformation(handle, win::HANDLE_FLAG_INHERIT, 0) };
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -685,27 +869,103 @@ fn under_system_root(path: &Path) -> bool {
     let Some(root) = std::env::var_os("SYSTEMROOT") else {
         return false;
     };
-    let root = root.to_string_lossy().to_ascii_lowercase();
-    let target = path.to_string_lossy().to_ascii_lowercase();
-    let root = root.trim_end_matches(['\\', '/']);
-    target == root
-        || target
-            .strip_prefix(root)
-            .is_some_and(|rest| rest.starts_with(['\\', '/']))
+    let root = super::normalize_path(&root.to_string_lossy());
+    let target = super::normalize_path(&path.to_string_lossy());
+    super::is_inside(&target, &root)
+}
+
+fn windows_install_folder(spec: &super::SandboxSpec, launched: &Path) -> Option<PathBuf> {
+    if spec.kind == Kind::Script {
+        return None;
+    }
+    let parent = launched.parent()?;
+    let norm = super::normalize_path(&parent.to_string_lossy());
+    let parts_count = norm.split('/').filter(|part| !part.is_empty()).count();
+    if parts_count < 2 {
+        return None;
+    }
+    let home = super::normalize_path(&spec.home);
+    let app_data = super::normalize_path(&spec.app_data);
+    let config = super::normalize_path(&spec.config);
+    let plugin = super::normalize_path(&spec.plugin);
+    if super::is_inside(&home, &norm) {
+        return None;
+    }
+    if (super::is_inside(&app_data, &norm)
+        || super::is_inside(&norm, &app_data)
+        || super::is_inside(&config, &norm)
+        || super::is_inside(&norm, &config))
+        && !super::is_inside(&norm, &plugin)
+    {
+        return None;
+    }
+    for var in [
+        "USERPROFILE",
+        "LOCALAPPDATA",
+        "APPDATA",
+        "PROGRAMFILES",
+        "PROGRAMFILES(X86)",
+        "PROGRAMDATA",
+        "SYSTEMROOT",
+        "TEMP",
+        "TMP",
+    ] {
+        if let Ok(value) = std::env::var(var) {
+            let shared = super::normalize_path(&value);
+            if norm == shared || super::is_inside(&shared, &norm) {
+                return None;
+            }
+            if var == "LOCALAPPDATA" && norm == format!("{shared}/programs") {
+                return None;
+            }
+        }
+    }
+    Some(parent.to_path_buf())
+}
+
+fn ensure_program_access(
+    spec: &super::SandboxSpec,
+    launched: &Path,
+    sid: sec::PSID,
+    all_packages: sec::PSID,
+    rx: u32,
+) -> Result<(), String> {
+    let launched_str = launched.to_string_lossy();
+    if under_system_root(launched) || super::is_inside(&launched_str, &spec.plugin) {
+        return Ok(());
+    }
+    let check_sids = [sid, all_packages];
+    if let Some(install_dir) = windows_install_folder(spec, launched) {
+        if path_already_grants(&install_dir, &check_sids, rx)
+            && path_already_grants(launched, &check_sids, rx)
+        {
+            return Ok(());
+        }
+        if grant_sid_access(&install_dir, sid, rx, true).is_ok() {
+            return Ok(());
+        }
+    }
+    if path_already_grants(launched, &check_sids, rx) {
+        return Ok(());
+    }
+    grant_sid_access(launched, sid, rx, false)
 }
 
 pub(super) fn launch(launch: &Launch) -> Result<Spawned, String> {
     let spec = &launch.sandbox;
+    let plugin_path = PathBuf::from(super::strip_win32_verbatim(&spec.plugin));
+    let data_path = PathBuf::from(super::strip_win32_verbatim(&spec.data));
+    let launched_str = super::strip_win32_verbatim(&launch.launched);
+    let launched_path = Path::new(&launched_str);
+    let cwd_path = super::strip_verbatim_path(launch.cwd.clone());
     let sid = ensure_app_container_sid(&launch.name)?;
+    let all_packages = parse_sid(ALL_APPLICATION_PACKAGES)?;
     let rx = fs::FILE_GENERIC_READ | fs::FILE_GENERIC_EXECUTE;
-    let rw = fs::FILE_GENERIC_READ | fs::FILE_GENERIC_WRITE;
-    grant_sid_access(Path::new(&spec.plugin), sid.0, rx, true)?;
-    let launched_path = Path::new(&launch.launched);
-    if !under_system_root(launched_path) {
-        grant_sid_access(launched_path, sid.0, rx, false)?;
-    }
+    let rw = fs::FILE_GENERIC_READ | fs::FILE_GENERIC_WRITE | fs::DELETE | fs::FILE_DELETE_CHILD;
+    grant_sid_access(&plugin_path, sid.0, rx, true)?;
+    ensure_program_access(spec, launched_path, sid.0, all_packages.0, rx)?;
     if spec.kind == Kind::Program {
-        grant_sid_access(Path::new(&spec.data), sid.0, rw, true)?;
+        grant_sid_access(&data_path, sid.0, rw, true)?;
     }
     let mut cap_guards: Vec<LocalSidGuard> = Vec::new();
     if spec.kind == Kind::Program && spec.network {
@@ -732,20 +992,7 @@ pub(super) fn launch(launch: &Launch) -> Result<Spawned, String> {
     let (pipe, client_pipe) = open_pipe_pair().map_err(|e| format!("no channel ({e})"))?;
     let log = open_log(&launch.log).map_err(|e| format!("its log couldn't be opened ({e})"))?;
     let log_handle = log.as_raw_handle() as win::HANDLE;
-    if unsafe {
-        win::SetHandleInformation(
-            log_handle,
-            win::HANDLE_FLAG_INHERIT,
-            win::HANDLE_FLAG_INHERIT,
-        )
-    } == 0
-    {
-        return Err(format!(
-            "couldn't share plugin log ({})",
-            io::Error::last_os_error()
-        ));
-    }
-    let nul = open_nul_inheritable().map_err(|e| format!("couldn't open NUL ({e})"))?;
+    let nul = open_nul().map_err(|e| format!("couldn't open NUL ({e})"))?;
     let mut inherited = [client_pipe.raw(), log_handle, nul.raw()];
     let mut attr_size = 0usize;
     unsafe {
@@ -814,31 +1061,38 @@ pub(super) fn launch(launch: &Launch) -> Result<Spawned, String> {
     startup.StartupInfo.hStdOutput = log_handle;
     startup.StartupInfo.hStdError = log_handle;
     startup.lpAttributeList = attr_list;
-    let app_name = wide_nul(&launch.launched);
-    let mut cmd_line = build_command_line(&launch.launched, &launch.arguments);
-    let cwd = wide_os_nul(launch.cwd.as_os_str());
+    let app_name = wide_nul(&launched_str);
+    let mut cmd_line = build_command_line(&launched_str, &launch.arguments);
+    let cwd = wide_os_nul(cwd_path.as_os_str());
     let env_block = build_environment_block(&launch.env, client_pipe.raw());
     let mut info: proc::PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
-    let created = unsafe {
-        proc::CreateProcessW(
-            app_name.as_ptr(),
-            cmd_line.as_mut_ptr(),
-            null(),
-            null(),
-            1,
-            proc::CREATE_SUSPENDED
-                | proc::CREATE_NO_WINDOW
-                | proc::EXTENDED_STARTUPINFO_PRESENT
-                | proc::CREATE_UNICODE_ENVIRONMENT,
-            env_block.as_ptr().cast(),
-            cwd.as_ptr(),
-            &startup.StartupInfo,
-            &mut info,
-        )
+    let created = {
+        let _inherit_lock = INHERIT_LOCK.lock();
+        let _inherit_guard = InheritGuard::enable(&inherited)
+            .map_err(|e| format!("couldn't share plugin handles ({e})"))?;
+        let ok = unsafe {
+            proc::CreateProcessW(
+                app_name.as_ptr(),
+                cmd_line.as_mut_ptr(),
+                null(),
+                null(),
+                1,
+                proc::CREATE_SUSPENDED
+                    | proc::CREATE_NO_WINDOW
+                    | proc::EXTENDED_STARTUPINFO_PRESENT
+                    | proc::CREATE_UNICODE_ENVIRONMENT,
+                env_block.as_ptr().cast(),
+                cwd.as_ptr(),
+                &startup.StartupInfo,
+                &mut info,
+            )
+        };
+        drop(_inherit_guard);
+        drop(client_pipe);
+        drop(nul);
+        drop(log);
+        ok
     };
-    drop(client_pipe);
-    drop(nul);
-    drop(log);
     if created == 0 {
         return Err(format!(
             "it couldn't start ({})",
@@ -893,6 +1147,98 @@ mod tests {
     }
 
     #[test]
+    fn app_container_names_do_not_collide_on_punctuation_case_or_long_prefix() {
+        let hyphen = app_container_name("my-plugin");
+        let underscore = app_container_name("my_plugin");
+        assert_ne!(hyphen.to_ascii_lowercase(), underscore.to_ascii_lowercase());
+        assert!(hyphen.len() <= 64);
+        assert!(underscore.len() <= 64);
+
+        let upper = app_container_name("MyPlugin");
+        let lower = app_container_name("myplugin");
+        assert_ne!(upper.to_ascii_lowercase(), lower.to_ascii_lowercase());
+
+        let long_a = app_container_name(&format!("{}a", "x".repeat(50)));
+        let long_b = app_container_name(&format!("{}b", "x".repeat(50)));
+        assert_ne!(long_a.to_ascii_lowercase(), long_b.to_ascii_lowercase());
+        assert!(long_a.len() <= 64);
+        assert!(long_b.len() <= 64);
+    }
+
+    #[test]
+    fn under_system_root_matches_verbatim_paths() {
+        let Some(root) = std::env::var_os("SYSTEMROOT") else {
+            return;
+        };
+        let verbatim = format!(r"\\?\{}\System32\cmd.exe", root.to_string_lossy());
+        assert!(under_system_root(Path::new(&verbatim)));
+    }
+
+    #[test]
+    fn reader_flushes_unterminated_trailing_line_and_pipe_close_disconnects_client() {
+        let (pipe, client) = open_pipe_pair().unwrap();
+        let reader = Reader {
+            pipe: Arc::clone(&pipe),
+        };
+        let (tx, rx) = mpsc::channel();
+        let read_thread = std::thread::spawn(move || {
+            reader.read_lines(move |line| {
+                let _ = tx.send(line);
+            });
+        });
+        let event = EventHandle::new_manual().unwrap();
+        let mut ov: winio::OVERLAPPED = unsafe { std::mem::zeroed() };
+        ov.hEvent = event.raw();
+        let payload = b"first\nsecond_without_newline";
+        let ok = unsafe {
+            fs::WriteFile(
+                client.raw(),
+                payload.as_ptr(),
+                payload.len() as u32,
+                null_mut(),
+                &mut ov,
+            )
+        };
+        if ok == 0 {
+            assert_eq!(unsafe { win::GetLastError() }, win::ERROR_IO_PENDING);
+            let mut written = 0u32;
+            assert_ne!(
+                unsafe { winio::GetOverlappedResult(client.raw(), &ov, &mut written, 1) },
+                0
+            );
+        }
+        drop(client);
+        read_thread.join().unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), "first");
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            "second_without_newline"
+        );
+
+        let (pipe2, client2) = open_pipe_pair().unwrap();
+        pipe2.close();
+        let mut buf = [0u8; 16];
+        let mut ov2: winio::OVERLAPPED = unsafe { std::mem::zeroed() };
+        let event2 = EventHandle::new_manual().unwrap();
+        ov2.hEvent = event2.raw();
+        let ok2 = unsafe {
+            fs::ReadFile(
+                client2.raw(),
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                null_mut(),
+                &mut ov2,
+            )
+        };
+        assert_eq!(ok2, 0);
+        let err = unsafe { win::GetLastError() };
+        assert!(
+            err == win::ERROR_BROKEN_PIPE || err == win::ERROR_PIPE_NOT_CONNECTED,
+            "unexpected error {err}"
+        );
+    }
+
+    #[test]
     fn windows_plugin_host_runs_inside_appcontainer_over_named_pipe() {
         let Some(exe) = super::super::host_binary() else {
             assert!(std::env::var_os("ARDIA_REQUIRE_PLUGIN_HOST").is_none());
@@ -914,6 +1260,8 @@ __ardiaBridge.send(JSON.stringify({ id: 1, method: "hello" }));"#,
         )
         .unwrap();
         let real = |p: &Path| resolved(p).unwrap();
+        let canonical_cwd = std::fs::canonicalize(&plugin).unwrap();
+        let canonical_exe = std::fs::canonicalize(&exe).unwrap();
         let launch = Launch {
             name: "notes".into(),
             sandbox: SandboxSpec {
@@ -926,8 +1274,8 @@ __ardiaBridge.send(JSON.stringify({ id: 1, method: "hello" }));"#,
                 network: false,
                 kind: Kind::Script,
             },
-            launched: real(&exe),
-            cwd: plugin,
+            launched: canonical_exe.to_string_lossy().into_owned(),
+            cwd: canonical_cwd,
             arguments: vec!["host".into(), "--entry".into(), "main.js".into()],
             env: helper_environment("notes", &data),
             log: data.join("plugin.log"),
@@ -950,7 +1298,6 @@ __ardiaBridge.send(JSON.stringify({ id: 1, method: "hello" }));"#,
         assert!(running.send(response));
         let echo = input.recv_timeout(Duration::from_secs(10));
         running.close();
-        running.terminate(Duration::ZERO);
         let details = || std::fs::read_to_string(&launch.log).unwrap_or_default();
         let first: serde_json::Value =
             serde_json::from_str(&first.unwrap_or_else(|error| panic!("{error}: {}", details())))
