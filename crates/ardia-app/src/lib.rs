@@ -21,6 +21,7 @@ pub mod boot;
 pub mod bundle_icon;
 pub mod busy_tabs;
 pub mod calendar;
+pub mod capture;
 pub mod cast;
 pub mod child_cpu;
 pub mod cli;
