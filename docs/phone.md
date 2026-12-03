@@ -5775,6 +5775,27 @@ app ships with the default browser on, and one build setting turns all of it on 
 `apps/phone/src/dev/defaultBrowserSwitch.test.ts` keeps this true: every configuration says `YES`, the entitlement and
 the Info.plist key come from that one setting, and the two entitlement files differ only by the web-browser key.
 
+#### Passkeys in iPhone web pages (#5698)
+
+Ardia uses `WKWebView` for regular and private tabs. Apple documents that WebKit automatically handles website
+WebAuthentication requests and asks the user for credentials in a browser that uses `WKWebView`:
+[Passkey use in web browsers](https://developer.apple.com/documentation/authenticationservices/passkey-use-in-web-browsers).
+Ardia does not implement a separate website passkey ceremony. Passkeys remain in the system Keychain or the user's
+chosen credential provider; Ardia sync does not carry them.
+
+The iPhone app's existing `com.apple.developer.web-browser` entitlement is the iOS default-browser capability.
+`com.apple.developer.web-browser.public-key-credential` is documented for macOS 13.3 and Mac Catalyst 16.3, with a
+[Mac browser request form](https://developer.apple.com/contact/request/macos-browsers-passkeys/). Do not require that
+Mac capability in the iPhone provisioning profile or use its absence as an iPhone passkey status signal. See Apple's
+[entitlement availability](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.web-browser.public-key-credential).
+
+Verify the app's effective iOS signature and provisioning profile with the normal release checks. For website behavior,
+use a test account in Ardia: register a passkey, authenticate with it, repeat in a private tab, then cancel a request and
+check that the site can authenticate on the next attempt. Record the system sheet and the site's accepted result.
+Simulator evidence covers that simulator's behavior; it does not establish how a physical iPhone enforces signing.
+The older iOS 27.0 simulator control at `2743a6038` already registered without the Mac entitlement.
+That result is evidence against treating the added Mac key as the cause of simulator success.
+
 #### Settings on Expo UI: main's SwiftUI screens, the checklist
 
 The Expo UI Settings is compared against main's SwiftUI Settings (`apps/ios/App/Settings/`, read at 654d6396f),
