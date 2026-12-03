@@ -2698,15 +2698,21 @@ fn note_drop_counts(state: &DragState, messages: &[Msg]) {
     let made = |made: fn(&Msg) -> bool| messages.iter().any(made);
     match &state.spot {
         Some(DropSpot::Group(_)) => ardia_telemetry::counts::count("tab_hold_groups_made"),
-        Some(DropSpot::BeforeRow(key) | DropSpot::AfterRow(key))
-            if state
+        Some(spot @ (DropSpot::BeforeRow(key) | DropSpot::AfterRow(key)))
+            if !messages.is_empty() =>
+        {
+            match state
                 .lanes
                 .as_ref()
                 .and_then(|lanes| lanes.3.get(key))
-                .is_some_and(|head| head.collapsed)
-                && !messages.is_empty() =>
-        {
-            ardia_telemetry::counts::count("tab_drops_beside_folded_group")
+                .map(|head| head.collapsed)
+            {
+                Some(true) => ardia_telemetry::counts::count("tab_drops_beside_folded_group"),
+                Some(false) if matches!(spot, DropSpot::AfterRow(_)) => {
+                    ardia_telemetry::counts::count("tab_drops_after_open_group")
+                }
+                _ => {}
+            }
         }
         Some(DropSpot::Split(..))
             if made(|m| matches!(m, Msg::Store(Action::DropIntoSplit { .. }))) =>
