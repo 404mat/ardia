@@ -7,6 +7,7 @@
 #import "ArdiaCore.h"
 #import "bridge.h"
 #import "pip/ACPiPHost.h"
+#import "capture/ACCapture.h"
 
 @interface ACPageCover : NSView
 @property(nonatomic, readonly) uint64_t serial;
@@ -998,6 +999,7 @@ bool SameHooks(const ArdiaHostedWindowHooks &a, const ArdiaHostedWindowHooks &b)
 - (instancetype)initWithRequest:(uint64_t)request;
 - (void)finish:(nullable NSDictionary *)payload;
 - (void)finishBytes:(nullable NSData *)bytes;
+- (void)finish:(nullable NSDictionary *)payload bytes:(nullable NSData *)bytes;
 - (void)fail:(NSString *)message;
 @end
 
@@ -1025,6 +1027,10 @@ bool SameHooks(const ArdiaHostedWindowHooks &a, const ArdiaHostedWindowHooks &b)
 
 - (void)finishBytes:(NSData *)bytes {
   if ([self claim]) Complete(_request, ARDIA_COMPLETION_OK, @{@"bytes" : @(bytes != nil)}, bytes);
+}
+
+- (void)finish:(NSDictionary *)payload bytes:(NSData *)bytes {
+  if ([self claim]) Complete(_request, ARDIA_COMPLETION_OK, payload ?: @{}, bytes);
 }
 
 - (void)fail:(NSString *)message {
@@ -3010,6 +3016,11 @@ extern "C" ArdiaBridgeStatus ardia_bridge_tab_async(uint64_t tabId, const char *
       [ACPageCover coverTab:tab
                keepingShape:Flag(args, @"keepShape")
                        then:^(uint64_t cover) { [done finish:@{@"covered" : @(cover != 0), @"cover" : @(cover)}]; }];
+    } else if ([op isEqualToString:@"captureFrame"]) {
+      ACCaptureTakeFrame(tab, ^(NSDictionary *payload, NSData *bytes, NSString *error) {
+        if (error) [done fail:error];
+        else [done finish:payload bytes:bytes];
+      });
     } else if ([op isEqualToString:@"askBeforeLeaving"]) {
       [tab askBeforeLeaving:^(BOOL leave) { [done finish:@{@"leave" : @(leave)}]; }];
     } else if ([op isEqualToString:@"enterPip"]) {
@@ -3035,6 +3046,27 @@ extern "C" ArdiaBridgeStatus ardia_bridge_tab_async(uint64_t tabId, const char *
     } else {
       Bad(@"unknown tab request");
     }
+    return ARDIA_BRIDGE_OK;
+  });
+}
+
+extern "C" ArdiaBridgeStatus ardia_bridge_capture_copy(uint64_t frame, const char *json, uint64_t request) {
+  return Guarded([&]() -> ArdiaBridgeStatus {
+    NSDictionary *args = Parse(json);
+    const CGRect pixels = CGRectMake(Num(args, @"x"), Num(args, @"y"), Num(args, @"width"), Num(args, @"height"));
+    const CGSize points = CGSizeMake(Num(args, @"pointsWidth"), Num(args, @"pointsHeight"));
+    ABCompletion *done = [[ABCompletion alloc] initWithRequest:request];
+    ACCaptureCopyArea(frame, pixels, points, ^(NSDictionary *payload, NSData *bytes, NSString *error) {
+      if (error) [done fail:error];
+      else [done finish:payload bytes:bytes];
+    });
+    return ARDIA_BRIDGE_OK;
+  });
+}
+
+extern "C" ArdiaBridgeStatus ardia_bridge_capture_release(uint64_t frame) {
+  return Guarded([&]() -> ArdiaBridgeStatus {
+    ACCaptureRelease(frame);
     return ARDIA_BRIDGE_OK;
   });
 }

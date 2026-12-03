@@ -42,6 +42,7 @@ pub fn home(command: Command) -> CommandHome {
         | FindPrevious
         | HideElement
         | ShowHiddenElements
+        | Capture
         | SetAppearance
         | Reload
         | ForceReload
