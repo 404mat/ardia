@@ -55,7 +55,7 @@ interface SyncDevice {
 
     fun close()
 
-    fun refreshLogins() = Unit
+    fun refreshLogins(countEvents: Boolean = true) = Unit
 
     fun loginSession(): LoginConnection? = null
 
@@ -194,15 +194,15 @@ class SyncService(
     }
 
     @Synchronized
-    override fun refreshLogins() {
+    override fun refreshLogins(countEvents: Boolean) {
         if (!isEnabled) return
-        engine?.let { mirrorLogins(it) }
+        engine?.let { mirrorLogins(it, countEvents) }
     }
 
-    private fun mirrorLogins(current: SyncEngine) {
+    private fun mirrorLogins(current: SyncEngine, countEvents: Boolean = true) {
         if (engine !== current || !isEnabled) return
         val connection = loginConnection?.takeIf { it.id == meta.deviceId } ?: return
-        runCatching { logins.mirror(connection, snapshot.logins, snapshot.loginsTruncated, snapshot.profiles, viewIsCurrent, current::wrapPasswordKey) }
+        runCatching { logins.mirror(connection, snapshot.logins, snapshot.loginsTruncated, snapshot.profiles, viewIsCurrent, current::wrapPasswordKey, countEvents) }
     }
 
     fun check(phrase: String): PhraseCheck = SyncJoin.check(phrase)

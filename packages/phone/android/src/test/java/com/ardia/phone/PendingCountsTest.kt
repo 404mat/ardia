@@ -34,16 +34,32 @@ class PendingCountsTest {
             Thread.getAllStackTraces().keys.filter { it.name == "ardia-logins-count" }.forEach { it.join() }
             assertEquals(if (isPrivate) emptyMap() else mapOf(PendingCounts.AUTOFILL_AUTH_CANCELLED to 1), PendingCounts.take(app))
             page.discard()
-            val rig = Rig()
-            try {
-                rig.connect()
-                rig.view(owner("p1", Replica(3).login("https://example.test", "test", "test-password")))
-                val entry = rig.offered("https://example.test").single()
-                rig.counted.clear()
-                assertNull(rig.store.dispatch(entry, rig.authorize(entry), countFailure = !isPrivate) { error("an unreadable password must not be delivered") })
-                assertEquals(if (isPrivate) emptyList() else listOf(PendingCounts.PASSWORDS_OPEN_FAILED to 1), rig.counted)
-            } finally {
-                rig.directory.deleteRecursively()
+            for (fault in 0..2) {
+                val rig = Rig()
+                try {
+                    val connection = rig.connect()
+                    rig.view(owner("p1", Replica(3).login("https://example.test", "test", "test-password")))
+                    val entry = rig.offered("https://example.test").single()
+                    rig.files.stuckDelete = fault == 1
+                    rig.keys.stuck = fault == 2
+                    rig.counted.clear()
+                    assertNull(rig.store.dispatch(entry, rig.authorize(entry), countEvents = !isPrivate) { error("an unreadable password must not be delivered") })
+                    val expected = if (isPrivate) emptyList() else listOf(PendingCounts.PASSWORDS_OPEN_FAILED to 1) + if (fault == 0) emptyList() else listOf(PendingCounts.PASSWORDS_STORE_FAILED to 1)
+                    assertEquals("private=$isPrivate cleanup=$fault", expected, rig.counted)
+                    assertEquals(fault != 0, rig.store.revokeFailed)
+                    rig.keys.stuck = false
+                    rig.files.stuckDelete = false
+                    rig.store.revoke()
+                    rig.keys.creatable = false
+                    rig.counted.clear()
+                    rig.store.mirror(connection, emptyList(), false, rig.profiles, true, rig.replica.wrapper, countEvents = !isPrivate)
+                    assertEquals(if (isPrivate) emptyList() else listOf(PendingCounts.PASSWORDS_STORE_FAILED to 1), rig.counted)
+                    rig.counted.clear()
+                    rig.store.mirror(connection, emptyList(), false, rig.profiles, true, rig.replica.wrapper)
+                    assertEquals(listOf(PendingCounts.PASSWORDS_STORE_FAILED to 1), rig.counted)
+                } finally {
+                    rig.directory.deleteRecursively()
+                }
             }
         }
     }

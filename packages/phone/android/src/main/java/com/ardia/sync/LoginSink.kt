@@ -16,7 +16,7 @@ interface LoginSink {
 
     fun session(connection: LoginConnection): Boolean
 
-    fun mirror(connection: LoginConnection, owners: List<SyncedLoginOwner>?, truncated: Boolean, profiles: List<SyncedProfile>, current: Boolean, wrapper: PasswordKeyWrapper)
+    fun mirror(connection: LoginConnection, owners: List<SyncedLoginOwner>?, truncated: Boolean, profiles: List<SyncedProfile>, current: Boolean, wrapper: PasswordKeyWrapper, countEvents: Boolean = true)
 
     fun revoke(): Boolean
 
@@ -36,7 +36,7 @@ private class NoLogins : LoginSink {
 
     override fun session(connection: LoginConnection): Boolean = connection.transition == transitions.get()
 
-    override fun mirror(connection: LoginConnection, owners: List<SyncedLoginOwner>?, truncated: Boolean, profiles: List<SyncedProfile>, current: Boolean, wrapper: PasswordKeyWrapper) = Unit
+    override fun mirror(connection: LoginConnection, owners: List<SyncedLoginOwner>?, truncated: Boolean, profiles: List<SyncedProfile>, current: Boolean, wrapper: PasswordKeyWrapper, countEvents: Boolean) = Unit
 
     override fun revoke() = true
 }

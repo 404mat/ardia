@@ -155,7 +155,7 @@ class PageLogins(
         if (recovering) return
         recovering = true
         Thread {
-            logins.reconcile()
+            logins.reconcile(countEvents = !isPrivate)
             main.post {
                 recovering = false
                 val latest = recoveryReport
@@ -192,7 +192,7 @@ class PageLogins(
 
     private fun notReady(logins: LoginStore) {
         clear()
-        if (logins.switchedOn()) Thread { logins.reconcile() }.start()
+        if (logins.switchedOn()) Thread { logins.reconcile(countEvents = !isPrivate) }.start()
     }
 
     fun navigated() {
@@ -251,7 +251,7 @@ class PageLogins(
             logins.keys.decrypter(activation)
         } catch (invalidated: KeyPermanentlyInvalidatedException) {
             notReady(logins)
-            SyncController.active?.refreshLogins()
+            SyncController.active?.refreshLogins(countEvents = !isPrivate)
             return
         } catch (other: Exception) {
             count(PendingCounts.AUTOFILL_AUTH_FAILED)
@@ -289,7 +289,7 @@ class PageLogins(
         if (authorized == null || filling !== cancellation || cancellation.isCanceled || !current(offer, view) || !offer.origin.admits(entry.origin) || entry.activation != offer.activation) {
             return ended(cancellation, null)
         }
-        val sent = store().dispatch(entry, authorized, authorizedFor = offer.activation, countFailure = !isPrivate, broken = ::fillFailed) { password ->
+        val sent = store().dispatch(entry, authorized, authorizedFor = offer.activation, countEvents = !isPrivate, broken = ::fillFailed) { password ->
             if (filling !== cancellation || cancellation.isCanceled || !current(offer, view)) return@dispatch null
             runCatching { offer.reply.postMessage(LoginFields.fill(offer.token, offer.field, entry.username, password)) }.isSuccess.takeIf { it }
         }

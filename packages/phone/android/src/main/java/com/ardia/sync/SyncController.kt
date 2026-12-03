@@ -299,7 +299,7 @@ class SyncController(
         if (current.deviceName != before && current.isEnabled && !current.isDemo) scheduleDebounce()
     }
 
-    fun refreshLogins() = submit { device.refreshLogins() }
+    fun refreshLogins(countEvents: Boolean = true) = submit { device.refreshLogins(countEvents) }
 
     fun selectProfile(profileSyncId: String?) = submit {
         device.selectedProfileId = profileSyncId

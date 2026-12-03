@@ -98,7 +98,7 @@ class LoginStore(
     private val lab: (String) -> Unit = {},
     private val random: SecureRandom = SecureRandom(),
     private val activationChanged: (String?) -> Unit = {},
-    private val rebuild: () -> Unit = {},
+    private val rebuild: (countEvents: Boolean) -> Unit = {},
     private val now: () -> Long = System::currentTimeMillis,
 ) : LoginSink {
     private class Published(val activation: String, val connection: String, val rows: Map<String, IndexRow>, val byOrigin: Map<PageOrigin, List<LoginEntry>>)
@@ -114,7 +114,7 @@ class LoginStore(
     private var announced: String? = null
     private var committed: Pair<StateFile, List<IndexRow>>? = null
     private var lastRebuild: Long? = null
-    private var rebuildAsked = false
+    private var rebuildAsked: Boolean? = null
     private var rebuildPending = false
     private var unproven: String? = null
 
@@ -176,9 +176,9 @@ class LoginStore(
 
     override fun revoke(): Boolean = locked { revokeLocked("asked") }
 
-    fun reconcile(): Boolean = locked { settleLocked(null) }
+    fun reconcile(countEvents: Boolean = true): Boolean = locked { settleLocked(null, countEvents) }
 
-    override fun mirror(connection: LoginConnection, owners: List<SyncedLoginOwner>?, truncated: Boolean, profiles: List<SyncedProfile>, current: Boolean, wrapper: PasswordKeyWrapper) {
+    override fun mirror(connection: LoginConnection, owners: List<SyncedLoginOwner>?, truncated: Boolean, profiles: List<SyncedProfile>, current: Boolean, wrapper: PasswordKeyWrapper, countEvents: Boolean) {
         val captured = locked { generation }
         val view = if (current && owners != null) View(LoginRows.eligible(owners, profiles, truncated), wrapper) else null
         locked {
@@ -187,7 +187,7 @@ class LoginStore(
                 lab("pass dropped: a revoke ran while it read the view")
                 return@locked
             }
-            settleLocked(view)
+            settleLocked(view, countEvents)
             Unit
         }
     }
@@ -215,19 +215,19 @@ class LoginStore(
         val tell = announce || moved
         announce = false
         val rebuilding = rebuildAsked
-        rebuildAsked = false
+        rebuildAsked = null
         lock.unlock()
         for ((field, at) in counts) counter(field, at)
         if (tell) changed()
         if (moved) activationChanged(now)
-        if (rebuilding) rebuild()
+        rebuilding?.let(rebuild)
     }
 
     private fun count(field: String) {
         queuedCounts += field to runCatching(window).getOrNull()
     }
 
-    fun <T> dispatch(entry: LoginEntry, authorized: Cipher, authorizedFor: String = entry.activation, countFailure: Boolean = true, broken: () -> Unit = {}, deliver: (CharArray) -> T?): T? = locked {
+    fun <T> dispatch(entry: LoginEntry, authorized: Cipher, authorizedFor: String = entry.activation, countEvents: Boolean = true, broken: () -> Unit = {}, deliver: (CharArray) -> T?): T? = locked {
         val now = published ?: return@locked null
         val connection = session ?: return@locked null
         if (authorizedFor != entry.activation) return@locked null
@@ -235,8 +235,8 @@ class LoginStore(
         val row = now.rows[entry.id] ?: return@locked null
         if (row.origin != entry.origin.serialized || row.username != entry.username) return@locked null
         val fail = { why: String ->
-            if (countFailure) count(PendingCounts.PASSWORDS_OPEN_FAILED)
-            brokenLocked(entry.activation, why)
+            if (countEvents) count(PendingCounts.PASSWORDS_OPEN_FAILED)
+            brokenLocked(entry.activation, why, countEvents)
             broken()
             null
         }
@@ -286,7 +286,7 @@ class LoginStore(
         }
     }
 
-    private fun brokenLocked(activation: String, why: String) {
+    private fun brokenLocked(activation: String, why: String, countEvents: Boolean) {
         val at = now()
         val last = lastRebuild
         if (activation == unproven && last != null && at - last < REBUILD_BACKOFF_MILLIS) {
@@ -296,11 +296,11 @@ class LoginStore(
         lastRebuild = at
         rebuildPending = true
         lab("$why; revoking so the same view activates again")
-        revokeLocked("the activation didn't open")
-        rebuildAsked = true
+        revokeLocked("the activation didn't open", countEvents)
+        rebuildAsked = countEvents
     }
 
-    private fun settleLocked(view: View?): Boolean {
+    private fun settleLocked(view: View?, countEvents: Boolean = true): Boolean {
         var revoked = false
         repeat(3) {
             val stored = storedLocked()
@@ -325,7 +325,7 @@ class LoginStore(
             )
             when (decision) {
                 Decision.REVOKE -> {
-                    if (revoked || !revokeLocked(why(stored, capable, lockReadiness))) return false
+                    if (revoked || !revokeLocked(why(stored, capable, lockReadiness), countEvents)) return false
                     revoked = true
                 }
                 Decision.HOLD -> {
@@ -337,7 +337,7 @@ class LoginStore(
                     }
                     return published != null
                 }
-                Decision.ACTIVATE -> return view != null && activateLocked(view)
+                Decision.ACTIVATE -> return view != null && activateLocked(view, countEvents)
             }
         }
         return false
@@ -424,14 +424,14 @@ class LoginStore(
         published = Published(activation, connection, rows.associateBy { it.id }, byOrigin)
     }
 
-    private fun activateLocked(view: View): Boolean {
+    private fun activateLocked(view: View, countEvents: Boolean): Boolean {
         val connection = session ?: return false
-        if (!revokeLocked("new activation")) return false
+        if (!revokeLocked("new activation", countEvents)) return false
         val activation = newActivation()
         val failed = { step: String ->
-            count(PendingCounts.PASSWORDS_STORE_FAILED)
+            if (countEvents) count(PendingCounts.PASSWORDS_STORE_FAILED)
             lab("activation failed at $step; nothing is fillable until the next pass")
-            revokeLocked("activation failed")
+            revokeLocked("activation failed", countEvents)
             false
         }
         val public = keys.create(activation) ?: return failed("key pair")
@@ -451,7 +451,7 @@ class LoginStore(
         return true
     }
 
-    private fun revokeLocked(why: String): Boolean {
+    private fun revokeLocked(why: String, countEvents: Boolean = true): Boolean {
         generation += 1
         committed = null
         published = null
@@ -468,7 +468,7 @@ class LoginStore(
         revokeFailed = !ok
         if (ok || !wasFailed) {
             announce = true
-            if (!ok) count(PendingCounts.PASSWORDS_STORE_FAILED)
+            if (!ok && countEvents) count(PendingCounts.PASSWORDS_STORE_FAILED)
             lab("revoked ($why): ${if (ok) "key pair and files gone" else "FAILED, something is still on this phone"}")
         }
         return ok
@@ -590,7 +590,7 @@ class LoginStore(
                     window = { UsageConsent.window(app) },
                     lab = { line -> if (com.ardia.phone.PhoneLab.isOn) android.util.Log.i("PAGELAB", "PAGELAB logins $line") },
                     activationChanged = { activation -> main.post { PageLogins.activationChanged(activation) } },
-                    rebuild = { com.ardia.sync.SyncController.active?.refreshLogins() },
+                    rebuild = { countEvents -> com.ardia.sync.SyncController.active?.refreshLogins(countEvents) },
                 ).also { shared = it }
             }
         }
