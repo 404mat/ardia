@@ -4115,7 +4115,7 @@ apps/phone/scripts/corex-test <commit> [--patch FILE] [--tests filters]   the Ko
 
   ```
   ssh corex bash -s <<'EOF'
-  docker exec -i bots bash -lc 'b=$HOME/Developer/ardia-android-build; mkdir -p $b; [ -d $b/src/.git ] || git clone -q --no-checkout https://github.com/ardia-browser/ardia.git $b/src; flock -w 1800 $b/clone.lock git -C $b/src fetch -q origin main && r=$(mktemp $b/corex-build.XXXXXX.run) && git -C $b/src show origin/main:apps/phone/scripts/corex-build > $r && bash $r <name> <commit>; s=$?; rm -f $r; exit $s'
+  docker exec -i bots bash -lc 'b=$HOME/Developer/ardia-android-build; mkdir -p "$b" || exit; ( flock -w "${ARDIA_BUILD_WAIT:-1800}" 9 || { echo "the build clone stayed busy" >&2; exit 75; }; { [ -d "$b/src/.git" ] || git clone -q --no-checkout https://github.com/ardia-browser/ardia.git "$b/src"; } && git -C "$b/src" fetch -q origin main ) 9> "$b/clone.lock" || exit; r=$(mktemp "$b/corex-build.XXXXXX.run") || exit; git -C "$b/src" show origin/main:apps/phone/scripts/corex-build > "$r" && bash "$r" "$1" "$2"; s=$?; rm -f "$r"; exit $s' corex-build <name> <commit>
   EOF
   ```
 
