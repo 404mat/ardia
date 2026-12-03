@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
-import { binaryOf, launch, processTable } from "../../lib/instance.mjs";
+import { binaryOf, devtools, launch, processInfo, processTable } from "../../lib/instance.mjs";
 import { gpuiSeedSession, isGpuiApp } from "./gpui-driver.mjs";
 
 const help = `Usage: node scripts/benchmarks/desktop/byte-ledger.mjs --app <scratch GPUI.app>
@@ -12,7 +12,27 @@ const help = `Usage: node scripts/benchmarks/desktop/byte-ledger.mjs --app <scra
   [--url <https URL>] [--seconds <window, default 30>]
 
 Launch a fresh hidden instance and print a JSON ledger of attributed IP bytes.
-Omit --url for an about:blank startup. tcpdump needs noninteractive sudo.`;
+Omit --url for an about:blank startup. The capture runs tcpdump under a Perl
+supervisor using noninteractive sudo.`;
+
+const supervisor = `
+my $pid = fork();
+die "fork: $!" unless defined $pid;
+if ($pid == 0) {
+  close STDIN;
+  exec @ARGV or die "exec: $!";
+}
+$SIG{ALRM} = sub { die "capture deadline exceeded\\n"; };
+alarm 120;
+eval { <STDIN> };
+my $timed_out = $@;
+kill 'INT', $pid;
+$SIG{ALRM} = sub { kill 'KILL', $pid; };
+alarm 5;
+waitpid($pid, 0);
+die $timed_out if $timed_out;
+exit(($? & 127) ? 128 + ($? & 127) : $? >> 8);
+`;
 
 const empty = () => ({ sent: 0, received: 0, packets: 0 });
 const add = (total, row) => {
@@ -22,47 +42,50 @@ const add = (total, row) => {
 };
 
 function record(rows, line, window) {
-  const packet = /^(\d+\.\d+) \(([^)]*)\) IP(6)? \(/.exec(line);
+  const packet = /^(\d+\.\d+) \(([^)]*)\) (.*)$/.exec(line);
   if (!packet) return;
-  const [, timestamp, meta, v6] = packet;
+  const [, timestamp, meta, header] = packet;
   const at = Number(timestamp) * 1000;
   if (at < window.start || at >= window.end) return;
   const direction = /, (in|out)$/.exec(meta)?.[1];
   const pid = Number(/(?:^|, )proc (\d+)/.exec(meta)?.[1]);
   const effective = Number(/(?:^|, )eproc (\d+)/.exec(meta)?.[1]);
-  if (!direction || (!pid && !effective)) return;
-  const length = (v6 ? /payload length: (\d+)/ : /\blength (\d+)\)/).exec(line)?.[1];
+  if (!pid && !effective) return;
+  const v6 = header.startsWith("IP6 (");
+  const length = Number((v6 ? /^IP6 \(.*?payload length: (\d+)/ : /^IP \(.*?\blength (\d+)(?=[,)])/)
+    .exec(header)?.[1]);
   const key = `${pid || 0},${effective || 0}`;
-  const row = rows.get(key) ?? { pid, effective, ...empty(), unreadable: 0 };
+  const row = rows.get(key) ?? { pid, effective, last: at, ...empty(), unreadable: 0 };
+  row.last = Math.max(row.last, at);
   rows.set(key, row);
-  if (length === undefined) {
+  const emptyV6 = v6 && length === 0 && /next-header [^(]*\(59\)/.test(header);
+  if (!direction || (!length && !emptyV6)) {
     row.unreadable++;
     return;
   }
-  row[direction === "out" ? "sent" : "received"] += Number(length) + (v6 ? 40 : 0);
+  row[direction === "out" ? "sent" : "received"] += length + (v6 ? 40 : 0);
   row.packets++;
 }
 
 async function capture(iface, signal) {
   const rows = new Map();
   const window = { start: Infinity, end: Infinity };
-  const child = spawn("/usr/bin/sudo", ["-n", "/usr/bin/perl", "-e",
-    'alarm(120); print STDERR "capture-pid=$$\\n"; exec @ARGV or die $!;',
-    "/usr/sbin/tcpdump", "-i", `pktap,${iface}`, "-nvKl", "-tt", "-s", "256", "-k", "PD",
-    "ip or ip6"], { stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn("/usr/bin/sudo", ["-n", "/usr/bin/perl", "-e", supervisor,
+    "/usr/sbin/tcpdump", "-i", `pktap,${iface}`, "--immediate-mode", "-B", "8192", "-nvKl", "-tt", "-s", "256", "-k", "PD",
+    "ip or ip6"], { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, LC_ALL: "C" } });
   let stderr = "";
   let failure;
   let exited = false;
   child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
   child.on("error", (error) => { failure = error; });
+  child.stdin.on("error", (error) => { failure ??= error; });
   createInterface({ input: child.stdout }).on("line", (line) => record(rows, line, window));
   const closed = new Promise((resolve) => child.once("close", (code) => {
     exited = true;
     resolve(code);
   }));
   const stop = async () => {
-    const pid = /^capture-pid=(\d+)$/m.exec(stderr)?.[1];
-    if (!exited && pid) execFileSync("/usr/bin/sudo", ["-n", "/bin/kill", "-INT", pid], { timeout: 5000 });
+    child.stdin.end();
     return closed;
   };
   try {
@@ -75,13 +98,8 @@ async function capture(iface, signal) {
   }
   return {
     rows,
-    begin(seconds) {
-      window.start = Date.now();
-      window.end = window.start + seconds * 1000;
-      return window.end;
-    },
-    begin(seconds) {
-      window.start = Date.now();
+    begin(start, seconds) {
+      window.start = start;
       window.end = window.start + seconds * 1000;
       return window.end;
     },
@@ -93,16 +111,30 @@ async function capture(iface, signal) {
   };
 }
 
-function rememberHelpers(instance, helpers) {
+function processes() {
   const table = processTable(["pid", "ppid", "command"]);
   if (table.status !== 0) throw new Error("ps could not list the benchmark's processes");
-  for (const line of table.stdout.split("\n")) {
-    const match = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
-    if (!match) continue;
-    const [, pid, parent, command] = match;
-    if (Number(parent) === instance.pid && command.startsWith(`${instance.app}/Contents/Frameworks/Chromium Framework.framework/`)) {
-      helpers.add(Number(pid));
+  return table.stdout.split("\n").map((line) => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line)).filter(Boolean);
+}
+
+function sampleProcesses(command, helperPrefix, helpers) {
+  const rows = processes();
+  const app = rows.find(([, , , args]) => args === command);
+  const visible = new Set();
+  if (app) {
+    for (const [, pid, parent, args] of rows) {
+      if (parent === app[1] && args.startsWith(helperPrefix)) visible.add(Number(pid));
     }
+  }
+  const now = Date.now();
+  const activePids = new Set(rows.map(([, pid]) => Number(pid)));
+  for (const [pid, seen] of helpers) {
+    if (visible.has(pid) && seen.until === Infinity) seen.last = now;
+    else if (activePids.has(pid)) seen.until = seen.last;
+    else if (seen.until === Infinity) seen.until = now;
+  }
+  for (const pid of visible) {
+    if (!helpers.has(pid)) helpers.set(pid, { last: now, until: Infinity });
   }
 }
 
@@ -111,7 +143,8 @@ function ledger(rows, pid, helpers) {
   for (const row of rows.values()) {
     const owner = [row.effective, row.pid].find((id) => id === pid || helpers.has(id));
     if (!owner) continue;
-    if (row.unreadable) throw new Error(`Could not read ${row.unreadable} attributed IP packet lengths`);
+    if (row.last > (helpers.get(owner)?.until ?? Infinity)) throw new Error(`Packet ownership changed during the run for helper PID ${owner}`);
+    if (row.unreadable) throw new Error(`Could not read ${row.unreadable} attributed IP packet headers`);
     add(owner === pid ? processes.app : processes.chromiumHelpers, row);
   }
   const total = empty();
@@ -120,7 +153,10 @@ function ledger(rows, pid, helpers) {
 }
 
 async function verifyPage(instance, url, end) {
-  const page = await instance.page((target) => target.url === url, { timeout: 1000 });
+  const response = await fetch(`http://127.0.0.1:${instance.port}/json/list`, { signal: AbortSignal.timeout(1000) });
+  const target = (await response.json()).find((target) => target.type === "page" && target.url === url);
+  if (!target) throw new Error("The HTTPS document did not reach the supplied URL");
+  const page = await devtools(target, { connectTimeout: 1000 });
   try {
     const loaded = await page.eval(`(() => {
       const nav = performance.getEntriesByType("navigation")[0];
@@ -129,6 +165,21 @@ async function verifyPage(instance, url, end) {
     })()`, { timeout: 1000 });
     if (!loaded || loaded >= end) throw new Error("The HTTPS document did not finish loading in the capture window");
   } finally { page.close(); }
+}
+
+async function stopPendingApp(command) {
+  const app = processes().find(([, , , args]) => args === command);
+  if (!app) return;
+  const pid = Number(app[1]);
+  const owned = () => processInfo(pid)?.command === command;
+  const kill = (signal) => {
+    if (!owned()) return;
+    try { process.kill(pid, signal); } catch (error) { if (error.code !== "ESRCH") throw error; }
+  };
+  kill("SIGTERM");
+  const end = Date.now() + 2000;
+  while (owned() && Date.now() < end) await delay(50);
+  kill("SIGKILL");
 }
 
 async function main() {
@@ -151,6 +202,13 @@ async function main() {
   if (process.platform !== "darwin" || app.startsWith("/Applications/") || !isGpuiApp(app)) {
     throw new Error("Pass a scratch macOS GPUI bundle");
   }
+  let link;
+  try {
+    link = execFileSync("/sbin/ifconfig", [values.interface], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  } catch (error) {
+    throw new Error(`Could not inspect ${values.interface}: ${error.stderr?.trim() || error.message}`);
+  }
+  if (!/^\s*status: active$/m.test(link)) throw new Error(`Interface ${values.interface} is inactive`);
   mkdirSync(values.out, { recursive: true, mode: 0o700 });
   const data = mkdtempSync(join(realpathSync(values.out), "ledger-"));
   const signal = new AbortController();
@@ -158,33 +216,42 @@ async function main() {
   const version = (key) => execFileSync("/usr/bin/plutil", ["-extract", key, "raw", join(app, "Contents/Info.plist")], { encoding: "utf8" }).trim();
   const build = { version: version("CFBundleShortVersionString"), number: version("CFBundleVersion"), revision: values.revision };
 
-  const helpers = new Set();
+  const helpers = new Map();
+  const helperPrefix = `${app}/Contents/Frameworks/Chromium Framework.framework/`;
   const dataArg = `--data-dir=${data}`;
   const command = `${binaryOf(app)} ${dataArg}`;
   const tap = await capture(values.interface, signal.signal);
   let instance;
-  const end = tap.begin(seconds);
+  let end;
   try {
-    instance = await launch(app, { data, js: "none", ready: false, onboarded: true,
-      args: [dataArg], session: gpuiSeedSession(page.href), startTimeout: seconds * 1000,
-      teardown() {
-        const own = processTable(["pid", "command"]).stdout.split("\n")
-          .map((line) => /^\s*(\d+)\s+(.*)$/.exec(line))
-          .find((row) => row?.[2] === command);
-        if (own) process.kill(Number(own[1]), "SIGTERM");
-      } });
-    while (Date.now() < end) {
-      rememberHelpers(instance, helpers);
-      await delay(Math.max(0, Math.min(250, end - Date.now())), undefined, { signal: signal.signal });
-    }
-    if (!helpers.size || !instance.stillOwned()) throw new Error(`The Chromium instance did not run through the capture window: ${instance.log}`);
+    try {
+      instance = await launch(app, { data, js: "none", ready: false, onboarded: true,
+        args: [dataArg], session: gpuiSeedSession(page.href), startTimeout: seconds * 1000,
+        beforeOpen(start) {
+          signal.signal.throwIfAborted();
+          end = tap.begin(start, seconds);
+        },
+        track() {
+          signal.signal.throwIfAborted();
+          sampleProcesses(command, helperPrefix, helpers);
+        },
+        teardown() { return stopPendingApp(command); } });
+      while (Date.now() < end) {
+        sampleProcesses(command, helperPrefix, helpers);
+        await delay(Math.max(0, Math.min(250, end - Date.now())), undefined, { signal: signal.signal });
+      }
+      await delay(250, undefined, { signal: signal.signal });
+      sampleProcesses(command, helperPrefix, helpers);
+      if (!helpers.size || !instance.stillOwned()) throw new Error(`The Chromium instance did not run through the capture window: ${instance.log}`);
+    } finally { await tap.finish(); }
     if (page.protocol === "https:") await verifyPage(instance, page.href, end);
   } finally {
-    try { await tap.finish(); } finally { await instance?.quit(); }
+    if (instance) await instance.quit();
+    else await stopPendingApp(command);
   }
   const totals = ledger(tap.rows, instance.pid, helpers);
   if (page.protocol === "https:" && (!totals.total.sent || !totals.total.received)) {
-    throw new Error("The HTTPS scenario produced no bidirectional traffic on the selected interface");
+    throw new Error("No bidirectional Ardia traffic was captured on the selected interface");
   }
   console.log(JSON.stringify({ build, url: page.href, interface: values.interface, seconds, ...totals }, null, 2));
 }

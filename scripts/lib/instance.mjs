@@ -160,9 +160,19 @@ async function startMetroProxy(data, metroPort) {
   return { pid: child.pid, port, metroPort };
 }
 
-export async function devtools(target, { name = target.url } = {}) {
+export async function devtools(target, { name = target.url, connectTimeout } = {}) {
   const ws = new WebSocket(target.webSocketDebuggerUrl);
-  await new Promise((r, j) => ((ws.onopen = r), (ws.onerror = () => j(new Error(`DevTools connection to ${name} failed`)))));
+  let timer;
+  try {
+    await new Promise((resolve, reject) => {
+      ws.onopen = resolve;
+      ws.onerror = () => reject(new Error(`DevTools connection to ${name} failed`));
+      if (connectTimeout !== undefined) timer = setTimeout(() => {
+        ws.close();
+        reject(new Error(`DevTools connection to ${name} timed out`));
+      }, connectTimeout);
+    });
+  } finally { clearTimeout(timer); }
   let seq = 0, closed = false;
   const pending = new Map(), listeners = new Map();
   ws.onmessage = (m) => {
@@ -378,9 +388,10 @@ export async function launch(app, opts = {}) {
   }, opts.env));
   const log = resolve(opts.log ?? join(data, "app.out.log"));
   const before = binaryPids(binary);
-  const launchedAt = Date.now();
   const openArgs = ["-g", "-n", ...Object.entries(env).filter(([, v]) => v !== null && v !== undefined).flatMap(([k, v]) => ["--env", `${k}=${v}`]),
     "--stdout", log, "--stderr", log, ...(opts.urls?.length ? ["-a", app, ...opts.urls] : [app]), ...(opts.args?.length ? ["--args", ...opts.args] : [])];
+  const launchedAt = Date.now();
+  opts.beforeOpen?.(launchedAt);
   await new Promise((done, fail) => execFile("open", openArgs, { timeout: 30000 }, (error) => (error ? fail(error) : done())));
   let owned = null;
   try {
