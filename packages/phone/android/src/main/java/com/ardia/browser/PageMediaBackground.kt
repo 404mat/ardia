@@ -97,15 +97,26 @@ internal class PageMediaBackground(
                 val sounding = soundingPages()
                 val heard = sounding.map { it.pageId }.toSet()
                 val playing = nowPlaying.front { it.playing && it.pageId in heard } ?: sounding.firstOrNull()?.let(::plain)
-                if (playing != null) shownPlaying = playing
+                val keepsItsRecord = playing?.bare == true && shownPlaying?.let { !it.bare && it.pageId == playing.pageId } == true
+                if (playing != null && !keepsItsRecord) shownPlaying = playing
                 return playing
             }
-            SoundHold.State.Lingering -> return shownPlaying?.copy(playing = false)
+            SoundHold.State.Lingering -> {
+                val kept = shownPlaying?.let { if (it.playing) stopped(it).also { frozen -> shownPlaying = frozen } else it } ?: return null
+                return nowPlaying.of(kept.pageId)?.takeIf { !it.playing && !kept.bare && it.frame == kept.frame && it.playback == kept.playback } ?: kept
+            }
             SoundHold.State.Down -> {
                 shownPlaying = null
                 return null
             }
         }
+    }
+
+    private fun stopped(item: PageMediaSessionItem): PageMediaSessionItem {
+        val now = wallClock()
+        val moved = ((now - item.sampledAtWallMs).coerceAtLeast(0.0) * item.rate).toLong()
+        val position = (item.positionMs + moved).let { at -> item.durationMs?.let { at.coerceAtMost(it) } ?: at }
+        return item.copy(playing = false, positionMs = position, sampledAtWallMs = now)
     }
 
     private fun plain(page: PageMediaSoundingPage): PageMediaSessionItem =

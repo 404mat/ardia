@@ -133,8 +133,8 @@ class PageMediaBackgroundTest {
             background.soundChanged()
         }
 
-        fun media(pageId: String, state: String, startedAt: Double = 1.0, isPrivate: Boolean = false, ended: Boolean = false, playback: Int = 7, title: String = "Song") {
-            background.took(mapOf("name" to "pages.media", "pageId" to pageId, "state" to state, "isPrivate" to isPrivate, "title" to title, "artist" to "Band", "startedAt" to startedAt, "at" to wall, "position" to 3.0, "rate" to 1.0, "duration" to 200.0, "ended" to ended, "playback" to playback))
+        fun media(pageId: String, state: String, startedAt: Double = 1.0, isPrivate: Boolean = false, ended: Boolean = false, playback: Int = 7, title: String = "Song", position: Double = 3.0) {
+            background.took(mapOf("name" to "pages.media", "pageId" to pageId, "state" to state, "isPrivate" to isPrivate, "title" to title, "artist" to "Band", "startedAt" to startedAt, "at" to wall, "position" to position, "rate" to 1.0, "duration" to 200.0, "ended" to ended, "playback" to playback))
         }
 
         fun runScheduled() {
@@ -364,6 +364,43 @@ class PageMediaBackgroundTest {
         assertNull(bench.item)
         bench.heard("music")
         assertTrue(bench.item!!.bare && bench.item!!.playing)
+    }
+
+    @Test
+    fun thePausedItemTheGraceKeepsShowsWhereThePlaybackStoppedNotItsLastReport() {
+        val bench = Bench()
+        bench.heard("music")
+        bench.media("music", "playing", position = 4.0)
+        bench.wall += 9_000.0
+        bench.lingering()
+        assertEquals(13_000L, bench.item!!.positionMs)
+        assertFalse(bench.item!!.playing)
+        bench.wall += 5_000.0
+        bench.lingering()
+        assertEquals(13_000L, bench.item!!.positionMs)
+        bench.media("music", "paused", position = 13.4)
+        assertEquals(13_400L, bench.item!!.positionMs)
+        assertFalse(bench.item!!.playing)
+        val ended = Bench()
+        ended.heard("clip")
+        ended.media("clip", "playing", position = 190.0)
+        ended.wall += 9_000.0
+        ended.media("clip", "paused", ended = true, position = 200.0)
+        ended.lingering()
+        assertEquals(200_000L, ended.item!!.positionMs)
+        val capped = Bench()
+        capped.heard("clip")
+        capped.media("clip", "playing", position = 195.0)
+        capped.wall += 60_000.0
+        capped.lingering()
+        assertEquals(200_000L, capped.item!!.positionMs)
+        val other = Bench()
+        other.heard("music")
+        other.media("music", "playing", position = 4.0, playback = 7)
+        other.wall += 2_000.0
+        other.lingering()
+        other.media("music", "paused", position = 50.0, playback = 8)
+        assertEquals(6_000L, other.item!!.positionMs)
     }
 
     @Test

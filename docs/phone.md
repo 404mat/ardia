@@ -5046,7 +5046,9 @@ titles and phrases that post links instead.
         when its source empties). While Heard the controls show a playing record whose page sounds, and when none has
         one (a detached `new Audio()`, a frame the media script doesn't pick) the sounding page by its tab title and
         host as a bare item, playing, so media3 keeps the foreground. Through the grace the playlist stays non-empty:
-        the item that was sounding, shown paused, so media3 keeps the notification and the foreground for the 30 s;
+        the item that was sounding, shown paused where its playback stopped (its own paused or ended report once that arrives,
+        until then its last report carried forward at its rate to the moment the sound stopped, never past the duration),
+        so media3 keeps the notification and the foreground for the 30 s;
         Down empties it and the service stops.
       - **No Play after a pause.** The controls offer Pause and Stop, and skip, next and previous for an identified
         playing record; nothing from them starts playback. Play from the system media controls after a pause is
