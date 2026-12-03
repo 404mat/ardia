@@ -3,7 +3,6 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use ardia_state::model::TabPin;
 use ardia_state::{GroupId, TabId};
 use ardia_theme::layout::sidebar;
 use gpui::{
@@ -520,8 +519,7 @@ pub struct Settle {
     pub source: TabId,
     pub room: Room,
     pub order: Rc<Vec<TabId>>,
-    pub item: TabId,
-    pub spot: ItemSpot,
+    pub lanes: Option<Rc<crate::sidebar::drag::DropLanes>>,
     pub since: Instant,
     pub released: bool,
     pub released_pass: Option<u64>,
@@ -542,19 +540,15 @@ pub fn clear_settle(window: &str) {
     SETTLES.with(|s| s.borrow_mut().remove(window));
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct ItemSpot {
-    pub after: Option<TabId>,
-    pub pin: Option<Option<TabPin>>,
-    pub group: Option<GroupId>,
-    pub parent: Option<Option<GroupId>>,
-}
-
-pub fn note_order(window: &str, order: &[TabId], spot_of: impl Fn(&TabId) -> ItemSpot) {
+pub fn note_order(window: &str, order: &[TabId], lanes: &crate::sidebar::drag::DropLanes) {
     SETTLES.with(|s| {
         if let Some(settle) = s.borrow_mut().get_mut(window)
             && !settle.released
-            && (settle.order.as_slice() != order || spot_of(&settle.item) != settle.spot)
+            && (settle.order.as_slice() != order
+                || settle
+                    .lanes
+                    .as_ref()
+                    .is_some_and(|at_drop| **at_drop != *lanes))
         {
             settle.released = true;
             settle.released_pass = Some(crate::sidebar::list_motion::pass(window));
@@ -1176,8 +1170,7 @@ mod tests {
                 source: TabId::from("t"),
                 room: Room::default(),
                 order: Rc::new(vec![TabId::from("t")]),
-                item: TabId::from("t"),
-                spot: ItemSpot::default(),
+                lanes: None,
                 released_pass: None,
                 since: Instant::now(),
                 released: false,
@@ -1194,7 +1187,7 @@ mod tests {
         assert!(row_room("refused", &TabId::from("t")).is_none());
         waiting_settle("pinning", false);
         assert!(row_room("pinning", &TabId::from("t")).is_some_and(|r| r.hidden));
-        note_order("pinning", &[], |_| ItemSpot::default());
+        note_order("pinning", &[], &crate::sidebar::drag::DropLanes::default());
         assert!(row_room("pinning", &TabId::from("t")).is_none());
     }
 

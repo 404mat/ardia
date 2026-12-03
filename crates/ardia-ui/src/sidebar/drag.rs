@@ -598,7 +598,7 @@ pub fn cancel(window: &str, win: &mut Window, cx: &mut App) -> bool {
     let Some(tab) = state.dragging.clone() else {
         return false;
     };
-    settle_after(window, &tab, &state, true);
+    settle_after(window, &tab, &state, true, None);
     end(window);
     cx.stop_active_drag(win);
     true
@@ -2005,9 +2005,17 @@ impl DropContext {
                         &tables.3,
                     );
                 }
-                drag_motion::note_order(&key.4, &tables.3, |item| {
-                    item_spot(item, &tables.3, &tables.0, &tables.1, &tables.4, &tables.5)
-                });
+                drag_motion::note_order(
+                    &key.4,
+                    &tables.3,
+                    &DropLanes {
+                        order: tables.3.clone(),
+                        pins: tables.0.clone(),
+                        groups: tables.1.clone(),
+                        splits: tables.4.clone(),
+                        folded: tables.5.clone(),
+                    },
+                );
                 DROP_TABLES.with(|cell| *cell.borrow_mut() = Some((key, tables.clone())));
                 tables
             }
@@ -2255,7 +2263,14 @@ impl DropContext {
                 crate::press_telemetry::note_split_joined_lane(pinned);
             }
         }
-        settle_after(&self.window, drag.dragged(), &state, unchanged);
+        let lanes = self.current.then(|| DropLanes {
+            order: self.order.clone(),
+            pins: self.pins.clone(),
+            groups: self.groups.clone(),
+            splits: self.splits.clone(),
+            folded: self.folded.clone(),
+        });
+        settle_after(&self.window, drag.dragged(), &state, unchanged, lanes);
         for msg in messages {
             self.emit.send(msg, win, cx);
         }
@@ -2880,7 +2895,13 @@ pub fn group_drop_messages(
     })]
 }
 
-pub fn settle_after(window: &str, tab: &TabId, state: &DragState, cancel: bool) {
+pub fn settle_after(
+    window: &str,
+    tab: &TabId,
+    state: &DragState,
+    cancel: bool,
+    lanes: Option<DropLanes>,
+) {
     if !state.lifted {
         return;
     }
@@ -2950,21 +2971,13 @@ pub fn settle_after(window: &str, tab: &TabId, state: &DragState, cancel: bool) 
         }
         _ => None,
     };
-    let item = state
-        .group
-        .as_ref()
-        .map(drag_motion::group_row_key)
-        .unwrap_or_else(|| tab.clone());
     drag_motion::settle(
         window,
         drag_motion::Settle {
             source: tab.clone(),
             room,
             order: state.order.clone(),
-            item: item.clone(),
-            spot: state.lanes.as_ref().map_or_else(Default::default, |lanes| {
-                item_spot(&item, &state.order, &lanes.0, &lanes.1, &lanes.2, &lanes.3)
-            }),
+            lanes: lanes.map(Rc::new),
             since: now,
             released_pass: None,
             released: state.kind == Some(DragKind::Tile),
@@ -2975,30 +2988,13 @@ pub fn settle_after(window: &str, tab: &TabId, state: &DragState, cancel: bool) 
     );
 }
 
-fn item_spot(
-    item: &TabId,
-    order: &[TabId],
-    pins: &HashMap<TabId, Option<TabPin>>,
-    groups: &HashMap<TabId, GroupId>,
-    splits: &HashMap<TabId, SplitRow>,
-    folded: &HashMap<TabId, FoldedHead>,
-) -> drag_motion::ItemSpot {
-    let head = folded.get(item);
-    let lead = head
-        .map(|h| &h.first)
-        .or_else(|| splits.get(item).and_then(|s| s.panes.first()))
-        .unwrap_or(item);
-    let after = order
-        .iter()
-        .position(|t| t == lead)
-        .and_then(|at| at.checked_sub(1))
-        .map(|at| order[at].clone());
-    drag_motion::ItemSpot {
-        after,
-        pin: pins.get(item).or_else(|| pins.get(lead)).cloned(),
-        group: groups.get(lead).cloned(),
-        parent: head.map(|h| h.parent.clone()),
-    }
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DropLanes {
+    pub order: Rc<Vec<TabId>>,
+    pub pins: Rc<HashMap<TabId, Option<TabPin>>>,
+    pub groups: Rc<HashMap<TabId, GroupId>>,
+    pub splits: SplitRows,
+    pub folded: FoldedHeads,
 }
 
 fn pinned_tail_slot(state: &DragState) -> Option<Point<f32>> {
@@ -3676,7 +3672,7 @@ impl Drop for GhostView {
             _ => false,
         };
         if let Some(tab) = state.dragging.as_ref().filter(|_| inside) {
-            settle_after(&self.ghost.window, tab, &state, true);
+            settle_after(&self.ghost.window, tab, &state, true, None);
         }
         end(&self.ghost.window);
     }
