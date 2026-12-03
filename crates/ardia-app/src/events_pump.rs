@@ -2686,8 +2686,12 @@ impl AppCoordinator {
         let Some(engine) = self.engine() else {
             return;
         };
-        let held: Vec<crate::counted::Counted<EngineEvent>> = engine
-            .open_prompts_stamped()
+        let open = engine.open_prompts_stamped();
+        let still_asked: std::collections::HashSet<String> = open
+            .iter()
+            .filter_map(|(event, _)| open_request_id(event))
+            .collect();
+        let held: Vec<crate::counted::Counted<EngineEvent>> = open
             .into_iter()
             .filter(|(event, _)| {
                 !self.event_in_flight(event)
@@ -2697,16 +2701,17 @@ impl AppCoordinator {
                 crate::counted::Counted::under(crate::counted::token_of(stamp.as_deref()), event)
             })
             .collect();
-        let still_asked: std::collections::HashSet<String> = held
-            .iter()
-            .filter_map(|event| open_request_id(event.get()))
-            .collect();
-        let stale = self
-            .bridge
-            .lock()
-            .prompts
-            .clear_requests(|id| id.starts_with("wk-") || still_asked.contains(id));
-        for tab in stale {
+        let republished: std::collections::HashSet<TabId> = {
+            let mut bridge = self.bridge.lock();
+            let mut tabs: std::collections::HashSet<TabId> = bridge
+                .prompts
+                .clear_requests(|id| id.starts_with("wk-") || still_asked.contains(id))
+                .into_iter()
+                .collect();
+            tabs.extend(bridge.prompts.tabs());
+            tabs
+        };
+        for tab in republished {
             self.publish_prompts(&tab);
         }
         let mapped: Vec<(TabId, EngineTabId)> = self
