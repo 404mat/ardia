@@ -369,6 +369,7 @@ settings! {
     never_translate_sites: "neverTranslateSites" => IndexMap<String, Vec<String>> = IndexMap::new(), any, false;
     developer_mode_sites: "developerModeSites" => IndexMap<String, bool> = IndexMap::new(), any, true;
     auto_picture_in_picture: "autoPictureInPicture" => bool = true, any, true;
+    pip_close_pauses_video: "pipClosePausesVideo" => bool = false, any, true;
     playing_now_across_profiles: "playingNowAcrossProfiles" => bool = false, any, true;
     sidebar_media_controls: "sidebarMediaControls" => bool = true, any, true;
     command_scroll_zoom: "commandScrollZoom" => bool = true, any, true;
@@ -808,7 +809,7 @@ mod tests {
         keys.dedup();
         assert_eq!(keys.len(), SETTINGS.len());
         assert_eq!(Settings::from_value(Some(&Value::Object(fields))), defaults);
-        assert_eq!(SETTINGS.len(), 139);
+        assert_eq!(SETTINGS.len(), 140);
         assert_eq!(SETTINGS.iter().filter(|s| !s.config_file).count(), 17);
     }
 
