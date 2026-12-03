@@ -178,17 +178,10 @@ async fn capture(engine: Arc<dyn BrowserEngine>, tab: EngineTabId) -> Option<Vec
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum PictureSource {
-    Webkit(u64),
-    Chromium(EngineTabId),
-}
-
 fn decode_off_main(
     me: Weak<AppCoordinator>,
     tab: TabId,
     ask: u64,
-    source: PictureSource,
     bytes: Vec<u8>,
     decode: fn(&[u8]) -> Option<Arc<RenderImage>>,
 ) {
@@ -198,7 +191,7 @@ fn decode_off_main(
                 return;
             };
             if let Some(me) = me.upgrade() {
-                me.post(move |me| me.switcher_picture_taken(tab, ask, source, picture));
+                me.post(move |me| me.switcher_picture_taken(tab, ask, picture));
             }
         });
     if let Err(problem) = decoded {
@@ -207,63 +200,45 @@ fn decode_off_main(
 }
 
 impl AppCoordinator {
-    fn picture_source(&self, tab: &TabId) -> Option<PictureSource> {
-        match crate::webkit::page::generation(tab) {
-            Some(generation) => Some(PictureSource::Webkit(generation)),
-            None => self.engine_tab(tab).map(PictureSource::Chromium),
-        }
-    }
-
     pub(crate) fn remember_picture(&self, tab: &TabId) {
         let state = self.store.snapshot();
         if !may_picture(&state, tab) {
             return;
         }
-        let Some(source) = self.picture_source(tab) else {
-            return;
-        };
-        let ask = self.bridge.lock().tab_pictures.ask(tab);
-        let me = self.weak();
-        let taken = tab.clone();
-        match source {
-            PictureSource::Webkit(_) => crate::webkit::page::picture(
+        if crate::webkit::page::has(tab) {
+            let ask = self.bridge.lock().tab_pictures.ask(tab);
+            let me = self.weak();
+            let taken = tab.clone();
+            crate::webkit::page::picture(
                 tab,
                 PICTURE_SCALE,
                 Box::new(move |bytes| {
                     if let Some(bytes) = bytes {
-                        decode_off_main(me, taken, ask, source, bytes, picture_from_webkit);
+                        decode_off_main(me, taken, ask, bytes, picture_from_webkit);
                     }
                 }),
-            ),
-            PictureSource::Chromium(engine_tab) => {
-                let Some(engine) = self.engine() else {
-                    return;
-                };
-                self.spawn(async move {
-                    if let Some(bytes) = capture(engine, engine_tab).await {
-                        decode_off_main(me, taken, ask, source, bytes, picture_from_bytes);
-                    }
-                });
-            }
+            );
+            return;
         }
+        let Some((engine, engine_tab)) = self.engine().zip(self.engine_tab(tab)) else {
+            return;
+        };
+        let ask = self.bridge.lock().tab_pictures.ask(tab);
+        let me = self.weak();
+        let tab = tab.clone();
+        self.spawn(async move {
+            if let Some(bytes) = capture(engine, engine_tab).await {
+                decode_off_main(me, tab, ask, bytes, picture_from_bytes);
+            }
+        });
     }
 
-    fn switcher_picture_taken(
-        &self,
-        tab: TabId,
-        ask: u64,
-        source: PictureSource,
-        picture: Arc<RenderImage>,
-    ) {
+    fn switcher_picture_taken(&self, tab: TabId, ask: u64, picture: Arc<RenderImage>) {
         let state = self.store.snapshot();
-        let same_page = self.picture_source(&tab) == Some(source);
         {
             let mut bridge = self.bridge.lock();
             bridge.tab_pictures.forget_closed(&state);
-            if !same_page
-                || !may_picture(&state, &tab)
-                || !bridge.tab_pictures.is_latest_ask(&tab, ask)
-            {
+            if !may_picture(&state, &tab) || !bridge.tab_pictures.is_latest_ask(&tab, ask) {
                 return;
             }
             bridge.tab_pictures.keep(tab, picture);
