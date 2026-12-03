@@ -7,7 +7,7 @@ export const PHONE_SHARING_COPY = {
   onboardingNote: "Off unless you turn it on. Change it any time in Settings.",
 } as const;
 
-export type SentItem = { text: string; fields: readonly string[] };
+export type SentItem = { text: string; fields: readonly string[]; os?: "ios" | "android" };
 
 export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
   {
@@ -32,6 +32,11 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
       {
         text: "Each launch, and whether Ardia has brought over the previous version’s tabs and history, started without them after it couldn’t, or had nothing to bring over, and how many tries failed before it opened. Never what it brought or why",
         fields: ["app_launched", "legacy_import", "legacy_import_failures", "look_mode"],
+      },
+      {
+        text: "With each launch, your Picture in Picture settings: whether Keep playing in the background, the mini player and showing it in every space are on, and the skip length you chose",
+        fields: ["background_play", "mini_player", "mini_player_every_space", "media_skip_seconds"],
+        os: "android",
       },
       {
         text: "With each launch, the Appearance you chose: Glass or Classic, and Light, Dark, System or Match My Mac, and whether your Mac uses Glass or Classic",
@@ -234,8 +239,13 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
         fields: ["mini_player_shown", "mini_player_returned", "mini_player_closed", "mini_player_controls_used"],
       },
       {
-        text: "In the same daily counts, on iPhone: how often a video or song was still playing 5 seconds after you left Ardia, how often a page refused to keep playing, how often leaving Ardia paused something playing because Keep playing in the background was off, how often a page took more than half a second to answer that pause, how often that pause only landed after you’d come back, so the page played again or refused to, how often a video floated into Picture in Picture by itself as you left Ardia or iPhone refused to float it, how often Picture in Picture ending inside Ardia brought you back to its tab, and how often a page that came back blank was shown again. On Android: how often a video or song was still playing 5 seconds after you left Ardia. Counts only, never which video, song or page, and never while browsing privately",
+        text: "In the same daily counts, on iPhone: how often a video or song was still playing 5 seconds after you left Ardia, how often a page refused to keep playing, how often leaving Ardia paused something playing because Keep playing in the background was off, how often a page took more than half a second to answer that pause, how often that pause only landed after you’d come back, so the page played again or refused to, how often a video floated into Picture in Picture by itself as you left Ardia or iPhone refused to float it, how often Picture in Picture ending inside Ardia brought you back to its tab, and how often a page that came back blank was shown again. Counts only, never which video, song or page, and never while browsing privately",
         fields: ["media_kept_playing_background", "media_resumes_refused", "media_paused_on_leaving", "media_departure_answers_late", "media_departures_undone", "media_departure_undo_refused", "auto_pip_started", "auto_pip_refused", "pip_returned_to_tab", "page_blanks_recovered"],
+      },
+      {
+        text: "In the same daily counts, on Android: how often a video or song was still playing 5 seconds after you left Ardia, how often a page refused to keep playing, how often leaving Ardia paused something playing because Keep playing in the background was off, how often a page took more than half a second to answer that pause, and how often that pause only landed after you’d come back, so the page played again or refused to. Counts only, never which video, song or page, and never while browsing privately",
+        fields: ["media_kept_playing_background", "media_resumes_refused", "media_paused_on_leaving", "media_departure_answers_late", "media_departures_undone", "media_departure_undo_refused"],
+        os: "android",
       },
       {
         text: "In the same daily counts: how many pages you opened on a site your filter lists have a fix for that stops it putting its ads back. Counts only, never which page or site, and never while browsing privately",
