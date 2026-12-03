@@ -5,8 +5,10 @@ import { copy } from "../../lib/platformCopy";
 import { appVersion, openFromSettings } from "../../state/settings/actions";
 import { PHONON_NOTICES, type PhononNotices } from "../../state/settings/phononNotices";
 import { settingsRouteKey } from "../../state/settings/nav";
+import { countUsage } from "../../state/telemetry/telemetry";
 import { AppIconPreview, bouncesWhenLong, modifierList, neverBounces, settingsChrome, settingsUIAvailable, useTheme } from "../ui";
 import { dataCredits, LIBRARY_CREDITS } from "./DataPages";
+import { useWhenOpened } from "./settingsOpened";
 
 const FILL = Number.MAX_SAFE_INTEGER;
 const SECONDARY = { type: "hierarchical", style: "secondary" } as const;
@@ -104,6 +106,7 @@ const TALK_TO_ME_NOTICES_TITLE = "Talk to Me’s Engine";
 const crateLicense = (crate: PhononNotices["crates"][number]) => `${crate.license} · texts ${crate.texts.join(", ")}`;
 
 export function ExpoTalkToMeNoticesPage() {
+  useWhenOpened(() => countUsage("talk_to_me_notices_opened"));
   const notices = PHONON_NOTICES;
   return (
     <Form modifiers={longPage(TALK_TO_ME_NOTICES_TITLE)}>

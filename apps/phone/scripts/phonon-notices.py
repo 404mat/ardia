@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
 import argparse
+import functools
 import json
 import pathlib
 import re
 import subprocess
 import sys
 import tempfile
+import tomllib
+import urllib.request
 
 HELP = """Writes the third-party notices for every crate linked into libptts_ffi.so. Each TREE.txt is the output of
-`cargo tree -p ptts-ffi --target <triple> -e normal --prefix none --format "{p}"`, the crates that build links;
+`cargo tree -p ptts-ffi --target <triple> -e normal --prefix none --format "{p}"`; --archive TARGET FILE adds
+the matching Rust toolchain crates from the archive's object members and checks that every member's crate is
+covered. Run with that toolchain active and its target and rust-src components installed.
 METADATA.json (`cargo metadata --format-version 1`) gives each one's licence, repository and folder. Each crate gets
 its name, version, licence expression and repository, and the text of its LICENSE, LICENCE, COPYING, COPYRIGHT,
 NOTICE and UNLICENSE files, nested ones included, each distinct text written once and referred to by number. A
@@ -32,6 +37,13 @@ SKIPPED_FOLDERS = {"target", ".git"}
 SPDX_TAG = "v3.29.0"
 SPDX_REPOSITORY = "https://github.com/spdx/license-list-data.git"
 TREE_LINE = re.compile(r"^([A-Za-z0-9_.-]+) v([0-9A-Za-z.+-]+)(?: \(.*\))?$")
+RUST_OBJECT = re.compile(r"^([\w]+)(?:-([0-9a-f]{16}))?\..+\.rcgu\.o$")
+RUST_REPOSITORY = "https://github.com/rust-lang/rust"
+EMBEDDED_LICENCES = {
+    "compiler_builtins": ("compiler-builtins", "compiler-builtins/libm"),
+    "core": ("stdarch/crates/core_arch", "portable-simd/crates/core_simd"),
+    "std": ("backtrace", "portable-simd"),
+}
 
 
 def licences(expression):
@@ -62,6 +74,7 @@ def bare_clone(scratch, name):
     return clone
 
 
+@functools.cache
 def standard_texts(expression, scratch):
     clone = bare_clone(scratch, "spdx")
     if not git(clone, "tag", "--list", SPDX_TAG).strip():
@@ -93,6 +106,75 @@ def upstream_files(package, scratch):
     return []
 
 
+def command(*args):
+    return subprocess.check_output(args, text=True, timeout=60).strip()
+
+
+def archive_crates(ar, target, archive):
+    libdir = pathlib.Path(command("rustc", "--print", "target-libdir", "--target", target))
+    libraries = {path.stem[3:] for path in libdir.glob("lib*.rlib")}
+    cargo_crates = set()
+    runtime_crates = set()
+    for member in command(ar, "t", archive).splitlines():
+        if not member.endswith(".rcgu.o"):
+            continue
+        match = RUST_OBJECT.fullmatch(member)
+        if not match:
+            raise ValueError(f"{target}: unrecognized Rust object {member}")
+        name, digest = match.groups()
+        if f"{name}-{digest}" in libraries:
+            runtime_crates.add(name)
+        else:
+            cargo_crates.add(name)
+    if "std" not in runtime_crates or not cargo_crates:
+        raise ValueError(f"{target}: {archive} does not match the installed Rust target libraries")
+    return cargo_crates, runtime_crates
+
+
+def rust_packages(names):
+    sysroot = pathlib.Path(command("rustc", "--print", "sysroot"))
+    commit = re.search(r"^commit-hash: ([0-9a-f]{40})$", command("rustc", "-vV"), re.MULTILINE)
+    if not commit:
+        raise ValueError("rustc did not report its source commit")
+    revision = commit.group(1)
+    library = sysroot / "lib/rustlib/src/rust/library"
+    manifests = [*library.glob("*/Cargo.toml"), *library.glob("vendor/*/Cargo.toml"),
+                 library / "compiler-builtins/compiler-builtins/Cargo.toml"]
+    result = {}
+    for path in manifests:
+        manifest = tomllib.loads(path.read_text()).get("package", {})
+        name = manifest.get("name", "").replace("-", "_")
+        if name not in names:
+            continue
+        if name in result:
+            raise ValueError(f"multiple Rust manifests for {name}")
+        vendored = path.is_relative_to(library / "vendor")
+        package = {**manifest, "manifest_path": str(path), "source": "registry" if vendored else None}
+        if not vendored:
+            package["repository"] = f"{RUST_REPOSITORY}/tree/{revision}/library/{path.parent.relative_to(library)}"
+        result[name] = package
+    if names - result.keys():
+        raise ValueError("missing Rust manifests: " + ", ".join(sorted(names - result.keys())))
+    return library, revision, result
+
+
+def rust_licences(library, revision, packages):
+    base = f"https://raw.githubusercontent.com/rust-lang/rust/{revision}/"
+    root_licences = []
+    for filename in ("COPYRIGHT", "LICENSE-APACHE", "LICENSE-MIT"):
+        with urllib.request.urlopen(base + filename, timeout=60) as response:
+            root_licences.append((f"{filename} (Rust at {revision[:12]})", response.read().decode()))
+    files = {}
+    for crate, package in packages.items():
+        if package["source"] is not None:
+            continue
+        texts = list(root_licences)
+        for directory in EMBEDDED_LICENCES.get(crate, ()):
+            texts.extend((f"{directory}/{name}", text) for name, text in licence_files(library / directory, nested=False))
+        files[package["name"], package["version"]] = texts
+    return files
+
+
 def main():
     parser = argparse.ArgumentParser(description=HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", required=True)
@@ -101,6 +183,8 @@ def main():
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--revision")
     parser.add_argument("--version")
+    parser.add_argument("--ar", default="ar")
+    parser.add_argument("--archive", action="append", nargs=2, required=True, metavar=("TARGET", "FILE"))
     parser.add_argument("trees", nargs="+")
     args = parser.parse_args()
     root = pathlib.Path(args.root).resolve()
@@ -117,6 +201,25 @@ def main():
                 print(f"unreadable cargo tree line: {line}", file=sys.stderr)
                 return 1
             linked.add((match.group(1), match.group(2)))
+    cargo_names = {name.replace("-", "_") for name, _ in linked}
+    try:
+        archives = [(target, *archive_crates(args.ar, target, archive)) for target, archive in args.archive]
+        library, revision, runtime = rust_packages(set.union(*(crates for _, _, crates in archives)))
+        extra_files = rust_licences(library, revision, runtime)
+        for target, cargo_crates, runtime_crates in archives:
+            missing = cargo_crates - cargo_names
+            if missing:
+                raise ValueError(f"{target}: archive crates absent from the Cargo tree: {', '.join(sorted(missing))}")
+            print(f"{target} Cargo crates ({len(cargo_crates)}): {', '.join(sorted(cargo_crates))}")
+            names = [f"{runtime[name]['name']} {runtime[name]['version']}" for name in sorted(runtime_crates)]
+            print(f"{target} Rust runtime crates ({len(names)}): {', '.join(names)}")
+        for package in runtime.values():
+            key = (package["name"], package["version"])
+            by_name[key] = package
+            linked.add(key)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f"could not audit the Phonon archives: {error}", file=sys.stderr)
+        return 1
     problems = []
     texts = {}
     sections = []
@@ -133,7 +236,7 @@ def main():
         if not named or outside:
             problems.append(f"{name} {version}: {expression or 'no licence expression'}")
             continue
-        files = licence_files(pathlib.Path(package["manifest_path"]).parent, nested=True)
+        files = licence_files(pathlib.Path(package["manifest_path"]).parent, nested=True) + extra_files.get((name, version), [])
         if not files and package.get("source") is None:
             files = licence_files(root, nested=False)
         if not files:
