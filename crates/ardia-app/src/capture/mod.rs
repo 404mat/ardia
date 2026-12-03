@@ -36,6 +36,17 @@ fn fits(frame: &CaptureFrame, points: (f32, f32)) -> bool {
         && (frame.points_height as f32 - points.1).abs() < 1.0
 }
 
+fn keeps_the_block(
+    fresh: &CaptureFrame,
+    ended: &sessions::Ended,
+    block: &CaptureRect,
+    found_again: &[CaptureRect],
+) -> bool {
+    fits(fresh, ended.points)
+        && (fresh.width, fresh.height) == ended.pixels
+        && found_again.iter().any(|found| found.matches(block))
+}
+
 pub fn captures_page(url: &str) -> bool {
     cfg!(target_os = "macos") && !url.is_empty() && !ardia_ui::pages::is_internal(url)
 }
@@ -158,15 +169,27 @@ impl AppCoordinator {
             return;
         };
         let fresh = engine.capture_frame(engine_tab);
+        let looked_at = ended.looked_at.unwrap_or_else(|| block.center());
+        let look_again = lookup::lookup_expression(looked_at, ended.backing());
         let me = self.weak();
         let window = window.clone();
         self.spawn(async move {
-            let fresh = fresh.await.ok().flatten();
+            let (fresh, looked) = futures::join!(
+                fresh,
+                lookup::look_up(engine.as_ref(), engine_tab, ended.world, &look_again)
+            );
+            let fresh = fresh.ok().flatten();
+            let found_again = match looked {
+                lookup::Looked::Answer(Some(reply), _) => lookup::parse_blocks(&reply)
+                    .map(|(blocks, _)| blocks)
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            };
             let Some(me) = me.upgrade() else {
                 return;
             };
             let (frame, pixels) = match fresh {
-                Some(taken) if fits(&taken, ended.points) => {
+                Some(taken) if keeps_the_block(&taken, &ended, &block, &found_again) => {
                     if let (Some(engine), Some(frozen)) = (me.engine(), ended.frame) {
                         engine.release_capture(frozen);
                     }
@@ -288,9 +311,54 @@ impl AppCoordinator {
 
 #[cfg(test)]
 mod tests {
-    use ardia_state::WindowId;
+    use ardia_engine::CaptureFrame;
+    use ardia_state::{TabId, WindowId};
+    use ardia_ui::window::capture::CaptureRect;
 
+    use super::keeps_the_block;
+    use super::sessions::Ended;
     use crate::tab_lifecycle::tests::World;
+
+    #[test]
+    fn a_fresh_frame_stands_in_for_the_shown_one_only_while_the_block_and_its_scale_hold() {
+        let ended = Ended {
+            tab: TabId::new("t1"),
+            consent: None,
+            frame: Some(1),
+            pixels: (2002, 720),
+            points: (1001.0, 360.0),
+            looked_at: Some((100.0, 100.0)),
+            world: None,
+        };
+        let block = CaptureRect {
+            x: 60.0,
+            y: 0.0,
+            w: 881.0,
+            h: 180.0,
+        };
+        let fresh = CaptureFrame {
+            frame: 2,
+            width: 2002,
+            height: 720,
+            points_width: 1001.0,
+            points_height: 360.0,
+            bgra: Vec::new(),
+        };
+        let reflowed = CaptureRect { w: 681.0, ..block };
+        assert!(keeps_the_block(&fresh, &ended, &block, &[reflowed, block]));
+        let rescaled = CaptureFrame {
+            width: 1602,
+            ..fresh.clone()
+        };
+        assert!(!keeps_the_block(&rescaled, &ended, &block, &[block]));
+        assert!(!keeps_the_block(&fresh, &ended, &block, &[reflowed]));
+        assert!(!keeps_the_block(&fresh, &ended, &block, &[]));
+        let resized = CaptureFrame {
+            points_width: 1000.0,
+            ..fresh
+        };
+        assert!(!keeps_the_block(&resized, &ended, &block, &[block]));
+    }
 
     #[test]
     fn a_closed_window_or_an_unbound_tab_ends_its_capture() {
