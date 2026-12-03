@@ -864,8 +864,12 @@ impl AppCoordinator {
         }
     }
 
-    pub(crate) fn drop_page_requests(&self, tab: &TabId) {
-        let dropped = self.bridge.lock().prompts.forget_requests_of(tab);
+    pub(crate) fn drop_page_requests(&self, tab: &TabId, webkit: bool) {
+        let dropped = self
+            .bridge
+            .lock()
+            .prompts
+            .forget_requests_of(tab, |id| id.starts_with("wk-") == webkit);
         if dropped.is_empty() {
             return;
         }

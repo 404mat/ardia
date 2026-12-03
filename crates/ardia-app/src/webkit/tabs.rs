@@ -351,7 +351,7 @@ impl AppCoordinator {
     }
 
     pub(crate) fn forget_webkit_page(&self, tab: &TabId) {
-        self.drop_page_requests(tab);
+        self.drop_page_requests(tab, true);
         page::forget_external_asks(tab);
         self.end_upload_arms_for_unbound_tab(tab);
         self.leave_webkit_site(tab);

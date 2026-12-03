@@ -505,7 +505,8 @@ fn an_event_overflow_never_asks_a_permission_hook_twice_for_one_request() {
     let _scope = ControlScope::isolated();
     let f = Fixture::new("s31");
     f.subscribe(json!([]));
-    let page = f.app.engine_tab(&f.active_tab()).expect("a page");
+    let tab = f.active_tab();
+    let page = f.app.engine_tab(&tab).expect("a page");
     f.engine.emit(EngineEvent::PermissionRequested {
         tab: Some(page),
         request: ardia_engine::PermissionRequest {
@@ -515,14 +516,21 @@ fn an_event_overflow_never_asks_a_permission_hook_twice_for_one_request() {
             ..Default::default()
         },
     });
-    let _ = f.wait_for(Duration::from_secs(3), |_| !f.decides().is_empty());
+    f.wait_for(Duration::from_secs(3), |_| !f.decides().is_empty());
+    assert_eq!(f.decides().len(), 1, "the hook is asked once");
+    let shown = || {
+        f.app
+            .site_page_for(&tab)
+            .and_then(|page| page.permission)
+            .is_some()
+    };
     let overflow = || {
         for n in 0..(ardia_engine::DEFAULT_EVENT_CAPACITY as u64 * 4 + 1) {
             f.engine.emit(EngineEvent::TabWillClose {
                 tab: ardia_engine::EngineTabId::from_raw(20_000_000 + n).expect("an id"),
             });
         }
-        let _ = f.wait_for(Duration::from_millis(300), |_| false);
+        f.wait_for(Duration::from_secs(1), |_| f.decides().len() > 1);
     };
     overflow();
     assert_eq!(
@@ -533,11 +541,11 @@ fn an_event_overflow_never_asks_a_permission_hook_twice_for_one_request() {
     let asked = f.decides()[0]["decide"].clone();
     crate::control_decide::answer(f.connection, &json!({"decide": asked, "answer": null}))
         .expect("answered");
-    let _ = f.wait_for(Duration::from_millis(300), |_| false);
+    f.wait_for(Duration::from_secs(3), |_| shown());
+    assert!(shown(), "the hook's Ask shows the prompt");
     overflow();
     assert_eq!(f.decides().len(), 1, "asked again after the hook answered");
-    let state = f.app.store().snapshot();
-    assert_eq!(state.tabs[&f.active_tab()].live.prompts.len(), 1);
+    assert!(shown(), "the prompt survives the overflow");
 }
 
 #[test]

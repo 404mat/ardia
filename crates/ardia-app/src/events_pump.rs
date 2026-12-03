@@ -719,8 +719,8 @@ impl AppCoordinator {
             EngineEvent::PermissionRequested { ref request, .. }
                 if self.turned_down_unasked(request) => {}
             EngineEvent::PermissionRequested { tab, ref request } => {
-                match tab.and_then(|tab| self.state_tab(tab)) {
-                    Some(tab) => {
+                match tab.and_then(|engine_tab| Some((engine_tab, self.state_tab(engine_tab)?))) {
+                    Some((asking_page, tab)) => {
                         let request = request.clone();
                         let shown_tab = tab.clone();
                         self.decide_permission_then(
@@ -729,6 +729,12 @@ impl AppCoordinator {
                             &request.origin.clone(),
                             &request.permissions.clone(),
                             move |me, verdict| {
+                                if me.engine_tab(&shown_tab) != Some(asking_page) {
+                                    ardia_telemetry::counts::count(
+                                        "permission_asks_outlived_their_page",
+                                    );
+                                    return;
+                                }
                                 if verdict == crate::control_decide::PermissionVerdict::Deny {
                                     ardia_telemetry::counts::count("cli_decide_permissions_denied");
                                     me.resolve_permission(
@@ -777,12 +783,12 @@ impl AppCoordinator {
                 if request.get("askedInPopupWindow") == Some(&serde_json::Value::Bool(true)) =>
             {
                 ardia_telemetry::counts::count("external_app_prompts_in_popup_windows");
-                if let Some(id) = request.get("id").and_then(serde_json::Value::as_str)
-                    && let Some(engine) = self.engine()
-                {
-                    engine
-                        .events()
-                        .settle_prompt(&PromptKey::ExternalApp(id.to_owned()));
+                if let Some(id) = request.get("id").and_then(serde_json::Value::as_str) {
+                    let key = PromptKey::ExternalApp(id.to_owned());
+                    self.bridge.lock().prompts.release(&key);
+                    if let Some(engine) = self.engine() {
+                        engine.events().settle_prompt(&key);
+                    }
                 }
             }
             EngineEvent::ExternalAppRequest { tab, ref request } => {
@@ -2701,6 +2707,7 @@ impl AppCoordinator {
                 crate::counted::Counted::under(crate::counted::token_of(stamp.as_deref()), event)
             })
             .collect();
+        crate::control_decide::forget_permissions_closed(|id| still_asked.contains(id));
         let republished: std::collections::HashSet<TabId> = {
             let mut bridge = self.bridge.lock();
             let mut tabs: std::collections::HashSet<TabId> = bridge

@@ -508,7 +508,6 @@ impl AppCoordinator {
     ) {
         self.note_shown_tab_closing(engine_tab);
         self.drop_tab_held_prompts(engine_tab);
-        self.drop_page_requests(tab);
         self.unbind_tab(tab);
         let confirmed = {
             let mut bridge = self.bridge.lock();
@@ -1951,6 +1950,7 @@ impl AppCoordinator {
         if replaced {
             self.end_upload_arms_for_unbound_tab(tab);
             self.clear_page_media(tab);
+            self.drop_page_requests(tab, false);
         }
         if let Some(engine) = engine.as_ref()
             && self.backend() == EngineBackend::Mac
@@ -2057,6 +2057,7 @@ impl AppCoordinator {
         };
         if engine_tab.is_some() {
             self.clear_page_media(tab);
+            self.drop_page_requests(tab, false);
         }
         if let Some(engine_tab) = engine_tab {
             self.cancel_scroll_for_engine_tab(engine_tab);
