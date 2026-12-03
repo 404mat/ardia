@@ -178,7 +178,7 @@ function page({ keepsPlaying = true, android = false } = {}) {
   }, addEventListener: (name, listener) => { if (name === "message") bridgeListeners.push(listener); } };
   const deliver = (order) => bridgeListeners.forEach((listener) => listener({ data: androidPrefix + JSON.stringify(order) }));
   const deliverRaw = (data) => bridgeListeners.forEach((listener) => listener({ data }));
-  const context = vm.createContext({ ...(android ? { ardiaPage } : {}), window, document, Document, HTMLMediaElement: Media, HTMLVideoElement: Video, MediaSession, navigator: { mediaSession }, MutationObserver, performance: { now: () => clock }, console, Event, URL, queueMicrotask, Math, JSON, Map, Set, WeakMap, WeakSet, Object, Array, Number, String, isFinite, setTimeout: (run, delay = 0) => { timerIds += 1; timers.push({ id: timerIds, run, at: clock + delay }); return timerIds; }, clearTimeout: (id) => { const at = timers.findIndex((one) => one.id === id); if (at >= 0) timers.splice(at, 1); }, Date: class extends Date {
+  const context = vm.createContext({ ...(android ? { ardiaPage } : {}), window, document, Document, HTMLMediaElement: Media, HTMLVideoElement: Video, MediaSession, navigator: { mediaSession }, MutationObserver, performance: { now: () => clock }, console, Event, URL, queueMicrotask, Math, JSON, Map, Set, WeakMap, WeakSet, Object, Array, Number, String, isFinite, setTimeout: (run, delay = 0) => { timerIds += 1; timers.push({ id: timerIds, run, at: clock + delay }); return timerIds; }, requestAnimationFrame: (run) => { timerIds += 1; timers.push({ id: timerIds, run: () => run(clock), at: clock + 16 }); return timerIds; }, clearTimeout: (id) => { const at = timers.findIndex((one) => one.id === id); if (at >= 0) timers.splice(at, 1); }, Date: class extends Date {
     static now() {
       return clock;
     }
@@ -1247,7 +1247,7 @@ test("on Android the controls' Pause of a playing video is a real pause and clai
   assert.equal(card.video.paused, false, "the card's Pause: the sound pause, then the record's pause of the video it just paused, claims nothing");
 });
 
-function awayCardPause({ android = true, before = () => {}, during = () => {} } = {}) {
+function awayCardPause({ android = true, before = () => {}, during = () => {}, after = () => {} } = {}) {
   const one = android ? androidOnePlayer() : departing();
   const video = android ? one.video : one.music;
   const order = (name, seconds = 0, stamp = 0) => android ? one.act(name, seconds, stamp) : one.command(name, seconds, stamp, one.native());
@@ -1264,6 +1264,8 @@ function awayCardPause({ android = true, before = () => {}, during = () => {} } 
   one.wait(5_000);
   order("returned");
   order("returned");
+  after(one, video);
+  one.flush(1_000);
   return { one, video };
 }
 
@@ -1273,6 +1275,15 @@ test("on Android a video the controls paused while away is repainted once on ret
   assert.deepEqual(video.seeks, [13 + 0.001]);
   assert.equal(video.paused, true);
   assert.deepEqual(seen, ["seeking", "timeupdate", "seeked"]);
+});
+
+test("on Android the repaint waits a few frames after the return, since a seek as the app resumes draws nothing, and checks the video again then", () => {
+  let atReturn;
+  const { video } = awayCardPause({ after: (one, video) => { atReturn = video.seeks; one.flush(5 * 16); assert.equal(video.seeks, undefined, "five frames after the return"); } });
+  assert.equal(atReturn, undefined, "at the return");
+  assert.deepEqual(video.seeks, [13 + 0.001]);
+  const played = awayCardPause({ after: (one, video) => { video.play(); one.flush(); } });
+  assert.equal(played.video.seeks, undefined, "played again by the page in those frames");
 });
 
 test("on Android the repaint steps back a millisecond at the end of what can be sought, and never seeks to the end", () => {
@@ -1308,6 +1319,7 @@ test("on Android a video the page paused while away is left alone on return", ()
   one.video.pause();
   one.wait(5_000);
   one.act("returned");
+  one.flush(1_000);
   assert.equal(one.video.seeks, undefined);
 });
 
@@ -1320,6 +1332,7 @@ test("on Android the controls' Pause in the app with no departure repaints nothi
   one.act("pause");
   one.wait(5_000);
   one.act("returned");
+  one.flush(1_000);
   assert.equal(one.video.seeks, undefined);
 });
 

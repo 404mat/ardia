@@ -5031,9 +5031,11 @@ titles and phrases that post links instead.
       return is absorbed and the Pause sticks. A Pause of a video still playing claims nothing: the controls' Pause sends
       `sound:pause` first, and that pause counts as asked, so the record's pause after it doesn't count it as the
       engine's. Nothing draws while the page is held, so a video the controls paused while Ardia was away showed the
-      frame from when Ardia left (#6395). On `returned` the page script seeks that one video 1 ms past the position it
-      was paused at (1 ms before it at the end of what can be sought), once, which draws the right frame, inline and in
-      full screen; a seek to the exact paused time draws nothing, since Chromium skips it. Android only, and only while
+      frame from when Ardia left (#6395). Six animation frames after `returned` the page script seeks that one video
+      1 ms past the position it was paused at (1 ms before it at the end of what can be sought), once, which draws the
+      right frame, inline and in full screen. A seek to the exact paused time draws nothing, since Chromium skips it, and
+      so does any seek issued as the app resumes (`returned` arrives about 20 ms after it); one issued a few frames later
+      draws. The checks below run when it seeks. Android only, and only while
       it is still paused there, unclaimed, in the document, with a finite duration, and the target is in the same
       seekable range as at the Pause and short of the end, so live streams and moving windows are left alone and it
       never ends the video; the page sees `seeking`, `timeupdate` and `seeked`, and no play.
