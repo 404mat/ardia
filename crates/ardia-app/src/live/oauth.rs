@@ -415,7 +415,7 @@ impl LiveHub {
                 }
                 Ok((stream, _)) => {
                     answering.fetch_add(1, Ordering::AcqRel);
-                    let (state, replied, answering) =
+                    let (state, replied, done) =
                         (Arc::clone(&state), replied.clone(), Arc::clone(&answering));
                     let spawned = std::thread::Builder::new()
                         .name("google-sign-in-reply".into())
@@ -423,7 +423,7 @@ impl LiveHub {
                             if let Some(callback) = answer_google_request(stream, &state) {
                                 let _ = replied.send(callback);
                             }
-                            answering.fetch_sub(1, Ordering::AcqRel);
+                            done.fetch_sub(1, Ordering::AcqRel);
                         });
                     if spawned.is_err() {
                         answering.fetch_sub(1, Ordering::AcqRel);
