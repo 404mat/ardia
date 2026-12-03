@@ -2,7 +2,7 @@ import { favicons } from "@ardia/phone-native";
 import { requireOptionalNativeModule } from "expo-modules-core";
 import { createContext, memo, useContext, useEffect, useMemo, useState } from "react";
 import { Image, StyleSheet, Text, View } from "react-native";
-import { FAVICON_USER_AGENT, faviconCandidates, firstUsable, monogram, origin, type FaviconBacking, type FaviconLookResult } from "../../lib/favicon";
+import { FAVICON_USER_AGENT, faviconCandidates, firstUsable, monogram, type FaviconBacking, type FaviconLookResult } from "../../lib/favicon";
 import { linearGradientCss } from "../../lib/gradient";
 import { Symbol } from "./Symbol";
 import { useTheme } from "./theme";
@@ -19,11 +19,11 @@ function remember<V>(map: Map<string, V>, key: string, value: V) {
   if (map.size > REMEMBERED) map.delete(map.keys().next().value!);
 }
 
-function lookOf(url: string, dark: boolean, site: string | null): Promise<FaviconLookResult> {
-  const key = `${dark ? "d" : "l"}|${site ?? ""}|${url}`;
+function lookOf(url: string, dark: boolean): Promise<FaviconLookResult> {
+  const key = `${dark ? "d" : "l"}|${url}`;
   let found = looks.get(key);
   if (!found) {
-    found = favicons.look(url, dark, site).catch(() => null);
+    found = favicons.look(url, dark).catch(() => null);
     remember(looks, key, found);
   }
   return found;
@@ -40,9 +40,7 @@ export const Favicon = memo(function Favicon({ iconUrl, pageUrl, size }: Props) 
   const loads = useContext(FaviconLoading);
   const [failures, setFailures] = useState(0);
   const candidates = useMemo(() => faviconCandidates(iconUrl, pageUrl).filter((url) => !failedIcons.has(url)), [iconUrl, pageUrl, failures]);
-  const site = pageUrl ? origin(pageUrl) : null;
-  const sitesOwnIcon = site ? `${site}/favicon.ico` : null;
-  const asked = `${dark ? "d" : "l"}|${site ?? ""}|${candidates.join(" ")}`;
+  const asked = `${dark ? "d" : "l"}|${candidates.join(" ")}`;
   const [answer, setAnswer] = useState<{ asked: string; chosen: Chosen }>({ asked: "", chosen: null });
   const chosen = answer.asked === asked ? answer.chosen : (settledAnswers.get(asked) ?? null);
   useEffect(() => {
@@ -59,7 +57,7 @@ export const Favicon = memo(function Favicon({ iconUrl, pageUrl, size }: Props) 
       return;
     }
     let live = true;
-    const checkedLook = (url: string) => lookOf(url, dark, url === sitesOwnIcon ? site : null).then((look) => (look?.image ? look : null));
+    const checkedLook = (url: string) => lookOf(url, dark).then((look) => (look?.image ? look : null));
     void firstUsable(candidates, checkedLook, () => live).then((found) => {
       if (!live) return;
       const chosen: Chosen = found ?? "none";

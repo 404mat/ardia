@@ -3,11 +3,9 @@ package com.ardia.design
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.ardia.research.ResearchAddressPolicy
-import com.ardia.research.ResearchAddressRefused
 import com.ardia.research.ResearchDns
 import com.ardia.research.ResearchFetch
 import java.io.ByteArrayOutputStream
-import java.net.InetAddress
 import javax.net.SocketFactory
 import kotlinx.coroutines.CancellationException
 import okhttp3.Dns
@@ -61,20 +59,16 @@ enum class FaviconTone {
 
 class HttpFaviconFetcher(
     private val userAgent: String = DEFAULT_USER_AGENT,
-    private val names: Dns = Dns.SYSTEM,
-    private val sockets: SocketFactory? = null,
+    names: Dns = Dns.SYSTEM,
+    sockets: SocketFactory? = null,
 ) {
     private val publicWeb = ResearchFetch(ResearchDns(names), sockets)
 
-    suspend fun fetch(url: String, site: String?): ByteArray? {
+    suspend fun fetch(url: String): ByteArray? {
         val icon = url.toHttpUrlOrNull() ?: return null
         val request = runCatching { Request.Builder().url(icon).header("User-Agent", userAgent).header("Accept", "image/*").build() }.getOrNull() ?: return null
         return try {
-            if (isLocalSitesOwnIcon(icon, site?.toHttpUrlOrNull())) {
-                ResearchFetch(PinnedLocalDns(names), sockets).exchange(request, TIMEOUT_MILLIS, { hop -> sameEndpoint(hop, icon) }, ::bytes)
-            } else {
-                publicWeb.exchange(request, TIMEOUT_MILLIS, { hop -> isPlainWeb(hop) && ResearchAddressPolicy.allowsHost(hop.host) }, ::bytes)
-            }
+            publicWeb.exchange(request, TIMEOUT_MILLIS, ::isPublicWeb, ::bytes)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -82,26 +76,8 @@ class HttpFaviconFetcher(
         }
     }
 
-    private fun isLocalSitesOwnIcon(icon: HttpUrl, site: HttpUrl?): Boolean =
-        site != null && sameEndpoint(icon, site) && icon.encodedPath in SITE_ICON_PATHS && icon.query == null && !ResearchAddressPolicy.allowsHost(icon.host)
-
-    private fun sameEndpoint(hop: HttpUrl, icon: HttpUrl): Boolean =
-        isPlainWeb(hop) && hop.scheme == icon.scheme && hop.host == icon.host && hop.port == icon.port
-
-    private class PinnedLocalDns(private val resolver: Dns) : Dns {
-        private var pinned: List<InetAddress>? = null
-
-        @Synchronized
-        override fun lookup(hostname: String): List<InetAddress> {
-            pinned?.let { return it }
-            val addresses = resolver.lookup(hostname)
-            if (addresses.isEmpty() || addresses.any { ResearchAddressPolicy.isPublic(it) }) throw ResearchAddressRefused()
-            pinned = addresses
-            return addresses
-        }
-    }
-
-    private fun isPlainWeb(url: HttpUrl): Boolean = (url.scheme == "http" || url.scheme == "https") && url.username.isEmpty() && url.password.isEmpty()
+    private fun isPublicWeb(url: HttpUrl): Boolean =
+        (url.scheme == "http" || url.scheme == "https") && url.username.isEmpty() && url.password.isEmpty() && ResearchAddressPolicy.allowsHost(url.host)
 
     private fun bytes(response: Response): ByteArray? {
         if (!response.isSuccessful) return null
@@ -122,7 +98,6 @@ class HttpFaviconFetcher(
 
     companion object {
         const val TIMEOUT_MILLIS = 8_000L
-        val SITE_ICON_PATHS = setOf("/favicon.ico", "/apple-touch-icon.png")
         const val MAX_BYTES = 1_048_576
         const val DEFAULT_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36"

@@ -37,7 +37,7 @@ On Android, missing on iPhone:
 | Feature | iPhone today |
 |---|---|
 | Download notifications with Cancel and Retry | progress inside the app only |
-| Site icons fetched only from the network their page is on (#6321) | favicons, Space tiles and the Mac tabs widget follow redirects to any address |
+| Site icons fetched only from the public web (#6321) | favicons, Space tiles and the Mac tabs widget follow redirects to any address |
 
 Waiting on the owner (the other phone may have no way to match):
 - Handoff of the current page between iPhone and Mac.

@@ -341,7 +341,7 @@ internal object TileFavicons {
     suspend fun load(url: String, side: Int): ImageBitmap? {
         if (!BrowserUrl.isWeb(url)) return null
         val picture = withContext(Dispatchers.IO) {
-            val bytes = fetcher.fetch(url, url) ?: return@withContext null
+            val bytes = fetcher.fetch(url) ?: return@withContext null
             FaviconPixels.decode(bytes, side)?.asImageBitmap()
         } ?: return null
         synchronized(cache) { cache[url] = picture }

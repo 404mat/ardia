@@ -88,7 +88,7 @@ class ResearchAddressPolicyTest {
     }
 
     @Test
-    fun faviconsStayOnTheNetworkTheirPageIsOn() {
+    fun faviconsAreFetchedOnlyFromThePublicWeb() {
         FakeWeb().use { web ->
             val fetcher = HttpFaviconFetcher(names = web.names, sockets = web.sockets)
             web.page("public.example/favicon.ico", "public icon")
@@ -96,26 +96,14 @@ class ResearchAddressPolicyTest {
             web.redirect("public.example/rebound.ico", "http://rebind.example/favicon.ico")
             web.page("rebind.example/favicon.ico", "private icon")
             web.page("192.168.0.1/favicon.ico", "router icon")
-            web.page("192.168.0.1/static/logo.png", "router logo")
-            web.redirect("192.168.0.2/favicon.ico", "http://192.168.0.2:8080/favicon.ico")
-            web.page("192.168.0.2:8080/favicon.ico", "other service icon")
-            web.redirect("192.168.0.3/favicon.ico", "http://10.1.2.3/favicon.ico")
-            web.page("10.1.2.3/favicon.ico", "other device icon")
             runBlocking {
-                assertNotNull(fetcher.fetch("http://public.example/favicon.ico", "https://public.example/"))
-                assertNull(fetcher.fetch("http://public.example/moved.ico", "https://public.example/"))
-                assertNull(fetcher.fetch("http://public.example/rebound.ico", "https://public.example/"))
-                assertNull(fetcher.fetch("http://rebind.example/favicon.ico", "http://rebind.example/"))
-                assertNull(fetcher.fetch("http://192.168.0.1/favicon.ico", "https://public.example/"))
-                assertNull(fetcher.fetch("http://192.168.0.1/favicon.ico", null))
-                assertNull(fetcher.fetch("http://10.1.2.3/favicon.ico", "http://192.168.0.1/admin"))
-                assertNotNull(fetcher.fetch("http://192.168.0.1/favicon.ico", "http://192.168.0.1/admin"))
-                assertNull(fetcher.fetch("http://192.168.0.1/static/logo.png", "http://192.168.0.1/admin"))
-                assertNull(fetcher.fetch("http://192.168.0.2/favicon.ico", "http://192.168.0.2/"))
-                assertNull(fetcher.fetch("http://192.168.0.3/favicon.ico", "http://192.168.0.3/"))
+                assertNotNull(fetcher.fetch("http://public.example/favicon.ico"))
+                assertNull(fetcher.fetch("http://public.example/moved.ico"))
+                assertNull(fetcher.fetch("http://public.example/rebound.ico"))
+                assertNull(fetcher.fetch("http://rebind.example/favicon.ico"))
+                assertNull(fetcher.fetch("http://192.168.0.1/favicon.ico"))
             }
-            assertEquals(1, web.requested.count { it == "192.168.0.1/favicon.ico" })
-            assertTrue(web.requested.none { it.startsWith("rebind.example") || it.startsWith("10.1.2.3") || it.startsWith("192.168.0.2:8080") || it.endsWith("/static/logo.png") })
+            assertTrue(web.requested.none { it.startsWith("rebind.example") || it.startsWith("192.168.0.1") })
         }
     }
 

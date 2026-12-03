@@ -5,7 +5,7 @@ const MONOGRAM_NEUTRAL = "#8E8E93";
 
 const isWeb = (url: string) => /^https?:\/\//i.test(url.trim());
 
-export function origin(url: string): string | null {
+function origin(url: string): string | null {
   const match = /^(https?:\/\/[^/?#]+)/i.exec(url.trim());
   return match ? match[1]! : null;
 }

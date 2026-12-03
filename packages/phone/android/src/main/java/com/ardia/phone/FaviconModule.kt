@@ -19,20 +19,19 @@ class FaviconModule : Module() {
     override fun definition() = ModuleDefinition {
         Name("ArdiaPhoneFavicons")
 
-        AsyncFunction("look") Coroutine { url: String, dark: Boolean, site: String? ->
-            val seen = seen(url, site) ?: return@Coroutine null
+        AsyncFunction("look") Coroutine { url: String, dark: Boolean ->
+            val seen = seen(url) ?: return@Coroutine null
             FaviconPayloads.look(seen.tone, dark, seen.image)
         }
     }
 
     private class Seen(val tone: FaviconTone, val image: String)
 
-    private suspend fun seen(url: String, site: String?): Seen? {
+    private suspend fun seen(url: String): Seen? {
         if (!BrowserUrl.isWeb(url)) return null
-        val key = "${site.orEmpty()} $url"
-        synchronized(known) { known[key] }?.let { return it }
+        synchronized(known) { known[url] }?.let { return it }
         val seen = withContext(Dispatchers.IO) {
-            val bytes = fetcher.fetch(url, site) ?: return@withContext null
+            val bytes = fetcher.fetch(url) ?: return@withContext null
             val bitmap = FaviconPixels.decode(bytes, PREPARED_SIDE) ?: return@withContext null
             try {
                 val png = ByteArrayOutputStream().use { out ->
@@ -44,7 +43,7 @@ class FaviconModule : Module() {
                 bitmap.recycle()
             }
         } ?: return null
-        synchronized(known) { known[key] = seen }
+        synchronized(known) { known[url] = seen }
         return seen
     }
 

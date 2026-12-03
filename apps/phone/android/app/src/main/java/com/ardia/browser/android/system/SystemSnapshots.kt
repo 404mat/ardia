@@ -2,7 +2,6 @@ package com.ardia.browser.android.system
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.net.Uri
 import com.ardia.browser.BrowserUrl
 import com.ardia.design.FaviconPixels
 import com.ardia.design.HttpFaviconFetcher
@@ -52,7 +51,7 @@ object SystemSnapshots {
 
 class SystemSnapshotExporter(private val context: Context, private val store: SystemStore, private val publishes: Boolean) {
     private var last: SystemSnapshot? = null
-    private val failedAttempts = HashSet<String>()
+    private val failedHosts = HashSet<String>()
 
     suspend fun export(snapshot: SystemSnapshot) {
         val previous = last ?: withContext(Dispatchers.IO) { store.loadSnapshot() }
@@ -68,23 +67,20 @@ class SystemSnapshotExporter(private val context: Context, private val store: Sy
     }
 
     private suspend fun fetchFavicons(snapshot: SystemSnapshot): Int = withContext(Dispatchers.IO) {
-        val hosts = LinkedHashMap<String, SystemTab>()
+        val hosts = LinkedHashMap<String, String>()
         for (tab in snapshot.macTabs.flatMap { it.tabs }) {
             val host = tab.host ?: continue
             val name = tab.favicon ?: continue
-            if (store.hasFavicon(name) || attempt(host, tab) in failedAttempts) continue
-            if (host !in hosts || (tab.url.startsWith("https://", ignoreCase = true) && !hosts.getValue(host).url.startsWith("https://", ignoreCase = true))) hosts[host] = tab
+            if (store.hasFavicon(name) || host in failedHosts || host in hosts) continue
+            hosts[host] = name
         }
         var saved = 0
-        for ((host, tab) in hosts.entries.take(FAVICON_BUDGET)) {
-            val name = tab.favicon ?: continue
-            val png = FaviconFetcher.png(host, tab.url, FAVICON_SIDE)
-            if (png != null && store.saveFavicon(png, name)) saved++ else failedAttempts.add(attempt(host, tab))
+        for ((host, name) in hosts.entries.take(FAVICON_BUDGET)) {
+            val png = FaviconFetcher.png(host, FAVICON_SIDE)
+            if (png != null && store.saveFavicon(png, name)) saved++ else failedHosts.add(host)
         }
         saved
     }
-
-    private fun attempt(host: String, tab: SystemTab): String = Uri.parse(tab.url).let { page -> "$host ${page.scheme} ${page.host} ${page.port}" }
 
     companion object {
         const val FAVICON_SIDE = 64
@@ -95,9 +91,9 @@ class SystemSnapshotExporter(private val context: Context, private val store: Sy
 object FaviconFetcher {
     private val fetcher = HttpFaviconFetcher()
 
-    suspend fun png(host: String, site: String, side: Int): ByteArray? {
+    suspend fun png(host: String, side: Int): ByteArray? {
         for (path in listOf("/apple-touch-icon.png", "/favicon.ico")) {
-            val bytes = fetcher.fetch("https://$host$path", site) ?: continue
+            val bytes = fetcher.fetch("https://$host$path") ?: continue
             val bitmap = FaviconPixels.decode(bytes, side) ?: continue
             return render(bitmap, side)
         }

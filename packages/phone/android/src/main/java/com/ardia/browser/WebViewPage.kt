@@ -28,7 +28,6 @@ import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
-import com.ardia.research.ResearchAddressPolicy
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
@@ -1155,17 +1154,13 @@ internal class WebViewPage(
             if (web !== webView || web.url != url) return@evaluateJavascript
             val look = PageScripts.decodeEvaluationResult(raw)?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return@evaluateJavascript
             fun text(key: String): String? = if (look.isNull(key)) null else look.optString(key).ifEmpty { null }
-            val ownIcon = Uri.parse(url).buildUpon().encodedPath("/favicon.ico").encodedQuery(null).fragment(null).build().toString()
-            val favicon = text("icon")?.takeUnless { pointsPublicPageAtLocalIcon(url, it) } ?: ownIcon
+            val favicon = text("icon") ?: Uri.parse(url).buildUpon().encodedPath("/favicon.ico").encodedQuery(null).fragment(null).build().toString()
             val theme = PageColors.parseCss(text("theme"))
             val background = PageColors.parseCss(text("background"))
             reportsContent = look.optBoolean("content", false)
             update { it.copy(faviconUrl = favicon, themeColor = theme, backgroundColor = background) }
         }
     }
-
-    private fun pointsPublicPageAtLocalIcon(page: String, icon: String): Boolean =
-        ResearchAddressPolicy.allowsHost(Uri.parse(page).host.orEmpty()) && !ResearchAddressPolicy.allowsHost(Uri.parse(icon).host.orEmpty())
 
     private fun fitDesktopWidth(web: WebView, stage: String) {
         if (web !== webView || !desktopSite) return
