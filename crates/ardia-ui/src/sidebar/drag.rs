@@ -88,42 +88,6 @@ fn in_a_group(
     groups.contains_key(tab) || folded.values().any(|head| head.members.contains(tab))
 }
 
-fn stored_members<'a>(
-    state: &'a ardia_state::BrowserState,
-    places: &mut HashMap<&'a ardia_state::WindowId, HashMap<&'a TabId, usize>>,
-    group: Option<&'a Arc<ardia_state::groups::TabGroup>>,
-    shown: &TabId,
-) -> Rc<[TabId]> {
-    let profile = state.tab(shown.as_str()).map(|tab| &tab.profile_id);
-    let Some(group) = group.filter(|_| profile.is_some()) else {
-        return Rc::from([shown.clone()]);
-    };
-    let place = places.entry(&group.window_id).or_insert_with(|| {
-        state
-            .windows
-            .get(&group.window_id)
-            .map(|w| {
-                w.tab_ids
-                    .iter()
-                    .enumerate()
-                    .map(|(at, id)| (id, at))
-                    .collect()
-            })
-            .unwrap_or_default()
-    });
-    let mut members: Vec<(usize, &TabId)> = group
-        .tab_ids
-        .iter()
-        .filter(|id| state.tab(id.as_str()).map(|tab| &tab.profile_id) == profile)
-        .filter_map(|id| place.get(id).map(|at| (*at, id)))
-        .collect();
-    members.sort_by_key(|(at, _)| *at);
-    if members.is_empty() {
-        return Rc::from([shown.clone()]);
-    }
-    members.into_iter().map(|(_, id)| id.clone()).collect()
-}
-
 pub type FoldedHeads = Rc<HashMap<TabId, FoldedHead>>;
 
 pub fn drags_split(s: &DragState) -> bool {
@@ -2142,7 +2106,6 @@ impl DropContext {
         let mut groups = HashMap::new();
         let mut splits = HashMap::new();
         let mut folded = HashMap::new();
-        let mut places = HashMap::new();
         let order = sections.ordered_tabs();
         for id in &order {
             if let Some(tab) = state.tab(id.as_str()) {
@@ -2164,7 +2127,10 @@ impl DropContext {
                             let collapsed = info.is_some_and(|g| g.collapsed);
                             let pin = (pinned && parent.is_none()).then_some(TabPin::Row);
                             pins.insert(key.clone(), pin);
-                            let members = stored_members(state, &mut places, info, id);
+                            let members: Rc<[TabId]> = match info {
+                                Some(g) if !g.tab_ids.is_empty() => Rc::from(g.tab_ids.as_slice()),
+                                _ => Rc::from([id.clone()]),
+                            };
                             folded.insert(
                                 key,
                                 FoldedHead {
