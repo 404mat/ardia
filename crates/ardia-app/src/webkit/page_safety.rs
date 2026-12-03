@@ -75,6 +75,12 @@ define_class!(
             self.answer_key(event);
         }
 
+        #[unsafe(method(keyUp:))]
+        fn key_up(&self, _event: &NSEvent) {}
+
+        #[unsafe(method(flagsChanged:))]
+        fn flags_changed(&self, _event: &NSEvent) {}
+
         #[unsafe(method(ardiaTakeFocus))]
         fn take_focus_now(&self) {
             self.take_focus();
@@ -125,19 +131,41 @@ impl DialogShade {
         match event.keyCode() {
             36 | 76 => self.press(DIALOG_FIRST_BUTTON),
             53 => self.press_cancel(),
-            48 => self.focus_suppression(),
+            48 => self.cycle_focus(!event.modifierFlags().contains(NSEventModifierFlags::Shift)),
             _ => {}
         }
     }
 
-    fn focus_suppression(&self) {
-        let Some(check) = self.button(DIALOG_SUPPRESSION_TAG) else {
+    fn cycle_focus(&self, forward: bool) {
+        let field = self.button(DIALOG_FIELD_TAG);
+        let buttons = (0..)
+            .map(|index| self.button(DIALOG_FIRST_BUTTON + index))
+            .take_while(Option::is_some)
+            .flatten();
+        let check = self.button(DIALOG_SUPPRESSION_TAG);
+        let stops: Vec<Retained<AnyObject>> = field
+            .into_iter()
+            .chain(buttons)
+            .chain(check)
+            .filter(|view| unsafe { msg_send![&**view, acceptsFirstResponder] })
+            .collect();
+        if stops.is_empty() {
             return;
-        };
-        let accepts: bool = unsafe { msg_send![&*check, acceptsFirstResponder] };
-        if accepts {
-            self.make_first_responder(&check);
         }
+        let responder = self.first_responder();
+        let at = responder.as_ref().and_then(|responder| {
+            stops.iter().position(|stop| unsafe {
+                let view: bool = msg_send![&**responder, isKindOfClass: objc2::class!(NSView)];
+                view && msg_send![&**responder, isDescendantOf: &**stop]
+            })
+        });
+        let next = match (at, forward) {
+            (Some(at), true) => (at + 1) % stops.len(),
+            (Some(at), false) => (at + stops.len() - 1) % stops.len(),
+            (None, true) => 0,
+            (None, false) => stops.len() - 1,
+        };
+        self.make_first_responder(&stops[next]);
     }
 
     fn first_responder(&self) -> Option<Retained<AnyObject>> {
@@ -801,11 +829,13 @@ fn dialog_holds_keys(web: &NSView) -> bool {
 fn dialog_accessibility_focus(web: &NSView) -> Option<Retained<AnyObject>> {
     let shade = visible_dialog_shade(web)?;
     let card = shade.dialog_element()?;
-    let inner = shade.first_responder().filter(|_| shade.has_focus());
-    match inner {
-        Some(responder) => unsafe { msg_send![&*responder, accessibilityFocusedUIElement] },
-        None => Some(card),
-    }
+    let inner = shade.first_responder().filter(|responder| {
+        shade.has_focus()
+            && Retained::as_ptr(responder).cast::<u8>() != Retained::as_ptr(&shade).cast::<u8>()
+    });
+    let focused: Option<Retained<AnyObject>> = inner
+        .and_then(|responder| unsafe { msg_send![&*responder, accessibilityFocusedUIElement] });
+    Some(focused.unwrap_or(card))
 }
 
 fn dialog_accessibility_children(
@@ -913,7 +943,7 @@ fn dialog_field_command(delegate: &PageDelegate, control: &AnyObject, command: S
         })
         .flatten();
         if let Some(shade) = shade {
-            shade.focus_suppression();
+            shade.cycle_focus(command == sel!(insertTab:));
         }
         true
     } else if command == sel!(insertNewline:) {
