@@ -319,15 +319,15 @@ class SyncService(
         val previousStorage = current?.storage
         if (current != null) {
             try {
-                current.changeStorage(grant.storage)
+                current.changeStorage(grant.storage, folderIdentity(grant.location))
             } catch (error: Exception) {
-                if (previousStorage != null) runCatching { current.changeStorage(previousStorage) }
+                if (previousStorage != null) runCatching { current.changeStorage(previousStorage, folderIdentity(previous)) }
                 folders.release(grant.location, keeping = previous)
                 return ConnectResult.FolderUnavailable
             }
         }
         if (!savedMeta(meta.copy(folder = grant.location, chainSeen = false))) {
-            if (current != null && previousStorage != null) runCatching { current.changeStorage(previousStorage) }
+            if (current != null && previousStorage != null) runCatching { current.changeStorage(previousStorage, folderIdentity(previous)) }
             folders.release(grant.location, keeping = previous)
             return ConnectResult.KeyStoreFailed
         }
@@ -521,8 +521,14 @@ class SyncService(
         if (dirty) localDirty.set(true)
     }
 
+    private fun folderIdentity(location: SyncFolderLocation?): String? = when (location) {
+        is SyncFolderLocation.Path -> "path:${File(location.path).canonicalPath}"
+        is SyncFolderLocation.Tree -> syncJson.encodeToString(listOf(location.treeUri, location.subfolder))
+        null -> null
+    }
+
     private fun makeEngine(deviceId: String, entropy: ByteArray, storage: SyncStorage): SyncEngine? = try {
-        SyncEngine(directory, deviceId, entropy, storage, assets, meta.chainSeen, now).also { engine = it }
+        SyncEngine(directory, deviceId, entropy, storage, assets, meta.chainSeen, now, folderIdentity(meta.folder)).also { engine = it }
     } catch (error: Exception) {
         phase = SyncPhase.Stalled(STALLED_MESSAGE)
         null
@@ -627,7 +633,7 @@ class SyncService(
         val temporary = SyncKeys.newFileId()
         val ghost = try {
             SyncEngine.prepareFresh(directory, temporary, listOf(oldId))
-            SyncEngine(directory, temporary, entropy, grant.storage, assets, now = now)
+            SyncEngine(directory, temporary, entropy, grant.storage, assets, now = now, folderIdentity = folderIdentity(grant.location))
         } catch (error: Exception) {
             return
         }
@@ -645,7 +651,7 @@ class SyncService(
         val entropy = keyStore.load(deviceId)
         val grant = meta.folder?.let(folders::resolve)
         if (entropy != null && grant != null) {
-            val retiring = runCatching { SyncEngine(directory, deviceId, entropy, grant.storage, assets, now = now) }.getOrNull()
+            val retiring = runCatching { SyncEngine(directory, deviceId, entropy, grant.storage, assets, now = now, folderIdentity = folderIdentity(grant.location)) }.getOrNull()
             if (retiring != null) {
                 try {
                     landed = retiring.stop(LocalBrowsing(meta.deviceName, null, null))

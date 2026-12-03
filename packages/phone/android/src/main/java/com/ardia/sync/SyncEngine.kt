@@ -59,6 +59,7 @@ class SyncEngine(
     assets: AssetManager,
     chainSeen: Boolean = false,
     private val now: () -> Long = System::currentTimeMillis,
+    private var folderIdentity: String? = null,
 ) {
     private val token = UUID.randomUUID()
     private val host: SyncHost
@@ -85,10 +86,14 @@ class SyncEngine(
     val storage: SyncStorage get() = host.vault.storage
 
     @Synchronized
-    fun changeStorage(storage: SyncStorage) {
+    fun changeStorage(storage: SyncStorage, folderIdentity: String?) {
+        checkLive()
+        load()
+        val input = folderIdentity?.let { "{\"folder\":${syncJson.encodeToString(it)}}" } ?: "{}"
+        mutate("companionChangeFolder", input)
         checkLive()
         host.use(storage)
-        forgetView()
+        this.folderIdentity = folderIdentity
     }
 
     @Synchronized
@@ -270,12 +275,14 @@ class SyncEngine(
             }
         }
         val ghosts = if (fresh && state == null) marker?.ghosts.orEmpty() else emptyList()
-        val argument = "{\"device\":${syncJson.encodeToString(deviceId)},\"fresh\":${state == null},\"ghosts\":${syncJson.encodeToString(ghosts)},\"state\":${state ?: "null"},\"journal\":${host.journal.scriptJson}}"
-        try {
+        val folder = folderIdentity?.let { "\"folder\":${syncJson.encodeToString(it)}," } ?: ""
+        val argument = "{${folder}\"device\":${syncJson.encodeToString(deviceId)},\"fresh\":${state == null},\"ghosts\":${syncJson.encodeToString(ghosts)},\"state\":${state ?: "null"},\"journal\":${host.journal.scriptJson}}"
+        val json = try {
             script.call(SharedScript.SYNC, "companionLoad", listOf(argument))
         } catch (error: Exception) {
             throw SyncError.StateUnreadable
         }
+        if (runCatching { syncJson.decodeFromString<Saved>(json).saved }.getOrDefault(false) != true) throw SyncError.StateUnavailable
         loaded = true
     }
 
