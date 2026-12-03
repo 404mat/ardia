@@ -109,6 +109,16 @@ fn a_page_that_gets_its_view_during_the_switcher_takes_the_keyboard_after_it(
     );
     std::thread::sleep(PAGE_FOCUS_RESTORE_WINDOW + Duration::from_millis(50));
     frames(&browser, cx, retry_frames());
+    let attached = browser
+        .handle
+        .update(cx, |view, _, cx| {
+            view.natives.focus_handle(&tab, cx).is_some()
+        })
+        .expect("the window is open");
+    assert!(
+        attached,
+        "the page's view attached while the switcher was open"
+    );
     assert!(
         !page_holds_focus(&browser, cx, &tab),
         "the switcher holds the keyboard while it's open"

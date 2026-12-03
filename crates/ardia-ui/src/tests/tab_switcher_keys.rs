@@ -488,26 +488,38 @@ fn a_click_on_the_page_before_the_panel_is_drawn_cancels_the_switch(cx: &mut Tes
         None,
     );
     browser.redraw(cx);
-    browser.keys(cx, "ctrl-tab");
-    browser.redraw(cx);
-    assert!(
-        browser.bounds(cx, "tab-switcher").is_none(),
-        "the panel waits before it shows"
-    );
     let page = browser.bounds(cx, "page").expect("the page");
-    std::thread::sleep(
-        crate::sidebar::tab_switcher::SHOW_AFTER + std::time::Duration::from_millis(20),
-    );
-    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
-    visual.simulate_click(page.center(), gpui::Modifiers::none());
-    visual.run_until_parked();
+    browser
+        .handle
+        .update(cx, |_, window, cx| {
+            window.dispatch_keystroke(gpui::Keystroke::parse("ctrl-tab").expect("a keystroke"), cx);
+            std::thread::sleep(
+                crate::sidebar::tab_switcher::SHOW_AFTER + std::time::Duration::from_millis(20),
+            );
+            window.dispatch_event(
+                gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                    position: page.center(),
+                    modifiers: gpui::Modifiers::control(),
+                    button: gpui::MouseButton::Left,
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+        })
+        .expect("the window is open");
+    cx.run_until_parked();
     let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
     visual.simulate_modifiers_change(gpui::Modifiers::none());
     visual.run_until_parked();
     browser.redraw(cx);
+    assert!(
+        browser.bounds(cx, "tab-switcher").is_none(),
+        "the press cancelled the switcher"
+    );
     assert_eq!(
         browser.active(),
         before,
-        "a click on the page before the panel is drawn cancels, so releasing ⌃ doesn't switch"
+        "a press on the page before the panel is drawn cancels, so releasing ⌃ doesn't switch"
     );
 }

@@ -4227,6 +4227,9 @@ impl BrowserWindowView {
             .on_any_mouse_down(cx.listener(Self::keep_focus_on_chrome_press))
             .capture_any_mouse_down(cx.listener(|view, _, _, _| view.pointer_exited = false))
             .child(pointer_tracker(cx))
+            .child(crate::sidebar::tab_switcher::press_catcher(
+                self.window_id.as_str(),
+            ))
             .size_full()
             .relative()
             .overflow_hidden()
