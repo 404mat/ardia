@@ -39,7 +39,7 @@ BOOL ACCaptureCopyIsLive(uint64_t job) {
 }
 
 static void ForgetCopy(uint64_t job) {
-  if (job) [LiveCopies() removeObject:@(job)];
+  if (job) [LiveCopies() removeObjectForKey:@(job)];
 }
 
 static uint64_t gLastFrame = 0;
