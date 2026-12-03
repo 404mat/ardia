@@ -215,14 +215,8 @@ pub trait UiHost: Send + Sync + 'static {
         false
     }
 
-    fn wake_tab_on_hover(&self, _tab_id: &TabId, _consent: Option<ardia_telemetry::Consent>) {}
-
     fn menu_bar_shown_over(&self, _window: &gpui::Window) -> bool {
         false
-    }
-
-    fn live_pointer(&self, _window: &mut gpui::Window) -> Option<gpui::Point<gpui::Pixels>> {
-        None
     }
 
     fn shows_mini_player(&self, _tab_id: &TabId) -> bool {
@@ -772,6 +766,40 @@ pub trait UiHost: Send + Sync + 'static {
     }
 
     fn remember_tab_picture(&self, _tab_id: &TabId) {}
+
+    fn capture_shown(&self, _window_id: &WindowId) -> Option<crate::window::capture::CaptureShown> {
+        None
+    }
+
+    fn start_capture(&self, _window_id: &WindowId, _tab_id: &TabId) -> bool {
+        false
+    }
+
+    fn end_capture(&self, _window_id: &WindowId) {}
+
+    fn capture_area(
+        &self,
+        _window_id: &WindowId,
+        _frame: u64,
+        _area: crate::window::capture::CaptureRect,
+    ) -> bool {
+        false
+    }
+
+    fn capture_scrolled(&self, _window_id: &WindowId) {}
+
+    fn refresh_capture(&self, _window_id: &WindowId) {}
+
+    fn capture_lookup(&self, _window_id: &WindowId, _ask: u64, _point: (f32, f32)) {}
+
+    fn capture_block(
+        &self,
+        _window_id: &WindowId,
+        _frame: u64,
+        _block: crate::window::capture::CaptureRect,
+    ) -> bool {
+        false
+    }
 
     fn switcher_keys_held(&self, _binding: ardia_state::shortcuts::Modifiers) -> bool {
         true
