@@ -60,6 +60,8 @@ class PageMediaFrames<R : Any>(private val isTop: (R) -> Boolean = { false }) {
 
     fun holds(owner: R): Boolean = owner in frames
 
+    fun drop(owner: R) = forget(owner)
+
     private fun remember(owner: R, token: String) {
         if (known[owner] != token) {
             frames.remove(owner)
@@ -118,6 +120,7 @@ class PageMediaFrames<R : Any>(private val isTop: (R) -> Boolean = { false }) {
             val others = frames.entries.filter { it.key != owner && !isTop(it.key) }
             val idle = others.firstOrNull { it.value.report.state != PageMediaState.Playing } ?: others.first()
             frames.remove(idle.key)
+            held.remove(idle.key)
         }
     }
 
