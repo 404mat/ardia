@@ -147,3 +147,32 @@ fn a_number_key_on_the_shown_unpinned_tab_does_nothing(cx: &mut TestAppContext) 
     assert_eq!(url_of(&browser, &start), "https://example.com/docs/start");
     assert_eq!(reloads(&browser, &start), 0);
 }
+
+#[gpui::test]
+fn a_number_key_back_to_a_tile_under_the_command_bar_only_switches_to_it(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let start = browser.active();
+    let tile = pinned_tile(&browser, cx, "https://mail.example/inbox");
+    browser.act(cx, Action::ActivateTab { tab: start });
+    browser.keys(cx, "cmd-1");
+    assert_eq!(browser.active(), tile);
+    assert_eq!(reloads(&browser, &tile), 0);
+    browse(&browser, cx, &tile, "https://mail.example/thread/42");
+    for opens_the_bar in ["cmd-t", "cmd-l"] {
+        browser.keys(cx, opens_the_bar);
+        assert!(
+            browser.view(cx, |v| v.panel.is_open()),
+            "{opens_the_bar} opens the bar over the tile"
+        );
+        browser.keys(cx, "cmd-1");
+        assert_eq!(browser.active(), tile);
+        assert!(
+            !browser.view(cx, |v| v.panel.is_open()),
+            "{opens_the_bar} then cmd-1 closes the bar"
+        );
+        assert_eq!(url_of(&browser, &tile), "https://mail.example/thread/42");
+        assert_eq!(reloads(&browser, &tile), 0);
+    }
+    browser.keys(cx, "cmd-1");
+    assert_eq!(url_of(&browser, &tile), "https://mail.example/inbox");
+}

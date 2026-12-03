@@ -634,6 +634,10 @@ impl BrowserWindowView {
         let Some(msg) = crate::sidebar::pinned_grid::refresh_shown(&shown, true) else {
             return false;
         };
+        if self.panel.is_open() || self.state.shown_peek(self.window_id.as_str()).is_some() {
+            ardia_telemetry::counts::count("tab_resets_by_shortcut_skipped_covered");
+            return false;
+        }
         ardia_telemetry::counts::count("tab_resets_by_shortcut");
         self.handle(msg, window, cx);
         true
