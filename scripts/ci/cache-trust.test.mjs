@@ -72,6 +72,12 @@ ${stepEnv ? `        env:\n${stepEnv}\n` : ""}        with:
   });
   assert.equal(problems(keyed("")).length, 1, "the job's env hides the workflow's");
   assert.equal(problems(keyed("          BRANCH: pr-${{ github.event.pull_request.number }}")).length, 0, "the step's env wins");
+  const composite = (callerEnv) => checkTexts({
+    workflows: { "w.yml": workflow(PR, `      - uses: ./.github/actions/saver\n${callerEnv ? `        env:\n${callerEnv}\n` : ""}`) },
+    actions: { ".github/actions/saver": "runs:\n  using: composite\n  steps:\n    - uses: actions/cache/save@abc\n      with:\n        key: overlay-${{ env.BRANCH }}\n" },
+  });
+  assert.equal(composite("").length, 1);
+  assert.equal(composite("          BRANCH: pr-${{ github.event.pull_request.number }}").length, 0, "a composite action's step sees the env of the step that uses it");
 });
 
 test("pull request jobs mount a sticky disk without committing it and get no cache credential", () => {

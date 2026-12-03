@@ -235,12 +235,8 @@ for step in "${steps[@]}"; do
         logs="$(mktemp -d "${TMPDIR:-/tmp}/gpui-tests.XXXXXX")"
         lanes=()
         stop_lanes() {
-          local lane children child
-          for lane in ${lanes[@]+"${lanes[@]}"}; do
-            children=$(pgrep -P "$lane" 2>/dev/null || true)
-            kill -TERM "$lane" 2>/dev/null || true
-            for child in $children; do kill -TERM "$child" 2>/dev/null || true; done
-          done
+          local lane
+          for lane in ${lanes[@]+"${lanes[@]}"}; do kill -TERM "$lane" 2>/dev/null || true; done
           wait 2>/dev/null || true
           rm -rf "$logs"
         }
@@ -276,11 +272,19 @@ PY
           local start=$SECONDS
           local status=0
           local selection
+          local current="" stopped=0
           local bounded=("$repo/scripts/agent/deadline" --timeout 2400 --)
           case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) bounded=() ;; esac
+          trap 'stopped=1; [ -z "$current" ] || kill -TERM "$current" 2>/dev/null || true' TERM
           for selection in "$@"; do
+            [ "$stopped" = 0 ] || break
             read -ra selection <<<"$selection"
-            ${bounded[@]+"${bounded[@]}"} cargo test --locked --no-fail-fast "${flags[@]}" "${selection[@]}" >>"$logs/$name.log" 2>&1 || status=$?
+            ${bounded[@]+"${bounded[@]}"} cargo test --locked --no-fail-fast "${flags[@]}" "${selection[@]}" >>"$logs/$name.log" 2>&1 &
+            current=$!
+            [ "$stopped" = 0 ] || kill -TERM "$current" 2>/dev/null || true
+            wait "$current" || status=$?
+            [ "$stopped" = 0 ] || wait "$current" 2>/dev/null || true
+            current=""
           done
           echo "$status $((SECONDS - start))" >"$logs/$name.status"
         }

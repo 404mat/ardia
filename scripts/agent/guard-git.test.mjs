@@ -437,6 +437,53 @@ test("a manifest change among thousands of crate changes still asks for every cr
   assert.equal(push(tree), "allowed");
 });
 
+test("stopping the tests between two selections leaves no selection running", () => {
+  const { base, tree } = rustFixture();
+  const lane = join(base, "lane");
+  const bin = join(lane, "bin");
+  mkdirSync(bin, { recursive: true });
+  for (const fifo of ["gap", "next", "never"]) execFileSync("mkfifo", [join(lane, fifo)]);
+  writeFileSync(join(bin, "cargo"), `#!/bin/sh
+case "$*" in
+  *"--skip race_lab::"*)
+    echo $$ >> "$LANE/pids"
+    ps -o ppid= -p "$PPID" | tr -d ' ' > "$LANE/lane"
+    kill -TERM "$(cat "$LANE/main.pid")"
+    read gap < "$LANE/gap" ;;
+  *--bins*)
+    echo $$ >> "$LANE/pids"
+    echo up > "$LANE/next"
+    read never < "$LANE/never" ;;
+esac
+exit 0
+`);
+  writeFileSync(join(bin, "pgrep"), `#!/bin/sh
+found=$("$REAL_PGREP" "$@")
+if [ "$2" = "$(cat "$LANE/lane" 2>/dev/null)" ]; then echo go > "$LANE/gap"; read up < "$LANE/next"; fi
+[ -z "$found" ] || echo "$found"
+`);
+  chmodSync(join(bin, "cargo"), 0o755);
+  chmodSync(join(bin, "pgrep"), 0o755);
+  const realPgrep = execFileSync("sh", ["-c", "command -v pgrep"], { encoding: "utf8" }).trim();
+  const env = quietEnv({ PATH: `${bin}:${process.env.PATH}`, GPUI_CHECKS_HERE: "1", LANE: lane, REAL_PGREP: realPgrep });
+  const alive = (pid) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const started = () => (existsSync(join(lane, "pids")) ? readFileSync(join(lane, "pids"), "utf8").split("\n").filter(Boolean).map(Number) : []);
+  try {
+    const result = spawnSync("bash", ["-c", 'echo $$ > "$LANE/main.pid"; exec "$0" --crates ardia-ui test', join(tree, "scripts", "gpui-checks.sh")], { cwd: tree, encoding: "utf8", env, timeout: 60000 });
+    assert.equal(result.status, 143, result.stderr);
+    assert.deepEqual(started().filter(alive), [], "a selection the lane started while it was being stopped is still running");
+  } finally {
+    for (const pid of started().filter(alive)) process.kill(pid, "SIGKILL");
+  }
+});
+
 test("a failing run removes the record", () => {
   const { tree } = rustFixture();
   commitFile(tree, "crates/ardia-ui/src/lib.rs", "pub fn more() {}\n");

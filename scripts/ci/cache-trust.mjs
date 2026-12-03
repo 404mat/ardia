@@ -13,7 +13,8 @@
 // For each step an untrusted event reaches:
 // - pull_request runs save under their own ref, so actions/cache may save there, but actions/cache/save needs a key
 //   that names the pull request (github.event.pull_request.number, directly or through env, step over job over
-//   workflow), and a Blacksmith sticky disk mounts with commit: false.
+//   workflow; a composite action's step sees its own env over the env of the step that uses it), and a Blacksmith
+//   sticky disk mounts with commit: false.
 // - Any other untrusted event (pull_request_target, workflow_run, issue_comment…) runs in the base branch's scope, so
 //   it uses no cache or sticky disk at all and checks out no pull request code.
 // - No untrusted run gets a cache credential (a secret named like CACHE, SCCACHE or STICKY) in its step, job or
@@ -221,6 +222,15 @@ const resolveEnv = (name, scopes) => {
   return undefined;
 };
 
+const flattenEnv = (scopes) => {
+  const vars = {};
+  for (const scope of scopes) {
+    if (scope !== undefined && scope !== null && typeof scope !== "object") return [vars, String(scope)];
+    if (scope) for (const [name, value] of Object.entries(scope)) if (!Object.hasOwn(vars, name)) vars[name] = String(value);
+  }
+  return [vars];
+};
+
 function prKeyed(key, scopes) {
   if (typeof key !== "string") return false;
   if (PR_NUMBER.test(key)) return true;
@@ -266,8 +276,8 @@ function checkSteps(where, steps, events, scopes, problems, calls) {
     if (!reach.size) return;
     const uses = usesOf(step);
     if (step.uses !== undefined && typeof step.uses !== "string") problems.push(`${stepWhere}: a uses that isn't a string can't be checked`);
-    if (uses.startsWith("./")) calls.push({ action: localPath(uses), events: reach, where: stepWhere });
     const stepScopes = [step.env, ...scopes];
+    if (uses.startsWith("./")) calls.push({ action: localPath(uses), events: reach, where: stepWhere, scopes: flattenEnv(stepScopes) });
     if (CACHE_SECRET.test(envText(step.env)) || CACHE_SECRET.test(envText(step.with)) || CACHE_SECRET.test(String(step.run ?? ""))) {
       problems.push(`${stepWhere}: ${list(reach)} runs get a cache credential`);
     }
@@ -358,7 +368,7 @@ export function checkTexts({ workflows = {}, actions = {} }) {
   }
   for (let pending = calls; pending.length; ) {
     const next = [];
-    for (const { action, events, where } of pending) {
+    for (const { action, events, where, scopes } of pending) {
       const doc = loadAction(action);
       if (!doc) {
         problems.push(`${where}: ${list(events)} runs use a local action that can't be found and checked here`);
@@ -368,11 +378,11 @@ export function checkTexts({ workflows = {}, actions = {} }) {
         problems.push(`${where}: ${list(events)} runs use a local action that isn't composite, so its cache use can't be checked`);
         continue;
       }
-      actionReach[action] ??= new Set();
-      const added = [...events].filter((event) => !actionReach[action].has(event));
+      const reached = (actionReach[`${action}\0${JSON.stringify(scopes)}`] ??= new Set());
+      const added = [...events].filter((event) => !reached.has(event));
       if (!added.length) continue;
-      added.forEach((event) => actionReach[action].add(event));
-      checkSteps(`${action}/action.yml`, doc.runs.steps, new Set(added), [], problems, next);
+      added.forEach((event) => reached.add(event));
+      checkSteps(`${action}/action.yml`, doc.runs.steps, new Set(added), scopes, problems, next);
     }
     pending = next;
   }
