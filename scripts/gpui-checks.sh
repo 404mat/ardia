@@ -235,6 +235,7 @@ for step in "${steps[@]}"; do
         logs="$(mktemp -d "${TMPDIR:-/tmp}/gpui-tests.XXXXXX")"
         stop_lanes() {
           local lane
+          trap '' TERM INT
           for lane in $(jobs -p); do kill -TERM "$lane" 2>/dev/null || true; done
           wait 2>/dev/null || true
           rm -rf "$logs"

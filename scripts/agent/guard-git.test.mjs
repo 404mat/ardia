@@ -458,6 +458,7 @@ esac
 exit 0
 `);
   writeFileSync(join(bin, "pgrep"), `#!/bin/sh
+echo $$ >> "$LANE/helpers"
 found=$("$REAL_PGREP" "$@")
 if [ "$2" = "$(cat "$LANE/lane" 2>/dev/null)" ]; then echo go > "$LANE/gap"; read up < "$LANE/next"; fi
 [ -z "$found" ] || echo "$found"
@@ -480,7 +481,8 @@ if [ "$2" = "$(cat "$LANE/lane" 2>/dev/null)" ]; then echo go > "$LANE/gap"; rea
     assert.equal(result.status, 143, result.stderr);
     assert.deepEqual(started().filter(alive), [], "a selection the lane started while it was being stopped is still running");
   } finally {
-    for (const pid of started().filter(alive)) process.kill(pid, "SIGKILL");
+    const helpers = existsSync(join(lane, "helpers")) ? readFileSync(join(lane, "helpers"), "utf8").split("\n").filter(Boolean).map(Number) : [];
+    for (const pid of [...started(), ...helpers].filter(alive)) process.kill(pid, "SIGKILL");
     for (const fifo of ["gap", "next", "never"]) closeSync(openSync(join(lane, fifo), constants.O_RDWR | constants.O_NONBLOCK));
   }
 });

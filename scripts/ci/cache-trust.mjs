@@ -13,8 +13,9 @@
 // For each step an untrusted event reaches:
 // - pull_request runs save under their own ref, so actions/cache may save there, but actions/cache/save needs a key
 //   that names the pull request (github.event.pull_request.number, directly or through env, step over job over
-//   workflow; a composite action's step sees its own env over the env of the step that uses it), and a Blacksmith
-//   sticky disk mounts with commit: false.
+//   workflow; a composite action's step sees its own env over the env of the step that uses it; a name another
+//   scope also sets in different case is unknown, since Windows runners merge env case-insensitively), and a
+//   Blacksmith sticky disk mounts with commit: false.
 // - Any other untrusted event (pull_request_target, workflow_run, issue_comment…) runs in the base branch's scope, so
 //   it uses no cache or sticky disk at all and checks out no pull request code.
 // - No untrusted run gets a cache credential (a secret named like CACHE, SCCACHE or STICKY) in its step, job or
@@ -215,6 +216,9 @@ function load(path, text, problems) {
 
 const envText = (env) => (env === undefined ? "" : typeof env === "object" && env !== null ? JSON.stringify(env) : String(env));
 const resolveEnv = (name, scopes) => {
+  const folded = name.toLowerCase();
+  const objects = scopes.filter((scope) => scope && typeof scope === "object");
+  if (objects.some((scope) => Object.keys(scope).some((other) => other !== name && other.toLowerCase() === folded))) return null;
   for (const scope of scopes) {
     if (scope && typeof scope === "object" && Object.hasOwn(scope, name)) return String(scope[name]);
     if (scope !== undefined && scope !== null && typeof scope !== "object") return null;
