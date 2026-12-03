@@ -223,9 +223,6 @@ if [ "$unsigned" = 0 ]; then
   signed=NO
   if plutil -extract 'com\.apple\.developer\.web-browser' raw -o - - <<<"$entitlements" 2>/dev/null | grep -x true >/dev/null; then signed=YES; fi
   [ "$signed" = "$default_browser" ] || die "the app's signature carries the default browser entitlement: $signed, expected $default_browser"
-  passkeys=NO
-  if plutil -extract 'com\.apple\.developer\.web-browser\.public-key-credential' raw -o - - <<<"$entitlements" 2>/dev/null | grep -x true >/dev/null; then passkeys=YES; fi
-  [ "$passkeys" = "$default_browser" ] || die "the app's signature carries the passkey entitlement: $passkeys, expected $default_browser"
 fi
 echo "checks passed: $(du -sk "$app" | awk '{printf "%.1f MB", $1 / 1024}') installed, JS $commit, release $release_version, build $build"
 

@@ -7,14 +7,12 @@ const project = read("../../ios/Ardia.xcodeproj/project.pbxproj");
 const info = read("../../ios/Ardia/Info.plist");
 const entitlements = (name: string) => read(`../../ios/Config/${name}`);
 const WEB_BROWSER = "com.apple.developer.web-browser";
-const PASSKEYS = "com.apple.developer.web-browser.public-key-credential";
-const grantPattern = (key: string) => new RegExp(`\\s*<key>${key.replaceAll(".", "\\.")}</key>\\s*<true/>`);
 
 test("the iPhone app ships with the default browser on, now that Apple granted the web-browser entitlement", () => {
   const switches = [...project.matchAll(/ARDIA_DEFAULT_BROWSER = (\w+);/g)].map((match) => match[1]);
   assert.ok(switches.length >= 2, "Debug and Release both set ARDIA_DEFAULT_BROWSER");
   assert.deepEqual([...new Set(switches)], ["YES"], "every configuration builds with ARDIA_DEFAULT_BROWSER = YES");
-  assert.equal(entitlements("Ardia.entitlements").includes(WEB_BROWSER), false, "the NO build never claims the web-browser or passkey entitlement");
+  assert.equal(entitlements("Ardia.entitlements").includes(WEB_BROWSER), false, "the NO build never claims the web-browser entitlement");
 });
 
 test("one build setting turns on the entitlement and the Info.plist key together, so the app is never half on", () => {
@@ -24,9 +22,8 @@ test("one build setting turns on the entitlement and the Info.plist key together
   assert.ok(signing.includes("$(ARDIA_ENTITLEMENTS_$(ARDIA_DEFAULT_BROWSER))"), "the app target picks its entitlements from ARDIA_DEFAULT_BROWSER");
   assert.match(info, /<key>ArdiaDefaultBrowser<\/key>\s*<string>\$\(ARDIA_DEFAULT_BROWSER\)<\/string>/, "DefaultBrowserStatus.isOffered reads the same setting");
   const granted = entitlements("Ardia-DefaultBrowser.entitlements");
-  assert.match(granted, grantPattern(WEB_BROWSER));
-  assert.match(granted, grantPattern(PASSKEYS), "the default browser build runs WebAuthn in pages for any site");
-  assert.equal(granted.replace(grantPattern(PASSKEYS), "").replace(grantPattern(WEB_BROWSER), ""), entitlements("Ardia.entitlements"), "the two files differ only by the two browser entitlements");
+  assert.match(granted, new RegExp(`<key>${WEB_BROWSER}</key>\\s*<true/>`));
+  assert.equal(granted.replace(new RegExp(`\\s*<key>${WEB_BROWSER}</key>\\s*<true/>`), ""), entitlements("Ardia.entitlements"), "the two files differ only by the web-browser entitlement");
 });
 
 test("the app asks for nothing Apple refuses in a default browser", () => {

@@ -2922,7 +2922,7 @@ Every count and timing the phone can send, for the owner to read as one set and 
 | `downloads_saved`, `downloads_failed`, `downloads_refused`, `app_launched.material_inks_fixed` | page-made (`blob:`, `data:`) downloads on Android, the failure toast's reason, and readable Material toasts on any wallpaper palette (#4512) | `downloads_refused` should fall to near zero on Android once the fix ships, with `downloads_saved` rising against it. A `downloads_failed` share that climbs after a release means a download path broke. `material_inks_fixed` above zero on wallpaper launches counts phones whose palette hands Ardia text too close to its fill; read it by OS version to see which ROMs do |
 | `material_you_turned_on`, `material_you_turned_off` | the Material You switch in Android Settings (the owner, 2026-11-20) | How many testers try Material You and how many go back. Read `off` against `on`: a share near one means it is tried and dropped. `app_launched.material_colors` says how many launches run with it on |
 | `bar_matches_page_turned_on`, `bar_matches_page_turned_off` | a flip of the Match Bar to Page switch in Settings › Appearance, offered in the redesign's Glass and Classic styles (#6020) | How often the switch is flipped each way. These are flips, not people and not the setting's current state: one person can flip it many times, someone who leaves it off adds nothing more, and a flip made while sharing is off is never counted. Read them only as how often the switch is used in each direction over the period. |
-| `passkey_entitled` (in `usage_counts`) | Passkeys in pages on Android (#5699) and iPhone (#5698) | On iPhone it is read from the app's own signature at each daily send: every default-browser release build should say true. A false value is a reason to inspect the signed entitlement and provisioning profile; it can also mean the entitlement reader could not extract the grant. Share of Android daily sends with it true is the share of phones whose Android System WebView offers browser-mode WebAuthn; it should be most of them and only rise as WebView updates. A drop after an Ardia release means `createWebView` stopped setting it or the WebView refused the setting. It says nothing about whether a provider accepted Ardia: Google Password Manager refuses until Ardia is on its privileged list |
+| `passkey_entitled` (in `usage_counts`) | Passkeys in pages on Android (#5699) | Share of Android daily sends with it true is the share of phones whose Android System WebView offers browser-mode WebAuthn; it should be most of them and only rise as WebView updates. A drop after an Ardia release means `createWebView` stopped setting it or the WebView refused the setting. It says nothing about whether a provider accepted Ardia: Google Password Manager refuses until Ardia is on its privileged list |
 | `app_update_checks`, `app_update_offers_shown`, `app_update_offers_opened`, `app_update_handoffs_failed`, `app_update_installs_started`, `app_update_installs_cancelled`, `app_update_installs_failed`, `app_update_installs_completed`, `app_update_checksums_refused` | Android checks for a newer APK (#4378) | Release builds only. Checks should be about one per active install per 6 hours plus Check for updates taps; zero after a release means the check broke (GitHub's API answer changed shape, or the launch hook stopped running). Shown is the first time a version's dot appears on the Settings gear, once per version, so it rises the day an Android release is published and falls back; opened against shown is how many people take the update. Shown at zero while a published release is newer than most installs means the tag lookup or the asset check refuses it. `app_update_handoffs_failed` is a Download that found neither the DownloadManager nor another browser; it should stay near zero. `app_update_installs_started` is a committed install session for a checked download and should follow opened; `app_update_installs_cancelled` is the confirmation screen dismissed, `app_update_installs_failed` an install Android refused (rising after a release means a signing or packaging problem), and `app_update_installs_completed` is counted on the first launch of the new version; `app_update_checksums_refused` should stay at zero, and any count means downloads are being changed in transit or a release's checksum asset is wrong |
 | `app_launched.glass_render` | Liquid Glass on Android (the owner, 2026-11-23) | The best glass each Android launch can draw, a capability, not what each surface drew: `lens` (Android 13+), `frost` (Android 12 or `ArdiaFlatGlass`), `solid` (below 12, over the look budget or the look off), and on iPhone `clear` when the lens's shader failed (#3950). A growing `solid` share among Android 13+ phones means the look budget is turning the glass down; `classic` counts Classic and Reduce Transparency, `native` iPhone and `none` Material You |
 | `app_launched.glass_clarity`, `glass_clarity_changed` | Glass Clarity in Appearance (#4946) | `glass_clarity` is the saved slider in tenths ("0" Frosted to "1" Clear) on every launch, so count launches, not people; "0.5" is the default and the look from before the slider. The share of launches away from "0.5" says whether anyone uses it, and which side they lean to says whether the standard is too frosted or too clear. `glass_clarity_changed` counts a slider move that ended on a new value, once per drag. Changes with no launch away from "0.5" later mean the value isn't kept |
@@ -5719,8 +5719,7 @@ app ships with the default browser on, and one build setting turns all of it on 
   the iOS Release workflow's `default_browser` input is on by default.
 - **The entitlement.** `CODE_SIGN_ENTITLEMENTS = $(ARDIA_ENTITLEMENTS_$(ARDIA_DEFAULT_BROWSER))`, so `NO` signs with
   `apps/phone/ios/Config/Ardia.entitlements` and `YES` with `apps/phone/ios/Config/Ardia-DefaultBrowser.entitlements`,
-  the same file plus `com.apple.developer.web-browser` and the passkey key ("Passkeys on iPhone" below). Main's
-  SwiftUI app signs with the same two files.
+  the same file plus `com.apple.developer.web-browser`. Main's SwiftUI app signs with the same two files.
 - **Info.plist.** `ArdiaDefaultBrowser` is `$(ARDIA_DEFAULT_BROWSER)`, which ArdiaKit's
   `DefaultBrowserStatus.isOffered` reads. The http and https `CFBundleURLTypes` iOS requires of a default browser are
   already declared and do nothing until the system lists Ardia.
@@ -5733,37 +5732,28 @@ app ships with the default browser on, and one build setting turns all of it on 
   Without it a build with `YES` fails to sign ("requires approval from Apple"), so it cannot ship half on.
 
 `apps/phone/src/dev/defaultBrowserSwitch.test.ts` keeps this true: every configuration says `YES`, the entitlement and
-the Info.plist key come from that one setting, and the two entitlement files differ only by the two browser keys.
+the Info.plist key come from that one setting, and the two entitlement files differ only by the web-browser key.
 
-#### Passkeys on iPhone (#5698)
+#### Passkeys in iPhone web pages (#5698)
 
-- **The entitlement.** `Ardia-DefaultBrowser.entitlements` also carries
-  `com.apple.developer.web-browser.public-key-credential`, which Apple granted on the team's account (the Mac app has
-  it since #353). It needs `com.apple.developer.web-browser`, so it rides the same `ARDIA_DEFAULT_BROWSER` switch and
-  the `NO` build has neither. Automatic signing puts it in the profile once the App ID has the capability.
-- **The signing side.** The capability is turned on per App ID, not per team. On 2026-12-01 the team held it only on
-  the Mac's `com.ardia.browser` (`WEB_BROWSER_PUBLIC_KEY_CREDENTIALS_REQUESTS` in iOS Release `status`), not on
-  `com.ardia.browser.ios`. Unlike the web-browser key, a missing grant doesn't fail the archive: Xcode signs without
-  error and leaves the key out of the signature (iOS Release `dry-run`, run 46570937531). `release-ios` reads the
-  signed app afterwards and refuses it, so check a new restricted key there, never by a green archive.
-- **What it does.** With it, WKWebView runs `navigator.credentials.create()` and `.get()` for any relying party, not
-  only the app's associated domains, through the system passkey sheet: iCloud Keychain, and any passkey provider the
-  user turned on in Settings › General › AutoFill & Passwords. Normal and private tabs both get it. Ardia has no
-  WebAuthn code and no page script touches `navigator.credentials`; cancelling the sheet gives the page WebKit's
-  `NotAllowedError`, the site's own error path. Without the key those calls fail for every other site.
-- **Sync.** Ardia sync carries no passkeys. They live in iCloud Keychain or the user's provider and sync there.
-- **Telemetry.** The daily `usage_counts` carries `passkey_entitled` (the field Android's #5699 added), read from the app's own signed
-  entitlements (ArdiaKit `SignedEntitlements`: the simulator's `__TEXT,__entitlements` section, else the code
-  signature's entitlements blob), not from a build setting. A build made with `--no-default-browser` reports `false`
-  on purpose. From any other release build, inspect the signature and provisioning profile when it reports `false`; the key may be missing or the entitlement reader may have failed to extract it.
-- **Checking it.** The simulator doesn't enforce this key: on iOS 27.0 a simulator build without it (origin/main at
-  2743a6038) registered and signed in on webauthn.io just like one with it, so a simulator run proves the flow, never
-  the entitlement. Check the key instead: a simulator app carries it in `__TEXT,__entitlements`
-  (`xcrun segedit <app>/Ardia -extract __TEXT __entitlements -`; `codesign -d --entitlements -` shows nothing for an
-  ad hoc simulator signature), a device build in its signature, which `release-ios` checks against the default browser
-  switch. Page Lab › Telemetry shows `Daily facts: passkey_entitled true` from the running app. A simulator passkey
-  needs Face ID enrolled (Features › Face ID, or `notifyutil` on `com.apple.BiometricKit.enrollmentChanged`) and no
-  iCloud account.
+Ardia uses `WKWebView` for regular and private tabs. Apple documents that WebKit automatically handles website
+WebAuthentication requests and asks the user for credentials in a browser that uses `WKWebView`:
+[Passkey use in web browsers](https://developer.apple.com/documentation/authenticationservices/passkey-use-in-web-browsers).
+Ardia does not implement a separate website passkey ceremony. Passkeys remain in the system Keychain or the user's
+chosen credential provider; Ardia sync does not carry them.
+
+The iPhone app's existing `com.apple.developer.web-browser` entitlement is the iOS default-browser capability.
+`com.apple.developer.web-browser.public-key-credential` is documented for macOS 13.3 and Mac Catalyst 16.3, with a
+[Mac browser request form](https://developer.apple.com/contact/request/macos-browsers-passkeys/). Do not require that
+Mac capability in the iPhone provisioning profile or use its absence as an iPhone passkey status signal. See Apple's
+[entitlement availability](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.web-browser.public-key-credential).
+
+Verify the app's effective iOS signature and provisioning profile with the normal release checks. For website behavior,
+use a test account in Ardia: register a passkey, authenticate with it, repeat in a private tab, then cancel a request and
+check that the site can authenticate on the next attempt. Record the system sheet and the site's accepted result.
+Simulator evidence covers that simulator's behavior; it does not establish how a physical iPhone enforces signing.
+The older iOS 27.0 simulator control at `2743a6038` already registered and authenticated without the Mac entitlement.
+That result is evidence against treating the added Mac key as the cause of simulator success.
 
 #### Settings on Expo UI: main's SwiftUI screens, the checklist
 

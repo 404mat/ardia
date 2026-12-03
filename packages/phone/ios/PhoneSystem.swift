@@ -165,10 +165,6 @@ public final class SystemModule: Module {
       PhoneExits.shared.follow(sharing: sharing)
     }
 
-    Function("passkeyEntitled") { () -> Bool in
-      SignedEntitlements.passkeysInPages
-    }
-
     Function("takePendingCounts") { () -> [String: Int] in
       PendingCounts.take()
     }
