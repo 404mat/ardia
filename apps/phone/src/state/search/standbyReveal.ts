@@ -19,7 +19,6 @@ const NOT_SHOWN = NO_EARLY_REVEAL;
 
 export const standbyPrepared = makeMutable<StandbyPrepared>(NOT_PREPARED);
 export const standbyShownEarly = makeMutable<EarlyReveal>(NOT_SHOWN);
-export const standbyRowsCommitted = makeMutable(true);
 const plusPresses = makeMutable(0);
 const deckPlusReveal = makeMutable<EarlyReveal>(NOT_SHOWN);
 
@@ -50,7 +49,7 @@ function showEarly(generation: number, turn: number): EarlyReveal {
 export function revealStandbyOnPress(tabId: string, layout: string, incognito: boolean): EarlyReveal {
   "worklet";
   const prepared = standbyPrepared.value;
-  if (prepared.generation === 0 || prepared.origin !== PLUS_ORIGIN || prepared.tabId !== tabId || prepared.layout !== layout || prepared.incognito !== incognito || !standbyRowsCommitted.value) return NOT_SHOWN;
+  if (prepared.generation === 0 || prepared.origin !== PLUS_ORIGIN || prepared.tabId !== tabId || prepared.layout !== layout || prepared.incognito !== incognito) return NOT_SHOWN;
   return showEarly(prepared.generation, 0);
 }
 
@@ -63,7 +62,7 @@ export function revealStandbyFromDeck(hit: DeckHitCommand): EarlyReveal {
   "worklet";
   if (hit.control !== "plus") return NOT_SHOWN;
   const prepared = standbyPrepared.value;
-  if (prepared.generation === 0 || prepared.origin !== PLUS_ORIGIN || prepared.tabId !== hit.deck || prepared.phone !== hit.phone || !standbyRowsCommitted.value) return NOT_SHOWN;
+  if (prepared.generation === 0 || prepared.origin !== PLUS_ORIGIN || prepared.tabId !== hit.deck || prepared.phone !== hit.phone) return NOT_SHOWN;
   if (deckTurn.live.value !== hit.turn || deckTurn.phone.value !== hit.phone || prepared.incognito !== deckRevisionIsIncognito(deckTurn.revision.value)) return NOT_SHOWN;
   const shown = showEarly(prepared.generation, hit.turn);
   deckPlusReveal.value = shown;

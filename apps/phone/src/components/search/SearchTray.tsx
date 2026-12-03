@@ -28,7 +28,7 @@ import { idleScrub, SCRUB, scrubBegin, scrubEnd, scrubMove, type RowFrame, type 
 import { rowFade, rowsFadeEdge, rowsOverflow, wholeRowsHeight } from "../../lib/trayRows";
 import { haptics } from "../../state/app/haptics";
 import { refinedText, type TrayRow } from "../../state/search/omnibox";
-import { adoptStandby, closeEarlyReveal, dropEarlyStandby, earlyRevealWithdrawn, nextStandbyGeneration, NOT_PREPARED, PLUS_ORIGIN, prepareStandby, pressedReveal, refuseEarlyReveal, shownForGeneration, standbyAdopted, standbyRowsCommitted, standbyShownEarly, unprepareStandby, useStandbyLayout, whenPressRefused } from "../../state/search/standbyReveal";
+import { adoptStandby, closeEarlyReveal, dropEarlyStandby, earlyRevealWithdrawn, nextStandbyGeneration, NOT_PREPARED, PLUS_ORIGIN, prepareStandby, pressedReveal, refuseEarlyReveal, shownForGeneration, standbyAdopted, standbyShownEarly, unprepareStandby, useStandbyLayout, whenPressRefused } from "../../state/search/standbyReveal";
 import { deckTurn, usePhoneTurn } from "../../state/browse/deckTurn";
 import { completingFieldIsNative } from "../../platform/completingField";
 import { UiFrameMark, uiFrameMarkStyle } from "../ui/UiFrameMark";
@@ -212,17 +212,6 @@ const STANDBY_SESSION = -1;
 let revealStandby: ((presenting: SearchPresenting) => string | null) | null = null;
 let standbyField: TrayInputHandle | null = null;
 let standbyRowsKey: string | null = null;
-
-const commitStandbyRows = (key: string | null) => {
-  standbyRowsKey = key;
-  standbyRowsCommitted.value = true;
-};
-
-const subscribeStandbyRows = (onChange: () => void) =>
-  subscribeIdleRows(() => {
-    if (preparedIdleKey() !== standbyRowsKey) standbyRowsCommitted.value = false;
-    onChange();
-  });
 let standbyTyped = "";
 let standbyKeptText: string | null = null;
 let standbyArmed = 0;
@@ -303,7 +292,6 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
   const typesOnHardware = useSharedValue(hardwareKeyboard);
   useLayoutEffect(() => {
     typesOnHardware.value = hardwareKeyboard;
-    if (hardwareKeyboard) floor.value = 0;
   }, [hardwareKeyboard]);
   const tabId = useSelectedTabId();
   const standbyLayout = useStandbyLayout();
@@ -614,7 +602,7 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
     if (held >= 0) return held;
     const live = liveLift(height, safeBottom, landed, closingNow);
     if (closingNow) return live;
-    return Math.max(pinnedNow && !hardwareNow ? Math.max(live, full) : live, floorNow);
+    return hardwareNow ? live : Math.max(pinnedNow ? Math.max(live, full) : live, floorNow);
   };
   const currentLift = () => {
     "worklet";
@@ -1373,9 +1361,9 @@ const noIdleRows = () => () => undefined;
 const notStandby = () => null;
 
 function StandbyRowsKey() {
-  const key = useSyncExternalStore(subscribeStandbyRows, preparedIdleKey);
+  const key = useSyncExternalStore(subscribeIdleRows, preparedIdleKey);
   useLayoutEffect(() => {
-    commitStandbyRows(key);
+    standbyRowsKey = key;
   });
   return null;
 }
@@ -1387,10 +1375,10 @@ const TrayRows = memo(function TrayRows({ dismissDrag }: { dismissDrag: GestureT
   const liveRows = useSearchRows();
   const liveTyped = useSearchText();
   const incognito = useIncognito();
-  const preparedKey = useSyncExternalStore(standby ? subscribeStandbyRows : noIdleRows, standby ? preparedIdleKey : notStandby);
+  const preparedKey = useSyncExternalStore(standby ? subscribeIdleRows : noIdleRows, standby ? preparedIdleKey : notStandby);
   const preparedRows = useMemo(() => (standby ? preparedIdleRows() : null), [standby, preparedKey]);
   useLayoutEffect(() => {
-    if (standby) commitStandbyRows(preparedKey);
+    if (standby) standbyRowsKey = preparedKey;
   }, [standby, preparedKey]);
   const rows = preparedRows ?? liveRows;
   const typed = standby ? "" : liveTyped;
