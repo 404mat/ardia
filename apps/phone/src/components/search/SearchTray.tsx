@@ -253,7 +253,7 @@ type LayerProps = { session: number; closing: boolean; standby?: boolean; onClos
 
 const FIRST_KEYBOARD_SHARE = 0.42;
 
-const firstLift = (rememberedKeyboard: number, windowHeight: number) => (hardwareKeyboardShown() || rememberedKeyboard > TRAY_LIFT.keyboardThreshold ? 0 : windowHeight * FIRST_KEYBOARD_SHARE);
+const firstLift = (rememberedKeyboard: number, windowHeight: number) => (rememberedKeyboard > TRAY_LIFT.keyboardThreshold ? 0 : windowHeight * FIRST_KEYBOARD_SHARE);
 
 function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) {
   countRender("TrayLayer");
