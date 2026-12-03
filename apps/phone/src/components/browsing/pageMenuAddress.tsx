@@ -1,5 +1,6 @@
-import { useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { ScrollView, StyleSheet, useWindowDimensions } from "react-native";
+import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { useMenuTitle } from "../../state/page/hooks";
 import { useTab } from "../../state/tabs/hooks";
 
@@ -17,19 +18,22 @@ export function AddressScroll({ lineHeight, lines, children }: { lineHeight: num
   const { fontScale } = useWindowDimensions();
   const maxHeight = Math.ceil(lineHeight * Math.max(1, fontScale) * lines);
   const [overflows, setOverflows] = useState(false);
+  const scrollsAddress = useMemo(() => Gesture.Native().disallowInterruption(true).enabled(overflows), [overflows]);
   return (
-    <ScrollView
-      style={[styles.scroll, { maxHeight }]}
-      contentContainerStyle={styles.content}
-      scrollEnabled={overflows}
-      nestedScrollEnabled
-      bounces={false}
-      overScrollMode="never"
-      showsVerticalScrollIndicator={overflows}
-      onContentSizeChange={(_, height) => setOverflows(height > maxHeight + 1)}
-    >
-      {children}
-    </ScrollView>
+    <GestureDetector gesture={scrollsAddress}>
+      <ScrollView
+        style={[styles.scroll, { maxHeight }]}
+        contentContainerStyle={styles.content}
+        scrollEnabled={overflows}
+        nestedScrollEnabled
+        bounces={false}
+        overScrollMode="never"
+        showsVerticalScrollIndicator={overflows}
+        onContentSizeChange={(_, height) => setOverflows(height > maxHeight + 1)}
+      >
+        {children}
+      </ScrollView>
+    </GestureDetector>
   );
 }
 
