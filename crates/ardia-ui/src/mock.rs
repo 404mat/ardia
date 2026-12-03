@@ -243,6 +243,7 @@ pub enum HostCall {
     },
     CaptureBlock {
         window: WindowId,
+        frame: u64,
         block: crate::window::capture::CaptureRect,
     },
 }
@@ -1041,11 +1042,18 @@ impl UiHost for MockUiHost {
         });
     }
 
-    fn capture_block(&self, window_id: &WindowId, block: crate::window::capture::CaptureRect) {
+    fn capture_block(
+        &self,
+        window_id: &WindowId,
+        frame: u64,
+        block: crate::window::capture::CaptureRect,
+    ) -> bool {
         self.close_capture(HostCall::CaptureBlock {
             window: window_id.clone(),
+            frame,
             block,
         });
+        true
     }
 
     fn switcher_keys_held(&self, _binding: ardia_state::shortcuts::Modifiers) -> bool {
