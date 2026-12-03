@@ -285,17 +285,16 @@ fn aim_among(
         let spots = levels_after(frames, last, None);
         let bottom = top(last) + m.height;
         let tail = bottom + m.pitch / 2.0;
-        let reach = match section_end.map(|end| (bottom + end) / 2.0) {
-            Some(seam) if seam < tail => {
-                if held(&spots) {
-                    (seam + PINNED_END_HOLD).min(tail)
-                } else {
-                    seam
-                }
-            }
+        let split = match section_end.map(|end| (bottom + end) / 2.0) {
+            Some(seam) if seam < tail => seam,
             _ => tail,
         };
-        return (y < reach).then(|| level_at(spots, mid(last), reach, y));
+        let reach = if split < tail && held(&spots) {
+            (split + PINNED_END_HOLD).min(tail)
+        } else {
+            split
+        };
+        return (y < reach).then(|| level_at(spots, mid(last), split, y));
     };
     let below = among[at];
     if at > 0 {
@@ -303,15 +302,15 @@ fn aim_among(
         if !above.open_group && above.lane != below.lane {
             let mut spots = levels_after(frames, above, below.lane.group.as_ref());
             spots.push(DropSpot::BeforeRow(below.tab.clone()));
-            let opens = |f: &RowFrame| {
-                shown_top(f, frames, None, gap, m) - shown_top(f, frames, None, None, m)
+            let from = mid(above);
+            let to = match gap {
+                Some(g) if !spots.contains(g) => mid(below),
+                _ => {
+                    let lifted = source.is_some_and(|s| above.top < s.top && s.top < below.top);
+                    from + below.top - above.top - if lifted { m.pitch } else { 0.0 }
+                }
             };
-            let opened = if held(&spots) {
-                opens(below) - opens(above)
-            } else {
-                0.0
-            };
-            return Some(level_at(spots, mid(above), mid(below) - opened, y));
+            return Some(level_at(spots, from, to, y));
         }
     }
     Some(DropSpot::BeforeRow(below.tab.clone()))
@@ -319,17 +318,19 @@ fn aim_among(
 
 fn levels_after(frames: &[RowFrame], row: &RowFrame, outer: Option<&GroupId>) -> Vec<DropSpot> {
     let mut spots = vec![DropSpot::AfterRow(row.tab.clone())];
+    let mut levels = Vec::new();
     let mut group = row.lane.group.clone();
-    while let Some(inner) = group.filter(|g| Some(g) != outer) {
+    while let Some(inner) = group {
         let key = group_row_key(&inner);
         let Some(head) = frames.iter().find(|f| f.tab == key) else {
             break;
         };
         group = head.lane.group.clone();
         if group.as_ref() == outer {
+            spots.append(&mut levels);
             break;
         }
-        spots.push(DropSpot::AfterRow(key));
+        levels.push(DropSpot::AfterRow(key));
     }
     spots
 }
@@ -1184,6 +1185,31 @@ mod tests {
             Some(&DropSpot::RowsEnd),
             &TabId::from("a")
         ));
+    }
+
+    #[test]
+    fn entering_a_folded_groups_kept_rows_offers_no_slot_outside_its_parent() {
+        let in_lane = |id: &str, top: f32, group: &str| RowFrame {
+            lane: Lane {
+                pinned: false,
+                group: Some(GroupId::new(group)),
+            },
+            ..frame(id, top, false)
+        };
+        let parent = RowFrame {
+            open_group: true,
+            ..frame("~group:p", 0.0, false)
+        };
+        let frames = vec![
+            parent,
+            in_lane("~group:c", 37.0, "p"),
+            in_lane("k", 74.0, "c"),
+        ];
+        let after_fold = DropSpot::AfterRow(TabId::from("~group:c"));
+        assert_eq!(
+            aim_rows(&frames, None, Some(&after_fold), 70.0, m()),
+            after_fold
+        );
     }
 
     #[test]

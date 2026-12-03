@@ -2708,7 +2708,11 @@ fn note_drop_counts(state: &DragState, messages: &[Msg]) {
                 .map(|head| head.collapsed)
             {
                 Some(true) => ardia_telemetry::counts::count("tab_drops_beside_folded_group"),
-                Some(false) if matches!(spot, DropSpot::AfterRow(_)) => {
+                Some(false)
+                    if matches!(spot, DropSpot::AfterRow(_))
+                        && state.group.is_none()
+                        && state.folder.is_none() =>
+                {
                     ardia_telemetry::counts::count("tab_drops_after_open_group")
                 }
                 _ => {}
