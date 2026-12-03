@@ -2805,7 +2805,9 @@ mod mac {
     }
 
     pub fn picture(tab: &TabId, scale: f64, done: Pictured) {
-        let Some(web) = with_page(tab, |p| p.web.clone()) else {
+        let Some((web, asked_generation)) = with_page(tab, |p| {
+            (p.web.clone(), p.delegate.ivars().generation.get())
+        }) else {
             done(None);
             return;
         };
@@ -2813,16 +2815,22 @@ mod mac {
             done(None);
             return;
         };
-        let width = (web.bounds().size.width * scale).round();
-        if width < 1.0 {
+        let size = web.bounds().size;
+        let width = (size.width * scale).round();
+        let drawable = size.width.is_finite() && size.height.is_finite() && size.height >= 1.0;
+        if !drawable || !width.is_finite() || width < 1.0 || !shown_in_window(tab) {
             done(None);
             return;
         }
         let slot = Cell::new(Some(done));
         let carried = crate::counted::carried();
+        let tab = tab.clone();
         let reply = RcBlock::new(move |image: *mut NSImage, _error: *mut NSError| {
             let _counting = carried.enter();
-            let bytes = unsafe { image.as_ref() }.and_then(picture_jpeg);
+            let same_page = generation(&tab) == Some(asked_generation);
+            let bytes = unsafe { image.as_ref() }
+                .filter(|_| same_page)
+                .and_then(picture_jpeg);
             if let Some(done) = slot.take() {
                 done(bytes);
             }
