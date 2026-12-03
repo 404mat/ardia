@@ -29,6 +29,8 @@
 #include "ui/views/controls/image_view.h"
 #include "ui/views/controls/label.h"
 
+bool g_ardia_pip_close_pauses_video = false;
+
 namespace {
 
 constexpr base::TimeDelta kCloseFade = base::Milliseconds(100);
@@ -348,7 +350,9 @@ void ArdiaVideoOverlayWindow::FinishHide() {
 void ArdiaVideoOverlayWindow::OnCloseButtonPressed() {
   ac_hide_fade_ = kCloseFade;
   PictureInPictureWindowManager::GetInstance()->ExitPictureInPictureViaWindowUi(
-      PictureInPictureWindowManager::UiBehavior::kCloseWindowOnly);
+      g_ardia_pip_close_pauses_video
+          ? PictureInPictureWindowManager::UiBehavior::kCloseWindowAndPauseVideo
+          : PictureInPictureWindowManager::UiBehavior::kCloseWindowOnly);
 }
 
 void ArdiaVideoOverlayWindow::HideIdleControlsUnlessPointerOnControl() {

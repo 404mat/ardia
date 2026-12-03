@@ -75,6 +75,7 @@ pub const DESCRIBED: &[(&str, &str)] = &[
     ("developerModeSites", "must be an object"),
     ("pinnedTabsReopenAtPinnedUrl", "must be true or false"),
     ("autoPictureInPicture", "must be true or false"),
+    ("pipClosePausesVideo", "must be true or false"),
     ("playingNowAcrossProfiles", "must be true or false"),
     ("sidebarMediaControls", "must be true or false"),
     ("commandScrollZoom", "must be true or false"),

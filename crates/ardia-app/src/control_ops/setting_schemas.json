@@ -645,6 +645,15 @@
   "synced": true
  },
  {
+  "key": "pipClosePausesVideo",
+  "schema": {
+   "type": "boolean"
+  },
+  "default": false,
+  "writable": true,
+  "synced": true
+ },
+ {
   "key": "playingNowAcrossProfiles",
   "schema": {
    "type": "boolean"
