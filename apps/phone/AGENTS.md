@@ -27,6 +27,7 @@ On iPhone, missing on Android:
 | Picture in Picture for web video | absent |
 | Setting for video and music playing on after leaving Ardia | absent: no media pane in Settings |
 | Talk to Me: Browse for Me answers read aloud, voices, speed, raise to ear | absent |
+| Talk to Me's Rust crates listed in Open Source Licenses (#6359) | the crates' notices are in the APK only; the page doesn't list ptts |
 | Page Zoom that scales the whole page (#5711) | scales text only (`pageZoomScalesTextOnly`) |
 | Clearing cookies and cache for a time range | all time only; history follows the range |
 | Incognito on every phone | needs a System WebView with profiles, else it asks for a WebView update |
