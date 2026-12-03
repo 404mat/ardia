@@ -3,8 +3,9 @@ package com.ardia.browser
 class PageMediaIntake<R : Any> {
     data class Heard<R>(val publish: Boolean, val renewed: Boolean, val frame: PageMediaFrames.Frame<R>?)
 
-    val frames = PageMediaFrames<R>()
-    private val budget = PageMediaBudget<R>(frames::holds)
+    private var top: R? = null
+    val frames = PageMediaFrames<R> { it == top }
+    private val budget = PageMediaBudget<R>(frames::holds) { it == top }
     private val owed = LinkedHashSet<R>()
     private val unheard = LinkedHashMap<R, String>()
     private var sent: Pair<PageMediaReport, Double>? = null
@@ -22,7 +23,8 @@ class PageMediaIntake<R : Any> {
         answeredUntil = until
     }
 
-    fun offer(sender: R, data: String, now: Long, wallMs: Double): Heard<R>? {
+    fun offer(sender: R, data: String, now: Long, wallMs: Double, fromTop: Boolean = false): Heard<R>? {
+        if (fromTop) top = sender
         val holds = frames.holds(sender)
         val firstReport = if (holds) null else PageMediaMessage.firstReportToken(data)
         if (!budget.allows(sender, firstReport != null, now)) {
@@ -55,10 +57,11 @@ class PageMediaIntake<R : Any> {
     }
 
     private fun remember(sender: R, token: String) {
-        if (sender in unheard || unheard.size < UNHEARD_FRAMES) unheard[sender] = token
+        if (sender in unheard || unheard.size < UNHEARD_FRAMES || sender == top) unheard[sender] = token
     }
 
     fun end(): Heard<R> {
+        top = null
         frames.clear()
         owed.clear()
         unheard.clear()
