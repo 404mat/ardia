@@ -1586,7 +1586,8 @@ pub fn incoming_before(rows: &[(TabId, f32)], y: f32, row_height: f32) -> Incomi
 }
 
 pub fn incoming(c: &Chrome) -> Option<Incoming> {
-    let (_, y) = crate::sidebar::strip_drag::incoming(&c.window.id)?;
+    let state = c.host.store().snapshot();
+    let (_, y) = crate::sidebar::strip_drag::incoming(&c.window.id, &state.focus_order)?;
     let drops = DropContext::new(c);
     let window = c.window.id.as_str();
     let rows: Vec<(TabId, f32)> = drops
@@ -1609,9 +1610,11 @@ pub fn incoming(c: &Chrome) -> Option<Incoming> {
 
 pub fn note_window_bounds(c: &Chrome) -> AnyElement {
     let window = c.window.id.clone();
+    let order = c.state.focus_order.clone();
     gpui::canvas(
         move |_, w, _| {
             let b = w.bounds();
+            crate::sidebar::strip_drag::note_window_order(order.clone());
             crate::sidebar::strip_drag::note_bounds(
                 &window,
                 crate::sidebar::strip_drag::ScreenRect {
@@ -1649,9 +1652,15 @@ pub fn note_cross_move(
     }
 }
 
-pub fn land_cross(window: &ardia_state::WindowId, emit: &Emit, win: &mut Window, cx: &mut App) {
+pub fn land_cross(
+    window: &ardia_state::WindowId,
+    store: &ardia_state::BrowserStore,
+    emit: &Emit,
+    win: &mut Window,
+    cx: &mut App,
+) {
     let moving = with_drag(window.as_str(), |s| s.moving.clone());
-    let msg = match crate::sidebar::strip_drag::release(window) {
+    let msg = match crate::sidebar::strip_drag::release(window, &store.snapshot().focus_order) {
         Some(crate::sidebar::strip_drag::Release::Across(landing)) => {
             let tabs = carried(&moving, &landing.tab);
             let last = tabs.last().cloned().unwrap_or_else(|| landing.tab.clone());

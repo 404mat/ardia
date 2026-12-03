@@ -4,8 +4,9 @@ Ardia runs on ArdiaCore: Chrome's own framework (`//chrome:chrome_framework`) bu
 layers linked in. The tree is **Chromium 158.0.8127.88** (`CHROMIUM_VERSION` in
 `env.sh`), plus **Helium** 0.22.4 (helium-chromium) and 0.22.4.1 (helium-macos) minus a short skip list, then our
 patch series. Nothing of CEF's is checked out or built. CEF left the tree
-on 2026-10-09: its 117 patches to Chrome are gone, except a few kept as `chromium-cef-carryover.patch`
-([below](#cefs-117-patches)), and the seams of theirs ArdiaCore used are our own hooks H1–H6
+on 2026-10-09. The [patch inventory](#cefs-117-patches) records the remaining Mac fixes,
+shared private-profile lifetime, empty-strip colour and background-mode build fixes, and the
+autofill bubble safety fix. The seams ArdiaCore used are now our own hooks H1–H6
 ([below](#our-hooks-in-chromes-code)). The framework is still named "Chromium Framework". Crashpad stays off.
 
 What the build adds:
@@ -27,7 +28,10 @@ What the build adds:
 | `chromium-helium-branding.patch` | First in the series: Helium shows as Ardia, and its services, update feed and crash server can't be reached, for the literals in source that name substitution and `ardia_resources.txt` don't reach. `helium::ShouldAccessServices` is false whatever the prefs say, and both services origins are the unresolvable `services-disabled.qjz9zk`; the update feed and the crash upload URL are empty (no switch sets one) and the crash product is Ardia. Helium's internal-page scheme alias isn't registered, rewritten or shown (the engine shows chrome://, the app shows ardia://). Extension update pings go to no domain (they did to helium.computer). chrome://credits names Ardia and its repository and keeps Helium's GPL-3.0 entry; chrome://crashes files bugs on Ardia's tracker; the Safari import dialog loses its link to Helium's wiki; screenshots save as `ardia_screenshot*.png` and the Web Store's button says "Add to Ardia"; chrome://flags loses the Proxy server and Proxy bypass list flags (Helium 0.20.1's; on a real profile ArdiaCore drops `--proxy-server` from the browser's command line after chrome://flags apply, so they did nothing there) and Helium's colours; Helium's own flags (their `ardia-*` ids, chrome://flags text, and the removed updater channel and update server flags) are in `chromium-helium-branding-mac.patch` and `chromium-helium-branding-linux.patch`. `cr:chrome-product` is Ardia's mark, Helium's indigo palette is reverted (`helium-color-scheme`), the onboarding page and Helium's uBlock Origin aren't registered (their `-off` patches leave out their paks), and `chrome/app/theme/chromium/BRANDING` is Chromium's again (Ardia builds with its own, `chromium-branding.patch`) | Never while the tree carries Helium; a hunk goes when Helium drops the literal or service it covers |
 | `chromium-helium-branding-mac.patch` | The Mac half of the branding patch: Helium's own flag switches (`helium-noise*`, `helium-split-clienthello`, `helium-native-frame-materials`, …) are `ardia-*`, their chrome://flags text says Ardia, Helium's update channel and update server flags are gone, and the full disk access dialog Helium carries (from Brave) has no help link to Helium's site | With `chromium-helium-branding.patch`: a hunk goes when Helium renames or drops the flag, or drops the dialog's link |
 | `chromium-helium-branding-linux.patch` | The Linux half of the branding patch: the same flag switches, chrome://flags text and removed update channel and update server flags as the Mac half, on Linux's copy of `helium_flag_choices.h` and `helium_flag_entries.h` (Linux shows `helium-middle-click-paste-enabled` too, renamed) | With `chromium-helium-branding.patch`: a hunk goes when Helium renames or drops its flag |
-| `chromium-cef-carryover.patch` | The CEF patches we keep ([CEF's 117 patches](#cefs-117-patches)), shared hunks: `BrowserManagerService::DeleteBrowser`'s destruction order, the tab strip API's colour provider without an active tab, and `browser_tests` building without background mode (for `enable_background_mode=false`). The rest of the carryover (Mac key codes, `kAdjustBubbleIfOffscreen`, the `remote_cocoa` resize and child-modal focus hunks, `LoadLocalState`'s delegate) is in `chromium-cef-carryover-mac.patch` | Hunk by hunk: `DeleteBrowser`'s order goes when ArdiaCore stops relying on it, the others when upstream ships the same fix ([CEF's 117 patches](#cefs-117-patches) names each) |
+| `chromium-browser-tests-without-background-mode-mac.patch` | Gates the Mac browser-test dependency on the background extensions target. Ardia sets `enable_background_mode=false` | Chromium gates the dependency itself |
+| `chromium-browser-tests-without-background-mode-linux-win.patch` | Gates the Linux and Windows browser-test dependency on the background extensions target. Ardia sets `enable_background_mode=false` | Chromium gates the dependency itself |
+| `chromium-private-profile-browser-lifetime.patch` | Chromium owns teardown for private profiles that have had a Browser. Its manager checks weak profile identity after deleting a Browser | Chromium provides a private-profile keepalive and safe destruction sequencing |
+| `chromium-tab-strip-colors-without-active-tab.patch` | Uses a native colour provider while a tab strip has no active contents | The tab strip API handles empty strips upstream |
 | `chromium-cef-carryover-mac.patch` | The Mac half of the CEF carryover: no `NOTREACHED` for unmapped Mac key codes (`keyboard_code_conversion_mac.mm`), no off-screen adjustment of bubbles on the Mac (`kAdjustBubbleIfOffscreen` true on Windows only; Chrome adjusts everywhere but Linux), and in `remote_cocoa` AppKit's native resize edges over a blocked page and the child-modal sheet's focus back after its parent's resize; and the ResourceBundle delegate parameter H5 passes to `LoadLocalState` (`chrome_resource_bundle_helper`) | Hunk by hunk: `LoadLocalState`'s delegate goes when H5 stops passing one, the others when upstream ships the same fix |
 | `chromium-extension-window-hidden.patch` | The windows of ArdiaCore's own pages are invisible to chrome.windows/tabs (`g_ardia_hidden_from_extensions`, also read by the next patch and apply.sh's `browser_window_util` hook): not listed, not found by id (`ExtensionTabUtil::GetTabById` and `GetControllerInProfileWithId`, so tabs.get/update/remove, scripting and tabs.sendMessage on a leaked id fail as for a closed tab), no tabs events (`TabsEventRouter::ShouldTrackBrowser`) and no webNavigation events for their tabs, or for tabs they open | Never: ArdiaCore's own windows must stay out of the extension APIs |
 | `chromium-component-extension-restricted-urls.patch` | Chrome lets every `kComponent` extension script any page (`PermissionsData::CanExecuteScriptEverywhere`), Web Store included. For the component extensions Ardia bundles (`g_ardia_restricted_component_extension`, set in every process by `ACMainDelegate`: uBlock Origin's id), `IsRestrictedUrl` makes Chrome's usual checks anyway: no scripts on the Web Store, chrome:// pages or other extensions' pages. Nothing else about `kComponent` changes | Ardia stops bundling uBlock Origin as a `kComponent` extension, or Chromium restricts component extensions' scripting itself |
@@ -59,8 +63,8 @@ What the build adds:
 | `chromium-ntp-promo-without-side-panel.patch` | `NewTabPageFeaturePromoHelper::MaybeTriggerAutomaticCustomizeChromePromo` returns when the tab's browser has no `SidePanelUI`, which ArdiaCore's browsers don't: Chrome's WebUI New Tab page crashed the browser (`SIGSEGV`) there on Helium | Chromium checks for a missing `SidePanelUI` there itself, or ArdiaCore's browsers get one |
 | `chromium-storage-pressure-bubble-without-browser-view.patch` | `StoragePressureBubbleView::ShowBubble` returns when the last active browser has no `BrowserView`, which ArdiaCore's browsers don't: when the disk ran low, Chrome's storage pressure bubble dereferenced the missing view and crashed the browser (`SIGSEGV` in `toolbar_button_provider()`, 0.2.42 to 0.2.44-nightly.3). Ardia shows no storage pressure bubble | Chromium checks for a missing `BrowserView` in `ShowBubble` itself |
 | `chromium-remoting-dialog-without-browser-view.patch` | `MediaRemotingDialogCoordinatorViews::Show` refuses remoting (its permission callback gets false) when the tab's browser has no `BrowserView`, which ArdiaCore's browsers don't: a video starting Cast media remoting dereferenced the missing view and crashed the browser (`SIGSEGV` in `toolbar_button_provider()`, 0.2.43, #951) | Chromium checks for a missing `BrowserView` in `MediaRemotingDialogCoordinatorViews::Show` itself |
-| `chromium-action-open-popup-without-active-tab.patch` | `HasPopupOnActiveTab` answers false when the browser has no active tab, so `chrome.action.openPopup()` fails with "no active popup": an ArdiaCore window's Browser can have no tab (only Ardia's New Tab page), and an extension's call there dereferenced the missing tab (`SIGSEGV`, 0.2.44, #950) | Chromium handles a browser with no active tab in `HasPopupOnActiveTab` |
-| `chromium-active-web-contents-without-active-tab.patch` | `ExtensionTabUtil::GetAllActiveWebContentsForContext` skips a window with no active tab instead of reading its contents: an ArdiaCore window's Browser can have none (only Ardia's New Tab page), and an extension's `declarativeNetRequest.setExtensionActionOptions` (badge counts) then dereferenced the missing tab (`SIGSEGV` in the browser process, 0.2.44 and 0.2.45-nightly.4) | Chromium handles a window with no active tab in `GetAllActiveWebContentsForContext` |
+| `chromium-action-open-popup-without-active-tab.patch` | Returns false from `HasPopupOnActiveTab` for an empty strip. Hosted desktop and Mac private Browsers can remain empty, and regular Mac Browsers can be empty while closing | Chromium handles missing active tabs upstream |
+| `chromium-active-web-contents-without-active-tab.patch` | Skips missing active tabs when collecting extension badge targets, including empty hosted desktop and Mac private Browsers and regular Mac Browsers waiting for deletion | Chromium handles missing active tabs upstream |
 | `chromium-tpm-metrics-off.patch` | Chrome's TPM latency measurement (`crypto::MaybeMeasureTpmOperations`) is compiled out on the Mac. It only feeds a usage-stats histogram Ardia never sends, but on the unknown channel Chrome samples it on every launch: 45 s in, it created Secure Enclave keys in the login keychain and deleted them with `SecItemCopyMatching` over the keychain, about 0.6 s of browser-process CPU per launch, which on Chromium 157 landed in the idle window and failed the 0.2.45 perf gate (idle CPU at 1 tab, browser process 0.87 → 2.16 %) | Chromium stops sampling TPM latency on the unknown channel, or moves it off the launch path |
 | `chromium-initial-document-access.patch` | When another frame touches a tab's initial empty document (`RenderFrameHostImpl::DidAccessInitialMainDocument`, primary frame tree), ArdiaCore hears it (`g_ardia_initial_main_document_accessed`): the tab sends a URL and navigation-state change, as Chrome's omnibox stops showing the pending URL then. `content::ArdiaHasAccessedInitialMainDocument` answers `WebContentsImpl::HasAccessedInitialDocument`, which 155 no longer has on the public `WebContents`; `ArdiaCoreTab.initialDocumentAccessed` and `.committedInitial` (the last committed entry is the initial one) report them | Chromium puts `HasAccessedInitialDocument` and a notification for it back on the public `WebContents` |
 | `chromium-hidden-window-current-window.patch` | Extension pages in hidden windows (our popups and side panels) take the last active window as their current window | Never while extension popups and side panels live in ArdiaCore's hidden windows |
@@ -73,7 +77,7 @@ What the build adds:
 | `chromium-unpacked-load-path-hook.patch` | Every unpacked load (install, reload, Chromium's own reloads, `--load-extension`) asks `g_ardia_unpacked_path_allowed` with the path it was given and the path it resolved to, before reading the extension; `ac_scripts_policy.cc` refuses a load that names `<data dir>/Scripts` unless it resolves to exactly the real `Scripts/extension` folder, so swapping that folder for a symlink can't load another extension under its name | Never: Ardia feature (the Scripts folder can't be swapped for a symlink) |
 | `chromium-window-docked-devtools.patch` | `DevtoolsUIController::UpdateDevtools` tells ArdiaCore of every change to a tab's docked DevTools (`g_ardia_devtools_dock_changed`). DevTools may dock in any Browser, as in stock Chrome (CEF had turned docking off for every Browser but ArdiaCore's own) | Never: Ardia feature (ArdiaCore shows docked DevTools) |
 | `chromium-devtools-redock-display.patch` | A `RenderWidgetHostViewMac` that a `views::WebView` gives up (`SetParentUiLayer(nullptr)`) draws into its own NSView again. Chrome switched it to the Views compositor for good the first time it was attached, so DevTools docked back from their own window stayed blank in the client's view | Chromium gives a `RenderWidgetHostViewMac` its own NSView back when a `views::WebView` releases it |
-| `chromium-window-hosted.patch` | Shared half (the Mac's `BridgedContentView.ardiaEmbeddedView` is in `chromium-window-hosted-mac.patch`): a Browser ArdiaCore says so of (`g_ardia_keeps_window_without_tabs`) stays open when its last tab closes, unless the window is closing | Never while ArdiaCore keeps tabless windows open |
+| `chromium-window-hosted.patch` | Retains the Browser that owns a Linux or Windows host and the Mac Browser that keeps a private session alive. Regular Mac hosts create a Browser when opening a tab and let Chromium close it after the last tab leaves | Hosted desktop windows and primary private profiles can outlive their last Browser |
 | `chromium-window-hosted-mac.patch` | The Mac half of the hosted window patch: `BridgedContentView.ardiaEmbeddedView`, a subview the embedder adds over the widget's views, which hit testing and accessibility ask first while it is visible | Never while ArdiaCore draws its UI over Chrome's window views |
 | `chromium-mac-secure-input-window-focus.patch` | A backport of upstream Chromium [998a3a35](https://chromium.googlesource.com/chromium/src/+/998a3a35d72973ec86b288064cd2bc920b646d4b) (CL 8681398) with its regression test: `RenderWidgetHostViewMac` releases Secure Input when a window with a focused password field loses focus | The Chromium we build contains 998a3a35 |
 | `chromium-devtools-window-title.patch` | DevTools' title is Dia's, "Developer Tools - <url>" (`DevToolsUIBindings` `kTitleFormat`), so Chrome's own undocked DevTools window says so too | Never: Dia's title, Ardia's choice |
@@ -353,6 +357,17 @@ missing. `series.py check` doesn't replace it: it runs `apply.sh` itself, so a h
 copy too. Changing or removing a hook means restoring its file from the series (`series.py check --keep <dir>` writes
 the expected files) before `apply.sh` runs again.
 
+On macOS, a regular ArdiaCore window can keep its selected profile and native widget after Chromium closes its
+last tab strip. Opening, moving, restoring or duplicating a tab creates the Browser for that profile when needed.
+Explicit window close and engine shutdown handle windows with no Browser attached.
+
+Mac private windows retain empty Browsers because Chromium destroys a primary OTR profile after its last Browser
+closes. ArdiaCore posts explicit private profile release outside Browser destruction and cancels a pending release
+if the app reacquires that profile. Windows also defers its private-session teardown outside the Browser close
+callback. Linux and Windows retain empty Browsers that own a hosted window. Extension
+popup, badge and tab-strip colour lookups still need to handle those empty strips and regular Browsers closing
+asynchronously after their last tab leaves.
+
 The engine reads no environment variable. The app turns its launch variables into switches (`crates/ardia-engine`'s
 `launch.rs`: `--ardia-background`, `--ardia-data-dir`, `--ardia-downloads-dir`, `--ardia-switches`, and
 `--ardia-test`/`--ardia-trace` in a test instance), and `//ardia/core:launch_switches` (`ac_launch_switches.{h,cc}`,
@@ -487,7 +502,7 @@ warning). It fails when no archive matches the pins and inputs ("the pins moved"
 the archive lacks a file the series reads (it names the file), and when a hunk needs fuzz (it names the patch, its
 series line, the file and the hunk). A hunk that lands at an offset from its header fails when it does so on every
 platform that applies the patch. A patch for both platforms can sit exactly on only one when platform-only steps shift
-its file (`chromium-cef-carryover`, `chromium-helium-context-menu-cast` and `chromium-freeze-spares-live-connections`
+its file (`chromium-helium-context-menu-cast` and `chromium-freeze-spares-live-connections`
 on 158).
 
 The Engine series workflow (`.github/workflows/engine-series.yml`, gated like the builds) runs it on Ubuntu for both
@@ -929,7 +944,7 @@ A new Chromium milestone, through Helium 0.21.1 and helium-macos 0.21.1.1. What 
 - **GN.** Chromium 157 deleted the `//chrome/browser/ui:ui` monolith (its sources are split into leaf targets under
   `//chrome/browser`), so `//ardia/core` and `//chrome/browser/ardia` drop that dependency; both already depend on
   `//chrome/browser`.
-- **What the compiler found.** `chromium-cef-carryover`'s child-modal focus hunk takes `const auto&`: 157's
+- **What the compiler found.** `chromium-cef-carryover-mac`'s child-modal focus hunk takes `const auto&`: 157's
   `child_windows_` holds `raw_ptr`. `engine/ardiacore/apply.sh`'s `ChromeMainDelegate` hook: 157 moved
   `InitializeCrashKeys()` alone into `BasicStartupComplete`, so the old gate, which ran from it to the next renderer
   `#endif`, swallowed 157's new `command_line` there; it is now a plain `if (!g_ardia_embedder)` around that call, and
@@ -1068,7 +1083,7 @@ own API, Views or build, or crash upload.
 | `browser_security_policy_1081397` | dropped (CEF's custom schemes) |
 | `chrome_autofill_bubble_3796` | folded (`chromium-autofill-address-bubble-window`) |
 | `chrome_browser` | dropped (CEF build) |
-| `chrome_browser_browser` | hook (H1, H2); folded (`chromium-cef-carryover`: `DeleteBrowser` order, the tab strip API's colour provider without an active tab; its `browser_ui_controller` guard against a tab that loads before it's in the strip, kept as `chromium-ui-update-before-insert` until 2026-10-15, dropped with it); rest dropped |
+| `chrome_browser_browser` | hook (H1, H2); folded (`chromium-tab-strip-colors-without-active-tab` and `chromium-private-profile-browser-lifetime`) |
 | `chrome_browser_content_settings` | dropped (a `NOTREACHED` only CEF's tests hit) |
 | `chrome_browser_context_menus` | dropped (H4 is `ACContextMenu::Show()`) |
 | `chrome_browser_devtools_osr` | dropped (OSR) |
@@ -1078,7 +1093,7 @@ own API, Views or build, or crash upload.
 | `chrome_browser_dialogs_widget` | dropped (OSR dialog parents, CEF Views) |
 | `chrome_browser_download` | dropped (CEF API: download delegate) |
 | `chrome_browser_extensions` | dropped (Alloy tabs API, CEF's PDF viewer delegate) |
-| `chrome_browser_extensions_background` | folded (`chromium-cef-carryover`: `gn gen` asserts without it, given `enable_background_mode=false`) |
+| `chrome_browser_extensions_background` | folded (`chromium-browser-tests-without-background-mode-mac` and `chromium-browser-tests-without-background-mode-linux-win`: `gn gen` asserts without it, given `enable_background_mode=false`) |
 | `chrome_browser_frame_mac` | dropped (CEF Views) |
 | `chrome_browser_metrics_tpm_476896967` | dropped (a Windows TPM driver crash) |
 | `chrome_browser_permission_prompt` | hook (H3) |
@@ -1123,12 +1138,12 @@ own API, Views or build, or crash upload.
 | `linux_gtk_theme_3610` | dropped (Linux) |
 | `linux_gwp_asan_3803` | dropped (Linux) |
 | `linux_printing_context` | dropped (Linux) |
-| `mac_chrome_locale_3623` | folded (`chromium-cef-carryover`: only `LoadLocalState`'s ResourceBundle delegate, for H5); its Mac UI locale from Local State dropped (Chrome's own on the Mac: Cocoa's, the first of the app's `CFBundleLocalizations`, Chromium's desktop locales, that the Mac's preferred languages match; extensions get it through `chrome.i18n`) |
+| `mac_chrome_locale_3623` | folded (`chromium-cef-carryover-mac`: only `LoadLocalState`'s ResourceBundle delegate, for H5); its Mac UI locale from Local State dropped (Chrome's own on the Mac: Cocoa's, the first of the app's `CFBundleLocalizations`, Chromium's desktop locales, that the Mac's preferred languages match; extensions get it through `chrome.i18n`) |
 | `mac_event_observer_2539` | dropped (CEF's own `NSApplication`; ArdiaCore runs Chrome's) |
 | `mac_fling_scheduler_2540` | dropped (OSR) |
-| `mac_keyboard_conversion_1467329` | folded (`chromium-cef-carryover`) |
-| `mac_platform_style_bubble_893292` | folded (`chromium-cef-carryover`: `kAdjustBubbleIfOffscreen`); its `profile_menu_view_base.cc` hunk dropped (Chrome's profile menu, which ArdiaCore never shows) |
-| `mac_print_preview_modal` | folded (`chromium-cef-carryover`: child-modal resize and focus); its Save as PDF file dialog policy dropped (`PdfPrinterHandler::SelectFile` already checks it) |
+| `mac_keyboard_conversion_1467329` | folded (`chromium-cef-carryover-mac`) |
+| `mac_platform_style_bubble_893292` | folded (`chromium-cef-carryover-mac`: `kAdjustBubbleIfOffscreen`); its `profile_menu_view_base.cc` hunk dropped (Chrome's profile menu, which ArdiaCore never shows) |
+| `mac_print_preview_modal` | folded (`chromium-cef-carryover-mac`: child-modal resize and focus); its Save as PDF file dialog policy dropped (`PdfPrinterHandler::SelectFile` already checks it) |
 | `mac_render_widget_3680` | dropped (CEF Views: `acceptsFirstMouse`) |
 | `message_loop` | dropped (Windows; multi-threaded message loop) |
 | `metrics_system_profile` | dropped (multi-threaded message loop) |

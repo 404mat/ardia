@@ -1,6 +1,8 @@
 chromium-helium-branding.patch
 chromium-helium-branding-mac.patch
-chromium-cef-carryover.patch
+chromium-browser-tests-without-background-mode-linux-win.patch
+chromium-private-profile-browser-lifetime.patch
+chromium-tab-strip-colors-without-active-tab.patch
 chromium-autofill-address-bubble-window.patch
 chromium-device-chooser-hook.patch
 chromium-media-access-hook.patch

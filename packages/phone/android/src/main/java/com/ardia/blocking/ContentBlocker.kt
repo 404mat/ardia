@@ -82,14 +82,14 @@ class ContentBlocker(
     fun blocks(requestUrl: String, pageUrl: String?, isMainFrame: Boolean): Boolean =
         blocks(requestUrl, pageUrl, isMainFrame, type = null, isPrivate = false)
 
-    fun blocks(requestUrl: String, pageUrl: String?, isMainFrame: Boolean, type: RequestType?, isPrivate: Boolean): Boolean {
+    fun blocks(requestUrl: String, pageUrl: String?, isMainFrame: Boolean, type: RequestType?, isPrivate: Boolean, accept: String? = null): Boolean {
         val context = RequestContext.current()
         if (!context.loadRequest(requestUrl)) return false
         context.loadPage(pageUrl, isMainFrame)
         val snapshot = settings.snapshot
         if (context.pageKnown && snapshot.isExempt(context.pageSuffixHashes, context.pageSuffixCount, isPrivate)) return false
         context.categoryMask = snapshot.categoryMask
-        context.type = type ?: context.inferType(isMainFrame)
+        context.type = type ?: context.inferType(isMainFrame, accept)
         return engine.blocks(context)
     }
 
@@ -201,8 +201,8 @@ class PageFilter internal constructor(
     private val isPrivate: Boolean,
     private val counter: BlockedResourceCounter?,
 ) {
-    fun blocks(requestUrl: String, pageUrl: String?, isMainFrame: Boolean): Boolean {
-        val blocked = blocker.blocks(requestUrl, pageUrl, isMainFrame, type = null, isPrivate = isPrivate)
+    fun blocks(requestUrl: String, pageUrl: String?, isMainFrame: Boolean, accept: String? = null): Boolean {
+        val blocked = blocker.blocks(requestUrl, pageUrl, isMainFrame, type = null, isPrivate = isPrivate, accept = accept)
         if (blocked) counter?.add(1)
         return blocked
     }

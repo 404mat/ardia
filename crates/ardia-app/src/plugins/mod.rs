@@ -97,6 +97,16 @@ impl PluginEnv for CoordinatorEnv {
     }
 
     fn open_url(&self, window: &WindowId, url: &str, activate: bool) -> Option<TabId> {
+        self.open_url_after(window, url, activate, None)
+    }
+
+    fn open_url_after(
+        &self,
+        window: &WindowId,
+        url: &str,
+        activate: bool,
+        after: Option<&TabId>,
+    ) -> Option<TabId> {
         self.with(|c| {
             c.store()
                 .dispatch(Action::NewTab {
@@ -104,6 +114,7 @@ impl PluginEnv for CoordinatorEnv {
                     tab: NewTab {
                         url: Some(url.to_owned()),
                         background: !activate,
+                        after: after.cloned(),
                         ..NewTab::default()
                     },
                 })
@@ -174,7 +185,7 @@ impl PluginEnv for CoordinatorEnv {
     }
 
     fn app_version(&self) -> String {
-        crate::cli::APP_VERSION.to_owned()
+        crate::cli::current_app_version()
     }
 
     fn control_on(&self) -> bool {

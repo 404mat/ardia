@@ -303,7 +303,10 @@ a Windows build needs.
 | Patch | On the Windows tree | Touches | Windows |
 |---|---|---|---|
 | `chromium-helium-branding.patch` | applies | OS-neutral | The shared hunks hold on Windows (Helium's services off, its URLs emptied); check the literals helium-windows' `change-branding.patch` adds. Helium's flag renames are in `chromium-helium-branding-mac.patch`, a `mac` line Windows also takes |
-| `chromium-cef-carryover.patch` | applies | OS-neutral | Shared browser teardown, tab colours and browser test build changes |
+| `chromium-browser-tests-without-background-mode-mac.patch` | **skipped** (`series-win`) | Mac series | Uses the Mac build-file offset |
+| `chromium-browser-tests-without-background-mode-linux-win.patch` | **taken** (`series-win`) | Linux and Windows | Gates the browser-test dependency on background mode |
+| `chromium-private-profile-browser-lifetime.patch` | applies | OS-neutral | Keeps private-profile teardown with the Browser manager until destruction |
+| `chromium-tab-strip-colors-without-active-tab.patch` | applies | OS-neutral | Gives empty strips a colour provider |
 | `chromium-cef-carryover-mac.patch` | **skipped** (`series-win`) | Mac only | Remote Cocoa and Mac key conversion build only on macOS. Bubble placement is the same on Windows either way, and only the Mac host supplies a ResourceBundle delegate to `LoadLocalState` |
 | `chromium-autofill-address-bubble-window.patch` | applies | OS-neutral | Shared; for ArdiaCore's windows and hooks, inert until a Windows ArdiaCore uses them |
 | `chromium-device-chooser-hook.patch` | applies | OS-neutral | Shared; for ArdiaCore's windows and hooks, inert until a Windows ArdiaCore uses them |
@@ -313,7 +316,7 @@ a Windows build needs.
 | `chromium-ntp-promo-without-side-panel.patch` | applies | OS-neutral | Shared; for ArdiaCore's windows and hooks, inert until a Windows ArdiaCore uses them |
 | `chromium-storage-pressure-bubble-without-browser-view.patch` | applies | OS-neutral | Shared; for ArdiaCore's windows and hooks, inert until a Windows ArdiaCore uses them |
 | `chromium-remoting-dialog-without-browser-view.patch` | applies | OS-neutral | Shared; for ArdiaCore's windows and hooks, inert until a Windows ArdiaCore uses them |
-| `chromium-action-open-popup-without-active-tab.patch` | applies | OS-neutral | Shared; for ArdiaCore's windows and hooks, inert until a Windows ArdiaCore uses them |
+| `chromium-action-open-popup-without-active-tab.patch` | applies | OS-neutral | Handles an empty strip when resolving an extension popup |
 | `chromium-initial-document-access.patch` | applies | OS-neutral | Shared; nothing more |
 | `chromium-hidden-window-current-window.patch` | applies | OS-neutral | Shared; for ArdiaCore's windows and hooks, inert until a Windows ArdiaCore uses them |
 | `chromium-devtools-redock-display.patch` | **skipped** (`series-win`) | Mac only | Updates the Mac renderer view and its Remote Cocoa bridge when DevTools docks |
@@ -333,7 +336,7 @@ a Windows build needs.
 | `chromium-extension-sync-installer-hook.patch` | applies | OS-neutral | Shared; for ArdiaCore's windows and hooks, inert until a Windows ArdiaCore uses them |
 | `chromium-unpacked-load-path-hook.patch` | applies | OS-neutral | Shared; for ArdiaCore's windows and hooks, inert until a Windows ArdiaCore uses them |
 | `chromium-extension-window-hidden.patch` | applies | OS-neutral | Shared; for ArdiaCore's windows and hooks, inert until a Windows ArdiaCore uses them |
-| `chromium-active-web-contents-without-active-tab.patch` | applies | OS-neutral | Shared; for ArdiaCore's windows and hooks, inert until a Windows ArdiaCore uses them |
+| `chromium-active-web-contents-without-active-tab.patch` | applies | OS-neutral | Skips empty strips when collecting active extension targets |
 | `chromium-tpm-metrics-off.patch` | applies | OS-neutral | Shared; nothing more |
 | `chromium-component-extension-restricted-urls.patch` | applies | OS-neutral | Shared; nothing more |
 | `chromium-component-extension-disk-messages.patch` | applies | OS-neutral | Shared; nothing more |
@@ -355,7 +358,7 @@ a Windows build needs.
 | `chromium-password-string-erase.patch` | applies | OS-neutral | Shared; nothing more |
 | `chromium-os-crypt-decrypt-erase.patch` | applies | OS-neutral | Shared; nothing more |
 | `chromium-window-docked-devtools.patch` | applies | OS-neutral | Shared; for ArdiaCore's windows and hooks, inert until a Windows ArdiaCore uses them |
-| `chromium-window-hosted.patch` | applies | Mac and shared | Its `bridged_content_view` hunks are Mac only; counterpart in the Windows host window |
+| `chromium-window-hosted.patch` | applies | OS-neutral | Keeps the Browser that owns a hosted Windows window open with no tabs |
 | `chromium-window-hosted-mac.patch` | **skipped** (`series-win`) | Mac only | Changes AppKit hit testing in the Remote Cocoa content view |
 | `chromium-extension-installed-bubble.patch` | applies | OS-neutral | Keeps install confirmations anchored in the hosted Windows browser |
 | `chromium-pip-overlay-window.patch` | applies | OS-neutral | Calls `NewArdiaVideoOverlayWindow` (Dia's PiP window, in the Mac-only `chrome/browser/ardia`): on Windows `chromium-win-ardia-layer-calls-mac-only.patch` makes Chrome's own window instead |
@@ -411,6 +414,7 @@ fails when a line has no row here, a row's Line doesn't match it, a Removable wh
 | `chromium-apple-passwords-host-skipped.patch` | skip | Gates Apple Passwords on an Apple entitlement in the POSIX launcher. Windows builds a separate launcher | With the Mac patch |
 | `chromium-ardia-layer.patch` | skip | Links Ardia exports from the macOS framework target in `chrome/BUILD.gn` | With the Mac patch |
 | `chromium-background-instance-no-default-handlers.patch` | skip | Suppresses default registration in `shell_integration_mac.mm` for background instances | With the Mac patch |
+| `chromium-browser-tests-without-background-mode-mac.patch` | skip | The Windows build takes the Linux and Windows variant at its own build-file offset | When Chromium gates the dependency |
 | `chromium-cef-carryover-mac.patch` | skip | Remote Cocoa and Mac key conversion build only on macOS. Bubble placement is the same on Windows either way, and only the Mac host supplies a ResourceBundle delegate to `LoadLocalState` | With the Mac patch |
 | `chromium-devtools-redock-display.patch` | skip | Updates the Mac renderer view and its Remote Cocoa bridge when DevTools docks | With the Mac patch |
 | `chromium-keep-compositor-on-occlusion.patch` | skip | Keeps the Mac browser compositor attached while its window is occluded | With the Mac patch |
@@ -430,6 +434,7 @@ fails when a line has no row here, a row's Line doesn't match it, a Removable wh
 | `chromium-mac-passkey-configured-cached.patch` | skip | Its only change is in `chrome_authenticator_request_delegate_mac.mm`, which Windows doesn't build, so it would only move the engine key | With the Mac patch |
 | `chromium-mac-soft-navigation-time-origin.patch` | skip | Its only change widens `soft_navigation_heuristics.cc`'s `#if BUILDFLAG(IS_FUCHSIA)` to the Mac (#4318), so on Windows it would only move the engine key | With the Mac patch |
 | `chromium-extension-renderer-relaunch.patch` | skip | Its only change is an `#elif BUILDFLAG(IS_MAC)` branch in `RendererStartupHelper::OnRenderProcessLaunched`, so on Windows it would do nothing but move the engine key; Windows keeps Chromium's CHECK there | With the Mac patch, or when Windows needs the same restart-race handling (a Windows-only patch or a shared line then) |
+| `chromium-browser-tests-without-background-mode-linux-win.patch` | take | Gates the browser-test dependency on background mode at the line shared by the Linux and Windows bases | When Chromium gates the dependency |
 | `chromium-linux-action-popup-hook.patch` | take | `g_ardia_open_action_popup`, a null hook in `extension_action_api.cc` the desktop host sets to open an extension popup in its shell; inert until then | When `series.py` reads platform sets and its line in `engine/patches/series` becomes `linux,win` |
 | `chromium-linux-settings-overrides.patch` | take | The manifest feature list gains `linux`; its `!IS_LINUX` blocks keep Windows exactly as stock | When `series.py` reads platform sets and its line in `engine/patches/series` becomes `linux,win` |
 | `chromium-linux-extension-keybindings.patch` | take | Its keybinding changes sit behind `IS_LINUX`, so Windows compiles stock behavior; the WebUI host widens them when it owns extension shortcuts | When `series.py` reads platform sets and its line in `engine/patches/series` becomes `linux,win` |
