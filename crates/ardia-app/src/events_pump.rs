@@ -1088,8 +1088,18 @@ impl AppCoordinator {
             EngineEvent::ExtensionSidePanel { tab, panel } => {
                 self.side_panel_requested(tab, &panel);
             }
-            EngineEvent::ExtensionActionShortcut { .. }
-            | EngineEvent::TitleChanged { .. }
+            EngineEvent::ExtensionActionShortcut { tab, shortcut } => {
+                let extension = shortcut
+                    .get("extensionId")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default();
+                if let Some(tab) = tab.and_then(|tab| self.state_tab(tab))
+                    && !extension.is_empty()
+                {
+                    self.run_extension_action(&tab, extension);
+                }
+            }
+            EngineEvent::TitleChanged { .. }
             | EngineEvent::ShownTitleChanged { .. }
             | EngineEvent::UrlChanged { .. }
             | EngineEvent::LoadingChanged { .. }

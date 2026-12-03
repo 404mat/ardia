@@ -364,9 +364,15 @@ fn a_toolbar_click_opens_the_popup_without_adding_a_tab_and_closes_it() {
         "an extension without a popup opens nothing"
     );
 
-    h.app.execute_extension_action(tab, "alpha".into());
+    h.engine.emit(EngineEvent::ExtensionActionShortcut {
+        tab: h.app.engine_tab(&tab),
+        shortcut: json!({ "extensionId": "alpha" }),
+    });
     h.app.pump();
-    assert!(h.app.extension_popup(&window).is_some());
+    assert!(
+        h.app.extension_popup(&window).is_some(),
+        "the extension's _execute_action key opens it like a click"
+    );
     h.app.dispatch(Action::SetPopover {
         window: window.clone(),
         popover: Some(Popover::Downloads),
