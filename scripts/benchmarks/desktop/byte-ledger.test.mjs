@@ -65,6 +65,8 @@ test("attributes in-window NetLog reads after a redirect to the new host", () =>
     constants: { timeTickOffset: "1000", logEventTypes: { URL_REQUEST_START_JOB: 1, URL_REQUEST_JOB_BYTES_READ: 2 } },
     events: [event(1, 10, { url: "https://before.example/", initiator }),
       event(2, 20, { byte_count: 250 }), event(1, 30, { url: "https://after.example/", initiator }),
+      event(1, 32, { url: "https://bad.example:65536/", initiator }),
+      event(2, 33, { byte_count: 8192 }), event(1, 35, { url: "https://after.example/", initiator }),
       event(2, 40, { byte_count: 1024 }), event(2, 50, { byte_count: 512 })],
   };
   assert.deepEqual(summarizeNetLog(log, 1021, 1050), [{ hostname: "after.example", initiator, received: 1024 }]);

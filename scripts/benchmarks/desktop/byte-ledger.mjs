@@ -199,9 +199,10 @@ export function summarizeNetLog(log, start, end) {
   const requests = new Map();
   const hosts = new Map();
   for (const { type, time, source, params } of log.events) {
-    if (type === types.URL_REQUEST_START_JOB && params?.url) {
-      const hostname = new URL(params.url).hostname;
-      requests.set(source.id, { hostname, initiator: params.initiator ?? null });
+    if (type === types.URL_REQUEST_START_JOB && typeof params?.url === "string") {
+      const hostname = URL.canParse(params.url) ? new URL(params.url).hostname : "";
+      if (hostname) requests.set(source.id, { hostname, initiator: params.initiator ?? null });
+      else requests.delete(source.id);
     }
     if (type !== types.URL_REQUEST_JOB_BYTES_READ) continue;
     const at = offset + Number(time);
