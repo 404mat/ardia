@@ -36,7 +36,8 @@ internal object PageShortcuts {
     private const val SHARP_GLYPH_SIDE = 48
     private const val FETCH_DEADLINE_MILLIS = 2_000
     private const val DOCUMENT_DEADLINE_MILLIS = 2_000L
-    private const val READ_DOCUMENT = "JSON.stringify([String(document.title), String(location.href)])"
+    private const val READ_TITLE = "document.title.slice(0, 512)"
+    private const val LONGEST_ANSWER = 4_096
     private const val LIGHT_GLYPH_BACKDROP = 0xFF202124.toInt()
     private val fetcher = HttpFaviconFetcher(timeoutMillis = FETCH_DEADLINE_MILLIS)
     private val fetches = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -79,7 +80,10 @@ internal object PageShortcuts {
         if (page.isPrivate || !ShortcutManagerCompat.isRequestPinShortcutSupported(context)) return false
         val (title, documentAddress) = withContext(Dispatchers.Main) {
             val web = PageDrawnWatch.webViewIn(page.view.value) ?: return@withContext null
-            withTimeoutOrNull(DOCUMENT_DEADLINE_MILLIS) { document(web) } ?: (web.title.orEmpty() to web.url)
+            val shown = web.url ?: return@withContext null
+            val title = withTimeoutOrNull(DOCUMENT_DEADLINE_MILLIS) { documentTitle(web) }
+            if (PageDrawnWatch.webViewIn(page.view.value) !== web || web.url != shown) return@withContext null
+            title.orEmpty() to shown
         } ?: return false
         if (destination(address, documentAddress) == null) return false
         val state = page.state.value
@@ -89,14 +93,16 @@ internal object PageShortcuts {
         return runCatching { ShortcutManagerCompat.requestPinShortcut(context, shortcut, null) }.getOrDefault(false)
     }
 
-    private suspend fun document(web: WebView): Pair<String, String?>? = suspendCancellableCoroutine { continuation ->
-        web.evaluateJavascript(READ_DOCUMENT) { answer ->
-            val read = runCatching {
-                val fields = JSONArray(JSONArray("[$answer]").getString(0))
-                fields.getString(0) to fields.getString(1)
-            }.getOrNull()
-            if (continuation.isActive) continuation.resume(read)
+    private suspend fun documentTitle(web: WebView): String? = suspendCancellableCoroutine { continuation ->
+        web.evaluateJavascript(READ_TITLE) { answer ->
+            if (!continuation.isActive) return@evaluateJavascript
+            continuation.resume(titleFrom(answer))
         }
+    }
+
+    fun titleFrom(answer: String?): String? {
+        if (answer == null || answer.length > LONGEST_ANSWER || !answer.startsWith("\"")) return null
+        return runCatching { JSONArray("[$answer]").getString(0) }.getOrNull()
     }
 
     private suspend fun fetched(iconUrl: String): Bitmap? {

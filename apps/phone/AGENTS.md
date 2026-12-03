@@ -37,7 +37,7 @@ On Android, missing on iPhone:
 | Feature | iPhone today |
 |---|---|
 | Download notifications with Cancel and Retry | progress inside the app only |
-| Add to Home Screen for the current page | not in the page's Share sheet yet (#5784, fixed in #5800) |
+| Add to Home Screen for the current page | not in the page's Share sheet yet (#5784, proposed in #5800) |
 
 Waiting on the owner (the other phone may have no way to match):
 - Handoff of the current page between iPhone and Mac.

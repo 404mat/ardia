@@ -9,6 +9,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.json.JSONObject
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -46,6 +47,7 @@ class PageShortcutsTest {
         for ((id, value) in strings) {
             assertCleanAtTheSink("title/$id", build(page, "Shop$value$value Item$value")!!, page)
             assertCleanAtTheSink("bare title/$id", build(page, value)!!, page)
+            assertCleanAtTheSink("read title/$id", build(page, PageShortcuts.titleFrom(JSONObject.quote(value)).orEmpty())!!, page)
             val inPath = "https://shop.example/$value"
             build(inPath, "Shop")?.let { assertCleanAtTheSink("path/$id", it, inPath) }
             val inHost = "https://$value/"
@@ -64,5 +66,9 @@ class PageShortcutsTest {
         assertNull(build("javascript:alert(1)", "Shop"))
         assertNull(build("ardia://open?url=https://shop.example/", "Shop"))
         assertNull(build(page, "Shop", null))
+        assertEquals("Shop", PageShortcuts.titleFrom("\"Shop\""))
+        assertNull(PageShortcuts.titleFrom("null"))
+        assertNull(PageShortcuts.titleFrom("{\"title\":\"Shop\"}"))
+        assertNull(PageShortcuts.titleFrom("\"" + "x".repeat(5_000) + "\""))
     }
 }
