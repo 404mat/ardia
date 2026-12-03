@@ -7,7 +7,8 @@ use std::io::{self, Read};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::Ordering;
+use std::sync::Mutex;
 use std::time::Duration;
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem as nt;
@@ -30,7 +31,7 @@ use windows_sys::Win32::System::IO::{
 pub type RawHandle = isize;
 
 const IO_BUFFER_SIZE: usize = 64 << 10;
-static WAKE_EVENT: AtomicIsize = AtomicIsize::new(0);
+static WAKE_LOCK: Mutex<isize> = Mutex::new(0);
 
 unsafe extern "C" {
     fn _msize(block: *mut c_void) -> usize;
@@ -70,23 +71,30 @@ pub fn thread_cpu_ns() -> u64 {
 }
 
 pub(crate) unsafe fn usable_size(block: *mut c_void) -> usize {
-    unsafe { _msize(block) }
+    if block.is_null() {
+        return 0;
+    }
+    let size = unsafe { _msize(block) };
+    if size == usize::MAX {
+        0
+    } else {
+        size
+    }
 }
 
 pub fn random_fill(bytes: &mut [u8]) -> Result<(), &'static str> {
-    if bytes.is_empty() {
-        return Ok(());
-    }
-    let status = unsafe {
-        BCryptGenRandom(
-            null_mut(),
-            bytes.as_mut_ptr(),
-            bytes.len() as u32,
-            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
-        )
-    };
-    if status < 0 {
-        return Err("BCryptGenRandom failed, so the plugin host can't make random values");
+    for chunk in bytes.chunks_mut(u32::MAX as usize) {
+        let status = unsafe {
+            BCryptGenRandom(
+                null_mut(),
+                chunk.as_mut_ptr(),
+                chunk.len() as u32,
+                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            )
+        };
+        if status < 0 {
+            return Err("BCryptGenRandom failed, so the plugin host can't make random values");
+        }
     }
     Ok(())
 }
@@ -97,9 +105,11 @@ unsafe extern "system" fn ctrl_handler(kind: u32) -> i32 {
         CTRL_C_EVENT | CTRL_BREAK_EVENT | CTRL_CLOSE_EVENT | CTRL_SHUTDOWN_EVENT
     ) {
         TERMINATE.store(true, Ordering::Relaxed);
-        let event = WAKE_EVENT.load(Ordering::Relaxed);
-        if event != 0 {
-            SetEvent(event as win::HANDLE);
+        let guard = WAKE_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if *guard != 0 {
+            SetEvent(*guard as win::HANDLE);
         }
         1
     } else {
@@ -117,9 +127,22 @@ impl Wake {
         if event.is_null() {
             return Err("the plugin host couldn't make its wake event".into());
         }
-        WAKE_EVENT.store(event as isize, Ordering::Relaxed);
-        unsafe {
-            SetConsoleCtrlHandler(Some(ctrl_handler), 1);
+        {
+            let mut guard = WAKE_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *guard = event as isize;
+        }
+        if unsafe { SetConsoleCtrlHandler(Some(ctrl_handler), 1) } == 0 {
+            let mut guard = WAKE_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if *guard == event as isize {
+                *guard = 0;
+            }
+            drop(guard);
+            unsafe { win::CloseHandle(event) };
+            return Err("the plugin host couldn't handle console control events".into());
         }
         Ok(Wake { event })
     }
@@ -131,7 +154,17 @@ impl Wake {
 
 impl Drop for Wake {
     fn drop(&mut self) {
-        WAKE_EVENT.store(0, Ordering::Relaxed);
+        unsafe {
+            SetConsoleCtrlHandler(Some(ctrl_handler), 0);
+        }
+        {
+            let mut guard = WAKE_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if *guard == self.event as isize {
+                *guard = 0;
+            }
+        }
         if !self.event.is_null() {
             unsafe { win::CloseHandle(self.event) };
         }
@@ -255,18 +288,20 @@ impl Transport {
         }
         reader.reset();
         let want = max_bytes.clamp(1, reader.buf.len()) as u32;
-        let mut transferred = 0u32;
         let ok = unsafe {
             fs::ReadFile(
                 self.handle,
                 reader.buf.as_mut_ptr(),
                 want,
-                &mut transferred,
+                null_mut(),
                 &mut *reader.ov,
             )
         };
         if ok != 0 {
-            if transferred == 0 {
+            let mut transferred = 0u32;
+            if unsafe { GetOverlappedResult(self.handle, &*reader.ov, &mut transferred, 0) } == 0
+                || transferred == 0
+            {
                 self.eof = true;
                 return IoStep::Closed;
             }
@@ -327,17 +362,20 @@ impl Transport {
         let chunk = buf.len().min(writer.buf.len());
         writer.buf[..chunk].copy_from_slice(&buf[..chunk]);
         writer.reset();
-        let mut transferred = 0u32;
         let ok = unsafe {
             fs::WriteFile(
                 self.handle,
                 writer.buf.as_ptr(),
                 chunk as u32,
-                &mut transferred,
+                null_mut(),
                 &mut *writer.ov,
             )
         };
         if ok != 0 {
+            let mut transferred = 0u32;
+            if unsafe { GetOverlappedResult(self.handle, &*writer.ov, &mut transferred, 0) } == 0 {
+                return IoStep::Closed;
+            }
             return IoStep::Bytes(transferred as usize);
         }
         let err = unsafe { win::GetLastError() };
@@ -348,19 +386,25 @@ impl Transport {
         IoStep::Closed
     }
 
+    fn writer_ready(&self) -> bool {
+        self.writer.as_ref().is_some_and(|w| {
+            !w.active || unsafe { WaitForSingleObject(w.event, 0) } == win::WAIT_OBJECT_0
+        })
+    }
+
     pub fn wait(&mut self, wake: &Wake, want_write: bool, timeout: Option<Duration>) -> WaitReady {
         match self.arm_read(IO_BUFFER_SIZE) {
             IoStep::Bytes(_) | IoStep::Closed => {
                 return WaitReady {
                     readable: true,
-                    writable: want_write && self.writer.as_ref().is_some_and(|w| !w.active),
+                    writable: want_write && self.writer_ready(),
                     woken: TERMINATE.load(Ordering::Relaxed),
                     error: false,
                 };
             }
             IoStep::WouldBlock => {}
         }
-        if want_write && self.writer.as_ref().is_some_and(|w| !w.active) {
+        if want_write && self.writer_ready() {
             return WaitReady {
                 readable: false,
                 writable: true,
@@ -481,7 +525,7 @@ fn open_relative(parent: &File, part: &str, access: u32, kind: u32) -> io::Resul
             &mut status_block,
             null(),
             fs::FILE_ATTRIBUTE_NORMAL,
-            fs::FILE_SHARE_READ | fs::FILE_SHARE_WRITE,
+            fs::FILE_SHARE_READ | fs::FILE_SHARE_WRITE | fs::FILE_SHARE_DELETE,
             nt::FILE_OPEN,
             nt::FILE_SYNCHRONOUS_IO_NONALERT | nt::FILE_OPEN_REPARSE_POINT | kind,
             null(),
@@ -489,6 +533,12 @@ fn open_relative(parent: &File, part: &str, access: u32, kind: u32) -> io::Resul
         )
     };
     if status < 0 {
+        if status == win::STATUS_FILE_IS_A_DIRECTORY {
+            return Err(io::Error::new(
+                io::ErrorKind::IsADirectory,
+                "is a directory",
+            ));
+        }
         return Err(io::Error::from_raw_os_error(
             unsafe { win::RtlNtStatusToDosError(status) } as i32,
         ));
@@ -514,8 +564,8 @@ pub fn read_entry_from_dir(root: &std::path::Path, relative: &str) -> Result<Str
     let read_dir = fs::FILE_LIST_DIRECTORY | fs::FILE_TRAVERSE | fs::FILE_READ_ATTRIBUTES;
     let mut directory = OpenOptions::new()
         .access_mode(read_dir)
-        .share_mode(fs::FILE_SHARE_READ | fs::FILE_SHARE_WRITE)
-        .custom_flags(fs::FILE_FLAG_BACKUP_SEMANTICS | fs::FILE_FLAG_OPEN_REPARSE_POINT)
+        .share_mode(fs::FILE_SHARE_READ | fs::FILE_SHARE_WRITE | fs::FILE_SHARE_DELETE)
+        .custom_flags(fs::FILE_FLAG_BACKUP_SEMANTICS)
         .open(root)
         .map_err(|_| "the plugin's folder can't be opened".to_owned())?;
     for part in &parts[..parts.len() - 1] {
@@ -529,7 +579,9 @@ pub fn read_entry_from_dir(root: &std::path::Path, relative: &str) -> Result<Str
         nt::FILE_NON_DIRECTORY_FILE,
     )
     .map_err(|err| {
-        if err.raw_os_error() == Some(win::ERROR_DIRECTORY as i32) {
+        if err.kind() == io::ErrorKind::IsADirectory
+            || err.raw_os_error() == Some(win::ERROR_DIRECTORY as i32)
+        {
             format!("{relative} isn't a file")
         } else {
             format!("{relative} wasn't found, or is a link")
@@ -657,9 +709,11 @@ pub fn test_write_all(handle: RawHandle, mut bytes: &[u8]) {
         ov.hEvent = event;
         unsafe { ResetEvent(event) };
         let chunk = bytes.len().min(64 << 10) as u32;
+        let ok = unsafe { fs::WriteFile(h, bytes.as_ptr(), chunk, null_mut(), &mut ov) };
         let mut written = 0u32;
-        let ok = unsafe { fs::WriteFile(h, bytes.as_ptr(), chunk, &mut written, &mut ov) };
-        if ok == 0 {
+        if ok != 0 {
+            assert_ne!(unsafe { GetOverlappedResult(h, &ov, &mut written, 0) }, 0);
+        } else {
             assert_eq!(unsafe { win::GetLastError() }, win::ERROR_IO_PENDING);
             assert_ne!(unsafe { GetOverlappedResult(h, &ov, &mut written, 1) }, 0);
         }
@@ -667,4 +721,51 @@ pub fn test_write_all(handle: RawHandle, mut bytes: &[u8]) {
         bytes = &bytes[written as usize..];
     }
     unsafe { win::CloseHandle(event) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usable_size_handles_null() {
+        assert_eq!(unsafe { usable_size(null_mut()) }, 0);
+    }
+
+    #[test]
+    fn wake_install_and_drop_unregisters_handler() {
+        let wake = Wake::install().unwrap();
+        assert_ne!(
+            *WAKE_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+            0
+        );
+        drop(wake);
+        assert_eq!(
+            *WAKE_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+            0
+        );
+    }
+
+    #[test]
+    fn wait_reports_writable_for_completed_overlapped_write_with_queued_input() {
+        let (left, right) = test_pair();
+        let mut transport = Transport::new(left);
+        transport.open().unwrap();
+        let wake = Wake::install().unwrap();
+        let writer = transport.writer.as_mut().unwrap();
+        writer.active = true;
+        unsafe { SetEvent(writer.event) };
+        test_write_all(right, b"hi\n");
+        let ready = transport.wait(&wake, true, Some(Duration::from_millis(50)));
+        assert!(ready.readable);
+        assert!(ready.writable);
+        transport.writer.as_mut().unwrap().active = false;
+        drop(transport);
+        close_handle(left);
+        close_handle(right);
+    }
 }

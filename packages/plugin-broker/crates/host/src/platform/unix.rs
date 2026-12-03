@@ -28,11 +28,17 @@ pub fn thread_cpu_ns() -> u64 {
 
 #[cfg(target_os = "macos")]
 pub(crate) unsafe fn usable_size(block: *mut c_void) -> usize {
+    if block.is_null() {
+        return 0;
+    }
     unsafe { libc::malloc_size(block.cast_const()) }
 }
 
 #[cfg(not(target_os = "macos"))]
 pub(crate) unsafe fn usable_size(block: *mut c_void) -> usize {
+    if block.is_null() {
+        return 0;
+    }
     unsafe { libc::malloc_usable_size(block) }
 }
 
@@ -119,6 +125,7 @@ fn wake_pipe() -> Option<[RawFd; 2]> {
 
 pub struct Wake {
     read_fd: RawFd,
+    write_fd: RawFd,
 }
 
 impl Wake {
@@ -138,7 +145,10 @@ impl Wake {
             close_pipe(&pipe);
             return Err("the plugin host couldn't handle SIGTERM".into());
         }
-        Ok(Wake { read_fd: pipe[0] })
+        Ok(Wake {
+            read_fd: pipe[0],
+            write_fd: pipe[1],
+        })
     }
 
     pub fn read_fd(&self) -> RawFd {
@@ -146,7 +156,20 @@ impl Wake {
     }
 
     pub fn kept_handles(&self) -> [RawFd; 2] {
-        [self.read_fd, WAKE_FD.load(Ordering::Relaxed)]
+        [self.read_fd, self.write_fd]
+    }
+}
+
+impl Drop for Wake {
+    fn drop(&mut self) {
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = libc::SIG_DFL;
+            libc::sigemptyset(&mut action.sa_mask);
+            libc::sigaction(libc::SIGTERM, &action, std::ptr::null_mut());
+        }
+        let _ = WAKE_FD.compare_exchange(self.write_fd, -1, Ordering::Relaxed, Ordering::Relaxed);
+        close_pipe(&[self.read_fd, self.write_fd]);
     }
 }
 
@@ -422,5 +445,26 @@ pub fn test_write_all(handle: RawHandle, mut bytes: &[u8]) {
         let count = unsafe { libc::write(handle, bytes.as_ptr().cast(), bytes.len()) };
         assert!(count > 0);
         bytes = &bytes[count as usize..];
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usable_size_handles_null() {
+        assert_eq!(unsafe { usable_size(std::ptr::null_mut()) }, 0);
+    }
+
+    #[test]
+    fn wake_drop_closes_pipe_fds() {
+        let wake = Wake::install().unwrap();
+        let [read_fd, write_fd] = wake.kept_handles();
+        assert_eq!(WAKE_FD.load(Ordering::Relaxed), write_fd);
+        drop(wake);
+        assert_eq!(WAKE_FD.load(Ordering::Relaxed), -1);
+        assert_eq!(unsafe { libc::fcntl(read_fd, libc::F_GETFD) }, -1);
+        assert_eq!(unsafe { libc::fcntl(write_fd, libc::F_GETFD) }, -1);
     }
 }

@@ -93,8 +93,7 @@ impl WinPipe {
         use std::ptr::{null, null_mut};
         use std::sync::atomic::{AtomicU64, Ordering};
         use windows_sys::Win32::Foundation::{
-            CloseHandle, GetLastError, SetHandleInformation, ERROR_IO_PENDING, HANDLE_FLAG_INHERIT,
-            INVALID_HANDLE_VALUE,
+            CloseHandle, GetLastError, ERROR_IO_PENDING, INVALID_HANDLE_VALUE,
         };
         use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
         use windows_sys::Win32::Storage::FileSystem::{
@@ -137,7 +136,7 @@ impl WinPipe {
         let sa = SECURITY_ATTRIBUTES {
             nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: null_mut(),
-            bInheritHandle: 1,
+            bInheritHandle: 0,
         };
         let client = unsafe {
             CreateFileW(
@@ -151,7 +150,6 @@ impl WinPipe {
             )
         };
         assert_ne!(client, INVALID_HANDLE_VALUE);
-        unsafe { SetHandleInformation(client, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) };
         if pending {
             let mut ignored = 0u32;
             assert_ne!(
@@ -195,10 +193,21 @@ impl WinPipe {
             ov.hEvent = self.write_event;
             unsafe { ResetEvent(self.write_event) };
             let chunk = bytes.len().min(64 << 10) as u32;
+            let ok = unsafe {
+                WriteFile(
+                    self.handle,
+                    bytes.as_ptr(),
+                    chunk,
+                    std::ptr::null_mut(),
+                    &mut ov,
+                )
+            };
             let mut written = 0u32;
-            let ok =
-                unsafe { WriteFile(self.handle, bytes.as_ptr(), chunk, &mut written, &mut ov) };
-            if ok == 0 {
+            if ok != 0 {
+                if unsafe { GetOverlappedResult(self.handle, &ov, &mut written, 0) } == 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            } else {
                 if unsafe { GetLastError() } != ERROR_IO_PENDING {
                     return Err(std::io::Error::last_os_error());
                 }
@@ -231,17 +240,20 @@ impl WinPipe {
                 *self.read_ov = std::mem::zeroed();
                 self.read_ov.hEvent = self.read_event;
             }
-            let mut read = 0u32;
             let ok = unsafe {
                 ReadFile(
                     self.handle,
                     self.read_buf.as_mut_ptr(),
                     self.read_buf.len() as u32,
-                    &mut read,
+                    std::ptr::null_mut(),
                     &mut *self.read_ov,
                 )
             };
             if ok != 0 {
+                let mut read = 0u32;
+                if unsafe { GetOverlappedResult(self.handle, &*self.read_ov, &mut read, 0) } == 0 {
+                    return Ok(Some(Vec::new()));
+                }
                 return Ok(Some(self.read_buf[..read as usize].to_vec()));
             }
             if unsafe { GetLastError() } == ERROR_IO_PENDING {
@@ -379,6 +391,11 @@ impl Host {
         entry: &str,
         extra: &[&str],
     ) -> Host {
+        use std::sync::Mutex;
+        use windows_sys::Win32::Foundation::{
+            CloseHandle, SetHandleInformation, HANDLE_FLAG_INHERIT,
+        };
+        static SPAWN_LOCK: Mutex<()> = Mutex::new(());
         let (pipe, client) = WinPipe::open_pair();
         command
             .arg("--entry")
@@ -389,9 +406,17 @@ impl Host {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
+        let _guard = SPAWN_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        assert_ne!(
+            unsafe { SetHandleInformation(client, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) },
+            0
+        );
         let spawned = Instant::now();
-        let child = command.spawn().unwrap();
-        unsafe { windows_sys::Win32::Foundation::CloseHandle(client) };
+        let child = command.spawn();
+        unsafe { CloseHandle(client) };
+        let child = child.unwrap();
         Host {
             child,
             pipe,
