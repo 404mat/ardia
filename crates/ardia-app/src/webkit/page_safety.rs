@@ -2289,13 +2289,8 @@ fn remove_history(
         }
         Some(_) if since.is_none() && trash_live_history(&parent, &name) => {}
         Some(_) if since.is_none() => {
-            let own = parent.folder_at(&name)?;
-            clear_files(&own, None, None)?;
-            if let Err(problem) = parent.remove_folder(&name)
-                && !own.all_names()?.is_empty()
-            {
-                return Err(problem.into());
-            }
+            clear_files(&parent.folder_at(&name)?, None, None)?;
+            parent.remove_folder(&name)?;
         }
         Some(_) => {
             let trash = trash_name(&name);
@@ -2503,13 +2498,11 @@ fn clear_history(profile: &str, since_ms: Option<f64>, done: Box<dyn FnOnce(bool
         return;
     }
     let late = answer.clone();
-    let deadline = std::thread::Builder::new()
-        .name("ardia-webkit-history-clear".into())
-        .spawn(move || {
-            std::thread::sleep(HISTORY_CLEAR_ANSWER_DEADLINE);
-            late.give(false);
-        });
-    if deadline.is_err() {
+    if !crate::counted::schedule_under(
+        "webkit-history-clear-deadline",
+        HISTORY_CLEAR_ANSWER_DEADLINE,
+        move || late.give(false),
+    ) {
         answer.give(false);
     }
 }
