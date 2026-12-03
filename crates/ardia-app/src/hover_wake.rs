@@ -314,8 +314,9 @@ impl AppCoordinator {
         if let Some(why) = busy {
             return PutBack::Later(why);
         }
-        match engine.sleep_if_hidden(engine_tab, 0.0) {
-            Ok(kept_by) if kept_by.is_empty() => {}
+        match engine.sleep_if_unused(engine_tab, 0.0) {
+            Ok(kept_by)
+                if kept_by.is_empty() || crate::tab_lifecycle::slept_past_soft_keeps(&kept_by) => {}
             Ok(_) => return PutBack::Later("kept by the engine"),
             Err(_) => return PutBack::Later("refused by the engine"),
         }

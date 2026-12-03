@@ -2395,6 +2395,7 @@ pub(crate) mod tests {
         let world = World::new(1);
         let tab = &world.hidden[0];
         let engine_tab = world.engine_tab(tab);
+        world.engine.set_soft_keeps(engine_tab, vec![13, 25]);
         world.engine.discard(engine_tab).expect("discard");
         world.pump();
         assert!(world.asleep(tab), "the engine's own sleep reached the app");
