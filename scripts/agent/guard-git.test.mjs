@@ -351,10 +351,27 @@ test("the block names the command to run", () => {
   commitFile(tree, "crates/ardia-ui/src/lib.rs", "pub fn more() {}\n");
   const message = blockMessage(tree);
   assert.match(message, /merge base with origin\/main/);
-  assert.match(message, /scripts\/gpui-checks\.sh --touched fmt clippy test schema/);
+  assert.match(message, /scripts\/gpui-checks\.sh --touched fmt lint clippy test`/);
   assert.match(message, /cargo clippy --locked --no-deps -p ardia-ui --all-targets -- -D warnings/);
   assert.match(message, /scripts\/gpui-checks\.sh --record/);
   assert.doesNotMatch(message, /predates the push record/);
+});
+
+test("every gpui-checks.sh step the guard and docs name is one the script runs", () => {
+  const root = join(agentDir, "..", "..");
+  const known = readFileSync(checksScript, "utf8").match(/no step '\$step' \(([^)]+)\)/)[1].split(", ");
+  const commands = [
+    readFileSync(source, "utf8").match(/^CHECK_COMMAND = "([^"]+)"$/m)[1],
+    ...["AGENTS.md", "docs/testing.md", "docs/agent-brief.md", "docs/gpui-checks.md"].flatMap((doc) =>
+      [...readFileSync(join(root, doc), "utf8").matchAll(/`([^`]*scripts\/gpui-checks\.sh[^`]*)`/g)].map((found) => found[1]),
+    ),
+  ];
+  const named = commands.flatMap((command) => {
+    const words = command.split("scripts/gpui-checks.sh")[1].trim().split(/\s+/);
+    return words.filter((word, at) => /^[a-z]+$/.test(word) && words[at - 1] !== "--crates");
+  });
+  assert.ok(named.includes("clippy"));
+  assert.deepEqual([...new Set(named.filter((step) => !known.includes(step)))], []);
 });
 
 test("a checkout whose gpui-checks.sh predates the record is told to update first", () => {
