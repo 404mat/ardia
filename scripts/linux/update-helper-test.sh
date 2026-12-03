@@ -75,7 +75,7 @@ export ARDIA_APPIMAGE_TOOLS=${ARDIA_APPIMAGE_TOOLS:-$work/appimage-tools}
 export SOURCE_DATE_EPOCH=1700000000
 
 stub="$work/stub"
-mkdir -p "$stub/engine/locales" "$stub/ui"
+mkdir -p "$stub/engine/locales"
 cp /usr/bin/sleep "$stub/engine/chrome"
 chmod 0755 "$stub/engine/chrome"
 for name in chrome_crashpad_handler icudtl.dat resources.pak chrome_100_percent.pak chrome_200_percent.pak v8_context_snapshot.bin; do
@@ -86,8 +86,8 @@ printf 'locale\n' > "$stub/engine/locales/en-US.pak"
 build_release() {
   local version=$1 out="$work/pkgs/$1"
   mkdir -p "$out"
-  printf '<html><body>Ardia %s</body></html>\n' "$version" > "$stub/ui/index.html"
-  python3 "$root/scripts/linux/package.py" --out "$stub/engine" --ui "$stub/ui" --version "$version" --no-ubo-seed \
+  printf 'stand-in libardia_app.so %s\n' "$version" > "$stub/libardia_app.so"
+  python3 "$root/scripts/linux/package.py" --out "$stub/engine" --app-lib "$stub/libardia_app.so" --version "$version" \
     --destination "$out/Ardia-$version-linux-x64.tar.xz" --deb "$out/Ardia-$version-linux-x64.deb" \
     --appimage "$out/Ardia-$version-linux-x64.AppImage" "${update_verify[@]}" >/dev/null
 }

@@ -1,0 +1,129 @@
+import assert from "node:assert/strict";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { checkLayout, parseArgs, resolveAppLayout, runSmoke } from "./smoke-gpui.mjs";
+
+function makeTempDir(t) {
+  const dir = mkdtempSync(join(tmpdir(), "smoke-gpui-test-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test("parseArgs validates required flags and options", () => {
+  const parsed = parseArgs(["--app", "/tmp/app", "--out", "/tmp/out", "--expected-version", "0.2.50", "--timeout-seconds", "30", "--no-xvfb", "--require-ubo", "--layout-only"]);
+  assert.equal(parsed.expectedVersion, "0.2.50");
+  assert.equal(parsed.timeoutSeconds, 30);
+  assert.equal(parsed.xvfb, false);
+  assert.equal(parsed.requireUbo, true);
+  assert.equal(parsed.layoutOnly, true);
+  assert.throws(() => parseArgs(["--out", "/tmp/out"]), /exactly one of --app and --package/);
+  assert.throws(() => parseArgs(["--app", "/tmp/a", "--package", "/tmp/b.tar.xz", "--out", "/tmp/out"]), /exactly one/);
+  assert.throws(() => parseArgs(["--app", "/tmp/a"]), /--out is required/);
+  assert.throws(() => parseArgs(["--app", "/tmp/a", "--out", "/tmp/out", "--timeout-seconds", "0"]), /positive number/);
+});
+
+test("checkLayout requires chrome and libardia_app.so and refuses retired ardia-ui", (t) => {
+  const dir = makeTempDir(t);
+  const runtime = join(dir, "lib/ardia");
+  mkdirSync(runtime, { recursive: true });
+  writeFileSync(join(runtime, "chrome"), "bin");
+  writeFileSync(join(runtime, "libardia_app.so"), "so");
+
+  const layout = resolveAppLayout(dir);
+  const info = checkLayout(layout);
+  assert.equal(info.hasUbo, false);
+  assert.equal(info.hasPluginHost, false);
+  assert.throws(() => checkLayout(layout, { requireUbo: true }), /Resources\/Extensions\/ublock\/manifest\.json/);
+
+  mkdirSync(join(runtime, "Resources/Extensions/ublock"), { recursive: true });
+  writeFileSync(join(runtime, "Resources/Extensions/ublock/manifest.json"), '{"manifest_version":2,"key":"k"}');
+  assert.equal(checkLayout(layout, { requireUbo: true }).hasUbo, true);
+
+  mkdirSync(join(runtime, "ardia-ui"), { recursive: true });
+  assert.throws(() => checkLayout(layout), /retired ardia-ui/);
+  rmSync(join(runtime, "ardia-ui"), { recursive: true, force: true });
+
+  rmSync(join(runtime, "libardia_app.so"));
+  assert.throws(() => checkLayout(layout), /no libardia_app\.so/);
+});
+
+test("runSmoke exercises hello, status, new_tab, list_tabs and quit over ArdiaControl.sock", async (t) => {
+  const dir = makeTempDir(t);
+  const runtime = join(dir, "app/lib/ardia");
+  const out = join(dir, "out");
+  mkdirSync(join(runtime, "Resources/Extensions/ublock"), { recursive: true });
+  writeFileSync(join(runtime, "libardia_app.so"), "so");
+  writeFileSync(join(runtime, "Resources/Extensions/ublock/manifest.json"), '{"manifest_version":2,"key":"k"}');
+
+  const fakeLauncher = `#!/usr/bin/env node
+import { readFileSync } from "node:fs";
+import http from "node:http";
+import net from "node:net";
+import { join } from "node:path";
+
+const dataDir = process.env.ARDIA_DATA_DIR;
+const session = JSON.parse(readFileSync(join(dataDir, "session.json"), "utf8"));
+if (!session.settings.cliControl) process.exit(2);
+const tabs = [];
+const server = net.createServer((socket) => {
+  let buf = "";
+  socket.setEncoding("utf8");
+  socket.on("data", (chunk) => {
+    buf += chunk;
+    let nl = buf.indexOf("\\n");
+    while (nl >= 0) {
+      const req = JSON.parse(buf.slice(0, nl));
+      buf = buf.slice(nl + 1);
+      if (req.method === "hello") {
+        socket.write(JSON.stringify({ id: req.id, result: { app: "Ardia", version: "0.2.50-nightly.9", protocol: 4 } }) + "\\n");
+      } else if (req.method === "status") {
+        socket.write(JSON.stringify({ id: req.id, result: { started: true, windows: 1, engine: "chromium" } }) + "\\n");
+      } else if (req.method === "new_tab") {
+        const tab = { id: "tab-1", url: req.params.url, title: "", loading: true };
+        tabs.push(tab);
+        http.get(req.params.url, (res) => {
+          let html = "";
+          res.setEncoding("utf8");
+          res.on("data", (c) => { html += c; });
+          res.on("end", () => {
+            const match = html.match(/<title>([^<]+)<\\/title>/);
+            tab.title = match ? match[1] : "";
+            tab.loading = false;
+          });
+        });
+        socket.write(JSON.stringify({ id: req.id, result: { tab: tab.id } }) + "\\n");
+      } else if (req.method === "list_tabs") {
+        socket.write(JSON.stringify({ id: req.id, result: tabs }) + "\\n");
+      } else if (req.method === "quit") {
+        socket.end(JSON.stringify({ id: req.id, result: { quitting: true } }) + "\\n");
+        server.close(() => process.exit(0));
+      }
+      nl = buf.indexOf("\\n");
+    }
+  });
+});
+server.listen(join(dataDir, "ArdiaControl.sock"));
+`;
+  writeFileSync(join(runtime, "chrome"), fakeLauncher, "utf8");
+  chmodSync(join(runtime, "chrome"), 0o755);
+
+  const res = await runSmoke({
+    app: join(dir, "app"),
+    pkg: null,
+    out,
+    expectedVersion: "0.2.50-nightly.9",
+    timeoutSeconds: 15,
+    requireUbo: true,
+    layoutOnly: false,
+    xvfb: false,
+    noSandbox: false,
+  });
+  assert.equal(res.ok, true);
+  assert.ok(existsSync(join(out, "smoke-gpui.md")));
+  const summary = readFileSync(join(out, "smoke-gpui.md"), "utf8");
+  assert.match(summary, /hello -> Ardia 0\.2\.50-nightly\.9 \(protocol 4\)/);
+  assert.match(summary, /title='Ardia GPUI Smoke'/);
+  assert.match(summary, /quit -> exited cleanly with code 0/);
+});

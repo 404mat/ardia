@@ -1,0 +1,517 @@
+#!/usr/bin/env node
+import { spawn, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import net from "node:net";
+import { tmpdir } from "node:os";
+import { basename, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const USAGE = `usage: node scripts/linux/smoke-gpui.mjs (--app DIR | --package FILE) --out DIR [options]
+
+Verifies a packaged Linux GPUI Ardia build end to end under Xvfb:
+  1. Checks the layout (chrome, libardia_app.so, optional Resources/Extensions/ublock, no retired ardia-ui).
+  2. Launches Ardia with ARDIA_BACKGROUND=1 and a scratch ARDIA_DATA_DIR under xvfb-run.
+  3. Connects to <data_dir>/ArdiaControl.sock and verifies:
+     - hello (protocol 4, app Ardia, optional --expected-version)
+     - status (started=true, windows>=1)
+     - new_tab + list_tabs against a loopback HTTP server (title "Ardia GPUI Smoke", loading=false)
+     - quit (quitting=true, clean exit code 0)
+  4. Checks scratch-data/logs/launch.log for app start failures.
+
+Options:
+  --app DIR              an extracted package root or runtime directory
+  --package FILE         a .tar.xz, .deb, .rpm, or .AppImage package to extract and verify
+  --out DIR              directory for smoke-gpui.md, results.json, logs, and scratch-data
+  --expected-version V   require hello.version to equal V
+  --timeout-seconds N    control socket startup deadline in seconds (default 90)
+  --require-ubo          require Resources/Extensions/ublock/manifest.json in the runtime
+  --layout-only          verify package extraction and layout only without launching Chromium
+  --no-xvfb              run directly on the current DISPLAY instead of wrapping in xvfb-run
+  --no-sandbox           pass --no-sandbox to Ardia
+  -h, --help             show this help`;
+
+export const SOCKET_NAME = "ArdiaControl.sock";
+export const CONTROL_PROTOCOL = 4;
+export const SMOKE_TITLE = "Ardia GPUI Smoke";
+
+export function parseArgs(argv) {
+  const options = {
+    app: null,
+    pkg: null,
+    out: null,
+    expectedVersion: "",
+    timeoutSeconds: 90,
+    requireUbo: false,
+    layoutOnly: false,
+    xvfb: true,
+    noSandbox: false,
+    help: false,
+  };
+  for (let i = 0; i < argv.length; i += 1) {
+    const flag = argv[i];
+    const value = () => {
+      const next = argv[i + 1];
+      if (next === undefined || next.startsWith("--")) throw new Error(`${flag} needs a value`);
+      i += 1;
+      return next;
+    };
+    if (flag === "--app") options.app = resolve(value());
+    else if (flag === "--package") options.pkg = resolve(value());
+    else if (flag === "--out") options.out = resolve(value());
+    else if (flag === "--expected-version") options.expectedVersion = value();
+    else if (flag === "--timeout-seconds") {
+      const parsed = Number(value());
+      if (!Number.isFinite(parsed) || parsed <= 0) throw new Error("--timeout-seconds must be a positive number");
+      options.timeoutSeconds = parsed;
+    } else if (flag === "--require-ubo") options.requireUbo = true;
+    else if (flag === "--layout-only") options.layoutOnly = true;
+    else if (flag === "--no-xvfb") options.xvfb = false;
+    else if (flag === "--no-sandbox") options.noSandbox = true;
+    else if (flag === "-h" || flag === "--help") options.help = true;
+    else throw new Error(`unknown argument ${flag}`);
+  }
+  if (options.help) return options;
+  if (Boolean(options.app) === Boolean(options.pkg)) throw new Error("pass exactly one of --app and --package");
+  if (!options.out) throw new Error("--out is required");
+  return options;
+}
+
+export function seedSession(dataDir) {
+  const session = {
+    version: 2,
+    profiles: {
+      default: { id: "default", name: "Personal", color: "#007AFF", icon: null, createdAt: 1 },
+    },
+    profileOrder: ["default"],
+    windows: [
+      {
+        id: "smoke-w1",
+        profileId: "default",
+        incognito: false,
+        sidebarOpen: true,
+        frame: [80, 80, 1080, 720],
+        createdAt: 1,
+        tabIds: [],
+        activeTabIds: {},
+      },
+    ],
+    windowOrder: ["smoke-w1"],
+    focusedWindowId: "smoke-w1",
+    tabs: [],
+    groups: [],
+    splits: [],
+    closedTabs: [],
+    closedWindows: [],
+    closedGroups: [],
+    cleanedTabs: [],
+    settings: {
+      defaultProfileId: "default",
+      onboardingCompleted: true,
+      cliControl: true,
+      restoreSession: true,
+      warnBeforeQuitting: false,
+      warnBeforeClosingWindow: false,
+      warnBeforeClosingLastTab: false,
+    },
+  };
+  writeFileSync(join(dataDir, "session.json"), JSON.stringify(session, null, 2) + "\n", "utf8");
+}
+
+function runChecked(command, args, options = {}) {
+  const res = spawnSync(command, args, { encoding: "utf8", ...options });
+  if (res.error) throw res.error;
+  if (res.status !== 0) {
+    throw new Error(`${command} ${args.join(" ")} exited ${res.status}: ${(res.stderr || res.stdout || "").trim()}`);
+  }
+  return res;
+}
+
+export function unpackPackage(pkgPath, scratch) {
+  if (!existsSync(pkgPath) || !statSync(pkgPath).isFile()) throw new Error(`no package at ${pkgPath}`);
+  const name = basename(pkgPath);
+  if (name.endsWith(".tar.xz")) {
+    runChecked("tar", ["-xJf", pkgPath, "-C", scratch]);
+    const root = join(scratch, "ardia");
+    return { format: "tar.xz", root, runtime: join(root, "lib/ardia"), launcher: join(root, "bin/ardia") };
+  }
+  if (name.endsWith(".deb")) {
+    const root = join(scratch, "deb");
+    mkdirSync(root, { recursive: true });
+    runChecked("dpkg-deb", ["-x", pkgPath, root]);
+    return { format: "deb", root, runtime: join(root, "usr/lib/ardia"), launcher: join(root, "usr/lib/ardia/ardia-launch") };
+  }
+  if (name.endsWith(".rpm")) {
+    const root = join(scratch, "rpm");
+    mkdirSync(root, { recursive: true });
+    runChecked("bash", ["-euo", "pipefail", "-c", 'rpm2cpio "$1" | cpio -idmu --quiet', "bash", pkgPath], { cwd: root });
+    return { format: "rpm", root, runtime: join(root, "usr/lib/ardia"), launcher: join(root, "usr/lib/ardia/ardia-launch") };
+  }
+  if (name.endsWith(".AppImage")) {
+    const copy = join(scratch, name);
+    writeFileSync(copy, readFileSync(pkgPath));
+    chmodSync(copy, 0o755);
+    runChecked(copy, ["--appimage-extract"], { cwd: scratch });
+    const root = join(scratch, "squashfs-root");
+    return { format: "AppImage", root, runtime: join(root, "lib/ardia"), launcher: join(root, "AppRun") };
+  }
+  throw new Error(`unsupported Linux package format: ${name}`);
+}
+
+export function resolveAppLayout(appDir) {
+  if (!existsSync(appDir) || !statSync(appDir).isDirectory()) throw new Error(`no app directory at ${appDir}`);
+  const nestedRuntime = join(appDir, "lib/ardia");
+  if (existsSync(join(nestedRuntime, "chrome"))) {
+    const launcher = existsSync(join(appDir, "bin/ardia"))
+      ? join(appDir, "bin/ardia")
+      : existsSync(join(nestedRuntime, "ardia-launch"))
+        ? join(nestedRuntime, "ardia-launch")
+        : join(nestedRuntime, "chrome");
+    return { format: "dir", root: appDir, runtime: nestedRuntime, launcher };
+  }
+  if (existsSync(join(appDir, "chrome"))) {
+    const launcher = existsSync(join(appDir, "ardia-launch")) ? join(appDir, "ardia-launch") : join(appDir, "chrome");
+    return { format: "dir", root: appDir, runtime: appDir, launcher };
+  }
+  throw new Error(`'${appDir}' has no chrome or lib/ardia/chrome`);
+}
+
+export function checkLayout(layout, { requireUbo = false } = {}) {
+  const chrome = join(layout.runtime, "chrome");
+  const appLib = join(layout.runtime, "libardia_app.so");
+  const legacyUi = join(layout.runtime, "ardia-ui");
+  if (!existsSync(chrome)) throw new Error(`'${layout.runtime}' has no chrome`);
+  if (!existsSync(appLib)) throw new Error(`'${layout.runtime}' has no libardia_app.so`);
+  if (existsSync(legacyUi)) throw new Error(`'${layout.runtime}' still contains retired ardia-ui`);
+  if (layout.format === "tar.xz" && !existsSync(join(layout.root, "install.sh"))) {
+    throw new Error(`'${layout.root}' has no install.sh`);
+  }
+  const uboManifest = join(layout.runtime, "Resources/Extensions/ublock/manifest.json");
+  if (requireUbo && !existsSync(uboManifest)) {
+    throw new Error(`'${layout.runtime}' has no Resources/Extensions/ublock/manifest.json`);
+  }
+  return {
+    chrome,
+    appLib,
+    hasUbo: existsSync(uboManifest),
+    hasPluginHost: existsSync(join(layout.runtime, "ardia-plugin-host")),
+  };
+}
+
+class UnixControlClient {
+  constructor(socket) {
+    this.socket = socket;
+    this.buffer = "";
+    this.waiters = new Map();
+    this.closed = false;
+    socket.setEncoding("utf8");
+    socket.on("data", (chunk) => {
+      this.buffer += chunk;
+      let newline = this.buffer.indexOf("\n");
+      while (newline >= 0) {
+        const line = this.buffer.slice(0, newline).trim();
+        this.buffer = this.buffer.slice(newline + 1);
+        if (line) this.onLine(line);
+        newline = this.buffer.indexOf("\n");
+      }
+    });
+    const finishAll = (error) => {
+      this.closed = true;
+      for (const [, waiter] of this.waiters) waiter.reject(error);
+      this.waiters.clear();
+    };
+    socket.on("error", (error) => finishAll(error));
+    socket.on("close", () => finishAll(new Error("control socket closed before replying")));
+  }
+
+  onLine(line) {
+    let reply;
+    try {
+      reply = JSON.parse(line);
+    } catch {
+      return;
+    }
+    const waiter = this.waiters.get(reply.id);
+    if (!waiter) return;
+    this.waiters.delete(reply.id);
+    if (reply.error) {
+      waiter.reject(new Error(`control method ${waiter.method} failed: ${reply.error.code} - ${reply.error.message}`));
+    } else {
+      waiter.resolve(reply.result);
+    }
+  }
+
+  request(id, method, params, timeoutMs = 20_000) {
+    if (this.closed) return Promise.reject(new Error(`control socket already closed before ${method}`));
+    return new Promise((resolvePromise, rejectPromise) => {
+      const timer = setTimeout(() => {
+        this.waiters.delete(id);
+        rejectPromise(new Error(`control socket timed out waiting for reply to ${method}`));
+      }, timeoutMs);
+      this.waiters.set(id, {
+        method,
+        resolve: (value) => {
+          clearTimeout(timer);
+          resolvePromise(value);
+        },
+        reject: (error) => {
+          clearTimeout(timer);
+          rejectPromise(error);
+        },
+      });
+      this.socket.write(JSON.stringify({ id, method, params }) + "\n");
+    });
+  }
+
+  close() {
+    this.socket.destroy();
+  }
+}
+
+function tryConnectUnix(socketPath) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const socket = net.createConnection(socketPath);
+    const onError = (error) => {
+      socket.destroy();
+      rejectPromise(error);
+    };
+    socket.once("error", onError);
+    socket.once("connect", () => {
+      socket.off("error", onError);
+      resolvePromise(new UnixControlClient(socket));
+    });
+  });
+}
+
+function startSmokeServer() {
+  let smokeHits = 0;
+  const server = http.createServer((req, res) => {
+    if ((req.url || "").split("?")[0] === "/smoke") smokeHits += 1;
+    const body = Buffer.from(`<!doctype html><html><head><title>${SMOKE_TITLE}</title></head><body>ok</body></html>`, "utf8");
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Content-Length": body.length });
+    res.end(body);
+  });
+  return new Promise((resolvePromise, rejectPromise) => {
+    server.once("error", rejectPromise);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      resolvePromise({
+        url: `http://127.0.0.1:${address.port}/smoke`,
+        hits: () => smokeHits,
+        close: () => new Promise((done) => server.close(() => done())),
+      });
+    });
+  });
+}
+
+function waitTick(ms) {
+  return new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
+}
+
+export async function runSmoke(options) {
+  mkdirSync(options.out, { recursive: true });
+  const outRoot = resolve(options.out);
+  const dataDir = join(outRoot, "scratch-data");
+  mkdirSync(dataDir, { recursive: true });
+  const results = [];
+  let scratch = null;
+  let server = null;
+  let proc = null;
+  let client = null;
+  let stdoutText = "";
+  let stderrText = "";
+  let exitInfo = null;
+  const stdoutPath = join(outRoot, "stdout.log");
+  const stderrPath = join(outRoot, "stderr.log");
+  const summaryPath = join(outRoot, "smoke-gpui.md");
+  const resultsPath = join(outRoot, "results.json");
+
+  try {
+    let layout;
+    if (options.pkg) {
+      scratch = mkdtempSync(join(tmpdir(), "ardia-gpui-smoke-"));
+      layout = unpackPackage(options.pkg, scratch);
+    } else {
+      layout = resolveAppLayout(options.app);
+    }
+    const info = checkLayout(layout, { requireUbo: options.requireUbo });
+    results.push(`PASS  layout verified (${layout.format}, libardia_app.so present, ubo=${info.hasUbo}, plugin_host=${info.hasPluginHost})`);
+
+    if (options.layoutOnly) {
+      return { ok: true, results };
+    }
+
+    seedSession(dataDir);
+    server = await startSmokeServer();
+
+    const env = { ...process.env, ARDIA_BACKGROUND: "1", ARDIA_DATA_DIR: dataDir, RUST_LOG: "info", XDG_SESSION_TYPE: "x11" };
+    delete env.WAYLAND_DISPLAY;
+    const ardiaArgs = ["--no-onboarding", "--ozone-platform=x11"];
+    if (options.noSandbox) ardiaArgs.push("--no-sandbox");
+
+    const command = options.xvfb ? "xvfb-run" : layout.launcher;
+    const args = options.xvfb
+      ? ["-a", "-s", "-screen 0 1280x1024x24", layout.launcher, ...ardiaArgs]
+      : ardiaArgs;
+
+    proc = spawn(command, args, {
+      cwd: layout.runtime,
+      env,
+      detached: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    proc.stdout.setEncoding("utf8");
+    proc.stderr.setEncoding("utf8");
+    proc.stdout.on("data", (chunk) => {
+      stdoutText += chunk;
+    });
+    proc.stderr.on("data", (chunk) => {
+      stderrText += chunk;
+    });
+    proc.on("exit", (code, signal) => {
+      exitInfo = { code, signal };
+    });
+
+    const socketPath = join(dataDir, SOCKET_NAME);
+    const socketDeadline = Date.now() + options.timeoutSeconds * 1000;
+    let lastConnectError = "socket not created";
+    while (Date.now() < socketDeadline) {
+      if (exitInfo) {
+        throw new Error(`Ardia exited early (code=${exitInfo.code}, signal=${exitInfo.signal}) before opening ${SOCKET_NAME}`);
+      }
+      if (existsSync(socketPath)) {
+        try {
+          client = await tryConnectUnix(socketPath);
+          break;
+        } catch (error) {
+          lastConnectError = error.message;
+        }
+      }
+      await waitTick(200);
+    }
+    if (!client) {
+      throw new Error(`Ardia did not expose a GPUI control socket within ${options.timeoutSeconds} s (${lastConnectError})`);
+    }
+    results.push(`PASS  GPUI libardia_app.so loaded and bound control socket (${SOCKET_NAME})`);
+
+    const hello = await client.request(1, "hello", { protocol: CONTROL_PROTOCOL });
+    if (hello.app !== "Ardia") throw new Error(`hello returned app='${hello.app}', expected Ardia`);
+    if (hello.protocol !== CONTROL_PROTOCOL) throw new Error(`hello returned protocol=${hello.protocol}, expected ${CONTROL_PROTOCOL}`);
+    if (options.expectedVersion && hello.version !== options.expectedVersion) {
+      throw new Error(`hello returned version='${hello.version}', expected '${options.expectedVersion}'`);
+    }
+    results.push(`PASS  hello -> Ardia ${hello.version} (protocol ${hello.protocol})`);
+
+    let status = null;
+    const statusDeadline = Date.now() + 30_000;
+    while (Date.now() < statusDeadline) {
+      if (exitInfo) throw new Error(`Ardia exited early (code=${exitInfo.code}) while waiting for status`);
+      status = await client.request(2, "status", {});
+      if (status && status.started && status.windows >= 1) break;
+      await waitTick(250);
+    }
+    if (!status || !status.started || status.windows < 1) {
+      throw new Error(`status did not report a started window: ${JSON.stringify(status)}`);
+    }
+    results.push(`PASS  status -> started=${status.started}, windows=${status.windows}, engine=${status.engine}`);
+
+    const opened = await client.request(3, "new_tab", { url: server.url });
+    if (!opened || !opened.tab) throw new Error("new_tab returned no tab id");
+
+    let loadedTab = null;
+    let tabs = [];
+    let reqId = 4;
+    const loadDeadline = Date.now() + 30_000;
+    while (Date.now() < loadDeadline) {
+      if (exitInfo) throw new Error(`Ardia exited early (code=${exitInfo.code}) while waiting for ${server.url} to load`);
+      tabs = await client.request(reqId, "list_tabs", {});
+      reqId += 1;
+      const tab = Array.isArray(tabs) ? tabs.find((item) => item.id === opened.tab) : null;
+      if (tab && server.hits() >= 1 && tab.title === SMOKE_TITLE && !tab.loading) {
+        loadedTab = tab;
+        break;
+      }
+      await waitTick(150);
+    }
+    if (!loadedTab) {
+      const lastTab = Array.isArray(tabs) ? tabs.find((item) => item.id === opened.tab) : null;
+      throw new Error(`tab ${opened.tab} did not finish loading ${server.url} (hits=${server.hits()}, tab=${JSON.stringify(lastTab)})`);
+    }
+    results.push(`PASS  new_tab + list_tabs -> loaded ${loadedTab.id} (${loadedTab.url}, title='${loadedTab.title}', hits=${server.hits()}, total tabs=${tabs.length})`);
+
+    const quit = await client.request(reqId, "quit", {});
+    if (!quit || !quit.quitting) throw new Error("quit did not return quitting=true");
+    client.close();
+    client = null;
+    const exitDeadline = Date.now() + 30_000;
+    while (!exitInfo && Date.now() < exitDeadline) {
+      await waitTick(200);
+    }
+    if (!exitInfo) throw new Error("Ardia did not exit within 30 s after quit");
+    if (exitInfo.code !== 0) throw new Error(`Ardia exited with code ${exitInfo.code} (signal=${exitInfo.signal}) after quit`);
+    results.push("PASS  quit -> exited cleanly with code 0");
+
+    const launchLog = join(dataDir, "logs/launch.log");
+    if (existsSync(launchLog)) {
+      const text = readFileSync(launchLog, "utf8");
+      if (/app start failed/i.test(text)) throw new Error("launch.log recorded an app start failure");
+    }
+    results.push("PASS  no app start failure in launch.log");
+    return { ok: true, results };
+  } catch (error) {
+    results.push(`FAIL  ${error.message}`);
+    throw error;
+  } finally {
+    if (client) client.close();
+    if (server) await server.close().catch(() => {});
+    if (proc && !exitInfo) {
+      try {
+        process.kill(-proc.pid, "SIGKILL");
+      } catch {}
+    }
+    if (scratch) rmSync(scratch, { recursive: true, force: true });
+    writeFileSync(stdoutPath, stdoutText, "utf8");
+    writeFileSync(stderrPath, stderrText, "utf8");
+    const markdown = ["### Linux GPUI smoke", "```", ...results, "```", ""].join("\n");
+    writeFileSync(summaryPath, markdown, "utf8");
+    writeFileSync(resultsPath, JSON.stringify({ ok: !results.some((line) => line.startsWith("FAIL")), results }, null, 2) + "\n", "utf8");
+    for (const line of results) console.log(line);
+    const launchLog = join(dataDir, "logs/launch.log");
+    if (existsSync(launchLog)) {
+      const tail = readFileSync(launchLog, "utf8").split(/\r?\n/).slice(-60);
+      if (tail.some(Boolean)) {
+        console.log("--- launch.log ---");
+        for (const line of tail) console.log(line);
+      }
+    }
+    if (stderrText.trim()) {
+      const tail = stderrText.split(/\r?\n/).slice(-60);
+      console.log("--- stderr (tail) ---");
+      for (const line of tail) console.log(line);
+    }
+  }
+}
+
+async function main() {
+  let options;
+  try {
+    options = parseArgs(process.argv.slice(2));
+  } catch (error) {
+    console.error(`smoke-gpui.mjs: ${error.message}\n\n${USAGE}`);
+    process.exit(64);
+  }
+  if (options.help) {
+    console.log(USAGE);
+    return;
+  }
+  try {
+    await runSmoke(options);
+  } catch (error) {
+    console.error(`smoke-gpui.mjs: ${error.message}`);
+    process.exit(1);
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  await main();
+}

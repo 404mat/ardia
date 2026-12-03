@@ -302,8 +302,10 @@ class RuntimeSelectionTests(unittest.TestCase):
                 runtime.select(out)
             with self.assertRaisesRegex(ValueError, 'resources.pak'):
                 runtime.copy(out, pathlib.Path(scratch) / 'copy')
+            app_lib = pathlib.Path(scratch) / 'libardia_app_host.so'
+            app_lib.write_bytes(b'gpui')
             with self.assertRaisesRegex(ValueError, 'resources.pak'):
-                packaging.package(out, pathlib.Path(scratch), pathlib.Path(scratch) / 'a.tar.xz')
+                packaging.package(out, app_lib, pathlib.Path(scratch) / 'a.tar.xz')
             (out / 'resources.pak').write_bytes(b'runtime')
             (out / 'chrome').chmod(0o644)
             with self.assertRaisesRegex(ValueError, 'executable'):
@@ -315,14 +317,14 @@ class RuntimeSelectionTests(unittest.TestCase):
             engine = fake_runtime(root / 'engine', junk=False)
             (engine / 'manifest.json').write_text('{"format": 1}')
             (engine / '.complete').write_text('x\n')
-            ui = root / 'ui'
-            ui.mkdir()
-            (ui / 'index.html').write_text('<html></html>')
-            archive = packaging.package(engine, ui, root / 'ardia.tar.xz')
+            app_lib = root / 'libardia_app_host.so'
+            app_lib.write_bytes(b'gpui')
+            archive = packaging.package(engine, app_lib, root / 'ardia.tar.xz')
             with tarfile.open(archive) as packed:
                 names = packed.getnames()
             self.assertIn('ardia/lib/ardia/manifest.json', names)
             self.assertIn('ardia/lib/ardia/chrome', names)
+            self.assertIn('ardia/lib/ardia/libardia_app.so', names)
             self.assertIn('ardia/lib/ardia/locales/en-US.pak', names)
             self.assertNotIn('ardia/lib/ardia/.complete', names)
             self.assertFalse([name for name in names if name.endswith(('.TOC', '.info'))])
