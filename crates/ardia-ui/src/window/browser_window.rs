@@ -1110,8 +1110,10 @@ impl BrowserWindowView {
             .toast_hold
             .deadline(&self.toast_stack.as_shown(toast));
         let now = crate::sidebar::motion_clock::now_ms();
-        let deadline = match (deadline, armed) {
-            (Some(deadline), Some(armed)) if deadline <= armed || deadline <= now => deadline,
+        let deadline = match deadline {
+            Some(deadline) if deadline <= now || armed.is_some_and(|armed| deadline <= armed) => {
+                deadline
+            }
             _ => {
                 self.toast_stack.stop_leaving(id);
                 self.schedule_toasts(&toasts, cx);
@@ -1119,12 +1121,13 @@ impl BrowserWindowView {
                 return;
             }
         };
-        if cx.reduce_motion() {
+        if cx.reduce_motion() || !self.toast_stack.painted(toast) {
+            self.toast_stack.stop_leaving(id);
             self.host.dispatch(Action::DismissToast { window, id });
             cx.notify();
             return;
         }
-        self.toast_stack.start_leaving(id, now);
+        self.toast_stack.start_leaving(toast, deadline, now);
         self.toast_armed.insert(id, deadline);
         let leave = Duration::from_millis(crate::popovers::toast_motion::LEAVE_MS as u64);
         let task = cx.spawn(async move |this, cx| {
@@ -1151,9 +1154,7 @@ impl BrowserWindowView {
             .ui
             .toast_hold
             .deadline(&self.toast_stack.as_shown(toast));
-        let still_leaving = self.toast_stack.leaving_still_matches(toast)
-            && deadline.is_some_and(|deadline| self.toast_armed.get(&id) == Some(&deadline));
-        if still_leaving {
+        if self.toast_stack.leaving_still_matches(toast, deadline) {
             self.host.dispatch(Action::DismissToast { window, id });
         } else {
             self.toast_stack.stop_leaving(id);
@@ -1166,6 +1167,16 @@ impl BrowserWindowView {
     #[cfg(test)]
     pub(crate) fn toast_leaving_since(&self, id: u64) -> Option<i64> {
         self.toast_stack.leaving_since(id)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn toast_timers_armed(&self) -> usize {
+        self.toast_timers.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn forget_toast_paint(&mut self) {
+        self.toast_stack = crate::popovers::toast::ToastStack::default();
     }
 
     pub(crate) fn handle(&mut self, msg: Msg, window: &mut Window, cx: &mut Context<Self>) {

@@ -722,8 +722,15 @@ pub struct ToastStack {
     shown: Vec<u64>,
     shifts: HashMap<u64, Shift>,
     clocks: HashMap<u64, MotionClock>,
-    leaving: HashMap<u64, i64>,
+    leaving: HashMap<u64, Leave>,
     frame_ms: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Leave {
+    started: i64,
+    created_at: i64,
+    deadline: i64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -743,8 +750,11 @@ impl ToastStack {
                 .iter()
                 .any(|toast| toast.id == *id && toast.created_at == clock.created_at)
         });
-        let clocks = &self.clocks;
-        self.leaving.retain(|id, _| clocks.contains_key(id));
+        self.leaving.retain(|id, leave| {
+            shown
+                .iter()
+                .any(|toast| toast.id == *id && toast.created_at == leave.created_at)
+        });
         let mut fresh = Vec::new();
         for toast in shown {
             match self.clocks.get_mut(&toast.id) {
@@ -778,8 +788,21 @@ impl ToastStack {
         self.frame_ms
     }
 
-    pub fn start_leaving(&mut self, id: u64, now_ms: i64) {
-        self.leaving.entry(id).or_insert(now_ms);
+    pub fn start_leaving(&mut self, toast: &Toast, deadline: i64, now_ms: i64) {
+        self.leaving.insert(
+            toast.id,
+            Leave {
+                started: now_ms,
+                created_at: toast.created_at,
+                deadline,
+            },
+        );
+    }
+
+    pub fn painted(&self, toast: &Toast) -> bool {
+        self.clocks
+            .get(&toast.id)
+            .is_some_and(|clock| clock.created_at == toast.created_at)
     }
 
     pub fn stop_leaving(&mut self, id: u64) {
@@ -787,7 +810,7 @@ impl ToastStack {
     }
 
     pub fn leaving_since(&self, id: u64) -> Option<i64> {
-        self.leaving.get(&id).copied()
+        self.leaving.get(&id).map(|leave| leave.started)
     }
 
     pub fn lateness(&self, toast: &Toast) -> i64 {
@@ -799,19 +822,23 @@ impl ToastStack {
             })
     }
 
-    pub fn leaving_still_matches(&self, toast: &Toast) -> bool {
-        self.leaving.contains_key(&toast.id)
-            && self
-                .clocks
-                .get(&toast.id)
-                .is_some_and(|clock| clock.created_at == toast.created_at)
+    pub fn leaving_still_matches(&self, toast: &Toast, deadline: Option<i64>) -> bool {
+        self.leaving.get(&toast.id).is_some_and(|leave| {
+            leave.created_at == toast.created_at && Some(leave.deadline) == deadline
+        })
+    }
+
+    fn leaving_this_toast(&self, toast: &Toast) -> bool {
+        self.leaving
+            .get(&toast.id)
+            .is_some_and(|leave| leave.created_at == toast.created_at)
     }
 
     pub fn finished_leaving(&self, shown: &[&Toast], now_ms: i64) -> Vec<u64> {
         shown
             .iter()
             .filter(|toast| {
-                self.leaving_still_matches(toast)
+                self.leaving_this_toast(toast)
                     && self
                         .leaving_since(toast.id)
                         .is_some_and(|start| now_ms >= start + toast_motion::LEAVE_MS)
@@ -1167,7 +1194,7 @@ mod tests {
             "at rest before its deadline it costs no frames"
         );
         let woke = deadline + 175;
-        stack.start_leaving(toast.id, woke);
+        stack.start_leaving(&toast, deadline, woke);
         paint_frames(&mut stack, &toast, woke, woke + 50, false);
         let now = stack.frame_ms();
         assert!(

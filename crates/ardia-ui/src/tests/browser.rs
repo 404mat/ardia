@@ -2341,3 +2341,41 @@ fn a_later_expiry_arriving_during_the_rise_out_keeps_the_toast(cx: &mut TestAppC
 fn an_update_without_expiry_arriving_during_the_rise_out_keeps_the_toast(cx: &mut TestAppContext) {
     update_in_place_during_the_rise_out(cx, None);
 }
+
+#[gpui::test]
+fn a_toast_its_window_never_painted_is_dismissed_once_at_its_deadline(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    crate::sidebar::motion_clock::step_by_hand();
+    let now = crate::sidebar::motion_clock::now_ms();
+    browser.act(
+        cx,
+        Action::PushToast {
+            window: browser.window.clone(),
+            toast: ardia_state::windows::Toast {
+                id: 6101,
+                kind: ardia_state::windows::ToastKind::Info,
+                message: "Saved".into(),
+                action: None,
+                icon: None,
+                created_at: now,
+                expires_at: Some(now + 1_000),
+            },
+        },
+    );
+    browser
+        .handle
+        .update(cx, |view, _, _| view.forget_toast_paint())
+        .expect("open");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(1_001));
+    cx.run_until_parked();
+    let gone = window_toasts(&browser).iter().all(|toast| toast.id != 6101);
+    let armed = browser.view(cx, |view| view.toast_timers_armed());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(5_000));
+    cx.run_until_parked();
+    let armed_later = browser.view(cx, |view| view.toast_timers_armed());
+    crate::sidebar::motion_clock::run_freely();
+    assert!(gone, "with nothing to animate it goes at its deadline");
+    assert_eq!((armed, armed_later), (0, 0), "and no timer keeps cycling");
+}
