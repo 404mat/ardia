@@ -125,11 +125,12 @@ mod tests {
             "popovers/downloads.rs",
             "onboarding/anon.rs",
             "media/sidebar_player.rs",
+            "content/auto_hide.rs",
         ] {
             let text = std::fs::read_to_string(src.join(file)).expect("the motion source");
             let product = production_code(&text);
             assert!(
-                !product.contains("Instant::now()"),
+                !product.contains("Instant::now"),
                 "{file} reads the wall clock; use motion_clock::now() so a film that steps the clock sees the same time"
             );
             assert!(
