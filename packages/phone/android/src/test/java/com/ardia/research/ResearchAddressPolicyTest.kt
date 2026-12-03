@@ -1,10 +1,12 @@
 package com.ardia.research
 
+import com.ardia.design.HttpFaviconFetcher
 import kotlinx.coroutines.runBlocking
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -82,6 +84,31 @@ class ResearchAddressPolicyTest {
                 assertFalse(target, text.getOrNull().orEmpty().contains("private"))
             }
             assertTrue(web.requested.none { !it.startsWith("public.example/") })
+        }
+    }
+
+    @Test
+    fun faviconsStayOnTheNetworkTheirPageIsOn() {
+        FakeWeb().use { web ->
+            val fetcher = HttpFaviconFetcher(names = web.names, sockets = web.sockets)
+            web.page("public.example/favicon.ico", "public icon")
+            web.redirect("public.example/moved.ico", "http://192.168.0.1/favicon.ico")
+            web.redirect("public.example/rebound.ico", "http://rebind.example/favicon.ico")
+            web.page("rebind.example/favicon.ico", "private icon")
+            web.page("192.168.0.1/favicon.ico", "router icon")
+            web.redirect("192.168.0.1/moved.ico", "http://10.1.2.3/favicon.ico")
+            web.page("10.1.2.3/favicon.ico", "other device icon")
+            runBlocking {
+                assertNotNull(fetcher.fetch("http://public.example/favicon.ico"))
+                assertNull(fetcher.fetch("http://public.example/moved.ico"))
+                assertNull(fetcher.fetch("http://public.example/rebound.ico"))
+                assertNull(fetcher.fetch("http://rebind.example/favicon.ico", "http://rebind.example/"))
+                assertNull(fetcher.fetch("http://192.168.0.1/favicon.ico", "https://public.example/"))
+                assertNotNull(fetcher.fetch("http://192.168.0.1/favicon.ico", "http://192.168.0.1/admin"))
+                assertNull(fetcher.fetch("http://192.168.0.1/moved.ico", "http://192.168.0.1/admin"))
+            }
+            assertEquals(1, web.requested.count { it == "192.168.0.1/favicon.ico" })
+            assertTrue(web.requested.none { it.startsWith("rebind.example") || it.startsWith("10.1.2.3") })
         }
     }
 

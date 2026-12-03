@@ -2022,6 +2022,17 @@
    "detected": false
   },
   {
+   "id": "phone-favicons:iconAddresses",
+   "source": "page",
+   "guard": "Android fetches site icons for the tab favicons' tone, the Space tiles and the Mac tabs widget only through HttpFaviconFetcher, which runs every hop through ResearchFetch with manual redirects (max 10), no cookies, no proxy and a 1 MiB cap. An icon is fetched from the local network only when both the icon and the page it belongs to are local by ResearchAddressPolicy (a private, loopback or link-local literal, a dotless name or a local suffix), and every redirect hop must then stay on the icon's own host. Every other icon must stay on the public web: each hop's host passes ResearchAddressPolicy.allowsHost and ResearchDns refuses a name that resolves to any non-public address, so a public page's icon, or a redirect from a public icon, never reaches a private, loopback, link-local, CGNAT, ULA or metadata address",
+   "checks": [
+    "packages/phone/android/src/main/java/com/ardia/design/FaviconPixels.kt#suspend fun fetch",
+    "packages/phone/android/src/main/java/com/ardia/research/ResearchFetch.kt#class ResearchDns",
+    "packages/phone/android/src/test/java/com/ardia/research/ResearchAddressPolicyTest.kt#faviconsStayOnTheNetworkTheirPageIsOn"
+   ],
+   "detected": false
+  },
+  {
    "id": "phone-page:ardiaBlob",
    "source": "frame",
    "guard": "Android's page downloads that a page builds itself (blob: and data: addresses). Bridge messages from any frame are read only with the ardiaBlob: prefix, under a total length cap checked before anything is split, and in their exact shape with every field's length checked as it is scanned (PageMadeDownloads.parse): request tokens are 128-bit SecureRandom hex made per download, sizes and chunk indexes are bounded digits, a chunk is at most 262,144 base64 characters decoded strictly to at most 192 KiB, MIME types are cleaned to type/subtype tokens and names go through DownloadRules.safeFileName, which also drops bidi, zero-width, separator and lone-surrogate characters. A frame with an opaque origin is never asked; a request goes only to frames whose origin is the blob's own origin, the first that answers is bound and every later chunk must come from that frame for the index native asked for, a frame leaving says bye and is forgotten, a name or type field native cannot read leaves the download without it instead of stopping it, the frame cache holds 128 and evicts the least recently heard iframe of the most crowded origin first, so an origin loses its last frame only once 128 origins are known, the top frame is never evicted, and an evicted frame that sends any message is registered again, and each request queues at most 4 pieces with only its first ending kept, so nothing queues up; a frame that says missing counts once; a blob over 512 MiB, more bytes than declared, a malformed chunk, the frame failing or going away, the tab closing and 5 s without a first answer, 15 s without a chunk or 10 minutes in all end the download as Failed. A file name announced from a page is taken for a blob only from the blob's origin and for a data address only from the top frame, and kept 30 s. Data addresses are decoded natively (DataUrls.parse), with a 1,024-character header and the same size cap. The shared hostile list runs through every guard in PageMadeDownloadsTest",

@@ -2,9 +2,17 @@ package com.ardia.design
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import com.ardia.research.ResearchAddressPolicy
+import com.ardia.research.ResearchDns
+import com.ardia.research.ResearchFetch
 import java.io.ByteArrayOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
+import javax.net.SocketFactory
+import kotlinx.coroutines.CancellationException
+import okhttp3.Dns
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Request
+import okhttp3.Response
 
 enum class FaviconTone {
     Opaque,
@@ -49,41 +57,52 @@ enum class FaviconTone {
     }
 }
 
-fun interface FaviconFetcher {
-    fun fetch(url: String): ByteArray?
-}
+class HttpFaviconFetcher(
+    private val userAgent: String = DEFAULT_USER_AGENT,
+    names: Dns = Dns.SYSTEM,
+    sockets: SocketFactory? = null,
+) {
+    private val publicWeb = ResearchFetch(ResearchDns(names), sockets)
+    private val localNetwork = ResearchFetch(names, sockets)
 
-class HttpFaviconFetcher(private val userAgent: String = DEFAULT_USER_AGENT) : FaviconFetcher {
-    override fun fetch(url: String): ByteArray? {
-        val connection = runCatching { URL(url).openConnection() as HttpURLConnection }.getOrNull() ?: return null
+    suspend fun fetch(url: String, site: String = url): ByteArray? {
+        val icon = url.toHttpUrlOrNull() ?: return null
+        val siteIsLocal = site.toHttpUrlOrNull()?.let { !ResearchAddressPolicy.allowsHost(it.host) } ?: false
+        val request = runCatching { Request.Builder().url(icon).header("User-Agent", userAgent).header("Accept", "image/*").build() }.getOrNull() ?: return null
         return try {
-            connection.connectTimeout = TIMEOUT_MILLIS
-            connection.readTimeout = TIMEOUT_MILLIS
-            connection.instanceFollowRedirects = true
-            connection.useCaches = true
-            connection.setRequestProperty("User-Agent", userAgent)
-            connection.setRequestProperty("Accept", "image/*")
-            if (connection.responseCode !in 200..299) return null
-            connection.inputStream.use { input ->
-                val output = ByteArrayOutputStream()
-                val buffer = ByteArray(8192)
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    output.write(buffer, 0, read)
-                    if (output.size() > MAX_BYTES) return null
-                }
-                output.toByteArray()
+            if (siteIsLocal && !ResearchAddressPolicy.allowsHost(icon.host)) {
+                localNetwork.exchange(request, TIMEOUT_MILLIS, { hop -> isPlainWeb(hop) && hop.host == icon.host }, ::bytes)
+            } else {
+                publicWeb.exchange(request, TIMEOUT_MILLIS, { hop -> isPlainWeb(hop) && ResearchAddressPolicy.allowsHost(hop.host) }, ::bytes)
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (_: Exception) {
             null
-        } finally {
-            connection.disconnect()
+        }
+    }
+
+    private fun isPlainWeb(url: HttpUrl): Boolean = (url.scheme == "http" || url.scheme == "https") && url.username.isEmpty() && url.password.isEmpty()
+
+    private fun bytes(response: Response): ByteArray? {
+        if (!response.isSuccessful) return null
+        val body = response.body ?: return null
+        if (body.contentLength() > MAX_BYTES) return null
+        return body.byteStream().use { input ->
+            val output = ByteArrayOutputStream()
+            val buffer = ByteArray(8192)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                output.write(buffer, 0, read)
+                if (output.size() > MAX_BYTES) return null
+            }
+            output.toByteArray()
         }
     }
 
     companion object {
-        const val TIMEOUT_MILLIS = 8_000
+        const val TIMEOUT_MILLIS = 8_000L
         const val MAX_BYTES = 1_048_576
         const val DEFAULT_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36"

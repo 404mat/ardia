@@ -2,7 +2,7 @@ import { favicons } from "@ardia/phone-native";
 import { requireOptionalNativeModule } from "expo-modules-core";
 import { createContext, memo, useContext, useEffect, useMemo, useState } from "react";
 import { Image, StyleSheet, Text, View } from "react-native";
-import { FAVICON_USER_AGENT, faviconCandidates, firstUsable, monogram, type FaviconBacking, type FaviconLookResult } from "../../lib/favicon";
+import { FAVICON_USER_AGENT, faviconCandidates, firstUsable, monogram, origin, type FaviconBacking, type FaviconLookResult } from "../../lib/favicon";
 import { linearGradientCss } from "../../lib/gradient";
 import { Symbol } from "./Symbol";
 import { useTheme } from "./theme";
@@ -13,11 +13,11 @@ const settledAnswers = new Map<string, Chosen>();
 const looks = new Map<string, Promise<FaviconLookResult>>();
 const readsLooks = requireOptionalNativeModule("ArdiaPhoneFavicons") !== null;
 
-function lookOf(url: string, dark: boolean): Promise<FaviconLookResult> {
-  const key = `${dark ? "d" : "l"}|${url}`;
+function lookOf(url: string, dark: boolean, site: string | null): Promise<FaviconLookResult> {
+  const key = `${dark ? "d" : "l"}|${site ?? ""}|${url}`;
   let found = looks.get(key);
   if (!found) {
-    found = favicons.look(url, dark).catch(() => null);
+    found = favicons.look(url, dark, site).catch(() => null);
     looks.set(key, found);
   }
   return found;
@@ -51,7 +51,7 @@ export const Favicon = memo(function Favicon({ iconUrl, pageUrl, size }: Props) 
       return;
     }
     let live = true;
-    void firstUsable(candidates, (url) => lookOf(url, dark), () => live).then((found) => {
+    void firstUsable(candidates, (url) => lookOf(url, dark, pageUrl ? origin(pageUrl) : null), () => live).then((found) => {
       if (!live) return;
       const chosen: Chosen = found ?? "none";
       settledAnswers.set(asked, chosen);

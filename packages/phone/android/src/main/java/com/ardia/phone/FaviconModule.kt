@@ -16,21 +16,22 @@ class FaviconModule : Module() {
     override fun definition() = ModuleDefinition {
         Name("ArdiaPhoneFavicons")
 
-        AsyncFunction("look") Coroutine { url: String, dark: Boolean ->
-            val tone = tone(url) ?: return@Coroutine null
+        AsyncFunction("look") Coroutine { url: String, dark: Boolean, site: String? ->
+            val tone = tone(url, site ?: url) ?: return@Coroutine null
             FaviconPayloads.look(tone, dark)
         }
     }
 
-    private suspend fun tone(url: String): FaviconTone? {
+    private suspend fun tone(url: String, site: String): FaviconTone? {
         if (!BrowserUrl.isWeb(url)) return null
-        synchronized(known) { known[url] }?.let { return it }
+        val key = "$site $url"
+        synchronized(known) { known[key] }?.let { return it }
         val tone = withContext(Dispatchers.IO) {
-            val bytes = fetcher.fetch(url) ?: return@withContext null
+            val bytes = fetcher.fetch(url, site) ?: return@withContext null
             val bitmap = FaviconPixels.decode(bytes, PREPARED_SIDE) ?: return@withContext null
             FaviconTone.measure(bitmap).also { bitmap.recycle() }
         } ?: return null
-        synchronized(known) { known[url] = tone }
+        synchronized(known) { known[key] = tone }
         return tone
     }
 
