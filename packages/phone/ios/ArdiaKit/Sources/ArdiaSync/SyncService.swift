@@ -107,7 +107,6 @@ public final class SyncService {
   @ObservationIgnored var cycleStarted: (@MainActor () -> Void)?
   @ObservationIgnored var coordinationSchedule: SyncCoordination.Schedule?
   @ObservationIgnored var transitionDeadlineElapsed: @Sendable () async -> Void = { try? await Task.sleep(for: SyncService.transitionDeadline) }
-  @ObservationIgnored var companionForgetsViewOnFolderChange = true
   var hasPendingRetirement: Bool { meta.retiringDeviceId != nil }
   var awaitsFolderRead: Bool { meta.loginsAwaitFolderRead == true }
   var deviceIdNow: String? { meta.deviceId }
@@ -587,7 +586,7 @@ public final class SyncService {
     missingSince = nil
     if let engine {
       do {
-        try await engine.changeFolder(prepared.grant, forgetView: companionForgetsViewOnFolderChange)
+        try await engine.changeFolder(prepared.grant)
       } catch {
         return .folderUnavailable
       }
@@ -935,14 +934,14 @@ public final class SyncService {
       localDirty = false
       let slow = Task { [weak self] in
         try? await Task.sleep(for: .seconds(1))
-        guard !Task.isCancelled, let self, self.phase == .updated else { return }
+        guard !Task.isCancelled, let self, self.currentCycle(engine, serial: folderGeneration), self.phase == .updated else { return }
         self.set(\.phase, .updating)
       }
       do {
         cycleStarted?()
         let outcome = try await engine.cycle(local)
         await cycleReturned?()
-        guard self.engine === engine, folderGeneration == loginsConnection.serial else {
+        guard currentCycle(engine, serial: folderGeneration) else {
           if self.engine === engine {
             snapshotConnection = nil
             await engine.forgetView()
@@ -968,18 +967,18 @@ public final class SyncService {
       } catch SyncError.stateUnreadable {
         localDirty = localDirty || dirty
         await cycleReturned?()
-        guard self.engine === engine, folderGeneration == loginsConnection.serial else { slow.cancel(); continue }
+        guard currentCycle(engine, serial: folderGeneration) else { slow.cancel(); continue }
         recoveryOwed = .startOver(engine)
         slow.cancel()
         break
       } catch SyncError.stateUnavailable {
-        guard self.engine === engine, folderGeneration == loginsConnection.serial else { slow.cancel(); continue }
+        guard currentCycle(engine, serial: folderGeneration) else { slow.cancel(); continue }
         localDirty = localDirty || dirty
         set(\.phase, .stalled(Self.unavailableMessage))
       } catch is CancellationError {
         localDirty = localDirty || dirty
       } catch {
-        guard self.engine === engine, folderGeneration == loginsConnection.serial else { slow.cancel(); continue }
+        guard currentCycle(engine, serial: folderGeneration) else { slow.cancel(); continue }
         localDirty = localDirty || dirty
         set(\.phase, .stalled(Self.stalledMessage))
       }
@@ -988,8 +987,12 @@ public final class SyncService {
     if again, transitioning { cycleOwed = true }
   }
 
+  private func currentCycle(_ engine: SyncEngine, serial: Int) -> Bool {
+    self.engine === engine && engine.lease.isOwned && serial == loginsConnection.serial && isEnabled
+  }
+
   private func apply(_ outcome: CycleOutcome, engine: SyncEngine, folderGeneration: Int) async {
-    guard self.engine === engine, folderGeneration == loginsConnection.serial else { return }
+    guard currentCycle(engine, serial: folderGeneration) else { return }
     if outcome.chainSeen, !meta.chainSeen {
       meta.chainSeen = true
       saveMeta()
@@ -1026,11 +1029,11 @@ public final class SyncService {
           }
           try? await engine.acknowledgeRemovals(outcome.historyRemoved)
         } catch {
-          guard self.engine === engine, folderGeneration == loginsConnection.serial else { return }
+          guard currentCycle(engine, serial: folderGeneration) else { return }
           set(\.phase, .stalled(Self.localWriteMessage))
         }
       }
-      guard self.engine === engine, folderGeneration == loginsConnection.serial else { return }
+      guard currentCycle(engine, serial: folderGeneration) else { return }
       if !outcome.received.isEmpty, let source {
         if source.receive(outcome.received) {
           try? await engine.acknowledge(outcome.received)

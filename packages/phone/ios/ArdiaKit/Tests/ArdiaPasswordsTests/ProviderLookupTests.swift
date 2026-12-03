@@ -94,7 +94,7 @@ import Testing
   }
 
   @Test func round5_finding7_noIdentityRegistrySymbolsRemain() throws {
-    let roots = ["packages/phone/ios", "apps/phone/ios/AutoFill"].map { RepoFiles.root.appending(path: $0) }
+    let roots = ["packages/phone/ios", "apps/phone/ios/Ardia"].map { RepoFiles.root.appending(path: $0) }
     var found: [String] = []
     var unreadable: [String] = []
     var scanned = 0

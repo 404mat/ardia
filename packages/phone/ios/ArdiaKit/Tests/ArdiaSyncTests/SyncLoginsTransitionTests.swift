@@ -194,7 +194,7 @@ import Testing
     await service.stopSyncing()
   }
 
-  @Test func round7_blocker2b_aCycleThatDeliversNoSnapshotNeverClearsTheFolderWait() async throws {
+  @Test func aFolderChangeWaitsUntilItsFreshSnapshotIsAccepted() async throws {
     let first = try Sandbox()
     let second = try Sandbox()
     defer {
@@ -215,17 +215,24 @@ import Testing
     #expect(await kit.filled().count == 3)
     try FileManager.default.removeItem(at: second.folder)
     try FileManager.default.copyItem(at: first.folder, to: second.folder)
-    service.companionForgetsViewOnFolderChange = false
+    let reading = Gate()
+    defer { reading.release() }
+    service.cycleReturned = { await reading.wait() }
     var published: [Int] = []
     driver.onReport = { _, report in
       if report.decision == .activate || report.decision == .replace { published.append(report.published) }
     }
     #expect(await service.changeFolder(second.root) == .connected)
-    await service.syncNow()
+    try #require(await reading.untilWaiting())
+    await settle(driver)
+    #expect(service.awaitsFolderRead)
+    #expect(!service.loginsViewIsCurrent && service.loginsContent == nil && kit.shelf == nil && !published.contains { $0 > 0 }, "\(published)")
+    service.cycleReturned = nil
+    reading.release()
     await service.syncNow()
     await settle(driver)
-    #expect(service.awaitsFolderRead, "a cycle whose view was suppressed as unchanged delivered no snapshot, so it proves nothing about the new folder")
-    #expect(!service.loginsViewIsCurrent && kit.shelf == nil && !published.contains { $0 > 0 }, "\(published)")
+    #expect(service.loginsViewIsCurrent && service.loginsContent != nil && !service.awaitsFolderRead)
+    #expect(await kit.filled().count == 3)
     await service.stopSyncing()
   }
 
@@ -284,7 +291,8 @@ import Testing
     try #require(await stopRevoke.untilWaiting())
     let asked = service.transitionsAskedFor
     failedCycle.release()
-    try #require(await Checkpoint.reached("the failed cycle queued its start-over behind Stop") { service.transitionsAskedFor == asked + 1 })
+    try #require(await Checkpoint.reached("the stale failed cycle ended while Stop waited") { !service.isCycleRunning })
+    #expect(service.transitionsAskedFor == asked, "a stale cycle cannot queue recovery for the stopped connection")
     #expect(keys.saved == [], "start-over did nothing while Stop waited")
     #expect(service.deviceIdNow == oldId)
     stopRevoke.release()

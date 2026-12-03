@@ -20,12 +20,16 @@ public struct LoginFiles: Sendable {
   public var isEnabled: Bool { RegularFile.read(enabledURL, limit: 1) == Data([1]) }
 
   public func setEnabled(_ on: Bool) throws {
+    if !on {
+      guard unlink(enabledURL.path) == 0 || errno == ENOENT else { throw StoreFailure(errno) }
+      return
+    }
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     var folder = directory
     var values = URLResourceValues()
     values.isExcludedFromBackup = true
     try folder.setResourceValues(values)
-    try Data([on ? 1 : 0]).write(to: enabledURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    try Data([1]).write(to: enabledURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     guard isEnabled == on else { throw StoreFailure(-5) }
   }
 

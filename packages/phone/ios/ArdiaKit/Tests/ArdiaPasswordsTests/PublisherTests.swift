@@ -14,8 +14,10 @@ import Testing
     await kit.pass(Kit.view([Self.shop]))
     _ = await kit.publisher.revoke()
     #expect(kit.files.isEnabled)
+    try FileManager.default.setAttributes([.posixPermissions: 0o400], ofItemAtPath: kit.files.enabledURL.path)
     try kit.files.setEnabled(false)
-    #expect(!kit.files.isEnabled)
+    #expect(!kit.files.isEnabled && !FileManager.default.fileExists(atPath: kit.files.enabledURL.path))
+    try kit.files.setEnabled(false)
     try Data([1, 0]).write(to: kit.files.enabledURL)
     #expect(!kit.files.isEnabled)
   }
@@ -233,11 +235,17 @@ import Testing
 
     let failed = Kit()
     await failed.pass(Kit.view([Self.shop]))
+    let retainedPick = try #require(failed.pick("https://shop.example", "ada"))
     failed.store.failing = ["deleteAll", "deleteState", "denyState"]
     try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: failed.files.directory.path)
     defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: failed.files.directory.path) }
     #expect(await failed.publisher.revoke(serial: 2) == .failed, "never reported as removed")
     #expect(await failed.publisher.leftOnPhone)
+    #expect(failed.shelf != nil)
+    #expect(LoginsFill.complete(retainedPick, requestOrigin: retainedPick.origin, context: NSObject(), store: failed.store, files: failed.files, lock: failed.lock, expectedContent: Kit.offered([]).content) { _, _ in
+      Issue.record("A failed revoke released a credential from a superseded view")
+      return true
+    } == .refused(.stale))
   }
 
   @Test func round5_finding4_providerOffObservedRevokesEvenIfTheNextLookupTimesOut() async throws {
