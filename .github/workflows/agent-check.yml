@@ -1,5 +1,5 @@
 name: Agent check
-run-name: "agent-check ${{ inputs.sha }} ${{ inputs.nonce }} ${{ inputs.runner }}: ${{ inputs.command }}"
+run-name: "agent-check ${{ inputs.sha }} ${{ inputs.nonce }}${{ inputs.runner == 'ubuntu' && ' ubuntu' || '' }}: ${{ inputs.command }}"
 
 on:
   workflow_dispatch:

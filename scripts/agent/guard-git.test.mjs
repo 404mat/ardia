@@ -664,15 +664,22 @@ test("a passing Agent check run on CI lets the push through only for the Rust ch
   assert.match(ghCalls(fixture), new RegExp(`actions/runs/${passing}`));
 });
 
-test("a Rust change that Linux compiles and macOS does not also needs a passing Linux run", () => {
+test("Rust only one platform compiles needs a passing run on that platform", () => {
   const fixture = rustFixture();
   mkdirSync(join(fixture.base, "gh"), { recursive: true });
-  commitFile(fixture.tree, "crates/ardia-ui/src/lib.rs", '#[cfg(not(target_os = "macos"))]\nfn linux_only() {\n    let _unused = 1;\n}\n');
+  commitFile(
+    fixture.tree,
+    "crates/ardia-ui/src/lib.rs",
+    '#[cfg(not(target_os = "macos"))]\nfn linux_only() {\n    let _unused = 1;\n}\n\n#[cfg(target_os = "macos")]\nfn mac_only() {}\n\n#[cfg(windows)]\nfn windows_only() {}\n',
+  );
   const pushed = rustGit(fixture.tree, "rev-parse", "HEAD");
   ciRun(fixture, pushed);
   assert.equal(pushWithGh(fixture), "blocked", "a macOS run alone");
-  assert.match(blockMessageWithGh(fixture), /Linux compiles and macOS does not \(crates\/ardia-ui\/src\/lib\.rs\).*--runner ubuntu/);
-  ciRun(fixture, pushed, { runner: "ubuntu", keep: true });
+  assert.match(blockMessageWithGh(fixture), /only Linux compiles \(crates\/ardia-ui\/src\/lib\.rs\).*--runner ubuntu/);
+  ciRun(fixture, pushed, { runner: "ubuntu" });
+  assert.equal(pushWithGh(fixture), "blocked", "a Linux run alone");
+  assert.match(blockMessageWithGh(fixture), /only macOS compiles/);
+  ciRun(fixture, pushed, { keep: true });
   assert.equal(pushWithGh(fixture), "allowed");
 });
 

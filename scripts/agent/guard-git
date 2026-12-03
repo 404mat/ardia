@@ -810,7 +810,7 @@ def checked_marker(directory):
 
 
 CI_WORKFLOW = ".github/workflows/agent-check.yml"
-CI_TITLE = re.compile(r"^agent-check ([0-9a-f]{40}) [A-Za-z0-9._-]+(?: (macos|ubuntu))?: (?:\./)?scripts/gpui-checks\.sh((?: (?:[A-Za-z0-9_=-]|\\?,)+)*)$")
+CI_TITLE = re.compile(r"^agent-check ([0-9a-f]{40}) [A-Za-z0-9._-]+(?: (ubuntu))?: (?:\./)?scripts/gpui-checks\.sh((?: (?:[A-Za-z0-9_=-]|\\?,)+)*)$")
 
 
 CI_RUNS_CACHE = "gpui-checks-ci-runs.json"
@@ -987,7 +987,16 @@ def ci_run_scope(words):
     return crates, steps or list(CI_STEPS)
 
 
+CI_CHECKED = {}
+
+
 def ci_checked(top, offline=False):
+    if (top, offline) not in CI_CHECKED:
+        CI_CHECKED[(top, offline)] = looked_up_ci_runs(top, offline)
+    return CI_CHECKED[(top, offline)]
+
+
+def looked_up_ci_runs(top, offline):
     git_dir = output_of(top, "rev-parse", "--path-format=absolute", "--git-dir")
     try:
         with open(os.path.join(git_dir, "gpui-checks-ci")) as record:
@@ -1084,7 +1093,7 @@ VERIFIED_LINE = re.compile(r"^verified ([0-9a-f]{40}|[0-9a-f]{64}) ([0-9a-f]{16}
 
 
 def inputs_digest(inputs):
-    return hashlib.sha256("\0".join(sorted(inputs)).encode()).hexdigest()[:16]
+    return hashlib.sha256("\0".join(sorted(inputs) + ["platform-only lines"]).encode()).hexdigest()[:16]
 
 
 def is_ancestor(directory, older, newer):
@@ -1171,7 +1180,7 @@ def base_checked(top, meeting, inputs):
     measure = main_measure(top, meeting, inputs)
     if not measure[2]:
         return True
-    if records_cover(top, inputs, meeting, [measure], offline=True)[0]:
+    if records_cover(top, inputs, meeting, [measure], offline=True)[0] and not platform_gap(top, inputs, meeting, [measure], offline=True):
         remember_verified(top, meeting, inputs)
         return True
     return False
@@ -1217,11 +1226,19 @@ def stacked_measure(top, stack, commit, inputs):
 
 
 HOST_RUNNER = "ubuntu" if sys.platform.startswith("linux") else "macos" if sys.platform == "darwin" else None
-LINUX_CHECK_COMMAND = "scripts/agent/run --ci --runner ubuntu -- scripts/gpui-checks.sh --touched fmt clippy test"
-MACOS_CFG = {"unix": True, "windows": False, "target_os": "macos", "target_family": "unix", "target_vendor": "apple"}
-LINUX_CFG = {"unix": True, "windows": False, "target_os": "linux", "target_family": "unix"}
+RUNNER_NAMES = {"macos": "macOS", "ubuntu": "Linux"}
+RUNNER_CHECK_COMMANDS = {
+    "macos": "scripts/agent/run --ci -- scripts/gpui-checks.sh --touched fmt clippy test",
+    "ubuntu": "scripts/agent/run --ci --runner ubuntu -- scripts/gpui-checks.sh --touched fmt clippy test",
+}
+RUNNER_CFG = {
+    "macos": {"unix": True, "windows": False, "target_os": "macos", "target_family": "unix", "target_vendor": "apple"},
+    "ubuntu": {"unix": True, "windows": False, "target_os": "linux", "target_family": "unix"},
+}
 CFG_TOKEN = re.compile(r'[A-Za-z_]\w*|"[^"]*"|[(),=]')
 CFG_ATTRIBUTE = re.compile(r"^(\s*)#(!?)\[cfg\(")
+LINE_COMMENT = re.compile(r"\s*//[^\n]*")
+MOD_LINE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(?:r#)?(\w+)\s*;")
 
 
 def cfg_holds(tokens, facts):
@@ -1252,12 +1269,12 @@ def cfg_holds(tokens, facts):
     return None
 
 
-def linux_not_macos(predicate):
+def runners_left_out(predicate):
+    tokens = CFG_TOKEN.findall(LINE_COMMENT.sub("", predicate))
     try:
-        tokens = CFG_TOKEN.findall(predicate)
-        return cfg_holds(list(tokens), MACOS_CFG) is False and cfg_holds(tokens, LINUX_CFG) is not False
-    except IndexError:
-        return False
+        return [runner for runner, facts in RUNNER_CFG.items() if cfg_holds(list(tokens), facts) is False]
+    except (IndexError, RecursionError):
+        return []
 
 
 def balanced_end(lines, start):
@@ -1273,86 +1290,120 @@ def indent_of(line):
     return len(line) - len(line.lstrip())
 
 
-def linux_only_lines(text):
+def compiled_lines(text):
     lines = text.split("\n")
-    gated = set()
+    compiled = {runner: [True] * len(lines) for runner in RUNNER_CFG}
     for index, line in enumerate(lines):
         found = CFG_ATTRIBUTE.match(line)
         if not found:
             continue
         end = balanced_end(lines, index)
-        if not linux_not_macos("cfg" + "".join(lines[index:end + 1]).split("cfg", 1)[1].rsplit("]", 1)[0]):
+        left_out = runners_left_out("cfg" + "\n".join(lines[index : end + 1]).split("cfg", 1)[1].rsplit("]", 1)[0])
+        if not left_out:
             continue
-        indent = len(found.group(1))
-        last = end
-        if not found.group(2):
+        indent, inner, last = len(found.group(1)), bool(found.group(2)), end
+        if not inner:
             while last + 1 < len(lines) and lines[last + 1].strip().startswith(("#[", "//")):
                 last = balanced_end(lines, last + 1)
         for last in range(last + 1, len(lines)):
-            line = lines[last]
-            if line.strip() and indent_of(line) < indent:
+            code = LINE_COMMENT.sub("", lines[last]).rstrip()
+            if code.strip() and indent_of(code) < indent:
                 last -= 1
                 break
-            if not found.group(2) and indent_of(line) == indent and line.rstrip().endswith((";", "}", ",")):
+            if not inner and code.strip() and indent_of(code) == indent and code.endswith((";", "}", ",")):
                 break
-        gated.update(range(index, last + 1))
-    return gated
+        for runner in left_out:
+            compiled[runner][index : last + 1] = [False] * (last + 1 - index)
+    return compiled
 
 
 @functools.lru_cache(maxsize=4096)
 def cached_blob(top, spec):
-    return blob_bytes(top, spec)
+    found = blob_bytes(top, spec)
+    return None if found is None else found.decode(errors="replace")
 
 
-@functools.lru_cache(maxsize=4096)
-def module_linux_only(top, revision, path, depth=0):
-    parts = path.split("/")
-    if depth > 8 or not path.endswith(".rs") or parts[-1] in ("lib.rs", "main.rs", "build.rs") or "src" not in parts[:-1]:
-        return False
-    folder = os.path.dirname(path)
-    name, parent = (os.path.basename(folder), os.path.dirname(folder)) if parts[-1] == "mod.rs" else (parts[-1][:-3], folder)
-    declaration = re.compile(rf"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(?:r#)?{re.escape(name)}\s*;")
+def declarations(top, revision, path, parent):
+    name = os.path.basename(os.path.dirname(path)) if path.endswith("/mod.rs") else os.path.basename(path)[:-3]
     crate_root = f"{parent}/{os.path.basename(os.path.dirname(parent))}.rs"
     for parent_path in (f"{parent}.rs", f"{parent}/mod.rs", f"{parent}/lib.rs", f"{parent}/main.rs", crate_root):
         text = cached_blob(top, f"{revision}:{parent_path}")
-        if text is None:
-            continue
-        text = text.decode(errors="replace")
-        lines = [index for index, line in enumerate(text.split("\n")) if declaration.match(line)]
+        lines = [] if text is None else [index for index, line in enumerate(text.split("\n")) if (MOD_LINE.match(line) or [None, None])[1] == name]
         if lines:
-            gated = linux_only_lines(text)
-            return all(index in gated for index in lines) or module_linux_only(top, revision, parent_path, depth + 1)
-    return False
+            yield parent_path, text, lines
+            return
+    listed = git_in(top, "grep", "-l", "-F", f'path = "{os.path.basename(path)}"', revision, "--", os.path.dirname(path) or ".")
+    for found in listed.stdout.split("\n") if listed.returncode == 0 else []:
+        parent_path = found.split(":", 1)[-1]
+        text = cached_blob(top, f"{revision}:{parent_path}") or ""
+        lines = text.split("\n")
+        marked = [index for index, line in enumerate(lines) if f'path = "{os.path.basename(path)}"' in line]
+        mods = [next((at for at in range(index, len(lines)) if MOD_LINE.match(lines[at])), index) for index in marked]
+        if mods:
+            yield parent_path, text, mods
 
 
-def touches_linux_only(top, base, commit, path):
+@functools.lru_cache(maxsize=4096)
+def module_compiled(top, revision, path, depth=0):
+    parts = path.split("/")
+    every = tuple(sorted((runner, True) for runner in RUNNER_CFG))
+    if depth > 8 or parts[-1] in ("lib.rs", "main.rs", "build.rs") or "src" not in parts[:-1]:
+        return every
+    folder = os.path.dirname(path)
+    parent = os.path.dirname(folder) if parts[-1] == "mod.rs" else folder
+    for parent_path, text, lines in declarations(top, revision, path, parent):
+        flags = compiled_lines(text)
+        outer = dict(module_compiled(top, revision, parent_path, depth + 1))
+        return tuple(sorted((runner, outer[runner] and any(flags[runner][index] for index in lines)) for runner in RUNNER_CFG))
+    return every
+
+
+def runners_needed(top, base, commit, path):
+    if not path.endswith(".rs"):
+        return set()
     sides = []
     for revision in (base, commit):
-        found = None if revision == EMPTY_TREE else cached_blob(top, f"{revision}:{path}")
-        sides.append(found.decode(errors="replace") if found is not None else "")
-        if found is not None and module_linux_only(top, revision, path):
-            return True
-    if not path.endswith(".rs"):
-        return False
-    before, after = sides
-    gated_before, gated_after = linux_only_lines(before), linux_only_lines(after)
-    matcher = difflib.SequenceMatcher(None, before.split("\n"), after.split("\n"), autojunk=False)
-    return any(
-        any(index in gated_before for index in range(i1, i2)) or any(index in gated_after for index in range(j1, j2))
-        for tag, i1, i2, j1, j2 in matcher.get_opcodes()
-        if tag != "equal"
-    )
+        text = None if revision == EMPTY_TREE else cached_blob(top, f"{revision}:{path}")
+        if text is None:
+            sides.append(([], {runner: [] for runner in RUNNER_CFG}))
+            continue
+        whole = dict(module_compiled(top, revision, path))
+        lines = compiled_lines(text)
+        sides.append((text.split("\n"), {runner: [whole[runner] and on for on in lines[runner]] for runner in RUNNER_CFG}))
+    if all(len({tuple(flags[runner]) for runner in RUNNER_CFG}) == 1 for _, flags in sides):
+        return set()
+    (before, before_flags), (after, after_flags) = sides
+    needed = set()
+    matcher = difflib.SequenceMatcher(None, before, after, autojunk=False)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal":
+            continue
+        for flags, indexes in ((before_flags, range(i1, i2)), (after_flags, range(j1, j2))):
+            for index in indexes:
+                compiled = [runner for runner in RUNNER_CFG if flags[runner][index]]
+                if len(compiled) == 1:
+                    needed.add(compiled[0])
+    return needed
 
 
-def linux_gap(top, inputs, commit, measures):
+def platform_gap(top, inputs, commit, measures, offline=False):
     _, base, pushed = measures[0]
-    linux_only = [path for path in changed_paths(pushed) if touches_linux_only(top, base, commit, path)]
-    if not linux_only or records_cover(top, inputs, commit, measures, runner="ubuntu")[0]:
-        return None
+    needed = {}
+    for path in changed_paths(pushed):
+        for runner in runners_needed(top, base, commit, path):
+            needed.setdefault(runner, []).append(path)
+    for runner, paths in sorted(needed.items()):
+        if not records_cover(top, inputs, commit, measures, offline, runner)[0]:
+            return runner, paths
+    return None
+
+
+def platform_message(top, runner, paths):
     return (
-        f"Blocked: this push changes Rust that Linux compiles and macOS does not ({shown_paths(linux_only)}), and no passing "
-        f"Linux gpui-checks run covers it. Run `{LINUX_CHECK_COMMAND}` in {top} (or the same checks on a Linux host), "
-        f"then push again. Only the owner can skip this, by starting the session with {SKIP_VARIABLE}=1."
+        f"Blocked: this push changes Rust that only {RUNNER_NAMES[runner]} compiles ({shown_paths(paths)}), and no passing "
+        f"{RUNNER_NAMES[runner]} gpui-checks run covers it. Run `{RUNNER_CHECK_COMMANDS[runner]}` in {top} (or the same "
+        f"checks on a {RUNNER_NAMES[runner]} host), then push again. "
+        f"Only the owner can skip this, by starting the session with {SKIP_VARIABLE}=1."
     )
 
 
@@ -1371,9 +1422,9 @@ def judge_commit(top, commit, inputs, branch=None):
             return None
     covered, rate_limited, unreachable = records_cover(top, inputs, commit, measures)
     if covered:
-        gap = linux_gap(top, inputs, commit, measures)
+        gap = platform_gap(top, inputs, commit, measures)
         if gap:
-            return gap
+            return platform_message(top, *gap)
         remember_verified(top, commit, inputs)
         return None
     _, pushed_base, pushed = measures[0]
