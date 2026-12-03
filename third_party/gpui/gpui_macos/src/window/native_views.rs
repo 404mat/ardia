@@ -704,7 +704,6 @@ fn has_overlapping_restack(
 /// What a scene changes about the window's attached views.
 #[derive(Default)]
 pub(super) struct Layout {
-    /// Views to place somewhere new, or to hide for `None`.
     placements: Vec<(NativeViewId, Option<Placement>)>,
     shown: Vec<(DrawOrder, NativeViewId)>,
     shown_rects: Vec<(DrawOrder, NativeViewId, [f64; 4])>,
@@ -714,6 +713,7 @@ pub(super) struct Layout {
     scale_factor: f64,
     gpui_frame: [f64; 4],
     pub(super) gesture_started: Option<f64>,
+    pub(super) traffic_light_position: Option<Point<Pixels>>,
     idle: bool,
 }
 
@@ -745,8 +745,17 @@ impl Layout {
             .collect()
     }
 
+    pub(super) fn set_traffic_light_position(&mut self, position: Option<Point<Pixels>>) {
+        self.traffic_light_position = position;
+        if position.is_some() {
+            self.idle = false;
+        }
+    }
+
     pub(super) fn changes_shown_materials(&self, state: &MacWindowState, scene: &Scene) -> bool {
-        if !self.composited.is_empty()
+        if !self.placements.is_empty()
+            || self.traffic_light_position.is_some()
+            || !self.composited.is_empty()
             || !state.composited_groups.is_idle()
             || !scene.composited_groups().is_empty()
         {
@@ -816,6 +825,7 @@ impl super::deferred_presents::Supersedes for Layout {
         Layout {
             placements,
             gesture_started: self.gesture_started.or(older.gesture_started),
+            traffic_light_position: self.traffic_light_position.or(older.traffic_light_position),
             idle: self.idle && older.idle,
             ..self
         }
@@ -948,6 +958,7 @@ pub(super) fn plan_layout(
         scale_factor,
         gpui_frame,
         gesture_started: None,
+        traffic_light_position: None,
         idle: false,
     }
 }
@@ -979,6 +990,11 @@ fn glass_occluders(scene: &Scene) -> Vec<(DrawOrder, Bounds<ScaledPixels>)> {
 pub(super) fn apply_layout(window_state: &Rc<Mutex<MacWindowState>>, layout: Layout) {
     if layout.idle {
         return;
+    }
+    if let Some(position) = layout.traffic_light_position {
+        let mut lock = window_state.lock();
+        lock.traffic_light_position = Some(position);
+        lock.move_traffic_light();
     }
     let material_order = layout.material_order();
     let (native_window, gpui_view, placements, shown, glass, effects) = {

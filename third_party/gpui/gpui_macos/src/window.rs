@@ -741,6 +741,7 @@ struct MacWindowState {
     composited_groups: composited_groups::CompositedHost,
     host: Option<hosted::Host>,
     material_change_presents: u64,
+    pending_traffic_light_position: Option<Point<Pixels>>,
     films_while_hidden: bool,
     unpresented_frames: u32,
     layouts_held_for_present: u64,
@@ -786,7 +787,14 @@ impl MacWindowState {
         view.convertRect_toView(view.bounds(), None)
     }
 
-    fn move_traffic_light(&mut self) {
+    pub(super) fn flush_pending_traffic_light(&mut self) {
+        if let Some(position) = self.pending_traffic_light_position.take() {
+            self.traffic_light_position = Some(position);
+            self.move_traffic_light();
+        }
+    }
+
+    pub(super) fn move_traffic_light(&mut self) {
         if !self.native_titlebar_visible {
             self.update_native_titlebar_visibility();
         }
@@ -1428,6 +1436,7 @@ impl MacWindow {
                 composited_groups: composited_groups::CompositedHost::default(),
                 host: None,
                 material_change_presents: 0,
+                pending_traffic_light_position: None,
                 films_while_hidden,
                 unpresented_frames: 0,
                 layouts_held_for_present: 0,
@@ -1632,8 +1641,10 @@ impl MacWindow {
             let mut this = self.0.lock();
             this.unpresented_frames = 0;
             let places_every_view = !this.deferred_presents.is_empty();
-            let native_view_layout =
+            let mut native_view_layout =
                 native_views::plan_layout(&this, scene, places_every_view, &[]);
+            native_view_layout
+                .set_traffic_light_position(this.pending_traffic_light_position.take());
             let native_view_layout = this.deferred_presents.supersede_all(native_view_layout);
             native_views::update_background(&mut this, scene);
             native_views::scene_drawn(&mut this, scene);
@@ -1645,8 +1656,9 @@ impl MacWindow {
         let follows_deferred_presents = !this.deferred_presents.is_empty();
         let mut native_view_layout =
             native_views::plan_layout(&this, scene, follows_deferred_presents, &[]);
-        let material_changes =
-            follows_deferred_presents || native_view_layout.changes_shown_materials(&this, scene);
+        let material_changes = follows_deferred_presents
+            || this.pending_traffic_light_position.is_some()
+            || native_view_layout.changes_shown_materials(&this, scene);
         let metal_frames = match &this.frame_source {
             FrameSource::Metal(metal_frames) => Some(metal_frames.clone()),
             FrameSource::DisplayLink(_) => None,
@@ -1701,6 +1713,7 @@ impl MacWindow {
             }
         }
         native_view_layout.apply_composited(&this, scene, &composited.groups);
+        native_view_layout.set_traffic_light_position(this.pending_traffic_light_position.take());
         if this.in_frame_callback
             && let Some(metal_frames) = &metal_frames
         {
@@ -2195,6 +2208,11 @@ impl PlatformWindow for MacWindow {
 
     fn set_traffic_light_position(&self, position: Point<Pixels>) {
         let mut state = self.0.lock();
+        if state.in_frame_callback {
+            state.pending_traffic_light_position = Some(position);
+            return;
+        }
+        state.pending_traffic_light_position = None;
         state.traffic_light_position = Some(position);
         state.move_traffic_light();
     }
@@ -4737,6 +4755,9 @@ fn metal_frame(
     let mut lock = window_state.lock();
     lock.in_frame_callback = false;
     let discarded = std::mem::take(&mut lock.frame_drawable_discarded);
+    if !discarded && lock.deferred_presents.is_empty() {
+        lock.flush_pending_traffic_light();
+    }
     lock.request_frame_callback = Some(callback);
     let used_drawable = !discarded && lock.renderer.set_frame_drawable(None).is_none();
     metal_frames.end_frame(used_drawable);
