@@ -1782,6 +1782,9 @@ mod mac {
 
             #[unsafe(method(performKeyEquivalent:))]
             fn perform_key_equivalent(&self, event: &NSEvent) -> Bool {
+                if dialog_holds_keys(self) {
+                    return Bool::NO;
+                }
                 if !event_is_plain_escape(event) {
                     let key = self as *const Self as usize;
                     PLAIN_ESCAPE_PENDING.with(|pending| {
@@ -1811,6 +1814,14 @@ mod mac {
                     dialog_accessibility_children(self, base)
                 } else {
                     base
+                }
+            }
+
+            #[unsafe(method_id(accessibilityFocusedUIElement))]
+            fn accessibility_focused_element(&self) -> Option<Retained<AnyObject>> {
+                match dialog_accessibility_focus(self) {
+                    Some(focused) => Some(focused),
+                    None => unsafe { msg_send![super(self), accessibilityFocusedUIElement] },
                 }
             }
 

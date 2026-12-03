@@ -140,7 +140,24 @@ impl DialogShade {
         }
     }
 
+    fn first_responder(&self) -> Option<Retained<AnyObject>> {
+        unsafe {
+            let window: Option<Retained<AnyObject>> = msg_send![self, window];
+            window.and_then(|window| msg_send![&*window, firstResponder])
+        }
+    }
+
+    fn has_focus(&self) -> bool {
+        self.first_responder().is_some_and(|responder| unsafe {
+            let view: bool = msg_send![&*responder, isKindOfClass: objc2::class!(NSView)];
+            view && msg_send![&*responder, isDescendantOf: self]
+        })
+    }
+
     fn take_focus(&self) {
+        if self.has_focus() {
+            return;
+        }
         match self.button(DIALOG_FIELD_TAG) {
             Some(field) => self.make_first_responder(&field),
             None => self.make_first_responder(self),
@@ -760,8 +777,35 @@ fn dialog_takes_key(web: &NSView, event: &NSEvent) -> bool {
         return false;
     };
     shade.take_focus();
-    shade.answer_key(event);
+    let inner = shade.first_responder().filter(|responder| {
+        shade.has_focus()
+            && Retained::as_ptr(responder).cast::<u8>() != Retained::as_ptr(&shade).cast::<u8>()
+    });
+    match inner {
+        Some(responder) => unsafe {
+            let _: () = msg_send![&*responder, keyDown: event];
+        },
+        None => shade.answer_key(event),
+    }
     true
+}
+
+fn dialog_holds_keys(web: &NSView) -> bool {
+    let Some(shade) = visible_dialog_shade(web) else {
+        return false;
+    };
+    shade.take_focus();
+    true
+}
+
+fn dialog_accessibility_focus(web: &NSView) -> Option<Retained<AnyObject>> {
+    let shade = visible_dialog_shade(web)?;
+    let card = shade.dialog_element()?;
+    let inner = shade.first_responder().filter(|_| shade.has_focus());
+    match inner {
+        Some(responder) => unsafe { msg_send![&*responder, accessibilityFocusedUIElement] },
+        None => Some(card),
+    }
 }
 
 fn dialog_accessibility_children(
