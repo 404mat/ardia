@@ -235,12 +235,11 @@ for step in "${steps[@]}"; do
         logs="$(mktemp -d "${TMPDIR:-/tmp}/gpui-tests.XXXXXX")"
         stop_lanes() {
           local lane
-          trap '' TERM INT
           for lane in $(jobs -p); do kill -TERM "$lane" 2>/dev/null || true; done
           wait 2>/dev/null || true
           rm -rf "$logs"
         }
-        trap stop_lanes EXIT
+        trap 'trap "" TERM INT; stop_lanes' EXIT
         trap 'exit 130' INT
         trap 'exit 143' TERM
         if [ "${ARDIA_REQUIRE_TRANSLATE_SHIM:-}" = 1 ] && [[ " ${tested[*]} " == *" ardia-app "* ]]; then
@@ -283,7 +282,7 @@ PY
             current=$!
             [ "$stopped" = 0 ] || kill -TERM "$current" 2>/dev/null || true
             wait "$current" || status=$?
-            while [ "$stopped" = 1 ] && kill -0 "$current" 2>/dev/null; do wait "$current" 2>/dev/null || true; done
+            [ "$stopped" = 0 ] || wait "$current" 2>/dev/null || true
             current=""
           done
           echo "$status $((SECONDS - start))" >"$logs/$name.status"
