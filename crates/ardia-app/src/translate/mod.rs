@@ -1016,18 +1016,10 @@ impl AppCoordinator {
                 false,
             );
         }
-        let shown = Rc::new(Cell::new(false));
         let mut token: Option<String> = None;
         let watch = FirstPassWatch::default();
         let outcome = self
-            .run_translation(
-                tab,
-                &source,
-                &target,
-                &mut token,
-                Rc::clone(&shown),
-                watch.clone(),
-            )
+            .run_translation(tab, &source, &target, &mut token, watch.clone())
             .await;
         let progress = &watch.progress;
         if let Some(started) = watch.started.get() {
@@ -1076,7 +1068,7 @@ impl AppCoordinator {
                 {
                     self.translate_to_idle(tab);
                 }
-                if shown.get() && self.translate_state(tab).is_idle() {
+                if self.translate_state(tab).is_idle() {
                     self.hide_progress_toast(&window);
                 }
             }
@@ -1084,7 +1076,7 @@ impl AppCoordinator {
                 let replaced = token
                     .as_deref()
                     .is_some_and(|mine| !self.translate_holds(tab, mine));
-                if shown.get() && (!replaced || self.translate_state(tab).is_idle()) {
+                if !replaced || self.translate_state(tab).is_idle() {
                     self.hide_progress_toast(&window);
                 }
                 if replaced {
@@ -1109,7 +1101,6 @@ impl AppCoordinator {
         source: &str,
         target: &str,
         token: &mut Option<String>,
-        shown: Rc<Cell<bool>>,
         watch: FirstPassWatch,
     ) -> Result<bool, String> {
         let translator = self.translator();
@@ -1154,7 +1145,6 @@ impl AppCoordinator {
             if started_at.elapsed() < Duration::from_millis(PROGRESS_AFTER_MS) || total == 0 {
                 return;
             }
-            shown.set(true);
             if let Some(app) = weak.upgrade() {
                 let percent = ((done as f64 / total as f64) * 100.0).round().min(99.0) as u32;
                 app.translate_toast(

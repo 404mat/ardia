@@ -44,6 +44,7 @@ pub const BURST_DELAY: Duration = Duration::from_millis(60);
 pub const BURST_FROM: f32 = 7.0;
 pub const BURST_TO: f32 = 13.0;
 pub const CAPSULE_MAX_CHARS: usize = 44;
+pub const CAPSULE_CHAR_WIDTH: f32 = 8.45;
 pub const TOAST_PRESS_GROUP: &str = crate::primitives::sheets::TOAST_PRESS_GROUP;
 pub const REVEAL_ACTION: &str = "reveal:";
 pub const SHOW_SYNCED_TAB: &str = "showSyncedTab:";
@@ -350,6 +351,20 @@ impl ToastHold {
     }
 }
 
+pub fn focus_owner<'a>(
+    shown: impl IntoIterator<Item = &'a Toast>,
+    hold: &ToastHold,
+) -> Option<u64> {
+    let two_buttons: Vec<u64> = shown
+        .into_iter()
+        .filter(|toast| has_two_buttons(toast))
+        .map(|toast| toast.id)
+        .collect();
+    hold.focused
+        .filter(|focused| two_buttons.contains(focused))
+        .or_else(|| two_buttons.last().copied())
+}
+
 pub fn has_two_buttons(toast: &Toast) -> bool {
     toast
         .action
@@ -386,6 +401,15 @@ pub fn toast_opacity_now(toast: &Toast, hold: &ToastHold, now: i64, entered: boo
         None => 1.0,
     };
     entering.min(leaving).clamp(0.0, 1.0)
+}
+
+pub fn fade_window(toast: &Toast, hold: &ToastHold) -> (i64, Duration) {
+    let start = hold.restarted(toast.id).unwrap_or(toast.created_at);
+    let end = match hold.deadline(toast) {
+        Some(deadline) => deadline + fade_out_ms() as i64,
+        None => toast.created_at + (TOAST_FADE_IN.0.as_secs_f32() * 1000.0) as i64,
+    };
+    (end, Duration::from_millis((end - start).max(1) as u64))
 }
 
 pub fn fade_out_ms() -> f32 {
@@ -512,10 +536,19 @@ pub fn icon_age(toast: &Toast, now: i64) -> Duration {
     Duration::from_millis((now - toast.created_at).max(0) as u64)
 }
 
-pub fn fits_capsule(toast: &Toast) -> bool {
+pub fn capsule_chars(room: Option<f32>) -> usize {
+    let text = crate::primitives::sheets::toast_width(room, false)
+        - toast_layout::CAPSULE_ICON_INSET
+        - TOAST_ICON_BOX
+        - toast_layout::CAPSULE_GAP
+        - toast_layout::CAPSULE_PAD;
+    ((text / CAPSULE_CHAR_WIDTH).floor().max(0.0) as usize).min(CAPSULE_MAX_CHARS)
+}
+
+pub fn fits_capsule(toast: &Toast, room: Option<f32>) -> bool {
     toast.kind != ToastKind::Error
         && !toast.message.contains('\n')
-        && toast.message.chars().count() <= CAPSULE_MAX_CHARS
+        && toast.message.chars().count() <= capsule_chars(room)
         && toast
             .action
             .as_deref()
@@ -555,13 +588,7 @@ fn toast_card(c: &Chrome, toast: &Toast, room: f32, focusable: bool, still: bool
     let p = *c.p;
     let actions = chips(c, toast, focusable);
     let hold = c.ui.toast_hold;
-    let now = ardia_state::store::now_ms();
-    let end = hold
-        .deadline(toast)
-        .map_or(now + TOAST_ACTION_MS, |deadline| {
-            deadline + fade_out_ms() as i64
-        });
-    let remaining = (end - now).max(1) as f32;
+    let (end, span) = fade_window(toast, &hold);
     let restart = hold.restarted(toast.id).unwrap_or(0);
     let held = hold.holds(toast);
     let hoverable = holds_on_hover(toast);
@@ -577,7 +604,7 @@ fn toast_card(c: &Chrome, toast: &Toast, room: f32, focusable: bool, still: bool
     let glyph = toast_glyph_of(c, toast, still);
     let opened = opened_tab(toast).map(str::to_owned);
     let pressed_hover = window_colors(c.look.dark).notice_hover;
-    let card = if fits_capsule(toast) {
+    let card = if fits_capsule(toast, Some(room)) {
         toast_capsule(
             &p,
             SharedString::from(title),
@@ -625,7 +652,7 @@ fn toast_card(c: &Chrome, toast: &Toast, room: f32, focusable: bool, still: bool
         })
         .with_animation(
             SharedString::from(format!("toast-fade:{id}:{restart}:{held}")),
-            Animation::new(Duration::from_secs_f32(remaining / 1000.0)),
+            Animation::new(span),
             move |card, delta| {
                 let now = ardia_state::store::now_ms();
                 let entered = delta >= 1.0 && now < end - fade_out_ms() as i64;
@@ -707,9 +734,17 @@ impl ToastStack {
                 }
             }
             if !still {
+                let mut lowest = None;
                 for (id, lift) in lifts {
                     let from = self.offset(id, now) + lift;
                     self.shifts.insert(id, Shift { from, at: now });
+                    lowest = Some((id, from));
+                }
+                let last_survivor = ids.iter().rev().find(|id| self.shown.contains(id));
+                if let Some((_, from)) = lowest.filter(|(id, _)| Some(id) == last_survivor) {
+                    for id in ids.iter().filter(|id| !self.shown.contains(id)) {
+                        self.shifts.insert(*id, Shift { from, at: now });
+                    }
                 }
             }
             self.shown = ids.to_vec();
@@ -729,11 +764,7 @@ pub fn toasts(c: &Chrome, page: Rect, stack: &ToastStack) -> Option<AnyElement> 
     if shown.is_empty() {
         return None;
     }
-    let focus_owner = shown
-        .iter()
-        .rev()
-        .find(|toast| has_two_buttons(toast))
-        .map(|toast| toast.id);
+    let focus_owner = focus_owner(shown.iter().copied(), &c.ui.toast_hold);
     let still = motion_clock::still();
     let now = motion_clock::now();
     Some(
@@ -862,19 +893,41 @@ mod tests {
     }
 
     #[test]
-    fn a_toast_that_replaces_the_oldest_arrives_in_place_while_the_rest_slide_up() {
+    fn a_fourth_toast_pushing_the_oldest_out_slides_up_with_the_rest() {
         let start = Instant::now();
         let mut stack = ToastStack::default();
         let height = |id| Some(if id == 1 { 52.0 } else { 32.0 });
         stack.sync_with(&[1, 2, 3], false, start, height);
         assert!(stack.sync_with(&[2, 3, 4], false, start, height));
-        for id in [2, 3] {
-            assert_eq!(stack.offset(id, start), 52.0 + toast_layout::STACK_GAP);
+        let lift = 52.0 + toast_layout::STACK_GAP;
+        for id in [2, 3, 4] {
+            assert_eq!(stack.offset(id, start), lift);
         }
+        let slot = 32.0 + toast_layout::STACK_GAP;
+        for step in 0..=10 {
+            let at = start + STACK_SLIDE * step / 10;
+            let top = |index: f32, id: u64| index * slot + stack.offset(id, at);
+            assert!(
+                top(2.0, 4) - top(1.0, 3) >= slot - 0.01,
+                "the newcomer never overlaps the toast above it at step {step}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_copy_replacing_its_twin_at_the_bottom_appears_where_it_lands() {
+        let start = Instant::now();
+        let mut stack = ToastStack::default();
+        let height = |_| Some(32.0);
+        stack.sync_with(&[1, 2], false, start, height);
+        assert!(!stack.sync_with(&[1, 3], false, start, height));
+        assert_eq!(stack.offset(3, start), 0.0);
+        stack.sync_with(&[3, 4], false, start, height);
+        assert!(stack.sync_with(&[4, 5], false, start, height));
         assert_eq!(
+            stack.offset(5, start),
             stack.offset(4, start),
-            0.0,
-            "a copy again shows where it lands"
+            "a twin pushed to the bottom from the top slides with the one that moves up"
         );
     }
 
@@ -946,44 +999,116 @@ mod tests {
 
     #[test]
     fn only_short_plain_toasts_become_capsules() {
-        assert!(fits_capsule(&copied("Copied Current URL", 0)));
-        assert!(fits_capsule(&new_tab_toast(&TabId::new("t"), 0)));
-        assert!(!fits_capsule(&toast(
-            "Translation error (the page is already in English)",
-            ToastKind::Info,
-            None,
-            0
-        )));
-        assert!(!fits_capsule(&toast(
-            "Couldn't add the extension",
-            ToastKind::Error,
-            None,
-            0
-        )));
-        assert!(!fits_capsule(&toast(
-            "Copied Current URL\nShare a link directly to this text instead?",
-            ToastKind::Info,
-            None,
-            0
-        )));
-        assert!(!fits_capsule(&toast(
-            "Cleared 3 Tabs",
-            ToastKind::Undo,
-            Some(UNDO_CLEAR_ACTION),
-            0
-        )));
-        assert!(fits_capsule(&toast(
-            "x".repeat(CAPSULE_MAX_CHARS),
-            ToastKind::Info,
-            None,
-            0
-        )));
-        assert!(!fits_capsule(&toast(
-            "x".repeat(CAPSULE_MAX_CHARS + 1),
-            ToastKind::Info,
-            None,
-            0
-        )));
+        assert!(fits_capsule(&copied("Copied Current URL", 0), None));
+        assert!(fits_capsule(&new_tab_toast(&TabId::new("t"), 0), None));
+        assert!(!fits_capsule(
+            &toast(
+                "Translation error (the page is already in English)",
+                ToastKind::Info,
+                None,
+                0
+            ),
+            None
+        ));
+        assert!(!fits_capsule(
+            &toast("Couldn't add the extension", ToastKind::Error, None, 0),
+            None
+        ));
+        assert!(!fits_capsule(
+            &toast(
+                "Copied Current URL\nShare a link directly to this text instead?",
+                ToastKind::Info,
+                None,
+                0
+            ),
+            None
+        ));
+        assert!(!fits_capsule(
+            &toast(
+                "Cleared 3 Tabs",
+                ToastKind::Undo,
+                Some(UNDO_CLEAR_ACTION),
+                0
+            ),
+            None
+        ));
+        assert!(fits_capsule(
+            &toast("x".repeat(CAPSULE_MAX_CHARS), ToastKind::Info, None, 0),
+            None
+        ));
+        assert!(!fits_capsule(
+            &toast("x".repeat(CAPSULE_MAX_CHARS + 1), ToastKind::Info, None, 0),
+            None
+        ));
+    }
+
+    #[test]
+    fn a_page_too_narrow_for_a_full_capsule_gets_the_wrapping_card() {
+        assert_eq!(capsule_chars(None), CAPSULE_MAX_CHARS);
+        assert_eq!(capsule_chars(Some(2_000.0)), CAPSULE_MAX_CHARS);
+        let copy = copied("Copied a clean link without trackers", 0);
+        assert!(fits_capsule(&copy, Some(1_000.0)));
+        assert!(
+            !fits_capsule(&copy, Some(320.0)),
+            "{} characters don't fit a capsule in a 320 pt page",
+            copy.message.chars().count()
+        );
+        assert!(fits_capsule(&copied("Copied", 0), Some(320.0)));
+        assert_eq!(capsule_chars(Some(10.0)), 0);
+    }
+
+    #[test]
+    fn the_focused_two_button_toast_keeps_the_keyboard_when_another_arrives() {
+        let older = timed(1, 0, 20_000, Some("busyTab:1"));
+        let newer = timed(2, 0, 20_000, Some("busyTab:2"));
+        let plain = timed(3, 0, 4_000, None);
+        let shown = [older, newer.clone(), plain.clone()];
+        let mut hold = ToastHold::default();
+        assert_eq!(
+            focus_owner(shown.iter(), &hold),
+            Some(2),
+            "nothing focused: the newest"
+        );
+        hold.press(1, HoldBy::Focus, true, 1_000);
+        assert_eq!(
+            focus_owner(shown.iter(), &hold),
+            Some(1),
+            "a newer two-button toast doesn't take the focused buttons"
+        );
+        assert_eq!(
+            focus_owner([newer, plain].iter(), &hold),
+            Some(2),
+            "once the focused one is gone, the newest takes them"
+        );
+        hold.press(3, HoldBy::Focus, true, 2_000);
+        assert_eq!(focus_owner(shown.iter(), &hold), Some(2));
+    }
+
+    #[test]
+    fn a_toast_s_fade_runs_for_a_span_fixed_by_its_key_not_by_now() {
+        let toast = timed(1, 1_000, 3_600, None);
+        let mut hold = ToastHold::default();
+        let out = fade_out_ms() as i64;
+        assert_eq!(
+            fade_window(&toast, &hold),
+            (3_600 + out, Duration::from_millis((2_600 + out) as u64)),
+            "frames keep coming from the toast's arrival until its fade-out ends"
+        );
+        hold.press(1, HoldBy::Pointer, true, 2_000);
+        let (held_end, _) = fade_window(&toast, &hold);
+        assert!(
+            held_end <= 1_000 + 250,
+            "a held toast only needs its fade-in"
+        );
+        hold.press(1, HoldBy::Pointer, false, 9_000);
+        assert_eq!(
+            fade_window(&toast, &hold),
+            (
+                9_000 + 2_600 + out,
+                Duration::from_millis((2_600 + out) as u64)
+            ),
+            "after a hold, the span runs from the restart"
+        );
     }
 
     #[test]

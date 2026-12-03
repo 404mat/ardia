@@ -965,10 +965,10 @@ impl BrowserWindowView {
 
     fn shown_two_button_toast(&self) -> Option<u64> {
         let browser = self.state.window(self.window_id.as_str())?;
-        crate::popovers::toast::shown_toasts(&self.state, browser)
-            .filter(|toast| crate::popovers::toast::has_two_buttons(toast))
-            .last()
-            .map(|toast| toast.id)
+        crate::popovers::toast::focus_owner(
+            crate::popovers::toast::shown_toasts(&self.state, browser),
+            &self.ui.toast_hold,
+        )
     }
 
     fn toast_focus_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
