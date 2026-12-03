@@ -5752,7 +5752,7 @@ Verify the app's effective iOS signature and provisioning profile with the norma
 use a test account in Ardia: register a passkey, authenticate with it, repeat in a private tab, then cancel a request and
 check that the site can authenticate on the next attempt. Record the system sheet and the site's accepted result.
 Simulator evidence covers that simulator's behavior; it does not establish how a physical iPhone enforces signing.
-The older iOS 27.0 simulator control at `2743a6038` already registered and authenticated without the Mac entitlement.
+The older iOS 27.0 simulator control at `2743a6038` already registered without the Mac entitlement.
 That result is evidence against treating the added Mac key as the cause of simulator success.
 
 #### Settings on Expo UI: main's SwiftUI screens, the checklist
