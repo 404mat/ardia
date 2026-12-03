@@ -283,10 +283,12 @@ const undone = (sent) => sent.filter((one) => one.type === "undone");
 const browserPauses = (one, element) => { element.stopped = true; element.dispatchEvent(new one.Event("pause")); };
 const browserResumes = (one, element) => { element.stopped = false; element.dispatchEvent(new one.Event("play")); element.dispatchEvent(new one.Event("playing")); };
 
-for (const browserFirst of [true, false]) {
-  test(`with Keep playing off, what was playing when Ardia left stays paused when the browser resumes its own hidden pause (${browserFirst ? "browser paused before the departure" : "departure paused first"})`, () => {
+const orders = { "browser paused before the departure": "event", "browser paused before it, its pause event held while hidden": "silent", "departure paused first": "none" };
+for (const [order, browserFirst] of Object.entries(orders)) {
+  test(`with Keep playing off, what was playing when Ardia left stays paused when the browser resumes its own hidden pause (${order})`, () => {
     const one = departing();
-    if (browserFirst) { browserPauses(one, one.music); one.wait(300); }
+    if (browserFirst === "event") { browserPauses(one, one.music); one.wait(300); }
+    if (browserFirst === "silent") { one.music.stopped = true; one.wait(300); }
     one.command("depart", 0, 7, one.native());
     one.flush();
     assert.equal(one.music.paused, true);

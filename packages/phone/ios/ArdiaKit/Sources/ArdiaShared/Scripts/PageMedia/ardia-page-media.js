@@ -508,7 +508,7 @@
         try { document.querySelectorAll("audio, video").forEach((one) => everyOne.add(one)); } catch (_) {}
         let paused = 0;
         everyOne.forEach((one) => {
-          if (!isPlaying(one) && !isEnded(one) && Date.now() - (unaskedPauses.get(one) ?? -Infinity) <= CAUGHT_PAUSE_MS) { departed.elements.set(one, -Infinity); paused += 1; }
+          if (!isPlaying(one) && !isEnded(one) && (playingNow.has(one) || Date.now() - (unaskedPauses.get(one) ?? -Infinity) <= CAUGHT_PAUSE_MS)) { departed.elements.set(one, -Infinity); paused += 1; }
           if (!isPlaying(one)) { playingNow.delete(one); return; }
           if (one === spared || inPictureInPicture(one) || (flags & 2 && one.webkitDisplayingFullscreen === true)) return;
           try { originalPause.call(one); paused += 1; departed.elements.set(one, ranAt); } catch (_) {}
