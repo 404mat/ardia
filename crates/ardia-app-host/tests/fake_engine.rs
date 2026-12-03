@@ -42,6 +42,7 @@ mod fake {
     static TASKS: Mutex<Vec<Task>> = Mutex::new(Vec::new());
     static HELD_SERVICES: Mutex<Vec<HeldReply>> = Mutex::new(Vec::new());
     static SINK: Mutex<Option<Sink>> = Mutex::new(None);
+    static ASK: Mutex<Option<(AskFn, usize)>> = Mutex::new(None);
     static NEXT_TAB: AtomicU64 = AtomicU64::new(100);
     static UI_THREAD: Mutex<Option<std::thread::ThreadId>> = Mutex::new(None);
     static OFF_THREAD: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -200,8 +201,32 @@ mod fake {
         DETACHED.lock().unwrap().push(window);
     }
 
-    unsafe extern "C" fn set_question_handler(_ask: Option<AskFn>, _context: *mut c_void) {
+    unsafe extern "C" fn set_question_handler(ask: Option<AskFn>, context: *mut c_void) {
         note("setQuestionHandler");
+        *ASK.lock().unwrap() = ask.map(|ask| (ask, context as usize));
+    }
+
+    unsafe extern "C" fn take_answer(slot: *mut c_void, json: *const c_char) {
+        let slot = unsafe { &mut *slot.cast::<Option<Value>>() };
+        *slot = serde_json::from_str(&text(json)).ok();
+    }
+
+    fn ask(question: Value) -> Option<Value> {
+        let (ask, context) = ASK
+            .lock()
+            .unwrap()
+            .expect("the app installed its question handler");
+        let question = CString::new(question.to_string()).unwrap();
+        let mut answer: Option<Value> = None;
+        unsafe {
+            ask(
+                context as *mut c_void,
+                question.as_ptr(),
+                take_answer,
+                (&raw mut answer).cast(),
+            )
+        };
+        answer
     }
 
     unsafe extern "C" fn set_display_dispatch(
@@ -664,6 +689,32 @@ mod fake {
         );
         eprintln!("fake_engine: tab.show {key} in {tab_window}");
 
+        let menu = |tab: &str| {
+            ask(
+                json!({ "question": "contextMenuItems", "tab": tab, "on": "selection", "value": "fake" }),
+            )
+        };
+        assert!(
+            menu(&key).is_some_and(|items| items.is_array()),
+            "a question naming the tab's key reaches the app's policy"
+        );
+        assert_eq!(
+            menu("t-unknown"),
+            None,
+            "an unknown key gets the engine's default"
+        );
+        assert_eq!(
+            ask(json!({ "question": "windowShouldClose", "window": "1" })),
+            None,
+            "a window handle the app doesn't host gets the engine's default"
+        );
+        assert_eq!(
+            ask(json!({ "question": "holdsTerminate" })),
+            None,
+            "holdsTerminate stays with the quit flow"
+        );
+        eprintln!("fake_engine: questions answered by the app's policy");
+
         send_event(
             "tab",
             json!({ "key": key, "name": "navigation", "data": {
@@ -716,6 +767,10 @@ mod fake {
         assert!(
             SINK.lock().unwrap().is_none(),
             "stop removes the event sink"
+        );
+        assert!(
+            ASK.lock().unwrap().is_none(),
+            "stop removes the question handler"
         );
         let held = std::mem::take(&mut *HELD_SERVICES.lock().unwrap());
         eprintln!(
