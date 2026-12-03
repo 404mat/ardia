@@ -79,7 +79,7 @@ ${stepEnv ? `        env:\n${stepEnv}\n` : ""}        with:
   assert.equal(composite("").length, 1);
   assert.equal(composite("          BRANCH: pr-${{ github.event.pull_request.number }}").length, 0, "a composite action's step sees the env of the step that uses it");
   assert.equal(composite("          BRANCH: pr-${{ github.event.pull_request.number }}\n          branch: stable").length, 1, "Windows merges env case-insensitively, so a name set in two cases is unknown");
-  const rewritten = workflow(PR, `      - run: echo BRANCH=stable >> "$GITHUB_ENV"
+  const rewritten = workflow(PR, `      - run: Add-Content $env:github_env "BRANCH=stable"
       - uses: actions/cache/save@abc
         with:
           key: overlay-\${{ env.BRANCH }}`, { jobEnv: "      BRANCH: pr-${{ github.event.pull_request.number }}" });

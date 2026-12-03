@@ -15,8 +15,8 @@
 //   that names the pull request (github.event.pull_request.number, directly or through env, step over job over
 //   workflow; a composite action's step sees its own env over the env of the step that uses it; a name another
 //   scope also sets in different case is unknown, since Windows runners merge env case-insensitively; after a step
-//   that writes GITHUB_ENV or uses a local action, only a step's own env is known), and a Blacksmith sticky disk
-//   mounts with commit: false.
+//   whose run names GITHUB_ENV, in any case, or that uses a local action, only a step's own env is known; remote
+//   actions are trusted not to rewrite it), and a Blacksmith sticky disk mounts with commit: false.
 // - Any other untrusted event (pull_request_target, workflow_run, issue_comment…) runs in the base branch's scope, so
 //   it uses no cache or sticky disk at all and checks out no pull request code.
 // - No untrusted run gets a cache credential (a secret named like CACHE, SCCACHE or STICKY) in its step, job or
@@ -289,7 +289,7 @@ function checkSteps(where, steps, events, scopes, problems, calls) {
     const uses = usesOf(step);
     if (step.uses !== undefined && typeof step.uses !== "string") problems.push(`${stepWhere}: a uses that isn't a string can't be checked`);
     const stepScopes = envWritten ? [step.env, RUNTIME_ENV] : [step.env, ...scopes];
-    if (uses.startsWith("./") || /GITHUB_ENV/.test(String(step.run ?? ""))) envWritten = true;
+    if (uses.startsWith("./") || /GITHUB_ENV/i.test(String(step.run ?? ""))) envWritten = true;
     if (uses.startsWith("./")) calls.push({ action: localPath(uses), events: reach, where: stepWhere, scopes: flattenEnv(stepScopes) });
     if (CACHE_SECRET.test(envText(step.env)) || CACHE_SECRET.test(envText(step.with)) || CACHE_SECRET.test(String(step.run ?? ""))) {
       problems.push(`${stepWhere}: ${list(reach)} runs get a cache credential`);
