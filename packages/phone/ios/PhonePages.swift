@@ -404,9 +404,8 @@ final class PhonePages {
   }
 
   private func downloadStarted(_ start: DownloadStart, in webView: WKWebView?) {
-    let entry = webView.flatMap { webView in tabIDs.first(where: { engine.existingWebTab($0.value)?.webView === webView }) }
-    DownloadNotifications.shared.started(start, isPrivate: entry.map { engine.tabs.isPrivate($0.value) } ?? true)
-    guard let entry else { return }
+    guard let webView, let entry = tabIDs.first(where: { engine.existingWebTab($0.value)?.webView === webView }) else { return }
+    DownloadNotifications.shared.started(start, isPrivate: engine.tabs.isPrivate(entry.value))
     send(entry.key, "page.download", [
       "downloadId": start.id.uuidString,
       "url": start.url?.absoluteString ?? "",

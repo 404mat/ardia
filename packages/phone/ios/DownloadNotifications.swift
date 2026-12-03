@@ -129,9 +129,9 @@ public final class DownloadNotifications: NSObject {
   public func cancelFromActivity(_ downloadID: String) {
     guard let id = UUID(uuidString: downloadID) else { return }
     let isPrivate = running[id]?.attributes.isPrivate ?? true
+    PhonePages.shared.downloadSink?(["name": "downloads.cancelled", "id": downloadID])
     cancel(id)
     if !isPrivate { PendingCounts.add(Self.cancels) }
-    PhonePages.shared.downloadSink?(["name": "downloads.cancelled", "id": downloadID])
   }
 
   func endPrivateSession() {
