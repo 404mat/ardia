@@ -691,6 +691,7 @@ internal class WebViewPage(
     }
 
     internal fun scriptletsBeforeMainFrameRequest(web: WebView, url: String) {
+        Log.i("ArdiaScriptletProof", "request url=$url t=${SystemClock.uptimeMillis()}")
         if (web !== webView || !engine.supportsDocumentStartScripts) return
         if (scriptlets.beforeRequest(url) { web === webView } == PageScriptlets.BeforeRequest.LATE) {
             Log.w(LOG_TAG, "main thread busy: this page started before its scriptlets caught up; later frames and navigations get the current state")
@@ -755,6 +756,7 @@ internal class WebViewPage(
         installNightShade(web, url)
         val changed = installFilterScripts(web, url)
         installScriptlets(web, url)
+        Log.i("ArdiaScriptletProof", "pageStarted url=$url registered=${scriptlets.isInstalled} t=${SystemClock.uptimeMillis()}")
         if (scriptlets.isInstalled && engine.filterFor(isPrivate)?.hasScriptlets(url) == true) engine.onScriptletPage?.invoke(isPrivate)
         if (!engine.supportsDocumentStartScripts) {
             nightShadeSource?.let { web.evaluateJavascript(it, null) }
