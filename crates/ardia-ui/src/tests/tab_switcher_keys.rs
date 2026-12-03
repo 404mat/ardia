@@ -477,9 +477,17 @@ fn a_browser_shortcut_on_control_return_doesnt_beat_the_open_switcher(cx: &mut T
 }
 
 #[gpui::test]
-fn a_click_before_the_panel_shows_cancels_the_switch(cx: &mut TestAppContext) {
+fn a_click_on_the_page_before_the_panel_is_drawn_cancels_the_switch(cx: &mut TestAppContext) {
     let browser = browser_with_tabs(cx);
     let before = browser.active();
+    browser.host.set_native_views(
+        before.clone(),
+        Some(ardia_engine::NativeViewHandle(
+            std::ptr::NonNull::<u8>::dangling().as_ptr().cast(),
+        )),
+        None,
+    );
+    browser.redraw(cx);
     browser.keys(cx, "ctrl-tab");
     browser.redraw(cx);
     assert!(
@@ -487,6 +495,9 @@ fn a_click_before_the_panel_shows_cancels_the_switch(cx: &mut TestAppContext) {
         "the panel waits before it shows"
     );
     let page = browser.bounds(cx, "page").expect("the page");
+    std::thread::sleep(
+        crate::sidebar::tab_switcher::SHOW_AFTER + std::time::Duration::from_millis(20),
+    );
     let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
     visual.simulate_click(page.center(), gpui::Modifiers::none());
     visual.run_until_parked();
@@ -497,6 +508,6 @@ fn a_click_before_the_panel_shows_cancels_the_switch(cx: &mut TestAppContext) {
     assert_eq!(
         browser.active(),
         before,
-        "a click before the panel shows cancels, so releasing ⌃ doesn't switch"
+        "a click on the page before the panel is drawn cancels, so releasing ⌃ doesn't switch"
     );
 }

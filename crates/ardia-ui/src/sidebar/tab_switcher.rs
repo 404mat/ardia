@@ -592,14 +592,6 @@ pub fn is_open(window: &str) -> bool {
     SWITCHERS.with(|s| s.borrow().contains_key(window))
 }
 
-pub fn panel_showing(window: &str) -> bool {
-    SWITCHERS.with(|s| {
-        s.borrow()
-            .get(window)
-            .is_some_and(|open| open.visible(Instant::now()))
-    })
-}
-
 pub enum Step {
     Activate(TabId),
     Opened,
@@ -830,6 +822,7 @@ struct Watcher {
     window: String,
     emit: Emit,
     animate: bool,
+    cancels_on_press: bool,
 }
 
 impl Element for Watcher {
@@ -895,6 +888,16 @@ impl Element for Watcher {
                 close_key_up(&key);
             }
         });
+        if self.cancels_on_press {
+            let key = self.window.clone();
+            window.on_mouse_event(move |_: &gpui::MouseDownEvent, phase, window, _| {
+                if phase == gpui::DispatchPhase::Capture && is_open(&key) {
+                    cancel(&key);
+                    ardia_telemetry::counts::count("tab_switcher_dismissed_by_click");
+                    window.refresh();
+                }
+            });
+        }
     }
 }
 
@@ -1187,6 +1190,7 @@ pub fn overlay(c: &Chrome) -> Option<AnyElement> {
         window: key.clone(),
         emit: c.emit.clone(),
         animate: !visible && open.view != TabSwitcherView::None,
+        cancels_on_press: !visible,
     };
     if !visible {
         return Some(div().child(watcher).into_any_element());
