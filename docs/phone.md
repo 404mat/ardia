@@ -2637,7 +2637,9 @@ every look (#4721, from the owner's approved mockup):
     "Open Ardia to see its progress", and coming back to Ardia takes a new one;
   - finished: the Live Activity ends and a quiet notification ("Download complete", the file name and size) takes its
     place; a tap opens that file in Ardia's Quick Look preview, at its place in Downloads, and opens nothing when the
-    file was deleted or replaced by a newer one of the same name (its creation date is checked);
+    file was deleted or replaced by a newer one of the same name (its creation date is checked). The tap goes through
+    the same queue as Ardia's other links (`downloadFile` → `previewFile`), so one that launches Ardia waits until the
+    app is ready and closes the search panel it opens with, instead of covering it half-built;
   - failed: "Couldn’t download <file>" with the Downloads list's reason (checked word for word by
     `downloadText.test.ts`) and Retry where the list offers it. Retry opens Ardia and runs the list's own retry
     (`downloads.retryRequested`); when that can't run (its tab is closed), it opens Downloads instead. The retry is

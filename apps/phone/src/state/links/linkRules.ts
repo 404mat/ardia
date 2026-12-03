@@ -6,6 +6,7 @@ export type IncomingLink = (
   | { kind: "tab"; id: string }
   | { kind: "macTabs" }
   | { kind: "inbox" }
+  | { kind: "downloadFile"; uri: string }
 ) & { replayed?: boolean };
 
 export const replayed = (link: IncomingLink): IncomingLink => ({ ...link, replayed: true });
@@ -25,6 +26,7 @@ export type LinkAction =
   | { kind: "spaces" }
   | { kind: "syncSettings" }
   | { kind: "inbox" }
+  | { kind: "previewFile"; uri: string }
   | { kind: "none" };
 
 const WEB = /^https?:\/\//i;
@@ -63,6 +65,8 @@ export function linkAction(link: IncomingLink, state: LinkState): LinkAction {
       return state.syncEnabled ? { kind: "spaces" } : { kind: "syncSettings" };
     case "inbox":
       return { kind: "inbox" };
+    case "downloadFile":
+      return { kind: "previewFile", uri: link.uri };
   }
 }
 

@@ -16,8 +16,6 @@ public final class DownloadNotifications: NSObject {
   static let cancels = "download_notification_cancels"
   private static let askedKey = "ardia.downloadNotifications.asked"
   private static let minimumGap: TimeInterval = 1
-  private static let openTries = 12
-  private static let openPause: Duration = .milliseconds(250)
 
   private struct Running {
     let attributes: DownloadActivityAttributes
@@ -35,7 +33,6 @@ public final class DownloadNotifications: NSObject {
   private var privateSession = 0
   private var background: UIBackgroundTaskIdentifier = .invalid
   private var activeObserver: NSObjectProtocol?
-  private var opening: Task<Void, Never>?
 
   public func adopt() {
     let center = UNUserNotificationCenter.current()
@@ -184,17 +181,8 @@ public final class DownloadNotifications: NSObject {
     }
     guard action == UNNotificationDefaultActionIdentifier, let uri = uri ?? privateFiles[downloadID]?.absoluteString, let file = DownloadedFiles.file(uri) else { return }
     if let created, let now = (try? file.resourceValues(forKeys: [.creationDateKey]))?.creationDate, abs(now.timeIntervalSince1970 - created) > 1 { return }
-    opening?.cancel()
-    opening = Task {
-      for _ in 0..<Self.openTries {
-        if UIApplication.shared.applicationState == .active, PhonePages.hasKeyWindow, DownloadedFiles.preview(uri) {
-          if !isPrivate { PendingCounts.add(Self.opened) }
-          return
-        }
-        try? await Task.sleep(for: Self.openPause)
-        if Task.isCancelled { return }
-      }
-    }
+    if !isPrivate { PendingCounts.add(Self.opened) }
+    PhoneSystemLinks.shared.openDownload(uri)
   }
 
   private func holdBackground() {

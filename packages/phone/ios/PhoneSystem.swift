@@ -65,6 +65,10 @@ public final class PhoneSystemLinks {
     deliver(Self.payload(link, source: source))
   }
 
+  func openDownload(_ uri: String) {
+    deliver(["kind": "downloadFile", "uri": uri, "source": "notification"])
+  }
+
   public func openTab(_ id: String, source: String) {
     deliver(["kind": "tab", "id": id.lowercased(), "source": source])
   }

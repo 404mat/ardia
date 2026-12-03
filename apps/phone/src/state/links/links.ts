@@ -1,4 +1,5 @@
 import { AppState, Platform } from "react-native";
+import { downloads } from "../../platform/downloads";
 import { addLinkListener, initialLink, type SystemLink } from "../../platform/links";
 import { forgetTabFromAnotherApp, openPage, openPageFromAnotherApp, openSpaces, openTab, reopenArchived, searchFor, showDeck, useBrowse } from "../browse/store";
 import { readPreferences, writePreference } from "../store/browserDatabase";
@@ -94,6 +95,9 @@ async function run(link: IncomingLink, expired: () => boolean = () => false) {
       void showDeck();
       return;
     }
+    case "previewFile":
+      await settled(() => downloads.preview(action.uri), false);
+      return;
     case "none":
       return;
   }
