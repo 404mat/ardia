@@ -2492,12 +2492,11 @@ fn clear_history(profile: &str, since_ms: Option<f64>, done: Box<dyn FnOnce(bool
         answer.give(false);
         return;
     }
-    let late = answer.clone();
     let _ = std::thread::Builder::new()
         .name("ardia-webkit-history-clear".into())
         .spawn(move || {
             std::thread::sleep(HISTORY_CLEAR_ANSWER_DEADLINE);
-            late.give(false);
+            answer.give(false);
         });
 }
 
