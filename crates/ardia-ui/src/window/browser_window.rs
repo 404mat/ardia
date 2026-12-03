@@ -1067,7 +1067,7 @@ impl BrowserWindowView {
                 continue;
             }
             let wait = Duration::from_millis(expires.saturating_sub(now).max(0) as u64)
-                + crate::primitives::sheets::TOAST_FADE_OUT.0;
+                + Duration::from_millis(crate::popovers::toast_motion::LEAVE_MS as u64);
             let id = toast.id;
             let window = self.window_id.clone();
             let task = cx.spawn(async move |this, cx| {

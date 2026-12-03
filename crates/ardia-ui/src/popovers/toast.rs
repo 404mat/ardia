@@ -13,11 +13,12 @@ use gpui::{
 };
 
 use crate::msg::Msg;
+use crate::popovers::toast_motion::{self, IconMotion, Pose};
 use crate::primitives::a11y::Accessible;
 use crate::primitives::icons::{Icon, symbol_icon};
 use crate::primitives::sheets::{
-    TOAST_FADE_IN, TOAST_FADE_OUT, TOAST_ICON, TOAST_ICON_BOX, chip_button, chip_button_focusable,
-    toast_capsule, toast_card_lines as sheet_toast, toast_glyph,
+    TOAST_ICON, TOAST_ICON_BOX, chip_button, chip_button_focusable, toast_capsule,
+    toast_card_lines as sheet_toast, toast_glyph,
 };
 use crate::primitives::tokens::{Curve, duration, toast_layout};
 use crate::sidebar::motion_clock;
@@ -35,14 +36,6 @@ pub const NEW_TAB_MS: i64 = 3_500;
 pub const COPIED_ICON: &str = "checkmark.circle.fill";
 pub const PRESSED_OPACITY: f32 = 0.7;
 pub const STACK_SLIDE: Duration = duration::BASE;
-pub const ICON_ARRIVAL: Duration = Duration::from_millis(400);
-pub const ICON_GROW: Duration = duration::SLOW;
-pub const ICON_START_SCALE: f32 = 0.6;
-pub const BURST_DOTS: usize = 6;
-pub const BURST_DOT: f32 = 2.0;
-pub const BURST_DELAY: Duration = Duration::from_millis(60);
-pub const BURST_FROM: f32 = 7.0;
-pub const BURST_TO: f32 = 13.0;
 pub const CAPSULE_MAX_CHARS: usize = 44;
 pub const CAPSULE_CHAR_WIDTH: f32 = 8.45;
 pub const TOAST_PRESS_GROUP: &str = crate::primitives::sheets::TOAST_PRESS_GROUP;
@@ -218,8 +211,14 @@ pub fn copied(message: impl Into<String>, now: i64) -> Toast {
     shown
 }
 
-pub fn celebrates(toast: &Toast) -> bool {
-    toast.icon.as_deref() == Some(COPIED_ICON) || opened_tab(toast).is_some()
+pub fn icon_motion(toast: &Toast) -> Option<IconMotion> {
+    if opened_tab(toast).is_some() {
+        Some(IconMotion::NewTab)
+    } else if toast.icon.as_deref() == Some(COPIED_ICON) {
+        Some(IconMotion::Copied)
+    } else {
+        None
+    }
 }
 
 pub fn next_toast_id() -> u64 {
@@ -387,20 +386,35 @@ pub fn title_lines(toast: &Toast) -> Option<usize> {
     }
 }
 
-pub fn toast_opacity_now(toast: &Toast, hold: &ToastHold, now: i64, entered: bool) -> f32 {
-    let fade_in = TOAST_FADE_IN.0.as_secs_f32() * 1000.0;
-    let fade_out = fade_out_ms();
-    let since = (now - toast.created_at).max(0) as f32;
-    let entering = if entered {
-        1.0
+pub fn toast_pose_now(
+    toast: &Toast,
+    hold: &ToastHold,
+    now: i64,
+    entered: bool,
+    still: bool,
+) -> Pose {
+    let age = (now - toast.created_at).max(0) as f32;
+    let arriving = if entered || still {
+        Pose::REST
     } else {
-        TOAST_FADE_IN.1.ease(since / fade_in)
+        toast_motion::arrive(age)
     };
     let leaving = match hold.deadline(toast) {
-        Some(deadline) => 1.0 - TOAST_FADE_OUT.1.ease((now - deadline) as f32 / fade_out),
-        None => 1.0,
+        Some(deadline) if now >= deadline && still => Pose {
+            opacity: 0.0,
+            dy: 0.0,
+        },
+        Some(deadline) if now >= deadline => toast_motion::leave((now - deadline) as f32),
+        _ => Pose::REST,
     };
-    entering.min(leaving).clamp(0.0, 1.0)
+    Pose {
+        opacity: arriving.opacity.min(leaving.opacity).clamp(0.0, 1.0),
+        dy: arriving.dy + leaving.dy,
+    }
+}
+
+pub fn toast_opacity_now(toast: &Toast, hold: &ToastHold, now: i64, entered: bool) -> f32 {
+    toast_pose_now(toast, hold, now, entered, false).opacity
 }
 
 pub fn fade_entered(
@@ -418,21 +432,13 @@ pub fn fade_window(toast: &Toast, hold: &ToastHold) -> (i64, Duration) {
     let start = hold.restarted(toast.id).unwrap_or(toast.created_at);
     let end = match hold.deadline(toast) {
         Some(deadline) => deadline + fade_out_ms() as i64,
-        None => toast.created_at + (TOAST_FADE_IN.0.as_secs_f32() * 1000.0) as i64,
+        None => toast.created_at + toast_motion::ARRIVE_MS as i64,
     };
     (end, Duration::from_millis((end - start).max(1) as u64))
 }
 
 pub fn fade_out_ms() -> f32 {
-    TOAST_FADE_OUT.0.as_secs_f32() * 1000.0
-}
-
-pub fn toast_opacity(elapsed_ms: f32, total_ms: f32) -> f32 {
-    let fade_in = TOAST_FADE_IN.0.as_secs_f32() * 1000.0;
-    let fade_out = TOAST_FADE_OUT.0.as_secs_f32() * 1000.0;
-    let entering = TOAST_FADE_IN.1.ease(elapsed_ms / fade_in);
-    let leaving = 1.0 - TOAST_FADE_OUT.1.ease((elapsed_ms - total_ms) / fade_out);
-    entering.min(leaving).clamp(0.0, 1.0)
+    toast_motion::LEAVE_MS as f32
 }
 
 fn chips(c: &Chrome, toast: &Toast, focusable: bool) -> Vec<AnyElement> {
@@ -503,46 +509,6 @@ fn chips(c: &Chrome, toast: &Toast, focusable: bool) -> Vec<AnyElement> {
         .collect()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct IconPose {
-    pub scale: f32,
-    pub opacity: f32,
-    pub burst_radius: f32,
-    pub burst_opacity: f32,
-}
-
-pub fn icon_pose(elapsed: Duration) -> IconPose {
-    let ms = elapsed.as_secs_f32() * 1000.0;
-    let grow = Curve::Enter.ease(ms / (ICON_GROW.as_secs_f32() * 1000.0));
-    let delay = BURST_DELAY.as_secs_f32() * 1000.0;
-    let span = ICON_ARRIVAL.as_secs_f32() * 1000.0 - delay;
-    let burst = ((ms - delay) / span).clamp(0.0, 1.0);
-    IconPose {
-        scale: ICON_START_SCALE + (1.0 - ICON_START_SCALE) * grow,
-        opacity: grow,
-        burst_radius: BURST_FROM + (BURST_TO - BURST_FROM) * Curve::Enter.ease(burst),
-        burst_opacity: if burst <= 0.0 || burst >= 1.0 {
-            0.0
-        } else {
-            (1.0 - Curve::Exit.ease(burst)) * (burst * 6.0).min(1.0)
-        },
-    }
-}
-
-fn burst_dot(index: usize, pose: IconPose, color: Hsla) -> AnyElement {
-    let turn =
-        std::f32::consts::TAU * index as f32 / BURST_DOTS as f32 - std::f32::consts::FRAC_PI_2;
-    let centre = TOAST_ICON_BOX / 2.0;
-    div()
-        .absolute()
-        .left(px(centre + pose.burst_radius * turn.cos() - BURST_DOT / 2.0))
-        .top(px(centre + pose.burst_radius * turn.sin() - BURST_DOT / 2.0))
-        .size(px(BURST_DOT))
-        .rounded(px(BURST_DOT / 2.0))
-        .bg(color.opacity(pose.burst_opacity))
-        .into_any_element()
-}
-
 pub fn icon_age(toast: &Toast, now: i64) -> Duration {
     Duration::from_millis((now - toast.created_at).max(0) as u64)
 }
@@ -569,26 +535,53 @@ pub fn fits_capsule(toast: &Toast, room: Option<f32>) -> bool {
 fn toast_glyph_of(c: &Chrome, toast: &Toast, still: bool) -> Option<AnyElement> {
     let (symbol, fallback) = toast_icon(toast)?;
     let color = c.p.icon;
-    let glyph = symbol_icon(symbol, fallback, TOAST_ICON, color);
     let created_at = toast.created_at;
-    if still || !celebrates(toast) || icon_age(toast, ardia_state::store::now_ms()) >= ICON_ARRIVAL
-    {
-        return Some(toast_glyph(glyph).into_any_element());
-    }
+    let age = move |now: i64| (now - created_at).max(0) as f32;
+    let motion = icon_motion(toast)
+        .filter(|motion| !still && motion.running(age(ardia_state::store::now_ms())));
+    let Some(motion) = motion else {
+        return Some(
+            toast_glyph(symbol_icon(symbol, fallback, TOAST_ICON, color)).into_any_element(),
+        );
+    };
+    let cutout = Hsla {
+        a: 1.0,
+        ..c.p.toast_fill
+    };
     Some(
-        toast_glyph(div().child(glyph))
+        toast_glyph(div())
             .relative()
             .with_animation(
                 SharedString::from(format!("toast-icon:{}", toast.id)),
-                Animation::new(ICON_ARRIVAL),
+                Animation::new(Duration::from_millis(motion.settled_ms() as u64)),
                 move |this, _| {
-                    let age = ardia_state::store::now_ms() - created_at;
-                    let pose = icon_pose(Duration::from_millis(age.max(0) as u64));
-                    let this = this.opacity(pose.opacity).scale(pose.scale);
-                    if pose.burst_opacity <= 0.0 {
-                        return this;
-                    }
-                    this.children((0..BURST_DOTS).map(|index| burst_dot(index, pose, color)))
+                    let shown = motion.static_opacity(age(ardia_state::store::now_ms()));
+                    this.child(div().opacity(shown).child(symbol_icon(
+                        symbol.clone(),
+                        fallback,
+                        TOAST_ICON,
+                        color,
+                    )))
+                    .child(
+                        canvas(
+                            |_, _, _| {},
+                            move |bounds, _, window, _| {
+                                let drawn =
+                                    toast_motion::Canvas::new(bounds, TOAST_ICON, TOAST_ICON_BOX);
+                                let age = age(ardia_state::store::now_ms());
+                                match motion {
+                                    IconMotion::Copied => toast_motion::paint_copied(
+                                        window, &drawn, age, color, cutout,
+                                    ),
+                                    IconMotion::NewTab => {
+                                        toast_motion::paint_new_tab(window, &drawn, age, color)
+                                    }
+                                }
+                            },
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
                 },
             )
             .into_any_element(),
@@ -667,7 +660,8 @@ fn toast_card(c: &Chrome, toast: &Toast, room: f32, focusable: bool, still: bool
             move |card, delta| {
                 let now = ardia_state::store::now_ms();
                 let entered = fade_entered(&shown, &hold, now, end, delta >= 1.0, still);
-                card.opacity(toast_opacity_now(&shown, &hold, now, entered))
+                let pose = toast_pose_now(&shown, &hold, now, entered, still);
+                card.opacity(pose.opacity).top(px(pose.dy))
             },
         )
         .into_any_element()
@@ -816,16 +810,6 @@ pub fn toasts(c: &Chrome, page: Rect, stack: &ToastStack) -> Option<AnyElement> 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn toasts_fade_in_fast_and_out_slow() {
-        assert_eq!(toast_opacity(0.0, 2_600.0), 0.0);
-        assert!(toast_opacity(75.0, 2_600.0) > 0.5);
-        assert_eq!(toast_opacity(1_000.0, 2_600.0), 1.0);
-        assert_eq!(toast_opacity(2_600.0, 2_600.0), 1.0);
-        assert!(toast_opacity(2_725.0, 2_600.0) < 1.0);
-        assert_eq!(toast_opacity(2_850.0, 2_600.0), 0.0);
-    }
 
     fn timed(id: u64, created_at: i64, expires_at: i64, action: Option<&str>) -> Toast {
         Toast {
@@ -984,60 +968,60 @@ mod tests {
     }
 
     #[test]
-    fn a_success_icon_grows_in_and_its_burst_is_gone_by_the_end() {
-        let first = icon_pose(Duration::ZERO);
-        assert_eq!(first.scale, ICON_START_SCALE);
-        assert_eq!(first.opacity, 0.0);
-        assert_eq!(first.burst_opacity, 0.0);
-        let mid = icon_pose(Duration::from_millis(200));
-        assert!(mid.burst_opacity > 0.0);
-        assert!(mid.burst_radius > BURST_FROM && mid.burst_radius < BURST_TO);
-        assert!(mid.scale > ICON_START_SCALE && mid.scale <= 1.0);
-        let grown = icon_pose(ICON_GROW);
-        assert_eq!(grown.scale, 1.0);
-        let last = icon_pose(ICON_ARRIVAL);
-        assert_eq!(
-            (last.scale, last.opacity, last.burst_opacity),
-            (1.0, 1.0, 0.0)
-        );
-        let mut previous = 0.0;
-        for ms in (0..=400).step_by(10) {
-            let pose = icon_pose(Duration::from_millis(ms));
-            assert!(pose.scale <= 1.0, "no overshoot at {ms} ms");
-            assert!(pose.scale >= previous, "never shrinks back at {ms} ms");
-            previous = pose.scale;
-        }
-    }
-
-    #[test]
     fn copied_and_new_tab_toasts_celebrate_and_the_new_tab_toast_is_pressed_whole() {
         let tab = TabId::new("tab-9");
         let opened = new_tab_toast(&tab, 1_000);
         assert_eq!(opened.message, NEW_TAB_TITLE);
         assert_eq!(opened_tab(&opened), Some("tab-9"));
         assert_eq!(opened.expires_at, Some(1_000 + NEW_TAB_MS));
-        assert!(celebrates(&opened) && holds_on_hover(&opened) && !has_two_buttons(&opened));
+        assert_eq!(icon_motion(&opened), Some(IconMotion::NewTab));
+        assert!(holds_on_hover(&opened) && !has_two_buttons(&opened));
         let copy = copied("Copied Current URL", 1_000);
-        assert!(celebrates(&copy) && !holds_on_hover(&copy));
+        assert_eq!(icon_motion(&copy), Some(IconMotion::Copied));
+        assert!(!holds_on_hover(&copy));
         assert_eq!(
             toast_icon(&copy).map(|(symbol, fallback)| (symbol.to_string(), fallback)),
             Some((COPIED_ICON.to_owned(), Icon::CheckCircleFill))
         );
-        assert!(!celebrates(&toast("Saved", ToastKind::Info, None, 0)));
+        assert_eq!(icon_motion(&toast("Saved", ToastKind::Info, None, 0)), None);
     }
 
     #[test]
-    fn the_icon_arrival_follows_the_toast_s_age_so_a_redraw_never_replays_it() {
-        let copy = copied("Copied Current URL", 1_000);
-        assert_eq!(icon_age(&copy, 900), Duration::ZERO);
-        assert_eq!(icon_age(&copy, 1_200), Duration::from_millis(200));
-        let settled = icon_pose(icon_age(&copy, 1_000 + 500));
+    fn a_toast_drops_in_rises_out_and_shows_still_with_reduce_motion() {
+        let toast = timed(9, 1_000, 3_600, None);
+        let hold = ToastHold::default();
+        let arriving = toast_pose_now(&toast, &hold, 1_000, false, false);
+        assert_eq!(arriving.opacity, 0.0);
+        assert_eq!(arriving.dy, -toast_motion::ARRIVE_DROP);
         assert_eq!(
-            (settled.scale, settled.opacity, settled.burst_opacity),
-            (1.0, 1.0, 0.0),
-            "a hover that rebuilds the toast later draws the settled icon"
+            toast_pose_now(&toast, &hold, 1_500, false, false),
+            Pose::REST
         );
-        assert!(icon_age(&copy, 1_000 + 500) >= ICON_ARRIVAL);
+        let leaving = toast_pose_now(&toast, &hold, 3_650, false, false);
+        assert!(
+            leaving.dy < 0.0 && leaving.opacity < 1.0,
+            "it rises as it fades"
+        );
+        assert_eq!(
+            toast_pose_now(&toast, &hold, 3_600 + toast_motion::LEAVE_MS, false, false).opacity,
+            0.0
+        );
+        assert_eq!(
+            toast_pose_now(&toast, &hold, 1_000, false, true),
+            Pose::REST
+        );
+        assert_eq!(
+            toast_pose_now(&toast, &hold, 3_650, false, true),
+            Pose {
+                opacity: 0.0,
+                dy: 0.0
+            },
+            "with Reduce Motion it goes at once, without moving"
+        );
+        let copy = copied("Copied Current URL", 1_000);
+        assert_eq!(icon_motion(&copy), Some(IconMotion::Copied));
+        assert!(IconMotion::Copied.running(400.0));
+        assert!(!IconMotion::Copied.running(toast_motion::COPIED_SETTLED));
     }
 
     #[test]
