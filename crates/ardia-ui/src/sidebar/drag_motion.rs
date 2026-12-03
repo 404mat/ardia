@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use ardia_state::model::TabPin;
 use ardia_state::{GroupId, TabId};
 use ardia_theme::layout::sidebar;
 use gpui::{
@@ -476,6 +477,7 @@ pub struct Landing {
     pub dropped_pass: u64,
     pub followed: bool,
     pub guessed: bool,
+    pub placed: bool,
 }
 
 impl Landing {
@@ -492,7 +494,7 @@ impl Landing {
         }) else {
             return;
         };
-        self.guessed = false;
+        self.placed = true;
         let p = landing_progress(self, now);
         let off = (placed.x - self.to.x)
             .abs()
@@ -516,6 +518,8 @@ pub struct Settle {
     pub source: TabId,
     pub room: Room,
     pub order: Rc<Vec<TabId>>,
+    pub pins: Rc<HashMap<TabId, Option<TabPin>>>,
+    pub groups: Rc<HashMap<TabId, GroupId>>,
     pub since: Instant,
     pub released: bool,
     pub until_landed: bool,
@@ -535,10 +539,17 @@ pub fn clear_settle(window: &str) {
     SETTLES.with(|s| s.borrow_mut().remove(window));
 }
 
-pub fn note_order(window: &str, order: &[TabId]) {
+pub fn note_order(
+    window: &str,
+    order: &[TabId],
+    pins: &HashMap<TabId, Option<TabPin>>,
+    groups: &HashMap<TabId, GroupId>,
+) {
     SETTLES.with(|s| {
         if let Some(settle) = s.borrow_mut().get_mut(window)
-            && settle.order.as_slice() != order
+            && (settle.order.as_slice() != order
+                || *settle.pins != *pins
+                || *settle.groups != *groups)
         {
             settle.released = true;
         }
@@ -770,9 +781,16 @@ fn open_room(window: &str, key: &RoomKey) -> Option<(f32, bool)> {
 
 pub fn landing_ghost(window: &str) -> Option<AnyElement> {
     let (landing, p) = with_settle(window, |settle, now| {
+        let released = settle.released;
         let landing = settle.landing.as_mut()?;
-        landing.follow_row(window, now);
-        if landing.guessed && crate::sidebar::list_motion::pass(window) > landing.dropped_pass + 2 {
+        if released {
+            landing.follow_row(window, now);
+        }
+        if landing.row.is_some()
+            && !landing.placed
+            && (landing.guessed || released)
+            && crate::sidebar::list_motion::pass(window) >= landing.dropped_pass + 2
+        {
             settle.landing = None;
             return None;
         }
@@ -1150,6 +1168,8 @@ mod tests {
                 source: TabId::from("t"),
                 room: Room::default(),
                 order: Rc::new(vec![TabId::from("t")]),
+                pins: Rc::default(),
+                groups: Rc::default(),
                 since: Instant::now(),
                 released: false,
                 until_landed,
@@ -1165,7 +1185,7 @@ mod tests {
         assert!(row_room("refused", &TabId::from("t")).is_none());
         waiting_settle("pinning", false);
         assert!(row_room("pinning", &TabId::from("t")).is_some_and(|r| r.hidden));
-        note_order("pinning", &[]);
+        note_order("pinning", &[], &HashMap::new(), &HashMap::new());
         assert!(row_room("pinning", &TabId::from("t")).is_none());
     }
 

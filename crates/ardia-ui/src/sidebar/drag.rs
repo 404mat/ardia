@@ -2005,7 +2005,7 @@ impl DropContext {
                         &tables.3,
                     );
                 }
-                drag_motion::note_order(&key.4, &tables.3);
+                drag_motion::note_order(&key.4, &tables.3, &tables.0, &tables.1);
                 DROP_TABLES.with(|cell| *cell.borrow_mut() = Some((key, tables.clone())));
                 tables
             }
@@ -2932,15 +2932,18 @@ pub fn settle_after(window: &str, tab: &TabId, state: &DragState, cancel: bool) 
                 from,
                 to: to.unwrap_or(from),
                 since: now,
-                row: state
-                    .group
-                    .as_ref()
-                    .map(drag_motion::group_row_key)
-                    .or_else(|| state.source.as_ref().map(|f| f.tab.clone()))
-                    .or_else(|| Some(tab.clone())),
+                row: rows.then(|| {
+                    state
+                        .group
+                        .as_ref()
+                        .map(drag_motion::group_row_key)
+                        .or_else(|| state.source.as_ref().map(|f| f.tab.clone()))
+                        .unwrap_or_else(|| tab.clone())
+                }),
                 dropped_pass: crate::sidebar::list_motion::pass(window),
                 followed: false,
                 guessed: to.is_none(),
+                placed: false,
             })
         }
         _ => None,
@@ -2951,8 +2954,18 @@ pub fn settle_after(window: &str, tab: &TabId, state: &DragState, cancel: bool) 
             source: tab.clone(),
             room,
             order: state.order.clone(),
+            pins: state
+                .lanes
+                .as_ref()
+                .map(|lanes| lanes.0.clone())
+                .unwrap_or_default(),
+            groups: state
+                .lanes
+                .as_ref()
+                .map(|lanes| lanes.1.clone())
+                .unwrap_or_default(),
             since: now,
-            released: state.kind == Some(DragKind::Tile) || rows,
+            released: state.kind == Some(DragKind::Tile),
             until_landed: cancel || landing.is_some(),
             landing,
             group: state.group.clone(),
