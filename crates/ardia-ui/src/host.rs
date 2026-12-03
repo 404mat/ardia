@@ -846,19 +846,6 @@ pub trait UiHost: Send + Sync + 'static {
         true
     }
 
-    fn tracks_key_families(&self) -> bool {
-        false
-    }
-
-    fn watch_key_family(&self, window_id: &WindowId, window: &gpui::Window) {
-        let _ = (window_id, window);
-    }
-
-    fn take_left_key(&self, window_id: &WindowId) -> bool {
-        let _ = window_id;
-        false
-    }
-
     fn watch_sidebar_edge(
         &self,
         window: &gpui::Window,

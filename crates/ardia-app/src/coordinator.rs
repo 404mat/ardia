@@ -4834,18 +4834,6 @@ impl UiHost for AppCoordinator {
         }
     }
 
-    fn tracks_key_families(&self) -> bool {
-        crate::key_window::TRACKS_FAMILIES
-    }
-
-    fn watch_key_family(&self, window_id: &WindowId, window: &gpui::Window) {
-        crate::key_window::watch(window_id, window);
-    }
-
-    fn take_left_key(&self, window_id: &WindowId) -> bool {
-        crate::key_window::take_left(window_id)
-    }
-
     fn play_intro_music(&self, muted: bool) {
         crate::intro_music::play(muted, self.config.background);
     }
@@ -5398,7 +5386,6 @@ impl UiHost for AppCoordinator {
     }
 
     fn unregister_gpui_window(&self, window_id: WindowId) {
-        crate::key_window::forget(&window_id);
         let removed = self.bridge.lock().gpui.remove(&window_id).is_some();
         if !removed || self.config.hosts_native_windows || self.is_shutting_down() {
             return;

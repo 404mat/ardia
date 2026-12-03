@@ -14,27 +14,15 @@ pub fn closes_on_leaving_key(popover: &Popover) -> bool {
 
 impl BrowserWindowView {
     pub(crate) fn window_left_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.host.tracks_key_families() || window.is_window_active() {
+        if self.removed || window.is_window_active() {
             return;
         }
-        self.close_popovers_on_leaving_key(window, cx);
-    }
-
-    pub(crate) fn family_left_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.host.take_left_key(&self.window_id) {
-            self.close_popovers_on_leaving_key(window, cx);
-        }
-    }
-
-    pub(crate) fn close_popovers_on_leaving_key(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.removed {
-            return;
-        }
-        let popover = self.close_popover_left_open();
+        let shown = self
+            .state
+            .window(self.window_id.as_str())
+            .and_then(|w| w.chrome.popover.clone())
+            .filter(closes_on_leaving_key);
+        let popover = shown.is_some_and(|shown| self.close_popover_still_shown(&shown));
         let menus = self.close_menus_left_open(cx);
         if !popover && !menus {
             return;
@@ -46,7 +34,7 @@ impl BrowserWindowView {
         cx.notify();
     }
 
-    fn close_popover_left_open(&self) -> bool {
+    fn close_popover_still_shown(&self, shown: &Popover) -> bool {
         let id = self.window_id.clone();
         let action = Action::SetPopover {
             window: id.clone(),
@@ -56,7 +44,7 @@ impl BrowserWindowView {
             state
                 .window(id.as_str())
                 .and_then(|w| w.chrome.popover.as_ref())
-                .is_some_and(closes_on_leaving_key)
+                == Some(shown)
         });
         matches!(outcome, Ok(Some(outcome)) if !outcome.changes.is_empty())
     }

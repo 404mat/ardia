@@ -7,7 +7,6 @@ use gpui::{TestAppContext, VisualTestContext};
 use super::support::Browser;
 use super::usage_sharing::sharing_on;
 use crate::UiHost;
-use crate::host_data::HostTopics;
 use crate::msg::Msg;
 use crate::pages::bookmarks::edits;
 
@@ -40,16 +39,6 @@ fn come_back(browser: &Browser, cx: &mut TestAppContext) {
         .handle
         .update(cx, |_, window, _| window.activate_window())
         .expect("the window is open");
-    cx.run_until_parked();
-    browser.redraw(cx);
-}
-
-fn emit(browser: &Browser, cx: &mut TestAppContext, topics: HostTopics) {
-    browser
-        .host
-        .host_signal()
-        .expect("a host signal")
-        .emit(topics);
     cx.run_until_parked();
     browser.redraw(cx);
 }
@@ -102,13 +91,51 @@ fn leaving_with_nothing_open_counts_nothing(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_sheet_or_child_window_of_this_window_taking_key_keeps_the_popover(cx: &mut TestAppContext) {
+fn a_sheet_or_child_window_taking_key_closes_the_popover_as_a_transient_popover_does(
+    cx: &mut TestAppContext,
+) {
     let browser = Browser::open(cx);
-    browser.host.track_key_families();
     toggle(&browser, cx, Popover::Downloads);
     leave(&browser, cx);
-    emit(&browser, cx, HostTopics::KEY_WINDOW);
+    assert_eq!(popover(&browser), None);
+}
+
+#[gpui::test]
+fn minimizing_and_restoring_the_window_closes_downloads(cx: &mut TestAppContext) {
+    let sharing = sharing_on("popover-closes-on-minimize");
+    let browser = Browser::open(cx);
+    toggle(&browser, cx, Popover::Downloads);
+    let _ = sharing.taken();
+    leave(&browser, cx);
+    come_back(&browser, cx);
+    assert_eq!(
+        popover(&browser),
+        None,
+        "the panel is gone after the restore"
+    );
+    assert_eq!(sharing.take_one("popover_closes_on_deactivate"), 1);
+}
+
+#[gpui::test]
+fn a_panel_opened_after_the_window_lost_key_is_neither_closed_nor_counted(cx: &mut TestAppContext) {
+    let sharing = sharing_on("popover-closes-after-queued-leave");
+    let browser = Browser::open(cx);
+    leave(&browser, cx);
+    let _ = sharing.taken();
+    let window_id = browser.window.clone();
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            let _ = view.host.store().dispatch(Action::SetPopover {
+                window: window_id,
+                popover: Some(Popover::Downloads),
+            });
+            view.window_left_key(window, cx);
+        })
+        .expect("the window is open");
+    cx.run_until_parked();
     assert_eq!(popover(&browser), Some(Popover::Downloads));
+    assert_eq!(sharing.take_one("popover_closes_on_deactivate"), 0);
 }
 
 #[gpui::test]
@@ -206,55 +233,6 @@ fn switching_to_another_app_closes_a_pinned_folder_panel(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn key_handed_to_an_owned_sheet_keeps_downloads_and_leaving_the_app_from_the_sheet_closes_it(
-    cx: &mut TestAppContext,
-) {
-    let sharing = sharing_on("popover-closes-after-sheet");
-    let browser = Browser::open(cx);
-    browser.host.track_key_families();
-    toggle(&browser, cx, Popover::Downloads);
-    let _ = sharing.taken();
-    leave(&browser, cx);
-    emit(&browser, cx, HostTopics::KEY_WINDOW);
-    assert_eq!(
-        popover(&browser),
-        Some(Popover::Downloads),
-        "the window's own sheet took key"
-    );
-    assert_eq!(sharing.take_one("popover_closes_on_deactivate"), 0);
-    browser.host.record_left_key(&browser.window);
-    emit(&browser, cx, HostTopics::KEY_WINDOW);
-    assert_eq!(
-        popover(&browser),
-        None,
-        "Finder took key from the sheet, so the app was left"
-    );
-    assert_eq!(sharing.take_one("popover_closes_on_deactivate"), 1);
-}
-
-#[gpui::test]
-fn key_that_went_to_another_window_and_came_back_before_the_window_heard_still_closes_the_panel(
-    cx: &mut TestAppContext,
-) {
-    let sharing = sharing_on("popover-closes-coalesced");
-    let browser = Browser::open(cx);
-    browser.host.track_key_families();
-    toggle(&browser, cx, Popover::Downloads);
-    leave(&browser, cx);
-    let _ = sharing.taken();
-    browser.host.record_left_key(&browser.window);
-    emit(&browser, cx, HostTopics::KEY_WINDOW);
-    assert_eq!(popover(&browser), None);
-    assert_eq!(sharing.take_one("popover_closes_on_deactivate"), 1);
-    emit(&browser, cx, HostTopics::KEY_WINDOW);
-    assert_eq!(
-        sharing.take_one("popover_closes_on_deactivate"),
-        0,
-        "one leave closes once"
-    );
-}
-
-#[gpui::test]
 fn a_broad_host_refresh_with_no_key_change_closes_nothing(cx: &mut TestAppContext) {
     let sharing = sharing_on("popover-closes-broad-refresh");
     let browser = Browser::open(cx);
@@ -283,23 +261,6 @@ fn a_broad_host_refresh_with_no_key_change_closes_nothing(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn a_key_change_that_left_no_event_for_this_window_closes_nothing(cx: &mut TestAppContext) {
-    let browser = Browser::open(cx);
-    browser.host.track_key_families();
-    leave(&browser, cx);
-    browser.act(
-        cx,
-        Action::SetPopover {
-            window: browser.window.clone(),
-            popover: Some(Popover::Downloads),
-        },
-    );
-    browser.redraw(cx);
-    emit(&browser, cx, HostTopics::KEY_WINDOW);
-    assert_eq!(popover(&browser), Some(Popover::Downloads));
-}
-
-#[gpui::test]
 fn a_popover_committed_after_the_window_last_drew_is_neither_cleared_nor_counted(
     cx: &mut TestAppContext,
 ) {
@@ -319,7 +280,7 @@ fn a_popover_committed_after_the_window_last_drew_is_neither_cleared_nor_counted
                 window: window_id,
                 popover: Some(committed),
             });
-            view.close_popovers_on_leaving_key(window, cx);
+            view.window_left_key(window, cx);
         })
         .expect("the window is open");
     cx.run_until_parked();
@@ -342,7 +303,7 @@ fn nothing_is_counted_when_the_store_already_closed_the_popover(cx: &mut TestApp
                 window: window_id,
                 popover: None,
             });
-            view.close_popovers_on_leaving_key(window, cx);
+            view.window_left_key(window, cx);
         })
         .expect("the window is open");
     cx.run_until_parked();

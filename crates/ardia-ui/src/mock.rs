@@ -340,7 +340,6 @@ pub struct MockUiHost {
     display: Mutex<HashMap<TabId, crate::media::share::DisplayRequest>>,
     shares: Mutex<HashMap<TabId, (TabId, crate::media::share::TabShare)>>,
     unlock_refused: Mutex<bool>,
-    key_families: Mutex<Option<std::collections::HashSet<WindowId>>>,
 }
 
 pub fn fresh_state() -> BrowserState {
@@ -489,24 +488,11 @@ impl MockUiHost {
             display: Mutex::new(HashMap::new()),
             shares: Mutex::new(HashMap::new()),
             unlock_refused: Mutex::new(false),
-            key_families: Mutex::new(None),
         })
     }
 
     pub fn refuse_unlock(&self, refused: bool) {
         *self.unlock_refused.lock() = refused;
-    }
-
-    pub fn track_key_families(&self) {
-        self.key_families
-            .lock()
-            .get_or_insert_with(Default::default);
-    }
-
-    pub fn record_left_key(&self, window: &WindowId) {
-        if let Some(left) = self.key_families.lock().as_mut() {
-            left.insert(window.clone());
-        }
     }
 
     pub fn set_display_request(&self, tab: &TabId, request: crate::media::share::DisplayRequest) {
@@ -1917,17 +1903,6 @@ impl UiHost for MockUiHost {
     fn native_menus(&self) -> bool {
         let recorded = self.recorded.lock();
         recorded.menu_pick.is_some() || recorded.held_menus.is_some()
-    }
-
-    fn tracks_key_families(&self) -> bool {
-        self.key_families.lock().is_some()
-    }
-
-    fn take_left_key(&self, window_id: &WindowId) -> bool {
-        self.key_families
-            .lock()
-            .as_mut()
-            .is_some_and(|left| left.remove(window_id))
     }
 
     fn prompt_in_window(
