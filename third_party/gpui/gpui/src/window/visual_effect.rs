@@ -29,6 +29,9 @@ pub struct PaintVisualEffect {
     pub appearance: BackdropAppearance,
     /// Layers drawn over the material, or `None` for the material alone.
     pub layers: Option<Arc<VisualEffectLayers>>,
+    /// The corners of a triangle, in the unit space of the bounds, outside
+    /// which the material is hidden. Corner radii are ignored when it is set.
+    pub triangle: Option<[[f32; 2]; 3]>,
 }
 
 impl Default for PaintVisualEffect {
@@ -43,6 +46,7 @@ impl Default for PaintVisualEffect {
             emphasized: false,
             appearance: BackdropAppearance::System,
             layers: None,
+            triangle: None,
         }
     }
 }
@@ -102,6 +106,9 @@ impl Window {
             appearance: effect.appearance,
             layers: layers.clone(),
             alpha: opacity.min(1.),
+            triangle: effect
+                .triangle
+                .filter(|corners| corners.iter().flatten().all(|unit| unit.is_finite())),
         };
         self.next_frame.scene.insert_visual_effect(region);
     }

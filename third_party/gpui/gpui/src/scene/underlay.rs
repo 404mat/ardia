@@ -626,6 +626,7 @@ mod tests {
             style: LiquidGlassStyle::Regular,
             group_id: None,
             alpha,
+            triangle: None,
         }
     }
 

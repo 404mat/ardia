@@ -350,3 +350,96 @@ fn a_press_on_the_close_confirmation_dialog_keeps_the_downloads_panel_open(
     assert_eq!(popover(&browser), None);
     assert_eq!(sharing.take_one("downloads_panel_press_closes"), 1);
 }
+
+type Surface = (String, Option<[[f32; 2]; 3]>, [f32; 4]);
+
+fn downloads_surfaces(cx: &mut TestAppContext, glass: bool) -> Vec<Surface> {
+    use gpui::AppContext as _;
+    let browser = Browser::open(cx);
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.set_composites_visual_effects(true);
+    visual.set_composites_liquid_glass(glass);
+    crate::look::note_liquid_glass_available(glass);
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set("glassTintAmount", 0.5),
+            from_sync: false,
+        },
+    );
+    open_downloads_as_a_download_does(&browser, cx);
+    cx.update_window(browser.handle.into(), |_, window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let scale = window.scale_factor();
+        let scene = window.rendered_scene().flatten_groups();
+        let frame = |bounds: gpui::Bounds<gpui::ScaledPixels>| {
+            [
+                bounds.origin.x.0 / scale,
+                bounds.origin.y.0 / scale,
+                bounds.size.width.0 / scale,
+                bounds.size.height.0 / scale,
+            ]
+        };
+        let materials = scene.visual_effect_regions.iter().map(|region| {
+            (
+                format!(
+                    "material {:?} {:?} {:?}",
+                    region.material, region.state, region.blending
+                ),
+                region.triangle,
+                frame(region.bounds),
+            )
+        });
+        let glasses = scene.liquid_glass_regions.iter().map(|region| {
+            (
+                format!("glass {:?} {:?}", region.style, region.tint),
+                region.triangle,
+                frame(region.bounds),
+            )
+        });
+        materials.chain(glasses).collect()
+    })
+    .expect("open")
+}
+
+fn assert_the_arrow_matches_the_panel(surfaces: &[Surface], kind: &str) {
+    let arrow = surfaces
+        .iter()
+        .find(|(_, triangle, _)| triangle.is_some())
+        .unwrap_or_else(|| panic!("the arrow is a {kind} triangle, not a flat fill: {surfaces:?}"));
+    let [x, y, w, h] = arrow.2;
+    let body = surfaces
+        .iter()
+        .find(|(look, triangle, [left, _, width, _])| {
+            triangle.is_none() && look.starts_with(kind) && *left <= x && x + w <= left + width
+        })
+        .unwrap_or_else(|| panic!("the panel shows the {kind}: {surfaces:?}"));
+    assert_eq!(
+        arrow.0, body.0,
+        "the arrow and the panel show the same {kind} in every window state"
+    );
+    let [_, top, _, height] = body.2;
+    let above = y + h / 2.0 < top;
+    assert!(
+        above || y + h / 2.0 > top + height,
+        "the arrow sits outside the panel: {arrow:?} {body:?}"
+    );
+    assert_eq!(
+        arrow.1,
+        Some(crate::popovers::downloads::arrow_corners(above)),
+        "the arrow's tip points at the Downloads button"
+    );
+}
+
+#[gpui::test]
+fn the_downloads_arrow_shows_the_panel_material_inside_its_triangle(cx: &mut TestAppContext) {
+    let surfaces = downloads_surfaces(cx, false);
+    assert_the_arrow_matches_the_panel(&surfaces, "material");
+}
+
+#[gpui::test]
+fn the_downloads_arrow_shows_the_panel_glass_inside_its_triangle(cx: &mut TestAppContext) {
+    let surfaces = downloads_surfaces(cx, true);
+    assert_the_arrow_matches_the_panel(&surfaces, "glass");
+}

@@ -158,6 +158,9 @@ pub struct VisualEffectRegion {
     pub layers: Option<Arc<VisualEffectLayers>>,
     /// How opaque the region is, from 0 to 1, following element opacity.
     pub alpha: f32,
+    /// The corners of a triangle, in the unit space of the bounds, outside
+    /// which the material is hidden. Corner radii are ignored when it is set.
+    pub triangle: Option<[[f32; 2]; 3]>,
 }
 
 impl VisualEffectRegion {
@@ -238,7 +241,11 @@ impl Scene {
         let content_mask = ContentMask {
             bounds: region.content_mask,
         };
-        for bounds in rounded_cutouts(region.bounds, region.corner_radii) {
+        let cutouts = match region.triangle {
+            Some(corners) => triangle_cutouts(region.bounds, corners),
+            None => rounded_cutouts(region.bounds, region.corner_radii),
+        };
+        for bounds in cutouts {
             if bounds.intersects(&region.content_mask) {
                 self.native_views.push(PaintNativeView::cutout(
                     region.order,
@@ -320,6 +327,67 @@ fn rounded_cutouts(
     cutouts
 }
 
+/// Rectangles, one band of device pixel rows each, that together cover a
+/// triangle from inside, so that erasing them leaves what was painted beyond
+/// its edges.
+pub(super) fn triangle_cutouts(
+    bounds: Bounds<ScaledPixels>,
+    corners: [[f32; 2]; 3],
+) -> SmallVec<[Bounds<ScaledPixels>; 32]> {
+    let mut cutouts: SmallVec<[Bounds<ScaledPixels>; 32]> = SmallVec::new();
+    if bounds.is_empty() {
+        return cutouts;
+    }
+    let (left, top) = (bounds.left().0, bounds.top().0);
+    let (width, height) = (bounds.size.width.0, bounds.size.height.0);
+    let corners = corners.map(|[x, y]| [left + x * width, top + y * height]);
+    let span_at = |y: f32| {
+        (0..3)
+            .filter_map(|index| {
+                let [x0, y0] = corners[index];
+                let [x1, y1] = corners[(index + 1) % 3];
+                let crosses = y0 != y1 && y >= y0.min(y1) && y <= y0.max(y1);
+                crosses.then(|| x0 + (x1 - x0) * (y - y0) / (y1 - y0))
+            })
+            .fold(None, |span: Option<(f32, f32)>, x| {
+                Some(span.map_or((x, x), |(low, high)| (low.min(x), high.max(x))))
+            })
+    };
+    let (first, last) = corners
+        .iter()
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), [_, y]| {
+            (low.min(*y), high.max(*y))
+        });
+    let mut row = first.ceil();
+    while row + 1. <= last {
+        let (Some((top_low, top_high)), Some((bottom_low, bottom_high))) =
+            (span_at(row), span_at(row + 1.))
+        else {
+            row += 1.;
+            continue;
+        };
+        let (from, to) = (
+            top_low.max(bottom_low).ceil(),
+            top_high.min(bottom_high).floor(),
+        );
+        if to > from {
+            match cutouts.last_mut() {
+                Some(band)
+                    if band.bottom().0 == row && band.left().0 == from && band.right().0 == to =>
+                {
+                    band.size.height += ScaledPixels(1.);
+                }
+                _ => cutouts.push(Bounds::from_corners(
+                    point(ScaledPixels(from), ScaledPixels(row)),
+                    point(ScaledPixels(to), ScaledPixels(row + 1.)),
+                )),
+            }
+        }
+        row += 1.;
+    }
+    cutouts
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -346,6 +414,7 @@ mod tests {
             appearance: BackdropAppearance::System,
             layers: None,
             alpha: 1.,
+            triangle: None,
         }
     }
 
@@ -405,6 +474,7 @@ mod tests {
             style: crate::LiquidGlassStyle::Regular,
             group_id: None,
             alpha: 0.4,
+            triangle: None,
         });
         scene.finish();
         let opacities = |region: Bounds<ScaledPixels>| {
@@ -436,6 +506,7 @@ mod tests {
             style: crate::LiquidGlassStyle::Regular,
             group_id: None,
             alpha: 1.,
+            triangle: None,
         });
         scene.push_layer();
         scene.insert_visual_effect(region(3, 0.));
@@ -500,5 +571,42 @@ mod tests {
             [frame]
         );
         assert!(rounded_cutouts(bounds(0., 0., 0., 10.), radii).is_empty());
+    }
+
+    #[test]
+    fn a_triangular_region_erases_only_inside_its_triangle() {
+        let mut scene = Scene::default();
+        let mut caret = region(1, 0.);
+        caret.bounds = bounds(10., 20., 40., 18.);
+        caret.corner_radii = corners(8., 8., 8., 8.);
+        caret.triangle = Some([[0., 1.], [0.5, 0.], [1., 1.]]);
+        scene.insert_visual_effect(caret);
+        scene.finish();
+        let cutouts = scene
+            .native_views
+            .iter()
+            .map(|view| view.bounds)
+            .collect::<Vec<_>>();
+        let inside = |x: f32, y: f32| {
+            let half = (y - 20.) / 18. * 20.;
+            y >= 20. && y <= 38. && (x - 30.).abs() <= half + 0.001
+        };
+        assert!(!cutouts.is_empty());
+        let mut area = 0.;
+        for cutout in &cutouts {
+            for (x, y) in [
+                (cutout.left().0, cutout.top().0),
+                (cutout.right().0, cutout.top().0),
+                (cutout.left().0, cutout.bottom().0),
+                (cutout.right().0, cutout.bottom().0),
+            ] {
+                assert!(inside(x, y), "{cutout:?} leaves the triangle");
+            }
+            area += cutout.size.width.0 * cutout.size.height.0;
+        }
+        assert!(
+            area >= 40. * 18. / 2. - 40.,
+            "the cutouts cover the triangle but for its stepped edges: {area}"
+        );
     }
 }
