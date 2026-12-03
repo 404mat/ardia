@@ -163,21 +163,11 @@ class PageScriptletsTest {
     }
 
     @Test
-    fun withTheNavigationListenerAStalePageStartOrAReplacedNavigationNeverUndoesTheNavigationUnderWay() {
+    fun onceTheNavigationListenerReportsANavigationAPageStartPostedForTheOlderPageNeverUndoesIt() {
         val page = Page()
-        val first = Any()
-        val posted = Any()
-        val download = Any()
-        page.scriptlets.navigationStarted(first, "https://trusted.example/")
-        page.scriptlets.navigationCompleted(first, "https://trusted.example/", didCommit = true)
-        page.scriptlets.navigationStarted(posted, "https://posted.example/")
+        page.scriptlets.navigationStarted("https://trusted.example/")
+        page.scriptlets.navigationStarted("https://posted.example/")
         page.scriptlets.pageStarted("https://trusted.example/")
-        page.scriptlets.navigationCompleted(first, "https://trusted.example/", didCommit = false)
-        assertEquals(listOf("scriptlets"), page.registered)
-        page.scriptlets.navigationCompleted(posted, "https://posted.example/", didCommit = true)
-        page.scriptlets.navigationStarted(download, "https://trusted.example/file.zip")
-        assertEquals(emptyList<String>(), page.registered)
-        page.scriptlets.navigationCompleted(download, "https://trusted.example/file.zip", didCommit = false)
         assertEquals(listOf("scriptlets"), page.registered)
     }
 

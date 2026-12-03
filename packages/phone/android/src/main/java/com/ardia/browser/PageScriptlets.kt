@@ -14,8 +14,6 @@ internal class PageScriptlets(
     private var remove: (() -> Unit)? = null
     private var url: String? = null
     private var listened = false
-    private var navigation: Any? = null
-    private var committed: String? = null
 
     @Volatile
     private var installed: String? = null
@@ -36,20 +34,9 @@ internal class PageScriptlets(
         show(url)
     }
 
-    fun navigationStarted(navigation: Any, url: String) {
+    fun navigationStarted(url: String) {
         listened = true
-        this.navigation = navigation
         navigate(url)
-    }
-
-    fun navigationRedirected(navigation: Any, url: String) {
-        if (navigation === this.navigation) navigate(url)
-    }
-
-    fun navigationCompleted(navigation: Any, url: String, didCommit: Boolean) {
-        if (navigation !== this.navigation) return
-        this.navigation = null
-        if (didCommit) committed = url else committed?.let(::navigate)
     }
 
     private fun show(url: String) {
@@ -90,8 +77,6 @@ internal class PageScriptlets(
         remove = null
         url = null
         listened = false
-        navigation = null
-        committed = null
         installed = null
         generation++
     }

@@ -82,12 +82,14 @@ and registered with `addDocumentStartJavaScript` for all frames before each navi
 thread as each main-frame navigation starts or redirects, form POSTs and server redirects included, with the address
 of that navigation; same-document navigations are skipped). Once the listener has reported a navigation it owns the
 registration: `onPageStarted`, which WebView posts and so can arrive after the next navigation started, no longer
-registers, and a navigation that ends without committing (a download, a 204, a cancel) puts back the registration of
-the page still shown. Chromium copies a frame's scripts when it creates the frame, so a document whose frame was made
-before its navigation started (a same-site redirect after a browser-started load, for example) keeps the registration
-of that moment; a change reaches the frames created after it. A System WebView without
-`WebViewFeature.NAVIGATION_LISTENER` keeps the older path: the main-frame request registers for navigations that skip
-`shouldOverrideUrlLoading`, and `onPageStarted` registers again. That request waits at most 500 ms
+registers. Chromium copies a frame's scripts when it creates the frame, so a document whose frame was made before
+its navigation started (a same-site redirect after a browser-started load, for example) keeps the registration of
+that moment, and a navigation that ends without committing (a download, a 204) leaves its own registration in place
+until the next one; either way the frames created after that follow the current one. A System WebView without
+`WebViewFeature.NAVIGATION_LISTENER`, and a popup's WebView for its whole life, keep the older path: the main-frame
+request registers for navigations that skip `shouldOverrideUrlLoading`, and `onPageStarted` registers again. A popup
+stays on it because Chromium restores the scripts it saved at the handover only after the popup's first navigation
+has started, so a registration the listener changed in between could no longer be removed. That request waits at most 500 ms
 for the main thread, which works out the script from the settings and lists of that moment and skips it after a newer
 navigation; when the main thread is busier than that, the page starts under the previous registration and the change
 reaches the frames and navigations that follow (logged as "main thread busy"). That path is best effort:
