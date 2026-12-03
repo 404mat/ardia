@@ -53,12 +53,12 @@ fun interface FaviconFetcher {
     fun fetch(url: String): ByteArray?
 }
 
-class HttpFaviconFetcher(private val userAgent: String = DEFAULT_USER_AGENT) : FaviconFetcher {
+class HttpFaviconFetcher(private val userAgent: String = DEFAULT_USER_AGENT, private val timeoutMillis: Int = TIMEOUT_MILLIS) : FaviconFetcher {
     override fun fetch(url: String): ByteArray? {
         val connection = runCatching { URL(url).openConnection() as HttpURLConnection }.getOrNull() ?: return null
         return try {
-            connection.connectTimeout = TIMEOUT_MILLIS
-            connection.readTimeout = TIMEOUT_MILLIS
+            connection.connectTimeout = timeoutMillis
+            connection.readTimeout = timeoutMillis
             connection.instanceFollowRedirects = true
             connection.useCaches = true
             connection.setRequestProperty("User-Agent", userAgent)

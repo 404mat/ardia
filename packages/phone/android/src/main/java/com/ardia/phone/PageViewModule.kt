@@ -206,9 +206,9 @@ class PageViewModule : Module() {
             PagePrinting.print(activity, page).also { shown -> if (PhoneLab.isOn) android.util.Log.i("PAGELAB", "PAGELAB print ${if (shown) "sheet shown" else "refused"} for page $pageId") }
         }.runOnQueue(Queues.MAIN)
 
-        AsyncFunction("addToHomeScreen") Coroutine { pageId: String, url: String, title: String ->
+        AsyncFunction("addToHomeScreen") Coroutine { pageId: String, url: String ->
             val page = withContext(Dispatchers.Main) { PhonePages.page(pageId) } ?: throw CodedException("ERR_NO_PAGE", "No page is open with id $pageId", null)
-            PageShortcuts.pin(context, page, url, title).also { asked -> if (PhoneLab.isOn) android.util.Log.i("PAGELAB", "PAGELAB home screen shortcut ${if (asked) "requested" else "refused"} for page $pageId") }
+            PageShortcuts.pin(context, page, url).also { asked -> if (PhoneLab.isOn) android.util.Log.i("PAGELAB", "PAGELAB home screen shortcut ${if (asked) "requested" else "refused"} for page $pageId") }
         }
 
         AsyncFunction("summarizePage") { pageId: String -> PhonePages.summarize(pageId) }.runOnQueue(Queues.MAIN)

@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.net.Uri
+import android.webkit.WebView
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
@@ -18,20 +19,26 @@ import com.ardia.design.FaviconPixels
 import com.ardia.design.FaviconTone
 import com.ardia.design.HttpFaviconFetcher
 import java.util.UUID
+import kotlin.coroutines.resume
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
 
 internal object PageShortcuts {
     const val LABEL_LIMIT = 80
     private const val ADAPTIVE_SIDE = 216
     private const val GLYPH_SIDE = 96
     private const val SHARP_GLYPH_SIDE = 48
-    private const val FETCH_DEADLINE_MILLIS = 2_000L
+    private const val FETCH_DEADLINE_MILLIS = 2_000
+    private const val DOCUMENT_DEADLINE_MILLIS = 2_000L
+    private const val READ_DOCUMENT = "JSON.stringify([String(document.title), String(location.href)])"
     private const val LIGHT_GLYPH_BACKDROP = 0xFF202124.toInt()
-    private val fetcher = HttpFaviconFetcher()
+    private val fetcher = HttpFaviconFetcher(timeoutMillis = FETCH_DEADLINE_MILLIS)
     private val fetches = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     fun label(title: String, address: String): String {
@@ -47,35 +54,55 @@ internal object PageShortcuts {
         return shown.substring(0, shown.offsetByCodePoints(0, LABEL_LIMIT - 1)).trimEnd() + "…"
     }
 
-    fun destination(address: String, pageAddress: String?): String? {
-        if (!BrowserUrl.isWeb(address) || pageAddress == null) return null
+    fun destination(address: String, documentAddress: String?): String? {
+        if (!BrowserUrl.isWeb(address) || documentAddress == null || address.any { it !in '!'..'~' }) return null
         val host = BrowserUrl.rawHost(address) ?: return null
-        return address.takeIf { host == BrowserUrl.rawHost(pageAddress) }
+        return address.takeIf { host == BrowserUrl.rawHost(documentAddress) }
     }
 
-    suspend fun pin(context: Context, page: Page, address: String, title: String): Boolean {
-        val state = page.state.value
-        val target = destination(address, state.url)
-        if (page.isPrivate || target == null || !ShortcutManagerCompat.isRequestPinShortcutSupported(context)) return false
-        val shown = label(title, target)
-        val glyph = state.favicon?.takeIf { it.width >= SHARP_GLYPH_SIDE } ?: state.faviconUrl?.let { fetched(it) } ?: state.favicon
-        val shortcut = ShortcutInfoCompat.Builder(context, "page-${UUID.randomUUID()}")
+    fun shortcut(context: Context, address: String, documentTitle: String, documentAddress: String?, icon: IconCompat): ShortcutInfoCompat? {
+        val target = destination(address, documentAddress) ?: return null
+        val shown = label(documentTitle, target)
+        return ShortcutInfoCompat.Builder(context, "page-${UUID.randomUUID()}")
             .setShortLabel(shown)
             .setLongLabel(shown)
-            .setIcon(glyph?.let(::adaptive) ?: IconCompat.createWithResource(context, context.applicationInfo.icon))
+            .setIcon(icon)
             .setIntent(
                 Intent(Intent.ACTION_VIEW, Uri.parse(SystemLink.Open(target).uri))
                     .setPackage(context.packageName)
                     .putExtra(PhoneSystemLinks.SOURCE_EXTRA, "shortcut"),
             )
             .build()
+    }
+
+    suspend fun pin(context: Context, page: Page, address: String): Boolean {
+        if (page.isPrivate || !ShortcutManagerCompat.isRequestPinShortcutSupported(context)) return false
+        val (title, documentAddress) = withContext(Dispatchers.Main) {
+            val web = PageDrawnWatch.webViewIn(page.view.value) ?: return@withContext null
+            withTimeoutOrNull(DOCUMENT_DEADLINE_MILLIS) { document(web) } ?: (web.title.orEmpty() to web.url)
+        } ?: return false
+        if (destination(address, documentAddress) == null) return false
+        val state = page.state.value
+        val glyph = state.favicon?.takeIf { it.width >= SHARP_GLYPH_SIDE } ?: state.faviconUrl?.let { fetched(it) } ?: state.favicon
+        val icon = glyph?.let(::adaptive) ?: IconCompat.createWithResource(context, context.applicationInfo.icon)
+        val shortcut = shortcut(context, address, title, documentAddress, icon) ?: return false
         return runCatching { ShortcutManagerCompat.requestPinShortcut(context, shortcut, null) }.getOrDefault(false)
+    }
+
+    private suspend fun document(web: WebView): Pair<String, String?>? = suspendCancellableCoroutine { continuation ->
+        web.evaluateJavascript(READ_DOCUMENT) { answer ->
+            val read = runCatching {
+                val fields = JSONArray(JSONArray("[$answer]").getString(0))
+                fields.getString(0) to fields.getString(1)
+            }.getOrNull()
+            if (continuation.isActive) continuation.resume(read)
+        }
     }
 
     private suspend fun fetched(iconUrl: String): Bitmap? {
         if (!BrowserUrl.isWeb(iconUrl)) return null
         val fetch = fetches.async { fetcher.fetch(iconUrl)?.let { FaviconPixels.decode(it, GLYPH_SIDE) } }
-        return withTimeoutOrNull(FETCH_DEADLINE_MILLIS) { fetch.await() }
+        return withTimeoutOrNull(FETCH_DEADLINE_MILLIS.toLong()) { fetch.await() }
     }
 
     private fun adaptive(glyph: Bitmap): IconCompat? {
