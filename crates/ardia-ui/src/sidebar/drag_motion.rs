@@ -147,26 +147,6 @@ impl Room {
         self.slides.values().any(|s| s.moving(now))
     }
 
-    pub fn gaps_above(
-        &self,
-        top: f32,
-        row_top: impl Fn(&TabId) -> Option<f32>,
-        now: Instant,
-    ) -> f32 {
-        self.slides
-            .iter()
-            .filter(|(key, _)| match key {
-                RoomKey::Above(tab) => row_top(tab).is_some_and(|y| y < top - 0.5),
-                RoomKey::Below(tab) => {
-                    tab.as_str().strip_prefix("~group:").is_none()
-                        && row_top(tab).is_some_and(|y| y < top - 0.5)
-                }
-                RoomKey::End | RoomKey::PinnedEnd | RoomKey::Source => false,
-            })
-            .map(|(_, slide)| slide.value(now))
-            .sum()
-    }
-
     pub fn rows(&self) -> impl Iterator<Item = &TabId> {
         self.slides.keys().filter_map(|key| match key {
             RoomKey::Above(tab) | RoomKey::Below(tab) => Some(tab),
@@ -506,19 +486,13 @@ impl Landing {
         )
     }
 
-    fn follow_row(&mut self, window: &str, rooms: Option<&Room>, now: Instant) {
+    fn follow_row(&mut self, window: &str, now: Instant) {
         let Some(placed) = self.row.as_ref().and_then(|row| {
             crate::sidebar::list_motion::row_origin_since(window, row, self.dropped_pass)
         }) else {
             return;
         };
-        let lift = rooms.map_or(0.0, |room| {
-            room.gaps_above(
-                placed.y,
-                |tab| crate::sidebar::list_motion::row_top(window, tab),
-                now,
-            )
-        });
+        let lift = crate::sidebar::list_motion::spacers_above(window, placed);
         let placed = point(placed.x, placed.y - lift);
         self.guessed = false;
         let p = landing_progress(self, now);
@@ -797,9 +771,8 @@ fn open_room(window: &str, key: &RoomKey) -> Option<(f32, bool)> {
 
 pub fn landing_ghost(window: &str) -> Option<AnyElement> {
     let (landing, p) = with_settle(window, |settle, now| {
-        let rooms = (!settle.released).then_some(&settle.room);
         let landing = settle.landing.as_mut()?;
-        landing.follow_row(window, rooms, now);
+        landing.follow_row(window, now);
         if landing.guessed && crate::sidebar::list_motion::pass(window) > landing.dropped_pass + 2 {
             settle.landing = None;
             return None;

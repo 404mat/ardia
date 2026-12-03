@@ -1848,8 +1848,13 @@ pub fn full_split_half(c: &Chrome, key: &TabId) -> Option<SplitHalf> {
     })
 }
 
-pub fn gap_of(height: f32) -> AnyElement {
-    div().flex_none().h(Pixels::from(height)).into_any_element()
+pub fn gap_of(window: &str, height: f32) -> AnyElement {
+    div()
+        .relative()
+        .flex_none()
+        .h(Pixels::from(height))
+        .child(crate::sidebar::list_motion::spacer_probe(window))
+        .into_any_element()
 }
 
 pub fn split_halves(half: SplitHalf, fill: Hsla) -> AnyElement {
@@ -2976,6 +2981,7 @@ pub fn pinned_tail(c: &Chrome) -> AnyElement {
         .flex_none()
         .w_full()
         .h(Pixels::from(height))
+        .child(crate::sidebar::list_motion::spacer_probe(window))
         .child(crate::sidebar::list_motion::section_edge_probe(
             window,
             c.window.profile_id.as_str(),

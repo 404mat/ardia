@@ -982,11 +982,11 @@ pub fn group_block(c: &Chrome, group: &Arc<TabGroup>, children: &[Entry]) -> Any
             .flex()
             .flex_col()
             .when(room.above > 0.0, |this| {
-                this.child(crate::sidebar::drag::gap_of(room.above))
+                this.child(crate::sidebar::drag::gap_of(window, room.above))
             })
             .child(slid)
             .when(room.below > 0.0, |this| {
-                this.child(crate::sidebar::drag::gap_of(room.below))
+                this.child(crate::sidebar::drag::gap_of(window, room.below))
             })
             .when(room.moving, |this| {
                 this.child(crate::sidebar::tab_row::frame_pump())
