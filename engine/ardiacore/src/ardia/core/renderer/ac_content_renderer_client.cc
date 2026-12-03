@@ -81,6 +81,11 @@ constexpr char kPictureInPictureForUserScript[] =
     "if (document.pictureInPictureElement === videos[0]) return true;"
     "return videos[0].requestPictureInPicture().then(() => true, () => false);";
 
+bool InOutermostPage(blink::WebLocalFrame* frame) {
+  blink::WebFrame* top = frame->Top();
+  return top && top->IsOutermostMainFrame();
+}
+
 std::string PictureInPictureScript(const char* body) {
   return std::string("(() => {") + kPictureInPictureCandidates + body + "})()";
 }
@@ -273,7 +278,7 @@ class ACPageObserver : public content::RenderFrameObserver,
     blink::WebLocalFrame* frame = render_frame()->GetWebFrame();
     base::WeakPtr<ACPageObserver> alive = weak_factory_.GetWeakPtr();
     const std::string document = frame->GetDocument().Token().ToString();
-    if (!frame->IsOutermostMainFrame() || !HasPictureInPictureCandidate(frame) ||
+    if (!InOutermostPage(frame) || !HasPictureInPictureCandidate(frame) ||
         !alive || frame->GetDocument().Token().ToString() != document) {
       std::move(callback).Run(std::nullopt);
       return;
@@ -286,7 +291,7 @@ class ACPageObserver : public content::RenderFrameObserver,
       EnterPictureInPictureForUserCallback callback) override {
     blink::WebLocalFrame* frame = render_frame()->GetWebFrame();
     base::WeakPtr<ACPageObserver> alive = weak_factory_.GetWeakPtr();
-    if (!frame->IsOutermostMainFrame() ||
+    if (!InOutermostPage(frame) ||
         frame->GetDocument().Token().ToString() != document ||
         !HasPictureInPictureCandidate(frame) || !alive ||
         frame->GetDocument().Token().ToString() != document) {

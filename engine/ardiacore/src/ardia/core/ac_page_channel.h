@@ -5,6 +5,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "base/functional/callback.h"
 #include "base/memory/weak_ptr.h"
@@ -13,6 +14,7 @@
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_contents_user_data.h"
 #include "content/public/browser/global_routing_id.h"
+#include "content/public/browser/media_player_id.h"
 #include "mojo/public/cpp/bindings/associated_remote.h"
 #include "mojo/public/cpp/bindings/pending_associated_receiver.h"
 #include "content/public/browser/frame_tree_node_id.h"
@@ -80,6 +82,12 @@ class PageChannel : public content::WebContentsObserver,
   void DidFinishNavigation(content::NavigationHandle* navigation) override;
   void PrimaryMainFrameRenderProcessGone(
       base::TerminationStatus status) override;
+  void MediaStartedPlaying(const MediaPlayerInfo& video_type,
+                           const content::MediaPlayerId& id) override;
+  void MediaStoppedPlaying(const MediaPlayerInfo& video_type,
+                           const content::MediaPlayerId& id,
+                           WebContentsObserver::MediaStoppedReason reason) override;
+  void MediaDestroyed(const content::MediaPlayerId& id) override;
 
  private:
   friend class content::WebContentsUserData<PageChannel>;
@@ -104,6 +112,22 @@ class PageChannel : public content::WebContentsObserver,
       base::TimeTicks click,
       base::OnceCallback<void(bool)> opened,
       const std::optional<std::string>& document);
+  bool ChildFrameMayEnterPictureInPicture(content::RenderFrameHost* frame,
+                                          base::TimeTicks click);
+  std::vector<content::GlobalRenderFrameHostId> PictureInPictureChildFrames(
+      base::TimeTicks click);
+  void EnterPictureInPictureInChildFrames(
+      std::vector<content::GlobalRenderFrameHostId> frames,
+      size_t next,
+      base::TimeTicks click,
+      base::OnceCallback<void(bool)> opened);
+  void EnterPictureInPictureInChildFrame(
+      std::vector<content::GlobalRenderFrameHostId> frames,
+      size_t index,
+      base::TimeTicks click,
+      base::OnceCallback<void(bool)> opened,
+      const std::optional<std::string>& document);
+  void ForgetPlayingVideo(const content::MediaPlayerId& id);
 
   struct Held {
     std::string frame_id;
@@ -115,6 +139,9 @@ class PageChannel : public content::WebContentsObserver,
 
   content::RenderFrameHostReceiverSet<mojom::ACPageHost> receivers_;
   mojo::AssociatedRemote<mojom::ACPage> main_page_;
+  mojo::AssociatedRemote<mojom::ACPage> child_picture_in_picture_page_;
+  std::map<content::GlobalRenderFrameHostId, std::map<int, base::TimeTicks>>
+      playing_video_;
   content::GlobalRenderFrameHostId main_page_frame_;
   std::string page_color_;
   base::TimeTicks main_document_at_;
