@@ -7,9 +7,10 @@
 #
 # The iPhone links PhononCore from xn-ptts' release at the revision packages/phone/ios/ArdiaTalk/Package.resolved pins.
 # Upstream's ios/build-xcframework.sh builds it from ptts-ffi with its default features for aarch64-apple-ios and
-# aarch64-apple-ios-sim; this lists the crates `cargo tree` says those builds link and hands them to phonon-notices.py
-# --json, which fails on a licence outside its list. Run it after changing that pin; credits.test.ts fails until the
-# file names the pinned revision. Needs git, cargo and python3, on Linux or a Mac.
+# aarch64-apple-ios-sim; this takes every crate `cargo tree -e normal` lists for those builds, a superset of what
+# links (proc-macros and crates inlined away included), and hands them to phonon-notices.py --json, which fails on a
+# licence outside its list or a crate with no licence text. Run it after changing that pin; credits.test.ts fails
+# until the file names the pinned revision and version. Needs git, cargo and python3, on Linux or a Mac.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -17,8 +18,8 @@ root="$(cd "$here/../../.." && pwd -P)"
 out="$root/apps/phone/src/state/settings/phononNotices.json"
 while [ $# -gt 0 ]; do
   case "$1" in
-    --out) out="$2"; shift ;;
-    -h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --out) [ $# -ge 2 ] || { echo "--out needs a file" >&2; exit 64; }; out="$2"; shift ;;
+    -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option $1" >&2; exit 64 ;;
   esac
   shift
@@ -26,8 +27,9 @@ done
 
 die() { echo "phonon-notices-ios: $*" >&2; exit 1; }
 resolved="$root/packages/phone/ios/ArdiaTalk/Package.resolved"
-revision="$(sed -n 's/.*"revision" *: *"\([0-9a-f]\{40\}\)".*/\1/p' "$resolved" | awk 'NR == 1')"
-[ -n "$revision" ] || die "no revision in $resolved"
+pin="$(python3 -I -c 'import json,sys; pins=[p["state"] for p in json.load(open(sys.argv[1]))["pins"] if p["identity"] == "xn-ptts"]; print(pins[0]["revision"], pins[0]["version"]) if len(pins) == 1 else None' "$resolved")"
+read -r revision version <<<"$pin" || true
+[[ "${revision:-}" =~ ^[0-9a-f]{40}$ && -n "${version:-}" ]] || die "no xn-ptts pin in $resolved"
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -44,5 +46,5 @@ for target in aarch64-apple-ios aarch64-apple-ios-sim; do
     || die "cargo tree failed for $target"
   trees+=("$work/tree-$target.txt")
 done
-python3 -I "$here/phonon-notices.py" --json --revision "$revision" --root "$src" --metadata "$work/metadata.json" --out "$out" "${trees[@]}" \
+python3 -I "$here/phonon-notices.py" --json --revision "$revision" --version "$version" --root "$src" --metadata "$work/metadata.json" --out "$out" "${trees[@]}" \
   || die "the notices could not be written"

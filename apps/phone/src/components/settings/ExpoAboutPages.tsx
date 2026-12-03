@@ -4,7 +4,7 @@ import { accessibilityAddTraits, accessibilityHidden, accessibilityHint, font, f
 import { copy } from "../../lib/platformCopy";
 import { appVersion, openFromSettings } from "../../state/settings/actions";
 import { PHONON_NOTICES, type PhononNotices } from "../../state/settings/phononNotices";
-import { settingsRouteKey } from "../../state/settings/nav";
+import { offerPhononNoticesPage, settingsRouteKey } from "../../state/settings/nav";
 import { AppIconPreview, bouncesWhenLong, modifierList, neverBounces, settingsChrome, settingsUIAvailable, useTheme } from "../ui";
 import { dataCredits, LIBRARY_CREDITS } from "./DataPages";
 
@@ -90,7 +90,7 @@ export function ExpoLicensesPage() {
           <NavigationLink value={settingsRouteKey({ page: "phononNotices" })}>
             <VStack alignment="leading" spacing={2} modifiers={[frame({ maxWidth: FILL, alignment: "leading" })]}>
               <Text>{PHONON_NOTICES_TITLE}</Text>
-              <Text modifiers={[font({ textStyle: "footnote" }), foregroundStyle(SECONDARY)]}>{`${PHONON_NOTICES.crates.length} crates in Gradium’s ptts 0.7.1, with their licenses`}</Text>
+              <Text modifiers={[font({ textStyle: "footnote" }), foregroundStyle(SECONDARY)]}>{`${PHONON_NOTICES.crates.length} crates in Gradium’s ptts ${PHONON_NOTICES.version}, with their licenses`}</Text>
             </VStack>
           </NavigationLink>
         </Section>
@@ -101,8 +101,9 @@ export function ExpoLicensesPage() {
 
 export const PHONON_NOTICES_TITLE = "Talk to Me’s Rust Crates";
 
-const crateLicense = (crate: PhononNotices["crates"][number]) =>
-  crate.texts.length ? `${crate.license} · texts ${crate.texts.join(", ")}` : `${crate.license} · no license file in the crate: the standard text at spdx.org/licenses`;
+offerPhononNoticesPage(() => PHONON_NOTICES !== null);
+
+const crateLicense = (crate: PhononNotices["crates"][number]) => `${crate.license} · texts ${crate.texts.join(", ")}`;
 
 export function ExpoPhononNoticesPage() {
   const notices = PHONON_NOTICES;
@@ -111,7 +112,7 @@ export function ExpoPhononNoticesPage() {
       {notices ? (
         <>
           <Section>
-            <Text>{`Talk to Me speaks through PhononCore, the compiled core of Gradium’s ptts 0.7.1, built from these ${notices.crates.length} Rust crates. Each shows its license and the numbers of its license texts, which follow the list.`}</Text>
+            <Text>{`Talk to Me speaks through PhononCore, the compiled core of Gradium’s ptts ${notices.version}, built from these ${notices.crates.length} Rust crates. Each shows its license and the numbers of its license texts, which follow the list.`}</Text>
           </Section>
           <Section title="Crates">
             {notices.crates.map((crate) => (

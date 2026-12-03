@@ -2176,9 +2176,10 @@ phone. The owner chose Phonon over Apple's voices and Kokoro, and the model must
   cancelling the consuming task stops generation, `stop()` clears what was scheduled, and when the engine stops on a
   route change it restarts at the block being heard.
 - **Third-party notices.** PhononCore is built by upstream's `ios/build-xcframework.sh` from `ptts-ffi` with its
-  default features, so it carries the crates `cargo tree -p ptts-ffi --target aarch64-apple-ios` lists (141 at
-  0.7.1: Android's 118 plus the Core ML side, `ptts-coreml`, `objc2`, `prost` and the rest). Every crate named in
-  the shipped `libptts_ffi.a`'s symbols is among them. `apps/phone/scripts/phonon-notices-ios` writes their licences
+  default features. The notices cover every crate `cargo tree -p ptts-ffi --target aarch64-apple-ios -e normal` (and
+  `-sim`) lists, 141 at 0.7.1: Android's 118 plus the Core ML side (`ptts-coreml`, `objc2`, `prost` and the rest). That
+  is a superset of what links, since it keeps proc-macros and crates inlined away; every crate named in the shipped
+  `libptts_ffi.a`'s symbols is among them. `apps/phone/scripts/phonon-notices-ios` writes their licences
   and licence texts (each distinct text once) with `phonon-notices.py --json` into
   `apps/phone/src/state/settings/phononNotices.json`, which only the iPhone's bundle carries
   (`phononNotices.ios.ts`; Android's is the APK asset below). Settings › About Ardia › Open Source Licenses › Talk to
@@ -2270,7 +2271,9 @@ xn-ptts' C library `libptts_ffi.so`.
   read-only and save under a key scoped to their ref (`scripts/ci/phonon-trust.test.mjs`).
 - **Third-party notices.** `apps/phone/scripts/phonon-notices.py` writes the licence of each of the crates `cargo tree`
   says the library links (118 at this revision) into `assets/phonon/THIRD_PARTY_NOTICES.txt`, each distinct text
-  once, and fails on a licence outside its list. `check-release-apk` checks the library, the shim and the notices are
+  once: its LICENSE, COPYING, COPYRIGHT and NOTICE files, nested ones included, or, for a crate packaged without any,
+  its repository's at the commit `.cargo_vcs_info.json` names. It fails on a licence outside its list or a crate with
+  no licence text. `check-release-apk` checks the library, the shim and the notices are
   in the APK, and that every native library is 16 KB aligned in its ELF segments and in the zip.
 - **The shim, `ardia_talk.cpp` (`libardiatalk.so`), not JNA.** It opens `libptts_ffi.so` with `dlopen`, so a build
   without the library still builds and `Phonon.problem` says why the engine is missing. `Phonon.kt` holds the

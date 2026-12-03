@@ -176,7 +176,7 @@ export const HERO_TITLED = new Set<SettingsRoute["page"]>(["sync", "syncConnect"
 
 export const placeholderTitle = (page: SettingsRoute["page"]) => (HERO_TITLED.has(page) ? "" : TITLES[page]);
 
-const HELD_UNTIL_PUSHED = new Set<SettingsRoute["page"]>(["sync", "syncConnect", "syncWords", "clearData", "trustedSites", "myFilters"]);
+const HELD_UNTIL_PUSHED = new Set<SettingsRoute["page"]>(["sync", "syncConnect", "syncWords", "clearData", "trustedSites", "myFilters", "phononNotices"]);
 
 export const drawnBeforePush = (page: SettingsRoute["page"]) => CONVERTED[page] !== undefined && !HELD_UNTIL_PUSHED.has(page);
 
