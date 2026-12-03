@@ -532,7 +532,9 @@ impl Scene {
             bounds: region.content_mask,
         };
         let cutouts = match region.triangle {
-            Some(corners) => visual_effect::triangle_cutouts(region.bounds, corners),
+            Some(corners) => {
+                visual_effect::triangle_cutouts(region.bounds, corners, region.visible_bounds())
+            }
             None => liquid_glass_cutouts(region.bounds, region.corner_radius),
         };
         for bounds in cutouts {

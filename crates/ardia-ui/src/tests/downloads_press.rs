@@ -384,8 +384,8 @@ fn downloads_surfaces(cx: &mut TestAppContext, glass: bool) -> Vec<Surface> {
         let materials = scene.visual_effect_regions.iter().map(|region| {
             (
                 format!(
-                    "material {:?} {:?} {:?}",
-                    region.material, region.state, region.blending
+                    "material {:?} {:?} {:?} {:?}",
+                    region.material, region.state, region.blending, region.appearance
                 ),
                 region.triangle,
                 frame(region.bounds),
@@ -425,9 +425,14 @@ fn assert_the_arrow_matches_the_panel(surfaces: &[Surface], kind: &str) {
         above || y + h / 2.0 > top + height,
         "the arrow sits outside the panel: {arrow:?} {body:?}"
     );
+    let corners = if kind == "glass" {
+        crate::popovers::downloads::padded_arrow_corners(above)
+    } else {
+        crate::popovers::downloads::arrow_corners(above)
+    };
     assert_eq!(
         arrow.1,
-        Some(crate::popovers::downloads::arrow_corners(above)),
+        Some(corners),
         "the arrow's tip points at the Downloads button"
     );
 }

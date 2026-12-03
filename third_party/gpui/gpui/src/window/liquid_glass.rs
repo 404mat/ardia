@@ -41,9 +41,10 @@ impl Window {
         if opacity.is_nan() || opacity <= 0. || alpha <= 0. || glass.bounds.is_empty() {
             return;
         }
-        let triangle = glass
-            .triangle
-            .filter(|corners| corners.iter().flatten().all(|unit| unit.is_finite()));
+        let triangle = glass.triangle.and_then(crate::unit_triangle);
+        if glass.triangle.is_some() && triangle.is_none() {
+            return;
+        }
         let corner_radius = if triangle.is_some() {
             Pixels::ZERO
         } else {

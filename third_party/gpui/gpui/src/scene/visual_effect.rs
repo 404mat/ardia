@@ -1,6 +1,6 @@
 use super::{DrawOrder, PaintNativeView, PaintOperation, Primitive, PrimitiveKind, Scene};
 use crate::{
-    BackdropAppearance, BackdropGradients, Bounds, ContentMask, Corners, GrainTexture, Rgba,
+    BackdropAppearance, BackdropGradients, Bounds, ContentMask, Corners, GrainTexture, Point, Rgba,
     ScaledPixels, point,
 };
 use schemars::JsonSchema;
@@ -242,7 +242,7 @@ impl Scene {
             bounds: region.content_mask,
         };
         let cutouts = match region.triangle {
-            Some(corners) => triangle_cutouts(region.bounds, corners),
+            Some(corners) => triangle_cutouts(region.bounds, corners, region.visible_bounds()),
             None => rounded_cutouts(region.bounds, region.corner_radii),
         };
         for bounds in cutouts {
@@ -327,15 +327,63 @@ fn rounded_cutouts(
     cutouts
 }
 
-/// Rectangles, one band of device pixel rows each, that together cover a
-/// triangle from inside, so that erasing them leaves what was painted beyond
-/// its edges.
+/// The corners of a triangle in the unit space of a region, or `None` when
+/// any corner is not finite. Corners outside the region are pulled onto its
+/// edges, so the triangle never reaches beyond the region's bounds.
+pub fn unit_triangle(corners: [[f32; 2]; 3]) -> Option<[[f32; 2]; 3]> {
+    corners
+        .iter()
+        .flatten()
+        .all(|unit| unit.is_finite())
+        .then(|| corners.map(|corner| corner.map(|unit| unit.clamp(0., 1.))))
+}
+
+/// Whether a point lies inside a triangle whose corners are given in the unit
+/// space of `bounds`.
+pub fn triangle_contains(
+    bounds: Bounds<ScaledPixels>,
+    corners: [[f32; 2]; 3],
+    at: Point<ScaledPixels>,
+) -> bool {
+    let corners = corners.map(|[x, y]| {
+        [
+            bounds.origin.x.0 + x * bounds.size.width.0,
+            bounds.origin.y.0 + y * bounds.size.height.0,
+        ]
+    });
+    let side = |[ax, ay]: [f32; 2], [bx, by]: [f32; 2]| {
+        (bx - ax) * (at.y.0 - ay) - (by - ay) * (at.x.0 - ax)
+    };
+    let sides = [
+        side(corners[0], corners[1]),
+        side(corners[1], corners[2]),
+        side(corners[2], corners[0]),
+    ];
+    sides.iter().all(|side| *side >= 0.) || sides.iter().all(|side| *side <= 0.)
+}
+
+/// Rectangles, one band of device pixel rows each, that together cover the
+/// part of a triangle inside `visible` from inside, so that erasing them
+/// leaves what was painted beyond its edges.
 pub(super) fn triangle_cutouts(
     bounds: Bounds<ScaledPixels>,
     corners: [[f32; 2]; 3],
+    visible: Bounds<ScaledPixels>,
 ) -> SmallVec<[Bounds<ScaledPixels>; 32]> {
     let mut cutouts: SmallVec<[Bounds<ScaledPixels>; 32]> = SmallVec::new();
-    if bounds.is_empty() {
+    let Some(corners) = unit_triangle(corners) else {
+        return cutouts;
+    };
+    let visible = visible.intersect(&bounds);
+    let finite = [
+        visible.left().0,
+        visible.right().0,
+        visible.top().0,
+        visible.bottom().0,
+    ]
+    .iter()
+    .all(|edge| edge.is_finite());
+    if bounds.is_empty() || visible.is_empty() || !finite {
         return cutouts;
     }
     let (left, top) = (bounds.left().0, bounds.top().0);
@@ -358,32 +406,36 @@ pub(super) fn triangle_cutouts(
         .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), [_, y]| {
             (low.min(*y), high.max(*y))
         });
-    let mut row = first.ceil();
-    while row + 1. <= last {
+    let (first, last) = (
+        first.max(visible.top().0).ceil(),
+        last.min(visible.bottom().0).floor(),
+    );
+    let rows = (last - first).max(0.) as u32;
+    for index in 0..rows {
+        let row = first + index as f32;
         let (Some((top_low, top_high)), Some((bottom_low, bottom_high))) =
             (span_at(row), span_at(row + 1.))
         else {
-            row += 1.;
             continue;
         };
         let (from, to) = (
-            top_low.max(bottom_low).ceil(),
-            top_high.min(bottom_high).floor(),
+            top_low.max(bottom_low).max(visible.left().0).ceil(),
+            top_high.min(bottom_high).min(visible.right().0).floor(),
         );
-        if to > from {
-            match cutouts.last_mut() {
-                Some(band)
-                    if band.bottom().0 == row && band.left().0 == from && band.right().0 == to =>
-                {
-                    band.size.height += ScaledPixels(1.);
-                }
-                _ => cutouts.push(Bounds::from_corners(
-                    point(ScaledPixels(from), ScaledPixels(row)),
-                    point(ScaledPixels(to), ScaledPixels(row + 1.)),
-                )),
-            }
+        if to <= from {
+            continue;
         }
-        row += 1.;
+        match cutouts.last_mut() {
+            Some(band)
+                if band.bottom().0 == row && band.left().0 == from && band.right().0 == to =>
+            {
+                band.size.height += ScaledPixels(1.);
+            }
+            _ => cutouts.push(Bounds::from_corners(
+                point(ScaledPixels(from), ScaledPixels(row)),
+                point(ScaledPixels(to), ScaledPixels(row + 1.)),
+            )),
+        }
     }
     cutouts
 }
@@ -608,5 +660,56 @@ mod tests {
             area >= 40. * 18. / 2. - 40.,
             "the cutouts cover the triangle but for its stepped edges: {area}"
         );
+    }
+
+    #[test]
+    fn a_triangle_with_corners_beyond_its_region_stays_inside_the_region() {
+        let caret = bounds(10., 20., 40., 18.);
+        let cutouts = triangle_cutouts(caret, [[-1., 1.], [0.5, 0.], [2., 1.]], caret);
+        assert!(!cutouts.is_empty());
+        for cutout in &cutouts {
+            assert!(
+                cutout.left().0 >= 10. && cutout.right().0 <= 50.,
+                "{cutout:?} leaves the region"
+            );
+            assert!(cutout.top().0 >= 20. && cutout.bottom().0 <= 38.);
+        }
+        assert_eq!(
+            unit_triangle([[-1., 1.], [0.5, 0.], [2., 1.]]),
+            Some([[0., 1.], [0.5, 0.], [1., 1.]])
+        );
+        assert_eq!(unit_triangle([[f32::NAN, 1.], [0.5, 0.], [1., 1.]]), None);
+    }
+
+    #[test]
+    fn a_huge_triangle_is_cut_only_where_it_is_seen() {
+        let huge = bounds(0., -1e30, 40., 2e30);
+        let seen = bounds(0., 0., 40., 18.);
+        let cutouts = triangle_cutouts(huge, [[0., 1.], [0.5, 0.], [1., 1.]], seen);
+        assert!(cutouts.len() <= 18);
+        for cutout in &cutouts {
+            assert!(cutout.top().0 >= 0. && cutout.bottom().0 <= 18.);
+        }
+    }
+
+    #[test]
+    fn a_point_is_inside_a_triangle_only_between_its_edges() {
+        let caret = bounds(0., 0., 40., 20.);
+        let up = [[0., 1.], [0.5, 0.], [1., 1.]];
+        assert!(triangle_contains(
+            caret,
+            up,
+            point(ScaledPixels(20.), ScaledPixels(15.))
+        ));
+        assert!(!triangle_contains(
+            caret,
+            up,
+            point(ScaledPixels(2.), ScaledPixels(2.))
+        ));
+        assert!(!triangle_contains(
+            caret,
+            up,
+            point(ScaledPixels(38.), ScaledPixels(2.))
+        ));
     }
 }
