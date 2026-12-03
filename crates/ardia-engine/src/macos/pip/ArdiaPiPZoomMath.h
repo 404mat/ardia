@@ -231,4 +231,45 @@ inline PinchStep HoldPinch(PinchLock &lock, Phase phase) {
   return step;
 }
 
+struct CornerBend {
+  double current = 0, from = 0, target = 0, startedAt = 0, duration = 0;
+
+  void start(double shown, double goal, double now, double bendDuration) {
+    const double safeGoal = std::isfinite(goal) ? goal : 0;
+    const double safeShown = std::isfinite(shown) ? shown : safeGoal;
+    current = safeShown;
+    from = safeShown;
+    target = safeGoal;
+    startedAt = now;
+    duration = std::fabs(safeGoal - safeShown) > 1e-3 ? std::max(bendDuration, 0.0) : 0;
+  }
+
+  bool aim(double goal, double now, double bendDuration) {
+    if (!std::isfinite(goal) || std::fabs(goal - target) <= 1e-3) return false;
+    from = current;
+    target = goal;
+    startedAt = now;
+    duration = std::fabs(goal - current) > 1e-3 ? std::max(bendDuration, 0.0) : 0;
+    return true;
+  }
+
+  bool settled() const { return std::fabs(target - current) <= 1e-3; }
+
+  bool advance(double now) {
+    if (settled()) {
+      if (current == target) return false;
+      current = target;
+      return true;
+    }
+    if (duration <= 0 || now >= startedAt + duration) {
+      current = target;
+      return true;
+    }
+    const double t = std::clamp((now - startedAt) / duration, 0.0, 1.0);
+    const double eased = t < 0.5 ? 2 * t * t : 1 - std::pow(-2 * t + 2, 2) / 2;
+    current = from + (target - from) * eased;
+    return true;
+  }
+};
+
 }
