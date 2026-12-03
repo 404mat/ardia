@@ -1,7 +1,7 @@
 package com.ardia.browser
 
 class PageMediaIntake<R : Any> {
-    data class Heard<R>(val publish: Boolean, val renewed: Boolean, val frame: PageMediaFrames.Frame<R>?)
+    data class Heard<R>(val publish: Boolean, val renewed: Boolean, val frame: PageMediaFrames.Frame<R>?, val message: PageMediaMessage? = null)
 
     private var top: R? = null
     val frames = PageMediaFrames<R> { it == top }
@@ -21,6 +21,8 @@ class PageMediaIntake<R : Any> {
         return listOfNotNull(frames, first, topFirst).minOrNull()
     }
 
+    private val retired = LinkedHashSet<String>()
+
     fun answerExpected(until: Long) {
         answeredUntil = until
     }
@@ -35,6 +37,7 @@ class PageMediaIntake<R : Any> {
             return dropped()
         }
         val message = PageMediaMessage.parse(data) ?: return dropped()
+        if (message.token in retired) return dropped()
         frames.settle(now)
         frames.heard(message, sender, now, wallMs)
         if (message is PageMediaMessage.Report) {
@@ -42,7 +45,8 @@ class PageMediaIntake<R : Any> {
             unheard -= sender
             if (sender == top) topUnheard = null
         }
-        return heard(message is PageMediaMessage.Report && frames.best()?.reply == sender, now < answeredUntil)
+        val owned = message.takeIf { frames.owns(sender, it.token) }
+        return heard(message is PageMediaMessage.Report && frames.best()?.reply == sender, now < answeredUntil).copy(message = owned)
     }
 
     private fun replaceTop(sender: R): Boolean {
@@ -82,6 +86,11 @@ class PageMediaIntake<R : Any> {
     }
 
     fun end(): Heard<R> {
+        for ((_, token) in frames.knownFrames) {
+            retired -= token
+            retired += token
+        }
+        while (retired.size > RETIRED_TOKENS) retired.remove(retired.first())
         top = null
         topUnheard = null
         frames.clear()
@@ -100,5 +109,6 @@ class PageMediaIntake<R : Any> {
 
     companion object {
         const val UNHEARD_FRAMES = 16
+        const val RETIRED_TOKENS = 64
     }
 }

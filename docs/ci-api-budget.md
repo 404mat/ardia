@@ -16,11 +16,10 @@ No workflow uses a GitHub App token of its own. When the budget runs out, every 
 | `gate` (6 workflows, forks only) | pull_request | 0 for a trusted or denounced author; 1 for an unvouched one, whose `run-ci` label is read live; 1–2 on a re-run | 0 |
 | `vouch` | synchronize, edited, ready_for_review, converted_to_draft by the team or a bot | 0 | 0 |
 | `vouch` | the same by anyone else | 1 page of open pull requests, plus writes that change something | 1, plus up to 3 while `mergeable` is unknown |
-| `linked-issue` | opened, edited, reopened, synchronize | 1, plus 1 per closing reference on a non-default base | 0 |
 | `stale` | anything on a pull request not labelled `stale` | 0 | 0 |
-| `Land gate` (`.github/land/gate.cjs`) | a PR event, a PR workflow or another app's check finishing | 0, or 1 when its verdict changes | 1 (more past 100 checks, or to find a fork's PR by head) |
-| `Land gate` sweep | every 15 minutes | 1 per changed verdict | 1 per 20 PRs updated in the last 3 days |
-| PR shepherd (`.github/land/shepherd.cjs`) | every 5 minutes | 4 for the board, plus writes that change something and up to 10 flake log reads | 1 per 20 PRs updated in the last 3 days, plus 1 for landed bases |
+| `Land gate` (`.github/land/gate.cjs`) | a PR event, a PR workflow or another app's check finishing | 0, or 1 when its verdict changes | 2: the PRs on the head, then the PR with its checks and closing issues (more past 100 checks or with several PRs on the head, plus 1 for a stacked PR's `Closes` references) |
+| `Land gate` sweep | every 15 minutes | 1 per changed verdict | 1 per 20 PRs updated in the last 3 days, plus 1 per distinct set of `Closes` references among stacked PRs |
+| PR shepherd (`.github/land/shepherd.cjs`) | every 5 minutes | 4 for the board, plus writes that change something and up to 10 flake log reads | 1 per 20 PRs updated in the last 3 days, plus 1 for landed bases and 1 per distinct set of `Closes` references among stacked PRs |
 
 ## Keeping it low
 - Read what the event already holds (`github.event.pull_request`: labels, author, association) before calling the API.

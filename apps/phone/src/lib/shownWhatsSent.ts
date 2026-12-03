@@ -10,7 +10,7 @@ const IPHONE_ONLY_FIELDS = ["perf_backdrop", "page_blanks_recovered", "browse_fo
 
 const ANDROID_ONLY_FIELDS = ["app_update_checks", "material_inks_fixed", "page_summaries_chatgpt", "start_logo_taps", "gemini_nano_not_offered", "glass_plates_pulled", "download_notifications_opened", "scroll_capture_started"];
 
-const shownOn = (os: string, item: SentItem) => !(os === "ios" ? ANDROID_ONLY_FIELDS : IPHONE_ONLY_FIELDS).some((field) => item.fields.includes(field));
+const shownOn = (os: string, item: SentItem) => (item.os === undefined || item.os === (os === "ios" ? "ios" : "android")) && !(os === "ios" ? ANDROID_ONLY_FIELDS : IPHONE_ONLY_FIELDS).some((field) => item.fields.includes(field));
 
 function shownItem(item: SentItem, offersSync: boolean): SentItem {
   if (offersSync) return item;
