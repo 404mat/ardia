@@ -97,7 +97,7 @@ async function run(link: IncomingLink, expired: () => boolean = () => false) {
       return;
     }
     case "previewFile":
-      if (!(await settled(() => downloads.openNotified(action.id), false))) openDownloadsAlone();
+      if (!(await settled(() => downloads.openNotified(action.id), false)) && !expired()) openDownloadsAlone();
       return;
     case "none":
       return;

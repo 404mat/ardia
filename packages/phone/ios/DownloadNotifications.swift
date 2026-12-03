@@ -78,6 +78,7 @@ public final class DownloadNotifications: NSObject {
       let content = ActivityContent(state: Self.state(bytes: 0, total: start.contentLength, isPrivate: isPrivate), staleDate: Date().addingTimeInterval(Self.staleAfter))
       entry.activity = try? Activity.request(attributes: attributes, content: content)
       entry.step = DownloadNotices.step(bytes: 0, total: start.contentLength)
+      entry.bytes = 0
       entry.updated = Date()
     }
     running[start.id] = entry
@@ -146,8 +147,11 @@ public final class DownloadNotifications: NSObject {
 
   func cancel(_ id: UUID) {
     let tracked = running.removeValue(forKey: id)
+    let ending = tracked.map { [$0.activity].compactMap(\.self) } ?? Activity<DownloadActivityAttributes>.activities.filter { $0.attributes.downloadID == id.uuidString }
+    finishing += 1
     PhonePages.shared.engine.downloads.cancel(id)
-    endHoldingBackground(tracked.map { [$0.activity].compactMap(\.self) } ?? Activity<DownloadActivityAttributes>.activities.filter { $0.attributes.downloadID == id.uuidString })
+    finishing -= 1
+    endHoldingBackground(ending)
   }
 
   public func cancelFromActivity(_ downloadID: String) {
