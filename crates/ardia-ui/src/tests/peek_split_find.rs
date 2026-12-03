@@ -1526,3 +1526,50 @@ fn page_commands_with_a_peek_open_act_on_the_peek(cx: &mut TestAppContext) {
         "Copy URL copies the Peek's address, even with tabs selected under it"
     );
 }
+
+#[gpui::test]
+fn find_with_a_peek_open_searches_the_peek(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let source = browser.active();
+    browser.act(
+        cx,
+        Action::OpenPeek {
+            window: browser.window.clone(),
+            url: "https://peek.example/page".into(),
+            source: Some(source.clone()),
+        },
+    );
+    browser.open_peek_fully(cx);
+    let peeked = browser
+        .state()
+        .shown_peek(browser.window.as_str())
+        .expect("a peek")
+        .tab_id
+        .clone();
+    browser.keys(cx, "cmd-f");
+    browser.typed(cx, "nee");
+    browser.typed(cx, "dle");
+    let find_of = |tab: &ardia_state::TabId| {
+        browser
+            .state()
+            .tab(tab.as_str())
+            .expect("a tab")
+            .live
+            .find
+            .clone()
+    };
+    assert!(find_of(&peeked).open);
+    assert_eq!(find_of(&peeked).query, "needle");
+    assert!(!find_of(&source).open);
+    let bar = browser.bounds(cx, "find-bar").expect("a find bar");
+    let page = browser.bounds(cx, "peek-page").expect("the peek page");
+    assert!(page.contains(&bar.origin));
+    browser.keys(cx, "escape");
+    assert!(!find_of(&peeked).open);
+    assert!(
+        browser
+            .state()
+            .shown_peek(browser.window.as_str())
+            .is_some()
+    );
+}

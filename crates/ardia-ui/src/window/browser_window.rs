@@ -450,6 +450,16 @@ impl BrowserWindowView {
         self.state.active_tab(self.window_id.as_str()).cloned()
     }
 
+    fn shown_peek_tab(&self) -> Option<Arc<Tab>> {
+        self.state
+            .shown_peek(self.window_id.as_str())
+            .and_then(|peek| self.state.tab(peek.tab_id.as_str()).cloned())
+    }
+
+    pub(crate) fn find_target(&self) -> Option<Arc<Tab>> {
+        self.shown_peek_tab().or_else(|| self.active_tab())
+    }
+
     pub(crate) fn reduce_motion(&self, cx: &App) -> bool {
         cx.reduce_motion()
     }
@@ -850,7 +860,7 @@ impl BrowserWindowView {
     }
 
     fn settle_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let find_open = self.active_tab().is_some_and(|t| t.live.find.open);
+        let find_open = self.find_target().is_some_and(|t| t.live.find.open);
         let stranded = (self.find_input.focus_handle(cx).is_focused(window) && !find_open)
             || (self.replace_input.focus_handle(cx).is_focused(window) && !find_open)
             || (self.panel.input.focus_handle(cx).is_focused(window) && !self.panel.is_open())
@@ -894,10 +904,33 @@ impl BrowserWindowView {
             .collect()
     }
 
+    fn find_bar_on(&self, chrome: &Chrome, tab: &Tab, rect: Rect, live: bool) -> AnyElement {
+        let replace = crate::content::find_bar::ReplaceRow {
+            input: &self.replace_input,
+            draft: self.replace_drafts.draft(&tab.id),
+            note: self.host.replace_note(&tab.id),
+        };
+        find_bar(
+            chrome,
+            crate::content::find_bar::FindPane {
+                tab: &tab.id,
+                rect,
+                input: live.then_some(&self.find_input),
+            },
+            &tab.live.find,
+            Some(replace),
+        )
+    }
+
     fn sync_replace_drafts(&mut self, cx: &mut Context<Self>) {
-        let shown: Vec<TabId> = self.find_panes().iter().map(|tab| tab.id.clone()).collect();
+        let shown: Vec<TabId> = self
+            .find_panes()
+            .into_iter()
+            .chain(self.shown_peek_tab().filter(|tab| tab.live.find.open))
+            .map(|tab| tab.id.clone())
+            .collect();
         let live = self
-            .active_tab()
+            .find_target()
             .map(|tab| tab.id.clone())
             .filter(|tab| shown.contains(tab));
         let text = self.replace_input.read(cx).text().to_owned();
@@ -909,7 +942,7 @@ impl BrowserWindowView {
 
     fn sync_find(&mut self, cx: &mut Context<Self>) {
         self.sync_replace_drafts(cx);
-        let Some(active) = self.active_tab() else {
+        let Some(active) = self.find_target() else {
             return;
         };
         if !active.live.find.open || self.find_tab.as_ref() == Some(&active.id) {
@@ -1865,12 +1898,12 @@ impl BrowserWindowView {
     }
 
     fn find_state(&self) -> Option<(TabId, FindState)> {
-        let tab = self.active_tab()?;
+        let tab = self.find_target()?;
         Some((tab.id.clone(), tab.live.find.clone()))
     }
 
     fn find(&mut self, find: FindMsg, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(tab) = self.active_tab().map(|t| t.id.clone()) {
+        if let Some(tab) = self.find_target().map(|t| t.id.clone()) {
             self.find_in(tab, find, window, cx);
         }
     }
@@ -4092,12 +4125,13 @@ impl BrowserWindowView {
         if self.downloads_motion.running(downloads_now) {
             window.request_animation_frame();
         }
+        let find_target = self.find_target().map(|tab| tab.id.clone());
         let finds: Vec<(Arc<Tab>, Rect, bool)> = self
             .find_panes()
             .into_iter()
             .map(|tab| {
                 let rect = self.active_pane(page, &tab.id);
-                let live = active.as_ref().is_some_and(|a| a.id == tab.id);
+                let live = find_target.as_ref() == Some(&tab.id);
                 (tab, rect, live)
             })
             .collect();
@@ -4334,23 +4368,11 @@ impl BrowserWindowView {
                     panel_motion.appear,
                 ))
             })
-            .children(finds.iter().map(|(tab, rect, live)| {
-                let replace = crate::content::find_bar::ReplaceRow {
-                    input: &self.replace_input,
-                    draft: self.replace_drafts.draft(&tab.id),
-                    note: self.host.replace_note(&tab.id),
-                };
-                find_bar(
-                    &chrome,
-                    crate::content::find_bar::FindPane {
-                        tab: &tab.id,
-                        rect: *rect,
-                        input: live.then_some(&self.find_input),
-                    },
-                    &tab.live.find,
-                    Some(replace),
-                )
-            }))
+            .children(
+                finds
+                    .iter()
+                    .map(|(tab, rect, live)| self.find_bar_on(&chrome, tab, *rect, *live)),
+            )
             .when_some(
                 active.as_ref().and_then(|tab| {
                     crate::site::render::page_layer(
@@ -4392,7 +4414,16 @@ impl BrowserWindowView {
                         peek_page_of(page, peek_lift),
                     )
                 });
-                this.child(peek_overlay(&chrome, tab, body, shown))
+                let stage_page = shown.geometry.page;
+                let body = div()
+                    .size_full()
+                    .child(body)
+                    .when(tab.live.find.open, |this| {
+                        let live = find_target.as_ref() == Some(&tab.id);
+                        let rect = Rect::new(0.0, 0.0, stage_page.w, stage_page.h);
+                        this.child(self.find_bar_on(&chrome, tab, rect, live))
+                    });
+                this.child(peek_overlay(&chrome, tab, body.into_any_element(), shown))
             })
             .children(sidebar_edge)
             .when_some(layout.peek, |this, rect| {
