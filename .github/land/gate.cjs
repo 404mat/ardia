@@ -3,7 +3,10 @@ const GATE_WORKFLOW = "Land";
 const ACTIONS_APP = "github-actions";
 const ANCHOR_WORKFLOW = "Conventions";
 const ANCHOR_EVENT = "pull_request";
-const RETIRED_WORKFLOWS = new Map([["Linked issue", "pull_request_target"]]);
+const METADATA_EVENT = "pull_request_target";
+const RETIRED_WORKFLOWS = new Map([["Linked issue", METADATA_EVENT]]);
+const VOUCH_WORKFLOW = "Vouch";
+const UNGATED_WORKFLOWS = ["Stale pull requests", VOUCH_WORKFLOW];
 const ISSUE_EXEMPT_BOTS = new Set(["dependabot"]);
 const TRUSTED = "vouch:trusted";
 const GREPTILE_APP = "greptile-apps";
@@ -134,6 +137,26 @@ function isRetired(context) {
   return context.app === ACTIONS_APP && RETIRED_WORKFLOWS.has(context.workflow) && RETIRED_WORKFLOWS.get(context.workflow) === context.event;
 }
 
+function isUngated(context) {
+  return context.app === ACTIONS_APP && context.event === METADATA_EVENT && UNGATED_WORKFLOWS.includes(context.workflow);
+}
+
+function didntStart(workflow, runId) {
+  return `${workflow} didn't start (${runId ? `run ${runId}: ` : ""}a workflow file error or an Actions policy stops a run before its jobs)`;
+}
+
+function unlabelledReason(suites) {
+  const runs = suites.filter((suite) => suite && suite.app === ACTIONS_APP && suite.workflow === VOUCH_WORKFLOW && suite.event === METADATA_EVENT && suite.hasRun);
+  if (runs.some((suite) => suite.status !== "COMPLETED")) return null;
+  const ran = runs.filter((suite) => suite.conclusion !== "SKIPPED");
+  if (!ran.length) return null;
+  const newest = ran.reduce((best, suite) => (suite.id > best.id ? suite : best));
+  if (newest.conclusion === "STARTUP_FAILURE") return `${didntStart(VOUCH_WORKFLOW, newest.runId)}, so the author has no trust label`;
+  if (newest.conclusion === "SUCCESS") return `${VOUCH_WORKFLOW} ran on this head and left no trust label: comment \`/recheck\` on the PR`;
+  const run = newest.runId ? ` (run ${newest.runId})` : "";
+  return `${VOUCH_WORKFLOW}'s run on this head ended ${String(newest.conclusion || "without a result").toLowerCase()}${run} before it labelled the author: re-run it, or comment \`/recheck\` on the PR`;
+}
+
 function label(context) {
   return context.workflow ? `${context.workflow} / ${context.name}` : context.name;
 }
@@ -148,7 +171,7 @@ function latestContexts(contexts) {
   contexts = contexts.filter((context) => !context || context.kind !== "check" || context.app !== ACTIONS_APP || !context.workflow || (context.suiteId || 0) === newestSuite.get(`${context.workflow}\u0000${context.event}`));
   const groups = new Map();
   for (const context of contexts) {
-    if (!context || isGateRun(context) || (context.kind === "check" && (isOwnWorkflow(context) || isRetired(context)))) continue;
+    if (!context || isGateRun(context) || (context.kind === "check" && (isOwnWorkflow(context) || isRetired(context) || isUngated(context)))) continue;
     const key = context.kind === "check" ? `check\u0000${context.app}\u0000${context.workflow}\u0000${context.name}` : `status\u0000${context.name}`;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(context);
@@ -265,7 +288,11 @@ function evaluate({ isDraft = false, labels = [], contexts = [], suites = [], co
   if (!names.has(LAND)) failures.push(`Not in the merge queue: its author adds the \`${LAND}\` label (\`scripts/agent/land <pr>\`) once it's done`);
   if (names.has(DENOUNCED)) failures.push("The author is denounced");
   if (names.has(UNVOUCHED)) failures.push("An unvouched author's PR lands only by a maintainer's hand");
-  else if (!names.has(TRUSTED) && !names.has(DENOUNCED)) waits.push("Vouch hasn't labelled the author yet");
+  else if (!names.has(TRUSTED) && !names.has(DENOUNCED)) {
+    const stuck = unlabelledReason(suites);
+    if (stuck) failures.push(stuck);
+    else waits.push("Vouch hasn't labelled the author yet");
+  }
   if (isDraft) waits.push("Draft: mark it ready for review");
   if (!complete) waits.push(`More than ${CONTEXT_PAGE} checks and the rest couldn't be read`);
   if (!labelsComplete) waits.push(`More than ${LABEL_PAGE} labels, so a hold could be missed`);
@@ -283,7 +310,7 @@ function evaluate({ isDraft = false, labels = [], contexts = [], suites = [], co
     } else if (FAILED_STATES.has(context.state)) failed.add(label(context));
     else if (PENDING_STATES.has(context.state)) running.add(label(context));
   }
-  const actionSuites = suites.filter((suite) => suite && suite.app === ACTIONS_APP && suite.hasRun && !isOwnWorkflow(suite) && !isRetired(suite));
+  const actionSuites = suites.filter((suite) => suite && suite.app === ACTIONS_APP && suite.hasRun && !isOwnWorkflow(suite) && !isRetired(suite) && !isUngated(suite));
   const newestSuites = new Map();
   for (const suite of actionSuites) {
     const key = `${suite.workflow}\u0000${suite.event}`;
@@ -293,7 +320,7 @@ function evaluate({ isDraft = false, labels = [], contexts = [], suites = [], co
   for (const suite of newestSuites.values()) {
     if (suite.status !== "COMPLETED" || !FAILED_CONCLUSIONS.has(suite.conclusion)) continue;
     const workflow = suite.workflow || "a workflow";
-    if (suite.conclusion === "STARTUP_FAILURE") failed.add(`${workflow} didn't start (${suite.runId ? `run ${suite.runId}: ` : ""}a workflow file error or an Actions policy stops a run before its jobs)`);
+    if (suite.conclusion === "STARTUP_FAILURE") failed.add(didntStart(workflow, suite.runId));
     else if (!latest.some((context) => context.kind === "check" && context.suiteId === suite.id)) failed.add(`${workflow} (no jobs ran)`);
   }
   const runningWorkflows = new Set(latest.filter((context) => context.kind === "check" && context.status !== "COMPLETED").map((context) => context.workflow));
@@ -592,6 +619,7 @@ module.exports = {
   GATE,
   GATE_WORKFLOW,
   ANCHOR_WORKFLOW,
+  UNGATED_WORKFLOWS,
   HEAD_UNREAD,
   GATE_UNCONFIRMED,
   confirmedVerdict,

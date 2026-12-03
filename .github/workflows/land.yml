@@ -16,8 +16,6 @@ on:
       - iOS
       - Linux engine fixtures
       - Rust
-      - Stale pull requests
-      - Vouch
       - Windows engine inputs
   check_run:
     types: [created, rerequested, completed]

@@ -315,11 +315,11 @@ test("every reason the gate waits on reads as waiting to land, and every reason 
   const result = run(["--status", "7"], failed.env);
   assert.equal(result.status, 3);
   assert.match(result.out, /Failed: Mac \/ build/);
-  const startup = gate.evaluate({ labels: ["vouch:trusted", "land"], issue: linkedIssue, contexts: gateGreen(), suites: [{ id: 3, runId: 4242, status: "COMPLETED", conclusion: "STARTUP_FAILURE", app: "github-actions", workflow: "Vouch", event: "pull_request_target", hasRun: true }] });
+  const startup = gate.evaluate({ labels: ["vouch:trusted", "land"], issue: linkedIssue, contexts: gateGreen(), suites: [{ id: 3, runId: 4242, status: "COMPLETED", conclusion: "STARTUP_FAILURE", app: "github-actions", workflow: "CLA", event: "pull_request_target", hasRun: true }] });
   const policyBlocked = setup({ prs: [entry({ gate: startup.state, gateReasons: startup.reasons, labels: ["vouch:trusted", "land"] })], generatedAt: fresh });
   const policyResult = run(["--status", "7"], policyBlocked.env);
   assert.equal(policyResult.status, 3);
-  assert.match(policyResult.out, /Vouch didn't start \(run 4242/);
+  assert.match(policyResult.out, /CLA didn't start \(run 4242/);
 });
 
 test("a PR that closes no issue needs the agent at once instead of waiting out the deadline on a check that may never run", () => {

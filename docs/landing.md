@@ -10,7 +10,9 @@ whether a PR can go in. The design and the settings it needs are in #5613.
    label, the author's opt-in to the merge queue, then queues GitHub's auto-merge with a squash (two GraphQL calls). It never merges on the spot: when GitHub would merge at once (before the
    Land gate is required), it says so, merges nothing and exits 3.
 2. The **Land gate** check (`.github/workflows/land.yml`, `.github/land/gate.cjs`) is green only when all of these hold:
-   - the latest run of every other check and status on the head passed or was skipped, and none is running;
+   - the latest run of every other check and status on the head passed or was skipped, and none is running.
+     Vouch's and Stale's own jobs don't count and don't re-run the gate: the gate reads Vouch's label, and Stale
+     has no say in landing;
    - `Conventions` ran on the head (it runs on every PR, so its run proves the PR's workflows started);
    - only the newest run of each workflow counts, and every workflow run on the head has finished. A run that never
      started fails the gate and names its run ID: look there for a workflow file error or an Actions policy that
@@ -22,7 +24,9 @@ whether a PR can go in. The design and the settings it needs are in #5613.
    - the gate could read the head's PRs. When a read fails, the head goes pending and the run fails, so an earlier
      green never stands in for it; the next event or the 15-minute sweep reads it again. The PR board shows a head
      green only once the gate wrote success on it;
-   - Vouch labelled the author `vouch:trusted`;
+   - Vouch labelled the author `vouch:trusted`. While the label is missing the gate waits for Vouch's run on the
+     head, then fails with the reason: Vouch didn't start, it ended without labelling, or it ran and left none
+     (comment `/recheck`);
    - Greptile's `Greptile Review` check passed on the head (or the PR has `greptile-waived`);
    - the PR carries `land`, has no `hold` label and isn't a draft;
    - its author isn't unvouched or denounced. An unvouched author's PR lands only by a maintainer's hand, even after

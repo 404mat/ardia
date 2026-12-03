@@ -209,8 +209,10 @@ test("the gate re-runs when any pull request workflow finishes", () => {
     .map((name) => fs.readFileSync(path.join(WORKFLOWS, name), "utf8"))
     .filter((text) => /^ {2}(pull_request|pull_request_target):/m.test(text))
     .map(workflowName)
+    .filter((name) => !gate.UNGATED_WORKFLOWS.includes(name))
     .sort();
   assert.deepEqual(listed, expected);
+  for (const name of gate.UNGATED_WORKFLOWS) assert.ok(!listed.includes(name), `${name} doesn't decide a landing, so its runs needn't re-run the gate`);
   assert.ok(expected.includes(gate.ANCHOR_WORKFLOW));
 });
 
@@ -473,12 +475,12 @@ test("a skipped Conventions run never stands in for one that passed", () => {
 });
 
 test("a workflow that failed before any job ran fails the gate, and a startup failure points at its run and the two things that cause one", () => {
-  const suites = [{ id: 77, status: "COMPLETED", conclusion: "STARTUP_FAILURE", app: "github-actions", workflow: "Vouch", event: "pull_request_target", hasRun: true, runId: 4242 }];
+  const suites = [{ id: 77, status: "COMPLETED", conclusion: "STARTUP_FAILURE", app: "github-actions", workflow: "CLA", event: "pull_request_target", hasRun: true, runId: 4242 }];
   const verdict = evalGate({ contexts: green(), suites });
   assert.equal(verdict.state, "failure");
-  assert.match(verdict.reasons.join("\n"), /Vouch didn't start \(run 4242: a workflow file error or an Actions policy stops a run before its jobs\)/);
+  assert.match(verdict.reasons.join("\n"), /CLA didn't start \(run 4242: a workflow file error or an Actions policy stops a run before its jobs\)/);
   const cancelled = evalGate({ contexts: green(), suites: [{ ...suites[0], conclusion: "CANCELLED" }] });
-  assert.match(cancelled.reasons.join("\n"), /Vouch \(no jobs ran\)/);
+  assert.match(cancelled.reasons.join("\n"), /CLA \(no jobs ran\)/);
   assert.equal(gate.normalizeSuite({ databaseId: 5, status: "COMPLETED", conclusion: "STARTUP_FAILURE", app: { slug: "github-actions" }, workflowRun: { databaseId: 4242, event: "pull_request", workflow: { name: "Mac" } } }).runId, 4242);
 });
 
@@ -546,11 +548,11 @@ test("the retired Linked issue workflow's old runs on a head, failed or never st
   const github = fakeGithub({ pulls: { 5: graphNode({ number: 5, contexts: [conventionsNode, greptileNode, failedCheck], suites }) } });
   await gate.gateHead(github, REPO, sha(5), [5], null);
   assert.equal(writes(github)[0].params.conclusion, "success");
-  const other = [{ ...suites[0], workflowRun: { ...suites[0].workflowRun, workflow: { name: "Vouch" } } }];
+  const other = [{ ...suites[0], workflowRun: { ...suites[0].workflowRun, workflow: { name: "CLA" } } }];
   const blocked = fakeGithub({ pulls: { 5: graphNode({ number: 5, suites: other }) } });
   await gate.gateHead(blocked, REPO, sha(5), [5], null);
   assert.equal(writes(blocked)[0].params.conclusion, "failure");
-  assert.match(writes(blocked)[0].params.output.summary, /Vouch didn't start \(run 4242/);
+  assert.match(writes(blocked)[0].params.output.summary, /CLA didn't start \(run 4242/);
 });
 
 test("Dependabot's pull requests close no issue and still land, as they did when Linked issue skipped them", async () => {
@@ -620,6 +622,39 @@ test("a verdict is confirmed only once the Land gate wrote success on the head, 
   }
   const failed = { state: "failure", reasons: ["On hold"] };
   assert.equal(gate.confirmedVerdict(failed, []), failed);
+});
+
+const metadataRun = (workflow, options = {}) => run(workflow, "job", { event: "pull_request_target", ...options });
+const vouchSuite = (options = {}) => ({ id: 60, runId: 7, status: "COMPLETED", conclusion: "SUCCESS", app: "github-actions", workflow: "Vouch", event: "pull_request_target", hasRun: true, ...options });
+
+test("Vouch's and Stale's own jobs never decide a landing: the gate reads Vouch's label, and Stale has no say", () => {
+  for (const workflow of ["Vouch", "Stale pull requests"]) {
+    assert.equal(evalGate({ contexts: [...green(), metadataRun(workflow, { conclusion: "FAILURE" })] }).state, "success", workflow);
+    assert.equal(evalGate({ contexts: [...green(), metadataRun(workflow, { status: "IN_PROGRESS", conclusion: "" })] }).state, "success", workflow);
+    assert.equal(evalGate({ contexts: green(), suites: [vouchSuite({ workflow, conclusion: "STARTUP_FAILURE" })] }).state, "success", workflow);
+    assert.equal(evalGate({ contexts: green(), suites: [vouchSuite({ workflow, status: "QUEUED", conclusion: "" })] }).state, "success", workflow);
+    assert.equal(evalGate({ contexts: [...green(), run(workflow, "job", { conclusion: "FAILURE" })] }).state, "failure", `${workflow} on a pull_request event is a PR's own workflow and still counts`);
+  }
+  assert.equal(evalGate({ contexts: [...green(), metadataRun("CLA", { conclusion: "FAILURE" })] }).state, "failure", "CLA does gate merging");
+});
+
+test("a missing trust label says why once Vouch's run on the head can't produce one any more, instead of waiting without end", () => {
+  const unlabelled = (suites) => evalGate({ contexts: green(), trusted: false, suites });
+  for (const suites of [[], [vouchSuite({ status: "IN_PROGRESS", conclusion: "" })], [vouchSuite({ conclusion: "SKIPPED" })], [vouchSuite(), vouchSuite({ id: 61, status: "QUEUED", conclusion: "" })], [vouchSuite({ event: "pull_request" })]]) {
+    const waiting = unlabelled(suites);
+    assert.equal(waiting.state, "pending", JSON.stringify(suites));
+    assert.match(waiting.reasons.join("\n"), /Vouch hasn't labelled the author yet/);
+  }
+  const blocked = unlabelled([vouchSuite({ conclusion: "STARTUP_FAILURE", runId: 4242 })]);
+  assert.equal(blocked.state, "failure");
+  assert.match(blocked.reasons.join("\n"), /Vouch didn't start \(run 4242: a workflow file error or an Actions policy stops a run before its jobs\), so the author has no trust label/);
+  const ran = unlabelled([vouchSuite(), vouchSuite({ id: 61, conclusion: "SKIPPED" })]);
+  assert.equal(ran.state, "failure");
+  assert.match(ran.reasons.join("\n"), /Vouch ran on this head and left no trust label: comment `\/recheck` on the PR/);
+  const failed = unlabelled([vouchSuite({ conclusion: "FAILURE" })]);
+  assert.equal(failed.state, "failure");
+  assert.match(failed.reasons.join("\n"), /Vouch's run on this head ended failure \(run 7\) before it labelled the author: re-run it, or comment `\/recheck` on the PR/);
+  assert.equal(evalGate({ contexts: green(), suites: [vouchSuite({ conclusion: "FAILURE" })] }).state, "success", "a labelled author needs nothing more from Vouch");
 });
 
 test("only the retired workflow's own runs are ignored: the same name on another event still blocks", () => {
