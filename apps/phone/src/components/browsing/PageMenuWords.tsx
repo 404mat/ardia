@@ -127,7 +127,7 @@ export function PageMenuWords({ tabId, model, onTranslate, systemSheet = false, 
       <Group bottomRadius={lastBottom("page")}>
         {translates ? <Row icon="translate" title={model.translateTitle} enabled={model.translate} onPress={onTranslate} /> : null}
         {prints ? <Row icon="printer" title="Print" enabled={model.print} onPress={printCurrentPage} /> : null}
-        {addsToHomeScreen ? <Row icon="addToHomeScreen" title="Add to Home screen" enabled={model.print} onPress={addCurrentToHomeScreen} /> : null}
+        {addsToHomeScreen ? <Row icon="addToHomeScreen" title="Add to Home screen" enabled={model.addToHomeScreen} onPress={addCurrentToHomeScreen} /> : null}
         {siteSettings ? <Row icon="gearshape" title="Site Settings" enabled onPress={openSiteSettings} /> : null}
       </Group>
       {defaultBrowser ? (

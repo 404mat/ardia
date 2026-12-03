@@ -116,7 +116,7 @@ export function MaterialPageMenuItems({ tabId, model, onTranslate, onFind = show
           {offersSummary ? <ListRow icon="sparkles" title="Summarize Page" enabled={model.summarize} onPress={summarizeCurrentPage} /> : null}
           {model.isWebPage && devices.length ? <SendRow devices={devices} /> : null}
           {canPrintPages() ? <ListRow icon="printer" title="Print" enabled={model.print} onPress={printCurrentPage} /> : null}
-          {model.isWebPage && !tab?.isPrivate && canAddPagesToHomeScreen() ? <ListRow icon="addToHomeScreen" title="Add to Home screen" enabled={model.print} onPress={addCurrentToHomeScreen} /> : null}
+          {model.isWebPage && !tab?.isPrivate && canAddPagesToHomeScreen() ? <ListRow icon="addToHomeScreen" title="Add to Home screen" enabled={model.addToHomeScreen} onPress={addCurrentToHomeScreen} /> : null}
         </Group>
         <Group>
           {model.pageRows ? <ListRow icon="translate" title={model.translateTitle} enabled={model.translate} onPress={onTranslate} /> : null}

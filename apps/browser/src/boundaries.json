@@ -2062,6 +2062,20 @@
    "detected": false
   },
   {
+   "id": "phone-page:homeScreenShortcut",
+   "source": "page",
+   "guard": "Android's page menu Add to Home screen hands the launcher a pinned shortcut built from the page's title and favicon. The title goes through cleanLinkTitle in JS and PageShortcuts.label in Kotlin, which turns every control, format, separator, surrogate, private-use and unassigned code point into one space and caps the label at 80 code points, so the shared hostile list reaches the launcher as one bounded line. The address the shortcut opens is the cleaned page address only when PageShortcuts.destination finds it is http(s) with a host and that host is the shown page's own; anything else, a private page or a launcher without pin support refuses the request. The shortcut never carries the address as a raw VIEW: it is ardia://open?url= with the shortcut source, which SystemLink.parse takes only for a web address. The favicon is the WebView's own bitmap, or bytes fetched from the page's icon address under HttpFaviconFetcher's 1 MiB cap and a 2 s deadline and decoded by FaviconPixels.decode; a blank or undecodable icon falls back to the app icon",
+   "checks": [
+    "packages/phone/android/src/main/java/com/ardia/phone/PageShortcuts.kt#fun label",
+    "packages/phone/android/src/main/java/com/ardia/phone/PageShortcuts.kt#fun destination",
+    "packages/phone/android/src/main/java/com/ardia/phone/PageShortcuts.kt#page.isPrivate || target == null",
+    "packages/phone/android/src/test/java/com/ardia/phone/PageShortcutsTest.kt#aHostilePageTitleReachesTheLauncherAsOneBoundedLine",
+    "packages/phone/android/src/test/java/com/ardia/phone/PageShortcutsTest.kt#aShortcutOpensOnlyAWebAddressOnTheShownPagesHost",
+    "packages/phone/android/src/main/java/com/ardia/appmodel/SystemLink.kt#\"open\" -> parsed.getQueryParameter(\"url\")?.takeIf(BrowserUrl::isWeb)"
+   ],
+   "detected": false
+  },
+  {
    "id": "phone-page-media:ardiaMedia",
    "source": "main-world",
    "guard": "iPhone: the page media script's messages come from the page world, which the page can rewrite, so WebMedia treats every field as the page's own claim: PageMediaMessage.parse takes only the media, left, hello, gone and undone types with a 6 to 16 character lowercase token, a known state or outcome, and for media and hello a keepsPlaying that must be a real boolean or is dropped; hello and gone only add or remove that token's frame in WebMedia's per-page list of at most 16 known frames, and a hello or report whose keepsPlaying differs from the setting only makes WebMedia send that frame the setting through PageMediaCommand.keepPlaying, so a page can learn the setting but never change it; the answer a frame gives to the departure's depart command is taken only as a whole count from 1 to 1000 (PageMediaDeparture.pausedCount; negative, NaN, infinite, boolean or non-number answers are 0) and the departure run adds counts with saturation, so a page can't overflow it; an undone report takes its generation, resumed and refused only as whole counts (generation 1 to 2^31-1, the others 0 to 1000, through the same reader) and is dropped when none of them counts, and it only ever adds to a usage count once per page and departure; PageMediaReport.parse clamps durations to a week, positions to the duration, rates to 16 and play counts, takes only real booleans, keeps titles and artists to one 200-character line without control, format or separator characters, and artwork only as a plain https address without credentials, spaces or non-ASCII; a message is tied to the page by its web view, never by anything it says. Commands go back only through PageMediaCommand's fixed scripts carrying a checked token, an offered skip length, a departure generation and Ardia's own uptime clock, all integers native made, so nothing the page sent is ever evaluated. The JS side keeps only https artwork, finite numbers and 200-character text (nowPlaying.mediaFromEvent) and never loads artwork for an Incognito tab",

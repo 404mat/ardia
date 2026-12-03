@@ -338,7 +338,8 @@ export function addCurrentToHomeScreen() {
   if (!tab || tab.isPrivate || !url || !isSyncableUrl(url)) return;
   closePageMenu();
   quietly(async () => {
-    if (await pages.addToHomeScreen(tab.id, cleanUrl(url), cleanLinkTitle(tab.title, url))) countUsage("pages_added_to_home_screen");
+    const asked = await pages.addToHomeScreen(tab.id, cleanUrl(url), cleanLinkTitle(tab.title, url)).catch(() => false);
+    if (asked) countUsage("pages_added_to_home_screen");
     else showToast(HOME_SCREEN_REFUSED, "warning");
   });
 }

@@ -313,7 +313,7 @@ function MenuMain({ tabId, model, onTranslate }: { tabId: string; model: MenuMod
         {model.pageRows ? <SendRow tabId={tabId} enabled={model.isWebPage} /> : null}
         {model.pageRows ? <Row icon="translate" title={model.translateTitle} enabled={model.translate} divider={canPrintPages() || addsToHomeScreen} onPress={onTranslate} /> : null}
         {model.pageRows && canPrintPages() ? <Row icon="printer" title="Print" enabled={model.print} divider={addsToHomeScreen} onPress={printCurrentPage} /> : null}
-        {addsToHomeScreen ? <Row icon="addToHomeScreen" title="Add to Home screen" enabled={model.print} divider={false} onPress={addCurrentToHomeScreen} /> : null}
+        {addsToHomeScreen ? <Row icon="addToHomeScreen" title="Add to Home screen" enabled={model.addToHomeScreen} divider={false} onPress={addCurrentToHomeScreen} /> : null}
       </Group>
       {model.pageRows ? (
         <>
