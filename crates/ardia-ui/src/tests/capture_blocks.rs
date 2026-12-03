@@ -130,6 +130,50 @@ fn leaving_the_window_in_keyboard_mode_does_not_restore_hover_on_refresh(cx: &mu
 }
 
 #[gpui::test]
+fn leaving_the_window_before_capture_opens_does_not_hover_its_first_frame(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let position = point(px(400.0), px(200.0));
+    visual(&browser, cx).simulate_mouse_move(position, None, Modifiers::none());
+    visual(&browser, cx).simulate_event(gpui::MouseExitEvent {
+        position,
+        ..Default::default()
+    });
+    browser.keys(cx, "shift-cmd-2");
+    let pane = still(&browser, cx);
+    let spot = (
+        f32::from(position.x - pane.origin.x),
+        f32::from(position.y - pane.origin.y),
+    );
+    answer(&browser, cx, 1, spot, &[INNER], Some(0));
+    browser.keys(cx, "enter");
+    assert_eq!(capture_calls(&browser), Vec::<HostCall>::new());
+}
+
+#[gpui::test]
+fn a_lost_release_then_a_plain_move_off_the_page_drops_the_outline(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let pane = still(&browser, cx);
+    hover(&browser, cx, pane, (120.0, 90.0));
+    answer(&browser, cx, 1, (120.0, 90.0), &[INNER], Some(0));
+    assert_eq!(lens(&browser, cx), Some(outline_of(pane, INNER)));
+    let mut visual = visual(&browser, cx);
+    visual.simulate_mouse_down(
+        at(pane, (120.0, 90.0)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    visual.simulate_mouse_move(
+        point(pane.origin.x - px(5.0), pane.origin.y + px(90.0)),
+        None,
+        Modifiers::none(),
+    );
+    capture_calls(&browser);
+    browser.keys(cx, "enter");
+    assert_eq!(capture_calls(&browser), Vec::<HostCall>::new());
+    assert_eq!(lens(&browser, cx), None);
+}
+
+#[gpui::test]
 fn hovering_asks_for_the_block_under_the_pointer_one_lookup_at_a_time(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let pane = still(&browser, cx);

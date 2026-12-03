@@ -47,7 +47,7 @@ impl BrowserWindowView {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let pointer = (!self.capture.pointer_left)
+        let pointer = (!self.pointer_exited)
             .then(|| page_point(pane, window.mouse_position()))
             .filter(|point| inside(pane, *point));
         let viewport = (pane.x, pane.y, pane.w, pane.h);
@@ -121,7 +121,6 @@ impl BrowserWindowView {
         event: &MouseMoveEvent,
         cx: &mut Context<Self>,
     ) {
-        self.capture.pointer_left = false;
         if self.capture.press.is_some() || event.pressed_button.is_some() {
             return;
         }
@@ -142,13 +141,12 @@ impl BrowserWindowView {
         if self.capture.press.is_some() {
             return;
         }
+        let shown = |blocks: &super::blocks::Blocks| (blocks.lens(), blocks.outlines_blocks());
+        let before = shown(&self.capture.blocks);
         self.capture.blocks.left(None);
-        cx.notify();
-    }
-
-    pub(crate) fn capture_window_left(&mut self, cx: &mut Context<Self>) {
-        self.capture.pointer_left = true;
-        self.capture_left(cx);
+        if shown(&self.capture.blocks) != before {
+            cx.notify();
+        }
     }
 
     pub(crate) fn capture_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
