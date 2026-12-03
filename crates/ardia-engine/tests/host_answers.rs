@@ -23,7 +23,10 @@ impl Converter {
         let scratch =
             std::env::temp_dir().join(format!("ardia-host-answers-{}-{nonce}", std::process::id()));
         std::fs::create_dir(&scratch).expect("scratch directory");
-        let executable = scratch.join("host-answers");
+        let converter = Self {
+            executable: scratch.join("host-answers"),
+            scratch,
+        };
         let built = Command::new("c++")
             .args([
                 "-std=c++20",
@@ -36,13 +39,9 @@ impl Converter {
             .arg(manifest.join("src/macos"))
             .arg(manifest.join("tests/host_answers.mm"))
             .args(["-framework", "Foundation", "-o"])
-            .arg(&executable)
+            .arg(&converter.executable)
             .output()
             .expect("c++ runs");
-        let converter = Self {
-            scratch,
-            executable,
-        };
         assert!(
             built.status.success(),
             "{}",
@@ -59,16 +58,15 @@ impl Converter {
             .stderr(Stdio::piped())
             .spawn()
             .expect("converter starts");
-        child
+        let written = child
             .stdin
             .take()
             .expect("stdin")
-            .write_all(answer.to_string().as_bytes())
-            .expect("answer written");
+            .write_all(answer.to_string().as_bytes());
         let ran = child.wait_with_output().expect("converter runs");
         assert!(
-            ran.status.success(),
-            "{converter}: {}",
+            written.is_ok() && ran.status.success(),
+            "{converter}: {written:?} {}",
             String::from_utf8_lossy(&ran.stderr)
         );
         serde_json::from_slice(&ran.stdout).expect("converter prints JSON")
@@ -89,7 +87,7 @@ fn host_answers_reach_ardiacore_with_every_field_the_host_sent() {
         ContextMenuItem {
             id: "search".into(),
             title: "Search with Example".into(),
-            replaces: Some("searchWeb".into()),
+            replaces: Some("search".into()),
         },
         ContextMenuItem {
             id: "copy".into(),
@@ -109,13 +107,13 @@ fn host_answers_reach_ardiacore_with_every_field_the_host_sent() {
     assert_eq!(
         converter.seen("menuItems", &answer),
         json!([
-            {"id": "search", "title": "Search with Example", "replaces": "searchWeb"},
+            {"id": "search", "title": "Search with Example", "replaces": "search"},
             {"id": "copy", "title": "Copy"}
         ])
     );
     assert_eq!(converter.seen("menuItems", &Value::Null), json!([]));
 
-    let menu = json!({"item": "copy", "modifiers": {"command": true}});
+    let menu = json!({"command": 1003, "path": [2, 0], "flags": 1_048_576});
     assert_eq!(converter.seen("contextMenuRun", &menu), menu);
     assert_eq!(
         converter.seen("contextMenuRun", &json!([menu])),
