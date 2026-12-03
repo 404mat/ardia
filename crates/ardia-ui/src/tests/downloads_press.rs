@@ -427,16 +427,18 @@ fn assert_the_arrow_matches_the_panel(surfaces: &[Surface], kind: &str) {
     );
     let corners = arrow.1.expect("a triangle");
     let ys = corners.map(|[_, v]| y + h * v);
-    let (base, tip) = if above {
-        (ys[0].max(ys[1]).max(ys[2]), ys[0].min(ys[1]).min(ys[2]))
-    } else {
-        (ys[0].min(ys[1]).min(ys[2]), ys[0].max(ys[1]).max(ys[2]))
-    };
+    let tip_at = (0..3)
+        .find(|&index| {
+            let (a, b) = ((index + 1) % 3, (index + 2) % 3);
+            (ys[a] - ys[b]).abs() < 0.01 && (ys[index] - ys[a]).abs() >= 0.01
+        })
+        .unwrap_or_else(|| panic!("an arrow has a flat base and a tip: {corners:?}"));
+    let (tip, base) = (ys[tip_at], ys[(tip_at + 1) % 3]);
     let edge = if above { top } else { top + height };
     let depth =
         crate::popovers::downloads::ARROW_HEIGHT + crate::popovers::downloads::ARROW_OVERLAP;
     assert!(
-        (base - edge).abs() <= 1.0,
+        (base - edge).abs() <= crate::popovers::downloads::ARROW_OVERLAP + 0.01,
         "the arrow's base sits on the panel's edge: base {base}, edge {edge}"
     );
     assert!(

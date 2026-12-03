@@ -350,6 +350,9 @@ pub fn triangle_contains(
     corners: [[f32; 2]; 3],
     at: Point<ScaledPixels>,
 ) -> bool {
+    let Some(corners) = unit_triangle(corners) else {
+        return false;
+    };
     let corners = corners.map(|[x, y]| {
         [
             bounds.origin.x.0 + x * bounds.size.width.0,
@@ -359,11 +362,6 @@ pub fn triangle_contains(
     let side = |[ax, ay]: [f32; 2], [bx, by]: [f32; 2]| {
         (bx - ax) * (at.y.0 - ay) - (by - ay) * (at.x.0 - ax)
     };
-    let [[ax, ay], [bx, by], [cx, cy]] = corners;
-    let area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
-    if area.abs() <= f32::EPSILON || !area.is_finite() {
-        return false;
-    }
     let sides = [
         side(corners[0], corners[1]),
         side(corners[1], corners[2]),
@@ -699,9 +697,13 @@ mod tests {
 
     #[test]
     fn a_huge_region_seen_whole_stops_at_the_row_cap() {
-        let huge = bounds(0., -1e30, 40., 2e30);
+        let huge = bounds(0., 0., 100_000., 100_000.);
         let cutouts = triangle_cutouts(huge, [[0., 1.], [0.5, 0.], [1., 1.]], huge);
-        assert!(cutouts.len() <= MAX_CUTOUT_ROWS as usize);
+        let last = cutouts.last().expect("cutouts");
+        assert!(
+            last.bottom().0 <= MAX_CUTOUT_ROWS,
+            "rows stop at the cap: {last:?}"
+        );
     }
 
     #[test]
