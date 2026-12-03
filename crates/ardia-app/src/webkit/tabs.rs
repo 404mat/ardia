@@ -546,7 +546,6 @@ impl AppCoordinator {
     }
 
     fn drop_live_page(&self, tab: &TabId) {
-        self.bridge.lock().tab_pictures.cancel_asks(tab);
         self.retire_for_swap(tab);
         if page::has(tab) {
             self.close_webkit_page(tab);

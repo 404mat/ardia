@@ -2805,9 +2805,7 @@ mod mac {
     }
 
     pub fn picture(tab: &TabId, scale: f64, done: Pictured) {
-        let Some((web, asked_generation)) = with_page(tab, |p| {
-            (p.web.clone(), p.delegate.ivars().generation.get())
-        }) else {
+        let Some(web) = with_page(tab, |p| p.web.clone()) else {
             done(None);
             return;
         };
@@ -2824,13 +2822,9 @@ mod mac {
         }
         let slot = Cell::new(Some(done));
         let carried = crate::counted::carried();
-        let tab = tab.clone();
         let reply = RcBlock::new(move |image: *mut NSImage, _error: *mut NSError| {
             let _counting = carried.enter();
-            let same_page = generation(&tab) == Some(asked_generation);
-            let bytes = unsafe { image.as_ref() }
-                .filter(|_| same_page)
-                .and_then(picture_jpeg);
+            let bytes = unsafe { image.as_ref() }.and_then(picture_jpeg);
             if let Some(done) = slot.take() {
                 done(bytes);
             }
