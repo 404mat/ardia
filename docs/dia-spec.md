@@ -376,16 +376,18 @@ recording: of three unpinned tabs, the two unselected close and the selected one
   `checkmark.circle.fill`, as Dia's do. Both icons animate after Dia's `ToastLinkCopiedIconView` and
   `ToastTabCreatedIconView` (`popovers/toast_motion.rs`), timed from the first visible frame. Every frame shows parts
   of the real SF Symbol raster, clipped or scaled, never a redrawn copy, so the last moving frame is the resting glyph
-  pixel for pixel (`crates/ardia-app/tests/toast_icons.rs`, at 1x and 2x, light and dark):
+  pixel for pixel (`crates/ardia-app/tests/toast_icons.rs`, at 1x and 2x, light and dark, interface scales 0.8 to
+  1.5, with the icon on a half point). The icon paints its own raster through clips (`IconElement::in_pieces`), so
+  the pieces share the resting glyph's exact placement:
   - Copied: the filled circle (`circle.fill`) grows from a dot at 180 ms over 120 ms (ease-out, no overshoot); eight
-    dots burst out from 380 ms and are gone by 600 ms; from 430 to 600 ms a sweep across the circle swaps
+    dots burst out from 380 ms and are gone by 600 ms; from 430 to 600 ms a sweep across the circle, one device pixel at a time, swaps
     `circle.fill` for `checkmark.circle.fill`, so the check's cut-out appears from its short arm to the end of its
     long arm, paced along the stroke.
   - New Tab Created: the front square is revealed from its bottom centre both ways, meeting at its top-right corner
     (80 to 310 ms); it holds; at 430 ms the plus scales in and the square behind fades in over 80 ms, and seven
     sparkles burst from the corner and fade by 800 ms. Dia draws its own badge icon; ours keeps our glyph with Dia's
-    timing. The reveal clips the glyph to bands of the front square, snapped to whole points so they tile without
-    seams.
+    timing. The bands come from the front square found in the glyph's own ink and are cut on whole device pixels, so
+    they tile without seams; the right and bottom bands run out to the glyph's edge.
 
   With Reduce Motion a toast appears in its slot and leaves at once, with the static icon. The 10 pt rise, 0.96 scale
   and `springs.bouncy` arrival were removed on 2026-11-19 (the owner's review of 0.2.47-nightly.6).

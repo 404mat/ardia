@@ -218,6 +218,12 @@ fn mask(
     rendered
 }
 
+pub fn cached_symbol_mask(raster: &SymbolRaster<'_>, fit: f32) -> Option<Arc<SymbolMask>> {
+    let renderer = *RENDERER.get()?;
+    let key = MaskKey::fitted(raster, fit)?;
+    mask(&key, raster, fit, renderer)
+}
+
 pub fn tinted_pixels(mask: &SymbolMask, rgba: u32) -> Vec<u8> {
     let [red, green, blue, alpha] = rgba.to_be_bytes();
     let mut pixels = Vec::with_capacity(mask.alpha.len() * 4);

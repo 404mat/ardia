@@ -1,14 +1,18 @@
 use crate::icon_picker::symbols::SymbolWeight;
 pub use crate::primitives::symbol_glyphs::symbol_fit;
 use crate::primitives::symbol_glyphs::{
-    SymbolGlyph, SymbolRaster, drawn_symbol_name, fitted_symbol_glyph, glyph_bounds,
+    SymbolGlyph, SymbolMask, SymbolRaster, cached_symbol_mask, drawn_symbol_name,
+    fitted_symbol_glyph, glyph_bounds,
 };
 use crate::scale::px;
+use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    App, Bounds, Element, ElementId, GlobalElementId, Hsla, InspectorElementId, LayoutId, Pixels,
-    SharedString, Style, TimedTransformation, Transformation, TransformationMatrix, Window, size,
+    App, Bounds, ContentMask, Element, ElementId, GlobalElementId, Hsla, InspectorElementId,
+    LayoutId, Pixels, SharedString, Style, TimedTransformation, Transformation,
+    TransformationMatrix, Window, size,
 };
 
 macro_rules! glyph {
@@ -189,7 +193,24 @@ pub struct IconElement {
     symbol: Option<SharedString>,
     spin: Option<Duration>,
     fit: Option<(f32, f32)>,
+    pieces: Option<GlyphPieces>,
 }
+
+pub struct PlacedGlyph {
+    pub bounds: Bounds<Pixels>,
+    pub scale_factor: f32,
+    pub point: f32,
+    pub mask: Option<Arc<SymbolMask>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlyphPiece {
+    pub clip: Bounds<Pixels>,
+    pub opacity: f32,
+    pub scale: f32,
+}
+
+pub type GlyphPieces = Rc<dyn Fn(&PlacedGlyph) -> Vec<GlyphPiece>>;
 
 pub const SPINNER_TURN: Duration = Duration::from_millis(1000);
 
@@ -217,6 +238,7 @@ pub fn icon(icon: Icon, side: f32, color: impl Into<Hsla>) -> IconElement {
         symbol: None,
         spin: None,
         fit: None,
+        pieces: None,
     }
 }
 
@@ -257,6 +279,70 @@ impl IconElement {
         self
     }
 
+    pub fn in_pieces(mut self, pieces: GlyphPieces) -> Self {
+        self.pieces = Some(pieces);
+        self
+    }
+
+    fn paint_pieces(
+        &self,
+        pieces: &GlyphPieces,
+        glyph: SymbolGlyph,
+        placed: Bounds<Pixels>,
+        fit: f32,
+        window: &mut Window,
+    ) -> Result<(), anyhow::Error> {
+        let scale_factor = window.scale_factor();
+        let mask = self.symbol_raster_name().and_then(|name| {
+            cached_symbol_mask(
+                &SymbolRaster {
+                    name: &name,
+                    point_size: f32::from(self.size),
+                    weight: self.weight,
+                    scale: scale_factor,
+                },
+                fit,
+            )
+        });
+        let shown = pieces(&PlacedGlyph {
+            bounds: placed,
+            scale_factor,
+            point: f32::from(self.size),
+            mask,
+        });
+        for piece in shown {
+            if piece.opacity <= 0.0 || piece.scale <= 0.0 || piece.clip.is_empty() {
+                continue;
+            }
+            let color = self.color.opacity(piece.opacity.min(1.0));
+            let image = glyph.image.clone();
+            let paint = |window: &mut Window| {
+                window.with_content_mask(Some(ContentMask { bounds: piece.clip }), |window| {
+                    window.paint_image_mask(placed, image, 0, TransformationMatrix::unit(), color)
+                })
+            };
+            if piece.scale < 1.0 {
+                window.with_transform(
+                    piece.clip.center(),
+                    piece.scale,
+                    gpui::radians(0.0),
+                    paint,
+                )?;
+            } else {
+                paint(window)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn symbol_raster_name(&self) -> Option<String> {
+        Some(drawn_symbol_name(
+            self.symbol
+                .as_ref()
+                .map_or(self.icon.symbol_name(), |name| name.as_ref()),
+        ))
+    }
+
     fn system_symbol(&self, window: &Window) -> Option<SymbolGlyph> {
         self.system_symbol_at(window.scale_factor(), 1.0)
     }
@@ -280,11 +366,7 @@ impl IconElement {
     }
 
     fn system_symbol_at(&self, scale: f32, fit: f32) -> Option<SymbolGlyph> {
-        let name = drawn_symbol_name(
-            self.symbol
-                .as_ref()
-                .map_or(self.icon.symbol_name(), |name| name.as_ref()),
-        );
+        let name = self.symbol_raster_name()?;
         fitted_symbol_glyph(
             &SymbolRaster {
                 name: &name,
@@ -349,25 +431,28 @@ impl Element for IconElement {
         if self.color.a <= 0.0 {
             return;
         }
-        if let Some((glyph, _)) = self.fitted_symbol(window) {
+        if let Some((glyph, fit)) = self.fitted_symbol(window) {
             let placed = glyph_bounds(bounds, &glyph, window.scale_factor(), self.centres_ink);
-            let painted = match self.spin {
-                Some(turn) => window.paint_animated_image_mask(
-                    placed,
-                    glyph.image,
-                    0,
-                    TimedTransformation::rotation(turn, Transformation::default())
-                        .with_max_fps(30.0),
-                    self.color,
-                    cx,
-                ),
-                None => window.paint_image_mask(
-                    placed,
-                    glyph.image,
-                    0,
-                    TransformationMatrix::unit(),
-                    self.color,
-                ),
+            let painted = match (&self.pieces, self.spin) {
+                (Some(pieces), _) => self.paint_pieces(pieces, glyph, placed, fit, window),
+                (None, spin) => match spin {
+                    Some(turn) => window.paint_animated_image_mask(
+                        placed,
+                        glyph.image,
+                        0,
+                        TimedTransformation::rotation(turn, Transformation::default())
+                            .with_max_fps(30.0),
+                        self.color,
+                        cx,
+                    ),
+                    None => window.paint_image_mask(
+                        placed,
+                        glyph.image,
+                        0,
+                        TransformationMatrix::unit(),
+                        self.color,
+                    ),
+                },
             };
             match painted {
                 Ok(()) => return,

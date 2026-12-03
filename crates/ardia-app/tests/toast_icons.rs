@@ -13,7 +13,8 @@ use ardia_ui::popovers::toast_motion::{self, IconMotion};
 use ardia_ui::primitives::icons::Icon;
 use ardia_ui::primitives::theme_bridge::hsla;
 
-const SIDE: f32 = 40.0;
+const SIDE: f32 = 41.0;
+const INTERFACE_SCALES: [f32; 5] = [0.8, 1.0, 1.05, 1.25, 1.5];
 
 struct Probe {
     symbol: &'static str,
@@ -25,18 +26,18 @@ struct Probe {
 
 impl Render for Probe {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().relative().bg(self.fill).child(
-            div()
-                .absolute()
-                .left(px(10.3))
-                .top(px(9.6))
-                .child(toast_icon_frame(
-                    self.symbol.into(),
-                    self.fallback,
-                    self.ink,
-                    self.motion,
-                )),
-        )
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(self.fill)
+            .child(toast_icon_frame(
+                self.symbol.into(),
+                self.fallback,
+                self.ink,
+                self.motion,
+            ))
     }
 }
 
@@ -45,8 +46,15 @@ struct Stage {
     handle: WindowHandle<Probe>,
 }
 
+impl Drop for Stage {
+    fn drop(&mut self) {
+        ardia_ui::scale::set(1.0);
+    }
+}
+
 impl Stage {
-    fn open(symbol: &'static str, fallback: Icon, dark: bool, scale: f32) -> Stage {
+    fn open(symbol: &'static str, fallback: Icon, dark: bool, scale: f32, interface: f32) -> Stage {
+        ardia_ui::scale::set(interface);
         ardia_app::symbols::register_icon_symbols();
         assert!(ardia_ui::primitives::symbol_glyphs::has_symbol_renderer());
         let mut cx = HeadlessAppContext::with_platform(
@@ -143,18 +151,18 @@ fn handoff(symbol: &'static str, fallback: Icon, motion: IconMotion, handed: imp
         IconMotion::NewTab => toast_motion::NEW_TAB_BADGE_AT,
     };
     let before = last_moving_age(motion, from, &handed);
-    for dark in [false, true] {
-        for scale in [1.0, 2.0] {
-            let tag = format!(
-                "{}-{}-{}x",
-                match motion {
-                    IconMotion::Copied => "copied",
-                    IconMotion::NewTab => "new-tab",
-                },
-                if dark { "dark" } else { "light" },
-                scale as u32
-            );
-            let mut stage = Stage::open(symbol, fallback, dark, scale);
+    for (dark, scale, interface) in configurations() {
+        let tag = format!(
+            "{}-{}-{}x-ui{interface}",
+            match motion {
+                IconMotion::Copied => "copied",
+                IconMotion::NewTab => "new-tab",
+            },
+            if dark { "dark" } else { "light" },
+            scale as u32
+        );
+        {
+            let mut stage = Stage::open(symbol, fallback, dark, scale, interface);
             let resting = stage.at(None);
             let empty = stage.at(Some((motion, 0.0)));
             assert!(
@@ -177,7 +185,7 @@ fn handoff(symbol: &'static str, fallback: Icon, motion: IconMotion, handed: imp
             );
             let mut age = 0.0;
             let mut frame = 0;
-            let filming = std::env::var_os("ARDIA_TOAST_ICON_SHOTS").is_some();
+            let filming = interface == 1.0 && std::env::var_os("ARDIA_TOAST_ICON_SHOTS").is_some();
             while filming && age <= motion.settled_ms() + 20.0 {
                 keep(
                     &format!("{tag}-film-{frame:03}"),
@@ -210,54 +218,99 @@ fn the_new_tab_icon_hands_off_to_its_resting_glyph_without_a_jump() {
     );
 }
 
-const PROBE_AT: (f32, f32) = (10.3, 9.6);
+fn configurations() -> Vec<(bool, f32, f32)> {
+    let mut all = Vec::new();
+    for dark in [false, true] {
+        for scale in [1.0, 2.0] {
+            for interface in INTERFACE_SCALES {
+                all.push((dark, scale, interface));
+            }
+        }
+    }
+    all
+}
 
-fn in_ring(regions: &[toast_motion::Region], scale: f32, x: u32, y: u32) -> bool {
-    let edge = |value: f32| (value * scale).round() as i64;
-    let (x, y) = (i64::from(x), i64::from(y));
-    regions.iter().any(|region| {
-        let region = region.snapped(1.0);
-        edge(PROBE_AT.0 + region.x) <= x
-            && x < edge(PROBE_AT.0 + region.x + region.w)
-            && edge(PROBE_AT.1 + region.y) <= y
-            && y < edge(PROBE_AT.1 + region.y + region.h)
-    })
+fn inked(a: image::Rgba<u8>, b: image::Rgba<u8>) -> bool {
+    a.0.iter().zip(b.0.iter()).any(|(x, y)| x.abs_diff(*y) > 8)
+}
+
+fn close(a: image::Rgba<u8>, b: image::Rgba<u8>) -> bool {
+    a.0.iter().zip(b.0.iter()).all(|(x, y)| x.abs_diff(*y) <= 2)
+}
+
+fn front_square(resting: &RgbaImage, empty: &RgbaImage) -> (u32, u32, u32, u32) {
+    let ink: Vec<(u32, u32)> = resting
+        .enumerate_pixels()
+        .filter(|(x, y, pixel)| inked(**pixel, *empty.get_pixel(*x, *y)))
+        .map(|(x, y, _)| (x, y))
+        .collect();
+    let left = ink.iter().map(|p| p.0).min().expect("ink");
+    let right = ink.iter().map(|p| p.0).max().expect("ink");
+    let bottom = ink.iter().map(|p| p.1).max().expect("ink");
+    let far = left + (right - left) * 17 / 20;
+    let front_top = ink
+        .iter()
+        .filter(|p| p.0 >= far)
+        .map(|p| p.1)
+        .min()
+        .expect("ink");
+    let below_plus = front_top + (bottom + 1 - front_top) * 17 / 20;
+    let front_left = ink
+        .iter()
+        .filter(|p| p.1 == below_plus)
+        .map(|p| p.0)
+        .min()
+        .expect("ink");
+    (front_left, front_top, right, bottom)
 }
 
 #[test]
-fn the_new_tab_outline_is_exactly_the_resting_glyphs_own_pixels() {
-    let ring = toast_motion::NewTabRegions::new(15.0, 20.0).outline(1.0);
-    for dark in [false, true] {
-        for scale in [1.0, 2.0] {
-            let mut stage = Stage::open(NEW_TAB_ICON, Icon::PlusSquareOnSquare, dark, scale);
-            let resting = stage.at(None);
-            let empty = stage.at(Some((IconMotion::NewTab, 0.0)));
-            let drawn = stage.at(Some((
-                IconMotion::NewTab,
-                toast_motion::NEW_TAB_OUTLINE_AT + toast_motion::NEW_TAB_OUTLINE_MS,
-            )));
-            let close = |a: &image::Rgba<u8>, b: &image::Rgba<u8>| {
-                a.0.iter().zip(b.0.iter()).all(|(x, y)| x.abs_diff(*y) <= 2)
-            };
-            let mut wrong = Vec::new();
-            for (x, y, d) in drawn.enumerate_pixels() {
-                let expected = if in_ring(&ring, scale, x, y) {
-                    resting.get_pixel(x, y)
-                } else {
-                    empty.get_pixel(x, y)
-                };
-                if !close(d, expected) {
-                    wrong.push((x, y));
-                }
+fn the_new_tab_outline_is_the_whole_front_square_and_nothing_else() {
+    for (dark, scale, interface) in configurations() {
+        let tag = format!("{scale}x ui{interface} dark={dark}");
+        let mut stage = Stage::open(
+            NEW_TAB_ICON,
+            Icon::PlusSquareOnSquare,
+            dark,
+            scale,
+            interface,
+        );
+        let resting = stage.at(None);
+        let empty = stage.at(Some((IconMotion::NewTab, 0.0)));
+        let drawn = stage.at(Some((
+            IconMotion::NewTab,
+            toast_motion::NEW_TAB_OUTLINE_AT + toast_motion::NEW_TAB_OUTLINE_MS,
+        )));
+        let (left, top, right, bottom) = front_square(&resting, &empty);
+        let band = ((right - left + 1) as f32 * 0.11).round() as u32;
+        let mut missing = Vec::new();
+        let mut strays = Vec::new();
+        for (x, y, d) in drawn.enumerate_pixels() {
+            let d = *d;
+            let r = *resting.get_pixel(x, y);
+            let e = *empty.get_pixel(x, y);
+            let in_front = (left..=right).contains(&x) && (top..=bottom).contains(&y);
+            let in_ring = in_front
+                && (x < left + band || x + band > right || y < top + band || y + band > bottom);
+            if in_ring && inked(r, e) && !close(d, r) {
+                missing.push((x, y));
             }
-            assert!(
-                wrong.is_empty(),
-                "{scale}x dark={dark}: the drawn outline is the glyph's ring and nothing else, off at {wrong:?}"
-            );
-            assert!(
-                ink_pixels(&drawn, &empty) * 3 < ink_pixels(&resting, &empty) * 2,
-                "{scale}x: the plus and the back square are still to come"
-            );
+            if !close(d, e) && (!in_front || !close(d, r)) {
+                strays.push((x, y));
+            }
         }
+        assert!(
+            missing.is_empty(),
+            "{tag}: the front square's ring {:?} is whole once drawn, missing {missing:?}",
+            (left, top, right, bottom)
+        );
+        assert!(
+            strays.is_empty(),
+            "{tag}: nothing but the front square shows while it draws, extra {strays:?}"
+        );
+        assert!(
+            ink_pixels(&drawn, &empty) * 3 < ink_pixels(&resting, &empty) * 2,
+            "{tag}: the plus and the back square are still to come"
+        );
     }
 }

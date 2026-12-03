@@ -1,5 +1,7 @@
 use gpui::{Bounds, Hsla, PathBuilder, Pixels, Point, Window, point, px};
 
+use crate::primitives::icons::{GlyphPiece, PlacedGlyph};
+
 use crate::primitives::tokens::Curve;
 
 pub const ARRIVE_MS: f32 = 240.0;
@@ -169,14 +171,16 @@ pub fn partial(points: &[(f32, f32)], fraction: f32) -> Polyline {
 pub const COPIED_DISC: &str = "circle.fill";
 pub const CHECK: [(f32, f32); 3] = [(-0.193, 0.027), (-0.063, 0.207), (0.18, -0.18)];
 const CHECK_HOLE_X: (f32, f32) = (-0.25, 0.25);
+pub const NEW_TAB_SPARKLE_AT: (f32, f32) = (0.47, -0.21);
+const NEW_TAB_RING: f32 = 18.0 / 118.0;
 
-pub fn copied_sweep(point: f32, size: f32, check: f32) -> f32 {
+pub fn copied_sweep_offset(check: f32) -> f32 {
     let (from, to) = CHECK_HOLE_X;
     let start = CHECK[0].0;
     let end = CHECK[CHECK.len() - 1].0;
     let tip = partial(&CHECK, check).last().map_or(start, |tip| tip.0);
     let along = ((tip - start) / (end - start)).clamp(0.0, 1.0);
-    size / 2.0 + point * (from + (to - from) * along)
+    from + (to - from) * along
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -200,27 +204,39 @@ impl Region {
     pub fn is_empty(&self) -> bool {
         self.w <= 0.0 || self.h <= 0.0
     }
-
-    pub fn snapped(self, unit: f32) -> Self {
-        let snap = |value: f32| (value * unit).round() / unit;
-        Region::span(
-            snap(self.x),
-            snap(self.y),
-            snap(self.x + self.w),
-            snap(self.y + self.h),
-        )
-    }
 }
 
-const SYMBOL_RASTER_POINT: f32 = 150.0;
-const NEW_TAB_IMAGE: (f32, f32) = (193.0, 180.0);
-const NEW_TAB_FRONT: (f32, f32, f32, f32) = (51.0, 48.0, 178.0, 171.0);
-const NEW_TAB_RING: f32 = 22.0;
+pub fn front_square(alpha: &[u8], wide: usize, high: usize) -> Option<Region> {
+    if wide == 0 || high == 0 || alpha.len() != wide * high {
+        return None;
+    }
+    let inked = |x: usize, y: usize| alpha[y * wide + x] > 0;
+    let ink: Vec<(usize, usize)> = (0..high)
+        .flat_map(|y| (0..wide).map(move |x| (x, y)))
+        .filter(|&(x, y)| inked(x, y))
+        .collect();
+    let left = ink.iter().map(|p| p.0).min()?;
+    let right = ink.iter().map(|p| p.0).max()? + 1;
+    let bottom = ink.iter().map(|p| p.1).max()? + 1;
+    let far = left + (right - left) * 17 / 20;
+    let front_top = ink.iter().filter(|p| p.0 >= far).map(|p| p.1).min()?;
+    let below_plus = front_top + (bottom - front_top) * 17 / 20;
+    let front_left = ink
+        .iter()
+        .filter(|p| p.1 == below_plus)
+        .map(|p| p.0)
+        .min()?;
+    Some(Region::span(
+        front_left as f32,
+        front_top as f32,
+        right as f32,
+        bottom as f32,
+    ))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NewTabRegions {
-    size: f32,
-    point: f32,
+    area: Region,
     left: f32,
     top: f32,
     right: f32,
@@ -229,36 +245,41 @@ pub struct NewTabRegions {
 }
 
 impl NewTabRegions {
-    pub fn new(point: f32, size: f32) -> Self {
-        let unit = point / SYMBOL_RASTER_POINT;
-        let (wide, high) = NEW_TAB_IMAGE;
-        let x0 = (size - wide * unit) / 2.0;
-        let y0 = (size - high * unit) / 2.0;
-        let (left, top, right, bottom) = NEW_TAB_FRONT;
+    pub fn new(front: Region, area: Region) -> Self {
         NewTabRegions {
-            size,
-            point,
-            left: x0 + left * unit,
-            top: y0 + top * unit,
-            right: x0 + right * unit,
-            bottom: y0 + bottom * unit,
-            ring: NEW_TAB_RING * unit,
+            area,
+            left: front.x,
+            top: front.y,
+            right: front.x + front.w,
+            bottom: front.y + front.h,
+            ring: (front.w * NEW_TAB_RING).round().max(1.0),
         }
     }
 
     pub fn outline(&self, fraction: f32) -> Vec<Region> {
         let (l, t, r, b, s) = (self.left, self.top, self.right, self.bottom, self.ring);
+        let (x1, y1) = (self.area.x + self.area.w, self.area.y + self.area.h);
         let fraction = fraction.clamp(0.0, 1.0);
-        let mid = (l + r) / 2.0;
+        let mid = l + ((r - l) / 2.0).floor();
         let half = mid - l;
         let side = b - s - t;
         let top_run = r - l - 2.0 * s;
-        let clockwise = fraction * (half + side);
-        let counter = fraction * (half + side + top_run);
+        let clockwise = (fraction * (half + side)).round();
+        let counter = (fraction * (half + side + top_run)).round();
+        let right_end = if clockwise >= half {
+            x1
+        } else {
+            mid + clockwise
+        };
         let mut out = vec![
-            Region::span(mid, b - s, mid + clockwise.min(half), b),
-            Region::span(mid - counter.min(half), b - s, mid, b),
-            Region::span(r - s, b - s - (clockwise - half).clamp(0.0, side), r, b - s),
+            Region::span(mid, b - s, right_end, y1),
+            Region::span(mid - counter.min(half), b - s, mid, y1),
+            Region::span(
+                r - s,
+                b - s - (clockwise - half).clamp(0.0, side),
+                x1,
+                b - s,
+            ),
             Region::span(l, b - s - (counter - half).clamp(0.0, side), l + s, b - s),
             Region::span(
                 l + s,
@@ -277,22 +298,99 @@ impl NewTabRegions {
     }
 
     pub fn behind(&self) -> Vec<Region> {
-        let z = self.size;
+        let (x0, y0) = (self.area.x, self.area.y);
+        let (x1, y1) = (x0 + self.area.w, y0 + self.area.h);
         vec![
-            Region::span(0.0, 0.0, z, self.top),
-            Region::span(0.0, self.top, self.left, z),
-            Region::span(self.right, self.top, z, z),
-            Region::span(self.left, self.bottom, self.right, z),
+            Region::span(x0, y0, x1, self.top),
+            Region::span(x0, self.top, self.left, y1),
         ]
     }
+}
 
-    pub fn sparkle_centre(&self) -> (f32, f32) {
-        let half = self.size / 2.0;
-        (
-            (self.right - self.ring / 2.0 - half) / self.point,
-            (self.top + self.ring / 2.0 - half) / self.point,
-        )
+fn glyph_area(placed: &PlacedGlyph) -> Bounds<Pixels> {
+    let pixel = px(1.0 / placed.scale_factor.max(1.0));
+    placed.bounds.dilate(pixel)
+}
+
+fn piece(clip: Bounds<Pixels>, opacity: f32, scale: f32) -> GlyphPiece {
+    GlyphPiece {
+        clip,
+        opacity,
+        scale,
     }
+}
+
+pub fn new_tab_pieces(placed: &PlacedGlyph, frame: NewTabFrame) -> Vec<GlyphPiece> {
+    let area = glyph_area(placed);
+    let front = placed.mask.as_deref().and_then(|mask| {
+        front_square(
+            &mask.alpha,
+            mask.pixels_wide as usize,
+            mask.pixels_high as usize,
+        )
+        .map(|front| (front, mask.pixels_wide as f32, mask.pixels_high as f32))
+    });
+    let Some((front, wide, high)) = front else {
+        return vec![piece(area, frame.outline, 1.0)];
+    };
+    let scale = placed.scale_factor.max(f32::MIN_POSITIVE);
+    let origin = placed.bounds.origin;
+    let to_bounds = |region: Region| Bounds {
+        origin: point(
+            origin.x + px(region.x / scale),
+            origin.y + px(region.y / scale),
+        ),
+        size: gpui::size(px(region.w / scale), px(region.h / scale)),
+    };
+    let regions = NewTabRegions::new(front, Region::span(-1.0, -1.0, wide + 1.0, high + 1.0));
+    let mut pieces: Vec<GlyphPiece> = regions
+        .outline(frame.outline)
+        .into_iter()
+        .map(|region| piece(to_bounds(region), 1.0, 1.0))
+        .collect();
+    if frame.badge > 0.0 {
+        pieces.push(piece(to_bounds(regions.inside()), 1.0, frame.badge));
+        pieces.extend(
+            regions
+                .behind()
+                .into_iter()
+                .map(|region| piece(to_bounds(region), frame.badge, 1.0)),
+        );
+    }
+    pieces
+}
+
+fn copied_sweep_at(placed: &PlacedGlyph, check: f32) -> Pixels {
+    let scale = placed.scale_factor.max(f32::MIN_POSITIVE);
+    let x = f32::from(placed.bounds.center().x) + copied_sweep_offset(check) * placed.point;
+    px((x * scale).round() / scale)
+}
+
+pub fn copied_disc_pieces(placed: &PlacedGlyph, frame: CopiedFrame) -> Vec<GlyphPiece> {
+    let area = glyph_area(placed);
+    if frame.check <= 0.0 {
+        return if frame.circle > 0.0 {
+            vec![piece(area, 1.0, frame.circle)]
+        } else {
+            Vec::new()
+        };
+    }
+    let sweep = copied_sweep_at(placed, frame.check);
+    vec![piece(
+        Bounds::from_corners(point(sweep, area.origin.y), area.bottom_right()),
+        1.0,
+        1.0,
+    )]
+}
+
+pub fn copied_check_pieces(placed: &PlacedGlyph, frame: CopiedFrame) -> Vec<GlyphPiece> {
+    let area = glyph_area(placed);
+    let sweep = copied_sweep_at(placed, frame.check);
+    vec![piece(
+        Bounds::from_corners(area.origin, point(sweep, area.bottom_right().y)),
+        1.0,
+        1.0,
+    )]
 }
 
 pub struct Canvas {
@@ -518,21 +616,72 @@ mod tests {
         w.max(0.0) * h.max(0.0)
     }
 
+    fn two_squares(
+        wide: usize,
+        high: usize,
+        back: Region,
+        front: Region,
+        stroke: usize,
+    ) -> Vec<u8> {
+        let mut alpha = vec![0u8; wide * high];
+        let mut ring = |square: Region| {
+            let (x0, y0) = (square.x as usize, square.y as usize);
+            let (x1, y1) = (
+                (square.x + square.w) as usize,
+                (square.y + square.h) as usize,
+            );
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    if x < x0 + stroke || x + stroke >= x1 || y < y0 + stroke || y + stroke >= y1 {
+                        alpha[y * wide + x] = 255;
+                    }
+                }
+            }
+        };
+        ring(back);
+        ring(front);
+        alpha
+    }
+
     #[test]
-    fn the_new_tab_regions_tile_the_icon_box_once_the_outline_is_drawn() {
-        for (point, size) in [(15.0, 20.0), (15.0 * 1.25, 25.0)] {
-            let regions = NewTabRegions::new(point, size);
+    fn the_front_square_is_found_in_the_glyphs_own_ink() {
+        let back = Region::span(2.0, 1.0, 26.0, 25.0);
+        let front = Region::span(9.0, 8.0, 38.0, 36.0);
+        let alpha = two_squares(40, 37, back, front, 3);
+        assert_eq!(front_square(&alpha, 40, 37), Some(front));
+        assert_eq!(front_square(&[], 0, 0), None);
+        assert_eq!(front_square(&[0; 4], 2, 2), None);
+    }
+
+    #[test]
+    fn the_new_tab_regions_tile_the_glyph_on_whole_pixels() {
+        for (front, glyph) in [
+            (
+                Region::span(5.0, 5.0, 18.0, 17.0),
+                Region::span(-1.0, -1.0, 21.0, 19.0),
+            ),
+            (
+                Region::span(11.0, 10.0, 36.0, 35.0),
+                Region::span(-1.0, -1.0, 41.0, 37.0),
+            ),
+        ] {
+            let regions = NewTabRegions::new(front, glyph);
+            for fraction in [0.0, 0.3, 0.71, 1.0] {
+                for region in regions.outline(fraction) {
+                    for edge in [region.x, region.y, region.w, region.h] {
+                        assert_eq!(edge, edge.round(), "{region:?} at {fraction}");
+                    }
+                }
+            }
             let mut all = regions.outline(1.0);
             all.push(regions.inside());
             all.extend(regions.behind());
             assert!(
-                (area(&all) - size * size).abs() < 1e-3,
-                "the parts cover the box: {}",
+                (area(&all) - glyph.w * glyph.h).abs() < 1e-3,
+                "the parts cover the glyph: {}",
                 area(&all)
             );
             for (index, a) in all.iter().enumerate() {
-                assert!(a.x >= 0.0 && a.y >= 0.0);
-                assert!(a.x + a.w <= size + 1e-4 && a.y + a.h <= size + 1e-4);
                 for b in &all[index + 1..] {
                     assert!(overlap(a, b) < 1e-4, "{a:?} overlaps {b:?}");
                 }
@@ -541,34 +690,9 @@ mod tests {
     }
 
     #[test]
-    fn snapped_regions_land_on_whole_scaled_points_and_still_tile_the_box() {
-        for unit in [1.0, 1.25, 1.5] {
-            let regions = NewTabRegions::new(15.0, 20.0);
-            let mut all: Vec<Region> = regions.outline(1.0);
-            all.push(regions.inside());
-            all.extend(regions.behind());
-            let all: Vec<Region> = all.into_iter().map(|region| region.snapped(unit)).collect();
-            for region in &all {
-                for edge in [region.x, region.y, region.w, region.h] {
-                    let scaled = edge * unit;
-                    assert!(
-                        (scaled - scaled.round()).abs() < 1e-3,
-                        "{region:?} at {unit}"
-                    );
-                }
-            }
-            assert!((area(&all) - 400.0).abs() < 1e-2, "{unit}: {}", area(&all));
-            for (index, a) in all.iter().enumerate() {
-                for b in &all[index + 1..] {
-                    assert!(overlap(a, b) < 1e-4, "{a:?} overlaps {b:?} at {unit}");
-                }
-            }
-        }
-    }
-
-    #[test]
     fn the_new_tab_outline_grows_from_the_bottom_centre_to_the_top_right() {
-        let regions = NewTabRegions::new(15.0, 20.0);
+        let front = Region::span(11.0, 10.0, 36.0, 35.0);
+        let regions = NewTabRegions::new(front, Region::span(-1.0, -1.0, 41.0, 37.0));
         assert!(regions.outline(0.0).is_empty());
         let mut previous = 0.0;
         for step in 1..=20 {
@@ -577,30 +701,23 @@ mod tests {
             previous = now;
         }
         let start = regions.outline(0.05);
-        let bottom = start.iter().map(|region| region.y).fold(f32::MAX, f32::min);
-        assert!(bottom > 15.0, "it starts on the bottom edge: {start:?}");
+        let highest = start.iter().map(|region| region.y).fold(f32::MAX, f32::min);
+        assert!(highest >= 31.0, "it starts on the bottom edge: {start:?}");
         let inside = regions.inside();
-        let (x0, y0) = ((20.0 - 19.3) / 2.0, (20.0 - 18.0) / 2.0);
-        assert!(
-            inside.x < x0 + 8.0
-                && inside.x + inside.w > x0 + 14.8
-                && inside.y < y0 + 7.3
-                && inside.y + inside.h > y0 + 14.1,
-            "the plus, measured from the 150 pt raster, sits inside: {inside:?}"
-        );
+        assert!(inside.x >= 14.0 && inside.x + inside.w <= 33.0);
+        assert!(inside.y >= 13.0 && inside.y + inside.h <= 32.0);
     }
 
     #[test]
     fn the_copied_sweep_crosses_the_check_hole_left_to_right() {
-        let at = |check: f32| copied_sweep(15.0, 20.0, check);
         assert!(
-            at(0.0) <= 10.0 - 0.233 * 15.0,
+            copied_sweep_offset(0.0) <= -0.233,
             "nothing of the hole shows yet"
         );
-        assert!(at(1.0) >= 10.0 + 0.247 * 15.0, "all of the hole shows");
-        let mut previous = at(0.0);
+        assert!(copied_sweep_offset(1.0) >= 0.247, "all of the hole shows");
+        let mut previous = copied_sweep_offset(0.0);
         for step in 1..=20 {
-            let now = at(step as f32 / 20.0);
+            let now = copied_sweep_offset(step as f32 / 20.0);
             assert!(now >= previous);
             previous = now;
         }
