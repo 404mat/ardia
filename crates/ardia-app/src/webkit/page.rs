@@ -2554,7 +2554,7 @@ mod mac {
 
     pub fn hold_retiring(tab: &TabId) -> Option<NativeViewHandle> {
         let page = PAGES.with(|pages| pages.borrow_mut().remove(tab))?;
-        cancel_dialogs(&page.delegate);
+        retire_dialogs(&page.delegate);
         *page.delegate.ivars().sink.borrow_mut() = None;
         let handle = handle_of(&page.web);
         if let Some(old) = RETIRING.with(|r| r.borrow_mut().insert(tab.clone(), page)) {
@@ -2575,21 +2575,27 @@ mod mac {
 
     pub fn load(tab: &TabId, url: &str) {
         with_page(tab, |page| {
-            cancel_dialogs(&page.delegate);
+            if !url.is_empty() && NSURL::URLWithString(&NSString::from_str(url)).is_some() {
+                cancel_dialogs(&page.delegate);
+            }
             start_loading(&page.web, url);
         });
     }
 
     pub fn go_back(tab: &TabId) {
         with_page(tab, |page| unsafe {
-            cancel_dialogs(&page.delegate);
+            if page.web.canGoBack() {
+                cancel_dialogs(&page.delegate);
+            }
             page.web.goBack();
         });
     }
 
     pub fn go_forward(tab: &TabId) {
         with_page(tab, |page| unsafe {
-            cancel_dialogs(&page.delegate);
+            if page.web.canGoForward() {
+                cancel_dialogs(&page.delegate);
+            }
             page.web.goForward();
         });
     }

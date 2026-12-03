@@ -175,7 +175,6 @@ fn message_sends(a: &mut Audit) {
     inst!(a, c"NSWindow", "firstResponder", () -> MaybeGot);
     inst!(a, c"NSView", "bounds", () -> NSRect);
     inst!(a, c"NSView", "frame", () -> NSRect);
-    inst!(a, c"NSView", "isFlipped", () -> Bool);
     inst!(a, c"NSView", "initWithFrame:", (NSRect) -> Got);
     inst!(a, c"NSView", "setFrame:", (NSRect) -> ());
     inst!(a, c"NSView", "setFrameOrigin:", (NSPoint) -> ());

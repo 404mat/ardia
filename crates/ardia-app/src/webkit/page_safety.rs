@@ -207,6 +207,8 @@ struct Safety {
     waiting: VecDeque<DialogRequest>,
     shown: Option<ShownDialog>,
     retired_dialog: Option<DialogViews>,
+    closing: bool,
+    retired: bool,
     file_panel: Option<FilePanelSlot>,
     script_dialogs: usize,
     suppressed: bool,
@@ -513,7 +515,7 @@ fn frame_host(frame: &WKFrameInfo) -> String {
 }
 
 fn present_script(delegate: &PageDelegate, request: DialogRequest) {
-    let blocked = with_safety(delegate, |s| s.suppressed);
+    let blocked = with_safety(delegate, |s| s.suppressed || s.closing || s.retired) || background();
     if blocked {
         (request.cancelled)();
         return;
@@ -570,6 +572,7 @@ fn show_next_dialog(delegate: &PageDelegate) {
     };
     let Some(views) = (unsafe { build_dialog(delegate, &web, &request) }) else {
         (request.cancelled)();
+        retry_dialogs_later(delegate);
         return;
     };
     reveal_initial_page(&web);
@@ -692,6 +695,10 @@ unsafe fn build_dialog(
 }
 
 fn dialog_element_of(web: &NSView) -> Option<Retained<AnyObject>> {
+    let hidden: bool = unsafe { msg_send![web, isHiddenOrHasHiddenAncestor] };
+    if hidden {
+        return None;
+    }
     let shade_class = DialogShade::class();
     let subviews: Retained<objc2_foundation::NSArray<NSView>> = unsafe { msg_send![web, subviews] };
     subviews
@@ -754,10 +761,11 @@ fn focus_dialog(delegate: &PageDelegate) -> bool {
         let (Some(window), false) = (window, hidden) else {
             return true;
         };
-        match &field {
+        let _: bool = match &field {
             Some(field) => msg_send![&*window, makeFirstResponder: &**field],
             None => msg_send![&*window, makeFirstResponder: &*shade],
-        }
+        };
+        true
     }
 }
 
@@ -817,7 +825,23 @@ fn dialog_field_command(delegate: &PageDelegate, control: &AnyObject, command: S
             .is_some_and(|shown| shown.views.shade.button(DIALOG_FIRST_BUTTON + 1).is_some())
     })
     .unwrap_or(false);
-    if command == sel!(insertNewline:) {
+    if command == sel!(insertTab:) || command == sel!(insertBacktab:) {
+        let shade = known_safety(delegate, |s| {
+            s.shown
+                .as_ref()
+                .filter(|shown| shown.views.shade.holds(control))
+                .map(|shown| shown.views.shade.clone())
+        })
+        .flatten();
+        let has_check = shade
+            .as_ref()
+            .is_some_and(|shade| shade.button(DIALOG_SUPPRESSION_TAG).is_some());
+        if let (Some(shade), true) = (shade, has_check) {
+            shade.focus_suppression();
+            return true;
+        }
+        false
+    } else if command == sel!(insertNewline:) {
         answer_dialog_from(delegate, control, DIALOG_FIRST_BUTTON);
         true
     } else if command == sel!(cancelOperation:) {
@@ -851,6 +875,7 @@ fn dismiss_shade(shade: &DialogShade) {
 }
 
 fn cancel_dialogs(delegate: &PageDelegate) {
+    let was_closing = with_safety(delegate, |s| std::mem::replace(&mut s.closing, true));
     let (dropped, shown, file_panel) = with_safety(delegate, |s| {
         (
             std::mem::take(&mut s.waiting),
@@ -871,6 +896,14 @@ fn cancel_dialogs(delegate: &PageDelegate) {
         dismiss_shade(&shown.views.shade);
         (shown.cancelled)();
     }
+    if !was_closing {
+        with_safety(delegate, |s| s.closing = false);
+    }
+}
+
+fn retire_dialogs(delegate: &PageDelegate) {
+    with_safety(delegate, |s| s.retired = true);
+    cancel_dialogs(delegate);
 }
 
 fn page_changed(delegate: &PageDelegate) {
@@ -891,7 +924,7 @@ fn script_alert(
     let message = text::elided_message(message);
     if foremost_window(delegate).is_none() {
         handler.call(());
-        if with_safety(delegate, |s| s.suppressed) {
+        if with_safety(delegate, |s| s.suppressed || s.closing || s.retired) || background() {
             return;
         }
         present_script(
