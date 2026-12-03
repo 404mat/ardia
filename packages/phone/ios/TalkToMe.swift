@@ -481,7 +481,7 @@ final class TalkToMe {
 
   private func servicesReset() {
     stop()
-    speakerLoad.speaker = nil
+    speakerLoad.cancel()
   }
 
   private func overrideDirectory() -> URL? {
