@@ -191,6 +191,8 @@ pub mod typed_redirects;
 pub mod undo_reopen;
 pub mod webkit;
 pub mod webui_pages;
+#[cfg(test)]
+mod webui_pages_tests;
 
 pub use boot::run;
 pub use coordinator::{
