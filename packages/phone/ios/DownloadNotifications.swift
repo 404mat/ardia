@@ -60,6 +60,7 @@ public final class DownloadNotifications: NSObject {
       isPrivate: isPrivate
     )
     var entry = Running(attributes: attributes, url: start.url, total: start.contentLength)
+    for ended in Activity<DownloadActivityAttributes>.activities where ended.activityState == .ended { Self.end(ended) }
     if ActivityAuthorizationInfo().areActivitiesEnabled {
       let state = DownloadActivityAttributes.ContentState(bytes: 0, total: start.contentLength)
       entry.activity = try? Activity.request(attributes: attributes, content: ActivityContent(state: state, staleDate: nil))

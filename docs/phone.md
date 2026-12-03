@@ -2643,8 +2643,9 @@ every look (#4721, from the owner's approved mockup):
     download", since the Lock Screen has no redacted version to fall back on, and they go when the private session ends.
   Notifications are quiet (`.passive`, and only listed while Ardia is open). The permission is asked once, when the
   first download starts, as on Android. Live Activities need no permission and can be turned off in Settings › Ardia.
-  With notifications off, a finished or failed Live Activity stays on the Lock Screen with its outcome instead of
-  ending at once; with both off, downloads and the in-app controls work as before. Live Activities left over from a
+  With notifications off, a finished or failed Live Activity stays on the Lock Screen with its outcome (and the file
+  name) instead of ending at once, until the next download starts; with both off, downloads and the in-app controls
+  work as before. Live Activities left over from a
   launch that ended are ended at the next launch.
 - **Downloads alone.** Opened from the download slot (ring, check or warning), the Library shows only Downloads
   (`openLibrary("downloads", { alone: true })`): titled Downloads, with no History / Bookmarks / Downloads switcher

@@ -71,8 +71,8 @@ private struct DownloadLockScreen: View {
           Text(state.phase == .running ? attributes.title : state.detail ?? attributes.title)
             .font(.headline)
             .lineLimit(1)
-          if let site = attributes.site, state.phase == .running {
-            Text(site)
+          if let subtitle = state.phase == .running ? attributes.site : state.phase == .done ? attributes.title : nil {
+            Text(subtitle)
               .font(.subheadline)
               .foregroundStyle(.secondary)
               .lineLimit(1)
