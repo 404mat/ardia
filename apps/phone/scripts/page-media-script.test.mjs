@@ -1283,6 +1283,7 @@ const untouched = {
   "played again by the page before the return": { during: (one, video) => { video.play(); one.flush(); } },
   "moved by the page before the return": { during: (one, video) => { video.time = 20; } },
   "removed from the document": { during: (one, video) => { one.remove(video); } },
+  "claimed by a second Pause after the first": { during: (one, video) => { one.wait(2_000); one.act("pause"); } },
 };
 for (const [name, { before, during }] of Object.entries(untouched)) {
   test(`on Android the return leaves alone a video that is ${name}`, () => {
