@@ -664,14 +664,14 @@ test("a passing Agent check run on CI lets the push through only for the Rust ch
   assert.match(ghCalls(fixture), new RegExp(`actions/runs/${passing}`));
 });
 
-test("a Rust change under a cfg that leaves macOS out also needs a passing Linux run", () => {
+test("a Rust change that Linux compiles and macOS does not also needs a passing Linux run", () => {
   const fixture = rustFixture();
   mkdirSync(join(fixture.base, "gh"), { recursive: true });
   commitFile(fixture.tree, "crates/ardia-ui/src/lib.rs", '#[cfg(not(target_os = "macos"))]\nfn linux_only() {\n    let _unused = 1;\n}\n');
   const pushed = rustGit(fixture.tree, "rev-parse", "HEAD");
   ciRun(fixture, pushed);
   assert.equal(pushWithGh(fixture), "blocked", "a macOS run alone");
-  assert.match(blockMessageWithGh(fixture), /macOS does not compile .*crates\/ardia-ui\/src\/lib\.rs.*--runner ubuntu/);
+  assert.match(blockMessageWithGh(fixture), /Linux compiles and macOS does not \(crates\/ardia-ui\/src\/lib\.rs\).*--runner ubuntu/);
   ciRun(fixture, pushed, { runner: "ubuntu", keep: true });
   assert.equal(pushWithGh(fixture), "allowed");
 });

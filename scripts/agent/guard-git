@@ -1219,24 +1219,25 @@ def stacked_measure(top, stack, commit, inputs):
 HOST_RUNNER = "ubuntu" if sys.platform.startswith("linux") else "macos" if sys.platform == "darwin" else None
 LINUX_CHECK_COMMAND = "scripts/agent/run --ci --runner ubuntu -- scripts/gpui-checks.sh --touched fmt clippy test"
 MACOS_CFG = {"unix": True, "windows": False, "target_os": "macos", "target_family": "unix", "target_vendor": "apple"}
+LINUX_CFG = {"unix": True, "windows": False, "target_os": "linux", "target_family": "unix"}
 CFG_TOKEN = re.compile(r'[A-Za-z_]\w*|"[^"]*"|[(),=]')
 CFG_ATTRIBUTE = re.compile(r"^(\s*)#(!?)\[cfg\(")
 
 
-def on_macos(tokens):
+def cfg_holds(tokens, facts):
     name = tokens.pop(0)
     if tokens and tokens[0] == "=":
         tokens.pop(0)
         value = tokens.pop(0).strip('"')
-        known = MACOS_CFG.get(name)
+        known = facts.get(name)
         return value == known if isinstance(known, str) else None
     if not tokens or tokens[0] != "(":
-        known = MACOS_CFG.get(name)
+        known = facts.get(name)
         return known if isinstance(known, bool) else None
     tokens.pop(0)
     parts = []
     while tokens and tokens[0] != ")":
-        parts.append(on_macos(tokens))
+        parts.append(cfg_holds(tokens, facts))
         if tokens and tokens[0] == ",":
             tokens.pop(0)
     tokens.pop(0)
@@ -1251,9 +1252,10 @@ def on_macos(tokens):
     return None
 
 
-def leaves_out_macos(predicate):
+def linux_not_macos(predicate):
     try:
-        return on_macos(CFG_TOKEN.findall(predicate)) is False
+        tokens = CFG_TOKEN.findall(predicate)
+        return cfg_holds(list(tokens), MACOS_CFG) is False and cfg_holds(tokens, LINUX_CFG) is not False
     except IndexError:
         return False
 
@@ -1271,7 +1273,7 @@ def indent_of(line):
     return len(line) - len(line.lstrip())
 
 
-def non_macos_lines(text):
+def linux_only_lines(text):
     lines = text.split("\n")
     gated = set()
     for index, line in enumerate(lines):
@@ -1279,7 +1281,7 @@ def non_macos_lines(text):
         if not found:
             continue
         end = balanced_end(lines, index)
-        if not leaves_out_macos("cfg" + "".join(lines[index:end + 1]).split("cfg", 1)[1].rsplit("]", 1)[0]):
+        if not linux_not_macos("cfg" + "".join(lines[index:end + 1]).split("cfg", 1)[1].rsplit("]", 1)[0]):
             continue
         indent = len(found.group(1))
         last = end
@@ -1303,7 +1305,7 @@ def cached_blob(top, spec):
 
 
 @functools.lru_cache(maxsize=4096)
-def module_left_out_of_macos(top, revision, path, depth=0):
+def module_linux_only(top, revision, path, depth=0):
     parts = path.split("/")
     if depth > 8 or not path.endswith(".rs") or parts[-1] in ("lib.rs", "main.rs", "build.rs") or "src" not in parts[:-1]:
         return False
@@ -1318,22 +1320,22 @@ def module_left_out_of_macos(top, revision, path, depth=0):
         text = text.decode(errors="replace")
         lines = [index for index, line in enumerate(text.split("\n")) if declaration.match(line)]
         if lines:
-            gated = non_macos_lines(text)
-            return all(index in gated for index in lines) or module_left_out_of_macos(top, revision, parent_path, depth + 1)
+            gated = linux_only_lines(text)
+            return all(index in gated for index in lines) or module_linux_only(top, revision, parent_path, depth + 1)
     return False
 
 
-def touches_non_macos(top, base, commit, path):
+def touches_linux_only(top, base, commit, path):
     sides = []
     for revision in (base, commit):
         found = None if revision == EMPTY_TREE else cached_blob(top, f"{revision}:{path}")
         sides.append(found.decode(errors="replace") if found is not None else "")
-        if found is not None and module_left_out_of_macos(top, revision, path):
+        if found is not None and module_linux_only(top, revision, path):
             return True
     if not path.endswith(".rs"):
         return False
     before, after = sides
-    gated_before, gated_after = non_macos_lines(before), non_macos_lines(after)
+    gated_before, gated_after = linux_only_lines(before), linux_only_lines(after)
     matcher = difflib.SequenceMatcher(None, before.split("\n"), after.split("\n"), autojunk=False)
     return any(
         any(index in gated_before for index in range(i1, i2)) or any(index in gated_after for index in range(j1, j2))
@@ -1344,11 +1346,11 @@ def touches_non_macos(top, base, commit, path):
 
 def linux_gap(top, inputs, commit, measures):
     _, base, pushed = measures[0]
-    left_out = [path for path in changed_paths(pushed) if touches_non_macos(top, base, commit, path)]
-    if not left_out or records_cover(top, inputs, commit, measures, runner="ubuntu")[0]:
+    linux_only = [path for path in changed_paths(pushed) if touches_linux_only(top, base, commit, path)]
+    if not linux_only or records_cover(top, inputs, commit, measures, runner="ubuntu")[0]:
         return None
     return (
-        f"Blocked: this push changes Rust under a cfg that leaves macOS out ({shown_paths(left_out)}), and no passing "
+        f"Blocked: this push changes Rust that Linux compiles and macOS does not ({shown_paths(linux_only)}), and no passing "
         f"Linux gpui-checks run covers it. Run `{LINUX_CHECK_COMMAND}` in {top} (or the same checks on a Linux host), "
         f"then push again. Only the owner can skip this, by starting the session with {SKIP_VARIABLE}=1."
     )
