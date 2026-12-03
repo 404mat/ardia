@@ -59,6 +59,7 @@ pub trait UiHost: Send + Sync + 'static {
     fn enter_pip(&self, tab_id: TabId);
     fn show_cast(&self, tab_id: TabId);
     fn share_tab(&self, tab_id: TabId);
+    fn copy_screenshot(&self, tab_id: TabId);
     fn tab_native_views(&self, tab_id: TabId) -> Option<HostTabView>;
     fn devtools_layout(
         &self,

@@ -106,6 +106,7 @@ pub enum HostCall {
     Pip(TabId),
     Cast(TabId),
     Share(TabId),
+    CopyScreenshot(TabId),
     Download {
         id: String,
         command: DownloadCommand,
@@ -1452,6 +1453,10 @@ impl UiHost for MockUiHost {
 
     fn share_tab(&self, tab: TabId) {
         self.record(HostCall::Share(tab));
+    }
+
+    fn copy_screenshot(&self, tab: TabId) {
+        self.record(HostCall::CopyScreenshot(tab));
     }
 
     #[cfg(test)]

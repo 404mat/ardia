@@ -3850,6 +3850,10 @@ impl UiHost for AppCoordinator {
         });
     }
 
+    fn copy_screenshot(&self, tab: TabId) {
+        self.capture_visible_page_in(&tab);
+    }
+
     fn share_tab(&self, tab: TabId) {
         let state = self.store.snapshot();
         let Some(url) = state

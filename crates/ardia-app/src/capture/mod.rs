@@ -4,6 +4,7 @@ mod save;
 #[cfg(target_os = "macos")]
 mod scroll;
 mod sessions;
+mod visible;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -236,6 +237,7 @@ impl AppCoordinator {
     }
 
     pub(crate) fn end_captures_of_tab(&self, tab: &TabId) {
+        self.bridge.lock().capture.visible.forget(tab);
         self.drop_full_page(tab);
         let windows = self.bridge.lock().capture.windows_of(tab);
         for window in windows {

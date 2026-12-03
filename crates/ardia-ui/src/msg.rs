@@ -91,6 +91,7 @@ pub enum Msg {
     },
     Cast(TabId),
     Share(TabId),
+    CopyScreenshot(TabId),
     Download {
         id: String,
         command: DownloadCommand,
@@ -322,6 +323,7 @@ impl Msg {
             },
             Msg::Cast(tab) => host.show_cast(tab),
             Msg::Share(tab) => host.share_tab(tab),
+            Msg::CopyScreenshot(tab) => host.copy_screenshot(tab),
             Msg::Download { id, command } => host.download_command(id, command),
             Msg::Reveal(path) => host.reveal_path(path),
             Msg::OpenDownload(path) => host.open_download(path),

@@ -17,6 +17,7 @@ pub struct Captures {
     next_scroll: u64,
     pub(crate) kept: super::save::Kept,
     pub(crate) pages: super::full_page::FullPages,
+    pub(crate) visible: super::visible::VisiblePages,
 }
 
 struct Session {
