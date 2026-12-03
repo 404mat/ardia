@@ -730,6 +730,23 @@ mod fake {
             None,
             "a window handle the app doesn't host gets the engine's default"
         );
+        let shortcut = |tab: Option<&str>| {
+            let mut question = json!({ "question": "extensionActionShortcut", "payload": {} });
+            if let Some(tab) = tab {
+                question["tab"] = json!(tab);
+            }
+            ask(question)
+        };
+        assert_eq!(
+            shortcut(None),
+            Some(json!(false)),
+            "a question without a tab still reaches the app's policy"
+        );
+        assert_eq!(
+            shortcut(Some("t-unknown")),
+            None,
+            "a question naming an unknown tab gets the engine's default"
+        );
         ask(json!({ "question": "runContextMenu", "tab": key, "menu": { "items": [] } }));
         assert_eq!(
             DURING_ASK.lock().unwrap().clone(),

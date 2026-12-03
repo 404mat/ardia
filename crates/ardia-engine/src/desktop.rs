@@ -361,7 +361,7 @@ impl NativeLink {
         if id == 0 {
             return;
         }
-        if self.check().is_ok() {
+        if self.check().is_ok() && !answering_a_question() {
             unsafe { (self.set_sink)(None, std::ptr::null_mut()) };
         }
         let mut slot = ATTACHMENT.lock();
@@ -579,6 +579,7 @@ impl DesktopTransport for ApiTransport {
             return;
         }
         if self.link.check().is_ok()
+            && !answering_a_question()
             && let Some(set_handler) = self.api.set_question_handler
         {
             unsafe { set_handler(None, std::ptr::null_mut()) };
@@ -1070,7 +1071,7 @@ impl DesktopShared {
             let window = match question.remove("window") {
                 None | Some(Value::Null) => None,
                 Some(handle) => {
-                    let native = wire_u64(&handle)?;
+                    let native = handle.as_str()?.parse::<u64>().ok()?;
                     let (id, _) = state
                         .windows
                         .iter()
