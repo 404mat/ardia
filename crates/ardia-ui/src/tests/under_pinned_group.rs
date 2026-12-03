@@ -421,12 +421,23 @@ fn landing_vs_settled(
     under: Point<Pixels>,
     key: &str,
 ) {
+    lands_where_it_settles(browser, cx, from, under, key, DropSpot::PinnedEnd);
+}
+
+fn lands_where_it_settles(
+    browser: &Browser,
+    cx: &mut TestAppContext,
+    from: Point<Pixels>,
+    under: Point<Pixels>,
+    key: &str,
+    aimed: DropSpot,
+) {
     let mut visual = press(browser, cx, from);
     creep(&mut visual, from, under);
     to(&mut visual, under);
     let under = under + point(px(0.), px(0.5));
     to(&mut visual, under);
-    assert_eq!(spot(browser), Some(DropSpot::PinnedEnd));
+    assert_eq!(spot(browser), Some(aimed));
     crate::sidebar::motion_clock::step_by_hand();
     release(&mut visual, under);
     browser.redraw(cx);
@@ -481,4 +492,42 @@ fn a_list_group_let_go_under_the_last_pinned_group_lands_its_ghost_on_the_group(
     let under = point(header.x, px(list_edge(browser) - 8.0));
     let key = crate::sidebar::drag_motion::group_row_key(&moved);
     landing_vs_settled(browser, cx, header, under, key.as_str());
+}
+
+#[gpui::test]
+fn the_only_group_let_go_in_the_empty_pinned_section_lands_its_ghost_on_the_group(
+    cx: &mut TestAppContext,
+) {
+    let browser = Browser::open(cx);
+    browser.new_tab(cx, "https://e0.test/");
+    browser.settle_rows(cx);
+    let all = order(&browser);
+    let moved = group_of(&browser, cx, &all.iter().collect::<Vec<_>>(), false);
+    let header = header_of(&browser, cx, &all[0]);
+    let under = point(header.x, px(list_edge(&browser) - 8.0));
+    let key = crate::sidebar::drag_motion::group_row_key(&moved);
+    landing_vs_settled(&browser, cx, header, under, key.as_str());
+}
+
+#[gpui::test]
+fn a_row_let_go_under_a_list_groups_last_row_lands_its_ghost_where_it_joins(
+    cx: &mut TestAppContext,
+) {
+    let browser = Browser::open(cx);
+    let t: Vec<TabId> = (0..4)
+        .map(|i| browser.new_tab(cx, &format!("https://j{i}.test/")))
+        .collect();
+    browser.settle_rows(cx);
+    group_of(&browser, cx, &[&t[1], &t[2]], false);
+    let from = row(&browser, cx, &t[3]).center();
+    let last = row(&browser, cx, &t[2]);
+    let under = point(from.x, last.bottom() - px(4.));
+    lands_where_it_settles(
+        &browser,
+        cx,
+        from,
+        under,
+        t[3].as_str(),
+        DropSpot::AfterRow(t[2].clone()),
+    );
 }

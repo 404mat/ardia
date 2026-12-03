@@ -147,6 +147,12 @@ impl Room {
         self.slides.values().any(|s| s.moving(now))
     }
 
+    pub fn holds_row_gap(&self, now: Instant) -> bool {
+        self.slides.iter().any(|(key, slide)| {
+            matches!(key, RoomKey::Above(_) | RoomKey::Below(_)) && slide.value(now) > 0.5
+        })
+    }
+
     pub fn rows(&self) -> impl Iterator<Item = &TabId> {
         self.slides.keys().filter_map(|key| match key {
             RoomKey::Above(tab) | RoomKey::Below(tab) => Some(tab),
@@ -474,6 +480,7 @@ pub struct Landing {
     pub since: Instant,
     pub row: Option<TabId>,
     pub dropped_pass: u64,
+    pub followed: bool,
 }
 
 impl Landing {
@@ -501,6 +508,10 @@ impl Landing {
         let rest = 1.0 - p;
         self.from = point((at.x - p * placed.x) / rest, (at.y - p * placed.y) / rest);
         self.to = placed;
+        if !self.followed {
+            self.followed = true;
+            ardia_telemetry::counts::count("sidebar_landings_moved_to_placed_row");
+        }
     }
 }
 
@@ -762,8 +773,11 @@ fn open_room(window: &str, key: &RoomKey) -> Option<(f32, bool)> {
 
 pub fn landing_ghost(window: &str) -> Option<AnyElement> {
     let (landing, p) = with_settle(window, |settle, now| {
+        let laid_out = settle.released || !settle.room.holds_row_gap(now);
         let landing = settle.landing.as_mut()?;
-        landing.follow_row(window, now);
+        if laid_out {
+            landing.follow_row(window, now);
+        }
         let p = landing_progress(landing, now);
         (p < 1.0).then(|| (landing.clone(), p))
     })

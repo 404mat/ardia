@@ -2913,22 +2913,24 @@ pub fn settle_after(window: &str, tab: &TabId, state: &DragState, cancel: bool) 
     };
     let shift = state.scrolled();
     let to = to.map(|at| point(at.x, at.y + shift));
-    let landing = match (to, state.pointer, state.ghost.as_ref()) {
-        (Some(to), Some(pointer), Some(ghost))
+    let landing = match (state.pointer, state.ghost.as_ref()) {
+        (Some(pointer), Some(ghost))
             if state.kind != Some(DragKind::Tile)
-                && (state.kind == Some(DragKind::Row) || rows) =>
+                && (state.kind == Some(DragKind::Row) || rows)
+                && (to.is_some() || rows) =>
         {
+            let from = {
+                let (dx, dy) = ghost.landing_shift();
+                let scale = crate::scale::current();
+                point(
+                    f32::from(pointer.x - state.grab.x) + dx * scale,
+                    f32::from(pointer.y - state.grab.y) + dy * scale,
+                )
+            };
             Some(drag_motion::Landing {
                 ghost: ghost.clone(),
-                from: {
-                    let (dx, dy) = ghost.landing_shift();
-                    let scale = crate::scale::current();
-                    point(
-                        f32::from(pointer.x - state.grab.x) + dx * scale,
-                        f32::from(pointer.y - state.grab.y) + dy * scale,
-                    )
-                },
-                to,
+                from,
+                to: to.unwrap_or(from),
                 since: now,
                 row: state
                     .group
@@ -2937,6 +2939,7 @@ pub fn settle_after(window: &str, tab: &TabId, state: &DragState, cancel: bool) 
                     .or_else(|| state.source.as_ref().map(|f| f.tab.clone()))
                     .or_else(|| Some(tab.clone())),
                 dropped_pass: crate::sidebar::list_motion::pass(window),
+                followed: false,
             })
         }
         _ => None,
