@@ -31,7 +31,7 @@ use crate::pages::bookmarks::open::{self, OpenAll, OpenMode};
 use crate::primitives::controls::tooltip;
 use crate::primitives::favicon::{Favicon, favicon_of, render_favicon, resolve_favicon};
 use crate::window::chrome::{Chrome, TabDrag};
-use crate::window::layout::ChromeLayout;
+use crate::window::layout::{ChromeLayout, Rect};
 
 pub const MANY_LINKS: usize = 15;
 pub const FOLDER_MANY: &str = "This folder has a lot of bookmarks.";
@@ -73,7 +73,7 @@ pub struct BarUi {
     pub slides: HashMap<String, fit::Slide>,
     pub line_x: Option<fit::Slide>,
     pub line_fade: crate::primitives::tokens::Tween,
-    pub drag_x: Option<f32>,
+    pub drag_at: Option<(f32, f32)>,
     pub sidebar_edge: SidebarEdge,
     pub appear: HashMap<String, Instant>,
     pub closing: Vec<(Panel, Instant)>,
@@ -87,29 +87,37 @@ pub fn appear_key(panel: &Panel) -> String {
 pub struct SidebarEdge {
     pub trailing: bool,
     pub x: f32,
+    pub floating: Option<Rect>,
 }
 
 impl SidebarEdge {
     pub fn of(layout: &ChromeLayout) -> SidebarEdge {
+        let floating = layout.sidebar.is_none().then_some(layout.peek).flatten();
         match layout.shown_sidebar() {
             Some(rect) if layout.trailing => SidebarEdge {
                 trailing: true,
                 x: rect.x,
+                floating,
             },
             Some(rect) => SidebarEdge {
                 trailing: false,
                 x: rect.x + rect.w,
+                floating,
             },
             None => SidebarEdge::default(),
         }
     }
 
-    pub fn holds(self, x: f32) -> bool {
-        if self.trailing {
+    pub fn holds(self, x: f32, y: f32) -> bool {
+        let past_edge = if self.trailing {
             x > self.x
         } else {
             x < self.x
-        }
+        };
+        past_edge
+            && self
+                .floating
+                .is_none_or(|rect| y >= rect.y && y < rect.bottom())
     }
 }
 
@@ -133,7 +141,7 @@ impl BarUi {
             slides: HashMap::new(),
             line_x: None,
             line_fade: crate::primitives::tokens::Tween::at(0.0),
-            drag_x: None,
+            drag_at: None,
             sidebar_edge: SidebarEdge::default(),
             appear: HashMap::new(),
             closing: Vec::new(),
@@ -154,7 +162,11 @@ impl BarUi {
     }
 
     pub fn folder_over_sidebar(&self, folder: bool) -> bool {
-        folder && self.spot.is_none() && self.drag_x.is_some_and(|x| self.sidebar_edge.holds(x))
+        folder
+            && self.spot.is_none()
+            && self
+                .drag_at
+                .is_some_and(|(x, y)| self.sidebar_edge.holds(x, y))
     }
 
     pub fn menu_open(&self) -> bool {
@@ -1211,8 +1223,11 @@ impl RenderOnce for BarView {
                 open_bar_menu(&menu_ctx, None, menu_handle, cx);
             })
             .on_drag_move::<BarDrag>(move |event, _, cx| {
-                let x = crate::scale::points(event.event.position.x);
-                mover.ui.update(cx, |ui, _| ui.drag_x = Some(x));
+                let at = (
+                    crate::scale::points(event.event.position.x),
+                    crate::scale::points(event.event.position.y),
+                );
+                mover.ui.update(cx, |ui, _| ui.drag_at = Some(at));
                 let inside = event.bounds.contains(&event.event.position);
                 let dragged = event.drag(cx).id.clone();
                 track_bar(&mover, inside, event.event.position, Some(&dragged), cx);
@@ -1532,7 +1547,12 @@ fn track_bar(
         return;
     };
     let x = crate::scale::points(at.x);
-    let next = if inside {
+    let under_sidebar = ctx
+        .ui
+        .read(cx)
+        .sidebar_edge
+        .holds(x, crate::scale::points(at.y));
+    let next = if inside && !under_sidebar {
         let other = ctx.ui.read(cx).rect("other");
         if let Some(other) = other.filter(|o| x >= o.x - 6.0) {
             let _ = other;
@@ -1637,9 +1657,13 @@ fn finish_stray_drag(ctx: &BarCtx, tree: &BookmarkTree, cx: &mut App) {
             .is_some_and(|id| matches!(tree.get(id.as_str()), Some(BookmarkNode::Folder { .. })));
         (dragged, ui.folder_over_sidebar(folder))
     });
+    let floating = ctx.ui.read(cx).sidebar_edge.floating.is_some();
     ctx.ui.update(cx, |ui, _| ui.spot = None);
     end_drag(ctx, cx);
     if let Some(folder) = dragged.filter(|_| to_sidebar) {
+        if floating {
+            ardia_telemetry::counts::count("bookmarks_bar_folders_to_floating_sidebar");
+        }
         add_folder_to_sidebar(&ctx.host, &folder, &ctx.window, &ctx.profile);
     }
 }
@@ -1647,7 +1671,7 @@ fn finish_stray_drag(ctx: &BarCtx, tree: &BookmarkTree, cx: &mut App) {
 pub fn end_drag(ctx: &BarCtx, cx: &mut App) -> Option<Spot> {
     ctx.ui.update(cx, |ui, cx| {
         ui.dragging = None;
-        ui.drag_x = None;
+        ui.drag_at = None;
         ui.spring = None;
         if ui.sprung {
             ui.close_all(false);
@@ -2045,10 +2069,11 @@ mod tests {
     fn a_floating_sidebar_holds_a_dragged_folder_on_either_side() {
         let leading = SidebarEdge::of(&crate::window::layout::floating_for_tests(false, 1.0));
         assert!(!leading.trailing);
-        assert!(leading.holds(100.0) && !leading.holds(400.0));
+        assert!(leading.holds(100.0, 60.0) && !leading.holds(400.0, 60.0));
+        assert!(!leading.holds(100.0, 855.0));
         let trailing = SidebarEdge::of(&crate::window::layout::floating_for_tests(true, 1.0));
         assert!(trailing.trailing);
-        assert!(trailing.holds(1300.0) && !trailing.holds(900.0));
+        assert!(trailing.holds(1300.0, 60.0) && !trailing.holds(900.0, 60.0));
     }
 
     #[test]

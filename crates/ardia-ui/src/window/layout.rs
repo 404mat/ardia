@@ -81,10 +81,6 @@ impl ChromeLayout {
         )
     }
 
-    pub fn shown_sidebar(&self) -> Option<Rect> {
-        self.sidebar.or(self.peek)
-    }
-
     pub fn peek_shown(&self) -> f32 {
         let Some(peek) = self.peek else {
             return 0.0;
@@ -103,6 +99,10 @@ impl ChromeLayout {
 
     pub fn sidebar_shows_address(&self) -> bool {
         self.layout == EffectiveLayout::ArcSidebar
+    }
+
+    pub fn shown_sidebar(&self) -> Option<Rect> {
+        self.sidebar.or(self.peek)
     }
 }
 

@@ -4044,7 +4044,7 @@ pub fn edge_fade(edge: Edge) -> Vec<(f32, f32)> {
 
 pub fn edge_glow(c: &Chrome) -> Option<AnyElement> {
     let edge = with_drag(c.window.id.as_str(), |s| s.edge)?;
-    let rect = c.layout.sidebar?;
+    let rect = c.layout.shown_sidebar()?;
     let color = row_look::tokens_of(c).edge_glow;
     let fade = edge_fade(edge);
     let x = match edge {
@@ -4109,7 +4109,7 @@ pub fn pin_field_zone(c: &Chrome) -> Option<AnyElement> {
     }
     let tokens = row_look::tokens_of(c);
     let emit = c.emit.clone();
-    let sidebar = c.layout.sidebar.map(|r| (r.x, r.w));
+    let sidebar = c.layout.shown_sidebar().map(|r| (r.x, r.w));
     let drops = DropContext::new(c);
     Some(
         div()
@@ -4226,7 +4226,7 @@ pub fn pin_slot_overlay(c: &Chrome) -> Option<AnyElement> {
     };
     let tokens = row_look::tokens_of(c);
     let emit = c.emit.clone();
-    let sidebar_rect = c.layout.sidebar.map(|r| (r.x, r.w));
+    let sidebar_rect = c.layout.shown_sidebar().map(|r| (r.x, r.w));
     let drops = DropContext::new(c);
     Some(
         div()

@@ -803,14 +803,18 @@ pub fn tile_badge(c: &crate::window::chrome::Chrome, tab: &Tab) -> Option<AnyEle
     }
     let key = c.window.id.as_str().to_owned();
     let probe = gpui::canvas(
-        move |bounds, _, _| {
+        move |bounds, window, _| {
             let rect = (
                 crate::scale::points(bounds.origin.x),
                 crate::scale::points(bounds.origin.y),
                 crate::scale::points(bounds.size.width),
                 crate::scale::points(bounds.size.height),
             );
-            CALENDAR_ANCHORS.with(|a| a.borrow_mut().insert(key.clone(), rect));
+            let moved =
+                CALENDAR_ANCHORS.with(|a| a.borrow_mut().insert(key.clone(), rect)) != Some(rect);
+            if moved {
+                window.refresh();
+            }
         },
         |_, _, _, _| {},
     )
