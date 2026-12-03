@@ -1,0 +1,26 @@
+diff --git a/android/src/main/java/com/swmansion/gesturehandler/react/RNGestureHandlerButtonViewManager.kt b/android/src/main/java/com/swmansion/gesturehandler/react/RNGestureHandlerButtonViewManager.kt
+index f964945..e6816f8 100644
+--- a/android/src/main/java/com/swmansion/gesturehandler/react/RNGestureHandlerButtonViewManager.kt
++++ b/android/src/main/java/com/swmansion/gesturehandler/react/RNGestureHandlerButtonViewManager.kt
+@@ -15,6 +15,7 @@ import android.graphics.drawable.RippleDrawable
+ import android.graphics.drawable.ShapeDrawable
+ import android.graphics.drawable.shapes.RectShape
+ import android.os.Build
++import android.os.Bundle
+ import android.os.SystemClock
+ import android.util.TypedValue
+ import android.view.Choreographer
+@@ -1462,6 +1463,13 @@ class RNGestureHandlerButtonViewManager :
+       return super.onKeyUp(keyCode, event)
+     }
+ 
++    override fun performAccessibilityAction(action: Int, arguments: Bundle?): Boolean {
++      if (action == AccessibilityNodeInfo.ACTION_CLICK && isEnabled && !isPressed && !context.isScreenReaderOn()) {
++        RNGestureHandlerRootView.findGestureHandlerRootView(this)?.activateNativeHandlers(this)
++      }
++      return super.performAccessibilityAction(action, arguments)
++    }
++
+     override fun performClick(): Boolean {
+       // don't perform click when a child button is pressed (mainly to prevent sound effect of
+       // a parent button from playing)
