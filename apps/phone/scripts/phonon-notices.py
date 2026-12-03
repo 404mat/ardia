@@ -14,12 +14,13 @@ its name, version, licence expression and repository, and the text of its LICENS
 NOTICE and UNLICENSE files, nested ones included, each distinct text written once and referred to by number. A
 workspace crate without its own files gets the workspace's; a registry crate packaged without any gets them from its
 GitHub repository at the commit its .cargo_vcs_info.json names (fetched with git, without its history), from its
-folder or the nearest folder above it that has some. When none of a crate's texts holds the terms of any licence its
-expression names (objc2's LICENSE.md only explains its licensing), the standard texts of those licences from the SPDX
-licence list at SPDX_TAG are added. --json writes the same as JSON for the
+folder or the nearest folder above it that has some. Every crate also gets the standard text of each licence and
+exception its expression names, from the SPDX licence list at SPDX_TAG, since a crate's own files may hold only its
+copyright or, like objc2's LICENSE.md, only explain its licensing. --json writes the same as JSON for the
 iPhone's Licenses page instead: the crates, each with the numbers of its texts, and the texts in that numbering, with
 --revision and --version recorded beside them. Exits 1 when a linked crate is missing from the metadata, its licence
-expression names a licence outside ALLOWED, or its repository or the standard texts can't be read."""
+expression names a licence outside ALLOWED, no licence file for it is found in the crate or its repository, or its
+repository or the standard texts can't be read."""
 
 ALLOWED = {
     "MIT", "MIT-0", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib",
@@ -30,23 +31,6 @@ GITHUB = re.compile(r"^https?://github\.com/([^/]+)/([^/#?]+?)(?:\.git)?/?$")
 SKIPPED_FOLDERS = {"target", ".git"}
 SPDX_TAG = "v3.29.0"
 SPDX_REPOSITORY = "https://github.com/spdx/license-list-data.git"
-TERMS = {
-    "MIT": "permission is hereby granted, free of charge",
-    "MIT-0": "permission is hereby granted, free of charge",
-    "Apache-2.0": "apache license",
-    "Apache-2.0 WITH LLVM-exception": "apache license",
-    "BSD-2-Clause": "redistribution and use in source and binary forms",
-    "BSD-3-Clause": "redistribution and use in source and binary forms",
-    "ISC": "permission to use, copy, modify",
-    "0BSD": "permission to use, copy, modify",
-    "Zlib": "in no event will the authors be held liable",
-    "Unicode-3.0": "unicode",
-    "Unicode-DFS-2016": "unicode",
-    "CC0-1.0": "cc0",
-    "Unlicense": "this is free and unencumbered software",
-    "BSL-1.0": "boost software license",
-    "CDLA-Permissive-2.0": "community data license agreement",
-}
 TREE_LINE = re.compile(r"^([A-Za-z0-9_.-]+) v([0-9A-Za-z.+-]+)(?: \(.*\))?$")
 
 
@@ -66,7 +50,7 @@ def licence_files(directory, nested):
 def git(clone, *args):
     done = subprocess.run(["git", "-C", str(clone), *args], capture_output=True, timeout=300)
     if done.returncode != 0:
-        raise ValueError(f"git {' '.join(args[:2])} failed: {done.stderr.decode(errors='replace').strip()[-400:]}")
+        raise ValueError(f"git {' '.join(map(str, args[:2]))} failed: {done.stderr.decode(errors='replace').strip()[-400:]}")
     return done.stdout
 
 
@@ -86,11 +70,6 @@ def standard_texts(expression, scratch):
     return [(f"{spdx_id} (standard text, SPDX licence list {SPDX_TAG})", git(clone, "show", f"{SPDX_TAG}:text/{spdx_id}.txt").decode(errors="replace")) for spdx_id in ids]
 
 
-def holds_terms(expression, files):
-    texts = [" ".join(content.lower().split()) for _, content in files]
-    return any(TERMS[licence] in text for licence in licences(expression) for text in texts)
-
-
 def upstream_files(package, scratch):
     vcs = pathlib.Path(package["manifest_path"]).parent / ".cargo_vcs_info.json"
     match = GITHUB.match(package.get("repository") or "")
@@ -107,10 +86,10 @@ def upstream_files(package, scratch):
     parts = [part for part in info.get("path_in_vcs", "").split("/") if part]
     for depth in range(len(parts), -1, -1):
         prefix = "".join(f"{part}/" for part in parts[:depth])
-        entries = [record.split("\t", 1) for record in git(clone, "ls-tree", "-z", sha, "--", prefix or ".").decode(errors="replace").split("\0") if record]
-        paths = sorted(path for meta, path in entries if meta.split()[1] == "blob" and FILE_NAMES.match(path.rsplit("/", 1)[-1]))
+        entries = [record.split(b"\t", 1) for record in git(clone, "ls-tree", "-z", sha, "--", prefix or ".").split(b"\0") if record]
+        paths = sorted(path for meta, path in entries if meta.split()[1] == b"blob" and FILE_NAMES.match(path.rsplit(b"/", 1)[-1].decode(errors="replace")))
         if paths:
-            return [(f"{path} ({owner}/{repo} at {sha[:12]})", git(clone, "show", f"{sha}:{path}").decode(errors="replace")) for path in paths]
+            return [(f"{path.decode(errors='replace')} ({owner}/{repo} at {sha[:12]})", git(clone, "show", sha.encode() + b":" + path).decode(errors="replace")) for path in paths]
     return []
 
 
@@ -163,9 +142,11 @@ def main():
             except (OSError, ValueError, subprocess.SubprocessError) as error:
                 problems.append(f"{name} {version}: its repository's licence files could not be read ({error})")
                 continue
+        if not files:
+            problems.append(f"{name} {version}: no licence file in the crate or its repository")
+            continue
         try:
-            if not holds_terms(expression, files):
-                files = files + standard_texts(expression, scratch.name)
+            files = files + standard_texts(expression, scratch.name)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             problems.append(f"{name} {version}: the standard licence texts could not be read ({error})")
             continue
@@ -174,6 +155,8 @@ def main():
         for label, content in files:
             text = content.strip()
             number = texts.setdefault(text, (len(texts) + 1, label))[0]
+            if number in numbers:
+                continue
             references.append(f"[{number}] {label}")
             numbers.append(number)
         crates.append({"name": name, "version": version, "license": expression, "source": package.get("repository") or "", "texts": numbers})

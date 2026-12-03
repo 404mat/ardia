@@ -2272,8 +2272,9 @@ xn-ptts' C library `libptts_ffi.so`.
 - **Third-party notices.** `apps/phone/scripts/phonon-notices.py` writes the licence of each of the crates `cargo tree`
   says the library links (118 at this revision) into `assets/phonon/THIRD_PARTY_NOTICES.txt`, each distinct text
   once: its LICENSE, COPYING, COPYRIGHT and NOTICE files, nested ones included, or, for a crate packaged without any,
-  its repository's at the commit `.cargo_vcs_info.json` names. It fails on a licence outside its list or a crate with
-  no licence text. `check-release-apk` checks the library, the shim and the notices are
+  its repository's at the commit `.cargo_vcs_info.json` names, plus the standard text of each licence its expression
+  names from SPDX's licence list (pinned tag), since some crates' files hold only a copyright line or, like objc2's,
+  only explain their licensing. It fails on a licence outside its list or a crate with no licence file anywhere. `check-release-apk` checks the library, the shim and the notices are
   in the APK, and that every native library is 16 KB aligned in its ELF segments and in the zip.
 - **The shim, `ardia_talk.cpp` (`libardiatalk.so`), not JNA.** It opens `libptts_ffi.so` with `dlopen`, so a build
   without the library still builds and `Phonon.problem` says why the engine is missing. `Phonon.kt` holds the
