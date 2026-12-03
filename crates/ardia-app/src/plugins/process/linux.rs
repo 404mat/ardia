@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use jail::{Program, Quiet, SpawnRequest, Supervisor, SupervisorConfig, Work};
+use jail::{Capabilities, Program, Quiet, SpawnRequest, Supervisor, SupervisorConfig, Work};
 use parking_lot::Mutex;
 
 use super::unix_stream;
@@ -17,6 +17,17 @@ pub(super) const HOST_BINARY_CANDIDATES: [&str; 2] = [
     "../lib/ardia/ardia-plugin-launcher",
 ];
 
+const SANDBOX_OWNED_ENV: &[&str] = &[
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "ARDIA_PLUGIN_NAME",
+    "ARDIA_PLUGIN_FD",
+];
+
+type CapsKey = ((u64, u64), Option<(u64, u64)>);
+static CACHED_CAPABILITIES: Mutex<Option<(CapsKey, Capabilities)>> = Mutex::new(None);
+
 #[derive(Clone)]
 pub(super) struct Control {
     supervisor: Arc<Mutex<Supervisor>>,
@@ -25,14 +36,17 @@ pub(super) struct Control {
 
 impl Control {
     pub(super) fn terminate(&self, grace: Duration) {
-        let control = self.clone();
-        if let Err(error) =
-            crate::counted::thread_under("plugin-terminate", crate::counted::token(), move || {
-                control.supervisor.lock().stop(control.id, grace);
-            })
-        {
-            log::warn!("the plugin stop worker couldn't start: {error}");
+        if grace.is_zero() {
+            self.supervisor.lock().kill_run(self.id);
+            return;
         }
+        if !self.supervisor.lock().signal_stop(self.id) {
+            return;
+        }
+        let control = self.clone();
+        crate::counted::schedule_under("plugin-terminate", grace, move || {
+            control.supervisor.lock().kill_run(control.id);
+        });
     }
 }
 
@@ -74,12 +88,8 @@ pub(super) struct Spawned {
 }
 
 fn held(path: &str, flags: i32) -> io::Result<OwnedFd> {
-    jail::sys::openat2(
-        libc::AT_FDCWD,
-        Path::new(path),
-        flags,
-        libc::RESOLVE_NO_SYMLINKS,
-    )
+    let real = std::fs::canonicalize(path)?;
+    jail::sys::openat2(libc::AT_FDCWD, &real, flags, libc::RESOLVE_NO_SYMLINKS)
 }
 
 fn directory(path: &str) -> io::Result<OwnedFd> {
@@ -104,22 +114,59 @@ fn find_bwrap() -> Option<OwnedFd> {
     })
 }
 
+fn pipe_closed(fd: i32) -> bool {
+    let mut poll = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let ready = unsafe { libc::poll(&mut poll, 1, 0) };
+    if ready < 0 {
+        return io::Error::last_os_error().kind() != io::ErrorKind::Interrupted;
+    }
+    ready > 0
+        && poll.revents & libc::POLLIN == 0
+        && poll.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0
+}
+
 fn logging(mut log: jail::log::LogPump, stream: OwnedFd) {
     let fd = stream.as_raw_fd();
-    while let Ok(drained) = log.drain(fd) {
-        match drained {
-            jail::log::Drained::Closed => break,
-            jail::log::Drained::Idle => {
+    let _ = jail::sys::set_nonblocking(fd);
+    loop {
+        match log.drain(fd) {
+            Ok(jail::log::Drained::Closed) => break,
+            Ok(jail::log::Drained::Idle) => {
                 if jail::sys::wait_readable(fd, std::time::Instant::now() + Duration::from_secs(1))
                     .is_err()
                 {
                     break;
                 }
             }
-            jail::log::Drained::Backpressure => break,
-            jail::log::Drained::Bytes(_) => {}
+            Ok(jail::log::Drained::Backpressure) => {
+                if pipe_closed(fd) {
+                    let _ = log.flush();
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Ok(jail::log::Drained::Bytes(_)) => {}
+            Err(_) => {
+                if pipe_closed(fd) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
         }
     }
+}
+
+fn sidecar_env(launch: &Launch) -> Vec<(String, String)> {
+    launch
+        .env
+        .iter()
+        .filter(|(name, _)| !SANDBOX_OWNED_ENV.contains(&name.as_str()))
+        .cloned()
+        .collect()
 }
 
 pub(super) fn launch(launch: &Launch) -> Result<Spawned, String> {
@@ -127,20 +174,28 @@ pub(super) fn launch(launch: &Launch) -> Result<Spawned, String> {
     let setup = |error: io::Error| format!("the plugin jail couldn't start ({error})");
     let launcher =
         super::host_binary().ok_or("Ardia's Linux plugin launcher is missing from the app")?;
+    let launcher_fd = held(
+        launcher.to_str().ok_or("invalid launcher path")?,
+        libc::O_RDONLY,
+    )
+    .map_err(setup)?;
     let bwrap = find_bwrap();
-    let mut config = SupervisorConfig::new(
-        held(
-            launcher.to_str().ok_or("invalid launcher path")?,
-            libc::O_RDONLY,
-        )
-        .map_err(setup)?,
-        bwrap,
-    );
-    config.forbidden = [&spec.home, &spec.config, &spec.app_data]
-        .into_iter()
-        .map(|path| directory(path))
-        .collect::<io::Result<_>>()
-        .map_err(setup)?;
+    let caps_key: Option<CapsKey> = jail::sys::identity(launcher_fd.as_raw_fd()).ok().map(|id| {
+        let bwrap_id = bwrap
+            .as_ref()
+            .and_then(|fd| jail::sys::identity(fd.as_raw_fd()).ok());
+        (id, bwrap_id)
+    });
+    let mut config = SupervisorConfig::new(launcher_fd, bwrap);
+    let mut forbidden = Vec::new();
+    for path in [&spec.home, &spec.config, &spec.app_data] {
+        match directory(path) {
+            Ok(fd) => forbidden.push(fd),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(setup(error)),
+        }
+    }
+    config.forbidden = forbidden;
     config.plugin_parents = [
         Path::new(&spec.config).join("plugins"),
         Path::new(&spec.app_data).join("OfficialPlugins"),
@@ -172,7 +227,29 @@ pub(super) fn launch(launch: &Launch) -> Result<Spawned, String> {
     let (transport, writer, reader, peer) = unix_stream::pair().map_err(setup)?;
     let data = directory(&spec.data).map_err(setup)?;
     let log = jail::log::LogPump::new(data.try_clone().map_err(setup)?);
-    let mut supervisor = Supervisor::new(config).map_err(setup)?;
+    let cached = caps_key.and_then(|key| {
+        CACHED_CAPABILITIES
+            .lock()
+            .as_ref()
+            .filter(|(stored, _)| *stored == key)
+            .map(|(_, caps)| caps.clone())
+    });
+    let mut supervisor = match cached {
+        Some(caps) => Supervisor::with_capabilities(config, caps).map_err(setup)?,
+        None => {
+            let supervisor = Supervisor::new(config).map_err(setup)?;
+            if let Some(key) = caps_key
+                && supervisor.capabilities().full_isolation.is_ok()
+            {
+                *CACHED_CAPABILITIES.lock() = Some((key, supervisor.capabilities().clone()));
+            }
+            supervisor
+        }
+    };
+    let env = match spec.kind {
+        Kind::Script => Vec::new(),
+        Kind::Program => sidecar_env(launch),
+    };
     let launched = supervisor
         .spawn(
             SpawnRequest {
@@ -181,7 +258,7 @@ pub(super) fn launch(launch: &Launch) -> Result<Spawned, String> {
                 plugin_dir: directory(&spec.plugin).map_err(setup)?,
                 data_dir: data,
                 channel: peer.into(),
-                env: Vec::new(),
+                env,
                 memory_mb: 256,
                 network: spec.kind == Kind::Program && spec.network,
             },
@@ -203,7 +280,7 @@ pub(super) fn launch(launch: &Launch) -> Result<Spawned, String> {
             logging(log, launched.log);
         });
     if let Err(error) = logs {
-        control.terminate(Duration::ZERO);
+        control.supervisor.lock().stop(control.id, Duration::ZERO);
         return Err(setup(error));
     }
     Ok(Spawned {
@@ -289,7 +366,11 @@ __ardiaBridge.send(JSON.stringify({ id: 1, method: "hello" }));"#,
             echo.unwrap_or_else(|error| panic!("{error}: {}", details())),
             response
         );
-        assert!(exited.recv_timeout(Duration::from_secs(5)).is_ok());
+        let (code, signal) = exited.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(
+            code.is_some() || signal.is_some(),
+            "terminate must preserve exit report"
+        );
     }
 
     #[test]
@@ -317,7 +398,7 @@ __ardiaBridge.send(JSON.stringify({ id: 1, method: "hello" }));"#,
         let script = format!(
             "import os, socket, json\n\
 def probe():\n\
-    res = {{}}\n\
+    res = {{'protocol': os.environ.get('ARDIA_PLUGIN_PROTOCOL'), 'custom': os.environ.get('ARDIA_TEST_FLAG')}}\n\
     try:\n\
         s = socket.create_connection(('127.0.0.1', {port}), timeout=2)\n\
         s.close()\n\
@@ -335,6 +416,8 @@ probe()\n"
         );
         let path = |p: &Path| p.to_str().unwrap().to_owned();
         let run_probe = |network: bool| -> serde_json::Value {
+            let mut env = super::super::helper_environment("netcheck", &data);
+            env.push(("ARDIA_TEST_FLAG".into(), "yes".into()));
             let launch = Launch {
                 name: "netcheck".into(),
                 sandbox: SandboxSpec {
@@ -350,7 +433,7 @@ probe()\n"
                 launched: "/usr/bin/python3".into(),
                 cwd: plugin.clone(),
                 arguments: vec!["-c".into(), script.clone()],
-                env: Vec::new(),
+                env,
                 log: data.join("plugin.log"),
             };
             let _ = &exe;
@@ -370,9 +453,13 @@ probe()\n"
             serde_json::from_str(&line).unwrap()
         };
         let offline = run_probe(false);
+        assert_eq!(offline["protocol"], "1", "{offline}");
+        assert_eq!(offline["custom"], "yes", "{offline}");
         assert_ne!(offline["tcp"], "ok", "{offline}");
         assert_ne!(offline["unix"], "ok", "{offline}");
         let online = run_probe(true);
+        assert_eq!(online["protocol"], "1", "{online}");
+        assert_eq!(online["custom"], "yes", "{online}");
         assert_eq!(online["tcp"], "ok", "{online}");
         assert_ne!(online["unix"], "ok", "AF_UNIX must stay denied: {online}");
         let _ = accept.join();

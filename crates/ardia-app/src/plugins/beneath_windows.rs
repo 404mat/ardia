@@ -247,6 +247,63 @@ impl Folder {
             .map(Self::new)
     }
 
+    pub(crate) fn owned_folder_at(&self, name: &str) -> io::Result<Self> {
+        let file = self.entry(
+            name,
+            READ_DIRECTORY | fs::READ_CONTROL,
+            nt::FILE_OPEN,
+            nt::FILE_DIRECTORY_FILE,
+        )?;
+        if !file.metadata()?.is_dir() || !ours(&file) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(Self::new(file))
+    }
+
+    pub(crate) fn remove_reparse_point(&self, name: &str) -> io::Result<bool> {
+        let mut name = name_utf16(name)?;
+        let byte_len = (2 * name.len()) as u16;
+        let name = win::UNICODE_STRING {
+            Length: byte_len,
+            MaximumLength: byte_len,
+            Buffer: name.as_mut_ptr(),
+        };
+        let attributes = OBJECT_ATTRIBUTES {
+            Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+            RootDirectory: self.file.as_raw_handle(),
+            ObjectName: &name,
+            Attributes: win::OBJ_CASE_INSENSITIVE | win::OBJ_DONT_REPARSE,
+            ..Default::default()
+        };
+        let mut handle = null_mut();
+        let mut result = IO_STATUS_BLOCK::default();
+        let status = unsafe {
+            nt::NtCreateFile(
+                &mut handle,
+                fs::DELETE | fs::SYNCHRONIZE | fs::FILE_READ_ATTRIBUTES,
+                &attributes,
+                &mut result,
+                null(),
+                fs::FILE_ATTRIBUTE_NORMAL,
+                SHARING,
+                nt::FILE_OPEN,
+                nt::FILE_SYNCHRONOUS_IO_NONALERT | nt::FILE_OPEN_REPARSE_POINT,
+                null(),
+                0,
+            )
+        };
+        let Some(file) =
+            absent(nt_status(status).map(|()| unsafe { File::from_raw_handle(handle) }))?
+        else {
+            return Ok(false);
+        };
+        if file.metadata()?.file_attributes() & fs::FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+            return Ok(false);
+        }
+        dispose(file)?;
+        Ok(true)
+    }
+
     pub fn create_folder(&self, name: &str) -> io::Result<()> {
         self.entry(
             name,

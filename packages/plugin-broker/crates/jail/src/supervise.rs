@@ -609,6 +609,17 @@ struct Prepared {
 
 impl Supervisor {
     pub fn new(config: SupervisorConfig) -> io::Result<Supervisor> {
+        Self::build(config, None)
+    }
+
+    pub fn with_capabilities(
+        config: SupervisorConfig,
+        capabilities: Capabilities,
+    ) -> io::Result<Supervisor> {
+        Self::build(config, Some(capabilities))
+    }
+
+    fn build(config: SupervisorConfig, cached: Option<Capabilities>) -> io::Result<Supervisor> {
         let launcher = elf::linkage(config.broker_exe.as_raw_fd())?;
         if config.require_static_launcher && launcher == Linkage::Dynamic {
             return Err(io::Error::new(
@@ -627,17 +638,26 @@ impl Supervisor {
             .cgroup
             .as_ref()
             .map(|delegate| delegate.path().to_path_buf());
-        let mut supervisor = Supervisor {
-            config,
-            broker_exe,
-            bwrap,
-            capabilities: Capabilities {
+        let needs_probe = cached.is_none();
+        let capabilities = match cached {
+            Some(mut caps) => {
+                caps.launcher = launcher;
+                caps.cgroup = cgroup;
+                caps
+            }
+            None => Capabilities {
                 landlock_abi: landlock::kernel_abi(),
                 full_isolation: Err("not probed".into()),
                 folder_scripts: FolderScripts::Unknown("not probed".into()),
                 launcher,
                 cgroup,
             },
+        };
+        let mut supervisor = Supervisor {
+            config,
+            broker_exe,
+            bwrap,
+            capabilities,
             runs: HashMap::new(),
             stragglers: Vec::new(),
             next_id: 1,
@@ -645,14 +665,16 @@ impl Supervisor {
             spawner: Spawner::start()?,
             devnull,
         };
-        match supervisor.probe_full_isolation() {
-            Ok(folder_scripts) => {
-                supervisor.capabilities.full_isolation = Ok(());
-                supervisor.capabilities.folder_scripts = folder_scripts;
-            }
-            Err(why) => {
-                supervisor.capabilities.folder_scripts = FolderScripts::Unknown(why.clone());
-                supervisor.capabilities.full_isolation = Err(why);
+        if needs_probe {
+            match supervisor.probe_full_isolation() {
+                Ok(folder_scripts) => {
+                    supervisor.capabilities.full_isolation = Ok(());
+                    supervisor.capabilities.folder_scripts = folder_scripts;
+                }
+                Err(why) => {
+                    supervisor.capabilities.folder_scripts = FolderScripts::Unknown(why.clone());
+                    supervisor.capabilities.full_isolation = Err(why);
+                }
             }
         }
         Ok(supervisor)
@@ -862,6 +884,7 @@ impl Supervisor {
             ("LANG".into(), "C.UTF-8".into()),
             ("ARDIA_PLUGIN_NAME".into(), request.plugin_name.clone()),
             ("ARDIA_PLUGIN_FD".into(), "3".into()),
+            ("ARDIA_PLUGIN_PROTOCOL".into(), "1".into()),
         ];
         for (name, value) in &request.env {
             if !valid_env_name(name) || value.contains('\0') {
@@ -1169,6 +1192,7 @@ impl Supervisor {
         let (policy_r, policy_w) = sys::pipe()?;
         let (ready_r, ready_w) = sys::pipe()?;
         let (log_r, log_w) = sys::pipe()?;
+        sys::set_nonblocking(log_r.as_raw_fd())?;
         let prepared = self.prepare(
             &request,
             level,
@@ -1393,6 +1417,22 @@ impl Supervisor {
         run.main.map(procscan::pss_bytes)
     }
 
+    pub fn signal_stop(&self, id: RunId) -> bool {
+        let Some(run) = self.runs.get(&id) else {
+            return false;
+        };
+        Self::ask_to_stop(run);
+        true
+    }
+
+    pub fn kill_run(&self, id: RunId) -> bool {
+        let Some(run) = self.runs.get(&id) else {
+            return false;
+        };
+        Self::force_kill(run);
+        true
+    }
+
     pub fn stop(&mut self, id: RunId, grace: Duration) -> Option<ExitReport> {
         let run = self.runs.remove(&id)?;
         Some(self.teardown(run, grace))
@@ -1440,6 +1480,8 @@ impl Supervisor {
     fn ask_to_stop(run: &Run) {
         if let Some(main) = &run.main_pidfd {
             let _ = sys::pidfd_signal(main.as_raw_fd(), libc::SIGTERM);
+        } else {
+            let _ = sys::pidfd_signal(run.outer_pidfd.as_raw_fd(), libc::SIGTERM);
         }
     }
 
@@ -1669,5 +1711,20 @@ mod tests {
         let launcher = Supervisor::launcher_environment("cli");
         assert!(launcher.iter().all(|(name, _)| !name.starts_with("LD_")));
         assert_eq!(launcher.len(), 3);
+        let dir = sys::open_dir(Path::new("/tmp")).unwrap();
+        let (peer, _) = std::os::unix::net::UnixStream::pair().unwrap();
+        let req = SpawnRequest {
+            work: Work::Host { args: Vec::new() },
+            plugin_name: "cli".into(),
+            plugin_dir: dir.try_clone().unwrap(),
+            data_dir: dir,
+            channel: peer.into(),
+            env: vec![("CUSTOM_VAR".into(), "ok".into())],
+            memory_mb: 64,
+            network: false,
+        };
+        let env = Supervisor::sidecar_environment(&req).unwrap();
+        assert!(env.iter().any(|entry| entry == "ARDIA_PLUGIN_PROTOCOL=1"));
+        assert!(env.iter().any(|entry| entry == "CUSTOM_VAR=ok"));
     }
 }

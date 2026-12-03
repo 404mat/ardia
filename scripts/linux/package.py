@@ -171,8 +171,8 @@ def seed_content_blocker(runtime, blocker):
                    check=True, stdout=subprocess.DEVNULL)
 
 
-def check_plugin_launcher(path):
-    if not path.is_file() or not os.access(path, os.X_OK):
+def check_plugin_launcher(path, require_executable=True):
+    if not path.is_file() or (require_executable and not os.access(path, os.X_OK)):
         raise ValueError(f'no executable ardia-plugin-launcher at {path}')
     problem = static_x86_64_executable_problem(path.read_bytes())
     if problem:
@@ -188,8 +188,8 @@ def package(output, ui, destination, content_blocker=None, version=None, cli=Non
         linux_formats.deb_version(version)
     if update_verify is not None and not update_verify.is_file():
         raise ValueError(f'no ardia-update-verify at {update_verify}')
-    if plugin_launcher is not None and not plugin_launcher.is_file():
-        raise ValueError(f'no ardia-plugin-launcher at {plugin_launcher}')
+    if plugin_launcher is not None:
+        check_plugin_launcher(plugin_launcher, require_executable=False)
     if rpm is not None:
         if version is None:
             raise ValueError('a package with an .rpm needs --version')
@@ -332,6 +332,8 @@ def main():
         plugin_launcher = args.plugin_launcher.resolve() if args.plugin_launcher else None
         if update_verify is None:
             print('package.py: no --update-verify, so this package has no lib/ardia/ardia-update-verify and its kind is "unsupported noVerifier": it never updates itself', file=sys.stderr)
+        if plugin_launcher is None:
+            print('package.py: no --plugin-launcher, so this package has no lib/ardia/ardia-plugin-launcher and desktop plugins cannot run', file=sys.stderr)
         rpm = args.rpm.resolve() if args.rpm else None
         print(package(args.out.resolve(), args.ui.resolve(), args.destination.resolve(), blocker, args.version, cli, deb, appimage, ubo_seed=not args.no_ubo_seed,
                       update_verify=update_verify, plugin_launcher=plugin_launcher, rpm=rpm, xz_level=args.xz_level))

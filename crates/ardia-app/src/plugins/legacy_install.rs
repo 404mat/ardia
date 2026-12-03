@@ -154,6 +154,33 @@ pub fn installed(entry: &LegacyInstall) -> bool {
     })
 }
 
+fn same_pointer(target: &str, managed: &Path) -> bool {
+    if cfg!(windows) {
+        super::process::normalize_path(target)
+            == super::process::normalize_path(&managed.to_string_lossy())
+    } else {
+        Path::new(target) == managed
+    }
+}
+
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+fn parse_linux_process_start(pid_stat: &str, proc_stat: &str, clk_tck: u64) -> Option<u64> {
+    if clk_tck == 0 {
+        return None;
+    }
+    let after_comm = pid_stat.rfind(')')?.checked_add(1)?;
+    let mut fields = pid_stat.get(after_comm..)?.split_ascii_whitespace();
+    let state = fields.next()?;
+    if matches!(state, "Z" | "X") {
+        return None;
+    }
+    let starttime_ticks = fields.nth(18)?.parse::<u64>().ok()?;
+    let btime = proc_stat
+        .lines()
+        .find_map(|line| line.strip_prefix("btime ")?.trim().parse::<u64>().ok())?;
+    Some(btime.saturating_add(starttime_ticks / clk_tck))
+}
+
 pub fn lock(entry: &LegacyInstall, managed: &Path) -> Held {
     let Some(root) = os::open_root(entry) else {
         return Held {
@@ -181,7 +208,7 @@ pub fn lock(entry: &LegacyInstall, managed: &Path) -> Held {
     };
     let outcome = match os::read_pointer(&root, &entry.current) {
         None => Adoption::None,
-        Some(target) if Path::new(&target) == managed => Adoption::Already,
+        Some(target) if same_pointer(&target, managed) => Adoption::Already,
         Some(target)
             if is_legacy_version(&target)
                 && os::has_owned_launcher(&root, &target, &entry.program) =>
@@ -205,15 +232,14 @@ pub fn adopt_locked(held: &Held, entry: &LegacyInstall, managed: &Path) -> Adopt
         return Adoption::Failed;
     };
     let mut outcome = Adoption::Already;
-    if Path::new(&target) != managed {
+    if !same_pointer(&target, managed) {
         if !is_legacy_version(&target) || !os::has_owned_launcher(root, &target, &entry.program) {
             return Adoption::Failed;
         }
         if !os::swap_pointer(root, &entry.current, managed)
-            || os::read_pointer(root, &entry.current)
+            || !os::read_pointer(root, &entry.current)
                 .as_deref()
-                .map(Path::new)
-                != Some(managed)
+                .is_some_and(|after| same_pointer(after, managed))
         {
             return Adoption::Failed;
         }
@@ -438,7 +464,13 @@ mod os {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            (unsafe { libc::kill(pid, 0) } == 0).then_some(0)
+            if unsafe { libc::kill(pid, 0) } != 0 {
+                return None;
+            }
+            let pid_stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+            let proc_stat = std::fs::read_to_string("/proc/stat").ok()?;
+            let clk_tck = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok()?;
+            super::parse_linux_process_start(&pid_stat, &proc_stat, clk_tck)
         }
     }
 
@@ -553,15 +585,15 @@ mod os {
         if !entry.base.is_absolute() {
             return None;
         }
-        let mut folder = Folder::open(&entry.base).ok()?;
         if entry.relative.is_empty() {
-            return Some(folder);
+            return Folder::open(&entry.base).ok();
         }
+        let mut folder = Folder::open_chosen(&entry.base).ok()?;
         for part in entry.relative.split('/') {
             if !is_component(part) {
                 return None;
             }
-            folder = folder.folder_at(part).ok()?;
+            folder = folder.owned_folder_at(part).ok()?;
         }
         Some(folder)
     }
@@ -608,15 +640,18 @@ mod os {
     }
 
     pub(super) fn swap_pointer(root: &Root, name: &str, target: &Path) -> bool {
-        let target_text = target.to_string_lossy();
+        let target_text = crate::plugins::process::strip_verbatim_str(&target.to_string_lossy());
+        if root.remove_reparse_point(name).is_err() {
+            return false;
+        }
         root.replace(name, target_text.as_bytes()).is_ok()
     }
 
     pub(super) fn has_owned_launcher(root: &Root, version: &str, program: &str) -> bool {
-        let Ok(folder) = root.folder_at(version) else {
+        let Ok(folder) = root.owned_folder_at(version) else {
             return false;
         };
-        let Ok(bin) = folder.folder_at("bin") else {
+        let Ok(bin) = folder.owned_folder_at("bin") else {
             return false;
         };
         bin.regular_size(program).ok().flatten().is_some()
@@ -647,7 +682,7 @@ mod os {
             proc::GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user)
         };
         unsafe { win::CloseHandle(handle) };
-        if ok == 0 {
+        if ok == 0 || exit.dwLowDateTime != 0 || exit.dwHighDateTime != 0 {
             return None;
         }
         let ticks = ((creation.dwHighDateTime as u64) << 32) | (creation.dwLowDateTime as u64);
@@ -656,10 +691,10 @@ mod os {
     }
 
     pub(super) fn is_leased(root: &Root, version: &str) -> bool {
-        let Ok(folder) = root.folder_at(version) else {
+        let Ok(folder) = root.owned_folder_at(version) else {
             return false;
         };
-        let Ok(leases) = folder.folder_at(LEASES) else {
+        let Ok(leases) = folder.owned_folder_at(LEASES) else {
             return false;
         };
         let mut live = false;
@@ -683,7 +718,7 @@ mod os {
     }
 
     fn remove_tree_in(parent: &Folder, name: &str) {
-        if let Ok(folder) = parent.folder_at(name) {
+        if let Ok(folder) = parent.owned_folder_at(name) {
             for entry in folder.names().unwrap_or_default() {
                 match folder.metadata_at(&entry) {
                     Ok(Some(meta)) if meta.is_dir() => remove_tree_in(&folder, &entry),
@@ -696,7 +731,7 @@ mod os {
     }
 
     pub(super) fn trash_version(root: &Root, name: &str) {
-        if root.folder_at(name).is_err() {
+        if root.owned_folder_at(name).is_err() {
             return;
         }
         let trash = format!(".trash-{}-{}", std::process::id(), rand_tag());
@@ -794,5 +829,51 @@ mod windows_tests {
         assert!(!installed(&entry));
         let again = lock(&entry, &managed);
         assert_eq!(again.outcome, Adoption::Already);
+    }
+
+    #[test]
+    fn windows_legacy_install_adopts_relative_root_and_symlink_pointer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cli_root = tmp.path().join("AppData/Local/Ardia/CLI");
+        let bin = cli_root.join("0.6.0/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("ardia.exe"), b"old").unwrap();
+        if std::os::windows::fs::symlink_dir("0.6.0", cli_root.join("current")).is_err() {
+            std::fs::write(cli_root.join("current"), "0.6.0").unwrap();
+        }
+        let entry = LegacyInstall {
+            base: tmp.path().to_path_buf(),
+            relative: "AppData/Local/Ardia/CLI".into(),
+            current: "current".into(),
+            program: "ardia".into(),
+        };
+        let managed = tmp.path().join("Programs/cli/current");
+        let held = lock(&entry, &managed);
+        assert_eq!(held.outcome, Adoption::Adopted);
+        assert_eq!(adopt_locked(&held, &entry, &managed), Adoption::Adopted);
+        drop(held);
+        let verbatim_managed = PathBuf::from(format!(r"\\?\{}", managed.display()));
+        let again = lock(&entry, &verbatim_managed);
+        assert_eq!(again.outcome, Adoption::Already);
+    }
+}
+
+#[cfg(test)]
+mod portable_tests {
+    use super::*;
+
+    #[test]
+    fn linux_process_start_parses_comm_with_parens_and_rejects_zombies() {
+        let proc_stat = "cpu 1 2 3\nbtime 1700000000\nprocesses 123\n";
+        let live = "42 (my (app) 1) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 25000 0";
+        assert_eq!(
+            parse_linux_process_start(live, proc_stat, 100),
+            Some(1700000250)
+        );
+        let zombie = "42 (my (app) 1) Z 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 25000 0";
+        assert_eq!(parse_linux_process_start(zombie, proc_stat, 100), None);
+        let dead = "42 (app) X 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 25000 0";
+        assert_eq!(parse_linux_process_start(dead, proc_stat, 100), None);
+        assert_eq!(parse_linux_process_start(live, proc_stat, 0), None);
     }
 }
