@@ -49,30 +49,45 @@ enum DownloadedFiles {
     list().compactMap { $0["uri"] as? String }.filter(delete).count
   }
 
-  static func preview(_ uri: String, shown: (@MainActor () -> Void)? = nil) -> Bool {
-    guard let url = file(uri) else { return false }
-    let urls = list().compactMap { ($0["uri"] as? String).flatMap(file) }
-    let controller = DownloadPreviewController(source: DownloadPreviewSource(urls: urls.isEmpty ? [url] : urls))
-    controller.currentPreviewItemIndex = controller.source.urls.firstIndex(of: url) ?? 0
-    return PhonePages.present(controller, shown: shown)
+  static func preview(_ uri: String) -> Bool {
+    guard let controller = previewController(uri) else { return false }
+    return PhonePages.present(controller)
   }
 
   static func previewShown(_ uri: String, within deadline: Duration) async -> Bool {
+    guard let controller = previewController(uri) else { return false }
     let answer = PreviewAnswer()
     return await withCheckedContinuation { continuation in
       answer.continuation = continuation
-      guard preview(uri, shown: { answer.give(true) }) else { return answer.give(false) }
+      let presenting = PhonePages.present(controller) {
+        if answer.isWaiting {
+          answer.give(true)
+        } else {
+          controller.dismiss(animated: true)
+        }
+      }
+      guard presenting else { return answer.give(false) }
       Task { @MainActor in
         try? await Task.sleep(for: deadline)
         answer.give(false)
       }
     }
   }
+
+  private static func previewController(_ uri: String) -> DownloadPreviewController? {
+    guard let url = file(uri) else { return nil }
+    let urls = list().compactMap { ($0["uri"] as? String).flatMap(file) }
+    let controller = DownloadPreviewController(source: DownloadPreviewSource(urls: urls.isEmpty ? [url] : urls))
+    controller.currentPreviewItemIndex = controller.source.urls.firstIndex(of: url) ?? 0
+    return controller
+  }
 }
 
 @MainActor
 private final class PreviewAnswer {
   var continuation: CheckedContinuation<Bool, Never>?
+
+  var isWaiting: Bool { continuation != nil }
 
   func give(_ shown: Bool) {
     continuation?.resume(returning: shown)
