@@ -27,7 +27,7 @@ const NOT_READY: PageEngineCapabilities = {
   isDevelopmentOnly: true,
   supportsPrivatePages: false,
   pageZoomLevels: [],
-  pageZoomScalesTextOnly: true,
+  pageZoomScalesTextOnly: false,
   snapshotsIncludeVideo: false,
 };
 

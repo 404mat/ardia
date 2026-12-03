@@ -335,6 +335,10 @@ class DevelopmentWebViewEngine(
         roster.discardAll(except = roster.mostRecent)
     }
 
+    internal fun pageZoomChanged(from: WebViewPage) {
+        for (page in roster.allPages) if (page !== from) page.refreshPageZoom()
+    }
+
     fun refreshScriptlets() {
         for (page in roster.allPages) page.refreshScriptlets()
     }

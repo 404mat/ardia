@@ -315,6 +315,7 @@ internal class WebViewPage(
         val clamped = PageZoom.clamp(zoom)
         applyZoom(clamped)
         mutableState.value.host?.let { engine.sitePreferences.setPageZoom(it, isPrivate, if (clamped == 1.0) null else clamped) }
+        engine.pageZoomChanged(this)
     }
 
     override fun zoomIn() {
@@ -703,16 +704,24 @@ internal class WebViewPage(
     }
 
     @SuppressLint("RequiresFeature")
-    private fun installPageZoom(web: WebView, url: String?, level: Double? = null) {
+    private fun installPageZoom(web: WebView, url: String?, level: Double? = null): String {
         web.settings.textZoom = 100
         val host = url?.let(BrowserUrl::host)
         val zoom = level ?: engine.sitePreferences.pageZoom(host, isPrivate) ?: 1.0
-        val source = PageScripts.mainFrameOnly(PageZoomCss.script(host, zoom))
-        if (source == pageZoomSource) return
+        val script = PageZoomCss.script(host, zoom)
+        val source = PageScripts.mainFrameOnly(script)
+        if (source == pageZoomSource) return script
         pageZoomSource = source
-        if (!engine.supportsDocumentStartScripts) return
+        if (!engine.supportsDocumentStartScripts) return script
         pageZoomHandler?.remove()
         pageZoomHandler = WebViewCompat.addDocumentStartJavaScript(web, source, setOf("*"))
+        return script
+    }
+
+    internal fun refreshPageZoom() {
+        if (webView == null) return
+        val zoom = engine.sitePreferences.pageZoom(mutableState.value.host, isPrivate) ?: 1.0
+        if (zoom != mutableState.value.pageZoom) applyZoom(zoom)
     }
 
     @SuppressLint("RequiresFeature")
@@ -771,8 +780,7 @@ internal class WebViewPage(
         desktopFinishedWidth = null
         if (desktopSite) traceDesktop("start ${viewNumbers(web)}")
         installNightShade(web, url)
-        installPageZoom(web, url)
-        web.evaluateJavascript(PageZoomCss.script(BrowserUrl.host(url), engine.sitePreferences.pageZoom(BrowserUrl.host(url), isPrivate) ?: 1.0), null)
+        web.evaluateJavascript(installPageZoom(web, url), null)
         val changed = installFilterScripts(web, url)
         installScriptlets(web, url)
         if (scriptlets.isInstalled && engine.filterFor(isPrivate)?.hasScriptlets(url) == true) engine.onScriptletPage?.invoke(isPrivate)
@@ -1250,9 +1258,7 @@ internal class WebViewPage(
 
     private fun applyZoom(zoom: Double) {
         webView?.let { web ->
-            web.settings.textZoom = 100
-            installPageZoom(web, web.url, zoom)
-            web.evaluateJavascript(PageZoomCss.script(web.url?.let(BrowserUrl::host), zoom), null)
+            web.evaluateJavascript(installPageZoom(web, web.url ?: mutableState.value.url, zoom), null)
         }
         viewMoved()
         if (mutableState.value.pageZoom != zoom) update { it.copy(pageZoom = zoom) }
