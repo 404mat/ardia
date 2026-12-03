@@ -130,7 +130,11 @@ pub(crate) struct FrameCache {
 }
 
 type PasswordRows = Option<Vec<crate::settings::subpages::PasswordRow>>;
-type ShortcutInputs = (SameArc<Settings>, SameArc<Vec<ardia_state::ProfileId>>);
+type ShortcutInputs = (
+    SameArc<Settings>,
+    SameArc<Vec<ardia_state::ProfileId>>,
+    SameArc<ardia_state::state::ProfileMap>,
+);
 type Settings = ardia_state::settings::Settings;
 type ShortcutRows = Vec<crate::settings::panes::ResolvedShortcut>;
 
@@ -166,6 +170,7 @@ impl Memos {
         (
             SameArc(state.settings.clone()),
             SameArc(state.profile_order.clone()),
+            SameArc(state.profiles.clone()),
         )
     }
 }

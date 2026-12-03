@@ -167,6 +167,7 @@ impl MouseShortcutTable {
 
         Self::new(state.settings.mouse_shortcuts.iter(), |id| {
             matches!(id, SWITCHER_FORWARD | SWITCHER_BACKWARD)
+                || profile_shortcut_index(state, id).is_some()
                 || (id != "tabSwitcher"
                     && ardia_state::commands::COMMANDS
                         .iter()
@@ -186,6 +187,17 @@ impl MouseShortcutTable {
             .get(&(button, modifier_flags & MOUSE_MODIFIER_MASK))
             .map(String::as_str)
     }
+}
+
+pub fn profile_shortcut_index(state: &BrowserState, id: &str) -> Option<usize> {
+    let (command, profile) = id.split_once(':')?;
+    if command != Command::SwitchProfile.id() {
+        return None;
+    }
+    state
+        .profile_order
+        .iter()
+        .position(|known| known.as_str() == profile)
 }
 
 pub fn key_name(key: Key) -> Option<String> {

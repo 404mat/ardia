@@ -117,43 +117,50 @@ fn settings_lists_and_records_a_shortcut_for_each_profile(cx: &mut TestAppContex
     use ardia_state::shortcuts::{Platform, Shortcut};
 
     let host = MockUiHost::fresh();
+    host.dispatch(ardia_state::Action::CreateProfile {
+        name: "Work".into(),
+        color: None,
+        icon: None,
+    });
     let handle = settings(cx, host.clone());
     send(cx, handle, "keyboardShortcuts");
     let state = host.store().snapshot();
-    let profile = state.profile_order.first().expect("a profile").clone();
-    let id = format!("switchProfile:{profile}");
-    let name = &state.profiles[&profile].name;
-    handle
-        .update(cx, |view, window, cx| {
-            let rows = crate::settings::panes::shortcut_entries(view);
-            let row = rows
-                .iter()
-                .find(|row| row.id.as_ref() == id)
-                .expect("a row for the profile");
-            assert_eq!(row.title.as_ref(), format!("Switch to {name}"));
-            assert_eq!(
-                row.shown,
-                state
-                    .shortcut_map(Platform::current())
-                    .primary(&id)
-                    .expect("the default digit")
-                    .format(Platform::current())
-            );
-            view.handle(Msg::Recording(Some(row.id.clone())), window, cx);
-        })
-        .expect("settings open");
-    cx.run_until_parked();
-    cx.simulate_keystrokes(handle.into(), "cmd-shift-9");
-    cx.run_until_parked();
-
-    assert_eq!(
+    let first = format!("switchProfile:{}", state.profile_order[0]);
+    let work = format!("switchProfile:{}", state.profile_order[1]);
+    let default_keys = |id: &str| {
         host.store()
             .snapshot()
             .shortcut_map(Platform::current())
-            .primary(&id)
-            .copied(),
-        Shortcut::parse_glyphs("⇧⌘9")
+            .primary(id)
+            .copied()
+    };
+    let first_keys = default_keys(&first);
+
+    click(cx, handle.into(), "shortcuts-key-search");
+    let second_digit = if Platform::current().is_mac() {
+        "ctrl-2"
+    } else {
+        "alt-2"
+    };
+    cx.simulate_keystrokes(handle.into(), second_digit);
+    cx.run_until_parked();
+    let rows = handle
+        .read_with(cx, |view, _| crate::settings::panes::shortcut_entries(view))
+        .expect("settings open");
+    assert_eq!(
+        rows.iter()
+            .map(|row| (row.id.to_string(), row.title.to_string()))
+            .collect::<Vec<_>>(),
+        vec![(work.clone(), "Work".to_owned())]
     );
+
+    let selector: &'static str = format!("shortcut:{work}").leak();
+    click(cx, handle.into(), selector);
+    cx.simulate_keystrokes(handle.into(), "cmd-shift-k");
+    cx.run_until_parked();
+
+    assert_eq!(default_keys(&work), Shortcut::parse_glyphs("⇧⌘K"));
+    assert_eq!(default_keys(&first), first_keys);
 }
 
 #[gpui::test]

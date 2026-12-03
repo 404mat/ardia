@@ -102,13 +102,11 @@ fn listed_shortcut(state: &ardia_state::BrowserState, id: &str) -> Option<(Share
                 )
             })
             .or_else(|| {
-                let source = ardia_state::shortcuts::default_sources(
-                    ardia_state::shortcuts::Platform::current(),
-                    &state.profile_order,
-                )
-                .into_iter()
-                .find(|source| source.id == id)?;
-                Some((SharedString::from(id.to_owned()), !source.keys.is_empty()))
+                let at = keybindings::profile_shortcut_index(state, id)?;
+                Some((
+                    SharedString::from(id.to_owned()),
+                    at < ardia_state::shortcuts::PROFILE_SHORTCUTS,
+                ))
             }),
     }
 }
@@ -2163,7 +2161,7 @@ impl SettingsWindowView {
                 p.text_secondary
             };
             let hover = p.row_hover;
-            let id = hit.id;
+            let id = hit.id.clone();
             div()
                 .id(SharedString::from(format!("settings-keys:{id}")))
                 .debug_selector(move || format!("settings-keys:{id}"))
@@ -2186,7 +2184,13 @@ impl SettingsWindowView {
                         .flex()
                         .text_size(px(crate::primitives::tokens::type_size::body()))
                         .text_color(primary)
-                        .child(div().flex_shrink(1.).min_w_0().truncate().child(hit.title))
+                        .child(
+                            div()
+                                .flex_shrink(1.)
+                                .min_w_0()
+                                .truncate()
+                                .child(hit.title.clone()),
+                        )
                         .child(
                             div()
                                 .flex_none()

@@ -1803,7 +1803,7 @@ pub(crate) fn profile_shortcut_rows(
             let name = &state.profiles.get(profile)?.name;
             Some((
                 SharedString::from(format!("{}:{profile}", Command::SwitchProfile.id())),
-                SharedString::from(format!("Switch to {name}")),
+                SharedString::from(name.clone()),
             ))
         })
         .collect()
@@ -1815,6 +1815,14 @@ fn conflict_names(conflicts: &[SharedString]) -> String {
         .map(SharedString::as_ref)
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+fn fallback_path(id: &str) -> Vec<String> {
+    if menu_path_id(id) == id {
+        Vec::new()
+    } else {
+        vec!["Profiles".to_owned()]
+    }
 }
 
 fn menu_path_id(id: &str) -> &str {
@@ -2070,7 +2078,10 @@ fn resolve_shortcuts(view: &SettingsWindowView) -> Vec<ResolvedShortcut> {
     listed
         .iter()
         .map(|(_, id, title, primary, shown)| {
-            let path = paths.get(menu_path_id(id)).cloned().unwrap_or_default();
+            let path = paths
+                .get(menu_path_id(id))
+                .cloned()
+                .unwrap_or_else(|| fallback_path(id));
             let conflicts = listed
                 .iter()
                 .filter(|(_, other, _, keys, _)| other != id && keys.is_some() && *keys == *primary)
@@ -3726,8 +3737,8 @@ pub fn content(view: &SettingsWindowView) -> Vec<Block> {
 
 #[derive(Clone)]
 pub struct KeyHit {
-    pub id: &'static str,
-    pub title: &'static str,
+    pub id: SharedString,
+    pub title: SharedString,
     pub keys: String,
     pub path: String,
 }
@@ -3764,19 +3775,29 @@ fn resolve_key_hits(view: &SettingsWindowView) -> Vec<KeyHit> {
     let paths = menu_paths();
     COMMANDS
         .iter()
-        .filter(|spec| {
-            map.primary(spec.command.id()).is_some_and(|primary| {
-                crate::keybindings::desktop_quit_modifiers(platform, spec.command.id(), *primary)
-                    == combo
+        .map(|spec| {
+            (
+                SharedString::new_static(spec.command.id()),
+                SharedString::new_static(spec.title),
+            )
+        })
+        .chain(profile_shortcut_rows(&view.state))
+        .filter(|(id, _)| {
+            map.primary(id).is_some_and(|primary| {
+                crate::keybindings::desktop_quit_modifiers(platform, id, *primary) == combo
             })
         })
-        .map(|spec| {
-            let id = spec.command.id();
+        .map(|(id, title)| {
             let mut path = vec!["Shortcuts".to_owned()];
-            path.extend(paths.get(id).cloned().unwrap_or_default());
+            path.extend(
+                paths
+                    .get(menu_path_id(&id))
+                    .cloned()
+                    .unwrap_or_else(|| fallback_path(&id)),
+            );
             KeyHit {
                 id,
-                title: spec.title,
+                title,
                 keys: keys.clone(),
                 path: path.join(" \u{203a} "),
             }
