@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use ardia_engine::{BrowserEngine, EngineTabId};
@@ -119,15 +119,41 @@ pub fn picture_bytes(reply: &Value) -> Option<Vec<u8>> {
         .filter(|bytes| !bytes.is_empty())
 }
 
-pub fn picture_from_bytes(bytes: &[u8]) -> Option<Arc<RenderImage>> {
+pub fn capped(image: image::RgbaImage) -> image::RgbaImage {
+    let (width, height) = (image.width(), image.height());
+    if width <= PICTURE_MAX_WIDTH {
+        return image;
+    }
+    let scale = f64::from(PICTURE_MAX_WIDTH) / f64::from(width);
+    let to_height = ((f64::from(height) * scale).round() as u32).max(1);
+    image::imageops::resize(
+        &image,
+        PICTURE_MAX_WIDTH,
+        to_height,
+        image::imageops::FilterType::Triangle,
+    )
+}
+
+fn picture_fitted(
+    bytes: &[u8],
+    fit: fn(image::RgbaImage) -> image::RgbaImage,
+) -> Option<Arc<RenderImage>> {
     let image = image::load_from_memory(bytes).ok()?.to_rgba8();
     if image.width() == 0 || image.height() == 0 {
         return None;
     }
-    let image = shrunk(image);
+    let image = fit(image);
     Some(Arc::new(RenderImage::new([image::Frame::new(
         ardia_ui::content::drag_card::bgra_from_rgba(image),
     )])))
+}
+
+pub fn picture_from_bytes(bytes: &[u8]) -> Option<Arc<RenderImage>> {
+    picture_fitted(bytes, shrunk)
+}
+
+pub fn picture_from_webkit(bytes: &[u8]) -> Option<Arc<RenderImage>> {
+    picture_fitted(bytes, capped)
 }
 
 pub fn picture_from_reply(reply: &Value) -> Option<Arc<RenderImage>> {
@@ -152,10 +178,46 @@ async fn capture(engine: Arc<dyn BrowserEngine>, tab: EngineTabId) -> Option<Vec
     }
 }
 
+fn decode_off_main(
+    me: Weak<AppCoordinator>,
+    tab: TabId,
+    ask: u64,
+    bytes: Vec<u8>,
+    decode: fn(&[u8]) -> Option<Arc<RenderImage>>,
+) {
+    let decoded =
+        crate::counted::thread_under("ardia-tab-picture", crate::counted::token(), move || {
+            let Some(picture) = decode(&bytes) else {
+                return;
+            };
+            if let Some(me) = me.upgrade() {
+                me.post(move |me| me.switcher_picture_taken(tab, ask, picture));
+            }
+        });
+    if let Err(problem) = decoded {
+        log::debug!("the tab picture's decoder didn't start: {problem}");
+    }
+}
+
 impl AppCoordinator {
     pub(crate) fn remember_picture(&self, tab: &TabId) {
         let state = self.store.snapshot();
         if !may_picture(&state, tab) {
+            return;
+        }
+        if crate::webkit::page::has(tab) {
+            let ask = self.bridge.lock().tab_pictures.ask(tab);
+            let me = self.weak();
+            let taken = tab.clone();
+            crate::webkit::page::picture(
+                tab,
+                PICTURE_SCALE,
+                Box::new(move |bytes| {
+                    if let Some(bytes) = bytes {
+                        decode_off_main(me, taken, ask, bytes, picture_from_webkit);
+                    }
+                }),
+            );
             return;
         }
         let Some((engine, engine_tab)) = self.engine().zip(self.engine_tab(tab)) else {
@@ -165,23 +227,8 @@ impl AppCoordinator {
         let me = self.weak();
         let tab = tab.clone();
         self.spawn(async move {
-            let Some(bytes) = capture(engine, engine_tab).await else {
-                return;
-            };
-            let decoded = crate::counted::thread_under(
-                "ardia-tab-picture",
-                crate::counted::token(),
-                move || {
-                    let Some(picture) = picture_from_bytes(&bytes) else {
-                        return;
-                    };
-                    if let Some(me) = me.upgrade() {
-                        me.post(move |me| me.switcher_picture_taken(tab, ask, picture));
-                    }
-                },
-            );
-            if let Err(problem) = decoded {
-                log::debug!("the tab picture's decoder didn't start: {problem}");
+            if let Some(bytes) = capture(engine, engine_tab).await {
+                decode_off_main(me, tab, ask, bytes, picture_from_bytes);
             }
         });
     }
@@ -266,6 +313,10 @@ mod tests {
         assert_eq!((retina.width(), retina.height()), (PICTURE_MAX_WIDTH, 300));
         let tiny = shrunk(image::RgbaImage::new(3, 2));
         assert_eq!((tiny.width(), tiny.height()), (1, 1));
+        let webkit = capped(image::RgbaImage::new(680, 425));
+        assert_eq!((webkit.width(), webkit.height()), (PICTURE_MAX_WIDTH, 300));
+        let small = capped(image::RgbaImage::new(400, 250));
+        assert_eq!((small.width(), small.height()), (400, 250));
     }
 
     #[test]
