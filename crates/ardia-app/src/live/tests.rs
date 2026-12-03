@@ -358,6 +358,9 @@ fn the_google_sign_in_takes_its_code_from_the_loopback_listener_not_the_tab() {
     };
     let mut browser =
         std::net::TcpStream::connect(super::oauth::GOOGLE_LISTEN).expect("the sign-in listens");
+    browser
+        .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+        .expect("read timeout");
     std::io::Write::write_all(
         &mut browser,
         format!(

@@ -1,6 +1,7 @@
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use ardia_state::live::{LiveError, LiveErrorKind, LiveSourceId};
@@ -25,6 +26,8 @@ static GOOGLE_SIGN_IN: parking_lot::Mutex<()> = parking_lot::const_mutex(());
 const GOOGLE_SCOPE: &str = "https://www.googleapis.com/auth/drive.metadata.readonly";
 const GOOGLE_WAIT: Duration = Duration::from_secs(15 * 60);
 const POLL: Duration = Duration::from_millis(250);
+const ACCEPT_POLL: Duration = Duration::from_millis(20);
+const REQUESTS_AT_ONCE: usize = 8;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceStart {
@@ -72,52 +75,70 @@ fn param<'a>(params: &'a [(String, String)], key: &str) -> Option<&'a str> {
         .map(|(_, v)| v.as_str())
 }
 
-fn request_target(stream: &mut TcpStream) -> Option<String> {
+fn read_request_head(stream: &mut TcpStream) -> Option<Vec<u8>> {
     stream.set_nonblocking(false).ok()?;
-    stream.set_read_timeout(Some(REQUEST_WAIT)).ok()?;
     stream.set_write_timeout(Some(REQUEST_WAIT)).ok()?;
+    let deadline = Instant::now() + REQUEST_WAIT;
     let mut head = Vec::new();
     let mut chunk = [0u8; 1024];
     while !head.windows(4).any(|w| w == b"\r\n\r\n") {
-        if head.len() >= REQUEST_HEAD_LIMIT {
-            return None;
-        }
+        let left = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|left| !left.is_zero())?;
+        stream.set_read_timeout(Some(left)).ok()?;
         let read = stream.read(&mut chunk).ok().filter(|&n| n > 0)?;
         head.extend_from_slice(&chunk[..read]);
+        if head.len() > REQUEST_HEAD_LIMIT {
+            return None;
+        }
     }
+    Some(head)
+}
+
+fn request_target(head: &[u8]) -> Option<&str> {
     let line = head.split(|&b| b == b'\r').next()?;
     let mut parts = std::str::from_utf8(line).ok()?.split(' ');
     let (method, target, version) = (parts.next()?, parts.next()?, parts.next()?);
-    (method == "GET" && version.starts_with("HTTP/1.") && parts.next().is_none())
-        .then(|| target.to_owned())
+    (method == "GET" && matches!(version, "HTTP/1.0" | "HTTP/1.1") && parts.next().is_none())
+        .then_some(target)
 }
 
-fn google_callback_of(target: &str, state: &str) -> Option<Result<String, LiveError>> {
-    let (path, _) = target.split_once('?').unwrap_or((target, ""));
-    if path != GOOGLE_PATH {
-        return None;
-    }
+fn is_google_callback(target: &str) -> bool {
+    target.split_once('?').map_or(target, |(path, _)| path) == GOOGLE_PATH
+}
+
+fn google_code_of(target: &str, state: &str) -> Option<Result<String, LiveError>> {
     let params = query_of(target);
-    if param(&params, "state") != Some(state) {
+    let only = |key: &str| {
+        let mut values = params.iter().filter(|(k, _)| k == key).map(|(_, v)| v);
+        let first = values.next();
+        values.next().is_none().then_some(first).flatten()
+    };
+    if only("state").map(String::as_str) != Some(state) {
         return None;
     }
     Some(
-        param(&params, "code")
-            .map(str::to_owned)
+        only("code")
+            .filter(|code| !code.is_empty())
+            .cloned()
             .ok_or_else(|| signed_out("Google didn't grant access")),
     )
 }
 
+fn google_callback_of(head: &[u8]) -> Option<&str> {
+    request_target(head).filter(|target| is_google_callback(target))
+}
+
 fn answer_google_request(mut stream: TcpStream, state: &str) -> Option<Result<String, LiveError>> {
-    let callback =
-        request_target(&mut stream).and_then(|target| google_callback_of(&target, state));
-    let reply: &[u8] = if callback.is_some() {
+    let head = read_request_head(&mut stream);
+    let target = head.as_deref().and_then(google_callback_of);
+    let reply: &[u8] = if target.is_some() {
         b"HTTP/1.1 204 No Content\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
     } else {
         b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     };
     let _ = stream.write_all(reply);
-    callback
+    target.and_then(|target| google_code_of(target, state))
 }
 
 pub fn device_start_of(json: &Value) -> Option<DeviceStart> {
@@ -367,6 +388,10 @@ impl LiveHub {
                 });
             }
         };
+        let state: Arc<str> = Arc::from(state);
+        let (replied, replies) = mpsc::channel();
+        let answering = Arc::new(AtomicUsize::new(0));
+        let mut accept_failed = false;
         let started = Instant::now();
         let callback = loop {
             if cancel.load(Ordering::Relaxed) {
@@ -381,24 +406,42 @@ impl LiveHub {
                 return Err(signed_out("Sign-in was cancelled"));
             }
             match listener.accept() {
-                Ok((stream, _)) => {
-                    if let Some(callback) = answer_google_request(stream, &state) {
-                        break callback;
+                Ok((stream, _)) if answering.load(Ordering::Acquire) < REQUESTS_AT_ONCE => {
+                    answering.fetch_add(1, Ordering::AcqRel);
+                    let (state, replied, answering) =
+                        (Arc::clone(&state), replied.clone(), Arc::clone(&answering));
+                    let spawned = std::thread::Builder::new()
+                        .name("google-sign-in-reply".into())
+                        .spawn(move || {
+                            if let Some(callback) = answer_google_request(stream, &state) {
+                                let _ = replied.send(callback);
+                            }
+                            answering.fetch_sub(1, Ordering::AcqRel);
+                        });
+                    if spawned.is_err() {
+                        answering.fetch_sub(1, Ordering::AcqRel);
+                    }
+                    continue;
+                }
+                Ok(_) => {}
+                Err(problem) if problem.kind() == ErrorKind::WouldBlock => {}
+                Err(problem) => {
+                    if !std::mem::replace(&mut accept_failed, true) {
+                        log::warn!("Google's sign-in reply couldn't be accepted: {problem}");
                     }
                 }
-                Err(problem) if problem.kind() == ErrorKind::WouldBlock => {
-                    std::thread::sleep(POLL);
-                }
-                Err(problem) => {
-                    log::warn!("Google's sign-in reply couldn't be accepted: {problem}");
-                    std::thread::sleep(POLL);
-                }
+            }
+            if let Ok(callback) = replies.recv_timeout(ACCEPT_POLL) {
+                break callback;
             }
         };
         drop(listener);
         drop(one_sign_in);
         close(&store);
         ardia_telemetry::counts::count("live_google_sign_in_replies");
+        if cancel.load(Ordering::Relaxed) {
+            return Err(signed_out("Cancelled"));
+        }
         self.exchange_google_code(client_id, client_secret, &callback?, &verifier)
     }
 
@@ -501,6 +544,36 @@ mod tests {
         assert_eq!(param(&params, "state"), Some("ab"));
         assert_eq!(param(&params, "code"), Some("4/0A x"));
         assert_eq!(param(&params, "missing"), None);
+    }
+
+    #[test]
+    fn hostile_requests_never_reach_the_token_exchange() {
+        let state = "0123456789abcdef0123456789abcdef";
+        let exchanged = |head: &str| {
+            google_callback_of(head.as_bytes())
+                .and_then(|target| google_code_of(target, state))
+                .and_then(Result::ok)
+        };
+        assert_eq!(
+            exchanged(&format!(
+                "GET /ardia-oauth?state={state}&code=4%2Fgood HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+            )),
+            Some("4/good".to_owned())
+        );
+        for raw in crate::control_ops::tests::shared_hostile_raw() {
+            let value = encode(&raw);
+            for head in [
+                format!("GET /ardia-oauth?state={value}&code=4/x HTTP/1.1\r\n\r\n"),
+                format!("GET /ardia-oauth?state={state}&state={value}&code=4/x HTTP/1.1\r\n\r\n"),
+                format!("GET /ardia-oauth?state={state}&code=4/x&code={value} HTTP/1.1\r\n\r\n"),
+                format!("GET /ardia-oauth/{value}?state={state}&code=4/x HTTP/1.1\r\n\r\n"),
+                format!("GET /ardia-oauth?state={state}&code=4/x HTTP/{value}\r\n\r\n"),
+                format!("{raw} /ardia-oauth?state={state}&code=4/x HTTP/1.1\r\n\r\n"),
+                format!("GET {raw} HTTP/1.1\r\n\r\n"),
+            ] {
+                assert_eq!(exchanged(&head), None, "{head:?}");
+            }
+        }
     }
 
     #[test]

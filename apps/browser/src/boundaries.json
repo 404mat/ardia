@@ -3152,10 +3152,12 @@
   {
    "id": "gpui-live:google-sign-in-listener",
    "source": "other-app",
-   "guard": "GPUI's Google Drive sign-in listens on 127.0.0.1:53682 only while one sign-in waits, reads at most 8 KiB of request head with a 2-second timeout per connection, takes only a GET whose path is exactly /ardia-oauth and whose state matches the 32-hex value this sign-in sent, answers that with 204 No Content so no page commits and the code never reaches the tab, session or history, and answers anything else 404 and keeps waiting",
+   "guard": "GPUI's Google Drive sign-in holds 127.0.0.1:53682 only while one sign-in waits (a process-wide lock hands the port from a cancelled sign-in to the next). Each connection is answered on its own thread, at most 8 at once, with 2 seconds and 8 KiB for the whole request head. Only GET with HTTP/1.0 or HTTP/1.1 and the path exactly /ardia-oauth counts as Google's reply, and every such reply gets 204 No Content whatever its state, so no page commits and its URL never becomes the tab's page, session or history in Chromium; anything else gets 404. The code goes to the token exchange only when state appears once and equals the 32-hex value this sign-in sent and code appears once and isn't empty, and only if the sign-in wasn't cancelled meanwhile. The shared hostile list runs through the request guard in place of the state, a second state or code, the path, the HTTP version, the method and the whole target",
    "checks": [
+    "crates/ardia-app/src/live/oauth.rs#fn read_request_head",
     "crates/ardia-app/src/live/oauth.rs#fn request_target",
-    "crates/ardia-app/src/live/oauth.rs#fn google_callback_of",
+    "crates/ardia-app/src/live/oauth.rs#fn google_code_of",
+    "crates/ardia-app/src/live/oauth.rs#hostile_requests_never_reach_the_token_exchange",
     "crates/ardia-app/src/live/tests.rs#the_google_sign_in_takes_its_code_from_the_loopback_listener_not_the_tab"
    ],
    "detected": false
