@@ -509,9 +509,17 @@ internal class WebViewPage(
         web.webChromeClient = WebViewPageChromeClient(this)
         if (engine.supportsDocumentStartScripts && engine.supportsNavigationListener) {
             WebViewCompat.addNavigationListener(web, Runnable::run, object : NavigationListener {
-                override fun onNavigationStarted(navigation: Navigation) = scriptletsForNavigation(web, navigation)
+                override fun onNavigationStarted(navigation: Navigation) {
+                    if (web === webView && !navigation.isSameDocument) scriptlets.navigationStarted(navigation, navigation.url)
+                }
 
-                override fun onNavigationRedirected(navigation: Navigation) = scriptletsForNavigation(web, navigation)
+                override fun onNavigationRedirected(navigation: Navigation) {
+                    if (web === webView) scriptlets.navigationRedirected(navigation, navigation.url)
+                }
+
+                override fun onNavigationCompleted(navigation: Navigation) {
+                    if (web === webView) scriptlets.navigationCompleted(navigation, navigation.url, navigation.didCommit())
+                }
             })
         }
         web.setDownloadListener { url, userAgent, contentDisposition, mimeType, contentLength ->
@@ -697,10 +705,6 @@ internal class WebViewPage(
 
     internal fun refreshScriptlets() {
         if (webView != null && engine.supportsDocumentStartScripts) scriptlets.refresh()
-    }
-
-    private fun scriptletsForNavigation(web: WebView, navigation: Navigation) {
-        if (web === webView && !navigation.isSameDocument) scriptlets.navigate(navigation.url)
     }
 
     internal fun scriptletsBeforeMainFrameRequest(web: WebView, url: String) {

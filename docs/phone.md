@@ -78,12 +78,16 @@ its network and hiding rules still ignore `!#if`. On Android the table is part o
 (`CompiledListFile` format 7, checked again on read), merged by the category switches in `FilterEngine.scriptlets`,
 and registered with `addDocumentStartJavaScript` for all frames before each navigation (`PageScriptlets`, from
 `WebViewPage.prepareNavigation`, before a popup's WebView is handed over, and from androidx.webkit's
-`NavigationListener`, whose `onNavigationStarted` and `onNavigationRedirected` run on the main thread as each
-main-frame navigation starts or redirects, form POSTs and server redirects included, with the address of that
-navigation; same-document navigations are skipped). The listener is called directly, not posted, so the page is
-registered before its request goes out and a navigation that was replaced can't register after the newer one. A
-System WebView without `WebViewFeature.NAVIGATION_LISTENER` keeps the older path: the main-frame request registers
-for navigations that skip `shouldOverrideUrlLoading`. That request waits at most 500 ms
+`NavigationListener`, whose `onNavigationStarted` and `onNavigationRedirected` WebView calls directly on the main
+thread as each main-frame navigation starts or redirects, form POSTs and server redirects included, with the address
+of that navigation; same-document navigations are skipped). Once the listener has reported a navigation it owns the
+registration: `onPageStarted`, which WebView posts and so can arrive after the next navigation started, no longer
+registers, and a navigation that ends without committing (a download, a 204, a cancel) puts back the registration of
+the page still shown. Chromium copies a frame's scripts when it creates the frame, so a document whose frame was made
+before its navigation started (a same-site redirect after a browser-started load, for example) keeps the registration
+of that moment; a change reaches the frames created after it. A System WebView without
+`WebViewFeature.NAVIGATION_LISTENER` keeps the older path: the main-frame request registers for navigations that skip
+`shouldOverrideUrlLoading`, and `onPageStarted` registers again. That request waits at most 500 ms
 for the main thread, which works out the script from the settings and lists of that moment and skips it after a newer
 navigation; when the main thread is busier than that, the page starts under the previous registration and the change
 reaches the frames and navigations that follow (logged as "main thread busy"). That path is best effort:
