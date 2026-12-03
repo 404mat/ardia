@@ -83,7 +83,7 @@ while True:
     except ChildProcessError:
         break
 `;
-  const run = spawnSync("python3", ["-c", subreaper, pidFile, deadline, "--timeout", "60", "--", "bash", "-c", `sleep 30 & echo $! > ${pidFile}; exit 0`], { encoding: "utf8", timeout: 40000 });
+  const run = spawnSync("python3", ["-c", subreaper, pidFile, deadline, "--timeout", "60", "--", "bash", "-c", 'sleep 30 & echo $! > "$1"; exit 0', "-", pidFile], { encoding: "utf8", timeout: 40000 });
   assert.equal(run.status, 0, run.stderr);
   const [status, took, helper] = run.stdout.trim().split(" ");
   assert.equal(status, "0");
