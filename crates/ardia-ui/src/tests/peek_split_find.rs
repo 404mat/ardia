@@ -227,6 +227,36 @@ fn little_ardia_has_history_buttons_and_icon_actions(cx: &mut TestAppContext) {
     let little = host
         .open_window(WindowKind::LittleArdia, Some("https://news.example/story"))
         .expect("a little window");
+    let tab = host
+        .store()
+        .snapshot()
+        .active_tab(little.as_str())
+        .expect("a little tab")
+        .id
+        .clone();
+    host.stage(|staged| {
+        staged.navigation.insert(
+            tab.clone(),
+            ["https://news.example/", "https://news.example/story"]
+                .iter()
+                .enumerate()
+                .map(
+                    |(index, url)| crate::window::page_overlays::NavigationStep {
+                        url: (*url).into(),
+                        title: format!("Page {index}"),
+                        current: index == 1,
+                    },
+                )
+                .collect(),
+        );
+    });
+    host.dispatch(Action::UpdatePage {
+        tab,
+        update: ardia_state::actions::PageUpdate {
+            can_go_back: Some(true),
+            ..Default::default()
+        },
+    });
     let shared: Arc<dyn UiHost> = host;
     let handle = cx
         .update(|cx| {
@@ -260,6 +290,22 @@ fn little_ardia_has_history_buttons_and_icon_actions(cx: &mut TestAppContext) {
     assert_eq!(x(field), crate::little_ardia::field_left());
     assert_eq!(x(open) - x(copy), 30.0);
     assert!(visual.debug_bounds("little-profile").is_none());
+    assert!(visual.debug_bounds("history-menu").is_none());
+    visual.simulate_mouse_down(
+        back.center(),
+        gpui::MouseButton::Right,
+        gpui::Modifiers::none(),
+    );
+    visual.simulate_mouse_up(
+        back.center(),
+        gpui::MouseButton::Right,
+        gpui::Modifiers::none(),
+    );
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("history-item-0").is_some());
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("history-menu").is_none());
     visual.simulate_click(copy.center(), gpui::Modifiers::none());
     visual.run_until_parked();
     assert_eq!(

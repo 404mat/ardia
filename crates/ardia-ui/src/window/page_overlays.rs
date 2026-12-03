@@ -1213,25 +1213,37 @@ impl PaneOverlays {
         back: f32,
         forward: f32,
     ) -> Option<AnyElement> {
+        if c.layout.toolbar > 0.0 {
+            return self.render_history_under(c, page, back, forward);
+        }
         let menu = self.history.as_ref()?;
-        let want = if c.layout.toolbar > 0.0 {
-            under_button(match menu.direction {
-                HistoryDirection::Back => back,
-                HistoryDirection::Forward => forward,
-            })
-        } else if c.layout.trailing {
+        let want = if c.layout.trailing {
             f32::INFINITY
         } else {
             f32::NEG_INFINITY
         };
-        let left = fit_left(want, page.w, HISTORY_MENU_WIDTH);
-        Some(history_popover(
-            c,
-            menu,
-            page.x + left,
-            page.y + panel::POPOVER_MARGIN,
-        ))
+        Some(history_popover_in(c, menu, page, want))
     }
+
+    pub fn render_history_under(
+        &self,
+        c: &Chrome,
+        page: Rect,
+        back: f32,
+        forward: f32,
+    ) -> Option<AnyElement> {
+        let menu = self.history.as_ref()?;
+        let want = under_button(match menu.direction {
+            HistoryDirection::Back => back,
+            HistoryDirection::Forward => forward,
+        });
+        Some(history_popover_in(c, menu, page, want))
+    }
+}
+
+fn history_popover_in(c: &Chrome, menu: &HistoryMenu, page: Rect, want: f32) -> AnyElement {
+    let left = fit_left(want, page.w, HISTORY_MENU_WIDTH);
+    history_popover(c, menu, page.x + left, page.y + panel::POPOVER_MARGIN)
 }
 
 fn status_bubble(c: &Chrome, page: Rect, text: &str, at_top: bool, opacity: f32) -> AnyElement {
