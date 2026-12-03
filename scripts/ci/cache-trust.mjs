@@ -14,8 +14,9 @@
 // - pull_request runs save under their own ref, so actions/cache may save there, but actions/cache/save needs a key
 //   that names the pull request (github.event.pull_request.number, directly or through env, step over job over
 //   workflow; a composite action's step sees its own env over the env of the step that uses it; a name another
-//   scope also sets in different case is unknown, since Windows runners merge env case-insensitively), and a
-//   Blacksmith sticky disk mounts with commit: false.
+//   scope also sets in different case is unknown, since Windows runners merge env case-insensitively; after a step
+//   that writes GITHUB_ENV or uses a local action, only a step's own env is known), and a Blacksmith sticky disk
+//   mounts with commit: false.
 // - Any other untrusted event (pull_request_target, workflow_run, issue_comment…) runs in the base branch's scope, so
 //   it uses no cache or sticky disk at all and checks out no pull request code.
 // - No untrusted run gets a cache credential (a secret named like CACHE, SCCACHE or STICKY) in its step, job or
@@ -33,6 +34,7 @@ const CACHE_SECRET = /secrets\.[A-Za-z0-9_]*(CACHE|SCCACHE|STICKY)[A-Za-z0-9_]*/
 const PR_NUMBER = /github\.event\.pull_request\.number/;
 const PR_CODE_REF = /pull_request\.head|github\.head_ref|workflow_run\.head_(sha|branch)|refs\/pull\//;
 const UNKNOWN = null;
+const RUNTIME_ENV = "env a step before this one may have written to GITHUB_ENV";
 
 function tokenize(source) {
   const tokens = [];
@@ -275,6 +277,7 @@ function checkSteps(where, steps, events, scopes, problems, calls) {
     if (steps !== undefined) problems.push(`${where}: steps that aren't a list can't be checked`);
     return;
   }
+  let envWritten = false;
   steps.forEach((step, index) => {
     const stepWhere = `${where}, step ${describe(step, index)}`;
     if (!step || typeof step !== "object") {
@@ -285,7 +288,8 @@ function checkSteps(where, steps, events, scopes, problems, calls) {
     if (!reach.size) return;
     const uses = usesOf(step);
     if (step.uses !== undefined && typeof step.uses !== "string") problems.push(`${stepWhere}: a uses that isn't a string can't be checked`);
-    const stepScopes = [step.env, ...scopes];
+    const stepScopes = envWritten ? [step.env, RUNTIME_ENV] : [step.env, ...scopes];
+    if (uses.startsWith("./") || /GITHUB_ENV/.test(String(step.run ?? ""))) envWritten = true;
     if (uses.startsWith("./")) calls.push({ action: localPath(uses), events: reach, where: stepWhere, scopes: flattenEnv(stepScopes) });
     if (CACHE_SECRET.test(envText(step.env)) || CACHE_SECRET.test(envText(step.with)) || CACHE_SECRET.test(String(step.run ?? ""))) {
       problems.push(`${stepWhere}: ${list(reach)} runs get a cache credential`);
