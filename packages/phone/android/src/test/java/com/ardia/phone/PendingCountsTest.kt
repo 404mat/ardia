@@ -47,6 +47,7 @@ class PendingCountsTest {
                     val expected = if (isPrivate) emptyList() else listOf(PendingCounts.PASSWORDS_OPEN_FAILED to 1) + if (fault == 0) emptyList() else listOf(PendingCounts.PASSWORDS_STORE_FAILED to 1)
                     assertEquals("private=$isPrivate cleanup=$fault", expected, rig.counted)
                     assertEquals(fault != 0, rig.store.revokeFailed)
+                    assertEquals(listOf(!isPrivate), rig.rebuildCounts)
                     rig.keys.stuck = false
                     rig.files.stuckDelete = false
                     rig.store.revoke()
