@@ -144,6 +144,7 @@ public actor SyncEngine {
     let folder = String(decoding: try Self.encoder.encode(Self.folderIdentity(grant)), as: UTF8.self)
     let json = try script().call(.sync, "companionChangeFolder", json: ["{\"folder\":\(folder)}"])
     guard let result = try? Self.decoder.decode(Saved.self, from: Data(json.utf8)), result.saved else { throw SyncError.couldNotSave }
+    try checkLive()
     host.use(grant)
   }
 
@@ -275,6 +276,7 @@ public actor SyncEngine {
 
   private func checkLive() throws {
     if retired { throw SyncError.retired }
+    guard SyncLease.permits(lease) else { throw SyncLease.Revoked() }
   }
 
   private func readWithRetry(_ url: URL, fileId: String) -> SyncFiles.SealedRead {

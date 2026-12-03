@@ -1462,7 +1462,7 @@ function companionForgetView() {
 function companionChangeFolder(input                      ) {
   const c = loaded();
   const clock = new Clock(c.device, c.clock);
-  c.scopes = Object.fromEntries(Object.entries(c.scopes).map(([name, previous]) => {
+  const scopes = Object.fromEntries(Object.entries(c.scopes).map(([name, previous]) => {
     const state = emptyScope();
     restoreJournal(state, (previous.journal ?? []).filter((batch) => batch.device === c.device), clock);
     state.seq = Math.max(state.seq, previous.seq);
@@ -1475,15 +1475,33 @@ function companionChangeFolder(input                      ) {
     }
     return [name, state];
   }));
-  c.clock = clock.last;
-  if (input?.folder !== undefined) c.folder = input.folder;
-  c.floors = {};
-  c.pulled = {};
-  c.visited = {};
-  c.due = {};
-  c.removals = {};
+  const previousJSON = savedJSON;
+  const previousPrint = savedPrint;
+  const previousView = viewJSON;
+  companion = {
+    ...c,
+    scopes,
+    clock: clock.last,
+    ...(input?.folder !== undefined ? { folder: input.folder } : {}),
+    floors: {},
+    pulled: {},
+    visited: {},
+    due: {},
+    removals: {},
+  };
   viewJSON = "";
-  return { saved: save(true) };
+  let saved = false;
+  try {
+    saved = save(true);
+    return { saved };
+  } finally {
+    if (!saved) {
+      companion = c;
+      savedJSON = previousJSON;
+      savedPrint = previousPrint;
+      viewJSON = previousView;
+    }
+  }
 }
 
 function companionStateUnsaved() {

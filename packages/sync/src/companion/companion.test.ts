@@ -5,7 +5,7 @@ import { Clock } from "../hlc.ts";
 import { compact, syncScope, visible } from "../scope.ts";
 import { emptyScope, type Adapter, type SyncRecord, type Listing, type LogFile, type ScopeState, type Transport } from "../scopeState.ts";
 import { companionAcknowledge, companionAddBookmark, companionRemoveBookmark, companionRemovalsDone, companionSend, runCompanionCycle, type CycleInput } from "./cycle.ts";
-import { companionChangeFolder, companionForgetView, companionLoad, companionUnload, type CompanionState, type Host } from "./state.ts";
+import { companionChangeFolder, companionForgetView, companionLoad, companionUnload, loaded, type CompanionState, type Host } from "./state.ts";
 import { escapedBytes, fillableOrigin, INDEX_HEADER_BYTES, LONGEST_PROFILE_ESCAPED_BYTES, LONGEST_SEALED, LONGEST_USERNAME, MOST_INDEX_BYTES, MOST_LOGIN_BYTES, MOST_LOGINS, ROW_OVERHEAD } from "./logins.ts";
 import { buildView, type ViewBookmark } from "./view.ts";
 import type { LocalTab, LocalVisit } from "./adapters.ts";
@@ -682,6 +682,34 @@ test("R1 changing the phone's folder forgets remote records while preserving its
   const freshPhone = new Phone(next, "other000000000000000000000").launch();
   assert.equal((await freshPhone.cycle()).view!.logins.flatMap((owner) => owner.logins).length, 0);
   phone.launch();
+  const originalState = phone.stateJSON;
+  for (const throwing of [false, true]) {
+    assert.equal((await phone.cycle()).view!.logins.flatMap((owner) => owner.logins).length, 1);
+    const original = loaded();
+    const originalScopes = original.scopes;
+    const unavailable = { ...phone.host(), saveState: () => {
+      if (throwing) throw new Error("disk full");
+      return "failed";
+    } };
+    (globalThis as { __host?: Host }).__host = unavailable;
+    if (throwing) assert.throws(() => companionChangeFolder({ folder: "new-folder" }), /disk full/);
+    else assert.deepEqual(companionChangeFolder({ folder: "new-folder" }), { saved: false });
+    const continued = loaded();
+    const continuedCycle = await phone.cycle();
+    const oldFolderState = phone.state();
+    Object.assign(phone, { folder: next });
+    (globalThis as { __host?: Host }).__host = phone.host();
+    companionLoad({ device: phone.id, folder: "new-folder", state: oldFolderState });
+    const restarted = await phone.cycle();
+    assert.equal(restarted.view!.logins.flatMap((owner) => owner.logins).length, 0);
+    assert.equal(continuedCycle.view, undefined);
+    assert.equal(continued, original);
+    assert.equal(continued.scopes, originalScopes);
+    assert.equal(original.folder, undefined);
+    Object.assign(phone, { folder });
+    phone.stateJSON = originalState;
+    phone.launch();
+  }
   companionSend({ profile: P1, key: "pending-folder-send", u: "https://pending.example/", t: "Pending", to: MAC, at: folder.now });
   phone.failWrite = "before";
   await assert.rejects(phone.cycle());
