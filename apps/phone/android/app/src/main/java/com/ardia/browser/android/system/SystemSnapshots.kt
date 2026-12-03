@@ -51,7 +51,7 @@ object SystemSnapshots {
 
 class SystemSnapshotExporter(private val context: Context, private val store: SystemStore, private val publishes: Boolean) {
     private var last: SystemSnapshot? = null
-    private val failedHosts = HashSet<String>()
+    private val failedAttempts = HashSet<String>()
 
     suspend fun export(snapshot: SystemSnapshot) {
         val previous = last ?: withContext(Dispatchers.IO) { store.loadSnapshot() }
@@ -71,17 +71,19 @@ class SystemSnapshotExporter(private val context: Context, private val store: Sy
         for (tab in snapshot.macTabs.flatMap { it.tabs }) {
             val host = tab.host ?: continue
             val name = tab.favicon ?: continue
-            if (store.hasFavicon(name) || host in failedHosts) continue
+            if (store.hasFavicon(name) || attempt(host, tab) in failedAttempts) continue
             if (host !in hosts || (tab.url.startsWith("https://", ignoreCase = true) && !hosts.getValue(host).url.startsWith("https://", ignoreCase = true))) hosts[host] = tab
         }
         var saved = 0
         for ((host, tab) in hosts.entries.take(FAVICON_BUDGET)) {
             val name = tab.favicon ?: continue
             val png = FaviconFetcher.png(host, tab.url, FAVICON_SIDE)
-            if (png != null && store.saveFavicon(png, name)) saved++ else failedHosts.add(host)
+            if (png != null && store.saveFavicon(png, name)) saved++ else failedAttempts.add(attempt(host, tab))
         }
         saved
     }
+
+    private fun attempt(host: String, tab: SystemTab): String = "${tab.url.substringBefore(':').lowercase()} $host"
 
     companion object {
         const val FAVICON_SIDE = 64
