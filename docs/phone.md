@@ -5028,7 +5028,13 @@ titles and phrases that post links instead.
       too and is still in full screen on return (60 s of media in 60 s on WebView 157, nothing drawn, 2.1% of one
       core). Without it, Chromium paused a full-screen video on Home, re-paused every play, and played it again on
       return. A Pause from the controls of a video the engine already paused claims it on Android, so that resume on
-      return is absorbed and the Pause sticks.
+      return is absorbed and the Pause sticks. A Pause of a video still playing claims nothing: the controls' Pause sends
+      `sound:pause` first, and that pause counts as asked, so the record's pause after it doesn't count it as the
+      engine's. Nothing draws while the page is held, so a video the controls paused while Ardia was away showed the
+      frame from when Ardia left (#6395). On `returned` the page script seeks that one video to the position it was
+      paused at, once, which draws the right frame, inline and in full screen. Android only, and only while it is still
+      paused there, unclaimed, in the document, with a finite duration and in the same seekable range as at the Pause,
+      so live streams and moving windows are left alone; the page sees `seeking`, `timeupdate` and `seeked`, and no play.
     - **Keep playing off.** Every known frame is sent `depart`, as on iPhone (`PageMediaAway`): the page pauses its
       media and answers with how many it paused (Android's transport posts an `answer`, since a WebMessage reply
       carries no return value), `media_paused_on_leaving` counts one per page and `media_departure_answers_late` a
