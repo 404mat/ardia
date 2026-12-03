@@ -1178,6 +1178,15 @@ fn another_macs_automatic_clean_up_does_not_wipe_open_tabs_on_this_mac() {
     assert!(back.is_empty(), "B reopened {back:?} it had cleaned up");
 
     let url = "https://w2.example/";
+    let moved = "https://w2.example/moved-on-a";
+    a.edit(|s| {
+        let tab = Arc::make_mut(&mut s.tabs).get_mut("w2").unwrap();
+        Arc::make_mut(tab).url = moved.to_owned();
+    });
+    for _ in 0..2 {
+        a.sync(&folder);
+        b.sync(&folder);
+    }
     let entry = b
         .state()
         .closed
@@ -1196,8 +1205,19 @@ fn another_macs_automatic_clean_up_does_not_wipe_open_tabs_on_this_mac() {
         b.sync(&folder);
         a.sync(&folder);
     }
-    assert_eq!(open_at(&b, url), 1, "B has w2 open again");
-    assert_eq!(open_at(&a, url), 1, "A still has one w2, not a copy");
+    let keyed = |d: &Device| {
+        d.state()
+            .tabs
+            .values()
+            .filter(|t| t.pin_key() == "w2")
+            .count()
+    };
+    let either = |d: &Device| open_at(d, url) + open_at(d, moved);
+    assert_eq!(keyed(&b), 1, "B's restored w2 takes back its sync key");
+    assert_eq!(either(&b), 1, "B has one w2");
+    assert_eq!(keyed(&a), 1, "A keeps its w2");
+    assert_eq!(either(&a), 1, "A has one w2, not a copy");
+    assert_eq!(open_at(&a, moved), 1, "A's newer page is kept");
 }
 
 #[test]
