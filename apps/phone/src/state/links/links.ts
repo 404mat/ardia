@@ -6,6 +6,7 @@ import { readPreferences, writePreference } from "../store/browserDatabase";
 import { browserDatabase } from "../store/database";
 import { useOnboarding } from "../onboarding/store";
 import { closeFind, closePageMenu, closeReader } from "../page/actions";
+import { openDownloadsAlone } from "../page/pageDownloads";
 import { settled } from "../pages/store";
 import { dismissSearch, presentSearch, searchState } from "../search/store";
 import { closeSettings, openSettings } from "../settings/nav";
@@ -96,7 +97,7 @@ async function run(link: IncomingLink, expired: () => boolean = () => false) {
       return;
     }
     case "previewFile":
-      await settled(() => downloads.openNotified(action.id), false);
+      if (!(await settled(() => downloads.openNotified(action.id), false))) openDownloadsAlone();
       return;
     case "none":
       return;

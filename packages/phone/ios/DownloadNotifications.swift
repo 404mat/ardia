@@ -26,6 +26,7 @@ public final class DownloadNotifications: NSObject {
     let url: URL?
     var total: Int64?
     var step: Int64 = .min
+    var bytes: Int64 = -1
     var updated = Date.distantPast
     var activity: Activity<DownloadActivityAttributes>?
   }
@@ -90,8 +91,9 @@ public final class DownloadNotifications: NSObject {
       if let total = item.total, total > 0 { entry.total = total }
       let step = DownloadNotices.step(bytes: item.bytes, total: entry.total)
       let since = now.timeIntervalSince(entry.updated)
-      guard since >= Self.minimumGap, step != entry.step || since >= Self.heartbeat else { continue }
+      guard since >= Self.minimumGap, step != entry.step || (since >= Self.heartbeat && item.bytes != entry.bytes) else { continue }
       entry.step = step
+      entry.bytes = item.bytes
       entry.updated = now
       running[item.id] = entry
       let content = ActivityContent(state: Self.state(bytes: item.bytes, total: entry.total, isPrivate: entry.attributes.isPrivate), staleDate: now.addingTimeInterval(Self.staleAfter))
@@ -105,8 +107,7 @@ public final class DownloadNotifications: NSObject {
       return
     }
     guard !entry.attributes.isPrivate else {
-      Self.end(entry.activity)
-      releaseBackgroundWhenIdle()
+      endHoldingBackground([entry.activity].compactMap(\.self))
       return
     }
     let content = UNMutableNotificationContent()
@@ -146,13 +147,7 @@ public final class DownloadNotifications: NSObject {
   func cancel(_ id: UUID) {
     let tracked = running.removeValue(forKey: id)
     PhonePages.shared.engine.downloads.cancel(id)
-    let ending = tracked.map { [$0.activity].compactMap(\.self) } ?? Activity<DownloadActivityAttributes>.activities.filter { $0.attributes.downloadID == id.uuidString }
-    finishing += 1
-    Task {
-      for activity in ending { await activity.end(nil, dismissalPolicy: .immediate) }
-      finishing -= 1
-      releaseBackgroundWhenIdle()
-    }
+    endHoldingBackground(tracked.map { [$0.activity].compactMap(\.self) } ?? Activity<DownloadActivityAttributes>.activities.filter { $0.attributes.downloadID == id.uuidString })
   }
 
   public func cancelFromActivity(_ downloadID: String) {
@@ -164,17 +159,15 @@ public final class DownloadNotifications: NSObject {
   }
 
   func endPrivateSession() {
-    for (id, entry) in running where entry.attributes.isPrivate {
-      running[id] = nil
-      Self.end(entry.activity)
-    }
-    releaseBackgroundWhenIdle()
+    let ending = running.filter { $0.value.attributes.isPrivate }
+    for id in ending.keys { running[id] = nil }
+    endHoldingBackground(ending.values.compactMap(\.activity))
   }
 
   static func openNotified(_ downloadID: String) -> Bool {
     guard !downloadID.isEmpty else { return false }
     let urls = (try? FileManager.default.contentsOfDirectory(at: DownloadedFiles.directory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
-    guard let file = urls.first(where: { tagOf($0) == downloadID }), DownloadedFiles.preview(file.absoluteString) else { return false }
+    guard let file = urls.first(where: { file in tagOf(file).map { $0 == tagValue(downloadID, inode: inode(file)) } ?? false }), DownloadedFiles.preview(file.absoluteString) else { return false }
     PendingCounts.add(opened)
     return true
   }
@@ -192,6 +185,15 @@ public final class DownloadNotifications: NSObject {
     }
     guard action == UNNotificationDefaultActionIdentifier else { return }
     PhoneSystemLinks.shared.openDownload(downloadID)
+  }
+
+  private func endHoldingBackground(_ activities: [Activity<DownloadActivityAttributes>]) {
+    finishing += 1
+    Task {
+      for activity in activities { await activity.end(nil, dismissalPolicy: .immediate) }
+      finishing -= 1
+      releaseBackgroundWhenIdle()
+    }
   }
 
   private func holdBackground() {
@@ -219,17 +221,27 @@ public final class DownloadNotifications: NSObject {
 
   private static func identifier(_ id: String) -> String { "ardia-download-\(id)" }
 
-  private static func tag(_ url: URL, id: String) {
-    let value = Array(id.utf8)
-    _ = url.withUnsafeFileSystemRepresentation { path in
-      path.map { setxattr($0, fileTag, value, value.count, 0, 0) }
+  private static func inode(_ url: URL) -> UInt64? {
+    (try? FileManager.default.attributesOfItem(atPath: url.path(percentEncoded: false))[.systemFileNumber] as? NSNumber)?.uint64Value
+  }
+
+  private static func tagValue(_ id: String, inode: UInt64?) -> String? {
+    inode.map { "\(id):\($0)" }
+  }
+
+  @discardableResult
+  private static func tag(_ url: URL, id: String) -> Bool {
+    guard let text = tagValue(id, inode: inode(url)) else { return false }
+    let value = Array(text.utf8)
+    return url.withUnsafeFileSystemRepresentation { path in
+      path.map { setxattr($0, fileTag, value, value.count, 0, 0) == 0 } ?? false
     }
   }
 
   private static func tagOf(_ url: URL) -> String? {
     url.withUnsafeFileSystemRepresentation { path -> String? in
       guard let path else { return nil }
-      var buffer = [UInt8](repeating: 0, count: 64)
+      var buffer = [UInt8](repeating: 0, count: 96)
       let count = getxattr(path, fileTag, &buffer, buffer.count, 0, 0)
       return count > 0 ? String(decoding: buffer.prefix(count), as: UTF8.self) : nil
     }

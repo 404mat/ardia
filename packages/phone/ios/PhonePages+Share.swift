@@ -58,9 +58,9 @@ extension PhonePages {
   static func present(_ controller: UIViewController) -> Bool {
     let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
     guard var top = scenes.flatMap(\.windows).first(where: \.isKeyWindow)?.rootViewController else { return false }
-    while let presented = top.presentedViewController { top = presented }
+    while let presented = top.presentedViewController, !presented.isBeingDismissed { top = presented }
     top.present(controller, animated: true)
-    return true
+    return controller.presentingViewController != nil
   }
 }
 

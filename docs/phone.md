@@ -2636,9 +2636,9 @@ every look (#4721, from the owner's approved mockup):
     marks it stale 30 s ahead, so if iOS ever stops Ardia it says "Open Ardia to see its progress" instead of a frozen
     bar. A background task keeps Ardia running while downloads do, taken again when Ardia comes back;
   - finished: the Live Activity ends and a quiet notification ("Download complete", the file name and size) takes its
-    place. The file is tagged with its download id (an extended attribute) and the notification carries only that id,
-    so a tap opens that very file in Ardia's Quick Look preview, at its place in Downloads, and nothing when it was
-    deleted or replaced. The tap goes through the same queue as Ardia's other links (`downloadFile` → `previewFile` →
+    place. The file is tagged with its download id and its own inode (an extended attribute) and the notification
+    carries only that id, so a tap opens that very file in Ardia's Quick Look preview, at its place in Downloads, and
+    opens Downloads instead when it was deleted, replaced or is only a copy (a copy keeps the tag but not the inode). The tap goes through the same queue as Ardia's other links (`downloadFile` → `previewFile` →
     `openNotified`), so one that launches Ardia waits until the app is ready and closes the search panel it opens with;
   - failed: "Couldn’t download <file>" with the Downloads list's reason (checked word for word by
     `downloadText.test.ts`) and Retry where the list offers it. Retry opens Ardia and runs the list's own retry
