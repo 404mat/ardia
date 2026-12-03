@@ -5031,10 +5031,12 @@ titles and phrases that post links instead.
       return is absorbed and the Pause sticks. A Pause of a video still playing claims nothing: the controls' Pause sends
       `sound:pause` first, and that pause counts as asked, so the record's pause after it doesn't count it as the
       engine's. Nothing draws while the page is held, so a video the controls paused while Ardia was away showed the
-      frame from when Ardia left (#6395). On `returned` the page script seeks that one video to the position it was
-      paused at, once, which draws the right frame, inline and in full screen. Android only, and only while it is still
-      paused there, unclaimed, in the document, with a finite duration and in the same seekable range as at the Pause,
-      so live streams and moving windows are left alone; the page sees `seeking`, `timeupdate` and `seeked`, and no play.
+      frame from when Ardia left (#6395). On `returned` the page script seeks that one video 1 ms past the position it
+      was paused at (1 ms before it at the end of what can be sought), once, which draws the right frame, inline and in
+      full screen; a seek to the exact paused time draws nothing, since Chromium skips it. Android only, and only while
+      it is still paused there, unclaimed, in the document, with a finite duration, and the target is in the same
+      seekable range as at the Pause and short of the end, so live streams and moving windows are left alone and it
+      never ends the video; the page sees `seeking`, `timeupdate` and `seeked`, and no play.
     - **Keep playing off.** Every known frame is sent `depart`, as on iPhone (`PageMediaAway`): the page pauses its
       media and answers with how many it paused (Android's transport posts an `answer`, since a WebMessage reply
       carries no return value), `media_paused_on_leaving` counts one per page and `media_departure_answers_late` a

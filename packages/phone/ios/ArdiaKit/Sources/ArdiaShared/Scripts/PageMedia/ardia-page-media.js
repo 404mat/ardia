@@ -106,6 +106,7 @@
   const claim = (element) => { engine.claims.set(element, engine.era); if (!engine.watching && typeof MutationObserver === "function") try { new MutationObserver((records) => records.forEach((record) => record.removedNodes.forEach(removed))).observe(document, { childList: true, subtree: true }); engine.watching = true; } catch (_) {} };
   const engineHeld = (one) => !!engine && !isPlaying(one) && !isEnded(one) && !engine.pausedHere.has(one) && (engine.unasked.has(one) || (playingNow.has(one) && Date.now() - (askedPause.get(one) ?? -Infinity) > ASKED_PAUSE_MS));
   const rangeFrom = (one, at) => { try { const ranges = one.seekable; for (let index = 0; index < ranges.length; index += 1) if (ranges.start(index) <= at && ranges.end(index) >= at) return ranges.start(index); } catch (_) {} return NaN; };
+  const repaint = (mark) => { try { const one = mark && mark.ref.deref(); if (!one) return; const duration = Number(read(elementDuration, one, NaN)), ahead = mark.at + 0.001, to = ahead < duration && rangeFrom(one, ahead) === mark.from ? ahead : mark.at - 0.001; if (one.isConnected && !claimed(one) && isPaused(one) && !isEnded(one) && isFinite(duration) && read(elementTime, one, NaN) === mark.at && rangeFrom(one, to) === mark.from) elementTime.set.call(one, to); } catch (_) {} };
   if (engine) ["pointerdown", "keydown", "click"].forEach((name) => window.addEventListener(name, (event) => { if (event.isTrusted) releaseClaims(); }, true));
   let autoFloat = null;
   let nativeLead = -Infinity;
@@ -484,7 +485,7 @@
         departed = null;
         leaving = null;
         if (held && !reallyHidden()) unhold();
-        if (engine) { const mark = engine.paint, one = mark && mark.ref.deref(); engine.paint = undefined; if (one && one.isConnected && !claimed(one) && isPaused(one) && !isEnded(one) && isFinite(read(elementDuration, one, NaN)) && read(elementTime, one, NaN) === mark.at && rangeFrom(one, mark.at) === mark.from) try { elementTime.set.call(one, mark.at); } catch (_) {} }
+        if (engine) { repaint(engine.paint); engine.paint = undefined; }
         if (autoFloat && undo > 0 && autoFloat.generation === undo) {
           if (inPictureInPicture(autoFloat.element)) {
             const floating = autoFloat.element;

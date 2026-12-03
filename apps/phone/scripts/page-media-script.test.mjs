@@ -1267,12 +1267,18 @@ function awayCardPause({ android = true, before = () => {}, during = () => {} } 
   return { one, video };
 }
 
-test("on Android a video the controls paused while away is repainted once on return, at its own position, and stays paused", () => {
+test("on Android a video the controls paused while away is repainted once on return, a millisecond past its own position, and stays paused", () => {
   const seen = [];
   const { video } = awayCardPause({ during: (one, video) => ["play", "seeking", "timeupdate", "seeked"].forEach((name) => video.addEventListener(name, () => seen.push(name))) });
-  assert.deepEqual(video.seeks, [13]);
+  assert.deepEqual(video.seeks, [13 + 0.001]);
   assert.equal(video.paused, true);
   assert.deepEqual(seen, ["seeking", "timeupdate", "seeked"]);
+});
+
+test("on Android the repaint steps back a millisecond at the end of what can be sought, and never seeks to the end", () => {
+  assert.deepEqual(awayCardPause({ before: (one, video) => { video.ranges = [[0, 13]]; } }).video.seeks, [13 - 0.001]);
+  assert.deepEqual(awayCardPause({ before: (one, video) => { video.length = 13; } }).video.seeks, [13 - 0.001]);
+  assert.deepEqual(awayCardPause({ before: (one, video) => { video.length = 13 + 0.001; } }).video.seeks, [13 - 0.001]);
 });
 
 const untouched = {
