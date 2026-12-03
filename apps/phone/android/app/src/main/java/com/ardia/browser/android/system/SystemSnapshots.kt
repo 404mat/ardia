@@ -2,8 +2,8 @@ package com.ardia.browser.android.system
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import com.ardia.browser.BrowserUrl
+import com.ardia.design.FaviconPixels
 import com.ardia.design.HttpFaviconFetcher
 import com.ardia.sync.SyncSnapshot
 import com.ardia.sync.SyncState
@@ -93,8 +93,9 @@ object FaviconFetcher {
 
     suspend fun png(host: String, side: Int): ByteArray? {
         for (path in listOf("/apple-touch-icon.png", "/favicon.ico")) {
-            val bytes = fetcher.fetch("https://$host$path") ?: continue
-            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: continue
+            val address = "https://$host$path"
+            val bytes = fetcher.fetch(address, address) ?: continue
+            val bitmap = FaviconPixels.decode(bytes, side) ?: continue
             return render(bitmap, side)
         }
         return null

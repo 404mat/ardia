@@ -3,9 +3,11 @@ package com.ardia.design
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.ardia.research.ResearchAddressPolicy
+import com.ardia.research.ResearchAddressRefused
 import com.ardia.research.ResearchDns
 import com.ardia.research.ResearchFetch
 import java.io.ByteArrayOutputStream
+import java.net.InetAddress
 import javax.net.SocketFactory
 import kotlinx.coroutines.CancellationException
 import okhttp3.Dns
@@ -63,14 +65,14 @@ class HttpFaviconFetcher(
     sockets: SocketFactory? = null,
 ) {
     private val publicWeb = ResearchFetch(ResearchDns(names), sockets)
-    private val localNetwork = ResearchFetch(names, sockets)
+    private val localNetwork = ResearchFetch(LocalNetworkDns(names), sockets)
 
-    suspend fun fetch(url: String, site: String = url): ByteArray? {
+    suspend fun fetch(url: String, site: String?): ByteArray? {
         val icon = url.toHttpUrlOrNull() ?: return null
-        val siteIsLocal = site.toHttpUrlOrNull()?.let { !ResearchAddressPolicy.allowsHost(it.host) } ?: false
+        val onItsLocalPage = site?.toHttpUrlOrNull()?.host == icon.host && !ResearchAddressPolicy.allowsHost(icon.host)
         val request = runCatching { Request.Builder().url(icon).header("User-Agent", userAgent).header("Accept", "image/*").build() }.getOrNull() ?: return null
         return try {
-            if (siteIsLocal && !ResearchAddressPolicy.allowsHost(icon.host)) {
+            if (onItsLocalPage) {
                 localNetwork.exchange(request, TIMEOUT_MILLIS, { hop -> isPlainWeb(hop) && hop.host == icon.host }, ::bytes)
             } else {
                 publicWeb.exchange(request, TIMEOUT_MILLIS, { hop -> isPlainWeb(hop) && ResearchAddressPolicy.allowsHost(hop.host) }, ::bytes)
@@ -79,6 +81,14 @@ class HttpFaviconFetcher(
             throw cancelled
         } catch (_: Exception) {
             null
+        }
+    }
+
+    private class LocalNetworkDns(private val resolver: Dns) : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            val addresses = resolver.lookup(hostname)
+            if (addresses.isEmpty() || addresses.any { ResearchAddressPolicy.isPublic(it) }) throw ResearchAddressRefused()
+            return addresses
         }
     }
 

@@ -27,14 +27,15 @@ export const FaviconLoading = createContext(true);
 
 type Props = { iconUrl: string | null; pageUrl: string | null; size: number };
 
-type Chosen = { url: string; backing: FaviconBacking } | "none" | null;
+type Chosen = { url: string; backing: FaviconBacking; image: string | null } | "none" | null;
 
 export const Favicon = memo(function Favicon({ iconUrl, pageUrl, size }: Props) {
   const dark = useTheme().dark;
   const loads = useContext(FaviconLoading);
   const [failures, setFailures] = useState(0);
   const candidates = useMemo(() => faviconCandidates(iconUrl, pageUrl).filter((url) => !failedIcons.has(url)), [iconUrl, pageUrl, failures]);
-  const asked = `${dark ? "d" : "l"}|${candidates.join(" ")}`;
+  const site = pageUrl ? origin(pageUrl) : null;
+  const asked = `${dark ? "d" : "l"}|${site ?? ""}|${candidates.join(" ")}`;
   const [answer, setAnswer] = useState<{ asked: string; chosen: Chosen }>({ asked: "", chosen: null });
   const chosen = answer.asked === asked ? answer.chosen : (settledAnswers.get(asked) ?? null);
   useEffect(() => {
@@ -45,13 +46,13 @@ export const Favicon = memo(function Favicon({ iconUrl, pageUrl, size }: Props) 
     }
     if (!loads) return;
     if (!readsLooks) {
-      const chosen: Chosen = candidates[0] ? { url: candidates[0], backing: null } : "none";
+      const chosen: Chosen = candidates[0] ? { url: candidates[0], backing: null, image: null } : "none";
       settledAnswers.set(asked, chosen);
       setAnswer({ asked, chosen });
       return;
     }
     let live = true;
-    void firstUsable(candidates, (url) => lookOf(url, dark, pageUrl ? origin(pageUrl) : null), () => live).then((found) => {
+    void firstUsable(candidates, (url) => lookOf(url, dark, site), () => live).then((found) => {
       if (!live) return;
       const chosen: Chosen = found ?? "none";
       settledAnswers.set(asked, chosen);
@@ -73,7 +74,7 @@ export const Favicon = memo(function Favicon({ iconUrl, pageUrl, size }: Props) 
     >
       <Image
         key={chosen.url}
-        source={{ uri: chosen.url, headers: { "User-Agent": FAVICON_USER_AGENT, Accept: "image/*" } }}
+        source={chosen.image ? { uri: chosen.image } : { uri: chosen.url, headers: { "User-Agent": FAVICON_USER_AGENT, Accept: "image/*" } }}
         onError={() => {
           failedIcons.add(chosen.url);
           setFailures((count) => count + 1);

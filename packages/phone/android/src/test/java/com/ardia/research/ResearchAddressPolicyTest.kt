@@ -99,11 +99,13 @@ class ResearchAddressPolicyTest {
             web.redirect("192.168.0.1/moved.ico", "http://10.1.2.3/favicon.ico")
             web.page("10.1.2.3/favicon.ico", "other device icon")
             runBlocking {
-                assertNotNull(fetcher.fetch("http://public.example/favicon.ico"))
-                assertNull(fetcher.fetch("http://public.example/moved.ico"))
-                assertNull(fetcher.fetch("http://public.example/rebound.ico"))
+                assertNotNull(fetcher.fetch("http://public.example/favicon.ico", "https://public.example/"))
+                assertNull(fetcher.fetch("http://public.example/moved.ico", "https://public.example/"))
+                assertNull(fetcher.fetch("http://public.example/rebound.ico", "https://public.example/"))
                 assertNull(fetcher.fetch("http://rebind.example/favicon.ico", "http://rebind.example/"))
                 assertNull(fetcher.fetch("http://192.168.0.1/favicon.ico", "https://public.example/"))
+                assertNull(fetcher.fetch("http://192.168.0.1/favicon.ico", null))
+                assertNull(fetcher.fetch("http://10.1.2.3/favicon.ico", "http://192.168.0.1/admin"))
                 assertNotNull(fetcher.fetch("http://192.168.0.1/favicon.ico", "http://192.168.0.1/admin"))
                 assertNull(fetcher.fetch("http://192.168.0.1/moved.ico", "http://192.168.0.1/admin"))
             }
