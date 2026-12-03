@@ -49,7 +49,7 @@ import { font, iconRoles, pageMenuLayout, pageMenuMotion, PressInPlace, SheetScr
 import { MenuTrigger } from "../ui/MenuTrigger";
 import { syncOffered } from "../../state/sync/offer";
 import { usePageSummariesEnabled } from "../../state/pageSummary/enabled";
-import { AddressScroll, useMenuAddress } from "./pageMenuAddress";
+import { AddressButton, useMenuAddress } from "./pageMenuAddress";
 import { pageMenuCards, pageMenuInkFrom } from "./pageMenuTokens";
 
 export const usePageMenuInk = () => pageMenuInkFrom(useTheme());
@@ -316,23 +316,20 @@ function NavigationBar({ tabId, model, large, topRadius }: { tabId: string; mode
   const address = useMenuAddress(tabId);
   const feedback = useTitleFeedback();
   const shown = feedback ?? address;
-  const titleStyle = usePressStyle("text", { style: large ? styles.titleBelow : styles.title });
   const titleButton = (
-    <Pressable testID="pageMenuTitle" accessibilityRole="button" accessibilityLabel={shown} accessibilityHint="Edits the search" onPress={editPageQuery} style={titleStyle}>
-      <AddressScroll lineHeight={font.subheadline.lineHeight} lines={large ? pageMenuCards.addressLinesBelow : pageMenuCards.addressLines}>
-        <LayoutAnimationConfig skipEntering>
-          <Animated.Text
-            key={shown}
-            entering={TITLE_IN}
-            exiting={TITLE_OUT}
-            style={[feedback ? font.body : font.subheadline, large && !feedback ? styles.leading : styles.centered, feedback ? styles.feedback : null, { color: feedback ? theme.spaceAccentInk : theme.label }]}
-            numberOfLines={feedback ? pageMenuCards.feedbackLines : undefined}
-          >
-            {shown}
-          </Animated.Text>
-        </LayoutAnimationConfig>
-      </AddressScroll>
-    </Pressable>
+    <AddressButton testID="pageMenuTitle" label={shown} hint="Edits the search" onPress={editPageQuery} pressKind="text" style={large ? styles.titleBelow : styles.title} lineHeight={font.subheadline.lineHeight} lines={large ? pageMenuCards.addressLinesBelow : pageMenuCards.addressLines}>
+      <LayoutAnimationConfig skipEntering>
+        <Animated.Text
+          key={shown}
+          entering={TITLE_IN}
+          exiting={TITLE_OUT}
+          style={[feedback ? font.body : font.subheadline, large && !feedback ? styles.leading : styles.centered, feedback ? styles.feedback : null, { color: feedback ? theme.spaceAccentInk : theme.label }]}
+          numberOfLines={feedback ? pageMenuCards.feedbackLines : undefined}
+        >
+          {shown}
+        </Animated.Text>
+      </LayoutAnimationConfig>
+    </AddressButton>
   );
   return (
     <View testID="pageMenuCapsule" style={[styles.navigation, { backgroundColor: ink.cell }, topRadius === undefined ? null : { borderTopLeftRadius: topRadius, borderTopRightRadius: topRadius }]}>

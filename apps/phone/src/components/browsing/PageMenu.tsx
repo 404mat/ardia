@@ -53,7 +53,7 @@ import { MaterialPageMenu, MaterialPageMenuItems, MaterialSiteSettingsContent, M
 import { countSearchExpansion, MaterialSearchField, MaterialSearchResults, useMaterialSheetSearch } from "../search/MaterialSearchView";
 import { barAddress } from "./FloatingBar";
 import { PageMenuWords, usePageMenuInk } from "./PageMenuWords";
-import { AddressScroll, useMenuAddress } from "./pageMenuAddress";
+import { AddressButton, useMenuAddress } from "./pageMenuAddress";
 import { classicPageMenu, pageMenuCards } from "./pageMenuTokens";
 import { SystemPageMenu, usesSystemPageMenu } from "./SystemPageMenu";
 import { MaterialAddressContent } from "../ui/MaterialBottomBar";
@@ -253,11 +253,9 @@ function DockedMainPageMenuBar({ tab, model, spread }: { tab: BrowserTab; model:
       </Animated.View>
       <View style={styles.dockedTitleSlot}>
         <Animated.View testID="dockedPageMenuTitleSlot" style={[StyleSheet.absoluteFill, expandedStyle]}>
-          <Pressable testID="dockedPageMenuTitle" accessibilityRole="button" accessibilityLabel={feedback ?? title} accessibilityHint="Edits the search" android_ripple={ripple} onPress={Platform.OS === "android" ? editDockedPageQuery : editPageQuery} style={styles.dockedTitleButton}>
-            <AddressScroll lineHeight={materialType.bodyMedium.lineHeight} lines={pageMenuCards.dockedAddressLines}>
-              <Text numberOfLines={feedback ? 1 : undefined} style={[feedback ? materialType.bodyLarge : materialType.bodyMedium, styles.centered, { color: feedback && !address.isPrivate ? scheme.primary : labelColor }]}>{feedback ?? title}</Text>
-            </AddressScroll>
-          </Pressable>
+          <AddressButton testID="dockedPageMenuTitle" label={feedback ?? title} hint="Edits the search" ripple={ripple} onPress={Platform.OS === "android" ? editDockedPageQuery : editPageQuery} style={styles.dockedTitleButton} lineHeight={materialType.bodyMedium.lineHeight} lines={pageMenuCards.dockedAddressLines}>
+            <Text numberOfLines={feedback ? 1 : undefined} style={[feedback ? materialType.bodyLarge : materialType.bodyMedium, styles.centered, { color: feedback && !address.isPrivate ? scheme.primary : labelColor }]}>{feedback ?? title}</Text>
+          </AddressButton>
         </Animated.View>
       </View>
       {syncOffered() ? (
@@ -360,21 +358,18 @@ function NavigationCapsule({ tabId }: { tabId: string }) {
   const { fontScale } = useWindowDimensions();
   const below = copy().menuTitleBelowAtLargeText && fontScale > ACCESSIBILITY_TEXT;
   const shown = feedback ?? title;
-  const titleStyle = usePressStyle("text", { style: below ? styles.titleBelow : styles.title });
   const titleButton = (
-    <Pressable testID="pageMenuTitle" accessibilityRole="button" accessibilityLabel={shown} accessibilityHint="Edits the search" onPress={editPageQuery} style={titleStyle}>
-      <AddressScroll lineHeight={font.subheadline.lineHeight} lines={below ? pageMenuCards.addressLinesBelow : pageMenuCards.addressLines}>
-        <Animated.Text
-          key={shown}
-          entering={TITLE_IN}
-          exiting={TITLE_OUT}
-          style={[feedback ? font.body : font.subheadline, styles.centered, feedback ? styles.feedback : null, { color: feedback ? theme.spaceAccentInk : theme.label }]}
-          numberOfLines={feedback ? pageMenuCards.feedbackLines : undefined}
-        >
-          {shown}
-        </Animated.Text>
-      </AddressScroll>
-    </Pressable>
+    <AddressButton testID="pageMenuTitle" label={shown} hint="Edits the search" onPress={editPageQuery} pressKind="text" style={below ? styles.titleBelow : styles.title} lineHeight={font.subheadline.lineHeight} lines={below ? pageMenuCards.addressLinesBelow : pageMenuCards.addressLines}>
+      <Animated.Text
+        key={shown}
+        entering={TITLE_IN}
+        exiting={TITLE_OUT}
+        style={[feedback ? font.body : font.subheadline, styles.centered, feedback ? styles.feedback : null, { color: feedback ? theme.spaceAccentInk : theme.label }]}
+        numberOfLines={feedback ? pageMenuCards.feedbackLines : undefined}
+      >
+        {shown}
+      </Animated.Text>
+    </AddressButton>
   );
   return (
     <>

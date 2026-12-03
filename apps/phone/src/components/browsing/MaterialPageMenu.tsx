@@ -1,5 +1,5 @@
 import { Children, type ReactNode } from "react";
-import { Pressable as RNPressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import { ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { Pressable } from "react-native-gesture-handler";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import { withAlpha } from "../../lib/color";
@@ -42,7 +42,7 @@ import { useMaterialTheme } from "../ui/materialTheme";
 import { MATERIAL_SEGMENT_GAP, materialDuration, materialSegmentCorners, materialShape, materialSize, materialType } from "../ui/materialTokens";
 import { MenuTrigger } from "../ui/MenuTrigger";
 import { barAddress } from "./FloatingBar";
-import { AddressScroll, useMenuAddress } from "./pageMenuAddress";
+import { AddressButton, useMenuAddress } from "./pageMenuAddress";
 import { pageMenuCards } from "./pageMenuTokens";
 
 const TONAL_BUTTON_HEIGHT = 40;
@@ -151,20 +151,25 @@ function MenuHeader({ tabId, model }: { tabId: string; model: MenuModel }) {
   const address = tab ? barAddress(tab) : null;
   return (
     <View testID="materialPageMenuHeader">
-      <RNPressable testID="pageMenuTitle" accessibilityRole="button" accessibilityLabel={shown} accessibilityHint="Edits the search" android_ripple={ripple} onPress={editPageQuery} style={styles.titleRow}>
-        {address?.pageUrl && !address.isPrivate ? (
+      <AddressButton
+        testID="pageMenuTitle"
+        label={shown}
+        hint="Edits the search"
+        ripple={ripple}
+        onPress={editPageQuery}
+        style={styles.titleRow}
+        lineHeight={materialType.bodyMedium.lineHeight}
+        lines={pageMenuCards.addressLines}
+        leading={address?.pageUrl && !address.isPrivate ? (
           <Favicon iconUrl={address.iconUrl} pageUrl={address.pageUrl} size={materialSize.icon} />
         ) : (
           <Symbol name={address?.isPrivate ? "eyes" : "magnifyingglass"} size={materialSize.icon} color={scheme.onSurfaceVariant} />
         )}
-        <View style={styles.flex}>
-          <AddressScroll lineHeight={materialType.bodyMedium.lineHeight} lines={pageMenuCards.addressLines}>
-            <Animated.Text key={shown} entering={TITLE_IN} exiting={TITLE_OUT} numberOfLines={feedback ? 1 : undefined} style={[feedback ? materialType.titleMedium : materialType.bodyMedium, { color: feedback ? scheme.primary : scheme.onSurface }]}>
-              {shown}
-            </Animated.Text>
-          </AddressScroll>
-        </View>
-      </RNPressable>
+      >
+        <Animated.Text key={shown} entering={TITLE_IN} exiting={TITLE_OUT} numberOfLines={feedback ? 1 : undefined} style={[feedback ? materialType.titleMedium : materialType.bodyMedium, { color: feedback ? scheme.primary : scheme.onSurface }]}>
+          {shown}
+        </Animated.Text>
+      </AddressButton>
       <View testID="materialPageMenuNav" style={styles.nav}>
         <IconButton icon="chevronLeft" label="Back" enabled={model.back} onPress={menuBack} />
         <IconButton icon="chevronRight" label="Forward" enabled={model.forward} onPress={menuForward} />
