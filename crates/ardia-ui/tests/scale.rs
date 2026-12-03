@@ -569,22 +569,15 @@ mod mac {
             )
         }
 
-        pub fn point_at_top(&mut self, y: f32, linger: Duration) -> Frames {
+        pub fn point_at_top(&mut self, points: f32, linger: Duration) -> Frames {
             let y_fraction = self
                 .cx
                 .update_window(self.handle, |_, window, _| {
-                    y / f32::from(window.viewport_size().height)
+                    f32::from(ardia_ui::scale::px(points))
+                        / f32::from(window.viewport_size().height)
                 })
                 .expect("the window is open");
             self.point_at(STRIP_PEEK_AT_X, y_fraction, linger)
-        }
-
-        pub fn strip_peek(&mut self) -> Option<gpui::Bounds<gpui::Pixels>> {
-            self.cx
-                .update_window(self.handle, |_, window, _| {
-                    window.debug_bounds("strip-peek")
-                })
-                .expect("the window is open")
         }
 
         pub fn act(&mut self, action: Action) -> Frames {
@@ -667,19 +660,27 @@ mod mac {
 
     fn peek_strip(run: &mut Run, out: &mut Vec<Interaction>, suffix: &str) {
         for n in 0..2 {
+            use ardia_ui::sidebar::tab_strip::{
+                PEEK_CLOSE_DELAY, PEEK_HEIGHT, PEEK_IN, PEEK_OUT, PEEK_TOP,
+            };
+            let at_least = |motion: Duration| (motion.as_micros() / FRAME.as_micros()) as usize;
             let reveal = run.point_at_top(STRIP_PEEK_EDGE_Y, Duration::from_secs(2));
             run.settle();
-            let shown = run.strip_peek().unwrap_or_else(|| {
-                panic!("strip peek {n}{suffix}: pointing at the top edge didn't open the peek")
-            });
-            let inside = f32::from(shown.origin.y + shown.size.height / 2.0);
-            run.point_at_top(inside, Duration::ZERO);
+            assert!(
+                reveal.drawn >= at_least(PEEK_IN),
+                "strip peek reveal {n}{suffix} drew {} frames, fewer than its {} ms slide; the peek didn't open or skipped ahead",
+                reveal.drawn,
+                PEEK_IN.as_millis()
+            );
+            run.point_at_top(PEEK_TOP + PEEK_HEIGHT / 2.0, Duration::ZERO);
             run.settle();
             let hide = run.point_at_top(STRIP_PEEK_AWAY_Y, Duration::from_secs(2));
             run.settle();
             assert!(
-                run.strip_peek().is_none(),
-                "strip peek {n}{suffix}: leaving the open peek didn't close it"
+                hide.drawn >= at_least(PEEK_CLOSE_DELAY + PEEK_OUT),
+                "strip peek hide {n}{suffix} drew {} frames, fewer than its {} ms delay and slide; the open peek didn't close from there or skipped ahead",
+                hide.drawn,
+                (PEEK_CLOSE_DELAY + PEEK_OUT).as_millis()
             );
             for (name, frames) in [("strip peek reveal", reveal), ("strip peek hide", hide)] {
                 out.push(Interaction {
