@@ -51,6 +51,47 @@ sealed class SyncError(message: String) : Exception(message) {
     data object StateUnreadable : SyncError("the sync state is unreadable")
 }
 
+interface RunningSync {
+    val storage: SyncStorage
+
+    fun changeStorage(storage: SyncStorage)
+
+    fun forgetView()
+
+    fun cachedSnapshot(): SyncSnapshot?
+
+    fun cancelCoordination()
+
+    fun wrapPasswordKey(public: java.security.PublicKey, binding: ByteArray): ByteArray?
+
+    fun cycle(local: LocalBrowsing, retiring: Boolean = false): CycleOutcome
+
+    fun send(url: String, title: String, to: String, profileSyncId: String, key: String)
+
+    fun acknowledge(tabs: List<ReceivedTab>)
+
+    fun acknowledgeRemovals(removals: List<HistoryRemoval>)
+
+    fun addBookmark(url: String, title: String, profileSyncId: String): String
+
+    fun stop(local: LocalBrowsing): Boolean
+
+    fun forget()
+
+    fun setAside(reason: String)
+
+    fun retire()
+}
+
+interface SyncEngines {
+    fun open(directory: File, deviceId: String, entropy: ByteArray, storage: SyncStorage, chainSeen: Boolean, now: () -> Long): RunningSync
+}
+
+class ScriptSyncEngines(private val assets: AssetManager) : SyncEngines {
+    override fun open(directory: File, deviceId: String, entropy: ByteArray, storage: SyncStorage, chainSeen: Boolean, now: () -> Long): RunningSync =
+        SyncEngine(directory, deviceId, entropy, storage, assets, chainSeen, now)
+}
+
 class SyncEngine(
     directory: File,
     val deviceId: String,
@@ -59,7 +100,7 @@ class SyncEngine(
     assets: AssetManager,
     chainSeen: Boolean = false,
     private val now: () -> Long = System::currentTimeMillis,
-) {
+) : RunningSync {
     private val token = UUID.randomUUID()
     private val host: SyncHost
     private val script: ScriptEngine
@@ -82,39 +123,39 @@ class SyncEngine(
         }
     }
 
-    val storage: SyncStorage get() = host.vault.storage
+    override val storage: SyncStorage get() = host.vault.storage
 
     @Synchronized
-    fun changeStorage(storage: SyncStorage) {
+    override fun changeStorage(storage: SyncStorage) {
         checkLive()
         host.use(storage)
         forgetView()
     }
 
     @Synchronized
-    fun forgetView() {
+    override fun forgetView() {
         if (loaded) script.call(SharedScript.SYNC, "companionForgetView")
     }
 
     @Synchronized
-    fun cachedSnapshot(): SyncSnapshot? {
+    override fun cachedSnapshot(): SyncSnapshot? {
         if (retired) return null
         val data = host.files.readSealed(host.files.snapshotFile, host.keys, SyncFiles.SNAPSHOT_FILE) ?: return null
         return runCatching { syncJson.decodeFromString<SyncSnapshot>(String(data, Charsets.UTF_8)) }.getOrNull()
     }
 
-    fun cancelCoordination() {
+    override fun cancelCoordination() {
         host.coordination?.cancelAll()
     }
 
-    fun wrapPasswordKey(public: java.security.PublicKey, binding: ByteArray): ByteArray? = try {
+    override fun wrapPasswordKey(public: java.security.PublicKey, binding: ByteArray): ByteArray? = try {
         host.keys.wrapPasswordKey(public, binding)
     } catch (error: Exception) {
         null
     }
 
     @Synchronized
-    fun cycle(local: LocalBrowsing, retiring: Boolean = false): CycleOutcome {
+    override fun cycle(local: LocalBrowsing, retiring: Boolean): CycleOutcome {
         checkLive()
         host.coordination?.resume()
         host.timedOut = false
@@ -157,14 +198,14 @@ class SyncEngine(
     }
 
     @Synchronized
-    fun send(url: String, title: String, to: String, profileSyncId: String, key: String = UUID.randomUUID().toString()) {
+    override fun send(url: String, title: String, to: String, profileSyncId: String, key: String) {
         checkLive()
         load()
         mutate("companionSend", syncJson.encodeToString(SendInput(profileSyncId, key.lowercase(), url, title, to, now().toDouble())))
     }
 
     @Synchronized
-    fun acknowledge(tabs: List<ReceivedTab>) {
+    override fun acknowledge(tabs: List<ReceivedTab>) {
         checkLive()
         if (tabs.isEmpty()) return
         load()
@@ -172,7 +213,7 @@ class SyncEngine(
     }
 
     @Synchronized
-    fun acknowledgeRemovals(removals: List<HistoryRemoval>) {
+    override fun acknowledgeRemovals(removals: List<HistoryRemoval>) {
         checkLive()
         if (removals.isEmpty()) return
         load()
@@ -180,7 +221,7 @@ class SyncEngine(
     }
 
     @Synchronized
-    fun addBookmark(url: String, title: String, profileSyncId: String): String {
+    override fun addBookmark(url: String, title: String, profileSyncId: String): String {
         checkLive()
         load()
         val key = UUID.randomUUID().toString().lowercase()
@@ -189,7 +230,7 @@ class SyncEngine(
     }
 
     @Synchronized
-    fun stop(local: LocalBrowsing): Boolean {
+    override fun stop(local: LocalBrowsing): Boolean {
         checkLive()
         val outcome = cycle(local, retiring = true)
         if (outcome.status == CycleOutcome.Status.UNAVAILABLE) {
@@ -201,20 +242,20 @@ class SyncEngine(
     }
 
     @Synchronized
-    fun forget() {
+    override fun forget() {
         retire()
         host.files.removeSyncData()
         host.journal = SyncJournal()
     }
 
     @Synchronized
-    fun setAside(reason: String) {
+    override fun setAside(reason: String) {
         retire()
         host.files.setAside(reason)
     }
 
     @Synchronized
-    fun retire() {
+    override fun retire() {
         if (retired) return
         retired = true
         runCatching { script.call(SharedScript.SYNC, "companionUnload") }
