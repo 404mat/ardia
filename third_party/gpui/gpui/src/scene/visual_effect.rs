@@ -328,18 +328,23 @@ fn rounded_cutouts(
 }
 
 /// The corners of a triangle in the unit space of a region, or `None` when
-/// any corner is not finite. Corners outside the region are pulled onto its
-/// edges, so the triangle never reaches beyond the region's bounds.
+/// any corner is not finite or the triangle has no area. Corners outside the
+/// region are pulled onto its edges, so the triangle never reaches beyond the
+/// region's bounds.
 pub fn unit_triangle(corners: [[f32; 2]; 3]) -> Option<[[f32; 2]; 3]> {
-    corners
-        .iter()
-        .flatten()
-        .all(|unit| unit.is_finite())
-        .then(|| corners.map(|corner| corner.map(|unit| unit.clamp(0., 1.))))
+    if !corners.iter().flatten().all(|unit| unit.is_finite()) {
+        return None;
+    }
+    let corners = corners.map(|corner| corner.map(|unit| unit.clamp(0., 1.)));
+    let [[ax, ay], [bx, by], [cx, cy]] = corners;
+    let area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+    (area.abs() > f32::EPSILON).then_some(corners)
 }
 
+const MAX_CUTOUT_ROWS: f32 = 16_384.;
+
 /// Whether a point lies inside a triangle whose corners are given in the unit
-/// space of `bounds`.
+/// space of `bounds`. A triangle with no area holds no point.
 pub fn triangle_contains(
     bounds: Bounds<ScaledPixels>,
     corners: [[f32; 2]; 3],
@@ -354,6 +359,11 @@ pub fn triangle_contains(
     let side = |[ax, ay]: [f32; 2], [bx, by]: [f32; 2]| {
         (bx - ax) * (at.y.0 - ay) - (by - ay) * (at.x.0 - ax)
     };
+    let [[ax, ay], [bx, by], [cx, cy]] = corners;
+    let area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+    if area.abs() <= f32::EPSILON || !area.is_finite() {
+        return false;
+    }
     let sides = [
         side(corners[0], corners[1]),
         side(corners[1], corners[2]),
@@ -410,7 +420,7 @@ pub(super) fn triangle_cutouts(
         first.max(visible.top().0).ceil(),
         last.min(visible.bottom().0).floor(),
     );
-    let rows = (last - first).max(0.) as u32;
+    let rows = (last - first).clamp(0., MAX_CUTOUT_ROWS) as u32;
     for index in 0..rows {
         let row = first + index as f32;
         let (Some((top_low, top_high)), Some((bottom_low, bottom_high))) =
@@ -679,6 +689,19 @@ mod tests {
             Some([[0., 1.], [0.5, 0.], [1., 1.]])
         );
         assert_eq!(unit_triangle([[f32::NAN, 1.], [0.5, 0.], [1., 1.]]), None);
+        assert_eq!(
+            unit_triangle([[2., 2.], [3., 2.], [2., 3.]]),
+            None,
+            "corners clamped onto one point leave no triangle"
+        );
+        assert_eq!(unit_triangle([[0., 0.], [0.5, 0.5], [1., 1.]]), None);
+    }
+
+    #[test]
+    fn a_huge_region_seen_whole_stops_at_the_row_cap() {
+        let huge = bounds(0., -1e30, 40., 2e30);
+        let cutouts = triangle_cutouts(huge, [[0., 1.], [0.5, 0.], [1., 1.]], huge);
+        assert!(cutouts.len() <= MAX_CUTOUT_ROWS as usize);
     }
 
     #[test]
@@ -711,5 +734,14 @@ mod tests {
             up,
             point(ScaledPixels(38.), ScaledPixels(2.))
         ));
+        let centre = point(ScaledPixels(20.), ScaledPixels(10.));
+        assert!(
+            !triangle_contains(caret, [[1., 1.]; 3], centre),
+            "a triangle squeezed to a point holds nothing"
+        );
+        assert!(
+            !triangle_contains(caret, [[0., 0.], [0.5, 0.5], [1., 1.]], centre),
+            "a triangle flattened to a line holds nothing"
+        );
     }
 }

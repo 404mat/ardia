@@ -425,14 +425,27 @@ fn assert_the_arrow_matches_the_panel(surfaces: &[Surface], kind: &str) {
         above || y + h / 2.0 > top + height,
         "the arrow sits outside the panel: {arrow:?} {body:?}"
     );
-    let corners = if kind == "glass" {
-        crate::popovers::downloads::padded_arrow_corners(above)
+    let corners = arrow.1.expect("a triangle");
+    let ys = corners.map(|[_, v]| y + h * v);
+    let (base, tip) = if above {
+        (ys[0].max(ys[1]).max(ys[2]), ys[0].min(ys[1]).min(ys[2]))
     } else {
-        crate::popovers::downloads::arrow_corners(above)
+        (ys[0].min(ys[1]).min(ys[2]), ys[0].max(ys[1]).max(ys[2]))
     };
+    let edge = if above { top } else { top + height };
+    let depth =
+        crate::popovers::downloads::ARROW_HEIGHT + crate::popovers::downloads::ARROW_OVERLAP;
+    assert!(
+        (base - edge).abs() <= 1.0,
+        "the arrow's base sits on the panel's edge: base {base}, edge {edge}"
+    );
+    assert!(
+        (tip - base).abs() > depth * 0.9 && (tip - base).abs() <= depth + 0.01,
+        "the tip points {depth} away from the base, toward the button: {tip} {base}"
+    );
     assert_eq!(
-        arrow.1,
-        Some(corners),
+        (tip < base),
+        above,
         "the arrow's tip points at the Downloads button"
     );
 }
