@@ -1698,12 +1698,12 @@ pub fn drop_on_floating_sidebar(c: &Chrome) -> impl Fn(&BarDrag, &mut Window, &m
     let window_id = c.window.id.clone();
     let profile = bookmark_profile(&c.window.profile_id);
     let shown = c.layout.peek;
+    let scale = crate::scale::current();
     move |drag, window, cx| {
         drag.ui.update(cx, BarUi::end_drag);
         let at = window.mouse_position();
-        let on_sidebar = shown.is_some_and(|rect| {
-            rect.contains(crate::scale::points(at.x), crate::scale::points(at.y))
-        });
+        let on_sidebar = shown
+            .is_some_and(|rect| rect.contains(f32::from(at.x) / scale, f32::from(at.y) / scale));
         if drag.folder
             && on_sidebar
             && place_folder_in_sidebar(&host, &drag.id, &window_id, &profile)
