@@ -165,7 +165,8 @@ impl BarUi {
     }
 
     fn over_open_menu(&self, x: f32, y: f32) -> bool {
-        self.panels.iter().any(|panel| {
+        let closing = self.closing.iter().map(|(panel, _)| panel);
+        self.panels.iter().chain(closing).any(|panel| {
             self.rect(&format!("menu:{}", panel.level))
                 .is_some_and(|r| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)
         })
