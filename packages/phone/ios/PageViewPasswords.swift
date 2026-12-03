@@ -48,6 +48,7 @@ final class PagePasswordAttempt {
   private var pickAnswer: CheckedContinuation<LoginPick?, Never>?
   private var selectionPending = false
   private var delivery: PagePasswordDelivery?
+  private var activation: PagePasswordDelivery?
 
   init?(host: PageView) {
     guard let page = host.page, let webView = host.hostedWebView, let window = host.window, let scene = window.windowScene,
@@ -146,12 +147,19 @@ final class PagePasswordAttempt {
   }
 
   private func foreground() async -> Bool {
-    for _ in 0..<20 {
-      guard current(requiresActive: false) else { return false }
-      if scene?.activationState == .foregroundActive { return true }
-      try? await Task.sleep(for: .milliseconds(50))
+    guard current(requiresActive: false) else { return false }
+    if scene?.activationState == .foregroundActive { return true }
+    let answer = PagePasswordDelivery()
+    activation = answer
+    let observer = NotificationCenter.default.addObserver(forName: UIScene.didActivateNotification, object: scene, queue: .main) { [weak self, weak answer] _ in
+      MainActor.assumeIsolated { answer?.finish(self?.current() == true) }
     }
-    return false
+    defer {
+      NotificationCenter.default.removeObserver(observer)
+      activation = nil
+    }
+    if scene?.activationState == .foregroundActive { answer.finish(current()) }
+    return await answer.wait()
   }
 
   private func watch() {
@@ -219,6 +227,7 @@ final class PagePasswordAttempt {
     trace("cancelled")
     cancelled = true
     context.invalidate()
+    activation?.finish(false)
     let shown = picker
     deliverPick(nil)
     shown?.dismiss(animated: false)

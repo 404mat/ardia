@@ -1441,9 +1441,13 @@ function companionLoad(input                                                    
   savedPrint = "";
   viewJSON = "";
   if (input.folder !== undefined && state.folder !== input.folder) {
-    if (!companionChangeFolder({ folder: input.folder }).saved) throw new Error("couldn't save the folder change");
+    try {
+      if (!companionChangeFolder({ folder: input.folder }).saved) return { device: state.device, scopes: Object.keys(state.scopes).length, saved: false };
+    } catch {
+      return { device: state.device, scopes: Object.keys(state.scopes).length, saved: false };
+    }
   }
-  return { device: state.device, scopes: Object.keys(state.scopes).length };
+  return { device: state.device, scopes: Object.keys(state.scopes).length, saved: true };
 }
 
 function companionUnload() {

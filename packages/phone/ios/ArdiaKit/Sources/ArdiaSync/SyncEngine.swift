@@ -193,8 +193,11 @@ public actor SyncEngine {
     if var fresh = snapshot {
       fresh.syncedAt = now()
       snapshot = fresh
-      if let data = try? Self.encoder.encode(fresh) {
-        try? host.files.writeSealed(data, to: host.files.snapshotURL, keys: host.keys, fileId: SyncFiles.snapshotFile)
+      do {
+        try host.files.writeSealed(Self.encoder.encode(fresh), to: host.files.snapshotURL, keys: host.keys, fileId: SyncFiles.snapshotFile)
+      } catch {
+        forgetView()
+        throw SyncError.couldNotSave
       }
     }
     return CycleOutcome(
@@ -326,11 +329,13 @@ public actor SyncEngine {
     let device = String(decoding: try JSONEncoder().encode(deviceId), as: UTF8.self)
     let folder = String(decoding: try Self.encoder.encode(Self.folderIdentity(host.grant)), as: UTF8.self)
     let argument = "{\"device\":\(device),\"folder\":\(folder),\"fresh\":\(state == nil),\"ghosts\":\(ghosts),\"state\":\(state ?? "null"),\"journal\":\(host.journal.scriptJSON)}"
+    let json: String
     do {
-      _ = try script().call(.sync, "companionLoad", json: [argument])
+      json = try script().call(.sync, "companionLoad", json: [argument])
     } catch {
       throw SyncError.stateUnreadable
     }
+    guard let result = try? Self.decoder.decode(Saved.self, from: Data(json.utf8)), result.saved else { throw SyncError.stateUnavailable }
     loaded = true
   }
 

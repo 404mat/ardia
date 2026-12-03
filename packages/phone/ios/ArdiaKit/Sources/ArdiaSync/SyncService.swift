@@ -991,6 +991,11 @@ public final class SyncService {
         recoveryOwed = .startOver(engine)
         slow.cancel()
         break
+      } catch SyncError.couldNotSave {
+        guard currentCycle(engine, serial: folderGeneration) else { slow.cancel(); continue }
+        localDirty = localDirty || dirty
+        snapshotConnection = nil
+        set(\.phase, .stalled(Self.stalledMessage))
       } catch SyncError.stateUnavailable {
         guard currentCycle(engine, serial: folderGeneration) else { slow.cancel(); continue }
         localDirty = localDirty || dirty

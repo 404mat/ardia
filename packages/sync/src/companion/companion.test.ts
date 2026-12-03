@@ -743,9 +743,11 @@ test("R1 changing the phone's folder forgets remote records while preserving its
     assert.equal(relaunched.status, "ok");
     assert.equal(relaunched.view!.logins.flatMap((owner) => owner.logins).length, 0);
   }
-  const unavailable = { ...phone.host(), saveState: () => "failed" };
-  (globalThis as { __host?: Host }).__host = unavailable;
-  assert.throws(() => companionLoad({ device, folder: "new-folder", state: structuredClone(previous), journal: durable }), /couldn't save the folder change/);
+  for (const saveState of [() => "failed", () => { throw new Error("state unavailable"); }]) {
+    (globalThis as { __host?: Host }).__host = { ...phone.host(), saveState };
+    assert.equal(companionLoad({ device, folder: "new-folder", state: structuredClone(previous), journal: durable }).saved, false);
+    assert.equal(loaded().folder, previous.folder);
+  }
 });
 
 test("a damaged file is not applied until it is whole", async () => {

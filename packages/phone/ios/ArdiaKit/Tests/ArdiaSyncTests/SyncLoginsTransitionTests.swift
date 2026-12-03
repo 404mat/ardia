@@ -81,11 +81,16 @@ import Testing
     let service = try await joined(first, entropy: entropy)
     try FileManager.default.removeItem(at: second.folder)
     try FileManager.default.copyItem(at: first.folder, to: second.folder)
-    let newFolderCycle = Gate()
-    defer { newFolderCycle.release() }
-    service.cycleReturned = { await newFolderCycle.wait() }
+    let cachedURL = first.state.appending(path: "sync-snapshot.nns")
+    let oldCache = try Data(contentsOf: cachedURL)
+    try FileManager.default.removeItem(at: cachedURL)
+    try FileManager.default.createDirectory(at: cachedURL, withIntermediateDirectories: false)
     #expect(await service.changeFolder(second.root) == .connected)
+    await service.syncNow()
+    #expect(service.awaitsFolderRead && !service.loginsViewIsCurrent && service.loginsContent == nil)
     await service.close()
+    try FileManager.default.removeItem(at: cachedURL)
+    try oldCache.write(to: cachedURL)
     for name in try FileManager.default.contentsOfDirectory(atPath: second.folder.path) { try FileManager.default.removeItem(at: second.folder.appending(path: name)) }
     let relaunched = SyncService(directory: first.state, keyStore: FileKeyStore(directory: first.keys))
     relaunched.withoutWallClockDeadline()
@@ -98,7 +103,6 @@ import Testing
     #expect(relaunched.isEnabled && relaunched.loginsConnection.id != nil && relaunched.hasReadCache, "\(relaunched.phase)")
     #expect(!relaunched.loginsViewIsCurrent, "the cached view from before Change Folder never counts, even after a relaunch")
     #expect(relaunched.loginsView == .unread)
-    newFolderCycle.release()
     await relaunched.close()
   }
 

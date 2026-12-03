@@ -102,8 +102,11 @@ final class PhonePages {
 
   private func saveWaitingTabsOnLeave(_ tabs: TabStore) {
     leaveObservers = [UIApplication.didEnterBackgroundNotification, UIApplication.willTerminateNotification].map { name in
-      NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak tabs] _ in
-        MainActor.assumeIsolated { tabs?.saveWaitingChanges() }
+      NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self, weak tabs] _ in
+        MainActor.assumeIsolated {
+          if name == UIApplication.didEnterBackgroundNotification { self?.setShownPage(nil, isBackground: true) }
+          tabs?.saveWaitingChanges()
+        }
       }
     }
   }
@@ -118,8 +121,8 @@ final class PhonePages {
     if let keeping { _ = activate(keeping) }
   }
 
-  func setShownPage(_ pageID: String?) {
-    if pageID == nil, let shownPageID, PageView.host(of: shownPageID)?.passwordFill?.keepsShownPageDuringAuthentication == true { return }
+  func setShownPage(_ pageID: String?, isBackground: Bool = false) {
+    if !isBackground, pageID == nil, let shownPageID, PageView.host(of: shownPageID)?.passwordFill?.keepsShownPageDuringAuthentication == true { return }
     shownPageID = pageID
     engine.show(pageID.flatMap { tabIDs[$0] })
   }
