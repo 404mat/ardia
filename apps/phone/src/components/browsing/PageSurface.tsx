@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { StyleSheet } from "react-native";
+import { Platform, StyleSheet } from "react-native";
 import { ARRIVAL_COVER_ID, forgetNativeHosting, notePageHosted, OPENING_COVER_ID, pageCoverHidden, pageDrawn, pageHostedNatively, pageOpenFailed, pageStateChanged, pageToneChanged, swipedPastHistory } from "../../state/browse/store";
 import { useArrivalCover, useNavigation, useOpeningCover, usePageArriving, usePageCovered, usePageTone, usePageVeiled } from "../../state/browse/hooks";
 import { shownTone } from "../../lib/pageTone";
@@ -7,6 +7,7 @@ import { destinationPageFailed, useDestinationCover } from "../../state/browse/d
 import { registerPageHandle, type PageState, type PageTone } from "../../state/pages/store";
 import { tabSavedState } from "../../state/tabs/store";
 import { useMiniPlayerRoom } from "../../state/media/store";
+import { useToastRoom } from "../../state/toasts/store";
 import { useCanReopen } from "../../state/tabs/hooks";
 import type { BrowserTab } from "../../state/tabs/tabModels";
 import { usePreferences } from "../../state/settings/hooks";
@@ -17,6 +18,7 @@ import { PageView, usePageTheme, useProfileLook, useTheme, type PageViewHandle }
 export function PageSurface({ tab, toneBottom, obscured, summaryBottomInset, topClearance, pinsSafeArea, parked, onLaidOut, testID }: { tab: BrowserTab; toneBottom: number; obscured?: { top: number; bottom: number }; summaryBottomInset?: number; topClearance?: number; pinsSafeArea?: boolean; parked?: boolean; onLaidOut?: () => void; testID?: string }) {
   const handle = useRef<PageViewHandle>(null);
   const miniPlayerRoom = useMiniPlayerRoom((s) => s.room);
+  const toastRoom = useToastRoom((s) => Platform.OS === "android" ? s.room : 0);
   const theme = useTheme();
   const pageTheme = usePageTheme();
   const look = useProfileLook();
@@ -85,7 +87,7 @@ export function PageSurface({ tab, toneBottom, obscured, summaryBottomInset, top
       toneInsets={toneInsets}
       obscuredInsets={obscuredInsets}
       summaryBottomInset={summaryBottomInset}
-      floatingBottomRoom={miniPlayerRoom}
+      floatingBottomRoom={miniPlayerRoom + toastRoom}
       summaryLook={summaryLook}
       obscuredColors={obscuredColors}
       topClearance={topClearance}
