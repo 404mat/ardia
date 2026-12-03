@@ -97,6 +97,7 @@ struct MockState {
     calls: Vec<MockCall>,
     scroll_observer: bool,
     auto_pip: bool,
+    pip_close_pauses_video: bool,
     forced_adoptions: HashMap<EngineTabId, Adoption>,
     held_closes: HashSet<EngineTabId>,
     held_window_closes: HashSet<EngineWindowId>,
@@ -1110,6 +1111,9 @@ impl BrowserEngine for MockBrowserEngine {
         let mut state = self.state.lock();
         match &command {
             GlobalCommand::SetAutoPictureInPicture { enabled } => state.auto_pip = *enabled,
+            GlobalCommand::SetPictureInPictureClosePausesVideo { pauses } => {
+                state.pip_close_pauses_video = *pauses
+            }
             GlobalCommand::SetVideoUpscaling { enabled } => state.video_upscaling = *enabled,
             GlobalCommand::SetPagesPickDisplayMedia { enabled } => {
                 state.pages_pick_display_media = *enabled
