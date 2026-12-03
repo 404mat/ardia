@@ -347,7 +347,7 @@ fn close_in(
     c.spawn(async move {
         let mut taken_away = false;
         let answer = loop {
-            match futures::future::select(&mut reply, timer(POLL)).await {
+            match futures::future::select(&mut reply, question_poll()).await {
                 futures::future::Either::Left((answer, _)) => break answer.unwrap_or_default(),
                 futures::future::Either::Right((Err(_), _)) => {
                     if !taken_away && !serving.serving() {
@@ -371,7 +371,7 @@ fn close_in(
         let Ok(coordinator) = serving.still() else {
             let why =
                 if crate::request_ticket::current().is_some_and(|ticket| ticket.left().is_zero()) {
-                    "no answer came before the request ran out of time"
+                    "the close request ran out of time"
                 } else {
                     "the client left or control was turned off before anyone answered"
                 };
@@ -402,6 +402,20 @@ fn close_in(
         });
         watch_close(&coordinator, w, serving, Box::new(finish));
     });
+}
+
+#[cfg(target_os = "macos")]
+fn question_poll() -> futures::channel::oneshot::Receiver<()> {
+    let (done, wait) = futures::channel::oneshot::channel();
+    crate::counted::main_queue::later_under(crate::counted::token(), POLL, move || {
+        let _ = done.send(());
+    });
+    wait
+}
+
+#[cfg(not(target_os = "macos"))]
+fn question_poll() -> futures::channel::oneshot::Receiver<()> {
+    timer(POLL)
 }
 
 fn closing_tabs(c: &AppCoordinator, window: &WindowId) -> bool {

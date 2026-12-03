@@ -271,16 +271,10 @@ pub(crate) fn schedule_under(
 
 pub(crate) fn sleep_under(name: &str, delay: Duration) -> oneshot::Receiver<()> {
     let (done, wait) = oneshot::channel();
-    let done = Arc::new(Mutex::new(Some(done)));
-    let ring = move || {
-        if let Some(done) = done.lock().take() {
-            let _ = done.send(());
-        }
-    };
-    if !schedule(delay, ring.clone()) {
-        log::debug!("a {name} timer didn't start on the timer thread");
-        #[cfg(target_os = "macos")]
-        main_queue::later_under(token(), delay, ring);
+    if !schedule(delay, move || {
+        let _ = done.send(());
+    }) {
+        log::debug!("a {name} timer didn't start");
     }
     wait
 }
