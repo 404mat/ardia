@@ -1,13 +1,46 @@
 package com.ardia.phone
 
+import android.content.ComponentCallbacks
+import android.content.Context
+import android.content.res.Configuration
 import android.os.Build
 import android.view.WindowManager
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 
+private const val HARDWARE_KEYBOARD_CHANGE = "onHardwareKeyboardChange"
+
 class SystemModule : Module() {
     private var listener: PhoneSystemLinks.Listener? = null
+    private var keyboardWatch: Pair<Context, ComponentCallbacks>? = null
+
+    private fun hardwareKeyboardShown(configuration: Configuration) =
+        configuration.keyboard == Configuration.KEYBOARD_QWERTY && configuration.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
+
+    private fun watchHardwareKeyboard() {
+        stopWatchingHardwareKeyboard()
+        val context = appContext.reactContext?.applicationContext ?: return
+        var shown = hardwareKeyboardShown(context.resources.configuration)
+        val callbacks = object : ComponentCallbacks {
+            override fun onConfigurationChanged(configuration: Configuration) {
+                val now = hardwareKeyboardShown(configuration)
+                if (now == shown) return
+                shown = now
+                runCatching { sendEvent(HARDWARE_KEYBOARD_CHANGE, mapOf("shown" to now)) }
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun onLowMemory() = Unit
+        }
+        context.registerComponentCallbacks(callbacks)
+        keyboardWatch = context to callbacks
+    }
+
+    private fun stopWatchingHardwareKeyboard() {
+        keyboardWatch?.let { (context, callbacks) -> context.unregisterComponentCallbacks(callbacks) }
+        keyboardWatch = null
+    }
 
     override fun definition() = ModuleDefinition {
         Name("ArdiaPhoneSystem")
@@ -34,7 +67,7 @@ class SystemModule : Module() {
 
         Function("hardwareKeyboardShown") {
             val configuration = appContext.reactContext?.resources?.configuration ?: return@Function false
-            configuration.keyboard == android.content.res.Configuration.KEYBOARD_QWERTY && configuration.hardKeyboardHidden == android.content.res.Configuration.HARDKEYBOARDHIDDEN_NO
+            hardwareKeyboardShown(configuration)
         }
 
         Function("labSlice") { label: String ->
@@ -85,7 +118,11 @@ class SystemModule : Module() {
             DisplayCorner.dp(radius, appContext.reactContext?.resources?.displayMetrics?.density ?: 1f)
         }
 
-        Events("onSystemLink")
+        Events("onSystemLink", HARDWARE_KEYBOARD_CHANGE)
+
+        OnStartObserving(HARDWARE_KEYBOARD_CHANGE) { watchHardwareKeyboard() }
+
+        OnStopObserving(HARDWARE_KEYBOARD_CHANGE) { stopWatchingHardwareKeyboard() }
 
         OnStartObserving("onSystemLink") {
             listener?.let(PhoneSystemLinks::stopListening)
@@ -100,6 +137,7 @@ class SystemModule : Module() {
         OnDestroy {
             listener?.let(PhoneSystemLinks::stopListening)
             listener = null
+            stopWatchingHardwareKeyboard()
             PhoneA11yDump.stopListening()
         }
 

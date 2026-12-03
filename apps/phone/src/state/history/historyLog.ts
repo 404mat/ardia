@@ -18,6 +18,7 @@ import { summarizeVisits, SUMMARY_LIMIT, SUMMARY_SCAN, type HistoryRow } from ".
 
 export type HistoryLog = {
   revision(): number;
+  subscribe(onChange: () => void): () => void;
   record(url: string, title: string, transition: VisitTransition, profileSyncId: string | null, at: number): Visit | null;
   amend(visit: Visit, patch: { url?: string; title?: string }): Visit;
   summary(limit?: number, scan?: number): HistoryRow[];
@@ -32,11 +33,19 @@ export function createHistoryLog(db: SqlDatabase): HistoryLog {
   let nextId = maxVisitId(db);
   let revision = 0;
   let cached: { revision: number; limit: number; rows: HistoryRow[] } | null = null;
+  const listeners = new Set<() => void>();
   const bump = () => {
     revision += 1;
+    for (const listener of listeners) listener();
   };
   return {
     revision: () => revision,
+    subscribe(onChange) {
+      listeners.add(onChange);
+      return () => {
+        listeners.delete(onChange);
+      };
+    },
     record(url, title, transition, profileSyncId, at) {
       if (!isSyncableUrl(url)) return null;
       nextId += 1;

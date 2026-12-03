@@ -4,8 +4,8 @@ import { history } from "../history/store";
 import { currentPreferences } from "../settings/store";
 import { currentTabs, useTabs } from "../tabs/store";
 import { idleMacTabs, macTabIndex, mergeSyncedHistory, syncedBookmarks } from "../sync/spaces";
-import { selectedProfile, syncData } from "../sync/store";
-import { idleRows, remoteSuggestions, searchEngineRevision, setSearchEngine, setSources, setSyncedSearch, suggest, withCurrentEngine, type SuggestContext, type TrayRow } from "./omnibox";
+import { selectedProfile, syncData, useSync } from "../sync/store";
+import { idleRows, remoteSuggestions, searchEngineRevision, setSearchEngine, setSources, setSyncedSearch, suggest, whenSearchEngineChanges, withCurrentEngine, type SuggestContext, type TrayRow } from "./omnibox";
 import { withPasteRow, type PasteOffer } from "./pasteRow";
 import { carriedValues, createRemoteSuggester, type RemoteAnswer } from "./remoteSuggester";
 import { clipboardOffer } from "../../platform/system";
@@ -98,6 +98,13 @@ function idleRowsNow(): TrayRow[] {
 export const preparedIdleRows = (): TrayRow[] => withPasteRow(idleRowsNow(), "", paste);
 
 export const preparedIdleKey = () => `${idleScope()}|${idleRevision()}|${paste === null ? "" : "paste"}`;
+
+export function subscribeIdleRows(onChange: () => void): () => void {
+  const stops = [history().subscribe(onChange), useSync.subscribe(onChange), useTabs.subscribe(onChange), whenSearchEngineChanges(onChange)];
+  return () => {
+    for (const stop of stops) stop();
+  };
+}
 
 function rowsAtPress(text: string): TrayRow[] {
   if (text.trim()) return rowsFor(text, []);

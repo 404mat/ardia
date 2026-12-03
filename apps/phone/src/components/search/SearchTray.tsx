@@ -1,8 +1,8 @@
 import { launchArguments, probes } from "../../state/app/launchFlags";
 import { whenIdle } from "../../lib/whenIdle";
-import { createContext, memo, startTransition, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createContext, memo, startTransition, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { labLog, labTrace, markShownFrame, traceSlice } from "../../platform/lab";
-import { hardwareKeyboardShown, system, type KeyboardWarmUp } from "@ardia/phone-native";
+import { hardwareKeyboardShown, subscribeHardwareKeyboard, system, type KeyboardWarmUp } from "@ardia/phone-native";
 import { IncognitoEyes } from "../ui/IncognitoEyes";
 import { FabricCatchUp } from "../ui/FabricCatchUp";
 import { countRender } from "../../state/app/interactionPerf";
@@ -33,7 +33,7 @@ import { deckTurn, usePhoneTurn } from "../../state/browse/deckTurn";
 import { completingFieldIsNative } from "../../platform/completingField";
 import { UiFrameMark, uiFrameMarkStyle } from "../ui/UiFrameMark";
 import { FaviconLoading } from "../ui/Favicon";
-import { preparedIdleKey, preparedIdleRows, searchPresented, searchState, setSearchClearsPagePrefill, setSearchText, typeSearch, warmSearchWhenIdle, whenSearchPresents, type SearchOrigin, type SearchPresenting } from "../../state/search/store";
+import { preparedIdleKey, preparedIdleRows, searchPresented, subscribeIdleRows, searchState, setSearchClearsPagePrefill, setSearchText, typeSearch, warmSearchWhenIdle, whenSearchPresents, type SearchOrigin, type SearchPresenting } from "../../state/search/store";
 import { useBrowse } from "../../state/browse/store";
 import { pageUi } from "../../state/page/store";
 import { useGlassClarity } from "../../state/settings/appearance";
@@ -732,8 +732,9 @@ const STANDBY_FURNISH_IDLE_MS = 1000;
 
 export function useKeyboardRoom(target: number, closing: boolean, standby: boolean, width: number, height: number): number {
   const risen = useRef(false);
+  const hardwareKeyboard = useSyncExternalStore(subscribeHardwareKeyboard, hardwareKeyboardShown);
   if (!standby && target > TRAY_LIFT.keyboardThreshold) risen.current = true;
-  if (risen.current || closing || hardwareKeyboardShown()) return target;
+  if (risen.current || closing || hardwareKeyboard) return target;
   return Math.max(target, rememberedKeyboardHeight(width, height));
 }
 
@@ -1352,9 +1353,11 @@ function PanelIncognitoToggle() {
   );
 }
 
+const noIdleRows = () => () => undefined;
+const notStandby = () => null;
+
 function StandbyRowsKey() {
-  useIncognito();
-  const key = preparedIdleKey();
+  const key = useSyncExternalStore(subscribeIdleRows, preparedIdleKey);
   useLayoutEffect(() => {
     standbyRowsKey = key;
   });
@@ -1368,7 +1371,7 @@ const TrayRows = memo(function TrayRows({ dismissDrag }: { dismissDrag: GestureT
   const liveRows = useSearchRows();
   const liveTyped = useSearchText();
   const incognito = useIncognito();
-  const preparedKey = standby ? preparedIdleKey() : null;
+  const preparedKey = useSyncExternalStore(standby ? subscribeIdleRows : noIdleRows, standby ? preparedIdleKey : notStandby);
   const preparedRows = useMemo(() => (standby ? preparedIdleRows() : null), [standby, preparedKey]);
   useLayoutEffect(() => {
     if (standby) standbyRowsKey = preparedKey;
