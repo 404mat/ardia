@@ -31,22 +31,6 @@ pub const COPIED_SYMBOL: &str = "camera.viewfinder";
 pub const FAILED_SYMBOL: &str = "exclamationmark.triangle";
 const SETTLED_SCROLL: Duration = Duration::from_millis(150);
 
-fn fits(frame: &CaptureFrame, points: (f32, f32)) -> bool {
-    (frame.points_width as f32 - points.0).abs() < 1.0
-        && (frame.points_height as f32 - points.1).abs() < 1.0
-}
-
-fn keeps_the_block(
-    fresh: &CaptureFrame,
-    ended: &sessions::Ended,
-    block: &CaptureRect,
-    found_again: &[CaptureRect],
-) -> bool {
-    fits(fresh, ended.points)
-        && (fresh.width, fresh.height) == ended.pixels
-        && found_again.iter().any(|found| found.matches(block))
-}
-
 pub fn captures_page(url: &str) -> bool {
     cfg!(target_os = "macos") && !url.is_empty() && !ardia_ui::pages::is_internal(url)
 }
@@ -146,65 +130,28 @@ impl AppCoordinator {
         self.signal.emit(HostTopics::PAGE | HostTopics::PICTURES);
     }
 
-    pub(crate) fn capture_area_in(&self, window: &WindowId, shown: u64, rect: CaptureRect) -> bool {
+    pub(crate) fn copy_shown_capture_in(
+        &self,
+        window: &WindowId,
+        shown: u64,
+        rect: CaptureRect,
+        copied_field: &'static str,
+    ) -> bool {
         let Some(ended) = self.bridge.lock().capture.end_showing(window, shown) else {
             return false;
         };
         self.signal.emit(HostTopics::PAGE | HostTopics::PICTURES);
         let area = ended.area(rect);
         let source = self.capture_source(&ended.tab);
-        self.copy_capture_frame(window, source, ended.consent, ended.frame, area, OF_AREAS);
+        self.copy_capture_frame(
+            window,
+            source,
+            ended.consent,
+            ended.frame,
+            area,
+            copied_field,
+        );
         true
-    }
-
-    pub(crate) fn capture_block_in(&self, window: &WindowId, block: CaptureRect) {
-        let Some(ended) = self.bridge.lock().capture.end(window) else {
-            return;
-        };
-        self.signal.emit(HostTopics::PAGE | HostTopics::PICTURES);
-        let source = self.capture_source(&ended.tab);
-        let (Some(engine), Some(engine_tab)) = (self.engine(), self.engine_tab(&ended.tab)) else {
-            let area = ended.area(block);
-            self.copy_capture_frame(window, source, ended.consent, ended.frame, area, OF_BLOCKS);
-            return;
-        };
-        let fresh = engine.capture_frame(engine_tab);
-        let looked_at = ended.looked_at.unwrap_or_else(|| block.center());
-        let look_again = lookup::lookup_expression(looked_at, ended.backing());
-        let me = self.weak();
-        let window = window.clone();
-        self.spawn(async move {
-            let (fresh, looked) = futures::join!(
-                fresh,
-                lookup::look_up(engine.as_ref(), engine_tab, ended.world, &look_again)
-            );
-            let fresh = fresh.ok().flatten();
-            let found_again = match looked {
-                lookup::Looked::Answer(Some(reply), _) => lookup::parse_blocks(&reply)
-                    .map(|(blocks, _)| blocks)
-                    .unwrap_or_default(),
-                _ => Vec::new(),
-            };
-            let Some(me) = me.upgrade() else {
-                return;
-            };
-            let (frame, pixels) = match fresh {
-                Some(taken) if keeps_the_block(&taken, &ended, &block, &found_again) => {
-                    if let (Some(engine), Some(frozen)) = (me.engine(), ended.frame) {
-                        engine.release_capture(frozen);
-                    }
-                    (Some(taken.frame), (taken.width, taken.height))
-                }
-                other => {
-                    if let (Some(engine), Some(taken)) = (me.engine(), other) {
-                        engine.release_capture(taken.frame);
-                    }
-                    (ended.frame, ended.pixels)
-                }
-            };
-            let area = frame.and_then(|_| pixel_area(block, pixels, ended.points));
-            me.copy_capture_frame(&window, source, ended.consent, frame, area, OF_BLOCKS);
-        });
     }
 
     fn copy_capture_frame(
@@ -311,54 +258,9 @@ impl AppCoordinator {
 
 #[cfg(test)]
 mod tests {
-    use ardia_engine::CaptureFrame;
-    use ardia_state::{TabId, WindowId};
-    use ardia_ui::window::capture::CaptureRect;
+    use ardia_state::WindowId;
 
-    use super::keeps_the_block;
-    use super::sessions::Ended;
     use crate::tab_lifecycle::tests::World;
-
-    #[test]
-    fn a_fresh_frame_stands_in_for_the_shown_one_only_while_the_block_and_its_scale_hold() {
-        let ended = Ended {
-            tab: TabId::new("t1"),
-            consent: None,
-            frame: Some(1),
-            pixels: (2002, 720),
-            points: (1001.0, 360.0),
-            looked_at: Some((100.0, 100.0)),
-            world: None,
-        };
-        let block = CaptureRect {
-            x: 60.0,
-            y: 0.0,
-            w: 881.0,
-            h: 180.0,
-        };
-        let fresh = CaptureFrame {
-            frame: 2,
-            width: 2002,
-            height: 720,
-            points_width: 1001.0,
-            points_height: 360.0,
-            bgra: Vec::new(),
-        };
-        let reflowed = CaptureRect { w: 681.0, ..block };
-        assert!(keeps_the_block(&fresh, &ended, &block, &[reflowed, block]));
-        let rescaled = CaptureFrame {
-            width: 1602,
-            ..fresh.clone()
-        };
-        assert!(!keeps_the_block(&rescaled, &ended, &block, &[block]));
-        assert!(!keeps_the_block(&fresh, &ended, &block, &[reflowed]));
-        assert!(!keeps_the_block(&fresh, &ended, &block, &[]));
-        let resized = CaptureFrame {
-            points_width: 1000.0,
-            ..fresh
-        };
-        assert!(!keeps_the_block(&resized, &ended, &block, &[block]));
-    }
 
     #[test]
     fn a_closed_window_or_an_unbound_tab_ends_its_capture() {

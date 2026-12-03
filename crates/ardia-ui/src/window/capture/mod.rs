@@ -137,7 +137,6 @@ impl BrowserWindowView {
             return None;
         }
         let picture = shown.picture.clone()?;
-        self.paint(shown.frame, &picture, shown.picture_points, window);
         let pane = self.capture_viewport(page, &shown.tab);
         let size = pane_points(pane);
         let fits = model::frame_fits(size, shown.picture_points);
@@ -162,6 +161,7 @@ impl BrowserWindowView {
             self.give_back_capture_focus(window, cx);
             return None;
         }
+        self.paint(shown.frame, &picture, shown.picture_points, window);
         let lens = self.place_lens(&picture, shown.picture_points, window, cx);
         Some(CaptureScene {
             pane,

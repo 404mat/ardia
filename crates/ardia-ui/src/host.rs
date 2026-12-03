@@ -794,7 +794,14 @@ pub trait UiHost: Send + Sync + 'static {
 
     fn capture_lookup(&self, _window_id: &WindowId, _ask: u64, _point: (f32, f32)) {}
 
-    fn capture_block(&self, _window_id: &WindowId, _block: crate::window::capture::CaptureRect) {}
+    fn capture_block(
+        &self,
+        _window_id: &WindowId,
+        _frame: u64,
+        _block: crate::window::capture::CaptureRect,
+    ) -> bool {
+        false
+    }
 
     fn switcher_keys_held(&self, _binding: ardia_state::shortcuts::Modifiers) -> bool {
         true

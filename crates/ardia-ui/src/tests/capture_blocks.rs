@@ -1,6 +1,8 @@
 use gpui::{Bounds, Modifiers, MouseButton, Pixels, Point, ScrollDelta, TestAppContext, point, px};
 
-use super::capture::{capture_calls, capture_up, drag, offer_as, overlay, show, visual};
+use super::capture::{
+    capture_calls, capture_up, drag, offer_as, overlay, show, shown_frame, visual,
+};
 use super::support::Browser;
 use crate::mock::HostCall;
 use crate::window::capture::{CaptureLookup, CaptureRect};
@@ -61,9 +63,10 @@ fn lookup(browser: &Browser, ask: u64, spot: (f32, f32)) -> HostCall {
     }
 }
 
-fn copied(browser: &Browser, block: CaptureRect) -> HostCall {
+fn copied(browser: &Browser, frame: u64, block: CaptureRect) -> HostCall {
     HostCall::CaptureBlock {
         window: browser.window.clone(),
+        frame,
         block,
     }
 }
@@ -198,33 +201,67 @@ fn hovering_asks_for_the_block_under_the_pointer_one_lookup_at_a_time(cx: &mut T
 fn an_answer_outlines_the_best_block_and_a_click_inside_copies_it(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let pane = still(&browser, cx);
+    let frame = shown_frame(&browser);
     hover(&browser, cx, pane, (120.0, 90.0));
     answer(&browser, cx, 1, (120.0, 90.0), &[INNER, MIDDLE], Some(1));
     assert_eq!(lens(&browser, cx), Some(outline_of(pane, MIDDLE)));
     assert!(browser.bounds(cx, "capture-size").is_some());
     capture_calls(&browser);
     click(&browser, cx, pane, (120.0, 90.0));
-    assert_eq!(capture_calls(&browser), vec![copied(&browser, MIDDLE)]);
+    assert_eq!(
+        capture_calls(&browser),
+        vec![copied(&browser, frame, MIDDLE)]
+    );
     assert_eq!(overlay(&browser, cx), None);
+}
+
+#[gpui::test]
+fn a_waiting_click_copies_the_frame_on_screen_not_one_that_comes_with_its_answer(
+    cx: &mut TestAppContext,
+) {
+    let browser = Browser::open(cx);
+    let pane = still(&browser, cx);
+    let painted = shown_frame(&browser);
+    click(&browser, cx, pane, (150.0, 100.0));
+    assert_eq!(
+        capture_calls(&browser),
+        vec![lookup(&browser, 1, (150.0, 100.0))]
+    );
+    offer_as(
+        &browser,
+        (f32::from(pane.size.width), f32::from(pane.size.height)),
+        true,
+    );
+    assert_ne!(shown_frame(&browser), painted);
+    answer(&browser, cx, 1, (150.0, 100.0), &[INNER, MIDDLE], Some(0));
+    assert_eq!(
+        capture_calls(&browser),
+        vec![copied(&browser, painted, INNER)]
+    );
 }
 
 #[gpui::test]
 fn a_click_without_a_hover_waits_for_the_lookup_at_its_spot(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let pane = still(&browser, cx);
+    let frame = shown_frame(&browser);
     click(&browser, cx, pane, (150.0, 100.0));
     assert_eq!(
         capture_calls(&browser),
         vec![lookup(&browser, 1, (150.0, 100.0))]
     );
     answer(&browser, cx, 1, (150.0, 100.0), &[INNER, MIDDLE], Some(0));
-    assert_eq!(capture_calls(&browser), vec![copied(&browser, INNER)]);
+    assert_eq!(
+        capture_calls(&browser),
+        vec![copied(&browser, frame, INNER)]
+    );
 }
 
 #[gpui::test]
 fn a_quick_click_elsewhere_copies_the_block_at_the_click(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let pane = still(&browser, cx);
+    let frame = shown_frame(&browser);
     hover(&browser, cx, pane, (120.0, 90.0));
     click(&browser, cx, pane, (400.0, 300.0));
     assert_eq!(
@@ -237,13 +274,17 @@ fn a_quick_click_elsewhere_copies_the_block_at_the_click(cx: &mut TestAppContext
         vec![lookup(&browser, 2, (400.0, 300.0))]
     );
     answer(&browser, cx, 2, (400.0, 300.0), &[OUTER], Some(0));
-    assert_eq!(capture_calls(&browser), vec![copied(&browser, OUTER)]);
+    assert_eq!(
+        capture_calls(&browser),
+        vec![copied(&browser, frame, OUTER)]
+    );
 }
 
 #[gpui::test]
 fn up_then_return_copies_the_block_around_the_outlined_one(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let pane = still(&browser, cx);
+    let frame = shown_frame(&browser);
     hover(&browser, cx, pane, (120.0, 90.0));
     answer(
         &browser,
@@ -257,13 +298,17 @@ fn up_then_return_copies_the_block_around_the_outlined_one(cx: &mut TestAppConte
     browser.keys(cx, "up");
     assert_eq!(lens(&browser, cx), Some(outline_of(pane, MIDDLE)));
     browser.keys(cx, "enter");
-    assert_eq!(capture_calls(&browser), vec![copied(&browser, MIDDLE)]);
+    assert_eq!(
+        capture_calls(&browser),
+        vec![copied(&browser, frame, MIDDLE)]
+    );
 }
 
 #[gpui::test]
 fn a_short_command_swipe_keeps_the_depth_and_a_fuller_one_steps_out(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let pane = still(&browser, cx);
+    let frame = shown_frame(&browser);
     hover(&browser, cx, pane, (120.0, 90.0));
     answer(
         &browser,
@@ -280,7 +325,10 @@ fn a_short_command_swipe_keeps_the_depth_and_a_fuller_one_steps_out(cx: &mut Tes
     assert_eq!(lens(&browser, cx), Some(outline_of(pane, MIDDLE)));
     assert_eq!(capture_calls(&browser), Vec::<HostCall>::new());
     browser.keys(cx, "enter");
-    assert_eq!(capture_calls(&browser), vec![copied(&browser, MIDDLE)]);
+    assert_eq!(
+        capture_calls(&browser),
+        vec![copied(&browser, frame, MIDDLE)]
+    );
 }
 
 #[gpui::test]
@@ -330,13 +378,17 @@ fn a_plain_scroll_drops_the_blocks_until_the_new_frame_is_in(cx: &mut TestAppCon
         cx,
         (f32::from(pane.size.width), f32::from(pane.size.height)),
     );
+    let frame = shown_frame(&browser);
     assert_eq!(
         capture_calls(&browser),
         vec![lookup(&browser, 2, (120.0, 90.0))]
     );
     let moved = CaptureRect { y: 20.0, ..INNER };
     answer(&browser, cx, 2, (120.0, 90.0), &[moved, MIDDLE], Some(0));
-    assert_eq!(capture_calls(&browser), vec![copied(&browser, moved)]);
+    assert_eq!(
+        capture_calls(&browser),
+        vec![copied(&browser, frame, moved)]
+    );
 }
 
 #[gpui::test]
@@ -393,6 +445,7 @@ fn a_frame_taken_before_the_scroll_keeps_the_blocks_closed(cx: &mut TestAppConte
 fn a_waiting_click_takes_the_outlined_block_when_the_lookup_times_out(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let pane = still(&browser, cx);
+    let frame = shown_frame(&browser);
     hover(&browser, cx, pane, (120.0, 90.0));
     answer(&browser, cx, 1, (120.0, 90.0), &[INNER, MIDDLE], Some(1));
     capture_calls(&browser);
@@ -409,13 +462,17 @@ fn a_waiting_click_takes_the_outlined_block_when_the_lookup_times_out(cx: &mut T
         ..CaptureLookup::default()
     });
     browser.redraw(cx);
-    assert_eq!(capture_calls(&browser), vec![copied(&browser, MIDDLE)]);
+    assert_eq!(
+        capture_calls(&browser),
+        vec![copied(&browser, frame, MIDDLE)]
+    );
 }
 
 #[gpui::test]
 fn a_waiting_click_gives_up_after_a_second(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let pane = still(&browser, cx);
+    let frame = shown_frame(&browser);
     hover(&browser, cx, pane, (120.0, 90.0));
     answer(&browser, cx, 1, (120.0, 90.0), &[INNER, MIDDLE], Some(1));
     capture_calls(&browser);
@@ -431,13 +488,17 @@ fn a_waiting_click_gives_up_after_a_second(cx: &mut TestAppContext) {
     cx.executor()
         .advance_clock(std::time::Duration::from_millis(200));
     browser.redraw(cx);
-    assert_eq!(capture_calls(&browser), vec![copied(&browser, MIDDLE)]);
+    assert_eq!(
+        capture_calls(&browser),
+        vec![copied(&browser, frame, MIDDLE)]
+    );
 }
 
 #[gpui::test]
 fn a_drag_of_thirty_points_or_less_counts_as_a_click(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let pane = still(&browser, cx);
+    let frame = shown_frame(&browser);
     hover(&browser, cx, pane, (110.0, 90.0));
     answer(&browser, cx, 1, (110.0, 90.0), &[INNER, MIDDLE], Some(0));
     capture_calls(&browser);
@@ -452,7 +513,10 @@ fn a_drag_of_thirty_points_or_less_counts_as_a_click(cx: &mut TestAppContext) {
         vec![lookup(&browser, 2, (140.0, 110.0))]
     );
     answer(&browser, cx, 2, (140.0, 110.0), &[INNER, MIDDLE], Some(0));
-    assert_eq!(capture_calls(&browser), vec![copied(&browser, INNER)]);
+    assert_eq!(
+        capture_calls(&browser),
+        vec![copied(&browser, frame, INNER)]
+    );
 }
 
 #[gpui::test]

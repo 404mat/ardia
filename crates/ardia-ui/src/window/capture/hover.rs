@@ -18,9 +18,13 @@ impl BrowserWindowView {
     pub(super) fn apply_blocks(&mut self, outcome: Outcome, cx: &mut Context<Self>) {
         if let Some(block) = outcome.copy {
             self.capture.press = None;
-            self.capture.ending = true;
-            self.capture.lookup_timer = None;
-            self.host.capture_block(&self.window_id, block);
+            let painted = self.capture.painted.as_ref().map(|painted| painted.frame);
+            if let Some(frame) = painted
+                && self.host.capture_block(&self.window_id, frame, block)
+            {
+                self.capture.ending = true;
+                self.capture.lookup_timer = None;
+            }
             cx.notify();
             return;
         }

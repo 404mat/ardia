@@ -45,26 +45,12 @@ pub struct Ended {
     pub frame: Option<u64>,
     pub pixels: (u32, u32),
     pub points: (f32, f32),
-    pub looked_at: Option<(f32, f32)>,
-    pub world: Option<i64>,
 }
 
 impl Ended {
     pub fn area(&self, rect: CaptureRect) -> Option<CaptureArea> {
         self.frame?;
         pixel_area(rect, self.pixels, self.points)
-    }
-
-    pub fn backing(&self) -> f32 {
-        backing(self.pixels, self.points)
-    }
-}
-
-fn backing(pixels: (u32, u32), points: (f32, f32)) -> f32 {
-    if points.0 > 0.0 {
-        pixels.0 as f32 / points.0
-    } else {
-        2.0
     }
 }
 
@@ -142,11 +128,12 @@ impl Captures {
     pub fn lookup_target(&self, window: &WindowId) -> Option<(TabId, Option<i64>, f32)> {
         let session = self.sessions.get(window)?;
         let shown = session.shown.as_ref()?;
-        Some((
-            session.tab.clone(),
-            session.world,
-            backing(shown.pixels, shown.points),
-        ))
+        let backing = if shown.points.0 > 0.0 {
+            shown.pixels.0 as f32 / shown.points.0
+        } else {
+            2.0
+        };
+        Some((session.tab.clone(), session.world, backing))
     }
 
     pub fn answered(
@@ -275,8 +262,6 @@ impl Captures {
             frame,
             pixels,
             points,
-            looked_at: session.lookup.as_ref().map(|lookup| lookup.point),
-            world: session.world,
         })
     }
 }
@@ -439,7 +424,7 @@ mod tests {
     }
 
     #[test]
-    fn an_area_copies_only_from_the_frame_it_was_drawn_on() {
+    fn a_copy_comes_only_from_the_frame_it_was_drawn_on() {
         let mut captures = Captures::default();
         captures.begin(&window(), &tab(), None);
         let (_, first) = captures.ask_frame(&window()).unwrap();
