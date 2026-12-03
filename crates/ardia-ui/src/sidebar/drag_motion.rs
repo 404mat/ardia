@@ -492,8 +492,6 @@ impl Landing {
         }) else {
             return;
         };
-        let lift = crate::sidebar::list_motion::spacers_above(window, placed);
-        let placed = point(placed.x, placed.y - lift);
         self.guessed = false;
         let p = landing_progress(self, now);
         let off = (placed.x - self.to.x)
@@ -725,6 +723,7 @@ pub fn row_room(window: &str, tab: &TabId) -> Option<RowRoom> {
             return RowRoom {
                 hidden,
                 moving: landing.is_some(),
+                collapse: hidden.then(|| Metrics::now().pitch),
                 ..RowRoom::default()
             };
         }

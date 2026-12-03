@@ -57,8 +57,6 @@ struct RowPlace {
     pass: u64,
 }
 
-type LaidSpacers = (u64, Vec<Bounds<Pixels>>);
-
 thread_local! {
     static SNAPS: RefCell<HashMap<(String, TabId), RowSnap>> = RefCell::new(HashMap::new());
     static GHOSTS: RefCell<HashMap<String, Vec<Ghost>>> = RefCell::new(HashMap::new());
@@ -70,7 +68,6 @@ thread_local! {
     static LIST_CHANGES: RefCell<HashMap<String, ListChange>> = RefCell::new(HashMap::new());
     static EMERGING: RefCell<HashMap<(String, TabId), Instant>> = RefCell::new(HashMap::new());
     static JUMPS: RefCell<HashMap<(String, TabId), Instant>> = RefCell::new(HashMap::new());
-    static SPACERS: RefCell<HashMap<String, LaidSpacers>> = RefCell::new(HashMap::new());
 }
 
 pub(crate) fn forget_window(window: &str) {
@@ -83,7 +80,6 @@ pub(crate) fn forget_window(window: &str) {
     GHOSTS.with(|m| crate::window::forget::drop_window_keys(&mut m.borrow_mut(), window));
     PASSES.with(|m| crate::window::forget::drop_window_keys(&mut m.borrow_mut(), window));
     LIST_CHANGES.with(|m| crate::window::forget::drop_window_keys(&mut m.borrow_mut(), window));
-    SPACERS.with(|m| crate::window::forget::drop_window_keys(&mut m.borrow_mut(), window));
     SECTION_EDGES.with(|m| m.borrow_mut().retain(|(owner, _, _), _| owner != window));
 }
 
@@ -125,10 +121,6 @@ pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
         (
             "list_motion::LIST_CHANGES",
             LIST_CHANGES.with(|m| crate::window::forget::count_window_keys(&m.borrow(), window)),
-        ),
-        (
-            "list_motion::SPACERS",
-            SPACERS.with(|m| crate::window::forget::count_window_keys(&m.borrow(), window)),
         ),
         (
             "list_motion::SECTION_EDGES",
@@ -525,50 +517,6 @@ pub fn row_origin_since(window: &str, tab: &TabId, pass: u64) -> Option<Point<f3
         let places = places.borrow();
         let place = places.get(&(window.to_owned(), tab.clone()))?;
         (fresh(window, place) && place.pass > pass).then(|| point(place.left, place.top))
-    })
-}
-
-pub fn spacer_probe(window: &str) -> AnyElement {
-    let window = window.to_owned();
-    canvas(
-        move |bounds, _, _| {
-            let now = pass(&window);
-            SPACERS.with(|spacers| {
-                let mut spacers = spacers.borrow_mut();
-                let (at, list) = spacers.entry(window.clone()).or_default();
-                if *at != now {
-                    *at = now;
-                    list.clear();
-                }
-                list.push(bounds);
-            });
-        },
-        |_, _, _, _| {},
-    )
-    .absolute()
-    .top_0()
-    .left_0()
-    .size_full()
-    .into_any_element()
-}
-
-pub fn spacers_above(window: &str, at: Point<f32>) -> f32 {
-    SPACERS.with(|spacers| {
-        let spacers = spacers.borrow();
-        let Some((laid, list)) = spacers.get(window) else {
-            return 0.0;
-        };
-        if *laid != pass(window) {
-            return 0.0;
-        }
-        list.iter()
-            .filter(|b| {
-                f32::from(b.bottom()) <= at.y + 0.5
-                    && at.x >= f32::from(b.left()) - 0.5
-                    && at.x < f32::from(b.right())
-            })
-            .map(|b| f32::from(b.size.height))
-            .sum()
     })
 }
 

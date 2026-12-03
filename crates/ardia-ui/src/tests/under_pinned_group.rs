@@ -444,9 +444,15 @@ fn lands_where_it_settles(
     browser.redraw(cx);
     browser.redraw(cx);
     let target = crate::sidebar::drag_motion::landing_target(browser.window.as_str());
+    let end_while_landing = browser.bounds(cx, "new-tab-row");
     crate::sidebar::motion_clock::run_freely();
     let target = target.expect("the ghost is still landing");
     browser.settle_rows(cx);
+    assert_eq!(
+        browser.bounds(cx, "new-tab-row"),
+        end_while_landing,
+        "the rows below hold still while the ghost lands"
+    );
     let settled = crate::sidebar::list_motion::row_frames(browser.window.as_str())
         .into_iter()
         .find(|(id, ..)| id.as_str() == key)
