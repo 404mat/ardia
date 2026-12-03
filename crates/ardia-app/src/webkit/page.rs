@@ -2945,7 +2945,7 @@ mod mac {
         }));
         let since_ms = since_ms.filter(|ms| ms.is_finite() && *ms > 0.0);
         if history && !profile.contains('@') {
-            clear_history(profile, since_ms);
+            clear_history(profile, since_ms, clear_part(&join));
         }
         if site_data && !profile.contains('@') {
             crate::webkit::certs::forget_transport(
