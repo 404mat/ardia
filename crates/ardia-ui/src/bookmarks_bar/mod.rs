@@ -1695,11 +1695,19 @@ pub fn end_drag(ctx: &BarCtx, cx: &mut App) -> Option<Spot> {
 
 pub fn drop_on_floating_sidebar(c: &Chrome) -> impl Fn(&BarDrag, &mut Window, &mut App) + 'static {
     let host = Arc::clone(c.host);
-    let window = c.window.id.clone();
+    let window_id = c.window.id.clone();
     let profile = bookmark_profile(&c.window.profile_id);
-    move |drag, _, cx| {
+    let shown = c.layout.peek;
+    move |drag, window, cx| {
         drag.ui.update(cx, BarUi::end_drag);
-        if drag.folder && place_folder_in_sidebar(&host, &drag.id, &window, &profile) {
+        let at = window.mouse_position();
+        let on_sidebar = shown.is_some_and(|rect| {
+            rect.contains(crate::scale::points(at.x), crate::scale::points(at.y))
+        });
+        if drag.folder
+            && on_sidebar
+            && place_folder_in_sidebar(&host, &drag.id, &window_id, &profile)
+        {
             ardia_telemetry::counts::count("bookmarks_bar_folders_to_floating_sidebar");
         }
     }
