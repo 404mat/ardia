@@ -3810,16 +3810,18 @@ impl BrowserWindowView {
                 })
                 .flatten();
         let full_toolbar_row = layout.toolbar;
-        let collapsed_toolbar = (!page_full && !developer_bar && plugin_page_bar.is_none())
-            .then(|| {
+        let toolbar_height =
+            (!page_full && !developer_bar && plugin_page_bar.is_none()).then(|| {
                 crate::content::auto_hide::toolbar_height(
                     &state,
                     &self.host,
                     &self.window_id,
                     &layout,
+                    now,
                 )
-            })
-            .flatten();
+            });
+        let toolbar_moving = toolbar_height.as_ref().is_some_and(|height| height.moving);
+        let collapsed_toolbar = toolbar_height.and_then(|height| height.collapsed);
         if developer_bar || plugin_page_bar.is_some() {
             layout.toolbar = crate::content::developer_bar::HEIGHT;
             self.layout = Some(layout);
@@ -3941,6 +3943,7 @@ impl BrowserWindowView {
             || swipe_motion
             || panel_motion.moving
             || share_moving
+            || toolbar_moving
             || self.dock.running(now)
             || self.peek.running(now)
         {
