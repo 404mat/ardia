@@ -831,6 +831,7 @@ test("stopping removes the iPhone's device and tabs from the Mac's view", async 
   await mac.sync();
   assert.ok(mac.store.app!.has(`dev:${PHONE}`));
   folder.now += 1000;
+  companionChangeFolder({ folder: "same-folder-resolved-again" });
   await phone.cycle({ retiring: true });
   await mac.sync();
   assert.equal(mac.store.app!.has(`dev:${PHONE}`), false);
