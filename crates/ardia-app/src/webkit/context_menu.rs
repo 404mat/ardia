@@ -112,6 +112,7 @@ pub enum PageAction {
     ToggleLoop,
     ToggleControls,
     CopyVideoFrame,
+    SaveVideoFrame,
     Print,
 }
 
@@ -444,6 +445,12 @@ impl Builder<'_> {
             LinkPlace::Background,
             page,
         ));
+        if video {
+            self.push(item(
+                "Save Video Frame As…",
+                Act::Page(PageAction::SaveVideoFrame),
+            ));
+        }
         let save = self.take(
             "DownloadMedia",
             Some(if video {
@@ -661,6 +668,12 @@ pub fn media_script(point: (f64, f64), src: &str, body: &str) -> String {
     )
 }
 
+pub fn frame_file_name(media: &str) -> String {
+    let stem = crate::context_menu_share::file_stem(Some(media))
+        .unwrap_or_else(|| "Video Frame".to_owned());
+    format!("{stem}.png")
+}
+
 pub fn png_of_data_url(url: &str) -> Option<Vec<u8>> {
     use base64::Engine;
     let data = url.strip_prefix("data:image/png;base64,")?;
@@ -789,8 +802,9 @@ pub(crate) mod mac {
     use serde_json::{Value, json};
 
     use super::{
-        Act, Entry, MediaKind, MenuCommand, PageAction, Target, build, media_script,
-        opens_from_page, pick_label, png_of_data_url, search_engine, test_file, titles,
+        Act, Entry, MediaKind, MenuCommand, PageAction, Target, build, frame_file_name,
+        media_script, opens_from_page, pick_label, png_of_data_url, search_engine, test_file,
+        titles,
     };
     use crate::webkit::answer::Answer;
 
@@ -1011,6 +1025,68 @@ pub(crate) mod mac {
         }
     }
 
+    fn save_frame(web: Option<Retained<WKWebView>>, name: &str, bytes: &[u8], page: Option<&str>) {
+        if background() {
+            log::info!(
+                "[webkit] save panel (background mode, not shown): {name}, {} bytes",
+                bytes.len()
+            );
+            return;
+        }
+        let Some(web) = web else {
+            return;
+        };
+        let window: Option<Retained<AnyObject>> = unsafe { msg_send![&*web, window] };
+        let Some(window) = window else {
+            return;
+        };
+        let private = unsafe {
+            let configuration: Retained<AnyObject> = msg_send![&*web, configuration];
+            let store: Retained<AnyObject> = msg_send![&*configuration, websiteDataStore];
+            let persistent: bool = msg_send![&*store, isPersistent];
+            !persistent
+        };
+        let source = page.unwrap_or_default().to_owned();
+        let data = NSData::with_bytes(bytes);
+        unsafe {
+            let panel: Retained<AnyObject> = msg_send![class!(NSSavePanel), savePanel];
+            let _: () = msg_send![&*panel, setNameFieldStringValue: &*NSString::from_str(name)];
+            let png = NSString::from_str("png");
+            let types = objc2_foundation::NSArray::from_slice(&[&*png]);
+            let _: () = msg_send![&*panel, setAllowedFileTypes: &*types];
+            let keep = panel.clone();
+            let carried = crate::counted::carried();
+            let block = RcBlock::new(move |response: isize| {
+                let _counting = carried.enter();
+                if response != 1 {
+                    return;
+                }
+                let url: Option<Retained<objc2_foundation::NSURL>> = msg_send![&*keep, URL];
+                let Some(url) = url else {
+                    return;
+                };
+                let written: bool = msg_send![&*data, writeToURL: &*url, atomically: true];
+                if !written {
+                    log::info!("[webkit] video frame not saved");
+                    return;
+                }
+                if let Some(path) = url.path() {
+                    crate::webkit::downloads::mark_downloaded(
+                        std::path::Path::new(&path.to_string()),
+                        &source,
+                        None,
+                        private,
+                    );
+                }
+            });
+            let _: () = msg_send![
+                &*panel,
+                beginSheetModalForWindow: &*window,
+                completionHandler: &*block
+            ];
+        }
+    }
+
     fn page_action(ctx: &Ctx, action: PageAction) {
         match action {
             PageAction::ToggleLoop => run_media(ctx, super::TOGGLE_LOOP, |_| {}),
@@ -1023,6 +1099,19 @@ pub(crate) mod mac {
                     write_png(&bytes);
                 }
             }),
+            PageAction::SaveVideoFrame => {
+                let web = ctx.web.clone();
+                let page = ctx.page.clone();
+                let name = frame_file_name(&ctx.media);
+                run_media(ctx, super::FRAME_CAPTURE, move |value| {
+                    let url = value
+                        .and_then(|v| v.downcast::<NSString>().ok())
+                        .map(|v| v.to_string());
+                    if let Some(bytes) = url.as_deref().and_then(png_of_data_url) {
+                        save_frame(web.load(), &name, &bytes, page.as_deref());
+                    }
+                })
+            }
             PageAction::Print => print(ctx),
         }
     }
@@ -1508,7 +1597,7 @@ mod tests {
         let menu = build(&target);
         assert_eq!(
             titles(&menu),
-            "Loop | Show All Controls | Open Video in New Tab | Save Video As… | Copy Video Frame | Copy Video Address | Picture in Picture | Share… | Inspect"
+            "Loop | Show All Controls | Open Video in New Tab | Save Video Frame As… | Save Video As… | Copy Video Frame | Copy Video Address | Picture in Picture | Share… | Inspect"
         );
         assert!(matches!(
             menu[0],

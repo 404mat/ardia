@@ -135,7 +135,12 @@ fn extension(mime: &str) -> &'static str {
 }
 
 pub fn image_name(source: Option<&str>, mime: &str) -> String {
-    let stem = source
+    let stem = file_stem(source).unwrap_or_else(|| "Image".to_owned());
+    format!("{stem}.{}", extension(mime))
+}
+
+pub fn file_stem(source: Option<&str>) -> Option<String> {
+    source
         .and_then(|source| url::Url::parse(source).ok())
         .and_then(|url| {
             url.path_segments()
@@ -163,8 +168,6 @@ pub fn image_name(source: Option<&str>, mime: &str) -> String {
                 .collect::<String>()
         })
         .filter(|stem| !stem.is_empty())
-        .unwrap_or_else(|| "Image".to_owned());
-    format!("{stem}.{}", extension(mime))
 }
 
 fn percent_decoded(text: &str) -> String {
