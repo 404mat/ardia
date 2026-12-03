@@ -8,11 +8,26 @@ public struct LoginFiles: Sendable {
   }
 
   public static var shared: LoginFiles? {
-    FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: AutoFillCounts.appGroup).map { LoginFiles(directory: $0.appending(path: "Logins", directoryHint: .isDirectory)) }
+    FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first.map {
+      LoginFiles(directory: $0.appending(path: "Ardia/InAppLogins", directoryHint: .isDirectory))
+    }
   }
 
   var indexURL: URL { directory.appending(path: "index") }
   var offURL: URL { directory.appending(path: "off") }
+  var enabledURL: URL { directory.appending(path: "enabled") }
+
+  public var isEnabled: Bool { RegularFile.read(enabledURL, limit: 1) == Data([1]) }
+
+  public func setEnabled(_ on: Bool) throws {
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    var folder = directory
+    var values = URLResourceValues()
+    values.isExcludedFromBackup = true
+    try folder.setResourceValues(values)
+    try Data([on ? 1 : 0]).write(to: enabledURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    guard isEnabled == on else { throw StoreFailure(-5) }
+  }
 
   public func writeIndex(_ data: Data) throws {
     let manager = FileManager.default

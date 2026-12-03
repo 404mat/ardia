@@ -127,7 +127,7 @@ final class PhonePages {
     guard let base = URL(string: baseURL), ["http", "https"].contains(base.scheme?.lowercased() ?? "") else {
       throw PagePayloads.badArgs("baseUrl must be an http or https address")
     }
-    guard let page = activate(pageID), page.navigate({ $0.loadHTMLString(html, baseURL: base) }) else { throw PagePayloads.error("ERR_NO_PAGE", "No page is open with id \(pageID)") }
+    guard let page = activate(pageID), page.loadHTML(html, baseURL: base) else { throw PagePayloads.error("ERR_NO_PAGE", "No page is open with id \(pageID)") }
   }
 
   func evaluate(_ pageID: String, script: String) async throws -> String? {
@@ -258,7 +258,7 @@ final class PhonePages {
   }
 
   func saveState(_ pageID: String) -> String? {
-    guard let tabID = tabIDs[pageID] else { return nil }
+    guard let tabID = tabIDs[pageID], engine.existingWebTab(tabID)?.hasSyntheticHistory != true else { return nil }
     return PageSession.toSave(from: engine.existingWebTab(tabID)?.webView, stored: engine.tabs.tab(tabID)?.interactionState)?.base64EncodedString()
   }
 

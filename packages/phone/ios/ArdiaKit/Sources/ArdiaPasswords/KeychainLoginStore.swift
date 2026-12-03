@@ -2,29 +2,29 @@ import Foundation
 import Security
 
 public struct KeychainLoginStore: LoginStore {
-  public static let groupInfoKey = "ArdiaLoginsAccessGroup"
-  static let service = "com.ardia.browser.ios.logins"
+  static let service = "com.ardia.browser.ios.in-app-logins"
   static let stateAccount = "state"
   static let keyAccount = "key"
 
-  public let accessGroup: String
+  public let accessGroup: String?
 
-  public init(accessGroup: String) {
+  public init(accessGroup: String? = nil) {
     self.accessGroup = accessGroup
   }
 
-  public static func fromBundle(_ bundle: Bundle = .main) -> KeychainLoginStore? {
-    guard let group = bundle.object(forInfoDictionaryKey: groupInfoKey) as? String, group.hasSuffix(".com.ardia.browser.ios.logins") || group == "com.ardia.browser.ios.logins" else { return nil }
-    return KeychainLoginStore(accessGroup: group)
+  public static func fromBundle() -> KeychainLoginStore? {
+    KeychainLoginStore()
   }
 
   private var group: [String: Any] {
-    [
+    var query: [String: Any] = [
       kSecClass as String: kSecClassGenericPassword,
-      kSecAttrAccessGroup as String: accessGroup,
+      kSecAttrService as String: Self.service,
       kSecAttrSynchronizable as String: false,
       kSecUseDataProtectionKeychain as String: true,
     ]
+    if let accessGroup { query[kSecAttrAccessGroup as String] = accessGroup }
+    return query
   }
 
   private func item(_ account: String) -> [String: Any] {
@@ -112,7 +112,7 @@ public struct KeychainLoginStore: LoginStore {
   }
 
   public func deleteAll() throws {
-    let status = SecItemDelete(group as CFDictionary)
-    guard status == errSecSuccess || status == errSecItemNotFound else { throw StoreFailure(status) }
+    let statuses = [Self.stateAccount, Self.keyAccount].map { SecItemDelete(item($0) as CFDictionary) }
+    if let failure = statuses.first(where: { $0 != errSecSuccess && $0 != errSecItemNotFound }) { throw StoreFailure(failure) }
   }
 }

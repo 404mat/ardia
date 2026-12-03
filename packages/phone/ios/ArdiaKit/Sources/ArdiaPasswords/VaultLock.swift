@@ -9,10 +9,11 @@ public struct VaultLock: Sendable {
   }
 
   public static var shared: VaultLock? {
-    FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: AutoFillCounts.appGroup).map { VaultLock(url: $0.appending(path: "logins.lock")) }
+    LoginFiles.shared.map { VaultLock(url: $0.directory.appending(path: "vault.lock")) }
   }
 
   public func held<Value>(within seconds: Double, _ body: () throws -> Value) rethrows -> Value? {
+    guard (try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)) != nil else { return nil }
     let descriptor = open(url.path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
     guard descriptor >= 0 else { return nil }
     defer { close(descriptor) }

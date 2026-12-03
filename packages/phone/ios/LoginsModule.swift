@@ -1,6 +1,5 @@
 import ArdiaPasswords
 import ArdiaSync
-import AuthenticationServices
 import ExpoModulesCore
 import Foundation
 import UIKit
@@ -28,11 +27,12 @@ public final class LoginsModule: Module {
       PageViewModule.main(promise) { await PhoneLogins.shared.removeFromPhone().payload }
     }
 
-    AsyncFunction("openProviderSettings") { (promise: Promise) in
-      PageViewModule.main(promise) { () -> Bool in
-        await PhoneLogins.shared.openProviderSettings()
-        return true
-      }
+    AsyncFunction("setEnabled") { (enabled: Bool, promise: Promise) in
+      PageViewModule.main(promise) { await PhoneLogins.shared.setEnabled(enabled).payload }
+    }
+
+    AsyncFunction("fill") { (pageID: String, promise: Promise) in
+      PageViewModule.main(promise) { await PageView.host(of: pageID)?.fillPassword() ?? false }
     }
   }
 }

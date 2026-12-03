@@ -7,6 +7,19 @@ import Testing
   static let shop = ("https://shop.example", "ada", "shop-pw")
   static let news = ("https://news.example", "bo", "news-pw")
 
+  @Test func inAppOptInIsExplicitAndSurvivesVaultCleanup() async throws {
+    let kit = Kit()
+    #expect(!kit.files.isEnabled)
+    try kit.files.setEnabled(true)
+    await kit.pass(Kit.view([Self.shop]))
+    _ = await kit.publisher.revoke()
+    #expect(kit.files.isEnabled)
+    try kit.files.setEnabled(false)
+    #expect(!kit.files.isEnabled)
+    try Data([1, 0]).write(to: kit.files.enabledURL)
+    #expect(!kit.files.isEnabled)
+  }
+
   @Test func activationAddsTheKeyThenTheIndexThenTheStateLast() async throws {
     let kit = Kit()
     let report = await kit.pass(Kit.view([Self.shop, Self.news]))

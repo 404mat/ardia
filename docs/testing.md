@@ -88,6 +88,33 @@ holds the rest.
   would fill a limit are saved on pushes to `main` only, and `caches.yml`'s sweep covers Gradle (`gradle-phone-`,
   which `--main-only` also deletes from every other branch), Xcode compilation caches (`xcode-cas-`), Pods (`phone-pods-`).
 
+## iPhone password filling
+
+Use a scratch sync chain and a development or simulator build made by
+`scripts/agent/run -- apps/phone/scripts/build-sim-app <name> --commit <sha> --lab on` on a Mac. Enable simulated
+Face ID through the device session, then turn on Settings › Passwords › Fill Passwords from Your Mac. Leave the
+system's AutoFill providers off: the app's page-menu action must work without the old credential-provider route.
+Keep all fixture data, recordings and build output in the task's temporary directory.
+
+Focus a username or current-password field, choose Fill Password from Ardia's page menu, select the matching login
+and authenticate. Record the empty form, selected origin/login, authentication, filled fields and the server's
+acceptance of the exact submitted username and password. Do this in normal and Incognito tabs, after a fresh launch
+and after switching tabs. A filled form or a script dispatch alone is not an authenticated login.
+
+Refusal checks need unchanged fields: cancel authentication, navigate or reload the same URL during the attempt,
+switch away and back, replace or hide a field, change its form or destination, focus a cross-origin frame, and use a
+wrong host, port or HTTP origin. Stop Syncing, disable filling, Remove Passwords and Change Folder before dispatch
+must invalidate the attempt; confirm a legitimate new attempt still works afterwards. Separately verify that vault
+removal preserves an unrelated app Keychain item. Do not claim a dispatched WebKit call can be recalled: check its
+original-document/field binding and count success only after the DOM acknowledgement.
+
+Use the existing `ArdiaPasswordsTests` and sync-logins suites for storage, bounds and transition invariants, through
+`scripts/agent/run --check` on the Mac with `LIBDISPATCH_COOPERATIVE_POOL_STRICT=1`. Follow the whole-suite and
+repeat guidance above when those paths change. Screens and native input belong in the real app, not a replacement
+picker or mocked fill sink. Record short action-only clips and decode them before reporting; align video timestamps
+from the visible events, not input-dispatch logs alone. State the exact commit/build and which configurations passed,
+failed or were not run. Simulator Face ID and Keychain checks do not prove hardware ACLs or signed-device behavior.
+
 ## The Mac app (GPUI)
 
 The Mac app's tests are written in Rust. `scripts/gpui-checks.sh` runs the Rust checks locally, and

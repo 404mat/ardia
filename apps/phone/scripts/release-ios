@@ -21,11 +21,10 @@
 # the Release strip phase; the archive keeps the dSYMs.
 #
 # Checks before anything leaves the machine: the bundle id, every target's version and build, the release
-# version, four extensions, the stamp, Hermes bytecode, the lab off, the stripped frameworks, the app's
+# version, three extensions, the stamp, Hermes bytecode, the lab off, the stripped frameworks, the app's
 # dSYM matching its binary, the default browser flag, every privacy API having its purpose string
-# (check-privacy-keys) and, when signed, the entitlements (the app group, the logins keychain group on the app and
-# ArdiaAutoFill, AutoFill's credential provider entitlement and app group, and the web-browser entitlement unless
-# --no-default-browser).
+# (check-privacy-keys) and, when signed, the entitlements (the app group,
+# and the web-browser entitlement unless --no-default-browser).
 #
 # --unsigned archives without signing and stops after the checks: proof without the Apple account.
 # --no-upload signs the archive and stops: nothing reaches App Store Connect, whose app-store export opens an
@@ -189,19 +188,12 @@ for bundle in "$app" "$app"/PlugIns/*.appex; do
   [ "$(plist_value "$bundle" CFBundleShortVersionString)" = "$version" ] || die "$(basename "$bundle") is version $(plist_value "$bundle" CFBundleShortVersionString), not $version"
 done
 [ "$(plist_value "$app" ArdiaReleaseVersion)" = "$release_version" ] || die "the app's ArdiaReleaseVersion is $(plist_value "$app" ArdiaReleaseVersion), not $release_version"
-for extension in com.ardia.browser.ios.share com.ardia.browser.ios.widgets com.ardia.browser.ios.open com.ardia.browser.ios.autofill; do
+for extension in com.ardia.browser.ios.share com.ardia.browser.ios.widgets com.ardia.browser.ios.open; do
   found=NO
   for bundle in "$app"/PlugIns/*.appex; do [ "$(plist_value "$bundle" CFBundleIdentifier)" = "$extension" ] && found=YES; done
   [ "$found" = YES ] || die "the archive has no $extension"
 done
-[ "$(find "$app/PlugIns" -maxdepth 1 -name '*.appex' | wc -l | tr -d ' ')" = 4 ] || die "the archive should hold four extensions"
-autofill="$app/PlugIns/ArdiaAutoFill.appex"
-[ -d "$autofill" ] || die "the archive has no ArdiaAutoFill.appex"
-[ "$(plist_value "$autofill" NSExtension:NSExtensionPointIdentifier)" = com.apple.authentication-services-credential-provider-ui ] || die "ArdiaAutoFill isn't a credential provider extension: $(plist_value "$autofill" NSExtension:NSExtensionPointIdentifier)"
-[ "$(plist_value "$autofill" NSExtension:NSExtensionPrincipalClass)" = ArdiaAutoFill.CredentialProviderViewController ] || die "ArdiaAutoFill's principal class is $(plist_value "$autofill" NSExtension:NSExtensionPrincipalClass)"
-[ "$(plist_value "$autofill" NSExtension:NSExtensionAttributes:ASCredentialProviderExtensionCapabilities:ProvidesPasswords)" = true ] || die "ArdiaAutoFill doesn't declare that it provides passwords"
-[ -n "$(plist_value "$autofill" NSFaceIDUsageDescription)" ] || die "ArdiaAutoFill asks for Face ID but its Info.plist has no NSFaceIDUsageDescription"
-[ -f "$autofill/PrivacyInfo.xcprivacy" ] || die "ArdiaAutoFill has no privacy manifest"
+[ "$(find "$app/PlugIns" -maxdepth 1 -name '*.appex' | wc -l | tr -d ' ')" = 3 ] || die "the archive should hold three extensions"
 [ "$(plist_value "$app" ArdiaDefaultBrowser)" = "$default_browser" ] || die "the app offers the default browser steps: $(plist_value "$app" ArdiaDefaultBrowser), expected $default_browser"
 if [ "$default_browser" = YES ]; then
   for key in NSPhotoLibraryUsageDescription NSLocationAlwaysUsageDescription NSLocationAlwaysAndWhenInUseUsageDescription NSHomeKitUsageDescription NSBluetoothAlwaysUsageDescription NSBluetoothPeripheralUsageDescription NSHealthShareUsageDescription NSHealthUpdateUsageDescription; do
@@ -226,7 +218,11 @@ appUUID="$(dwarfdump --uuid "$app/Ardia" | awk '{print $2}' | sort)"
 dsymUUID="$(dwarfdump --uuid "$dsym" | awk '{print $2}' | sort)"
 [ -n "$appUUID" ] && [ "$appUUID" = "$dsymUUID" ] || die "Ardia.app.dSYM doesn't match the app binary ($dsymUUID against $appUUID)"
 if [ "$unsigned" = 0 ]; then
-  node --no-warnings "$here/ios-signing-check.mjs" "$app" "$default_browser" || die "the signed archive's entitlements are wrong (above)"
+  entitlements="$(codesign -d --entitlements - --xml "$app" 2>/dev/null)"
+  plutil -extract 'com\.apple\.security\.application-groups' xml1 -o - - <<<"$entitlements" | grep 'group.com.ardia.browser.ios' >/dev/null || die "the app's signature lacks the app group group.com.ardia.browser.ios"
+  signed=NO
+  if plutil -extract 'com\.apple\.developer\.web-browser' raw -o - - <<<"$entitlements" 2>/dev/null | grep -x true >/dev/null; then signed=YES; fi
+  [ "$signed" = "$default_browser" ] || die "the app's signature carries the default browser entitlement: $signed, expected $default_browser"
 fi
 echo "checks passed: $(du -sk "$app" | awk '{printf "%.1f MB", $1 / 1024}') installed, JS $commit, release $release_version, build $build"
 

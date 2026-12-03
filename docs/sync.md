@@ -573,7 +573,8 @@ Saved passwords are Chrome's (its password manager).
     deleted on another Mac is deleted here.
 - **Phones.** The iPhone and Android phones read `pws:` records and never write them. The companion view hands each
   profile its sealed logins with canonical https origins only (`fillableOrigin`) and the profile that owns them
-  (`loginsOwner`); native code opens them for the phone's own AutoFill (`docs/phone.md` › Passwords on iPhone).
+  (`loginsOwner`); native code opens them only for filling inside Ardia after device-owner authentication
+  (`docs/phone.md` › Passwords on iPhone). This never writes a password back to the synced records.
 - **Cadence.** Passwords are read at most every 30 s (and at once with Sync Now; pressed while a cycle runs, the cycle after it reads them).
 
 ## UX (from Dia's binary)

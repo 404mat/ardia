@@ -36,7 +36,7 @@ export type PasswordsCopy = { title: string; autofill: string; on: string; off: 
 export function passwordsCopy(platform: "android" | "ios"): PasswordsCopy {
   const common = { title: "Passwords", autofill: "AutoFill Passwords", on: "On", off: "Off" };
   return platform === "ios"
-    ? { ...common, footerOff: "Turn on Ardia in Settings › General › AutoFill & Passwords to fill passwords from your Mac in Ardia, Safari and other apps. Passwords from every profile you sync become fillable on this iPhone.", footerOn: "Passwords from every profile you sync fill in Ardia, Safari and other apps on this iPhone after Face ID or your passcode." }
+    ? { ...common, autofill: "Fill Passwords from Your Mac", footerOff: "Fills passwords saved on your Mac into Ardia’s tabs after Face ID or your passcode. Choose Fill Password in the page menu to use a saved login.", footerOn: "Passwords from every profile you sync fill only in Ardia’s tabs, private ones too, after Face ID or your passcode. Choose Fill Password in the page menu." }
     : {
         ...common,
         autofill: "Fill Passwords from Your Desktop",
@@ -56,7 +56,12 @@ export function passwordsReadyLine(state: PasswordsState, platform: "android" | 
     if (state.count === 0) return "No passwords from your desktop yet.";
     return state.count === 1 ? "1 password from your desktop is ready." : `${state.count.toLocaleString("en-US")} passwords from your desktop are ready.`;
   }
-  if (!state.providerEnabled) return "Turn on AutoFill to use passwords from your Mac.";
+  if (state.leftOnPhone) return "Passwords are still on this iPhone. Remove them in Sync settings.";
+  if (state.saveFailed) return "Ardia couldn’t save this setting, so filling is still off. Try again.";
+  if (state.offNotSaved) return "Ardia couldn’t save this setting. Passwords stay off, and Ardia keeps trying to save it.";
+  if (state.needsScreenLock) return "Set a passcode on this iPhone to fill passwords.";
+  if (state.lockUnavailable) return "Face ID and your passcode can’t be checked right now. Try again later.";
+  if (!state.providerEnabled) return "Fills only in Ardia’s own tabs.";
   if (state.count === 0) return "No passwords from your Mac yet.";
   return state.count === 1 ? "1 password from your Mac is ready." : `${state.count.toLocaleString("en-US")} passwords from your Mac are ready.`;
 }

@@ -17,8 +17,12 @@ test("Passwords shows only on a phone that can fill them, with sync on", () => {
   assert.equal(passwordsOffered(null, true), false);
 });
 
-test("the ready line counts what the phone can fill, and asks for AutoFill while it is off", () => {
-  assert.match(passwordsReadyLine({ supported: true, providerEnabled: false, count: 0 }), /Turn on AutoFill/);
+test("the ready line counts what the phone can fill, and explains in-app filling while it is off", () => {
+  assert.equal(passwordsReadyLine({ supported: true, providerEnabled: false, count: 0 }), "Fills only in Ardia’s own tabs.");
+  assert.equal(passwordsReadyLine({ supported: true, providerEnabled: false, count: 0, needsScreenLock: true }), "Set a passcode on this iPhone to fill passwords.");
+  assert.match(passwordsReadyLine({ supported: true, providerEnabled: false, count: 0, saveFailed: true }), /couldn’t save this setting, so filling is still off/);
+  assert.match(passwordsReadyLine({ supported: true, providerEnabled: false, count: 0, offNotSaved: true }), /Passwords stay off/);
+  assert.match(passwordsReadyLine({ supported: true, providerEnabled: false, count: 0, lockUnavailable: true }), /Face ID and your passcode can’t be checked right now/);
   assert.equal(passwordsReadyLine({ supported: true, providerEnabled: true, count: 1 }), "1 password from your Mac is ready.");
   assert.equal(passwordsReadyLine({ supported: true, providerEnabled: true, count: 1200 }), "1,200 passwords from your Mac are ready.");
 });
@@ -149,11 +153,12 @@ test("a refresh that fails keeps the known leftover state, and one that reads a 
   assert.equal(passwordsAfterRefresh({ state: null, leftByStop: true }, null).leftByStop, true);
 });
 
-test("iPhone's footers name Safari and Face ID, and Android's name only Ardia's tabs and the phone's lock", () => {
+test("the phones describe in-app filling and their own authentication", () => {
   const ios = passwordsCopy("ios");
-  assert.match(ios.footerOff, /Settings › General › AutoFill & Passwords/);
-  assert.match(ios.footerOn, /Safari and other apps on this iPhone after Face ID or your passcode/);
-  assert.equal(ios.autofill, "AutoFill Passwords");
+  assert.match(ios.footerOff, /Choose Fill Password in the page menu/);
+  assert.match(ios.footerOn, /only in Ardia’s tabs, private ones too, after Face ID or your passcode/);
+  assert.doesNotMatch(ios.footerOff + ios.footerOn, /Safari|other apps|Settings/);
+  assert.equal(ios.autofill, "Fill Passwords from Your Mac");
   const android = passwordsCopy("android");
   assert.equal(android.autofill, "Fill Passwords from Your Desktop");
   assert.doesNotMatch(android.footerOff + android.footerOn, /iPhone|Face ID|Safari/);
