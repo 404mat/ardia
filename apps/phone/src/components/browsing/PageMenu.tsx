@@ -1,7 +1,6 @@
 import { countUsage } from "../../state/telemetry/telemetry";
 import { Activity, memo, useCallback, useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
-import { Pressable as GesturePressable } from "react-native-gesture-handler";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Animated, { FadeIn, FadeOut, LayoutAnimationConfig, useAnimatedScrollHandler, useAnimatedStyle, useSharedValue, type SharedValue } from "react-native-reanimated";
 import { copy } from "../../lib/platformCopy";
@@ -254,11 +253,11 @@ function DockedMainPageMenuBar({ tab, model, spread }: { tab: BrowserTab; model:
       </Animated.View>
       <View style={styles.dockedTitleSlot}>
         <Animated.View testID="dockedPageMenuTitleSlot" style={[StyleSheet.absoluteFill, expandedStyle]}>
-          <GesturePressable testID="dockedPageMenuTitle" accessibilityRole="button" accessibilityLabel={feedback ?? title} accessibilityHint="Edits the search" android_ripple={ripple} onPress={Platform.OS === "android" ? editDockedPageQuery : editPageQuery} style={styles.dockedTitleButton}>
+          <Pressable testID="dockedPageMenuTitle" accessibilityRole="button" accessibilityLabel={feedback ?? title} accessibilityHint="Edits the search" android_ripple={ripple} onPress={Platform.OS === "android" ? editDockedPageQuery : editPageQuery} style={styles.dockedTitleButton}>
             <AddressScroll lineHeight={materialType.bodyMedium.lineHeight} lines={pageMenuCards.dockedAddressLines}>
               <Text numberOfLines={feedback ? 1 : undefined} style={[feedback ? materialType.bodyLarge : materialType.bodyMedium, styles.centered, { color: feedback && !address.isPrivate ? scheme.primary : labelColor }]}>{feedback ?? title}</Text>
             </AddressScroll>
-          </GesturePressable>
+          </Pressable>
         </Animated.View>
       </View>
       {syncOffered() ? (

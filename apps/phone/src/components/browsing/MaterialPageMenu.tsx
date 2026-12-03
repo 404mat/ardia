@@ -1,5 +1,5 @@
 import { Children, type ReactNode } from "react";
-import { ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import { Pressable as RNPressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { Pressable } from "react-native-gesture-handler";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import { withAlpha } from "../../lib/color";
@@ -151,7 +151,7 @@ function MenuHeader({ tabId, model }: { tabId: string; model: MenuModel }) {
   const address = tab ? barAddress(tab) : null;
   return (
     <View testID="materialPageMenuHeader">
-      <Pressable testID="pageMenuTitle" accessibilityRole="button" accessibilityLabel={shown} accessibilityHint="Edits the search" android_ripple={ripple} onPress={editPageQuery} style={styles.titleRow}>
+      <RNPressable testID="pageMenuTitle" accessibilityRole="button" accessibilityLabel={shown} accessibilityHint="Edits the search" android_ripple={ripple} onPress={editPageQuery} style={styles.titleRow}>
         {address?.pageUrl && !address.isPrivate ? (
           <Favicon iconUrl={address.iconUrl} pageUrl={address.pageUrl} size={materialSize.icon} />
         ) : (
@@ -164,7 +164,7 @@ function MenuHeader({ tabId, model }: { tabId: string; model: MenuModel }) {
             </Animated.Text>
           </AddressScroll>
         </View>
-      </Pressable>
+      </RNPressable>
       <View testID="materialPageMenuNav" style={styles.nav}>
         <IconButton icon="chevronLeft" label="Back" enabled={model.back} onPress={menuBack} />
         <IconButton icon="chevronRight" label="Forward" enabled={model.forward} onPress={menuForward} />
