@@ -1051,10 +1051,14 @@ pub(crate) mod mac {
         unsafe {
             let panel: Retained<AnyObject> = msg_send![class!(NSSavePanel), savePanel];
             let _: () = msg_send![&*panel, setNameFieldStringValue: &*NSString::from_str(name)];
-            let png = NSString::from_str("png");
-            let types = objc2_foundation::NSArray::from_slice(&[&*png]);
-            let _: () = msg_send![&*panel, setAllowedFileTypes: &*types];
+            if let Some(png) = objc2_uniform_type_identifiers::UTType::typeWithIdentifier(
+                &NSString::from_str("public.png"),
+            ) {
+                let types = objc2_foundation::NSArray::from_retained_slice(&[png]);
+                let _: () = msg_send![&*panel, setAllowedContentTypes: &*types];
+            }
             let keep = panel.clone();
+            let sheet_window = window.clone();
             let carried = crate::counted::carried();
             let block = RcBlock::new(move |response: isize| {
                 let _counting = carried.enter();
@@ -1065,11 +1069,22 @@ pub(crate) mod mac {
                 let Some(url) = url else {
                     return;
                 };
-                let written: bool = msg_send![&*data, writeToURL: &*url, atomically: true];
+                let mut error: *mut NSError = std::ptr::null_mut();
+                let written: bool = msg_send![
+                    &*data,
+                    writeToURL: &*url,
+                    options: 1usize,
+                    error: std::ptr::addr_of_mut!(error)
+                ];
                 if !written {
+                    ardia_telemetry::counts::count("webkit_video_frame_save_failures");
                     log::info!("[webkit] video frame not saved");
+                    if let Some(error) = Retained::retain(error) {
+                        let _: bool = msg_send![&*sheet_window, presentError: &*error];
+                    }
                     return;
                 }
+                ardia_telemetry::counts::count("webkit_video_frames_saved");
                 if let Some(path) = url.path() {
                     crate::webkit::downloads::mark_downloaded(
                         std::path::Path::new(&path.to_string()),

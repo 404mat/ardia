@@ -171,7 +171,8 @@ pub fn file_stem(source: Option<&str>) -> Option<String> {
 }
 
 fn percent_decoded(text: &str) -> String {
-    url::form_urlencoded::parse(format!("x={}", text.replace('+', "%2B")).as_bytes())
+    let escaped = text.replace('+', "%2B").replace('&', "%26");
+    url::form_urlencoded::parse(format!("x={escaped}").as_bytes())
         .next()
         .map(|(_, value)| value.into_owned())
         .unwrap_or_else(|| text.to_owned())
@@ -739,6 +740,10 @@ mod tests {
                 "image/png"
             ),
             "My Cat.final.png"
+        );
+        assert_eq!(
+            image_name(Some("https://cdn.example/Rock%20&%20Roll.png"), "image/png"),
+            "Rock & Roll.png"
         );
         for hostile in [
             "https://cdn.example/..%2F..%2Fetc",
