@@ -298,6 +298,9 @@ pub fn set(id: &str, apply: bool) {
 }
 
 pub fn restore() {
+    if !platform::claim_dock_tile() {
+        ardia_telemetry::counts::count("dock_tile_claim_misses");
+    }
     platform::note_launch();
     platform::watch_icon_style();
     invalidate_current_cache();
@@ -421,6 +424,24 @@ mod platform {
         }
         let name = NSString::from_str("AppIcon");
         unsafe { msg_send![&*bundle, imageForResource: &*name] }
+    }
+
+    pub fn claim_dock_tile() -> bool {
+        if objc2::MainThreadMarker::new().is_none() {
+            return false;
+        }
+        let Some(engine_dock_icon) = objc2::runtime::AnyClass::get(c"DockIcon") else {
+            return false;
+        };
+        if engine_dock_icon
+            .class_method(sel!(sharedDockIcon))
+            .is_none()
+        {
+            return false;
+        }
+        let _: Option<Retained<AnyObject>> = unsafe { msg_send![engine_dock_icon, sharedDockIcon] };
+        clear_dock_tile_view();
+        true
     }
 
     pub fn clear_dock_tile_view() -> bool {
@@ -846,6 +867,10 @@ mod platform {
 
     pub fn on_bundle(_shown: &str) -> Option<&'static str> {
         None
+    }
+
+    pub fn claim_dock_tile() -> bool {
+        true
     }
 
     pub fn clear_dock_tile_view() -> bool {
