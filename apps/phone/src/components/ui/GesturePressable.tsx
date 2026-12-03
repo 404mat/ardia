@@ -6,27 +6,35 @@ export type GesturePressableProps = Omit<PressableProps, "ref"> & { ref?: Ref<Vi
 
 const ACTIVATE = "activate";
 
-export function pressAtCenter(pageX: number, pageY: number, width: number, height: number): PressableEvent {
+function pressAtCenter(pageX: number, pageY: number, width: number, height: number): PressableEvent {
   const touch = { identifier: 0, locationX: width / 2, locationY: height / 2, pageX: pageX + width / 2, pageY: pageY + height / 2, target: 0, timestamp: 0 };
   return { nativeEvent: { ...touch, changedTouches: [], touches: [] } };
 }
 
-export function answersActivate(props: Pick<PressableProps, "onPress" | "accessibilityActions">, os: string = Platform.OS) {
-  return os === "android" && props.onPress != null && !props.accessibilityActions?.some((action) => action.name === ACTIVATE);
-}
-
-export function GesturePressable({ ref, accessibilityActions, onAccessibilityAction, ...props }: GesturePressableProps) {
+function useViewRef(ref: Ref<ViewInstance> | undefined) {
   const view = useRef<ViewInstance | null>(null);
   const keepView = useCallback(
     (node: ViewInstance | null) => {
       view.current = node;
-      if (typeof ref === "function") ref(node);
-      else if (ref) ref.current = node;
+      const callerCleanup = typeof ref === "function" ? ref(node) : undefined;
+      if (ref && typeof ref !== "function") ref.current = node;
+      return () => {
+        view.current = null;
+        if (typeof callerCleanup === "function") callerCleanup();
+        else if (typeof ref === "function") ref(null);
+        else if (ref) ref.current = null;
+      };
     },
     [ref],
   );
+  return { view, keepView };
+}
+
+export function GesturePressable({ ref, accessibilityActions, onAccessibilityAction, ...props }: GesturePressableProps) {
+  const { view, keepView } = useViewRef(ref);
   const { onPress, disabled } = props;
-  if (!onPress || !answersActivate({ onPress, accessibilityActions })) {
+  const ownsActivate = accessibilityActions?.some((action) => action.name === ACTIVATE) ?? false;
+  if (Platform.OS !== "android" || !onPress || ownsActivate) {
     return <Pressable ref={ref} accessibilityActions={accessibilityActions} onAccessibilityAction={onAccessibilityAction} {...props} />;
   }
   const activate = () => {
@@ -36,5 +44,6 @@ export function GesturePressable({ ref, accessibilityActions, onAccessibilityAct
     target.measure((_x, _y, width, height, pageX, pageY) => onPress(pressAtCenter(pageX, pageY, width, height)));
   };
   const onAction = (event: AccessibilityActionEvent) => (event.nativeEvent.actionName === ACTIVATE ? activate() : onAccessibilityAction?.(event));
-  return <Pressable ref={keepView} accessibilityActions={[...(accessibilityActions ?? []), { name: ACTIVATE }]} onAccessibilityAction={onAction} {...props} />;
+  const actions = disabled ? accessibilityActions : [...(accessibilityActions ?? []), { name: ACTIVATE }];
+  return <Pressable ref={keepView} accessibilityActions={actions} onAccessibilityAction={onAction} {...props} />;
 }
