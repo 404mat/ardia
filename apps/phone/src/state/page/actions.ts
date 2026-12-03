@@ -749,7 +749,7 @@ function downloadEvent(event: DownloadEvent) {
     return;
   }
   if (event.name === "downloads.retryRequested") {
-    downloadRetryRequested(event.id);
+    void downloadRetryRequested(event.id);
     return;
   }
   if (event.failure === "privateSessionEnded") {
