@@ -138,9 +138,12 @@ public actor SyncEngine {
     _ = try? loadedScript?.call(.sync, "companionForgetView")
   }
 
-  public func changeFolder(_ grant: SyncFolderGrant, forgetView: Bool = true) throws {
+  public func changeFolder(_ grant: SyncFolderGrant, forgetView _: Bool = true) throws {
     try checkLive()
-    if forgetView, let loadedScript { _ = try loadedScript.call(.sync, "companionForgetView") }
+    try load()
+    let folder = String(decoding: try Self.encoder.encode(grant.folder.absoluteString), as: UTF8.self)
+    let json = try script().call(.sync, "companionChangeFolder", json: ["{\"folder\":\(folder)}"])
+    guard let result = try? Self.decoder.decode(Saved.self, from: Data(json.utf8)), result.saved else { throw SyncError.couldNotSave }
     host.use(grant)
   }
 
@@ -315,7 +318,8 @@ public actor SyncEngine {
     }
     let ghosts = String(decoding: try JSONEncoder().encode(fresh && state == nil ? marker?.ghosts ?? [] : []), as: UTF8.self)
     let device = String(decoding: try JSONEncoder().encode(deviceId), as: UTF8.self)
-    let argument = "{\"device\":\(device),\"fresh\":\(state == nil),\"ghosts\":\(ghosts),\"state\":\(state ?? "null"),\"journal\":\(host.journal.scriptJSON)}"
+    let folder = String(decoding: try Self.encoder.encode(host.grant.folder.absoluteString), as: UTF8.self)
+    let argument = "{\"device\":\(device),\"folder\":\(folder),\"fresh\":\(state == nil),\"ghosts\":\(ghosts),\"state\":\(state ?? "null"),\"journal\":\(host.journal.scriptJSON)}"
     do {
       _ = try script().call(.sync, "companionLoad", json: [argument])
     } catch {
