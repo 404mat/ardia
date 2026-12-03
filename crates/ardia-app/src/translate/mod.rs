@@ -151,14 +151,16 @@ impl TranslateBook {
         self.progress_owners.insert(window, tab);
     }
 
-    fn take_progress(&mut self, tab: &TabId) -> Option<WindowId> {
-        let window = self
+    fn take_progress(&mut self, tab: &TabId) -> Vec<WindowId> {
+        let mut windows: Vec<WindowId> = self
             .progress_owners
             .iter()
-            .find(|(_, owner)| *owner == tab)
-            .map(|(window, _)| window.clone())?;
-        self.progress_owners.remove(&window);
-        Some(window)
+            .filter(|(_, owner)| *owner == tab)
+            .map(|(window, _)| window.clone())
+            .collect();
+        self.progress_owners.retain(|_, owner| owner != tab);
+        windows.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        windows
     }
 
     pub fn state(&self, tab: &TabId) -> TranslateState {
@@ -839,13 +841,13 @@ impl AppCoordinator {
     }
 
     fn hide_progress_toast(&self, tab: &TabId) {
-        let Some(window) = self.bridge.lock().translate.take_progress(tab) else {
-            return;
-        };
-        self.dispatch_quietly(Action::DismissToast {
-            window,
-            id: PROGRESS_TOAST_ID,
-        });
+        let windows = self.bridge.lock().translate.take_progress(tab);
+        for window in windows {
+            self.dispatch_quietly(Action::DismissToast {
+                window,
+                id: PROGRESS_TOAST_ID,
+            });
+        }
     }
 
     pub(crate) fn language_name(&self, language: &str) -> String {
@@ -1381,23 +1383,32 @@ mod tests {
         book.note_progress(window.clone(), a.clone());
         assert_eq!(
             book.take_progress(&b),
-            None,
+            Vec::<WindowId>::new(),
             "B failing before its first progress leaves A's toast up"
         );
         assert_eq!(
             book.take_progress(&a),
-            Some(window.clone()),
+            vec![window.clone()],
             "a run on A, even a restarted one, takes A's toast away"
         );
-        assert_eq!(book.take_progress(&a), None);
+        assert_eq!(book.take_progress(&a), Vec::<WindowId>::new());
         book.note_progress(window.clone(), a.clone());
         book.note_progress(window.clone(), b.clone());
         assert_eq!(
             book.take_progress(&a),
-            None,
+            Vec::<WindowId>::new(),
             "once B's progress took the window's toast over, A ending leaves it"
         );
-        assert_eq!(book.take_progress(&b), Some(window));
+        assert_eq!(book.take_progress(&b), vec![window.clone()]);
+        let other = WindowId::new("w2");
+        book.note_progress(window.clone(), a.clone());
+        book.note_progress(other.clone(), a.clone());
+        assert_eq!(
+            book.take_progress(&a),
+            vec![window, other],
+            "a tab moved to another window mid-run takes its toast away from both"
+        );
+        assert!(book.progress_owners.is_empty());
     }
 
     #[test]
