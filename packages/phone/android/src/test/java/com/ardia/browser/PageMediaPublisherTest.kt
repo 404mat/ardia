@@ -5,7 +5,18 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.json.JSONObject
 import org.junit.Test
+
+internal fun stampedWith(epoch: Int, data: String): String {
+    if (!data.startsWith(PageMediaScript.PREFIX)) return data
+    val body = runCatching { JSONObject(data.removePrefix(PageMediaScript.PREFIX)) }.getOrNull() ?: return data
+    if (body.optString("type") == "hello") return data
+    return data.removeSuffix("}") + ",\"epoch\":$epoch}"
+}
+
+internal fun <R : Any> PageMediaPublisher<R>.hears(data: String, reply: R, from: Int, isMainFrame: Boolean = false): Boolean =
+    heard(stampedWith(currentEpoch, data), reply, from, isMainFrame)
 
 class PageMediaPublisherTest {
     private fun report(token: String, state: String = "playing", position: Int = 5) =
@@ -58,12 +69,12 @@ class PageMediaPublisherTest {
         val generation = page.currentGeneration
         var answered = 0
         bench.runUntil(10_000) {
-            if (bench.now % 1_000 == 0L) for (index in 0 until 20) page.heard(hello("ad${index.toString().padStart(6, '0')}"), "ad$index", generation)
-            if (bench.now == 1L) page.heard(report("pppppppp"), "player", generation)
+            if (bench.now % 1_000 == 0L) for (index in 0 until 20) page.hears(hello("ad${index.toString().padStart(6, '0')}"), "ad$index", generation)
+            if (bench.now == 1L) page.hears(report("pppppppp"), "player", generation)
             for ((at, reply, message) in bench.posted.filter { it.first == bench.now - 5 }) {
                 if (reply == "player" && message.contains("\"name\":\"report\"") && message.contains("pppppppp")) {
                     answered += 1
-                    page.heard(report("pppppppp"), "player", generation)
+                    page.hears(report("pppppppp"), "player", generation)
                 }
                 assertEquals(bench.now - 5, at)
             }
@@ -81,14 +92,14 @@ class PageMediaPublisherTest {
         var answered = 0
         bench.runUntil(10_000) {
             if (bench.now % 1_000 == 0L) {
-                for (index in 0 until 20) page.heard(hello("ad${index.toString().padStart(6, '0')}"), "ad$index", generation)
-                for (index in 0 until PageMediaBudget.FIRST_REPORTS) page.heard(report("first${index.toString().padStart(3, '0')}", state = "none"), "first$index", generation)
+                for (index in 0 until 20) page.hears(hello("ad${index.toString().padStart(6, '0')}"), "ad$index", generation)
+                for (index in 0 until PageMediaBudget.FIRST_REPORTS) page.hears(report("first${index.toString().padStart(3, '0')}", state = "none"), "first$index", generation)
             }
-            if (bench.now == 1L) page.heard(report("pppppppp"), "player", generation)
+            if (bench.now == 1L) page.hears(report("pppppppp"), "player", generation)
             for ((_, reply, message) in bench.posted.filter { it.first == bench.now - 5 }) {
                 if (reply == "player" && message.contains("\"name\":\"report\"") && message.contains("pppppppp")) {
                     answered += 1
-                    page.heard(report("pppppppp"), "player", generation)
+                    page.hears(report("pppppppp"), "player", generation)
                 }
             }
         }
@@ -102,16 +113,16 @@ class PageMediaPublisherTest {
     fun aRetiredPagesTrailingEventNeverClearsItsReplacement() {
         val bench = Bench()
         val old = bench.publisher("page")
-        old.heard(report("oooooooo", position = 1), "player", old.currentGeneration)
+        old.hears(report("oooooooo", position = 1), "player", old.currentGeneration)
         bench.now = 5
-        old.heard(report("oooooooo", position = 2), "player", old.currentGeneration)
+        old.hears(report("oooooooo", position = 2), "player", old.currentGeneration)
         bench.now = 10
         old.ended()
         assertEquals(listOf(0L to "playing", 10L to "none"), bench.emitted.map { it.first to it.second["state"] })
         assertTrue(bench.due.keys.none { it.first == 0 })
         bench.now = 20
         val replacement = bench.publisher("page")
-        replacement.heard(report("nnnnnnnn"), "player", replacement.currentGeneration)
+        replacement.hears(report("nnnnnnnn"), "player", replacement.currentGeneration)
         bench.runUntil(1_000)
         assertEquals(listOf("playing", "none", "playing"), bench.emitted.map { it.second["state"] })
         assertEquals("playing", bench.emitted.last().second["state"])
@@ -122,15 +133,15 @@ class PageMediaPublisherTest {
         val bench = Bench()
         val page = bench.publisher("page")
         val first = page.currentGeneration
-        page.heard(report("aaaaaaaa"), "player", first)
+        page.hears(report("aaaaaaaa"), "player", first)
         bench.now = 200
         page.ended()
         val second = page.currentGeneration
-        assertTrue(page.heard(report("aaaaaaaa", position = 9), "player", first))
+        assertTrue(page.hears(report("aaaaaaaa", position = 9), "player", first))
         assertEquals("none", bench.emitted.last().second["state"])
         assertTrue(bench.due.isEmpty())
         bench.now = 400
-        page.heard(report("bbbbbbbb"), "player2", second)
+        page.hears(report("bbbbbbbb"), "player2", second)
         assertEquals("playing", bench.emitted.last().second["state"])
     }
 
@@ -148,9 +159,9 @@ class PageMediaPublisherTest {
     fun aTrailingEventStillDeliversTheLastStateWhileThePageLives() {
         val bench = Bench()
         val page = bench.publisher("page")
-        page.heard(report("aaaaaaaa", position = 1), "player", page.currentGeneration)
+        page.hears(report("aaaaaaaa", position = 1), "player", page.currentGeneration)
         bench.now = 30
-        page.heard(report("aaaaaaaa", position = 4), "player", page.currentGeneration)
+        page.hears(report("aaaaaaaa", position = 4), "player", page.currentGeneration)
         assertNotNull(bench.due[0 to PageMediaPublisher.Timer.Event])
         bench.runUntil(200)
         assertEquals(listOf(0L to 1.0, 100L to 4.0), bench.emitted.map { it.first to it.second["position"] })
@@ -160,9 +171,9 @@ class PageMediaPublisherTest {
     fun aClearStillWaitingToBeSentIsSentWhenThePageIsTornDown() {
         val bench = Bench()
         val page = bench.publisher("page")
-        page.heard(report("aaaaaaaa"), "player", page.currentGeneration)
+        page.hears(report("aaaaaaaa"), "player", page.currentGeneration)
         bench.now = 5
-        page.heard(report("aaaaaaaa", state = "none"), "player", page.currentGeneration)
+        page.hears(report("aaaaaaaa", state = "none"), "player", page.currentGeneration)
         assertEquals(listOf("playing"), bench.emitted.map { it.second["state"] })
         bench.now = 10
         page.ended()
@@ -176,10 +187,10 @@ class PageMediaPublisherTest {
     fun aClearThatCouldNotBeSentIsSentWhenThePageIsTornDown() {
         val bench = Bench()
         val page = bench.publisher("page")
-        page.heard(report("aaaaaaaa"), "player", page.currentGeneration)
+        page.hears(report("aaaaaaaa"), "player", page.currentGeneration)
         bench.now = 200
         bench.emitFails = true
-        assertTrue(runCatching { page.heard(report("aaaaaaaa", state = "none"), "player", page.currentGeneration) }.isFailure)
+        assertTrue(runCatching { page.hears(report("aaaaaaaa", state = "none"), "player", page.currentGeneration) }.isFailure)
         bench.emitFails = false
         bench.now = 210
         page.ended()

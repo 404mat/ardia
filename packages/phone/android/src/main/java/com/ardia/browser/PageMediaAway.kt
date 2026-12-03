@@ -86,10 +86,10 @@ class PageMediaAway<R : Any>(private val frames: PageMediaFrames<R>) {
         return Step(orders)
     }
 
-    fun heard(owner: R, message: PageMediaMessage, keepsPlaying: Boolean, clock: Long): Step<R> = when (message) {
+    fun heard(owner: R, message: PageMediaMessage, keepsPlaying: Boolean, clock: Long, epoch: Int): Step<R> = when (message) {
         is PageMediaMessage.Left -> left(owner, message)
         is PageMediaMessage.Undone -> undone(owner, message)
-        is PageMediaMessage.Hello -> Step(listOf(frames.syncOrder(owner, message.token, clock)) + catchUp(owner, message.token, message.keepsPlaying, keepsPlaying, clock))
+        is PageMediaMessage.Hello -> Step(listOf(frames.syncOrder(owner, message.token, clock, epoch)) + catchUp(owner, message.token, message.keepsPlaying, keepsPlaying, clock))
         is PageMediaMessage.Report -> Step(catchUp(owner, message.token, message.keepsPlaying, keepsPlaying, clock))
         else -> Step()
     }

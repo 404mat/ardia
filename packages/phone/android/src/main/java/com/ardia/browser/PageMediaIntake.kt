@@ -18,7 +18,7 @@ class PageMediaIntake<R : Any> {
         return listOfNotNull(frames, first).minOrNull()
     }
 
-    private val retired = LinkedHashSet<String>()
+    var epoch: Int? = null
 
     fun answerExpected(until: Long) {
         answeredUntil = until
@@ -31,8 +31,8 @@ class PageMediaIntake<R : Any> {
             if (holds) owed += sender else if (firstReport != null) remember(sender, firstReport)
             return null
         }
-        val message = PageMediaMessage.parse(data) ?: return null
-        if (message.token in retired) return null
+        val (message, sent) = PageMediaMessage.parseWithEpoch(data) ?: return null
+        if (message !is PageMediaMessage.Hello && epoch?.let { it != sent } == true) return null
         frames.settle(now)
         frames.heard(message, sender, now, wallMs)
         if (message is PageMediaMessage.Report) {
@@ -63,11 +63,6 @@ class PageMediaIntake<R : Any> {
     }
 
     fun end(): Heard<R> {
-        for ((_, token) in frames.knownFrames) {
-            retired -= token
-            retired += token
-        }
-        while (retired.size > RETIRED_TOKENS) retired.remove(retired.first())
         frames.clear()
         owed.clear()
         unheard.clear()
@@ -84,6 +79,5 @@ class PageMediaIntake<R : Any> {
 
     companion object {
         const val UNHEARD_FRAMES = 16
-        const val RETIRED_TOKENS = 64
     }
 }

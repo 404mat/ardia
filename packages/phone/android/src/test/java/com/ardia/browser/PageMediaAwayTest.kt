@@ -38,7 +38,7 @@ class PageMediaAwayTest {
             keepsPlaying = { keepsPlaying },
         )
 
-        fun hear(frame: String, data: String) = page.heard(data, frame, page.currentGeneration)
+        fun hear(frame: String, data: String) = page.hears(data, frame, page.currentGeneration)
 
         fun advance(by: Long) {
             val end = now + by
@@ -224,14 +224,15 @@ class PageMediaAwayTest {
     fun aNewDocumentResetsTheRecordsButTheListenersGenerationStillHearsItWhileTeardownSilencesIt() {
         val bench = Bench(keepsPlaying = true)
         val listening = bench.page.currentGeneration
-        bench.page.heard(report("pppppppp"), "player", listening)
+        bench.page.hears(report("pppppppp"), "player", listening)
         bench.page.documentChanged()
         assertEquals(listening, bench.page.currentGeneration)
-        assertTrue(bench.page.heard(report("nnnnnnnn"), "player", listening))
+        bench.page.hears(hello("nnnnnnnn"), "player", listening, isMainFrame = true)
+        assertTrue(bench.page.hears(report("nnnnnnnn"), "player", listening))
         assertTrue(bench.page.command("pause", null))
         bench.page.ended()
         bench.posted.clear()
-        bench.page.heard(report("qqqqqqqq"), "player", listening)
+        bench.page.hears(report("qqqqqqqq"), "player", listening)
         assertEquals(false, bench.page.command("pause", null))
     }
 
@@ -244,22 +245,6 @@ class PageMediaAwayTest {
         assertTrue(bench.page.command("skip", 15.0, 1, "aaaaaaaa"))
         assertEquals("a", bench.sent("skip").single().first)
         assertEquals(false, bench.page.command("skip", 15.0, 1, "cccccccc"))
-    }
-
-    @Test
-    fun anOldDocumentsLateReportIsRefusedAfterANavigationWhileTheNewDocumentIsHeard() {
-        val bench = Bench(keepsPlaying = true)
-        val listening = bench.page.currentGeneration
-        bench.page.heard(report("oldframe"), "player", listening)
-        bench.page.documentChanged()
-        bench.page.heard(report("oldframe", "paused"), "player", listening)
-        assertEquals(false, bench.page.command("pause", null))
-        bench.page.heard(report("newframe"), "player", listening)
-        assertTrue(bench.page.command("pause", null))
-        assertEquals("newframe", bench.sent("pause").single().second.getString("token"))
-        bench.page.ended()
-        bench.page.heard(report("newframe"), "player", listening)
-        assertEquals(1, bench.sent("pause").size)
     }
 
     @Test

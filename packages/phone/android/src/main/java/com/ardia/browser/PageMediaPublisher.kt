@@ -13,7 +13,10 @@ class PageMediaPublisher<R : Any>(
 ) {
     enum class Timer { Settle, AskAgain, Event, Departure }
 
-    private val intake = PageMediaIntake<R>()
+    private val intake = PageMediaIntake<R>().also { it.epoch = FIRST_EPOCH }
+    private var epoch = FIRST_EPOCH
+    private var helloOwedUntil: Long? = null
+    private var earlyHelloUntil: Long? = null
     private val away = PageMediaAway(intake.frames)
     private val events = PageMediaEvents<Map<String, Any?>>()
     private var generation = 0
@@ -21,9 +24,10 @@ class PageMediaPublisher<R : Any>(
 
     val currentGeneration: Int get() = generation
 
-    fun heard(data: String?, reply: R, from: Int): Boolean {
+    fun heard(data: String?, reply: R, from: Int, isMainFrame: Boolean = false): Boolean {
         if (data == null || !data.startsWith(PageMediaScript.PREFIX)) return false
         if (from != generation || data.length > PageMediaMessage.LONGEST_MESSAGE + PageMediaScript.PREFIX.length) return true
+        if (isMainFrame && PageMediaMessage.parse(data) is PageMediaMessage.Hello) mainFrameSaidHello()
         deliver(intake.offer(reply, data, clock(), wallClock()))
         return true
     }
@@ -81,10 +85,37 @@ class PageMediaPublisher<R : Any>(
 
     fun ended() {
         generation += 1
-        documentChanged()
+        earlyHelloUntil = null
+        newDocument()
+        helloOwedUntil = null
     }
 
+    val currentEpoch: Int get() = epoch
+
     fun documentChanged() {
+        val now = clock()
+        val early = earlyHelloUntil?.let { now <= it } == true
+        earlyHelloUntil = null
+        if (early) {
+            helloOwedUntil = null
+            return
+        }
+        newDocument()
+        helloOwedUntil = now + DOCUMENT_MATCH_MS
+    }
+
+    private fun mainFrameSaidHello() {
+        val now = clock()
+        val owed = helloOwedUntil?.let { now <= it } == true
+        helloOwedUntil = null
+        if (owed) return
+        newDocument()
+        earlyHelloUntil = now + DOCUMENT_MATCH_MS
+    }
+
+    private fun newDocument() {
+        epoch = if (epoch >= Int.MAX_VALUE - 1) FIRST_EPOCH else epoch + 1
+        intake.epoch = epoch
         away.forget()
         events.clear()
         for (timer in Timer.values()) timers(timer, null)
@@ -103,7 +134,7 @@ class PageMediaPublisher<R : Any>(
         result ?: return
         result.message?.let { message ->
             val owner = intake.frames.ownerOf(message.token)
-            if (owner != null) run(if (message is PageMediaMessage.Answer) away.answered(owner, message) else away.heard(owner, message, keepsPlaying(), clock()))
+            if (owner != null) run(if (message is PageMediaMessage.Answer) away.answered(owner, message) else away.heard(owner, message, keepsPlaying(), clock(), epoch))
         }
         if (!result.publish && !result.renewed) return
         heardBy(pageId, result)
@@ -122,6 +153,8 @@ class PageMediaPublisher<R : Any>(
         const val WEB_VIDEO_EVENT = "pages.webVideo"
         const val ANSWER_WINDOW_MS = 3_000L
         const val TRANSFER_MS = 600L
+        const val FIRST_EPOCH = 1
+        const val DOCUMENT_MATCH_MS = 2_000L
 
         fun payload(pageId: String, isPrivate: Boolean, frame: PageMediaFrames.Frame<*>?): Map<String, Any?> {
             val report = frame?.report ?: return mapOf("name" to EVENT, "pageId" to pageId, "state" to PageMediaState.None.wire, "isPrivate" to isPrivate)

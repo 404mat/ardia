@@ -5033,7 +5033,13 @@ titles and phrases that post links instead.
         #6269. Every record carries its frame's token and the script's playback id, and skip, the track buttons and
         the record's own Pause name both, so they reach that frame's playback or do nothing (two frames may number
         their playbacks the same). A bare item offers Pause and Stop only. A message from a document the tab has
-        navigated away from is refused: a document change retires every frame token the page knew.
+        navigated away from is refused whatever its type: native issues each document an epoch, answering its hello
+        through that hello's own reply proxy, the transport stamps it on every message after the hello (holding at
+        most 8 for 2 s until it has one), and the intake accepts only the current one. The epoch moves on each page
+        start and on a main-frame hello no page start matches within 2 s, so a page restored from the back/forward
+        cache, which says hello again on `pageshow`, gets a new one, and a hello that beats its `onPageStarted` keeps
+        its own. The page's sound report (`sound:1`) has no epoch: a stale one from the old document lasts at most
+        90 s and counts only while the device lists an active player.
       - **The service itself.** A media3 `MediaSessionService` (`PageMediaSessionService`, `androidx.media3:media3-session`
         1.9.1) with a `SimpleBasePlayer` (`PageMediaPlayer`) is the only foreground service (#5889's
         `PageSoundService` is gone). It runs only with Keep playing on, starts only while Ardia is in front and the
