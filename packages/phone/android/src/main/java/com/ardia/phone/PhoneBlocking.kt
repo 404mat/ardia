@@ -137,8 +137,8 @@ private class EnginePageFilter(
     private val filter: com.ardia.blocking.PageFilter,
     private val isOn: () -> Boolean,
 ) : PageFilter {
-    override fun blocks(requestUrl: String, pageUrl: String?, isMainFrame: Boolean): Boolean =
-        isOn() && filter.blocks(requestUrl, pageUrl, isMainFrame)
+    override fun blocks(requestUrl: String, pageUrl: String?, isMainFrame: Boolean, accept: String?): Boolean =
+        isOn() && filter.blocks(requestUrl, pageUrl, isMainFrame, accept)
 
     override fun scriptsAtDocumentStart(pageUrl: String): List<String> = if (isOn()) filter.scriptsAtDocumentStart(pageUrl) else emptyList()
 
