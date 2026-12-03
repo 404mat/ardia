@@ -1,5 +1,5 @@
 import Foundation
-#if canImport(ActivityKit)
+#if os(iOS) && canImport(ActivityKit)
 import ActivityKit
 #endif
 
@@ -42,7 +42,7 @@ public struct DownloadActivityAttributes: Codable, Hashable, Sendable {
   }
 }
 
-#if canImport(ActivityKit)
+#if os(iOS) && canImport(ActivityKit)
 extension DownloadActivityAttributes: ActivityAttributes {}
 #endif
 
