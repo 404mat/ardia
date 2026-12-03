@@ -14,10 +14,12 @@ its name, version, licence expression and repository, and the text of its LICENS
 NOTICE and UNLICENSE files, nested ones included, each distinct text written once and referred to by number. A
 workspace crate without its own files gets the workspace's; a registry crate packaged without any gets them from its
 GitHub repository at the commit its .cargo_vcs_info.json names (fetched with git, without its history), from its
-folder or the nearest folder above it that has some. --json writes the same as JSON for the
+folder or the nearest folder above it that has some. When none of a crate's texts holds the terms of any licence its
+expression names (objc2's LICENSE.md only explains its licensing), the standard texts of those licences from the SPDX
+licence list at SPDX_TAG are added. --json writes the same as JSON for the
 iPhone's Licenses page instead: the crates, each with the numbers of its texts, and the texts in that numbering, with
 --revision and --version recorded beside them. Exits 1 when a linked crate is missing from the metadata, its licence
-expression names a licence outside ALLOWED, or no licence text for it is found."""
+expression names a licence outside ALLOWED, or its repository or the standard texts can't be read."""
 
 ALLOWED = {
     "MIT", "MIT-0", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib",
@@ -26,6 +28,25 @@ ALLOWED = {
 FILE_NAMES = re.compile(r"^(LICEN[CS]E|COPYING|COPYRIGHT|NOTICE|UNLICENSE)([-._].*)?(?<!\.rs)(?<!\.c)(?<!\.h)(?<!\.py)(?<!\.js)(?<!\.ts)(?<!\.toml)(?<!\.json)$", re.IGNORECASE)
 GITHUB = re.compile(r"^https?://github\.com/([^/]+)/([^/#?]+?)(?:\.git)?/?$")
 SKIPPED_FOLDERS = {"target", ".git"}
+SPDX_TAG = "v3.29.0"
+SPDX_REPOSITORY = "https://github.com/spdx/license-list-data.git"
+TERMS = {
+    "MIT": "permission is hereby granted, free of charge",
+    "MIT-0": "permission is hereby granted, free of charge",
+    "Apache-2.0": "apache license",
+    "Apache-2.0 WITH LLVM-exception": "apache license",
+    "BSD-2-Clause": "redistribution and use in source and binary forms",
+    "BSD-3-Clause": "redistribution and use in source and binary forms",
+    "ISC": "permission to use, copy, modify",
+    "0BSD": "permission to use, copy, modify",
+    "Zlib": "in no event will the authors be held liable",
+    "Unicode-3.0": "unicode",
+    "Unicode-DFS-2016": "unicode",
+    "CC0-1.0": "cc0",
+    "Unlicense": "this is free and unencumbered software",
+    "BSL-1.0": "boost software license",
+    "CDLA-Permissive-2.0": "community data license agreement",
+}
 TREE_LINE = re.compile(r"^([A-Za-z0-9_.-]+) v([0-9A-Za-z.+-]+)(?: \(.*\))?$")
 
 
@@ -43,7 +64,31 @@ def licence_files(directory, nested):
 
 
 def git(clone, *args):
-    return subprocess.run(["git", "-C", str(clone), *args], check=True, capture_output=True, timeout=300).stdout
+    done = subprocess.run(["git", "-C", str(clone), *args], capture_output=True, timeout=300)
+    if done.returncode != 0:
+        raise ValueError(f"git {' '.join(args[:2])} failed: {done.stderr.decode(errors='replace').strip()[-400:]}")
+    return done.stdout
+
+
+def bare_clone(scratch, name):
+    clone = pathlib.Path(scratch) / name
+    if not clone.is_dir():
+        clone.mkdir(parents=True)
+        git(clone, "init", "-q", "--bare")
+    return clone
+
+
+def standard_texts(expression, scratch):
+    clone = bare_clone(scratch, "spdx")
+    if not git(clone, "tag", "--list", SPDX_TAG).strip():
+        git(clone, "fetch", "-q", "--depth", "1", "--filter=blob:none", SPDX_REPOSITORY, f"+refs/tags/{SPDX_TAG}:refs/tags/{SPDX_TAG}")
+    ids = sorted({part.strip() for licence in licences(expression) for part in licence.split(" WITH ")})
+    return [(f"{spdx_id} (standard text, SPDX licence list {SPDX_TAG})", git(clone, "show", f"{SPDX_TAG}:text/{spdx_id}.txt").decode(errors="replace")) for spdx_id in ids]
+
+
+def holds_terms(expression, files):
+    texts = [" ".join(content.lower().split()) for _, content in files]
+    return any(TERMS[licence] in text for licence in licences(expression) for text in texts)
 
 
 def upstream_files(package, scratch):
@@ -56,15 +101,13 @@ def upstream_files(package, scratch):
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         return []
     owner, repo = match.groups()
-    clone = pathlib.Path(scratch) / f"{owner}--{repo}".lower()
-    if not clone.is_dir():
-        subprocess.run(["git", "init", "-q", "--bare", str(clone)], check=True, capture_output=True)
+    clone = bare_clone(scratch, f"{owner}--{repo}".lower())
     if subprocess.run(["git", "-C", str(clone), "cat-file", "-e", f"{sha}^{{commit}}"], capture_output=True).returncode != 0:
         git(clone, "fetch", "-q", "--depth", "1", "--filter=blob:none", f"https://github.com/{owner}/{repo}.git", sha)
     parts = [part for part in info.get("path_in_vcs", "").split("/") if part]
     for depth in range(len(parts), -1, -1):
         prefix = "".join(f"{part}/" for part in parts[:depth])
-        entries = [line.split("\t", 1) for line in git(clone, "ls-tree", sha, "--", prefix or ".").decode().splitlines()]
+        entries = [record.split("\t", 1) for record in git(clone, "ls-tree", "-z", sha, "--", prefix or ".").decode(errors="replace").split("\0") if record]
         paths = sorted(path for meta, path in entries if meta.split()[1] == "blob" and FILE_NAMES.match(path.rsplit("/", 1)[-1]))
         if paths:
             return [(f"{path} ({owner}/{repo} at {sha[:12]})", git(clone, "show", f"{sha}:{path}").decode(errors="replace")) for path in paths]
@@ -120,8 +163,11 @@ def main():
             except (OSError, ValueError, subprocess.SubprocessError) as error:
                 problems.append(f"{name} {version}: its repository's licence files could not be read ({error})")
                 continue
-        if not files:
-            problems.append(f"{name} {version}: no licence file in the crate or its repository")
+        try:
+            if not holds_terms(expression, files):
+                files = files + standard_texts(expression, scratch.name)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            problems.append(f"{name} {version}: the standard licence texts could not be read ({error})")
             continue
         references = []
         numbers = []

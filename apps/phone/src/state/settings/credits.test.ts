@@ -70,7 +70,7 @@ test("the iPhone's Talk to Me crate notices are for the xn-ptts revision ArdiaTa
   const notices = JSON.parse(readFileSync(new URL("./phononNotices.json", import.meta.url), "utf8"));
   const manifest = readFileSync(new URL("../../../../../packages/phone/ios/ArdiaTalk/Package.swift", import.meta.url), "utf8");
   const pinned = resolved.pins.find((pin: { identity: string }) => pin.identity === "xn-ptts").state;
-  assert.match(manifest, new RegExp(`xn-ptts\\.git", exact: "${pinned.version.replaceAll(".", "\\.")}"`), "Package.swift and Package.resolved name different xn-ptts versions");
+  assert.equal(/xn-ptts\.git", exact: "([^"]+)"/.exec(manifest)?.[1], pinned.version, "Package.swift and Package.resolved name different xn-ptts versions");
   assert.deepEqual([notices.revision, notices.version], [pinned.revision, pinned.version], "the xn-ptts pin moved: run apps/phone/scripts/phonon-notices-ios");
   assert.ok(notices.crates.some((crate: { name: string }) => crate.name === "ptts-coreml"));
   for (const crate of notices.crates) assert.ok(crate.texts.length > 0 && crate.texts.every((number: number) => Number.isInteger(number) && number >= 1 && number <= notices.texts.length), crate.name);
