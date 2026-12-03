@@ -219,7 +219,7 @@ pub fn sidebar_field_anchor(c: &Chrome) -> Option<UrlAnchor> {
     {
         return None;
     }
-    let shown = c.layout.sidebar.or(c.layout.peek)?;
+    let shown = c.layout.shown_sidebar()?;
     Some(UrlAnchor {
         left: shown.x + sidebar::INSET,
         top: shown.y + c.layout.first_row_top - ARC_FIELD_GAP - ARC_FIELD_ROW,

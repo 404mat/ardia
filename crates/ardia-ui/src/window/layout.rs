@@ -81,6 +81,10 @@ impl ChromeLayout {
         )
     }
 
+    pub fn shown_sidebar(&self) -> Option<Rect> {
+        self.sidebar.or(self.peek)
+    }
+
     pub fn peek_shown(&self) -> f32 {
         let Some(peek) = self.peek else {
             return 0.0;
@@ -382,6 +386,25 @@ pub fn little_ardia_frame_drag_rects(
         Rect::new(right_x, top_y, (width - right_x).max(0.0), side_h),
     );
     out
+}
+
+#[cfg(test)]
+pub(crate) fn floating_for_tests(trailing: bool, peek: f32) -> ChromeLayout {
+    chrome_layout(LayoutInput {
+        width: 1360.0,
+        height: 860.0,
+        layout: EffectiveLayout::ArcSidebar,
+        inset: 8.0,
+        sidebar_width: 190.0,
+        trailing,
+        dock: 0.0,
+        peek,
+        compact: false,
+        full_screen: false,
+        page_full_screen: false,
+        has_sidebar: true,
+        field_hidden: false,
+    })
 }
 
 #[cfg(test)]

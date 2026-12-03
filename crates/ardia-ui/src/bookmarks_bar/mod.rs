@@ -31,6 +31,7 @@ use crate::pages::bookmarks::open::{self, OpenAll, OpenMode};
 use crate::primitives::controls::tooltip;
 use crate::primitives::favicon::{Favicon, favicon_of, render_favicon, resolve_favicon};
 use crate::window::chrome::{Chrome, TabDrag};
+use crate::window::layout::ChromeLayout;
 
 pub const MANY_LINKS: usize = 15;
 pub const FOLDER_MANY: &str = "This folder has a lot of bookmarks.";
@@ -89,9 +90,9 @@ pub struct SidebarEdge {
 }
 
 impl SidebarEdge {
-    pub fn of(c: &Chrome) -> SidebarEdge {
-        match c.layout.sidebar {
-            Some(rect) if c.layout.trailing => SidebarEdge {
+    pub fn of(layout: &ChromeLayout) -> SidebarEdge {
+        match layout.shown_sidebar() {
+            Some(rect) if layout.trailing => SidebarEdge {
                 trailing: true,
                 x: rect.x,
             },
@@ -890,7 +891,7 @@ pub struct BarView {
 
 pub fn bookmarks_bar(c: &Chrome, width: f32, window: &Window, cx: &mut App) -> AnyElement {
     let ctx = BarCtx::of(c, cx);
-    let edge = SidebarEdge::of(c);
+    let edge = SidebarEdge::of(c.layout);
     ctx.ui.update(cx, |ui, _| ui.sidebar_edge = edge);
     BarView {
         tree: c.state.bookmarks_of(&ctx.profile).cloned(),
@@ -2039,6 +2040,16 @@ pub fn run_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_floating_sidebar_holds_a_dragged_folder_on_either_side() {
+        let leading = SidebarEdge::of(&crate::window::layout::floating_for_tests(false, 1.0));
+        assert!(!leading.trailing);
+        assert!(leading.holds(100.0) && !leading.holds(400.0));
+        let trailing = SidebarEdge::of(&crate::window::layout::floating_for_tests(true, 1.0));
+        assert!(trailing.trailing);
+        assert!(trailing.holds(1300.0) && !trailing.holds(900.0));
+    }
 
     #[test]
     fn panels_toggle_cascade_and_close_like_the_old_menus() {

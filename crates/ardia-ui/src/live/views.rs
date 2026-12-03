@@ -14,6 +14,7 @@ use crate::icon_picker::symbols::{SymbolWeight, symbol};
 use crate::look::Palette;
 use crate::msg::{Emit, Msg};
 use crate::scale::px;
+use crate::window::layout::ChromeLayout;
 
 use super::card::{AVATAR_SIZE, initials, live_colors};
 use super::{
@@ -782,6 +783,20 @@ pub fn alert_origin(
     }
 }
 
+pub fn alert_right_clearance(layout: &ChromeLayout, on_right: bool) -> Option<f32> {
+    if !on_right {
+        return None;
+    }
+    if layout.sidebar.is_some() {
+        return Some(layout.sidebar_width);
+    }
+    layout.peek.map(|peek| layout.frame.peek.left + peek.w)
+}
+
+pub fn sidebar_at_rest(layout: &ChromeLayout) -> bool {
+    layout.sidebar.is_some() || layout.peek_shown() >= 1.0
+}
+
 pub fn tile_badge(c: &crate::window::chrome::Chrome, tab: &Tab) -> Option<AnyElement> {
     if !calendar_tab(tab) {
         return None;
@@ -867,12 +882,10 @@ pub fn window_alert(
         .find(|t| calendar_tab(t))
         .map(|t| t.id.clone());
     let on_right = c.state.settings.sidebar_side == ardia_state::model::SidebarSide::Right;
-    let right = (on_right && c.layout.sidebar.is_some()).then_some(c.layout.sidebar_width);
-    let anchor = c
-        .layout
-        .sidebar
-        .and(calendar_tab.as_ref())
-        .and_then(|_| calendar_anchor(c.window.id.as_str()));
+    let right = alert_right_clearance(c.layout, on_right);
+    let anchor = (sidebar_at_rest(c.layout) && calendar_tab.is_some())
+        .then(|| calendar_anchor(c.window.id.as_str()))
+        .flatten();
     meeting_alert(
         c.host.as_ref(),
         c.p,
@@ -889,6 +902,27 @@ pub fn window_alert(
 mod tests {
     use super::*;
     use crate::live::CalendarAccess;
+
+    #[test]
+    fn the_alert_clears_a_floating_sidebar_on_the_right_where_it_rests() {
+        let sliding = crate::window::layout::floating_for_tests(true, 0.5);
+        let resting = crate::window::layout::floating_for_tests(true, 1.0);
+        let clearance = alert_right_clearance(&resting, true).expect("clears the sidebar");
+        assert_eq!(alert_right_clearance(&sliding, true), Some(clearance));
+        let rest = resting.peek.expect("a floating sidebar");
+        assert!(alert_position(1360.0, Some(clearance)).0 + tokens::ALERT_WIDTH < rest.x);
+        assert_eq!(
+            alert_right_clearance(
+                &crate::window::layout::floating_for_tests(false, 1.0),
+                false
+            ),
+            None
+        );
+        assert!(sidebar_at_rest(&resting) && !sidebar_at_rest(&sliding));
+        assert!(sidebar_at_rest(&crate::window::layout::floating_for_tests(
+            false, 1.0
+        )));
+    }
 
     fn event(start: i64, end: i64) -> CalendarEvent {
         CalendarEvent {
