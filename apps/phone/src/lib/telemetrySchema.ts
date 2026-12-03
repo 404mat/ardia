@@ -377,7 +377,12 @@ export function appVersionOf(raw: string | null | undefined): string {
 
 export type MediaSettingsValues = { autoPictureInPicture: boolean; keepsPlaying: boolean; miniPlayer: boolean; miniPlayerEverySpace: boolean; mediaSkipSeconds: 10 | 15 | 30 };
 
-export const launchMediaSettings = (offered: boolean, settings: MediaSettingsValues): Partial<ReturnType<typeof mediaSettingsTelemetry>> => (offered ? mediaSettingsTelemetry(settings) : {});
+export const launchMediaSettings = (os: string, offered: boolean, settings: MediaSettingsValues): Partial<ReturnType<typeof mediaSettingsTelemetry>> => {
+  if (!offered) return {};
+  const fields: Partial<ReturnType<typeof mediaSettingsTelemetry>> = mediaSettingsTelemetry(settings);
+  if (os !== "ios") delete fields.auto_pip;
+  return fields;
+};
 
 export const mediaSettingsTelemetry = (settings: MediaSettingsValues) => ({
   auto_pip: settings.autoPictureInPicture,

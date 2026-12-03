@@ -49,6 +49,7 @@ object PendingCounts {
     const val NIGHT_SHADE_VERDICTS_REUSED = "night_shade_verdicts_reused"
     const val NIGHT_SHADE_VERDICTS_LEARNED = "night_shade_verdicts_learned"
     const val NIGHT_SHADE_VERDICTS_CORRECTED = "night_shade_verdicts_corrected"
+    const val MEDIA_KEPT_PLAYING_BACKGROUND = "media_kept_playing_background"
 
     fun nightShadeField(use: NightShadeVerdictUse): String = when (use) {
         NightShadeVerdictUse.Reused -> NIGHT_SHADE_VERDICTS_REUSED
@@ -101,6 +102,10 @@ object PendingCounts {
         if (window != null && rules > 0) write { add(app, BLOCKER_REGEX_RULES_OVER_BUDGET, window, rules) }
     }
     fun glassPlatesPulled(app: Context, write: (() -> Unit) -> Unit = offMain): () -> Unit = counter(app, GLASS_PLATES_PULLED, write)
+
+    fun mediaKeptPlaying(app: Context, write: (() -> Unit) -> Unit = offMain): () -> Unit = counter(app, MEDIA_KEPT_PLAYING_BACKGROUND, write)
+
+    fun nightShadeVerdicts(app: Context, write: (() -> Unit) -> Unit = offMain): (NightShadeVerdictUse) -> Unit = { use -> counter(app, nightShadeField(use), write)() }
 
     fun peek(context: Context): Map<String, Int> = synchronized(this) { store(context).all() }
 
