@@ -776,12 +776,12 @@ fn watch_store(coordinator: &AppCoordinator, engine: &Arc<SyncEngine>) {
                 if !engine.enabled() {
                     return;
                 }
-                let left = super::adapters::pinned::open_tabs::open_tabs_left(
+                let closes = super::adapters::pinned::open_tabs::closed_open_tabs(
                     &prev,
                     &update.state,
                     engine.host().quitting(),
                 );
-                engine.record_open_tabs_left(&left);
+                engine.record_open_tab_closes(&closes);
                 let edited = update.changes.topics.intersects(
                     Topics::BOOKMARKS | Topics::SETTINGS | Topics::PROFILES | Topics::GROUPS,
                 );

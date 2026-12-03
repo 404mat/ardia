@@ -438,9 +438,10 @@ It covers profiles that share another's data (tabs are each profile's own).
   tab, and keeps the list in `sync.json` (`tabCloses`) until its batch is on disk. A tab moved to another profile, or whose
   key changes, counts as closed in the profile it left. Clean Up, by hand or automatic, stays on this Mac: a tab that
   goes to Recently Cleaned sends no deletion, so one Mac's clean-up never closes tabs another Mac is using. This Mac
-  keeps its key in `sync.json` (`tabCleanUps`) and doesn't reopen it while the record lives, even when another Mac
-  edits it; the key is dropped once the record is deleted or a tab here takes the key again (a tab opened at the
-  same page adopts it) (tested). A
+  doesn't reopen a tab whose key is in its Recently Cleaned list, even when another Mac edits it: the list is the
+  memory, saved with the session in the same change as the sweep. Bringing one back from Recently Cleaned (or opening
+  the same page) adopts its key again, so the other Mac's tab isn't doubled. Once the entry leaves Recently Cleaned
+  (the list keeps 100, or the user clears it), a tab still open on another Mac comes back unloaded (tested). A
   deletion from another Mac closes the tab here and puts it in Recently Closed, so it can be reopened; a selected tab hands the selection to its neighbour as a normal close does, and a window left
   with nothing gets a New Tab page instead of closing.
 - **Quiet profiles.** When no main window here shows or holds the profile (its last window closed, the app windowless,

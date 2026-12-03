@@ -1083,12 +1083,14 @@ fn idle_tabs_on_both(folder: &Folder, a: &mut Device, b: &mut Device, ids: &[Str
     }
 }
 
-fn note_tabs_left_since(d: &Device, before: &BrowserState) -> super::open_tabs::OpenTabsLeft {
-    let left = super::open_tabs::open_tabs_left(before, &d.state(), false);
-    let mut doc = d.cx.doc.lock();
-    crate::sync_engine::adapters::tabs::record_open_tab_closes(&mut doc, &left.closed);
-    crate::sync_engine::adapters::tabs::record_open_tab_clean_ups(&mut doc, &left.cleaned_up);
-    left
+fn send_closes_made_since(d: &Device, before: &BrowserState) -> usize {
+    let closes = closed_open_tabs(before, &d.state(), false);
+    crate::sync_engine::adapters::tabs::record_open_tab_closes(&mut d.cx.doc.lock(), &closes);
+    closes.len()
+}
+
+fn open_at(d: &Device, url: &str) -> usize {
+    d.state().tabs.values().filter(|t| t.url == url).count()
 }
 
 fn retitle(d: &Device, id: &str, title: &str) {
@@ -1141,12 +1143,11 @@ fn another_macs_automatic_clean_up_does_not_wipe_open_tabs_on_this_mac() {
         ids.iter().all(|id| reopenable(&b, id)),
         "B keeps them in Recently Cleaned"
     );
-    let left = note_tabs_left_since(&b, &before_sweep);
-    assert!(
-        left.closed.is_empty(),
+    assert_eq!(
+        send_closes_made_since(&b, &before_sweep),
+        0,
         "a clean-up isn't a close for other Macs"
     );
-    assert_eq!(left.cleaned_up.len(), ids.len());
     for _ in 0..2 {
         b.sync(&folder);
         a.sync(&folder);
@@ -1175,6 +1176,28 @@ fn another_macs_automatic_clean_up_does_not_wipe_open_tabs_on_this_mac() {
         })
         .collect();
     assert!(back.is_empty(), "B reopened {back:?} it had cleaned up");
+
+    let url = "https://w2.example/";
+    let entry = b
+        .state()
+        .closed
+        .cleaned_tabs
+        .iter()
+        .find(|c| c.tab.url == url)
+        .map(|c| c.id.clone())
+        .expect("w2 is in B's Recently Cleaned");
+    b.store
+        .dispatch(ardia_state::Action::RestoreClosed {
+            id: entry,
+            window: Some(WindowId::new("wB")),
+        })
+        .expect("B brings w2 back from Recently Cleaned");
+    for _ in 0..2 {
+        b.sync(&folder);
+        a.sync(&folder);
+    }
+    assert_eq!(open_at(&b, url), 1, "B has w2 open again");
+    assert_eq!(open_at(&a, url), 1, "A still has one w2, not a copy");
 }
 
 #[test]
@@ -1192,7 +1215,7 @@ fn a_close_from_another_mac_can_be_reopened_here() {
             last_closes_window: false,
         })
         .unwrap();
-    assert_eq!(note_tabs_left_since(&b, &before).closed.len(), ids.len());
+    assert_eq!(send_closes_made_since(&b, &before), ids.len());
     for _ in 0..2 {
         b.sync(&folder);
         a.sync(&folder);
