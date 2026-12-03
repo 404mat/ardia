@@ -298,7 +298,7 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
         fields: ["downloads_retried", "downloads_cancelled", "download_indicator_opened", "download_warning_opened"],
       },
       {
-        text: "In the same daily counts on Android: how often you opened a finished download from its notification and how often you cancelled a download from its notification, never for a private download. Counts only, never which file or site",
+        text: "In the same daily counts: how often you opened a finished download from its notification and how often you cancelled a download from its notification or, on iPhone, its Live Activity, never for a private download. Counts only, never which file or site",
         fields: ["download_notifications_opened", "download_notification_cancels"],
       },
     ],
