@@ -710,9 +710,59 @@ impl Shift {
 pub struct ToastStack {
     shown: Vec<u64>,
     shifts: HashMap<u64, Shift>,
+    clocks: HashMap<u64, MotionClock>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MotionClock {
+    painted_at: i64,
+    age: i64,
+}
+
+pub const PACED_MS: i64 = 1_000;
+pub const MAX_FRAME_STEP_MS: i64 = 34;
+
 impl ToastStack {
+    pub fn note_painted(&mut self, ids: &[u64], now_ms: i64) -> Vec<u64> {
+        self.clocks.retain(|id, _| ids.contains(id));
+        let mut fresh = Vec::new();
+        for id in ids {
+            match self.clocks.get_mut(id) {
+                Some(clock) => {
+                    let step = (now_ms - clock.painted_at).max(0);
+                    clock.age += if clock.age < PACED_MS {
+                        step.min(MAX_FRAME_STEP_MS)
+                    } else {
+                        step
+                    };
+                    clock.painted_at = now_ms;
+                }
+                None => {
+                    self.clocks.insert(
+                        *id,
+                        MotionClock {
+                            painted_at: now_ms,
+                            age: 0,
+                        },
+                    );
+                    fresh.push(*id);
+                }
+            }
+        }
+        fresh
+    }
+
+    pub fn as_shown(&self, toast: &Toast) -> Toast {
+        let late = self.clocks.get(&toast.id).map_or(0, |clock| {
+            (clock.painted_at - clock.age - toast.created_at).max(0)
+        });
+        Toast {
+            created_at: toast.created_at + late,
+            expires_at: toast.expires_at.map(|expires| expires + late),
+            ..toast.clone()
+        }
+    }
+
     pub fn sync(&mut self, ids: &[u64], still: bool, now: Instant) -> bool {
         let moving = self.sync_with(ids, still, now, measured_height);
         HEIGHTS.with(|heights| heights.borrow_mut().retain(|id, _| ids.contains(id)));
@@ -789,6 +839,7 @@ pub fn toasts(c: &Chrome, page: Rect, stack: &ToastStack) -> Option<AnyElement> 
             .items_center()
             .gap(px(toast_layout::STACK_GAP))
             .children(shown.into_iter().enumerate().map(|(index, toast)| {
+                let toast = &stack.as_shown(toast);
                 div()
                     .debug_selector(move || format!("toast-slot:{index}"))
                     .relative()
@@ -938,6 +989,59 @@ mod tests {
             stack.offset(4, later),
             0.0,
             "once the slide ends, arrivals land in place"
+        );
+    }
+
+    #[test]
+    fn a_toast_first_painted_late_still_plays_its_whole_drop_in_and_keeps_its_time() {
+        let toast = timed(4, 1_000, 4_500, None);
+        let mut stack = ToastStack::default();
+        let hold = ToastHold::default();
+        assert_eq!(stack.note_painted(&[4], 1_200), vec![4]);
+        let shown = stack.as_shown(&toast);
+        assert_eq!((shown.created_at, shown.expires_at), (1_200, Some(4_700)));
+        let first = toast_pose_now(&shown, &hold, 1_200, false, false);
+        assert_eq!(
+            (first.dy, first.opacity),
+            (-toast_motion::ARRIVE_DROP, 0.0),
+            "painted 200 ms late, it still starts 22 pt up and transparent"
+        );
+        assert_eq!(
+            hold.deadline(&shown),
+            Some(4_700),
+            "and keeps its full 3.5 s"
+        );
+        assert!(
+            stack.note_painted(&[4], 1_216).is_empty(),
+            "a redraw or hover never restarts it"
+        );
+        assert_eq!(stack.as_shown(&toast).created_at, 1_200);
+        stack.note_painted(&[4], 1_366);
+        let after_stall = stack.as_shown(&toast);
+        assert_eq!(
+            1_366 - after_stall.created_at,
+            16 + MAX_FRAME_STEP_MS,
+            "a 150 ms stall while the window opens the tab moves the drop-in on by two frames, not 150 ms"
+        );
+        assert_eq!(
+            hold.deadline(&after_stall),
+            Some(4_500 + (after_stall.created_at - 1_000)),
+            "and its time on screen waits for it"
+        );
+        let updated = Toast {
+            message: "Translating to English…\n80%".into(),
+            ..toast.clone()
+        };
+        assert_eq!(
+            stack.as_shown(&updated).created_at,
+            after_stall.created_at,
+            "nor does an update in place"
+        );
+        stack.note_painted(&[], 5_000);
+        assert_eq!(
+            stack.as_shown(&toast).created_at,
+            1_000,
+            "a toast that left is forgotten"
         );
     }
 

@@ -360,18 +360,32 @@ recording: of three unpinned tabs, the two unselected close and the selected one
   of the page, `POPOVER_MARGIN` (8 pt) under the toolbar, as in Dia (`popovers/toast.rs`, 2026-12-03, #6427). The oldest
   is on top and a new one joins at the bottom, so nothing already shown moves when one arrives; at most 3 show, and a
   toast like one already shown (same text, icon and kind of action) replaces it at the bottom with a fresh timer, so
-  ⇧⌘C pressed five times shows one toast. Each keeps its own timer and fades in place: in over `duration.base` on
-  `curve.enter`, out over `duration.slow` on `curve.exit`. Once one has faded, the ones under it slide up into its
-  place over `duration.base` on `curve.enter` (no overshoot; at once with Reduce Motion). A one-line toast with no
+  ⇧⌘C pressed five times shows one toast. Each keeps its own timer. A toast drops in from 22 pt above its slot,
+  fading in over 100 ms and easing straight into place over 240 ms (quartic ease-out). Dia crosses its slot at about
+  100 ms, dips 5.5 pt past it and settles by 300 ms; we skip the dip (the motion rule for things used all day). It
+  leaves by rising 22 pt on an ease-in (cubic) while fading out over 100 ms, as Dia does, measured from a 60 fps
+  recording (2026-12-03). Once one has left, the ones under it slide up into its place over `duration.base` on
+  `curve.enter` (no overshoot), and a toast arriving during that slide moves with it. All of a toast's motion and its
+  time on screen run from the first frame that paints it, not from when it was pushed: after a ⌘-click the window is
+  busy opening the tab, and the toast still plays its whole drop-in and keeps its full time. A redraw, a hover or an
+  update in place never restarts it. A one-line toast with no
   buttons is a 32 pt capsule (12 pt sides, 10 pt before the icon, 6 pt icon gap, 6 pt between toasts); one with a
   second line or buttons is the 16 × 10 pt card. Both use the HUD material with `toast_fill`, a hairline
   `popover_border` and the card shadow. New Tab Created (`plus.square.on.square`, 3.5 s, held while pointed at) is
   pressed whole: it switches to the tab, and it leaves as soon as that tab is shown or closed. Copied toasts show
-  `checkmark.circle.fill`, as Dia's do. Their icon and New Tab Created's arrive as Dia's `ToastLinkCopiedIconView` /
-  `ToastTabCreatedIconView` do, in our own form: the glyph grows from 0.6 to 1 and fades in over 250 ms on
-  `curve.enter` while six 2 pt dots burst from 7 to 13 pt around it and fade by 400 ms. The toast itself doesn't move.
-  None of it plays with Reduce Motion. Its 10 pt rise, 0.96 scale and `springs.bouncy` arrival were removed on
-  2026-11-19 (the owner's review of 0.2.47-nightly.6).
+  `checkmark.circle.fill`, as Dia's do. Both icons are drawn on with paths, after Dia's `ToastLinkCopiedIconView` and
+  `ToastTabCreatedIconView` (`popovers/toast_motion.rs`), timed from the first visible frame:
+  - Copied: the filled circle grows from a dot at 180 ms over 120 ms (ease-out, no overshoot); eight dots burst out
+    from 380 ms and are gone by 600 ms; the check is drawn as a stroke cut out of the circle, from its short arm to
+    the end of its long arm, from 430 to 600 ms.
+  - New Tab Created: the front square is drawn as a stroke from its bottom centre both ways, meeting at its top-right
+    corner (80 to 310 ms); it holds; at 430 ms the plus and the square behind scale in over 80 ms, and seven sparkles
+    burst from the corner and fade by 800 ms. Dia draws its own badge icon; ours keeps our glyph with Dia's timing.
+  - Once an icon settles (640 ms, 800 ms) the real glyph fades in over the drawn one in 40 ms, so a toast at rest is
+    the static icon.
+
+  With Reduce Motion a toast appears in its slot and leaves at once, with the static icon. The 10 pt rise, 0.96 scale
+  and `springs.bouncy` arrival were removed on 2026-11-19 (the owner's review of 0.2.47-nightly.6).
 - **Hover.** A highlight lights in 50 ms and fades out over 200 ms, so the pointer leaves a short trail down a list:
   sidebar rows, top-strip tabs and pins, icon and text buttons, settings and list rows. The pressed colour replaces
   the hover colour at once. A row that becomes selected drops the highlight with no fade (the selected fill is
