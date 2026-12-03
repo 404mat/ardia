@@ -14,12 +14,15 @@ private const val HARDWARE_KEYBOARD_CHANGE = "onHardwareKeyboardChange"
 class SystemModule : Module() {
     private var listener: PhoneSystemLinks.Listener? = null
     private var keyboardWatch: Pair<Context, ComponentCallbacks>? = null
+    private var destroyed = false
 
     private fun hardwareKeyboardShown(configuration: Configuration) =
         configuration.keyboard == Configuration.KEYBOARD_QWERTY && configuration.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
 
+    @Synchronized
     private fun watchHardwareKeyboard() {
         stopWatchingHardwareKeyboard()
+        if (destroyed) return
         val context = appContext.reactContext?.applicationContext ?: return
         var shown = hardwareKeyboardShown(context.resources.configuration)
         val callbacks = object : ComponentCallbacks {
@@ -35,8 +38,16 @@ class SystemModule : Module() {
         }
         context.registerComponentCallbacks(callbacks)
         keyboardWatch = context to callbacks
+        runCatching { sendEvent(HARDWARE_KEYBOARD_CHANGE, mapOf("shown" to shown)) }
     }
 
+    @Synchronized
+    private fun destroyWatches() {
+        destroyed = true
+        stopWatchingHardwareKeyboard()
+    }
+
+    @Synchronized
     private fun stopWatchingHardwareKeyboard() {
         keyboardWatch?.let { (context, callbacks) -> context.unregisterComponentCallbacks(callbacks) }
         keyboardWatch = null
@@ -137,7 +148,7 @@ class SystemModule : Module() {
         OnDestroy {
             listener?.let(PhoneSystemLinks::stopListening)
             listener = null
-            stopWatchingHardwareKeyboard()
+            destroyWatches()
             PhoneA11yDump.stopListening()
         }
 

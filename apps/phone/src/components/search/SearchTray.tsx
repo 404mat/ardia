@@ -28,7 +28,7 @@ import { idleScrub, SCRUB, scrubBegin, scrubEnd, scrubMove, type RowFrame, type 
 import { rowFade, rowsFadeEdge, rowsOverflow, wholeRowsHeight } from "../../lib/trayRows";
 import { haptics } from "../../state/app/haptics";
 import { refinedText, type TrayRow } from "../../state/search/omnibox";
-import { adoptStandby, closeEarlyReveal, dropEarlyStandby, earlyRevealWithdrawn, nextStandbyGeneration, NOT_PREPARED, PLUS_ORIGIN, prepareStandby, pressedReveal, refuseEarlyReveal, shownForGeneration, standbyAdopted, standbyShownEarly, unprepareStandby, useStandbyLayout, whenPressRefused } from "../../state/search/standbyReveal";
+import { adoptStandby, closeEarlyReveal, dropEarlyStandby, earlyRevealWithdrawn, nextStandbyGeneration, NOT_PREPARED, PLUS_ORIGIN, prepareStandby, pressedReveal, refuseEarlyReveal, shownForGeneration, standbyAdopted, standbyRowsCommitted, standbyShownEarly, unprepareStandby, useStandbyLayout, whenPressRefused } from "../../state/search/standbyReveal";
 import { deckTurn, usePhoneTurn } from "../../state/browse/deckTurn";
 import { completingFieldIsNative } from "../../platform/completingField";
 import { UiFrameMark, uiFrameMarkStyle } from "../ui/UiFrameMark";
@@ -212,6 +212,17 @@ const STANDBY_SESSION = -1;
 let revealStandby: ((presenting: SearchPresenting) => string | null) | null = null;
 let standbyField: TrayInputHandle | null = null;
 let standbyRowsKey: string | null = null;
+
+const commitStandbyRows = (key: string | null) => {
+  standbyRowsKey = key;
+  standbyRowsCommitted.value = true;
+};
+
+const subscribeStandbyRows = (onChange: () => void) =>
+  subscribeIdleRows(() => {
+    if (preparedIdleKey() !== standbyRowsKey) standbyRowsCommitted.value = false;
+    onChange();
+  });
 let standbyTyped = "";
 let standbyKeptText: string | null = null;
 let standbyArmed = 0;
@@ -288,6 +299,12 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
   const dim = useSharedValue(cutsIn ? 1 : 0);
   const pinned = useSharedValue(cutsIn);
   const floor = useSharedValue(0);
+  const hardwareKeyboard = useSyncExternalStore(subscribeHardwareKeyboard, hardwareKeyboardShown);
+  const typesOnHardware = useSharedValue(hardwareKeyboard);
+  useLayoutEffect(() => {
+    typesOnHardware.value = hardwareKeyboard;
+    if (hardwareKeyboard) floor.value = 0;
+  }, [hardwareKeyboard]);
   const tabId = useSelectedTabId();
   const standbyLayout = useStandbyLayout();
   const phone = usePhoneTurn((state) => state.generation);
@@ -376,7 +393,7 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
   const settleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const safeBottom = insets.bottom;
   const panel = useDesign() === "redesigned";
-  const keyboardRoom = useKeyboardRoom(keyboard.target, closing, standby, window.width, window.height);
+  const keyboardRoom = useKeyboardRoom(keyboard.target, closing, standby, hardwareKeyboard, window.width, window.height);
   const resting = Math.max(keyboardRoom, safeBottom);
   const commandPlacement = useCommandBar(resting);
   const command = panel ? commandPlacement : null;
@@ -592,18 +609,18 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
     },
   );
 
-  const liftOf = (held: number, height: number, full: number, landed: boolean, closingNow: boolean, pinnedNow: boolean, floorNow: number) => {
+  const liftOf = (held: number, height: number, full: number, landed: boolean, closingNow: boolean, pinnedNow: boolean, floorNow: number, hardwareNow: boolean) => {
     "worklet";
     if (held >= 0) return held;
     const live = liveLift(height, safeBottom, landed, closingNow);
     if (closingNow) return live;
-    return Math.max(pinnedNow ? Math.max(live, full) : live, floorNow);
+    return Math.max(pinnedNow && !hardwareNow ? Math.max(live, full) : live, floorNow);
   };
   const currentLift = () => {
     "worklet";
-    return liftOf(heldLift.value, keyboard.height.value, keyboard.full.value, hasLanded.value, isClosing.value, pinned.value, floor.value);
+    return liftOf(heldLift.value, keyboard.height.value, keyboard.full.value, hasLanded.value, isClosing.value, pinned.value, floor.value, typesOnHardware.value);
   };
-  const dimStyle = useAnimatedStyle(() => ({ opacity: dim.value * (1 - clampedProgress(drag.value, trayHeight + liftOf(heldLift.value, keyboard.height.value, keyboard.full.value, hasLanded.value, isClosing.value, pinned.value, floor.value))) }), [trayHeight, safeBottom]);
+  const dimStyle = useAnimatedStyle(() => ({ opacity: dim.value * (1 - clampedProgress(drag.value, trayHeight + liftOf(heldLift.value, keyboard.height.value, keyboard.full.value, hasLanded.value, isClosing.value, pinned.value, floor.value, typesOnHardware.value))) }), [trayHeight, safeBottom]);
   const covered = useTrayCovers((state) => state.covers > 0);
   const voicePresented = useVoice((state) => state.presented);
   const trayOnTop = !closing && !covered && !voicePresented && !standby;
@@ -631,7 +648,7 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
     return landing.value + keyboard.height.value + keyboard.full.value + drag.value + back.value + heldLift.value + dim.value;
   };
   const trayStyle = useAnimatedStyle(() => {
-    const lift = liftOf(heldLift.value, keyboard.height.value, keyboard.full.value, hasLanded.value, isClosing.value, pinned.value, floor.value);
+    const lift = liftOf(heldLift.value, keyboard.height.value, keyboard.full.value, hasLanded.value, isClosing.value, pinned.value, floor.value, typesOnHardware.value);
     const rise = reduceMotion ? 1 : Math.max(landing.value, keyboardProgress(keyboard.height.value, keyboard.full.value, 0));
     if (command) return commandBarMotion(Math.max(landing.value, keyboardProgress(keyboard.height.value, keyboard.full.value, 0)), dim.value, reduceMotion, drag.value, back.value * trayBackTravel);
     return {
@@ -730,9 +747,8 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
 const STANDBY_FURNISH_AFTER_MS = 150;
 const STANDBY_FURNISH_IDLE_MS = 1000;
 
-export function useKeyboardRoom(target: number, closing: boolean, standby: boolean, width: number, height: number): number {
+export function useKeyboardRoom(target: number, closing: boolean, standby: boolean, hardwareKeyboard: boolean, width: number, height: number): number {
   const risen = useRef(false);
-  const hardwareKeyboard = useSyncExternalStore(subscribeHardwareKeyboard, hardwareKeyboardShown);
   if (!standby && target > TRAY_LIFT.keyboardThreshold) risen.current = true;
   if (risen.current || closing || hardwareKeyboard) return target;
   return Math.max(target, rememberedKeyboardHeight(width, height));
@@ -1357,9 +1373,9 @@ const noIdleRows = () => () => undefined;
 const notStandby = () => null;
 
 function StandbyRowsKey() {
-  const key = useSyncExternalStore(subscribeIdleRows, preparedIdleKey);
+  const key = useSyncExternalStore(subscribeStandbyRows, preparedIdleKey);
   useLayoutEffect(() => {
-    standbyRowsKey = key;
+    commitStandbyRows(key);
   });
   return null;
 }
@@ -1371,10 +1387,10 @@ const TrayRows = memo(function TrayRows({ dismissDrag }: { dismissDrag: GestureT
   const liveRows = useSearchRows();
   const liveTyped = useSearchText();
   const incognito = useIncognito();
-  const preparedKey = useSyncExternalStore(standby ? subscribeIdleRows : noIdleRows, standby ? preparedIdleKey : notStandby);
+  const preparedKey = useSyncExternalStore(standby ? subscribeStandbyRows : noIdleRows, standby ? preparedIdleKey : notStandby);
   const preparedRows = useMemo(() => (standby ? preparedIdleRows() : null), [standby, preparedKey]);
   useLayoutEffect(() => {
-    if (standby) standbyRowsKey = preparedKey;
+    if (standby) commitStandbyRows(preparedKey);
   }, [standby, preparedKey]);
   const rows = preparedRows ?? liveRows;
   const typed = standby ? "" : liveTyped;

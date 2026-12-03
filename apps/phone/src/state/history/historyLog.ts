@@ -18,7 +18,7 @@ import { summarizeVisits, SUMMARY_LIMIT, SUMMARY_SCAN, type HistoryRow } from ".
 
 export type HistoryLog = {
   revision(): number;
-  subscribe(onChange: () => void): () => void;
+  subscribe(onChange: (url: string | null) => void): () => void;
   record(url: string, title: string, transition: VisitTransition, profileSyncId: string | null, at: number): Visit | null;
   amend(visit: Visit, patch: { url?: string; title?: string }): Visit;
   summary(limit?: number, scan?: number): HistoryRow[];
@@ -33,10 +33,10 @@ export function createHistoryLog(db: SqlDatabase): HistoryLog {
   let nextId = maxVisitId(db);
   let revision = 0;
   let cached: { revision: number; limit: number; rows: HistoryRow[] } | null = null;
-  const listeners = new Set<() => void>();
-  const bump = () => {
+  const listeners = new Set<(url: string | null) => void>();
+  const bump = (url: string | null) => {
     revision += 1;
-    for (const listener of listeners) listener();
+    for (const listener of listeners) listener(url);
   };
   return {
     revision: () => revision,
@@ -51,7 +51,7 @@ export function createHistoryLog(db: SqlDatabase): HistoryLog {
       nextId += 1;
       const visit: Visit = { id: nextId, url, title, visitedAt: at, profileSyncId, transition };
       insertVisit(db, visit);
-      bump();
+      bump(url);
       return visit;
     },
     amend(visit, patch) {
@@ -61,7 +61,7 @@ export function createHistoryLog(db: SqlDatabase): HistoryLog {
         title: patch.title ? patch.title : visit.title,
       };
       updateVisit(db, amended);
-      bump();
+      bump(amended.url === visit.url ? amended.url : null);
       return amended;
     },
     summary(limit = SUMMARY_LIMIT, scan = SUMMARY_SCAN) {
@@ -76,22 +76,22 @@ export function createHistoryLog(db: SqlDatabase): HistoryLog {
     },
     pruneBefore(cutoff) {
       deleteVisitsBefore(db, cutoff);
-      bump();
+      bump(null);
     },
     clear(since) {
       deleteVisitsSince(db, since);
-      bump();
+      bump(null);
     },
     removeVisits(urls, profileSyncId) {
       if (!urls.length) return;
       deleteVisitsFor(db, urls, profileSyncId);
-      bump();
+      bump(null);
     },
     forget(matches) {
       const urls = distinctVisitUrls(db).filter(matches);
       if (!urls.length) return 0;
       deleteVisitsEverywhere(db, urls);
-      bump();
+      bump(null);
       return urls.length;
     },
   };
