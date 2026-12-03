@@ -69,20 +69,24 @@ node scripts/benchmarks/desktop/byte-ledger.mjs --app "$scratch_app" \
   --seconds 30 --url https://ardia.dev/
 ```
 
-Omit `--url` for the blank startup control. Supply the final HTTPS URL if the page redirects. The capture window starts when the launcher invokes `open`. Both runs require bidirectional Chromium traffic, and the HTTPS run also requires a successful document load before the window closes. The ledger prints sent and received IP bytes and packet counts for the app and its Chromium helpers. It counts IP headers, ACKs and retransmissions visible at the capture point. Frame overhead and segmentation offload can make physical link totals differ. The script discards packet addresses and writes no packet capture file.
+Omit `--url` for the blank startup control. Supply the final HTTPS URL if the page redirects. The capture window starts when the launcher invokes `open`. Both runs require 1 KiB of attributed Chromium IP bytes in each direction to reject near-empty captures. The HTTPS run also requires a successful document load before the window closes.
+
+The ledger prints sent and received IP bytes and packet counts by process and remote IP address. It counts IP headers, ACKs and retransmissions visible at the capture point. Frame overhead and segmentation offload can make physical link totals differ. The `null` peer accounts for attributed packets whose remote address tcpdump could not print. The script retains aggregate counts and remote addresses in the JSON. It keeps the temporary tcpdump text in an unlinked scratch file and writes no packet capture file.
 
 Attribution uses the app PID and the Chromium helper PIDs seen during the run. Traffic on other interfaces and helpers that exit between process samples fall outside the ledger. macOS can carry DNS, certificate checks and background requests in `mDNSResponder`, `trustd` and `nsurlsessiond`. Those bytes count only when pktap attributes them to an observed Ardia process. The HTTPS row includes startup traffic and any other attributed requests in the same window. The app quits after capture, so exit beacons need their own scenario. Measure telemetry uploads, file-provider sync, updates, engine downloads and phone traffic in dedicated scenarios before drawing conclusions about their share.
 
-The JSON records capture time, macOS build, hardware model, app version and SHA-256 hashes of the app and bundled Chromium executables. `--revision` records the source commit supplied by the build operator. The hashes identify the binaries independently of that label.
+The JSON records capture time, macOS build, hardware model, tcpdump version, kernel drops, app version and SHA-256 hashes of the app and bundled Chromium executables. `--revision` records the source commit supplied by the build operator. The hashes identify the binaries independently of that label. For host diagnosis, add `--net-log` in a separate run. Chromium writes its default NetLog in the scratch profile and the report includes request bytes read by hostname and initiator during the window. These are Chromium's `URL_REQUEST_JOB_BYTES_READ` counts. Packet totals still include transport overhead and can cover multiple hostnames at the same IP. NetLog can include request URLs.
 
 ### First baseline
 
-Three alternating runs per scenario on an M6 Mac mini running macOS 27.0.1 (`26A434`). The GPUI bundle was Ardia 0.3.0 (`9871`) from `019b2d6b33a034b880d23cbbecba40c9b9efd3f8`. Each capture used `en1` for 30 seconds with zero kernel drops. All attributed packets belonged to Chromium helpers.
+Five alternating runs per scenario on an M6 Mac mini running macOS 27.0.1 (`26A434`). The [CI build](https://github.com/ardia-browser/ardia/actions/runs/47222218871) packaged GPUI 0.3.0 (CI build `1`) from `17112c6a77b78e659257f83b093eb24b43a36239`, the newest main ancestor of the PR base with a matching published engine (`3745e112235d`). Each capture used `en1` for 30 seconds. Apple tcpdump 4.99.1 (161) recorded zero drops in each run. All attributed packets belonged to Chromium helpers. Use these ranges for same-host comparisons.
 
 | Fresh profile scenario | Sent bytes, median (range) | Received bytes, median (range) |
 | --- | ---: | ---: |
-| Blank launch | 51,202 (46,424 to 61,204) | 3,722,101 (3,707,458 to 4,222,309) |
-| Launch with `https://ardia.dev/` | 128,542 (120,503 to 144,962) | 4,710,796 (4,251,983 to 4,746,661) |
+| Blank launch | 59,176 (40,930 to 61,062) | 3,730,433 (3,700,539 to 4,222,988) |
+| Launch with `https://ardia.dev/` | 140,918 (128,283 to 149,206) | 4,281,417 (4,267,039 to 4,797,218) |
+
+In a separate 30-second blank run on the same build, Chromium's NetLog attributed 3,889,361 response bytes to uBlock Origin. The URLhaus list from `curbengh.github.io` accounted for 1,931,075 bytes, the lists from `ublockorigin.pages.dev` for 1,096,211, and EasyList from `cdn.jsdelivr.net` for 712,454. The packet ledger captured 4,201,978 incoming IP bytes in that run.
 
 A separate 15-second pilot captured one 64-byte outbound packet and no inbound traffic. The cause was undetermined. The bidirectional check rejects that result.
 

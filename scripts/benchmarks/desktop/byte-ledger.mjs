@@ -1,6 +1,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createReadStream, existsSync, mkdirSync, mkdtempSync, realpathSync } from "node:fs";
+import { closeSync, createReadStream, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, unlinkSync } from "node:fs";
+import { isIP } from "node:net";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
@@ -11,12 +12,13 @@ import { gpuiSeedSession, isGpuiApp } from "./gpui-driver.mjs";
 
 const help = `Usage: node scripts/benchmarks/desktop/byte-ledger.mjs --app <scratch GPUI.app>
   --out <private scratch root> --interface <physical interface> --revision <app commit>
-  [--url <https URL>] [--seconds <window, default 30>]
+  [--url <https URL>] [--seconds <window, default 30>] [--net-log]
 
 Launch a fresh hidden instance and print a JSON ledger of attributed IP bytes.
 Omit --url for an about:blank startup. The capture runs tcpdump under a Perl
 supervisor using noninteractive sudo. Use the Mac's active physical default
-interface. The run requires bidirectional Chromium traffic.`;
+interface. The run requires at least 1 KiB of Chromium IP traffic each way.
+--net-log saves Chromium's default network log in the scratch profile.`;
 
 const supervisor = `
 my $pid = fork();
@@ -44,8 +46,18 @@ const add = (total, row) => {
   total.packets += row.packets;
 };
 
+function remotePeer(line, direction) {
+  const endpoints = /(?:^|\s)(\S+) > (\S+):(?:\s|$)/.exec(line);
+  const endpoint = endpoints?.[direction === "out" ? 2 : 1];
+  if (!endpoint) return null;
+  const address = endpoint.split("%")[0];
+  if (isIP(address)) return address;
+  const host = address.replace(/\.\d+$/, "");
+  return isIP(host) ? host : null;
+}
+
 export function record(rows, line, window) {
-  const packet = /^(\d+\.\d+) \(([^)]*)\) (.*)$/.exec(line);
+  const packet = /^(\d+\.\d+) \(([^)]*)\) (.*)$/m.exec(line);
   if (!packet) return;
   const [, timestamp, meta, header] = packet;
   const at = Number(timestamp) * 1000;
@@ -57,8 +69,9 @@ export function record(rows, line, window) {
   const v6 = header.startsWith("IP6 (");
   const length = Number((v6 ? /^IP6 \(.*?payload length: (\d+)/ : /^IP \(.*?\blength (\d+)(?=[,)])/)
     .exec(header)?.[1]);
-  const key = `${pid || 0},${effective || 0}`;
-  const row = rows.get(key) ?? { pid, effective, last: at, ...empty(), unreadable: 0 };
+  const peer = remotePeer(line, direction);
+  const key = `${pid || 0},${effective || 0},${peer ?? ""}`;
+  const row = rows.get(key) ?? { pid, effective, peer, last: at, ...empty(), unreadable: 0 };
   row.last = Math.max(row.last, at);
   rows.set(key, row);
   const emptyV6 = v6 && length === 0 && /next-header [^(]*\(59\)/.test(header);
@@ -70,19 +83,21 @@ export function record(rows, line, window) {
   row.packets++;
 }
 
-async function capture(iface, signal) {
+async function capture(iface, data, signal) {
   const rows = new Map();
   const window = { start: Infinity, end: Infinity };
+  const path = join(data, "packet-metadata.tmp");
+  const output = openSync(path, "wx+", 0o600);
+  unlinkSync(path);
   const child = spawn("/usr/bin/sudo", ["-n", "/usr/bin/perl", "-e", supervisor,
-    "/usr/sbin/tcpdump", "-i", `pktap,${iface}`, "--immediate-mode", "-B", "8192", "-nvKl", "-tt", "-s", "256", "-k", "PD",
-    "ip or ip6"], { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, LC_ALL: "C" } });
+    "/usr/sbin/tcpdump", "-i", `pktap,${iface}`, "--immediate-mode", "-B", "8192", "-nnvqKl", "-tt", "-s", "256", "-k", "PD",
+    "ip or ip6"], { stdio: ["pipe", output, "pipe"], env: { ...process.env, LC_ALL: "C" } });
   let stderr = "";
   let failure;
   let exited = false;
   child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
   child.on("error", (error) => { failure = error; });
   child.stdin.on("error", (error) => { failure ??= error; });
-  createInterface({ input: child.stdout }).on("line", (line) => record(rows, line, window));
   const closed = new Promise((resolve) => child.once("close", (code) => {
     exited = true;
     resolve(code);
@@ -96,7 +111,7 @@ async function capture(iface, signal) {
     while (!exited && !stderr.includes("listening on") && Date.now() < deadline) await delay(25, undefined, { signal });
     if (exited || !stderr.includes("listening on")) throw new Error(`tcpdump did not start: ${failure ?? stderr.trim()}`);
   } catch (error) {
-    await stop();
+    try { await stop(); } finally { closeSync(output); }
     throw error;
   }
   return {
@@ -107,9 +122,27 @@ async function capture(iface, signal) {
       return window.end;
     },
     async finish() {
-      if (await stop() !== 0 || !/^0 packets dropped by kernel$/m.test(stderr)) {
-        throw new Error(`tcpdump did not finish with zero kernel drops: ${failure ?? stderr.trim()}`);
-      }
+      return withCleanup(async () => {
+        const code = await stop();
+        const kernelDrops = Number(/^(\d+) packets dropped by kernel$/m.exec(stderr)?.[1]);
+        if (code !== 0 || kernelDrops !== 0) {
+          throw new Error(`tcpdump did not finish with zero kernel drops: ${failure ?? stderr.trim()}`);
+        }
+        const input = createReadStream(path, { fd: output, start: 0, autoClose: false });
+        let header;
+        const flush = (continuation = "") => {
+          if (header) record(rows, `${header}\n${continuation}`, window);
+          header = undefined;
+        };
+        for await (const line of createInterface({ input })) {
+          if (/^\d+\.\d+ /.test(line)) {
+            flush();
+            header = line;
+          } else if (/^\s/.test(line)) flush(line);
+        }
+        flush();
+        return kernelDrops;
+      }, () => closeSync(output));
     },
   };
 }
@@ -127,8 +160,7 @@ export function observeHelpers(rows, command, helperPrefix, helpers, now) {
   const activePids = new Set(rows.map(({ pid }) => pid));
   for (const [pid, seen] of helpers) {
     if (visible.has(pid) && seen.until === Infinity) seen.last = now;
-    else if (activePids.has(pid)) seen.until = seen.last;
-    else if (seen.until === Infinity) seen.until = now;
+    else if (seen.until === Infinity || activePids.has(pid)) seen.until = seen.last;
   }
   for (const pid of visible) {
     if (!helpers.has(pid)) helpers.set(pid, { last: now, until: Infinity });
@@ -137,19 +169,50 @@ export function observeHelpers(rows, command, helperPrefix, helpers, now) {
 
 export function ledger(rows, pid, helpers) {
   const processes = { app: empty(), chromiumHelpers: empty() };
+  const peers = new Map();
   for (const row of rows.values()) {
     const owner = [row.effective, row.pid].find((id) => id === pid || helpers.has(id));
     if (!owner) continue;
     if (row.last > (helpers.get(owner)?.until ?? Infinity)) throw new Error(`Packet ownership changed during the run for helper PID ${owner}`);
     if (row.unreadable) throw new Error(`Could not read ${row.unreadable} attributed IP packet headers`);
     add(owner === pid ? processes.app : processes.chromiumHelpers, row);
+    const peer = peers.get(row.peer) ?? { address: row.peer, ...empty() };
+    peers.set(row.peer, peer);
+    add(peer, row);
   }
   const total = empty();
   for (const row of Object.values(processes)) add(total, row);
-  if (!processes.chromiumHelpers.sent || !processes.chromiumHelpers.received) {
-    throw new Error("No bidirectional Chromium traffic was captured on the selected interface");
+  return { processes, total, peers: [...peers.values()].sort((a, b) => b.received - a.received || b.sent - a.sent) };
+}
+
+export function requireOnlineCapture(chromium) {
+  if (chromium.sent < 1024 || chromium.received < 1024) {
+    throw new Error("The capture needs at least 1 KiB of Chromium IP traffic in each direction");
   }
-  return { processes, total };
+}
+
+export function summarizeNetLog(log, start, end) {
+  const types = log.constants.logEventTypes;
+  const offset = Number(log.constants.timeTickOffset);
+  if (!Number.isFinite(offset) || !Number.isInteger(types.URL_REQUEST_START_JOB)
+    || !Number.isInteger(types.URL_REQUEST_JOB_BYTES_READ)) throw new Error("Unrecognized Chromium NetLog format");
+  const requests = new Map();
+  const hosts = new Map();
+  for (const { type, time, source, params } of log.events) {
+    if (type === types.URL_REQUEST_START_JOB && params?.url) {
+      const hostname = new URL(params.url).hostname;
+      requests.set(source.id, { hostname, initiator: params.initiator ?? null });
+    }
+    if (type !== types.URL_REQUEST_JOB_BYTES_READ) continue;
+    const at = offset + Number(time);
+    const request = requests.get(source.id);
+    if (!Number.isFinite(at) || at < start || at >= end || !request?.hostname || !Number.isSafeInteger(params?.byte_count) || params.byte_count <= 0) continue;
+    const key = JSON.stringify([request.hostname, request.initiator]);
+    const row = hosts.get(key) ?? { ...request, received: 0 };
+    row.received += params.byte_count;
+    hosts.set(key, row);
+  }
+  return [...hosts.values()].sort((a, b) => b.received - a.received);
 }
 
 async function verifyPage(instance, url, end) {
@@ -198,7 +261,8 @@ async function identity(app, binary, chromiumBinary, revision) {
       reportedSourceRevision: revision, binarySha256, chromiumSha256,
     },
     host: {
-      model: read("/usr/sbin/sysctl", ["-n", "hw.model"]), arch: process.arch,
+      model: read("/usr/sbin/sysctl", ["-n", "hw.model"]),
+      chip: read("/usr/sbin/sysctl", ["-n", "machdep.cpu.brand_string"]), arch: process.arch,
       macOS: read("/usr/bin/sw_vers", ["-productVersion"]), osBuild: read("/usr/bin/sw_vers", ["-buildVersion"]),
     },
   };
@@ -208,7 +272,7 @@ async function main() {
   const { values } = parseArgs({ options: {
     app: { type: "string" }, out: { type: "string" }, interface: { type: "string" },
     revision: { type: "string" }, url: { type: "string", default: "about:blank" },
-    seconds: { type: "string", default: "30" }, help: { type: "boolean", short: "h" },
+    seconds: { type: "string", default: "30" }, "net-log": { type: "boolean" }, help: { type: "boolean", short: "h" },
   } });
   if (values.help) return console.log(help);
   const seconds = Number(values.seconds);
@@ -241,21 +305,25 @@ async function main() {
   const binary = binaryOf(app);
   const chromiumBinary = join(app, "Contents/Frameworks/Chromium Framework.framework/Chromium Framework");
   const provenance = await identity(app, binary, chromiumBinary, values.revision);
+  const tcpdumpVersion = execFileSync("/usr/sbin/tcpdump", ["--version"], { encoding: "utf8" }).split("\n")[0];
 
   const helpers = new Map();
   const helperPrefix = `${app}/Contents/Frameworks/Chromium Framework.framework/`;
-  const dataArg = `--data-dir=${data}`;
-  const command = `${binary} ${dataArg}`;
+  const netLog = values["net-log"] ? join(data, "chromium-net-log.json") : undefined;
+  const args = [`--data-dir=${data}`];
+  if (netLog) args.push(`--log-net-log=${netLog}`);
+  const command = [binary, ...args].join(" ");
   const sample = () => observeHelpers(processes(), command, helperPrefix, helpers, Date.now());
-  const tap = await capture(values.interface, signal.signal);
+  const tap = await capture(values.interface, data, signal.signal);
   let instance;
   let started;
   let end;
+  let kernelDrops;
   await withCleanup(async () => {
     await withCleanup(async () => {
       instance = await launch(app, { data, js: "none", ready: false, onboarded: true,
         env: { ARDIACORE_FRAMEWORK: chromiumBinary },
-        args: [dataArg], session: gpuiSeedSession(page.href), startTimeout: seconds * 1000,
+        args, session: gpuiSeedSession(page.href), startTimeout: seconds * 1000,
         beforeOpen(start) {
           signal.signal.throwIfAborted();
           started = start;
@@ -273,15 +341,17 @@ async function main() {
       await delay(250, undefined, { signal: signal.signal });
       sample();
       if (!helpers.size || !instance.stillOwned()) throw new Error(`The Chromium instance did not run through the capture window: ${instance.log}`);
-    }, () => tap.finish());
+    }, async () => { kernelDrops = await tap.finish(); });
     if (page.protocol === "https:") await verifyPage(instance, page.href, end);
   }, async () => {
     if (instance) await instance.quit();
     else await stopPendingApp(command);
   });
   const totals = ledger(tap.rows, instance.pid, helpers);
+  requireOnlineCapture(totals.processes.chromiumHelpers);
+  const httpReceived = netLog ? summarizeNetLog(JSON.parse(readFileSync(netLog, "utf8")), started, end) : undefined;
   console.log(JSON.stringify({ ...provenance, startedAt: new Date(started).toISOString(),
-    url: page.href, interface: values.interface, seconds, ...totals }, null, 2));
+    url: page.href, interface: values.interface, seconds, capture: { tcpdumpVersion, kernelDrops, netLog }, ...totals, httpReceived }, null, 2));
 }
 
 if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
