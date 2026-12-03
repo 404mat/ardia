@@ -79,11 +79,15 @@ internal fun ResearchScreen(session: ResearchSession, host: BrowseForMeHost) {
         delay(1_500)
         showsCopied = false
     }
+    val talk = host.talk.talk
+    WatchesTalkToMe(session, talk)
+    val listening by talk.bar.collectAsState()
+    val barRoom = if (listening.shown && listening.session == session.id) 72.dp else 0.dp
     Box(Modifier.fillMaxSize().background(SystemPalette.background.current).safeDrawingPadding()) {
         Column(Modifier.fillMaxSize()) {
             TopBar(session, host) { copies += 1 }
             Column(
-                Modifier.fillMaxWidth().verticalScroll(rememberScrollState(), overscrollEffect = null).padding(horizontal = Spacing.medium).padding(top = Spacing.tight, bottom = Spacing.section),
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState(), overscrollEffect = null).padding(horizontal = Spacing.medium).padding(top = Spacing.tight, bottom = Spacing.section + barRoom),
                 verticalArrangement = Arrangement.spacedBy(Spacing.large),
             ) {
                 Text(session.query, style = ArdiaType.title.bold, color = SystemPalette.label.current, modifier = Modifier.semantics { heading() })
@@ -92,6 +96,7 @@ internal fun ResearchScreen(session: ResearchSession, host: BrowseForMeHost) {
                 Content(session, host)
             }
         }
+        ListenBar(session, talk, Modifier.align(Alignment.BottomCenter).padding(horizontal = Spacing.medium).padding(bottom = Spacing.tight))
         AnimatedVisibility(showsCopied, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = Spacing.section * 3)) {
             Row(
                 Modifier.background(Palette.toast.current, RoundedCornerShape(50)).padding(horizontal = Spacing.medium, vertical = Spacing.small),

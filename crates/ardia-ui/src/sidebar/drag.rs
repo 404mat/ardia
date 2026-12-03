@@ -3141,7 +3141,7 @@ impl GridTarget {
                     (
                         !same,
                         hold.is_some_and(|h| h.ready),
-                        hold.map_or_else(Instant::now, |h| h.since),
+                        hold.map_or_else(crate::sidebar::motion_clock::now, |h| h.since),
                     )
                 });
                 if fresh && !ready {

@@ -501,12 +501,10 @@ pub struct LifecycleBook {
     unused_ask_again_at: HashMap<TabId, Millis>,
     unused_slot: Option<Millis>,
     on_screen: HashSet<TabId>,
-    slept_by_hand: HashSet<TabId>,
     menu_sleeps: HashMap<TabId, (Millis, Option<Consent>)>,
     pub(crate) reopening: HashMap<TabId, Option<Consent>>,
     counted_vetoes: HashSet<(TabId, SleepVeto)>,
     counted_in: Option<Option<Consent>>,
-    pub(crate) hover_wakes: crate::hover_wake::HoverWakes,
     pub(crate) history_bound: HashSet<TabId>,
     pub(crate) profiles: crate::idle_profiles::ProfileUnloading,
     pub(crate) busy: crate::busy_tabs::BusyBook,
@@ -630,14 +628,11 @@ impl LifecycleBook {
         self.reopened_soon.insert(tab.clone(), consent);
     }
 
-    pub fn note_on_screen(&mut self, tab: &TabId, now: Millis) -> bool {
+    pub fn note_on_screen(&mut self, tab: &TabId, now: Millis) {
         self.seen_at.insert(tab.clone(), now);
-        if !self.on_screen.insert(tab.clone()) {
-            return false;
+        if self.on_screen.insert(tab.clone()) {
+            self.note_tab_opened(tab, now);
         }
-        self.slept_by_hand.remove(tab);
-        self.note_tab_opened(tab, now);
-        true
     }
 
     pub fn note_off_screen(&mut self, tab: &TabId, now: Millis) {
@@ -647,14 +642,6 @@ impl LifecycleBook {
 
     pub fn on_screen_now(&self) -> &HashSet<TabId> {
         &self.on_screen
-    }
-
-    pub fn note_slept_by_hand(&mut self, tab: &TabId) {
-        self.slept_by_hand.insert(tab.clone());
-    }
-
-    pub fn slept_by_hand(&self, tab: &TabId) -> bool {
-        self.slept_by_hand.contains(tab)
     }
 
     pub fn note_menu_sleeps(&mut self, tabs: &[TabId], now: Millis, consent: Option<Consent>) {
@@ -700,7 +687,6 @@ impl LifecycleBook {
         self.unused_ask_again_at
             .retain(|tab, at| listed(tab) && *at > now);
         self.on_screen.retain(|tab| listed(tab));
-        self.slept_by_hand.retain(|tab| listed(tab));
         self.reopening.retain(|tab, _| listed(tab));
         self.counted_vetoes.retain(|(tab, _)| listed(tab));
         self.seen_at.retain(|tab, _| listed(tab));
@@ -732,6 +718,19 @@ fn delay_then(
 }
 
 impl AppCoordinator {
+    pub(crate) fn note_shown_tabs(&self, state: &BrowserState, now: Millis) {
+        let shown = shown_everywhere(state);
+        let mut bridge = self.bridge.lock();
+        let book = &mut bridge.lifecycle;
+        let left: Vec<TabId> = book.on_screen_now().difference(&shown).cloned().collect();
+        for tab in left {
+            book.note_off_screen(&tab, now);
+        }
+        for tab in &shown {
+            book.note_on_screen(tab, now);
+        }
+    }
+
     pub(crate) fn start_tab_lifecycle(&self) {
         let fresh = {
             let mut bridge = self.bridge.lock();
@@ -996,7 +995,6 @@ impl AppCoordinator {
             return true;
         }
         if !book.audible.is_empty()
-            || !book.hover_wakes.is_empty()
             || state.tabs.values().any(|tab| tab.live.audible)
             || bridge
                 .media
@@ -1137,7 +1135,6 @@ impl AppCoordinator {
         self.push_memory_saver();
         self.sweep_if_due(&state, now, pressure_rose);
         self.sweep_unused_if_due(now);
-        self.tend_hover_wakes(&self.store().snapshot(), now);
         self.tend_profiles(&state, now);
         if let Some((readings, sampled_at, generation)) = sampled_busy {
             self.finish_busy_tick(readings, sampled_at, generation);
@@ -1522,7 +1519,6 @@ impl AppCoordinator {
         }
         if slept {
             self.suspend_media_for_discard(&listed.id);
-            self.bridge.lock().lifecycle.note_slept_by_hand(&listed.id);
         } else {
             log::info!("{} stays awake: it's busy", listed.id);
             self.mark_page_awake(listed);
@@ -2388,85 +2384,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_tab_memory_saver_slept_wakes_on_hover_and_is_put_back_after_two_minutes_unopened() {
-        use crate::hover_wake::{HOVER_WAKE_KEPT_MS, HoverWake};
-        let started = crate::telemetry::test_client::start(true);
-        let consent = ardia_telemetry::consent_now();
-        let world = World::new(1);
-        let tab = &world.hidden[0];
-        let engine_tab = world.engine_tab(tab);
-        world.engine.discard(engine_tab).expect("discard");
-        world.pump();
-        assert!(world.asleep(tab), "the engine's own sleep reached the app");
-        taken(consent.as_ref());
-        world.engine.take_calls();
-        let now = ardia_state::store::now_ms();
-        assert_eq!(
-            world.app.wake_on_hover(tab, consent.clone(), now),
-            Some(HoverWake::Discarded)
-        );
-        assert!(
-            world
-                .engine
-                .take_calls()
-                .contains(&ardia_engine::mock::MockCall::WakeIfSleeping(engine_tab))
-        );
-        assert!(!world.asleep(tab), "the row shows it waking");
-        assert_eq!(
-            world.app.wake_on_hover(tab, consent.clone(), now + 50),
-            None,
-            "a second hover keeps the first wake"
-        );
-        world.pump();
-        let state = world.app.store().snapshot();
-        assert_eq!(
-            world
-                .app
-                .tend_hover_wakes(&state, now + HOVER_WAKE_KEPT_MS - 1),
-            0
-        );
-        assert_eq!(
-            world.app.tend_hover_wakes(&state, now + HOVER_WAKE_KEPT_MS),
-            1
-        );
-        assert!(world.asleep(tab), "put back to sleep");
-        let counts = taken(consent.as_ref());
-        assert_eq!(field(&counts, "tabs_woken_on_hover"), 1);
-        assert_eq!(field(&counts, "hover_wakes_put_back"), 1);
-        assert_eq!(field(&counts, "hover_woken_tabs_opened"), 0);
-        drop(started);
-    }
-
-    #[test]
-    fn a_hover_wake_opened_within_ten_seconds_is_counted_once_and_never_put_back() {
-        use crate::hover_wake::HOVER_WAKE_KEPT_MS;
-        let started = crate::telemetry::test_client::start(true);
-        let consent = ardia_telemetry::consent_now();
-        let world = World::new(1);
-        let tab = &world.hidden[0];
-        world
-            .engine
-            .discard(world.engine_tab(tab))
-            .expect("discard");
-        world.pump();
-        taken(consent.as_ref());
-        let now = ardia_state::store::now_ms();
-        assert!(world.app.wake_on_hover(tab, consent.clone(), now).is_some());
-        world.activate(tab);
-        world.activate(&world.front);
-        let state = world.app.store().snapshot();
-        assert_eq!(
-            world.app.tend_hover_wakes(&state, now + HOVER_WAKE_KEPT_MS),
-            0
-        );
-        assert!(!world.asleep(tab));
-        let counts = taken(consent.as_ref());
-        assert_eq!(field(&counts, "tabs_woken_on_hover"), 1);
-        assert_eq!(field(&counts, "hover_woken_tabs_opened"), 1);
-        drop(started);
-    }
-
-    #[test]
     fn a_reopened_closed_tab_is_counted_once_its_page_arrives_and_whether_it_can_go_back() {
         let started = crate::telemetry::test_client::start(true);
         let consent = ardia_telemetry::consent_now();
@@ -2627,96 +2544,6 @@ pub(crate) mod tests {
         assert_eq!(kept_awake_reason(&[100, 2]), "other");
         assert_eq!(kept_awake_reason(&[2]), "other");
         assert_eq!(kept_awake_reason(&[]), "other");
-    }
-
-    #[test]
-    fn a_tab_slept_by_hand_or_under_pressure_never_wakes_on_hover() {
-        let _started = crate::telemetry::test_client::start(true);
-        let world = World::new(2);
-        let [by_hand, automatic] = [&world.hidden[0], &world.hidden[1]];
-        world.app.dispatch_quietly(Action::SleepTabs {
-            tabs: vec![by_hand.clone()],
-        });
-        world.pump();
-        assert!(world.asleep(by_hand));
-        let now = ardia_state::store::now_ms();
-        assert_eq!(world.app.wake_on_hover(by_hand, None, now), None);
-        world
-            .engine
-            .discard(world.engine_tab(automatic))
-            .expect("discard");
-        world.pump();
-        world.app.bridge.lock().lifecycle.system = Some(SystemState {
-            memory_pressure: MemoryPressure::Warning,
-            ..SystemState::default()
-        });
-        assert_eq!(world.app.wake_on_hover(automatic, None, now), None);
-        world.app.bridge.lock().lifecycle.system = Some(SystemState::default());
-        world.app.dispatch_quietly(Action::UpdateSettings {
-            patch: ardia_state::settings::SettingsPatch::new().set("memorySaver", false),
-            from_sync: false,
-        });
-        assert_eq!(world.app.wake_on_hover(automatic, None, now), None);
-        world.app.dispatch_quietly(Action::UpdateSettings {
-            patch: ardia_state::settings::SettingsPatch::new().set("memorySaver", true),
-            from_sync: false,
-        });
-        assert!(world.app.wake_on_hover(automatic, None, now).is_some());
-    }
-
-    #[test]
-    fn a_hover_wake_still_busy_at_two_minutes_goes_back_to_sleep_once_it_is_free() {
-        use crate::hover_wake::{HOVER_WAKE_KEPT_MS, HOVER_WAKE_PUT_BACK_FOR_MS};
-        let started = crate::telemetry::test_client::start(true);
-        let consent = ardia_telemetry::consent_now();
-        let world = World::new(2);
-        let [busy, stuck] = [&world.hidden[0], &world.hidden[1]];
-        for tab in [busy, stuck] {
-            world
-                .engine
-                .discard(world.engine_tab(tab))
-                .expect("discard");
-        }
-        world.pump();
-        taken(consent.as_ref());
-        let now = ardia_state::store::now_ms();
-        for tab in [busy, stuck] {
-            assert!(world.app.wake_on_hover(tab, consent.clone(), now).is_some());
-        }
-        let loading = |tab: &TabId, on: bool| {
-            world.app.dispatch_quietly(Action::UpdatePage {
-                tab: tab.clone(),
-                update: PageUpdate {
-                    loading: Some(on),
-                    ..PageUpdate::default()
-                },
-            });
-        };
-        loading(busy, true);
-        loading(stuck, true);
-        let tend = |at: Millis| {
-            let state = world.app.store().snapshot();
-            world.app.tend_hover_wakes(&state, at)
-        };
-        assert_eq!(tend(now + HOVER_WAKE_KEPT_MS), 0, "both are still loading");
-        assert!(!world.asleep(busy) && !world.asleep(stuck));
-        loading(busy, false);
-        assert_eq!(
-            tend(now + HOVER_WAKE_KEPT_MS + 5_000),
-            1,
-            "the put-back is tried again once the page is free"
-        );
-        assert!(world.asleep(busy));
-        assert_eq!(tend(now + HOVER_WAKE_PUT_BACK_FOR_MS), 0);
-        loading(stuck, false);
-        assert_eq!(
-            tend(now + HOVER_WAKE_PUT_BACK_FOR_MS + 5_000),
-            0,
-            "after ten minutes it's left awake"
-        );
-        assert!(!world.asleep(stuck));
-        assert_eq!(counted(consent.as_ref(), "hover_wakes_put_back"), 1);
-        drop(started);
     }
 
     #[test]
@@ -2940,30 +2767,6 @@ pub(crate) mod tests {
         assert!(world.asleep(tab));
         assert_eq!(world.app.engine_tab(tab), Some(engine_tab));
         assert_media_ended(&world, tab);
-    }
-
-    #[test]
-    fn nightly3_a_hover_woken_tab_can_report_media_again() {
-        let world = World::new(1);
-        let tab = &world.hidden[0];
-        let engine_tab = world.engine_tab(tab);
-        assert!(world.engine.discard(engine_tab).unwrap());
-        world.pump();
-        assert!(world.app.store().snapshot().tabs[tab].live.discarded);
-        assert!(
-            world
-                .app
-                .wake_on_hover(tab, None, ardia_state::store::now_ms())
-                .is_some()
-        );
-        playing_events(&world, engine_tab);
-        world.pump();
-        assert!(!world.app.store().snapshot().tabs[tab].live.discarded);
-        assert!(world.app.store().snapshot().tabs[tab].live.audible);
-        let bridge = world.app.bridge.lock();
-        assert!(bridge.media.book.sessions.contains_key(tab));
-        assert!(bridge.media.book.pip_open.contains(tab));
-        assert!(bridge.media_access.contains_key(tab));
     }
 
     #[test]
