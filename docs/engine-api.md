@@ -316,8 +316,9 @@ only the fields its `size` covers. The table itself starts with `version` and th
      the user's question: when a system request joins a quit the user asked for first (⌘Q) and that system quit
      ends, the question goes back to being the app's own once the app has applied that end, and its Quit quits the
      app. A Quit chosen before the app applied the end still changes nothing, like any answer to an ended system
-     quit, so a cancel still on its way can't undo a quit already under way. `willShutDown` ends every quit question
-     the app hasn't yet handed to the engine, the user's own included.
+     quit, so a cancel still on its way can't undo a quit already under way. `willShutDown` invalidates every quit attempt
+     the app hasn't yet handed to the engine, the user's own included: a question still on screen can stay open, and
+     answering it quits nothing.
    - **Resync rebuilds from the engine.** The ledger counts every `quitCancelled` it observed
      (`EventBus::quit_cancellations`). When that count is ahead of the cancels the app applied plus the ones still in
      flight (queued in its subscription, or later in the batch being applied: every batch keeps the events it has yet
