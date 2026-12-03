@@ -181,6 +181,7 @@ internal class WebViewPage(
             popup != null -> {
                 pendingVisit = VisitKind.Link
                 installScriptlets(web, popup.url ?: "")
+                Log.i("ArdiaScriptletProof", "popup handover url=${popup.url} followsNavigations=$scriptletsFollowNavigations registered=${scriptlets.isInstalled}")
                 val transport = popup.transport.obj as? WebView.WebViewTransport
                 transport?.webView = web
                 popup.transport.sendToTarget()
@@ -703,10 +704,13 @@ internal class WebViewPage(
     }
 
     private fun scriptletsForNavigation(web: WebView, navigation: Navigation) {
+        Log.i("ArdiaScriptletProof", "listener url=${navigation.url} sameDocument=${navigation.isSameDocument} current=${web === webView} thread=${Thread.currentThread().name} t=${SystemClock.uptimeMillis()}")
         if (web === webView && !navigation.isSameDocument) scriptlets.navigationStarted(navigation.url)
+        Log.i("ArdiaScriptletProof", "listener registered=${scriptlets.isInstalled}")
     }
 
     internal fun scriptletsBeforeMainFrameRequest(web: WebView, url: String) {
+        Log.i("ArdiaScriptletProof", "request url=$url followsNavigations=$scriptletsFollowNavigations thread=${Thread.currentThread().name} t=${SystemClock.uptimeMillis()}")
         if (web !== webView || !engine.supportsDocumentStartScripts || scriptletsFollowNavigations) return
         if (scriptlets.beforeRequest(url) { web === webView } == PageScriptlets.BeforeRequest.LATE) {
             Log.w(LOG_TAG, "main thread busy: this page started before its scriptlets caught up; later frames and navigations get the current state")
@@ -770,7 +774,9 @@ internal class WebViewPage(
         if (desktopSite) traceDesktop("start ${viewNumbers(web)}")
         installNightShade(web, url)
         val changed = installFilterScripts(web, url)
+        val before = scriptlets.isInstalled
         installScriptlets(web, url)
+        Log.i("ArdiaScriptletProof", "pageStarted url=$url registeredBefore=$before registered=${scriptlets.isInstalled} t=${SystemClock.uptimeMillis()}")
         if (scriptlets.isInstalled && engine.filterFor(isPrivate)?.hasScriptlets(url) == true) engine.onScriptletPage?.invoke(isPrivate)
         if (!engine.supportsDocumentStartScripts) {
             nightShadeSource?.let { web.evaluateJavascript(it, null) }
