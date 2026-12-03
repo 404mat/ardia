@@ -215,8 +215,7 @@ git history.
   (`apps/phone/scripts/bundle-shared.mjs`). When the pushed commits change an entry's inputs against the merge base
   with origin/main, the guard runs its check on the pushed commit (a scratch copy when the working tree differs) and
   refuses with the command that regenerates it. The checks need `node_modules`: `scripts/agent/worktree-setup <dir>`.
-  A new generator whose output is checked in gets a row there. `scripts/telemetry/old-app-fields.mjs` stays out (a
-  10 s TypeScript pass over all of `apps/browser/src`); `scripts/gpui-checks.sh schema` and CI cover it.
+  A new generator whose output is checked in gets a row there.
 - **A push that breaks the house conventions is refused.** The guard runs
   `node apps/browser/src/conventions.test.mjs --report --commit <pushed> --only <the files it changes>` (under a
   second; a push that changes the checker, `conventions-baseline.json`, the generated manifest or a `LICENSE`/`COPYING`
