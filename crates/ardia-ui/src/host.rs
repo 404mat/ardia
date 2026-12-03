@@ -846,6 +846,11 @@ pub trait UiHost: Send + Sync + 'static {
         true
     }
 
+    fn key_window_belongs_to(&self, window: &gpui::Window) -> bool {
+        let _ = window;
+        false
+    }
+
     fn watch_sidebar_edge(
         &self,
         window: &gpui::Window,

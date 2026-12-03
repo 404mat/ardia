@@ -4834,6 +4834,10 @@ impl UiHost for AppCoordinator {
         }
     }
 
+    fn key_window_belongs_to(&self, window: &gpui::Window) -> bool {
+        crate::key_window::belongs_to(window)
+    }
+
     fn play_intro_music(&self, muted: bool) {
         crate::intro_music::play(muted, self.config.background);
     }

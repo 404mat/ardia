@@ -276,6 +276,7 @@ impl BrowserWindowView {
                     ardia_telemetry::counts::count("tab_switcher_dismissed_by_leaving");
                     cx.notify();
                 }
+                this.close_popovers_on_leaving_key(window, cx);
                 if !window.is_window_active()
                     && this.keeps_calendar_alert_with_pip()
                     && this

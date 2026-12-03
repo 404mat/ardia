@@ -340,6 +340,7 @@ pub struct MockUiHost {
     display: Mutex<HashMap<TabId, crate::media::share::DisplayRequest>>,
     shares: Mutex<HashMap<TabId, (TabId, crate::media::share::TabShare)>>,
     unlock_refused: Mutex<bool>,
+    key_window_kept: Mutex<bool>,
 }
 
 pub fn fresh_state() -> BrowserState {
@@ -488,11 +489,16 @@ impl MockUiHost {
             display: Mutex::new(HashMap::new()),
             shares: Mutex::new(HashMap::new()),
             unlock_refused: Mutex::new(false),
+            key_window_kept: Mutex::new(false),
         })
     }
 
     pub fn refuse_unlock(&self, refused: bool) {
         *self.unlock_refused.lock() = refused;
+    }
+
+    pub fn keep_key_window_in(&self, kept: bool) {
+        *self.key_window_kept.lock() = kept;
     }
 
     pub fn set_display_request(&self, tab: &TabId, request: crate::media::share::DisplayRequest) {
@@ -1903,6 +1909,11 @@ impl UiHost for MockUiHost {
     fn native_menus(&self) -> bool {
         let recorded = self.recorded.lock();
         recorded.menu_pick.is_some() || recorded.held_menus.is_some()
+    }
+
+    fn key_window_belongs_to(&self, window: &gpui::Window) -> bool {
+        let _ = window;
+        *self.key_window_kept.lock()
     }
 
     fn prompt_in_window(
