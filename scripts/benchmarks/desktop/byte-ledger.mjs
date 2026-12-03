@@ -48,9 +48,15 @@ const add = (total, row) => {
 
 function remoteEndpoint(line, direction) {
   const endpoints = /(?:^|\s)(\S+) > (\S+):(?:\s|$)/.exec(line);
-  const endpoint = endpoints?.[direction === "out" ? 2 : 1];
+  const side = direction === "out" ? 2 : 1;
+  const endpoint = endpoints?.[side];
   if (!endpoint) return null;
-  if (!endpoint.includes("%") && isIP(endpoint)) return { address: endpoint, port: null };
+  const bare = isIP(endpoint);
+  if (!endpoint.includes("%") && bare) {
+    const detail = line.slice(endpoints.index + endpoints[0].length);
+    const ports = bare === 6 ? /(?:^|\s)(\d+) > (\d+):\s+(?:UDP|tcp)\b/.exec(detail) : null;
+    return { address: endpoint, port: Number(ports?.[side]) || null };
+  }
   const withPort = /^(.+)\.(\d+)$/.exec(endpoint);
   const address = (withPort?.[1] ?? endpoint).split("%")[0];
   return isIP(address) ? { address, port: Number(withPort?.[2]) || null } : null;

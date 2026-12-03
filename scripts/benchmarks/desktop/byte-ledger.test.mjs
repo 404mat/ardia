@@ -12,14 +12,15 @@ test("joins Apple tcpdump lines and counts IPv4, IPv6 and port-53 bytes in the w
     "    192.0.2.1.3000 > 198.51.100.1.443: Flags [S]",
     "1.100000 (proc 240, eproc 42, in) IP6 (hlim 64, next-header UDP (17) payload length: 20) 2001:db8::2.53 > 2001:db8::1.3000: UDP, length 12",
     "1.200000 (proc 42, in) IP6 (hlim 64, next-header none (59) payload length: 0)",
+    "1.250000 (proc 42, out) IP6 (hlim 64, next-header HBH (0) payload length: 28) 2001:db8::1 > 2001:db8::2: HBH (padn) 3000 > 53: UDP, length 12",
     "2.000000 (proc 42, out) IP (tos 0x0, length 80)",
   ], window);
   const result = ledger(rows, 4, active);
-  assert.deepEqual(result.total, { sent: 28, received: 100, packets: 3 });
+  assert.deepEqual(result.total, { sent: 96, received: 100, packets: 4 });
   assert.deepEqual(result.viaEffectivePid, { sent: 0, received: 60, packets: 1 });
-  assert.deepEqual(result.dnsPort53, { sent: 0, received: 60, packets: 1, viaEffectivePid: result.viaEffectivePid });
+  assert.deepEqual(result.dnsPort53, { sent: 68, received: 60, packets: 2, viaEffectivePid: result.viaEffectivePid });
   assert.deepEqual(result.peers, [
-    { address: "2001:db8::2", sent: 0, received: 60, packets: 1 },
+    { address: "2001:db8::2", sent: 68, received: 60, packets: 2 },
     { address: null, sent: 0, received: 40, packets: 1 },
     { address: "198.51.100.1", sent: 28, received: 0, packets: 1 },
   ]);
