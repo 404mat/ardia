@@ -88,6 +88,10 @@ class SyncEngine(
     @Synchronized
     fun changeStorage(storage: SyncStorage, folderIdentity: String?) {
         checkLive()
+        if (folderIdentity != null && folderIdentity == this.folderIdentity) {
+            host.use(storage)
+            return
+        }
         load()
         val input = folderIdentity?.let { "{\"folder\":${syncJson.encodeToString(it)}}" } ?: "{}"
         mutate("companionChangeFolder", input)
