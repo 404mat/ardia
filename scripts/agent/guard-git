@@ -1237,8 +1237,7 @@ RUNNER_CFG = {
 }
 CFG_TOKEN = re.compile(r'[A-Za-z_]\w*|"[^"]*"|[(),=]')
 CFG_ATTRIBUTE = re.compile(r"^(\s*)#(!?)\[\s*cfg\s*\(")
-CODE_PIECE = re.compile(r'"(?:\\.|[^"\\])*"?|//.*|/\*.*?(?:\*/|$)|[^"/]+|/')
-PATH_ATTRIBUTE = re.compile(r'#\[\s*path\s*=\s*"([^"]+)"')
+CODE_PIECE = re.compile(r"""'(?:\\.|[^'\\])'|"(?:\\.|[^"\\])*"?|//.*|/\*.*?(?:\*/|$)|[^'"/]+|['/]""")
 MOD_LINE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(?:r#)?(\w+)\s*;")
 
 
@@ -1280,14 +1279,6 @@ def runners_left_out(predicate):
 
 def without_comments(line):
     return "".join(piece for piece in CODE_PIECE.findall(line) if not piece.startswith(("//", "/*"))).rstrip()
-
-
-def under_path_attribute(lines, index):
-    while index > 0 and lines[index - 1].strip().startswith("#["):
-        index -= 1
-        if PATH_ATTRIBUTE.search(lines[index]):
-            return True
-    return False
 
 
 def balanced_end(lines, start):
@@ -1340,25 +1331,9 @@ def declarations(top, revision, path, parent):
     name = os.path.basename(os.path.dirname(path)) if path.endswith("/mod.rs") else os.path.basename(path)[:-3]
     for parent_path in (f"{parent}.rs", f"{parent}/mod.rs", f"{parent}/lib.rs", f"{parent}/main.rs"):
         text = cached_blob(top, f"{revision}:{parent_path}")
-        rows = [] if text is None else text.split("\n")
-        lines = [index for index, line in enumerate(rows) if (MOD_LINE.match(line) or [None, None])[1] == name and not under_path_attribute(rows, index)]
+        lines = [] if text is None else [index for index, line in enumerate(text.split("\n")) if (MOD_LINE.match(line) or [None, None])[1] == name]
         if lines:
             yield parent_path, text, lines
-            return
-    source = path[: path.index("/src/") + len("/src")]
-    listed = git_in(top, "grep", "-l", "-E", r'path\s*=\s*"', revision, "--", source)
-    for found in listed.stdout.split("\n") if listed.returncode == 0 else []:
-        parent_path = found.split(":", 1)[-1]
-        lines = (cached_blob(top, f"{revision}:{parent_path}") or "").split("\n")
-        marked = [
-            index
-            for index, line in enumerate(lines)
-            for target in PATH_ATTRIBUTE.findall(line)
-            if os.path.normpath(os.path.join(os.path.dirname(parent_path), target)) == path
-        ]
-        mods = [next((at for at in range(index, len(lines)) if MOD_LINE.match(lines[at])), index) for index in marked]
-        if mods:
-            yield parent_path, "\n".join(lines), mods
             return
 
 
