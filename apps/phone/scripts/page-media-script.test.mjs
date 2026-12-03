@@ -36,6 +36,7 @@ const collect = vm.runInNewContext("gc");
 
 function page({ keepsPlaying = true, android = false, answersHello = true } = {}) {
   let epochs = 0;
+  const userActivation = { isActive: false };
   let hidden = true;
   const timers = [];
   let clock = 0;
@@ -169,7 +170,7 @@ function page({ keepsPlaying = true, android = false, answersHello = true } = {}
   }, addEventListener: (name, listener) => { if (name === "message") bridgeListeners.push(listener); } };
   const deliver = (order) => bridgeListeners.forEach((listener) => listener({ data: androidPrefix + JSON.stringify(order) }));
   const deliverRaw = (data) => bridgeListeners.forEach((listener) => listener({ data }));
-  const context = vm.createContext({ ...(android ? { ardiaPage } : {}), window, document, Document, HTMLMediaElement: Media, HTMLVideoElement: Video, MediaSession, navigator: { mediaSession }, performance: { now: () => clock }, console, Event, URL, queueMicrotask, Math, JSON, Map, Set, WeakMap, WeakSet, Object, Array, Number, String, isFinite, setTimeout: (run, delay = 0) => { timerIds += 1; timers.push({ id: timerIds, run, at: clock + delay }); return timerIds; }, clearTimeout: (id) => { const at = timers.findIndex((one) => one.id === id); if (at >= 0) timers.splice(at, 1); }, Date: class extends Date {
+  const context = vm.createContext({ ...(android ? { ardiaPage } : {}), window, document, Document, HTMLMediaElement: Media, HTMLVideoElement: Video, MediaSession, navigator: { mediaSession, userActivation }, performance: { now: () => clock }, console, Event, URL, queueMicrotask, Math, JSON, Map, Set, WeakMap, WeakSet, Object, Array, Number, String, isFinite, setTimeout: (run, delay = 0) => { timerIds += 1; timers.push({ id: timerIds, run, at: clock + delay }); return timerIds; }, clearTimeout: (id) => { const at = timers.findIndex((one) => one.id === id); if (at >= 0) timers.splice(at, 1); }, Date: class extends Date {
     static now() {
       return clock;
     }
@@ -208,7 +209,7 @@ function page({ keepsPlaying = true, android = false, answersHello = true } = {}
     window.dispatchEvent(new Event("pagehide"));
   };
   const restore = () => window.dispatchEvent(new Event("pageshow", { persisted: true }));
-  return { Media, Video, Event, flush, sent, posted, deliver, deliverRaw, command, now: () => clock, wait, mediaSession, show, hide, leave, restore };
+  return { Media, Video, Event, flush, sent, posted, deliver, deliverRaw, command, now: () => clock, wait, mediaSession, show, hide, leave, restore, userActivation };
 }
 
 async function retained(refs) {
@@ -278,6 +279,59 @@ function departLate(one, generation, busyMs) {
 }
 
 const undone = (sent) => sent.filter((one) => one.type === "undone");
+
+const browserPauses = (one, element) => { element.stopped = true; element.dispatchEvent(new one.Event("pause")); };
+const browserResumes = (one, element) => { element.stopped = false; element.dispatchEvent(new one.Event("play")); element.dispatchEvent(new one.Event("playing")); };
+
+for (const browserFirst of [true, false]) {
+  test(`with Keep playing off, what was playing when Ardia left stays paused when the browser resumes its own hidden pause (${browserFirst ? "browser paused before the departure" : "departure paused first"})`, () => {
+    const one = departing();
+    if (browserFirst) { browserPauses(one, one.music); one.wait(300); }
+    one.command("depart", 0, 7, one.native());
+    one.flush();
+    assert.equal(one.music.paused, true);
+    browserResumes(one, one.music);
+    assert.equal(one.music.paused, true, "resumed while away");
+    one.wait(20_000);
+    one.command("returned", 0, 7, one.native());
+    browserResumes(one, one.music);
+    assert.equal(one.music.paused, true, "resumed on return");
+    assert.equal(one.stream.paused, true);
+  });
+}
+
+test("with Keep playing off, the person's own play after the return plays: a tap, the page's play() or Ardia's play command", () => {
+  const one = departing();
+  browserPauses(one, one.music);
+  one.command("depart", 0, 7, one.native());
+  one.command("returned", 0, 7, one.native());
+  one.userActivation.isActive = true;
+  browserResumes(one, one.music);
+  assert.equal(one.music.paused, false);
+  one.userActivation.isActive = false;
+  one.stream.play();
+  assert.equal(one.stream.paused, false);
+  const again = departing();
+  again.command("depart", 0, 8, again.native());
+  again.command("returned", 0, 8, again.native());
+  assert.equal(again.music.paused && again.stream.paused, true);
+  assert.equal(again.command("play"), true);
+  assert.equal(again.music.paused && again.stream.paused, false);
+});
+
+test("with Keep playing off, the guard ends shortly after the return and never claims a pause from long before the departure", () => {
+  const one = departing();
+  browserPauses(one, one.music);
+  one.wait(5_000);
+  one.command("depart", 0, 7, one.native());
+  browserResumes(one, one.music);
+  assert.equal(one.music.paused, false);
+  one.command("depart", 0, 8, one.native());
+  one.command("returned", 0, 8, one.native());
+  one.wait(5_000);
+  browserResumes(one, one.stream);
+  assert.equal(one.stream.paused, false);
+});
 
 test("a departure that runs after Ardia came back is undone by the return that names it", async () => {
   const one = departing();

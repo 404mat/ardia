@@ -94,6 +94,7 @@
   const askedPause = new WeakMap();
   let sessionPauseAt = -Infinity;
   let unaskedPause = null;
+  const unaskedPauses = new Map(), RETURN_GUARD_MS = 2000;
   let autoFloat = null;
   let nativeLead = -Infinity;
   const PROOF_MARGIN_MS = 5;
@@ -329,8 +330,14 @@
       if (isPlaying(element)) playingNow.add(element);
       else playingNow.delete(element);
       trimRecent();
-      if (kind === "play" && departed) departed.elements.delete(element);
-      if (kind === "pause" && Date.now() - Math.max(askedPause.get(element) ?? -Infinity, sessionPauseAt) > ASKED_PAUSE_MS) unaskedPause = { element, at: Date.now() };
+      const tapped = typeof navigator === "object" && !!navigator.userActivation && navigator.userActivation.isActive === true;
+      if (kind === "play" && departed && departed.elements.has(element) && !tapped && Date.now() < departed.until) { askedPause.set(element, Date.now()); try { originalPause.call(element); } catch (_) {} } else if (kind === "play" && departed) departed.elements.delete(element);
+      if (kind === "play") unaskedPauses.delete(element);
+      if (kind === "pause" && Date.now() - Math.max(askedPause.get(element) ?? -Infinity, sessionPauseAt) > ASKED_PAUSE_MS) {
+        unaskedPause = { element, at: Date.now() };
+        unaskedPauses.forEach((at, one) => { if (Date.now() - at > CAUGHT_PAUSE_MS) unaskedPauses.delete(one); });
+        unaskedPauses.set(element, Date.now());
+      }
       if (kind === "webkitpresentationmodechanged" || kind === "enterpictureinpicture" || kind === "leavepictureinpicture" || kind === "webkitbeginfullscreen" || kind === "webkitendfullscreen") notePresentation(element);
       if ((kind === "webkitpresentationmodechanged" || kind === "enterpictureinpicture") && autoFloat && autoFloat.element === element && autoFloat.returnedUntil > -Infinity && inPictureInPicture(element)) {
         const late = autoFloat.returnedUntil > hereNow();
@@ -370,6 +377,7 @@
   };
   Media.prototype.play = function () {
     if (this instanceof Media) listen(this);
+    if (departed && this instanceof Media) departed.elements.delete(this);
     return originalPlay.apply(this, arguments);
   };
 
@@ -458,7 +466,7 @@
         const undo = generationOf(stamp);
         const back = Number(clock);
         const record = departed && undo > 0 && departed.generation === undo ? departed : null;
-        departed = null;
+        if (departed) departed.until = Date.now() + RETURN_GUARD_MS;
         leaving = null;
         if (held && !reallyHidden()) unhold();
         if (autoFloat && undo > 0 && autoFloat.generation === undo) {
@@ -473,6 +481,7 @@
         if (record && isFinite(back)) {
           const due = [];
           record.elements.forEach((ranAt, one) => { if (ranAt > back + PROOF_MARGIN_MS && isPaused(one) && !isEnded(one)) due.push(one); });
+          due.forEach((one) => record.elements.delete(one));
           if (due.length) resumeUndone(due, undo);
         }
         lastSent = "";
@@ -491,14 +500,15 @@
         return true;
       case "depart": {
         const generation = generationOf(stamp);
-        if (!departed || departed.generation !== generation) departed = { generation, elements: new Map() };
+        if (!departed || departed.generation !== generation) departed = { generation, elements: new Map(), until: Infinity };
         const ranAt = nativeNow();
         const flags = Number(seconds) || 0;
         const spared = flags & 1 ? element : null;
-        const everyOne = new Set(playingNow);
+        const everyOne = new Set([...playingNow, ...unaskedPauses.keys()]);
         try { document.querySelectorAll("audio, video").forEach((one) => everyOne.add(one)); } catch (_) {}
         let paused = 0;
         everyOne.forEach((one) => {
+          if (!isPlaying(one) && !isEnded(one) && Date.now() - (unaskedPauses.get(one) ?? -Infinity) <= CAUGHT_PAUSE_MS) { departed.elements.set(one, -Infinity); paused += 1; }
           if (!isPlaying(one)) { playingNow.delete(one); return; }
           if (one === spared || inPictureInPicture(one) || (flags & 2 && one.webkitDisplayingFullscreen === true)) return;
           try { originalPause.call(one); paused += 1; departed.elements.set(one, ranAt); } catch (_) {}
@@ -518,6 +528,7 @@
     if (!element) { lastSent = ""; schedule(); return false; }
     switch (name) {
       case "play": {
+        if (departed) departed.elements.delete(element);
         const refused = () => { lastSent = ""; schedule(); };
         let answer;
         try { answer = originalPlay.call(element); } catch (_) { refused(); return false; }

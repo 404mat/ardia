@@ -4789,7 +4789,12 @@ titles and phrases that post links instead.
   playing, audio included: `WebMedia` sends every frame it knows (reporting or announced) the script's `depart`
   command, which pauses every element it has seen play plus every `audio` and `video` in the document, reported or
   not (a second stream, a short looping sound), and answers how many it paused; `media_paused_on_leaving` counts a
-  page only when that answer is above zero. Spared: a video already floating, a full-screen one AVKit floats, and the
+  page only when that answer is above zero. It also claims an element the engine paused unasked within 2 s before it
+  ran: Android's Chromium pauses a hidden video with sound itself and resumes that pause when the page is shown again,
+  and on a real phone (POCO F4, WebView 157) that pause lands before `depart`, which then found nothing playing. Until
+  2 s after `returned`, a play of a claimed element that came from neither the page's `play()`, Ardia's play command
+  nor a tap (`navigator.userActivation`) is paused again, so what was playing when Ardia left stays paused whichever
+  of the engine or the script paused it first. Spared: a video already floating, a full-screen one AVKit floats, and the
   Automatic Picture in Picture pick, but only once its request answered yes; refused or thrown, it is paused with the
   rest. A full-screen video is spared only for the same grace: at 1.5 s, while still away, a follow-up with no
   exemptions pauses anything that didn't really float, since the script spares only what is in Picture in Picture by
