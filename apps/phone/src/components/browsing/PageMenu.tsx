@@ -9,6 +9,8 @@ import { actionWords, blockingWords } from "../../lib/sharedWords";
 import type { MaterialScheme } from "../../lib/material/schemes";
 import type { Design } from "../../lib/design";
 import {
+  addCurrentToHomeScreen,
+  canAddPagesToHomeScreen,
   canPrintPages,
   canSummarizePages,
   printCurrentPage,
@@ -287,6 +289,8 @@ function MenuMain({ tabId, model, onTranslate }: { tabId: string; model: MenuMod
   const { fontScale } = useWindowDimensions();
   const large = fontScale >= copy().menuLargeTextScale;
   const offersSummary = usePageSummariesEnabled() && canSummarizePages();
+  const isPrivate = useTab(tabId)?.isPrivate ?? false;
+  const addsToHomeScreen = model.isWebPage && !isPrivate && canAddPagesToHomeScreen();
   return (
     <ScrollView contentContainerStyle={styles.column} bounces={false}>
       <NavigationCapsule tabId={tabId} />
@@ -307,8 +311,9 @@ function MenuMain({ tabId, model, onTranslate }: { tabId: string; model: MenuMod
         <Row icon="textMagnifyingglass" title="Find on Page" enabled={model.find} divider={offersSummary || model.pageRows} onPress={showFind} />
         {offersSummary ? <Row icon="sparkles" title="Summarize Page" enabled={model.summarize} divider={model.pageRows} onPress={summarizeCurrentPage} /> : null}
         {model.pageRows ? <SendRow tabId={tabId} enabled={model.isWebPage} /> : null}
-        {model.pageRows ? <Row icon="translate" title={model.translateTitle} enabled={model.translate} divider={canPrintPages()} onPress={onTranslate} /> : null}
-        {model.pageRows && canPrintPages() ? <Row icon="printer" title="Print" enabled={model.print} divider={false} onPress={printCurrentPage} /> : null}
+        {model.pageRows ? <Row icon="translate" title={model.translateTitle} enabled={model.translate} divider={canPrintPages() || addsToHomeScreen} onPress={onTranslate} /> : null}
+        {model.pageRows && canPrintPages() ? <Row icon="printer" title="Print" enabled={model.print} divider={addsToHomeScreen} onPress={printCurrentPage} /> : null}
+        {addsToHomeScreen ? <Row icon="iphoneBadgePlus" title="Add to Home screen" enabled={model.print} divider={false} onPress={addCurrentToHomeScreen} /> : null}
       </Group>
       {model.pageRows ? (
         <>

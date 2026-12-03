@@ -282,6 +282,10 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
         fields: ["app_icons_changed", "app_icon_changes_failed"],
       },
       {
+        text: "In the same daily counts, on Android: how often you added a page to your Home screen from the page menu, never while browsing privately. A count only, never which page",
+        fields: ["pages_added_to_home_screen"],
+      },
+      {
         text: "In the same daily counts: how often you moved the Glass Clarity slider in Appearance to a new setting, counted once when you let go. A count only",
         fields: ["glass_clarity_changed"],
       },
