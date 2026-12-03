@@ -89,7 +89,11 @@ impl WatchHub {
     }
 
     fn refresh(&self) {
-        self.apply(read());
+        self.refresh_with(read);
+    }
+
+    fn refresh_with(&self, reader: impl FnOnce() -> SystemState) {
+        self.apply(reader());
     }
 
     fn apply(&self, next: SystemState) {
@@ -475,5 +479,62 @@ mod tests {
         hub.unsubscribe(id);
         hub.apply(initial);
         assert_eq!(hits.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn concurrent_refresh_never_overwrites_newer_state_with_stale_snapshot() {
+        use std::sync::Barrier;
+        use std::time::Duration;
+
+        let base = SystemState {
+            on_battery: false,
+            battery_level: Some(1.0),
+            low_power_mode: false,
+            memory_pressure: MemoryPressure::Normal,
+            physical_memory: 16 << 30,
+        };
+        let hub = Arc::new(WatchHub {
+            state: Mutex::new(base),
+            listeners: Mutex::new(Vec::new()),
+            next_id: AtomicU64::new(1),
+            active: AtomicBool::new(true),
+        });
+        let os_low_power = Arc::new(AtomicBool::new(false));
+        let entered = Arc::new(Barrier::new(2));
+
+        let hub1 = Arc::clone(&hub);
+        let os1 = Arc::clone(&os_low_power);
+        let entered1 = Arc::clone(&entered);
+        let t1 = std::thread::spawn(move || {
+            hub1.refresh_with(|| {
+                let low = os1.load(Ordering::Acquire);
+                entered1.wait();
+                std::thread::sleep(Duration::from_millis(50));
+                SystemState {
+                    on_battery: true,
+                    low_power_mode: low,
+                    ..base
+                }
+            });
+        });
+
+        entered.wait();
+        os_low_power.store(true, Ordering::Release);
+        let hub2 = Arc::clone(&hub);
+        let os2 = Arc::clone(&os_low_power);
+        let t2 = std::thread::spawn(move || {
+            hub2.refresh_with(|| SystemState {
+                on_battery: true,
+                low_power_mode: os2.load(Ordering::Acquire),
+                ..base
+            });
+        });
+
+        t1.join().expect("first refresh finishes");
+        t2.join().expect("second refresh finishes");
+        assert!(
+            hub.state.lock().low_power_mode,
+            "stale snapshot from earlier refresh must not overwrite newer low_power_mode=true"
+        );
     }
 }

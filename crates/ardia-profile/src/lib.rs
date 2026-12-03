@@ -212,14 +212,18 @@ fn wait_report_wake(timeout: Duration) {
 }
 
 fn report_loop(mode: Mode, started: Instant) {
+    run_report_loop(mode, started, TELEMETRY_INTERVAL);
+}
+
+fn run_report_loop(mode: Mode, started: Instant, interval: Duration) {
     let mut telemetry = report::Telemetry::new(started);
     let mut last_summary: Option<report::Totals> = None;
     let mut written = 0;
     let mut last_telemetry = Instant::now();
-    send_telemetry(&mut telemetry, Instant::now(), TELEMETRY_INTERVAL);
+    send_telemetry(&mut telemetry, Instant::now(), interval);
     while !STOPPING.load(Ordering::Relaxed) {
         let wait = match mode {
-            Mode::On => TELEMETRY_INTERVAL.saturating_sub(last_telemetry.elapsed()),
+            Mode::On => interval.saturating_sub(last_telemetry.elapsed()),
             Mode::Summary | Mode::Trace => mode.tick(),
         };
         wait_report_wake(wait.max(Duration::from_secs(1)));
@@ -237,7 +241,7 @@ fn report_loop(mode: Mode, started: Instant) {
         }
         if mode == Mode::On || last_telemetry.elapsed() >= Duration::from_secs(60) {
             last_telemetry = Instant::now();
-            send_telemetry(&mut telemetry, Instant::now(), TELEMETRY_INTERVAL);
+            send_telemetry(&mut telemetry, Instant::now(), interval);
         }
     }
 }
@@ -1214,6 +1218,42 @@ pub(crate) mod tests {
         let hangs = recent_hangs();
         assert_eq!(hangs.len(), 1);
         assert_eq!(hangs[0].culprit, "omnibox.query");
+    }
+
+    #[test]
+    fn mid_interval_wakeups_do_not_starve_periodic_perf_telemetry() {
+        let _guard = lock();
+        reset_telemetry_for_tests();
+        record::reset_for_tests();
+        let perf_events = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = Arc::clone(&perf_events);
+        set_telemetry(
+            Arc::new(|| Some("epoch-1".into())),
+            Arc::new(move |name, _, _| {
+                if name == report::PERF_EVENT {
+                    counter.fetch_add(1, Ordering::AcqRel);
+                }
+            }),
+        );
+        let started = Instant::now();
+        let interval = Duration::from_millis(80);
+        let handle = std::thread::spawn(move || {
+            run_report_loop(Mode::On, started, interval);
+        });
+        std::thread::sleep(Duration::from_millis(40));
+        wake_reporter();
+        let deadline = Instant::now() + Duration::from_millis(200);
+        while Instant::now() < deadline && perf_events.load(Ordering::Acquire) == 0 {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        STOPPING.store(true, Ordering::Release);
+        wake_reporter();
+        handle.join().expect("report loop exits");
+        reset_telemetry_for_tests();
+        assert!(
+            perf_events.load(Ordering::Acquire) >= 1,
+            "mid-interval wakeup must not reset the telemetry deadline or starve PERF_EVENT"
+        );
     }
 }
 

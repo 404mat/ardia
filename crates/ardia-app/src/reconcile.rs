@@ -1343,7 +1343,11 @@ impl AppCoordinator {
         Some(info.path)
     }
 
-    fn release_if_unreferenced_folder(&self, folder: &str, engine_profile: EngineProfileId) {
+    pub(crate) fn release_if_unreferenced_folder(
+        &self,
+        folder: &str,
+        engine_profile: EngineProfileId,
+    ) {
         if !crate::idle_profiles::unloadable(folder) {
             return;
         }

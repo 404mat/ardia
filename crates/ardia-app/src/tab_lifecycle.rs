@@ -491,10 +491,10 @@ impl LifecycleWake {
         self.condvar.notify_all();
     }
 
-    fn wait(&self, timeout: Option<Duration>) {
+    fn wait(&self, timeout: Option<Duration>) -> bool {
         let mut notified = self.notified.lock();
         if std::mem::take(&mut *notified) {
-            return;
+            return true;
         }
         match timeout {
             Some(wait) => {
@@ -506,7 +506,7 @@ impl LifecycleWake {
                 self.condvar.wait(&mut notified);
             }
         }
-        *notified = false;
+        std::mem::take(&mut *notified)
     }
 }
 
@@ -799,6 +799,68 @@ impl AppCoordinator {
         wake.notify();
     }
 
+    fn subscribe_lifecycle_store(&self, wake: Arc<LifecycleWake>) -> Subscription {
+        self.store().subscribe(
+            Interest::Topics(
+                Topics::TABS
+                    | Topics::WINDOWS
+                    | Topics::SETTINGS
+                    | Topics::PROFILES
+                    | Topics::FOCUS,
+            ),
+            move |_| {
+                wake.notify();
+            },
+        )
+    }
+
+    fn run_lifecycle_tick_loop(
+        me: Weak<AppCoordinator>,
+        wake: Arc<LifecycleWake>,
+        boot_until: Instant,
+        mut on_queue: impl FnMut(&Arc<AppCoordinator>),
+    ) {
+        loop {
+            let now_instant = Instant::now();
+            let next_wait = {
+                let Some(coordinator) = me.upgrade() else {
+                    return;
+                };
+                if coordinator.is_shutting_down() {
+                    None
+                } else if now_instant < boot_until {
+                    Some(boot_until.saturating_duration_since(now_instant))
+                } else {
+                    let system = crate::system_state::current();
+                    let now = ardia_state::store::now_ms();
+                    let state = coordinator.store().snapshot();
+                    coordinator.next_lifecycle_wait(&state, system, now, now_instant)
+                }
+            };
+            wake.wait(next_wait);
+            let Some(coordinator) = me.upgrade() else {
+                return;
+            };
+            if coordinator.is_shutting_down() || Instant::now() < boot_until {
+                continue;
+            }
+            let system = crate::system_state::current();
+            let now = ardia_state::store::now_ms();
+            let state = coordinator.store().snapshot();
+            let busy = coordinator.begin_busy_tick(&state, now).map(|generation| {
+                let readings = crate::child_cpu::sample();
+                (readings, now, generation)
+            });
+            let had_busy = busy.is_some();
+            let queued = coordinator.queue_lifecycle_tick(&state, system, busy, now);
+            if queued {
+                on_queue(&coordinator);
+            } else if !had_busy && next_wait == Some(Duration::ZERO) {
+                wake.wait(Some(Duration::from_millis(50)));
+            }
+        }
+    }
+
     pub(crate) fn start_tab_lifecycle(&self) {
         let (fresh, wake) = {
             let mut bridge = self.bridge.lock();
@@ -813,19 +875,7 @@ impl AppCoordinator {
         let system_watch = crate::system_state::watch(Arc::new(move || {
             system_wake.notify();
         }));
-        let store_wake = Arc::clone(&wake);
-        let store_watch = self.store().subscribe(
-            Interest::Topics(
-                Topics::TABS
-                    | Topics::WINDOWS
-                    | Topics::SETTINGS
-                    | Topics::PROFILES
-                    | Topics::FOCUS,
-            ),
-            move |_| {
-                store_wake.notify();
-            },
-        );
+        let store_watch = self.subscribe_lifecycle_store(Arc::clone(&wake));
         let system = crate::system_state::current();
         {
             let mut bridge = self.bridge.lock();
@@ -844,48 +894,16 @@ impl AppCoordinator {
         let spawned = std::thread::Builder::new()
             .name("ardia-tab-lifecycle-tick".into())
             .spawn(move || {
-                let boot_until = Instant::now() + LIFECYCLE_TICK;
-                loop {
-                    let now_instant = Instant::now();
-                    let next_wait = {
-                        let Some(coordinator) = me.upgrade() else {
-                            return;
-                        };
-                        if coordinator.is_shutting_down() {
-                            None
-                        } else if now_instant < boot_until {
-                            Some(boot_until.saturating_duration_since(now_instant))
-                        } else {
-                            let system = crate::system_state::current();
-                            let now = ardia_state::store::now_ms();
-                            let state = coordinator.store().snapshot();
-                            coordinator.next_lifecycle_wait(&state, system, now, now_instant)
-                        }
-                    };
-                    wake.wait(next_wait);
-                    let Some(coordinator) = me.upgrade() else {
-                        return;
-                    };
-                    if coordinator.is_shutting_down() || Instant::now() < boot_until {
-                        continue;
-                    }
-                    let system = crate::system_state::current();
-                    let now = ardia_state::store::now_ms();
-                    let state = coordinator.store().snapshot();
-                    let busy = coordinator.begin_busy_tick(&state, now).map(|generation| {
-                        let readings = crate::child_cpu::sample();
-                        (readings, now, generation)
-                    });
-                    let had_busy = busy.is_some();
-                    let queued = coordinator.queue_lifecycle_tick(&state, system, busy, now);
-                    if queued {
+                Self::run_lifecycle_tick_loop(
+                    me,
+                    wake,
+                    Instant::now() + LIFECYCLE_TICK,
+                    |coordinator| {
                         coordinator.post(|coordinator| {
                             coordinator.drain_lifecycle_tick();
                         });
-                    } else if !had_busy && next_wait == Some(Duration::ZERO) {
-                        wake.wait(Some(Duration::from_millis(50)));
-                    }
-                }
+                    },
+                );
             });
         if let Err(problem) = spawned {
             log::warn!("tabs won't sleep on their own: {problem}");
@@ -3747,6 +3765,249 @@ pub(crate) mod tests {
                 Some(15 * MINUTE_MS)
             ),
             "a brief visit between minute checks must reset the profile idle timer"
+        );
+    }
+
+    fn spawn_lifecycle_loop_for_test(
+        app: &std::sync::Arc<AppCoordinator>,
+    ) -> (
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        std::thread::JoinHandle<()>,
+    ) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let wake = std::sync::Arc::clone(&app.bridge.lock().lifecycle.wake_signal);
+        {
+            let mut bridge = app.bridge.lock();
+            bridge.lifecycle.watch.wake = Some(std::sync::Arc::clone(&wake));
+            bridge.lifecycle.system = Some(crate::system_state::current());
+        }
+        app.dispatch_quietly(Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new()
+                .set("busyTabWarnings", false)
+                .set("sleepUnusedTabsAfter", "never"),
+            from_sync: false,
+        });
+        let ticks = std::sync::Arc::new(AtomicUsize::new(0));
+        let counter = std::sync::Arc::clone(&ticks);
+        let me = app.weak();
+        let handle = std::thread::spawn(move || {
+            AppCoordinator::run_lifecycle_tick_loop(me, wake, Instant::now(), move |coordinator| {
+                let count = counter.fetch_add(1, Ordering::AcqRel) + 1;
+                if count >= 25 {
+                    coordinator.begin_shutdown();
+                    return;
+                }
+                coordinator.drain_lifecycle_tick();
+            });
+        });
+        (ticks, handle)
+    }
+
+    #[test]
+    fn lifecycle_loop_does_not_spin_during_steady_state_audio_playback() {
+        use std::sync::atomic::Ordering;
+        let world = World::new(1);
+        world.app.dispatch_quietly(Action::UpdatePage {
+            tab: world.front.clone(),
+            update: PageUpdate {
+                audible: Some(true),
+                ..PageUpdate::default()
+            },
+        });
+        let (ticks, handle) = spawn_lifecycle_loop_for_test(&world.app);
+        world.app.wake_lifecycle();
+        std::thread::sleep(Duration::from_millis(120));
+        let during_playback = ticks.load(Ordering::Acquire);
+        assert!(
+            (1..=2).contains(&during_playback),
+            "steady-state audio playback must not spin the lifecycle loop (ticks={during_playback})"
+        );
+        assert!(
+            world
+                .app
+                .bridge
+                .lock()
+                .lifecycle
+                .audible
+                .contains(&world.front),
+            "playing tab must be tracked in lifecycle.audible"
+        );
+        world.app.dispatch_quietly(Action::UpdatePage {
+            tab: world.front.clone(),
+            update: PageUpdate {
+                audible: Some(false),
+                ..PageUpdate::default()
+            },
+        });
+        world.app.wake_lifecycle();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < deadline {
+            if world
+                .app
+                .bridge
+                .lock()
+                .lifecycle
+                .last_audible_at
+                .contains_key(&world.front)
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            world
+                .app
+                .bridge
+                .lock()
+                .lifecycle
+                .last_audible_at
+                .contains_key(&world.front),
+            "stopping audio must record last_audible_at promptly"
+        );
+        drop(world);
+        handle.join().expect("lifecycle loop exits cleanly on drop");
+    }
+
+    #[test]
+    fn lifecycle_loop_does_not_spin_when_hover_woken_tab_refuses_sleep() {
+        use std::sync::atomic::Ordering;
+        let world = World::new(1);
+        let tab = world.hidden[0].clone();
+        world.app.dispatch_quietly(Action::UpdatePage {
+            tab: tab.clone(),
+            update: PageUpdate {
+                loading: Some(true),
+                ..PageUpdate::default()
+            },
+        });
+        let now = ardia_state::store::now_ms();
+        world.app.bridge.lock().lifecycle.hover_wakes.note_woken(
+            &tab,
+            crate::hover_wake::Wake::new(
+                now - crate::hover_wake::HOVER_WAKE_KEPT_MS - 1_000,
+                None,
+                crate::hover_wake::HoverWake::Discarded,
+            ),
+        );
+        let (ticks, handle) = spawn_lifecycle_loop_for_test(&world.app);
+        world.app.wake_lifecycle();
+        std::thread::sleep(Duration::from_millis(120));
+        let count = ticks.load(Ordering::Acquire);
+        assert!(
+            (1..=2).contains(&count),
+            "hover-woken tab refusing sleep must back off instead of spinning (ticks={count})"
+        );
+        let due_after = world
+            .app
+            .bridge
+            .lock()
+            .lifecycle
+            .hover_wakes
+            .next_due_at()
+            .expect("refused hover wake stays scheduled for retry");
+        assert!(
+            due_after > ardia_state::store::now_ms(),
+            "retry deadline must move into the future after PutBack::Later"
+        );
+        drop(world);
+        handle.join().expect("lifecycle loop exits cleanly on drop");
+    }
+
+    #[test]
+    fn lifecycle_loop_does_not_spin_when_memory_saver_retry_returns_early() {
+        use std::sync::atomic::Ordering;
+        let world = World::new(1);
+        let now = ardia_state::store::now_ms();
+        {
+            let mut bridge = world.app.bridge.lock();
+            bridge.profiles = Default::default();
+            bridge.lifecycle.memory_saver_sent = None;
+            bridge.lifecycle.memory_saver_retry_at = Some(now - 1_000);
+        }
+        let (ticks, handle) = spawn_lifecycle_loop_for_test(&world.app);
+        world.app.wake_lifecycle();
+        std::thread::sleep(Duration::from_millis(120));
+        let count = ticks.load(Ordering::Acquire);
+        assert!(
+            (1..=2).contains(&count),
+            "early-returning push_memory_saver must not spin on expired retry_at (ticks={count})"
+        );
+        assert_eq!(
+            world.app.bridge.lock().lifecycle.memory_saver_retry_at,
+            None,
+            "expired memory_saver_retry_at must be cleared when push_memory_saver cannot send"
+        );
+        drop(world);
+        handle.join().expect("lifecycle loop exits cleanly on drop");
+    }
+
+    #[test]
+    fn parked_lifecycle_wakes_on_live_audio_incognito_bind_and_orphaned_profile() {
+        let world = World::new(1);
+        let wake = std::sync::Arc::clone(&world.app.bridge.lock().lifecycle.wake_signal);
+        let _store_watch = world
+            .app
+            .subscribe_lifecycle_store(std::sync::Arc::clone(&wake));
+        wake.wait(Some(Duration::ZERO));
+
+        world.app.dispatch_quietly(Action::UpdatePage {
+            tab: world.front.clone(),
+            update: PageUpdate {
+                audible: Some(true),
+                ..PageUpdate::default()
+            },
+        });
+        assert!(
+            wake.wait(Some(Duration::from_millis(100))),
+            "Topics::LIVE audio UpdatePage must wake parked lifecycle"
+        );
+
+        let incognito_window = world
+            .app
+            .store()
+            .dispatch(Action::OpenWindow {
+                kind: WindowKind::Incognito,
+                profile: None,
+                url: None,
+                frame: None,
+            })
+            .expect("incognito window")
+            .window
+            .expect("incognito window id");
+        let incognito_tab = world
+            .app
+            .store()
+            .snapshot()
+            .window(incognito_window.as_str())
+            .and_then(|w| w.active_tab().cloned())
+            .expect("incognito tab");
+        wake.wait(Some(Duration::ZERO));
+        world.app.note_tab_had_page(&incognito_tab);
+        assert!(
+            wake.wait(Some(Duration::from_millis(100))),
+            "note_tab_had_page for an incognito tab must wake parked lifecycle"
+        );
+
+        let work = world
+            .app
+            .store()
+            .dispatch(Action::CreateProfile {
+                name: "Orphan".into(),
+                color: None,
+                icon: None,
+            })
+            .expect("work profile")
+            .profile
+            .expect("work profile id");
+        let folder =
+            crate::reconcile::canonical_profile_folder(&world.app.store().snapshot(), &work);
+        wake.wait(Some(Duration::ZERO));
+        world
+            .app
+            .release_if_unreferenced_folder(&folder, ardia_engine::EngineProfileId(999));
+        assert!(
+            wake.wait(Some(Duration::from_millis(100))),
+            "orphaned profile insertion must wake parked lifecycle"
         );
     }
 }
