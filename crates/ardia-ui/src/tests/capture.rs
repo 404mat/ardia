@@ -3,7 +3,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use ardia_state::Action;
 use gpui::{
-    Bounds, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext, point, px,
+    AppContext as _, Bounds, InputEvent as _, Modifiers, MouseButton, MouseUpEvent, Pixels, Point,
+    TestAppContext, VisualTestContext, point, px,
 };
 
 use super::support::Browser;
@@ -335,13 +336,30 @@ fn a_drag_copies_from_the_frame_it_was_drawn_over(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let pane = capture_up(&browser, cx);
     let drawn = shown_frame(&browser);
-    offer(
-        &browser,
-        (f32::from(pane.size.width), f32::from(pane.size.height)),
-    );
-    assert_ne!(shown_frame(&browser), drawn);
     let from = pane.origin + point(px(100.0), px(80.0));
-    drag(&browser, cx, from, from + point(px(200.0), px(100.0)));
+    let to = from + point(px(200.0), px(100.0));
+    let mut visual = visual(&browser, cx);
+    visual.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    visual.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    cx.update_window(browser.handle.into(), |_, window, cx| {
+        offer(
+            &browser,
+            (f32::from(pane.size.width), f32::from(pane.size.height)),
+        );
+        assert_ne!(shown_frame(&browser), drawn);
+        window.dispatch_event(
+            MouseUpEvent {
+                position: to,
+                button: MouseButton::Left,
+                modifiers: Modifiers::none(),
+                click_count: 1,
+            }
+            .to_platform_input(),
+            cx,
+        );
+    })
+    .expect("the window is open");
+    cx.run_until_parked();
     assert_eq!(
         capture_calls(&browser),
         vec![HostCall::CaptureArea {
