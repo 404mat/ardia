@@ -610,7 +610,7 @@ function ciRun(fixture, sha, { conclusion = "success", path = ".github/workflows
   const id = String(++ciRuns);
   const dir = join(fixture.base, "gh");
   mkdirSync(dir, { recursive: true });
-  const title = `agent-check ${sha} slottest-1-2${runner && ` ${runner}`}: scripts/gpui-checks.sh --crates ${crates} ${steps}`;
+  const title = `agent-check ${sha} slottest-1-2${runner && `.on-${runner}`}: scripts/gpui-checks.sh --crates ${crates} ${steps}`;
   writeFileSync(join(dir, `${id}.json`), JSON.stringify({ id: Number(id), path, event: "workflow_dispatch", conclusion, head_branch: branch, display_title: title }));
   const graphql = existsSync(join(dir, "graphql.json")) ? JSON.parse(readFileSync(join(dir, "graphql.json"), "utf8")) : { data: {} };
   graphql.data[`r${id}`] = {
@@ -673,13 +673,14 @@ test("Rust only one platform compiles needs a passing run on that platform", () 
     '#[cfg(not(target_os = "macos"))]\nfn linux_only() {\n    let _unused = 1;\n}\n\n#[cfg(target_os = "macos")]\nfn mac_only() {}\n\n#[cfg(windows)]\nfn windows_only() {}\n',
   );
   const pushed = rustGit(fixture.tree, "rev-parse", "HEAD");
-  ciRun(fixture, pushed);
+  ciRun(fixture, pushed, { runner: "macos" });
   assert.equal(pushWithGh(fixture), "blocked", "a macOS run alone");
   assert.match(blockMessageWithGh(fixture), /only Linux compiles \(crates\/ardia-ui\/src\/lib\.rs\).*--runner ubuntu/);
-  ciRun(fixture, pushed, { runner: "ubuntu" });
-  assert.equal(pushWithGh(fixture), "blocked", "a Linux run alone");
+  ciRun(fixture, pushed);
+  ciRun(fixture, pushed, { runner: "ubuntu", keep: true });
+  assert.equal(pushWithGh(fixture), "blocked", "a Linux run and a run that doesn't name its runner");
   assert.match(blockMessageWithGh(fixture), /only macOS compiles/);
-  ciRun(fixture, pushed, { keep: true });
+  ciRun(fixture, pushed, { runner: "macos", keep: true });
   assert.equal(pushWithGh(fixture), "allowed");
 });
 

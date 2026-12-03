@@ -810,7 +810,7 @@ def checked_marker(directory):
 
 
 CI_WORKFLOW = ".github/workflows/agent-check.yml"
-CI_TITLE = re.compile(r"^agent-check ([0-9a-f]{40}) [A-Za-z0-9._-]+(?: (ubuntu))?: (?:\./)?scripts/gpui-checks\.sh((?: (?:[A-Za-z0-9_=-]|\\?,)+)*)$")
+CI_TITLE = re.compile(r"^agent-check ([0-9a-f]{40}) (?:[A-Za-z0-9._-]*\.on-(macos|ubuntu)|[A-Za-z0-9._-]+): (?:\./)?scripts/gpui-checks\.sh((?: (?:[A-Za-z0-9_=-]|\\?,)+)*)$")
 
 
 CI_RUNS_CACHE = "gpui-checks-ci-runs.json"
@@ -1031,7 +1031,7 @@ def looked_up_ci_runs(top, offline):
         title = CI_TITLE.match(run.get("display_title", ""))
         if not title:
             continue
-        sha, runner, words = title.group(1), title.group(2) or "macos", title.group(3).replace("\\,", ",").split()
+        sha, runner, words = title.group(1), title.group(2), title.group(3).replace("\\,", ",").split()
         scope = ci_run_scope(words)
         if scope is None:
             continue
@@ -1236,8 +1236,9 @@ RUNNER_CFG = {
     "ubuntu": {"unix": True, "windows": False, "target_os": "linux", "target_family": "unix"},
 }
 CFG_TOKEN = re.compile(r'[A-Za-z_]\w*|"[^"]*"|[(),=]')
-CFG_ATTRIBUTE = re.compile(r"^(\s*)#(!?)\[cfg\(")
-LINE_COMMENT = re.compile(r"\s*//[^\n]*")
+CFG_ATTRIBUTE = re.compile(r"^(\s*)#(!?)\[\s*cfg\s*\(")
+COMMENT = re.compile(r"\s*(?://[^\n]*|/\*.*?\*/)")
+PATH_ATTRIBUTE = re.compile(r'#\[\s*path\s*=\s*"([^"]+)"')
 MOD_LINE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(?:r#)?(\w+)\s*;")
 
 
@@ -1270,7 +1271,7 @@ def cfg_holds(tokens, facts):
 
 
 def runners_left_out(predicate):
-    tokens = CFG_TOKEN.findall(LINE_COMMENT.sub("", predicate))
+    tokens = CFG_TOKEN.findall(predicate)
     try:
         return [runner for runner, facts in RUNNER_CFG.items() if cfg_holds(list(tokens), facts) is False]
     except (IndexError, RecursionError):
@@ -1291,22 +1292,22 @@ def indent_of(line):
 
 
 def compiled_lines(text):
-    lines = text.split("\n")
+    lines = [COMMENT.sub("", line).rstrip() for line in text.split("\n")]
     compiled = {runner: [True] * len(lines) for runner in RUNNER_CFG}
     for index, line in enumerate(lines):
         found = CFG_ATTRIBUTE.match(line)
         if not found:
             continue
         end = balanced_end(lines, index)
-        left_out = runners_left_out("cfg" + "\n".join(lines[index : end + 1]).split("cfg", 1)[1].rsplit("]", 1)[0])
+        left_out = runners_left_out("cfg" + " ".join(lines[index : end + 1]).split("cfg", 1)[1].rsplit("]", 1)[0])
         if not left_out:
             continue
         indent, inner, last = len(found.group(1)), bool(found.group(2)), end
         if not inner:
-            while last + 1 < len(lines) and lines[last + 1].strip().startswith(("#[", "//")):
+            while last + 1 < len(lines) and lines[last + 1].strip().startswith("#["):
                 last = balanced_end(lines, last + 1)
         for last in range(last + 1, len(lines)):
-            code = LINE_COMMENT.sub("", lines[last]).rstrip()
+            code = lines[last]
             if code.strip() and indent_of(code) < indent:
                 last -= 1
                 break
@@ -1325,29 +1326,34 @@ def cached_blob(top, spec):
 
 def declarations(top, revision, path, parent):
     name = os.path.basename(os.path.dirname(path)) if path.endswith("/mod.rs") else os.path.basename(path)[:-3]
-    crate_root = f"{parent}/{os.path.basename(os.path.dirname(parent))}.rs"
-    for parent_path in (f"{parent}.rs", f"{parent}/mod.rs", f"{parent}/lib.rs", f"{parent}/main.rs", crate_root):
+    for parent_path in (f"{parent}.rs", f"{parent}/mod.rs", f"{parent}/lib.rs", f"{parent}/main.rs"):
         text = cached_blob(top, f"{revision}:{parent_path}")
         lines = [] if text is None else [index for index, line in enumerate(text.split("\n")) if (MOD_LINE.match(line) or [None, None])[1] == name]
         if lines:
             yield parent_path, text, lines
             return
-    listed = git_in(top, "grep", "-l", "-F", f'path = "{os.path.basename(path)}"', revision, "--", os.path.dirname(path) or ".")
+    source = path[: path.index("/src/") + len("/src")]
+    listed = git_in(top, "grep", "-l", "-E", r'path\s*=\s*"', revision, "--", source)
     for found in listed.stdout.split("\n") if listed.returncode == 0 else []:
         parent_path = found.split(":", 1)[-1]
-        text = cached_blob(top, f"{revision}:{parent_path}") or ""
-        lines = text.split("\n")
-        marked = [index for index, line in enumerate(lines) if f'path = "{os.path.basename(path)}"' in line]
+        lines = (cached_blob(top, f"{revision}:{parent_path}") or "").split("\n")
+        marked = [
+            index
+            for index, line in enumerate(lines)
+            for target in PATH_ATTRIBUTE.findall(line)
+            if os.path.normpath(os.path.join(os.path.dirname(parent_path), target)) == path
+        ]
         mods = [next((at for at in range(index, len(lines)) if MOD_LINE.match(lines[at])), index) for index in marked]
         if mods:
-            yield parent_path, text, mods
+            yield parent_path, "\n".join(lines), mods
+            return
 
 
 @functools.lru_cache(maxsize=4096)
 def module_compiled(top, revision, path, depth=0):
     parts = path.split("/")
     every = tuple(sorted((runner, True) for runner in RUNNER_CFG))
-    if depth > 8 or parts[-1] in ("lib.rs", "main.rs", "build.rs") or "src" not in parts[:-1]:
+    if depth > 8 or parts[-1] in ("lib.rs", "main.rs") or "/src/" not in path:
         return every
     folder = os.path.dirname(path)
     parent = os.path.dirname(folder) if parts[-1] == "mod.rs" else folder
@@ -1359,7 +1365,7 @@ def module_compiled(top, revision, path, depth=0):
 
 
 def runners_needed(top, base, commit, path):
-    if not path.endswith(".rs"):
+    if not path.startswith("crates/") or not path.endswith(".rs"):
         return set()
     sides = []
     for revision in (base, commit):
