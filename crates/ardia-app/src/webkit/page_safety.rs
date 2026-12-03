@@ -716,6 +716,11 @@ unsafe fn build_dialog(
             let _: () = msg_send![&*button, setTag: DIALOG_FIRST_BUTTON + index as isize];
             let _: () = msg_send![&*button, setTarget: delegate];
             let _: () = msg_send![&*button, setAction: sel!(ardiaAnswerDialog:)];
+            if index == 0 {
+                let accent: Retained<AnyObject> =
+                    msg_send![objc2::class!(NSColor), controlAccentColor];
+                let _: () = msg_send![&*button, setBezelColor: &*accent];
+            }
         }
         let alert_window: Retained<AnyObject> = msg_send![&*alert, window];
         let body: Option<Retained<AnyObject>> = msg_send![&*alert_window, contentView];

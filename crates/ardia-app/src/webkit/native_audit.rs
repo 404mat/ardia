@@ -203,6 +203,8 @@ fn message_sends(a: &mut Audit) {
     inst!(a, c"NSView", "canBecomeKeyView", () -> Bool);
     inst!(a, c"NSView", "accessibilityFocusedUIElement", () -> MaybeGot);
     inst!(a, c"NSResponder", "keyDown:", (&NSEvent) -> ());
+    class!(a, c"NSColor", "controlAccentColor", () -> Got);
+    inst!(a, c"NSButton", "setBezelColor:", (Maybe) -> ());
     class!(a, c"NSColor", "blackColor", () -> Got);
     inst!(a, c"NSColor", "colorWithAlphaComponent:", (f64) -> Got);
     class!(a, c"NSVisualEffectView", "new", () -> Got);
