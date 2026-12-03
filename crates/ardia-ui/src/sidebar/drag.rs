@@ -68,6 +68,7 @@ const FOLDED_GROUP_PREFIX: &str = "~group:";
 #[derive(Clone, Debug, PartialEq)]
 pub struct FoldedHead {
     pub first: TabId,
+    pub anchor: TabId,
     pub last: TabId,
     pub parent: Option<GroupId>,
     pub collapsed: bool,
@@ -2112,10 +2113,17 @@ impl DropContext {
                             let collapsed = info.is_some_and(|g| g.collapsed);
                             let pin = (pinned && parent.is_none()).then_some(TabPin::Row);
                             pins.insert(key.clone(), pin);
+                            let anchor = info.and_then(|g| g.tab_ids.first()).unwrap_or(id).clone();
+                            if anchor != *id
+                                && let Some(home) = state.group_of(anchor.as_str())
+                            {
+                                groups.insert(anchor.clone(), home.id.clone());
+                            }
                             folded.insert(
                                 key,
                                 FoldedHead {
                                     first: id.clone(),
+                                    anchor,
                                     last: id.clone(),
                                     parent,
                                     collapsed,
@@ -2313,7 +2321,7 @@ impl DropContext {
                 Some(head) if panes.contains(&head.first) => {
                     next_outside(&self.order, &head.first, &panes)
                 }
-                Some(head) => Some(head.first.clone()),
+                Some(head) => Some(head.anchor.clone()),
                 None if panes.contains(&target) => next_outside(&self.order, &target, &panes),
                 None => Some(target),
             },
@@ -2400,7 +2408,12 @@ impl DropContext {
         if let Some(group) = state.group.clone() {
             return self.group_messages(group, &spot, &state.group_members);
         }
-        if let Some((_, members)) = state.folder.clone() {
+        let folder = state.folder.as_ref().map(|(_, members)| members.to_vec());
+        if let Some(members) = &folder
+            && members
+                .first()
+                .is_none_or(|lead| self.pins.contains_key(lead))
+        {
             return folder_drop_messages(
                 &self.tiles,
                 &self.order,
@@ -2409,12 +2422,14 @@ impl DropContext {
                 &self.folded,
                 &self.window,
                 &spot,
-                &members,
+                members,
             );
         }
-        let moving: Vec<TabId> = match spot {
-            DropSpot::Split(..) => vec![tab.clone()],
-            _ => self.dragged_tabs(tab, state),
+        let moving: Vec<TabId> = match (folder, &spot) {
+            (Some(_), DropSpot::Split(..) | DropSpot::Folder(..)) => return Vec::new(),
+            (Some(members), _) => members,
+            (None, DropSpot::Split(..)) => vec![tab.clone()],
+            (None, _) => self.dragged_tabs(tab, state),
         };
         let Some(lead) = moving.first().cloned() else {
             return Vec::new();
@@ -2435,8 +2450,10 @@ impl DropContext {
                 self.folded.get(key).map(|head| {
                     let before = if matches!(spot, DropSpot::AfterRow(_)) {
                         after_target(&head.last)
+                    } else if moving.contains(&head.first) {
+                        after_target(&head.first)
                     } else {
-                        before_target(&head.first)
+                        Some(head.anchor.clone())
                     };
                     let pin = self.pins.get(key).cloned().flatten();
                     (before, head.parent.clone(), pin)
@@ -2752,7 +2769,7 @@ pub fn folder_drop_messages(
             Some(true),
         ),
         DropSpot::BeforeRow(target) => match folded.get(target) {
-            Some(head) => (Some(head.first.clone()), head.parent.clone(), Some(false)),
+            Some(head) => (Some(head.anchor.clone()), head.parent.clone(), Some(false)),
             None => (
                 Some(target.clone()),
                 groups.get(target).cloned(),
@@ -2835,7 +2852,7 @@ pub fn group_drop_messages(
                 if members.contains(&head.first) {
                     after(&head.first)
                 } else {
-                    Some(head.first.clone())
+                    Some(head.anchor.clone())
                 },
                 Some(target.clone()),
                 head.parent.clone(),
@@ -4724,6 +4741,7 @@ mod tests {
             key.clone(),
             FoldedHead {
                 first: id("a1"),
+                anchor: id("a1"),
                 last: id("a2"),
                 parent: None,
                 collapsed: true,
@@ -4770,6 +4788,7 @@ mod tests {
             parent_key.clone(),
             FoldedHead {
                 first: id("a1"),
+                anchor: id("a1"),
                 last: id("rest"),
                 parent: None,
                 collapsed: false,
@@ -4869,6 +4888,7 @@ mod tests {
                 g_key.clone(),
                 FoldedHead {
                     first: id("g1"),
+                    anchor: id("g1"),
                     last: id("g2"),
                     parent: None,
                     collapsed: true,
@@ -4878,6 +4898,7 @@ mod tests {
                 n_key.clone(),
                 FoldedHead {
                     first: id("n1"),
+                    anchor: id("n1"),
                     last: id("n2"),
                     parent: Some(GroupId::new("outer")),
                     collapsed: true,
