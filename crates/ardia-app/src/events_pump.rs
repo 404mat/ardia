@@ -2707,7 +2707,6 @@ impl AppCoordinator {
                 crate::counted::Counted::under(crate::counted::token_of(stamp.as_deref()), event)
             })
             .collect();
-        crate::control_decide::forget_permissions_closed(|id| still_asked.contains(id));
         let republished: std::collections::HashSet<TabId> = {
             let mut bridge = self.bridge.lock();
             let mut tabs: std::collections::HashSet<TabId> = bridge

@@ -1036,14 +1036,6 @@ pub fn forget_permission(request_id: &str) {
     }
 }
 
-pub fn forget_permissions_closed(still_open: impl Fn(&str) -> bool) {
-    let closed: Vec<String> =
-        PERMISSIONS.with(|asked| asked.keys().filter(|id| !still_open(id)).cloned().collect());
-    for request_id in closed {
-        forget_permission(&request_id);
-    }
-}
-
 pub fn permission_being_decided(request_id: &str) -> bool {
     PERMISSIONS.with(|asked| asked.contains_key(request_id))
 }

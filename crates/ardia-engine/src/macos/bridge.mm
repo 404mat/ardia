@@ -1177,7 +1177,9 @@ uint64_t TabIdent(ArdiaCoreTab *tab) {
   return ident;
 }
 
-NSMapTable<ArdiaCoreTab *, NSDictionary *> *UnclaimedExternalAsks() {
+constexpr NSUInteger kUnclaimedExternalAsksKept = 8;
+
+NSMapTable<ArdiaCoreTab *, NSMutableArray<NSDictionary *> *> *UnclaimedExternalAsks() {
   static NSMapTable *asks = [NSMapTable weakToStrongObjectsMapTable];
   return asks;
 }
@@ -1656,7 +1658,12 @@ static void EmitTitle(ArdiaCoreTab *tab, NSString *event) {
 
 - (void)tab:(ArdiaCoreTab *)tab externalAppRequest:(NSDictionary<NSString *, id> *)request {
   if ([ABPopupWindow askExternalApp:request forTab:tab]) return;
-  if (request) [UnclaimedExternalAsks() setObject:request forKey:tab];
+  if (request) {
+    NSMutableArray *held = [UnclaimedExternalAsks() objectForKey:tab];
+    if (!held) [UnclaimedExternalAsks() setObject:(held = [NSMutableArray array]) forKey:tab];
+    [held addObject:request];
+    if (held.count > kUnclaimedExternalAsksKept) [held removeObjectAtIndex:0];
+  }
   Emit(@{@"event" : @"externalApp", @"tab" : @(TabIdent(tab)), @"request" : request ?: @{}});
 }
 
@@ -1938,9 +1945,9 @@ NSMutableSet<ABPopupWindow *> *PopupWindows() {
   [alert beginSheetModalForWindow:window
                 completionHandler:^(NSModalResponse response) {
                   ABPopupWindow *popup = weakSelf;
-                  if (popup && ![popup->_externalAsks containsObject:requestId]) return;
+                  if (!popup || ![popup->_externalAsks containsObject:requestId]) return;
                   [popup->_externalAsks removeObject:requestId];
-                  const BOOL open = popup && response == NSAlertFirstButtonReturn;
+                  const BOOL open = response == NSAlertFirstButtonReturn;
                   const BOOL remember = open && alert.showsSuppressionButton && alert.suppressionButton.state == NSControlStateValueOn;
                   [EngineClass() resolveExternalApp:requestId open:open remember:remember];
                 }];
@@ -2035,7 +2042,7 @@ NSMutableSet<ABPopupWindow *> *PopupWindows() {
   [self updateTitle];
   [self updateOrigin];
   _shown = YES;
-  NSDictionary *early = [UnclaimedExternalAsks() objectForKey:_tab];
+  NSArray<NSDictionary *> *early = [UnclaimedExternalAsks() objectForKey:_tab];
   [UnclaimedExternalAsks() removeObjectForKey:_tab];
   NSWindow *window = _coreWindow.window;
   NSWindow *parent = _home.window;
@@ -2044,7 +2051,7 @@ NSMutableSet<ABPopupWindow *> *PopupWindows() {
   if (ardia_host::Background() || _showInactive) [_coreWindow showInactive];
   else [window makeKeyAndOrderFront:nil];
   [_tab focus];
-  if (early) [self askExternalApp:early];
+  for (NSDictionary *request in early) [self askExternalApp:request];
 }
 
 - (void)updateTitle {
