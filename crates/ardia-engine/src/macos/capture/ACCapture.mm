@@ -21,6 +21,27 @@ static NSMutableDictionary<NSNumber *, id> *KeptFrames(void) {
   return frames;
 }
 
+static NSMutableDictionary<NSNumber *, NSNumber *> *LiveCopies(void) {
+  static NSMutableDictionary<NSNumber *, NSNumber *> *copies;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    copies = [NSMutableDictionary dictionary];
+  });
+  return copies;
+}
+
+static BOOL StillWanted(uint64_t job) {
+  return job == 0 || LiveCopies()[@(job)] != nil;
+}
+
+BOOL ACCaptureCopyIsLive(uint64_t job) {
+  return job != 0 && StillWanted(job);
+}
+
+static void ForgetCopy(uint64_t job) {
+  if (job) [LiveCopies() removeObjectForKey:@(job)];
+}
+
 static uint64_t gLastFrame = 0;
 
 static uint64_t KeepFrame(CGImageRef image) {
@@ -85,7 +106,7 @@ void ACCaptureTakeFrame(ArdiaCoreTab *tab, ACCaptureReply reply) {
         }];
 }
 
-static void EncodeAndCopy(CGImageRef image, CGSize points, ACCaptureReply reply) {
+static void EncodeAndCopy(CGImageRef image, CGSize points, uint64_t job, ACCaptureReply reply) {
   CGImageRetain(image);
   dispatch_async(CaptureWork(), ^{
     NSBitmapImageRep *drawn = [[NSBitmapImageRep alloc] initWithCGImage:image];
@@ -96,6 +117,11 @@ static void EncodeAndCopy(CGImageRef image, CGSize points, ACCaptureReply reply)
     const NSInteger width = drawn.pixelsWide;
     const NSInteger height = drawn.pixelsHigh;
     dispatch_async(dispatch_get_main_queue(), ^{
+      if (!StillWanted(job)) {
+        reply(nil, nil, @"cancelled");
+        return;
+      }
+      ForgetCopy(job);
       if (!png.length || !tiff.length) {
         reply(nil, nil, @"unencodable");
         return;
@@ -134,8 +160,52 @@ void ACCaptureCopyArea(uint64_t frame, CGRect pixels, CGSize points, ACCaptureRe
     reply(nil, nil, @"nothing to copy");
     return;
   }
-  EncodeAndCopy(cropped, points, reply);
+  EncodeAndCopy(cropped, points, 0, reply);
   CGImageRelease(cropped);
+}
+
+void ACCaptureBeginCopy(uint64_t tab, uint64_t job) {
+  if (job) LiveCopies()[@(job)] = @(tab);
+}
+
+void ACCaptureTabMoved(uint64_t tab) {
+  NSArray<NSNumber *> *jobs = [LiveCopies() allKeysForObject:@(tab)];
+  [LiveCopies() removeObjectsForKeys:jobs];
+}
+
+void ACCaptureCopyImage(NSData *encoded, CGSize points, uint64_t job, ACCaptureReply reply) {
+  if (!StillWanted(job)) {
+    reply(nil, nil, @"cancelled");
+    return;
+  }
+  dispatch_async(CaptureWork(), ^{
+    CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)encoded, NULL);
+    CGImageRef decoded = source ? CGImageSourceCreateImageAtIndex(source, 0, NULL) : NULL;
+    if (source) CFRelease(source);
+    NSMutableData *pixels = nil;
+    CGImageRef frame = decoded ? CreateSRGBFrame(decoded, &pixels) : NULL;
+    if (decoded) CGImageRelease(decoded);
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (!StillWanted(job)) {
+        if (frame) CGImageRelease(frame);
+        reply(nil, nil, @"cancelled");
+        return;
+      }
+      if (!frame) {
+        ForgetCopy(job);
+        reply(nil, nil, @"undecodable");
+        return;
+      }
+      const BOOL sized = points.width > 0 && points.height > 0;
+      const CGSize shown = sized ? points : CGSizeMake(CGImageGetWidth(frame), CGImageGetHeight(frame));
+      EncodeAndCopy(frame, shown, job, reply);
+      CGImageRelease(frame);
+    });
+  });
+}
+
+void ACCaptureCancelCopy(uint64_t job) {
+  ForgetCopy(job);
 }
 
 void ACCaptureRelease(uint64_t frame) {

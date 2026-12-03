@@ -490,6 +490,7 @@ pub fn dia_menu_bar(context: &MenuContext) -> MenuBar {
                 ],
             ),
             command("Capture…", "capture").key("2", SHIFT | CMD).item(),
+            command("Capture Full Page", "captureFullPage").item(),
             submenu(
                 "Spelling and Grammar",
                 vec![
