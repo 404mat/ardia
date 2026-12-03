@@ -97,8 +97,13 @@ mod fake {
         let reject_slot = {
             let mut reject = REJECT_SLOT_ONCE.lock().unwrap();
             let matches = verb == "tab.show"
-                && reject.as_ref().is_some_and(|(window, key, frame)| {
-                    visible_slot(&call, *window, key) == Some(*frame)
+                && reject.as_ref().is_some_and(|(window, key, before)| {
+                    visible_slot(&call, *window, key).is_some_and(|slot| {
+                        slot[0] == before[0]
+                            && slot[1] == before[1]
+                            && slot[2] != before[2]
+                            && slot[3] != before[3]
+                    })
                 });
             if matches {
                 reject.take();
@@ -753,17 +758,20 @@ mod fake {
         let [before_width, before_height] = client_size(tab_window);
         assert!(width < before_width && height < before_height);
         assert!(x + width <= before_width && y + height <= before_height);
+        *REJECT_SLOT_ONCE.lock().unwrap() = Some((tab_window, key.clone(), [x, y, width, height]));
         resize_natively(tab_window, 937, 657);
-        let [after_width, after_height] = client_size(tab_window);
-        assert_ne!(before_width, after_width);
-        assert_ne!(before_height, after_height);
+        let mut after_size = [before_width, before_height];
+        pump_until("the resized client bounds to apply", 15, || {
+            after_size = client_size(tab_window);
+            after_size[0] != before_width && after_size[1] != before_height
+        });
+        let [after_width, after_height] = after_size;
         let expected = [
             x,
             y,
             width + (after_width - before_width),
             height + (after_height - before_height),
         ];
-        *REJECT_SLOT_ONCE.lock().unwrap() = Some((tab_window, key.clone(), expected));
         pump_until("tab.show retries the exact resized web slot", 15, || {
             calls("tab.show")[history.len()..]
                 .iter()
