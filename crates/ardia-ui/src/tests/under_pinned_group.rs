@@ -413,3 +413,72 @@ fn a_list_group_dragged_up_under_the_last_pinned_group_lands_pinned_after_it(
         "after the pinned group"
     );
 }
+
+fn landing_vs_settled(
+    browser: &Browser,
+    cx: &mut TestAppContext,
+    from: Point<Pixels>,
+    under: Point<Pixels>,
+    key: &str,
+) {
+    let mut visual = press(browser, cx, from);
+    creep(&mut visual, from, under);
+    to(&mut visual, under);
+    let under = under + point(px(0.), px(0.5));
+    to(&mut visual, under);
+    assert_eq!(spot(browser), Some(DropSpot::PinnedEnd));
+    crate::sidebar::motion_clock::step_by_hand();
+    release(&mut visual, under);
+    browser.redraw(cx);
+    browser.redraw(cx);
+    let target = crate::sidebar::drag_motion::landing_target(browser.window.as_str());
+    crate::sidebar::motion_clock::run_freely();
+    let target = target.expect("the ghost is still landing");
+    browser.settle_rows(cx);
+    let settled = crate::sidebar::list_motion::row_frames(browser.window.as_str())
+        .into_iter()
+        .find(|(id, ..)| id.as_str() == key)
+        .map(|(_, top, left, _)| point(left, top))
+        .unwrap_or_else(|| panic!("{key} is placed"));
+    assert!(
+        (target.x - settled.x).abs() < 1.0 && (target.y - settled.y).abs() < 1.0,
+        "the ghost lands at {target:?}, {key} settles at {settled:?}"
+    );
+}
+
+#[gpui::test]
+fn a_row_let_go_under_the_last_pinned_group_lands_its_ghost_on_the_row(cx: &mut TestAppContext) {
+    let world = World::new(cx, false);
+    let (browser, t) = (&world.browser, &world.t);
+    let from = row(browser, cx, &t[4]).center();
+    let under = point(from.x, world.list_top(cx, &[]) - px(8.));
+    landing_vs_settled(browser, cx, from, under, t[4].as_str());
+}
+
+#[gpui::test]
+fn the_only_member_let_go_under_its_pinned_group_lands_its_ghost_on_the_row(
+    cx: &mut TestAppContext,
+) {
+    let browser = Browser::open(cx);
+    let t: Vec<TabId> = (0..4)
+        .map(|i| browser.new_tab(cx, &format!("https://m{i}.test/")))
+        .collect();
+    browser.settle_rows(cx);
+    group_of(&browser, cx, &[&t[0]], true);
+    let from = row(&browser, cx, &t[0]).center();
+    let under = point(from.x, px(list_edge(&browser) - 8.0));
+    landing_vs_settled(&browser, cx, from, under, t[0].as_str());
+}
+
+#[gpui::test]
+fn a_list_group_let_go_under_the_last_pinned_group_lands_its_ghost_on_the_group(
+    cx: &mut TestAppContext,
+) {
+    let world = World::new(cx, false);
+    let (browser, t) = (&world.browser, &world.t);
+    let moved = group_of(browser, cx, &[&t[3], &t[4]], false);
+    let header = header_of(browser, cx, &t[3]);
+    let under = point(header.x, px(list_edge(browser) - 8.0));
+    let key = crate::sidebar::drag_motion::group_row_key(&moved);
+    landing_vs_settled(browser, cx, header, under, key.as_str());
+}

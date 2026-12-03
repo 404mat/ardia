@@ -472,6 +472,36 @@ pub struct Landing {
     pub from: Point<f32>,
     pub to: Point<f32>,
     pub since: Instant,
+    pub row: Option<TabId>,
+    pub dropped_pass: u64,
+}
+
+impl Landing {
+    fn at(&self, p: f32) -> Point<f32> {
+        point(
+            self.from.x + (self.to.x - self.from.x) * p,
+            self.from.y + (self.to.y - self.from.y) * p,
+        )
+    }
+
+    fn follow_row(&mut self, window: &str, now: Instant) {
+        let Some(placed) = self.row.as_ref().and_then(|row| {
+            crate::sidebar::list_motion::row_origin_since(window, row, self.dropped_pass)
+        }) else {
+            return;
+        };
+        let p = landing_progress(self, now);
+        let off = (placed.x - self.to.x)
+            .abs()
+            .max((placed.y - self.to.y).abs());
+        if p >= 1.0 || off < 0.5 {
+            return;
+        }
+        let at = self.at(p);
+        let rest = 1.0 - p;
+        self.from = point((at.x - p * placed.x) / rest, (at.y - p * placed.y) / rest);
+        self.to = placed;
+    }
 }
 
 #[derive(Clone)]
@@ -732,20 +762,13 @@ fn open_room(window: &str, key: &RoomKey) -> Option<(f32, bool)> {
 
 pub fn landing_ghost(window: &str) -> Option<AnyElement> {
     let (landing, p) = with_settle(window, |settle, now| {
-        settle
-            .landing
-            .clone()
-            .map(|l| {
-                let p = landing_progress(&l, now);
-                (l, p)
-            })
-            .filter(|(_, p)| *p < 1.0)
+        let landing = settle.landing.as_mut()?;
+        landing.follow_row(window, now);
+        let p = landing_progress(landing, now);
+        (p < 1.0).then(|| (landing.clone(), p))
     })
     .flatten()?;
-    let at = point(
-        landing.from.x + (landing.to.x - landing.from.x) * p,
-        landing.from.y + (landing.to.y - landing.from.y) * p,
-    );
+    let at = landing.at(p);
     Some(
         deferred(
             anchored()
@@ -767,6 +790,11 @@ pub fn landing_ghost(window: &str) -> Option<AnyElement> {
         .with_priority(2)
         .into_any_element(),
     )
+}
+
+#[cfg(test)]
+pub fn landing_target(window: &str) -> Option<Point<f32>> {
+    with_settle(window, |settle, _| settle.landing.as_ref().map(|l| l.to)).flatten()
 }
 
 pub fn retarget_later(window_key: &str, after: Duration, win: &mut Window, cx: &mut App) {

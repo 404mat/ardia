@@ -2930,6 +2930,13 @@ pub fn settle_after(window: &str, tab: &TabId, state: &DragState, cancel: bool) 
                 },
                 to,
                 since: now,
+                row: state
+                    .group
+                    .as_ref()
+                    .map(drag_motion::group_row_key)
+                    .or_else(|| state.source.as_ref().map(|f| f.tab.clone()))
+                    .or_else(|| Some(tab.clone())),
+                dropped_pass: crate::sidebar::list_motion::pass(window),
             })
         }
         _ => None,
