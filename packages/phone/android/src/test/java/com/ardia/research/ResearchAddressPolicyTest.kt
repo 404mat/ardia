@@ -96,7 +96,10 @@ class ResearchAddressPolicyTest {
             web.redirect("public.example/rebound.ico", "http://rebind.example/favicon.ico")
             web.page("rebind.example/favicon.ico", "private icon")
             web.page("192.168.0.1/favicon.ico", "router icon")
-            web.redirect("192.168.0.1/moved.ico", "http://10.1.2.3/favicon.ico")
+            web.page("192.168.0.1/static/logo.png", "router logo")
+            web.redirect("192.168.0.2/favicon.ico", "http://192.168.0.2:8080/favicon.ico")
+            web.page("192.168.0.2:8080/favicon.ico", "other service icon")
+            web.redirect("192.168.0.3/favicon.ico", "http://10.1.2.3/favicon.ico")
             web.page("10.1.2.3/favicon.ico", "other device icon")
             runBlocking {
                 assertNotNull(fetcher.fetch("http://public.example/favicon.ico", "https://public.example/"))
@@ -107,10 +110,12 @@ class ResearchAddressPolicyTest {
                 assertNull(fetcher.fetch("http://192.168.0.1/favicon.ico", null))
                 assertNull(fetcher.fetch("http://10.1.2.3/favicon.ico", "http://192.168.0.1/admin"))
                 assertNotNull(fetcher.fetch("http://192.168.0.1/favicon.ico", "http://192.168.0.1/admin"))
-                assertNull(fetcher.fetch("http://192.168.0.1/moved.ico", "http://192.168.0.1/admin"))
+                assertNull(fetcher.fetch("http://192.168.0.1/static/logo.png", "http://192.168.0.1/admin"))
+                assertNull(fetcher.fetch("http://192.168.0.2/favicon.ico", "http://192.168.0.2/"))
+                assertNull(fetcher.fetch("http://192.168.0.3/favicon.ico", "http://192.168.0.3/"))
             }
             assertEquals(1, web.requested.count { it == "192.168.0.1/favicon.ico" })
-            assertTrue(web.requested.none { it.startsWith("rebind.example") || it.startsWith("10.1.2.3") })
+            assertTrue(web.requested.none { it.startsWith("rebind.example") || it.startsWith("10.1.2.3") || it.startsWith("192.168.0.2:8080") || it.endsWith("/static/logo.png") })
         }
     }
 

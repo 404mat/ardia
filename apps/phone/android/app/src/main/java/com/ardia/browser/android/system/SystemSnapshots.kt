@@ -67,16 +67,17 @@ class SystemSnapshotExporter(private val context: Context, private val store: Sy
     }
 
     private suspend fun fetchFavicons(snapshot: SystemSnapshot): Int = withContext(Dispatchers.IO) {
-        val hosts = LinkedHashMap<String, String>()
+        val hosts = LinkedHashMap<String, SystemTab>()
         for (tab in snapshot.macTabs.flatMap { it.tabs }) {
             val host = tab.host ?: continue
             val name = tab.favicon ?: continue
             if (store.hasFavicon(name) || host in failedHosts || host in hosts) continue
-            hosts[host] = name
+            hosts[host] = tab
         }
         var saved = 0
-        for ((host, name) in hosts.entries.take(FAVICON_BUDGET)) {
-            val png = FaviconFetcher.png(host, FAVICON_SIDE)
+        for ((host, tab) in hosts.entries.take(FAVICON_BUDGET)) {
+            val name = tab.favicon ?: continue
+            val png = FaviconFetcher.png(host, tab.url, FAVICON_SIDE)
             if (png != null && store.saveFavicon(png, name)) saved++ else failedHosts.add(host)
         }
         saved
@@ -91,10 +92,9 @@ class SystemSnapshotExporter(private val context: Context, private val store: Sy
 object FaviconFetcher {
     private val fetcher = HttpFaviconFetcher()
 
-    suspend fun png(host: String, side: Int): ByteArray? {
+    suspend fun png(host: String, site: String, side: Int): ByteArray? {
         for (path in listOf("/apple-touch-icon.png", "/favicon.ico")) {
-            val address = "https://$host$path"
-            val bytes = fetcher.fetch(address, address) ?: continue
+            val bytes = fetcher.fetch("https://$host$path", site) ?: continue
             val bitmap = FaviconPixels.decode(bytes, side) ?: continue
             return render(bitmap, side)
         }

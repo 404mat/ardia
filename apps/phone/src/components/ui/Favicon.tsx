@@ -12,13 +12,19 @@ const failedIcons = new Set<string>();
 const settledAnswers = new Map<string, Chosen>();
 const looks = new Map<string, Promise<FaviconLookResult>>();
 const readsLooks = requireOptionalNativeModule("ArdiaPhoneFavicons") !== null;
+const REMEMBERED = 400;
+
+function remember<V>(map: Map<string, V>, key: string, value: V) {
+  map.set(key, value);
+  if (map.size > REMEMBERED) map.delete(map.keys().next().value!);
+}
 
 function lookOf(url: string, dark: boolean, site: string | null): Promise<FaviconLookResult> {
   const key = `${dark ? "d" : "l"}|${site ?? ""}|${url}`;
   let found = looks.get(key);
   if (!found) {
     found = favicons.look(url, dark, site).catch(() => null);
-    looks.set(key, found);
+    remember(looks, key, found);
   }
   return found;
 }
@@ -47,15 +53,15 @@ export const Favicon = memo(function Favicon({ iconUrl, pageUrl, size }: Props) 
     if (!loads) return;
     if (!readsLooks) {
       const chosen: Chosen = candidates[0] ? { url: candidates[0], backing: null, image: null } : "none";
-      settledAnswers.set(asked, chosen);
+      remember(settledAnswers, asked, chosen);
       setAnswer({ asked, chosen });
       return;
     }
     let live = true;
     void firstUsable(candidates, (url) => lookOf(url, dark, site), () => live).then((found) => {
       if (!live) return;
-      const chosen: Chosen = found ?? "none";
-      settledAnswers.set(asked, chosen);
+      const chosen: Chosen = found?.image ? found : "none";
+      remember(settledAnswers, asked, chosen);
       setAnswer({ asked, chosen });
     });
     return () => {
