@@ -279,6 +279,39 @@ fn a_foreign_page_is_detected_translated_and_reverted() {
 }
 
 #[test]
+fn a_finished_translation_takes_its_progress_toast_away() {
+    let h = Harness::new(false);
+    let tab = h.open("https://lemonde.fr/");
+    h.loaded(&tab);
+    let window = h
+        .app
+        .store()
+        .snapshot()
+        .tab(tab.as_str())
+        .expect("the tab")
+        .window_id
+        .clone();
+    h.app
+        .dispatch_action(Action::PushToast {
+            window,
+            toast: ardia_state::windows::Toast {
+                id: ardia_app::translate::PROGRESS_TOAST_ID,
+                kind: ardia_state::windows::ToastKind::Info,
+                message: "Translating to English…\n40%".into(),
+                action: None,
+                icon: None,
+                created_at: ardia_state::store::now_ms(),
+                expires_at: None,
+            },
+        })
+        .expect("the progress toast shows");
+    h.app.site_answer(tab.clone(), SiteAnswer::Translate);
+    h.pump();
+    assert!(h.app.translate_view(&tab).translated);
+    assert_eq!(h.toasts(), vec!["Translated to English".to_owned()]);
+}
+
+#[test]
 fn a_dead_model_reverts_and_says_why() {
     let h = Harness::new(true);
     let tab = h.open("https://lemonde.fr/");

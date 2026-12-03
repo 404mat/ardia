@@ -118,18 +118,21 @@ pub struct Toast {
 }
 
 pub const MAX_TOASTS: usize = 3;
+pub const NEW_TAB_TOAST_ACTION: &str = "showNewTab:";
 
 impl Toast {
     pub fn is_twin_of(&self, other: &Toast) -> bool {
         self.kind == other.kind
             && self.message == other.message
             && self.icon == other.icon
-            && self.action.as_deref().map(action_verb) == other.action.as_deref().map(action_verb)
+            && (self.action == other.action || (self.opens_a_tab() && other.opens_a_tab()))
     }
-}
 
-fn action_verb(action: &str) -> &str {
-    action.split_once(':').map_or(action, |(verb, _)| verb)
+    fn opens_a_tab(&self) -> bool {
+        self.action
+            .as_deref()
+            .is_some_and(|action| action.starts_with(NEW_TAB_TOAST_ACTION))
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -259,6 +262,18 @@ impl BrowserWindow {
     }
 
     pub fn push_toast(&mut self, toast: Toast) {
+        if let Some(shown) = self
+            .chrome
+            .toasts
+            .iter_mut()
+            .find(|shown| shown.id == toast.id)
+        {
+            *shown = Toast {
+                created_at: shown.created_at,
+                ..toast
+            };
+            return;
+        }
         self.chrome.toasts.retain(|shown| !shown.is_twin_of(&toast));
         self.chrome.toasts.push_back(toast);
         while self.chrome.toasts.len() > MAX_TOASTS {
@@ -376,5 +391,50 @@ mod tests {
         );
         w.push_toast(toast(5, "Copied 2 Links", None));
         assert_eq!(w.chrome.toasts.len(), 3);
+        w.push_toast(toast(6, "Tidied 4 tabs", Some("undoTidy:a")));
+        w.push_toast(toast(7, "Tidied 4 tabs", Some("undoTidy:b")));
+        assert_eq!(
+            w.chrome.toasts.iter().map(|t| t.id).collect::<Vec<_>>(),
+            vec![5, 6, 7],
+            "two undos of different tidies both stay, so the older one can still be undone"
+        );
+    }
+
+    #[test]
+    fn a_toast_pushed_again_under_its_id_updates_where_it_is() {
+        let mut w = BrowserWindow::new(
+            WindowId::new("w"),
+            WindowKind::Main,
+            ProfileId::default_profile(),
+            0,
+        );
+        let toast = |id: u64, message: &str, at: i64| Toast {
+            id,
+            kind: ToastKind::Info,
+            message: message.into(),
+            action: None,
+            icon: None,
+            created_at: at,
+            expires_at: None,
+        };
+        w.push_toast(toast(9, "Translating to English…\n10%", 100));
+        w.push_toast(toast(1, "Copied Current URL", 200));
+        w.push_toast(toast(9, "Translating to English…\n40%", 900));
+        assert_eq!(
+            w.chrome
+                .toasts
+                .iter()
+                .map(|t| (t.id, t.message.clone()))
+                .collect::<Vec<_>>(),
+            vec![
+                (9, "Translating to English…\n40%".to_owned()),
+                (1, "Copied Current URL".to_owned())
+            ],
+            "progress updates in place instead of jumping to the bottom"
+        );
+        assert_eq!(
+            w.chrome.toasts[0].created_at, 100,
+            "an update doesn't fade the toast in again"
+        );
     }
 }

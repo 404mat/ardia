@@ -890,7 +890,7 @@ fn a_focused_toast_button_keeps_a_two_button_toast_open(cx: &mut TestAppContext)
     cx.run_until_parked();
     let hold = browser.view(cx, |view| view.ui().toast_hold);
     assert_eq!(hold.focused, None);
-    assert!(hold.restarted.is_some_and(|(id, _)| id == 4242));
+    assert!(hold.restarted(4242).is_some());
     assert!(shown(&browser), "leaving restarts the full hold");
     cx.executor()
         .advance_clock(std::time::Duration::from_millis(30_000));

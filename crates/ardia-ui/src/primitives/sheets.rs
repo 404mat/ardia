@@ -489,13 +489,26 @@ pub fn toast_card(
     )
 }
 
+pub const TOAST_PRESS_GROUP: &str = "toast-press";
+
 pub fn toast_capsule(
     p: &Palette,
     title: impl Into<SharedString>,
     glyph: Option<AnyElement>,
     room: Option<f32>,
+    pressed_hover: Option<gpui::Hsla>,
 ) -> gpui::Div {
-    toast_shell(p, capsule(toast_layout::CAPSULE_HEIGHT))
+    let corner = capsule(toast_layout::CAPSULE_HEIGHT);
+    toast_shell(p, corner)
+        .when_some(pressed_hover, |this, fill| {
+            this.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(corner))
+                    .group_hover(TOAST_PRESS_GROUP, move |style| style.bg(fill)),
+            )
+        })
         .max_w(px(toast_width(room, false)))
         .h(px(toast_layout::CAPSULE_HEIGHT))
         .pl(px(if glyph.is_some() {

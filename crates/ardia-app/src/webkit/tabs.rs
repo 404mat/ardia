@@ -13,7 +13,7 @@ use ardia_state::engines::{
 use ardia_state::model::PageEngine;
 use ardia_state::settings::{EngineMode, SettingsPatch};
 use ardia_state::tabs::FindState;
-use ardia_state::windows::{Toast, ToastKind};
+use ardia_state::windows::ToastKind;
 use ardia_state::{Action, BrowserState, ProfileId, TabId, WindowId};
 use ardia_telemetry::Consent;
 use ardia_ui::host::HostTabView;
@@ -1650,17 +1650,16 @@ impl AppCoordinator {
             return;
         }
         telemetry::note_engine_mode_video_notice(false);
+        let mut toast = ardia_ui::popovers::toast::toast(
+            chromium_mode_toast(site),
+            ToastKind::Info,
+            Some(OPEN_SETTINGS),
+            ardia_state::store::now_ms(),
+        );
+        toast.icon = Some("play.rectangle".into());
         self.dispatch_quietly(Action::PushToast {
             window: listed.window_id.clone(),
-            toast: Toast {
-                id: 0,
-                kind: ToastKind::Info,
-                message: chromium_mode_toast(site),
-                action: Some(OPEN_SETTINGS.into()),
-                icon: Some("play.rectangle".into()),
-                created_at: ardia_state::Millis::default(),
-                expires_at: None,
-            },
+            toast,
         });
     }
 

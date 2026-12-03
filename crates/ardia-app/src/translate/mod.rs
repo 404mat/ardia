@@ -30,7 +30,7 @@ pub const PROGRESS_AFTER_MS: u64 = 1200;
 const PAGE_CALL_DEADLINE: Duration = Duration::from_secs(10);
 const SAMPLE_CHARS: usize = 3000;
 const TOAST_MS: i64 = 4000;
-const PROGRESS_TOAST_ID: u64 = u64::MAX - 0x7472;
+pub const PROGRESS_TOAST_ID: u64 = u64::MAX - 0x7472;
 const TRANSLATE_ICON: &str = "translate";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -801,12 +801,6 @@ impl AppCoordinator {
         } else {
             now.max(0) as u64
         };
-        if progress {
-            self.dispatch_quietly(Action::DismissToast {
-                window: window.clone(),
-                id,
-            });
-        }
         self.dispatch_quietly(Action::PushToast {
             window,
             toast: Toast {
@@ -1060,6 +1054,7 @@ impl AppCoordinator {
             Ok(true) => {
                 let mine = token.unwrap_or_default();
                 if self.translate_holds(tab, &mine) {
+                    self.hide_progress_toast(&window);
                     self.set_translate_state(
                         tab,
                         TranslateState::Translated {

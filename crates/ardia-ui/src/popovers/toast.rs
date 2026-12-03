@@ -27,7 +27,7 @@ use crate::window::page_overlays::window_colors;
 
 pub const TOAST_MS: i64 = 2_600;
 pub const TOAST_ACTION_MS: i64 = 4_000;
-pub const NEW_TAB_ACTION: &str = "showNewTab:";
+pub const NEW_TAB_ACTION: &str = ardia_state::windows::NEW_TAB_TOAST_ACTION;
 pub const NEW_TAB_TITLE: &str = "New Tab Created";
 pub const NEW_TAB_LABEL: &str = "New tab opened. Go to the new tab.";
 pub const NEW_TAB_ICON: &str = "plus.square.on.square";
@@ -43,6 +43,8 @@ pub const BURST_DOT: f32 = 2.0;
 pub const BURST_DELAY: Duration = Duration::from_millis(60);
 pub const BURST_FROM: f32 = 7.0;
 pub const BURST_TO: f32 = 13.0;
+pub const CAPSULE_MAX_CHARS: usize = 44;
+pub const TOAST_PRESS_GROUP: &str = crate::primitives::sheets::TOAST_PRESS_GROUP;
 pub const REVEAL_ACTION: &str = "reveal:";
 pub const SHOW_SYNCED_TAB: &str = "showSyncedTab:";
 pub const OPEN_SETTINGS_ACTION: &str = "openSettings";
@@ -243,11 +245,8 @@ pub fn toast(message: impl Into<String>, kind: ToastKind, action: Option<&str>, 
 
 fn toast_icon(toast: &Toast) -> Option<(SharedString, Icon)> {
     if let Some(symbol) = toast.icon.as_deref() {
-        let fallback = match symbol {
-            COPIED_ICON => Some(Icon::Check),
-            _ => Icon::from_symbol(symbol),
-        };
-        return fallback.map(|glyph| (SharedString::from(symbol.to_owned()), glyph));
+        return Icon::from_symbol(symbol)
+            .map(|glyph| (SharedString::from(symbol.to_owned()), glyph));
     }
     let glyph = match toast.kind {
         ToastKind::Undo => Icon::Download,
@@ -263,7 +262,7 @@ const BUSY_TAB_TITLE_LINES: usize = 2;
 pub struct ToastHold {
     pub hovered: Option<u64>,
     pub focused: Option<u64>,
-    pub restarted: Option<(u64, i64)>,
+    restarts: [Option<(u64, i64)>; ardia_state::windows::MAX_TOASTS],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -286,14 +285,40 @@ impl ToastHold {
         if self.holds(toast) {
             return None;
         }
-        match self.restarted {
-            Some((id, at)) if id == toast.id => Some(at + (expires - toast.created_at).max(0)),
-            _ => Some(expires),
+        match self.restarted(toast.id) {
+            Some(at) => Some(at + (expires - toast.created_at).max(0)),
+            None => Some(expires),
+        }
+    }
+
+    pub fn restarted(&self, id: u64) -> Option<i64> {
+        self.restarts
+            .iter()
+            .flatten()
+            .find(|(restarted, _)| *restarted == id)
+            .map(|(_, at)| *at)
+    }
+
+    fn restart(&mut self, id: u64, at: i64) {
+        let slot = self
+            .restarts
+            .iter()
+            .position(|slot| slot.is_some_and(|(restarted, _)| restarted == id))
+            .or_else(|| self.restarts.iter().position(Option::is_none))
+            .or_else(|| {
+                self.restarts
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, slot)| slot.map_or(i64::MIN, |(_, at)| at))
+                    .map(|(index, _)| index)
+            });
+        if let Some(slot) = slot {
+            self.restarts[slot] = Some((id, at));
         }
     }
 
     pub fn press(&mut self, id: u64, by: HoldBy, held: bool, now: i64) {
-        let was = self.holds_id(id);
+        let before = [self.hovered, self.focused];
         let slot = match by {
             HoldBy::Pointer => &mut self.hovered,
             HoldBy::Focus => &mut self.focused,
@@ -303,8 +328,10 @@ impl ToastHold {
         } else if *slot == Some(id) {
             *slot = None;
         }
-        if was && !self.holds_id(id) {
-            self.restarted = Some((id, now));
+        for released in before.into_iter().flatten() {
+            if !self.holds_id(released) {
+                self.restart(released, now);
+            }
         }
     }
 
@@ -314,6 +341,11 @@ impl ToastHold {
         }
         if self.focused.is_some_and(|id| !alive(id)) {
             self.focused = None;
+        }
+        for slot in &mut self.restarts {
+            if slot.is_some_and(|(id, _)| !alive(id)) {
+                *slot = None;
+            }
         }
     }
 }
@@ -476,11 +508,27 @@ fn burst_dot(index: usize, pose: IconPose, color: Hsla) -> AnyElement {
         .into_any_element()
 }
 
+pub fn icon_age(toast: &Toast, now: i64) -> Duration {
+    Duration::from_millis((now - toast.created_at).max(0) as u64)
+}
+
+pub fn fits_capsule(toast: &Toast) -> bool {
+    toast.kind != ToastKind::Error
+        && !toast.message.contains('\n')
+        && toast.message.chars().count() <= CAPSULE_MAX_CHARS
+        && toast
+            .action
+            .as_deref()
+            .is_none_or(|_| opened_tab(toast).is_some())
+}
+
 fn toast_glyph_of(c: &Chrome, toast: &Toast, still: bool) -> Option<AnyElement> {
     let (symbol, fallback) = toast_icon(toast)?;
     let color = c.p.icon;
     let glyph = symbol_icon(symbol, fallback, TOAST_ICON, color);
-    if still || !celebrates(toast) {
+    let created_at = toast.created_at;
+    if still || !celebrates(toast) || icon_age(toast, ardia_state::store::now_ms()) >= ICON_ARRIVAL
+    {
         return Some(toast_glyph(glyph).into_any_element());
     }
     Some(
@@ -489,8 +537,9 @@ fn toast_glyph_of(c: &Chrome, toast: &Toast, still: bool) -> Option<AnyElement> 
             .with_animation(
                 SharedString::from(format!("toast-icon:{}", toast.id)),
                 Animation::new(ICON_ARRIVAL),
-                move |this, delta| {
-                    let pose = icon_pose(ICON_ARRIVAL.mul_f32(delta));
+                move |this, _| {
+                    let age = ardia_state::store::now_ms() - created_at;
+                    let pose = icon_pose(Duration::from_millis(age.max(0) as u64));
                     let this = this.opacity(pose.opacity).scale(pose.scale);
                     if pose.burst_opacity <= 0.0 {
                         return this;
@@ -513,10 +562,7 @@ fn toast_card(c: &Chrome, toast: &Toast, room: f32, focusable: bool, still: bool
             deadline + fade_out_ms() as i64
         });
     let remaining = (end - now).max(1) as f32;
-    let restart = hold
-        .restarted
-        .filter(|(id, _)| *id == toast.id)
-        .map_or(0, |(_, at)| at);
+    let restart = hold.restarted(toast.id).unwrap_or(0);
     let held = hold.holds(toast);
     let hoverable = holds_on_hover(toast);
     let lines = title_lines(toast);
@@ -529,8 +575,16 @@ fn toast_card(c: &Chrome, toast: &Toast, room: f32, focusable: bool, still: bool
     };
     let id = toast.id;
     let glyph = toast_glyph_of(c, toast, still);
-    let card = if detail.is_none() && actions.is_empty() {
-        toast_capsule(&p, SharedString::from(title), glyph, Some(room))
+    let opened = opened_tab(toast).map(str::to_owned);
+    let pressed_hover = window_colors(c.look.dark).notice_hover;
+    let card = if fits_capsule(toast) {
+        toast_capsule(
+            &p,
+            SharedString::from(title),
+            glyph,
+            Some(room),
+            opened.as_ref().map(|_| pressed_hover),
+        )
     } else {
         sheet_toast(
             &p,
@@ -544,8 +598,6 @@ fn toast_card(c: &Chrome, toast: &Toast, room: f32, focusable: bool, still: bool
     };
     let emit = c.emit.clone();
     let shown = toast.clone();
-    let opened = opened_tab(toast).map(str::to_owned);
-    let pressed_hover = window_colors(c.look.dark).notice_hover;
     card.id(SharedString::from(format!("toast:{id}")))
         .debug_selector(|| "toast".into())
         .occlude()
@@ -567,15 +619,8 @@ fn toast_card(c: &Chrome, toast: &Toast, room: f32, focusable: bool, still: bool
             card.a11y_button(NEW_TAB_LABEL)
                 .debug_selector(|| "new-tab-toast".into())
                 .cursor_pointer()
-                .group("toast-press")
+                .group(TOAST_PRESS_GROUP)
                 .active(|style| style.opacity(PRESSED_OPACITY))
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .rounded(px(toast_layout::CAPSULE_HEIGHT / 2.0))
-                        .group_hover("toast-press", move |style| style.bg(pressed_hover)),
-                )
                 .on_click(c.emit.click(Msg::ToastAction { id, command }))
         })
         .with_animation(
@@ -758,6 +803,7 @@ mod tests {
         assert_eq!(toast_opacity_now(&busy, &hold, 60_000, false), 1.0);
         hold.press(7, HoldBy::Pointer, false, 60_000);
         assert_eq!(hold.deadline(&busy), Some(80_000));
+        assert_eq!(hold.restarted(7), Some(60_000));
         assert_eq!(toast_opacity_now(&busy, &hold, 79_000, false), 1.0);
         assert_eq!(toast_opacity_now(&busy, &hold, 80_000 + 400, false), 0.0);
         assert!(holds_on_hover(&busy));
@@ -775,12 +821,16 @@ mod tests {
         hold.press(7, HoldBy::Pointer, true, 3_000);
         hold.press(7, HoldBy::Focus, false, 4_000);
         assert_eq!(hold.deadline(&busy), None, "the pointer still holds it");
-        assert_eq!(hold.restarted, None);
+        assert_eq!(hold.restarted(7), None);
         hold.press(7, HoldBy::Pointer, false, 9_000);
         assert_eq!(hold.deadline(&busy), Some(29_000));
         hold.press(7, HoldBy::Focus, true, 10_000);
         hold.forget(|id| id != 7);
-        assert_eq!(hold.deadline(&busy), Some(29_000));
+        assert_eq!(
+            hold.deadline(&busy),
+            Some(21_000),
+            "a toast that left drops its focus hold and its restart"
+        );
     }
 
     #[test]
@@ -875,9 +925,101 @@ mod tests {
         assert!(celebrates(&copy) && !holds_on_hover(&copy));
         assert_eq!(
             toast_icon(&copy).map(|(symbol, fallback)| (symbol.to_string(), fallback)),
-            Some((COPIED_ICON.to_owned(), Icon::Check))
+            Some((COPIED_ICON.to_owned(), Icon::CheckCircleFill))
         );
         assert!(!celebrates(&toast("Saved", ToastKind::Info, None, 0)));
+    }
+
+    #[test]
+    fn the_icon_arrival_follows_the_toast_s_age_so_a_redraw_never_replays_it() {
+        let copy = copied("Copied Current URL", 1_000);
+        assert_eq!(icon_age(&copy, 900), Duration::ZERO);
+        assert_eq!(icon_age(&copy, 1_200), Duration::from_millis(200));
+        let settled = icon_pose(icon_age(&copy, 1_000 + 500));
+        assert_eq!(
+            (settled.scale, settled.opacity, settled.burst_opacity),
+            (1.0, 1.0, 0.0),
+            "a hover that rebuilds the toast later draws the settled icon"
+        );
+        assert!(icon_age(&copy, 1_000 + 500) >= ICON_ARRIVAL);
+    }
+
+    #[test]
+    fn only_short_plain_toasts_become_capsules() {
+        assert!(fits_capsule(&copied("Copied Current URL", 0)));
+        assert!(fits_capsule(&new_tab_toast(&TabId::new("t"), 0)));
+        assert!(!fits_capsule(&toast(
+            "Translation error (the page is already in English)",
+            ToastKind::Info,
+            None,
+            0
+        )));
+        assert!(!fits_capsule(&toast(
+            "Couldn't add the extension",
+            ToastKind::Error,
+            None,
+            0
+        )));
+        assert!(!fits_capsule(&toast(
+            "Copied Current URL\nShare a link directly to this text instead?",
+            ToastKind::Info,
+            None,
+            0
+        )));
+        assert!(!fits_capsule(&toast(
+            "Cleared 3 Tabs",
+            ToastKind::Undo,
+            Some(UNDO_CLEAR_ACTION),
+            0
+        )));
+        assert!(fits_capsule(&toast(
+            "x".repeat(CAPSULE_MAX_CHARS),
+            ToastKind::Info,
+            None,
+            0
+        )));
+        assert!(!fits_capsule(&toast(
+            "x".repeat(CAPSULE_MAX_CHARS + 1),
+            ToastKind::Info,
+            None,
+            0
+        )));
+    }
+
+    #[test]
+    fn letting_go_of_one_toast_keeps_the_restart_of_another() {
+        let a = timed(1, 0, 4_000, None);
+        let b = timed(2, 0, 4_000, None);
+        let mut hold = ToastHold::default();
+        hold.press(1, HoldBy::Pointer, true, 1_000);
+        hold.press(1, HoldBy::Pointer, false, 2_000);
+        hold.press(2, HoldBy::Focus, true, 2_500);
+        hold.press(2, HoldBy::Focus, false, 3_000);
+        assert_eq!(hold.deadline(&a), Some(6_000), "A keeps its own full hold");
+        assert_eq!(hold.deadline(&b), Some(7_000));
+        hold.forget(|id| id == 2);
+        assert_eq!(
+            hold.restarted(1),
+            None,
+            "a toast that left forgets its restart"
+        );
+        assert_eq!(hold.restarted(2), Some(3_000));
+    }
+
+    #[test]
+    fn a_pointer_that_jumps_to_the_next_toast_restarts_the_one_it_left() {
+        let a = timed(1, 0, 4_000, None);
+        let b = timed(2, 0, 4_000, None);
+        let mut hold = ToastHold::default();
+        hold.press(1, HoldBy::Pointer, true, 1_000);
+        hold.press(2, HoldBy::Pointer, true, 5_000);
+        hold.press(1, HoldBy::Pointer, false, 5_000);
+        assert_eq!(
+            hold.deadline(&a),
+            Some(9_000),
+            "A got a fresh hold when B took the pointer"
+        );
+        assert_eq!(hold.deadline(&b), None, "B is held");
     }
 
     #[test]
