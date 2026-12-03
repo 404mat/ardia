@@ -417,14 +417,16 @@ impl LiveHub {
                     answering.fetch_add(1, Ordering::AcqRel);
                     let (state, replied, done) =
                         (Arc::clone(&state), replied.clone(), Arc::clone(&answering));
-                    let spawned = std::thread::Builder::new()
-                        .name("google-sign-in-reply".into())
-                        .spawn(move || {
+                    let spawned = crate::counted::thread_under(
+                        "google-sign-in-reply",
+                        crate::counted::token(),
+                        move || {
                             if let Some(callback) = answer_google_request(stream, &state) {
                                 let _ = replied.send(callback);
                             }
                             done.fetch_sub(1, Ordering::AcqRel);
-                        });
+                        },
+                    );
                     if spawned.is_err() {
                         answering.fetch_sub(1, Ordering::AcqRel);
                     }
