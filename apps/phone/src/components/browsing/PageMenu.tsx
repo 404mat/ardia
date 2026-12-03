@@ -1,7 +1,7 @@
 import { countUsage } from "../../state/telemetry/telemetry";
 import { Activity, memo, useCallback, useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
-import { Pressable as GesturePressable } from "react-native-gesture-handler";
+import { GesturePressable } from "../ui/GesturePressable";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Animated, { FadeIn, FadeOut, LayoutAnimationConfig, useAnimatedScrollHandler, useAnimatedStyle, useSharedValue, type SharedValue } from "react-native-reanimated";
 import { copy } from "../../lib/platformCopy";

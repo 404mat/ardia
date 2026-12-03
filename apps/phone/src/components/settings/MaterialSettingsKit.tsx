@@ -1,6 +1,6 @@
 import { Children, createContext, useContext, useState, type ReactNode, type RefObject } from "react";
 import { ActivityIndicator, StyleSheet, Text, View, type ViewInstance } from "react-native";
-import { Pressable } from "react-native-gesture-handler";
+import { GesturePressable as Pressable } from "../ui/GesturePressable";
 import { withAlpha } from "../../lib/color";
 import { MaterialIconButton, Symbol, ToggleTrack, type SymbolName } from "../ui";
 import { MATERIAL_STATE } from "../ui/materialRoles";
