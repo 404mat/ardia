@@ -133,18 +133,19 @@ def shortcuts():
  assert len(after)>len(before),'rebound New Tab shortcut did not create a tab'
  return {'list':names,'persisted':s,'tabsBefore':len(before),'tabsAfter':len(after)}
 def close_dismissal():
- rpc('settings.set',{'values':{'warnBeforeClosingLastTab':True}})
- for attempt in range(5):
-  tabs=rpc('list_tabs')
-  if len(tabs)<=1:break
-  key('f10')
- last=rpc('list_tabs')[-1];rpc('tabs.navigate',{'tab':last['id'],'url':'about:blank'});time.sleep(.5)
- before=rpc('windows');key('f10');time.sleep(.5);shot('03-close-warning')
+ rpc('settings.set',{'values':{'warnBeforeClosingWindow':True}})
+ target=rpc('windows.create',{'url':'about:blank'})['id']
+ rpc('new_tab',{'window':target,'url':'about:blank#second'})
+ time.sleep(.5);before=rpc('windows');key('ctrl-shift-w',target);time.sleep(.5);shot('03-close-warning')
  nodes=ui()
  if not any(n['name'].lower() in ['cancel','keep window','keep browsing'] for n in nodes):raise Blocked('close command sent; no observable ordinary confirmation to dismiss')
- key('escape');time.sleep(.5);after=rpc('windows');shot('04-close-dismissed')
- assert main in json.dumps(after),'Escape removed the browser window'
- return {'before':before,'after':after}
+ key('escape',target);time.sleep(.5);after=rpc('windows');shot('04-close-dismissed')
+ assert target in json.dumps(after),'Escape removed the browser window'
+ return {'before':before,'after':after,'target':target}
+def select_profiles():
+ for node in ui():
+  if 'Import' in node.get('window','') and 'check' in node.get('role','').lower() and node.get('checked') is False:
+   ui('act',node['id']);time.sleep(.2)
 def import_browser(browser):
  key('f8');time.sleep(1);shot('05-'+browser+'-import-choose')
  try:act('Firefox' if browser=='firefox' else 'Zen')
@@ -159,27 +160,37 @@ def import_browser(browser):
  act('Continue')
  for i in range(4):
   time.sleep(.8);shot('06-'+browser+'-stage-'+str(i));nodes=ui();names=[n['name'] for n in nodes]
-  if any(x in names for x in ['Done','Import Complete','Import complete']):break
-  if 'Continue' in names:act('Continue');continue
+  if any(x in names for x in ['Done','Import Complete','Import complete','Finish importing']):break
+  if 'Continue' in names:select_profiles();act('Continue');continue
   if 'Import' in names:act('Import');continue
   if 'Replace' in names:
    key('escape','settings');continue
   break
  time.sleep(1);save(browser+'-profiles',rpc('profiles.list'));save(browser+'-history',rpc('history.search',{'query':'example','limit':100}))
- if not any(n['name'] in ['Done','Import Complete','Import complete'] for n in ui()):raise Blocked('import entered through ordinary UI but completion not observed')
+ if not any(n['name'] in ['Done','Import Complete','Import complete','Finish importing'] for n in ui()):raise Blocked('import entered through ordinary UI but completion not observed')
  history=rpc('history.search',{'query':'example','limit':100})
  assert history.get('items'),'import finished without synthetic history'
- act('Done')
+ act('Finish importing' if any(n['name']=='Finish importing' for n in ui()) else 'Done')
  return {'history':history,'completion':'ordinary import Done observed','favicons':'checked independently after quit'}
 def clash():
+ before=rpc('profiles.list')
+ if len(before)<2:raise Blocked('no secondary imported profile exists for an actual name clash')
  key('f8');time.sleep(.7)
  try:act('Firefox')
  except Blocked:pointer('Import',200,170)
  act('Continue');time.sleep(.8)
+ for attempt in range(4):
+  names=[n['name'] for n in ui()]
+  if 'Replace' in names:break
+  if 'Continue' in names:select_profiles();act('Continue');time.sleep(.6)
+  else:break
  try:find('Replace')
  except Blocked:raise Blocked('fixture import did not produce an ordinary clash prompt; safe dismissal remains unverified')
- before=rpc('profiles.list');key('escape','settings');time.sleep(1);after=rpc('profiles.list');shot('08-import-clash-escape')
- assert len(after)>=len(before),'Escape removed an existing profile'
+ shot('07-import-clash');key('escape','settings')
+ until(lambda:any(n['name']=='Finish importing' for n in ui()),20)
+ act('Finish importing');after=rpc('profiles.list');shot('08-import-clash-escape')
+ before_ids={x['id'] for x in before};after_ids={x['id'] for x in after}
+ assert before_ids<after_ids,'Escape did not retain every profile and import the clash as a new profile'
  return {'before':before,'after':after}
 
 env=os.environ.copy();fixtures=root/'packages/import/fixtures/home/Library/Application Support'
@@ -188,6 +199,9 @@ for browser,source in [('firefox','Firefox'),('zen','zen')]:
  base.mkdir(parents=True);source_profile=fixtures/source/'Profiles'/('abcd1234.default-release' if browser=='firefox' else 'zen12345.Default (release)')
  shutil.copytree(source_profile,base/'Profiles'/'synthetic')
  (base/'profiles.ini').write_text('[Profile0]\nName=Synthetic '+source+'\nIsRelative=1\nPath=Profiles/synthetic\nDefault=1\n')
+ if browser=='firefox':
+  shutil.copytree(source_profile,base/'Profiles'/'secondary')
+  with (base/'profiles.ini').open('a') as f:f.write('\n[Profile1]\nName=Synthetic Firefox secondary\nIsRelative=1\nPath=Profiles/secondary\nDefault=0\n')
 for k in ['APPDATA' if windows else 'XDG_CONFIG_HOME']:env[k]=str(out/'sources')
 seed={'version':2,'profiles':{'default':{'id':'default','name':'Personal','color':'#007AFF','createdAt':1}},'profileOrder':['default'],'windows':[{'id':'app-features-w1','profileId':'default','incognito':False,'sidebarOpen':True,'frame':[80,80,1080,720],'createdAt':1,'tabIds':[],'activeTabIds':{}}],'windowOrder':['app-features-w1'],'focusedWindowId':'app-features-w1','tabs':[],'groups':[],'splits':[],'closedTabs':[],'closedWindows':[],'closedGroups':[],'cleanedTabs':[],'settings':{'defaultProfileId':'default','onboardingCompleted':True,'cliControl':True,'restoreSession':True,'warnBeforeQuitting':False,'warnBeforeClosingWindow':False,'warnBeforeClosingLastTab':False}}
 (data/'session.json').write_text(json.dumps(seed))
