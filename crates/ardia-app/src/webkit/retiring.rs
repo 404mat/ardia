@@ -1,6 +1,7 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread::{self, ThreadId};
 
 use ardia_engine::{EngineTabId, NativeView};
 use ardia_state::TabId;
@@ -101,7 +102,45 @@ fn retired_tabs_of(owner: u64) -> Vec<TabId> {
     })
 }
 
-pub(crate) fn drain_owner(owner: u64, on_owning_thread: bool) {
+fn drop_chromium_view(tab: &TabId) {
+    let view = CHROMIUM_VIEWS.with(|views| views.borrow_mut().remove(tab));
+    drop(view);
+}
+
+fn release_views(drained: Vec<(TabId, Retired)>) {
+    for (tab, retired) in drained {
+        match retired {
+            Retired::Webkit => page::release_retiring(&tab),
+            Retired::Chromium(_) => drop_chromium_view(&tab),
+        }
+    }
+}
+
+pub(crate) fn release_orphans_here() {
+    let held: HashSet<TabId> = with_retired(|held| held.keys().cloned().collect());
+    let orphaned = |tab: &TabId| !held.contains(tab);
+    let chromium: Vec<TabId> = CHROMIUM_VIEWS.with(|views| {
+        views
+            .borrow()
+            .keys()
+            .filter(|tab| orphaned(tab))
+            .cloned()
+            .collect()
+    });
+    for tab in chromium {
+        drop_chromium_view(&tab);
+    }
+    for tab in page::retiring_tabs().into_iter().filter(orphaned) {
+        page::release_retiring(&tab);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn holds_view(tab: &TabId) -> bool {
+    CHROMIUM_VIEWS.with(|views| views.borrow().contains_key(tab))
+}
+
+pub(crate) fn drain_owner(owner: u64, owning_thread: ThreadId) {
     let drained: Vec<(TabId, Retired)> = with_retired(|held| {
         let mine: Vec<(TabId, Retired)> = held
             .iter()
@@ -113,18 +152,27 @@ pub(crate) fn drain_owner(owner: u64, on_owning_thread: bool) {
         }
         mine
     });
-    if !on_owning_thread {
+    if thread::current().id() == owning_thread {
+        release_views(drained);
         return;
     }
-    for (tab, retired) in drained {
-        match retired {
-            Retired::Webkit => page::release_retiring(&tab),
-            Retired::Chromium(_) => {
-                let view = CHROMIUM_VIEWS.with(|views| views.borrow_mut().remove(&tab));
-                drop(view);
-            }
-        }
+    #[cfg(target_os = "macos")]
+    if !drained.is_empty() {
+        crate::counted::main_queue::later_under(
+            crate::counted::token(),
+            std::time::Duration::ZERO,
+            release_orphans_here,
+        );
     }
+}
+
+pub(crate) fn retired_webkit_tabs_of(owner: u64) -> Vec<TabId> {
+    with_retired(|held| {
+        held.iter()
+            .filter(|(_, page)| page.owner == owner && page.retired == Retired::Webkit)
+            .map(|(tab, _)| tab.clone())
+            .collect()
+    })
 }
 
 pub fn is_retired_engine_tab(engine_tab: EngineTabId) -> bool {
@@ -136,12 +184,13 @@ pub fn is_retired_engine_tab(engine_tab: EngineTabId) -> bool {
 }
 
 impl AppCoordinator {
-    fn keep_retired(&self, tab: &TabId, retired: Retired) {
+    pub(crate) fn keep_retired(&self, tab: &TabId, retired: Retired) {
         let owner = self.retiring_owner;
         with_retired(|held| held.insert(tab.clone(), HeldPage { owner, retired }));
     }
 
     pub(crate) fn retire_for_swap(&self, tab: &TabId) {
+        release_orphans_here();
         let live = if page::has(tab) {
             Some(Retired::Webkit)
         } else {
@@ -224,6 +273,7 @@ impl AppCoordinator {
     }
 
     pub(crate) fn settle_retiring(&self) {
+        release_orphans_here();
         for tab in retired_tabs_of(self.retiring_owner) {
             let gone = self.store().snapshot().tab(tab.as_str()).is_none();
             if gone || !swap::swapping(&tab) || !self.retiring_visible(&tab) {

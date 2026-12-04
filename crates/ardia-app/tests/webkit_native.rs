@@ -550,7 +550,10 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
     }
 
     fn backdrop_of(tab: &TabId) -> Option<Backdrop> {
-        let view = page::view(tab)?;
+        backdrop_on(page::view(tab)?)
+    }
+
+    fn backdrop_on(view: ardia_engine::NativeViewHandle) -> Option<Backdrop> {
         unsafe {
             let web: *mut AnyObject = view.0.cast();
             let layer: Option<Retained<AnyObject>> = msg_send![web, layer];
@@ -584,7 +587,11 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
     }
 
     fn backdrop_is(tab: &TabId, color: [f64; 3], size: Option<[f64; 2]>) -> bool {
-        backdrop_of(tab).is_some_and(|shown| {
+        backdrop_matches(backdrop_of(tab), color, size)
+    }
+
+    fn backdrop_matches(shown: Option<Backdrop>, color: [f64; 3], size: Option<[f64; 2]>) -> bool {
+        shown.is_some_and(|shown| {
             let close = |a: f64, b: f64, slack: f64| (a - b).abs() < slack;
             shown
                 .color
@@ -671,6 +678,37 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             }
         }
         page::close(&tab);
+        a_held_old_webkit_page_takes_a_new_backdrop_color(run, base, light, dark);
+    }
+
+    fn a_held_old_webkit_page_takes_a_new_backdrop_color(
+        run: &mut Run,
+        base: &str,
+        light: [f64; 3],
+        dark: [f64; 3],
+    ) {
+        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let tab = TabId::new("native-held-backdrop");
+        HELD_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut peek = spec(&tab, format!("{base}/held"), &seen);
+        peek.hidden_until_painted = false;
+        peek.backdrop = Some(dark);
+        let opened = page::open(peek).is_some();
+        let held = page::hold_retiring(&tab).is_some();
+        let before = page::retiring_view(&tab).and_then(backdrop_on);
+        page::recolor_backdrop(&tab, light);
+        pump(Duration::from_millis(200));
+        let after = page::retiring_view(&tab).and_then(backdrop_on);
+        run.check(
+            "a WebKit page held over a swap takes its window's new backdrop color",
+            opened
+                && held
+                && page::view(&tab).is_none()
+                && backdrop_matches(before, dark, None)
+                && backdrop_matches(after, light, None),
+        );
+        page::release_retiring(&tab);
+        HELD_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
     }
 
     fn theme_removals_resample_the_page(run: &mut Run, base: &str) {

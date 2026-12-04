@@ -317,17 +317,31 @@ impl AppCoordinator {
         })
     }
 
-    fn recolor_backdrops(&self, state: &BrowserState, live: &[TabId]) {
+    pub(crate) fn backdrop_targets(
+        &self,
+        state: &BrowserState,
+        live: &[TabId],
+    ) -> Vec<(TabId, [f64; 3])> {
         let system_dark = self.system_dark();
         let mut colors = HashMap::new();
-        for tab in live {
-            let Some(listed) = state.tab(tab.as_str()) else {
-                continue;
-            };
-            let color = *colors
-                .entry(listed.window_id.clone())
-                .or_insert_with(|| backdrop_color(state, &listed.window_id, system_dark));
-            page::recolor_backdrop(tab, color);
+        let held = super::retiring::retired_webkit_tabs_of(self.retiring_owner);
+        let mut seen = HashSet::new();
+        live.iter()
+            .chain(held.iter())
+            .filter(|tab| seen.insert((*tab).clone()))
+            .filter_map(|tab| {
+                let listed = state.tab(tab.as_str())?;
+                let color = *colors
+                    .entry(listed.window_id.clone())
+                    .or_insert_with(|| backdrop_color(state, &listed.window_id, system_dark));
+                Some((tab.clone(), color))
+            })
+            .collect()
+    }
+
+    fn recolor_backdrops(&self, state: &BrowserState, live: &[TabId]) {
+        for (tab, color) in self.backdrop_targets(state, live) {
+            page::recolor_backdrop(&tab, color);
         }
     }
 

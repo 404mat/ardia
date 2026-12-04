@@ -372,6 +372,13 @@ mod tests {
     }
 
     fn started(launch: &str) -> Arc<AppCoordinator> {
+        started_with_engine(launch).0
+    }
+
+    fn started_with_engine(
+        launch: &str,
+    ) -> (Arc<AppCoordinator>, Arc<ardia_engine::MockBrowserEngine>) {
+        let engine = Arc::new(ardia_engine::MockBrowserEngine::started());
         let store = Arc::new(ardia_state::BrowserStore::in_memory(
             BrowserState::from_session(
                 ardia_state::persistence::session::SessionData::fresh(Default::default()),
@@ -381,7 +388,7 @@ mod tests {
         ));
         let app = AppCoordinator::new(
             store,
-            Arc::new(ardia_engine::MockBrowserEngine::started()),
+            engine.clone(),
             crate::coordinator::CoordinatorConfig {
                 scratch: true,
                 ..Default::default()
@@ -390,7 +397,7 @@ mod tests {
         app.set_waker(|| {});
         app.start();
         settle(&app);
-        app
+        (app, engine)
     }
 
     fn settle(app: &AppCoordinator) {
@@ -457,7 +464,10 @@ mod tests {
     }
 
     fn with_peek(launch: &str) -> (Arc<AppCoordinator>, TabId, TabId) {
-        let app = started(launch);
+        peek_in(started(launch))
+    }
+
+    fn peek_in(app: Arc<AppCoordinator>) -> (Arc<AppCoordinator>, TabId, TabId) {
         let source = opened(&app, "https://source.example/");
         let window = app.store().snapshot().window_order[0].clone();
         app.dispatch_action(Action::OpenPeek {
@@ -625,6 +635,69 @@ mod tests {
         assert!(!swapping(&peek));
         survivor.settle_retiring();
         assert!(!holds_old_page(&peek));
+    }
+
+    #[test]
+    fn a_coordinator_dropped_on_another_thread_releases_its_view_on_this_one() {
+        use super::super::retiring::{Retired, holds_view, release_orphans_here, retired_of};
+        let (app, engine) = started_with_engine("swap-off-thread");
+        let (app, _, peek) = peek_in(app);
+        assert!(hold_old_page(&app, &peek, 12));
+        let Some(Retired::Chromium(engine_tab)) = retired_of(&peek) else {
+            panic!("the old Chromium page is held");
+        };
+        assert!(holds_view(&peek));
+        let left = Arc::downgrade(&app);
+        std::thread::spawn(move || drop(app))
+            .join()
+            .expect("dropped elsewhere");
+        assert!(left.upgrade().is_none(), "the coordinator is gone");
+        assert!(!holds_old_page(&peek));
+        assert!(!swapping(&peek));
+        assert!(
+            holds_view(&peek),
+            "the view waits for the thread that owns it"
+        );
+        release_orphans_here();
+        assert!(!holds_view(&peek));
+        assert!(
+            ardia_engine::BrowserEngine::native_view_handle(engine.as_ref(), engine_tab).is_ok(),
+            "the engine tab stays open"
+        );
+    }
+
+    #[test]
+    fn a_held_webkit_page_takes_its_windows_new_backdrop_color() {
+        use super::super::retiring::Retired;
+        use ardia_state::settings::SettingsPatch;
+        let (app, _, peek) = with_peek("swap-held-color");
+        let appearance = |appearance: &str| {
+            app.dispatch_action(Action::UpdateSettings {
+                patch: SettingsPatch::new().set("appearance", appearance),
+                from_sync: false,
+            })
+            .expect("appearance");
+            settle(&app);
+        };
+        let color = || {
+            app.backdrop_targets(&app.store().snapshot(), &[])
+                .into_iter()
+                .find(|(tab, _)| *tab == peek)
+                .map(|(_, color)| color)
+        };
+        appearance("light");
+        assert_eq!(color(), None);
+        app.keep_retired(&peek, Retired::Webkit);
+        let light = color().expect("a held WebKit page is recolored");
+        appearance("dark");
+        let dark = color().expect("a held WebKit page is still recolored");
+        assert_ne!(light, dark);
+        let state = app.store().snapshot();
+        let wanted =
+            crate::reconcile::contents_background(&state, &window_of(&app), app.system_dark());
+        assert_eq!(dark, [wanted.r, wanted.g, wanted.b]);
+        app.release_retiring(&peek);
+        assert_eq!(color(), None);
     }
 
     #[test]

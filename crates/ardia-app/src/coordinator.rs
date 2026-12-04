@@ -419,7 +419,7 @@ pub struct AppCoordinator {
 impl Drop for AppCoordinator {
     fn drop(&mut self) {
         crate::webkit::swap::drain_swaps(self.retiring_owner);
-        crate::webkit::retiring::drain_owner(self.retiring_owner, self.side.is_owner());
+        crate::webkit::retiring::drain_owner(self.retiring_owner, self.side.owner());
     }
 }
 

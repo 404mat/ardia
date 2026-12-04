@@ -2696,6 +2696,10 @@ mod mac {
         RETIRING.with(|r| r.borrow().get(tab).map(|page| handle_of(&page.web)))
     }
 
+    pub fn retiring_tabs() -> Vec<TabId> {
+        RETIRING.with(|r| r.borrow().keys().cloned().collect())
+    }
+
     pub fn release_retiring(tab: &TabId) {
         if let Some(page) = RETIRING.with(|r| r.borrow_mut().remove(tab)) {
             retire(page);
@@ -2707,11 +2711,13 @@ mod mac {
     }
 
     pub fn recolor_backdrop(tab: &TabId, color: [f64; 3]) {
-        with_page(tab, |page| {
+        let recolor = |page: &Page| {
             for backdrop in backdrops(&page.web) {
                 paint_backdrop(&backdrop, color);
             }
-        });
+        };
+        RETIRING.with(|retiring| retiring.borrow().get(tab).map(&recolor));
+        with_page(tab, recolor);
     }
 
     pub fn load(tab: &TabId, url: &str) {
@@ -3199,8 +3205,8 @@ pub use mac::{
 };
 #[cfg(target_os = "macos")]
 pub use mac::{
-    clear_browsing_data, hold_retiring, recolor_backdrop, release_retiring, retiring_view,
-    show_unpainted,
+    clear_browsing_data, hold_retiring, recolor_backdrop, release_retiring, retiring_tabs,
+    retiring_view, show_unpainted,
 };
 #[cfg(target_os = "macos")]
 pub use mac::{
@@ -3231,6 +3237,10 @@ mod stub {
     pub fn retiring_view(tab: &TabId) -> Option<NativeViewHandle> {
         let _ = tab;
         None
+    }
+
+    pub fn retiring_tabs() -> Vec<TabId> {
+        Vec::new()
     }
 
     pub fn release_retiring(tab: &TabId) {
