@@ -1,5 +1,6 @@
 import importlib.util
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -58,14 +59,15 @@ __attribute__((visibility("default"))) void* ardia_test_display_owner(void) { re
         plugin = r'''
 #include <dlfcn.h>
 #include <string.h>
-__attribute__((visibility("default"))) int check_shared(void* expected, void* display) {
+__attribute__((visibility("default"))) int check_shared(const void* anchor, void* display) {
   void* library = dlopen("libwayland-client.so.0", RTLD_NOW | RTLD_LOCAL);
   if (!library) return 1;
   void* symbol = dlsym(library, "wl_display_create_queue");
   void* (*queue)(void*) = symbol;
   const char* version = dlsym(library, "ArdiaWaylandClientBuildVersion");
-  int result = symbol != expected || !queue || queue(display) != display ||
-               !version || strcmp(version, "1.26.0") != 0;
+  int result = !symbol || symbol != dlsym(RTLD_DEFAULT, "wl_display_create_queue") ||
+               version != anchor || !version || strcmp(version, "1.26.0") != 0 ||
+               !queue || queue(display) != display;
   dlclose(library);
   return result;
 }
@@ -73,14 +75,25 @@ __attribute__((visibility("default"))) int check_shared(void* expected, void* di
         engine = r'''
 #include <dlfcn.h>
 #include <stdio.h>
-void* wl_display_create_queue(void*);
+extern const char ArdiaWaylandClientBuildVersion[];
 void* ardia_test_display_owner(void);
 int main(int count, char** args) {
-  if (count != 2) return 1;
+  if (count != 2 && count != 3) return 1;
   void* app = dlopen(args[1], RTLD_NOW | RTLD_LOCAL);
   if (!app) return 2;
-  int (*check)(void*, void*) = dlsym(app, "check_shared");
-  int result = !check || check((void*)&wl_display_create_queue, ardia_test_display_owner());
+  int (*check)(const void*, void*) = dlsym(app, "check_shared");
+  const void* anchor = ArdiaWaylandClientBuildVersion;
+  if (count == 3) {
+    void* duplicate = dlopen(args[2], RTLD_NOW | RTLD_LOCAL);
+    if (!duplicate) return 3;
+    anchor = dlsym(duplicate, "ArdiaWaylandClientBuildVersion");
+    if (!anchor || anchor == ArdiaWaylandClientBuildVersion) return 4;
+    if (!check || !check(anchor, ardia_test_display_owner())) return 5;
+    dlclose(duplicate);
+    puts("duplicate marker rejected");
+    return 0;
+  }
+  int result = !check || check(anchor, ardia_test_display_owner());
   dlclose(app);
   if (!result) puts("same pinned library instance");
   return result;
@@ -104,7 +117,7 @@ int main(int count, char** args) {
             self.assertRegex(symbols, r'OBJECT\s+GLOBAL\s+DEFAULT\s+\d+ ArdiaWaylandClientBuildVersion')
             subprocess.run([compiler, '-shared', '-fPIC', str(folder / 'app.c'), '-ldl',
                             '-o', str(folder / 'libardia_app_test.so')], check=True)
-            subprocess.run([compiler, str(folder / 'chrome.c'), str(native), '-ldl',
+            subprocess.run([compiler, '-fPIC', '-pie', str(folder / 'chrome.c'), str(native), '-ldl',
                             '-Wl,-rpath,$ORIGIN', '-o', str(original / 'chrome')], check=True)
             spec = importlib.util.spec_from_file_location('runtime_files', ROOT / 'scripts/linux/runtime_files.py')
             runtime = importlib.util.module_from_spec(spec)
@@ -124,12 +137,31 @@ int main(int count, char** args) {
             dynamic = subprocess.check_output(['readelf', '-d', str(packaged / 'chrome')], text=True)
             self.assertIn('Shared library: [libwayland-client.so.0]', dynamic)
             self.assertIn('[$ORIGIN]', dynamic)
+            relocations = subprocess.check_output(['readelf', '-r', str(packaged / 'chrome')], text=True)
+            self.assertNotIn('R_X86_64_COPY', relocations)
             env = dict(os.environ)
             env.pop('LD_LIBRARY_PATH', None)
             env.pop('LD_PRELOAD', None)
             result = subprocess.run([str(packaged / 'chrome'), str(folder / 'libardia_app_test.so')],
                                     cwd=folder, env=env, capture_output=True, text=True, check=True)
             self.assertEqual(result.stdout, 'same pinned library instance\n')
+            duplicate = folder / 'duplicate' / native.name
+            duplicate.parent.mkdir()
+            shutil.copyfile(native, duplicate)
+            result = subprocess.run([str(packaged / 'chrome'), str(folder / 'libardia_app_test.so'), str(duplicate)],
+                                    cwd=folder, env=env, capture_output=True, text=True, check=True)
+            self.assertEqual(result.stdout, 'duplicate marker rejected\n')
+            for name, source in [
+                ('queue', '__attribute__((visibility("default"))) void* wl_display_create_queue(void* display) { return display; }'),
+                ('marker', '__attribute__((visibility("default"))) const char ArdiaWaylandClientBuildVersion[] = "1.26.0";'),
+            ]:
+                source_path = folder / (name + '.c')
+                source_path.write_text(source)
+                preload = folder / (name + '.so')
+                subprocess.run([compiler, '-shared', '-fPIC', str(source_path), '-o', str(preload)], check=True)
+                result = subprocess.run([str(packaged / 'chrome'), str(folder / 'libardia_app_test.so')],
+                                        cwd=folder, env={**env, 'LD_PRELOAD': str(preload)}, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 1, name + result.stdout + result.stderr)
 
 
 if __name__ == '__main__':
