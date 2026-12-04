@@ -5047,18 +5047,26 @@ titles and phrases that post links instead.
   playing, audio included: `WebMedia` sends every frame it knows (reporting or announced) the script's `depart`
   command, which pauses every element it has seen play plus every `audio` and `video` in the document, reported or
   not (a second stream, a short looping sound), and answers how many it paused; `media_paused_on_leaving` counts a
-  page only when that answer is above zero. On iPhone it also calls WebKit's own `pause()` on each element WebKit itself
-  stopped: one whose latest pause event nobody asked for (not the page's `pause()`, a Media Session handler or Ardia)
-  and that hasn't played or been given a new source since, or one it last saw playing that is now paused with no pause
-  event yet. WebKit pauses a video with sound as Ardia enters the background and plays it again on return unless a
-  `pause()` reaches it in between (`PlatformMediaSession` keeps the state to restore, and a `pause()` during the
-  interruption sets it to paused), so a `depart` that runs after WebKit's pause still keeps it paused (#6339). An
-  element the departure spares (the floating pick, Picture in Picture, full screen) is left to WebKit's resume, and an
-  element that never played or that the page paused is never touched, so a pending autoplay survives. That `pause()`
-  isn't counted and isn't undone by `returned`: an on-time `depart` leaves the element paused on return and a late one
-  does too, while recording it for the undo would make a late `depart` replay an element that another unasked pause
-  stopped earlier (a call, headphones unplugged). On Android only (the transport's `claimsHiddenPauses`), it instead
-  claims every element the engine left paused:
+  page only when that answer is above zero. On iPhone it also calls WebKit's own `pause()` on an element that has played
+  since its last new source, is paused and not ended, isn't spared, and either paused after Ardia began leaving or was
+  last seen playing and reads paused with no pause event yet. WebKit pauses a video with sound as Ardia enters the
+  background and plays it again on return unless a `pause()` reaches it in between (`PlatformMediaSession` keeps the
+  state to restore, and a `pause()` during the interruption sets it to paused), so a `depart` that runs after WebKit's
+  pause still keeps it paused (#6339). "Began leaving" is the moment of `willResignActive`: the departure run is created
+  in that handler and stamps Ardia's clock then (`PageMediaDepartureRun.leftAt`), and every `depart` of it, the 1.5 s
+  follow-up included, carries that time. The page compares the time stamp of the element's latest pause event against
+  it through its clock reading from before the `depart` (a lower bound, so an element paused before leaving never
+  matches), and keeps, for each element that has played, a weak reference, so a player outside the document is
+  reached too. Who paused it isn't asked: telling Ardia's, the page's and WebKit's pauses apart by how recently someone
+  asked missed WebKit's pause right after a play, and a `pause()` on everything that had ever played would reorder
+  WebKit's paused sessions and could move the Lock Screen's Now Playing to another element (read from WebKit's
+  `MediaSessionManagerInterface::sessionWillEndPlayback`, not seen on a device). A page that pauses its own media on
+  `blur` or `visibilitychange` after leaving began matches too, which changes nothing, since that element was just
+  paused. A frame with no clock reading before the `depart` gets no extra `pause()`; that is the one case left open.
+  The extra `pause()` isn't counted and isn't undone by `returned`: an on-time `depart` leaves the element paused on
+  return and a late one does too, while recording it for the undo would make a late `depart` replay an element that
+  another unasked pause stopped earlier (a call, headphones unplugged). On Android only (the transport's
+  `claimsHiddenPauses`), it instead claims every element the engine left paused:
   one whose latest pause nobody asked for (not this script, the page's `pause()`, a Media Session handler or Ardia) and
   that hasn't played since, however long ago, and one it last saw playing that is now paused with no pause event yet
   (the engine's event is held while the page is hidden). Android's Chromium pauses a hidden video with sound itself and

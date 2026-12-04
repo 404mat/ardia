@@ -1150,57 +1150,126 @@ test("on Android a repeated departure keeps when the first one paused, so a retu
 
 const pausesOf = (one, element) => { const seen = { count: 0 }; element.addEventListener("pause", () => { seen.count += 1; }); return seen; };
 
-test("on iPhone the departure pauses again only what WebKit stopped, its pause event delivered or still held, and leaves the rest untouched", () => {
+const leaving = (one) => { one.wait(100); const left = one.native(); one.wait(50); return left; };
+
+test("on iPhone the departure pauses again what played and stopped after leaving began, its pause event delivered or still held, and nothing paused before", () => {
   const one = departing();
   const idle = new one.Media();
   const chosen = new one.Media();
-  chosen.play();
-  one.flush();
+  const stopped = new one.Media();
+  for (const element of [chosen, stopped]) { element.play(); one.flush(); }
   chosen.pause();
+  browserPauses(one, stopped);
   one.flush();
-  one.Media.listed = [one.music, one.stream, idle, chosen];
+  one.Media.listed = [one.music, one.stream, idle, chosen, stopped];
+  const left = leaving(one);
   browserPauses(one, one.music);
   one.stream.stopped = true;
-  one.wait(300);
-  const calls = [one.music, one.stream, idle, chosen].map((element) => pausesOf(one, element));
-  assert.equal(one.command("depart", 0, 7, one.native()), 0);
-  assert.deepEqual(calls.map((seen) => seen.count), [1, 1, 0, 0]);
+  const calls = [one.music, one.stream, idle, chosen, stopped].map((element) => pausesOf(one, element));
+  assert.equal(one.command("depart", 0, 7, one.native(), left), 0);
+  assert.deepEqual(calls.map((seen) => seen.count), [1, 1, 0, 0, 0]);
 });
 
-test("on iPhone an element WebKit stopped is left to WebKit's resume when the departure spares it", () => {
+test("on iPhone a pause the page asked for just before playing again doesn't hide WebKit's pause after leaving began", () => {
+  const one = departing();
+  one.Media.listed = [one.music, one.stream];
+  one.music.pause();
+  one.flush();
+  one.music.play();
+  one.flush();
+  const left = leaving(one);
+  one.wait(300);
+  browserPauses(one, one.music);
+  const seen = pausesOf(one, one.music);
+  one.command("depart", 0, 7, one.native(), left);
+  assert.equal(seen.count, 1);
+});
+
+test("on iPhone a detached player WebKit paused after leaving began is reached through its weak reference", () => {
+  const one = departing();
+  const detached = new one.Media();
+  detached.isConnected = false;
+  detached.play();
+  one.flush();
+  one.Media.listed = [one.music, one.stream];
+  const left = leaving(one);
+  browserPauses(one, detached);
+  const seen = pausesOf(one, detached);
+  one.command("depart", 0, 7, one.native(), left);
+  assert.equal(seen.count, 1);
+});
+
+test("on iPhone an element WebKit stopped after leaving began is left to WebKit's resume when the departure spares it", () => {
   const spare = { pictureInPicture: [0, (element) => { element.webkitPresentationMode = "picture-in-picture"; }], videoFullScreen: [2, (element) => { element.webkitDisplayingFullscreen = true; }], pageFullScreen: [4, (element, one) => { one.Media.fullscreen = element; }] };
   for (const [name, [flags, apply]] of Object.entries(spare)) {
     const one = departing();
     one.Media.listed = [one.music, one.stream];
+    const left = leaving(one);
     apply(one.music, one);
     browserPauses(one, one.music);
     const seen = pausesOf(one, one.music);
-    one.command("depart", flags, 7, one.native());
+    one.command("depart", flags, 7, one.native(), left);
     assert.equal(seen.count, 0, name);
   }
   const one = page({ keepsPlaying: false });
   const picked = new one.Media();
   picked.play();
   one.flush();
+  one.command("sync", 0, 0, one.now() + NATIVE_AHEAD);
   one.Media.listed = [picked];
+  one.wait(100);
+  const left = one.now() + NATIVE_AHEAD;
+  one.wait(50);
   browserPauses(one, picked);
   const seen = pausesOf(one, picked);
-  assert.equal(one.command("depart", 1, 7, one.now() + NATIVE_AHEAD), 0);
+  assert.equal(one.command("depart", 1, 7, one.now() + NATIVE_AHEAD, left), 0);
   assert.equal(seen.count, 0);
 });
 
-test("on iPhone a new source, or a play the page then pauses, ends the record of WebKit's pause, so a later departure leaves the element alone", () => {
+test("on iPhone a new source forgets that the element played, so WebKit's later pause of it gets no extra pause()", () => {
   const one = departing();
   one.Media.listed = [one.music, one.stream];
-  browserPauses(one, one.music);
   one.music.dispatchEvent(new one.Event("emptied"));
-  browserPauses(one, one.stream);
-  browserResumes(one, one.stream);
-  one.stream.pause();
+  const left = leaving(one);
+  browserPauses(one, one.music);
+  const seen = pausesOf(one, one.music);
+  one.command("depart", 0, 7, one.native(), left);
+  assert.equal(seen.count, 0);
+});
+
+test("on iPhone a frame with no clock reading before the departure, or a departure with no leave time, pauses nothing extra", () => {
+  const one = page({ keepsPlaying: false });
+  const music = new one.Media();
+  music.play();
   one.flush();
-  const calls = [one.music, one.stream].map((element) => pausesOf(one, element));
-  assert.equal(one.command("depart", 0, 7, one.native()), 0);
-  assert.deepEqual(calls.map((seen) => seen.count), [0, 0]);
+  one.Media.listed = [music];
+  one.wait(100);
+  const left = one.now() + NATIVE_AHEAD;
+  one.wait(50);
+  browserPauses(one, music);
+  const seen = pausesOf(one, music);
+  one.command("depart", 0, 7, one.now() + NATIVE_AHEAD, left);
+  assert.equal(seen.count, 0);
+  const synced = departing();
+  synced.Media.listed = [synced.music, synced.stream];
+  leaving(synced);
+  browserPauses(synced, synced.music);
+  const unstamped = pausesOf(synced, synced.music);
+  synced.command("depart", 0, 7, synced.native());
+  assert.equal(unstamped.count, 0);
+});
+
+test("on iPhone the follow-up departure of the same generation reaches an element WebKit paused after the first one", () => {
+  const one = departing();
+  one.Media.listed = [one.music, one.stream];
+  const left = leaving(one);
+  one.stream.webkitDisplayingFullscreen = true;
+  assert.equal(one.command("depart", 2, 7, one.native(), left), 1);
+  one.wait(200);
+  browserPauses(one, one.stream);
+  const seen = pausesOf(one, one.stream);
+  assert.equal(one.command("depart", 0, 7, one.native(), left), 0);
+  assert.equal(seen.count, 1);
 });
 
 test("on Android the departure makes no extra pause() call on what the engine paused: it claims it", () => {
