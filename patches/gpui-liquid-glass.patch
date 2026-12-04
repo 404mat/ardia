@@ -68334,10 +68334,18 @@ index 0000000000000000000000000000000000000000..d645695673349e3947e8e5ae42332d0a
 +   See the License for the specific language governing permissions and
 +   limitations under the License.
 diff --git a/third_party/gpui/gpui_windows/build.rs b/third_party/gpui/gpui_windows/build.rs
-index 4b5c3d66d7603809a02f1b4723484678399c7f12..b29b4267a9c38c2f54a415e981fe1fd02031a61a 100644
+index 4b5c3d66d7603809a02f1b4723484678399c7f12..9ed993f3fe07e80097095d643ca3ceee08d9c89c 100644
 --- a/third_party/gpui/gpui_windows/build.rs
 +++ b/third_party/gpui/gpui_windows/build.rs
-@@ -40,6 +40,7 @@ mod shader_compilation {
+@@ -26,6 +26,7 @@ mod shader_compilation {
+         let out_dir = std::env::var("OUT_DIR").unwrap();
+ 
+         println!("cargo:rerun-if-changed={}", shader_path.display());
++        println!("cargo:rerun-if-changed=src/alpha_correction.hlsl");
+ 
+         // Check if fxc.exe is available
+         let fxc_path = find_fxc_compiler();
+@@ -40,6 +41,7 @@ mod shader_compilation {
              "monochrome_sprite",
              "subpixel_sprite",
              "polychrome_sprite",
@@ -68402,7 +68410,7 @@ index 622c1cb6040ae6817692fc9f4ffb89dcc43f142e..69e2ac7d614dfa1ee660df9adb555408
      }
  
 diff --git a/third_party/gpui/gpui_windows/src/directx_renderer.rs b/third_party/gpui/gpui_windows/src/directx_renderer.rs
-index ad733bd8d36ba80b7fc827385fee0f0e5a71f63e..cd2388069f1d812a11df22f58e0e3474c75ed827 100644
+index ad733bd8d36ba80b7fc827385fee0f0e5a71f63e..323821748c5351a65dee968a0de1eef965815b68 100644
 --- a/third_party/gpui/gpui_windows/src/directx_renderer.rs
 +++ b/third_party/gpui/gpui_windows/src/directx_renderer.rs
 @@ -43,7 +43,11 @@ pub(crate) struct DirectXRenderer {
@@ -68553,7 +68561,9 @@ index ad733bd8d36ba80b7fc827385fee0f0e5a71f63e..cd2388069f1d812a11df22f58e0e3474
              // and so likely do not have the textures anymore that are required for drawing
 -            return Ok(());
 +            return Ok(None);
-+        }
+         }
+-        self.render(scene, background_appearance)?;
+-        self.present()
 +        self.render(scene, background_appearance, Some(shows_native_view))?;
 +        Ok(Some(RenderedFrame {
 +            generation: self.target_generation,
@@ -68566,9 +68576,7 @@ index ad733bd8d36ba80b7fc827385fee0f0e5a71f63e..cd2388069f1d812a11df22f58e0e3474
 +                presented: false,
 +                redraw: true,
 +            });
-         }
--        self.render(scene, background_appearance)?;
--        self.present()
++        }
 +        self.present()?;
 +        let mut redraw = false;
 +        if let Some(regions) = self.pending_backdrop.take()
@@ -69054,7 +69062,22 @@ index ad733bd8d36ba80b7fc827385fee0f0e5a71f63e..cd2388069f1d812a11df22f58e0e3474
  
      unsafe {
          let mut state = None;
-@@ -1745,6 +2207,7 @@ pub(crate) mod shader_resources {
+@@ -1726,10 +2188,13 @@ const BUFFER_COUNT: usize = 3;
+ pub(crate) mod shader_resources {
+     use anyhow::Result;
+ 
++    #[cfg(debug_assertions)]
++    use anyhow::Context;
++
+     #[cfg(debug_assertions)]
+     use windows::{
+         Win32::Graphics::Direct3D::{
+-            Fxc::{D3DCOMPILE_DEBUG, D3DCOMPILE_SKIP_OPTIMIZATION, D3DCompileFromFile},
++            Fxc::{D3DCOMPILE_DEBUG, D3DCOMPILE_SKIP_OPTIMIZATION, D3DCompile, D3DCompileFromFile},
+             ID3DBlob,
+         },
+         core::{HSTRING, PCSTR},
+@@ -1745,6 +2210,7 @@ pub(crate) mod shader_resources {
          MonochromeSprite,
          SubpixelSprite,
          PolychromeSprite,
@@ -69062,7 +69085,7 @@ index ad733bd8d36ba80b7fc827385fee0f0e5a71f63e..cd2388069f1d812a11df22f58e0e3474
      }
  
      #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-@@ -1818,6 +2281,10 @@ pub(crate) mod shader_resources {
+@@ -1818,6 +2284,10 @@ pub(crate) mod shader_resources {
                      ShaderTarget::Vertex => POLYCHROME_SPRITE_VERTEX_BYTES,
                      ShaderTarget::Fragment => POLYCHROME_SPRITE_FRAGMENT_BYTES,
                  },
@@ -69073,7 +69096,91 @@ index ad733bd8d36ba80b7fc827385fee0f0e5a71f63e..cd2388069f1d812a11df22f58e0e3474
              };
              Self { inner: bytes }
          }
-@@ -1898,6 +2365,7 @@ pub(crate) mod shader_resources {
+@@ -1845,32 +2315,53 @@ pub(crate) mod shader_resources {
+ 
+             let mut compile_blob = None;
+             let mut error_blob = None;
+-            let shader_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+-                .join("src/shaders.hlsl")
+-                .canonicalize()?;
++            let shader_path =
++                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/shaders.hlsl");
+ 
+             let entry_point = PCSTR::from_raw(entry.as_ptr());
+             let target_cstr = PCSTR::from_raw(target.as_ptr());
+ 
+-            // really dirty trick because winapi bindings are unhappy otherwise
+-            let include_handler = &std::mem::transmute::<usize, ID3DInclude>(
+-                D3D_COMPILE_STANDARD_FILE_INCLUDE as usize,
+-            );
+-
+-            let ret = D3DCompileFromFile(
+-                &HSTRING::from(shader_path.to_str().unwrap()),
+-                None,
+-                include_handler,
+-                entry_point,
+-                target_cstr,
+-                D3DCOMPILE_DEBUG | D3DCOMPILE_SKIP_OPTIMIZATION,
+-                0,
+-                &mut compile_blob,
+-                Some(&mut error_blob),
+-            );
+-            if ret.is_err() {
++            let ret = if shader_path
++                .try_exists()
++                .context("Checking the development shader source")?
++            {
++                let include_handler = &std::mem::transmute::<usize, ID3DInclude>(
++                    D3D_COMPILE_STANDARD_FILE_INCLUDE as usize,
++                );
++                D3DCompileFromFile(
++                    &HSTRING::from(shader_path.as_os_str()),
++                    None,
++                    include_handler,
++                    entry_point,
++                    target_cstr,
++                    D3DCOMPILE_DEBUG | D3DCOMPILE_SKIP_OPTIMIZATION,
++                    0,
++                    &mut compile_blob,
++                    Some(&mut error_blob),
++                )
++            } else {
++                let source = include_str!("shaders.hlsl").replacen(
++                    "#include \"alpha_correction.hlsl\"",
++                    include_str!("alpha_correction.hlsl"),
++                    1,
++                );
++                D3DCompile(
++                    source.as_ptr().cast(),
++                    source.len(),
++                    windows::core::s!("shaders.hlsl"),
++                    None,
++                    None,
++                    entry_point,
++                    target_cstr,
++                    D3DCOMPILE_DEBUG | D3DCOMPILE_SKIP_OPTIMIZATION,
++                    0,
++                    &mut compile_blob,
++                    Some(&mut error_blob),
++                )
++            };
++            if let Err(error) = ret {
+                 let Some(error_blob) = error_blob else {
+-                    return Err(anyhow::anyhow!("{ret:?}"));
++                    return Err(error).context("Compiling the DirectX shader");
+                 };
+ 
+                 let error_string =
+@@ -1879,7 +2370,7 @@ pub(crate) mod shader_resources {
+                 log::error!("Shader compile error: {}", error_string);
+                 return Err(anyhow::anyhow!("Compile error: {}", error_string));
+             }
+-            Ok(compile_blob.unwrap())
++            compile_blob.context("The shader compiler returned no bytecode")
+         }
+     }
+ 
+@@ -1898,6 +2389,7 @@ pub(crate) mod shader_resources {
                  ShaderModule::MonochromeSprite => "monochrome_sprite",
                  ShaderModule::SubpixelSprite => "subpixel_sprite",
                  ShaderModule::PolychromeSprite => "polychrome_sprite",
