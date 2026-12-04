@@ -1831,6 +1831,7 @@ pub fn mouse_title(stored: &[String], platform: Platform) -> Option<String> {
 
 pub(crate) struct ResolvedShortcut {
     entry: ShortcutEntry,
+    bindings: Vec<ardia_state::shortcuts::Shortcut>,
     named_lower: String,
     keywords_lower: String,
 }
@@ -1919,7 +1920,7 @@ fn shortcut_sections(
     let platform = Platform::current();
     let filter_query = query.trim().to_lowercase();
     let words: Vec<&str> = filter_query.split_whitespace().collect();
-    let combo_keys = parse_shortcut_query(query, platform).map(|combo| combo.format(platform));
+    let combo_keys = parse_shortcut_query(query, platform);
     let mut found_by_keyword = false;
     let indices: Vec<usize> = resolved
         .iter()
@@ -1930,7 +1931,7 @@ fn shortcut_sections(
             ShortcutFilter::Conflicts => !found.entry.conflicts.is_empty(),
         })
         .filter(|(_, found)| match &combo_keys {
-            Some(keys) => found.entry.shown == *keys,
+            Some(keys) => found.bindings.contains(keys),
             None if words.is_empty() => true,
             None => match shortcut_hit(&words, &found.named_lower, &found.keywords_lower) {
                 Some(ShortcutHit::Keyword) => {
@@ -2055,6 +2056,13 @@ fn resolve_shortcuts(view: &SettingsWindowView) -> Vec<ResolvedShortcut> {
             }
         })
         .map(|entry| ResolvedShortcut {
+            bindings: map
+                .bindings(entry.id)
+                .iter()
+                .map(|binding| {
+                    crate::keybindings::desktop_quit_modifiers(platform, entry.id, *binding)
+                })
+                .collect(),
             named_lower: [
                 entry.title,
                 entry.menu.as_str(),
