@@ -470,6 +470,7 @@ pub struct Launch {
     pub env: Vec<(String, String)>,
     pub log: PathBuf,
     pub plugin_identity: Option<String>,
+    pub plugin_folder: Option<Arc<std::fs::File>>,
 }
 
 pub fn helper_environment(name: &str, data: &Path) -> Vec<(String, String)> {
@@ -1118,6 +1119,7 @@ mod tests {
             env: helper_environment("echo", &data),
             log: data.join("plugin.log"),
             plugin_identity: None,
+            plugin_folder: None,
         }
     }
 

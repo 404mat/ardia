@@ -158,6 +158,10 @@ impl Folder {
         Ok(Folder { fd })
     }
 
+    pub fn pinned(&self) -> Result<File> {
+        Ok(File::from(self.fd.try_clone()?))
+    }
+
     pub fn info(&self) -> Result<libc::stat> {
         kind_of(&self.fd)
     }

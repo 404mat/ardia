@@ -246,6 +246,10 @@ impl Folder {
         file_identity(&self.file)
     }
 
+    pub fn pinned(&self) -> io::Result<File> {
+        self.file.try_clone()
+    }
+
     pub fn id(&self) -> io::Result<String> {
         let (volume, id) = self.identity()?;
         Ok(format!("{volume}:{id}"))

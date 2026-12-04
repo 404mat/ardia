@@ -740,7 +740,7 @@ impl PluginService {
         manifest: &PluginManifest,
         approved: &str,
     ) -> Result<Launch, String> {
-        let (folder, verified) = self.folders.launch_folder(listing, approved)?;
+        let (folder, verified, pinned) = self.folders.launch_folder(listing, approved)?;
         let folder = process::strip_verbatim_path(folder);
         let data = self
             .folders
@@ -824,6 +824,7 @@ impl PluginService {
             env: process::helper_environment(&listing.name, &data),
             log: data.join("plugin.log"),
             plugin_identity: listing.identity.clone(),
+            plugin_folder: Some(Arc::new(pinned)),
         })
     }
 

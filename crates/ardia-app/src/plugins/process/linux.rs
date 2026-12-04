@@ -164,15 +164,21 @@ pub(super) fn launch(launch: &Launch) -> Result<Spawned, String> {
         (id, bwrap_id)
     });
     let mut config = SupervisorConfig::new(launcher_fd, bwrap);
-    let mut forbidden = Vec::new();
-    for path in [&spec.home, &spec.config, &spec.app_data] {
-        match directory(path) {
-            Ok(fd) => forbidden.push(fd),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(setup(error)),
-        }
-    }
-    config.forbidden = forbidden;
+    let opened = |path: &str| match directory(path) {
+        Ok(fd) => Ok(Some(fd)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(setup(error)),
+    };
+    let home = opened(&spec.home)?;
+    let settings = opened(&spec.config)?;
+    let app_data = opened(&spec.app_data)?;
+    config.private_roots = [&settings, &app_data]
+        .into_iter()
+        .flatten()
+        .map(OwnedFd::try_clone)
+        .collect::<io::Result<Vec<_>>>()
+        .map_err(setup)?;
+    config.forbidden = [home, settings, app_data].into_iter().flatten().collect();
     config.plugin_parents = [
         Path::new(&spec.config).join("plugins"),
         Path::new(&spec.app_data).join("OfficialPlugins"),
@@ -180,24 +186,28 @@ pub(super) fn launch(launch: &Launch) -> Result<Spawned, String> {
     .iter()
     .filter_map(|path| path.to_str().and_then(|path| directory(path).ok()))
     .collect();
-    config.private_roots = [&spec.config, &spec.app_data]
-        .into_iter()
-        .filter_map(|path| directory(path).ok())
-        .collect();
-    let plugin_dir = directory(&spec.plugin).map_err(setup)?;
+    let plugin_dir = match &launch.plugin_folder {
+        Some(pinned) => OwnedFd::from(pinned.try_clone().map_err(setup)?),
+        None => directory(&spec.plugin).map_err(setup)?,
+    };
+    let replaced = || "its folder was replaced after you approved it".to_owned();
+    let plugin_identity = jail::sys::identity(plugin_dir.as_raw_fd()).map_err(setup)?;
     let approved = launch.plugin_identity.as_deref().and_then(parse_identity);
-    if let Some(approved) = approved
-        && jail::sys::identity(plugin_dir.as_raw_fd()).map_err(setup)? != approved
-    {
-        return Err("its folder was replaced after you approved it".into());
+    if approved.is_some_and(|approved| approved != plugin_identity) {
+        return Err(replaced());
     }
-    config.linked_plugins = approved
-        .and_then(|approved| {
-            linked_plugin(&spec.config, &launch.name)
-                .filter(|linked| jail::sys::identity(linked.as_raw_fd()).ok() == Some(approved))
-        })
-        .into_iter()
-        .collect();
+    let mut in_a_store = false;
+    for store in &config.plugin_parents {
+        in_a_store |= jail::roots::strictly_contains(store.as_raw_fd(), plugin_dir.as_raw_fd())
+            .map_err(setup)?;
+    }
+    let linked = linked_plugin(&spec.config, &launch.name).filter(|_| !in_a_store);
+    if let Some(linked) = &linked
+        && jail::sys::identity(linked.as_raw_fd()).map_err(setup)? != plugin_identity
+    {
+        return Err(replaced());
+    }
+    config.linked_plugins = linked.filter(|_| approved.is_some()).into_iter().collect();
     let work = match spec.kind {
         Kind::Script => {
             let Some((mode, args)) = launch.arguments.split_first() else {
@@ -309,12 +319,23 @@ mod tests {
         notes_host_round_trip(Layout::ReplacedAfterApproval);
     }
 
+    #[test]
+    fn a_launch_runs_the_approved_folder_even_after_its_path_is_reused() {
+        notes_host_round_trip(Layout::MovedAfterApproval);
+    }
+
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Layout {
         Listed,
         Linked,
         ReplacedAfterApproval,
+        MovedAfterApproval,
     }
+
+    const APPROVED_MAIN: &[u8] = br#"__ardiaBridge.onLine(line => __ardiaBridge.send(line));
+__ardiaBridge.send(JSON.stringify({ id: 1, method: "hello" }));"#;
+    const IMPOSTOR_MAIN: &[u8] =
+        br#"__ardiaBridge.send(JSON.stringify({ id: 1, method: "impostor" }));"#;
 
     fn notes_host_round_trip(layout: Layout) {
         let Some(exe) = super::super::host_binary() else {
@@ -327,7 +348,8 @@ mod tests {
         let listed = config.join("plugins/notes");
         let app = base.join("app");
         let data = app.join("PluginData/notes");
-        let plugin = if layout != Layout::Listed {
+        let linked = matches!(layout, Layout::Linked | Layout::ReplacedAfterApproval);
+        let plugin = if linked {
             let target = base.join("dotfiles/ardia-plugins/notes");
             std::fs::create_dir_all(&target).unwrap();
             std::fs::create_dir_all(base.join("dotfiles/ardia-plugins/other")).unwrap();
@@ -338,19 +360,26 @@ mod tests {
             std::fs::create_dir_all(&listed).unwrap();
             listed
         };
+        std::fs::write(plugin.join("main.js"), APPROVED_MAIN).unwrap();
         let approved = crate::plugins::folders::folder_id(&plugin);
         assert!(approved.is_some());
-        if layout == Layout::ReplacedAfterApproval {
-            std::fs::rename(&plugin, base.join("dotfiles/ardia-plugins/notes-approved")).unwrap();
+        let pinned = crate::plugins::beneath::Folder::open_read_only(&plugin)
+            .unwrap()
+            .pinned()
+            .unwrap();
+        let moved_to = match layout {
+            Layout::ReplacedAfterApproval => {
+                Some(base.join("dotfiles/ardia-plugins/notes-approved"))
+            }
+            Layout::MovedAfterApproval => Some(config.join("plugins/notes-approved")),
+            Layout::Listed | Layout::Linked => None,
+        };
+        if let Some(moved_to) = &moved_to {
+            std::fs::rename(&plugin, moved_to).unwrap();
             std::fs::create_dir_all(&plugin).unwrap();
+            std::fs::write(plugin.join("main.js"), IMPOSTOR_MAIN).unwrap();
         }
         std::fs::create_dir_all(&data).unwrap();
-        std::fs::write(
-            plugin.join("main.js"),
-            br#"__ardiaBridge.onLine(line => __ardiaBridge.send(line));
-__ardiaBridge.send(JSON.stringify({ id: 1, method: "hello" }));"#,
-        )
-        .unwrap();
         let path = |p: &Path| p.to_str().unwrap().to_owned();
         let launch = Launch {
             name: "notes".into(),
@@ -370,6 +399,7 @@ __ardiaBridge.send(JSON.stringify({ id: 1, method: "hello" }));"#,
             env: Vec::new(),
             log: data.join("plugin.log"),
             plugin_identity: approved,
+            plugin_folder: Some(Arc::new(pinned)),
         };
         let (lines, input) = mpsc::channel();
         let (exit, exited) = mpsc::channel();
@@ -485,6 +515,7 @@ __ardiaBridge.send(JSON.stringify({ id: 1, method: "hello" }));"#,
                 env,
                 log: data.join("plugin.log"),
                 plugin_identity: None,
+                plugin_folder: None,
             };
             let _ = &exe;
             let (lines, input) = mpsc::channel();

@@ -11,15 +11,21 @@ fn parent(fd: RawFd) -> io::Result<OwnedFd> {
     sys::openat(fd, Path::new(".."), libc::O_PATH | libc::O_DIRECTORY, 0)
 }
 
+fn place(fd: RawFd) -> io::Result<(Identity, u64)> {
+    Ok((sys::identity(fd)?, sys::mount_id(fd)?))
+}
+
 pub fn ancestors(fd: RawFd) -> io::Result<Vec<Identity>> {
-    let mut chain = vec![sys::identity(fd)?];
+    let mut here = place(fd)?;
+    let mut chain = vec![here.0];
     let mut current = parent(fd)?;
     loop {
-        let id = sys::identity(current.as_raw_fd())?;
-        if chain.last() == Some(&id) {
+        let next = place(current.as_raw_fd())?;
+        if next == here {
             return Ok(chain);
         }
-        chain.push(id);
+        chain.push(next.0);
+        here = next;
         if chain.len() > 4096 {
             return Err(sys::invalid("a folder is nested too deeply"));
         }
@@ -300,6 +306,93 @@ mod tests {
         assert!(!mounts_beneath(Path::new("/proc"))
             .unwrap()
             .contains(&PathBuf::from("/proc")));
+    }
+
+    #[test]
+    fn the_walk_up_reaches_the_root_folder() {
+        let base = scratch("walk");
+        let inner = dir(&base.join("a/b/c"));
+        let root = sys::open_dir(Path::new("/")).unwrap();
+        let chain = ancestors(inner.as_raw_fd()).unwrap();
+        assert_eq!(
+            chain.last(),
+            Some(&sys::identity(root.as_raw_fd()).unwrap())
+        );
+        let proc_fd = sys::open_dir(Path::new("/proc")).unwrap();
+        assert_ne!(
+            sys::mount_id(proc_fd.as_raw_fd()).unwrap(),
+            sys::mount_id(root.as_raw_fd()).unwrap()
+        );
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    const BIND_INNER: &str = "ARDIA_JAIL_BIND_MOUNT_INNER";
+
+    #[test]
+    fn a_folder_bound_onto_its_own_child_cannot_end_the_walk_early() {
+        let unshare = Path::new("/usr/bin/unshare");
+        let required = std::env::var_os("ARDIA_REQUIRE_PLUGIN_LAUNCHER").is_some();
+        let usable = unshare.is_file()
+            && std::process::Command::new(unshare)
+                .args(["-rm", "true"])
+                .status()
+                .is_ok_and(|status| status.success());
+        if !usable {
+            assert!(
+                !required,
+                "this test needs unshare -rm, which this runner refused"
+            );
+            return;
+        }
+        let output = std::process::Command::new(unshare)
+            .arg("-rm")
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "roots::tests::inside_a_namespace_a_self_bound_folder_keeps_its_ancestors",
+                "--nocapture",
+            ])
+            .env(BIND_INNER, "1")
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.status.success(), "{text}");
+        assert!(text.contains("1 passed"), "{text}");
+    }
+
+    #[test]
+    fn inside_a_namespace_a_self_bound_folder_keeps_its_ancestors() {
+        if std::env::var_os(BIND_INNER).is_none() {
+            return;
+        }
+        let base = scratch("bind");
+        let outer = base.join("outer");
+        let inner = outer.join("inner");
+        fs::create_dir_all(&inner).unwrap();
+        let source = std::ffi::CString::new(outer.as_os_str().as_bytes()).unwrap();
+        let target = std::ffi::CString::new(inner.as_os_str().as_bytes()).unwrap();
+        let bound = unsafe {
+            libc::mount(
+                source.as_ptr(),
+                target.as_ptr(),
+                std::ptr::null(),
+                libc::MS_BIND,
+                std::ptr::null(),
+            )
+        };
+        assert_eq!(bound, 0, "{}", io::Error::last_os_error());
+        let mount_root = sys::open_dir(&inner).unwrap();
+        let outer_fd = sys::open_dir(&outer).unwrap();
+        assert_eq!(
+            sys::identity(mount_root.as_raw_fd()).unwrap(),
+            sys::identity(outer_fd.as_raw_fd()).unwrap()
+        );
+        let base_fd = sys::open_dir(&base).unwrap();
+        assert!(contains(base_fd.as_raw_fd(), mount_root.as_raw_fd()).unwrap());
     }
 
     #[test]

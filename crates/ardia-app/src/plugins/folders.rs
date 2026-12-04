@@ -794,16 +794,28 @@ impl PluginFolders {
         &self,
         listing: &Listing,
         approved: &str,
-    ) -> Result<(PathBuf, Option<super::official::VerifiedCopy>), String> {
+    ) -> Result<
+        (
+            PathBuf,
+            Option<super::official::VerifiedCopy>,
+            std::fs::File,
+        ),
+        String,
+    > {
         if !listing.official {
-            return self.approved_folder(listing, approved).map(|f| (f, None));
+            let opened =
+                Folder::open_read_only(&listing.folder).map_err(|_| "its folder is gone")?;
+            Self::approved_in(listing, &opened, approved)?;
+            let pinned = opened.pinned().map_err(|_| "its folder is gone")?;
+            return Ok((listing.folder.clone(), None, pinned));
         }
         let copy = self.verified_official(listing, true)?;
         Self::approved_in(listing, &copy.folder, approved)?;
         let root = copy
             .checked_root()
             .map_err(|_| "its folder is gone".to_owned())?;
-        Ok((root, Some(copy)))
+        let pinned = copy.folder.pinned().map_err(|_| "its folder is gone")?;
+        Ok((root, Some(copy), pinned))
     }
 }
 
@@ -1102,7 +1114,16 @@ mod tests {
             .find(|l| l.name == "kit")
             .unwrap();
         let hash = kit.hash.clone().unwrap();
-        let (root, verified) = folders.launch_folder(&kit, &hash).unwrap();
+        let (root, verified, pinned) = folders.launch_folder(&kit, &hash).unwrap();
+        assert_eq!(
+            Some(format!(
+                "{}:{}",
+                std::os::unix::fs::MetadataExt::dev(&pinned.metadata().unwrap()),
+                std::os::unix::fs::MetadataExt::ino(&pinned.metadata().unwrap())
+            )),
+            kit.identity,
+            "the launch carries the very folder its approval checked"
+        );
         let real = std::fs::canonicalize(&copy).unwrap();
         assert_eq!(root, real);
         let verified = verified.expect("an official launch is checked against its download");
