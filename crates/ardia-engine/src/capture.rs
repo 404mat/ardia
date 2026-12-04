@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 pub struct CaptureCapabilities {
     pub viewport: bool,
     pub full_page: bool,
+    pub overlay: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

@@ -5022,8 +5022,8 @@ impl UiHost for AppCoordinator {
         self.copy_shown_capture_in(window_id, frame, area, crate::capture::OF_AREAS)
     }
 
-    fn capture_scrolled(&self, window_id: &WindowId) {
-        self.capture_scrolled_in(window_id);
+    fn capture_scrolled(&self, window_id: &WindowId, wheel: ardia_engine::PageWheel) {
+        self.capture_scrolled_in(window_id, wheel);
     }
 
     fn refresh_capture(&self, window_id: &WindowId) {

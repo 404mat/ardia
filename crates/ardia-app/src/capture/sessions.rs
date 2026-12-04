@@ -126,15 +126,18 @@ impl Captures {
         })
     }
 
-    pub fn lookup_target(&self, window: &WindowId) -> Option<(TabId, Option<i64>, f32)> {
+    pub fn lookup_target(&self, window: &WindowId) -> Option<(TabId, Option<i64>, f32, u64)> {
         let session = self.sessions.get(window)?;
-        let shown = session.shown.as_ref()?;
+        let shown = session
+            .shown
+            .as_ref()
+            .filter(|shown| shown.scroll == session.scrolls)?;
         let backing = if shown.points.0 > 0.0 {
             shown.pixels.0 as f32 / shown.points.0
         } else {
             2.0
         };
-        Some((session.tab.clone(), session.world, backing))
+        Some((session.tab.clone(), session.world, backing, shown.frame))
     }
 
     pub fn answered(
@@ -142,11 +145,18 @@ impl Captures {
         window: &WindowId,
         lookup: CaptureLookup,
         world: Option<i64>,
+        frame: u64,
     ) -> bool {
         let Some(session) = self.sessions.get_mut(window) else {
             return false;
         };
-        session.world = world;
+        if !session
+            .shown
+            .as_ref()
+            .is_some_and(|shown| shown.frame == frame && shown.scroll == session.scrolls)
+        {
+            return false;
+        }
         if session
             .lookup
             .as_ref()
@@ -154,6 +164,7 @@ impl Captures {
         {
             return false;
         }
+        session.world = world;
         session.lookup = Some(lookup);
         true
     }
@@ -205,6 +216,7 @@ impl Captures {
         arrival.again = std::mem::take(&mut session.take_again);
         match taken {
             Some((picture, pixels, points, frame)) => {
+                session.lookup = None;
                 if let Some(old) = session.shown.replace(Shown {
                     frame,
                     scroll: session.asked_at_scroll,
@@ -320,6 +332,36 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn block_answers_belong_to_the_current_preview_scroll_and_session() {
+        let mut captures = Captures::default();
+        captures.begin(&window(), &tab(), None);
+        let (_, attempt) = captures.ask_frame(&window()).unwrap();
+        captures.frame_arrived(&window(), attempt, taken(7));
+        let lookup = CaptureLookup {
+            ask: 1,
+            point: (10.0, 20.0),
+            ..CaptureLookup::default()
+        };
+        assert_eq!(captures.lookup_target(&window()).unwrap().3, 7);
+        assert!(captures.answered(&window(), lookup.clone(), Some(41), 7));
+        captures.note_scroll(&window());
+        assert!(captures.lookup_target(&window()).is_none());
+        assert!(!captures.answered(&window(), lookup.clone(), Some(99), 7));
+        let (_, attempt) = captures.ask_frame(&window()).unwrap();
+        captures.frame_arrived(&window(), attempt, taken(8));
+        assert!(captures.shown(&window()).unwrap().lookup.is_none());
+        assert!(!captures.answered(&window(), lookup.clone(), Some(99), 7));
+        assert_eq!(captures.lookup_target(&window()).unwrap().1, Some(41));
+        assert!(captures.answered(&window(), lookup.clone(), Some(42), 8));
+        captures.end(&window());
+        captures.begin(&window(), &tab(), None);
+        let (_, attempt) = captures.ask_frame(&window()).unwrap();
+        captures.frame_arrived(&window(), attempt, taken(9));
+        assert!(!captures.answered(&window(), lookup, Some(99), 8));
+        assert!(captures.shown(&window()).unwrap().lookup.is_none());
     }
 
     #[test]

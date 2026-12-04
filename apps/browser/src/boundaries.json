@@ -28,6 +28,17 @@
  },
  "rows": [
   {
+   "id": "desktop-capture-block-query",
+   "source": "frame",
+   "guard": "Overlay availability requires a negotiated version-one block lookup, wheel and page-agent contract plus binary viewport capture support. Lookup carries the displayed native frame lease and bounded page coordinates, never caller code. Native pins the original tab/document and validates viewport and scroll geometry around its fixed isolated query. App keeps at most twelve finite positive rectangles and accepts a reply only for the current preview, scroll generation and capture session. Missing capabilities disable the overlay in mixed binaries.",
+   "checks": [
+    "crates/ardia-engine/src/desktop_ops.rs#capture_overlay_requires_viewport_and_the_complete_versioned_contract",
+    "crates/ardia-app/src/capture/sessions.rs#block_answers_belong_to_the_current_preview_scroll_and_session",
+    "crates/ardia-app/src/capture/lookup.rs#a_hostile_reply_is_cut_down_to_what_makes_sense",
+    "crates/ardia-app/tests/capture_target/target.test.mjs"
+   ]
+  },
+  {
    "id": "desktop-binary-capture-image",
    "source": "native",
    "guard": "Size-gated optional capture table; borrowed callback pixels are validated before allocation: bounded dimensions, finite point sizes, checked stride and byte counts, a 128 MiB preview limit and 64 MiB PNG limit. Preview rows are packed and converted once, PNG dimensions must match its header, stale or dropped frame replies release their native lease, full-page jobs are bounded and cancelled on teardown.",
