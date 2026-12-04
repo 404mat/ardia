@@ -107,8 +107,8 @@ The key's paths change in many commits, and many of those changes are Mac-only. 
 package job red after almost every merge.
 
 - **Nearest.** The workflow defaults to `--nearest`, the same option the Mac fetcher has. It uses the engine of the nearest
-  earlier commit that changed the key's paths, within the last 200 such commits. The job warns, the summary names
-  both keys, and the artifact is named `Ardia-linux-x64-<commit12>-engine-<engine12>`.
+  earlier commit that changed the key's paths, within the last 200 such commits. The job warns, and the summary names
+  both keys.
 - **Exact.** Choose `exact` when a package must match its source. A Linux release requires it, and
   `scripts/linux/release.sh` defaults to it.
 - **Keeping nearest close.** Publishing after each change to the key's paths on the builder keeps nearest builds close.
@@ -121,25 +121,23 @@ package job red after almost every merge.
     `engine/ardiacore-linux/tests`.
 
   On failure it uploads every check's log.
-- **`package`.** In order, it:
-  1. reads the version from `MARKETING_VERSION` in the Xcode project, as `scripts/release.sh` does;
-  2. fetches the engine (cached per engine key and table);
-  3. builds `apps/desktop/dist/linux`;
-  4. fetches the `ardia` command pinned in `apps/browser/official-plugins.json` (its linux-x64 tarball, from
-     ardia-browser/plugins' release, SHA-256 checked) and names it `ardia-cli-<version>-linux-x64.tar.gz` for the package
-     (`scripts/release/official-plugins.py linux-cli`); until the pin is published it packages without the CLI, with a
-     warning, and the smoke skips the `cli-*` assertions;
-  5. prepares uBlock Origin with `scripts/linux/fetch-ubo.sh` (cached);
-  6. runs `scripts/linux/package.py --out <engine> --version <version> --cli <CLI tarball> --deb <path> --rpm <path>
-     --appimage <path>`, which seeds the packaged uBlock Origin by running the staged `chrome` once
-     (`scripts/linux/ubo-seed.mjs`);
-  7. runs the smoke gate on the tarball, the `.deb`, the `.rpm` and the AppImage, with `--allow-old-engine` when the
-     engine is a nearest one;
-  8. installs the `.deb` with `scripts/linux/deb-install-test.sh` in Debian 13 and Ubuntu 24.04 containers
+- **`gpui-x64`.** In order, it:
+  1. reads the version from `version.env` (the `identity` job), or takes the release's version;
+  2. restores the uBlock Origin that the `ubo` job prepared with `crates/ardia-app/resources/ubo.sh`;
+  3. builds `libardia_app_host.so` from `crates/ardia-app-host` and `ardia-plugin-host` against glibc 2.28 with
+     `scripts/linux/build-gpui.sh`, and `ardia-update-verify` beside them;
+  4. fetches the engine (cached per engine key and table): the exact one for a release, else the nearest;
+  5. runs `scripts/linux/package.py --out <engine> --app-lib <libardia_app_host.so>
+     --content-blocker <uBlock Origin> --plugin-host <path> --update-verify <path> --deb <path> --rpm <path>
+     --appimage <path>` (a release runs `scripts/linux/release.sh`, which also adds `--version` and the pinned
+     `ardia` command);
+  6. runs `scripts/linux/smoke-gpui.mjs` on the tarball under Xvfb: the layout, then `hello`, `status`, a loaded tab and
+     `quit` over `ArdiaControl.sock` (layout only while the engine can't load `libardia_app.so`);
+  7. installs the `.deb` with `scripts/linux/deb-install-test.sh` in Debian 13 and Ubuntu 24.04 containers
      (dependencies resolve, every library is found, `chrome-sandbox` is setuid root, the AppArmor profile only where
-     the 4.0 ABI is, `apt purge` leaves nothing), about a minute; a failure fails the job;
-  9. uploads the tarball, the `.deb`, the `.rpm`, the AppImage, their SHA-256 files and `results.json` for seven
-     days.
+     the 4.0 ABI is, `apt purge` leaves nothing); a failure fails the job;
+  8. uploads the packages, their SHA-256 files and `provenance.txt` as the `linux` artifact, and the smoke report as
+     `smoke-gpui-linux-x64`, for 14 days.
 - **Distribution packages.** On full runs the RPM verification downloads only the RPM. The Flatpak build downloads
   only the tarball and uploads one Flatpak bundle for seven days. Separate Ubuntu 24.04 and Fedora 43 jobs
   download that bundle and run

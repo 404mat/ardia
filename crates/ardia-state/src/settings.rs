@@ -435,6 +435,7 @@ settings! {
     mouse_buttons_switch_profiles: "mouseButtonsSwitchProfiles" => bool = true, any, true;
     shortcuts: "shortcuts" => IndexMap<String, Vec<String>> = IndexMap::new(), any, true;
     mouse_shortcuts: "mouseShortcuts" => IndexMap<String, Vec<String>> = IndexMap::new(), any, true;
+    mouse_gestures: "mouseGestures" => bool = false, any, true;
     open_links_in_little_ardia: "openLinksInLittleArdia" => bool = true, any, false;
     little_ardia_opens_new_tab_links: "littleArdiaOpensNewTabLinks" => bool = true, any, true;
     little_ardia_shortcut_from_any_app: "littleArdiaShortcutFromAnyApp" => bool = false, any, false;
@@ -560,6 +561,7 @@ pub struct AppliedPatch {
     pub keys: Vec<String>,
     pub rejected: Vec<String>,
     pub auto_hide_changed: bool,
+    pub tab_layout_changed: bool,
 }
 
 impl Settings {
@@ -687,6 +689,8 @@ impl Settings {
         inferring: bool,
     ) -> AppliedPatch {
         let before_auto_hide = self.auto_hide_tabs;
+        let before_tab_layout = self.tab_layout;
+        let before_zero_in_full_screen = self.page_frame_zero_in_full_screen;
         let mut keys = Vec::new();
         let mut rejected = Vec::new();
         for (key, value) in &patch.0 {
@@ -695,21 +699,22 @@ impl Settings {
                 Err(_) => rejected.push(key.clone()),
             }
         }
+        let accepted = |keys: &[String], key: &str| keys.iter().any(|k| k == key);
         if self.page_frame_zero_in_full_screen
+            && !before_zero_in_full_screen
             && !self.page_frame_zero_when_tabs_hidden
-            && !patch.contains("pageFrameZeroWhenTabsHidden")
-            && patch.contains("pageFrameZeroInFullScreen")
+            && !accepted(&keys, "pageFrameZeroWhenTabsHidden")
         {
             self.page_frame_zero_when_tabs_hidden = true;
             keys.push("pageFrameZeroWhenTabsHidden".to_owned());
         }
         if !from_sync {
-            let changed = if patch.contains("splitLinkModifier") && !patch.contains("peekModifier")
-            {
-                Some("splitLinkModifier")
-            } else {
-                None
-            };
+            let changed =
+                if accepted(&keys, "splitLinkModifier") && !accepted(&keys, "peekModifier") {
+                    Some("splitLinkModifier")
+                } else {
+                    None
+                };
             let peek_before = self.peek_modifier;
             let split_before = self.split_link_modifier;
             self.keep_link_keys_apart(changed);
@@ -736,6 +741,7 @@ impl Settings {
         }
         AppliedPatch {
             auto_hide_changed: self.auto_hide_tabs != before_auto_hide,
+            tab_layout_changed: self.tab_layout != before_tab_layout,
             keys,
             rejected,
         }
@@ -809,7 +815,7 @@ mod tests {
         keys.dedup();
         assert_eq!(keys.len(), SETTINGS.len());
         assert_eq!(Settings::from_value(Some(&Value::Object(fields))), defaults);
-        assert_eq!(SETTINGS.len(), 140);
+        assert_eq!(SETTINGS.len(), 141);
         assert_eq!(SETTINGS.iter().filter(|s| !s.config_file).count(), 17);
     }
 
@@ -881,6 +887,49 @@ mod tests {
         );
         assert!(synced.auto_hide_changed);
         assert!(!meta.chosen.contains(&"autoHideTabs".to_owned()));
+    }
+
+    #[test]
+    fn a_rejected_or_resent_full_screen_frame_write_keeps_the_hidden_tabs_frame() {
+        let mut settings = Settings {
+            page_frame_zero_in_full_screen: true,
+            page_frame_zero_when_tabs_hidden: false,
+            ..Settings::default()
+        };
+        let mut meta = SettingsMeta::default();
+        for value in [json!("nope"), json!(true)] {
+            settings.apply(
+                &mut meta,
+                &SettingsPatch::new().set("pageFrameZeroInFullScreen", value.clone()),
+                false,
+                false,
+            );
+            assert!(
+                !settings.page_frame_zero_when_tabs_hidden,
+                "writing {value} turned the hidden-tabs frame back on"
+            );
+        }
+    }
+
+    #[test]
+    fn a_rejected_split_link_write_moves_the_split_modifier_not_peek() {
+        let mut settings = Settings {
+            peek_modifier: PeekModifier::Alt,
+            split_link_modifier: SplitLinkModifier::Alt,
+            ..Settings::default()
+        };
+        let mut meta = SettingsMeta::default();
+        let applied = settings.apply(
+            &mut meta,
+            &SettingsPatch::new().set("splitLinkModifier", "nope"),
+            false,
+            false,
+        );
+        assert_eq!(applied.rejected, vec!["splitLinkModifier"]);
+        assert_eq!(
+            (settings.peek_modifier, settings.split_link_modifier),
+            (PeekModifier::Alt, SplitLinkModifier::AltShift)
+        );
     }
 
     #[test]

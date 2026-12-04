@@ -3,7 +3,6 @@ mod adversarial_tests;
 pub mod arc_extras;
 pub mod arc_sidebar;
 pub mod chromium_autofill;
-#[cfg(target_os = "macos")]
 pub mod chromium_history;
 pub mod chromium_search_engine;
 pub mod chromium_secrets;
@@ -13,9 +12,7 @@ pub mod csv;
 pub mod dia_sidebar;
 pub mod dia_tabs;
 pub mod extensions;
-#[cfg(target_os = "macos")]
 pub mod favicons;
-#[cfg(target_os = "macos")]
 pub mod firefox;
 #[cfg(target_os = "macos")]
 pub mod firefox_logins;
@@ -25,7 +22,6 @@ pub mod safari;
 #[cfg(target_os = "macos")]
 pub mod safari_cookies;
 pub mod sqlite;
-#[cfg(target_os = "macos")]
 pub mod zen;
 pub mod zip;
 

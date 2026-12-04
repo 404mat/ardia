@@ -85,6 +85,10 @@ impl BrowserDefinition {
                 home.join("Library/Application Support")
                     .join(self.data_path?),
             )
+        } else if cfg!(windows) && self.family == Family::Firefox {
+            let roaming =
+                configured_data_home("APPDATA").unwrap_or_else(|| home.join("AppData/Roaming"));
+            Some(windows_firefox_root(&roaming, self.id)?)
         } else if cfg!(windows) {
             Some(
                 local
@@ -92,9 +96,50 @@ impl BrowserDefinition {
                     .unwrap_or_else(|| home.join("AppData/Local"))
                     .join(windows_data_path(self.id)?),
             )
+        } else if self.family == Family::Firefox {
+            Some(linux_firefox_root(
+                home,
+                configured_data_home("XDG_CONFIG_HOME").as_deref(),
+                self.id,
+                self.linux_path?,
+            ))
         } else {
             Some(home.join(self.linux_path?))
         }
+    }
+}
+
+fn configured_data_home(variable: &str) -> Option<PathBuf> {
+    std::env::var_os(variable)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+}
+
+fn windows_firefox_root(roaming: &Path, id: &str) -> Option<PathBuf> {
+    Some(roaming.join(match id {
+        "firefox" => "Mozilla/Firefox",
+        "zen" => "zen",
+        _ => return None,
+    }))
+}
+
+fn linux_firefox_root(home: &Path, config: Option<&Path>, id: &str, legacy: &str) -> PathBuf {
+    let legacy = home.join(legacy);
+    if legacy.join("profiles.ini").is_file() {
+        return legacy;
+    }
+    let config = config
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| home.join(".config"));
+    let current = config.join(match id {
+        "firefox" => "mozilla/firefox",
+        "zen" => "zen",
+        _ => return legacy,
+    });
+    if current.join("profiles.ini").is_file() {
+        current
+    } else {
+        legacy
     }
 }
 
@@ -884,7 +929,6 @@ fn space_summary(
     }
 }
 
-#[cfg(target_os = "macos")]
 pub fn firefox_profiles(definition: &BrowserDefinition, root: &Path) -> Vec<ImportBrowserProfile> {
     use crate::import_readers::{firefox, zen};
     let Ok(ini) = crate::import_readers::read_regular(
@@ -908,7 +952,7 @@ pub fn firefox_profiles(definition: &BrowserDefinition, root: &Path) -> Vec<Impo
             if firefox::session_file(&dir).is_some() {
                 kinds.push("tabs".into());
             }
-            if has("logins.json") || has("logins.db") {
+            if cfg!(target_os = "macos") && (has("logins.json") || has("logins.db")) {
                 kinds.push("passwords".into());
             }
             if has("cookies.sqlite") {
@@ -945,14 +989,6 @@ pub fn firefox_profiles(definition: &BrowserDefinition, root: &Path) -> Vec<Impo
             })
         })
         .collect()
-}
-
-#[cfg(not(target_os = "macos"))]
-pub fn firefox_profiles(
-    _definition: &BrowserDefinition,
-    _root: &Path,
-) -> Vec<ImportBrowserProfile> {
-    Vec::new()
 }
 
 pub fn detect_browsers(home: &Path, local: Option<&Path>) -> Vec<ImportBrowser> {
@@ -1292,6 +1328,41 @@ pub fn imported_folders_value(folders: &ImportedFolders) -> Value {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn desktop_firefox_discovery_reads_synthetic_profiles_in_each_platform_root() {
+        let scratch = tempfile::tempdir().unwrap();
+        let home = scratch.path().join("home");
+        let config = scratch.path().join("config");
+        let roaming = scratch.path().join("roaming");
+        for (id, legacy, current) in [
+            ("firefox", ".mozilla/firefox", "mozilla/firefox"),
+            ("zen", ".zen", "zen"),
+        ] {
+            let root = config.join(current);
+            std::fs::create_dir_all(root.join("Profiles/synthetic")).unwrap();
+            std::fs::write(
+                root.join("profiles.ini"),
+                "[Profile0]\nName=Synthetic\nIsRelative=1\nPath=Profiles/synthetic\nDefault=1\n",
+            )
+            .unwrap();
+            std::fs::write(root.join("Profiles/synthetic/places.sqlite"), []).unwrap();
+            assert_eq!(linux_firefox_root(&home, Some(&config), id, legacy), root);
+            let profiles = firefox_profiles(definition(id).unwrap(), &root);
+            assert_eq!(profiles.len(), 1);
+            assert_eq!(profiles[0].name, "Synthetic");
+            assert!(profiles[0].kinds.contains(&"history".into()));
+            let windows = windows_firefox_root(&roaming, id).unwrap();
+            std::fs::create_dir_all(windows.join("Profiles/synthetic")).unwrap();
+            std::fs::copy(root.join("profiles.ini"), windows.join("profiles.ini")).unwrap();
+            std::fs::write(windows.join("Profiles/synthetic/places.sqlite"), []).unwrap();
+            assert_eq!(firefox_profiles(definition(id).unwrap(), &windows).len(), 1);
+            let older = home.join(legacy);
+            std::fs::create_dir_all(&older).unwrap();
+            std::fs::write(older.join("profiles.ini"), "[General]\n").unwrap();
+            assert_eq!(linux_firefox_root(&home, Some(&config), id, legacy), older);
+        }
+    }
 
     #[test]
     fn saving_imported_folders_never_waits_for_a_write_in_progress() {

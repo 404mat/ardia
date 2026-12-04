@@ -207,6 +207,7 @@ using linux_app::IsRunningOnX11;
 using linux_app::LinuxDisplayInfo;
 using linux_app::LinuxFdWatchRegistry;
 using linux_app::ParkX11PageWindow;
+using linux_app::PrepareX11PageWindow;
 using linux_app::ParseDecimalUint64;
 using linux_app::QuestionExchange;
 using linux_app::ReparentX11WindowToRoot;
@@ -1174,6 +1175,7 @@ class AppTabObserver
   friend class content::WebContentsUserData<AppTabObserver>;
 
   void ObserveHelpers();
+  blocked_content::PopupBlockerTabHelper* LivePopups();
   void SendNavigation();
   void CheckSecurity();
   void OnRecentlyAudibleChanged(bool was_recently_audible);
@@ -1225,7 +1227,8 @@ class AppTabObserver
   std::string last_security_json_;
   raw_ptr<find_in_page::FindTabHelper> find_helper_ = nullptr;
   raw_ptr<zoom::ZoomController> zoom_ = nullptr;
-  bool observing_popups_ = false;
+  raw_ptr<blocked_content::PopupBlockerTabHelper, DisableDanglingPtrDetection> popups_ =
+      nullptr;
   base::CallbackListSubscription audible_subscription_;
   base::ScopedObservation<favicon::FaviconDriver, favicon::FaviconDriverObserver>
       favicon_observation_{this};
@@ -1367,6 +1370,9 @@ class LinuxAppHost : public BrowserCollectionObserver,
   void StopLibrary() {
     const AppPhase phase = TheLifecycle().phase();
     if (phase != AppPhase::kRunning && phase != AppPhase::kStarting) return;
+    if (std::exchange(library_stopped_, true)) {
+      return;
+    }
     const bool call_stop = TheLifecycle().BeginStop();
     SetScrollObserver(false);
     g_ardia_devtools_dock_changed = nullptr;
@@ -1399,16 +1405,22 @@ class LinuxAppHost : public BrowserCollectionObserver,
     display_dispatch_ = nullptr;
     display_dispatch_context_ = nullptr;
     DetachAllWindows();
-    browser_observation_.Reset();
-    hosted_.clear();
-    foreign_.clear();
-    popup_browsers_.clear();
+    StopWatchingBrowsers();
+    weak_factory_.InvalidateWeakPtrs();
     tabs_.clear();
     offers_.clear();
     keyboard_wanted_.clear();
     keep_alive_.reset();
     g_ardia_linux_defer_quit = nullptr;
     g_ardia_linux_before_shutdown = nullptr;
+  }
+
+  void StopWatchingBrowsers() {
+    TabStripModelObserver::StopObservingAll(this);
+    hosted_.clear();
+    foreign_.clear();
+    popup_browsers_.clear();
+    browser_observation_.Reset();
   }
 
   void SetEventSink(ArdiaEngineEventSink sink, void* context) {
@@ -2259,7 +2271,9 @@ class LinuxAppHost : public BrowserCollectionObserver,
     pending_terminate_attempt_.reset();
     quit_committed_ = true;
     TheLifecycle().FinishStop();
-    browser_observation_.Reset();
+    DetachAllWindows();
+    StopWatchingBrowsers();
+    weak_factory_.InvalidateWeakPtrs();
     keep_alive_.reset();
     g_ardia_linux_defer_quit = nullptr;
     g_ardia_linux_before_shutdown = nullptr;
@@ -2474,7 +2488,15 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return nullptr;
     }
     browser->GetTabStripModel()->AddObserver(this);
-    ParkBrowser(browser);
+    if (IsRunningOnX11() && !PrepareX11PageWindow(browser)) {
+      browser->GetTabStripModel()->RemoveObserver(this);
+      hosted_.erase(browser);
+      browser->GetWindow()->Close();
+      return nullptr;
+    }
+    if (!IsRunningOnX11()) {
+      ParkBrowser(browser);
+    }
     return browser;
   }
 
@@ -2657,8 +2679,16 @@ class LinuxAppHost : public BrowserCollectionObserver,
                        uint64_t parent,
                        AppReply reply,
                        Profile* profile) {
-    if (!profile || DesktopProfileDeleting(profile)) {
-      reply.SendError("profile not loaded or being deleted");
+    if (library_stopped_ || quit_committed_) {
+      reply.SendError("Ardia is quitting");
+      return;
+    }
+    if (!profile) {
+      reply.SendError("profile not loaded");
+      return;
+    }
+    if (DesktopProfileDeleting(profile)) {
+      reply.SendError("profile is being deleted");
       return;
     }
     if (parent != 0 && !attached_windows_.Contains(parent)) {
@@ -4544,6 +4574,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
   bool scroll_observer_ = false;
   bool ask_before_terminating_ = false;
   bool quit_committed_ = false;
+  bool library_stopped_ = false;
   bool creating_browser_ = false;
   bool creating_tab_ = false;
   bool moving_tab_ = false;
@@ -4766,10 +4797,11 @@ void AppTabObserver::ObserveHelpers() {
       zoom_->AddObserver(this);
     }
   }
-  if (!observing_popups_) {
-    if (auto* popups = blocked_content::PopupBlockerTabHelper::FromWebContents(contents)) {
+  if (!LivePopups()) {
+    if (auto* popups =
+            blocked_content::PopupBlockerTabHelper::FromWebContents(contents)) {
       popups->manager()->AddObserver(this);
-      observing_popups_ = true;
+      popups_ = popups;
     }
   }
   if (!audible_subscription_) {
@@ -4779,6 +4811,15 @@ void AppTabObserver::ObserveHelpers() {
                               base::Unretained(this)));
     }
   }
+}
+
+blocked_content::PopupBlockerTabHelper* AppTabObserver::LivePopups() {
+  if (popups_ && (!web_contents() ||
+                  popups_ != blocked_content::PopupBlockerTabHelper::FromWebContents(
+                                 web_contents()))) {
+    popups_ = nullptr;
+  }
+  return popups_;
 }
 
 void AppTabObserver::CheckSecurity() {
@@ -4799,9 +4840,8 @@ void AppTabObserver::OnRecentlyAudibleChanged(bool) {
 }
 
 void AppTabObserver::SendBlockedPopup(int32_t popup_id, base::DictValue popup) {
-  auto* contents = web_contents();
-  auto* helper = contents ? blocked_content::PopupBlockerTabHelper::FromWebContents(contents) : nullptr;
-  if (!helper || !helper->GetBlockedPopupRequests().contains(popup_id)) {
+  auto* popups = LivePopups();
+  if (!popups || !popups->GetBlockedPopupRequests().contains(popup_id)) {
     return;
   }
   Send("popupBlocked", std::move(popup));
@@ -4943,11 +4983,10 @@ void AppTabObserver::WebContentsDestroyed() {
   if (media_) media_->CancelPendingPictureInPicture();
   audible_subscription_ = {};
   favicon_observation_.Reset();
-  if (std::exchange(observing_popups_, false)) {
-    if (auto* popups = blocked_content::PopupBlockerTabHelper::FromWebContents(web_contents())) {
-      popups->manager()->RemoveObserver(this);
-    }
+  if (auto* popups = LivePopups()) {
+    popups->manager()->RemoveObserver(this);
   }
+  popups_ = nullptr;
   if (zoom_) {
     zoom_->RemoveObserver(this);
     zoom_ = nullptr;

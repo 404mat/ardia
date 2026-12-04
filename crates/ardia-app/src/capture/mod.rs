@@ -33,7 +33,7 @@ pub const FAILED_SYMBOL: &str = "exclamationmark.triangle";
 const SETTLED_SCROLL: Duration = Duration::from_millis(150);
 
 pub fn captures_page(url: &str) -> bool {
-    cfg!(target_os = "macos") && !url.is_empty() && !ardia_ui::pages::is_internal(url)
+    !url.is_empty() && !ardia_ui::pages::is_internal(url)
 }
 
 fn picture_of(frame: CaptureFrame) -> Option<sessions::Taken> {
@@ -45,19 +45,33 @@ fn picture_of(frame: CaptureFrame) -> Option<sessions::Taken> {
 }
 
 impl AppCoordinator {
+    pub(crate) fn can_capture_page(&self, tab: &TabId) -> bool {
+        self.store.snapshot().tab(tab.as_str()).is_some_and(|tab| {
+            captures_page(&tab.url)
+                && self.engine_tab(&tab.id).is_some()
+                && self
+                    .engine()
+                    .is_some_and(|engine| engine.capture_capabilities().overlay)
+        })
+    }
+
+    pub(crate) fn can_capture_full_page(&self, tab: &TabId) -> bool {
+        self.store.snapshot().tab(tab.as_str()).is_some_and(|tab| {
+            !tab.url.is_empty()
+                && !ardia_ui::pages::is_internal(&tab.url)
+                && self.engine_tab(&tab.id).is_some()
+                && self
+                    .engine()
+                    .is_some_and(|engine| engine.capture_capabilities().full_page)
+        })
+    }
+
     pub(crate) fn capture_shown_in(&self, window: &WindowId) -> Option<CaptureShown> {
         self.bridge.lock().capture.shown(window)
     }
 
     pub(crate) fn start_capture_in(&self, window: &WindowId, tab: &TabId) -> bool {
-        let state = self.store.snapshot();
-        let Some(listed) = state.tab(tab.as_str()) else {
-            return false;
-        };
-        if !captures_page(&listed.url)
-            || self.engine_tab(tab).is_none()
-            || self.bridge.lock().capture.pages.is_running(tab)
-        {
+        if !self.can_capture_page(tab) || self.bridge.lock().capture.pages.is_running(tab) {
             return false;
         }
         let consent = crate::counted::token();
@@ -206,16 +220,26 @@ impl AppCoordinator {
         });
     }
 
-    pub(crate) fn capture_scrolled_in(&self, window: &WindowId) {
+    pub(crate) fn capture_scrolled_in(&self, window: &WindowId, wheel: ardia_engine::PageWheel) {
         let Some(tab) = self.bridge.lock().capture.tab_of(window) else {
             return;
         };
+        #[cfg(target_os = "macos")]
+        let _ = wheel;
         #[cfg(target_os = "macos")]
         if let Some(view) = self.tab_views(&tab).and_then(|views| views.page_view) {
             scroll::forward_current_scroll(view);
         }
         #[cfg(not(target_os = "macos"))]
-        let _ = tab;
+        {
+            let (Some(engine), Some(tab)) = (self.engine(), self.engine_tab(&tab)) else {
+                return;
+            };
+            if let Err(problem) = engine.forward_page_wheel(tab, wheel) {
+                log::debug!("the capture scroll was not forwarded: {problem}");
+                return;
+            }
+        }
         let settle = self.bridge.lock().capture.note_scroll(window);
         self.take_capture_frame(window);
         let window = window.clone();

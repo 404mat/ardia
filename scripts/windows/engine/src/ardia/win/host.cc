@@ -14,6 +14,8 @@
 #include "ardia/win/autoplay.h"
 #include "ardia/win/context_menu.h"
 #include "ardia/win/frame_view.h"
+#include "ardia/win/devtools.h"
+#include "ardia/win/extension_views.h"
 #include "ardia/win/hooks.h"
 #include "ardia/win/main.h"
 #include "ardia/win/page_links.h"
@@ -424,6 +426,7 @@ void Host::Call(const std::string& verb,
       result.Set("reports", links ? links->ReportsForTest() : base::ListValue());
     }
   } else if (verb == "profile.release") {
+    private_profiles_.erase(Text(args, "profile"));
     PrivateSessions::Get()->Release(Text(args, "profile"));
     result = Ok();
   } else if (verb == "app.quit") {
@@ -461,6 +464,7 @@ void Host::CloseBrowsersOf(Profile* profile) {
     Browser* browser = static_cast<Browser*>(weak.get());
     auto hosted = hosted_.find(browser);
     if (hosted != hosted_.end()) {
+      retiring_browsers_.insert(browser);
       Hide(browser, hosted->second);
       hosted_.erase(hosted);
     }
@@ -486,6 +490,13 @@ void Host::CloseBrowsersOf(Profile* profile) {
 
 void Host::ForgetProfile(Profile* profile) {
   profile_names_.erase(profile);
+  for (auto it = private_profiles_.begin(); it != private_profiles_.end();) {
+    if (!it->second || it->second.get() == profile) {
+      it = private_profiles_.erase(it);
+    } else {
+      ++it;
+    }
+  }
 }
 
 void Host::TabDestroyed(TabState* state) {
@@ -495,7 +506,34 @@ void Host::TabDestroyed(TabState* state) {
   }
 }
 
+void Host::CancelPendingLeaves() {
+  std::vector<base::WeakPtr<content::WebContents>> pending;
+  for (const auto& [key, contents] : tabs_) {
+    if (contents) pending.push_back(contents->GetWeakPtr());
+  }
+  for (const auto& contents : pending) {
+    if (contents) {
+      if (auto* state = TabState::FromWebContents(contents.get())) {
+        state->CancelPictureInPicture();
+        state->CancelLeave();
+      }
+    }
+  }
+}
+
+bool Host::AttachParent(HWND parent) {
+  return WatchParent(parent);
+}
+
+void Host::DetachParent(HWND parent) {
+  ::RemoveWindowSubclass(parent, &ParentProcedure, kParentSubclass);
+  ParentDestroying(parent);
+}
+
 void Host::ParentDestroying(HWND parent) {
+  ReleaseDevToolsForParent(parent);
+  CloseExtensionViewsForParent(parent);
+  ForgetEngineWindow(parent);
   parents_.erase(parent);
   for (auto& entry : hosted_) {
     Hosted& hosted = entry.second;
@@ -504,6 +542,11 @@ void Host::ParentDestroying(HWND parent) {
     }
     Hide(entry.first, hosted);
     if (HWND window = WindowOf(entry.first)) {
+      if (hosted.app_owned_placement) {
+        ::SetParent(window, nullptr);
+        MakeBare(window);
+        hosted.app_owned_placement = false;
+      }
       SetOwner(window, nullptr);
     }
     hosted.parent = nullptr;
@@ -564,6 +607,10 @@ void Host::CreateTab(base::DictValue args, HWND parent, Reply reply) {
     TabEvents::Attach(existing);
   }
   if (existing) {
+    if (ProfilePathUnavailable(Profile::FromBrowserContext(existing->GetBrowserContext())->GetOriginalProfile()->GetPath())) {
+      std::move(reply).Run(Error("the profile is being deleted"));
+      return;
+    }
     if (!PlaceTab(existing, parent)) {
       std::move(reply).Run(Error("the tab could not move to this window"));
       return;
@@ -578,20 +625,22 @@ void Host::CreateTab(base::DictValue args, HWND parent, Reply reply) {
               base::BindOnce(&Host::CreateTabInProfile,
                              weak_factory_.GetWeakPtr(), std::move(key),
                              Text(args, "url"), profile_name, parent,
-                             std::move(reply)));
+                             WindowAttachmentGeneration(parent), std::move(reply)));
 }
 
 void Host::CreateTabInProfile(std::string key,
                               std::string url,
                               std::string profile_name,
                               HWND parent,
+                              uint64_t attachment,
                               Reply reply,
                               Profile* profile) {
-  if (!profile) {
+  if (!profile || ProfilePathUnavailable(profile->GetOriginalProfile()->GetPath())) {
     std::move(reply).Run(Error("the profile did not load"));
     return;
   }
-  if (!::IsWindow(parent)) {
+  if (!::IsWindow(parent) || (EngineUsesV2() &&
+      (!attachment || WindowAttachmentGeneration(parent) != attachment))) {
     std::move(reply).Run(Error("the window closed"));
     return;
   }
@@ -608,6 +657,7 @@ void Host::CreateTabInProfile(std::string key,
     std::move(reply).Run(Error("no browser for this profile"));
     return;
   }
+  hosted_[browser].profile_name = profile_name;
   content::WebContents* contents = nullptr;
   int64_t opening_navigation_id = 0;
   {
@@ -643,6 +693,11 @@ base::DictValue Host::ShowTab(const base::DictValue& args, HWND parent) {
   content::WebContents* contents = Find(key);
   if (!contents) {
     return Error("no such tab");
+  }
+  if (IsExtensionView(contents)) {
+    if (ExtensionViewParent(contents) != parent) return Error("extension views cannot move between windows");
+    ardiacore::NoteTabShownByHost(contents, args.FindBool("visible").value_or(true));
+    return Ok();
   }
   Browser* browser = BrowserOf(contents);
   auto found = hosted_.find(browser);
@@ -683,7 +738,9 @@ base::DictValue Host::ShowTab(const base::DictValue& args, HWND parent) {
   }
   hosted.parent = parent;
   WatchParent(parent);
-  SetOwner(window, parent);
+  if (!hosted.app_owned_placement) {
+    SetOwner(window, parent);
+  }
   double scale = Text(args, "unit") == "px"
                      ? 1.0
                      : ::GetDpiForWindow(parent) / 96.0;
@@ -698,11 +755,13 @@ base::DictValue Host::ShowTab(const base::DictValue& args, HWND parent) {
                       scale) -
                y;
   hosted.place = gfx::Rect(x, y, width, height);
-  Place(window, hosted);
-  Shape(window, x, y, width, height,
+  if (!hosted.app_owned_placement) {
+    Place(window, hosted);
+    Shape(window, x, y, width, height,
         Scaled(args.FindDouble("radius").value_or(0), scale),
         args.FindList("holes"), scale);
-  if (!::IsWindowVisible(window)) {
+  }
+  if (!hosted.app_owned_placement && !::IsWindowVisible(window)) {
     browser->GetWindow()->ShowInactive();
     Place(window, hosted);
   }
@@ -719,9 +778,9 @@ base::DictValue Host::CloseTab(const base::DictValue& args) {
   if (!contents) {
     return Ok();
   }
-  if (TabState* state = TabState::FromWebContents(contents)) {
-    state->set_closed_by_host();
-  }
+  TabState* closing_state = TabState::FromWebContents(contents);
+  const bool leave_approved = closing_state && closing_state->TakeLeaveApproval();
+  if (closing_state) closing_state->set_closed_by_host();
   Browser* browser = BrowserOf(contents);
   auto found = browser ? hosted_.find(browser) : hosted_.end();
   if (found != hosted_.end() && found->second.shown == key) {
@@ -731,6 +790,14 @@ base::DictValue Host::CloseTab(const base::DictValue& args) {
   TabState* state = TabState::FromWebContents(contents);
   if (state) {
     state->ReleaseKey();
+  }
+  if (IsExtensionView(contents)) {
+    if (state && !state->closing_after_unload() && contents->NeedToFireBeforeUnloadOrUnloadEvents()) {
+      state->CloseAfterUnloadHandlers(leave_approved);
+    } else if (!state || !state->closing_after_unload()) {
+      CloseExtensionView(contents);
+    }
+    return Ok();
   }
   if (!browser) {
     return Ok();
@@ -746,7 +813,7 @@ base::DictValue Host::CloseTab(const base::DictValue& args) {
   if (state && !browser_shutdown::HasShutdownStarted() &&
       contents->NeedToFireBeforeUnloadOrUnloadEvents()) {
     state->CloseAfterUnloadHandlers(
-        browser_shutdown::IsTryingToQuit() ||
+        leave_approved || browser_shutdown::IsTryingToQuit() ||
         UnloadController::From(browser)->is_attempting_to_close_browser());
     return Ok();
   }
@@ -759,6 +826,7 @@ base::DictValue Host::CloseTab(const base::DictValue& args) {
 }
 
 void Host::DeleteClosedTab(content::WebContents* contents) {
+  if (CloseExtensionView(contents)) return;
   Browser* browser = contents ? BrowserOf(contents) : nullptr;
   if (!browser) {
     return;
@@ -857,6 +925,13 @@ std::optional<base::DictValue> Host::CallTab(content::WebContents* contents,
     return MoveWindowForTest(contents, args);
   }
   if (method == "loadUrl") {
+    if (IsExtensionView(contents)) {
+      const GURL target(Text(args, "url"));
+      const GURL current = contents->GetVisibleURL();
+      if (!target.SchemeIs("chrome-extension") || target.GetHost() != current.GetHost()) {
+        return Error("extension views can navigate only within their extension");
+      }
+    }
     bool user_initiated = args.FindBool("userInitiated").value_or(false);
     content::NavigationController::LoadURLParams params(
         GURL(Text(args, "url")));
@@ -893,6 +968,7 @@ std::optional<base::DictValue> Host::CallTab(content::WebContents* contents,
   } else if (method == "setMuted") {
     contents->SetAudioMuted(args.FindBool("muted").value_or(false));
   } else if (method == "focus") {
+    if (FocusExtensionView(contents)) return Ok();
     Browser* browser = BrowserOf(contents);
     HWND window = browser ? WindowOf(browser) : nullptr;
     if (browser && window && ::IsWindowVisible(window)) {
@@ -1001,7 +1077,8 @@ Browser* Host::BrowserFor(HWND parent, Profile* profile) {
     return free;
   }
   for (auto& entry : hosted_) {
-    if (entry.second.parent == parent && entry.second.profile == profile) {
+    if (entry.second.parent == parent && entry.second.profile == profile &&
+        !entry.second.app_owned_placement) {
       return entry.first;
     }
   }
@@ -1013,7 +1090,8 @@ Browser* Host::FreePageFor(HWND parent,
                            const Browser* except) {
   for (auto& entry : hosted_) {
     if (entry.first != except && entry.second.parent == parent &&
-        entry.second.profile == profile && entry.second.shown.empty()) {
+        entry.second.profile == profile && entry.second.shown.empty() &&
+        !entry.second.app_owned_placement) {
       return entry.first;
     }
   }
@@ -1022,7 +1100,8 @@ Browser* Host::FreePageFor(HWND parent,
 
 bool Host::Fits(const Hosted& hosted, HWND parent,
                 const std::string& key) const {
-  const bool free = hosted.shown.empty() || hosted.shown == key;
+  const bool free = (hosted.shown.empty() || hosted.shown == key) &&
+      (!hosted.app_owned_placement || hosted.native_key == key);
   const bool here = hosted.parent == parent || !hosted.parent ||
                     !::IsWindow(hosted.parent);
   return free && here;
@@ -1046,6 +1125,7 @@ Browser* Host::NewPage(HWND parent, Profile* profile) {
   Hosted hosted;
   hosted.parent = parent;
   hosted.profile = profile;
+  hosted.profile_name = NameOf(profile);
   hosted_[browser] = hosted;
   WatchParent(parent);
   Adopt(browser);
@@ -1079,6 +1159,24 @@ bool Host::PlaceTab(content::WebContents* contents, HWND parent) {
     return false;
   }
   auto current = hosted_.find(from);
+  if (current != hosted_.end() && current->second.app_owned_placement) {
+    if (!EngineWindowAttached(parent)) {
+      return false;
+    }
+    if (current->second.parent != parent) {
+      HWND window = WindowOf(from);
+      if (!window) {
+        return false;
+      }
+      ::SetLastError(ERROR_SUCCESS);
+      if (!::SetParent(window, parent) && ::GetLastError() != ERROR_SUCCESS) {
+        return false;
+      }
+      current->second.parent = parent;
+      WatchParent(parent);
+    }
+    return true;
+  }
   if (current != hosted_.end() && current->second.parent == parent &&
       current->second.profile == profile) {
     return true;
@@ -1105,6 +1203,11 @@ bool Host::MoveTab(content::WebContents* contents,
   TabState* state = TabState::FromWebContents(contents);
   if (found != hosted_.end() && state && found->second.shown == state->key()) {
     Hide(from, found->second);
+  }
+  if (auto original = hosted_.find(from); original != hosted_.end()) {
+    if (auto destination = hosted_.find(target); destination != hosted_.end()) {
+      destination->second.profile_name = original->second.profile_name;
+    }
   }
   base::AutoReset<bool> moving(&moving_tab_, true);
   std::unique_ptr<tabs::TabModel> moved =
@@ -1165,7 +1268,7 @@ void Host::Hide(Browser* browser, Hosted& hosted) {
   }
   hosted.shown.clear();
   HWND window = WindowOf(browser);
-  if (window && ::IsWindowVisible(window)) {
+  if (!hosted.app_owned_placement && window && ::IsWindowVisible(window)) {
     const bool active = ::GetActiveWindow() == window;
     browser->GetWindow()->Hide();
     if (active && hosted.parent && KeyboardMayMove()) {
@@ -1230,6 +1333,10 @@ void Host::ApplyWantedKeyboard(HWND parent) {
 
 std::string Host::KeyboardPage() const {
   HWND focus = ::GetFocus();
+  for (const auto& [key, contents] : tabs_) {
+    HWND window = ExtensionViewWindow(contents);
+    if (window && focus && (focus == window || ::IsChild(window, focus))) return key;
+  }
   for (const auto& entry : hosted_) {
     HWND window = WindowOf(entry.first);
     if (window && focus && (focus == window || ::IsChild(window, focus))) {
@@ -1240,6 +1347,9 @@ std::string Host::KeyboardPage() const {
 }
 
 void Host::Place(HWND window, const Hosted& hosted) {
+  if (hosted.app_owned_placement) {
+    return;
+  }
   if (!hosted.parent || !::IsWindow(hosted.parent)) {
     return;
   }
@@ -1267,6 +1377,9 @@ HWND Host::ShownParentOf(HWND window) {
   for (const auto& [browser, hosted] : hosted_) {
     if (WindowOf(browser) != window) {
       continue;
+    }
+    if (hosted.app_owned_placement) {
+      return nullptr;
     }
     ui::BaseWindow* base_window = browser->GetWindow();
     if (base_window && base_window->IsFullscreen()) {
@@ -1357,7 +1470,7 @@ void Host::PutBack(HWND window) {
     return;
   }
   for (const auto& [browser, hosted] : hosted_) {
-    if (hosted.shown.empty() || WindowOf(browser) != window) {
+    if (hosted.app_owned_placement || hosted.shown.empty() || WindowOf(browser) != window) {
       continue;
     }
     POINT origin = {hosted.place.x(), hosted.place.y()};
@@ -1375,12 +1488,18 @@ void Host::PutBack(HWND window) {
   }
 }
 
-void Host::WatchParent(HWND parent) {
-  if (!parent || parents_.contains(parent)) {
-    return;
+bool Host::WatchParent(HWND parent) {
+  if (!parent || !::IsWindow(parent)) {
+    return false;
+  }
+  if (parents_.contains(parent)) {
+    return true;
+  }
+  if (!::SetWindowSubclass(parent, &ParentProcedure, kParentSubclass, 0)) {
+    return false;
   }
   parents_.insert(parent);
-  ::SetWindowSubclass(parent, &ParentProcedure, kParentSubclass, 0);
+  return true;
 }
 
 std::string Host::PageKeyFor(ui::Event* event) const {
@@ -1431,6 +1550,7 @@ bool Host::OpensLivePage(const content::WebContents* contents) const {
 }
 
 bool Host::Shows(const std::string& key) const {
+  if (HWND view = ExtensionViewWindow(Find(key))) return ::IsWindowVisible(view) != FALSE;
   for (const auto& entry : hosted_) {
     if (entry.second.shown == key) {
       return true;
@@ -1546,7 +1666,7 @@ void Host::NoteOpened(Browser* browser,
     opening_ = Opening();
   }
   payload.Set("window", foreign || popup);
-  payload.Set("profile", NameOf(browser->GetProfile()));
+
   std::string opener_key;
   content::WebContents* opener = nullptr;
   if (tabs::TabInterface* opener_tab = model->GetOpenerOfTabAt(index)) {
@@ -1560,6 +1680,10 @@ void Host::NoteOpened(Browser* browser,
       opener_key = state->key();
     }
   }
+  std::string profile_name = NameOf(browser->GetProfile());
+  auto profile_host = hosted_.find(opener ? BrowserOf(opener) : browser);
+  if (profile_host != hosted_.end()) profile_name = profile_host->second.profile_name;
+  payload.Set("profile", profile_name);
   payload.Set("opener", opener_key);
   HWND parent = nullptr;
   auto found = hosted_.find(browser);
@@ -1697,9 +1821,11 @@ void Host::OnBrowserCreated(BrowserWindowInterface* browser) {
 
 void Host::OnBrowserClosed(BrowserWindowInterface* browser) {
   Browser* closed = static_cast<Browser*>(browser);
+  CloseExtensionViewsForBrowser(closed);
   hosted_.erase(closed);
   foreign_.erase(closed);
   popup_browsers_.erase(closed);
+  retiring_browsers_.erase(closed);
 }
 
 void Host::OnMouseEvent(ui::MouseEvent* event) {

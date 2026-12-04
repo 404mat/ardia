@@ -1,3 +1,4 @@
+use crate::BrowserEngine;
 use crate::desktop::{ApiTransport, ArdiaEngineApi, DesktopEngine};
 use crate::error::{EngineError, EngineResult};
 use crate::types::EngineBackend;
@@ -13,5 +14,9 @@ pub unsafe fn from_api(api: *const ArdiaEngineApi) -> EngineResult<LinuxEngine> 
     if !on_main_thread() {
         return Err(EngineError::WrongThread);
     }
-    DesktopEngine::new(unsafe { ApiTransport::new(api, EngineBackend::Linux) }?)
+    let engine = DesktopEngine::new(unsafe { ApiTransport::new(api, EngineBackend::Linux) }?)?;
+    match engine.set_page_script(Some(crate::PAGE_SCRIPT)) {
+        Ok(()) | Err(EngineError::Unsupported(_)) => Ok(engine),
+        Err(error) => Err(error),
+    }
 }

@@ -2,14 +2,18 @@
 #define ARDIA_WIN_TAB_STATE_H_
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "ardia/win/api.h"
+#include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
 #include "base/values.h"
+#include "base/time/time.h"
 #include "components/favicon/core/favicon_driver.h"
 #include "components/favicon/core/favicon_driver_observer.h"
 #include "content/public/browser/render_widget_host.h"
@@ -19,6 +23,10 @@
 #include "ui/base/page_transition_types.h"
 #include "ui/base/window_open_disposition.h"
 #include "url/gurl.h"
+
+namespace ardiacore {
+class LinuxPageMedia;
+}
 
 namespace ardia_win {
 
@@ -37,8 +45,11 @@ class TabState : public content::WebContentsObserver,
 
   const std::string& key() const { return key_; }
   bool closed_by_host() const { return closed_by_host_; }
-  void set_closed_by_host() { closed_by_host_ = true; }
-  void ReleaseKey() { key_.clear(); }
+  void set_closed_by_host();
+  void ReleaseKey();
+  void CancelLeave();
+  bool HasLeaveApproval() const;
+  bool TakeLeaveApproval();
   void CloseAfterUnloadHandlers(bool window_closing);
   bool closing_after_unload() const { return close_step_ != CloseStep::kOpen; }
   void WatchOpeningBlank(int64_t navigation_id);
@@ -47,6 +58,12 @@ class TabState : public content::WebContentsObserver,
 
   void Send(std::string_view name, base::DictValue data);
   void NoteNavigation();
+  void AskBeforeLeaving(base::OnceCallback<void(bool)> reply);
+  void EnterPictureInPicture(ValueReply reply);
+  void ExitPictureInPicture(ValueReply reply);
+  void CancelPictureInPicture();
+  void NotePictureInPicture(bool active, const std::string& kind, bool left_tab);
+  uint64_t document_generation() const { return document_generation_; }
 
   void DidStartNavigation(content::NavigationHandle* handle) override;
   void DidFinishNavigation(content::NavigationHandle* handle) override;
@@ -106,6 +123,12 @@ class TabState : public content::WebContentsObserver,
   void StopWatchingKeys();
   void SendMedia();
 
+  std::unique_ptr<ardiacore::LinuxPageMedia> media_;
+  base::OnceCallback<void(bool)> leave_reply_;
+  uint64_t document_generation_ = 0;
+  uint64_t leave_generation_ = 0;
+  uint64_t approved_document_ = 0;
+  base::TimeTicks leave_approved_until_;
   std::string key_;
   bool closed_by_host_ = false;
   CloseStep close_step_ = CloseStep::kOpen;

@@ -7,6 +7,7 @@ use crate::error::{EngineError, EngineResult};
 pub const ARDIA_ENGINE_API_VERSION: u32 = 2;
 pub const ARDIA_ENGINE_API_MIN_VERSION: u32 = 1;
 pub const ARDIA_ENGINE_API_V1_SIZE: usize = offset_of!(ArdiaEngineApi, post_task);
+pub const ARDIA_ENGINE_API_V2_SIZE: usize = offset_of!(ArdiaEngineApi, capture);
 pub const ARDIA_APP_ABI_VERSION: u32 = 2;
 
 pub const ARDIA_ENGINE_OK: i32 = 0;
@@ -38,7 +39,15 @@ pub const ARDIA_APP_LIBRARY_NAME: &str = "ArdiaApp.dll";
 pub const ARDIA_APP_LIBRARY_NAME: &str = "libardia_app.so";
 
 pub const UNSUPPORTED_REPLY: &str = "unsupported";
-pub const LEGACY_UNSUPPORTED_REPLIES: [&str; 2] = ["unknown verb", "unknown method"];
+pub const LEGACY_UNSUPPORTED_REPLIES: [&str; 3] = [
+    "unknown verb",
+    "unknown method",
+    "the ardia command is not on Windows yet",
+];
+
+pub fn is_unsupported_reply(message: &str) -> bool {
+    message == UNSUPPORTED_REPLY || LEGACY_UNSUPPORTED_REPLIES.contains(&message)
+}
 
 pub type HostCallFn = unsafe extern "C" fn(
     verb: *const c_char,
@@ -123,7 +132,11 @@ pub struct ArdiaEngineApi {
     pub detach_window: Option<DetachWindowFn>,
     pub set_question_handler: Option<SetQuestionHandlerFn>,
     pub set_display_dispatch: Option<SetDisplayDispatchFn>,
+    pub capture: *const crate::capture_api::ArdiaCaptureApi,
 }
+
+unsafe impl Send for ArdiaEngineApi {}
+unsafe impl Sync for ArdiaEngineApi {}
 
 pub struct CField {
     pub c_name: &'static str,
@@ -162,6 +175,7 @@ pub const ENGINE_API_FIELDS: &[CField] = c_fields!(ArdiaEngineApi {
     detach_window => "detachWindow",
     set_question_handler => "setQuestionHandler",
     set_display_dispatch => "setDisplayDispatch",
+    capture => "capture",
 });
 
 pub const DISPLAY_FIELDS: &[CField] = c_fields!(ArdiaEngineDisplay {
@@ -202,6 +216,7 @@ impl ArdiaEngineApi {
         detach_window: None,
         set_question_handler: None,
         set_display_dispatch: None,
+        capture: std::ptr::null(),
     };
 
     #[allow(clippy::missing_safety_doc)]
@@ -249,10 +264,7 @@ impl ArdiaEngineApi {
 
 pub fn host_reply_error(error: EngineError) -> EngineError {
     match &error {
-        EngineError::Service { message, .. }
-            if message == UNSUPPORTED_REPLY
-                || LEGACY_UNSUPPORTED_REPLIES.contains(&message.as_str()) =>
-        {
+        EngineError::Service { message, .. } if is_unsupported_reply(message) => {
             EngineError::Unsupported("answer that host call on this engine")
         }
         _ => error,
@@ -692,9 +704,10 @@ mod tests {
             HEADER.matches(CALL).count(),
             ENGINE_API_FIELDS
                 .iter()
-                .filter(|field| field.c_name != "version" && field.c_name != "size")
+                .filter(|field| !matches!(field.c_name, "version" | "size" | "capture"))
                 .count()
-                + 12,
+                + 5
+                + 13,
             "every table field and every typedef pins ARDIA_CALL"
         );
     }
@@ -799,7 +812,8 @@ mod tests {
     #[test]
     fn sixty_four_bit_layout_is_pinned() {
         assert_eq!(ARDIA_ENGINE_API_V1_SIZE, 40);
-        assert_eq!(size_of::<ArdiaEngineApi>(), 104);
+        assert_eq!(ARDIA_ENGINE_API_V2_SIZE, 104);
+        assert_eq!(size_of::<ArdiaEngineApi>(), 112);
         assert_eq!(offset_of!(ArdiaEngineApi, set_event_sink), 8);
         assert_eq!(offset_of!(ArdiaEngineApi, host_call), 16);
         assert_eq!(offset_of!(ArdiaEngineApi, engine_call), 24);
@@ -854,6 +868,26 @@ mod tests {
         assert!(!read.speaks_v2());
     }
 
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn a_physically_short_v2_table_has_no_capture_extension() {
+        #[repr(C)]
+        struct V2Prefix {
+            version: u32,
+            size: u32,
+            slots: [usize; 12],
+        }
+        let prefix = V2Prefix {
+            version: 2,
+            size: size_of::<V2Prefix>() as u32,
+            slots: [0; 12],
+        };
+        assert_eq!(size_of::<V2Prefix>(), ARDIA_ENGINE_API_V2_SIZE);
+        let read = unsafe { ArdiaEngineApi::read((&prefix as *const V2Prefix).cast()) }.unwrap();
+        assert!(read.speaks_v2());
+        assert!(read.capture.is_null());
+    }
+
     #[test]
     fn fields_past_the_stated_size_stay_empty() {
         let mut full = ArdiaEngineApi::EMPTY;
@@ -887,7 +921,12 @@ mod tests {
 
     #[test]
     fn unsupported_replies_become_unsupported_errors() {
-        for message in ["unsupported", "unknown verb", "unknown method"] {
+        for message in [
+            "unsupported",
+            "unknown verb",
+            "unknown method",
+            "the ardia command is not on Windows yet",
+        ] {
             assert!(matches!(
                 host_reply_error(EngineError::Service {
                     service: "tab.op".into(),

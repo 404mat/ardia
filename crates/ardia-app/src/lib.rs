@@ -102,6 +102,7 @@ pub mod menu_marks;
 pub mod menu_swatch;
 pub mod menu_test;
 pub mod menu_tracking;
+pub mod mouse_gestures;
 pub mod mouse_shortcuts;
 #[cfg(unix)]
 pub mod native_messaging;
@@ -133,6 +134,7 @@ pub mod policy;
 pub(crate) mod posix;
 pub mod power_up;
 pub mod private_pasteboard;
+mod profile_deletion;
 pub mod profile_sync;
 pub mod profiling;
 pub mod program_control;
@@ -198,7 +200,9 @@ pub use coordinator::{
 };
 pub mod synthetic_input;
 pub mod update_cadence;
+pub mod update_prewarm;
 pub mod updater;
+pub mod user_scripts;
 pub mod window_frames;
 pub mod window_occlusion;
 pub mod window_roles;

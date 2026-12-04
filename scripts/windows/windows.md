@@ -615,3 +615,16 @@ links) and the `ac_linux_content_hooks.h` header
 6. An installer exists (`scripts/windows/make-installer.ps1`, Inno Setup, per user, no admin prompt; CI builds
    `Ardia-Setup-<cpu>.exe` and installs and uninstalls it), every release ships them and refreshes the feed, and the
    app updates itself from it (Updates, below). Left: signing both.
+
+
+## GPUI engine bridge
+
+The Windows input `EngineApi.h` forwards to the canonical desktop ABI copied into `ardia/linux/public/ardia_engine_api.h`. Keep the forwarded header and every reused Linux source in both `key-inputs.json` and `ardia/win/BUILD.gn`; `series_win.py` uses that source list to produce the Windows Chromium tree. Run `scripts/windows/engine/check_inputs.py --accept` after changing that list.
+
+The loader uses `ArdiaAppAbiVersion` when present and supplies the original 40-byte table to a DLL without it. A v2 DLL receives the extended table, and attaches its own UI-thread HWNDs before creating pages. The engine detaches owned pages before their parent is destroyed and stops callbacks when the app stops. Unsupported operations return `unsupported`; operational failures use a distinct error so the Rust transport cannot silently treat a failed request as an older engine.
+
+GPUI owns placement after `tab.op/nativeView`. A native window belongs to one exposed tab, including while hidden. The engine must not reuse it for another tab or apply the old top-level screen placement while GPUI hosts it as a child. Chromium messages go through GPUI's native-view pretranslation path for v2 apps; the legacy DLL keeps its existing shortcut routing.
+
+`profile.op/load` completes only after the profile is usable. Restoring uses the shared Chromium navigation decoder; duplication stays inside the source profile. Deletion refuses the default profile and foreign owners, fences new Ardia loads, retires its own pages and private sessions, and answers only after Chromium confirms its durable deletion mark. A hidden page that needs a before-unload confirmation returns a busy error. Physical directory cleanup can finish later. Icon downloads omit credentials and cap responses at 4 MiB. GPUI autofill prompts reuse the Chromium address/card controllers and report their answers through the existing desktop prompt contract.
+
+Changes need a cached Windows Engine CI build and a Windows app pass with synthetic profiles. The portable Windows input checks and Linux app-host core tests cover copy/hash routing and the shared ABI/lifecycle logic; they do not establish Windows UI behavior.

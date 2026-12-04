@@ -16,6 +16,7 @@ class GpuiObserverTeardownTests(unittest.TestCase):
         source = HOST.read_text()
         teardown = method(source, 'void AppTabObserver::WebContentsDestroyed()').replace('AppTabObserver::', '')
         teardown += '\n' + method(source, 'void AppTabObserver::SendBlockedPopup(').replace('AppTabObserver::', '')
+        teardown += '\n' + method(source, 'blocked_content::PopupBlockerTabHelper* AppTabObserver::LivePopups()').replace('AppTabObserver::', '')
         fixture = r'''
 #include <cassert>
 #include <cstdint>
@@ -51,7 +52,6 @@ struct AppTabObserver {
   Source* media_ = nullptr;
   Subscription audible_subscription_;
   Subscription favicon_observation_;
-  bool observing_popups_ = true;
   blocked_content::PopupBlockerTabHelper* popups_ = nullptr;
   Source* zoom_ = nullptr;
   Source* find_helper_ = nullptr;
@@ -80,7 +80,7 @@ int main() {
   tab_ended_first.SendBlockedPopup(1, {});
   assert(tab_ended_first.sent == 0);
   tab_ended_first.WebContentsDestroyed();
-  assert(helper.removals == 1 && !tab_ended_first.observing_popups_);
+  assert(helper.removals == 1 && !tab_ended_first.popups_);
   assert(TheHost().destroyed == 2);
 }
 '''.replace('ARDIA_TEARDOWN', teardown)

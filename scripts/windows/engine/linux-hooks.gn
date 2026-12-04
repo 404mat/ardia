@@ -1,5 +1,7 @@
 assert(is_win)
 
+import("//mojo/public/tools/bindings/mojom.gni")
+
 source_set("close_hooks") {
   sources = [
     "ac_linux_close_hooks.cc",
@@ -11,4 +13,40 @@ source_set("close_hooks") {
 source_set("content_hooks") {
   sources = [ "ac_linux_content_hooks.h" ]
   deps = [ "//content/public/browser" ]
+}
+
+
+mojom("page_mojom") {
+  sources = [ "mojom/page.mojom" ]
+}
+
+action("page_script") {
+  script = "//ardia/win/generate_page_script_fallback.py"
+  outputs = [ "$target_gen_dir/page_script.h" ]
+  args = [ "--output", rebase_path(outputs[0], root_build_dir) ]
+}
+
+source_set("page_messages") {
+  sources = [ "ac_linux_page_messages.cc", "ac_linux_page_messages.h" ]
+  deps = [ "//base" ]
+}
+
+source_set("page_agent") {
+  sources = [ "renderer/ac_linux_page_agent.cc", "renderer/ac_linux_page_agent.h" ]
+  sources += get_target_outputs(":page_script")
+  deps = [
+    ":page_messages",
+    ":page_mojom",
+    ":page_script",
+    "//ardia/desktop:renderer_page_config",
+    "//base",
+    "//chrome/common",
+    "//content/public/renderer",
+    "//gin",
+    "//mojo/public/cpp/bindings",
+    "//third_party/blink/public:blink",
+    "//third_party/blink/public/common",
+    "//url",
+    "//v8",
+  ]
 }

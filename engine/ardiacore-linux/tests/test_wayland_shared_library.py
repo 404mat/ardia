@@ -57,12 +57,15 @@ __attribute__((visibility("default"))) void* ardia_test_display_owner(void) { re
 '''
         plugin = r'''
 #include <dlfcn.h>
+#include <string.h>
 __attribute__((visibility("default"))) int check_shared(void* expected, void* display) {
   void* library = dlopen("libwayland-client.so.0", RTLD_NOW | RTLD_LOCAL);
   if (!library) return 1;
   void* symbol = dlsym(library, "wl_display_create_queue");
   void* (*queue)(void*) = symbol;
-  int result = symbol != expected || !queue || queue(display) != display;
+  const char* version = dlsym(library, "ArdiaWaylandClientBuildVersion");
+  int result = symbol != expected || !queue || queue(display) != display ||
+               !version || strcmp(version, "1.26.0") != 0;
   dlclose(library);
   return result;
 }
@@ -89,10 +92,16 @@ int main(int count, char** args) {
             original.mkdir()
             for name, source in [('client', library), ('app', plugin), ('chrome', engine)]:
                 (folder / (name + '.c')).write_text(source)
+            (folder / 'wayland-util.h').write_text('#define WL_EXPORT __attribute__((visibility("default")))\n')
+            (folder / 'wayland-version.h').write_text('#define WAYLAND_VERSION "1.26.0"\n')
+            marker = ROOT / 'engine/ardiacore-linux/src/ardia/linux/ac_linux_wayland_client_build.c'
             native = original / 'libwayland-client.so.0'
             subprocess.run([compiler, '-shared', '-fPIC', '-fvisibility=hidden',
-                            '-Wl,-soname,libwayland-client.so.0', str(folder / 'client.c'),
+                            '-Wl,-soname,libwayland-client.so.0', '-I', str(folder),
+                            str(folder / 'client.c'), str(marker),
                             '-o', str(native)], check=True)
+            symbols = subprocess.check_output(['readelf', '--dyn-syms', '--wide', str(native)], text=True)
+            self.assertRegex(symbols, r'OBJECT\s+GLOBAL\s+DEFAULT\s+\d+ ArdiaWaylandClientBuildVersion')
             subprocess.run([compiler, '-shared', '-fPIC', str(folder / 'app.c'), '-ldl',
                             '-o', str(folder / 'libardia_app_test.so')], check=True)
             subprocess.run([compiler, str(folder / 'chrome.c'), str(native), '-ldl',
