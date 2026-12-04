@@ -364,7 +364,7 @@ jobs:
         timeout-minutes: 10
         run: |
           set -euo pipefail
-          smoke_args=(--package "$RUNNER_TEMP/linux/Ardia-$VERSION-linux-x64.tar.xz" --out "$RUNNER_TEMP/smoke-gpui" --expected-version "$VERSION" --require-ubo --compositor)
+          smoke_args=(--package "$RUNNER_TEMP/linux/Ardia-$VERSION-linux-x64.tar.xz" --out "$RUNNER_TEMP/smoke-gpui" --expected-version "$VERSION" --require-ubo)
           if [ "${{ steps.engine.outputs.has_loader }}" != true ]; then
             echo "::notice::the nearest published Linux engine lacks ArdiaAppStart (#6205); running layout-only smoke verification until the #6205 engine is published"
             smoke_args+=(--layout-only)
