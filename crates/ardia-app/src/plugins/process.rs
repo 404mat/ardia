@@ -802,7 +802,7 @@ pub fn spawn(
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
-    use std::io::{BufRead, BufReader, Read, Write};
+    use std::io::{BufRead, BufReader, Read};
     use std::os::unix::net::UnixStream;
     use std::process::{Child, Command};
 
