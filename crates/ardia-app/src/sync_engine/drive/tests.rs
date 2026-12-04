@@ -54,8 +54,12 @@ fn server_bytes(replies: Vec<(u16, Vec<u8>)>, run: impl FnOnce()) -> Vec<(String
                     Err(error) => panic!("missing fake Drive request: {error}"),
                 }
             };
+            stream.set_nonblocking(false).unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            stream
+                .set_write_timeout(Some(Duration::from_secs(2)))
                 .unwrap();
             let mut reader = BufReader::new(&mut stream);
             let mut headers = String::new();

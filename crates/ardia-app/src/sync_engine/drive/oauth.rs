@@ -393,6 +393,39 @@ fn callback_rejects_wrong_state_and_accepts_the_browser_redirect() {
     browser.join().unwrap();
 }
 
+#[cfg(test)]
+#[test]
+fn callback_waits_for_a_browser_that_sends_its_redirect_after_connecting() {
+    use std::io::{BufRead, BufReader, Write};
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let browser = std::thread::spawn(move || {
+        let mut stream = TcpStream::connect(address).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+        write!(
+            stream,
+            "GET /ardia-drive?state=expected&code=late HTTP/1.1\r\nHost: {address}\r\n\r\n"
+        )
+        .unwrap();
+        let mut reply = String::new();
+        BufReader::new(stream).read_line(&mut reply).unwrap();
+        reply
+    });
+    let code = receive(
+        &listener,
+        address.port(),
+        "expected",
+        Duration::from_secs(1),
+    );
+    assert!(browser.join().unwrap().starts_with("HTTP/1.1 200 "));
+    assert_eq!(code.unwrap().as_str(), "late");
+}
+
 fn read_account(at: Instant, token: &str) -> Result<String, Problem> {
     let bearer = format!("Bearer {token}");
     let response = http(
@@ -450,6 +483,9 @@ fn receive(
             }
             Err(_) => return Err("Google Drive sign-in couldn’t receive a response.".into()),
         };
+        if stream.set_nonblocking(false).is_err() {
+            continue;
+        }
         let _ = stream.set_read_timeout(Some(Duration::from_millis(350)));
         let _ = stream.set_write_timeout(Some(Duration::from_millis(350)));
         if let Some(result) = callback(&mut stream, port, state) {
