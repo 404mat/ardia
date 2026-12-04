@@ -52,15 +52,20 @@ class Host : public TabStripModelObserver,
             base::DictValue args,
             HWND window,
             Reply reply);
+  void CallOp(const std::string& verb, base::DictValue args, HWND window, ValueReply reply);
   bool Keeps(const BrowserWindowInterface* browser) const;
   void CloseBrowsersOf(Profile* profile);
   void ForgetProfile(Profile* profile);
   bool Shows(const std::string& key) const;
   bool OpensLivePage(const content::WebContents* contents) const;
   HWND VisibleParent() const;
+  HWND ParentFor(content::WebContents* contents) const;
+  Profile* LoadedProfile(const std::string& name) const;
   void TabDestroyed(TabState* state);
   void DeleteClosedTab(content::WebContents* contents);
   void ParentDestroying(HWND parent);
+  void AttachParent(HWND parent);
+  void DetachParent(HWND parent);
   void ParentMoved(HWND parent);
   void ParentActivated(HWND parent);
   bool HandOverWindowCommand(HWND window, WPARAM command, LPARAM point);
@@ -91,6 +96,8 @@ class Host : public TabStripModelObserver,
     raw_ptr<Profile> profile = nullptr;
     std::string shown;
     gfx::Rect place;
+    bool app_owned_placement = false;
+    std::string native_key;
   };
 
   Host();

@@ -1,0 +1,456 @@
+#include "ardia/win/host.h"
+
+#include <cmath>
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "ardia/core/ac_host_visibility.h"
+#include "ardia/linux/ac_linux_extensions.h"
+#include "ardia/linux/ac_linux_page_prompts_internal.h"
+#include "ardia/win/ac_calls.h"
+#include "ardia/win/icon_fetch.h"
+#include "ardia/win/private_sessions.h"
+#include "ardia/win/profiles.h"
+#include "ardia/win/tab_calls.h"
+#include "ardia/win/tab_events.h"
+#include "ardia/win/tab_state.h"
+#include "base/auto_reset.h"
+#include "base/base64.h"
+#include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
+#include "base/json/json_reader.h"
+#include "base/json/json_writer.h"
+#include "base/strings/string_number_conversions.h"
+#include "base/strings/utf_string_conversions.h"
+#include "chrome/browser/ardia/ac_tab_restore_internal.h"
+#include "chrome/browser/browser_process.h"
+#include "chrome/browser/devtools/devtools_contents_resizing_strategy.h"
+#include "chrome/browser/devtools/devtools_window.h"
+#include "chrome/browser/extensions/api/side_panel/side_panel_service.h"
+#include "chrome/browser/extensions/extension_action_runner.h"
+#include "chrome/browser/profiles/delete_profile_helper.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/profiles/profile_metrics.h"
+#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_commands.h"
+#include "chrome/browser/ui/browser_tabrestore.h"
+#include "chrome/browser/ui/tabs/tab_enums.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "components/sessions/core/serialized_user_agent_override.h"
+#include "components/version_info/version_info.h"
+#include "components/zoom/zoom_controller.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/web_contents.h"
+#include "extensions/browser/extension_action.h"
+#include "extensions/browser/extension_action_manager.h"
+#include "extensions/browser/extension_registry.h"
+#include "extensions/browser/extension_util.h"
+#include "extensions/common/extension.h"
+#include "extensions/common/constants.h"
+#include "third_party/blink/public/common/page/page_zoom.h"
+#include "ui/aura/window.h"
+#include "ui/aura/window_tree_host.h"
+#include "ui/base/base_window.h"
+#include "ui/gfx/codec/png_codec.h"
+#include "ui/gfx/image/image.h"
+#include "ui/gfx/image/image_skia.h"
+#include "ui/gfx/image/image_skia_rep.h"
+#include "url/gurl.h"
+#include "url/origin.h"
+
+namespace ardia_win {
+
+namespace {
+
+std::string Text(const base::DictValue& args, std::string_view key) {
+  const std::string* value = args.FindString(key);
+  return value ? *value : std::string();
+}
+
+Reply DictReply(ValueReply reply) {
+  return base::BindOnce([](ValueReply reply, base::DictValue value) {
+    std::move(reply).Run(base::Value(std::move(value)));
+  }, std::move(reply));
+}
+
+void Fail(ValueReply reply, std::string_view message) {
+  std::move(reply).Run(base::Value(Error(message)));
+}
+
+HWND NativeWindow(Browser* browser) {
+  if (!browser || !browser->GetWindow()) {
+    return nullptr;
+  }
+  auto native = browser->GetWindow()->GetNativeWindow();
+  return native && native->GetHost()
+             ? native->GetHost()->GetAcceleratedWidget() : nullptr;
+}
+
+void Service(Profile* profile, const char* name, base::DictValue args,
+             ValueReply reply) {
+  auto call = FindEngineCall(name);
+  if (!call || !profile || profile->ShutdownStarted()) {
+    return Fail(std::move(reply), "the profile service is unavailable");
+  }
+  if (profile->IsOffTheRecord()) {
+    return Fail(std::move(reply), "this service requires a regular profile");
+  }
+  auto* pending = new ValueReply(std::move(reply));
+  const std::string path = base::WideToUTF8(profile->GetPath().value());
+  const std::string json = base::WriteJson(args).value_or("{}");
+  call(path.c_str(), json.c_str(), [](void* raw, const char* json) {
+    std::unique_ptr<ValueReply> reply(static_cast<ValueReply*>(raw));
+    auto answer = base::JSONReader::Read(json ? json : "null", base::JSON_PARSE_RFC);
+    if (answer && answer->is_dict() && answer->GetDict().FindBool("ok") == false) {
+      return std::move(*reply).Run(base::Value(Error("the profile service did not complete")));
+    }
+    std::move(*reply).Run(answer ? std::move(*answer)
+                                : base::Value(Error("the service sent invalid JSON")));
+  }, pending);
+}
+
+base::DictValue Rect(const gfx::Rect& rect) {
+  return base::DictValue().Set("x", rect.x()).Set("y", rect.y())
+      .Set("width", rect.width()).Set("height", rect.height());
+}
+
+}
+
+HWND Host::ParentFor(content::WebContents* contents) const {
+  auto found = hosted_.find(BrowserOf(contents));
+  return found == hosted_.end() ? nullptr : found->second.parent;
+}
+
+Profile* Host::LoadedProfile(const std::string& name) const {
+  if (ParseProfileName(name).off_the_record) {
+    for (const auto& [profile, profile_name] : profile_names_) {
+      if (profile_name == name && profile && !profile->ShutdownStarted()) {
+        return profile;
+      }
+    }
+    return nullptr;
+  }
+  return g_browser_process->profile_manager()->GetProfileByPath(ProfilePath(ParseProfileName(name)));
+}
+
+void Host::CallOp(const std::string& verb, base::DictValue args,
+                  HWND window, ValueReply reply) {
+  const std::string op = Text(args, "op");
+  if (verb == "profile.op") {
+    const std::string name = Text(args, "profile");
+    if (op == "release") {
+      PrivateSessions::Get()->Release(name);
+      return std::move(reply).Run(base::Value(base::DictValue().Set("ok", true)));
+    }
+    if (op == "offTheRecord") {
+      if (ParseProfileName(name).off_the_record) {
+        return Fail(std::move(reply), "a private profile has no private child");
+      }
+      return std::move(reply).Run(base::Value(base::DictValue().Set("profile", "@" + name)));
+    }
+    if (op == "load") {
+      return WithProfile(name, base::BindOnce(
+          [](std::string name, ValueReply reply, Profile* profile) {
+            if (!profile || profile->ShutdownStarted()) {
+              return Fail(std::move(reply), "the profile did not load");
+            }
+            std::move(reply).Run(base::Value(base::DictValue().Set("profile", name)));
+          }, name, std::move(reply)));
+    }
+    ProfileManager* manager = g_browser_process->profile_manager();
+    const ProfileName parsed = ParseProfileName(name);
+    Profile* profile = LoadedProfile(name);
+    if (parsed.off_the_record) {
+      return Fail(std::move(reply), "unsupported");
+    }
+    if (!profile || profile->ShutdownStarted()) {
+      return Fail(std::move(reply), "profile not loaded");
+    }
+    if (op == "info") {
+      return std::move(reply).Run(base::Value(base::DictValue()
+          .Set("name", name).Set("path", base::WideToUTF8(profile->GetPath().value()))
+          .Set("offTheRecord", false).Set("destroyed", false)));
+    }
+    if (op == "fetchIcon") {
+      return FetchIcon(profile, args, std::move(reply));
+    }
+    if (op == "clearBrowsingData") {
+      base::DictValue request;
+      if (const auto* types = args.FindList("types")) {
+        request.Set("types", types->Clone());
+      }
+      request.Set("since", args.FindDouble("sinceMs").value_or(0));
+      return Service(profile, "ac_browsing_data_clear", std::move(request), std::move(reply));
+    }
+    if (op == "delete") {
+      if (profile->GetPath() == manager->user_data_dir().Append(ProfileManager::GetInitialProfileDir())) {
+        return std::move(reply).Run(base::Value(base::DictValue().Set("deleted", false)));
+      }
+      for (const auto& [key, contents] : tabs_) {
+        if (contents && contents->GetBrowserContext() == profile) {
+          return Fail(std::move(reply), "close the profile's tabs before deleting it");
+        }
+      }
+      if (!profile->GetAllOffTheRecordProfiles().empty()) {
+        return Fail(std::move(reply), "close the profile's private sessions before deleting it");
+      }
+      const base::FilePath path = profile->GetPath();
+      CloseBrowsersOf(profile);
+      ForgetProfile(profile);
+      manager->GetDeleteProfileHelper().MaybeScheduleProfileForDeletion(
+          path, base::DoNothing(), ProfileMetrics::DELETE_PROFILE_SETTINGS);
+      return std::move(reply).Run(base::Value(base::DictValue().Set("deleted", true)));
+    }
+    return Fail(std::move(reply), "unsupported");
+  }
+  if (verb == "window.op") {
+    if (op == "duplicateTab" || op == "restoreTab" || op == "openExtensionView") {
+      const std::string key = Text(args, "key");
+      if (key.empty() || Find(key)) {
+        return Fail(std::move(reply), "the new tab needs an unused key");
+      }
+      const std::string name = Text(args, "profile");
+      Profile* profile = LoadedProfile(name);
+      if (!profile) {
+        return Fail(std::move(reply), "the destination profile is unavailable");
+      }
+      Browser* browser = BrowserFor(window, profile);
+      if (!browser) {
+        return Fail(std::move(reply), "the tab could not open");
+      }
+      std::unique_ptr<content::WebContents> contents;
+      content::WebContents* restored = nullptr;
+      if (op == "duplicateTab") {
+        content::WebContents* source = Find(Text(args, "source"));
+        if (!source || source->GetBrowserContext() != profile) {
+          return Fail(std::move(reply), "duplicate tabs only within the same profile");
+        }
+        contents = source->Clone();
+      } else {
+        contents = content::WebContents::Create(content::WebContents::CreateParams(profile));
+        if (op == "restoreTab") {
+          auto saved = ardia::tab_restore_internal::UnpackNavigations(Text(args, "state"));
+          if (!saved) {
+            return std::move(reply).Run(base::Value(base::DictValue().Set("tab", base::Value())));
+          }
+          base::AutoReset<bool> creating(&creating_tab_, true);
+          restored = chrome::AddRestoredTab(
+              browser, saved->entries, browser->GetTabStripModel()->count(), saved->selected,
+              std::string(), std::nullopt, false, false, base::TimeTicks::Now(),
+              base::Time::Now(), nullptr, sessions::SerializedUserAgentOverride(), {},
+              false, std::nullopt);
+          contents.reset();
+        } else {
+          const GURL url(Text(args, "url"));
+          const auto* extension = extensions::ExtensionRegistry::Get(profile)->enabled_extensions().GetByID(url.host());
+          if (!url.SchemeIs(extensions::kExtensionScheme) || !extension ||
+              url::Origin::Create(url) != url::Origin::Create(extension->url())) {
+            return Fail(std::move(reply), "the extension is unavailable in this profile");
+          }
+          contents->GetController().LoadURL(url, content::Referrer(), ui::PAGE_TRANSITION_AUTO_TOPLEVEL, std::string());
+        }
+      }
+      if (!restored && !contents) {
+        return Fail(std::move(reply), "the tab could not open");
+      }
+      content::WebContents* raw = restored ? restored : contents.get();
+      if (contents) {
+        base::AutoReset<bool> creating(&creating_tab_, true);
+        auto* model = browser->GetTabStripModel();
+        model->InsertWebContentsAt(model->count(), std::move(contents), AddTabTypes::ADD_NONE);
+      }
+      profile_names_[profile] = name;
+      tabs_[key] = raw;
+      TabState::Bind(raw, key)->NoteNavigation();
+      TabEvents::Attach(raw);
+      raw->GetController().LoadIfNecessary();
+      return std::move(reply).Run(base::Value(base::DictValue().Set("tab", TabState::IdOf(raw))));
+    }
+    return Fail(std::move(reply), "unsupported");
+  }
+  if (verb == "engine.op") {
+    if (op == "chromiumVersion") {
+      return std::move(reply).Run(base::Value(std::string(version_info::GetVersionNumber())));
+    }
+    return Fail(std::move(reply), "unsupported");
+  }
+  content::WebContents* contents = Find(Text(args, "key"));
+  if (!contents) {
+    return Fail(std::move(reply), "no such tab");
+  }
+  Browser* browser = BrowserOf(contents);
+  if (op == "nativeView") {
+    if (args.FindInt("which").value_or(0) != 0 || !browser) {
+      return std::move(reply).Run(base::Value(base::DictValue().Set("handle", base::Value())));
+    }
+    auto current = hosted_.find(browser);
+    if (current != hosted_.end() && current->second.app_owned_placement &&
+        current->second.native_key != Text(args, "key")) {
+      Browser* page = NewPage(window, Profile::FromBrowserContext(contents->GetBrowserContext()));
+      if (!page || !MoveTab(contents, browser, page)) {
+        return Fail(std::move(reply), "the page could not get its own native window");
+      }
+    }
+    if (!PlaceTab(contents, window)) {
+      return Fail(std::move(reply), "the page could not attach to this window");
+    }
+    browser = BrowserOf(contents);
+    auto found = hosted_.find(browser);
+    HWND handle = NativeWindow(browser);
+    if (!handle || found == hosted_.end()) {
+      return Fail(std::move(reply), "the page has no native window");
+    }
+    found->second.app_owned_placement = true;
+    found->second.native_key = Text(args, "key");
+    return std::move(reply).Run(base::Value(base::DictValue().Set("handle",
+        base::NumberToString(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(handle))))));
+  }
+  if (op == "askBeforeLeaving") {
+    auto* state = TabState::FromWebContents(contents);
+    if (!state) {
+      return Fail(std::move(reply), "the page is unavailable");
+    }
+    return state->AskBeforeLeaving(base::BindOnce(
+        [](ValueReply reply, bool leave) {
+          std::move(reply).Run(base::Value(base::DictValue().Set("leave", leave)));
+        }, std::move(reply)));
+  }
+  if (op == "autofillPrompt") {
+    auto prompt = ardiacore::linux_page_prompts::OpenAutofillPrompt(contents);
+    return std::move(reply).Run(prompt ? base::Value(std::move(*prompt)) : base::Value());
+  }
+  if (op == "resolveAutofillPrompt") {
+    const auto id = args.FindInt("promptId");
+    const auto* action = args.FindString("action");
+    if (!id || !action) {
+      return Fail(std::move(reply), "invalid autofill answer");
+    }
+    base::ListValue answer;
+    answer.Append(*id);
+    answer.Append(*action);
+    auto error = ardiacore::linux_page_prompts::ResolveAutofillPrompt(contents, answer);
+    if (!error.empty()) {
+      return Fail(std::move(reply), error);
+    }
+    return std::move(reply).Run(base::Value(base::DictValue().Set("ok", true)));
+  }
+  if (op == "hasLiveFrame") {
+    auto* frame = contents->GetPrimaryMainFrame();
+    return std::move(reply).Run(base::Value(frame && frame->IsRenderFrameLive()));
+  }
+  if (op == "loadIfNeeded") {
+    contents->GetController().LoadIfNecessary();
+  } else if (op == "setZoom") {
+    const double factor = args.FindDouble("factor").value_or(0);
+    if (!std::isfinite(factor) || factor <= 0) {
+      return Fail(std::move(reply), "the zoom factor must be positive");
+    }
+    zoom::ZoomController::FromWebContents(contents)->SetZoomLevel(blink::ZoomFactorToZoomLevel(factor));
+  } else if (op == "closeDevTools") {
+    if (auto* tools = DevToolsWindow::GetInTabWebContents(contents, nullptr)) {
+      tools->ClosePage();
+    }
+  } else if (op == "exitFullscreen") {
+    if (contents->IsFullscreen()) {
+      contents->ExitFullscreen(false);
+    }
+  } else if (op == "devToolsLayout") {
+    const double width = args.FindDouble("width").value_or(0);
+    const double height = args.FindDouble("height").value_or(0);
+    if (!std::isfinite(width) || !std::isfinite(height) || width < 0 || height < 0 || width > 32768 || height > 32768) {
+      return Fail(std::move(reply), "invalid DevTools layout size");
+    }
+    DevToolsContentsResizingStrategy strategy;
+    gfx::Rect tools, page, container(0, 0, static_cast<int>(width), static_cast<int>(height));
+    if (DevToolsWindow::GetInTabWebContents(contents, &strategy)) {
+      ApplyDevToolsContentsResizingStrategy(strategy, container, &tools, &page);
+    } else {
+      page = container;
+    }
+    return std::move(reply).Run(base::Value(base::DictValue().Set("devTools", Rect(tools)).Set("page", Rect(page))));
+  } else if (op == "executeExtensionAction") {
+    const auto* extension = extensions::ExtensionRegistry::Get(contents->GetBrowserContext())->enabled_extensions().GetByID(Text(args, "extensionId"));
+    auto* runner = extensions::ExtensionActionRunner::GetForWebContents(contents);
+    std::string action = "none";
+    if (extension && runner) {
+      switch (runner->RunAction(extension, true)) {
+        case extensions::ExtensionAction::ShowAction::kShowPopup: action = "popup"; break;
+        case extensions::ExtensionAction::ShowAction::kToggleSidePanel: action = "sidePanel"; break;
+        case extensions::ExtensionAction::ShowAction::kNone: break;
+      }
+    }
+    return std::move(reply).Run(base::Value(action));
+  } else if (op == "actionStates") {
+    const auto* ids = args.FindList("ids");
+    if (!ids || ids->size() > 1024) {
+      return Fail(std::move(reply), "invalid extension ids");
+    }
+    auto* context = contents->GetBrowserContext();
+    base::DictValue states;
+    for (const auto& id : *ids) {
+      if (!id.is_string() || !ardia::linux_extensions::ValidExtensionId(id.GetString())) {
+        return Fail(std::move(reply), "invalid extension id");
+      }
+      const auto* extension = extensions::ExtensionRegistry::Get(context)->enabled_extensions().GetByID(id.GetString());
+      auto* action = extension ? extensions::ExtensionActionManager::Get(context)->GetExtensionAction(*extension) : nullptr;
+      if (!action) {
+        continue;
+      }
+      const int tab = TabState::IdOf(contents);
+      ardia::linux_extensions::ActionFacts facts;
+      facts.title = action->GetTitle(tab);
+      facts.badge = action->GetDisplayBadgeText(tab);
+      facts.badge_color = action->GetBadgeBackgroundColor(tab);
+      facts.badge_text_color = action->GetBadgeTextColor(tab);
+      facts.popup = action->GetPopupUrl(tab).spec();
+      facts.enabled = action->GetIsVisible(tab);
+      gfx::Image icon = action->GetExplicitlySetIcon(tab);
+      if (icon.IsEmpty()) {
+        icon = action->GetDeclarativeIcon(tab);
+      }
+      if (!icon.IsEmpty()) {
+        auto png = gfx::PNGCodec::EncodeBGRASkBitmap(icon.ToImageSkia()->GetRepresentation(2.0f).GetBitmap(), false);
+        if (png) {
+          facts.icon = "data:image/png;base64," + base::Base64Encode(*png);
+        }
+      }
+      states.Set(id.GetString(), ardia::linux_extensions::ActionState(facts));
+    }
+    return std::move(reply).Run(base::Value(std::move(states)));
+  } else if (op == "sidePanelUrl") {
+    auto* context = contents->GetBrowserContext();
+    const auto* extension = extensions::ExtensionRegistry::Get(context)->enabled_extensions().GetByID(Text(args, "extensionId"));
+    auto* service = extension ? extensions::SidePanelService::Get(context) : nullptr;
+    if (!service) {
+      return std::move(reply).Run(base::Value());
+    }
+    auto options = service->GetOptions(*extension, TabState::IdOf(contents));
+    return std::move(reply).Run(options.path && options.enabled.value_or(false)
+        ? base::Value(extension->GetResourceURL(*options.path).spec()) : base::Value());
+  } else if (op == "noteShown") {
+    ardiacore::NoteTabShownByHost(contents, args.FindBool("shown").value_or(false));
+  } else if (op == "noteInShownSlot") {
+    ardiacore::NoteTabInShownSlot(contents);
+  } else {
+    base::DictValue call = args.Clone();
+    const std::string method = op == "reloadIgnoringCache" ? "forceReload"
+        : op == "stop" ? "stopLoading" : op == "showDevToolsPanel" ? "showDevTools" : op;
+    call.Set("method", method);
+    if (auto answer = CallTab(contents, call)) {
+      return std::move(reply).Run(base::Value(std::move(*answer)));
+    }
+    auto done = DictReply(std::move(reply));
+    if (!CallTabMethod(contents, method, call, done)) {
+      std::move(done).Run(Error("unsupported"));
+    }
+    return;
+  }
+  std::move(reply).Run(base::Value(base::DictValue().Set("ok", true)));
+}
+
+}

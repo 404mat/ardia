@@ -1,3 +1,6 @@
+ac_linux_app_core.cc
+ac_linux_app_core.h
+ac_linux_autofill_prompts.cc
 ac_linux_document_reducer.cc
 ac_linux_document_reducer.h
 ac_linux_document_schema.cc
@@ -15,11 +18,15 @@ ac_linux_find.h
 ac_linux_page_evaluation.cc
 ac_linux_page_evaluation.h
 ac_linux_page_operations.h
+ac_linux_page_prompt_policy.h
+ac_linux_page_prompts.h
+ac_linux_page_prompts_internal.h
 ac_linux_popup_geometry.h
 ac_linux_session.cc
 ac_linux_session.h
 bootstrap.js
 generate_bootstrap.py
+public/ardia_engine_api.h
 ac_linux_close_hooks.cc
 ac_linux_close_hooks.h
 ac_linux_content_hooks.h

@@ -10,6 +10,7 @@
 #include "ardia/win/tab_events.h"
 #include "base/functional/bind.h"
 #include "base/process/kill.h"
+#include "chrome/browser/lifetime/browser_shutdown.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
@@ -130,6 +131,7 @@ void TabState::SendNavigation() {
   data.Set("canGoForward", controller.CanGoForward());
   data.Set("isLoading", contents->ShouldShowLoadingUI());
   data.Set("committedUrl", contents->GetLastCommittedURL().spec());
+  data.Set("documentCount", static_cast<double>(document_generation_));
   if (http_status_) {
     data.Set("httpStatus", http_status_);
   }
@@ -171,6 +173,11 @@ void TabState::DidFinishNavigation(content::NavigationHandle* handle) {
     return;
   }
   if (handle->HasCommitted() && !handle->IsSameDocument()) {
+    ++document_generation_;
+    ++leave_generation_;
+    if (leave_reply_) {
+      std::move(leave_reply_).Run(false);
+    }
     const net::HttpResponseHeaders* headers = handle->GetResponseHeaders();
     http_status_ = headers ? headers->response_code() : 0;
   }
@@ -381,7 +388,29 @@ void TabState::EnforceCloseDeadline(bool unload_given) {
   StartUnload();
 }
 
+void TabState::AskBeforeLeaving(base::OnceCallback<void(bool)> reply) {
+  if (leave_reply_ || closing_after_unload() || browser_shutdown::IsTryingToQuit()) {
+    std::move(reply).Run(false);
+    return;
+  }
+  if (!web_contents()->NeedToFireBeforeUnload()) {
+    std::move(reply).Run(true);
+    return;
+  }
+  leave_reply_ = std::move(reply);
+  web_contents()->DispatchBeforeUnload(false);
+}
+
 void TabState::BeforeUnloadFired(bool proceed) {
+  if (leave_reply_) {
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(
+            [](base::WeakPtr<TabState> state, uint64_t generation,
+               base::OnceCallback<void(bool)> reply, bool proceed) {
+              std::move(reply).Run(proceed && state && state->leave_generation_ == generation);
+            }, weak_factory_.GetWeakPtr(), leave_generation_, std::move(leave_reply_), proceed));
+    return;
+  }
   if (close_step_ == CloseStep::kOpen) {
     return;
   }
@@ -395,6 +424,9 @@ void TabState::BeforeUnloadFired(bool proceed) {
 }
 
 void TabState::WebContentsDestroyed() {
+  if (leave_reply_) {
+    std::move(leave_reply_).Run(false);
+  }
   StopWatchingKeys();
   favicon_observation_.Reset();
   Host::Get()->TabDestroyed(this);

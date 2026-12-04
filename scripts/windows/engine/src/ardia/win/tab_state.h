@@ -6,6 +6,7 @@
 #include <string_view>
 #include <vector>
 
+#include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
@@ -47,6 +48,8 @@ class TabState : public content::WebContentsObserver,
 
   void Send(std::string_view name, base::DictValue data);
   void NoteNavigation();
+  void AskBeforeLeaving(base::OnceCallback<void(bool)> reply);
+  uint64_t document_generation() const { return document_generation_; }
 
   void DidStartNavigation(content::NavigationHandle* handle) override;
   void DidFinishNavigation(content::NavigationHandle* handle) override;
@@ -106,6 +109,9 @@ class TabState : public content::WebContentsObserver,
   void StopWatchingKeys();
   void SendMedia();
 
+  base::OnceCallback<void(bool)> leave_reply_;
+  uint64_t document_generation_ = 0;
+  uint64_t leave_generation_ = 0;
   std::string key_;
   bool closed_by_host_ = false;
   CloseStep close_step_ = CloseStep::kOpen;

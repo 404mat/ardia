@@ -495,7 +495,17 @@ void Host::TabDestroyed(TabState* state) {
   }
 }
 
+void Host::AttachParent(HWND parent) {
+  WatchParent(parent);
+}
+
+void Host::DetachParent(HWND parent) {
+  ::RemoveWindowSubclass(parent, &ParentProcedure, kParentSubclass);
+  ParentDestroying(parent);
+}
+
 void Host::ParentDestroying(HWND parent) {
+  ForgetEngineWindow(parent);
   parents_.erase(parent);
   for (auto& entry : hosted_) {
     Hosted& hosted = entry.second;
@@ -504,6 +514,11 @@ void Host::ParentDestroying(HWND parent) {
     }
     Hide(entry.first, hosted);
     if (HWND window = WindowOf(entry.first)) {
+      if (hosted.app_owned_placement) {
+        ::SetParent(window, nullptr);
+        MakeBare(window);
+        hosted.app_owned_placement = false;
+      }
       SetOwner(window, nullptr);
     }
     hosted.parent = nullptr;
@@ -591,7 +606,7 @@ void Host::CreateTabInProfile(std::string key,
     std::move(reply).Run(Error("the profile did not load"));
     return;
   }
-  if (!::IsWindow(parent)) {
+  if (!::IsWindow(parent) || (EngineUsesV2() && !EngineWindowAttached(parent))) {
     std::move(reply).Run(Error("the window closed"));
     return;
   }
@@ -683,7 +698,9 @@ base::DictValue Host::ShowTab(const base::DictValue& args, HWND parent) {
   }
   hosted.parent = parent;
   WatchParent(parent);
-  SetOwner(window, parent);
+  if (!hosted.app_owned_placement) {
+    SetOwner(window, parent);
+  }
   double scale = Text(args, "unit") == "px"
                      ? 1.0
                      : ::GetDpiForWindow(parent) / 96.0;
@@ -698,11 +715,13 @@ base::DictValue Host::ShowTab(const base::DictValue& args, HWND parent) {
                       scale) -
                y;
   hosted.place = gfx::Rect(x, y, width, height);
-  Place(window, hosted);
-  Shape(window, x, y, width, height,
+  if (!hosted.app_owned_placement) {
+    Place(window, hosted);
+    Shape(window, x, y, width, height,
         Scaled(args.FindDouble("radius").value_or(0), scale),
         args.FindList("holes"), scale);
-  if (!::IsWindowVisible(window)) {
+  }
+  if (!hosted.app_owned_placement && !::IsWindowVisible(window)) {
     browser->GetWindow()->ShowInactive();
     Place(window, hosted);
   }
@@ -1013,7 +1032,8 @@ Browser* Host::FreePageFor(HWND parent,
                            const Browser* except) {
   for (auto& entry : hosted_) {
     if (entry.first != except && entry.second.parent == parent &&
-        entry.second.profile == profile && entry.second.shown.empty()) {
+        entry.second.profile == profile && entry.second.shown.empty() &&
+        !entry.second.app_owned_placement) {
       return entry.first;
     }
   }
@@ -1022,7 +1042,8 @@ Browser* Host::FreePageFor(HWND parent,
 
 bool Host::Fits(const Hosted& hosted, HWND parent,
                 const std::string& key) const {
-  const bool free = hosted.shown.empty() || hosted.shown == key;
+  const bool free = (hosted.shown.empty() || hosted.shown == key) &&
+      (!hosted.app_owned_placement || hosted.native_key == key);
   const bool here = hosted.parent == parent || !hosted.parent ||
                     !::IsWindow(hosted.parent);
   return free && here;
@@ -1240,6 +1261,9 @@ std::string Host::KeyboardPage() const {
 }
 
 void Host::Place(HWND window, const Hosted& hosted) {
+  if (hosted.app_owned_placement) {
+    return;
+  }
   if (!hosted.parent || !::IsWindow(hosted.parent)) {
     return;
   }
@@ -1357,7 +1381,7 @@ void Host::PutBack(HWND window) {
     return;
   }
   for (const auto& [browser, hosted] : hosted_) {
-    if (hosted.shown.empty() || WindowOf(browser) != window) {
+    if (hosted.app_owned_placement || hosted.shown.empty() || WindowOf(browser) != window) {
       continue;
     }
     POINT origin = {hosted.place.x(), hosted.place.y()};
