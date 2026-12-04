@@ -103,6 +103,8 @@ chromium-linux-thin-scroll-bars.patch
 chromium-linux-unhandled-key.patch
 chromium-linux-window-minimum-size.patch
 chromium-linux-geolocation.patch
+chromium-desktop-page-input.patch
+chromium-desktop-profile-deletion-cancelled.patch
 chromium-win-rtl-unittest-domsub.patch
 chromium-win-ardia-layer-calls-mac-only.patch
 chromium-win-mac-host-sdk-any-toolchain.patch
@@ -126,3 +128,6 @@ chromium-win-hosted-theme-change.patch
 chromium-win-renderer-efficiency.patch
 chromium-win-app-user-model-id.patch
 chromium-win-companion-fullscreen.patch
+chromium-win-gpui-page-script.patch
+chromium-win-gpui-docked-devtools.patch
+chromium-win-active-extension-window.patch

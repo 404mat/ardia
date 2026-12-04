@@ -9,9 +9,16 @@
 
 #include "ardia/core/ac_host_visibility.h"
 #include "ardia/linux/ac_linux_extensions.h"
+#include "ardia/linux/ac_linux_app_core.h"
 #include "ardia/linux/ac_linux_page_prompts_internal.h"
 #include "ardia/win/ac_calls.h"
+#include "ardia/win/capture.h"
+#include "ardia/win/devtools.h"
 #include "ardia/win/icon_fetch.h"
+#include "ardia/win/extension_views.h"
+#include "ardia/win/input.h"
+#include "ardia/win/page_script.h"
+#include "ardia/desktop/ac_desktop_page_script.h"
 #include "ardia/win/private_sessions.h"
 #include "ardia/win/profiles.h"
 #include "ardia/win/tab_calls.h"
@@ -139,7 +146,7 @@ bool Host::ProfileHasForeignOwners(Profile* original) const {
 }
 
 std::vector<base::WeakPtr<content::WebContents>> Host::ProfilePages(Profile* original) const {
-  std::vector<base::WeakPtr<content::WebContents>> pages;
+  auto pages = ExtensionProfileViews(original);
   for (const auto& [browser, hosted] : hosted_) {
     if (browser->GetProfile()->GetOriginalProfile() != original) continue;
     auto* model = browser->GetTabStripModel();
@@ -155,7 +162,12 @@ void Host::CloseProfilePage(content::WebContents* contents) {
   if (auto* state = TabState::FromWebContents(contents)) {
     if (state->closing_after_unload()) return;
     if (!state->key().empty()) {
-      CloseTab(base::DictValue().Set("key", state->key()));
+      const std::string key = state->key();
+      auto answer = CloseTab(base::DictValue().Set("key", key));
+      if (!answer.contains("error")) {
+        Emit("tab", base::DictValue().Set("key", key).Set("name", "windowClose")
+            .Set("data", base::DictValue().Set("profileDeletion", true)));
+      }
       return;
     }
   }
@@ -173,7 +185,31 @@ content::WebContents* Host::CaptureTab(std::string_view key) const {
       ? contents : nullptr;
 }
 
+uint64_t Host::PageViewFor(content::WebContents* contents) const {
+  if (IsExtensionView(contents)) {
+    return EngineWindowAttached(ExtensionViewParent(contents))
+        ? static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ExtensionViewWindow(contents))) : 0;
+  }
+  auto* state = contents ? TabState::FromWebContents(contents) : nullptr;
+  auto* browser = contents ? BrowserOf(contents) : nullptr;
+  auto found = hosted_.find(browser);
+  if (!state || state->closed_by_host() || !EngineWindowAttached(ParentFor(contents)) ||
+      found == hosted_.end() || !found->second.app_owned_placement ||
+      found->second.native_key != state->key()) return 0;
+  return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(NativeWindow(browser)));
+}
+
+content::WebContents* Host::PageForView(uint64_t view) const {
+  if (!view) return nullptr;
+  for (const auto& [key, tab] : tabs_) {
+    auto* contents = CaptureTab(key);
+    if (contents && PageViewFor(contents) == view) return contents;
+  }
+  return nullptr;
+}
+
 HWND Host::ParentFor(content::WebContents* contents) const {
+  if (IsExtensionView(contents)) return ExtensionViewParent(contents);
   auto found = hosted_.find(BrowserOf(contents));
   return found == hosted_.end() ? nullptr : found->second.parent;
 }
@@ -259,7 +295,30 @@ void Host::CallOp(const std::string& verb, base::DictValue args,
   }
   if (verb == "window.op") {
     if (op == "openExtensionView") {
-      return Fail(std::move(reply), "unsupported");
+      const std::string key = Text(args, "key");
+      const std::string name = Text(args, "profile");
+      const std::string kind = Text(args, "kind");
+      if (key.empty() || Find(key) || (kind != "popup" && kind != "sidePanel")) {
+        return Fail(std::move(reply), "invalid extension view request");
+      }
+      auto* profile = LoadedProfile(name);
+      if (!profile || ProfilePathUnavailable(profile->GetOriginalProfile()->GetPath())) {
+        return Fail(std::move(reply), "the extension profile is unavailable");
+      }
+      Browser* browser = nullptr;
+      for (const auto& [candidate, placement] : hosted_) {
+        if (placement.parent == window && candidate->GetProfile() == profile) {
+          browser = candidate;
+          break;
+        }
+      }
+      auto* view = OpenExtensionView(browser, window, key, GURL(Text(args, "url")), kind == "popup");
+      if (!view) return Fail(std::move(reply), "the extension view could not open in this profile");
+      tabs_[key] = view;
+      TabState::Bind(view, key)->NoteNavigation();
+      TabEvents::Attach(view);
+      StartExtensionView(view);
+      return std::move(reply).Run(base::Value(base::DictValue().Set("tab", TabState::IdOf(view))));
     }
     if (op == "duplicateTab" || op == "restoreTab") {
       const std::string key = Text(args, "key");
@@ -279,7 +338,7 @@ void Host::CallOp(const std::string& verb, base::DictValue args,
       content::WebContents* restored = nullptr;
       if (op == "duplicateTab") {
         content::WebContents* source = Find(Text(args, "source"));
-        if (!source || source->GetBrowserContext() != profile) {
+        if (!source || IsExtensionView(source) || source->GetBrowserContext() != profile) {
           return Fail(std::move(reply), "duplicate tabs only within the same profile");
         }
         contents = source->Clone();
@@ -315,6 +374,29 @@ void Host::CallOp(const std::string& verb, base::DictValue args,
     return Fail(std::move(reply), "unsupported");
   }
   if (verb == "engine.op") {
+    if (op == "captureCapabilities") return std::move(reply).Run(CaptureCapabilities());
+    if (op == "setScrollObserver") {
+      auto enabled = args.FindBool("enabled");
+      if (!enabled) return Fail(std::move(reply), "a boolean observer setting is required");
+      if (*enabled && !EngineQuestionHandlerAvailable()) return Fail(std::move(reply), "unsupported");
+      SetScrollObserver(*enabled);
+      return std::move(reply).Run(base::Value(base::DictValue().Set("enabled", *enabled)));
+    }
+    if (op == "pageViewQuery") {
+      auto view = ardiacore::linux_app::ParseDecimalUint64(Text(args, "view"));
+      if (!view || !*view) return Fail(std::move(reply), "invalid page view");
+      return std::move(reply).Run(PageViewQuery(PageForView(*view), Text(args, "query")));
+    }
+    if (op == "setPageScript") {
+      const auto* script = args.Find("script");
+      if (script && !script->is_string() && !script->is_none()) {
+        return Fail(std::move(reply), "page script must be a string or null");
+      }
+      const std::string source = Text(args, "script");
+      if (source.size() > 4 * 1024 * 1024) return Fail(std::move(reply), "page script is too large");
+      ardia::desktop_page::SetPageScript(source);
+      return std::move(reply).Run(base::Value(base::DictValue().Set("ok", true)));
+    }
     if (op == "chromiumVersion") {
       return std::move(reply).Run(base::Value(std::string(version_info::GetVersionNumber())));
     }
@@ -326,6 +408,18 @@ void Host::CallOp(const std::string& verb, base::DictValue args,
   }
   Browser* browser = BrowserOf(contents);
   if (op == "nativeView") {
+    if (args.FindInt("which").value_or(0) == 1) {
+      HWND handle = DockedDevToolsView(contents);
+      if (!handle) return std::move(reply).Run(base::Value());
+      return std::move(reply).Run(base::Value(base::DictValue().Set("handle",
+          base::NumberToString(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(handle))))));
+    }
+    if (IsExtensionView(contents)) {
+      HWND handle = ExtensionViewWindow(contents);
+      if (args.FindInt("which").value_or(0) != 0 || !handle) return std::move(reply).Run(base::Value());
+      return std::move(reply).Run(base::Value(base::DictValue().Set("handle",
+          base::NumberToString(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(handle))))));
+    }
     if (args.FindInt("which").value_or(0) != 0 || !browser) {
       return std::move(reply).Run(base::Value());
     }
@@ -356,6 +450,24 @@ void Host::CallOp(const std::string& verb, base::DictValue args,
     }
     return std::move(reply).Run(base::Value(base::DictValue().Set("handle",
         base::NumberToString(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(handle))))));
+  }
+  if (op == "captureBlocks") return CaptureBlocks(args, std::move(reply));
+  if (op == "enterPip" || op == "exitPictureInPicture") {
+    auto* state = TabState::FromWebContents(contents);
+    if (!state) return Fail(std::move(reply), "the page is unavailable");
+    if (op == "exitPictureInPicture") return state->ExitPictureInPicture(std::move(reply));
+    auto click = args.FindDouble("clickTime");
+    if (!click || !std::isfinite(*click) || *click < 0) return Fail(std::move(reply), "invalid PiP request");
+    return state->EnterPictureInPicture(std::move(reply));
+  }
+  if (op == "devToolsCall") return CallDevToolsOp(contents, args, std::move(reply));
+  if (op == "forwardWheel") return std::move(reply).Run(ForwardWheel(contents, args));
+  if (op == "callPage" || op == "callFrame") {
+    if (!CallPageScript(contents, Text(args, "kind"), Text(args, "json"),
+                        op == "callFrame" ? Text(args, "frame") : std::string())) {
+      return Fail(std::move(reply), "the page frame is unavailable");
+    }
+    return std::move(reply).Run(base::Value(base::DictValue().Set("ok", true)));
   }
   if (op == "tabState") {
     return std::move(reply).Run(base::Value(base::DictValue()
@@ -425,7 +537,7 @@ void Host::CallOp(const std::string& verb, base::DictValue args,
     }
     DevToolsContentsResizingStrategy strategy;
     gfx::Rect tools, page, container(0, 0, static_cast<int>(width), static_cast<int>(height));
-    if (DevToolsWindow::GetInTabWebContents(contents, &strategy)) {
+    if (DevToolsWindow::GetInTabWebContents(contents, &strategy) && DockedDevToolsView(contents)) {
       ApplyDevToolsContentsResizingStrategy(strategy, container, &tools, &page);
     } else {
       page = container;

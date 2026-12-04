@@ -10,11 +10,13 @@
 #include "ardia/win/private_sessions.h"
 #include "ardia/win/host.h"
 #include "ardia/win/tab_state.h"
+#include "base/callback_list.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/no_destructor.h"
 #include "base/scoped_observation.h"
 #include "chrome/browser/profiles/profile_observer.h"
+#include "chrome/browser/profiles/profile_manager_observer.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
 #include "content/public/browser/render_frame_host.h"
@@ -139,7 +141,8 @@ bool ProfilePathUnavailable(const base::FilePath& path) {
 
 namespace {
 
-class ProfileDeletion : public ProfileObserver, public std::enable_shared_from_this<ProfileDeletion> {
+class ProfileDeletion : public ProfileObserver, public ProfileManagerObserver,
+                        public std::enable_shared_from_this<ProfileDeletion> {
  public:
   ProfileDeletion(base::FilePath path, Reply reply)
       : path_(std::move(path)), reply_(std::move(reply)), deadline_(base::TimeTicks::Now() + base::Seconds(20)) {}
@@ -149,6 +152,19 @@ class ProfileDeletion : public ProfileObserver, public std::enable_shared_from_t
   void OnProfileWillBeDestroyed(Profile* profile) override {
     Host::Get()->ForgetProfile(profile);
     observation_.Reset();
+  }
+
+  void OnProfileMarkedForPermanentDeletion(Profile* profile) override {
+    if (profile && profile->GetPath() == path_) TryFinishDeletion();
+  }
+
+  void OnDeletionCancelled(const base::FilePath& path) {
+    if (path == path_) Fail("Chromium cancelled the profile deletion");
+  }
+
+  void OnProfileManagerDestroying() override {
+    mark_observation_.Reset();
+    Fail("the profile manager stopped before confirming deletion");
   }
 
   void Start() {
@@ -179,6 +195,10 @@ class ProfileDeletion : public ProfileObserver, public std::enable_shared_from_t
 
   void Finish(base::DictValue answer) {
     if (!reply_) return;
+    auto keep_alive = std::move(pending_mark_);
+    deletion_cancelled_ = {};
+    mark_observation_.Reset();
+    observation_.Reset();
     DeletingProfiles().erase(path_);
     Reply reply = std::move(reply_);
     std::move(reply).Run(std::move(answer));
@@ -247,19 +267,23 @@ class ProfileDeletion : public ProfileObserver, public std::enable_shared_from_t
     RequestDeletion();
   }
 
+  void TryFinishDeletion() {
+    if (!reply_ || !IsProfileDirectoryMarkedForDeletion(path_)) return;
+    if (original_) Host::Get()->ForgetProfile(original_.get());
+    Finish(base::DictValue().Set("deleted", true));
+  }
+
   void RequestDeletion() {
     auto* manager = g_browser_process->profile_manager();
+    mark_observation_.Observe(manager);
+    deletion_cancelled_ = AddProfileDeletionCancelledCallback(
+        base::BindRepeating(&ProfileDeletion::OnDeletionCancelled, base::Unretained(this)));
+    pending_mark_ = shared_from_this();
     manager->GetDeleteProfileHelper().MaybeScheduleProfileForDeletion(
         path_, base::BindOnce([](std::shared_ptr<ProfileDeletion> request, Profile*) {
-          const bool marked = IsProfileDirectoryMarkedForDeletion(request->path_) ||
-              !g_browser_process->profile_manager()->GetProfileAttributesStorage().GetProfileAttributesWithPath(request->path_);
-          if (marked) {
-            if (request->original_) Host::Get()->ForgetProfile(request->original_.get());
-            request->Finish(base::DictValue().Set("deleted", true));
-          } else {
-            request->Fail("Chromium did not confirm the profile deletion");
-          }
+          request->TryFinishDeletion();
         }, shared_from_this()), ProfileMetrics::DELETE_PROFILE_SETTINGS);
+    TryFinishDeletion();
   }
 
   void Wait() {
@@ -274,11 +298,14 @@ class ProfileDeletion : public ProfileObserver, public std::enable_shared_from_t
 
   base::FilePath path_;
   Reply reply_;
+  base::CallbackListSubscription deletion_cancelled_;
+  std::shared_ptr<ProfileDeletion> pending_mark_;
   base::WeakPtr<Profile> original_;
   base::TimeTicks deadline_;
   std::vector<Page> pages_;
   size_t next_ = 0;
   base::ScopedObservation<Profile, ProfileObserver> observation_{this};
+  base::ScopedObservation<ProfileManager, ProfileManagerObserver> mark_observation_{this};
 };
 
 }

@@ -13,7 +13,7 @@ DESKTOP = SOURCE / 'ardia' / 'desktop'
 LINUX = REPO / 'engine/ardiacore-linux/src/ardia/linux'
 WIN = REPO / 'scripts/windows/engine/src/ardia/win'
 CHROMIUM_HEADERS = ('ac_desktop_document_reducer.h', 'ac_desktop_platform.h', 'ac_desktop_tab_policy.h',
-                    'ac_desktop_page_capture.h')
+                    'ac_desktop_page_capture.h', 'ac_desktop_input_hooks.h')
 FORBIDDEN_INCLUDE = re.compile(r'#include [<"](unistd\.h|fcntl\.h|sys/|windows\.h|dwmapi\.h|gtk|gio/|glib|dbus/|ui/ozone|ui/gtk|'
                                r'wayland|X11/|ardia/linux/|ardia/win/|libsecret|base/posix/|base/win/)')
 
@@ -86,6 +86,14 @@ class DesktopLayerTests(unittest.TestCase):
         listed = core[core.index('kSystemCapabilities[] = {'):]
         system = re.findall(r'"(Ardia[A-Za-z]+\.[A-Za-z]+)"', listed[:listed.index('};')])
         self.assertEqual(sorted(routed), sorted(system))
+
+
+@unittest.skipUnless(shutil.which('node'), 'no Node.js runtime')
+class CaptureBlocksFixtureTests(unittest.TestCase):
+    def test_fixed_query_rejects_stale_geometry(self):
+        result = subprocess.run(['node', '--test', str(ROOT / 'tests/capture_blocks.test.mjs')],
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 @unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')

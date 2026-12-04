@@ -142,6 +142,13 @@ class LinuxExtensionSurfaces::Surface : public extensions::ExtensionView,
   void SetShownCallback(ShowPopupCallback callback) {
     FailShown();
     shown_ = std::move(callback);
+    if (!shown_) return;
+    shown_timer_.Start(FROM_HERE, base::Seconds(ext::kPopupWaitSeconds), base::BindOnce(
+        [](base::WeakPtr<Surface> surface) {
+          if (!surface) return;
+          surface->PostClosed();
+          surface->FailShown();
+        }, weak_factory_.GetWeakPtr()));
     if (host_->has_loaded_once()) OnLoaded();
   }
 
@@ -250,6 +257,7 @@ class LinuxExtensionSurfaces::Surface : public extensions::ExtensionView,
     ReportNavigation();
     if (kind_ == ext::SurfaceKind::kPopup && !preferred_.IsEmpty()) Unsettle();
     if (!shown_) return;
+    shown_timer_.Stop();
     const bool shown = host_->document_element_available();
     LOG_IF(WARNING, !shown) << "[ardia] action.openPopup for " << extension_id()
                             << ": its page stopped loading without a document";
@@ -465,6 +473,7 @@ class LinuxExtensionSurfaces::Surface : public extensions::ExtensionView,
   }
 
   void FailShown() {
+    shown_timer_.Stop();
     if (!shown_) return;
     LOG(WARNING) << "[ardia] action.openPopup for " << extension_id() << ": the popup closed before its page loaded";
     std::move(shown_).Run(nullptr);
@@ -504,6 +513,7 @@ class LinuxExtensionSurfaces::Surface : public extensions::ExtensionView,
   base::OneShotTimer settle_timer_;
   base::OneShotTimer deadline_timer_;
   base::OneShotTimer decoration_timer_;
+  base::OneShotTimer shown_timer_;
   ShowPopupCallback shown_;
   bool closing_ = false;
   base::ScopedObservation<extensions::ExtensionRegistry, extensions::ExtensionRegistryObserver> registry_observation_{this};
@@ -541,12 +551,29 @@ void LinuxExtensionSurfaces::Invoke(const std::string& method, const base::DictV
   Fail(std::move(done), "ERR_UNKNOWN_CALL", "Unknown extension view operation");
 }
 
-void LinuxExtensionSurfaces::Create(const base::DictValue& args, Profile* profile, uint64_t generation, Done done) {
+void LinuxExtensionSurfaces::CreateNative(const base::DictValue& args, Profile* profile, Done done) {
+  Create(args, profile, 1, std::move(done), true);
+}
+
+content::WebContents* LinuxExtensionSurfaces::NativeContents(int id) const {
+  auto found = surfaces_.find(id);
+  return found == surfaces_.end() ? nullptr : found->second->contents();
+}
+
+void LinuxExtensionSurfaces::PlaceNative(int id, const gfx::Rect& bounds, bool visible) {
+  auto found = surfaces_.find(id);
+  if (found != surfaces_.end()) found->second->Place(bounds, visible, std::nullopt);
+}
+
+void LinuxExtensionSurfaces::Create(const base::DictValue& args, Profile* profile, uint64_t generation, Done done,
+                                    bool native) {
   ext::SurfaceRequest request;
   if (const auto invalid = ext::ValidateSurfaceRequest(args, &request); !invalid.empty())
     return Fail(std::move(done), "ERR_EXTENSION_VIEW_REQUEST", invalid);
   std::string code;
-  Profile* owner = browser_ ? LinuxExtensionViewProfile(profile, *args.FindString("profile"), &code) : nullptr;
+  Profile* owner = native ? (browser_ && browser_->GetProfile() == profile && profile &&
+                              !profile->ShutdownStarted() ? profile : nullptr)
+                          : browser_ ? LinuxExtensionViewProfile(profile, *args.FindString("profile"), &code) : nullptr;
   if (!owner) {
     return Fail(std::move(done), code.empty() ? "ERR_WINDOW_CLOSED" : code,
                 code == "ERR_PROFILE_ENDING" ? "This private session is closing"

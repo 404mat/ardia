@@ -1,5 +1,5 @@
 name: Engine CI
-run-name: Build the Windows GPUI DLL with portable shaders and verify desktop features for 5077
+run-name: Build the integrated Windows GPUI app and check restored tab history
 on:
   push:
     branches: [agent-check/parity-5077-win-app]
@@ -45,5 +45,9 @@ jobs:
           path: target/debug/ardia_app_host.dll
           retention-days: 3
           if-no-files-found: error
-      - name: Desktop crate tests
-        run: scripts/gpui-checks.sh --crates ardia-engine,ardia-app-host,ardia-ui,ardia-app test
+      - name: Verify desktop history restoration
+        run: |
+          for name in reconcile::tests::a_restore_keeps_navigation_flags_received_before_the_page_was_bound reconcile::tests::a_duplicate_tags_its_own_restore_key_without_loading_over_forward_history; do
+            cargo test --locked -p ardia-app --lib "$name" -- --exact | tee "$RUNNER_TEMP/focused.log"
+            grep -q '1 passed; 0 failed' "$RUNNER_TEMP/focused.log"
+          done

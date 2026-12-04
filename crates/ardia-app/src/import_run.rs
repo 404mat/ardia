@@ -138,9 +138,20 @@ fn family(plan: &ImportPlan) -> Family {
 }
 
 fn spaces_wanted(plan: &ImportPlan, all: Vec<SpaceSuggestion>) -> Vec<SpaceSuggestion> {
+    let zen = definition(&plan.source_id)
+        .is_some_and(|definition| definition.sidebar == ardia_ui::host_data::ImportSidebar::Zen);
     all.into_iter()
         .filter(|space| {
-            (!plan.spaces_chosen && plan.spaces.is_empty()) || plan.spaces.contains(&space.id)
+            (!plan.spaces_chosen && plan.spaces.is_empty())
+                || if zen {
+                    plan.spaces
+                        .contains(&ardia_ui::host_data::import_space_selection_id(
+                            &space.profile_id,
+                            &space.id,
+                        ))
+                } else {
+                    plan.spaces.contains(&space.id)
+                }
         })
         .map(|mut space| {
             if !wants(plan, "pinnedTabs") {
@@ -843,12 +854,20 @@ fn dia_profile_tabs(
 pub const UNLOCK_IN_WINDOW: &str = "Open Import Browser Data to unlock it";
 
 pub fn run(coordinator: &AppCoordinator, plan: ImportPlan) {
-    run_locked(coordinator, plan, Vec::new());
+    run_locked(coordinator, plan, Vec::new(), None);
+}
+
+pub fn run_in_window(
+    coordinator: &AppCoordinator,
+    plan: ImportPlan,
+    window: ardia_state::WindowId,
+) {
+    run_locked(coordinator, plan, Vec::new(), Some(window));
 }
 
 pub fn run_without_unlocking(coordinator: &AppCoordinator, mut plan: ImportPlan) {
     if family(&plan) == Family::Firefox {
-        run_locked(coordinator, plan, Vec::new());
+        run_locked(coordinator, plan, Vec::new(), coordinator.focused_window());
         return;
     }
     plan.without_key = true;
@@ -860,10 +879,15 @@ pub fn run_without_unlocking(coordinator: &AppCoordinator, mut plan: ImportPlan)
         .collect();
     plan.kinds
         .retain(|kind| !ENCRYPTED_KINDS.contains(&kind.as_str()));
-    run_locked(coordinator, plan, locked);
+    run_locked(coordinator, plan, locked, coordinator.focused_window());
 }
 
-fn run_locked(coordinator: &AppCoordinator, plan: ImportPlan, locked: Vec<String>) {
+fn run_locked(
+    coordinator: &AppCoordinator,
+    plan: ImportPlan,
+    locked: Vec<String>,
+    window: Option<ardia_state::WindowId>,
+) {
     let cancel = Arc::new(AtomicBool::new(false));
     if let Some(previous) = coordinator
         .bridge
@@ -896,6 +920,7 @@ fn run_locked(coordinator: &AppCoordinator, plan: ImportPlan, locked: Vec<String
     }
     let nothing_to_read = plan.kinds.is_empty();
     let run = coordinator.begin_import(&plan.source_name, stages);
+    coordinator.bridge.lock().import_prompt_window = window;
     coordinator.update_import(run, |progress| {
         progress.preparing = plan.profiles.len().max(1);
         for stage in &mut progress.stages {
@@ -2952,6 +2977,43 @@ mod tests {
         assert_eq!((stage.done, stage.state), (3, StageState::Done));
     }
 
+    #[test]
+    fn zen_workspace_choices_match_both_the_profile_and_source_uuid() {
+        use ardia_ui::host_data::import_space_selection_id;
+
+        let spaces = || {
+            ["native", "flatpak"]
+                .into_iter()
+                .map(|profile| SpaceSuggestion {
+                    id: "shared-workspace".into(),
+                    profile_id: profile.into(),
+                    ..Default::default()
+                })
+                .collect::<Vec<_>>()
+        };
+        let plan = ImportPlan {
+            source_id: "zen".into(),
+            spaces: vec![import_space_selection_id("flatpak", "shared-workspace")],
+            spaces_chosen: true,
+            ..Default::default()
+        };
+        let selected = spaces_wanted(&plan, spaces());
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].profile_id, "flatpak");
+        assert_eq!(selected[0].id, "shared-workspace");
+        let legacy = ImportPlan {
+            source_id: "arc".into(),
+            spaces: vec!["shared-workspace".into()],
+            spaces_chosen: true,
+            ..Default::default()
+        };
+        assert_eq!(spaces_wanted(&legacy, spaces()).len(), 2);
+        assert_ne!(
+            import_space_selection_id("a", "bc"),
+            import_space_selection_id("ab", "c")
+        );
+    }
+
     fn arc_plan(spaces: &[&str]) -> ImportPlan {
         ImportPlan {
             source_id: "arc".into(),
@@ -3266,6 +3328,389 @@ mod tests {
             .expect("its nested folder");
         assert_eq!(sources.parent_id.as_ref(), Some(&research.id));
         assert!(!research.pinned);
+    }
+
+    fn dia_group(title: &str, urls: &[&str]) -> PinNode {
+        PinNode {
+            title: title.into(),
+            children: urls
+                .iter()
+                .map(|url| PinNode {
+                    title: (*url).into(),
+                    url: Some((*url).into()),
+                    ..PinNode::default()
+                })
+                .collect(),
+            ..PinNode::default()
+        }
+    }
+
+    fn dia_profile_read(name: &str, folder: &str, groups: Vec<PinNode>) -> ReadProfile {
+        ReadProfile {
+            name: name.into(),
+            dia_spaces: Some((
+                vec![SpaceSuggestion {
+                    id: format!("dia-{folder}"),
+                    name: "Space 1".into(),
+                    profile_id: folder.into(),
+                    open_groups: groups,
+                    ..SpaceSuggestion::default()
+                }],
+                Some(format!("dia-{folder}")),
+            )),
+            dia: DiaOutcome {
+                source: true,
+                file: true,
+                ..DiaOutcome::default()
+            },
+            ..ReadProfile::default()
+        }
+    }
+
+    fn group_urls(
+        state: &ardia_state::BrowserState,
+        group: &ardia_state::groups::TabGroup,
+    ) -> Vec<String> {
+        group
+            .tab_ids
+            .iter()
+            .filter_map(|id| state.tabs.get(id))
+            .map(|t| t.url.clone())
+            .collect()
+    }
+
+    fn import_replacing_on_ask(
+        app: &AppCoordinator,
+        plan: ImportPlan,
+        read: Vec<ReadProfile>,
+        mut while_asked: impl FnMut(&AppCoordinator),
+    ) -> usize {
+        app.hold_confirmations();
+        let run = app.begin_import(
+            &plan.source_name,
+            stages_for(&ImportRequest {
+                source: plan.source_id.clone(),
+                data: plan.kinds.clone(),
+            }),
+        );
+        app.apply_import_after_asking(
+            run,
+            Arc::new(AtomicBool::new(false)),
+            plan,
+            Ok(read),
+            ardia_telemetry::consent_now(),
+        );
+        let mut asked = 0;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !app.import_progress().is_some_and(|p| p.finished) {
+            assert!(std::time::Instant::now() < deadline, "the import finishes");
+            if app.held_confirmations() > 0 {
+                asked += app.held_confirmations();
+                while_asked(app);
+                app.answer_held_confirmations(false);
+                app.hold_confirmations();
+            }
+            app.pump();
+            app.poll_parked();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        asked
+    }
+
+    fn group_home(state: &ardia_state::BrowserState, name: &str) -> ProfileId {
+        state
+            .groups
+            .values()
+            .find(|g| g.name == name)
+            .map(|g| g.profile_id.clone())
+            .unwrap_or_else(|| panic!("the {name} group came over"))
+    }
+
+    fn dia_tabs_into(target: Option<ProfileId>) -> ImportPlan {
+        ImportPlan {
+            source_id: "dia".into(),
+            source_name: "Dia".into(),
+            kinds: vec!["tabs".into(), "pinnedTabs".into()],
+            target,
+            ..ImportPlan::default()
+        }
+    }
+
+    fn made_profile(app: &AppCoordinator, name: &str) -> ProfileId {
+        app.dispatch_action(ardia_state::Action::CreateProfile {
+            name: name.into(),
+            color: None,
+            icon: None,
+        })
+        .unwrap()
+        .profile
+        .expect("a new profile")
+    }
+
+    fn main_window(app: &AppCoordinator) -> ardia_state::WindowId {
+        let state = app.store().snapshot();
+        state
+            .focus_order
+            .iter()
+            .find(|id| {
+                state
+                    .window(id.as_str())
+                    .is_some_and(|w| w.kind == ardia_state::windows::WindowKind::Main)
+            })
+            .cloned()
+            .expect("a main window")
+    }
+
+    fn alpha_then_work() -> Vec<ReadProfile> {
+        vec![
+            dia_profile_read(
+                "Alpha",
+                "Default",
+                vec![dia_group("Studio", &["https://studio.example/"])],
+            ),
+            dia_profile_read(
+                "Work",
+                "Profile 1",
+                vec![dia_group("Desk", &["https://desk.example/"])],
+            ),
+        ]
+    }
+
+    #[test]
+    fn cancelled_or_superseded_clash_answers_never_ask_again_or_apply_data() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let _serial = crate::telemetry::test_client::serial();
+        for superseded in [false, true] {
+            let app = coordinator(|_| {});
+            let starter = app.store().snapshot().last_active_profile();
+            made_profile(&app, "Work");
+            made_profile(&app, "Other");
+            let before = app.store().snapshot();
+            let plan = dia_tabs_into(Some(starter));
+            let mut read = alpha_then_work();
+            read.push(dia_profile_read(
+                "Other",
+                "Profile 2",
+                vec![dia_group("Keep", &["https://keep.example/"])],
+            ));
+            let cancel = Arc::new(AtomicBool::new(false));
+            let run = app.begin_import(&plan.source_name, Vec::new());
+            let origin = ardia_state::WindowId::new("import:origin");
+            {
+                let mut bridge = app.bridge.lock();
+                bridge.import_cancel = Some(Arc::clone(&cancel));
+                bridge.import_prompt_window = Some(origin.clone());
+            }
+            ardia_ui::UiHost::cancel_import_in_window(
+                &*app,
+                ardia_state::WindowId::new("import:other"),
+            );
+            assert!(!cancel.load(Ordering::Acquire));
+            app.hold_confirmations();
+            app.apply_import_after_asking(run, Arc::clone(&cancel), plan, Ok(read), None);
+            app.poll_parked();
+            assert_eq!(app.held_confirmations(), 1);
+            if superseded {
+                app.begin_import("New run", Vec::new());
+            } else {
+                ardia_ui::UiHost::cancel_import_in_window(&*app, origin);
+                assert!(cancel.load(Ordering::Acquire));
+            }
+            app.answer_held_confirmations(false);
+            app.hold_confirmations();
+            app.poll_parked();
+            assert_eq!(app.held_confirmations(), 0);
+            assert!(Arc::ptr_eq(&app.store().snapshot(), &before));
+        }
+    }
+
+    #[test]
+    fn switching_profiles_while_asked_keeps_the_profile_the_import_fills_first() {
+        let _serial = crate::telemetry::test_client::serial();
+        let app = coordinator(|_| {});
+        let starter = app.store().snapshot().last_active_profile();
+        let work = made_profile(&app, "Work");
+        let window = main_window(&app);
+        let asked = import_replacing_on_ask(&app, dia_tabs_into(None), alpha_then_work(), |app| {
+            app.dispatch_action(ardia_state::Action::SwitchProfile {
+                window: window.clone(),
+                profile: work.clone(),
+            })
+            .unwrap();
+            assert_eq!(app.store().snapshot().last_active_profile(), work);
+        });
+        assert_eq!(asked, 1, "Dia's Work asks about Ardia's Work");
+        let state = app.store().snapshot();
+        assert_eq!(group_home(&state, "Studio"), starter);
+        assert_eq!(group_home(&state, "Desk"), work);
+    }
+
+    #[test]
+    fn a_first_profile_deleted_while_asked_hands_over_without_merging() {
+        let _serial = crate::telemetry::test_client::serial();
+        let app = coordinator(|_| {});
+        let starter = app.store().snapshot().last_active_profile();
+        let work = made_profile(&app, "Work");
+        let window = main_window(&app);
+        let asked = import_replacing_on_ask(&app, dia_tabs_into(None), alpha_then_work(), |app| {
+            app.dispatch_action(ardia_state::Action::SwitchProfile {
+                window: window.clone(),
+                profile: work.clone(),
+            })
+            .unwrap();
+            app.dispatch_action(ardia_state::Action::DeleteProfile {
+                profile: starter.clone(),
+            })
+            .unwrap();
+        });
+        assert_eq!(asked, 1);
+        let state = app.store().snapshot();
+        assert_eq!(group_home(&state, "Studio"), work);
+        let desk = group_home(&state, "Desk");
+        assert_ne!(
+            desk, work,
+            "Dia's Work doesn't merge into the profile filled first"
+        );
+        assert!(state.profile(desk.as_str()).is_some());
+    }
+
+    #[test]
+    fn importing_again_into_the_starter_offers_the_imported_profile_of_the_same_name() {
+        let _serial = crate::telemetry::test_client::serial();
+        let app = coordinator(|_| {});
+        let starter = app.store().snapshot().profile_order[0].clone();
+        let taken = app
+            .store()
+            .snapshot()
+            .profile(starter.as_str())
+            .unwrap()
+            .name
+            .clone();
+        let imported = made_profile(&app, &taken);
+        let read = vec![
+            dia_profile_read(
+                "Work",
+                "Default",
+                vec![dia_group("Inbox", &["https://mail.example/"])],
+            ),
+            dia_profile_read(
+                &taken,
+                "Profile 1",
+                vec![dia_group("Reading", &["https://one.example/"])],
+            ),
+        ];
+        let asked =
+            import_replacing_on_ask(&app, dia_tabs_into(Some(starter.clone())), read, |_| {});
+        assert_eq!(asked, 1, "the imported {taken} is offered for replacing");
+        let state = app.store().snapshot();
+        assert_eq!(group_home(&state, "Inbox"), starter);
+        assert_eq!(group_home(&state, "Reading"), imported);
+        assert_eq!(state.profile_order.len(), 2, "no third profile is made");
+    }
+
+    #[test]
+    fn two_dia_profiles_land_in_two_profiles_with_their_groups_whole() {
+        let _serial = crate::telemetry::test_client::serial();
+        let app = coordinator(|_| {});
+        let starter = app.store().snapshot().profile_order.clone();
+        assert_eq!(starter.len(), 1);
+        assert_eq!(
+            app.store()
+                .snapshot()
+                .profile(starter[0].as_str())
+                .unwrap()
+                .name,
+            "Personal"
+        );
+        let plan = ImportPlan {
+            source_id: "dia".into(),
+            source_name: "Dia".into(),
+            kinds: vec!["tabs".into(), "pinnedTabs".into()],
+            target: Some(starter[0].clone()),
+            ..ImportPlan::default()
+        };
+        let read = vec![
+            dia_profile_read(
+                "Work",
+                "Default",
+                vec![
+                    dia_group(
+                        "Inbox",
+                        &[
+                            "https://mail.example/",
+                            "https://calendar.example/",
+                            "https://docs.example/",
+                        ],
+                    ),
+                    dia_group("Launch", &["https://tracker.example/"]),
+                ],
+            ),
+            dia_profile_read(
+                "Personal",
+                "Profile 1",
+                vec![
+                    dia_group(
+                        "Reading",
+                        &[
+                            "https://one.example/",
+                            "https://two.example/",
+                            "https://three.example/",
+                        ],
+                    ),
+                    dia_group("Trips", &["https://mail.example/", "https://maps.example/"]),
+                ],
+            ),
+        ];
+        import_replacing_on_ask(&app, plan, read, |_| {});
+        let state = app.store().snapshot();
+        let work = group_home(&state, "Inbox");
+        let personal = group_home(&state, "Reading");
+        assert_ne!(
+            work, personal,
+            "Dia's Work and Personal profiles stay apart in Ardia"
+        );
+        let groups_of = |profile: &ProfileId| {
+            let mut found: Vec<(String, Vec<String>)> = state
+                .groups
+                .values()
+                .filter(|g| &g.profile_id == profile)
+                .map(|g| (g.name.clone(), group_urls(&state, g)))
+                .collect();
+            found.sort();
+            found
+        };
+        let owned = |urls: &[&str]| urls.iter().map(|u| (*u).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            groups_of(&work),
+            vec![
+                (
+                    "Inbox".to_owned(),
+                    owned(&[
+                        "https://mail.example/",
+                        "https://calendar.example/",
+                        "https://docs.example/",
+                    ])
+                ),
+                ("Launch".to_owned(), owned(&["https://tracker.example/"])),
+            ]
+        );
+        assert_eq!(
+            groups_of(&personal),
+            vec![
+                (
+                    "Reading".to_owned(),
+                    owned(&[
+                        "https://one.example/",
+                        "https://two.example/",
+                        "https://three.example/",
+                    ])
+                ),
+                (
+                    "Trips".to_owned(),
+                    owned(&["https://mail.example/", "https://maps.example/"])
+                ),
+            ]
+        );
     }
 
     #[test]

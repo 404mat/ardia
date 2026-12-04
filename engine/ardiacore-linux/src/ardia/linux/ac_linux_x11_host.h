@@ -42,6 +42,7 @@ uint32_t X11WindowOf(BrowserWindowInterface* browser);
 double DeviceScaleForBrowser(BrowserWindowInterface* browser);
 bool X11WindowExists(uint64_t xid);
 void ParkX11PageWindow(uint32_t page_xid);
+bool PrepareX11PageWindow(BrowserWindowInterface* browser);
 bool ShowX11PageInParent(uint32_t page_xid,
                          uint32_t parent_xid,
                          int x,

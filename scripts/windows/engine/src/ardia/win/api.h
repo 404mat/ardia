@@ -3,6 +3,7 @@
 
 #include <windows.h>
 
+#include <optional>
 #include <string_view>
 
 #include "base/functional/callback.h"
@@ -22,6 +23,8 @@ void FinishEngineApiStop();
 bool EngineWindowAttached(HWND window);
 uint64_t WindowAttachmentGeneration(HWND window);
 bool EngineUsesV2();
+bool EngineQuestionHandlerAvailable();
+std::optional<base::DictValue> AskEngineQuestion(base::DictValue question);
 int32_t EngineApiStatus();
 void ForgetEngineWindow(HWND window);
 

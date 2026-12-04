@@ -60,6 +60,8 @@ class Host : public TabStripModelObserver,
   bool OpensLivePage(const content::WebContents* contents) const;
   HWND VisibleParent() const;
   HWND ParentFor(content::WebContents* contents) const;
+  uint64_t PageViewFor(content::WebContents* contents) const;
+  content::WebContents* PageForView(uint64_t view) const;
   content::WebContents* CaptureTab(std::string_view key) const;
   Profile* LoadedProfile(const std::string& name) const;
   void TabDestroyed(TabState* state);
@@ -167,7 +169,7 @@ class Host : public TabStripModelObserver,
                   bool foreground);
   std::string NameOf(Profile* profile) const;
   HWND ShownParentOf(HWND window);
-  void PutBack(HWND window);
+  void FinishPagePlacement(HWND window);
   void FullscreenLeft(HWND window);
 
   std::map<Browser*, Hosted> hosted_;
@@ -194,7 +196,7 @@ class Host : public TabStripModelObserver,
   std::map<HWND, std::string> keyboard_wanted_;
   std::set<HWND> fullscreen_pages_;
   std::set<HWND> leaving_fullscreen_;
-  std::set<HWND> put_back_pending_;
+  std::set<HWND> pending_page_placements_;
   bool placing_ = false;
   bool creating_browser_ = false;
   bool creating_tab_ = false;
