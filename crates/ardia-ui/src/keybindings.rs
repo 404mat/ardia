@@ -87,7 +87,6 @@ const LEFT_TO_THE_PLATFORM: &[&str] = &[
     "std:paste:",
     "std:pasteAndMatchStyle:",
     "std:selectAll:",
-    "std:quit:",
     "std:hide:",
     "std:hideOtherApplications:",
     "std:unhideAllApplications:",
@@ -230,6 +229,49 @@ pub fn keystroke(shortcut: &Shortcut) -> Option<String> {
     Some(out)
 }
 
+pub(crate) fn desktop_quit_modifiers(
+    platform: Platform,
+    id: &str,
+    mut shortcut: Shortcut,
+) -> Shortcut {
+    if !platform.is_mac() && id == Command::Quit.id() {
+        std::mem::swap(
+            &mut shortcut.modifiers.command,
+            &mut shortcut.modifiers.control,
+        );
+    }
+    shortcut
+}
+
+pub fn resolve_bindings<'a>(
+    platform: Platform,
+    sources: &[ShortcutSource],
+    overrides: impl IntoIterator<Item = (&'a String, &'a Vec<String>)>,
+) -> ShortcutMap {
+    let sources: Vec<ShortcutSource> = sources
+        .iter()
+        .map(|source| ShortcutSource {
+            id: source.id.clone(),
+            keys: source
+                .keys
+                .iter()
+                .map(|key| desktop_quit_modifiers(platform, &source.id, *key))
+                .collect(),
+            fixed: source.fixed,
+        })
+        .collect();
+    let overrides = overrides
+        .into_iter()
+        .map(|(id, stored)| {
+            let mapped = Shortcut::from_stored(stored)
+                .map(|shortcut| desktop_quit_modifiers(platform, id, shortcut).to_stored())
+                .unwrap_or_else(|| stored.clone());
+            (id.clone(), mapped)
+        })
+        .collect();
+    ShortcutMap::resolve(&sources, &overrides)
+}
+
 pub fn is_reserved(id: &str) -> bool {
     is_reserved_on(Platform::current(), id)
 }
@@ -247,11 +289,19 @@ pub fn is_reserved_on(platform: Platform, id: &str) -> bool {
 }
 
 pub fn handled_by_platform(id: &str) -> bool {
-    LEFT_TO_THE_PLATFORM.contains(&id)
+    handled_by_platform_on(Platform::current(), id)
+}
+
+fn handled_by_platform_on(platform: Platform, id: &str) -> bool {
+    LEFT_TO_THE_PLATFORM.contains(&id) || (id == Command::Quit.id() && platform.is_mac())
 }
 
 pub fn action_for(id: &str) -> Box<dyn Action> {
-    if is_reserved(id) {
+    action_for_on(Platform::current(), id)
+}
+
+fn action_for_on(platform: Platform, id: &str) -> Box<dyn Action> {
+    if is_reserved_on(platform, id) {
         Box::new(RunReservedCommand::new(id.to_owned()))
     } else {
         Box::new(RunCommand::new(id.to_owned()))
@@ -308,11 +358,20 @@ pub fn command_bindings(
     map: &ShortcutMap,
     cx: &App,
 ) -> Vec<KeyBinding> {
+    command_bindings_on(Platform::current(), sources, map, cx)
+}
+
+fn command_bindings_on(
+    platform: Platform,
+    sources: &[ShortcutSource],
+    map: &ShortcutMap,
+    cx: &App,
+) -> Vec<KeyBinding> {
     let predicates = predicates();
     let mut out = Vec::with_capacity(sources.len() * 2);
     let mut late = Vec::new();
     for source in sources {
-        if handled_by_platform(&source.id) {
+        if handled_by_platform_on(platform, &source.id) {
             continue;
         }
         for name in contexts_for(&source.id) {
@@ -327,14 +386,14 @@ pub fn command_bindings(
                     continue;
                 };
                 let modifiers = shortcut.modifiers;
-                let reserved = is_reserved(&source.id)
-                    || (cfg!(target_os = "macos")
+                let reserved = is_reserved_on(platform, &source.id)
+                    || (platform.is_mac()
                         && switcher
                         && (modifiers.option
                             || modifiers.control
                             || modifiers.command
                             || modifiers.function));
-                let modified_text = cfg!(target_os = "macos")
+                let modified_text = platform.is_mac()
                     && switcher
                     && shortcut.modifiers.option
                     && matches!(shortcut.key, Key::Char(c) if !c.is_ascii());
@@ -363,7 +422,11 @@ pub fn command_bindings(
                         }
                     }
                     (false, true) => {
-                        load(action_for(&source.id), Rc::clone(predicate), &mut out);
+                        load(
+                            action_for_on(platform, &source.id),
+                            Rc::clone(predicate),
+                            &mut out,
+                        );
                         if let Some(full) = scoped(name, true) {
                             load(
                                 Box::new(RunReservedCommand::new(source.id.clone())),
@@ -372,7 +435,11 @@ pub fn command_bindings(
                             );
                         }
                     }
-                    (false, false) => load(action_for(&source.id), Rc::clone(predicate), &mut out),
+                    (false, false) => load(
+                        action_for_on(platform, &source.id),
+                        Rc::clone(predicate),
+                        &mut out,
+                    ),
                 }
             }
         }
@@ -448,7 +515,7 @@ fn install(sources: &[ShortcutSource], map: &ShortcutMap, signature: u64, cx: &m
 pub fn bind_defaults(cx: &mut App) {
     let platform = Platform::current();
     let sources = default_sources(platform, &[]);
-    let map = ShortcutMap::resolve(&sources, &Default::default());
+    let map = resolve_bindings(platform, &sources, std::iter::empty());
     install(&sources, &map, 0, cx);
 }
 
@@ -474,13 +541,16 @@ pub fn sync(state: &BrowserState, cx: &mut App) -> bool {
     }
     let platform = Platform::current();
     let sources = default_sources(platform, &state.profile_order);
-    let map = state.shortcut_map(platform);
+    let map = resolve_bindings(platform, &sources, &state.settings.shortcuts);
     install(&sources, &map, signature, cx);
     true
 }
 
 pub fn hint(state: &BrowserState, id: &str) -> Option<String> {
-    with_hint_map(state, |map, platform| map.hint(id, platform))
+    with_hint_map(state, |map, platform| {
+        map.primary(id)
+            .map(|shortcut| desktop_quit_modifiers(platform, id, *shortcut).format(platform))
+    })
 }
 
 pub fn profile_window_hint(state: &BrowserState, profile: &str) -> Option<Option<String>> {
@@ -548,11 +618,21 @@ fn with_hint_map<R>(state: &BrowserState, read: impl FnOnce(&ShortcutMap, Platfo
     let key = hint_key(state, platform);
     RESOLVED.with_borrow_mut(|resolved| {
         if resolved.as_ref().is_none_or(|(held, _)| *held != key) {
-            *resolved = Some((key, state.shortcut_map(platform)));
+            let sources = default_sources(platform, &state.profile_order);
+            *resolved = Some((
+                key,
+                resolve_bindings(platform, &sources, &state.settings.shortcuts),
+            ));
         }
         match resolved.as_ref() {
             Some((_, map)) => read(map, platform),
-            None => read(&state.shortcut_map(platform), platform),
+            None => {
+                let sources = default_sources(platform, &state.profile_order);
+                read(
+                    &resolve_bindings(platform, &sources, &state.settings.shortcuts),
+                    platform,
+                )
+            }
         }
     })
 }
@@ -666,6 +746,126 @@ mod tests {
         assert!(!is_reserved_on(Platform::Mac, "toggleSidebar"));
         assert!(handled_by_platform("std:copy:"));
         assert!(!handled_by_platform("std:closeWindow:"));
+    }
+
+    #[gpui::test]
+    fn quit_uses_the_mac_menu_and_reserved_desktop_bindings(cx: &mut gpui::TestAppContext) {
+        let id = Command::Quit.id();
+        let default = |platform| {
+            let sources = default_sources(platform, &[]);
+            resolve_bindings(platform, &sources, std::iter::empty())
+        };
+        assert_eq!(
+            keystroke(default(Platform::Mac).primary(id).expect("Mac Quit")).as_deref(),
+            Some("cmd-q")
+        );
+        let mut sources = default_sources(Platform::Mac, &[]);
+        sources.retain(|source| source.id == id);
+        let custom = Shortcut::parse_glyphs("⌘⌥Q").unwrap();
+        let overrides = [(id.to_owned(), custom.to_stored())];
+        let mac = resolve_bindings(
+            Platform::Mac,
+            &sources,
+            overrides.iter().map(|(k, v)| (k, v)),
+        );
+        assert!(
+            cx.read(|cx| command_bindings_on(Platform::Mac, &sources, &mac, cx))
+                .is_empty()
+        );
+
+        for platform in [Platform::Linux, Platform::Windows] {
+            let mut sources = default_sources(platform, &[]);
+            sources.retain(|source| source.id == id);
+            for (map, chord) in [
+                (default(platform), "ctrl-shift-q"),
+                (
+                    resolve_bindings(platform, &sources, overrides.iter().map(|(k, v)| (k, v))),
+                    "ctrl-alt-q",
+                ),
+            ] {
+                let bindings = cx.read(|cx| command_bindings_on(platform, &sources, &map, cx));
+                let [binding] = bindings.as_slice() else {
+                    panic!("expected one Quit binding on {platform:?}");
+                };
+                let action = binding
+                    .action()
+                    .as_any()
+                    .downcast_ref::<RunReservedCommand>()
+                    .unwrap();
+                assert_eq!(action.id, id);
+                let key = gpui::Keystroke::parse(chord).unwrap();
+                assert_eq!(binding.keystrokes()[0].inner(), &key);
+                let full_page =
+                    gpui::KeyContext::parse("ArdiaWindow BrowserWindow PageFullScreen").unwrap();
+                assert!(binding.predicate().unwrap().eval(&[full_page]));
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn assigning_ctrl_shift_q_to_settings_displaces_desktop_quit(cx: &mut gpui::TestAppContext) {
+        let quit_id = Command::Quit.id();
+        let settings_id = Command::OpenSettings.id();
+        let ctrl_shift_q = gpui::Keystroke::parse("ctrl-shift-q").unwrap();
+        let recorded = crate::settings::shortcut_of(&ctrl_shift_q).unwrap();
+
+        for platform in [Platform::Linux, Platform::Windows] {
+            let sources = default_sources(platform, &[]);
+            let overrides = [(settings_id.to_owned(), recorded.to_stored())];
+            let map = resolve_bindings(platform, &sources, overrides.iter().map(|(k, v)| (k, v)));
+            assert!(map.bindings(quit_id).is_empty());
+            let bindings = cx.read(|cx| command_bindings_on(platform, &sources, &map, cx));
+            let matching: Vec<_> = bindings
+                .iter()
+                .filter(|binding| binding.keystrokes()[0].inner() == &ctrl_shift_q)
+                .collect();
+            let [binding] = matching.as_slice() else {
+                panic!(
+                    "expected only openSettings on ctrl-shift-q for {platform:?}, got {}",
+                    matching.len()
+                );
+            };
+            let action = binding
+                .action()
+                .as_any()
+                .downcast_ref::<RunReservedCommand>()
+                .unwrap();
+            assert_eq!(action.id, settings_id);
+            assert!(
+                bindings.iter().all(|binding| {
+                    binding
+                        .action()
+                        .as_any()
+                        .downcast_ref::<RunReservedCommand>()
+                        .is_none_or(|action| action.id != quit_id)
+                }),
+                "default Quit stayed bound on {platform:?}"
+            );
+
+            let both = [
+                (settings_id.to_owned(), recorded.to_stored()),
+                (
+                    quit_id.to_owned(),
+                    desktop_quit_modifiers(platform, quit_id, recorded).to_stored(),
+                ),
+            ];
+            let clash = resolve_bindings(platform, &sources, both.iter().map(|(k, v)| (k, v)));
+            assert_eq!(clash.conflicts(settings_id), vec![quit_id]);
+            assert_eq!(clash.conflicts(quit_id), vec![settings_id]);
+
+            let ctrl_shift_eq = gpui::Keystroke::parse("ctrl-shift-=").unwrap();
+            let recorded_eq = crate::settings::shortcut_of(&ctrl_shift_eq).unwrap();
+            let quit_takes_eq = [(
+                quit_id.to_owned(),
+                desktop_quit_modifiers(platform, quit_id, recorded_eq).to_stored(),
+            )];
+            let taken = resolve_bindings(
+                platform,
+                &sources,
+                quit_takes_eq.iter().map(|(k, v)| (k, v)),
+            );
+            assert_eq!(taken.holders(&recorded_eq), &[quit_id]);
+        }
     }
 
     #[test]
