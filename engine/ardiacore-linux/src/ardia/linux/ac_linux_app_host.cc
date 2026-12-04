@@ -21,6 +21,7 @@
 #include "ardia/core/ac_hooks.h"
 #include "ardia/desktop/ac_desktop_page_capture.h"
 #include "ardia/desktop/ac_desktop_page_script.h"
+#include "ardia/desktop/ac_desktop_input_hooks.h"
 #include "ardia/core/ac_host_visibility.h"
 #include "ardia/core/ac_launch_switches.h"
 #include "ardia/linux/ac_linux_app_core.h"
@@ -126,6 +127,8 @@
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/render_widget_host.h"
+#include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/ssl_status.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
@@ -138,15 +141,18 @@
 #include "net/ssl/ssl_connection_status_flags.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
 #include "third_party/blink/public/common/input/web_keyboard_event.h"
+#include "third_party/blink/public/common/input/web_mouse_wheel_event.h"
 #include "third_party/blink/public/common/page/page_zoom.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/base/base_window.h"
+#include "ui/base/ime/text_input_client.h"
 #include "ui/base/clipboard/clipboard.h"
 #include "ui/base/clipboard/scoped_clipboard_writer.h"
 #include "ui/base/mojom/window_show_state.mojom.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/base/window_open_disposition.h"
 #include "ui/events/keycodes/keyboard_codes.h"
+#include "ui/events/event.h"
 #include "ui/gfx/geometry/rect.h"
 #include "url/gurl.h"
 #include "url/origin.h"
@@ -224,6 +230,76 @@ base::DictValue ErrorDict(std::string_view message) {
 std::string StringArg(const base::DictValue& args, std::string_view key) {
   const std::string* value = args.FindString(key);
   return value ? *value : std::string();
+}
+
+using PageWheel = blink::WebMouseWheelEvent;
+
+std::optional<PageWheel::Phase> ParseWheelPhase(std::string_view phase) {
+  if (phase == "none") return PageWheel::kPhaseNone;
+  if (phase == "mayBegin") return PageWheel::kPhaseMayBegin;
+  if (phase == "began") return PageWheel::kPhaseBegan;
+  if (phase == "changed") return PageWheel::kPhaseChanged;
+  if (phase == "stationary") return PageWheel::kPhaseStationary;
+  if (phase == "ended") return PageWheel::kPhaseEnded;
+  if (phase == "cancelled") return PageWheel::kPhaseCancelled;
+  return std::nullopt;
+}
+
+std::string WheelPhaseName(PageWheel::Phase phase) {
+  switch (phase) {
+    case PageWheel::kPhaseMayBegin: return "mayBegin";
+    case PageWheel::kPhaseBegan: return "began";
+    case PageWheel::kPhaseChanged: return "changed";
+    case PageWheel::kPhaseStationary: return "stationary";
+    case PageWheel::kPhaseEnded: return "ended";
+    case PageWheel::kPhaseCancelled: return "cancelled";
+    default: return "none";
+  }
+}
+
+std::optional<PageWheel> ParsePageWheel(const base::DictValue& data) {
+  auto x = data.FindDouble("x");
+  auto y = data.FindDouble("y");
+  auto dx = data.FindDouble("dx");
+  auto dy = data.FindDouble("dy");
+  auto time = data.FindDouble("time");
+  auto precise = data.FindBool("precise");
+  auto phase = ParseWheelPhase(StringArg(data, "phase"));
+  auto momentum = ParseWheelPhase(StringArg(data, "momentum"));
+  if (!x || !y || !dx || !dy || !time || !precise || !phase || !momentum ||
+      !std::isfinite(*x) || !std::isfinite(*y) || !std::isfinite(*dx) ||
+      !std::isfinite(*dy) || !std::isfinite(*time) || *x < 0 || *y < 0 ||
+      *x > 100000 || *y > 100000 || std::abs(*dx) > 100000 ||
+      std::abs(*dy) > 100000 || *time < 0 || *time > 1e12) return std::nullopt;
+  PageWheel wheel(blink::WebInputEvent::Type::kMouseWheel,
+                  blink::WebInputEvent::kNoModifiers,
+                  base::TimeTicks() + base::Seconds(*time));
+  wheel.SetPositionInWidget(*x, *y);
+  wheel.phase = *phase;
+  wheel.momentum_phase = *momentum;
+  wheel.delta_units = *precise ? ui::ScrollGranularity::kScrollByPrecisePixel
+                              : ui::ScrollGranularity::kScrollByPixel;
+  const float unit = *precise ? 1.0f : ui::MouseWheelEvent::kWheelDelta;
+  wheel.delta_x = *dx * unit;
+  wheel.delta_y = *dy * unit;
+  wheel.wheel_ticks_x = wheel.delta_x / ui::MouseWheelEvent::kWheelDelta;
+  wheel.wheel_ticks_y = wheel.delta_y / ui::MouseWheelEvent::kWheelDelta;
+  wheel.event_action = PageWheel::GetPlatformSpecificDefaultEventAction(wheel);
+  return wheel;
+}
+
+base::DictValue PageWheelData(const PageWheel& wheel) {
+  const bool precise = wheel.delta_units == ui::ScrollGranularity::kScrollByPrecisePixel;
+  base::DictValue data;
+  data.Set("x", wheel.PositionInWidget().x());
+  data.Set("y", wheel.PositionInWidget().y());
+  data.Set("dx", precise ? wheel.delta_x : wheel.wheel_ticks_x);
+  data.Set("dy", precise ? wheel.delta_y : wheel.wheel_ticks_y);
+  data.Set("precise", precise);
+  data.Set("phase", WheelPhaseName(wheel.phase));
+  data.Set("momentum", WheelPhaseName(wheel.momentum_phase));
+  data.Set("time", wheel.TimeStamp().since_origin().InSecondsF());
+  return data;
 }
 
 std::optional<int> OptionalIntArg(const base::DictValue& args,
@@ -1119,6 +1195,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
   }
 
   void StopLibrary() {
+    SetScrollObserver(false);
     closing_all_browsers_subscription_ = {};
     terminate_check_timer_.Stop();
     pending_terminate_attempt_.reset();
@@ -1155,6 +1232,106 @@ class LinuxAppHost : public BrowserCollectionObserver,
           FROM_HERE, base::BindOnce(&LinuxAppHost::DeliverOpenUrls,
                                     weak_factory_.GetWeakPtr()));
     }
+  }
+
+  content::WebContents* PageOfWidget(content::RenderWidgetHost* widget) const {
+    if (!widget) return nullptr;
+    for (const auto& [key, contents] : tabs_) {
+      if (!contents || !contents->GetRenderWidgetHostView() ||
+          contents->GetRenderWidgetHostView()->GetRenderWidgetHost() != widget) continue;
+      auto hosted = hosted_.find(BrowserOf(contents));
+      if (hosted != hosted_.end() && hosted->second.shown == key &&
+          attached_windows_.Contains(hosted->second.parent) &&
+          !DesktopProfileDeleting(Profile::FromBrowserContext(contents->GetBrowserContext()))) return contents.get();
+    }
+    return nullptr;
+  }
+
+  content::WebContents* PageOfView(uint64_t view) const {
+    if (!view) return nullptr;
+    for (const auto& [key, contents] : tabs_) {
+      if (contents && contents->GetRenderWidgetHostView() &&
+          X11WindowOf(BrowserOf(contents)) == view &&
+          PageOfWidget(contents->GetRenderWidgetHostView()->GetRenderWidgetHost()) == contents) return contents.get();
+    }
+    return nullptr;
+  }
+
+  void ResetPageInput(content::WebContents* contents) {
+    if (contents && contents->GetRenderWidgetHostView()) {
+      content::ArdiaSetDesktopHistoryReserved(contents->GetRenderWidgetHostView()->GetRenderWidgetHost(), false);
+    }
+  }
+
+  bool PageWheelInput(content::RenderWidgetHost* widget, const PageWheel& wheel) {
+    content::WebContents* contents = PageOfWidget(widget);
+    if (!scroll_observer_ || !contents || !question_handler_) {
+      content::ArdiaSetDesktopHistoryReserved(widget, false);
+      return false;
+    }
+    base::DictValue data = PageWheelData(wheel);
+    if (!ParsePageWheel(data)) return false;
+    if (wheel.phase == PageWheel::kPhaseBegan || wheel.phase == PageWheel::kPhaseMayBegin) {
+      content::ArdiaSetDesktopHistoryReserved(widget, true);
+    }
+    base::DictValue question;
+    question.Set("question", "pageScrollInput");
+    question.Set("view", FormatDecimalUint64(X11WindowOf(BrowserOf(contents))));
+    question.Set("takesSwipes", content::ArdiaDesktopHistoryReserved(widget));
+    question.Set("wheel", std::move(data));
+    auto answer = AskQuestion(question);
+    if (!answer) return false;
+    auto parsed = base::JSONReader::Read(*answer, base::JSON_PARSE_CHROMIUM_EXTENSIONS);
+    return parsed && parsed->is_dict() && parsed->GetDict().FindBool("handled").value_or(false);
+  }
+
+  void PageScrollAck(content::RenderWidgetHost* widget, const blink::WebInputEvent& input, bool consumed) {
+    content::WebContents* contents = scroll_observer_ ? PageOfWidget(widget) : nullptr;
+    if (!contents) return;
+    int ack;
+    if (input.GetType() == blink::WebInputEvent::Type::kMouseWheel) {
+      const auto& wheel = static_cast<const PageWheel&>(input);
+      if (wheel.phase != PageWheel::kPhaseBegan && wheel.phase != PageWheel::kPhaseChanged &&
+          wheel.phase != PageWheel::kPhaseNone) return;
+      ack = wheel.phase == PageWheel::kPhaseBegan ? 0 : 1;
+    } else if (input.GetType() == blink::WebInputEvent::Type::kGestureScrollBegin) {
+      ack = 0;
+    } else if (input.GetType() == blink::WebInputEvent::Type::kGestureScrollUpdate) {
+      ack = 1;
+    } else {
+      return;
+    }
+    base::DictValue event;
+    event.Set("event", "scrollAck");
+    event.Set("view", FormatDecimalUint64(X11WindowOf(BrowserOf(contents))));
+    event.Set("ack", ack);
+    event.Set("consumed", consumed);
+    Emit("bridge", std::move(event));
+  }
+
+  void PageOverscroll(content::RenderWidgetHost* widget, bool allowed) {
+    content::WebContents* contents = scroll_observer_ ? PageOfWidget(widget) : nullptr;
+    if (!contents) return;
+    base::DictValue event;
+    event.Set("event", "overscroll");
+    event.Set("view", FormatDecimalUint64(X11WindowOf(BrowserOf(contents))));
+    event.Set("allowed", allowed);
+    Emit("bridge", std::move(event));
+  }
+
+  void SetScrollObserver(bool enabled) {
+    scroll_observer_ = enabled;
+    for (const auto& [key, contents] : tabs_) ResetPageInput(contents);
+    content::g_ardia_desktop_page_wheel = enabled ? +[](content::RenderWidgetHost* widget, const PageWheel& wheel) {
+      return TheHost().PageWheelInput(widget, wheel);
+    } : nullptr;
+    content::g_ardia_desktop_page_scroll_ack = enabled ? +[](content::RenderWidgetHost* widget,
+                                                           const blink::WebInputEvent& event, bool consumed) {
+      TheHost().PageScrollAck(widget, event, consumed);
+    } : nullptr;
+    content::g_ardia_desktop_page_overscroll = enabled ? +[](content::RenderWidgetHost* widget, bool allowed) {
+      TheHost().PageOverscroll(widget, allowed);
+    } : nullptr;
   }
 
   void SetQuestionHandler(ArdiaEngineAsk ask, void* context) {
@@ -2730,6 +2907,23 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return;
     }
     const std::string op = StringArg(args, "op");
+    if (op == "forwardWheel") {
+      const base::DictValue* data = args.FindDict("wheel");
+      auto wheel = data ? ParsePageWheel(*data) : std::nullopt;
+      auto* view = contents->GetRenderWidgetHostView();
+      if (!wheel || !view || PageOfWidget(view->GetRenderWidgetHost()) != contents) {
+        reply.SendError("invalid wheel or inactive page view");
+        return;
+      }
+      const gfx::Rect bounds = contents->GetContainerBounds();
+      wheel->SetPositionInScreen(bounds.x() + wheel->PositionInWidget().x(),
+                                 bounds.y() + wheel->PositionInWidget().y());
+      content::ArdiaForwardDesktopPageWheel(view->GetRenderWidgetHost(), *wheel);
+      base::DictValue result;
+      result.Set("forwarded", true);
+      reply.SendDict(std::move(result));
+      return;
+    }
     if (op == "callPage" || op == "callFrame") {
       const std::string frame = op == "callFrame" ? StringArg(args, "frame") : std::string();
       if (op == "callFrame" && frame.empty()) {
@@ -2903,6 +3097,38 @@ class LinuxAppHost : public BrowserCollectionObserver,
 
   void DispatchEngineOp(const base::DictValue& args, AppReply reply) {
     const std::string op = StringArg(args, "op");
+    if (op == "setScrollObserver") {
+      SetScrollObserver(args.FindBool("enabled").value_or(false));
+      base::DictValue result;
+      result.Set("enabled", scroll_observer_);
+      reply.SendDict(std::move(result));
+      return;
+    }
+    if (op == "pageViewQuery") {
+      auto token = ParseDecimalUint64(StringArg(args, "view"));
+      content::WebContents* contents = token ? PageOfView(*token) : nullptr;
+      auto* view = contents ? contents->GetRenderWidgetHostView() : nullptr;
+      auto* widget = view ? view->GetRenderWidgetHost() : nullptr;
+      const std::string query = StringArg(args, "query");
+      bool value = false;
+      if (query == "isPageView") value = contents != nullptr;
+      else if (query == "isEditingText") {
+        auto* client = view ? view->GetTextInputClient() : nullptr;
+        value = client && client->GetTextInputType() != ui::TEXT_INPUT_TYPE_NONE;
+      } else if (query == "takeSwipes") {
+        value = scroll_observer_ && widget && question_handler_ &&
+                content::ArdiaSetDesktopHistoryReserved(widget, true);
+      } else if (query == "takesSwipes") {
+        value = widget && content::ArdiaDesktopHistoryReserved(widget);
+      } else {
+        reply.SendError("unknown page view query");
+        return;
+      }
+      base::DictValue result;
+      result.Set("value", value);
+      reply.SendDict(std::move(result));
+      return;
+    }
     if (op == "setPageScript") {
       const base::Value* script = args.Find("script");
       if (script && !script->is_string() && !script->is_none()) {
@@ -3567,6 +3793,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
   void* question_handler_context_ = nullptr;
   ArdiaEngineTask display_dispatch_ = nullptr;
   void* display_dispatch_context_ = nullptr;
+  bool scroll_observer_ = false;
   bool ask_before_terminating_ = false;
   bool quit_committed_ = false;
   bool creating_browser_ = false;
@@ -3835,6 +4062,7 @@ void AppTabObserver::DidFinishNavigation(content::NavigationHandle* handle) {
     Send("downloadNavigation", std::move(data));
   }
   if (handle->HasCommitted() && !handle->IsSameDocument()) {
+    TheHost().ResetPageInput(web_contents());
     document_count_ = NextCommittedDocument();
     const net::HttpResponseHeaders* headers = handle->GetResponseHeaders();
     http_status_ = headers ? headers->response_code() : 0;
