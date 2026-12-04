@@ -117,3 +117,9 @@ test("with the GPUI app library the browser runs on X11 unless a platform was ch
   assert.deepEqual(launch(t, ["https://example.com"], { appLibrary: true, flatpak: true, env: { FLATPAK_ID: "dev.ardia.Ardia" } }), ["cobalt --ozone-platform=x11", "cobalt https://example.com"]);
   assert.deepEqual(launch(t, ["https://example.com"]), ["browser https://example.com"]);
 });
+
+test("switches after -- are positional, so they choose no platform and don't count as --no-sandbox", (t) => {
+  assert.deepEqual(launch(t, ["--", "--ozone-platform=wayland"], { appLibrary: true }), ["browser --ozone-platform=x11", "browser --", "browser --ozone-platform=wayland"]);
+  assert.deepEqual(launch(t, ["--ozone-platform=wayland", "--", "page"], { appLibrary: true }), ["browser --ozone-platform=wayland", "browser --", "browser page"]);
+  assert.deepEqual(launch(t, ["--", "--no-sandbox"], { command: null }), ["browser --", "browser --no-sandbox"]);
+});

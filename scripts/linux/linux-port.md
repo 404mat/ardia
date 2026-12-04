@@ -666,8 +666,10 @@ python3 scripts/linux/package.py \
 
 - **App library.** `--app-lib` is the GPUI app built from `crates/ardia-app-host`; it ships as
   `lib/ardia/libardia_app.so`, which the engine loads at start. `scripts/linux/build-gpui.sh` builds it (and
-  `ardia-plugin-host`) with cargo-zigbuild against glibc 2.28, and package.py refuses a library or plugin host that
-  needs a newer glibc, so the packages install where the engine runs (RHEL 9 has glibc 2.34). `--plugin-host <path>` adds the optional
+  `ardia-plugin-host`) with its pinned cargo-zigbuild and zig against glibc 2.28, and package.py reads each ELF
+  version table (`scripts/linux/glibc_baseline.py`) and refuses a library or plugin host that needs a newer glibc or
+  any `GLIBC_*` tag that is not a plain version (`GLIBC_ABI_DT_RELR`, `GLIBC_PRIVATE`), so the packages install
+  where the engine runs (RHEL 9 has glibc 2.34). `--plugin-host <path>` adds the optional
   `ardia-plugin-host` beside it. The retired web UI (`--ui`, `lib/ardia/ardia-ui`) is refused.
 
 - **Formats.** `--deb <path>`, `--rpm <path>` and `--appimage <path>` build a `.deb`, an `.rpm` and an AppImage from
@@ -730,7 +732,11 @@ command ([linux-ci.md](linux-ci.md) › Linux releases).
   - `install.sh`.
 - **Running it.** Run the extracted `bin/ardia`. `node scripts/linux/smoke-gpui.mjs --package <tarball> --out <dir>`
   checks the layout, starts it under Xvfb and drives it over `ArdiaControl.sock`.
-  Test with a throwaway `--user-data-dir` and keep the sandbox on.
+  Test with a throwaway `--user-data-dir` and keep the sandbox on. The tarball has no setuid sandbox helper and the
+  installed AppArmor profile does not cover a temporary extraction path, so the smoke run needs a host that lets the
+  extracted `chrome` create unprivileged user namespaces. On Ubuntu 23.10 and later that means
+  `kernel.apparmor_restrict_unprivileged_userns=0` (as the Linux workflow sets); otherwise the launcher refuses to
+  start before `hello`.
 - **Installing.** `sudo ./ardia/install.sh` installs under `/usr`. It also accepts `--prefix /opt/ardia` and
   `--destdir <staging root>`.
   - Without `--destdir` it must run as root and refuses otherwise, so it never leaves a partial install. Installed

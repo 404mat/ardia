@@ -6,8 +6,12 @@ on:
       - "crates/ardia-app/**"
       - "crates/ardia-app-host/**"
       - "crates/ardia-engine/**"
+      - "crates/ardia-profile/**"
+      - "crates/ardia-state/**"
+      - "crates/ardia-telemetry/**"
+      - "crates/ardia-theme/**"
       - "crates/ardia-ui/**"
-      - "third_party/gpui/gpui_linux/**"
+      - "third_party/gpui/**"
       - "packages/plugin-broker/**"
       - "Cargo.toml"
       - "Cargo.lock"
@@ -17,6 +21,9 @@ on:
       - "packages/core-rs/Cargo.lock"
       - "packages/core-rs/rust-toolchain.toml"
       - "packages/core-rs/crates/ardia-crypto/**"
+      - "packages/core-rs/crates/ardia-import-core/**"
+      - "packages/core-rs/crates/ardia-shell-migration/**"
+      - "packages/core-rs/crates/ardia-sync-core/**"
       - "packages/core-rs/crates/ardia-update-core/**"
       - "packages/core-rs/crates/ardia-update-verify/**"
       - "packages/ardiacore/prebuilt-engines-linux.tsv"
@@ -279,7 +286,7 @@ jobs:
       - id: engine-key
         run: echo "tree=$(engine/engine-key.sh --platform linux)" >> "$GITHUB_OUTPUT"
       - id: engine-cache
-        if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        if: ${{ !cancelled() }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: apps/browser/build-ardiacore/prebuilt-linux-x86_64
@@ -287,7 +294,7 @@ jobs:
           restore-keys: engine-linux-x64-v3-
       - name: Fetch the Linux engine
         id: engine
-        if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

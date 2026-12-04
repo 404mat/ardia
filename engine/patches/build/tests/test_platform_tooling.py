@@ -32,6 +32,7 @@ ARDIA_THEME = REPO / 'engine/chromium/src/chrome/app/theme'
 LINUX_LOGOS = {f'chrome/app/theme/chromium/linux/product_logo_{size}.png': ARDIA_THEME / f'chromium/product_logo_{size}.png' for size in (24, 48, 64, 128, 256)}
 LINUX_LOGOS.update({f'chrome/app/theme/default_100_percent/chromium/linux/product_logo_{size}.png': ARDIA_THEME / f'default_100_percent/chromium/product_logo_{size}.png' for size in (16, 32)})
 packaging = module('packaging', REPO / 'scripts/linux/package.py')
+elf_fixture = module('elf_fixture', REPO / 'scripts/linux/elf_fixture.py')
 formats = packaging.linux_formats
 
 
@@ -377,9 +378,9 @@ class PackagingTests(unittest.TestCase):
             (output / 'chrome').chmod(0o755)
             (output / 'libEGL.so').write_bytes(b'library')
             app_lib = root / 'libardia_app_host.so'
-            app_lib.write_bytes(b'gpui-library')
+            app_lib.write_bytes(elf_fixture.elf_needing('GLIBC_2.2.5', 'GLIBC_2.28'))
             plugin_host = root / 'ardia-plugin-host'
-            plugin_host.write_bytes(b'plugin-host')
+            plugin_host.write_bytes(elf_fixture.elf_needing('GLIBC_2.2.5', 'GLIBC_2.28'))
             plugin_host.chmod(0o755)
             archive = packaging.package(output, app_lib, root / 'ardia.tar.xz', plugin_host=plugin_host)
             with tarfile.open(archive) as packed:
@@ -421,7 +422,7 @@ class PackagingTests(unittest.TestCase):
                     (output / name).write_bytes(b'runtime')
             (output / 'chrome').chmod(0o755)
             app_lib = root / 'libardia_app_host.so'
-            app_lib.write_bytes(b'gpui-library')
+            app_lib.write_bytes(elf_fixture.elf_needing('GLIBC_2.2.5', 'GLIBC_2.28'))
             (ubo / 'js/background.js').write_text('ok')
             (ubo / 'manifest.json').write_text('{"manifest_version": 2, "key": "k", "version": "1.77.2.33"}')
             archive = packaging.package(output, app_lib, root / 'ardia.tar.xz', ubo)
@@ -452,7 +453,7 @@ class PackagingTests(unittest.TestCase):
                 (output / name).write_bytes(b'runtime')
         (output / 'chrome').chmod(0o755)
         app_lib = root / 'libardia_app_host.so'
-        app_lib.write_bytes(b'gpui-library')
+        app_lib.write_bytes(elf_fixture.elf_needing('GLIBC_2.2.5', 'GLIBC_2.28'))
         archive = packaging.package(output, app_lib, root / 'ardia.tar.xz', version=formats.get('version'), deb=formats.get('deb'), appimage=formats.get('appimage'))
         extracted = root / 'extracted'
         with tarfile.open(archive) as packed:

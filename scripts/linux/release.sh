@@ -18,7 +18,8 @@ on the tarball, the .deb, the .rpm and the AppImage, and writes the self-update
 manifest Ardia-<version>-linux-update.txt (scripts/linux/sign-update.mjs).
 
   --engine exact       the published engine of this commit'"'"'s engine key (default)
-  --engine nearest     the nearest earlier published engine (a test build)
+  --engine nearest     the published engine of this commit'"'"'s engine key, or else the
+                       nearest earlier one (only that fallback is a test build)
   --engine DIR         an engine dir or Chromium out dir, read only
   --app-lib FILE       prebuilt libardia_app_host.so (default: build crates/ardia-app-host)
   --plugin-host FILE   prebuilt ardia-plugin-host (default: build when present)
@@ -92,10 +93,12 @@ project_version=$(app_version)
 notes="apps/site/src/content/release-notes/$version.md"
 [ -f "$notes" ] || die "no release notes: write $notes first"
 
-dirty=$(git status --porcelain -- version.env crates third_party/gpui Cargo.toml Cargo.lock packages/core-rs packages/plugin-broker engine scripts/linux || true)
+release_inputs=(version.env crates third_party/gpui Cargo.toml Cargo.lock packages/core-rs packages/plugin-broker engine scripts/linux
+  apps/cli/install.sh apps/browser/official-plugins.json scripts/release/official-plugins.py)
+dirty=$(git status --porcelain -- "${release_inputs[@]}") || die "git status failed, so the release inputs can't be shown to be committed"
 if [ -n "$dirty" ]; then
   echo "$dirty" >&2
-  [ "$allow_dirty" = 1 ] || die "uncommitted changes in version.env or under crates, third_party/gpui, packages/core-rs, packages/plugin-broker, engine or scripts/linux (above)"
+  [ "$allow_dirty" = 1 ] || die "uncommitted changes in the release inputs (above): ${release_inputs[*]}"
   warn "building with the uncommitted changes above: a test build, never a release"
 fi
 

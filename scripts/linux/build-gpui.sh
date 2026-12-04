@@ -7,7 +7,8 @@ ardia-plugin-host (packages/plugin-broker, plugin-host) for x86_64 Linux
 against glibc 2.28 with cargo-zigbuild, so the packages install on every
 distribution the engine supports (RHEL 9 has glibc 2.34; a plain cargo build on
 a newer distribution needs that distribution'"'"'s glibc). It fetches the pinned
-zig and cargo-zigbuild into ~/.cache/ardia-zigbuild when they are missing,
+zig and cargo-zigbuild into ~/.cache/ardia-zigbuild when they are missing and
+runs that cargo-zigbuild with that zig, never a zig or cargo-zigbuild from PATH,
 checks the binary needs no newer glibc (scripts/linux/glibc_baseline.py), and
 prints its path. ARDIA_RELEASE_VERSION passes through to the build.'
 die() { echo "build-gpui.sh: $*" >&2; exit 1; }
@@ -31,37 +32,46 @@ zig_sha256=24aeeec8af16c381934a6cd7d95c807a8cb2cf7df9fa40d359aa884195c4716c
 zigbuild_version=0.24.1
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/ardia-zigbuild
 zig_home="$cache/zig-$zig_version"
-if [ ! -x "$zig_home/zig" ]; then
-  mkdir -p "$cache"
-  archive="$cache/zig-$zig_version.tar.xz"
+zigbuild_home="$cache/cargo-zigbuild-$zigbuild_version"
+zig_bin="$zig_home/zig"
+zigbuild_bin="$zigbuild_home/bin/cargo-zigbuild"
+mkdir -p "$cache"
+staging=$(mktemp -d "$cache/.staging.XXXXXX")
+trap 'rm -rf "$staging"' EXIT
+settle() {
+  mv -T "$1" "$2" 2>/dev/null || [ -x "$3" ] || die "couldn't move $1 into $2"
+}
+if [ ! -x "$zig_bin" ]; then
+  archive="$staging/zig.tar.xz"
   curl -fsSL --retry 3 -o "$archive" "https://ziglang.org/download/$zig_version/zig-x86_64-linux-$zig_version.tar.xz" \
     || die "couldn't download zig $zig_version"
-  echo "$zig_sha256  $archive" | sha256sum -c --quiet >&2 || { rm -f "$archive"; die "zig $zig_version doesn't match its pinned SHA-256"; }
-  rm -rf "$zig_home" "$zig_home.partial"
-  mkdir -p "$zig_home.partial"
-  tar -xJf "$archive" -C "$zig_home.partial" --strip-components=1
-  mv "$zig_home.partial" "$zig_home"
-  rm -f "$archive"
+  echo "$zig_sha256  $archive" | sha256sum -c --quiet >&2 || die "zig $zig_version doesn't match its pinned SHA-256"
+  mkdir "$staging/zig"
+  tar -xJf "$archive" -C "$staging/zig" --strip-components=1
+  settle "$staging/zig" "$zig_home" "$zig_bin"
 fi
-zigbuild_home="$cache/cargo-zigbuild-$zigbuild_version"
-if [ ! -x "$zigbuild_home/bin/cargo-zigbuild" ]; then
-  cargo install --locked --quiet cargo-zigbuild --version "$zigbuild_version" --root "$zigbuild_home" >&2 \
+if [ ! -x "$zigbuild_bin" ]; then
+  cargo install --locked --quiet cargo-zigbuild --version "$zigbuild_version" --root "$staging/zigbuild" >&2 \
     || die "couldn't install cargo-zigbuild $zigbuild_version"
+  settle "$staging/zigbuild" "$zigbuild_home" "$zigbuild_bin"
 fi
-export PATH="$zig_home:$zigbuild_home/bin:$PATH"
+[ "$("$zig_bin" version)" = "$zig_version" ] || die "$zig_bin isn't zig $zig_version"
+export CARGO_ZIGBUILD_ZIG_COMMAND="$zig_bin"
+export CARGO_ZIGBUILD_ZIG_COMMAND_ARGS=""
+export CARGO_ZIGBUILD_ZIG_PATH="$zig_bin"
 rustup target add "$target" >/dev/null 2>&1 || true
 target_dir=${target_dir:-${CARGO_TARGET_DIR:-$root/target}}
 [[ "$target_dir" == /* ]] || target_dir="$root/$target_dir"
 case "$what" in
   app-lib)
-    (cd "$root" && cargo zigbuild --locked --release -p ardia-app-host --target "$target.$glibc" --target-dir "$target_dir") >&2
+    (cd "$root" && "$zigbuild_bin" zigbuild --locked --release -p ardia-app-host --target "$target.$glibc" --target-dir "$target_dir") >&2
     built="$target_dir/$target/release/libardia_app_host.so"
     ;;
   plugin-host)
-    (cd "$root" && cargo zigbuild --locked --release --manifest-path packages/plugin-broker/Cargo.toml -p ardia-plugin-host --target "$target.$glibc" --target-dir "$target_dir") >&2
+    (cd "$root" && "$zigbuild_bin" zigbuild --locked --release --manifest-path packages/plugin-broker/Cargo.toml -p ardia-plugin-host --target "$target.$glibc" --target-dir "$target_dir") >&2
     built="$target_dir/$target/release/ardia-plugin-host"
     ;;
 esac
-[ -f "$built" ] || die "cargo zigbuild built no $built"
+[ -f "$built" ] || die "cargo-zigbuild built no $built"
 python3 -I "$root/scripts/linux/glibc_baseline.py" "$built"
 echo "$built"

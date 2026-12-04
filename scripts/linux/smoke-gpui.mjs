@@ -2,7 +2,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -197,6 +197,16 @@ export function checkLayout(layout, { requireUbo = false } = {}) {
   if (layout.format === "tar.xz" && !existsSync(join(layout.root, "install.sh"))) {
     throw new Error(`'${layout.root}' has no install.sh`);
   }
+  if (layout.format !== "dir") {
+    if (!existsSync(layout.launcher) || !statSync(layout.launcher).isFile()) {
+      throw new Error(`the ${layout.format} package has no launcher at ${layout.launcher}`);
+    }
+    try {
+      accessSync(layout.launcher, constants.X_OK);
+    } catch {
+      throw new Error(`the ${layout.format} package's launcher ${layout.launcher} is not executable`);
+    }
+  }
   const uboManifest = join(layout.runtime, "Resources/Extensions/ublock/manifest.json");
   if (requireUbo && !existsSync(uboManifest)) {
     throw new Error(`'${layout.runtime}' has no Resources/Extensions/ublock/manifest.json`);
@@ -314,7 +324,11 @@ function startSmokeServer() {
       resolvePromise({
         url: `http://127.0.0.1:${address.port}/smoke`,
         hits: () => smokeHits,
-        close: () => new Promise((done) => server.close(() => done())),
+        close: () =>
+          new Promise((done) => {
+            server.close(() => done());
+            server.closeAllConnections();
+          }),
       });
     });
   });
@@ -340,13 +354,21 @@ export function crashedBeforeSocket(exitInfo) {
   return Boolean(exitInfo && (exitInfo.signal || (exitInfo.code ?? 0) > 128));
 }
 
-function processTable() {
-  const listed = spawnSync("ps", ["-A", "-o", "pid=", "-o", "ppid=", "-o", "pgid="], { encoding: "utf8" });
+export function processTable() {
+  const listed = spawnSync("ps", ["-A", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "stat=", "-o", "lstart="], {
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
   if (listed.status !== 0) return [];
-  return listed.stdout
-    .split("\n")
-    .map((line) => line.trim().split(/\s+/).map(Number))
-    .filter((row) => row.length === 3 && row.every(Number.isInteger));
+  const rows = [];
+  for (const line of listed.stdout.split("\n")) {
+    const parts = line.trim().split(/\s+/);
+    if (parts.length < 5) continue;
+    const [pid, ppid, pgid] = parts.slice(0, 3).map(Number);
+    if (![pid, ppid, pgid].every(Number.isInteger)) continue;
+    rows.push({ pid, ppid, pgid, zombie: parts[3].startsWith("Z"), started: parts.slice(4).join(" ") });
+  }
+  return rows;
 }
 
 export const RUN_MARKER = "ARDIA_SMOKE_RUN_ID";
@@ -374,44 +396,41 @@ export function markedPids(marker) {
   return found;
 }
 
-function ownGroup(table) {
-  return table.find(([pid]) => pid === process.pid)?.[2];
-}
-
-function alive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error.code === "EPERM";
-  }
-}
-
-export function watchProcessFamily(rootPid, { marker = null, everyMs = 500 } = {}) {
-  const pids = new Set([rootPid]);
-  const groups = new Set([rootPid]);
+export function watchProcessFamily(rootPid, { marker = null, everyMs = 500, table = processTable } = {}) {
+  const members = new Map();
+  const groups = new Set();
+  let rows = [];
+  let rootSeen = false;
   const note = () => {
-    const table = processTable();
-    const mine = ownGroup(table);
+    rows = table();
+    const byPid = new Map(rows.map((row) => [row.pid, row]));
+    const mine = byPid.get(process.pid)?.pgid;
+    for (const [pid, started] of members) {
+      if (byPid.get(pid)?.started !== started) members.delete(pid);
+    }
+    for (const group of groups) {
+      if (!rows.some((row) => row.pgid === group && !row.zombie)) groups.delete(group);
+    }
+    const adopt = (row) => {
+      if (!row || row.pid === process.pid || members.has(row.pid)) return false;
+      members.set(row.pid, row.started);
+      if (row.pgid !== mine) groups.add(row.pgid);
+      return true;
+    };
+    if (!rootSeen && byPid.has(rootPid)) {
+      rootSeen = true;
+      adopt(byPid.get(rootPid));
+    }
+    for (const pid of markedPids(marker)) adopt(byPid.get(pid));
     const children = new Map();
-    for (const [pid, ppid, pgid] of table) {
-      if (!children.has(ppid)) children.set(ppid, []);
-      children.get(ppid).push([pid, pgid]);
+    for (const row of rows) {
+      if (!children.has(row.ppid)) children.set(row.ppid, []);
+      children.get(row.ppid).push(row);
     }
-    const groupOf = new Map(table.map(([pid, , pgid]) => [pid, pgid]));
-    for (const pid of markedPids(marker)) {
-      if (pid === process.pid || pids.has(pid)) continue;
-      pids.add(pid);
-      const pgid = groupOf.get(pid);
-      if (pgid !== undefined && pgid !== mine) groups.add(pgid);
-    }
-    const queue = [...pids];
+    const queue = [...members.keys()];
     while (queue.length) {
-      for (const [pid, pgid] of children.get(queue.shift()) ?? []) {
-        if (pids.has(pid)) continue;
-        pids.add(pid);
-        if (pgid !== mine) groups.add(pgid);
-        queue.push(pid);
+      for (const row of children.get(queue.shift()) ?? []) {
+        if (adopt(row)) queue.push(row.pid);
       }
     }
   };
@@ -419,8 +438,14 @@ export function watchProcessFamily(rootPid, { marker = null, everyMs = 500 } = {
   const timer = setInterval(note, everyMs);
   timer.unref();
   const signalled = new Set();
+  const livingMembers = () => rows.filter((row) => !row.zombie && members.get(row.pid) === row.started);
   const signal = (name, onlyNew) => {
-    for (const [target, key] of [...[...groups].map((group) => [-group, `g${group}`]), ...[...pids].map((pid) => [pid, `p${pid}`])]) {
+    const living = livingMembers();
+    const targets = [
+      ...[...groups].map((group) => [-group, `g${group}`]),
+      ...living.map((row) => [row.pid, `p${row.pid}@${row.started}`]),
+    ];
+    for (const [target, key] of targets) {
       if (onlyNew && signalled.has(key)) continue;
       signalled.add(key);
       try {
@@ -428,7 +453,7 @@ export function watchProcessFamily(rootPid, { marker = null, everyMs = 500 } = {
       } catch {}
     }
   };
-  const anyAlive = () => [...pids].some(alive) || [...groups].some((group) => alive(-group));
+  const anyAlive = () => livingMembers().length > 0 || groups.size > 0;
   return {
     note,
     async stop(graceMs = 5_000) {
@@ -439,9 +464,8 @@ export function watchProcessFamily(rootPid, { marker = null, everyMs = 500 } = {
         note();
         if (Date.now() > hard) return;
         if (!anyAlive()) {
-          const known = pids.size + groups.size;
           note();
-          if (pids.size + groups.size === known && !anyAlive()) return;
+          if (!anyAlive()) return;
           continue;
         }
         if (Date.now() < soft) signal("SIGTERM", true);
@@ -452,24 +476,29 @@ export function watchProcessFamily(rootPid, { marker = null, everyMs = 500 } = {
   };
 }
 
-export async function quitOnceReady(dataDir, deadlineMs = 150_000) {
+export async function quitOnceReady(dataDir, { signal = null, until = Date.now() + 150_000 } = {}) {
   const socketPath = join(dataDir, SOCKET_NAME);
-  const until = Date.now() + deadlineMs;
-  while (Date.now() < until) {
+  const live = () => !signal?.aborted && Date.now() < until;
+  while (live()) {
     if (existsSync(socketPath)) {
       let client = null;
+      const abandon = () => client?.close();
+      signal?.addEventListener("abort", abandon, { once: true });
       try {
         client = await tryConnectUnix(socketPath);
+        if (!live()) return false;
         await client.request(1, "hello", { protocol: CONTROL_PROTOCOL });
         let status = null;
-        while (!statusReady(status) && Date.now() < until) {
+        while (live() && !statusReady(status)) {
           status = await client.request(2, "status", {});
           if (!statusReady(status)) await waitTick(250);
         }
+        if (!live() || !statusReady(status)) return false;
         await client.request(3, "quit", {});
         return true;
       } catch {
       } finally {
+        signal?.removeEventListener("abort", abandon);
         client?.close();
       }
     }
@@ -484,6 +513,8 @@ export function captureBacktrace(launch, debuggerPath, outRoot, deadline = 180_0
     let text = "";
     let settled = false;
     let stopping = null;
+    const driver = new AbortController();
+    let driving = Promise.resolve();
     const child = spawn(command, args, { cwd: launch.cwd, env: launch.env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
     const family = child.pid ? watchProcessFamily(child.pid, { marker: launch.env?.[RUN_MARKER] }) : null;
     const drained = Promise.all([once(child.stdout, "close"), once(child.stderr, "close")]).catch(() => {});
@@ -505,7 +536,8 @@ export function captureBacktrace(launch, debuggerPath, outRoot, deadline = 180_0
       return [...lines, "INFO  backtrace of the early exit (crash-backtrace.log):", ...frames.map((frame) => `INFO    ${frame.trim()}`)];
     };
     const wrapUp = () => {
-      stopping ??= (family ? family.stop() : Promise.resolve())
+      driver.abort();
+      stopping ??= Promise.all([driving, family ? family.stop() : null])
         .catch(() => {})
         .then(() => Promise.race([drained, waitTick(500)]))
         .then(() => {
@@ -531,13 +563,16 @@ export function captureBacktrace(launch, debuggerPath, outRoot, deadline = 180_0
       text += chunk;
     });
     child.on("error", (error) => {
-      family?.stop().catch(() => {});
-      finish([error.code === "ENOENT" ? `INFO  no backtrace: ${error.path ?? command} is not installed` : `INFO  no backtrace: ${error.message}`]);
+      driver.abort();
+      const lines = [error.code === "ENOENT" ? `INFO  no backtrace: ${error.path ?? command} is not installed` : `INFO  no backtrace: ${error.message}`];
+      Promise.all([driving, family ? family.stop() : null])
+        .catch(() => {})
+        .then(() => finish(lines));
     });
     child.on("exit", () => {
       wrapUp();
     });
-    if (drive && child.pid) drive().catch(() => {});
+    if (drive && child.pid) driving = Promise.resolve().then(() => drive(driver.signal)).catch(() => {});
   });
 }
 
@@ -546,7 +581,7 @@ export function statusReady(status) {
 }
 
 export function tabLoaded(tab, url, hits) {
-  return Boolean(tab && hits >= 1 && tab.url === url && tab.title === SMOKE_TITLE && !tab.loading);
+  return Boolean(tab && hits >= 1 && tab.url === url && tab.title === SMOKE_TITLE && tab.loading === false);
 }
 
 function waitTick(ms) {
@@ -571,6 +606,7 @@ export async function runSmoke(options) {
   let family = null;
   let connected = false;
   let quitSent = false;
+  let exited = null;
   const stdoutPath = join(outRoot, "stdout.log");
   const stderrPath = join(outRoot, "stderr.log");
   const summaryPath = join(outRoot, "smoke-gpui.md");
@@ -612,6 +648,7 @@ export async function runSmoke(options) {
       stdio: ["ignore", "pipe", "pipe"],
     });
     family = proc.pid ? watchProcessFamily(proc.pid, { marker: env[RUN_MARKER] }) : null;
+    exited = once(proc, "exit").catch(() => {});
     proc.stdout.setEncoding("utf8");
     proc.stderr.setEncoding("utf8");
     proc.stdout.on("data", (chunk) => {
@@ -696,9 +733,9 @@ export async function runSmoke(options) {
     }
     results.push(`PASS  new_tab + list_tabs -> loaded ${loadedTab.id} (${loadedTab.url}, title='${loadedTab.title}', hits=${server.hits()}, total tabs=${tabs.length})`);
 
-    const quit = await client.request(reqId, "quit", {});
     quitSent = true;
-    if (!quit || !quit.quitting) throw new Error("quit did not return quitting=true");
+    const quit = await client.request(reqId, "quit", {});
+    if (quit?.quitting !== true) throw new Error(`quit did not return quitting=true: ${JSON.stringify(quit)}`);
     client.close();
     client = null;
     const exitDeadline = Date.now() + 30_000;
@@ -718,43 +755,69 @@ export async function runSmoke(options) {
     return { ok: true, results };
   } catch (error) {
     results.push(`FAIL  ${error.message}`);
-    if (launch && connected && quitSent && crashedBeforeSocket(exitInfo)) {
-      rmSync(join(dataDir, SOCKET_NAME), { force: true });
-      results.push("INFO  rerunning Ardia under the debugger to catch the crash after quit");
-      results.push(...(await captureBacktrace(launch, options.debugger ?? "gdb", outRoot, 240_000, () => quitOnceReady(dataDir))));
+    if (quitSent && exited && !exitInfo) {
+      await Promise.race([exited, new Promise((settle) => setTimeout(settle, 10_000).unref())]);
     }
-    if (launch && !connected && crashedBeforeSocket(exitInfo)) {
-      results.push(...(await captureBacktrace(launch, options.debugger ?? "gdb", outRoot)));
+    const afterQuit = launch && connected && quitSent && crashedBeforeSocket(exitInfo);
+    const beforeSocket = launch && !connected && crashedBeforeSocket(exitInfo);
+    if (afterQuit || beforeSocket) {
+      if (client) client.close();
+      client = null;
+      if (family) await family.stop();
+      family = null;
+      rmSync(join(dataDir, SOCKET_NAME), { force: true });
+      const retry = { ...launch, env: { ...launch.env, [RUN_MARKER]: randomUUID() } };
+      if (afterQuit) {
+        results.push("INFO  rerunning Ardia under the debugger to catch the crash after quit");
+        const until = Date.now() + 240_000;
+        results.push(...(await captureBacktrace(retry, options.debugger ?? "gdb", outRoot, 240_000, (signal) => quitOnceReady(dataDir, { signal, until }))));
+      } else {
+        results.push(...(await captureBacktrace(retry, options.debugger ?? "gdb", outRoot)));
+      }
     }
     throw error;
   } finally {
-    if (client) client.close();
-    if (server) await server.close().catch(() => {});
-    if (family) await family.stop();
-    if (scratch) rmSync(scratch, { recursive: true, force: true });
-    for (const kept of ["logs", "session.json"]) {
-      if (existsSync(join(dataDir, kept))) cpSync(join(dataDir, kept), join(keptData, kept), { recursive: true });
-    }
-    writeFileSync(stdoutPath, stdoutText, "utf8");
-    writeFileSync(stderrPath, stderrText, "utf8");
-    const markdown = ["### Linux GPUI smoke", "```", ...results, "```", ""].join("\n");
-    writeFileSync(summaryPath, markdown, "utf8");
-    writeFileSync(resultsPath, JSON.stringify({ ok: !results.some((line) => line.startsWith("FAIL")), results }, null, 2) + "\n", "utf8");
-    for (const line of results) console.log(line);
-    const launchLog = join(dataDir, "logs/launch.log");
-    if (existsSync(launchLog)) {
-      const tail = readFileSync(launchLog, "utf8").split(/\r?\n/).slice(-60);
-      if (tail.some(Boolean)) {
-        console.log("--- launch.log ---");
+    try {
+      if (client) client.close();
+      if (family) await family.stop();
+      if (server) await server.close().catch(() => {});
+      if (scratch) {
+        try {
+          rmSync(scratch, { recursive: true, force: true });
+        } catch (error) {
+          results.push(`INFO  could not remove the unpacked package: ${error.message}`);
+        }
+      }
+      for (const kept of ["logs", "session.json"]) {
+        if (!existsSync(join(dataDir, kept))) continue;
+        try {
+          cpSync(join(dataDir, kept), join(keptData, kept), { recursive: true });
+        } catch (error) {
+          results.push(`INFO  could not keep ${kept} from the scratch profile: ${error.message}`);
+        }
+      }
+      writeFileSync(stdoutPath, stdoutText, "utf8");
+      writeFileSync(stderrPath, stderrText, "utf8");
+      const markdown = ["### Linux GPUI smoke", "```", ...results, "```", ""].join("\n");
+      writeFileSync(summaryPath, markdown, "utf8");
+      writeFileSync(resultsPath, JSON.stringify({ ok: !results.some((line) => line.startsWith("FAIL")), results }, null, 2) + "\n", "utf8");
+      for (const line of results) console.log(line);
+      const launchLog = join(dataDir, "logs/launch.log");
+      if (existsSync(launchLog)) {
+        const tail = readFileSync(launchLog, "utf8").split(/\r?\n/).slice(-60);
+        if (tail.some(Boolean)) {
+          console.log("--- launch.log ---");
+          for (const line of tail) console.log(line);
+        }
+      }
+      if (stderrText.trim()) {
+        const tail = stderrText.split(/\r?\n/).slice(-60);
+        console.log("--- stderr (tail) ---");
         for (const line of tail) console.log(line);
       }
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true });
     }
-    if (stderrText.trim()) {
-      const tail = stderrText.split(/\r?\n/).slice(-60);
-      console.log("--- stderr (tail) ---");
-      for (const line of tail) console.log(line);
-    }
-    rmSync(dataDir, { recursive: true, force: true });
   }
 }
 

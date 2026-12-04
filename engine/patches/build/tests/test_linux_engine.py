@@ -40,6 +40,7 @@ def module(name, path):
 sys.dont_write_bytecode = True
 runtime = module('runtime_files', LINUX / 'runtime_files.py')
 packaging = module('packaging', LINUX / 'package.py')
+elf_fixture = module('elf_fixture', LINUX / 'elf_fixture.py')
 
 
 def has_build_id(path):
@@ -303,7 +304,7 @@ class RuntimeSelectionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'resources.pak'):
                 runtime.copy(out, pathlib.Path(scratch) / 'copy')
             app_lib = pathlib.Path(scratch) / 'libardia_app_host.so'
-            app_lib.write_bytes(b'gpui')
+            app_lib.write_bytes(elf_fixture.elf_needing('GLIBC_2.2.5', 'GLIBC_2.28'))
             with self.assertRaisesRegex(ValueError, 'resources.pak'):
                 packaging.package(out, app_lib, pathlib.Path(scratch) / 'a.tar.xz')
             (out / 'resources.pak').write_bytes(b'runtime')
@@ -318,7 +319,7 @@ class RuntimeSelectionTests(unittest.TestCase):
             (engine / 'manifest.json').write_text('{"format": 1}')
             (engine / '.complete').write_text('x\n')
             app_lib = root / 'libardia_app_host.so'
-            app_lib.write_bytes(b'gpui')
+            app_lib.write_bytes(elf_fixture.elf_needing('GLIBC_2.2.5', 'GLIBC_2.28'))
             archive = packaging.package(engine, app_lib, root / 'ardia.tar.xz')
             with tarfile.open(archive) as packed:
                 names = packed.getnames()

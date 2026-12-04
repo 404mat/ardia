@@ -8,6 +8,8 @@ import unittest
 sys.dont_write_bytecode = True
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import elf_fixture
+import glibc_baseline
 import linux_formats
 import package
 
@@ -30,9 +32,9 @@ class LinuxGpuiPackageTests(unittest.TestCase):
             root = pathlib.Path(scratch)
             engine = make_fake_engine(root / 'engine')
             app_lib = root / 'libardia_app_host.so'
-            app_lib.write_bytes(b'gpui-app-so')
+            app_lib.write_bytes(elf_fixture.elf_needing('GLIBC_2.2.5', 'GLIBC_2.28'))
             plugin_host = root / 'ardia-plugin-host'
-            plugin_host.write_bytes(b'plugin-host')
+            plugin_host.write_bytes(elf_fixture.elf_needing('GLIBC_2.2.5', 'GLIBC_2.28'))
             plugin_host.chmod(0o755)
             ubo = root / 'ubo'
             (ubo / 'js').mkdir(parents=True)
@@ -68,7 +70,7 @@ class LinuxGpuiPackageTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'no GPUI app library'):
                 package.package(engine, empty_lib, root / 'empty.tar.xz')
             app_lib = root / 'libardia_app_host.so'
-            app_lib.write_bytes(b'gpui')
+            app_lib.write_bytes(elf_fixture.elf_needing('GLIBC_2.2.5', 'GLIBC_2.28'))
             bad_host = root / 'ardia-plugin-host'
             bad_host.write_bytes(b'not-exec')
             bad_host.chmod(0o644)
@@ -83,16 +85,42 @@ class LinuxGpuiPackageTests(unittest.TestCase):
             root = pathlib.Path(scratch)
             engine = make_fake_engine(root / 'engine')
             new_glibc = root / 'libardia_app_host.so'
-            new_glibc.write_bytes(b'\x7fELF\x00GLIBC_2.2.5\x00GLIBC_2.39\x00')
+            new_glibc.write_bytes(elf_fixture.elf_needing('GLIBC_2.2.5', 'GLIBC_2.39'))
             with self.assertRaisesRegex(ValueError, 'needs glibc 2.39, newer than the 2.28'):
                 package.package(engine, new_glibc, root / 'new.tar.xz')
             old_glibc = root / 'old.so'
-            old_glibc.write_bytes(b'\x7fELF\x00GLIBC_2.2.5\x00GLIBC_2.28\x00')
+            old_glibc.write_bytes(elf_fixture.elf_needing('GLIBC_2.2.5', 'GLIBC_2.28'))
             host = root / 'ardia-plugin-host'
-            host.write_bytes(b'\x7fELF\x00GLIBC_2.34\x00')
+            host.write_bytes(elf_fixture.elf_needing('GLIBC_2.34'))
             host.chmod(0o755)
             with self.assertRaisesRegex(ValueError, 'ardia-plugin-host needs glibc 2.34'):
                 package.package(engine, old_glibc, root / 'host.tar.xz', plugin_host=host)
+
+    def test_refuses_glibc_tags_that_are_not_plain_versions_and_files_that_are_not_elf(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = pathlib.Path(scratch)
+            engine = make_fake_engine(root / 'engine')
+            relr = root / 'libardia_app_host.so'
+            relr.write_bytes(elf_fixture.elf_needing('GLIBC_2.2.5', 'GLIBC_ABI_DT_RELR'))
+            with self.assertRaisesRegex(ValueError, 'needs GLIBC_ABI_DT_RELR, which glibc 2.28 does not provide'):
+                package.package(engine, relr, root / 'relr.tar.xz')
+            app_lib = root / 'old.so'
+            app_lib.write_bytes(elf_fixture.elf_needing('GLIBC_2.2.5', 'GLIBC_2.28'))
+            host = root / 'ardia-plugin-host'
+            host.write_bytes(elf_fixture.elf_needing('GLIBC_2.17', 'GLIBC_PRIVATE', library='ld-linux-x86-64.so.2'))
+            host.chmod(0o755)
+            with self.assertRaisesRegex(ValueError, 'ardia-plugin-host needs GLIBC_PRIVATE'):
+                package.package(engine, app_lib, root / 'private.tar.xz', plugin_host=host)
+            text = root / 'text.so'
+            text.write_bytes(b'GLIBC_2.2.5\x00')
+            with self.assertRaisesRegex(ValueError, 'not a 64-bit little-endian ELF file'):
+                package.package(engine, text, root / 'text.tar.xz')
+            truncated = root / 'truncated.so'
+            truncated.write_bytes(elf_fixture.elf_needing('GLIBC_2.2.5')[:-40])
+            with self.assertRaisesRegex(ValueError, 'malformed ELF version table'):
+                package.package(engine, truncated, root / 'truncated.tar.xz')
+            self.assertEqual(glibc_baseline.version_needs(app_lib),
+                             [('libc.so.6', 'GLIBC_2.2.5'), ('libc.so.6', 'GLIBC_2.28')])
 
     def test_gpui_sonames_are_mapped_for_deb_depends(self):
         for soname in (

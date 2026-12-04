@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, watch, writeFileSync } from "node:fs";
+import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { backtraceCommand, captureBacktrace, checkLayout, crashedBeforeSocket, parseArgs, resolveAppLayout, runSmoke, statusReady, tabLoaded } from "./smoke-gpui.mjs";
+import { backtraceCommand, captureBacktrace, checkLayout, crashedBeforeSocket, parseArgs, quitOnceReady, resolveAppLayout, runSmoke, statusReady, tabLoaded, watchProcessFamily } from "./smoke-gpui.mjs";
 
 function makeTempDir(t, beforeRemoving = () => {}) {
   const dir = mkdtempSync(join(tmpdir(), "smoke-gpui-test-"));
@@ -30,9 +33,9 @@ function killRecorded(pidFile) {
   } catch {}
 }
 
-function fakeApp(quitExit = 0) {
+function fakeApp(quitExit = 0, { replyToQuit = true, quitting = "true" } = {}) {
   return `#!/usr/bin/env node
-import { readFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import { join } from "node:path";
@@ -50,6 +53,7 @@ const server = net.createServer((socket) => {
     while (nl >= 0) {
       const req = JSON.parse(buf.slice(0, nl));
       buf = buf.slice(nl + 1);
+      appendFileSync(process.argv[1] + ".trace", req.method + "\\n");
       if (req.method === "hello") {
         socket.write(JSON.stringify({ id: req.id, result: { app: "Ardia", version: "0.2.50-nightly.9", protocol: 4 } }) + "\\n");
       } else if (req.method === "status") {
@@ -71,7 +75,8 @@ const server = net.createServer((socket) => {
       } else if (req.method === "list_tabs") {
         socket.write(JSON.stringify({ id: req.id, result: tabs }) + "\\n");
       } else if (req.method === "quit") {
-        socket.end(JSON.stringify({ id: req.id, result: { quitting: true } }) + "\\n");
+        if (!${replyToQuit}) process.exit(${quitExit});
+        socket.end(JSON.stringify({ id: req.id, result: { quitting: ${quitting} } }) + "\\n");
         server.close(() => process.exit(${quitExit}));
       }
       nl = buf.indexOf("\\n");
@@ -264,12 +269,9 @@ setTimeout(() => process.exit(0), 10000);
 });
 
 function alive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
+  const listed = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
+  const state = listed.status === 0 ? listed.stdout.trim() : "";
+  return state !== "" && !state.startsWith("Z");
 }
 
 test("a launcher that dies leaves no child of its process group running", async (t) => {
@@ -389,20 +391,142 @@ test("a child a process starts in a new session from its SIGTERM handler is stop
   assert.equal(alive(child), false, `the child ${child} started from a SIGTERM handler outlived the smoke`);
 });
 
-test("a crash after quit reruns Ardia under the debugger, quits it over the socket, and keeps the backtrace", async (t) => {
-  const dir = makeTempDir(t);
+function appWithLauncher(dir, app) {
   const runtime = join(dir, "app/lib/ardia");
-  const out = join(dir, "out");
   mkdirSync(runtime, { recursive: true });
   writeFileSync(join(runtime, "libardia_app.so"), "so");
-  writeFileSync(join(runtime, "chrome"), fakeApp(139), "utf8");
+  writeFileSync(join(runtime, "chrome"), app, "utf8");
   chmodSync(join(runtime, "chrome"), 0o755);
-  const runningGdb = join(dir, "gdb");
-  writeFileSync(runningGdb, '#!/bin/sh\nwhile [ "$1" != "--args" ]; do shift; done\nshift\n"$@"\necho "#0  0x2 in teardown_after_quit ()"\n', "utf8");
-  chmodSync(runningGdb, 0o755);
-  await assert.rejects(runSmoke(crashOptions(join(dir, "app"), out, runningGdb)), /exited with code 139 \(signal=null\) after quit/);
+  writeFileSync(join(runtime, "ardia-launch"), `#!/usr/bin/env bash\nexec "${process.execPath}" "$(dirname "$0")/chrome" "$@"\n`, "utf8");
+  chmodSync(join(runtime, "ardia-launch"), 0o755);
+  return { app: join(dir, "app"), trace: join(runtime, "chrome.trace") };
+}
+
+function tracingGdb(dir, trace) {
+  const gdb = join(dir, "gdb");
+  writeFileSync(
+    gdb,
+    `#!/bin/sh\nwhile [ "$1" != "--args" ]; do shift; done\nshift\n: > "${trace}"\n"$@"\ncode=$?\nif [ "$code" -eq 139 ] && grep -qx hello "${trace}" && grep -qx quit "${trace}"; then echo "#0  0x2 in teardown_after_quit ()"; else echo "debugged run exited $code without hello and quit"; fi\n`,
+    "utf8",
+  );
+  chmodSync(gdb, 0o755);
+  return gdb;
+}
+
+test("a crash after quit reruns Ardia under the debugger, quits it over the socket, and keeps the backtrace", async (t) => {
+  const dir = makeTempDir(t);
+  const out = join(dir, "out");
+  const { app, trace } = appWithLauncher(dir, fakeApp(139));
+  await assert.rejects(runSmoke(crashOptions(app, out, tracingGdb(dir, trace))), /exited with code 139 \(signal=null\) after quit/);
   const summary = readFileSync(join(out, "smoke-gpui.md"), "utf8");
   assert.match(summary, /PASS  hello -> Ardia/);
   assert.match(summary, /INFO  rerunning Ardia under the debugger to catch the crash after quit/);
   assert.match(summary, /INFO    #0  0x2 in teardown_after_quit \(\)/);
+  assert.deepEqual(readFileSync(trace, "utf8").trim().split("\n"), ["hello", "status", "quit"]);
+});
+
+test("a crash on receiving quit, before any reply, still reruns Ardia under the debugger", async (t) => {
+  const dir = makeTempDir(t);
+  const out = join(dir, "out");
+  const { app, trace } = appWithLauncher(dir, fakeApp(139, { replyToQuit: false }));
+  await assert.rejects(runSmoke(crashOptions(app, out, tracingGdb(dir, trace))));
+  const summary = readFileSync(join(out, "smoke-gpui.md"), "utf8");
+  assert.match(summary, /INFO  rerunning Ardia under the debugger to catch the crash after quit/);
+  assert.match(summary, /INFO    #0  0x2 in teardown_after_quit \(\)/);
+});
+
+test("a quit reply whose quitting is not the boolean true fails the smoke even when Ardia exits 0", async (t) => {
+  const dir = makeTempDir(t);
+  const out = join(dir, "out");
+  const { app } = appWithLauncher(dir, fakeApp(0, { quitting: '"false"' }));
+  await assert.rejects(runSmoke(crashOptions(app, out, join(dir, "no-gdb"))), /quit did not return quitting=true: \{"quitting":"false"\}/);
+});
+
+test("a tab is only loaded once list_tabs says loading is false", () => {
+  const url = "http://127.0.0.1:1/smoke";
+  assert.equal(tabLoaded({ url, title: "Ardia GPUI Smoke" }, url, 1), false);
+  assert.equal(tabLoaded({ url, title: "Ardia GPUI Smoke", loading: 0 }, url, 1), false);
+  assert.equal(tabLoaded({ url, title: "Ardia GPUI Smoke", loading: false }, url, 1), true);
+});
+
+test("a package without its launcher fails the layout check while a raw app directory keeps the chrome fallback", (t) => {
+  const dir = makeTempDir(t);
+  const root = join(dir, "ardia");
+  const runtime = join(root, "lib/ardia");
+  mkdirSync(runtime, { recursive: true });
+  writeFileSync(join(runtime, "chrome"), "bin");
+  writeFileSync(join(runtime, "libardia_app.so"), "so");
+  writeFileSync(join(root, "install.sh"), "#!/bin/sh\n");
+  const packaged = { format: "tar.xz", root, runtime, launcher: join(root, "bin/ardia") };
+  assert.throws(() => checkLayout(packaged), /tar\.xz package has no launcher at .*bin\/ardia/);
+  mkdirSync(join(root, "bin"));
+  writeFileSync(join(root, "bin/ardia"), "#!/bin/sh\n");
+  chmodSync(join(root, "bin/ardia"), 0o644);
+  assert.throws(() => checkLayout(packaged), /launcher .*bin\/ardia is not executable/);
+  chmodSync(join(root, "bin/ardia"), 0o755);
+  assert.equal(checkLayout(packaged).hasUbo, false);
+  rmSync(join(root, "bin"), { recursive: true });
+  assert.equal(resolveAppLayout(root).launcher, join(runtime, "chrome"));
+  assert.equal(checkLayout(resolveAppLayout(root)).hasUbo, false);
+});
+
+test("the post-quit driver never sends quit once its deadline passes or it is cancelled", async (t) => {
+  const dir = makeTempDir(t);
+  const seen = [];
+  const server = net.createServer((socket) => {
+    socket.setEncoding("utf8");
+    let buf = "";
+    socket.on("data", (chunk) => {
+      buf += chunk;
+      for (let nl = buf.indexOf("\n"); nl >= 0; nl = buf.indexOf("\n")) {
+        const req = JSON.parse(buf.slice(0, nl));
+        buf = buf.slice(nl + 1);
+        seen.push(req.method);
+        const result = req.method === "hello" ? { app: "Ardia", protocol: 4 } : { started: false, windows: 0 };
+        socket.write(JSON.stringify({ id: req.id, result }) + "\n");
+      }
+    });
+  });
+  t.after(() => server.close());
+  server.listen(join(dir, "ArdiaControl.sock"));
+  await once(server, "listening");
+  assert.equal(await quitOnceReady(dir, { until: Date.now() + 700 }), false);
+  assert.ok(seen.includes("status"));
+  const cancel = new AbortController();
+  const driving = quitOnceReady(dir, { signal: cancel.signal, until: Date.now() + 60_000 });
+  cancel.abort();
+  assert.equal(await driving, false);
+  assert.equal(seen.includes("quit"), false);
+});
+
+test("an early debugger exit cancels the post-quit driver and waits for it", async (t) => {
+  const dir = makeTempDir(t);
+  const launcher = join(dir, "chrome");
+  writeFileSync(launcher, "#!/bin/sh\n");
+  const quickGdb = join(dir, "gdb");
+  writeFileSync(quickGdb, "#!/bin/sh\nexit 0\n", "utf8");
+  chmodSync(quickGdb, 0o755);
+  let cancelled = false;
+  const drive = (signal) => new Promise((settle) => signal.addEventListener("abort", () => {
+    cancelled = true;
+    settle();
+  }));
+  const lines = await captureBacktrace({ launcher, args: [], env: process.env, cwd: dir, xvfb: false }, quickGdb, dir, 60_000, drive);
+  assert.equal(cancelled, true);
+  assert.match(lines.join("\n"), /caught no frames/);
+});
+
+test("a recorded pid that now belongs to a different process is never signalled", async (t) => {
+  const bystander = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" });
+  t.after(() => bystander.kill("SIGKILL"));
+  const own = spawnSync("ps", ["-o", "pgid=", "-p", String(process.pid)], { encoding: "utf8" }).stdout.trim();
+  let started = "first";
+  const table = () => [
+    { pid: process.pid, ppid: 1, pgid: Number(own), zombie: false, started: "self" },
+    { pid: bystander.pid, ppid: process.pid, pgid: Number(own), zombie: false, started },
+  ];
+  const family = watchProcessFamily(bystander.pid, { table, everyMs: 60_000 });
+  started = "reused";
+  await family.stop(200);
+  assert.equal(alive(bystander.pid), true);
 });
