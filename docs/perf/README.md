@@ -79,9 +79,26 @@ macOS can carry DNS, certificate checks and background requests in `mDNSResponde
 
 The JSON records capture time, macOS build, hardware model, tcpdump version, kernel drops, app version and SHA-256 hashes of the benchmark script, app executable and bundled Chromium executable. `--revision` records the source commit supplied by the build operator. The hashes identify the files independently of that label. For host diagnosis, add `--net-log` in a separate run. Chromium writes its default NetLog in the scratch profile and the report includes request bytes read by hostname and initiator during the window. These are Chromium's `URL_REQUEST_JOB_BYTES_READ` counts. Packet totals still include transport overhead and can cover multiple hostnames at the same IP. NetLog can include request URLs.
 
+### Measuring another baseline
+
+Use the paired runner with Node 22.1 or newer and Python 3.9 or newer. It alternates blank and HTTPS launches, creates a fresh profile each time and gives each launch the same capture window.
+
+```sh
+control_url=https://raw.githubusercontent.com/ardia-browser/ardia/17112c6a77b78e659257f83b093eb24b43a36239/Cargo.lock
+node scripts/benchmarks/desktop/byte-ledger/run-pairs.mjs \
+  --out "$scratch_root" --app "$scratch_app" --interface en1 \
+  --revision "$app_commit" --url "$control_url" --pairs 6 --seconds 30
+```
+
+The control URL serves a commit-pinned 210,767-byte document with SHA-256 `6b0bc759a8300fb5950cce80811ca8f65aca3d221bacb55fe117c9e9520760d0`. Verify the downloaded body with `curl -fsSL "$control_url" | shasum -a 256`. The URL pins the document bytes. Transport behavior and startup downloads can still vary. Use a live page such as `https://ardia.dev/` when measuring that deployment.
+
+Each series directory contains private profiles and original reports in `private/`. The runner writes the redacted capture inputs, NetLog excerpts, rebuilt records and `pair-accounting.json` to `share/`. The report counts adjacent, nonoverlapping blank-to-HTTPS pairs with the same URLhaus mirror, encoding and body size. A count of zero means the series supplied no matching comparison. For a new baseline, keep the host, app setup, capture window and HTTPS document consistent across runs.
+
+On the Mini, six 30-second pairs used the pinned document. Four pairs matched on URLhaus. HTTPS received 64,981 more IP bytes at the median (41,594 to 96,521). A separate two-pair run exercised the full runner through `share/` and returned `count: 0` because neither pair matched. All eight HTTPS launches logged exactly 51,335 response bytes for the control document, and all 16 captures recorded zero kernel drops. The scratch executable matched the source build after removing signatures from copies. The archive records the measured and unsigned hashes in `control/manifest.json`.
+
 ### First baseline
 
-The 30-second baseline used 12 alternating blank and HTTPS pairs on an M6 Mac mini with macOS 27.0.1 (`26A434`) and `en1`. The benchmark was commit `249943899569ab9826dbbeea893dc67a60166ce5`. The Mini ran GPUI 0.3.0 from main commit `17112c6a77b78e659257f83b093eb24b43a36239` with engine `3745e112235d` and used `--net-log`. All 38 archived captures recorded zero kernel drops. Chromium helpers owned all attributed packets. The app PID recorded zero bytes. [Source build](https://github.com/ardia-browser/ardia/actions/runs/47222218871)
+The live homepage figures record the deployment served during these runs. The 30-second baseline used 12 alternating blank and HTTPS pairs on an M6 Mac mini with macOS 27.0.1 (`26A434`) and `en1`. The benchmark was commit `249943899569ab9826dbbeea893dc67a60166ce5`. The Mini ran GPUI 0.3.0 from main commit `17112c6a77b78e659257f83b093eb24b43a36239` with engine `3745e112235d` and used `--net-log`. All 38 archived captures recorded zero kernel drops. Chromium helpers owned all attributed packets. The app PID recorded zero bytes. [Source build](https://github.com/ardia-browser/ardia/actions/runs/47222218871)
 
 | Scenario | Runs | Sent bytes, median (range) | Received bytes, median (range) |
 | --- | ---: | ---: | ---: |
@@ -105,7 +122,7 @@ In 6 adjacent Mini pairs the blank and HTTPS launches matched on URLhaus mirror,
 | Logged URL-request response bodies | 22,557,751 | 23,518,179 | 960,428 |
 | IP bytes outside logged response counts | 1,852,201 | 4,014,633 | 2,162,432 |
 
-Across the matched pairs, ardia.dev added 1,096,884 logged response bytes and uBlock Origin read 136,456 fewer. Other uBlock Origin downloads varied with the list mirrors and totaled 1,970,023 to 1,994,795 bytes per blank run and 1,927,607 to 1,980,176 per HTTPS run. The remaining 2,162,432 bytes account for 69% of the summed IP difference. Replaying the redacted NetLogs reproduces the original logged response-byte counts for all 38 captures. Captured IP lengths include transport overhead and traffic outside those NetLog response events. The remainder has no request-level assignment.
+Across the matched pairs, ardia.dev added 1,096,884 logged response bytes including site telemetry, and uBlock Origin read 136,456 fewer. Other uBlock Origin downloads varied with the list mirrors and totaled 1,970,023 to 1,994,795 bytes per blank run and 1,927,607 to 1,980,176 per HTTPS run. The remaining 2,162,432 bytes account for 69% of the summed IP difference. Replaying the redacted NetLogs reproduces the original logged response-byte counts for all 38 captures. Captured IP lengths include transport overhead and traffic outside those NetLog response events. The remainder has no request-level assignment.
 
 Peer aliases are stable across the archive. Peer 10 appears exclusively in the HTTPS half of the matched pairs, with 535,375 to 541,562 received IP bytes per run. The peer totals count IP bytes, including protocol overhead.
 
@@ -131,7 +148,7 @@ In the first 30 seconds, the two longer Mini HTTPS traces recorded 182,612 to 18
 
 Received port-53 bytes ranged from 0 to 673 per Mini baseline run and 1,937 to 4,126 per hosted run. Summed over the Mini baseline, 2,198 received port-53 bytes carried an Ardia effective PID and a different process PID. The same sum over the hosted runs was 0 bytes. The two hosts expose different resolver paths to pktap. The ledger counts DNS on shared macOS daemons when packets carry an attributed effective PID.
 
-[The benchmark figure](https://github.com/user-attachments/assets/c6db1c0e-f526-4605-b1aa-ca7679004d3e) contains the redacted capture reports, retained NetLog events, source build fingerprints and archive-building scripts. The SVG has SHA-256 `c0ef104a57fdf14c3df797f67375331dd462182004029e0dd79fa22319e98776`. Its `runs.jsonl` has SHA-256 `e3f9bf285b18e61f0f872877575084201e7e1884742c81897603fd93429cac30`.
+[The benchmark figure](https://github.com/user-attachments/assets/26477836-5ebf-434a-9716-855af6f71544) contains the redacted capture reports, retained NetLog events, source build fingerprints and archive-building scripts. The SVG has SHA-256 `9833fe6595c727e361ca288eff7ce732525924ba036ad02b7960b1898052f2e7`. The 38 live-page and blank records in its top-level `runs.jsonl` have SHA-256 `e3f9bf285b18e61f0f872877575084201e7e1884742c81897603fd93429cac30`.
 
 ### Replaying the baseline
 
@@ -155,6 +172,16 @@ for name, content in json.loads(metadata.text).items():
     output.write_text(content, encoding="utf-8")
 PY
 node ardia-byte-ledger-proof/verify-byte-ledger.mjs
+```
+
+The same archive contains the pinned and runner-smoke inputs. From the repo root, point `proof_dir` at the extracted
+directory and replay the pinned comparison with the checked-in tools.
+
+```sh
+ledger=scripts/benchmarks/desktop/byte-ledger
+node "$ledger/build-ledger-records.mjs" "$proof_dir/control/pinned/captures.jsonl" > "$proof_dir/pinned-rebuilt.jsonl"
+cmp "$proof_dir/pinned-rebuilt.jsonl" "$proof_dir/control/pinned/runs.jsonl"
+node "$ledger/compare-matched-ledger.mjs" "$proof_dir/pinned-rebuilt.jsonl"
 ```
 
 ## Gating a release

@@ -2,9 +2,20 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { withCleanup } from "../../lib/instance.mjs";
 import { collectPacketRows, ledger, observeHelpers, record, requireOnlineCapture, summarizeNetLog } from "./byte-ledger.mjs";
+import { mirrorEncoding, publicResponseHeaders } from "./byte-ledger/build-ledger-records.mjs";
 
 const window = { start: 500, end: 2000 };
 const active = new Map([[42, { last: 1000, until: Infinity }]]);
+
+test("matches complete successful URLhaus bodies with a known encoding", () => {
+  const classify = (status, ...headers) =>
+    mirrorEncoding([{ status, bytes: 100, header: publicResponseHeaders(["content-length: 100", ...headers]) }]);
+
+  assert.equal(classify(200), "identity");
+  assert.equal(classify(200, "content-encoding: gzip"), "gzip");
+  assert.equal(classify(200, "content-encoding: gzip, br"), "unclassified");
+  assert.equal(classify(503, "content-encoding: gzip"), "unclassified");
+});
 
 test("joins Apple tcpdump lines and counts IPv4, IPv6 and port-53 bytes in the window", async () => {
   const rows = await collectPacketRows([
