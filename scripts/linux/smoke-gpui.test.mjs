@@ -631,7 +631,7 @@ test("a composited launch starts a compositing manager on the same X server befo
   const bin = join(dir, "bin");
   mkdirSync(bin);
   const started = join(dir, "compositor-started");
-  writeFileSync(join(bin, "xcompmgr"), `#!/bin/sh\necho "$@" > "${started}"\n`, { mode: 0o755 });
+  writeFileSync(join(bin, "xcompmgr"), `#!/bin/sh\necho "$@" > "${started}.partial" && mv "${started}.partial" "${started}"\n`, { mode: 0o755 });
   const launcher = join(dir, "launcher");
   writeFileSync(launcher, "#!/bin/sh\nprintf '%s|' \"$@\"\n", { mode: 0o755 });
   const [direct, directArgs] = launchCommand({ launcher, args: ["--a b", "--c"], xvfb: false, compositor: true });
