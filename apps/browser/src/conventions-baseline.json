@@ -10,6 +10,13 @@
   "store-shape": {},
   "native-loops": {},
   "size": {
+    "packages/phone/android/src/main/java/com/ardia/blocking/FilterLists.kt": 1,
+    "packages/phone/android/src/main/java/com/ardia/browser/WebViewPage.kt": 1,
+    "packages/phone/android/src/main/java/com/ardia/phone/LookViews.kt": 1,
+    "packages/phone/android/src/main/java/com/ardia/phone/PageGestures.kt": 1,
+    "packages/phone/android/src/main/java/com/ardia/phone/PageView.kt": 1,
+    "packages/phone/android/src/main/java/com/ardia/phone/PhonePages.kt": 1,
+    "packages/phone/android/src/main/java/com/ardia/sync/SyncService.kt": 1,
     "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Blocking/FilterListConverter.swift": 1,
     "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Blocking/FilterLists.swift": 1,
     "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Tabs/TabStore.swift": 1,
@@ -40,7 +47,7 @@
   },
   "file-names": {},
   "bare-sleep": {
-    ".claude/skills/release/scripts/smoke.sh": 2,
+    ".agents/skills/release/scripts/smoke.sh": 2,
     "apps/phone/scripts/corex-build": 1,
     "apps/phone/scripts/corex-test": 1,
     "apps/phone/scripts/ios-update-launch-check": 2,
