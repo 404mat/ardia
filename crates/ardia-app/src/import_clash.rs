@@ -131,11 +131,7 @@ impl AppCoordinator {
                 .is_some_and(|progress| progress.run == run && !progress.finished)
     }
 
-    pub(crate) fn ask_import_as_new(
-        &self,
-        window: &WindowId,
-        run: Option<u64>,
-    ) -> oneshot::Receiver<bool> {
+    pub(crate) fn ask_import_as_new(&self, window: &WindowId, run: u64) -> oneshot::Receiver<bool> {
         self.ask_in_window_for_import(
             window,
             ardia_ui::Confirmation {
@@ -146,7 +142,7 @@ impl AppCoordinator {
             },
             CLASH_REPLACE,
             true,
-            run,
+            Some(run),
         )
     }
 
@@ -192,7 +188,7 @@ impl AppCoordinator {
                 if !app.import_asking_is_live(run, &cancel) {
                     return;
                 }
-                let reply = app.ask_import_as_new(&window, Some(run));
+                let reply = app.ask_import_as_new(&window, run);
                 drop(app);
                 let as_new = reply.await.unwrap_or(true);
                 let Some(app) = me.upgrade() else {

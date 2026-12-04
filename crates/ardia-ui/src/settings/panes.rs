@@ -1903,6 +1903,14 @@ fn shortcut_state(view: &SettingsWindowView) -> (Rc<Vec<ResolvedShortcut>>, Rc<S
     (resolved, shown)
 }
 
+pub(super) fn parse_shortcut_query(
+    query: &str,
+    platform: Platform,
+) -> Option<ardia_state::shortcuts::Shortcut> {
+    ardia_state::shortcuts::Shortcut::parse_glyphs(query.trim())
+        .or_else(|| ardia_state::shortcuts::Shortcut::parse_combo(query.trim(), platform))
+}
+
 fn shortcut_sections(
     resolved: &[ResolvedShortcut],
     query: &str,
@@ -1911,8 +1919,7 @@ fn shortcut_sections(
     let platform = Platform::current();
     let filter_query = query.trim().to_lowercase();
     let words: Vec<&str> = filter_query.split_whitespace().collect();
-    let combo_keys = ardia_state::shortcuts::Shortcut::parse_glyphs(query.trim())
-        .map(|combo| combo.format(platform));
+    let combo_keys = parse_shortcut_query(query, platform).map(|combo| combo.format(platform));
     let mut found_by_keyword = false;
     let indices: Vec<usize> = resolved
         .iter()
@@ -3703,11 +3710,10 @@ pub(crate) fn key_hit_list(view: &SettingsWindowView) -> Rc<Listed<KeyHit>> {
 const RESULT_ROW_ESTIMATE: f32 = 38.0;
 
 fn resolve_key_hits(view: &SettingsWindowView) -> Vec<KeyHit> {
-    let query = view.query.trim();
-    let Some(combo) = ardia_state::shortcuts::Shortcut::parse_glyphs(query) else {
+    let platform = Platform::current();
+    let Some(combo) = parse_shortcut_query(&view.query, platform) else {
         return Vec::new();
     };
-    let platform = Platform::current();
     let sources = ardia_state::shortcuts::default_sources(platform, &view.state.profile_order);
     let map =
         crate::keybindings::resolve_bindings(platform, &sources, &view.state.settings.shortcuts);
@@ -3715,20 +3721,23 @@ fn resolve_key_hits(view: &SettingsWindowView) -> Vec<KeyHit> {
     let paths = menu_paths();
     COMMANDS
         .iter()
-        .filter(|spec| platform.is_mac() || paths.contains_key(spec.command.id()))
-        .filter(|spec| {
-            map.primary(spec.command.id()).is_some_and(|primary| {
-                crate::keybindings::desktop_quit_modifiers(platform, spec.command.id(), *primary)
-                    == combo
+        .map(|spec| (spec.command.id(), spec.title))
+        .chain([
+            (SWITCHER_FORWARD, "Tab Switcher (forward)"),
+            (SWITCHER_BACKWARD, "Tab Switcher (backward)"),
+        ])
+        .filter(|(id, _)| platform.is_mac() || paths.contains_key(*id))
+        .filter(|(id, _)| {
+            map.bindings(id).iter().any(|binding| {
+                crate::keybindings::desktop_quit_modifiers(platform, id, *binding) == combo
             })
         })
-        .map(|spec| {
-            let id = spec.command.id();
+        .map(|(id, title)| {
             let mut path = vec!["Shortcuts".to_owned()];
             path.extend(paths.get(id).cloned().unwrap_or_default());
             KeyHit {
                 id,
-                title: spec.title,
+                title,
                 keys: keys.clone(),
                 path: path.join(" \u{203a} "),
             }
@@ -3962,6 +3971,31 @@ pub fn sync_section(view: &SettingsWindowView) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shortcut_queries_accept_platform_text_and_preserve_mac_glyphs() {
+        use ardia_state::shortcuts::Shortcut;
+
+        for platform in [Platform::Linux, Platform::Windows] {
+            assert_eq!(
+                parse_shortcut_query("Ctrl+T", platform),
+                Shortcut::parse_glyphs("⌘T")
+            );
+            assert_eq!(
+                parse_shortcut_query("Ctrl+Shift+Tab", platform),
+                Shortcut::parse_glyphs("⇧⌘⇥")
+            );
+        }
+        assert_eq!(
+            parse_shortcut_query("⌃⇥", Platform::Mac),
+            Shortcut::parse_glyphs("⌃⇥")
+        );
+        assert_eq!(
+            parse_shortcut_query("Cmd+T", Platform::Mac),
+            Shortcut::parse_glyphs("⌘T")
+        );
+        assert!(parse_shortcut_query("New Tab", Platform::Windows).is_none());
+    }
+
     #[test]
     fn desktop_shortcut_paths_follow_registered_commands_and_keep_hidden_defaults() {
         for platform in [Platform::Linux, Platform::Windows] {
