@@ -275,11 +275,11 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
   const [departed, setDeparted] = useState(false);
   const back = useSharedValue(0);
   const departing = useRef(false);
-  const departureLift = useSharedValue<number | null>(null);
+  const departurePose = useSharedValue<{ lift: number; rise: number } | null>(null);
   const beginDeparture = () => {
     if (!panel || reduceMotion || departing.current) return;
     departing.current = true;
-    if (android) departureLift.value = currentLift();
+    if (android) departurePose.value = { lift: currentLift(), rise: currentRise() };
     else runOnUI(() => {
       "worklet";
       if (heldLift.value < 0) heldLift.value = liveLift(keyboard.height.value, bottomNow.value, hasLanded.value, false);
@@ -299,8 +299,13 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
   const revealed = useSharedValue(0);
   const [furnished, setFurnished] = useState(!bornStandby);
   const [frostReady, setFrostReady] = useState(!android);
+  const frostDeadlinePassed = useSharedValue(false);
   useAnimatedReaction(
-    () => android && !standby && !closing && keyboard.state.value === KeyboardState.OPEN,
+    () => {
+      const state = keyboard.state.value;
+      const settled = state !== KeyboardState.OPENING && state !== KeyboardState.CLOSING;
+      return android && !standby && !closing && (state === KeyboardState.OPEN || (frostDeadlinePassed.value && settled));
+    },
     (settled, was) => {
       if (settled && !was) runOnJS(setFrostReady)(true);
     },
@@ -309,11 +314,10 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
   useEffect(() => {
     if (!android || standby || closing || frostReady) return;
     const deadline = setTimeout(() => {
-      const state = keyboard.state.value;
-      if (state !== KeyboardState.OPENING && state !== KeyboardState.CLOSING) setFrostReady(true);
+      frostDeadlinePassed.value = true;
     }, ANDROID_TRAY_FROST_DEADLINE_MS);
     return () => clearTimeout(deadline);
-  }, [android, standby, closing, frostReady]);
+  }, [android, standby, closing, frostReady, frostDeadlinePassed]);
   usePrepareTabPage(!standby && !closing, keyboard.state);
   const shownNow = useDerivedValue(() => shownForGeneration(armed.value, standbyShownEarly.value, revealed.value, deckTurn.live.value, deckTurn.appliedTurn.value));
   const revealStyle = useAnimatedStyle(() => ({ opacity: !standby || shownNow.value ? 1 : 0 }));
@@ -642,7 +646,11 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
   };
   const currentLift = () => {
     "worklet";
-    return departureLift.value ?? liftOf(heldLift.value, keyboard.height.value, keyboard.full.value, hasLanded.value, isClosing.value, pinned.value, floor.value);
+    return departurePose.value?.lift ?? liftOf(heldLift.value, keyboard.height.value, keyboard.full.value, hasLanded.value, isClosing.value, pinned.value, floor.value);
+  };
+  const currentRise = () => {
+    "worklet";
+    return departurePose.value?.rise ?? Math.max(landing.value, keyboardProgress(keyboard.height.value, keyboard.full.value, 0));
   };
   const dimStyle = useAnimatedStyle(() => ({ opacity: dim.value * arrival.value * (1 - clampedProgress(drag.value, trayHeight + currentLift())) }), [trayHeight, safeBottom]);
   const covered = useTrayCovers((state) => state.covers > 0);
@@ -669,15 +677,15 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
   }, [trayOnTop]);
   const trayMotionNow = () => {
     "worklet";
-    return landing.value + keyboard.height.value + keyboard.full.value + drag.value + back.value + heldLift.value + (departureLift.value ?? 0) + dim.value + arrival.value;
+    return landing.value + keyboard.height.value + keyboard.full.value + drag.value + back.value + heldLift.value + (departurePose.value?.lift ?? 0) + dim.value + arrival.value;
   };
   const trayStyle = useAnimatedStyle(() => {
     const lift = currentLift();
-    const rise = reduceMotion ? 1 : Math.max(landing.value, keyboardProgress(keyboard.height.value, keyboard.full.value, 0));
-    if (command) return commandBarMotion(Math.max(landing.value, keyboardProgress(keyboard.height.value, keyboard.full.value, 0)), dim.value, reduceMotion, drag.value, back.value * trayBackTravel);
+    const rise = currentRise();
+    if (command) return commandBarMotion(rise, dim.value, reduceMotion, drag.value, back.value * trayBackTravel);
     return {
       opacity: reduceMotion ? dim.value * arrival.value : arrival.value,
-      transform: [{ translateY: trayOffset(lift, drag.value, rise, trayHeight, panelRadius) + back.value * trayBackTravel + (reduceMotion ? 0 : (1 - arrival.value) * trayMotion.arrive.rise) }],
+      transform: [{ translateY: trayOffset(lift, drag.value, reduceMotion ? 1 : rise, trayHeight, panelRadius) + back.value * trayBackTravel + (reduceMotion ? 0 : (1 - arrival.value) * trayMotion.arrive.rise) }],
     };
   }, [trayHeight, safeBottom, reduceMotion, command !== null, panelRadius]);
 
