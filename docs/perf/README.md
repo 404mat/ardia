@@ -81,27 +81,26 @@ The JSON records capture time, macOS build, hardware model, tcpdump version, ker
 
 ### First baseline
 
-The 26 baseline captures used benchmark commit `249943899569ab9826dbbeea893dc67a60166ce5`. Eight alternating pairs ran on an M6 Mac mini (macOS 27.0.1 (`26A434`), `en1`) and five on a hosted M5 Max VM (macOS 27.0 (`26A428`), `en0`). Each capture lasted 30 seconds and used `--net-log`. Both hosts used GPUI 0.3.0 built from main commit `17112c6a77b78e659257f83b093eb24b43a36239` and Chromium engine `3745e112235d`. All 32 planned captures completed with zero kernel drops. [Source build](https://github.com/ardia-browser/ardia/actions/runs/47222218871) · [Hosted run](https://github.com/ardia-browser/ardia/actions/runs/47238159842)
+The 34 baseline captures used benchmark commit `249943899569ab9826dbbeea893dc67a60166ce5`. 12 alternating pairs ran on an M6 Mac mini (macOS 27.0.1 (`26A434`), `en1`) and 5 on a hosted M5 Max VM (macOS 27.0 (`26A428`), `en0`). Each capture lasted 30 seconds and used `--net-log`. Both hosts used GPUI 0.3.0 built from main commit `17112c6a77b78e659257f83b093eb24b43a36239` and Chromium engine `3745e112235d`. All 40 archived captures recorded zero kernel drops. [Source build](https://github.com/ardia-browser/ardia/actions/runs/47222218871) · [Hosted run](https://github.com/ardia-browser/ardia/actions/runs/47238159842)
 
-The Mini scratch executable's SHA-256 was `86d2698fb7c45bcfee7e735a5d4d926010adc24e5085e559cdd25f45410beb41`. Copies of the downloaded CI executable and the Mini executable matched byte for byte after removing their signatures. Both hosts used Chromium executable SHA-256 `378ca158800cb46b0df60d32085e1df0835050b0f116631f5d66fbeed28c2d96`. The hosted app executable was built separately. Use the figures within one host when comparing changes.
+The Mini scratch executable's SHA-256 was `86d2698fb7c45bcfee7e735a5d4d926010adc24e5085e559cdd25f45410beb41`. Copies of the downloaded CI executable and the Mini executable matched byte for byte after removing their signatures. Both hosts used Chromium executable SHA-256 `378ca158800cb46b0df60d32085e1df0835050b0f116631f5d66fbeed28c2d96`. The hosted app executable's SHA-256 was `d7f85b80d6d84434b29987551a1af27ea2237db0180260927628a03e7446ee7d`. The hosts built their app executables separately. Use the figures within one host when comparing changes.
 
 | Host | Scenario | Runs | Sent bytes, median (range) | Received bytes, median (range) |
 | --- | --- | ---: | ---: | ---: |
-| Mini | Blank launch | 8 | 46,047 (43,389 to 55,845) | 4,207,520.5 (3,724,070 to 4,227,439) |
-| Mini | Launch with ardia.dev | 8 | 134,503.5 (125,418 to 156,734) | 4,717,133 (4,239,171 to 4,742,381) |
+| Mini | Blank launch | 12 | 46,047 (39,893 to 58,187) | 4,194,320.5 (3,724,070 to 4,237,590) |
+| Mini | Launch with ardia.dev | 12 | 140,282 (123,818 to 156,734) | 4,504,133.5 (4,239,171 to 4,762,385) |
 | Hosted | Blank launch | 5 | 68,830 (65,051 to 70,896) | 3,749,911 (3,715,365 to 3,753,407) |
 | Hosted | Launch with ardia.dev | 5 | 128,501 (123,065 to 145,709) | 4,736,370 (4,323,542 to 4,848,118) |
 
-URLhaus contributes a large part of the spread. The observed Brotli bodies were 1,477,216 bytes and the gzip bodies were 1,931,075 bytes. For each run, the group comes from the actual uBlock Origin URLhaus request in NetLog. A run has a confirmed encoding when NetLog records it and the bytes read equal the response content length. To compare builds, alternate fresh profiles on one host with the same capture settings and compare runs with the same encoding. The difference between the blank and HTTPS rows includes startup download variation.
+URLhaus contributes a large part of the spread. The observed Brotli bodies were 1,477,216 bytes and the gzip bodies were 1,931,075 bytes. For each run, the group comes from the actual uBlock Origin URLhaus request in NetLog. A run has a confirmed encoding when NetLog records it and the bytes read equal the response content length. To compare builds, alternate fresh profiles on one host with the same capture settings and compare runs with the same encoding and URLhaus body size. The encoding table includes groups with at least three runs. The Mini added four pairs after the first eight. All archived runs contribute to the first table and appear in the archive. The difference between the blank and HTTPS rows includes startup download variation.
 
 | Host | Scenario | URLhaus encoding | Runs | Sent bytes, median (range) | Received bytes, median (range) |
 | --- | --- | --- | ---: | ---: | ---: |
-| Mini | Blank launch | Brotli | 2 | 54,273.5 (53,287 to 55,260) | 3,735,959.5 (3,724,070 to 3,747,849) |
-| Mini | Blank launch | gzip | 6 | 45,261 (43,389 to 55,845) | 4,212,736 (4,184,103 to 4,227,439) |
-| Mini | Launch with ardia.dev | Brotli | 3 | 144,782 (137,107 to 146,712) | 4,279,035 (4,239,171 to 4,292,231) |
-| Mini | Launch with ardia.dev | gzip | 5 | 130,590 (125,418 to 156,734) | 4,737,273 (4,702,309 to 4,742,381) |
+| Mini | Blank launch | Brotli | 4 | 56,187 (53,287 to 58,187) | 3,754,580 (3,724,070 to 3,762,541) |
+| Mini | Blank launch | gzip | 8 | 44,830 (39,893 to 55,845) | 4,212,736 (4,184,103 to 4,237,590) |
+| Mini | Launch with ardia.dev | Brotli | 6 | 144,617.5 (137,107 to 149,912) | 4,285,633 (4,239,171 to 4,305,958) |
+| Mini | Launch with ardia.dev | gzip | 6 | 128,784 (123,818 to 156,734) | 4,738,068.5 (4,702,309 to 4,762,385) |
 | Hosted | Blank launch | Brotli | 5 | 68,830 (65,051 to 70,896) | 3,749,911 (3,715,365 to 3,753,407) |
-| Hosted | Launch with ardia.dev | Brotli | 1 | 145,709 | 4,323,542 |
 | Hosted | Launch with ardia.dev | gzip | 4 | 126,789 (123,065 to 130,086) | 4,750,874 (4,713,290 to 4,848,118) |
 
 During the first 30 seconds of the longer Mini HTTPS traces, NetLog counted 182,612 to 182,675 response bytes for page resources and 3,410,018 to 3,880,099 for uBlock Origin. The table below measures the tail from 30 through 45 seconds. The IP counts include transport bytes and the HTTP column counts response bodies. Both use the same launch time. One Mini blank launch received 5,476 uBlock Origin response bytes after 30 seconds.
@@ -113,9 +112,34 @@ During the first 30 seconds of the longer Mini HTTPS traces, NetLog counted 182,
 | Hosted | Blank launch | 1 | 0 | 0 | 0 |
 | Hosted | Launch with ardia.dev | 1 | 1,552 | 1,488 | 362 |
 
-Across the baseline runs, the Mini received 0 to 673 attributed port-53 bytes per run and the hosted VM received 2,064 to 2,730. Of those received bytes, 1,956 on the Mini and 0 on the hosted VM were tagged with an effective PID and a different process PID. This measures the DNS path that pktap can attribute to the app or a Chromium helper.
+Across the baseline runs, the Mini received 0 to 673 attributed port-53 bytes per run and the hosted VM received 2,064 to 2,730. Summed over the 24 Mini runs, 2,198 received port-53 bytes carried an Ardia effective PID and a different process PID. The same sum over the 10 hosted runs was 0 bytes. This measures the DNS path that pktap can attribute to the app or a Chromium helper.
 
-The run records in the [PR description](https://github.com/ardia-browser/ardia/pull/6485) have SHA-256 `0785973737066dcf6da2a754dd96fc6805dd303d477e856e3062d953f94bc206` as UTF-8 JSON Lines with an LF after each record. The digest identifies the records used in these tables.
+A later hosted run rejected its fifth HTTPS launch because the document had not finished loading within 30 seconds. The hosted tables use the earlier successful run. [Rejected hosted attempt](https://github.com/ardia-browser/ardia/actions/runs/47240383744)
+
+The [benchmark figure](https://github.com/user-attachments/assets/fd8a98bf-d946-4e98-8c69-5111dff1a7eb) contains the run records, executable fingerprints and 28 sets of retained NetLog events in its SVG metadata. The SVG has SHA-256 `8c49dd1da947933cc2c44b8c864545d6e5c723ef66ba410895430b28f21f8407` and its `runs.jsonl` has SHA-256 `f608ae63a1233bdc75e694751b8b45136a52dd56850424dad43c3cfa2cdf38ac`.
+
+### Replaying the baseline
+
+Save the linked figure as `ardia-6485-byte-ledger.svg`. Extract the metadata and run the included verifier with Node 22 or newer. The verifier checks packet totals and replays the retained URLhaus headers and HTTP timings. The archive includes hosted packet and derived HTTP summaries. The retained request-level events come from the Mini.
+
+```sh
+python3 - <<'PY'
+import json
+from pathlib import Path
+from xml.etree import ElementTree
+
+source = ElementTree.parse("ardia-6485-byte-ledger.svg")
+metadata = source.find("{http://www.w3.org/2000/svg}metadata")
+directory = Path("ardia-byte-ledger-proof").resolve()
+for name, content in json.loads(metadata.text).items():
+    output = (directory / name).resolve()
+    if not output.is_relative_to(directory):
+        raise ValueError(name)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(content, encoding="utf-8")
+PY
+node ardia-byte-ledger-proof/verify-byte-ledger.mjs
+```
 
 ## Gating a release
 
