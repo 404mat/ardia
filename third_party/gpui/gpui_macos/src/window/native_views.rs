@@ -1270,9 +1270,41 @@ fn is_full_bounds_sublayer(sublayer: &AnyObject, parent_bounds: NSRect) -> bool 
     if !flipped.as_bool() || anchor != zero || own_bounds.origin != zero {
         return false;
     }
+    if is_marked_full_bounds(sublayer) {
+        return true;
+    }
     let frame: NSRect = unsafe { msg_send![sublayer, frame] };
-    (frame.origin.x - parent_bounds.origin.x).abs() <= MAX_AUTORESIZING_DRIFT
-        && (frame.origin.y - parent_bounds.origin.y).abs() <= MAX_AUTORESIZING_DRIFT
+    let within_drift = |a: f64, b: f64| (a - b).abs() <= MAX_AUTORESIZING_DRIFT;
+    let matches_parent = within_drift(frame.origin.x, parent_bounds.origin.x)
+        && within_drift(frame.origin.y, parent_bounds.origin.y)
+        && within_drift(frame.size.width, parent_bounds.size.width)
+        && within_drift(frame.size.height, parent_bounds.size.height);
+    if matches_parent {
+        mark_full_bounds(sublayer);
+    }
+    matches_parent
+}
+
+fn full_bounds_mark_key() -> Retained<NSString> {
+    NSString::from_str("gpuiFitsParentBounds")
+}
+
+fn is_marked_full_bounds(sublayer: &AnyObject) -> bool {
+    let key = full_bounds_mark_key();
+    let value: *mut AnyObject = unsafe { msg_send![sublayer, valueForKey: &*key] };
+    let Some(value) = (unsafe { value.as_ref() }) else {
+        return false;
+    };
+    let marked: Bool = unsafe { msg_send![value, boolValue] };
+    marked.as_bool()
+}
+
+fn mark_full_bounds(sublayer: &AnyObject) {
+    let key = full_bounds_mark_key();
+    unsafe {
+        let yes: Retained<AnyObject> = msg_send![class!(NSNumber), numberWithBool: Bool::YES];
+        let _: () = msg_send![sublayer, setValue: &*yes, forKey: &*key];
+    }
 }
 
 fn fit_full_size_sublayers(layer: &AnyObject) {
@@ -4026,6 +4058,48 @@ mod tests {
                 let unflipped_after: NSRect = msg_send![&*unflipped, frame];
                 assert_ne!(unflipped_after, next, "step {step}");
             }
+        }
+    }
+
+    #[test]
+    fn full_size_sublayer_fit_keeps_trailing_margins_and_tracks_large_resizes() {
+        unsafe {
+            let root: Retained<AnyObject> = msg_send![class!(CALayer), layer];
+            let initial = NSRect::new(NSPoint::new(0., 0.), NSSize::new(800., 600.));
+            let _: () = msg_send![&*root, setBounds: initial];
+            let flipped = chromium_flipped_layer(initial);
+            let _: () = msg_send![&*root, addSublayer: &*flipped];
+            let trailing_frame = NSRect::new(NSPoint::new(0., 0.), NSSize::new(776., 576.));
+            let trailing = chromium_flipped_layer(trailing_frame);
+            let _: () = msg_send![&*root, addSublayer: &*trailing];
+            let right_only_frame = NSRect::new(NSPoint::new(0., 0.), NSSize::new(776., 600.));
+            let right_only = chromium_flipped_layer(right_only_frame);
+            let _: () = msg_send![&*root, addSublayer: &*right_only];
+
+            install_full_size_sublayer_fit(&root);
+            let kept: NSRect = msg_send![&*trailing, frame];
+            assert_eq!(
+                kept, trailing_frame,
+                "a top-left child with fixed right and bottom margins keeps them"
+            );
+            let kept: NSRect = msg_send![&*right_only, frame];
+            assert_eq!(
+                kept, right_only_frame,
+                "a top-left child with a fixed right margin keeps it"
+            );
+
+            let grown = NSRect::new(NSPoint::new(0., 0.), NSSize::new(1000., 820.));
+            let _: () = msg_send![&*root, setBounds: grown];
+            let _: () = msg_send![&*flipped, setFrame: initial];
+            let _: () = msg_send![&*trailing, setFrame: trailing_frame];
+            let _: () = msg_send![&*root, layoutSublayers];
+            let followed: NSRect = msg_send![&*flipped, frame];
+            assert_eq!(
+                followed, grown,
+                "the fitted layer follows a resize larger than the drift allowance"
+            );
+            let kept: NSRect = msg_send![&*trailing, frame];
+            assert_eq!(kept, trailing_frame);
         }
     }
 

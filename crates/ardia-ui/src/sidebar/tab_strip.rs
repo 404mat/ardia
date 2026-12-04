@@ -3760,6 +3760,10 @@ pub fn forget_window(window: &WindowId) {
     crate::sidebar::strip_counts::forget(window);
 }
 
+pub fn over_peek_panel(x: f32, y: f32, window_width: f32) -> bool {
+    x >= PEEK_LEFT && x <= window_width - PEEK_LEFT && y >= PEEK_TOP && y < PEEK_TOP + PEEK_HEIGHT
+}
+
 pub fn reset_peek(window: &WindowId) {
     PEEKS.with(|p| {
         p.borrow_mut().remove(window);
@@ -3839,8 +3843,10 @@ pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
                     }
                 })
                 .on_hover(move |hovered, w, _| {
-                    let y = crate::scale::points(w.mouse_position().y);
-                    if !*hovered && (y < 0.0 || y >= PEEK_TOP + PEEK_HEIGHT) {
+                    let pointer = w.mouse_position();
+                    let x = crate::scale::points(pointer.x);
+                    let y = crate::scale::points(pointer.y);
+                    if !*hovered && !over_peek_panel(x, y, window_width) {
                         with_peek(&edge_window, |p| p.leave(std::time::Instant::now()));
                         w.refresh();
                     }
@@ -3864,7 +3870,10 @@ pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
                     .shadow(crate::primitives::controls::panel_shadows(&p))
                     .occlude()
                     .overflow_hidden()
-                    .on_mouse_move(move |_, w, _| {
+                    .on_mouse_move(move |event, w, cx| {
+                        if event.pressed_button.is_some() || cx.has_active_drag() {
+                            return;
+                        }
                         if reveal_peek(&hold_window).0 {
                             w.refresh();
                         }

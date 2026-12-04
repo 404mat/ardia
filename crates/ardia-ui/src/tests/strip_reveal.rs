@@ -270,9 +270,29 @@ fn auto_hidden_top_strip_reveals_above_toolbar_and_sidebar_location_moves_tabs(
         );
     })
     .expect("the window is open");
+    let page = browser.bounds(cx, "page").expect("the page");
+    let peek_only = point(peek.left() + px(40.0), peek.bottom() - px(1.0));
     assert!(
-        cx.hit_test_native_view(browser.handle.into(), overlap)
-            .is_none()
+        peek_only.y >= toolbar.bottom() && peek_only.y >= page.top(),
+        "the peeked strip {peek:?} reaches over the page {page:?} below the toolbar {toolbar:?}"
+    );
+    assert!(
+        cx.hit_test_native_view(browser.handle.into(), peek_only)
+            .is_none(),
+        "the peeked strip keeps the page beneath it from taking the click"
+    );
+    crate::sidebar::tab_strip::reset_peek(&browser.window);
+    VisualTestContext::from_window(browser.handle.into(), cx).simulate_mouse_move(
+        point(px(400.0), px(300.0)),
+        None,
+        Modifiers::none(),
+    );
+    browser.redraw(cx);
+    assert!(browser.bounds(cx, "strip-peek").is_none());
+    assert!(
+        cx.hit_test_native_view(browser.handle.into(), peek_only)
+            .is_some(),
+        "with the strip closed the page takes the click there"
     );
 
     browser.act(
@@ -389,4 +409,55 @@ fn page_full_screen_closes_a_peeked_strip_instead_of_bringing_it_back(cx: &mut T
         "leaving page full screen brings back a strip the pointer is nowhere near"
     );
     crate::sidebar::tab_strip::with_peek(&browser.window, |peek| assert!(!peek.out));
+}
+
+#[gpui::test]
+fn a_drag_moving_over_a_closing_strip_does_not_reopen_it(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, VisualTestContext};
+
+    let browser = auto_hidden_top_strip_with_open_peek(cx);
+    let panel = browser.bounds(cx, "strip-peek").expect("the peeked strip");
+    let leaving = std::time::Instant::now();
+    crate::sidebar::tab_strip::with_peek(&browser.window, |peek| peek.leave(leaving));
+    VisualTestContext::from_window(browser.handle.into(), cx).simulate_mouse_move(
+        panel.center(),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+    crate::sidebar::tab_strip::with_peek(&browser.window, |peek| {
+        assert_eq!(
+            peek.leave_at,
+            Some(leaving),
+            "a move with a button held over the strip keeps its close delay running"
+        );
+    });
+}
+
+#[gpui::test]
+fn leaving_the_top_edge_into_the_margin_beside_the_strip_starts_closing_it(
+    cx: &mut TestAppContext,
+) {
+    use gpui::{Modifiers, VisualTestContext, point, px};
+
+    let browser = auto_hidden_top_strip_with_open_peek(cx);
+    let width = browser
+        .handle
+        .update(cx, |_, window, _| window.viewport_size().width)
+        .expect("open");
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_move(point(width - px(2.0), px(2.0)), None, Modifiers::none());
+    visual.simulate_mouse_move(
+        point(
+            width - px(2.0),
+            px(crate::sidebar::tab_strip::PEEK_HOVER_HEIGHT + 4.0),
+        ),
+        None,
+        Modifiers::none(),
+    );
+    crate::sidebar::tab_strip::with_peek(&browser.window, |peek| {
+        assert!(
+            peek.leave_at.is_some(),
+            "a pointer that leaves the top edge into the margin beside the strip starts its close delay"
+        );
+    });
 }
