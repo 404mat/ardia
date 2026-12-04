@@ -15,10 +15,8 @@ import android.os.Looper
 import android.os.SystemClock
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
-import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebStorage
 import android.webkit.WebView
-import android.webkit.WebViewClient
 import android.webkit.WebViewDatabase
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
@@ -50,8 +48,7 @@ class DevelopmentWebViewEngine(
     private val contextWrappers = WeakHashMap<MutableContextWrapper, Unit>()
     private var hostActivity: Context? = null
     private var pageContext: PageThemeContext? = null
-    private var spareWebView: WebView? = null
-    private val expireSpare = Runnable { discardSpare() }
+    private val spareWebView = SparePageWebView(mainHandler, { pageNightBinding.forNewPage() }, { contextWrappers[it] = Unit }, ::prepareProfiles)
     var onPageNightChange: ((Boolean) -> Unit)? = null
     private val pageNightBinding = PageNightBinding(
         resolve = ::currentPageContext,
@@ -60,7 +57,7 @@ class DevelopmentWebViewEngine(
         redraw = { context ->
             val configuration = context.resources.configuration
             for (id in roster.liveIds) roster.page(id)?.webViewOrNull?.dispatchConfigurationChanged(configuration)
-            spareWebView?.dispatchConfigurationChanged(configuration)
+            spareWebView.configurationChanged(configuration)
         },
         report = { night -> onPageNightChange?.invoke(night) },
     )
@@ -183,7 +180,7 @@ class DevelopmentWebViewEngine(
     }
 
     fun hostStopped() {
-        discardSpare()
+        spareWebView.discard()
         mediaAway.left()
         holdPlayingVideo(SystemClock.uptimeMillis())
         webViewLifecycle.leaveFront()
@@ -359,7 +356,7 @@ class DevelopmentWebViewEngine(
     }
 
     override fun discardBackgroundPages() {
-        discardSpare()
+        spareWebView.discard()
         roster.discardAll(except = roster.mostRecent)
     }
 
@@ -379,7 +376,7 @@ class DevelopmentWebViewEngine(
     override fun detach(activity: Context) {
         mediaParking.leave(activity)
         if (hostActivity !== activity) return
-        discardSpare()
+        spareWebView.discard()
         hostActivity = null
         applyPageNight()
     }
@@ -432,37 +429,11 @@ class DevelopmentWebViewEngine(
         }
     }
 
-    internal fun prepareNewWebView() {
-        if (spareWebView != null) return
-        prepareProfiles()
-        spareWebView = PageMediaWebView(newWebViewContext()).apply {
-            webViewClient = object : WebViewClient() {
-                override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-                    if (spareWebView === view) discardSpare()
-                    return true
-                }
-            }
-        }
-        mainHandler.postDelayed(expireSpare, SPARE_WEB_VIEW_MS)
-    }
-
-    private fun takeSpare(): WebView? {
-        mainHandler.removeCallbacks(expireSpare)
-        return spareWebView.also { spareWebView = null }
-    }
-
-    private fun discardSpare() {
-        takeSpare()?.destroy()
-    }
-
-    private fun newWebViewContext(): MutableContextWrapper =
-        MutableContextWrapper(pageNightBinding.forNewPage()).also { contextWrappers[it] = Unit }
-
+    internal fun prepareNewWebView() = spareWebView.prepare()
     @SuppressLint("RequiresFeature")
     internal fun createWebView(isPrivate: Boolean): WebView {
         if (isPrivate && !separatesPrivatePages) throw PrivatePagesUnavailableException()
-        prepareProfiles()
-        val webView = (if (isPrivate) null else takeSpare()) ?: PageMediaWebView(newWebViewContext())
+        val webView = (if (isPrivate) null else spareWebView.take()) ?: spareWebView.newView()
         if (isPrivate) WebViewCompat.setProfile(webView, privateProfile())
         val passkeys = PagePasskeys.allowForAnySite(webView.settings, passkeysSupported ?: passkeysFeature)
         if (passkeys != passkeysNoted) {
@@ -473,9 +444,7 @@ class DevelopmentWebViewEngine(
         return webView
     }
 
-    internal fun beforeDestroyWebView(webView: WebView) {
-        webViewLifecycle.beforeDestroy(webView)
-    }
+    internal fun beforeDestroyWebView(webView: WebView) = webViewLifecycle.beforeDestroy(webView)
 
     override fun cookieHeader(url: String, isPrivate: Boolean): String? {
         if (!BrowserUrl.isWeb(url)) return null
@@ -626,7 +595,6 @@ class DevelopmentWebViewEngine(
 
     companion object {
         const val LIVE_LIMIT = 6
-        private const val SPARE_WEB_VIEW_MS = 8_000L
         private const val PRIVATE_PROFILE_PREFIX = "ardia-private-"
     }
 }
