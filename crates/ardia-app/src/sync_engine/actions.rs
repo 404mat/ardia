@@ -70,6 +70,12 @@ pub fn run(engine: &Arc<SyncEngine>, action: SyncAction) -> SyncAnswer {
             }
             SyncAnswer::Path(picked)
         }
+        SyncAction::ChooseGoogleDrive { cleanup } => {
+            match engine.choose_google_drive(cleanup, platform::open_url) {
+                Ok(location) => SyncAnswer::Path(Some(location)),
+                Err(error) => SyncAnswer::Failed(error),
+            }
+        }
         SyncAction::SetFolder(path) => {
             engine.set_folder(&path);
             SyncAnswer::Done
@@ -161,6 +167,11 @@ pub fn run(engine: &Arc<SyncEngine>, action: SyncAction) -> SyncAnswer {
             })
             .is_some(),
         ),
+        SyncAction::RevealFolder(path)
+            if ardia_ui::sync_api::google_drive_account(&path).is_some() =>
+        {
+            SyncAnswer::Done
+        }
         SyncAction::RevealFolder(path) => {
             platform::reveal(&path);
             SyncAnswer::Done
