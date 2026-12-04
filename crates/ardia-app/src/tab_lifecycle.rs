@@ -4088,11 +4088,7 @@ pub(crate) mod tests {
             let mut bridge = world.app.bridge.lock();
             bridge.lifecycle.profiles.orphaned.clear();
             bridge.lifecycle.profiles.had_pages.clear();
-            bridge
-                .lifecycle
-                .profiles
-                .had_pages
-                .insert(work_folder.clone());
+            bridge.lifecycle.profiles.had_pages.insert(work_folder);
         }
         assert!(
             !AppCoordinator::profiles_release_active(&world.app.bridge.lock(), &open),
