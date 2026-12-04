@@ -116,6 +116,7 @@ class PageChannel : public content::WebContentsObserver,
       base::TimeTicks click,
       base::OnceCallback<void(bool)> opened,
       const std::optional<std::string>& document);
+  void CancelPictureInPictureSearches();
   void MainDocumentEnteredPictureInPicture(uint64_t search,
                                            base::TimeTicks click,
                                            base::OnceCallback<void(bool)> opened,

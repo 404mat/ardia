@@ -29,6 +29,7 @@ PictureInPictureRoute PageChannel::EnterPictureInPictureForClick(
     std::optional<base::TimeTicks> click,
     base::OnceCallback<void(bool)> element_opened) {
   const uint64_t search = ++picture_in_picture_search_;
+  CancelPictureInPictureSearches();
   if (!click || !MainDocumentUnchangedSince(*click)) {
     return PictureInPictureRoute::kNone;
   }
@@ -47,6 +48,16 @@ PictureInPictureRoute PageChannel::EnterPictureInPictureForClick(
       search, GetWebContents().GetPrimaryMainFrame()->GetGlobalId(), *click,
       std::move(opened)));
   return PictureInPictureRoute::kElement;
+}
+
+void PageChannel::CancelPictureInPictureSearches() {
+  if (child_picture_in_picture_page_) {
+    child_picture_in_picture_page_->CancelPictureInPictureForUser();
+    child_picture_in_picture_page_.reset();
+  }
+  if (mojom::ACPage* page = MainPage()) {
+    page->CancelPictureInPictureForUser();
+  }
 }
 
 void PageChannel::EnterPictureInPictureInDocument(
@@ -82,8 +93,11 @@ void PageChannel::MainDocumentEnteredPictureInPicture(
     base::TimeTicks click,
     base::OnceCallback<void(bool)> opened,
     bool entered) {
-  if (entered || search != picture_in_picture_search_ ||
-      !MainDocumentUnchangedSince(click)) {
+  if (search != picture_in_picture_search_) {
+    std::move(opened).Run(false);
+    return;
+  }
+  if (entered || !MainDocumentUnchangedSince(click)) {
     std::move(opened).Run(entered);
     return;
   }
@@ -202,8 +216,8 @@ void PageChannel::ChildFrameEnteredPictureInPicture(
     base::TimeTicks click,
     base::OnceCallback<void(bool)> opened,
     bool entered) {
-  if (entered || search != picture_in_picture_search_) {
-    std::move(opened).Run(entered);
+  if (search != picture_in_picture_search_ || entered) {
+    std::move(opened).Run(search == picture_in_picture_search_ && entered);
     return;
   }
   EnterPictureInPictureInChildFrames(search, std::move(frames), index + 1,

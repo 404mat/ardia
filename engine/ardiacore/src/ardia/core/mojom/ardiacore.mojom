@@ -14,6 +14,7 @@ interface ACPage {
   Evaluate(string code) => (string? json);
   PictureInPictureDocument() => (string? document);
   EnterPictureInPictureForUser(string document) => (bool opened);
+  CancelPictureInPictureForUser();
   SetPageColor(string color);
   PageWindowDragHit(string hit_test) => (bool eligible);
 };

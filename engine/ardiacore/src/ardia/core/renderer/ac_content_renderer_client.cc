@@ -5,7 +5,6 @@
 #include <map>
 #include <optional>
 #include <string>
-#include <string_view>
 #include <tuple>
 #include <utility>
 
@@ -14,8 +13,6 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/no_destructor.h"
-#include "base/strings/strcat.h"
-#include "base/strings/string_number_conversions.h"
 #include "base/values.h"
 #include "chrome/common/chrome_isolated_world_ids.h"
 #include "content/public/common/isolated_world_ids.h"
@@ -33,6 +30,7 @@
 #include "ardia/core/ac_page_limits.h"
 #include "ardia/core/ac_prerender_posts.h"
 #include "ardia/core/mojom/ardiacore.mojom.h"
+#include "ardia/core/renderer/ac_picture_in_picture_scripts.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_registry.h"
 #include "third_party/blink/public/common/tokens/tokens.h"
@@ -75,42 +73,9 @@ std::string& PageScript() {
   return *script;
 }
 
-constexpr char kPictureInPictureCandidates[] =
-    "const videos = [...document.querySelectorAll('video')].filter((v) => "
-    "v.readyState > 0 && v.videoWidth > 0 && v.videoHeight > 0 && "
-    "v.clientWidth * v.clientHeight > 0);";
-
-constexpr char kHasPictureInPictureCandidateScript[] =
-    "return videos.length > 0;";
-
-constexpr size_t kMaxPictureInPictureCandidates = 8;
-
-std::string PictureInPictureForUserScript(uint64_t search) {
-  return base::StrCat(
-      {"videos.sort((a, b) => (b.paused ? 0 : 1) - (a.paused ? 0 : 1) || "
-       "b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight);"
-       "const search = ", base::NumberToString(search), ";"
-       "const held = globalThis.ardiaPictureInPictureTried;"
-       "const tried = held?.search === search ? held.videos : new WeakSet();"
-       "const entry = {search, videos: tried};"
-       "globalThis.ardiaPictureInPictureTried = entry;"
-       "const done = (opened) => (globalThis.ardiaPictureInPictureTried === "
-       "entry && delete globalThis.ardiaPictureInPictureTried, opened);"
-       "if (document.pictureInPictureElement === videos[0]) return done(true);"
-       "const video = videos.find((v) => !tried.has(v));"
-       "if (!video) return done(null);"
-       "tried.add(video);"
-       "return video.requestPictureInPicture().then(() => done(true), "
-       "() => false);"});
-}
-
 bool InOutermostPage(blink::WebLocalFrame* frame) {
   blink::WebFrame* top = frame->Top();
   return top && top->IsOutermostMainFrame();
-}
-
-std::string PictureInPictureScript(std::string_view body) {
-  return base::StrCat({"(() => {", kPictureInPictureCandidates, body, "})()"});
 }
 
 bool FitsUtf8(v8::Isolate* isolate, v8::Local<v8::String> text, size_t limit) {
@@ -290,7 +255,7 @@ class ACPageObserver : public content::RenderFrameObserver,
     v8::HandleScope handle_scope(frame->GetAgentGroupScheduler()->Isolate());
     v8::Local<v8::Value> found = frame->ExecuteScriptInIsolatedWorldAndReturnValue(
         ISOLATED_WORLD_ID_CHROME_INTERNAL,
-        Source(PictureInPictureScript(kHasPictureInPictureCandidateScript),
+        Source(HasPictureInPictureCandidateScript(),
                "ardia://picture-in-picture-candidate"),
         blink::BackForwardCacheAware::kAllow);
     return !found.IsEmpty() && found->IsTrue();
@@ -316,6 +281,21 @@ class ACPageObserver : public content::RenderFrameObserver,
                                  std::move(callback));
   }
 
+  void CancelPictureInPictureForUser() override {
+    ++picture_in_picture_search_;
+    ForgetPictureInPictureTries(std::nullopt);
+  }
+
+  void ForgetPictureInPictureTries(std::optional<uint64_t> search) {
+    blink::WebLocalFrame* frame = render_frame()->GetWebFrame();
+    v8::HandleScope handle_scope(frame->GetAgentGroupScheduler()->Isolate());
+    frame->ExecuteScriptInIsolatedWorld(
+        ISOLATED_WORLD_ID_CHROME_INTERNAL,
+        Source(ForgetPictureInPictureTriesScript(search),
+               "ardia://picture-in-picture-forget"),
+        blink::BackForwardCacheAware::kAllow);
+  }
+
   void TryPictureInPictureCandidate(
       const std::string& document,
       uint64_t search,
@@ -323,17 +303,20 @@ class ACPageObserver : public content::RenderFrameObserver,
       EnterPictureInPictureForUserCallback callback) {
     blink::WebLocalFrame* frame = render_frame()->GetWebFrame();
     base::WeakPtr<ACPageObserver> alive = weak_factory_.GetWeakPtr();
-    if (candidate >= kMaxPictureInPictureCandidates ||
+    if (search != picture_in_picture_search_ ||
+        candidate >= kMaxPictureInPictureCandidates ||
         !InOutermostPage(frame) ||
         frame->GetDocument().Token().ToString() != document ||
         !HasPictureInPictureCandidate(frame) || !alive ||
         frame->GetDocument().Token().ToString() != document) {
+      if (alive) {
+        ForgetPictureInPictureTries(search);
+      }
       std::move(callback).Run(false);
       return;
     }
     v8::HandleScope handle_scope(frame->GetAgentGroupScheduler()->Isolate());
-    const std::string script =
-        PictureInPictureScript(PictureInPictureForUserScript(search));
+    const std::string script = PictureInPictureForUserScript(search);
     const blink::WebScriptSource source =
         Source(script, "ardia://picture-in-picture-for-user");
     blink::ArdiaGrantPictureInPictureRequest(frame->GetDocument());
