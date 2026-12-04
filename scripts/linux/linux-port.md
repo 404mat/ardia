@@ -655,15 +655,22 @@ installing the new `.flatpak`: Ardia tells you about a new release and leaves in
 ## Packaging and installing
 
 ```bash
-pnpm install --frozen-lockfile
-pnpm --filter @ardia/desktop build
+app_lib=$(scripts/linux/build-gpui.sh app-lib)
 source engine/patches/build/env.sh
 python3 scripts/linux/package.py \
   --out "$CB/chromium_git/chromium/src/out/$GN_OUT_CONFIGS" \
-  --ui apps/desktop/dist/linux \
+  --app-lib "$app_lib" \
   --content-blocker "$(scripts/linux/fetch-ubo.sh)" \
   --destination "$CB/artifacts/ardia-linux-$AC_TARGET_CPU.tar.xz"
 ```
+
+- **App library.** `--app-lib` is the GPUI app built from `crates/ardia-app-host`; it ships as
+  `lib/ardia/libardia_app.so`, which the engine loads at start. `scripts/linux/build-gpui.sh` builds it (and
+  `ardia-plugin-host`) with its pinned cargo-zigbuild and zig against glibc 2.28, and package.py reads each ELF
+  version table (`scripts/linux/glibc_baseline.py`) and refuses a library or plugin host that needs a newer glibc or
+  any `GLIBC_*` tag that is not a plain version (`GLIBC_ABI_DT_RELR`, `GLIBC_PRIVATE`), so the packages install
+  where the engine runs (RHEL 9 has glibc 2.34). `--plugin-host <path>` adds the optional
+  `ardia-plugin-host` beside it. The retired web UI (`--ui`, `lib/ardia/ardia-ui`) is refused.
 
 - **Formats.** `--deb <path>`, `--rpm <path>` and `--appimage <path>` build a `.deb`, an `.rpm` and an AppImage from
   the same tree. The Flatpak is built from the finished tarball (`linux_formats.py from-tarball --flatpak <path>`).
@@ -695,24 +702,19 @@ command ([linux-ci.md](linux-ci.md) › Linux releases).
   - its `.sha256` file, when one sits next to it, must match;
   - every entry must sit under `ardia-cli-<version>/`, including `bin/ardia`.
 - **Content blocker.** `fetch-ubo.sh` prepares the same pinned, patched uBlock Origin build macOS embeds, by running
-  `packages/ardiacore/scripts/ubo.sh` with `flock` and `sha256sum` standing in for `lockf` and `shasum`. Without
+  `crates/ardia-app/resources/ubo.sh` with `flock` and `sha256sum` standing in for `lockf` and `shasum`. Without
   `--content-blocker` the package has no blocker, and Settings says so.
-- **Seeded blocker.** With a blocker, package.py runs `scripts/linux/ubo-seed.mjs` on its staged copy (skip it with
-  `--no-ubo-seed`). The script starts the staged `chrome` once on a scratch profile in English, waits for uBlock
-  Origin to fetch and compile its default lists and save its engine, and writes that storage to
-  `extensions/ublock/ardia-seed/storage.json`, without the raw and compiled list copies uBlock Origin can rebuild. It
-  also patches the staged `js/start.js` to load the seed first thing into a profile whose uBlock Origin storage is
-  empty, when the seed's uBlock Origin version is the running one and the profile's languages select no regional list
-  the seed lacks (otherwise uBlock Origin compiles its own lists, as before). A seeded profile skips uBlock Origin's
-  first-install restart and list compile and loads the saved engine. Packaging takes about a minute longer.
+- **Blocker layout.** package.py copies the prepared blocker to `lib/ardia/Resources/Extensions/ublock` and writes
+  `Resources/Extensions/ublock.fingerprint` beside it, the layout the GPUI app's content blocker reads on every
+  platform.
 - **Modes.** package.py sets every directory and executable to 0755 and every other file to 0644 before archiving,
   so a package built under a umask of 002, Ubuntu's default, matches one built under 022.
 - **Compression.** package.py streams the tar through `xz -T0 -6`, every core at once.
 - **Archive contents.**
   - `bin/ardia`;
   - `lib/ardia/chrome` and the Chromium runtime files from the allowlist in `scripts/linux/runtime_files.py`;
-  - `lib/ardia/ardia-ui`;
-  - `lib/ardia/extensions/ublock`;
+  - `lib/ardia/libardia_app.so`, and `lib/ardia/ardia-plugin-host` with `--plugin-host`;
+  - `lib/ardia/Resources/Extensions/ublock` and `Resources/Extensions/ublock.fingerprint`;
   - `lib/ardia/VERSION` (with `--version`), one line with the Ardia version (`0.2.44`, `0.2.44-nightly.3`);
   - `lib/ardia/ardia-update` (mode 0755), the self-update helper, `lib/ardia/ardia-update-verify` (0755, with
     `--update-verify`), the static `ardia-update-core` verifier it checks every manifest and package with
@@ -728,8 +730,13 @@ command ([linux-ci.md](linux-ci.md) › Linux releases).
   - `share/polkit-1/actions/dev.ardia.linux.policy`;
   - `share/apparmor.d/ardia`, the AppArmor profile `install.sh` installs on Ubuntu;
   - `install.sh`.
-- **Running it.** Run the extracted `bin/ardia`. A raw build-tree `chrome` needs `--ardia-ui-dir apps/desktop/dist/linux`.
-  Test with a throwaway `--user-data-dir` and keep the sandbox on.
+- **Running it.** Run the extracted `bin/ardia`. `node scripts/linux/smoke-gpui.mjs --package <tarball> --out <dir>`
+  checks the layout, starts it under Xvfb and drives it over `ArdiaControl.sock`.
+  Test with a throwaway `--user-data-dir` and keep the sandbox on. The tarball has no setuid sandbox helper and the
+  installed AppArmor profile does not cover a temporary extraction path, so the smoke run needs a host that lets the
+  extracted `chrome` create unprivileged user namespaces. On Ubuntu 23.10 and later that means
+  `kernel.apparmor_restrict_unprivileged_userns=0` (as the Linux workflow sets); otherwise the launcher refuses to
+  start before `hello`.
 - **Installing.** `sudo ./ardia/install.sh` installs under `/usr`. It also accepts `--prefix /opt/ardia` and
   `--destdir <staging root>`.
   - Without `--destdir` it must run as root and refuses otherwise, so it never leaves a partial install. Installed
