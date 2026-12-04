@@ -219,7 +219,7 @@ jobs:
             libgbm1 libdrm2 libexpat1 libcairo2 libpango-1.0-0 libudev1 libasound2t64 libglib2.0-0t64 \
             libgtk-3-0t64 libsecret-1-0 binutils dpkg fakeroot xz-utils zstd curl openssl dbus-x11 \
             desktop-file-utils rpm cpio gdb xcompmgr
-          if [ "$RELEASE_MODE" = true ]; then
+          if [ "$RELEASE_MODE" = true ] || [ "$FULL" = true ]; then
             scripts/linux/apt-install.sh flatpak flatpak-builder elfutils shared-mime-info hicolor-icon-theme gtk-update-icon-cache || true
           fi
           if [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" != 0 ]; then
@@ -277,6 +277,12 @@ jobs:
             built=$(scripts/linux/build-gpui.sh plugin-host)
             echo "path=$built" >> "$GITHUB_OUTPUT"
           fi
+      - name: Build the static ardia-plugin-launcher
+        id: plugin-launcher
+        run: |
+          set -euo pipefail
+          built=$(scripts/linux/build-gpui.sh plugin-launcher)
+          echo "path=$built" >> "$GITHUB_OUTPUT"
       - name: Build ardia-update-verify
         id: update-verify
         run: |
@@ -323,6 +329,7 @@ jobs:
             "$VERSION"
             --engine "${{ steps.engine.outputs.dir }}"
             --app-lib "${{ steps.app-lib.outputs.path }}"
+            --plugin-launcher "${{ steps.plugin-launcher.outputs.path }}"
             --ubo-dir "$RUNNER_TEMP/ubo"
             --update-verify "${{ steps.update-verify.outputs.path }}"
             --out "$RUNNER_TEMP/linux"
@@ -344,6 +351,7 @@ jobs:
           args=(
             --out "${{ steps.engine.outputs.dir }}"
             --app-lib "${{ steps.app-lib.outputs.path }}"
+            --plugin-launcher "${{ steps.plugin-launcher.outputs.path }}"
             --content-blocker "$RUNNER_TEMP/ubo"
             --version "$VERSION"
             --update-verify "${{ steps.update-verify.outputs.path }}"
@@ -358,6 +366,14 @@ jobs:
           if [ "$FULL" = true ] && command -v rpmbuild >/dev/null; then
             python3 scripts/linux/linux_formats.py from-tarball --tarball "$out/Ardia-$VERSION-linux-x64.tar.xz" --version "$VERSION" --rpm "$out/Ardia-$VERSION-linux-x64.rpm"
           fi
+      - name: Flatpak (CI)
+        id: ci-flatpak
+        if: ${{ !cancelled() && steps.ci-package.outcome == 'success' && env.FULL == 'true' && steps.engine.outputs.has_loader == 'true' }}
+        timeout-minutes: 25
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/linux"
+          python3 scripts/linux/linux_formats.py from-tarball --tarball "$out/Ardia-$VERSION-linux-x64.tar.xz" --version "$VERSION" --flatpak "$out/Ardia-$VERSION-linux-x64.flatpak"
       - name: Smoke test GPUI on Linux
         id: smoke
         if: ${{ !cancelled() && steps.ci-package.outcome == 'success' }}
@@ -366,7 +382,7 @@ jobs:
           set -euo pipefail
           smoke_args=(--package "$RUNNER_TEMP/linux/Ardia-$VERSION-linux-x64.tar.xz" --out "$RUNNER_TEMP/smoke-gpui" --expected-version "$VERSION" --require-ubo)
           if [ "${{ steps.engine.outputs.has_loader }}" != true ]; then
-            echo "::notice::the nearest published Linux engine lacks ArdiaAppStart (#6205); running layout-only smoke verification until the #6205 engine is published"
+            echo "::notice::the nearest published Linux engine lacks ArdiaAppStart (#6205); running layout-only smoke verification, and no Flatpak build or install test, until the #6205 engine is published"
             smoke_args+=(--layout-only)
           fi
           node scripts/linux/smoke-gpui.mjs "${smoke_args[@]}"
@@ -384,7 +400,7 @@ jobs:
           set -euo pipefail
           rm -f "$RUNNER_TEMP/linux/Ardia-$VERSION-linux-x64.deb" "$RUNNER_TEMP/linux/Ardia-$VERSION-linux-x64.deb.sha256"
           echo "deb dropped: it failed scripts/linux/deb-install-test.sh in run $GITHUB_RUN_ID" >> "$RUNNER_TEMP/linux/provenance.txt"
-          echo "::warning::Ardia-$VERSION-linux-x64.deb failed its install test (above), so the release ships without it"
+          echo "::error::Ardia-$VERSION-linux-x64.deb failed its install test (above), so the release ships without it"
           echo "- Linux: the .deb failed its install test and is left out" >> "$GITHUB_STEP_SUMMARY"
       - name: RPM package installs
         id: rpm-install
@@ -404,17 +420,17 @@ jobs:
           set -euo pipefail
           rm -f "$RUNNER_TEMP/linux/Ardia-$VERSION-linux-x64.rpm" "$RUNNER_TEMP/linux/Ardia-$VERSION-linux-x64.rpm.sha256"
           echo "rpm dropped: it failed scripts/linux/rpm-install-test.sh in run $GITHUB_RUN_ID" >> "$RUNNER_TEMP/linux/provenance.txt"
-          echo "::warning::Ardia-$VERSION-linux-x64.rpm failed its install test (above), so the release ships without it"
+          echo "::error::Ardia-$VERSION-linux-x64.rpm failed its install test (above), so the release ships without it"
           echo "- Linux: the .rpm failed its install test and is left out" >> "$GITHUB_STEP_SUMMARY"
       - name: Flatpak installs
         id: flatpak-install
-        if: ${{ !cancelled() && steps.release-build.outcome == 'success' }}
-        continue-on-error: true
+        if: ${{ !cancelled() && (steps.release-build.outcome == 'success' || steps.ci-flatpak.outcome == 'success') }}
+        continue-on-error: ${{ inputs.version != '' }}
         timeout-minutes: 15
         run: |
           set -euo pipefail
           if [ ! -f "$RUNNER_TEMP/linux/Ardia-$VERSION-linux-x64.flatpak" ]; then
-            echo "::warning::release.sh couldn't build the Flatpak ($(grep -m1 '^flatpak dropped' "$RUNNER_TEMP/linux/provenance.txt" || echo 'see its log')), so the release ships without it"
+            echo "::error::release.sh couldn't build the Flatpak ($(grep -m1 '^flatpak dropped' "$RUNNER_TEMP/linux/provenance.txt" || echo 'see its log')), so the release ships without it"
             echo "- Linux: the Flatpak didn't build and is left out" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
@@ -425,7 +441,7 @@ jobs:
           set -euo pipefail
           rm -f "$RUNNER_TEMP/linux/Ardia-$VERSION-linux-x64.flatpak" "$RUNNER_TEMP/linux/Ardia-$VERSION-linux-x64.flatpak.sha256"
           echo "flatpak dropped: it failed scripts/linux/flatpak-install-test.sh in run $GITHUB_RUN_ID" >> "$RUNNER_TEMP/linux/provenance.txt"
-          echo "::warning::Ardia-$VERSION-linux-x64.flatpak failed its install test (above), so the release ships without it"
+          echo "::error::Ardia-$VERSION-linux-x64.flatpak failed its install test (above), so the release ships without it"
           echo "- Linux: the Flatpak failed its install test and is left out" >> "$GITHUB_STEP_SUMMARY"
       - if: ${{ success() && steps.app-cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call' || github.event.pull_request.head.repo.full_name == github.repository) }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9

@@ -128,6 +128,11 @@ pub enum ShellEffect {
         command: String,
     },
     OpenSettings(Option<ardia_ui::settings::SettingsDestination>),
+    #[cfg(not(target_os = "macos"))]
+    ChooseSyncFolder {
+        id: uuid::Uuid,
+        prompt: &'static str,
+    },
     OpenPluginSettings(String),
     ConfirmCloseWithDownloads {
         window: Option<WindowId>,
@@ -399,6 +404,9 @@ impl Default for ControlSocketSlot {
 pub const QUITS_HELD_FOR_REJECTED_UPDATE: &str = "quits_held_for_rejected_update";
 pub const QUIT_HOLDS_FOR_UPDATES_TIMED_OUT: &str = "quit_holds_for_rejected_update_timed_out";
 
+#[cfg(not(target_os = "macos"))]
+type SyncFolderReply = crate::counted::Counted<std::sync::mpsc::SyncSender<Option<String>>>;
+
 pub struct AppCoordinator {
     me: Weak<AppCoordinator>,
     pub(crate) store: Arc<BrowserStore>,
@@ -407,6 +415,8 @@ pub struct AppCoordinator {
     pub(crate) web_notifier: OnceLock<Arc<dyn crate::notifications::Notifier>>,
     side: MainThread<RefCell<EngineSide>>,
     pub(crate) bridge: ardia_profile::strict::Mutex<Bridge>,
+    #[cfg(not(target_os = "macos"))]
+    sync_pickers: Mutex<HashMap<uuid::Uuid, SyncFolderReply>>,
     effects: Mutex<Vec<ShellEffect>>,
     jobs: Mutex<VecDeque<Job>>,
     pub(crate) feed: Arc<EngineFeed>,
@@ -448,6 +458,14 @@ pub struct AppCoordinator {
     #[cfg(any(unix, windows))]
     control_socket: Mutex<ControlSocketSlot>,
     pub(crate) file_arms: Arc<crate::file_arms::FileArms>,
+    pub(crate) retiring_owner: u64,
+}
+
+impl Drop for AppCoordinator {
+    fn drop(&mut self) {
+        crate::webkit::swap::drain_swaps(self.retiring_owner);
+        crate::webkit::retiring::drain_owner(self.retiring_owner, self.side.owner());
+    }
 }
 
 impl std::fmt::Debug for AppCoordinator {
@@ -501,6 +519,7 @@ impl AppCoordinator {
                 })
             }),
             me: me.clone(),
+            retiring_owner: crate::webkit::retiring::next_owner(),
             store,
             backend,
             config,
@@ -514,6 +533,8 @@ impl AppCoordinator {
                 parked: Vec::new(),
             })),
             bridge: ardia_profile::strict::Mutex::new(Bridge::default()),
+            #[cfg(not(target_os = "macos"))]
+            sync_pickers: Mutex::default(),
             effects: Mutex::new(Vec::new()),
             jobs: Mutex::new(VecDeque::new()),
             feed,
@@ -1174,6 +1195,39 @@ impl AppCoordinator {
     pub(crate) fn effect(&self, effect: ShellEffect) {
         self.effects.lock().push(effect);
         self.wake();
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn choose_sync_folder(
+        &self,
+        prompt: &'static str,
+    ) -> Option<(uuid::Uuid, std::sync::mpsc::Receiver<Option<String>>)> {
+        if self.config.background || self.is_shutting_down() {
+            return None;
+        }
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let id = uuid::Uuid::new_v4();
+        let mut pickers = self.sync_pickers.lock();
+        if !pickers.is_empty() {
+            return None;
+        }
+        pickers.insert(id, crate::counted::Counted::new(sender));
+        drop(pickers);
+        self.effect(ShellEffect::ChooseSyncFolder { id, prompt });
+        Some((id, receiver))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn pending_sync_picker(&self, id: uuid::Uuid) -> bool {
+        self.sync_pickers.lock().contains_key(&id)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn answer_sync_picker(&self, id: uuid::Uuid, folder: Option<String>) {
+        let waiter = self.sync_pickers.lock().remove(&id);
+        if let Some(waiter) = waiter {
+            let _ = waiter.run(|sender| sender.try_send(folder));
+        }
     }
 
     pub fn take_effects(&self) -> Vec<ShellEffect> {

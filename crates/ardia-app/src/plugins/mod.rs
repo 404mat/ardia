@@ -5,7 +5,10 @@ pub mod after_update;
 pub mod after_update;
 #[cfg(unix)]
 pub mod beneath;
-#[cfg(not(unix))]
+#[cfg(windows)]
+#[path = "beneath_windows.rs"]
+pub mod beneath;
+#[cfg(not(any(unix, windows)))]
 #[path = "beneath_unsupported.rs"]
 pub mod beneath;
 pub mod consent;
@@ -375,7 +378,7 @@ pub fn create(
     data_dir: &Path,
     scratch: bool,
 ) -> Arc<PluginService> {
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let home = folders::home_dir();
     let config = folders::config_dir_for(data_dir, scratch, home.as_deref());
     let secrets = if scratch {
         secrets::PluginSecrets::isolated(data_dir.to_path_buf())

@@ -302,9 +302,46 @@ impl AppCoordinator {
             zoom: listed.zoom,
             muted: listed.muted,
             inspectable: true,
+            hidden_until_painted: super::retiring::hides_until_painted(
+                listed.live.peek,
+                super::retiring::retired_of(tab).is_some(),
+            ),
+            backdrop: Some(crate::reconcile::contents_background(
+                state,
+                &listed.window_id,
+                self.system_dark(),
+            )),
             generation,
             sink: self.webkit_sink(generation),
         })
+    }
+
+    pub(crate) fn backdrop_targets(
+        &self,
+        state: &BrowserState,
+        live: &[TabId],
+    ) -> Vec<(TabId, ardia_engine::Rgba)> {
+        let system_dark = self.system_dark();
+        let mut colors = HashMap::new();
+        let held = super::retiring::retired_webkit_tabs_of(self.retiring_owner);
+        let mut seen = HashSet::new();
+        live.iter()
+            .chain(held.iter())
+            .filter(|tab| seen.insert((*tab).clone()))
+            .filter_map(|tab| {
+                let listed = state.tab(tab.as_str())?;
+                let color = *colors.entry(listed.window_id.clone()).or_insert_with(|| {
+                    crate::reconcile::contents_background(state, &listed.window_id, system_dark)
+                });
+                Some((tab.clone(), color))
+            })
+            .collect()
+    }
+
+    fn recolor_backdrops(&self, state: &BrowserState, live: &[TabId]) {
+        for (tab, color) in self.backdrop_targets(state, live) {
+            page::recolor_backdrop(&tab, color);
+        }
     }
 
     pub(crate) fn materialize_webkit(&self, state: &BrowserState, tab: &TabId) -> bool {
@@ -404,6 +441,7 @@ impl AppCoordinator {
             .collect();
         self.webkit_reconsider_sight();
         self.settle_retiring();
+        self.recolor_backdrops(state, &live);
         self.sync_site_data_watch();
         let gone: Vec<TabId> = {
             let bridge = self.bridge.lock();
