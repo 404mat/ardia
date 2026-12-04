@@ -32,6 +32,7 @@ class PageMediaDocumentTest {
             documentStarting = sound::reset,
         )
         val document = PageMediaDocument<Any>(
+            clock = { now },
             evaluate = { evaluations += it.substringBefore("')").substringAfterLast("'") },
             post = { reply, message -> posted += reply to message },
             later = { retries.addLast(it) },
@@ -233,6 +234,43 @@ class PageMediaDocumentTest {
         assertFalse(browser.sound.isSounding)
         while (browser.retries.isNotEmpty()) browser.retries.removeFirst().invoke()
         assertEquals(first, browser.evaluations.last())
+    }
+
+    @Test
+    fun iframeJoinFloodsAreBoundedPerProxyAndPerPage() {
+        val browser = Browser()
+        val sender = Any()
+        fun id(number: Int) = number.toString(16).padStart(32, '0')
+        browser.start()
+        browser.commit(Any())
+        val evaluations = browser.evaluations.size
+        val retries = browser.retries.size
+
+        browser.join(sender, id(0))
+        browser.document.heard(sender, false, "ardiaMediaDocument:leave:${id(0)}")
+        browser.join(sender, id(1))
+        browser.proveFrame(sender)
+        repeat(128) { browser.join(sender, id(it + 2)) }
+        assertEquals(evaluations + 2, browser.evaluations.size)
+        assertEquals(retries + 2, browser.retries.size)
+        assertTrue(browser.document.admits(sender))
+
+        repeat(128) {
+            val other = Any()
+            val document = id(it + 256)
+            browser.join(other, document)
+            browser.document.heard(other, false, "ardiaMediaDocument:leave:$document")
+        }
+        assertEquals(evaluations + 80, browser.evaluations.size)
+        assertEquals(retries + 80, browser.retries.size)
+
+        browser.now += PageMediaBudget.WINDOW_MS
+        browser.join(sender, id(512))
+        assertEquals(evaluations + 81, browser.evaluations.size)
+        assertEquals(retries + 81, browser.retries.size)
+        browser.proveFrame(sender)
+        browser.report(sender, "recovered", top = false)
+        assertEquals("recovered", browser.shownFrame)
     }
 
     @Test

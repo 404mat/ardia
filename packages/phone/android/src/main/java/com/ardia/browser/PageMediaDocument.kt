@@ -3,6 +3,7 @@ package com.ardia.browser
 import java.util.UUID
 
 internal class PageMediaDocument<R : Any>(
+    private val clock: () -> Long,
     private val evaluate: (String) -> Unit,
     private val post: (R, String) -> Unit,
     private val later: (() -> Unit) -> Unit,
@@ -18,6 +19,7 @@ internal class PageMediaDocument<R : Any>(
 
     private val frames = mutableMapOf<R, Frame>()
     private val documents = mutableMapOf<String, R>()
+    private val joins = PageMediaBudget.Joins<R>(perFrame = 2, perPage = MAX_FRAMES)
     private var main: R? = null
     private var mainNonce: String? = null
     private var committed = false
@@ -46,6 +48,7 @@ internal class PageMediaDocument<R : Any>(
         main = null
         frames.clear()
         documents.clear()
+        joins.clear()
     }
 
     fun admits(reply: R): Boolean = main === reply || frames[reply]?.admitted == true
@@ -108,6 +111,7 @@ internal class PageMediaDocument<R : Any>(
 
     private fun register(reply: R, document: String) {
         if (!committed || !DOCUMENT_ID.matches(document) || document in documents || frames.size >= MAX_FRAMES) return
+        if (!joins.allows(reply, clock())) return
         forget(reply)
         val frame = Frame(document)
         frames[reply] = frame

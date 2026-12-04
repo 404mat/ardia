@@ -550,6 +550,7 @@ internal class WebViewPage(
         val documents = if (engine.supportsDocumentStartScripts && engine.supportsMessageListener) {
             val generation = media.generation
             PageMediaDocument<JavaScriptReplyProxy>(
+                clock = SystemClock::uptimeMillis,
                 evaluate = { script -> web.evaluateJavascript(script, null) },
                 post = { reply, text -> runCatching { reply.postMessage(text) } },
                 later = { retry -> mainHandler.postDelayed(retry, PageMediaDocument.RETRY_MILLIS) },
