@@ -899,6 +899,9 @@ impl AppCoordinator {
                         && let Err(problem) = engine.resolve_external_app(id, false, false)
                     {
                         log::debug!("the retired page's app link ask was already gone: {problem}");
+                        engine
+                            .events()
+                            .settle_prompt(&ardia_engine::PromptKey::ExternalApp(id.clone()));
                     }
                 }
             }
@@ -957,6 +960,8 @@ mod tests {
 
     #[test]
     fn an_app_link_ask_leaves_when_its_tab_commits_another_document() {
+        use ardia_engine::mock::MockCall;
+        use ardia_engine::{BrowserEngine, GlobalCommand, PromptKey};
         let world = crate::tab_lifecycle::tests::World::new(1);
         let tab = world.hidden[0].clone();
         let page = world.engine_tab(&tab);
@@ -972,6 +977,12 @@ mod tests {
                 .and_then(|page| page.external_app)
         };
         assert!(asks(&world).is_some());
+        assert!(
+            world
+                .engine
+                .events()
+                .has_open_prompt(&PromptKey::ExternalApp("x-left".into()))
+        );
         world
             .engine
             .emit(EngineEvent::DocumentCommitted { tab: page });
@@ -981,10 +992,30 @@ mod tests {
             asks(&world).is_none(),
             "the next document in the same tab doesn't inherit the ask"
         );
+        assert!(
+            !world
+                .engine
+                .events()
+                .has_open_prompt(&PromptKey::ExternalApp("x-left".into())),
+            "the engine ledger no longer holds the left document's ask"
+        );
+        assert!(
+            world
+                .engine
+                .calls()
+                .contains(&MockCall::Global(GlobalCommand::ResolveExternalApp {
+                    request_id: "x-left".into(),
+                    open: false,
+                    remember: false,
+                })),
+            "the engine received a decline for the left document's ask"
+        );
     }
 
     #[test]
     fn an_app_link_ask_leaves_with_the_page_a_profile_move_retires() {
+        use ardia_engine::mock::MockCall;
+        use ardia_engine::{BrowserEngine, GlobalCommand, PromptKey};
         use ardia_state::actions::Action;
         let world = crate::tab_lifecycle::tests::World::new(1);
         let tab = world.hidden[0].clone();
@@ -1011,6 +1042,12 @@ mod tests {
                 .and_then(|page| page.external_app)
         };
         assert!(asks(&world).is_some());
+        assert!(
+            world
+                .engine
+                .events()
+                .has_open_prompt(&PromptKey::ExternalApp("x-moved".into()))
+        );
         world.app.dispatch_quietly(Action::MoveTabsToProfile {
             tabs: vec![tab.clone()],
             profile: work,
@@ -1023,6 +1060,331 @@ mod tests {
             asks(&world).is_none(),
             "the new page doesn't inherit the old page's ask"
         );
+        assert!(
+            !world
+                .engine
+                .events()
+                .has_open_prompt(&PromptKey::ExternalApp("x-moved".into())),
+            "the engine ledger no longer holds the retired page's ask"
+        );
+        assert!(
+            world
+                .engine
+                .calls()
+                .contains(&MockCall::Global(GlobalCommand::ResolveExternalApp {
+                    request_id: "x-moved".into(),
+                    open: false,
+                    remember: false,
+                })),
+            "the engine received a decline for the retired page's ask"
+        );
+    }
+
+    #[test]
+    fn an_overflow_resync_drops_and_declines_an_app_link_ask_whose_document_committed() {
+        use ardia_engine::mock::MockCall;
+        use ardia_engine::{
+            BrowserEngine, DEFAULT_EVENT_CAPACITY, EngineTabId, GlobalCommand, PromptKey,
+        };
+        let world = crate::tab_lifecycle::tests::World::new(1);
+        let tab = world.hidden[0].clone();
+        let page = world.engine_tab(&tab);
+        world
+            .engine
+            .load_url(page, "https://first.example", true)
+            .expect("navigated");
+        world.pump();
+        let first_commits = world
+            .engine
+            .tab_info(page)
+            .expect("tab info")
+            .committed_document_count;
+        world.engine.emit(EngineEvent::ExternalAppRequest {
+            tab: page,
+            request: json!({
+                "id": "x-overflow-gone",
+                "app": "Zoom",
+                "title": "Open Zoom?",
+                "documentCommits": first_commits,
+            }),
+        });
+        world.pump();
+        assert!(
+            world
+                .app
+                .site_page_for(&tab)
+                .and_then(|page| page.external_app)
+                .is_some()
+        );
+        world
+            .engine
+            .load_url(page, "https://second.example", true)
+            .expect("navigated");
+        for n in 0..(DEFAULT_EVENT_CAPACITY as u64 * 4 + 1) {
+            world.engine.emit(EngineEvent::TabWillClose {
+                tab: EngineTabId::from_raw(30_000_000 + n).expect("an id"),
+            });
+        }
+        world.pump();
+        assert!(
+            world
+                .app
+                .site_page_for(&tab)
+                .and_then(|page| page.external_app)
+                .is_none(),
+            "resync clears an app-link ask whose document commit was lost to overflow"
+        );
+        assert!(
+            !world
+                .engine
+                .events()
+                .has_open_prompt(&PromptKey::ExternalApp("x-overflow-gone".into()))
+        );
+        assert!(
+            world
+                .engine
+                .calls()
+                .contains(&MockCall::Global(GlobalCommand::ResolveExternalApp {
+                    request_id: "x-overflow-gone".into(),
+                    open: false,
+                    remember: false,
+                })),
+            "resync declines the stale ask in the engine"
+        );
+    }
+
+    #[test]
+    fn an_overflow_resync_keeps_an_app_link_ask_when_the_tab_stays_on_the_same_document() {
+        use ardia_engine::mock::MockCall;
+        use ardia_engine::{
+            BrowserEngine, DEFAULT_EVENT_CAPACITY, EngineTabId, GlobalCommand, PromptKey,
+        };
+        let world = crate::tab_lifecycle::tests::World::new(1);
+        let tab = world.hidden[0].clone();
+        let page = world.engine_tab(&tab);
+        world
+            .engine
+            .load_url(page, "https://stay.example", true)
+            .expect("navigated");
+        world.pump();
+        let commits = world
+            .engine
+            .tab_info(page)
+            .expect("tab info")
+            .committed_document_count;
+        world.engine.emit(EngineEvent::ExternalAppRequest {
+            tab: page,
+            request: json!({
+                "id": "x-overflow-kept",
+                "app": "Zoom",
+                "title": "Open Zoom?",
+                "documentCommits": commits,
+            }),
+        });
+        world.pump();
+        for n in 0..(DEFAULT_EVENT_CAPACITY as u64 * 4 + 1) {
+            world.engine.emit(EngineEvent::TabWillClose {
+                tab: EngineTabId::from_raw(40_000_000 + n).expect("an id"),
+            });
+        }
+        world.pump();
+        assert!(
+            world
+                .app
+                .site_page_for(&tab)
+                .and_then(|page| page.external_app)
+                .is_some(),
+            "resync keeps an app-link ask whose document did not change"
+        );
+        assert!(
+            world
+                .engine
+                .events()
+                .has_open_prompt(&PromptKey::ExternalApp("x-overflow-kept".into()))
+        );
+        assert!(!world.engine.calls().contains(&MockCall::Global(
+            GlobalCommand::ResolveExternalApp {
+                request_id: "x-overflow-kept".into(),
+                open: false,
+                remember: false,
+            }
+        )));
+    }
+
+    #[test]
+    fn a_late_app_link_ask_from_a_left_document_is_declined_without_showing() {
+        use ardia_engine::mock::MockCall;
+        use ardia_engine::{BrowserEngine, GlobalCommand, PromptKey};
+        let world = crate::tab_lifecycle::tests::World::new(1);
+        let tab = world.hidden[0].clone();
+        let page = world.engine_tab(&tab);
+        world
+            .engine
+            .load_url(page, "https://first.example", true)
+            .expect("navigated");
+        world.pump();
+        let first_commits = world
+            .engine
+            .tab_info(page)
+            .expect("tab info")
+            .committed_document_count;
+        world
+            .engine
+            .load_url(page, "https://second.example", true)
+            .expect("navigated");
+        world.pump();
+        world.engine.emit(EngineEvent::ExternalAppRequest {
+            tab: page,
+            request: json!({
+                "id": "x-late",
+                "app": "Zoom",
+                "title": "Open Zoom?",
+                "documentCommits": first_commits,
+            }),
+        });
+        world.pump();
+        assert!(
+            world
+                .app
+                .site_page_for(&tab)
+                .and_then(|page| page.external_app)
+                .is_none(),
+            "a late ask from an earlier document never shows over the newer page"
+        );
+        assert!(
+            !world
+                .engine
+                .events()
+                .has_open_prompt(&PromptKey::ExternalApp("x-late".into()))
+        );
+        assert!(
+            world
+                .engine
+                .calls()
+                .contains(&MockCall::Global(GlobalCommand::ResolveExternalApp {
+                    request_id: "x-late".into(),
+                    open: false,
+                    remember: false,
+                })),
+            "a late ask from an earlier document is declined in the engine"
+        );
+    }
+
+    #[test]
+    fn an_overflow_resync_drops_an_untagged_ask_when_document_commit_is_lost() {
+        use ardia_engine::mock::MockCall;
+        use ardia_engine::{
+            BrowserEngine, DEFAULT_EVENT_CAPACITY, EngineTabId, GlobalCommand, PromptKey,
+        };
+        let world = crate::tab_lifecycle::tests::World::new(1);
+        let tab = world.hidden[0].clone();
+        let page = world.engine_tab(&tab);
+        world.engine.emit(EngineEvent::ExternalAppRequest {
+            tab: page,
+            request: json!({
+                "id": "x-untagged-overflow",
+                "app": "Zoom",
+                "title": "Open Zoom?",
+            }),
+        });
+        world.pump();
+        assert!(
+            world
+                .app
+                .site_page_for(&tab)
+                .and_then(|page| page.external_app)
+                .is_some()
+        );
+        world
+            .engine
+            .emit(EngineEvent::DocumentCommitted { tab: page });
+        for n in 0..(DEFAULT_EVENT_CAPACITY as u64 * 4 + 1) {
+            world.engine.emit(EngineEvent::TabWillClose {
+                tab: EngineTabId::from_raw(50_000_000 + n).expect("an id"),
+            });
+        }
+        world.pump();
+        assert!(
+            world
+                .app
+                .site_page_for(&tab)
+                .and_then(|page| page.external_app)
+                .is_none()
+        );
+        assert!(
+            !world
+                .engine
+                .events()
+                .has_open_prompt(&PromptKey::ExternalApp("x-untagged-overflow".into()))
+        );
+        assert!(world.engine.calls().contains(&MockCall::Global(
+            GlobalCommand::ResolveExternalApp {
+                request_id: "x-untagged-overflow".into(),
+                open: false,
+                remember: false,
+            }
+        )));
+    }
+
+    #[test]
+    fn an_overflow_resync_drops_a_stale_queued_ask_instead_of_replaying_it() {
+        use ardia_engine::mock::MockCall;
+        use ardia_engine::{
+            BrowserEngine, DEFAULT_EVENT_CAPACITY, EngineTabId, GlobalCommand, PromptKey,
+        };
+        let world = crate::tab_lifecycle::tests::World::new(1);
+        let tab = world.hidden[0].clone();
+        let page = world.engine_tab(&tab);
+        world
+            .engine
+            .load_url(page, "https://first.example", true)
+            .expect("navigated");
+        world.pump();
+        let first_commits = world
+            .engine
+            .tab_info(page)
+            .expect("tab info")
+            .committed_document_count;
+        world
+            .engine
+            .load_url(page, "https://second.example", true)
+            .expect("navigated");
+        world.pump();
+        world.engine.emit(EngineEvent::ExternalAppRequest {
+            tab: page,
+            request: json!({
+                "id": "x-stale-in-ledger",
+                "app": "Zoom",
+                "title": "Open Zoom?",
+                "documentCommits": first_commits,
+            }),
+        });
+        for n in 0..(DEFAULT_EVENT_CAPACITY as u64 * 4 + 1) {
+            world.engine.emit(EngineEvent::TabWillClose {
+                tab: EngineTabId::from_raw(60_000_000 + n).expect("an id"),
+            });
+        }
+        world.pump();
+        assert!(
+            world
+                .app
+                .site_page_for(&tab)
+                .and_then(|page| page.external_app)
+                .is_none()
+        );
+        assert!(
+            !world
+                .engine
+                .events()
+                .has_open_prompt(&PromptKey::ExternalApp("x-stale-in-ledger".into()))
+        );
+        assert!(world.engine.calls().contains(&MockCall::Global(
+            GlobalCommand::ResolveExternalApp {
+                request_id: "x-stale-in-ledger".into(),
+                open: false,
+                remember: false,
+            }
+        )));
     }
 
     #[test]

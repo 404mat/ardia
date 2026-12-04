@@ -37,12 +37,32 @@ struct Pending {
   base::WeakPtr<content::WebContents> contents;
   std::optional<url::Origin> origin;
   content::WeakDocumentPtr initiator;
+  int document_commits = 0;
   bool can_remember = false;
 };
 
 std::map<std::string, Pending>& PendingRequests() {
   static base::NoDestructor<std::map<std::string, Pending>> pending;
   return *pending;
+}
+
+bool AskStillOnSameDocument(content::WebContents* contents,
+                            int asked_document_commits,
+                            const std::optional<url::Origin>& origin,
+                            const content::WeakDocumentPtr& initiator) {
+  if (!contents) {
+    return false;
+  }
+  if (TabBridge::GetOrCreate(contents)->document_commits() != asked_document_commits) {
+    return false;
+  }
+  const bool asked_by_browser_or_extension =
+      !origin || origin->scheme() == extensions::kExtensionScheme;
+  if (asked_by_browser_or_extension) {
+    return true;
+  }
+  content::RenderFrameHost* frame = initiator.AsRenderFrameHostIfValid();
+  return frame && frame->IsActive();
 }
 
 NSURL* StandInAppForTests() {
@@ -61,10 +81,16 @@ bool AskHost(const GURL& url,
   if (!WindowHost::ForContents(contents)) {
     return false;
   }
-  ArdiaCoreTab* tab = TabBridge::GetOrCreate(contents)->tab();
+  TabBridge* bridge = TabBridge::GetOrCreate(contents);
+  ArdiaCoreTab* tab = bridge->tab();
   id<ArdiaCoreTabDelegate> delegate = tab.delegate;
   if (![delegate respondsToSelector:@selector(tab:externalAppRequest:)]) {
     return false;
+  }
+  const int asked_document_commits = bridge->document_commits();
+  if (!AskStillOnSameDocument(contents, asked_document_commits, initiating_origin,
+                              initiator_document)) {
+    return true;
   }
   NSURL* ns_url = [NSURL URLWithString:base::SysUTF8ToNSString(url.spec())];
   NSURL* app = ns_url ? [NSWorkspace.sharedWorkspace URLForApplicationToOpenURL:ns_url]
@@ -91,7 +117,7 @@ bool AskHost(const GURL& url,
   const std::string request_id = "x" + std::to_string(++last_id);
   if (app) {
     PendingRequests()[request_id] = {url, contents->GetWeakPtr(), initiating_origin,
-                             initiator_document, can_remember};
+                                     initiator_document, asked_document_commits, can_remember};
   }
   NSString* title = app ? [NSString stringWithFormat:@"Open “%@”?", name]
                         : @"No application is set to open this link";
@@ -117,21 +143,31 @@ bool AskHost(const GURL& url,
         @"title" : title,
         @"message" : message ?: NSNull.null,
         @"remember" : remember ?: NSNull.null,
+        @"documentCommits" : @(asked_document_commits),
   };
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE, base::BindOnce(
                      [](base::WeakPtr<content::WebContents> contents,
+                        std::string request_id,
+                        int asked_document_commits,
+                        std::optional<url::Origin> initiating_origin,
+                        content::WeakDocumentPtr initiator_document,
                         NSDictionary* request) {
-                       if (!contents) {
+                       if (!AskStillOnSameDocument(contents.get(), asked_document_commits,
+                                                   initiating_origin, initiator_document)) {
+                         PendingRequests().erase(request_id);
                          return;
                        }
                        ArdiaCoreTab* tab = TabBridge::GetOrCreate(contents.get())->tab();
                        id<ArdiaCoreTabDelegate> delegate = tab.delegate;
                        if ([delegate respondsToSelector:@selector(tab:externalAppRequest:)]) {
                          [delegate tab:tab externalAppRequest:request];
+                       } else {
+                         PendingRequests().erase(request_id);
                        }
                      },
-                     contents->GetWeakPtr(), request));
+                     contents->GetWeakPtr(), request_id, asked_document_commits,
+                     initiating_origin, initiator_document, request));
   return true;
 }
 
@@ -158,11 +194,8 @@ void ResolveExternalApp(const std::string& request_id, bool open, bool remember)
   Pending pending = std::move(it->second);
   PendingRequests().erase(it);
   content::WebContents* contents = pending.contents.get();
-  const bool asked_by_browser_or_extension =
-      !pending.origin || pending.origin->scheme() == extensions::kExtensionScheme;
-  const bool asking_page_gone =
-      !asked_by_browser_or_extension && !pending.initiator.AsRenderFrameHostIfValid();
-  if (!open || !contents || asking_page_gone) {
+  if (!open || !AskStillOnSameDocument(contents, pending.document_commits,
+                                       pending.origin, pending.initiator)) {
     return;
   }
   Profile* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
@@ -186,6 +219,18 @@ void ResolveExternalApp(const std::string& request_id, bool open, bool remember)
   }
   ExternalProtocolHandler::LaunchUrlWithoutSecurityCheck(pending.url, contents,
                                                          pending.initiator);
+}
+
+void DropExternalAppRequestsForTab(content::WebContents* contents) {
+  auto& pending = PendingRequests();
+  for (auto it = pending.begin(); it != pending.end();) {
+    content::WebContents* owner = it->second.contents.get();
+    if (!owner || owner == contents) {
+      it = pending.erase(it);
+    } else {
+      ++it;
+    }
+  }
 }
 
 NSArray<NSDictionary*>* TestExternalLaunches() {
