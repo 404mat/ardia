@@ -273,7 +273,7 @@ test("series keeps accepted pairs, reports rejected ones, and publishes redacted
   const result = await runSeries(fixture.options, { driver: fixture.driver, log: (line) => lines.push(line) });
   assert.deepEqual(fixture.calls(), ["about:blank", pageURL, "about:blank", pageURL, "about:blank", "about:blank", pageURL]);
   const outcome = JSON.parse(readFileSync(join(result.share, "series.json"), "utf8"));
-  assert.deepEqual(outcome, { attemptedPairs: 4, acceptedPairs: 2, rejectedPairs: 2, mirrorMatchedPairs: 2, accepted: [1, 4],
+  assert.deepEqual(outcome, { attemptedPairs: 4, minimumAcceptedPairs: 1, acceptedPairs: 2, rejectedPairs: 2, mirrorMatchedPairs: 2, accepted: [1, 4],
     rejected: [{ pair: 2, scenario: "site", reason: "document-not-loaded" }, { pair: 3, scenario: "blank", reason: "insufficient-traffic" }] });
   assert(lines.includes("Rejected pair 3 of 4: blank insufficient-traffic"));
 
@@ -326,11 +326,13 @@ test("series stops without publishing on a failed, malformed or all-rejected cap
     [[reject("insufficient-traffic"), { exit: rejectedExitCode, stdout: '{"outcome":"rejected","reason":"kernel-drops"}\n' }], 2,
       /^The pair 2 blank capture exited 75 without a recognized rejection report$/],
     [[reject("insufficient-traffic"), ok(1, "about:blank"), reject("document-not-found")], 2,
-      /^No pair passed the capture checks\. Rejected: 1 blank insufficient-traffic, 2 site document-not-found$/],
+      /^Accepted 0 of 2 pairs, below the minimum of 1\. Rejected: 1 blank insufficient-traffic, 2 site document-not-found$/],
+    [[ok(0, "about:blank"), ok(1, pageURL), reject("insufficient-traffic")], 2,
+      /^Accepted 1 of 2 pairs, below the minimum of 2\. Rejected: 2 blank insufficient-traffic$/, 2],
   ];
-  for (const [plan, pairs, message] of cases) {
+  for (const [plan, pairs, message, minAccepted] of cases) {
     const fixture = series(plan, pairs);
-    await assert.rejects(runSeries(fixture.options, { driver: fixture.driver, log: () => {} }), { message });
+    await assert.rejects(runSeries({ ...fixture.options, minAccepted }, { driver: fixture.driver, log: () => {} }), { message });
     assert.deepEqual(readdirSync(fixture.seriesDir()), ["private"]);
   }
 });

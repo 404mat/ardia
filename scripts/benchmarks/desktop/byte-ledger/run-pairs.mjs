@@ -7,12 +7,13 @@ import { parseArgs } from "node:util";
 import { parseRejection, rejectedExitCode } from "./capture-outcome.mjs";
 
 const help = `Usage: run-pairs.mjs --out SCRATCH_ROOT --app GPUI.app --interface en1
-  --revision APP_COMMIT --url HTTPS_URL [--pairs 6] [--seconds 30]
+  --revision APP_COMMIT --url HTTPS_URL [--pairs 6] [--min-accepted 1] [--seconds 30]
 
 Attempt the given number of alternating fresh blank and HTTPS capture pairs.
 A pair whose capture exits with a recognized quality rejection is left out and
-the series continues. Keep the original data in private/ and write the redacted
-records, URLhaus-matched accounting and series.json pair outcomes to share/.`;
+the series continues. Keep the original data in private/. Write redacted records,
+URLhaus-matched accounting and series.json outcomes to share/ only if enough
+pairs passed.`;
 
 const tools = fileURLToPath(new URL(".", import.meta.url));
 const defaultDriver = join(tools, "../byte-ledger.mjs");
@@ -40,6 +41,7 @@ export function parseSeriesArgs(argv) {
   const { values } = parseArgs({ args: argv, options: {
     out: { type: "string" }, app: { type: "string" }, interface: { type: "string" },
     revision: { type: "string" }, url: { type: "string" }, pairs: { type: "string", default: "6" },
+    "min-accepted": { type: "string", default: "1" },
     seconds: { type: "string", default: "30" }, help: { type: "boolean", short: "h" },
   } });
   if (values.help) return null;
@@ -51,11 +53,15 @@ export function parseSeriesArgs(argv) {
     throw new Error("--url must be an HTTPS URL without credentials");
   }
   const pairs = Number(values.pairs);
+  const minAccepted = Number(values["min-accepted"]);
   const seconds = Number(values.seconds);
   if (!/^[1-9][0-9]?$/.test(values.pairs) || !/^[1-9][0-9]?$/.test(values.seconds) || seconds < 5 || seconds > 60) {
     throw new Error("Use 1–99 pair attempts and a 5–60 second capture window.");
   }
-  return { out: values.out, app: values.app, interface: values.interface, revision: values.revision, url: url.href, pairs, seconds };
+  if (!/^[1-9][0-9]?$/.test(values["min-accepted"]) || minAccepted > pairs) {
+    throw new Error("--min-accepted must be between 1 and --pairs.");
+  }
+  return { out: values.out, app: values.app, interface: values.interface, revision: values.revision, url: url.href, pairs, minAccepted, seconds };
 }
 
 export async function runSeries(options, { signal, driver = defaultDriver, log = console.log } = {}) {
@@ -139,9 +145,10 @@ export async function runSeries(options, { signal, driver = defaultDriver, log =
       accepted.push(pair);
       log(`Accepted pair ${pair} of ${options.pairs}`);
     }
-    if (accepted.length === 0) {
-      throw new Error(`No pair passed the capture checks. Rejected: ${rejected.map(({ pair, scenario, reason }) =>
-        `${pair} ${scenario} ${reason}`).join(", ")}`);
+    const minimum = options.minAccepted ?? 1;
+    if (accepted.length < minimum) {
+      const reasons = rejected.map(({ pair, scenario, reason }) => `${pair} ${scenario} ${reason}`).join(", ");
+      throw new Error(`Accepted ${accepted.length} of ${options.pairs} pairs, below the minimum of ${minimum}. Rejected: ${reasons}`);
     }
 
     await step(process.execPath, [join(tools, "extract-public-netlog.mjs"), join(privateDir, "portable-netlog"), ...reports]);
@@ -151,7 +158,7 @@ export async function runSeries(options, { signal, driver = defaultDriver, log =
     await step(process.execPath, [join(tools, "build-ledger-records.mjs"), join(staging, "captures.jsonl")], records);
     await step(process.execPath, [join(tools, "compare-matched-ledger.mjs"), records], accounting);
     const { count } = JSON.parse(readFileSync(accounting, "utf8"));
-    const outcome = { attemptedPairs: options.pairs, acceptedPairs: accepted.length, rejectedPairs: rejected.length,
+    const outcome = { attemptedPairs: options.pairs, minimumAcceptedPairs: minimum, acceptedPairs: accepted.length, rejectedPairs: rejected.length,
       mirrorMatchedPairs: count, accepted, rejected };
     writeFileSync(join(staging, "series.json"), `${JSON.stringify(outcome, null, 2)}\n`, { flag: "wx", mode: 0o600 });
     if (signal?.aborted) throw interrupted();

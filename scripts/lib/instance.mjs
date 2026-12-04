@@ -429,11 +429,9 @@ export async function launch(app, opts = {}) {
     try {
       await instance.ready(typeof opts.ready === "string" ? { test: opts.ready } : typeof opts.ready === "object" ? opts.ready : {});
     } catch (e) {
-      if (opts.teardown) {
-        opts.track?.();
-        await opts.teardown();
-      } else await instance.quit({ graceful: false });
-      throw e;
+      return withCleanup(() => { throw e; }, () => opts.teardown
+        ? withCleanup(() => opts.track?.(), () => opts.teardown())
+        : instance.quit({ graceful: false }));
     }
   return instance;
 }
