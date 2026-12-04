@@ -1,31 +1,47 @@
 name: Engine CI
-run-name: Compile the Windows x64 desktop engine from its warm tree for 5077
+run-name: Build and test the Windows x64 GPUI app host for 5077
 on: workflow_dispatch
 permissions:
   contents: read
 jobs:
-  compile:
-    runs-on: blacksmith-32vcpu-ubuntu-2404
-    timeout-minutes: 40
+  app:
+    runs-on: windows-latest
+    timeout-minutes: 90
     env:
-      TREE_ROOT: /home/runner/cb
-      KEEP_GOING: "1"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_TEST_OPT_LEVEL: "1"
+    defaults:
+      run:
+        shell: bash
     steps:
+      - run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          fetch-depth: 0
-      - uses: useblacksmith/stickydisk@3f6be1451e3cad893b778bc93495c80452a5da26
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          key: engine-tree-win-x64-158.0.8127.88-e1af6c46d8d5
-          path: /home/runner/cb
-          commit: "false"
-      - name: Check the seed generation and the relocated icon
-        run: |
-          test "$(python3 -I scripts/engine/ci/plan.py --generation-only --only win-x64)" = "value=158.0.8127.88-f9cc116bc442"
-          scripts/engine/ci/tree.sh warm --platform win-x64 --root "$TREE_ROOT" --generation 158.0.8127.88-e1af6c46d8d5
-          cmp scripts/windows/engine/inputs/Ardia.ico "$TREE_ROOT/chromium_git/chromium/src/chrome/app/theme/chromium/win/chromium.ico"
-      - name: Compile against the Windows x64 tree
-        run: scripts/engine/ci/tree.sh build --platform win-x64 --root "$TREE_ROOT" --budget-minutes 25
-      - if: always()
-        run: scripts/engine/ci/tree.sh release --root "$TREE_ROOT"
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: gpui-5077-windows-${{ github.sha }}
+          restore-keys: |
+            gpui-desktop-v1-windows-test-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-main-
+      - run: rustup toolchain install
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - run: python -I scripts/ci/gpui-cache-times.py restore "$GITHUB_SHA" target/gpui-source-times.json
+      - name: Build the GPUI app host
+        run: cargo build --locked -p ardia-app-host
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: parity-dev-windows-app-host
+          path: target/debug/ardia_app_host.dll
+          retention-days: 3
+          if-no-files-found: error
+      - name: Desktop crate tests
+        run: scripts/gpui-checks.sh --crates ardia-engine,ardia-app-host,ardia-ui,ardia-app test
