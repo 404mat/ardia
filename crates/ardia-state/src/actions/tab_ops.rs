@@ -26,14 +26,9 @@ impl Tx<'_> {
         }
         let shown_before = w.active_tab_ids.get(&profile).cloned();
         let shown_top_app = shown_before
-            .clone()
+            .as_ref()
             .filter(|_| !spec.background)
-            .filter(|id| {
-                self.s
-                    .tabs
-                    .get(id)
-                    .is_some_and(|t| crate::pin_share::is_top_app(t))
-            });
+            .and_then(|id| self.shown_top_app(id));
         let link_opener = spec.opener.clone().filter(|_| !spec.background);
         let id = self.ids.tab();
         let opener = spec
@@ -646,6 +641,14 @@ impl Tx<'_> {
         }
         self.out.tab = Some(id.clone());
         Ok(())
+    }
+
+    pub(super) fn shown_top_app(&self, shown: &TabId) -> Option<TabId> {
+        self.s
+            .tabs
+            .get(shown)
+            .filter(|t| crate::pin_share::is_top_app(t))
+            .map(|t| t.id.clone())
     }
 
     pub(super) fn switch_keeps_openers(&self, from: &TabId, to: &TabId) -> bool {

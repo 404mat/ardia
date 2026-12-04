@@ -347,3 +347,45 @@ fn closing_a_top_app_with_the_tab_opened_over_it_does_not_land_on_the_top_app() 
         check_invariants(&w.state);
     }
 }
+
+#[test]
+fn closing_a_peek_opened_from_a_top_app_and_kept_as_a_tab_goes_back_to_it() {
+    let Setup {
+        mut w,
+        window,
+        top_app,
+        ..
+    } = top_app_in_front(true);
+    w.act(Action::OpenPeek {
+        window: window.clone(),
+        url: "https://peek.test/".into(),
+        source: Some(top_app.clone()),
+    });
+    w.act(Action::PromotePeek {
+        window: window.clone(),
+    });
+    let kept = w.active(&window);
+    assert_ne!(kept, top_app);
+    w.close(&[&kept]);
+    assert_eq!(w.active(&window), top_app);
+    check_invariants(&w.state);
+}
+
+#[test]
+fn closing_a_new_tab_never_takes_a_top_app_page_frozen_onto_another_window() {
+    let Setup {
+        mut w,
+        window,
+        top_app,
+        regular,
+    } = top_app_in_front(true);
+    let opened = new_tab(&mut w, &window, None);
+    let tabs = Arc::make_mut(&mut w.state.tabs);
+    Arc::make_mut(tabs.get_mut(&top_app).expect("the Top App"))
+        .page
+        .kind = PageKind::Frozen {
+        holder: regular.clone(),
+    };
+    w.close(&[&opened]);
+    assert_eq!(w.active(&window), regular);
+}
