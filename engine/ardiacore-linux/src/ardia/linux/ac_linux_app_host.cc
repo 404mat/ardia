@@ -3064,8 +3064,9 @@ class LinuxAppHost : public BrowserCollectionObserver,
         reply.SendDict(std::move(result));
       } else {
         ProfileDeletion::Start(
-            profile, base::BindRepeating(&LinuxAppHost::ExclusivelyOwnsProfile,
-                                         weak_factory_.GetWeakPtr()), std::move(reply));
+            profile, base::BindRepeating([](base::WeakPtr<LinuxAppHost> host, Profile* target) {
+              return host && host->ExclusivelyOwnsProfile(target);
+            }, weak_factory_.GetWeakPtr()), std::move(reply));
       }
       return;
     }
