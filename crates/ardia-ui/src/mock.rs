@@ -89,6 +89,10 @@ pub enum HostCall {
         tab: TabId,
         factor: f64,
     },
+    ZoomStep {
+        tab: TabId,
+        direction: i32,
+    },
     Find {
         tab: TabId,
         query: String,
@@ -277,6 +281,8 @@ pub struct Staged {
 
 #[derive(Default)]
 struct Recorded {
+    tracks_page_slots: bool,
+    page_slots: Vec<(TabId, ardia_engine::Rect)>,
     tab_pictures: HashMap<TabId, Arc<gpui::RenderImage>>,
     media_access: HashMap<TabId, crate::host_data::MediaCapture>,
     remembered_pictures: Vec<TabId>,
@@ -372,6 +378,16 @@ pub fn fresh_state() -> BrowserState {
 }
 
 impl MockUiHost {
+    #[cfg(test)]
+    pub(crate) fn enable_page_slots(&self) {
+        self.recorded.lock().tracks_page_slots = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn measured_page_slots(&self) -> Vec<(TabId, ardia_engine::Rect)> {
+        self.recorded.lock().page_slots.clone()
+    }
+
     pub fn set_tab_picture(&self, tab: &TabId, picture: Arc<gpui::RenderImage>) {
         self.recorded
             .lock()
@@ -1377,10 +1393,17 @@ impl UiHost for MockUiHost {
     }
 
     fn zoom_step(&self, tab: TabId, direction: i32) {
+        self.record(HostCall::ZoomStep {
+            tab: tab.clone(),
+            direction,
+        });
         let current = self
             .store
             .read(|state| state.tab(tab.as_str()).map_or(1.0, |t| t.zoom));
-        self.set_zoom(tab, zoom_after(current, direction));
+        self.act(Action::SetZoom {
+            tab,
+            zoom: zoom_after(current, direction),
+        });
     }
 
     fn find_in_page(&self, tab: TabId, query: String, forward: bool) {
@@ -1469,6 +1492,14 @@ impl UiHost for MockUiHost {
             page_view: handle(page),
             devtools_view: handle(devtools),
         })
+    }
+
+    fn tracks_page_slots(&self) -> bool {
+        self.recorded.lock().tracks_page_slots
+    }
+
+    fn page_slots(&self, _: WindowId, frames: Vec<(TabId, ardia_engine::Rect)>) {
+        self.recorded.lock().page_slots = frames;
     }
 
     fn devtools_layout(
