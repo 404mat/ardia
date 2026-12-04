@@ -17,6 +17,15 @@ struct FakeEnv {
     navigate_while_reading: Mutex<Option<String>>,
     documents: Mutex<HashMap<TabId, i32>>,
     commit_while_reading: Mutex<Option<i32>>,
+    engine_thread: Mutex<Option<std::thread::ThreadId>>,
+    evaluations: Mutex<usize>,
+    on_document_reads: Mutex<std::collections::VecDeque<DocumentReadHook>>,
+}
+
+type DocumentReadHook = Option<Box<dyn FnOnce() + Send>>;
+
+thread_local! {
+    static RUNNING_ON_MAIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 impl FakeEnv {
@@ -100,6 +109,7 @@ impl PluginEnv for FakeEnv {
         done(Ok(json!({ "ran": method })));
     }
     fn evaluate(&self, tab: &TabId, _: &str, done: Box<dyn FnOnce(Option<Value>) + Send>) {
+        *self.evaluations.lock() += 1;
         if let Some(url) = self.navigate_while_reading.lock().take() {
             self.navigate(&url);
         }
@@ -109,10 +119,21 @@ impl PluginEnv for FakeEnv {
         done(self.page_text.lock().clone());
     }
     fn document_of(&self, tab: &TabId) -> Option<i32> {
-        self.documents.lock().get(tab).copied()
+        let hook = self.on_document_reads.lock().pop_front().flatten();
+        if let Some(hook) = hook {
+            hook();
+        }
+        let engine_thread = *self.engine_thread.lock();
+        let reachable = RUNNING_ON_MAIN.get()
+            || engine_thread.is_none_or(|main| main == std::thread::current().id());
+        reachable
+            .then(|| self.documents.lock().get(tab).copied())
+            .flatten()
     }
     fn on_main(&self, job: Box<dyn FnOnce() + Send>) {
+        let was = RUNNING_ON_MAIN.replace(true);
         job();
+        RUNNING_ON_MAIN.set(was);
     }
 }
 
@@ -1002,21 +1023,52 @@ fn a_page_read_grant_follows_the_engines_document_and_ends_when_the_plugin_is_tu
         .join("PluginData/reader/home/got.txt");
     let lines = || std::fs::read_to_string(&got).unwrap_or_default();
 
+    let replied = |id: &str, says: &str| {
+        lines()
+            .lines()
+            .any(|line| line.contains(&format!(r#""id":{id},"#)) && line.contains(says))
+    };
+
+    *env.engine_thread.lock() = Some(std::thread::current().id());
+    service.note_gesture("reader", &window);
+    let from_the_reader_thread = std::thread::scope(|s| {
+        s.spawn(|| service.read_active_page("reader", run, &manifest, &json!(5)))
+            .join()
+            .unwrap()
+    });
+    assert!(
+        from_the_reader_thread.is_none(),
+        "{from_the_reader_thread:?}"
+    );
+    wait_for(|| lines().contains(r#""id":5"#));
+    assert!(replied("5", r#""text":"words""#), "{}", lines());
+
     service.note_gesture("reader", &window);
     env.documents.lock().insert(tab, 2);
-    let refused = read(1).expect("refused at once");
-    assert_eq!(refused["error"]["code"], "refused", "{refused}");
+    let evaluated = *env.evaluations.lock();
+    assert!(read(1).is_none());
+    wait_for(|| lines().contains(r#""id":1"#));
+    assert!(
+        replied("1", "The page changed since you used the plugin."),
+        "{}",
+        lines()
+    );
+    assert_eq!(
+        *env.evaluations.lock(),
+        evaluated,
+        "the page script never starts on a document the plugin wasn't used on"
+    );
 
     service.note_gesture("reader", &window);
     *env.commit_while_reading.lock() = Some(3);
     assert!(read(2).is_none());
     wait_for(|| lines().contains(r#""id":2"#));
     assert!(
-        lines().contains("The page changed since you used the plugin."),
+        replied("2", "The page changed since you used the plugin."),
         "{}",
         lines()
     );
-    assert!(!lines().contains("words"), "{}", lines());
+    assert!(!replied("2", "words"), "{}", lines());
 
     service.note_gesture("reader", &window);
     assert!(service.turn_plugin_off("reader"));
@@ -1027,6 +1079,61 @@ fn a_page_read_grant_follows_the_engines_document_and_ends_when_the_plugin_is_tu
         .read_active_page("reader", run, &manifest, &json!(4))
         .expect("refused at once");
     assert_eq!(after["error"]["code"], "refused", "{after}");
+
+    service.stop_all();
+}
+
+#[test]
+fn a_page_read_answers_with_the_text_only_while_the_plugin_is_still_approved() {
+    let dir = tempfile::tempdir().unwrap();
+    write_plugin(
+        dir.path(),
+        "reader",
+        r#"{"manifest":2,"name":"reader","title":"Reader","permissions":{"activePage":true},"sidecar":{"run":["/bin/sh","h.sh"]}}"#,
+        &[(
+            "h.sh",
+            "while read -r l <&3; do echo \"$l\" >> \"$HOME/got.txt\"; done\n",
+        )],
+    );
+    let (browser, window) = one_window_browser();
+    let tab = browser.active_tab(window.as_str()).unwrap().id.clone();
+    let (service, env) = service(dir.path());
+    *env.browser.lock() = Some(Arc::new(browser));
+    *env.page_text.lock() = Some(json!({ "text": "words", "selection": "", "lang": "en" }));
+    env.documents.lock().insert(tab, 1);
+    service.start();
+    approve(&service, "reader");
+    let run = running(&service, "reader");
+    let manifest = service.state.lock().active("reader").cloned().unwrap();
+    let got = service
+        .folders()
+        .data_dir
+        .join("PluginData/reader/home/got.txt");
+    let lines = || std::fs::read_to_string(&got).unwrap_or_default();
+
+    service.note_gesture("reader", &window);
+    let withdrawing = service.clone();
+    env.on_document_reads.lock().extend([
+        None,
+        Some(Box::new(move || {
+            if let Some(listing) = withdrawing.state.lock().listings.get_mut("reader") {
+                listing.hash = Some("withdrawn".into());
+            }
+        }) as Box<dyn FnOnce() + Send>),
+    ]);
+    assert!(
+        service
+            .read_active_page("reader", run, &manifest, &json!(7))
+            .is_none()
+    );
+    wait_for(|| lines().contains(r#""id":7"#));
+    assert!(
+        lines().contains("The plugin stopped while the page was being read."),
+        "{}",
+        lines()
+    );
+    assert!(!lines().contains("words"), "{}", lines());
+
     service.stop_all();
 }
 
