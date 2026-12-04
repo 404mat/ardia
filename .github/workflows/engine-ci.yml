@@ -34,10 +34,26 @@ jobs:
       - run: rustup toolchain install
       - run: scripts/ci/gpui-linux-dev-packages.sh "$RUNNER_TEMP/gpui-apt"
       - run: python3 -I scripts/ci/gpui-cache-times.py restore "$GITHUB_SHA" target/gpui-source-times.json
-      - name: Exercise portable confirmation tests independently
+      - name: Build the GPUI app host
+        run: cargo build --locked -p ardia-app-host
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: parity-dev-linux-app-host
+          path: target/debug/libardia_app_host.so
+          retention-days: 3
+          if-no-files-found: error
+      - name: Exercise the window-owned confirmations
         run: |
           cargo test --locked -p ardia-app --lib --no-run
-          for sample in seen_confirmations_keep_accept import_clashes_prompt_in_the_originating; do
-            timeout 70s dbus-run-session -- bash -ec 'printf ardia-ci | gnome-keyring-daemon --unlock --components=secrets >/dev/null; cargo test --locked -p ardia-app --lib "$1" -- --nocapture --test-threads=1' diagnostic "$sample" || result=1
+          for name in seen_confirmations_keep_accept import_clashes_prompt_in_the_originating; do
+            timeout 90s cargo test --locked -p ardia-app --lib "$name" -- --nocapture
           done
-          exit "${result:-0}"
+          cargo test --locked -p ardia-ui --lib fallback_confirmation_wraps_and_exposes -- --nocapture
+      - name: Install ast-grep for the repository lint checks
+        run: |
+          npm install --no-save --no-package-lock --prefix "$RUNNER_TEMP/ast-grep" @ast-grep/cli@0.51.3
+          echo "$RUNNER_TEMP/ast-grep/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Verify the desktop crates under the Linux CI keyring
+        run: |
+          scripts/gpui-checks.sh --crates all fmt lint clippy
+          dbus-run-session -- bash -ec 'printf ardia-ci | gnome-keyring-daemon --unlock --components=secrets >/dev/null && exec scripts/gpui-checks.sh --crates all test'

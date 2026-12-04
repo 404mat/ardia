@@ -1639,7 +1639,16 @@ mod tests {
                 ),
                 ardia_state::ids::IdGen::with_launch("seen-confirmation"),
             ));
-            let window = store.snapshot().window_order[0].clone();
+            let window = store
+                .dispatch(ardia_state::actions::Action::OpenWindow {
+                    kind: ardia_state::windows::WindowKind::Main,
+                    profile: None,
+                    url: None,
+                    frame: None,
+                })
+                .unwrap()
+                .window
+                .expect("the browser window");
             let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
             let app = crate::AppCoordinator::new(
                 store,
@@ -1649,17 +1658,9 @@ mod tests {
                     ..Default::default()
                 },
             );
-            eprintln!("fixture step 23");
-            app.start();
-            eprintln!("fixture step 24");
-            app.pump();
-            app.take_effects();
-            eprintln!("fixture step 26");
             let question = || ardia_ui::settings::delete_profile_question("Work");
             if background {
-                eprintln!("fixture step 28");
                 let mut reply = app.ask_in_window_seen(&window, question());
-                eprintln!("fixture step 29");
                 assert_eq!(reply.try_recv().unwrap(), Some(None));
                 assert!(
                     !app.take_effects().iter().any(|effect| matches!(
@@ -1669,84 +1670,56 @@ mod tests {
                 );
                 continue;
             }
-            eprintln!("fixture step 38");
             let handle = cx.update(|cx| {
                 super::open_placeholder(cx, &app, Some(window.clone()), "Confirmation", None)
                     .unwrap()
             });
             ardia_ui::UiHost::register_gpui_window(&*app, window.clone(), handle);
             let mut shell = super::Shell::new(app.clone(), super::ShellMode::Standalone);
-            eprintln!("fixture step 44");
             cx.update(|cx| cx.reset_prompt_builder());
             for (button, expected) in [(question().confirm, true), ("Cancel".to_owned(), false)] {
-                eprintln!("fixture step 46");
                 let mut reply = app.ask_in_window_seen(&window, question());
-                eprintln!("fixture step 47");
                 assert_eq!(reply.try_recv().unwrap(), None);
-                eprintln!("fixture step 48");
                 cx.update(|cx| {
-                    eprintln!("fixture step 49");
                     shell.apply_effects(cx);
                 });
-                eprintln!("fixture step 51");
                 assert!(cx.has_pending_prompt());
-                eprintln!("fixture step 52");
                 cx.simulate_prompt_answer(&button);
-                eprintln!("fixture step 53");
                 cx.run_until_parked();
-                eprintln!("fixture step 54");
                 app.poll_parked();
-                eprintln!("fixture step 55");
                 assert_eq!(reply.try_recv().unwrap(), Some(Some(expected)));
             }
-            eprintln!("fixture step 57");
             cx.update(|cx| cx.set_prompt_builder(gpui::fallback_prompt_renderer));
-            eprintln!("fixture step 58");
             let mut reply = app.ask_in_window_seen(&window, question());
-            eprintln!("fixture step 59");
             cx.update(|cx| {
-                eprintln!("fixture step 60");
                 shell.apply_effects(cx);
             });
-            eprintln!("fixture step 62");
-            cx.run_until_parked();
-            eprintln!("fixture step 63");
+            cx.update(|cx| {
+                handle
+                    .update(cx, |_, window, cx| window.draw(cx).clear(cx))
+                    .unwrap();
+            });
             cx.simulate_keystrokes(handle, "escape");
-            eprintln!("fixture step 64");
             cx.run_until_parked();
-            eprintln!("fixture step 65");
             app.poll_parked();
-            eprintln!("fixture step 66");
             assert_eq!(reply.try_recv().unwrap(), Some(Some(false)));
-            eprintln!("fixture step 67");
             cx.simulate_window_visibility_change(handle, gpui::WindowVisibility::Hidden);
-            eprintln!("fixture step 68");
             let mut reply = app.ask_in_window_seen(&window, question());
-            eprintln!("fixture step 69");
             cx.update(|cx| {
-                eprintln!("fixture step 70");
                 shell.apply_effects(cx);
             });
-            eprintln!("fixture step 72");
             app.poll_parked();
-            eprintln!("fixture step 73");
             assert_eq!(reply.try_recv().unwrap(), Some(None));
-            eprintln!("fixture step 74");
             cx.update(|cx| {
                 handle
                     .update(cx, |_, window, _| window.remove_window())
                     .unwrap()
             });
-            eprintln!("fixture step 79");
             let mut reply = app.ask_in_window_seen(&window, question());
-            eprintln!("fixture step 80");
             cx.update(|cx| {
-                eprintln!("fixture step 81");
                 shell.apply_effects(cx);
             });
-            eprintln!("fixture step 83");
             app.poll_parked();
-            eprintln!("fixture step 84");
             assert_eq!(reply.try_recv().unwrap(), Some(None));
         }
     }
@@ -1770,107 +1743,80 @@ mod tests {
         ));
         let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
         let app = crate::AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
-        eprintln!("fixture step 107");
-        app.start();
-        eprintln!("fixture step 108");
-        app.pump();
-        app.take_effects();
         let mut shell = super::Shell::new(app.clone(), super::ShellMode::Standalone);
         for kind in [
             ardia_ui::UtilityWindowKind::Settings,
             ardia_ui::UtilityWindowKind::Import,
         ] {
-            eprintln!("fixture step 115");
             let run = app.begin_import("Clash", Vec::new());
-            eprintln!("fixture step 116");
             cx.update(|cx| cx.reset_prompt_builder());
-            eprintln!("fixture step 117");
-            cx.update(|cx| shell.open_utility(ardia_ui::UtilityWindowKind::Settings, cx));
-            eprintln!("fixture step 118");
-            cx.update(|cx| shell.open_utility(kind, cx));
-            eprintln!("fixture step 119");
-            let handle = shell.utility[&kind];
+            let settings = cx.add_window(|_, _| gpui::Empty).into();
+            shell
+                .utility
+                .insert(ardia_ui::UtilityWindowKind::Settings, settings);
+            let handle = if kind == ardia_ui::UtilityWindowKind::Settings {
+                settings
+            } else {
+                let import = cx.add_window(|_, _| gpui::Empty).into();
+                shell.utility.insert(kind, import);
+                import
+            };
             let origin = if kind == ardia_ui::UtilityWindowKind::Import {
                 WindowId::new(format!("import:{}", handle.window_id().as_u64()))
             } else {
                 WindowId::new(ardia_ui::host::SETTINGS_WINDOW_ID)
             };
-            eprintln!("fixture step 125");
             let mut reply = app.ask_import_as_new(&origin, run);
-            eprintln!("fixture step 126");
             cx.update(|cx| {
-                eprintln!("fixture step 127");
                 shell.apply_effects(cx);
             });
-            eprintln!("fixture step 129");
             assert!(cx.has_pending_prompt());
-            eprintln!("fixture step 130");
             cx.simulate_prompt_answer(crate::import_clash::CLASH_REPLACE);
-            eprintln!("fixture step 131");
             cx.run_until_parked();
-            eprintln!("fixture step 132");
             app.poll_parked();
-            eprintln!("fixture step 133");
             assert_eq!(reply.try_recv().unwrap(), Some(false));
 
-            eprintln!("fixture step 135");
             cx.update(|cx| cx.set_prompt_builder(gpui::fallback_prompt_renderer));
-            eprintln!("fixture step 136");
             let mut reply = app.ask_import_as_new(&origin, run);
-            eprintln!("fixture step 137");
             cx.update(|cx| {
-                eprintln!("fixture step 138");
                 shell.apply_effects(cx);
             });
-            eprintln!("fixture step 140");
-            cx.run_until_parked();
-            eprintln!("fixture step 141");
+            cx.update(|cx| {
+                handle
+                    .update(cx, |_, window, cx| window.draw(cx).clear(cx))
+                    .unwrap();
+            });
             cx.simulate_keystrokes(handle, "escape");
-            eprintln!("fixture step 142");
             cx.run_until_parked();
-            eprintln!("fixture step 143");
             app.poll_parked();
-            eprintln!("fixture step 144");
             assert_eq!(reply.try_recv().unwrap(), Some(true));
 
-            eprintln!("fixture step 146");
             cx.update(|cx| {
                 handle
                     .update(cx, |_, window, _| window.remove_window())
                     .unwrap()
             });
             if kind == ardia_ui::UtilityWindowKind::Import {
-                eprintln!("fixture step 152");
-                cx.update(|cx| shell.open_utility(kind, cx));
+                let replacement = cx.add_window(|_, _| gpui::Empty).into();
+                shell.utility.insert(kind, replacement);
             }
-            eprintln!("fixture step 154");
             let mut reply = app.ask_import_as_new(&origin, run);
-            eprintln!("fixture step 155");
             cx.update(|cx| {
-                eprintln!("fixture step 156");
                 shell.apply_effects(cx);
             });
-            eprintln!("fixture step 158");
             cx.run_until_parked();
-            eprintln!("fixture step 159");
             app.poll_parked();
-            eprintln!("fixture step 160");
             assert_eq!(reply.try_recv().unwrap(), Some(true));
         }
-        eprintln!("fixture step 162");
         let run = app.begin_import("Cancelled", Vec::new());
         let mut reply =
             app.ask_import_as_new(&WindowId::new(ardia_ui::host::SETTINGS_WINDOW_ID), run);
         app.begin_import("Replacement", Vec::new());
-        eprintln!("fixture step 166");
         cx.update(|cx| {
-            eprintln!("fixture step 167");
             shell.apply_effects(cx);
         });
-        eprintln!("fixture step 169");
         app.poll_parked();
         assert!(!cx.has_pending_prompt());
-        eprintln!("fixture step 171");
         assert_eq!(reply.try_recv().unwrap(), Some(true));
     }
 
