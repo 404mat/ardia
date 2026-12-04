@@ -307,6 +307,12 @@ Log("stop_fn_(now)", 'x', 1'000);
 """
         self.assertEqual(direct_app_calls(source), [])
 
+    def test_the_tab_scoped_popup_blocker_is_only_reached_through_a_live_lookup(self):
+        host = (LINUX / 'ac_linux_app_host.cc').read_text()
+        self.assertIn('popups_ != blocked_content::PopupBlockerTabHelper::FromWebContents(', host)
+        self.assertIn('if (auto* popups = LivePopups()) {', host)
+        self.assertNotIn('popups_->', host)
+
     def test_app_host_wires_v2_api_never_dlcloses_and_hooks_lifecycle(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()
         self.assertIn('dlopen(library_path.value().c_str(), RTLD_NOW | RTLD_LOCAL)', host)
