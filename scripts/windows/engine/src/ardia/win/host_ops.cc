@@ -307,11 +307,23 @@ void Host::CallOp(const std::string& verb, base::DictValue args,
       if (!profile || ProfilePathUnavailable(profile->GetOriginalProfile()->GetPath())) {
         return Fail(std::move(reply), "the extension profile is unavailable");
       }
+      const std::string source = Text(args, "source");
       Browser* browser = nullptr;
-      for (const auto& [candidate, placement] : hosted_) {
-        if (placement.parent == window && candidate->GetProfile() == profile) {
-          browser = candidate;
-          break;
+      if (!source.empty()) {
+        auto* page = Find(source);
+        if (!page || IsExtensionView(page) || page->GetBrowserContext() != profile ||
+            ParentFor(page) != window || !Shows(source)) {
+          return Fail(std::move(reply), "the extension source page is unavailable");
+        }
+        browser = BrowserOf(page);
+      } else {
+        for (const auto& [candidate, placement] : hosted_) {
+          if (placement.parent != window || candidate->GetProfile() != profile) continue;
+          if (!browser) browser = candidate;
+          if (!placement.shown.empty()) {
+            browser = candidate;
+            break;
+          }
         }
       }
       auto* view = OpenExtensionView(browser, window, key, GURL(Text(args, "url")), kind == "popup");

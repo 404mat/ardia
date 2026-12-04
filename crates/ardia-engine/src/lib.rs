@@ -168,6 +168,16 @@ pub trait BrowserEngine {
         profile: EngineProfileId,
         kind: ExtensionViewKind,
     ) -> EngineResult<Option<EngineTabId>>;
+    fn open_extension_view_for_tab(
+        &self,
+        window: EngineWindowId,
+        _source: EngineTabId,
+        url: &str,
+        profile: EngineProfileId,
+        kind: ExtensionViewKind,
+    ) -> EngineResult<Option<EngineTabId>> {
+        self.open_extension_view(window, url, profile, kind)
+    }
     fn restore_tab(
         &self,
         window: EngineWindowId,

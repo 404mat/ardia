@@ -1418,8 +1418,9 @@ impl AppCoordinator {
             log::debug!("{extension_id} has no popup on {tab}");
             return;
         };
-        let opened = match engine.open_extension_view(
+        let opened = match engine.open_extension_view_for_tab(
             engine_window,
+            engine_tab,
             &url,
             profile,
             ExtensionViewKind::Popup,
@@ -1792,8 +1793,9 @@ impl AppCoordinator {
         }
         let opened = match warm {
             Some(opened) => opened,
-            None => match engine.open_extension_view(
+            None => match engine.open_extension_view_for_tab(
                 engine_window,
+                engine_tab,
                 &url,
                 profile,
                 ExtensionViewKind::SidePanel,
