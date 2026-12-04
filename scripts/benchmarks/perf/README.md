@@ -61,7 +61,7 @@ Each bench drives the app through files in the instance's `ARDIA_DATA_DIR`:
 
 ## Desktop network bytes
 
-Run the desktop byte ledger on macOS with a [hidden scratch GPUI build](../agent-brief.md#driving-a-hidden-gpui-build), Node 22.1 or newer and Python 3.9 or newer. The ledger uses Apple tcpdump through `sudo -n /usr/bin/perl`. If needed, run `sudo -v` in the same terminal. Use the active physical `en*` interface from `route -n get default`. A VPN route cannot be used for this benchmark.
+Run the desktop byte ledger on macOS with a [hidden scratch GPUI build](../../../.agents/guides/verification.md#driving-a-hidden-gpui-build), Node 22.1 or newer and Python 3.9 or newer. The ledger uses Apple tcpdump through `sudo -n /usr/bin/perl`. If needed, run `sudo -v` in the same terminal. Use the active physical `en*` interface from `route -n get default`. A VPN route cannot be used for this benchmark.
 
 ### Repeat a baseline
 
@@ -69,12 +69,12 @@ Run the desktop byte ledger on macOS with a [hidden scratch GPUI build](../agent
 control_url=https://raw.githubusercontent.com/ardia-browser/ardia/17112c6a77b78e659257f83b093eb24b43a36239/Cargo.lock
 node scripts/benchmarks/desktop/byte-ledger/run-pairs.mjs \
   --out "$scratch_root" --app "$scratch_app" --interface en1 \
-  --revision "$app_commit" --url "$control_url" --pairs 6 --seconds 30
+  --revision "$app_commit" --url "$control_url" --pairs 12 --min-accepted 10 --seconds 30
 ```
 
 The runner alternates blank and HTTPS launches with fresh profiles. Use the same host, interface, app setup and window across a comparison. The commit-pinned control document is 210,767 bytes with SHA-256 `6b0bc759a8300fb5950cce80811ca8f65aca3d221bacb55fe117c9e9520760d0`. Check it with `curl -fsSL "$control_url" | shasum -a 256`. Startup downloads and transport can still vary. A live URL measures what the deployment serves during the run.
 
-The runner tries up to 99 pairs, as specified by `--pairs`. It skips a pair that misses a document or traffic check after verified teardown. It stops on capture, attribution or cleanup errors. The `private/` directory keeps the original reports and profiles. A completed series publishes only redacted records and outcomes in `share/`. `series.json` lists accepted pair numbers and rejection reasons. `pair-accounting.json` compares adjacent accepted pairs with matching URLhaus mirror, encoding and body size. A `count` of zero means no pair matched.
+Use 12 attempts with at least 10 accepted pairs to start a same-host comparison. Set both counts before measuring. The runner skips document or traffic misses after verified teardown and publishes only when it reaches `--min-accepted`. It stops on capture, attribution or cleanup errors. The `private/` directory keeps the original reports and profiles. A completed series publishes only redacted records and outcomes in `share/`. `series.json` lists accepted pair numbers and rejection reasons. `pair-accounting.json` compares adjacent accepted pairs with matching URLhaus mirror, encoding and body size. A `count` of zero means no pair matched.
 
 For one capture, run `node scripts/benchmarks/desktop/byte-ledger.mjs` with the same app, output directory, interface, revision and seconds arguments. Include `--url` for the HTTPS scenario and `--net-log` to record Chromium response bytes. Supply the final URL if the document redirects.
 
@@ -86,26 +86,26 @@ The ledger counts the app and observed direct Chromium helpers, including other 
 
 NetLog counts Chromium URL-request response bytes, which cannot be assigned one-for-one to the IP totals. The app quits after capture. Use dedicated scenarios for exit beacons, telemetry uploads, file-provider sync, updates, engine downloads and phone traffic.
 
-### First baseline
+### Pinned startup baseline
 
-The M6 Mini ran GPUI 0.3.0 from main commit `17112c6a77b78e659257f83b093eb24b43a36239` with engine `3745e112235d`, macOS 27.0.1 (`26A434`) and `en1`. These 30-second measurements include the live ardia.dev deployment. [Source build](https://github.com/ardia-browser/ardia/actions/runs/47222218871)
+The M6 Mini ran GPUI 0.3.0 from main commit `17112c6a77b78e659257f83b093eb24b43a36239` with engine `3745e112235d`, macOS 27.0.1 (`26A434`) and `en1`. The scratch executable matched the CI build after removing signatures from copies. [Source build](https://github.com/ardia-browser/ardia/actions/runs/47222218871)
 
-| Scenario | Runs | Sent IP bytes, median (range) | Received IP bytes, median (range) |
+| Pinned 30-second launch | Runs | Sent IP bytes, median (range) | Received IP bytes, median (range) |
 | --- | ---: | ---: | ---: |
-| Blank launch | 12 | 46,047 (39,893 to 58,187) | 4,194,320.5 (3,724,070 to 4,237,590) |
-| Launch with ardia.dev | 12 | 140,282 (123,818 to 156,734) | 4,504,133.5 (4,239,171 to 4,762,385) |
+| Blank | 11 | 54,870 (28,507 to 70,649) | 3,769,299 (2,884,808 to 4,266,879) |
+| HTTPS | 11 | 58,479 (46,552 to 70,811) | 4,258,486 (3,696,714 to 4,329,556) |
 
-URLhaus served 1,477,216-byte Brotli and 1,931,075-byte gzip bodies. In six adjacent pairs with the same URLhaus mirror, encoding and body size, the live homepage added a median 524,939 received IP bytes (483,410 to 544,647). The six pairs added 3,122,860 IP bytes and 960,428 logged response bytes in total. The remaining 2,162,432 IP bytes have no request-level assignment. The historical traces retain encoding and length. Fresh URLhaus matches also require a successful HTTP 200 response.
+Eleven pairs passed the capture checks and 7 shared the URLhaus mirror, encoding and body size. The paired HTTPS increase had a median of 11,666 received IP bytes (-72,585 to 936,196). The most divergent pair included 809,618 additional logged response bytes from other uBlock Origin downloads. The reported range is the observed spread on this host. The rejected attempt had no request to the pinned document in NetLog.
 
-### Pinned control
+### Measurement sensitivity
 
-The Mini accepted 11 of 12 pinned 30-second pairs. URLhaus matched in 7 pairs. HTTPS received 11,666 more IP bytes at the median (-72,585 to 936,196). In the widest pair, other uBlock Origin downloads added 809,618 logged response bytes. Every accepted HTTPS launch logged 51,335 document response bytes. The SHA-256 of the downloaded document matched before and after the series. The final runner published 2 of 2 pairs in a separate check. An HTTP 404 run returned exit 75 with `document-not-loaded`.
+In three interleaved pairs, the ledger measured 51,335 and 50,968 gzip response bytes for two commit-pinned versions of Cargo.lock. Every pair showed the same 367-byte difference at the document level. The pinned document in the baseline is 210,767 bytes after decoding and 51,335 bytes in the captured gzip response. Use NetLog response counts for a document-sized change. For whole-startup IP bytes, report the run-to-run spread and compare the matched pairs. A difference inside the measured spread needs more repetitions or a quieter workload before calling it a regression.
 
-The measured executable matched the original CI executable after removing signatures from copies. The archive includes the three executable hashes and matching Mach-O UUID. [Source build](https://github.com/ardia-browser/ardia/actions/runs/47222218871)
+The archived ardia.dev runs are the first live startup snapshot. They used driver commit `249943899569ab9826dbbeea893dc67a60166ce5`. The packet counting rules are the same as in the pinned baseline. The newer driver adds stricter failure reporting and teardown.
 
 ### Replay the evidence
 
-[Download the figure and its embedded evidence](https://github.com/user-attachments/assets/be4312eb-4d74-41cc-85de-719ce1178be0). SHA-256 `d83ad9ba70922c953037cdeeb599d086b7bb1c7f2cf2833858f9c2f0f16d4aec`. Its files include the redacted captures, retained NetLog events, executable identity proofs, and tables by encoding, DNS coverage and 30-to-45-second tails. The hosted M5 Max validation used five accepted 45-second pairs and a separately built executable from the same source. Its live page responses differed from the Mini's. [Hosted run](https://github.com/ardia-browser/ardia/actions/runs/47245820246)
+[Download the figure and its embedded evidence](https://github.com/user-attachments/assets/7257c148-9f22-4bda-bf0d-dc81012b6a68). SHA-256 `bfe79ada6812d6c3219f78d293e2ded7bd97bb19adf21e4e11d0f727d46e8758`. Its files include the redacted captures, retained NetLog events, executable identity proofs, and tables by encoding, DNS coverage, 30-to-45-second tails and redacted failure traces. The hosted M5 Max validation used five accepted 45-second pairs and a separately built executable from the same source. Its live page responses differed from the Mini's. [Hosted run](https://github.com/ardia-browser/ardia/actions/runs/47245820246)
 
 Save the download as `ardia-6485-byte-ledger.svg`. From the repo root, extract the files and replay them with the checked-in tools.
 
