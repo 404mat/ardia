@@ -297,6 +297,48 @@ void TestDiscardedPresentationNeverEnablesReuse() {
   base::OneShotTimer::ClearAll();
 }
 
+void TestAResizeNeedsAPresentationAtTheNewGeometry() {
+  content::RenderFrameHost main_rfh;
+  main_rfh.token = "MAIN_RESIZE_PRESENT";
+  main_rfh.widget.auto_present = false;
+  content::WebContents wc;
+  wc.main_frame = &main_rfh;
+  wc.view.view_bounds = gfx::Rect(0, 0, 800, 600);
+  ardia::ScreenshotOptions fresh;
+  ardia::ScreenshotOptions reuse;
+  reuse.fresh_frame = false;
+  int ok = 0;
+
+  ardia::CaptureTabScreenshot(&wc, fresh, base::BindOnce(&CountShot, &ok));
+  CommitNextFrame(main_rfh);
+  CHECK(ok == 1);
+  CHECK(main_rfh.widget.presentation_requests == 1);
+  PresentHeldFrames(main_rfh, gfx::PresentationFeedback::Presented());
+  ardia::CaptureTabScreenshot(&wc, reuse, base::BindOnce(&CountShot, &ok));
+  CHECK(main_rfh.visual_callbacks.empty());
+  base::SequencedTaskRunner::GetCurrentDefault()->Drain();
+  CHECK(ok == 2);
+
+  wc.view.view_bounds = gfx::Rect(0, 0, 1000, 700);
+  ardia::CaptureTabScreenshot(&wc, reuse, base::BindOnce(&CountShot, &ok));
+  CHECK(main_rfh.visual_callbacks.size() == 1);
+  CHECK(main_rfh.widget.presentation_requests == 2);
+  CommitNextFrame(main_rfh);
+  CHECK(ok == 3);
+
+  ardia::CaptureTabScreenshot(&wc, reuse, base::BindOnce(&CountShot, &ok));
+  CHECK(main_rfh.visual_callbacks.size() == 1);
+  CommitNextFrame(main_rfh);
+  CHECK(ok == 4);
+
+  PresentHeldFrames(main_rfh, gfx::PresentationFeedback::Presented());
+  ardia::CaptureTabScreenshot(&wc, reuse, base::BindOnce(&CountShot, &ok));
+  CHECK(main_rfh.visual_callbacks.empty());
+  base::SequencedTaskRunner::GetCurrentDefault()->Drain();
+  CHECK(ok == 5);
+  base::OneShotTimer::ClearAll();
+}
+
 void TestCopyBeforePresentationNeverEnablesReuse() {
   content::RenderFrameHost main_rfh;
   main_rfh.token = "MAIN_PRESENT";
@@ -1274,6 +1316,7 @@ void TestConcurrentMaxSizeScreenshotsShareOneBudget();
 void TestSmallScreenshotsRunBesideEachOtherWithinTheBudget();
 void TestDroppedCopyCallbackCannotStrandASlot();
 void TestAResizedRetryNeverWaitsBehindTheBytesItHeld();
+void TestAQueuedReuseThatWasResizedAsksForAFreshFrame();
 
 int main() {
   TestScreenshotMaxEdgeAndFreshFrame();
@@ -1284,11 +1327,13 @@ int main() {
   TestCrossProcessFrameForcesAFreshCapture();
   TestCopyBeforePresentationNeverEnablesReuse();
   TestDiscardedPresentationNeverEnablesReuse();
+  TestAResizeNeedsAPresentationAtTheNewGeometry();
   TestOffscreenCdpScreenshotKeepsTheQueueCap();
   TestConcurrentMaxSizeScreenshotsShareOneBudget();
   TestSmallScreenshotsRunBesideEachOtherWithinTheBudget();
   TestDroppedCopyCallbackCannotStrandASlot();
   TestAResizedRetryNeverWaitsBehindTheBytesItHeld();
+  TestAQueuedReuseThatWasResizedAsksForAFreshFrame();
   std::printf("cli media lean scenarios passed\n");
   return 0;
 }

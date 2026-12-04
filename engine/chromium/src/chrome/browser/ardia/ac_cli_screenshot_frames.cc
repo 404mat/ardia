@@ -120,6 +120,13 @@ void ScreenshotFrameTracker::MarkDirty() {
   ++generation_;
 }
 
+void ScreenshotFrameTracker::NoteGeometry(const ScreenshotGeometry& now) {
+  if (!noted_geometry_.Matches(now)) {
+    noted_geometry_ = now;
+    MarkDirty();
+  }
+}
+
 void ScreenshotFrameTracker::DidStartNavigation(content::NavigationHandle*) {
   MarkDirty();
 }

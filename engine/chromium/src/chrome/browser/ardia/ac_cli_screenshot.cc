@@ -227,6 +227,7 @@ class ScreenshotJob : public content::WebContentsObserver {
       ++CliCounts().screenshots_hidden;
     }
     capture_ = contents->IncrementCapturerCount(gfx::Size(), true, false, false);
+    tracker.NoteGeometry(Geometry(view));
     if (!options_.fresh_frame) {
       if (!hidden_ && tracker.CanReuseCommittedFrame(Geometry(view))) {
         instant_attempted_ = true;
@@ -306,6 +307,15 @@ class ScreenshotJob : public content::WebContentsObserver {
     }
     const double zoom = blink::ZoomLevelToZoomFactor(
         content::HostZoomMap::GetZoomLevel(contents));
+    ScreenshotFrameTracker& tracker = ScreenshotFrameTracker::For(contents);
+    tracker.NoteGeometry(
+        ScreenshotGeometry{view_size, view->GetDeviceScaleFactor(), zoom});
+    if (instant_attempted_ && tracker.generation() != start_generation_) {
+      instant_attempted_ = false;
+      ++CliCounts().screenshots_instant_fallbacks;
+      granted_.reset();
+      return RequestFrame();
+    }
     gfx::Rect source(view_size);
     if (options_.clip) {
       gfx::RectF dip = *options_.clip;

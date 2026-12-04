@@ -48,6 +48,7 @@ class ScreenshotFrameTracker : public content::WebContentsObserver {
   void MarkCopiedFreshFrame(uint64_t started_generation,
                             const ScreenshotGeometry& copied);
   void MarkDirty();
+  void NoteGeometry(const ScreenshotGeometry& now);
 
   void DidStartNavigation(content::NavigationHandle*) override;
   void DidFinishNavigation(content::NavigationHandle*) override;
@@ -67,6 +68,7 @@ class ScreenshotFrameTracker : public content::WebContentsObserver {
   uint64_t presented_generation_ = 0;
   uint64_t presentation_requested_generation_ = 0;
   ScreenshotGeometry copied_geometry_;
+  ScreenshotGeometry noted_geometry_;
   std::unique_ptr<CliPolicyWatch> policy_;
   base::WeakPtrFactory<ScreenshotFrameTracker> weak_factory_{this};
 };
