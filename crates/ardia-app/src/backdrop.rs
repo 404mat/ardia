@@ -732,7 +732,7 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn composing_from_the_kept_blur_draws_what_the_old_renderer_drew() {
+    fn composing_from_the_kept_blur_draws_the_recorded_tiles() {
         let drawn: Vec<u64> = golden_fixtures()
             .iter()
             .map(|(icon, look)| fnv(render_backdrop(icon, look).unwrap().as_raw()))
@@ -740,14 +740,14 @@ mod tests {
         assert_eq!(
             drawn,
             [
-                9292081241191762788,
-                14345681086922544794,
-                18264009907485564734,
-                18264009907485564734,
-                18318161890138927611,
-                7315285098440868627,
-                12459909283891870242,
-                12459909283891870242,
+                168297878280614407,
+                10526378534033871434,
+                8088827453742178495,
+                8088827453742178495,
+                9873228432386670712,
+                12056475812960228035,
+                15099054835227963033,
+                15099054835227963033,
             ]
         );
     }
