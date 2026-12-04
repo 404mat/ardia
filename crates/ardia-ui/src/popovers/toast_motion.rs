@@ -11,7 +11,7 @@ pub const LEAVE_MS: i64 = 100;
 pub const LEAVE_RISE: f32 = 22.0;
 
 pub const COPIED_CIRCLE_AT: f32 = 180.0;
-pub const COPIED_CIRCLE_MS: f32 = 120.0;
+pub const COPIED_CIRCLE_MS: f32 = 160.0;
 pub const COPIED_DOTS_AT: f32 = 380.0;
 pub const COPIED_DOTS_MS: f32 = 220.0;
 pub const COPIED_CHECK_AT: f32 = 430.0;
@@ -46,6 +46,10 @@ fn progress(ms: f32, from: f32, span: f32) -> f32 {
 
 fn ease_out_quart(t: f32) -> f32 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(4)
+}
+
+fn ease_out_quad(t: f32) -> f32 {
+    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(2)
 }
 
 fn ease_in_cubic(t: f32) -> f32 {
@@ -95,7 +99,7 @@ pub struct CopiedFrame {
 }
 
 pub fn copied_frame(age_ms: f32) -> CopiedFrame {
-    let circle = ease_out_quart(progress(age_ms, COPIED_CIRCLE_AT, COPIED_CIRCLE_MS));
+    let circle = ease_out_quad(progress(age_ms, COPIED_CIRCLE_AT, COPIED_CIRCLE_MS));
     let check = Curve::Move.ease(progress(age_ms, COPIED_CHECK_AT, COPIED_CHECK_MS));
     let burst = progress(age_ms, COPIED_DOTS_AT, COPIED_DOTS_MS);
     CopiedFrame {
@@ -170,7 +174,7 @@ pub fn partial(points: &[(f32, f32)], fraction: f32) -> Polyline {
 
 pub const COPIED_DISC: &str = "circle.fill";
 pub const CHECK: [(f32, f32); 3] = [(-0.193, 0.027), (-0.063, 0.207), (0.18, -0.18)];
-const CHECK_HOLE_X: (f32, f32) = (-0.25, 0.25);
+const CHECK_HOLE_X: (f32, f32) = (-0.32, 0.32);
 pub const NEW_TAB_SPARKLE_AT: (f32, f32) = (0.47, -0.21);
 const NEW_TAB_RING: f32 = 18.0 / 118.0;
 
@@ -313,11 +317,7 @@ fn glyph_area(placed: &PlacedGlyph) -> Bounds<Pixels> {
 }
 
 fn piece(clip: Bounds<Pixels>, opacity: f32, scale: f32) -> GlyphPiece {
-    GlyphPiece {
-        clip,
-        opacity,
-        scale,
-    }
+    GlyphPiece::of_own(clip, opacity, scale)
 }
 
 pub fn new_tab_pieces(placed: &PlacedGlyph, frame: NewTabFrame) -> Vec<GlyphPiece> {
@@ -360,37 +360,51 @@ pub fn new_tab_pieces(placed: &PlacedGlyph, frame: NewTabFrame) -> Vec<GlyphPiec
     pieces
 }
 
-fn copied_sweep_at(placed: &PlacedGlyph, check: f32) -> Pixels {
-    let scale = placed.scale_factor.max(f32::MIN_POSITIVE);
-    let x = f32::from(placed.bounds.center().x) + copied_sweep_offset(check) * placed.point;
-    px((x * scale).round() / scale)
+pub fn sweep_column(edge_device_px: f32) -> (f32, f32) {
+    let column = edge_device_px.floor();
+    (column, edge_device_px - column)
 }
 
-pub fn copied_disc_pieces(placed: &PlacedGlyph, frame: CopiedFrame) -> Vec<GlyphPiece> {
+pub fn copied_pieces(placed: &PlacedGlyph, frame: CopiedFrame) -> Vec<GlyphPiece> {
     let area = glyph_area(placed);
     if frame.check <= 0.0 {
-        return if frame.circle > 0.0 {
-            vec![piece(area, 1.0, frame.circle)]
-        } else {
-            Vec::new()
-        };
+        if frame.circle <= 0.0 {
+            return Vec::new();
+        }
+        return vec![GlyphPiece {
+            glyph: Some(COPIED_DISC),
+            ..piece(area, 1.0, frame.circle)
+        }];
     }
-    let sweep = copied_sweep_at(placed, frame.check);
-    vec![piece(
-        Bounds::from_corners(point(sweep, area.origin.y), area.bottom_right()),
-        1.0,
-        1.0,
-    )]
-}
-
-pub fn copied_check_pieces(placed: &PlacedGlyph, frame: CopiedFrame) -> Vec<GlyphPiece> {
-    let area = glyph_area(placed);
-    let sweep = copied_sweep_at(placed, frame.check);
-    vec![piece(
-        Bounds::from_corners(area.origin, point(sweep, area.bottom_right().y)),
-        1.0,
-        1.0,
-    )]
+    let scale = placed.scale_factor.max(f32::MIN_POSITIVE);
+    let edge =
+        f32::from(placed.bounds.center().x) + copied_sweep_offset(frame.check) * placed.point;
+    let (column, covered) = sweep_column(edge * scale);
+    let (column_left, column_right) = (px(column / scale), px((column + 1.0) / scale));
+    let (top, bottom) = (area.origin.y, area.bottom_right().y);
+    vec![
+        piece(
+            Bounds::from_corners(area.origin, point(column_left, bottom)),
+            1.0,
+            1.0,
+        ),
+        GlyphPiece {
+            over: Some((COPIED_DISC, 1.0 - covered)),
+            ..piece(
+                Bounds::from_corners(point(column_left, top), point(column_right, bottom)),
+                1.0,
+                1.0,
+            )
+        },
+        GlyphPiece {
+            glyph: Some(COPIED_DISC),
+            ..piece(
+                Bounds::from_corners(point(column_right, top), area.bottom_right()),
+                1.0,
+                1.0,
+            )
+        },
+    ]
 }
 
 pub struct Canvas {
@@ -576,6 +590,35 @@ mod tests {
             );
             previous = circle;
         }
+    }
+
+    #[test]
+    fn the_copied_circle_grows_a_little_every_frame_and_the_wipe_edge_moves_within_a_pixel() {
+        let frame = 1000.0 / 60.0;
+        let mut previous = 0.0;
+        let mut ms = COPIED_CIRCLE_AT;
+        while ms <= COPIED_CIRCLE_AT + COPIED_CIRCLE_MS + frame {
+            let circle = copied_frame(ms).circle;
+            assert!(circle >= previous && circle <= 1.0);
+            assert!(
+                circle - previous <= 0.21,
+                "no frame grows the circle by more than a fifth: {previous} to {circle} at {ms} ms"
+            );
+            previous = circle;
+            ms += frame;
+        }
+        assert_eq!(previous, 1.0);
+        const {
+            assert!(
+                COPIED_CIRCLE_MS >= 150.0
+                    && COPIED_CIRCLE_MS <= 170.0
+                    && COPIED_CIRCLE_AT + COPIED_CIRCLE_MS <= COPIED_DOTS_AT
+            )
+        };
+        assert_eq!(sweep_column(12.0), (12.0, 0.0));
+        let (column, covered) = sweep_column(12.25);
+        assert_eq!(column, 12.0);
+        assert!((covered - 0.25).abs() < 1e-6);
     }
 
     #[test]

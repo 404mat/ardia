@@ -314,3 +314,42 @@ fn the_new_tab_outline_is_the_whole_front_square_and_nothing_else() {
         );
     }
 }
+
+#[test]
+fn the_copied_check_reveal_blends_between_the_disc_and_the_check_without_a_seam() {
+    let start = toast_motion::COPIED_CHECK_AT;
+    let disc_age = toast_motion::COPIED_CIRCLE_AT + toast_motion::COPIED_CIRCLE_MS;
+    for (dark, scale, interface) in configurations() {
+        let tag = format!("{scale}x ui{interface} dark={dark}");
+        let mut stage = Stage::open(COPIED_ICON, Icon::CheckCircleFill, dark, scale, interface);
+        let checked = stage.at(None);
+        let disc = stage.at(Some((IconMotion::Copied, disc_age)));
+        let empty = stage.at(Some((IconMotion::Copied, 0.0)));
+        let mut age = start + 2.5;
+        while age < start + toast_motion::COPIED_CHECK_MS {
+            let shown = stage.at(Some((IconMotion::Copied, age)));
+            let mut off = Vec::new();
+            for (x, y, pixel) in shown.enumerate_pixels() {
+                let (a, b) = (disc.get_pixel(x, y), checked.get_pixel(x, y));
+                if !inked(*a, *empty.get_pixel(x, y)) && !inked(*b, *empty.get_pixel(x, y)) {
+                    continue;
+                }
+                let between = pixel
+                    .0
+                    .iter()
+                    .zip(a.0.iter().zip(b.0.iter()))
+                    .all(|(v, (p, q))| {
+                        *v >= (*p).min(*q).saturating_sub(3) && *v <= (*p).max(*q).saturating_add(3)
+                    });
+                if !between {
+                    off.push((x, y));
+                }
+            }
+            assert!(
+                off.is_empty(),
+                "{tag} at {age} ms: every pixel lies between the disc and the check, off at {off:?}"
+            );
+            age += 7.0;
+        }
+    }
+}

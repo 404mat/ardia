@@ -2,7 +2,7 @@ use crate::icon_picker::symbols::SymbolWeight;
 pub use crate::primitives::symbol_glyphs::symbol_fit;
 use crate::primitives::symbol_glyphs::{
     SymbolGlyph, SymbolMask, SymbolRaster, cached_symbol_mask, drawn_symbol_name,
-    fitted_symbol_glyph, glyph_bounds,
+    fitted_symbol_glyph, glyph_bounds, ink_gained_image,
 };
 use crate::scale::px;
 use std::rc::Rc;
@@ -208,6 +208,20 @@ pub struct GlyphPiece {
     pub clip: Bounds<Pixels>,
     pub opacity: f32,
     pub scale: f32,
+    pub glyph: Option<&'static str>,
+    pub over: Option<(&'static str, f32)>,
+}
+
+impl GlyphPiece {
+    pub fn of_own(clip: Bounds<Pixels>, opacity: f32, scale: f32) -> Self {
+        GlyphPiece {
+            clip,
+            opacity,
+            scale,
+            glyph: None,
+            over: None,
+        }
+    }
 }
 
 pub type GlyphPieces = Rc<dyn Fn(&PlacedGlyph) -> Vec<GlyphPiece>>;
@@ -288,37 +302,98 @@ impl IconElement {
         &self,
         pieces: &GlyphPieces,
         glyph: SymbolGlyph,
-        placed: Bounds<Pixels>,
+        (frame, placed): (Bounds<Pixels>, Bounds<Pixels>),
         fit: f32,
         window: &mut Window,
     ) -> Result<(), anyhow::Error> {
         let scale_factor = window.scale_factor();
+        let (point_size, weight) = (f32::from(self.size), self.weight);
+        fn raster(
+            name: &str,
+            point_size: f32,
+            weight: SymbolWeight,
+            scale: f32,
+        ) -> SymbolRaster<'_> {
+            SymbolRaster {
+                name,
+                point_size,
+                weight,
+                scale,
+            }
+        }
         let mask = self.symbol_raster_name().and_then(|name| {
-            cached_symbol_mask(
-                &SymbolRaster {
-                    name: &name,
-                    point_size: f32::from(self.size),
-                    weight: self.weight,
-                    scale: scale_factor,
-                },
-                fit,
-            )
+            cached_symbol_mask(&raster(&name, point_size, weight, scale_factor), fit)
         });
         let shown = pieces(&PlacedGlyph {
             bounds: placed,
             scale_factor,
             point: f32::from(self.size),
-            mask,
+            mask: mask.clone(),
         });
+        let other = |name: &str| {
+            let drawn = drawn_symbol_name(name);
+            fitted_symbol_glyph(
+                &raster(&drawn, point_size, weight, scale_factor),
+                fit,
+                gpui::white(),
+            )
+            .map(|other| {
+                let at = glyph_bounds(frame, &other, scale_factor, self.centres_ink);
+                (other.image, at)
+            })
+        };
         for piece in shown {
             if piece.opacity <= 0.0 || piece.scale <= 0.0 || piece.clip.is_empty() {
                 continue;
             }
-            let color = self.color.opacity(piece.opacity.min(1.0));
-            let image = glyph.image.clone();
+            let base = match piece.glyph {
+                None => Some((glyph.image.clone(), placed)),
+                Some(name) => other(name),
+            };
+            let Some((image, at)) = base else {
+                continue;
+            };
+            let over = piece.over.and_then(|(name, share)| {
+                let under = cached_symbol_mask(
+                    &raster(&drawn_symbol_name(name), point_size, weight, scale_factor),
+                    fit,
+                )?;
+                let gained = ink_gained_image(mask.as_ref()?, &under)?;
+                let column = |x: Pixels| {
+                    (f32::from(x - at.origin.x) * scale_factor).round().max(0.0) as usize
+                };
+                gained
+                    .any_in_columns(column(piece.clip.left()), column(piece.clip.right()))
+                    .then(|| (gained.image.clone(), share))
+            });
+            let color = self.color;
             let paint = |window: &mut Window| {
                 window.with_content_mask(Some(ContentMask { bounds: piece.clip }), |window| {
-                    window.paint_image_mask(placed, image, 0, TransformationMatrix::unit(), color)
+                    let unit = TransformationMatrix::unit();
+                    match over {
+                        None => window.paint_image_mask(
+                            at,
+                            image,
+                            0,
+                            unit,
+                            color.opacity(piece.opacity.min(1.0)),
+                        ),
+                        Some((gained, share)) => window.with_opacity(
+                            Some(color.a * piece.opacity.min(1.0)),
+                            true,
+                            |window| {
+                                let solid = Hsla { a: 1.0, ..color };
+                                window.paint_image_mask(at, image, 0, unit, solid)?;
+                                window.paint_image_mask(
+                                    at,
+                                    gained,
+                                    0,
+                                    unit,
+                                    solid.opacity(share.clamp(0.0, 1.0)),
+                                )
+                            },
+                        ),
+                    }
                 })
             };
             if piece.scale < 1.0 {
@@ -434,7 +509,9 @@ impl Element for IconElement {
         if let Some((glyph, fit)) = self.fitted_symbol(window) {
             let placed = glyph_bounds(bounds, &glyph, window.scale_factor(), self.centres_ink);
             let painted = match (&self.pieces, self.spin) {
-                (Some(pieces), _) => self.paint_pieces(pieces, glyph, placed, fit, window),
+                (Some(pieces), _) => {
+                    self.paint_pieces(pieces, glyph, (bounds, placed), fit, window)
+                }
                 (None, spin) => match spin {
                     Some(turn) => window.paint_animated_image_mask(
                         placed,

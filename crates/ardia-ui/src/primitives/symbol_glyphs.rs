@@ -234,6 +234,79 @@ pub fn tinted_pixels(mask: &SymbolMask, rgba: u32) -> Vec<u8> {
     pixels
 }
 
+pub fn ink_gained(cover: &SymbolMask, under: &SymbolMask) -> Option<Vec<u8>> {
+    if cover.pixels_wide != under.pixels_wide
+        || cover.pixels_high != under.pixels_high
+        || cover.alpha.len() != under.alpha.len()
+    {
+        return None;
+    }
+    Some(
+        cover
+            .alpha
+            .iter()
+            .zip(&under.alpha)
+            .map(|(&kept, &more)| {
+                let room = 255 - u32::from(kept);
+                let gained = u32::from(more.saturating_sub(kept));
+                (gained * 255 + room / 2)
+                    .checked_div(room)
+                    .map_or(0, |share| share.min(255) as u8)
+            })
+            .collect(),
+    )
+}
+
+pub struct InkGained {
+    pub image: Arc<RenderImage>,
+    alpha: Vec<u8>,
+    wide: usize,
+}
+
+impl InkGained {
+    pub fn any_in_columns(&self, from: usize, to: usize) -> bool {
+        let to = to.min(self.wide);
+        from < to
+            && self
+                .alpha
+                .chunks(self.wide.max(1))
+                .any(|row| row[from..to].iter().any(|&alpha| alpha > 0))
+    }
+}
+
+type GainedCache = HashMap<(usize, usize), Option<Arc<InkGained>>>;
+
+pub fn ink_gained_image(
+    cover: &Arc<SymbolMask>,
+    under: &Arc<SymbolMask>,
+) -> Option<Arc<InkGained>> {
+    static GAINED: OnceLock<Mutex<GainedCache>> = OnceLock::new();
+    let cache = GAINED.get_or_init(Default::default);
+    let key = (Arc::as_ptr(cover) as usize, Arc::as_ptr(under) as usize);
+    if let Some(found) = cache.lock().get(&key) {
+        return found.clone();
+    }
+    let gained = ink_gained(cover, under).and_then(|alpha| {
+        let mask = SymbolMask {
+            alpha: alpha.clone(),
+            ..(**cover).clone()
+        };
+        tinted(&mask, packed_rgba(gpui::white())).map(|glyph| {
+            Arc::new(InkGained {
+                image: glyph.image,
+                alpha,
+                wide: cover.pixels_wide as usize,
+            })
+        })
+    });
+    let mut cache = cache.lock();
+    if cache.len() >= MASK_LIMIT {
+        cache.clear();
+    }
+    cache.insert(key, gained.clone());
+    gained
+}
+
 fn tinted(mask: &SymbolMask, rgba: u32) -> Option<SymbolGlyph> {
     let buffer = RgbaImage::from_raw(
         mask.pixels_wide,
@@ -456,6 +529,22 @@ pub fn ink_offset(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_ink_one_glyph_gains_over_another_fills_only_what_it_lacks() {
+        let mask = |alpha: Vec<u8>| SymbolMask {
+            pixels_wide: alpha.len() as u32,
+            pixels_high: 1,
+            alpha,
+            width: 4.0,
+            height: 1.0,
+            ink_offset: (0.0, 0.0),
+        };
+        let cover = mask(vec![255, 0, 100, 100]);
+        let under = mask(vec![255, 200, 100, 200]);
+        assert_eq!(ink_gained(&cover, &under), Some(vec![0, 200, 0, 165]));
+        assert_eq!(ink_gained(&cover, &mask(vec![1, 2])), None);
+    }
 
     fn raster(name: &str) -> SymbolRaster<'_> {
         SymbolRaster {

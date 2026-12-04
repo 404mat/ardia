@@ -616,27 +616,18 @@ fn burst(paint: impl Fn(&mut Window, &toast_motion::Canvas) + 'static) -> AnyEle
 
 fn copied_layers(symbol: SharedString, fallback: Icon, color: Hsla, age: f32) -> Vec<AnyElement> {
     let frame = toast_motion::copied_frame(age);
-    let mut layers = Vec::with_capacity(3);
-    if frame.check < 1.0 {
-        layers.push(layer(
-            symbol_icon(toast_motion::COPIED_DISC, fallback, TOAST_ICON, color).in_pieces(Rc::new(
-                move |placed| toast_motion::copied_disc_pieces(placed, frame),
-            )),
-        ));
-    }
-    if frame.check >= 1.0 {
-        layers.push(layer(symbol_icon(symbol, fallback, TOAST_ICON, color)));
-    } else if frame.check > 0.0 {
-        layers.push(layer(
-            symbol_icon(symbol, fallback, TOAST_ICON, color).in_pieces(Rc::new(move |placed| {
-                toast_motion::copied_check_pieces(placed, frame)
-            })),
-        ));
-    }
-    layers.push(burst(move |window, drawn| {
-        toast_motion::paint_copied_dots(window, drawn, age, color)
-    }));
-    layers
+    let glyph = symbol_icon(symbol, fallback, TOAST_ICON, color);
+    let glyph = if frame.check >= 1.0 {
+        glyph
+    } else {
+        glyph.in_pieces(Rc::new(move |placed| {
+            toast_motion::copied_pieces(placed, frame)
+        }))
+    };
+    vec![
+        layer(glyph),
+        burst(move |window, drawn| toast_motion::paint_copied_dots(window, drawn, age, color)),
+    ]
 }
 
 fn new_tab_layers(symbol: SharedString, fallback: Icon, color: Hsla, age: f32) -> Vec<AnyElement> {
