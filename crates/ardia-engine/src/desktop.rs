@@ -997,6 +997,7 @@ struct DesktopShared {
     rejected: AtomicU64,
     scroll_observer: std::sync::atomic::AtomicBool,
     capture_capabilities: crate::CaptureCapabilities,
+    capture_overlay: std::sync::atomic::AtomicBool,
 }
 
 fn chromium_tab_id(answer: &Value) -> Option<i32> {
@@ -1131,6 +1132,7 @@ impl DesktopShared {
             "tab" => self.deliver_tab(json),
             "tab.opened" => self.deliver_offer(json),
             "bridge" => self.deliver_bridge(json),
+            "relaunch" => self.deliver_relaunch(json),
             "engine" => {
                 let payload: Value = serde_json::from_str(json).unwrap_or(Value::Null);
                 let inner = payload
@@ -1146,6 +1148,17 @@ impl DesktopShared {
             _ => self.bus.publish(abi::decode_service_event(topic, json)),
         }
         self.release_waiting_confirmations();
+    }
+
+    fn deliver_relaunch(&self, json: &str) {
+        let urls = serde_json::from_str::<Value>(json)
+            .ok()
+            .and_then(|payload| payload.get("urls").cloned())
+            .filter(Value::is_array);
+        let Some(urls) = urls else {
+            return self.reject("a relaunch without a list of urls");
+        };
+        self.deliver_bridge(&json!({ "event": "openUrls", "urls": urls }).to_string());
     }
 
     fn deliver_bridge(&self, json: &str) {
@@ -1595,6 +1608,32 @@ impl DesktopShared {
                     },
                 }),
                 "security" => events.push(EngineEvent::SecurityChanged { tab }),
+                "pictureInPicture" => {
+                    if data.get("active").is_some_and(Value::is_boolean)
+                        && let Ok(state) = serde_json::from_value(data.clone())
+                    {
+                        events.push(EngineEvent::PipChanged { tab, state });
+                    }
+                }
+                "nowPlaying" => {
+                    if let Some(state) = data.get("state")
+                        && (state.is_null() || state.is_object())
+                    {
+                        events.push(EngineEvent::NowPlaying {
+                            tab,
+                            state: (!state.is_null()).then(|| state.clone()),
+                        });
+                    }
+                }
+                "mediaAccess" => {
+                    if ["camera", "microphone", "screen"]
+                        .iter()
+                        .all(|field| data.get(*field).is_some_and(Value::is_boolean))
+                        && let Ok(access) = serde_json::from_value(data.clone())
+                    {
+                        events.push(EngineEvent::MediaAccessChanged { tab, access });
+                    }
+                }
                 "media" => {
                     let audible = flag("audible");
                     let muted = data
@@ -1818,11 +1857,13 @@ impl<T: DesktopTransport> DesktopEngine<T> {
             waiting_confirmations: Mutex::new(std::collections::VecDeque::new()),
             rejected: AtomicU64::new(0),
             scroll_observer: std::sync::atomic::AtomicBool::new(false),
+            capture_overlay: std::sync::atomic::AtomicBool::new(false),
             capture_capabilities: transport
                 .capture_api()
                 .map(|api| crate::CaptureCapabilities {
                     viewport: api.viewport(),
                     full_page: api.full_page(),
+                    overlay: false,
                 })
                 .unwrap_or_default(),
         });
@@ -1878,6 +1919,7 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         }
         self.cancel_all_capture_copies();
         self.shared.scroll_observer.store(false, Ordering::Release);
+        self.shared.capture_overlay.store(false, Ordering::Release);
         self.transport.remove_questions();
         self.transport.remove_sink();
         let attached: Vec<u64> = {
@@ -2407,6 +2449,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
             state.started = true;
             state.profile_named("");
         }
+        self.negotiate_capture_overlay();
         self.shared.bus.publish(EngineEvent::Started);
         Ok(0)
     }
@@ -3232,6 +3275,16 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         self.capture_frame_now(tab)
     }
 
+    fn capture_blocks(
+        &self,
+        tab: EngineTabId,
+        frame: u64,
+        point: (f64, f64),
+        backing: f64,
+    ) -> Reply<Value> {
+        self.capture_blocks_op(tab, frame, point, backing)
+    }
+
     fn copy_capture(&self, frame: u64, area: crate::CaptureArea) -> Reply<crate::CapturedImage> {
         self.copy_capture_now(frame, area)
     }
@@ -3522,6 +3575,75 @@ mod tests {
             "tab",
             json!({ "key": key, "name": "navigation", "data": data }),
         );
+    }
+
+    #[test]
+    fn native_media_reports_decode_without_inventing_absent_state() {
+        let (engine, host, window, profile) = desktop();
+        let tab = open(&engine, window, profile, true);
+        let key = key_of(&engine, tab);
+        let events = engine.subscribe();
+        let playing = json!({
+            "title": "Synthetic track", "artist": "Artist", "album": "Album",
+            "artwork": null, "playbackState": "playing", "position": -1.5,
+            "duration": null, "playbackRate": -1.0, "timestamp": -123.5,
+            "hasVideo": true, "actions": ["pause"], "controllable": true
+        });
+        for (name, data, expected) in [
+            (
+                "pictureInPicture",
+                json!({"active":true,"kind":"document","fullScreenSpaces":false,"leftTab":true}),
+                EngineEvent::PipChanged {
+                    tab,
+                    state: PipState {
+                        active: true,
+                        kind: PipKind::Document,
+                        extra: serde_json::from_value(
+                            json!({"fullScreenSpaces":false,"leftTab":true}),
+                        )
+                        .unwrap(),
+                        ..PipState::default()
+                    },
+                },
+            ),
+            (
+                "nowPlaying",
+                json!({"state":playing}),
+                EngineEvent::NowPlaying {
+                    tab,
+                    state: Some(playing),
+                },
+            ),
+            (
+                "nowPlaying",
+                json!({"state":null}),
+                EngineEvent::NowPlaying { tab, state: None },
+            ),
+            (
+                "mediaAccess",
+                json!({"camera":false,"microphone":true,"screen":false}),
+                EngineEvent::MediaAccessChanged {
+                    tab,
+                    access: MediaAccess {
+                        camera: false,
+                        microphone: true,
+                        screen: false,
+                    },
+                },
+            ),
+        ] {
+            send(&host, "tab", json!({"key":key,"name":name,"data":data}));
+            assert_eq!(events.drain(), vec![expected]);
+        }
+        for (name, data) in [
+            ("nowPlaying", json!({})),
+            ("nowPlaying", json!({"state":false})),
+            ("pictureInPicture", json!({"kind":"video"})),
+            ("mediaAccess", json!({"camera":false,"microphone":false})),
+        ] {
+            send(&host, "tab", json!({"key":key,"name":name,"data":data}));
+            assert!(events.drain().is_empty());
+        }
     }
 
     #[test]
@@ -4102,6 +4224,29 @@ mod tests {
         assert_eq!(
             engine.window_info(window),
             Err(EngineError::UnknownWindow(window))
+        );
+    }
+
+    #[test]
+    fn a_relaunch_with_links_opens_them_like_open_urls() {
+        let (engine, host, _window, _profile) = desktop();
+        let events = engine.subscribe();
+        send(
+            &host,
+            "relaunch",
+            json!({ "urls": ["https://ardia.dev/", "file:///C:/Users/a/page.html"] }),
+        );
+        send(&host, "relaunch", json!({ "urls": "https://ardia.dev/" }));
+        send(&host, "relaunch", json!({}));
+        assert_eq!(
+            events.drain(),
+            [EngineEvent::OpenUrls {
+                urls: vec![
+                    "https://ardia.dev/".to_owned(),
+                    "file:///C:/Users/a/page.html".to_owned()
+                ],
+                sender: None,
+            }]
         );
     }
 

@@ -324,6 +324,9 @@ struct AttachedLoop {
     launched: Cell<bool>,
     suspended: Cell<bool>,
     quit: Cell<AttachedQuit>,
+    launch_callback: RefCell<Option<Box<dyn FnOnce()>>>,
+    #[cfg(feature = "wayland")]
+    wayland: RefCell<Option<crate::linux::SharedWaylandConnection>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -381,13 +384,20 @@ impl LinuxPlatform {
     }
 
     pub(crate) fn new_attached(host: Rc<dyn HostLoop>) -> anyhow::Result<Rc<Self>> {
-        if !cfg!(feature = "x11") {
+        let shared_wayland = host.wayland_display();
+        if shared_wayland.is_none() && !cfg!(feature = "x11") {
             return Err(anyhow!(ATTACHED_NEEDS_X11));
         }
         let mut environment = GraphicalEnvironment::detect();
         environment.wayland_display = None;
-        let backend = select_backend(WindowingModes::X11, &environment)
-            .ok_or_else(|| anyhow!(ATTACHED_NEEDS_X11))?;
+        let backend = if shared_wayland.is_none() {
+            Some(
+                select_backend(WindowingModes::X11, &environment)
+                    .ok_or_else(|| anyhow!(ATTACHED_NEEDS_X11))?,
+            )
+        } else {
+            None
+        };
         let platform = Rc::new_cyclic(|this| {
             let mut platform = Self::new(WindowingModes::X11 | WindowingModes::HEADLESS);
             platform.common.borrow_mut().host_driven = true;
@@ -404,16 +414,47 @@ impl LinuxPlatform {
                 launched: Cell::new(false),
                 suspended: Cell::new(false),
                 quit: Cell::new(AttachedQuit::Idle),
+                launch_callback: RefCell::new(None),
+                #[cfg(feature = "wayland")]
+                wayland: RefCell::new(None),
             });
             platform
         });
+        if let Some(display) = shared_wayland {
+            #[cfg(feature = "wayland")]
+            {
+                let attached = platform.attached.as_ref().unwrap();
+                *attached.wayland.borrow_mut() =
+                    Some(unsafe { crate::linux::SharedWaylandConnection::new(display.as_ptr())? });
+                let this = Rc::downgrade(&platform);
+                let host = attached.host.clone();
+                attached.host.set_display_dispatch(Some(Box::new(move || {
+                    let this = this.clone();
+                    host.post_task(
+                        std::time::Duration::ZERO,
+                        Box::new(move || {
+                            if let Some(platform) = this.upgrade() {
+                                platform.dispatch_shared_wayland();
+                            }
+                        }),
+                    );
+                })))?;
+                platform.watch_host_loop()?;
+                return Ok(platform);
+            }
+            #[cfg(not(feature = "wayland"))]
+            {
+                let _ = display;
+                anyhow::bail!("Wayland support is not compiled into this app");
+            }
+        }
         let startup = platform
             .startup_environment
             .borrow_mut()
             .take()
             .unwrap_or_default();
         let connection = platform
-            .connect(backend, &environment, startup)
+            .connect(backend.unwrap(), &environment, startup)
             .context("connecting the attached GPUI platform to X11")?;
         platform.replace_connection(connection);
         platform.watch_host_loop()?;
@@ -446,7 +487,48 @@ impl LinuxPlatform {
             log::error!("an attached GPUI platform can only be launched once");
             return;
         }
+        #[cfg(feature = "wayland")]
+        if attached.wayland.borrow().is_some() && self.connection.borrow().is_headless() {
+            *attached.launch_callback.borrow_mut() = Some(on_finish_launching);
+            return;
+        }
         on_finish_launching();
+        self.dispatch_attached();
+    }
+
+    #[cfg(feature = "wayland")]
+    fn dispatch_shared_wayland(&self) {
+        let Some(attached) = self.attached.as_ref() else {
+            return;
+        };
+        let result = {
+            let mut shared = attached.wayland.borrow_mut();
+            let Some(shared) = shared.as_mut() else {
+                return;
+            };
+            shared.dispatch(
+                self.loop_handle.clone(),
+                self.common.clone(),
+                &GraphicalEnvironment::detect(),
+            )
+        };
+        match result {
+            Ok(Some(connection)) => {
+                self.replace_connection(DisplayConnection::Wayland(connection));
+                let callback = attached.launch_callback.borrow_mut().take();
+                if let Some(callback) = callback {
+                    callback();
+                }
+            }
+            Ok(None) => {}
+            Err(error) => {
+                log::error!("shared Wayland startup or dispatch failed: {error:#}");
+                attached.host.set_display_dispatch(None).log_err();
+                attached.wayland.borrow_mut().take();
+                attached.launch_callback.borrow_mut().take();
+                self.request_attached_quit();
+            }
+        }
         self.dispatch_attached();
     }
 
@@ -786,6 +868,9 @@ impl LinuxPlatform {
 impl Drop for LinuxPlatform {
     fn drop(&mut self) {
         if let Some(attached) = self.attached.as_ref() {
+            attached.host.set_display_dispatch(None).log_err();
+            #[cfg(feature = "wayland")]
+            attached.wayland.borrow_mut().take();
             if let Some(watch) = attached.watch.take() {
                 attached.host.unwatch(watch);
             }

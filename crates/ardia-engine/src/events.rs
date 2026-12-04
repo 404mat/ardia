@@ -232,6 +232,10 @@ pub enum EngineEvent {
         tab: EngineTabId,
         state: PipState,
     },
+    NowPlaying {
+        tab: EngineTabId,
+        state: Option<Value>,
+    },
     AutofillSuggestionsShown {
         tab: EngineTabId,
         items: Vec<Value>,
@@ -319,6 +323,7 @@ enum CoalesceKey {
     Zoom(EngineTabId),
     PreferredSize(EngineTabId),
     MediaAccess(EngineTabId),
+    NowPlaying(EngineTabId),
     Audio(EngineTabId),
     Find(EngineTabId),
     Blocked(EngineTabId),
@@ -371,6 +376,7 @@ impl EngineEvent {
             | ActivationRequested { tab, .. }
             | PipActivity { tab, .. }
             | PipChanged { tab, .. }
+            | NowPlaying { tab, .. }
             | AutofillSuggestionsShown { tab, .. }
             | RequestsBlocked { tab, .. }
             | ContextMenuCommand { tab, .. }
@@ -417,6 +423,7 @@ impl EngineEvent {
             ZoomChanged { tab, .. } => CoalesceKey::Zoom(*tab),
             PreferredSizeChanged { tab, .. } => CoalesceKey::PreferredSize(*tab),
             MediaAccessChanged { tab, .. } => CoalesceKey::MediaAccess(*tab),
+            NowPlaying { tab, .. } => CoalesceKey::NowPlaying(*tab),
             AudioChanged { tab, .. } => CoalesceKey::Audio(*tab),
             FindMatches { tab, .. } => CoalesceKey::Find(*tab),
             RequestsBlocked { tab, .. } => CoalesceKey::Blocked(*tab),
@@ -479,6 +486,7 @@ impl EngineEvent {
     fn weight(&self) -> usize {
         use EngineEvent::*;
         match self {
+            NowPlaying { state, .. } => state.as_ref().map_or(0, value_weight),
             PageMessage { message, .. } => {
                 message.json.len()
                     + message.kind.len()

@@ -44,5 +44,7 @@ jobs:
           if-no-files-found: error
       - name: Verify the Linux question handler and desktop input
         run: |
+          cargo check --locked -p gpui_linux --features wayland
           cargo test --locked -p ardia-engine --lib
+          cargo test --locked -p ardia-app --lib capture::
           xvfb-run -a cargo test --locked -p ardia-app-host --test fake_engine

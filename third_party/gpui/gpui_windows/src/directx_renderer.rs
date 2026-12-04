@@ -2189,9 +2189,12 @@ pub(crate) mod shader_resources {
     use anyhow::Result;
 
     #[cfg(debug_assertions)]
+    use anyhow::Context;
+
+    #[cfg(debug_assertions)]
     use windows::{
         Win32::Graphics::Direct3D::{
-            Fxc::{D3DCOMPILE_DEBUG, D3DCOMPILE_SKIP_OPTIMIZATION, D3DCompileFromFile},
+            Fxc::{D3DCOMPILE_DEBUG, D3DCOMPILE_SKIP_OPTIMIZATION, D3DCompile, D3DCompileFromFile},
             ID3DBlob,
         },
         core::{HSTRING, PCSTR},
@@ -2312,32 +2315,53 @@ pub(crate) mod shader_resources {
 
             let mut compile_blob = None;
             let mut error_blob = None;
-            let shader_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("src/shaders.hlsl")
-                .canonicalize()?;
+            let shader_path =
+                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/shaders.hlsl");
 
             let entry_point = PCSTR::from_raw(entry.as_ptr());
             let target_cstr = PCSTR::from_raw(target.as_ptr());
 
-            // really dirty trick because winapi bindings are unhappy otherwise
-            let include_handler = &std::mem::transmute::<usize, ID3DInclude>(
-                D3D_COMPILE_STANDARD_FILE_INCLUDE as usize,
-            );
-
-            let ret = D3DCompileFromFile(
-                &HSTRING::from(shader_path.to_str().unwrap()),
-                None,
-                include_handler,
-                entry_point,
-                target_cstr,
-                D3DCOMPILE_DEBUG | D3DCOMPILE_SKIP_OPTIMIZATION,
-                0,
-                &mut compile_blob,
-                Some(&mut error_blob),
-            );
-            if ret.is_err() {
+            let ret = if shader_path
+                .try_exists()
+                .context("Checking the development shader source")?
+            {
+                let include_handler = &std::mem::transmute::<usize, ID3DInclude>(
+                    D3D_COMPILE_STANDARD_FILE_INCLUDE as usize,
+                );
+                D3DCompileFromFile(
+                    &HSTRING::from(shader_path.as_os_str()),
+                    None,
+                    include_handler,
+                    entry_point,
+                    target_cstr,
+                    D3DCOMPILE_DEBUG | D3DCOMPILE_SKIP_OPTIMIZATION,
+                    0,
+                    &mut compile_blob,
+                    Some(&mut error_blob),
+                )
+            } else {
+                let source = include_str!("shaders.hlsl").replacen(
+                    "#include \"alpha_correction.hlsl\"",
+                    include_str!("alpha_correction.hlsl"),
+                    1,
+                );
+                D3DCompile(
+                    source.as_ptr().cast(),
+                    source.len(),
+                    windows::core::s!("shaders.hlsl"),
+                    None,
+                    None,
+                    entry_point,
+                    target_cstr,
+                    D3DCOMPILE_DEBUG | D3DCOMPILE_SKIP_OPTIMIZATION,
+                    0,
+                    &mut compile_blob,
+                    Some(&mut error_blob),
+                )
+            };
+            if let Err(error) = ret {
                 let Some(error_blob) = error_blob else {
-                    return Err(anyhow::anyhow!("{ret:?}"));
+                    return Err(error).context("Compiling the DirectX shader");
                 };
 
                 let error_string =
@@ -2346,7 +2370,7 @@ pub(crate) mod shader_resources {
                 log::error!("Shader compile error: {}", error_string);
                 return Err(anyhow::anyhow!("Compile error: {}", error_string));
             }
-            Ok(compile_blob.unwrap())
+            compile_blob.context("The shader compiler returned no bytecode")
         }
     }
 

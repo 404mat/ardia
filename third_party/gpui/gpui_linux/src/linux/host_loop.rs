@@ -16,6 +16,20 @@ impl FdInterest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct HostWatch(pub u64);
 
+#[derive(Clone, Copy)]
+pub struct SharedWaylandDisplay(std::ptr::NonNull<std::ffi::c_void>);
+
+impl SharedWaylandDisplay {
+    #[allow(clippy::missing_safety_doc)]
+    pub unsafe fn from_ptr(display: std::ptr::NonNull<std::ffi::c_void>) -> Self {
+        Self(display)
+    }
+
+    pub(crate) fn as_ptr(self) -> std::ptr::NonNull<std::ffi::c_void> {
+        self.0
+    }
+}
+
 pub trait HostLoop {
     fn watch_fd(
         &self,
@@ -29,6 +43,17 @@ pub trait HostLoop {
     fn post_task(&self, delay: Duration, task: Box<dyn FnOnce()>);
 
     fn request_quit(&self);
+
+    fn wayland_display(&self) -> Option<SharedWaylandDisplay> {
+        None
+    }
+
+    fn set_display_dispatch(&self, callback: Option<Box<dyn FnMut()>>) -> anyhow::Result<()> {
+        if callback.is_some() {
+            anyhow::bail!("the host cannot dispatch a shared Wayland connection");
+        }
+        Ok(())
+    }
 }
 
 pub const ATTACHED_NEEDS_X11: &str =

@@ -116,7 +116,57 @@ impl DesktopState {
 
 type Target = EngineResult<(Value, u64)>;
 
+fn capture_overlay_supported(viewport: bool, answer: &Value) -> bool {
+    viewport
+        && answer.get("version").and_then(Value::as_u64) == Some(1)
+        && ["blockLookup", "forwardWheel", "pageAgent"]
+            .iter()
+            .all(|field| answer.get(*field).and_then(Value::as_bool) == Some(true))
+}
+
 impl<T: DesktopTransport> DesktopEngine<T> {
+    pub(super) fn negotiate_capture_overlay(&self) {
+        let supported = self.shared.capture_capabilities.viewport
+            && self
+                .now("engine.op", self.engine_target(op("captureCapabilities")))
+                .is_ok_and(|answer| {
+                    capture_overlay_supported(self.shared.capture_capabilities.viewport, &answer)
+                });
+        self.shared
+            .capture_overlay
+            .store(supported, Ordering::Release);
+    }
+
+    pub(super) fn capture_blocks_op(
+        &self,
+        tab: EngineTabId,
+        frame: u64,
+        point: (f64, f64),
+        backing: f64,
+    ) -> Reply<Value> {
+        if !self.capture_capabilities_now().overlay {
+            return Reply::err(EngineError::Unsupported("look up capture blocks"));
+        }
+        if frame == 0
+            || ![point.0, point.1]
+                .into_iter()
+                .all(|n| n.is_finite() && (0.0..=100_000.0).contains(&n))
+            || !backing.is_finite()
+            || backing <= 0.0
+            || backing > 16.0
+        {
+            return Reply::err(EngineError::bad_argument("the capture lookup is invalid"));
+        }
+        self.later(
+            "tab.op",
+            self.tab_target(
+                tab,
+                json!({"op":"captureBlocks","frame":frame.to_string(),"x":point.0,"y":point.1,"backing":backing,"timeoutMs":1000}),
+            ),
+            Ok,
+        )
+    }
+
     fn require_ops(&self) -> EngineResult<()> {
         self.require_host("run that engine operation")?;
         if self.transport.speaks_v2() {
@@ -939,6 +989,25 @@ impl<T: DesktopTransport> DesktopEngine<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_overlay_requires_viewport_and_the_complete_versioned_contract() {
+        let complete = json!({"version":1,"blockLookup":true,"forwardWheel":true,"pageAgent":true});
+        assert!(capture_overlay_supported(true, &complete));
+        assert!(!capture_overlay_supported(false, &complete));
+        assert!(!capture_overlay_supported(true, &Value::Null));
+        for field in ["version", "blockLookup", "forwardWheel", "pageAgent"] {
+            let mut missing = complete.clone();
+            missing.as_object_mut().unwrap().remove(field);
+            assert!(!capture_overlay_supported(true, &missing));
+            let mut refused = complete.clone();
+            refused[field] = Value::Bool(false);
+            assert!(!capture_overlay_supported(true, &refused));
+        }
+        let mut future = complete;
+        future["version"] = json!(2);
+        assert!(!capture_overlay_supported(true, &future));
+    }
 
     #[derive(Default)]
     struct Host {
