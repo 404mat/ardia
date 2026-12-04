@@ -1237,7 +1237,7 @@ test("on iPhone a new source forgets that the element played, so WebKit's later 
   assert.equal(seen.count, 0);
 });
 
-test("on iPhone a frame with no clock reading before the departure, or a departure with no leave time, pauses nothing extra", () => {
+test("on iPhone a frame with no earlier clock reading uses the departure's own, and a departure with no leave time pauses nothing extra", () => {
   const one = page({ keepsPlaying: false });
   const music = new one.Media();
   music.play();
@@ -1249,14 +1249,44 @@ test("on iPhone a frame with no clock reading before the departure, or a departu
   browserPauses(one, music);
   const seen = pausesOf(one, music);
   one.command("depart", 0, 7, one.now() + NATIVE_AHEAD, left);
-  assert.equal(seen.count, 0);
-  const synced = departing();
-  synced.Media.listed = [synced.music, synced.stream];
-  leaving(synced);
-  browserPauses(synced, synced.music);
-  const unstamped = pausesOf(synced, synced.music);
-  synced.command("depart", 0, 7, synced.native());
-  assert.equal(unstamped.count, 0);
+  assert.equal(seen.count, 1);
+  for (const none of [undefined, 0]) {
+    const synced = departing();
+    synced.Media.listed = [synced.music, synced.stream];
+    leaving(synced);
+    browserPauses(synced, synced.music);
+    const unstamped = pausesOf(synced, synced.music);
+    synced.command("depart", 0, 7, synced.native(), none);
+    assert.equal(unstamped.count, 0, String(none));
+  }
+});
+
+test("on iPhone a departure whose own clock reading is fresher than an earlier delayed one still sees a pause after leaving began", () => {
+  const one = page({ keepsPlaying: false });
+  const music = new one.Media();
+  music.play();
+  one.flush();
+  one.Media.listed = [music];
+  one.command("sync", 0, 0, one.now() + NATIVE_AHEAD - 200);
+  one.wait(100);
+  const left = one.now() + NATIVE_AHEAD;
+  one.wait(50);
+  browserPauses(one, music);
+  const seen = pausesOf(one, music);
+  one.command("depart", 0, 7, one.now() + NATIVE_AHEAD, left);
+  assert.equal(seen.count, 1);
+});
+
+test("on iPhone a first play whose events arrive after WebKit already paused it still counts as played", () => {
+  const one = departing();
+  const fresh = new one.Media();
+  fresh.hangs = true;
+  fresh.play();
+  const left = leaving(one);
+  for (const kind of ["play", "playing", "pause"]) fresh.dispatchEvent(new one.Event(kind));
+  const seen = pausesOf(one, fresh);
+  one.command("depart", 0, 7, one.native(), left);
+  assert.equal(seen.count, 1);
 });
 
 test("on iPhone the follow-up departure of the same generation reaches an element WebKit paused after the first one", () => {

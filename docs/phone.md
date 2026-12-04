@@ -5055,14 +5055,16 @@ titles and phrases that post links instead.
   pause still keeps it paused (#6339). "Began leaving" is the moment of `willResignActive`: the departure run is created
   in that handler and stamps Ardia's clock then (`PageMediaDepartureRun.leftAt`), and every `depart` of it, the 1.5 s
   follow-up included, carries that time. The page compares the time stamp of the element's latest pause event against
-  it through its clock reading from before the `depart` (a lower bound, so an element paused before leaving never
-  matches), and keeps, for each element that has played, a weak reference, so a player outside the document is
+  it through its best reading of Ardia's clock, the `depart`'s own included (each reading is a lower bound, so an
+  element paused before leaving never matches, and one paused within that reading's delay after leaving can be missed
+  until the follow-up brings a fresher one), and keeps, for each element that has played (its `play` event is enough,
+  since WebKit can pause it before that event is delivered), a weak reference, so a player outside the document is
   reached too. Who paused it isn't asked: telling Ardia's, the page's and WebKit's pauses apart by how recently someone
   asked missed WebKit's pause right after a play, and a `pause()` on everything that had ever played would reorder
   WebKit's paused sessions and could move the Lock Screen's Now Playing to another element (read from WebKit's
   `MediaSessionManagerInterface::sessionWillEndPlayback`, not seen on a device). A page that pauses its own media on
   `blur` or `visibilitychange` after leaving began matches too, which changes nothing, since that element was just
-  paused. A frame with no clock reading before the `depart` gets no extra `pause()`; that is the one case left open.
+  paused. A `depart` with no leave time skips the time test.
   The extra `pause()` isn't counted and isn't undone by `returned`: an on-time `depart` leaves the element paused on
   return and a late one does too, while recording it for the undo would make a late `depart` replay an element that
   another unasked pause stopped earlier (a call, headphones unplugged). On Android only (the transport's

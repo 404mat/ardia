@@ -107,7 +107,7 @@
   const engineHeld = (one) => !!engine && !isPlaying(one) && !isEnded(one) && !engine.pausedHere.has(one) && (engine.unasked.has(one) || (playingNow.has(one) && Date.now() - (askedPause.get(one) ?? -Infinity) > ASKED_PAUSE_MS));
   const RETURN_SETTLE_FRAMES = 6, repaintTarget = (one) => { const at = Number(read(elementTime, one, NaN)), duration = Number(read(elementDuration, one, NaN)), ranges = one.seekable; if (!isFinite(at) || !isFinite(duration)) return NaN; for (let index = 0; index < ranges.length; index += 1) { const start = ranges.start(index), end = Math.min(ranges.end(index), duration); if (start <= at && at <= end) return at + 0.001 < end ? at + 0.001 : at - 0.001 >= start ? at - 0.001 : NaN; } return NaN; };
   const repaint = (turn, frames) => { if (frames > 0 && typeof requestAnimationFrame === "function") return requestAnimationFrame(() => repaint(turn, frames - 1)); if (engine.turn !== turn) return; const one = engine.mark && engine.mark.deref(); engine.mark = null; try { const to = one && one.isConnected && !claimed(one) && isPaused(one) && !isEnded(one) ? repaintTarget(one) : NaN; if (isFinite(to)) elementTime.set.call(one, to); } catch (_) {} };
-  const played = !engine && typeof WeakRef === "function" ? { refs: new Set(), of: new WeakMap() } : null, notePlayed = (element, kind, event) => { if (!played) return; let mark = played.of.get(element); if (kind === "emptied") { if (mark) played.refs.delete(mark.ref); played.of.delete(element); return; } if (!mark && isPlaying(element)) { played.refs.forEach((ref) => { if (!ref.deref()) played.refs.delete(ref); }); mark = { ref: new WeakRef(element), pausedAt: -Infinity }; played.of.set(element, mark); played.refs.add(mark.ref); } const at = Number(event && event.timeStamp); if (mark && kind === "pause") mark.pausedAt = isFinite(at) && at > 0 ? at : hereNow(); };
+  const played = !engine && typeof WeakRef === "function" ? { refs: new Set(), of: new WeakMap() } : null, notePlayed = (element, kind, event) => { if (!played) return; let mark = played.of.get(element); if (kind === "emptied") { if (mark) played.refs.delete(mark.ref); played.of.delete(element); return; } if (!mark && (isPlaying(element) || kind === "play" || kind === "playing")) { played.refs.forEach((ref) => { if (!ref.deref()) played.refs.delete(ref); }); mark = { ref: new WeakRef(element), pausedAt: -Infinity }; played.of.set(element, mark); played.refs.add(mark.ref); } const at = Number(event && event.timeStamp); if (mark && kind === "pause") mark.pausedAt = isFinite(at) && at > 0 ? at : hereNow(); };
   if (engine) ["pointerdown", "keydown", "click"].forEach((name) => window.addEventListener(name, (event) => { if (event.isTrusted) releaseClaims(); }, true));
   let autoFloat = null;
   let nativeLead = -Infinity;
@@ -466,7 +466,7 @@
 
   const command = (from, name, seconds, stamp, clock, left) => {
     if (from !== token) return false;
-    const leadBefore = nativeLead; noteNativeClock(clock);
+    noteNativeClock(clock);
     const element = pick();
     switch (name) {
       case "leave": {
@@ -529,7 +529,7 @@
         let paused = 0;
         everyOne.forEach((one) => {
           if (engine && !(flags & 4 && fullscreenHolds(one)) && !isPlaying(one) && !isEnded(one) && !engine.pausedHere.has(one) && (engine.unasked.has(one) || (playingNow.has(one) && Date.now() - (askedPause.get(one) ?? -Infinity) > ASKED_PAUSE_MS))) claim(one);
-          const spares = one === spared || inPictureInPicture(one) || (flags & 2 && one.webkitDisplayingFullscreen === true) || (flags & 4 && fullscreenHolds(one)); if (!isPlaying(one)) { const mark = played && played.of.get(one); if (mark && !spares && !isEnded(one) && (playingNow.has(one) || mark.pausedAt + leadBefore > Number(left))) try { originalPause.call(one); } catch (_) {} playingNow.delete(one); return; }
+          const spares = one === spared || inPictureInPicture(one) || (flags & 2 && one.webkitDisplayingFullscreen === true) || (flags & 4 && fullscreenHolds(one)); if (!isPlaying(one)) { const mark = played && played.of.get(one); if (mark && !spares && !isEnded(one) && (playingNow.has(one) || (left > 0 && mark.pausedAt + nativeLead > left))) try { originalPause.call(one); } catch (_) {} playingNow.delete(one); return; }
           if (spares) return;
           try { originalPause.call(one); paused += 1; departed.elements.set(one, ranAt); if (engine) engine.pausedHere.add(one); } catch (_) {}
         });

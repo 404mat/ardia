@@ -701,13 +701,13 @@ struct PageMediaScriptTests {
     #expect(try await webKit(webView, "pauseCalls('a')") == 1)
   }
 
-  @Test func aFrameWithNoClockReadingBeforeTheDepartureGetsNoExtraPause() async throws {
+  @Test func aFrameWithNoEarlierClockReadingUsesTheDeparturesOwn() async throws {
     let (webView, messages) = try await load(keepsPlaying: false)
     let report = try await startPlaying(webView, messages)
     let left = try await leavingBegins()
     _ = try await webKit(webView, "enterBackground()")
     #expect(try await depart(webView, token: report.token, flags: 0, generation: 3, leftAt: left) == 0)
-    #expect(try await webKit(webView, "pauseCalls('a')") == 0)
+    #expect(try await webKit(webView, "pauseCalls('a')") == 1)
   }
 
   @Test func theFollowUpOfTheSameDepartureReachesAnElementWebKitPausedAfterTheFirstPass() async throws {
