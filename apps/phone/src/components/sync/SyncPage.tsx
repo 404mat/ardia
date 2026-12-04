@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { type GestureResponderEvent, StyleSheet, Text, TextInput, View, type TextInputInstance } from "react-native";
+import { type GestureResponderEvent, Platform, StyleSheet, Text, TextInput, View, type TextInputInstance } from "react-native";
 import { acknowledgeSyncReset, changeSyncFolder, pastedText, setDeviceName, stopSyncing, syncNow } from "../../state/sync/actions";
 import { useSyncStatus, useSyncView } from "../../state/sync/hooks";
 import { haptics } from "../../state/app/haptics";
@@ -10,6 +10,8 @@ import { ActionButton, ConfirmSheet, iconRoles, font, PasteButton, showActionShe
 import { copy } from "../../lib/platformCopy";
 import { destinationWords, syncWords } from "../../lib/sharedWords";
 import { ButtonRow, Divider, Group, IconTile, NavRow, SettingsPage, ValueRow } from "../settings/SettingsKit";
+import { passwordsLeftCopy } from "../../lib/passwords";
+import { removePasswordsFromPhone, usePasswordsStillOnPhone } from "../../state/settings/passwords";
 
 const NAME_SETTLE_MS = 600;
 const DEVICE_ICONS: Record<ReturnType<typeof deviceIcon>, SymbolName> = { phone: "iphone", laptop: "laptop", desktop: "macDesktop", studio: "macStudio", mini: "macMini" };
@@ -108,6 +110,14 @@ export function SyncPage() {
   const view = useSyncView();
   const [syncing, setSyncing] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [removing, setRemoving] = useState(false);
+  const passwordsLeft = usePasswordsStillOnPhone();
+  const left = passwordsLeftCopy(Platform.OS === "ios" ? "ios" : "android");
+  const removePasswords = async () => {
+    setRemoving(true);
+    await removePasswordsFromPhone();
+    setRemoving(false);
+  };
   const [folderError, setFolderError] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const off = isSyncOff(status);
@@ -142,6 +152,11 @@ export function SyncPage() {
       <SyncHero title={destinationWords.sync} subtitle={hero.text} warning={hero.isWarning}>
         {off ? <ActionButton title={syncWords.connect} variant="filled" tone="accent" size="compact" stretch onPress={() => pushSettings({ page: "syncConnect" })} /> : null}
       </SyncHero>
+      {passwordsLeft ? (
+        <Group header={left.title} footer={left.footer}>
+          <ButtonRow title={left.action} destructive enabled={!removing} busy={removing} onPress={() => void removePasswords()} />
+        </Group>
+      ) : null}
       {off ? (
         <Group header="What You Get" footer={copy().syncFeatureFooter}>
           <FeatureRow icon="laptop" title="Your Mac’s Tabs" divider />
