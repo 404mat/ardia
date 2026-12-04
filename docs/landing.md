@@ -63,7 +63,15 @@ or calls a script other than its reviewed entry point.
 
 ## The PR shepherd
 
-`.github/workflows/pr-shepherd.yml` runs every 5 minutes on the Actions token, from the default branch:
+`.github/workflows/pr-shepherd.yml` runs every 5 minutes on the Actions token, from the default branch. GitHub drops
+scheduled runs on this repository (in one 48-hour stretch it ran twice, and the board went 1,167 minutes stale, #6553),
+so Land nudges it. On each `pull_request_target` event, Land's `nudge` job fetches `pr-board` anonymously with `git`
+and reads `board.json`'s `generatedAt`, the time `scripts/agent/land` measures. When the board is over 5 minutes old
+(or unreadable, or dated more than 5 minutes ahead) and no shepherd run started in the last 5 minutes, it dispatches
+the shepherd (`.github/land/nudge.cjs`). The job holds only `actions: write` and `contents: read`, checks out only the
+default branch and reads no pull request data. It nudges only the shepherd: the Land sweep stays a best-effort
+schedule, since the gate already re-runs on pull request, workflow run and check run events. The nudge needs pull
+request activity, so during a quiet stretch with no PR events the board can still age until the schedule fires.
 
 - **Landed bases.** A PR whose base branch already landed in `main` is retargeted to `main`.
 - **Known flakes.** A failed run is re-run once when every failed job's log matches an entry in

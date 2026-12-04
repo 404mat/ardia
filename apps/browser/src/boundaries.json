@@ -4,6 +4,7 @@
   "frame": "any frame, including cross-origin and sandboxed iframes",
   "main-world": "a value returned from script evaluated in the page's main world, which the page can rewrite (Chromium evaluates there; WebKit uses an isolated world)",
   "sync": "a record from another device that holds the sync key",
+  "sync-drive": "Google Drive metadata, sealed media, upload confirmations, OAuth replies and local OAuth redirects for sync",
   "other-app": "another app on this Mac, through an opened URL, an Apple Event, a notification, or an input event posted while it is in front",
   "plugin": "an approved plugin, within its manifest's permissions",
   "socket": "a same-user process on the control socket while Settings > Advanced > Let programs control Ardia is on",
@@ -3262,6 +3263,93 @@
     "packages/phone/android/src/main/java/com/ardia/talk/TalkVoiceFolder.kt#fun install",
     "packages/phone/android/src/test/java/com/ardia/talk/TalkVoiceDownloadTest.kt#anArchiveThatIsntExactlyThePinnedEntriesIsRefused",
     "packages/phone/android/src/test/java/com/ardia/talk/TalkVoiceDownloadTest.kt#theSharedHostileStringsAsEntryNamesAreRefused"
+   ],
+   "detected": false
+  },
+  {
+   "id": "android-sync-drive:listing",
+   "source": "sync-drive",
+   "guard": "Drive entry names must match the requested prefix or exact name, the known sync namespace and binary MIME. IDs, sizes, timestamps and page tokens are checked. Incomplete pages abort the listing before it reaches the vault or deletion.",
+   "checks": [
+    "packages/phone/android/src/main/java/com/ardia/sync/GoogleDriveClient.kt#fun list",
+    "packages/phone/android/src/main/java/com/ardia/sync/GoogleDriveClient.kt#fun validId",
+    "packages/phone/android/src/main/java/com/ardia/sync/GoogleDriveClient.kt#fun validName"
+   ],
+   "detected": false
+  },
+  {
+   "id": "android-sync-drive:media",
+   "source": "sync-drive",
+   "guard": "Downloads are bounded by the listed size and the transport cap. The vault authenticates each duplicate against the logical chain, scope and file ID before using it.",
+   "checks": [
+    "packages/phone/android/src/main/java/com/ardia/sync/GoogleDriveClient.kt#fun download",
+    "packages/phone/android/src/main/java/com/ardia/sync/GoogleDriveSyncStorage.kt#fun <T> readOpened",
+    "packages/phone/android/src/main/java/com/ardia/sync/core/SyncVault.kt#storage.readOpened"
+   ],
+   "detected": false
+  },
+  {
+   "id": "android-sync-drive:upload",
+   "source": "sync-drive",
+   "guard": "A conflicting create confirms the pre-generated ID, exact name, size and checksum using the fixed HTTPS Drive API.",
+   "checks": [
+    "packages/phone/android/src/main/java/com/ardia/sync/GoogleDriveClient.kt#fun confirm",
+    "packages/phone/android/src/main/java/com/ardia/sync/GoogleDriveClient.kt#fun create"
+   ],
+   "detected": false
+  },
+  {
+   "id": "android-sync-drive:authorization",
+   "source": "sync-drive",
+   "guard": "The requested scope must be granted. Drive about returns a bounded account ID, and silent renewal verifies that ID against saved sync metadata before using the token.",
+   "checks": [
+    "packages/phone/android/src/main/java/com/ardia/sync/GoogleDriveAuthorization.kt#fun credential",
+    "packages/phone/android/src/main/java/com/ardia/sync/GoogleDriveAuthorization.kt#fun verify",
+    "packages/phone/android/src/main/java/com/ardia/sync/GoogleDriveAuthorization.kt#fun token",
+    "packages/phone/android/src/main/java/com/ardia/sync/GoogleDriveClient.kt#fun accountId"
+   ],
+   "detected": false
+  },
+  {
+   "id": "mac-sync-drive:listing",
+   "source": "sync-drive",
+   "guard": "Drive listings must complete within the byte, page and cycle bounds. Entries must match the requested sync prefix or name, MIME, and ID, size and timestamp rules before they can reach the vault or deletion.",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/drive.rs#fn list",
+    "crates/ardia-app/src/sync_engine/drive.rs#fn checked",
+    "crates/ardia-app/src/sync_engine/drive.rs#fn valid_name"
+   ],
+   "detected": false
+  },
+  {
+   "id": "mac-sync-drive:media",
+   "source": "sync-drive",
+   "guard": "The download is bounded by its declared size and the transport cap. Each candidate must authenticate against the logical scope and file ID before merge.",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/drive.rs#fn download",
+    "crates/ardia-app/src/sync_engine/vault.rs#fn open_drive_copies"
+   ],
+   "detected": false
+  },
+  {
+   "id": "mac-sync-drive:upload",
+   "source": "sync-drive",
+   "guard": "A conflicting write is checked against the fixed HTTPS Drive API by ID, name, size and checksum.",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/drive.rs#fn create",
+    "crates/ardia-app/src/sync_engine/drive.rs#fn confirm"
+   ],
+   "detected": false
+  },
+  {
+   "id": "mac-sync-drive:authorization",
+   "source": "sync-drive",
+   "guard": "The loopback callback accepts bounded requests to its own host and path with the matching state. PKCE binds the code exchange and the token is accepted only for the required scope and verified Drive account.",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/drive/oauth.rs#fn callback",
+    "crates/ardia-app/src/sync_engine/drive/oauth.rs#fn exchange",
+    "crates/ardia-app/src/sync_engine/drive/oauth.rs#fn read_account",
+    "crates/ardia-app/src/sync_engine/drive/oauth.rs#fn token"
    ],
    "detected": false
   }
