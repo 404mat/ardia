@@ -23,6 +23,13 @@ pub trait Durable: Send + Sync {
             other => Ok(other),
         }
     }
+    fn present(&self, path: &Path) -> io::Result<bool> {
+        match self.read_up_to(path, 0) {
+            Ok(found) => Ok(found.is_some()),
+            Err(problem) if too_large(&problem) => Ok(true),
+            Err(problem) => Err(problem),
+        }
+    }
     fn list(&self, dir: &Path) -> io::Result<Vec<String>>;
     fn exists(&self, path: &Path) -> bool;
     fn create_dir(&self, path: &Path) -> io::Result<()>;
@@ -305,6 +312,14 @@ impl Durable for RealFs {
 
     fn read_up_to(&self, path: &Path, cap: u64) -> io::Result<Option<Vec<u8>>> {
         read_capped(path, cap.min(self.read_cap()))
+    }
+
+    fn present(&self, path: &Path) -> io::Result<bool> {
+        match std::fs::symlink_metadata(path) {
+            Ok(_) => Ok(true),
+            Err(problem) if problem.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(problem) => Err(problem),
+        }
     }
 
     fn list(&self, dir: &Path) -> io::Result<Vec<String>> {

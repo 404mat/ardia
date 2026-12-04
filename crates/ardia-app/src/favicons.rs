@@ -5,7 +5,6 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
 use ardia_theme::{IconPixels, IconTheme, classify_icon};
-use base64::Engine as _;
 use gpui::{Image, ImageFormat};
 
 pub const MAX_ICON_BYTES: usize = 512 * 1024;
@@ -83,26 +82,8 @@ pub fn data_url_bytes(url: &str) -> Option<Vec<u8>> {
     if payload.len() > MAX_ICON_BYTES * 3 + 16 {
         return None;
     }
-    let unescaped = ardia_ui::primitives::favicon::percent_decode(payload);
-    if !meta
-        .split(';')
-        .any(|part| part.trim().eq_ignore_ascii_case("base64"))
-    {
-        return (!unescaped.is_empty() && unescaped.len() <= MAX_ICON_BYTES).then_some(unescaped);
-    }
-    let compact: String = String::from_utf8_lossy(&unescaped)
-        .chars()
-        .filter(|c| !c.is_ascii_whitespace())
-        .collect();
-    if compact.len() > MAX_ICON_BYTES * 4 / 3 + 4 {
-        return None;
-    }
-    base64::engine::general_purpose::STANDARD
-        .decode(&compact)
-        .or_else(|_| {
-            base64::engine::general_purpose::STANDARD_NO_PAD.decode(compact.trim_end_matches('='))
-        })
-        .ok()
+    let bytes = ardia_ui::primitives::favicon::data_uri_payload(meta, payload)?;
+    (bytes.len() <= MAX_ICON_BYTES).then_some(bytes)
 }
 
 pub fn is_remote(url: &str) -> bool {
@@ -598,6 +579,7 @@ pub fn theme_for_bytes(bytes: &[u8]) -> IconTheme {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use base64::Engine as _;
     use image::{ImageFormat, Rgba, RgbaImage};
 
     pub fn png(width: u32, height: u32, paint: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
@@ -744,6 +726,19 @@ pub(crate) mod tests {
         );
         let oversized = format!("data:image/svg+xml,{}", "%20".repeat(MAX_ICON_BYTES + 8));
         assert_eq!(data_url_bytes(&oversized), None);
+        let svg = b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'/>";
+        let unpadded = base64::engine::general_purpose::STANDARD_NO_PAD.encode(svg);
+        assert!(!unpadded.ends_with('='));
+        assert_eq!(
+            data_url_bytes(&format!("data:image/svg+xml;base64,{unpadded}")).as_deref(),
+            Some(&svg[..])
+        );
+        assert_eq!(
+            data_url_bytes("data:image/svg+xml,%+A%3C").as_deref(),
+            Some(&b"%+A<"[..])
+        );
+        let svgz = "data:image/svg+xml;base64,H4sIAAAAAAAC/x2M0QqDMBAEf+WgD/vmXQ1YKUke/JUQbSDWEsWzf28UFgaGYe26T3TM+bs6fLbt92ZW1UZNs5SJWxHhWoD2FHVYDgchoWdXB29DKiFHClX3oPC/URxeoDHl7PCIxoC9vT78CQspAgFrAAAA";
+        assert_eq!(data_url_bytes(svgz), None);
         assert_eq!(data_url_bytes("https://x/favicon.ico"), None);
         assert!(is_remote("https://x/favicon.ico") && !is_remote(&url));
         assert!(is_remote("HTTP://x/a.png"));

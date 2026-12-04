@@ -264,6 +264,7 @@ impl std::fmt::Display for CommitError {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OpenError {
     Damaged(String),
+    Oversized(String),
     Busy,
     Ubiquitous,
     Io(String),
@@ -278,6 +279,10 @@ impl std::fmt::Display for OpenError {
                     "sync's saved state is damaged, so sync is paused: {problem}"
                 )
             }
+            OpenError::Oversized(problem) => write!(
+                f,
+                "sync's saved state has grown past what Ardia loads, so sync is paused and the state was left on disk unread: {problem}"
+            ),
             OpenError::Busy => write!(f, "another copy of Ardia is using this sync state"),
             OpenError::Ubiquitous => write!(
                 f,

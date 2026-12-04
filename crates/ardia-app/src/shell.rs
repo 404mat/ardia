@@ -1272,10 +1272,10 @@ impl AppCoordinator {
 
     pub fn reopen(&self, cx: &mut gpui::App) {
         crate::link_activation::reopened();
-        let shown = shown_windows();
-        let browser_shown =
-            self.browser_window_shown(cx) || shown.iter().any(own_window_shown_on_this_space);
-        self.dock_clicked(browser_shown, || shown.iter().any(floats_over_the_app));
+        let browser_shown = self.browser_window_shown(cx, shown_on_this_space);
+        self.dock_clicked(browser_shown, || {
+            shown_windows().iter().any(floats_over_the_app)
+        });
     }
 
     pub fn dock_clicked(&self, browser_shown: bool, past_floating: impl FnOnce() -> bool) {
@@ -1284,10 +1284,14 @@ impl AppCoordinator {
         }
     }
 
-    fn browser_window_shown(&self, cx: &mut gpui::App) -> bool {
+    fn browser_window_shown(
+        &self,
+        cx: &mut gpui::App,
+        shown: impl Fn(&mut gpui::Window) -> bool,
+    ) -> bool {
         self.browser_window_handles().into_iter().any(|handle| {
             handle
-                .update(cx, |_, window, _| shown_on_this_space(window))
+                .update(cx, |_, window, _| shown(window))
                 .unwrap_or(false)
         })
     }
@@ -1349,15 +1353,6 @@ pub fn floats_over_the_app(window: &ShownWindow) -> bool {
         && !window.ours
         && !window.child
         && window.level >= FLOATING_WINDOW_LEVEL
-}
-
-pub fn own_window_shown_on_this_space(window: &ShownWindow) -> bool {
-    window.visible
-        && !window.miniaturized
-        && window.on_active_space
-        && window.ours
-        && !window.panel
-        && !window.child
 }
 
 #[cfg(target_os = "macos")]
@@ -1584,46 +1579,6 @@ mod tests {
     }
 
     #[test]
-    fn a_minimized_or_hidden_window_does_not_count_as_shown_for_a_dock_click() {
-        use super::{ShownWindow, own_window_shown_on_this_space};
-        let main = ShownWindow {
-            visible: true,
-            on_active_space: true,
-            ours: true,
-            ..ShownWindow::default()
-        };
-        assert!(own_window_shown_on_this_space(&main));
-        for not in [
-            ShownWindow {
-                miniaturized: true,
-                ..main
-            },
-            ShownWindow {
-                visible: false,
-                ..main
-            },
-            ShownWindow {
-                on_active_space: false,
-                ..main
-            },
-            ShownWindow {
-                ours: false,
-                ..main
-            },
-            ShownWindow {
-                panel: true,
-                ..main
-            },
-            ShownWindow {
-                child: true,
-                ..main
-            },
-        ] {
-            assert!(!own_window_shown_on_this_space(&not), "{not:?}");
-        }
-    }
-
-    #[test]
     fn a_dock_click_with_only_a_minimized_main_window_brings_that_window_back() {
         use std::sync::Arc;
 
@@ -1672,6 +1627,87 @@ mod tests {
         );
         app.dock_clicked(true, || false);
         assert!(app.take_effects().is_empty());
+    }
+
+    #[gpui::test]
+    fn a_shown_settings_window_never_stands_in_for_a_minimized_or_closed_browser_window(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::sync::Arc;
+
+        use ardia_engine::{BrowserEngine, MockBrowserEngine};
+        use ardia_state::actions::Action;
+
+        struct Blank;
+        impl gpui::Render for Blank {
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                _: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                gpui::div()
+            }
+        }
+
+        let store = Arc::new(ardia_state::BrowserStore::in_memory(
+            ardia_state::BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(
+                    ardia_state::persistence::session::LoadOptions::default(),
+                ),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch("dock-settings"),
+        ));
+        let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
+        let app =
+            crate::AppCoordinator::new(store.clone(), engine, crate::CoordinatorConfig::default());
+        app.dispatch_action(Action::OpenWindow {
+            kind: ardia_state::windows::WindowKind::Main,
+            profile: None,
+            url: None,
+            frame: None,
+        })
+        .unwrap();
+        let state = store.snapshot();
+        let main = state
+            .focus_order
+            .iter()
+            .find(|window| {
+                state
+                    .window(window.as_str())
+                    .is_some_and(|w| w.kind.has_tabs())
+            })
+            .cloned()
+            .expect("a main window");
+        let browser: gpui::AnyWindowHandle = cx.add_window(|_, _| Blank).into();
+        let settings: gpui::AnyWindowHandle = cx.add_window(|_, _| Blank).into();
+        app.bridge.lock().gpui.insert(main.clone(), browser);
+        let only_settings = move |window: &mut gpui::Window| window.window_handle() == settings;
+        let only_browser = move |window: &mut gpui::Window| window.window_handle() == browser;
+
+        assert!(cx.update(|cx| app.browser_window_shown(cx, only_browser)));
+        assert!(!cx.update(|cx| app.browser_window_shown(cx, only_settings)));
+        app.take_effects();
+        cx.update(|cx| {
+            let shown = app.browser_window_shown(cx, only_settings);
+            app.dock_clicked(shown, || false);
+        });
+        let effects = app.take_effects();
+        assert!(
+            effects.iter().any(|effect| matches!(
+                effect,
+                crate::ShellEffect::FocusWindow { window } if *window == main
+            )),
+            "a minimized browser window comes back while Settings is up: {effects:?}"
+        );
+
+        cx.update(|cx| browser.update(cx, |_, window, _| window.remove_window()))
+            .unwrap();
+        cx.run_until_parked();
+        assert!(
+            !cx.update(|cx| app.browser_window_shown(cx, |_| true)),
+            "with the browser window closed, a shown Settings window is not a browser window"
+        );
     }
 
     #[cfg(target_os = "macos")]

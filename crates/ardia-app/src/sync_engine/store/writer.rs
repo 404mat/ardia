@@ -8,9 +8,9 @@ use ardia_telemetry::Consent;
 use ardia_telemetry::counts;
 
 use super::codec::{
-    self, Body, CURRENT, Decoded, FORMAT, FrameBody, FrameHeader, LOCK, SNAPSHOT, SnapshotBody,
-    SnapshotBodyRef, SnapshotHeader, decode, encode, encoded_len, frame_name, gen_dir, hash_hex,
-    open_body,
+    self, Body, CURRENT, Decoded, FORMAT, FrameBody, FrameHeader, LOCK, MAX_CURRENT_BYTES,
+    SNAPSHOT, SnapshotBody, SnapshotBodyRef, SnapshotHeader, decode, encode, encoded_len,
+    frame_name, gen_dir, hash_hex, open_body,
 };
 use super::durable::{
     Barrier, Durable, MAX_LOADED_STATE, MAX_WRITE, WriteFailure, flush_dir_barrier, too_large,
@@ -58,6 +58,7 @@ struct ReadSnapshot {
     header_text: String,
     sealed: Option<String>,
     hash: String,
+    len: u64,
 }
 
 pub struct SyncStore {
@@ -68,6 +69,7 @@ pub struct SyncStore {
     head: Head,
     initialized: bool,
     last_hash: String,
+    snapshot_bytes: u64,
     bytes: u64,
     compacted_at: i64,
     dirty: HashMap<String, Dirty>,
@@ -114,11 +116,17 @@ fn oversized_or_io(problem: std::io::Error) -> OpenError {
     if !too_large(&problem) {
         return OpenError::Io(problem.to_string());
     }
-    counts::add_for(counts::consent_in_scope().as_ref(), OVERSIZED_OPENS, 1);
-    log::error!("[sync] refused to load an oversized saved state: {problem}");
-    OpenError::Damaged(format!(
-        "it has grown past the {MAX_LOADED_STATE} bytes Ardia loads, so it was left on disk unread: {problem}"
+    OpenError::Oversized(problem.to_string())
+}
+
+fn chain_too_large(cap: u64) -> OpenError {
+    OpenError::Oversized(format!(
+        "its snapshot and saved steps go past the {cap} bytes Ardia loads"
     ))
+}
+
+pub fn current_bytes(fs: &dyn Durable, root: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    fs.read_up_to(&root.join(CURRENT), MAX_CURRENT_BYTES)
 }
 
 fn read_snapshot(
@@ -152,26 +160,33 @@ fn read_snapshot(
         header_text,
         sealed,
         hash: hash_hex(&bytes),
+        len: bytes.len() as u64,
     })
 }
 
 fn read_frames(
     fs: &dyn Durable,
     root: &Path,
-    generation: u64,
-    first_prev: &str,
+    snapshot: &ReadSnapshot,
 ) -> Result<Vec<ReadFrame>, OpenError> {
+    let generation = snapshot.header.generation;
     let dir = root.join(gen_dir(generation));
     let mut frames = Vec::new();
-    let mut prev = first_prev.to_owned();
+    let mut prev = snapshot.hash.clone();
     let mut n = 1;
     let cap = loaded_state_cap(fs);
+    let mut loaded = snapshot.len;
     loop {
-        let bytes = match fs.read_up_to(&dir.join(frame_name(n)), cap) {
+        let left = cap.saturating_sub(loaded);
+        let bytes = match fs.read_up_to(&dir.join(frame_name(n)), left) {
             Ok(Some(bytes)) => bytes,
             Ok(None) => break,
+            Err(problem) if too_large(&problem) => {
+                return Err(chain_too_large(cap));
+            }
             Err(problem) => return Err(oversized_or_io(problem)),
         };
+        loaded += bytes.len() as u64;
         let decoded = decode::<FrameHeader>(&bytes);
         if let Some(read) = &decoded
             && read.header.v > FORMAT
@@ -187,9 +202,9 @@ fn read_frames(
                 && read.header.kind == "frame"
         });
         if !fits {
-            match fs.read(&dir.join(frame_name(n + 1))) {
-                Ok(None) => break,
-                Ok(Some(_)) => {
+            match fs.present(&dir.join(frame_name(n + 1))) {
+                Ok(false) => break,
+                Ok(true) => {
                     return Err(OpenError::Damaged(format!(
                         "saved step {n} is unreadable but later steps exist"
                     )));
@@ -276,19 +291,19 @@ fn fold_read(
 }
 
 fn read_current(fs: &dyn Durable, root: &Path) -> Result<Option<u64>, OpenError> {
-    match fs.read(&root.join(CURRENT)) {
+    match current_bytes(fs, root) {
         Ok(None) => Ok(None),
         Ok(Some(bytes)) => codec::decode_current(&bytes)
             .map(Some)
             .ok_or_else(|| OpenError::Damaged("CURRENT doesn't parse".into())),
-        Err(problem) => Err(OpenError::Io(problem.to_string())),
+        Err(problem) => Err(oversized_or_io(problem)),
     }
 }
 
 fn read_doc_once(fs: &dyn Durable, root: &Path, generation: u64) -> Result<SyncDoc, OpenError> {
     let snapshot = read_snapshot(fs, root, generation)?;
     let mut doc = snapshot.header.doc.clone();
-    for frame in read_frames(fs, root, generation, &snapshot.hash)? {
+    for frame in read_frames(fs, root, &snapshot)? {
         if let Some(next) = frame.header.doc {
             doc = next;
         }
@@ -312,6 +327,18 @@ pub fn read_head_doc(fs: &dyn Durable, data_dir: &Path) -> Result<Option<SyncDoc
     Err(OpenError::Io(
         "sync's state kept changing while it was read, so try again".into(),
     ))
+}
+
+fn refused_open(consent: Option<&Consent>, problem: OpenError) -> OpenError {
+    match &problem {
+        OpenError::Damaged(_) => counts::add_for(consent, DAMAGED, 1),
+        OpenError::Oversized(why) => {
+            counts::add_for(consent, OVERSIZED_OPENS, 1);
+            log::error!("[sync] refused to load an oversized saved state: {why}");
+        }
+        _ => {}
+    }
+    problem
 }
 
 impl SyncStore {
@@ -339,6 +366,7 @@ impl SyncStore {
             head: Head::default(),
             initialized: false,
             last_hash: String::new(),
+            snapshot_bytes: 0,
             bytes: 0,
             compacted_at: now_ms(),
             dirty: HashMap::new(),
@@ -356,12 +384,7 @@ impl SyncStore {
         };
         let current = match read_current(fs.as_ref(), &root) {
             Ok(current) => current,
-            Err(problem) => {
-                if matches!(problem, OpenError::Damaged(_)) {
-                    counts::add_for(consent.as_ref(), DAMAGED, 1);
-                }
-                return Err(problem);
-            }
+            Err(problem) => return Err(refused_open(consent.as_ref(), problem)),
         };
         let Some(generation) = current else {
             store.unsynced = vec![data_dir.to_path_buf()];
@@ -371,17 +394,12 @@ impl SyncStore {
             return Ok(store);
         };
         let read = read_snapshot(fs.as_ref(), &root, generation).and_then(|snapshot| {
-            let frames = read_frames(fs.as_ref(), &root, generation, &snapshot.hash)?;
+            let frames = read_frames(fs.as_ref(), &root, &snapshot)?;
             Ok((snapshot, frames))
         });
         let (snapshot, frames) = match read {
             Ok(read) => read,
-            Err(problem) => {
-                if matches!(problem, OpenError::Damaged(_)) {
-                    counts::add_for(consent.as_ref(), DAMAGED, 1);
-                }
-                return Err(problem);
-            }
+            Err(problem) => return Err(refused_open(consent.as_ref(), problem)),
         };
         store.initialized = true;
         store.pending_read = Some((snapshot, frames));
@@ -460,6 +478,7 @@ impl SyncStore {
         }
         self.head = read.folding.head();
         self.last_hash = read.last_hash;
+        self.snapshot_bytes = snapshot.len;
         self.bytes = read.bytes;
     }
 
@@ -745,7 +764,8 @@ impl SyncStore {
             (None, _) => None,
         };
         let measured = encoded_len(&header, sealing.map(|(body, _)| body));
-        self.readable_back(consent.as_ref(), "this step", measured)?;
+        let loaded = measured.map(|len| self.snapshot_bytes + self.bytes + len);
+        self.readable_back(consent.as_ref(), "the saved state with this step", loaded)?;
         let encoded = encode(&header, generation, n, sealing)
             .ok_or_else(|| CommitError::Io("the step couldn't be sealed".into()))?;
         debug_assert_eq!(Some(encoded.bytes.len() as u64), measured);
@@ -924,6 +944,7 @@ impl SyncStore {
         self.keys = keys;
         self.initialized = true;
         self.last_hash = hash_hex(&encoded.bytes);
+        self.snapshot_bytes = encoded.bytes.len() as u64;
         self.bytes = 0;
         self.compacted_at = now_ms();
         self.acks_queued.clear();

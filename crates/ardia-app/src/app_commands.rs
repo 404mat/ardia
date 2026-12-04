@@ -928,7 +928,7 @@ pub mod native {
     use objc2::msg_send;
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
-    use objc2_foundation::NSString;
+    use objc2_foundation::{NSAttributedString, NSMutableAttributedString, NSString};
 
     pub const NORMAL_LEVEL: isize = 0;
     pub const FLOATING_LEVEL: isize = 3;
@@ -982,8 +982,8 @@ pub mod native {
         NSString::from_str(text)
     }
 
-    pub fn about_credits(version: &str) -> Option<Retained<AnyObject>> {
-        use objc2::rc::Allocated;
+    pub fn about_credits(version: &str) -> Option<Retained<NSMutableAttributedString>> {
+        use objc2::AnyThread;
         use objc2_app_kit::NSTextAlignment;
         unsafe {
             let small: f64 = msg_send![objc2::class!(NSFont), smallSystemFontSize];
@@ -997,18 +997,20 @@ pub mod native {
             let _: () = msg_send![&*plain, setObject: color, forKey: &*ns("NSColor")];
             let _: () = msg_send![&*plain, setObject: &*centered, forKey: &*ns("NSParagraphStyle")];
             let opening = ns(&format!("{}\n\n", super::ABOUT_NOTICE));
-            let fresh: Allocated<AnyObject> =
-                msg_send![objc2::class!(NSMutableAttributedString), alloc];
-            let credits: Option<Retained<AnyObject>> =
-                msg_send![fresh, initWithString: &*opening, attributes: &*plain];
+            let credits: Option<Retained<NSMutableAttributedString>> = msg_send![
+                NSMutableAttributedString::alloc(),
+                initWithString: &*opening,
+                attributes: &*plain
+            ];
             let credits = credits?;
             let append = |text: &str, attributes: &AnyObject| {
-                let fresh: Allocated<AnyObject> =
-                    msg_send![objc2::class!(NSAttributedString), alloc];
-                let part: Option<Retained<AnyObject>> =
-                    msg_send![fresh, initWithString: &*ns(text), attributes: attributes];
+                let part: Option<Retained<NSAttributedString>> = msg_send![
+                    NSAttributedString::alloc(),
+                    initWithString: &*ns(text),
+                    attributes: attributes
+                ];
                 if let Some(part) = part {
-                    let _: () = msg_send![&*credits, appendAttributedString: &*part];
+                    credits.appendAttributedString(&part);
                 }
             };
             for (index, (title, url)) in super::about_links(version).iter().enumerate() {
@@ -1049,7 +1051,7 @@ pub mod native {
         fn every_line_of_the_about_credits_is_centered_on_this_architecture() {
             let credits = super::about_credits("0.9.0").expect("credits");
             let text = super::ns("NSParagraphStyle");
-            let length: usize = unsafe { msg_send![&*credits, length] };
+            let length = credits.length();
             assert!(length > 0);
             let mut at = 0;
             while at < length {
