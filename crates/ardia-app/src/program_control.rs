@@ -849,11 +849,19 @@ impl AppCoordinator {
             if coordinator.is_shutting_down() {
                 return;
             }
-            coordinator
-                .bridge
-                .lock()
-                .program_control
-                .waiting_for_first_windows = false;
+            {
+                let mut bridge = coordinator.bridge.lock();
+                let book = &mut bridge.program_control;
+                {
+                    let mut writes = book.writes.lock();
+                    let on = writes.applied_on == Some(true);
+                    let latest = writes.latest_request;
+                    writes
+                        .queue
+                        .retain(|queued| !queued.on || (on && queued.request == latest));
+                }
+                book.waiting_for_first_windows = false;
+            }
             coordinator.sync_control_server();
         });
     }
@@ -954,7 +962,21 @@ mod tests {
         use ardia_engine::mock::MockCall;
         use ardia_state::persistence::session::{LoadOptions, SessionData};
 
-        for final_choice in [Some(true), Some(false), None] {
+        for (choices, shutting_down, mut expected) in [
+            (&[true][..], false, vec![json!({ "on": true })]),
+            (&[false][..], false, vec![json!({ "on": false })]),
+            (
+                &[false, true][..],
+                false,
+                vec![json!({ "on": false }), json!({ "on": true })],
+            ),
+            (
+                &[false, true, false][..],
+                false,
+                vec![json!({ "on": false }), json!({ "on": false })],
+            ),
+            (&[][..], true, vec![]),
+        ] {
             let _scope = crate::control_scope::ControlScope::isolated();
             let mut session = SessionData::fresh(LoadOptions::default());
             session.settings.cli_control = true;
@@ -1011,11 +1033,11 @@ mod tests {
                 "native control started before the window"
             );
             assert!(app.program_control_on());
-            match final_choice {
-                Some(on) => app.set_control_by_user(on),
-                None => {
-                    app.begin_shutdown();
-                }
+            for &on in choices {
+                app.set_control_by_user(on);
+            }
+            if shutting_down {
+                app.begin_shutdown();
             }
             app.sync_control_server();
             assert!(
@@ -1024,13 +1046,16 @@ mod tests {
             );
             initializing.store(false, Ordering::Release);
             pump(&app);
-            if let Some(on) = final_choice {
+            assert_eq!(sent(), expected);
+            if let Some(&on) = choices.last() {
                 assert_eq!(app.program_control_on(), on);
-                assert_eq!(
-                    sent().last().and_then(|args| args.get("on")),
-                    Some(&json!(on))
-                );
                 assert!(!app.control_stopped_itself());
+                app.set_control_by_user(!on);
+                app.set_control_by_user(on);
+                pump(&app);
+                expected.extend([json!({ "on": !on }), json!({ "on": on })]);
+                assert_eq!(sent(), expected, "post-startup writes changed order");
+                assert_eq!(app.program_control_on(), on);
                 app.begin_shutdown();
             } else {
                 app.sync_control_server();
