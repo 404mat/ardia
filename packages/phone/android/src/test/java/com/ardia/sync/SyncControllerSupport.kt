@@ -194,7 +194,7 @@ class FakeEngines : SyncEngines {
     var duringCycle: () -> Unit = {}
     var refusesStorage: (SyncStorage) -> Boolean = { false }
 
-    override fun open(directory: File, deviceId: String, entropy: ByteArray, storage: SyncStorage, chainSeen: Boolean, now: () -> Long): RunningSync =
+    override fun open(directory: File, deviceId: String, entropy: ByteArray, storage: SyncStorage, chainSeen: Boolean, now: () -> Long, folderIdentity: String?): RunningSync =
         FakeEngine(this, storage).also { opened += it }
 }
 
@@ -206,7 +206,7 @@ class FakeEngine(private val engines: FakeEngines, override var storage: SyncSto
         private set
     private var viewSent = false
 
-    override fun changeStorage(storage: SyncStorage) {
+    override fun changeStorage(storage: SyncStorage, folderIdentity: String?) {
         if (retired) throw SyncError.Retired
         this.storage = storage
         if (engines.refusesStorage(storage)) throw SyncError.CouldNotSave

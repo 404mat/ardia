@@ -127,6 +127,7 @@ class Rig(
     var onLab: (String) -> Unit = {}
     val activations = ArrayList<String?>()
     var rebuilds = 0
+    val rebuildCounts = ArrayList<Boolean>()
     var clock = 1_000_000L
     val replica = Replica()
     val files = FaultyFiles(directory)
@@ -145,7 +146,10 @@ class Rig(
             onLab(it)
         },
         activationChanged = { activations += it },
-        rebuild = { rebuilds += 1 },
+        rebuild = { countEvents ->
+            rebuilds += 1
+            rebuildCounts += countEvents
+        },
         now = { clock },
     )
     val profiles = listOf(profile("p1", "Personal"), profile("p2", "Work"))

@@ -55,7 +55,7 @@ interface SyncDevice {
 
     fun close()
 
-    fun refreshLogins() = Unit
+    fun refreshLogins(countEvents: Boolean = true) = Unit
 
     fun loginSession(): LoginConnection? = null
 
@@ -195,15 +195,15 @@ class SyncService(
     }
 
     @Synchronized
-    override fun refreshLogins() {
+    override fun refreshLogins(countEvents: Boolean) {
         if (!isEnabled) return
-        engine?.let { mirrorLogins(it) }
+        engine?.let { mirrorLogins(it, countEvents) }
     }
 
-    private fun mirrorLogins(current: RunningSync) {
+    private fun mirrorLogins(current: RunningSync, countEvents: Boolean = true) {
         if (engine !== current || !isEnabled) return
         val connection = loginConnection?.takeIf { it.id == meta.deviceId } ?: return
-        runCatching { logins.mirror(connection, snapshot.logins, snapshot.loginsTruncated, snapshot.profiles, viewIsCurrent, current::wrapPasswordKey) }
+        runCatching { logins.mirror(connection, snapshot.logins, snapshot.loginsTruncated, snapshot.profiles, viewIsCurrent, current::wrapPasswordKey, countEvents) }
     }
 
     fun check(phrase: String): PhraseCheck = SyncJoin.check(phrase)
@@ -320,15 +320,15 @@ class SyncService(
         val previousStorage = current?.storage
         if (current != null) {
             try {
-                current.changeStorage(grant.storage)
+                current.changeStorage(grant.storage, folderIdentity(grant.location))
             } catch (error: Exception) {
-                if (previousStorage != null) runCatching { current.changeStorage(previousStorage) }
+                if (previousStorage != null) runCatching { current.changeStorage(previousStorage, folderIdentity(previous)) }
                 folders.release(grant.location, keeping = previous)
                 return ConnectResult.FolderUnavailable
             }
         }
         if (!savedMeta(meta.copy(folder = grant.location, chainSeen = false))) {
-            if (current != null && previousStorage != null) runCatching { current.changeStorage(previousStorage) }
+            if (current != null && previousStorage != null) runCatching { current.changeStorage(previousStorage, folderIdentity(previous)) }
             folders.release(grant.location, keeping = previous)
             return ConnectResult.KeyStoreFailed
         }
@@ -522,8 +522,14 @@ class SyncService(
         if (dirty) localDirty.set(true)
     }
 
+    private fun folderIdentity(location: SyncFolderLocation?): String? = when (location) {
+        is SyncFolderLocation.Path -> "path:${File(location.path).canonicalPath}"
+        is SyncFolderLocation.Tree -> syncJson.encodeToString(listOf(location.treeUri, location.subfolder))
+        null -> null
+    }
+
     private fun makeEngine(deviceId: String, entropy: ByteArray, storage: SyncStorage): RunningSync? = try {
-        engines.open(directory, deviceId, entropy, storage, meta.chainSeen, now).also { engine = it }
+        engines.open(directory, deviceId, entropy, storage, meta.chainSeen, now, folderIdentity(meta.folder)).also { engine = it }
     } catch (error: Exception) {
         phase = SyncPhase.Stalled(STALLED_MESSAGE)
         null
@@ -628,7 +634,7 @@ class SyncService(
         val temporary = SyncKeys.newFileId()
         val ghost = try {
             SyncEngine.prepareFresh(directory, temporary, listOf(oldId))
-            engines.open(directory, temporary, entropy, grant.storage, false, now)
+            engines.open(directory, temporary, entropy, grant.storage, false, now, folderIdentity(grant.location))
         } catch (error: Exception) {
             return
         }
@@ -646,7 +652,7 @@ class SyncService(
         val entropy = keyStore.load(deviceId)
         val grant = meta.folder?.let(folders::resolve)
         if (entropy != null && grant != null) {
-            val retiring = runCatching { engines.open(directory, deviceId, entropy, grant.storage, false, now) }.getOrNull()
+            val retiring = runCatching { engines.open(directory, deviceId, entropy, grant.storage, false, now, folderIdentity(grant.location)) }.getOrNull()
             if (retiring != null) {
                 try {
                     landed = retiring.stop(LocalBrowsing(meta.deviceName, null, null))

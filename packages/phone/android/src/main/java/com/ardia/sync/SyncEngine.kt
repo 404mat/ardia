@@ -54,7 +54,7 @@ sealed class SyncError(message: String) : Exception(message) {
 interface RunningSync {
     val storage: SyncStorage
 
-    fun changeStorage(storage: SyncStorage)
+    fun changeStorage(storage: SyncStorage, folderIdentity: String?)
 
     fun forgetView()
 
@@ -84,12 +84,12 @@ interface RunningSync {
 }
 
 interface SyncEngines {
-    fun open(directory: File, deviceId: String, entropy: ByteArray, storage: SyncStorage, chainSeen: Boolean, now: () -> Long): RunningSync
+    fun open(directory: File, deviceId: String, entropy: ByteArray, storage: SyncStorage, chainSeen: Boolean, now: () -> Long, folderIdentity: String?): RunningSync
 }
 
 class ScriptSyncEngines(private val assets: AssetManager) : SyncEngines {
-    override fun open(directory: File, deviceId: String, entropy: ByteArray, storage: SyncStorage, chainSeen: Boolean, now: () -> Long): RunningSync =
-        SyncEngine(directory, deviceId, entropy, storage, assets, chainSeen, now)
+    override fun open(directory: File, deviceId: String, entropy: ByteArray, storage: SyncStorage, chainSeen: Boolean, now: () -> Long, folderIdentity: String?): RunningSync =
+        SyncEngine(directory, deviceId, entropy, storage, assets, chainSeen, now, folderIdentity)
 }
 
 class SyncEngine(
@@ -100,6 +100,7 @@ class SyncEngine(
     assets: AssetManager,
     chainSeen: Boolean = false,
     private val now: () -> Long = System::currentTimeMillis,
+    private var folderIdentity: String? = null,
 ) : RunningSync {
     private val token = UUID.randomUUID()
     private val host: SyncHost
@@ -126,10 +127,19 @@ class SyncEngine(
     override val storage: SyncStorage get() = host.vault.storage
 
     @Synchronized
-    override fun changeStorage(storage: SyncStorage) {
+    override fun changeStorage(storage: SyncStorage, folderIdentity: String?) {
+        checkLive()
+        if (folderIdentity != null && folderIdentity == this.folderIdentity) {
+            host.use(storage)
+            forgetView()
+            return
+        }
+        load()
+        val input = folderIdentity?.let { "{\"folder\":${syncJson.encodeToString(it)}}" } ?: "{}"
+        mutate("companionChangeFolder", input)
         checkLive()
         host.use(storage)
-        forgetView()
+        this.folderIdentity = folderIdentity
     }
 
     @Synchronized
@@ -178,7 +188,12 @@ class SyncEngine(
         var snapshot = output.view
         if (snapshot != null) {
             snapshot = snapshot.copy(syncedAt = now())
-            runCatching { host.files.writeSealed(syncJson.encodeToString(snapshot).toByteArray(), host.files.snapshotFile, host.keys, SyncFiles.SNAPSHOT_FILE) }
+            try {
+                host.files.writeSealed(syncJson.encodeToString(snapshot).toByteArray(), host.files.snapshotFile, host.keys, SyncFiles.SNAPSHOT_FILE)
+            } catch (error: Exception) {
+                forgetView()
+                throw SyncError.CouldNotSave
+            }
         }
         return CycleOutcome(
             status = when (output.status) {
@@ -311,12 +326,14 @@ class SyncEngine(
             }
         }
         val ghosts = if (fresh && state == null) marker?.ghosts.orEmpty() else emptyList()
-        val argument = "{\"device\":${syncJson.encodeToString(deviceId)},\"fresh\":${state == null},\"ghosts\":${syncJson.encodeToString(ghosts)},\"state\":${state ?: "null"},\"journal\":${host.journal.scriptJson}}"
-        try {
+        val folder = folderIdentity?.let { "\"folder\":${syncJson.encodeToString(it)}," } ?: ""
+        val argument = "{${folder}\"device\":${syncJson.encodeToString(deviceId)},\"fresh\":${state == null},\"ghosts\":${syncJson.encodeToString(ghosts)},\"state\":${state ?: "null"},\"journal\":${host.journal.scriptJson}}"
+        val json = try {
             script.call(SharedScript.SYNC, "companionLoad", listOf(argument))
         } catch (error: Exception) {
             throw SyncError.StateUnreadable
         }
+        if (runCatching { syncJson.decodeFromString<Saved>(json).saved }.getOrDefault(false) != true) throw SyncError.StateUnavailable
         loaded = true
     }
 

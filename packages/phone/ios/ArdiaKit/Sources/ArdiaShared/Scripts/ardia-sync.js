@@ -1354,11 +1354,14 @@ __define("packages/sync/src/companion/state.ts", function (exports, __require) {
   __export(exports, "companionLoad", () => companionLoad);
   __export(exports, "companionUnload", () => companionUnload);
   __export(exports, "companionForgetView", () => companionForgetView);
+  __export(exports, "companionChangeFolder", () => companionChangeFolder);
   __export(exports, "companionStateUnsaved", () => companionStateUnsaved);
   __export(exports, "save", () => save);
   __export(exports, "viewIsNew", () => viewIsNew);
 const { Clock } = __require("packages/sync/src/hlc.ts");
+const { canonical } = __require("packages/sync/src/canon.ts");
 const { restoreJournal } = __require("packages/sync/src/scope.ts");
+const { dropBase, putBase, putRecord } = __require("packages/sync/src/scopeKeys.ts");
 const { emptyScope } = __require("packages/sync/src/scopeState.ts");
                                                                   
 
@@ -1374,6 +1377,7 @@ const { emptyScope } = __require("packages/sync/src/scopeState.ts");
                               
        
                  
+                  
                        
                                      
                        
@@ -1406,7 +1410,7 @@ function loaded()                 {
 
 const freshState = (device        )                 => ({ v: 1, device, clock: null, scopes: {}, sends: [], acks: [], bookmarks: [], floors: {}, pulled: {} });
 
-function companionLoad(input                                                                                                                                   ) {
+function companionLoad(input                                                                                                                                                    ) {
   if (!input.state && !input.fresh) throw new Error("no saved state for this device");
   if (input.state && (input.state.v !== 1 || input.state.device !== input.device || !input.state.scopes || typeof input.state.scopes !== "object")) {
     throw new Error("the saved state belongs to another device or version");
@@ -1437,7 +1441,14 @@ function companionLoad(input                                                    
   savedJSON = "";
   savedPrint = "";
   viewJSON = "";
-  return { device: state.device, scopes: Object.keys(state.scopes).length };
+  if (input.folder !== undefined && state.folder !== input.folder) {
+    try {
+      if (!companionChangeFolder({ folder: input.folder }).saved) return { device: state.device, scopes: Object.keys(state.scopes).length, saved: false };
+    } catch {
+      return { device: state.device, scopes: Object.keys(state.scopes).length, saved: false };
+    }
+  }
+  return { device: state.device, scopes: Object.keys(state.scopes).length, saved: true };
 }
 
 function companionUnload() {
@@ -1453,6 +1464,51 @@ function companionForgetView() {
   return true;
 }
 
+function companionChangeFolder(input                      ) {
+  const c = loaded();
+  const clock = new Clock(c.device, c.clock);
+  const scopes = Object.fromEntries(Object.entries(c.scopes).map(([name, previous]) => {
+    const state = emptyScope();
+    restoreJournal(state, (previous.journal ?? []).filter((batch) => batch.device === c.device), clock);
+    state.seq = Math.max(state.seq, previous.seq);
+    state.outbox = previous.outbox;
+    for (const op of state.outbox) {
+      clock.observe(op.h);
+      putRecord(state, op.k, { h: op.h, v: op.v, o: [c.device, state.seq + 1] });
+      if (op.v === null) dropBase(state, op.k);
+      else putBase(state, op.k, canonical(op.v));
+    }
+    return [name, state];
+  }));
+  const previousJSON = savedJSON;
+  const previousPrint = savedPrint;
+  const previousView = viewJSON;
+  companion = {
+    ...c,
+    scopes,
+    clock: clock.last,
+    ...(input?.folder !== undefined ? { folder: input.folder } : {}),
+    floors: {},
+    pulled: {},
+    visited: {},
+    due: {},
+    removals: {},
+  };
+  viewJSON = "";
+  let saved = false;
+  try {
+    saved = save(true);
+    return { saved };
+  } finally {
+    if (!saved) {
+      companion = c;
+      savedJSON = previousJSON;
+      savedPrint = previousPrint;
+      viewJSON = previousView;
+    }
+  }
+}
+
 function companionStateUnsaved() {
   savedJSON = "";
   savedPrint = "";
@@ -1466,7 +1522,7 @@ function fingerprint(c                )         {
       const s = c.scopes[name] ;
       return [name, s.seq, s.journal?.length ?? 0, s.outbox.length, Object.keys(s.files).length, s.pending, Object.keys(s.damaged).length, s.unapplied.length, s.joined, JSON.stringify(s.vv), JSON.stringify(s.extra), JSON.stringify(s.seen)].join("|");
     });
-  return JSON.stringify([c.clock, scopes, c.sends, c.acks, c.bookmarks, c.floors, c.pulled, c.visited, c.due, c.removals, c.ghosts, c.sent]);
+  return JSON.stringify([c.folder, c.clock, scopes, c.sends, c.acks, c.bookmarks, c.floors, c.pulled, c.visited, c.due, c.removals, c.ghosts, c.sent]);
 }
 
 function save(force = false)          {
@@ -1591,12 +1647,17 @@ async function runCompanionCycle(input            )                       {
   let pending = 0;
   const run = async (scope        , adapters           , profile         ) => {
     const state = (c.scopes[scope] ??= emptyScope());
-    const result = await syncScope({ scope, state, transport, adapters, clock, device, now, options: scopeOptions(scope, profile) });
+    const passes = retiring && !state.joined ? 2 : 1;
+    let remaining = 0;
+    for (let pass = 0; pass < passes; pass++) {
+      const result = await syncScope({ scope, state, transport, adapters, clock, device, now, options: scopeOptions(scope, profile) });
+      published += result.published;
+      changed += result.changed;
+      remaining = result.pending;
+    }
+    pending += remaining;
     state.unapplied = state.unapplied.filter((k) => adapters.some((a) => k.startsWith(a.prefix)));
     c.pulled[scope] = true;
-    published += result.published;
-    changed += result.changed;
-    pending += result.pending;
     return state;
   };
 

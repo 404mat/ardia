@@ -5,8 +5,9 @@ export type LoginsState = { supported: boolean; providerEnabled: boolean; count:
 
 type LoginsNative = {
   state(): Promise<LoginsState>;
-  openProviderSettings(): Promise<void>;
+  openProviderSettings?(): Promise<void>;
   setEnabled?(on: boolean): Promise<LoginsState>;
+  fill?(pageID: string): Promise<boolean>;
   removeFromPhone?(): Promise<LoginsState>;
   addListener(eventName: "onLoginsChange", listener: (state: LoginsState) => void): Subscription;
 };
@@ -28,9 +29,10 @@ export function loginsStateOf(raw: unknown): LoginsState {
 export const logins = {
   state: async (): Promise<LoginsState> => (native ? loginsStateOf(await native.state()) : UNSUPPORTED),
   openProviderSettings: async (): Promise<void> => {
-    if (native) await native.openProviderSettings();
+    if (native?.openProviderSettings) await native.openProviderSettings();
   },
   setEnabled: async (on: boolean): Promise<LoginsState> => (native?.setEnabled ? loginsStateOf(await native.setEnabled(on === true)) : UNSUPPORTED),
+  fill: async (pageID: string): Promise<boolean> => (native?.fill ? (await native.fill(pageID)) === true : false),
   removeFromPhone: async (): Promise<LoginsState> => (native?.removeFromPhone ? loginsStateOf(await native.removeFromPhone()) : UNSUPPORTED),
   onChange: (listener: (state: LoginsState) => void): Subscription => (native ? native.addListener("onLoginsChange", (raw) => listener(loginsStateOf(raw))) : { remove: () => undefined }),
 };

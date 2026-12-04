@@ -49,6 +49,7 @@ import { font, iconRoles, pageMenuLayout, pageMenuMotion, PressInPlace, SheetScr
 import { MenuTrigger } from "../ui/MenuTrigger";
 import { syncOffered } from "../../state/sync/offer";
 import { usePageSummariesEnabled } from "../../state/pageSummary/enabled";
+import { fillCurrentPassword, usePasswordFillOffered } from "../../state/page/passwords";
 import { pageMenuCards, pageMenuInkFrom } from "./pageMenuTokens";
 
 export const usePageMenuInk = () => pageMenuInkFrom(useTheme());
@@ -84,6 +85,7 @@ export function PageMenuWords({ tabId, model, onTranslate, systemSheet = false, 
   const large = useAccessibilityText();
   const devices = useSendTargets(tabId);
   const offersSummary = usePageSummariesEnabled() && canSummarizePages();
+  const offersPasswords = usePasswordFillOffered(tabId);
   const actions: Action[] = [
     { icon: "docPlaintext", label: "Reader", enabled: model.tiles, onPress: showReader },
     { icon: "textMagnifyingglass", label: "Find on Page", enabled: model.find, onPress: showFind },
@@ -121,6 +123,7 @@ export function PageMenuWords({ tabId, model, onTranslate, systemSheet = false, 
         ) : null}
       </Group>
       <Group bottomRadius={lastBottom("page")}>
+        {offersPasswords ? <Row icon="lockFill" title="Fill Password" enabled onPress={fillCurrentPassword} /> : null}
         {translates ? <Row icon="translate" title={model.translateTitle} enabled={model.translate} onPress={onTranslate} /> : null}
         {prints ? <Row icon="printer" title="Print" enabled={model.print} onPress={printCurrentPage} /> : null}
         {siteSettings ? <Row icon="gearshape" title="Site Settings" enabled onPress={openSiteSettings} /> : null}
