@@ -236,6 +236,10 @@ pub struct Bridge {
     pub(crate) unbound_commits: crate::control_events::UnboundCommits,
     pub(crate) page_notes: crate::page_notifications::Book,
     pub shown: HashMap<WindowId, Vec<TabId>>,
+    pub(crate) page_slots: HashMap<WindowId, Vec<(TabId, Rect)>>,
+    pub(crate) placed_slots:
+        HashMap<WindowId, HashMap<EngineTabId, crate::reconcile::SlotPlacement>>,
+    pub(crate) page_slot_retries: HashMap<WindowId, std::time::Instant>,
     pub offscreen: crate::control_ops::offscreen::Offscreen,
     pub hidden: crate::hidden_windows::HiddenWindows,
     pub confirm_hold: Option<Vec<futures::channel::oneshot::Sender<bool>>>,
@@ -3911,6 +3915,24 @@ impl UiHost for AppCoordinator {
 
     fn tab_native_views(&self, tab_id: TabId) -> Option<HostTabView> {
         self.tab_views(&tab_id)
+    }
+
+    fn tracks_page_slots(&self) -> bool {
+        self.engine()
+            .is_some_and(|engine| engine.app_owns_windows())
+    }
+
+    fn page_slots(&self, window: WindowId, frames: Vec<(TabId, Rect)>) {
+        if self.is_shutting_down() || self.store.snapshot().window(window.as_str()).is_none() {
+            return;
+        }
+        let mut bridge = self.bridge.lock();
+        if bridge.page_slots.get(&window) == Some(&frames) {
+            return;
+        }
+        bridge.page_slots.insert(window, frames);
+        drop(bridge);
+        self.mark_dirty();
     }
 
     fn devtools_layout(
