@@ -216,7 +216,7 @@ function page({ keepsPlaying = true, android = false } = {}) {
   const leave = () => {
     window.dispatchEvent(new Event("pagehide"));
   };
-  return { Media, Video, Event, flush, sent, posted, deliver, deliverRaw, command, now: () => clock, wait, mediaSession, show, hide, leave, tap: (name = "pointerdown", isTrusted = true) => window.dispatchEvent(new Event(name, { isTrusted })), remove: (element) => { element.isConnected = false; mutationObservers.forEach((one) => one.callback([{ removedNodes: [element] }])); }, pendingTimers: () => timers.length };
+  return { document, Media, Video, Event, flush, sent, posted, deliver, deliverRaw, command, now: () => clock, wait, mediaSession, show, hide, leave, tap: (name = "pointerdown", isTrusted = true) => window.dispatchEvent(new Event(name, { isTrusted })), remove: (element) => { element.isConnected = false; mutationObservers.forEach((one) => one.callback([{ removedNodes: [element] }])); }, pendingTimers: () => timers.length };
 }
 
 async function retained(refs) {
@@ -1140,6 +1140,69 @@ test("on Android a repeated departure keeps when the first one paused, so a retu
   one.deliver({ token: one.token, name: "returned", stamp: 7, clock: departedAt - 2_000 });
   one.flush();
   assert.equal(one.music.paused || one.stream.paused, false);
+});
+
+const pausesOf = (one, element) => { const seen = { count: 0 }; element.addEventListener("pause", () => { seen.count += 1; }); return seen; };
+
+test("on iPhone the departure pauses again only what WebKit stopped, its pause event delivered or still held, and leaves the rest untouched", () => {
+  const one = departing();
+  const idle = new one.Media();
+  const chosen = new one.Media();
+  chosen.play();
+  one.flush();
+  chosen.pause();
+  one.flush();
+  one.document.querySelectorAll = () => [one.music, one.stream, idle, chosen];
+  browserPauses(one, one.music);
+  one.stream.stopped = true;
+  one.wait(300);
+  const calls = [one.music, one.stream, idle, chosen].map((element) => pausesOf(one, element));
+  assert.equal(one.command("depart", 0, 7, one.native()), 0);
+  assert.deepEqual(calls.map((seen) => seen.count), [1, 1, 0, 0]);
+});
+
+test("on iPhone an element WebKit stopped is left to WebKit's resume when the departure spares it", () => {
+  const spare = { pictureInPicture: [0, (element) => { element.webkitPresentationMode = "picture-in-picture"; }], videoFullScreen: [2, (element) => { element.webkitDisplayingFullscreen = true; }], pageFullScreen: [4, (element, one) => { one.document.fullscreenElement = element; element.contains = () => false; }] };
+  for (const [name, [flags, apply]] of Object.entries(spare)) {
+    const one = departing();
+    one.document.querySelectorAll = () => [one.music, one.stream];
+    apply(one.music, one);
+    browserPauses(one, one.music);
+    const seen = pausesOf(one, one.music);
+    one.command("depart", flags, 7, one.native());
+    assert.equal(seen.count, 0, name);
+  }
+  const one = page({ keepsPlaying: false });
+  const picked = new one.Media();
+  picked.play();
+  one.flush();
+  one.document.querySelectorAll = () => [picked];
+  browserPauses(one, picked);
+  const seen = pausesOf(one, picked);
+  assert.equal(one.command("depart", 1, 7, one.now() + NATIVE_AHEAD), 0);
+  assert.equal(seen.count, 0);
+});
+
+test("on iPhone a new source, or a play the page then pauses, ends the record of WebKit's pause, so a later departure leaves the element alone", () => {
+  const one = departing();
+  one.document.querySelectorAll = () => [one.music, one.stream];
+  browserPauses(one, one.music);
+  one.music.dispatchEvent(new one.Event("emptied"));
+  browserPauses(one, one.stream);
+  browserResumes(one, one.stream);
+  one.stream.pause();
+  one.flush();
+  const calls = [one.music, one.stream].map((element) => pausesOf(one, element));
+  assert.equal(one.command("depart", 0, 7, one.native()), 0);
+  assert.deepEqual(calls.map((seen) => seen.count), [0, 0]);
+});
+
+test("on Android the departure makes no extra pause() call on what the engine paused: it claims it", () => {
+  const one = androidDeparting();
+  browserPauses(one, one.music);
+  const seen = pausesOf(one, one.music);
+  assert.equal(one.act("depart", 0, 7), 1);
+  assert.equal(seen.count, 0);
 });
 
 test("on iPhone the departure claims nothing it didn't pause, answers as on main and holds nothing back", () => {

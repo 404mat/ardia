@@ -219,10 +219,13 @@ struct PageMediaScriptTests {
     const proto = HTMLMediaElement.prototype;
     const pause = proto.pause, play = proto.play;
     const restore = new Map();
+    const calls = new Map();
     let background = false;
-    proto.pause = function () { if (background && restore.has(this)) restore.set(this, false); return pause.apply(this, arguments); };
+    proto.pause = function () { calls.set(this, (calls.get(this) ?? 0) + 1); if (background && restore.has(this)) restore.set(this, false); return pause.apply(this, arguments); };
+    const holdingItsEvent = (run) => { const hold = (event) => event.stopImmediatePropagation(); window.addEventListener("pause", hold, true); try { run(); } finally { window.removeEventListener("pause", hold, true); } };
     window.__webKit = {
-      enterBackground() { background = true; document.querySelectorAll("audio, video").forEach((one) => { restore.set(one, !one.paused); if (!one.paused) pause.call(one); }); },
+      enterBackground(eventHeld) { background = true; calls.clear(); document.querySelectorAll("audio, video").forEach((one) => { restore.set(one, !one.paused); if (!one.paused) (eventHeld ? holdingItsEvent : (run) => run())(() => pause.call(one)); }); },
+      pauseCalls(id) { return calls.get(document.getElementById(id)) ?? 0; },
       enterForeground() { background = false; const resumed = [...restore].filter(([, playing]) => playing).map(([one]) => one); restore.clear(); resumed.forEach((one) => play.call(one)); return resumed.length; },
     };
   })();
@@ -586,8 +589,8 @@ struct PageMediaScriptTests {
     #expect(try await depart(webView, token: report.token, flags: 0) == 0)
   }
 
-  func webKit(_ webView: WKWebView, _ step: String) async throws -> Int {
-    try await run(webView, "const resumed = window.__webKit.\(step)(); return resumed ?? 0;") as? Int ?? -1
+  func webKit(_ webView: WKWebView, _ call: String) async throws -> Int {
+    try await run(webView, "return window.__webKit.\(call) ?? 0;") as? Int ?? -1
   }
 
   @Test func withTheSettingOffADepartureBeforeWebKitsBackgroundPauseStaysPausedOnReturn() async throws {
@@ -595,9 +598,9 @@ struct PageMediaScriptTests {
     let report = try await startPlaying(webView, messages)
     try await calibrate(webView, token: report.token)
     #expect(try await depart(webView, token: report.token, flags: 0, generation: 3) == 1)
-    _ = try await webKit(webView, "enterBackground")
+    _ = try await webKit(webView, "enterBackground()")
     #expect(try await returned(webView, token: report.token, undo: 3))
-    #expect(try await webKit(webView, "enterForeground") == 0)
+    #expect(try await webKit(webView, "enterForeground()") == 0)
     try await Task.sleep(for: .milliseconds(200))
     #expect(try await paused(webView, ["a"]) == [true])
   }
@@ -606,14 +609,62 @@ struct PageMediaScriptTests {
     let (webView, messages) = try await load(keepsPlaying: false)
     let report = try await startPlaying(webView, messages)
     try await calibrate(webView, token: report.token)
-    _ = try await webKit(webView, "enterBackground")
+    _ = try await webKit(webView, "enterBackground()")
     #expect(try await paused(webView, ["a"]) == [true])
     #expect(try await depart(webView, token: report.token, flags: 0, generation: 3) == 0)
     #expect(try await returned(webView, token: report.token, undo: 3))
-    #expect(try await webKit(webView, "enterForeground") == 0)
+    #expect(try await webKit(webView, "enterForeground()") == 0)
     try await Task.sleep(for: .milliseconds(200))
     #expect(try await paused(webView, ["a"]) == [true])
     #expect(try await depart(webView, token: report.token, flags: 0, generation: 4) == 0)
+  }
+
+  @Test func webKitsPauseWhoseEventIsStillHeldIsCancelledByTheDepartureToo() async throws {
+    let (webView, messages) = try await load(keepsPlaying: false)
+    let report = try await startPlaying(webView, messages)
+    try await calibrate(webView, token: report.token)
+    _ = try await webKit(webView, "enterBackground(true)")
+    #expect(try await paused(webView, ["a"]) == [true])
+    #expect(try await depart(webView, token: report.token, flags: 0, generation: 3) == 0)
+    #expect(try await webKit(webView, "pauseCalls('a')") == 1)
+    #expect(try await returned(webView, token: report.token, undo: 3))
+    #expect(try await webKit(webView, "enterForeground()") == 0)
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(try await paused(webView, ["a"]) == [true])
+  }
+
+  @Test func theDepartureLeavesMediaThatNeverPlayedOrThatThePagePausedUntouched() async throws {
+    let (webView, messages) = try await load(keepsPlaying: false)
+    let report = try await startPlaying(webView, messages)
+    _ = try await run(webView, "const b = document.getElementById('b'); await b.play(); b.pause(); return true;")
+    try await calibrate(webView, token: report.token)
+    _ = try await webKit(webView, "enterBackground()")
+    #expect(try await depart(webView, token: report.token, flags: 0, generation: 3) == 0)
+    #expect(try await webKit(webView, "pauseCalls('a')") == 1)
+    #expect(try await webKit(webView, "pauseCalls('b')") == 0)
+    #expect(try await webKit(webView, "pauseCalls('beep')") == 0)
+  }
+
+  nonisolated static let sparedBy = [
+    "Object.defineProperty(document.getElementById('a'), 'webkitPresentationMode', { value: 'picture-in-picture', configurable: true });",
+    "Object.defineProperty(document.getElementById('a'), 'webkitDisplayingFullscreen', { value: true, configurable: true });",
+    "Object.defineProperty(document, 'fullscreenElement', { value: document.getElementById('a'), configurable: true });",
+    "",
+  ]
+
+  @Test(arguments: zip(sparedBy, [0, 2, 4, 1]))
+  func webKitsPauseOfAnElementTheDepartureSparesIsLeftForWebKitToResume(spare: String, flags: Int) async throws {
+    let (webView, messages) = try await load(keepsPlaying: false)
+    let report = try await startPlaying(webView, messages)
+    try await calibrate(webView, token: report.token)
+    _ = try await webKit(webView, "enterBackground()")
+    _ = try await run(webView, spare + " return true;")
+    #expect(try await depart(webView, token: report.token, flags: flags, generation: 3) == 0)
+    #expect(try await webKit(webView, "pauseCalls('a')") == 0)
+    #expect(try await returned(webView, token: report.token, undo: 3))
+    #expect(try await webKit(webView, "enterForeground()") == 1)
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(try await paused(webView, ["a"]) == [false])
   }
 
   @Test func departingSparesThePickedElementOnlyWhenAskedAndOneAlreadyFloating() async throws {

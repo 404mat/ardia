@@ -91,7 +91,7 @@
   let departed = null;
   const ASKED_PAUSE_MS = 1000;
   const CAUGHT_PAUSE_MS = 2000;
-  const askedPause = new WeakMap();
+  const askedPause = new WeakMap(), stoppedUnasked = new WeakSet();
   let sessionPauseAt = -Infinity;
   let unaskedPause = null;
   const engine = transport.claimsHiddenPauses === true && typeof WeakRef === "function" ? { claims: new WeakMap(), era: 0, pausedHere: new WeakSet(), unasked: new WeakMap(), refs: new Set(), watching: false, away: false, turn: 0, mark: null } : null;
@@ -99,7 +99,7 @@
   const noteUnasked = (element, paused) => {
     const ref = engine && engine.unasked.get(element);
     if (ref && !paused) { engine.refs.delete(ref); engine.unasked.delete(element); }
-    if (!engine || !paused || ref) return;
+    if (!engine) { if (paused) stoppedUnasked.add(element); else stoppedUnasked.delete(element); return; } if (!paused || ref) return;
     engine.refs.forEach((one) => { if (!one.deref()) engine.refs.delete(one); }); const made = new WeakRef(element); engine.unasked.set(element, made); engine.refs.add(made);
   };
   const unmark = (one) => { if (engine && engine.mark && engine.mark.deref() === one) engine.mark = null; }, removed = (node) => { unclaim(node); unmark(node); if (node && typeof node.querySelectorAll === "function") node.querySelectorAll("audio, video").forEach((one) => { unclaim(one); unmark(one); }); };
@@ -341,7 +341,7 @@
     if (known) return known;
     const changed = (event) => {
       const kind = event.type;
-      if (isPlaying(element)) playingNow.add(element);
+      if (isPlaying(element) || kind === "emptied") stoppedUnasked.delete(element); if (isPlaying(element)) playingNow.add(element);
       else playingNow.delete(element);
       trimRecent();
       if (kind === "play" && claimed(element)) {
@@ -528,8 +528,9 @@
         let paused = 0;
         everyOne.forEach((one) => {
           if (engine && !(flags & 4 && fullscreenHolds(one)) && !isPlaying(one) && !isEnded(one) && !engine.pausedHere.has(one) && (engine.unasked.has(one) || (playingNow.has(one) && Date.now() - (askedPause.get(one) ?? -Infinity) > ASKED_PAUSE_MS))) claim(one);
-          if (!isPlaying(one)) { playingNow.delete(one); if (transport.claimsHiddenPauses !== true && !isEnded(one)) try { if (one.networkState !== 0) originalPause.call(one); } catch (_) {} return; }
-          if (one === spared || inPictureInPicture(one) || (flags & 2 && one.webkitDisplayingFullscreen === true) || (flags & 4 && fullscreenHolds(one))) return;
+          const spares = one === spared || inPictureInPicture(one) || (flags & 2 && one.webkitDisplayingFullscreen === true) || (flags & 4 && fullscreenHolds(one));
+          if (!isPlaying(one)) { if (!engine && !spares && !isEnded(one) && (stoppedUnasked.has(one) || (playingNow.has(one) && Date.now() - (askedPause.get(one) ?? -Infinity) > ASKED_PAUSE_MS))) try { originalPause.call(one); } catch (_) {} playingNow.delete(one); return; }
+          if (spares) return;
           try { originalPause.call(one); paused += 1; departed.elements.set(one, ranAt); if (engine) engine.pausedHere.add(one); } catch (_) {}
         });
         leaving = null;
