@@ -623,10 +623,17 @@ impl Tx<'_> {
                 closed_beside_top_apps,
             ));
         }
-        let mut switches = Vec::new();
+        let mut switched = Vec::new();
         for (window, closes, shows_next) in emptied {
             match (closes, shows_next) {
-                (true, Some(profile)) => switches.push((window, profile)),
+                (true, Some(profile)) => {
+                    self.land_on_awake_tab(&window, &profile, &gone);
+                    if self.switch_profile(&window, &profile).is_ok() {
+                        switched.push(window);
+                    } else {
+                        self.close_window(&window, false);
+                    }
+                }
                 (true, None) => {
                     self.close_window(&window, false);
                 }
@@ -636,31 +643,30 @@ impl Tx<'_> {
             }
         }
         let closed = self.remove_tabs(&regular, record);
-        for (window, profile) in switches {
-            self.land_on_awake_tab(&window, &profile);
-            match self.switch_profile(&window, &profile) {
-                Ok(()) => {
-                    self.mark_switched_window(&closed, &window);
-                    self.out
-                        .counts
-                        .push(("last_profile_tab_closes_show_next_profile", 1));
-                }
-                Err(_) => {
-                    self.close_window(&window, false);
-                }
-            }
+        for window in switched {
+            self.mark_switched_window(&closed, &window);
+            self.out
+                .counts
+                .push(("last_profile_tab_closes_show_next_profile", 1));
         }
     }
 
-    fn land_on_awake_tab(&mut self, window: &WindowId, profile: &ProfileId) {
+    fn land_on_awake_tab(
+        &mut self,
+        window: &WindowId,
+        profile: &ProfileId,
+        gone: &HashSet<&TabId>,
+    ) {
         let Some(w) = self.s.windows.get(window).cloned() else {
             return;
         };
         let in_window = |id: &TabId| {
-            self.s
-                .tabs
-                .get(id)
-                .is_some_and(|t| t.window_id == *window && t.profile_id == *profile)
+            !gone.contains(id)
+                && self
+                    .s
+                    .tabs
+                    .get(id)
+                    .is_some_and(|t| t.window_id == *window && t.profile_id == *profile)
         };
         if w.active_tab_ids
             .get(profile)
