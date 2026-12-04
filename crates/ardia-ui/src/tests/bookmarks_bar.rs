@@ -363,7 +363,9 @@ fn a_group_sent_to_the_bar_comes_back_with_its_icons_and_color(cx: &mut TestAppC
         })
         .expect("the window is open");
     cx.run_until_parked();
-    assert!(browser.state().groups.values().all(|g| g.name != "Outer"));
+    let converted = browser.state();
+    assert!(!converted.groups.contains_key(&outer));
+    assert!(!converted.groups.contains_key(&nested));
     let folder = {
         let state = browser.state();
         let tree = state.bookmarks_of(&profile).unwrap();
@@ -377,21 +379,23 @@ fn a_group_sent_to_the_bar_comes_back_with_its_icons_and_color(cx: &mut TestAppC
     crate::bookmarks_bar::add_folder_to_sidebar(&host, &folder, &browser.window, &profile);
     cx.run_until_parked();
     let state = browser.state();
-    let look = |name: &str| {
-        let g = state
+    let restored = |name: &str| {
+        state
             .groups
             .values()
             .find(|g| g.name == name)
-            .expect("restored");
-        (g.icon.clone(), g.color)
+            .expect("restored")
     };
+    let outer = restored("Outer");
+    let nested = restored("Nested");
+    assert_eq!(nested.parent_id.as_ref(), Some(&outer.id));
     assert_eq!(
-        look("Outer"),
-        (Some("symbol:star.fill".into()), Some(GroupColor::Blue))
+        (outer.icon.as_deref(), outer.color),
+        (Some("symbol:star.fill"), Some(GroupColor::Blue))
     );
     assert_eq!(
-        look("Nested"),
-        (Some("symbol:book".into()), Some(GroupColor::NoColor))
+        (nested.icon.as_deref(), nested.color),
+        (Some("symbol:book"), Some(GroupColor::NoColor))
     );
 }
 
