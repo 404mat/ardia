@@ -1452,6 +1452,115 @@ mod tests {
         )));
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn webkit_external_app_answer_after_native_commit_before_queued_cleanup_neither_grants_nor_launches()
+     {
+        let world = crate::tab_lifecycle::tests::World::new(1);
+        let tab = world.hidden[0].clone();
+        let grant = (
+            "webkit-race-profile".to_owned(),
+            "https://page-a.example".to_owned(),
+            "zoommtg".to_owned(),
+        );
+        let id = "wk-external-site-commit-race";
+        crate::webkit::page::seed_external_ask_for_test(
+            id,
+            "zoommtg://zoom.us/join",
+            grant.clone(),
+            Some(tab.clone()),
+            0x5005,
+            1,
+        );
+        let request = json!({
+            "id": id,
+            "app": "Zoom",
+            "title": "Open Zoom?",
+            "remember": "Always allow https://page-a.example to open Zoom",
+        });
+        assert!(world.app.bridge.lock().prompts.external_app(&tab, &request));
+        world.app.publish_prompts(&tab);
+        assert!(
+            world
+                .app
+                .site_page_for(&tab)
+                .and_then(|page| page.external_app)
+                .is_some()
+        );
+        crate::webkit::page::forget_external_asks(&tab);
+        world.app.site_answer_for(
+            tab.clone(),
+            SiteAnswer::ExternalApp {
+                id: id.into(),
+                open: true,
+                remember: true,
+            },
+        );
+        assert!(!crate::webkit::page::has_external_grant_for_test(&grant));
+        assert!(!crate::webkit::page::has_pending_external_for_test(id));
+        assert!(
+            world
+                .app
+                .site_page_for(&tab)
+                .and_then(|page| page.external_app)
+                .is_none()
+        );
+        world.app.drop_app_link_asks_of_left_document(&tab, true);
+        assert!(
+            world
+                .app
+                .site_page_for(&tab)
+                .and_then(|page| page.external_app)
+                .is_none()
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn webkit_external_app_answer_without_matching_live_page_fails_closed() {
+        let world = crate::tab_lifecycle::tests::World::new(1);
+        let tab = world.hidden[0].clone();
+        let grant = (
+            "webkit-fail-closed-profile".to_owned(),
+            "https://retired.example".to_owned(),
+            "slack".to_owned(),
+        );
+        let id = "wk-external-site-fail-closed";
+        crate::webkit::page::seed_external_ask_for_test(
+            id,
+            "slack://open",
+            grant.clone(),
+            Some(tab.clone()),
+            0x6006,
+            1,
+        );
+        let request = json!({
+            "id": id,
+            "app": "Slack",
+            "title": "Open Slack?",
+            "remember": "Always allow https://retired.example to open Slack",
+        });
+        assert!(world.app.bridge.lock().prompts.external_app(&tab, &request));
+        world.app.publish_prompts(&tab);
+        world.app.site_answer_for(
+            tab.clone(),
+            SiteAnswer::ExternalApp {
+                id: id.into(),
+                open: true,
+                remember: true,
+            },
+        );
+        assert!(!crate::webkit::page::has_external_grant_for_test(&grant));
+        assert!(!crate::webkit::page::has_pending_external_for_test(id));
+        assert!(
+            world
+                .app
+                .site_page_for(&tab)
+                .and_then(|page| page.external_app)
+                .is_none()
+        );
+    }
+
     #[test]
     fn site_settings_for_a_page_the_tab_left_are_kept_off_its_new_page() {
         use ardia_engine::{BrowserEngine, MockBrowserEngine};

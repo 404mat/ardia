@@ -1067,9 +1067,11 @@ mod mac {
             self.ivars().committed_document.set(next);
             *self.ivars().committed_origin.borrow_mut() =
                 crate::webkit::site_settings::origin_of(&url);
+            forget_external_asks_for_delegate(self);
             if let Some(tab) = self.ivars().tab.borrow().as_ref() {
                 crate::webkit::services::forget_frames(tab);
                 drop_capture_requests(tab);
+                forget_external_asks(tab);
             }
             committed(self, web);
             self.emit(WebKitEvent::Committed {
@@ -2237,11 +2239,13 @@ mod mac {
         cancel_history_save(&page.delegate);
         save_history_now(&page.delegate);
         forget_safety(&page.delegate);
+        forget_external_asks_for_delegate(&page.delegate);
         ardia_ui::window::native_views::set_held_elsewhere(handle_of(&page.web), false);
         ardia_ui::window::native_views::page_retired(handle_of(&page.web));
         if let Some(tab) = page.delegate.ivars().tab.borrow().as_ref() {
             crate::webkit::page_events::forget_security(tab);
             drop_capture_requests(tab);
+            forget_external_asks(tab);
         }
         page.delegate.unwatch(&page.web);
         unsafe {
@@ -3302,6 +3306,11 @@ pub use stub::*;
 pub use mac::{
     capture_history, close_main_pump, copy_history, flush_history, forget_external_asks,
     history_saved_by, keep_copied_history, open_blocked, resolve_external, set_history_dir,
+};
+
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use mac::{
+    has_external_grant_for_test, has_pending_external_for_test, seed_external_ask_for_test,
 };
 
 #[cfg(not(target_os = "macos"))]
