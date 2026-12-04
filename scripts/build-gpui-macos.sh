@@ -8,8 +8,7 @@ Usage: scripts/build-gpui-macos.sh [options]
 Builds the GPUI Ardia (crates/ardia-app) and packages it as a macOS app:
   <out>/Ardia.app/Contents/{MacOS/ardia, Helpers/ardia-plugin-host,
                             Frameworks/Chromium Framework.framework,
-                            PlugIns/ArdiaDockTile.plugin,
-                            Resources/{AppIcon.icns, AppIcon-<id>.png, Ardia.sdef, Extensions/ublock,
+                            Resources/{AppIcon.icns, Ardia.sdef, Extensions/ublock,
                                        Extensions/ublock-lite-settings, ContentRules, HSTS},
                             Info.plist, PkgInfo}
 uBlock Origin is downloaded once at the pinned version, checked against its SHA-256 and
@@ -325,9 +324,17 @@ if [[ $skip_build -eq 0 ]]; then
   slot=()
   [[ -z "${CI:-}" && -x "$repo/scripts/agent/locked" ]] && slot=("$repo/scripts/agent/locked" cargo --wait 1500 --)
   host_flags=(build -p ardia-plugin-host)
-  [[ $release -eq 1 ]] && host_flags+=(--release)
+  host_env=(CARGO_TARGET_DIR="$target_dir")
+  if [[ $release -eq 1 ]]; then
+    host_flags+=(--release)
+    host_env+=(
+      CARGO_PROFILE_RELEASE_OPT_LEVEL="${CARGO_PROFILE_RELEASE_OPT_LEVEL:-s}"
+      CARGO_PROFILE_RELEASE_LTO="${CARGO_PROFILE_RELEASE_LTO:-fat}"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS="${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-1}"
+    )
+  fi
   run ${slot[@]+"${slot[@]}"} env CARGO_TARGET_DIR="$target_dir" cargo "${cargo_flags[@]}" --manifest-path "$repo/Cargo.toml"
-  run ${slot[@]+"${slot[@]}"} env CARGO_TARGET_DIR="$target_dir" cargo "${host_flags[@]}" --manifest-path "$repo/packages/plugin-broker/Cargo.toml"
+  run ${slot[@]+"${slot[@]}"} env "${host_env[@]}" cargo "${host_flags[@]}" --manifest-path "$repo/packages/plugin-broker/Cargo.toml"
 fi
 if [[ $dry -eq 0 && ! -x "$binary" ]]; then
   fail "$binary isn't built; drop --skip-build"
@@ -445,32 +452,6 @@ else
   printf 'build-gpui-macos: warning: %s.icon could not be compiled (actool); the app keeps a flat icon that ignores the Dark, Clear and Tinted icon styles\n' "$styled_icon" >&2
 fi
 
-dock_tile_art="$crate/resources/app-icons"
-embed_dock_tile() {
-  local art id bundle_id
-  for art in "$dock_tile_art"/*.png; do
-    [[ -f "$art" ]] || continue
-    id="${art##*/}"
-    id="${id%.png}"
-    cp "$art" "$contents/Resources/AppIcon-$id.png"
-  done
-  bundle_id="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$contents/Info.plist")"
-  if ! TARGET_BUILD_DIR="$staging" PLUGINS_FOLDER_PATH="Contents/PlugIns" \
-    DERIVED_FILE_DIR="$target_dir/gpui-docktile" EXPANDED_CODE_SIGN_IDENTITY=- \
-    PRODUCT_BUNDLE_IDENTIFIER="$bundle_id" MARKETING_VERSION="$version" \
-    CURRENT_PROJECT_VERSION="$build_number" MACOSX_DEPLOYMENT_TARGET=12.0 \
-    bash "$repo/packages/shell/docktile/build.sh" >/dev/null; then
-    printf 'build-gpui-macos: warning: the Dock tile plug-in could not be built; a picked icon leaves the Dock when Ardia quits\n' >&2
-    rm -rf "$contents/PlugIns"
-    plutil -remove NSDockTilePlugIn "$contents/Info.plist"
-  fi
-}
-
-if [[ $dry -eq 1 ]]; then
-  run bash "$repo/packages/shell/docktile/build.sh"
-else
-  embed_dock_tile
-fi
 
 embed_ublock() {
   local extensions="$contents/Resources/Extensions"

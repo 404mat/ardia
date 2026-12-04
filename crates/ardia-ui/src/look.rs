@@ -548,6 +548,14 @@ impl Look {
         backdrop_spec_sized(&self.treatment, active, size, focus)
     }
 
+    pub fn system_dark(&self) -> bool {
+        self.key.system_dark
+    }
+
+    pub fn app_dark(&self, state: &BrowserState) -> bool {
+        state.app_dark(self.key.system_dark)
+    }
+
     pub fn points(&self, value: f32) -> f32 {
         self.text_size.points(value)
     }

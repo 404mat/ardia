@@ -132,10 +132,12 @@ mod macos {
     thread_local! {
         static PAGE_KEYS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
         static CHILD_SENDS: Cell<usize> = const { Cell::new(0) };
+        static MENU_COMMANDS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     }
 
     static FOREIGN_NEXT: AtomicUsize = AtomicUsize::new(0);
     static FOREIGN_SENDS: AtomicUsize = AtomicUsize::new(0);
+    static MENU_PERFORM_NEXT: AtomicUsize = AtomicUsize::new(0);
 
     unsafe extern "C" {
         fn class_getInstanceMethod(class: *const AnyClass, selector: Sel) -> *mut c_void;
@@ -413,10 +415,19 @@ mod macos {
         key_code: u16,
         command: bool,
     ) -> Retained<AnyObject> {
+        let modifiers = if command { 1 << 20 } else { 0 };
+        key_event_with_modifiers(window, key, key_code, modifiers)
+    }
+
+    fn key_event_with_modifiers(
+        window: &AnyObject,
+        key: &CStr,
+        key_code: u16,
+        modifiers: usize,
+    ) -> Retained<AnyObject> {
         let characters = ns_string(key);
         unsafe {
             let window_number: isize = msg_send![window, windowNumber];
-            let modifiers: usize = if command { 1 << 20 } else { 0 };
             let event: *mut AnyObject = msg_send![
                 class!(NSEvent),
                 keyEventWithType: 10usize,
@@ -432,6 +443,194 @@ mod macos {
             ];
             Retained::retain(event).expect("a key event")
         }
+    }
+
+    #[repr(C)]
+    struct CgEvent {
+        _private: [u8; 0],
+    }
+
+    unsafe impl objc2::RefEncode for CgEvent {
+        const ENCODING_REF: objc2::Encoding =
+            objc2::Encoding::Pointer(&objc2::Encoding::Struct("__CGEvent", &[]));
+    }
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGEventCreateKeyboardEvent(
+            source: *const c_void,
+            virtual_key: u16,
+            key_down: bool,
+        ) -> *mut CgEvent;
+        fn CGEventSetFlags(event: *mut CgEvent, flags: u64);
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFRelease(cf: *const c_void);
+    }
+
+    fn cg_key_event(key_code: u16, modifiers: u64) -> Retained<AnyObject> {
+        unsafe {
+            let cg = CGEventCreateKeyboardEvent(ptr::null(), key_code, true);
+            assert!(!cg.is_null(), "CGEventCreateKeyboardEvent returned null");
+            CGEventSetFlags(cg, modifiers);
+            let event: *mut AnyObject = msg_send![class!(NSEvent), eventWithCGEvent: cg];
+            CFRelease(cg.cast::<c_void>());
+            Retained::retain(event).expect("a CGEvent-backed key event")
+        }
+    }
+
+    extern "C" fn record_menu_perform(this: &AnyObject, selector: Sel, item: *mut AnyObject) {
+        unsafe {
+            if !item.is_null() {
+                let represented: *mut AnyObject = msg_send![item, representedObject];
+                if !represented.is_null() {
+                    let is_dict: Bool = msg_send![represented, isKindOfClass: class!(NSDictionary)];
+                    if is_dict.as_bool() {
+                        let key = ns_string(c"command");
+                        let command: *mut AnyObject = msg_send![represented, objectForKey: &*key];
+                        if !command.is_null() {
+                            MENU_COMMANDS.with_borrow_mut(|commands| {
+                                commands.push(text_of(command));
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        let next = MENU_PERFORM_NEXT.load(Ordering::Relaxed);
+        if next != 0 {
+            let next: extern "C" fn(&AnyObject, Sel, *mut AnyObject) =
+                unsafe { std::mem::transmute(next) };
+            next(this, selector, item);
+        }
+    }
+
+    struct MenuCommandCapture {
+        class: &'static AnyClass,
+        previous: usize,
+    }
+
+    impl MenuCommandCapture {
+        fn install() -> Result<Self, String> {
+            let class = AnyClass::get(c"ABMenuTarget").ok_or("ABMenuTarget class missing")?;
+            let previous = implementation(class, sel!(perform:));
+            ensure(previous != 0, "ABMenuTarget does not implement perform:")?;
+            MENU_PERFORM_NEXT.store(previous, Ordering::Relaxed);
+            set_implementation(
+                class,
+                sel!(perform:),
+                record_menu_perform as extern "C" fn(&AnyObject, Sel, *mut AnyObject) as *const ()
+                    as usize,
+            );
+            Ok(Self { class, previous })
+        }
+
+        fn take(&self) -> Vec<String> {
+            MENU_COMMANDS.with_borrow_mut(std::mem::take)
+        }
+    }
+
+    impl Drop for MenuCommandCapture {
+        fn drop(&mut self) {
+            set_implementation(self.class, sel!(perform:), self.previous);
+            MENU_PERFORM_NEXT.store(0, Ordering::Relaxed);
+            MENU_COMMANDS.with_borrow_mut(Vec::clear);
+        }
+    }
+
+    fn appkit_dispatches_hidden_shortcuts_and_replaces_them_on_rebind() -> Result<(), String> {
+        use ardia_app::menu_bridge::native;
+        use ardia_engine::Modifiers;
+        use ardia_state::shortcuts::{
+            Platform, Shortcut, ShortcutMap, default_sources, set_override,
+        };
+
+        let sources = default_sources(Platform::Mac, &[]);
+        let mut overrides = Default::default();
+        let window = host_window(class!(NSWindow));
+        let app: *mut AnyObject = unsafe { msg_send![class!(NSApplication), sharedApplication] };
+        let install = |map| {
+            let mut bar = native::menu_bar(&Default::default());
+            native::apply_shortcuts(&mut bar, &map);
+            bar.install().map_err(|e| e.to_string())
+        };
+        let capture = MenuCommandCapture::install()?;
+        let perform = |event: &AnyObject| -> (bool, Vec<String>) {
+            let _ = capture.take();
+            let performed = unsafe {
+                let menu: *mut AnyObject = msg_send![app, mainMenu];
+                let performed: Bool = msg_send![menu, performKeyEquivalent: event];
+                performed.as_bool()
+            };
+            (performed, capture.take())
+        };
+        let press = |key_code, mods: Modifiers| {
+            let event = cg_key_event(key_code, u64::from(mods.0));
+            perform(&event)
+        };
+        let cmd = Modifiers::COMMAND;
+        let shift_cmd = Modifiers::SHIFT | cmd;
+        install(ShortcutMap::resolve(&sources, &overrides))?;
+        for (code, mods, expected) in [
+            (123, cmd, "back"),
+            (124, cmd, "forward"),
+            (24, cmd, "zoomIn"),
+            (37, shift_cmd, "toggleSidebar"),
+        ] {
+            let (performed, commands) = press(code, mods);
+            ensure(
+                performed && commands == [expected],
+                format!(
+                    "{expected} alias should dispatch {expected}, got performed={performed} commands={commands:?}"
+                ),
+            )?;
+        }
+        let synthetic_shift_l = key_event_with_modifiers(&window, c"L", 37, shift_cmd.0 as usize);
+        let (performed, commands) = perform(&synthetic_shift_l);
+        ensure(
+            performed && commands == ["toggleSidebar"],
+            format!(
+                "synthetic Shift-Cmd-L should dispatch toggleSidebar, got performed={performed} commands={commands:?}"
+            ),
+        )?;
+        set_override(
+            &mut overrides,
+            "back",
+            Shortcut::parse_glyphs("⌃⌘B").as_ref(),
+        );
+        set_override(&mut overrides, "forward", None);
+        set_override(
+            &mut overrides,
+            "downloads",
+            Shortcut::parse_glyphs("⇧⌘L").as_ref(),
+        );
+        install(ShortcutMap::resolve(&sources, &overrides))?;
+        let (performed, commands) = press(11, Modifiers::CONTROL | cmd);
+        ensure(
+            performed && commands == ["back"],
+            format!(
+                "the new Back shortcut should dispatch back, got performed={performed} commands={commands:?}"
+            ),
+        )?;
+        let (performed, commands) = press(37, shift_cmd);
+        ensure(
+            performed && commands == ["downloads"],
+            format!(
+                "rebound Shift-Cmd-L should dispatch downloads, got performed={performed} commands={commands:?}"
+            ),
+        )?;
+        for (label, code) in [("Left", 123), ("Right", 124), ("[", 33), ("]", 30)] {
+            let (performed, commands) = press(code, cmd);
+            ensure(
+                !performed && commands.is_empty(),
+                format!(
+                    "{label} should be unbound, got performed={performed} commands={commands:?}"
+                ),
+            )?;
+        }
+        Ok(())
     }
 
     fn mouse_down(window: &AnyObject, x: f64, y: f64) -> Retained<AnyObject> {
@@ -947,7 +1146,7 @@ mod macos {
 
     pub fn run() -> i32 {
         let _app: *mut AnyObject = unsafe { msg_send![class!(NSApplication), sharedApplication] };
-        let checks: [(&str, Check); 8] = [
+        let checks: [(&str, Check); 9] = [
             (
                 "hooks install once and track windows",
                 hooks_install_once_and_track_windows,
@@ -979,6 +1178,10 @@ mod macos {
             (
                 "in the background an activated hosted window stays lowered",
                 in_the_background_an_activated_hosted_window_stays_lowered,
+            ),
+            (
+                "AppKit dispatches hidden shortcuts and replaces them on rebind",
+                appkit_dispatches_hidden_shortcuts_and_replaces_them_on_rebind,
             ),
         ];
         let mut failed = 0;

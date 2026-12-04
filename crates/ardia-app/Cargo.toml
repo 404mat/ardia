@@ -28,6 +28,8 @@ log.workspace = true
 parking_lot.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+thiserror.workspace = true
+jiff = { version = "1", default-features = false, features = ["std"] }
 regex = "1"
 futures.workspace = true
 uuid.workspace = true
@@ -87,6 +89,7 @@ gpui_platform = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 libsqlite3-sys = { version = "0.36", features = ["bundled"] }
+notify = { version = "8", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 oo7 = { git = "https://github.com/zed-industries/oo7", rev = "731c1215edb6905876c6137ab300428c7b8d7c13", version = "0.6", default-features = false, features = ["async-std", "native_crypto"] }
@@ -97,7 +100,10 @@ futures-lite = "2"
 raw-window-handle = "0.6"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_Storage_FileSystem"] }
+windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_Storage_EnhancedStorage", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_WinRT", "Win32_UI_Notifications", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem"] }
+windows-core = "0.62"
+windows-registry = "0.6"
+windows-sys = { version = "0.61", features = ["Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_IO", "Win32_System_Ioctl", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }

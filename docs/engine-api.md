@@ -191,7 +191,7 @@ only the fields its `size` covers. The table itself starts with `version` and th
   reads each later field only when `size` covers it whole; an uncovered field is treated as `NULL`
   (`ArdiaEngineApi::read`). A v1 Windows engine keeps working with a v2 app; a v3 engine works with this app.
 - New fields are only ever appended. A field is never removed, reordered or retyped, and the v1 prefix is
-  byte-identical to `apps/browser/windows/Ardia/EngineApi.h`.
+  byte-identical to `scripts/windows/engine/inputs/EngineApi.h`.
 - An app built before v2 refuses any table whose `version` isn't exactly 1. A v2 engine finds such an app by its
   missing `ArdiaAppAbiVersion` export and hands it a v1 view instead: the same functions with `version` 1 and `size`
   40. That app then works as it does today.
@@ -497,7 +497,7 @@ answers `{"ok": true}` on desktop; the Mac answers `null` for most of them.
 | Op | Verb | Payload (beyond `op`) | Reply | Serves |
 |---|---|---|---|---|
 | every `EngineQuery` (`chromiumVersion`, `keepAliveState`, `pictureInPictureCloses`, `videoUpscalingState`, `desktopCaptureAudio`, `pagesPickDisplayMedia`, `isTracing`, `testExternalLaunches`, `testChooserEvents`) | `engine.op` | none | the value | `query` |
-| every `GlobalCommand` (`resolvePermission`, `resolveExtensionInstall`, `resolveExternalApp`, `selectDevice`, `deviceChooserAction`, `startCasting`, `stopCasting`, `closeCastDialog`, `terminateCastRoute`, `allowDesktopCapture`, `setPagesPickDisplayMedia`, `setAutoPictureInPicture`, `setVideoUpscaling`, `setVideoUpscalingTestConditions`, `reservedShortcutsChanged`, `resolveCloseWithDownloads`, `askBeforeTerminating`, `answerTerminate`) | `engine.op` | the command's fields (`tab` as a key) | `{ok}` | `global` and its 13 `resolve_*`/cast/capture/terminate wrappers |
+| every `GlobalCommand` (`resolvePermission`, `resolveExtensionInstall`, `resolveExternalApp`, `selectDevice`, `deviceChooserAction`, `startCasting`, `stopCasting`, `closeCastDialog`, `terminateCastRoute`, `allowDesktopCapture`, `setPagesPickDisplayMedia`, `setAutoPictureInPicture`, `setPictureInPictureClosePausesVideo`, `setVideoUpscaling`, `setVideoUpscalingTestConditions`, `reservedShortcutsChanged`, `resolveCloseWithDownloads`, `askBeforeTerminating`, `answerTerminate`) | `engine.op` | the command's fields (`tab` as a key) | `{ok}` | `global` and its 13 `resolve_*`/cast/capture/terminate wrappers |
 | `setPageScript` | `engine.op` | `script` (string or null) | `{ok}` | `set_page_script` |
 | `beginTracing` / `endTracing` | `engine.op` | `keep` | `{started}` / `{path}` | `begin_tracing`, `end_tracing` |
 | `holdTabsForCli` | `engine.op` | `holds` | `CliHoldsKept` | `hold_tabs_for_cli` |

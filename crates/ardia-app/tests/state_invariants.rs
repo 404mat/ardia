@@ -604,7 +604,10 @@ fn state_machine_conserves_tabs_pins_folders_and_splits_across_seeded_transition
             }
             _ => {
                 if let Some(tab) = tab_ids.get(rng.usize(tab_ids.len())).cloned() {
-                    Action::DuplicateTab { tab }
+                    Action::DuplicateTab {
+                        tab,
+                        background: false,
+                    }
                 } else {
                     continue;
                 }

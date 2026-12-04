@@ -22,6 +22,8 @@ pub struct ChromeUi {
     pub menu: Option<(MenuTarget, Point<Pixels>)>,
     pub rename: Option<RenameTarget>,
     pub url_hover: bool,
+    pub zoom_bubble: bool,
+    pub overlay_closed_epoch: u64,
     pub edge: bool,
     pub peek_hover: bool,
     pub sidebar_drag: Option<f32>,

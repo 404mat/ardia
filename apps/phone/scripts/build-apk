@@ -20,9 +20,11 @@
 # ARDIA_BUILD_ROOT builds another checkout with these scripts (corex-build's build-only clone); --compose-key is
 # Mac-only, since only the Mac holds the Compose app's key. --version gives a --store build its release version
 # (0.2.47 or 0.2.47-nightly.2): android-version.ts turns it into the versionName and versionCode.
+# Talk to Me's engine (libptts_ffi.so and its notices, from build-phonon-android's cache, built there on a miss) goes
+# into every build for --abi; a --store build refuses to go without it, and ARDIA_PHONON=skip leaves it out of a lab build.
 set -euo pipefail
 if [ $# -lt 1 ] || [ "$1" = "--help" ] || [ "$1" = "-h" ]; then
-  sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
   [ $# -ge 1 ] && exit 0 || exit 64
 fi
 name="$1"
@@ -67,6 +69,11 @@ fi
 here="$(cd "$(dirname "$0")" && pwd)"
 root="${ARDIA_BUILD_ROOT:-$(cd "$here/../../.." && pwd)}"
 out="${ARDIA_APK_DIR:-/tmp/ardia-phone}"
+analyzer="${ARDIA_APKANALYZER:-${ANDROID_HOME:-$HOME/Library/Android/sdk}/cmdline-tools/latest/bin/apkanalyzer}"
+if [ "$r8" = "1" ] && [ ! -x "$analyzer" ]; then
+  echo "no apkanalyzer at $analyzer: install the SDK cmdline-tools or set ARDIA_APKANALYZER" >&2
+  exit 1
+fi
 tools="$(ls -d "${ANDROID_HOME:-$HOME/Library/Android/sdk}"/build-tools/* | sort -V | tail -1)"
 free=$(df -Pk "$root" | awk 'NR==2 {print int($4 / 1048576)}')
 if [ "$free" -lt 10 ]; then
@@ -106,6 +113,20 @@ if [ -n "$release" ]; then
 fi
 [ "$composeKey" = "1" ] && gradleArgs+=(-PardiaReleasePackage=true)
 gradleArgs+=(-PreactNativeArchitectures="$abis")
+phononDir=""
+if [ "${ARDIA_PHONON:-build}" = skip ]; then
+  phononNote="absent (ARDIA_PHONON=skip)"
+elif phononDir="$(ARDIA_BUILD_ROOT="$root" bash "$here/build-phonon-android" --abi "$abis" --print-dir)"; then
+  gradleArgs+=(-PardiaPhononDir="$phononDir")
+  phononNote="$(basename "$phononDir")"
+else
+  phononDir=""
+  phononNote="absent (build-phonon-android failed)"
+fi
+if [ -z "$phononDir" ]; then
+  [ "$lab" = "0" ] && { echo "a --store build carries Talk to Me's engine, and it is $phononNote" >&2; exit 1; }
+  echo "building without Talk to Me's engine: $phononNote" >&2
+fi
 case ",$compress," in *,libs,*) gradleArgs+=(-Pexpo.useLegacyPackaging=true) ;; esac
 case ",$compress," in *,dex,*) gradleArgs+=(-PardiaCompressDex=true) ;; esac
 outputs="$root/apps/phone/android/app/build/outputs"
@@ -143,6 +164,12 @@ if [ "$r8" = "1" ] && ! names="$(ARDIA_BUILD_ROOT="$root" python3 "$here/../test
   mv "$built" "$out/$name.rejected.apk"
   [ "$bundle" = "1" ] && mv "$out/$name.building.aab" "$out/$name.rejected.aab"
   echo "check-names.py found names R8 lost: kept as $name.rejected.apk, not shipped" >&2
+  exit 1
+fi
+if [ -n "$phononDir" ] && ! missing="$(python3 -I "$here/phonon-check.py" apk "$built" --abis "$abis" 2>&1)"; then
+  mv "$built" "$out/$name.rejected.apk"
+  [ "$bundle" = "1" ] && mv "$out/$name.building.aab" "$out/$name.rejected.aab"
+  echo "Talk to Me's engine in the APK failed its checks (${missing//$'\n'/; }): kept as $name.rejected.apk, not shipped" >&2
   exit 1
 fi
 if [ "$bundle" = "1" ]; then
@@ -183,6 +210,7 @@ sum="$(shasum -a 256 "$apk" | cut -d' ' -f1)"
   echo "lab: $([ "$lab" = "1" ] && echo on || echo off)"
   echo "r8: $([ "$r8" = "1" ] && echo on || echo off)"
   echo "abis: $abis"
+  echo "talk to me engine: $phononNote"
   echo "packaging: $packaging"
   [ "$r8" = "1" ] && echo "names: check-names.py passed"
   echo "versionCode: $version"

@@ -50,6 +50,7 @@ pub struct NewTab {
     pub opener: Option<TabId>,
     pub background: bool,
     pub index: Option<usize>,
+    pub after: Option<TabId>,
     pub pin: Option<TabPin>,
     pub snapshot: Option<Box<TabSnapshot>>,
     pub require_profile: Option<ProfileId>,
@@ -142,6 +143,9 @@ pub enum Action {
         last_closes_window: bool,
     },
     CloseSyncedTabs {
+        tabs: Vec<TabId>,
+    },
+    CloseTabsClosedElsewhere {
         tabs: Vec<TabId>,
     },
     ForgetTabs {
@@ -258,6 +262,7 @@ pub enum Action {
     },
     DuplicateTab {
         tab: TabId,
+        background: bool,
     },
     SelectTabs {
         window: WindowId,

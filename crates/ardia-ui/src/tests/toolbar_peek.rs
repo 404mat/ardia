@@ -166,3 +166,77 @@ fn the_toolbar_can_shrink_above_a_bookmarks_bar(cx: &mut TestAppContext) {
     assert_eq!(shrunk_bookmarks.top(), collapsed.bottom());
     assert_eq!(shrunk_bookmarks.size, bookmarks.size);
 }
+
+#[gpui::test]
+fn scrolling_down_glides_the_toolbar_shut_on_its_own_frames(cx: &mut TestAppContext) {
+    struct Stepped;
+    impl Drop for Stepped {
+        fn drop(&mut self) {
+            crate::sidebar::motion_clock::run_freely();
+        }
+    }
+    crate::sidebar::motion_clock::step_by_hand();
+    let _stepped = Stepped;
+    let browser = Browser::open(cx);
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: SettingsPatch::new().set("hideToolbarWhileScrolling", true),
+            from_sync: false,
+        },
+    );
+    let full = browser.bounds(cx, "toolbar").expect("the full toolbar");
+    let tab = browser.active();
+    for _ in 0..2 {
+        browser.host.scroll_toolbar_down(&tab);
+        cx.run_until_parked();
+        let mut frames = 0;
+        for _ in 0..30 {
+            crate::sidebar::motion_clock::advance(GLIDE / 8);
+            frames += cx
+                .update_window(browser.handle.into(), |_, window, cx| {
+                    window.simulate_next_frame(cx)
+                })
+                .expect("the window is open");
+            cx.run_until_parked();
+        }
+        assert!(frames > 0, "the collapse asks for its own frames");
+        assert_settled(&browser, cx);
+        let page = browser.bounds(cx, "page").expect("the page");
+        assert_eq!(page.top(), full.top() + px(STRIP_HEIGHT));
+        assert!(browser.bounds(cx, "toolbar").is_none());
+
+        browser.host.reveal_toolbar(&tab);
+        cx.run_until_parked();
+        for _ in 0..30 {
+            crate::sidebar::motion_clock::advance(GLIDE / 8);
+            cx.update_window(browser.handle.into(), |_, window, cx| {
+                window.simulate_next_frame(cx)
+            })
+            .expect("the window is open");
+            cx.run_until_parked();
+        }
+        assert_eq!(browser.bounds(cx, "toolbar"), Some(full));
+        assert_settled(&browser, cx);
+    }
+}
+
+fn assert_settled(browser: &Browser, cx: &mut TestAppContext) {
+    crate::sidebar::motion_clock::advance(GLIDE);
+    let frames = cx
+        .update_window(browser.handle.into(), |_, window, cx| {
+            window.simulate_next_frame(cx)
+        })
+        .expect("the window is open");
+    cx.run_until_parked();
+    let after = cx
+        .update_window(browser.handle.into(), |_, window, cx| {
+            window.simulate_next_frame(cx)
+        })
+        .expect("the window is open");
+    assert_eq!(
+        (frames, after),
+        (0, 0),
+        "a settled toolbar stops asking for frames"
+    );
+}
