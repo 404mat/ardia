@@ -19,7 +19,7 @@ import {
   type SendRecord,
 } from "./adapters.ts";
 import { fromLegacyUrl } from "./legacy.ts";
-import { escapedBytes, fillableOrigin, isSeal, LONGEST_USERNAME, MOST_PENDING_LOGINS } from "./logins.ts";
+import { escapedBytes, fillableOrigin, isSeal, LOGIN_SAVE_LIFETIME_MS, LONGEST_USERNAME, MOST_PENDING_LOGINS } from "./logins.ts";
 import { buildView, dataOwner, defaultProfileId, liveProfiles, type View } from "./view.ts";
 import { host, loaded, save, viewIsNew, type CompanionState } from "./state.ts";
 
@@ -139,8 +139,7 @@ export async function runCompanionCycle(input: CycleInput): Promise<CycleOutput>
     const ids = new Set(profiles.keys());
     const fallback = defaultProfileId(profiles);
     const owner = new Map([...ids].map((id) => [id, dataOwner(app, id)]));
-    const ownerScopes = new Set([...owner.values()].map(profileScope));
-    if (c.pulled[APP]) c.logins = (c.logins ?? []).filter((l) => ownerScopes.has(l.scope));
+    c.logins = (c.logins ?? []).filter((l) => now() - l.at < LOGIN_SAVE_LIFETIME_MS);
     const tabsOf = new Map<string, LocalTab[]>();
     for (const t of input.tabs ?? []) {
       const p = profileOf(app, ids, fallback, t.p);
@@ -350,19 +349,21 @@ export function companionRemoveBookmark(input: { profile: string; key: string })
   return { saved: save(true) };
 }
 
-export function companionSaveLogin(input: { profile: string; origin: string; username: string; sealed: string; at?: number }) {
+export function companionSaveLogin(input: { profile: string; owner: string; origin: string; username: string; sealed: string; at?: number }) {
   const c = loaded();
   if (!isLive(input.profile)) return refused;
-  const { origin, username, sealed } = input;
-  if (typeof origin !== "string" || typeof username !== "string" || typeof sealed !== "string") return refused;
+  const { owner, origin, username, sealed } = input;
+  if (typeof owner !== "string" || typeof origin !== "string" || typeof username !== "string" || typeof sealed !== "string") return refused;
   if (!fillableOrigin(origin) || escapedBytes(username) > LONGEST_USERNAME || !isSeal(sealed)) return refused;
   const scope = scopeFor(input.profile);
+  if (scope !== profileScope(owner)) return refused;
   const key = `pws:${origin}\n${username}`;
   const others = (c.logins ?? []).filter((l) => l.scope !== scope || l.key !== key);
   if (others.length >= MOST_PENDING_LOGINS) return refused;
   const previous = c.logins;
   const at = typeof input.at === "number" && Number.isFinite(input.at) ? input.at : Date.now();
-  c.logins = [...others, { scope, key, value: { o: origin, u: username, s: sealed }, at }];
+  const seen = c.scopes[scope]?.records[key]?.h ?? null;
+  c.logins = [...others, { scope, key, value: { o: origin, u: username, s: sealed }, seen, at }];
   let saved = false;
   try {
     saved = save(true);
