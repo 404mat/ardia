@@ -116,7 +116,7 @@ type SyncNative = {
   changeFolder(): Promise<ConnectResult>;
   offersGoogleDrive?(): boolean;
   useGoogleDrive?(phrase: string | null): Promise<ConnectResult>;
-  stopSyncing(): Promise<void>;
+  stopSyncing(): Promise<boolean | void>;
   acknowledgeReset(): Promise<void>;
   syncNow(): Promise<void>;
   isCycleRunning?(): Promise<boolean>;

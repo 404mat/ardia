@@ -111,12 +111,18 @@ export async function runCompanionCycle(input: CycleInput): Promise<CycleOutput>
   };
   const run = async (scope: string, adapters: Adapter[], profile: boolean) => {
     const state = (c.scopes[scope] ??= emptyScope());
-    const result = await syncScope({ scope, state, transport, adapters, clock, device, now, options: scopeOptions(scope, profile, input.drivePayloadBytes, checkpointOutgoing) });
+    const options = scopeOptions(scope, profile, input.drivePayloadBytes, checkpointOutgoing);
+    const passes = retiring && !state.joined ? 2 : 1;
+    let remaining = 0;
+    for (let pass = 0; pass < passes; pass++) {
+      const result = await syncScope({ scope, state, transport, adapters, clock, device, now, options });
+      published += result.published;
+      changed += result.changed;
+      remaining = result.pending;
+    }
+    pending += remaining;
     state.unapplied = state.unapplied.filter((k) => adapters.some((a) => k.startsWith(a.prefix)));
     c.pulled[scope] = true;
-    published += result.published;
-    changed += result.changed;
-    pending += result.pending;
     return state;
   };
 
