@@ -116,7 +116,57 @@ impl DesktopState {
 
 type Target = EngineResult<(Value, u64)>;
 
+fn capture_overlay_supported(viewport: bool, answer: &Value) -> bool {
+    viewport
+        && answer.get("version").and_then(Value::as_u64) == Some(1)
+        && ["blockLookup", "forwardWheel", "pageAgent"]
+            .iter()
+            .all(|field| answer.get(*field).and_then(Value::as_bool) == Some(true))
+}
+
 impl<T: DesktopTransport> DesktopEngine<T> {
+    pub(super) fn negotiate_capture_overlay(&self) {
+        let supported = self.shared.capture_capabilities.viewport
+            && self
+                .now("engine.op", self.engine_target(op("captureCapabilities")))
+                .is_ok_and(|answer| {
+                    capture_overlay_supported(self.shared.capture_capabilities.viewport, &answer)
+                });
+        self.shared
+            .capture_overlay
+            .store(supported, Ordering::Release);
+    }
+
+    pub(super) fn capture_blocks_op(
+        &self,
+        tab: EngineTabId,
+        frame: u64,
+        point: (f64, f64),
+        backing: f64,
+    ) -> Reply<Value> {
+        if !self.capture_capabilities_now().overlay {
+            return Reply::err(EngineError::Unsupported("look up capture blocks"));
+        }
+        if frame == 0
+            || ![point.0, point.1]
+                .into_iter()
+                .all(|n| n.is_finite() && (0.0..=100_000.0).contains(&n))
+            || !backing.is_finite()
+            || backing <= 0.0
+            || backing > 16.0
+        {
+            return Reply::err(EngineError::bad_argument("the capture lookup is invalid"));
+        }
+        self.later(
+            "tab.op",
+            self.tab_target(
+                tab,
+                json!({"op":"captureBlocks","frame":frame.to_string(),"x":point.0,"y":point.1,"backing":backing,"timeoutMs":1000}),
+            ),
+            Ok,
+        )
+    }
+
     fn require_ops(&self) -> EngineResult<()> {
         self.require_host("run that engine operation")?;
         if self.transport.speaks_v2() {
@@ -195,6 +245,60 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         Ok((payload, native))
     }
 
+    pub(super) fn page_view_op(
+        &self,
+        view: &NativeView,
+        query: PageViewQuery,
+    ) -> EngineResult<bool> {
+        let payload =
+            json!({"op": "pageViewQuery", "view": view.token().get().to_string(), "query": query});
+        let answer = self.now("engine.op", self.engine_target(payload))?;
+        field("pageViewQuery", &answer, "value")
+    }
+
+    pub(super) fn forward_page_wheel_op(
+        &self,
+        tab: EngineTabId,
+        wheel: crate::PageWheel,
+    ) -> EngineResult<()> {
+        if !wheel.is_valid() {
+            return Err(EngineError::bad_argument("the wheel input is invalid"));
+        }
+        let answer = self.now(
+            "tab.op",
+            self.tab_target(tab, json!({"op": "forwardWheel", "wheel": wheel})),
+        )?;
+        if field::<bool>("forwardWheel", &answer, "forwarded")? {
+            Ok(())
+        } else {
+            Err(EngineError::failed(
+                "the engine did not forward the wheel input",
+            ))
+        }
+    }
+
+    pub(super) fn set_scroll_observer_op(&self, enabled: bool) -> EngineResult<()> {
+        self.shared.scroll_observer.store(false, Ordering::Release);
+        if enabled && !self.transport.has_questions() {
+            return Err(EngineError::Unsupported(
+                "page input needs synchronous engine questions",
+            ));
+        }
+        let answer = self.now(
+            "engine.op",
+            self.engine_target(json!({"op": "setScrollObserver", "enabled": enabled})),
+        )?;
+        if field::<bool>("setScrollObserver", &answer, "enabled")? != enabled {
+            return Err(EngineError::BadReply(
+                "the scroll observer did not change state".into(),
+            ));
+        }
+        self.shared
+            .scroll_observer
+            .store(enabled, Ordering::Release);
+        Ok(())
+    }
+
     pub(super) fn query_op(&self, query: EngineQuery) -> EngineResult<Value> {
         self.now("engine.op", self.engine_target(payload_of(&query)?))
     }
@@ -254,6 +358,47 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         Ok(CliHoldsKept { kept, marked })
     }
 
+    pub(super) fn load_profile_op(&self, name: &str) -> Reply<EngineProfileId> {
+        if let Err(error) = self.on_owner() {
+            return Reply::err(error);
+        }
+        {
+            let mut state = self.shared.state.lock();
+            if !state.started {
+                return Reply::err(EngineError::NotStarted);
+            }
+            if !self.transport.speaks_v2() {
+                return Reply::ok(state.profile_named(name));
+            }
+        }
+        let shared = Arc::downgrade(&self.shared);
+        let name = name.to_owned();
+        self.later_answer(
+            "profile.op",
+            Ok((json!({ "op": "load", "profile": name }), 0)),
+            move |answer| {
+                match answer {
+                    Ok(answer) => {
+                        let loaded: String = field("load", &answer, "profile")?;
+                        if loaded != name {
+                            return Err(EngineError::BadReply(format!(
+                                "load for {name:?} answered another profile {loaded:?}"
+                            )));
+                        }
+                    }
+                    Err(EngineError::Unsupported(_)) => {}
+                    Err(error) => return Err(error),
+                }
+                let shared = shared.upgrade().ok_or(EngineError::NotStarted)?;
+                let mut state = shared.state.lock();
+                if !state.started {
+                    return Err(EngineError::NotStarted);
+                }
+                Ok(state.profile_named(&name))
+            },
+        )
+    }
+
     pub(super) fn off_the_record_op(&self, profile: EngineProfileId) -> Reply<EngineProfileId> {
         let shared = Arc::downgrade(&self.shared);
         let original = match self.shared.state.lock().profile(profile) {
@@ -278,10 +423,26 @@ impl<T: DesktopTransport> DesktopEngine<T> {
     }
 
     pub(super) fn delete_profile_op(&self, profile: EngineProfileId) -> Reply<bool> {
+        let shared = Arc::downgrade(&self.shared);
+        let original = match self.shared.state.lock().profile(profile) {
+            Ok(name) => name.to_owned(),
+            Err(error) => return Reply::err(error),
+        };
         self.later(
             "profile.op",
             self.profile_target(profile, op("delete")),
-            |answer| field("delete", &answer, "deleted"),
+            move |answer| {
+                let deleted = field::<bool>("delete", &answer, "deleted")?;
+                if deleted {
+                    let shared = shared.upgrade().ok_or(EngineError::NotStarted)?;
+                    shared
+                        .state
+                        .lock()
+                        .profiles
+                        .retain(|id, name| *id != profile && !is_private_of(name, &original));
+                }
+                Ok(deleted)
+            },
         )
     }
 
@@ -829,6 +990,25 @@ impl<T: DesktopTransport> DesktopEngine<T> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn capture_overlay_requires_viewport_and_the_complete_versioned_contract() {
+        let complete = json!({"version":1,"blockLookup":true,"forwardWheel":true,"pageAgent":true});
+        assert!(capture_overlay_supported(true, &complete));
+        assert!(!capture_overlay_supported(false, &complete));
+        assert!(!capture_overlay_supported(true, &Value::Null));
+        for field in ["version", "blockLookup", "forwardWheel", "pageAgent"] {
+            let mut missing = complete.clone();
+            missing.as_object_mut().unwrap().remove(field);
+            assert!(!capture_overlay_supported(true, &missing));
+            let mut refused = complete.clone();
+            refused[field] = Value::Bool(false);
+            assert!(!capture_overlay_supported(true, &refused));
+        }
+        let mut future = complete;
+        future["version"] = json!(2);
+        assert!(!capture_overlay_supported(true, &future));
+    }
+
     #[derive(Default)]
     struct Host {
         v2: bool,
@@ -839,6 +1019,8 @@ mod tests {
         sink: Mutex<Option<Sink>>,
         close_also: Mutex<Option<String>>,
         stopped: std::sync::atomic::AtomicBool,
+        defer_loads: std::sync::atomic::AtomicBool,
+        loads: Mutex<Vec<Done>>,
     }
 
     struct Fake(Arc<Host>);
@@ -874,6 +1056,10 @@ mod tests {
                 }
             }
             let op = args.get("op").and_then(Value::as_str).unwrap_or_default();
+            if verb == "profile.op" && op == "load" && self.0.defer_loads.load(Ordering::Acquire) {
+                self.0.loads.lock().push(done);
+                return;
+            }
             let answer = self
                 .0
                 .answers
@@ -882,6 +1068,7 @@ mod tests {
                 .cloned()
                 .unwrap_or_else(|| match verb {
                     "tab.create" => json!({ "tab": 7 }),
+                    "profile.op" if op == "load" => json!({ "profile": args["profile"] }),
                     _ => json!({ "ok": true }),
                 });
             match answer.get("error").and_then(Value::as_str) {
@@ -1003,6 +1190,70 @@ mod tests {
             .unwrap()
             .key
             .clone()
+    }
+
+    #[test]
+    fn loads_wait_for_the_engine_and_concurrent_loads_resolve_to_one_profile() {
+        let s = setup(true);
+        s.host.defer_loads.store(true, Ordering::Release);
+        let mut first = s.engine.load_profile("New");
+        let mut second = s.engine.load_profile("New");
+        assert!(first.try_take().is_none());
+        assert!(second.try_take().is_none());
+        assert!(s.engine.shared.state.lock().profile_id("New").is_none());
+        let callbacks = std::mem::take(&mut *s.host.loads.lock());
+        assert_eq!(callbacks.len(), 2);
+        for callback in callbacks {
+            callback(Ok(json!({ "profile": "New" })));
+        }
+        assert_eq!(first.block().unwrap(), second.block().unwrap());
+    }
+
+    #[test]
+    fn failed_or_mismatched_loads_never_register_a_profile() {
+        let s = setup(true);
+        for reply in [
+            json!({ "error": "profile denied" }),
+            json!({ "profile": "Other" }),
+            Value::Null,
+        ] {
+            answer(&s.host, "profile.op load", reply);
+            assert!(s.engine.load_profile("New").block().is_err());
+            assert!(s.engine.shared.state.lock().profile_id("New").is_none());
+        }
+        answer(
+            &s.host,
+            "profile.op load",
+            json!({ "error": "unsupported" }),
+        );
+        assert!(s.engine.load_profile("New").block().is_ok());
+    }
+
+    #[test]
+    fn a_confirmed_profile_deletion_invalidates_only_its_regular_and_private_handles() {
+        let s = setup(true);
+        let default = s.engine.default_profile().unwrap();
+        s.host.answers.lock().insert(
+            "profile.op offTheRecord".into(),
+            json!({"profile": "Incognito@Work"}),
+        );
+        let private = s.engine.off_the_record_profile(s.profile).block().unwrap();
+        s.host
+            .answers
+            .lock()
+            .insert("profile.op delete".into(), json!({"deleted": false}));
+        assert_eq!(s.engine.delete_profile(s.profile).block(), Ok(false));
+        assert!(s.engine.shared.state.lock().profile(s.profile).is_ok());
+        assert!(s.engine.shared.state.lock().profile(private).is_ok());
+        s.host
+            .answers
+            .lock()
+            .insert("profile.op delete".into(), json!({"deleted": true}));
+        assert_eq!(s.engine.delete_profile(s.profile).block(), Ok(true));
+        let state = s.engine.shared.state.lock();
+        assert!(state.profile(s.profile).is_err());
+        assert!(state.profile(private).is_err());
+        assert!(state.profile(default).is_ok());
     }
 
     #[test]

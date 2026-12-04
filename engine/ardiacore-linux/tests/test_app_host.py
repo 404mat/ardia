@@ -26,7 +26,7 @@ uint32_t ARDIA_CALL ArdiaAppAbiVersion(void) {
 }
 
 int32_t ARDIA_CALL ArdiaAppStart(const ArdiaEngineApi* engine) {
-  if (!engine || engine->version < 2 || engine->size < sizeof(ArdiaEngineApi)) {
+  if (!engine || engine->version < 2 || engine->size < ARDIA_ENGINE_API_V2_SIZE) {
     g_failure = "v2 required";
     return 1;
   }
@@ -167,6 +167,7 @@ class LinuxAppHostTests(unittest.TestCase):
             subprocess.run(
                 [compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-g',
                  '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
+                 *(['-no-pie'] if platform.system() == 'Linux' else []),
                  '-I', str(SOURCE), '-I', str(DESKTOP_SOURCE),
                  str(ROOT / 'tests/app_host_core_test.cc'),
                  str(LINUX / 'ac_linux_app_core.cc'),
@@ -201,6 +202,7 @@ class LinuxAppHostTests(unittest.TestCase):
             subprocess.run(
                 [compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-g',
                  '-DUSE_GLIB', '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
+                 *(['-no-pie'] if platform.system() == 'Linux' else []),
                  '-I', str(SOURCE), '-I', str(DESKTOP_SOURCE),
                  str(ROOT / 'tests/fd_watch_test.cc'),
                  str(LINUX / 'ac_linux_fd_watch.cc'),
@@ -306,6 +308,44 @@ Entry(ArdiaEngineFdReady ready, Entry&& other) noexcept
 Log("stop_fn_(now)", 'x', 1'000);
 """
         self.assertEqual(direct_app_calls(source), [])
+
+    def test_the_tab_scoped_popup_blocker_is_only_reached_through_a_live_lookup(self):
+        host = (LINUX / 'ac_linux_app_host.cc').read_text()
+        self.assertIn('popups_ != blocked_content::PopupBlockerTabHelper::FromWebContents(', host)
+        self.assertIn('if (auto* popups = LivePopups()) {', host)
+        self.assertNotIn('popups_->', host)
+
+    def test_the_app_library_stops_once_and_keeps_no_browser_it_stopped_watching(self):
+        host = (LINUX / 'ac_linux_app_host.cc').read_text()
+
+        def body(signature):
+            start = host.index(signature)
+            return host[start:host.index('\n  }\n', start)]
+
+        self.assertIn('if (std::exchange(library_stopped_, true)) {', body('  void StopLibrary() {'))
+        self.assertEqual(host.count('browser_observation_.Reset();'), 1)
+        def in_order(text, calls, where):
+            places = [text.find(call) for call in calls]
+            self.assertNotIn(-1, places, f'{where} is missing one of {calls}')
+            self.assertEqual(places, sorted(places), f'{where} must run {calls} in this order')
+
+        for stop in ('  void StopLibrary() {', '  void FailStart('):
+            in_order(body(stop), ('DetachAllWindows();', 'StopWatchingBrowsers();', 'weak_factory_.InvalidateWeakPtrs();'), stop)
+        watching = body('  void StopWatchingBrowsers() {')
+        for cleared in ('hosted_.clear();', 'foreign_.clear();', 'popup_browsers_.clear();', 'browser_observation_.Reset();'):
+            in_order(watching, ('TabStripModelObserver::StopObservingAll(this);', cleared), 'StopWatchingBrowsers()')
+        create = body('  void FinishCreateTab(')
+        guard = create.index('if (library_stopped_ || quit_committed_) {')
+        guard_open = create.index('{', guard)
+        guard_close = create.index('}', guard_open)
+        self.assertNotIn('{', create[guard_open + 1:guard_close])
+        send_error = create.index('reply.SendError(', guard_open)
+        early_return = create.index('return;', send_error)
+        first_work = min(create.index(later) for later in ('if (!profile) {', 'FindTab(key)', 'NewPage('))
+        self.assertLess(guard_open, send_error)
+        self.assertLess(send_error, early_return)
+        self.assertLess(early_return, guard_close)
+        self.assertLess(guard_close, first_work)
 
     def test_app_host_wires_v2_api_never_dlcloses_and_hooks_lifecycle(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()

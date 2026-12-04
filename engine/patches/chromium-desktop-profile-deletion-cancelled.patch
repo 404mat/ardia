@@ -1,0 +1,62 @@
+--- a/chrome/browser/profiles/nuke_profile_directory_utils.h
++++ b/chrome/browser/profiles/nuke_profile_directory_utils.h
+@@ -8,6 +8,7 @@
+ #include "base/functional/callback_forward.h"
+ 
+ namespace base {
++class CallbackListSubscription;
+ class FilePath;
+ }
+ 
+@@ -22,6 +23,9 @@
+ // Returns if profile is marked for deletion.
+ bool IsProfileDirectoryMarkedForDeletion(const base::FilePath& profile_path);
+ 
++base::CallbackListSubscription AddProfileDeletionCancelledCallback(
++    base::RepeatingCallback<void(const base::FilePath&)> callback);
++
+ // Cancel a scheduling deletion, so ScheduleProfileDirectoryForDeletion can be
+ // called again successfully.
+ void CancelProfileDeletion(const base::FilePath& path);
+--- a/chrome/browser/profiles/nuke_profile_directory_utils.cc
++++ b/chrome/browser/profiles/nuke_profile_directory_utils.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <map>
+ 
++#include "base/callback_list.h"
+ #include "base/check_op.h"
+ #include "base/files/file_path.h"
+ #include "base/files/file_util.h"
+@@ -60,6 +61,11 @@
+ ProfileDeletionMap& ProfilesToDelete() {
+   static base::NoDestructor<ProfileDeletionMap> profiles_to_delete;
+   return *profiles_to_delete;
++}
++
++base::RepeatingCallbackList<void(const base::FilePath&)>& DeletionCancelledCallbacks() {
++  static base::NoDestructor<base::RepeatingCallbackList<void(const base::FilePath&)>> callbacks;
++  return *callbacks;
+ }
+ 
+ NukeProfileResult GetNukeProfileResult(size_t retry_count, bool success) {
+@@ -138,12 +144,18 @@
+          it->second == ProfileDeletionStage::MARKED;
+ }
+ 
++base::CallbackListSubscription AddProfileDeletionCancelledCallback(
++    base::RepeatingCallback<void(const base::FilePath&)> callback) {
++  return DeletionCancelledCallbacks().Add(std::move(callback));
++}
++
+ void CancelProfileDeletion(const base::FilePath& path) {
+   CHECK(!ProfilesToDelete().contains(path) ||
+             ProfilesToDelete()[path] == ProfileDeletionStage::SCHEDULING,
+         base::NotFatalUntil::M162);
+-  ProfilesToDelete().erase(path);
++  const bool cancelled = ProfilesToDelete().erase(path) != 0;
+   ProfileMetrics::LogProfileDeleteUser(ProfileMetrics::DELETE_PROFILE_ABORTED);
++  if (cancelled) DeletionCancelledCallbacks().Notify(path);
+ }
+ 
+ // Schedule a profile for deletion if it isn't already scheduled.

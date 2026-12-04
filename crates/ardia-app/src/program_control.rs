@@ -81,6 +81,8 @@ pub struct ProgramControlBook {
     drags_ended: DragsEnded,
     statuses_applied: u64,
     last_status: Option<StatusShown>,
+    #[cfg(target_os = "linux")]
+    waiting_for_first_windows: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -442,6 +444,10 @@ impl ProgramControlBook {
     }
 
     pub fn next_send(&mut self) -> Option<ControlSend> {
+        #[cfg(target_os = "linux")]
+        if self.waiting_for_first_windows {
+            return None;
+        }
         let item = self.writes.lock().queue.pop_front()?;
         if item.on {
             self.stop_reason = None;
@@ -836,10 +842,42 @@ impl AppCoordinator {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn defer_control_until_first_windows(&self) {
+        self.bridge.lock().program_control.waiting_for_first_windows = true;
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn control_windows_initialized(&self) {
+        if self.is_shutting_down() {
+            return;
+        }
+        {
+            let mut bridge = self.bridge.lock();
+            let book = &mut bridge.program_control;
+            if !book.waiting_for_first_windows {
+                return;
+            }
+            {
+                let mut writes = book.writes.lock();
+                let on = writes.applied_on == Some(true);
+                let latest = writes.latest_request;
+                writes
+                    .queue
+                    .retain(|queued| !queued.on || (on && queued.request == latest));
+            }
+            book.waiting_for_first_windows = false;
+        }
+        self.sync_control_server();
+    }
+
     pub(crate) fn sync_control_server(&self) {
         let on = self.program_control_on();
         let show_pill = self.store().snapshot().settings.show_cli_pill;
         self.with_program_control(|book| book.settings_seen(on, show_pill));
+        if on && let Some(me) = self.weak().upgrade() {
+            let _ = me.ensure_control_socket();
+        }
         if !self.on_main_thread() {
             self.post(|coordinator| coordinator.sync_control_server());
             return;
@@ -919,6 +957,122 @@ mod recovery;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_window_startup_keeps_control_writes_queued_until_the_launch_tail() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use ardia_engine::mock::MockCall;
+        use ardia_state::persistence::session::{LoadOptions, SessionData};
+
+        for (choices, shutting_down, mut expected) in [
+            (&[true][..], false, vec![json!({ "on": true })]),
+            (&[false][..], false, vec![json!({ "on": false })]),
+            (
+                &[false, true][..],
+                false,
+                vec![json!({ "on": false }), json!({ "on": true })],
+            ),
+            (
+                &[false, true, false][..],
+                false,
+                vec![json!({ "on": false }), json!({ "on": false })],
+            ),
+            (&[][..], true, vec![]),
+        ] {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let mut session = SessionData::fresh(LoadOptions::default());
+            session.settings.cli_control = true;
+            let store = Arc::new(ardia_state::BrowserStore::in_memory(
+                ardia_state::BrowserState::from_session(session, 1_795_000_000_000),
+                ardia_state::ids::IdGen::with_launch("control-startup"),
+            ));
+            let engine = Arc::new(ardia_engine::MockBrowserEngine::started());
+            let initializing = Arc::new(AtomicBool::new(true));
+            let still_initializing = initializing.clone();
+            engine.set_service_handler("ac_cli_control", move |_, args| {
+                let on = args.get("on").and_then(Value::as_bool) == Some(true);
+                if on && still_initializing.load(Ordering::Acquire) {
+                    return Ok(json!({
+                        "state": "off",
+                        "generation": 1,
+                        "reason": "The control server didn't start."
+                    }));
+                }
+                Ok(json!({
+                    "state": if on { "on" } else { "off" },
+                    "generation": 1
+                }))
+            });
+            let shared: Arc<dyn ardia_engine::BrowserEngine> = engine.clone();
+            let app = AppCoordinator::new(
+                store,
+                shared,
+                crate::coordinator::CoordinatorConfig::default(),
+            );
+            engine.take_calls();
+            let sent = || {
+                engine
+                    .calls()
+                    .into_iter()
+                    .filter_map(|call| match call {
+                        MockCall::Service { name, args, .. } if name == "ac_cli_control" => {
+                            Some(args)
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            app.show_windows_before_tabs();
+            app.start();
+            assert!(
+                app.take_effects()
+                    .iter()
+                    .any(|effect| matches!(effect, crate::ShellEffect::OpenBrowserWindow { .. }))
+            );
+            app.sync_control_server();
+            assert!(
+                sent().is_empty(),
+                "native control started before the window: {:?}",
+                sent()
+            );
+            assert!(app.program_control_on());
+            for &on in choices {
+                app.set_control_by_user(on);
+            }
+            if shutting_down {
+                app.begin_shutdown();
+            }
+            pump(&app);
+            app.sync_control_server();
+            assert!(
+                sent().is_empty(),
+                "a coordinator pass or settings write bypassed window initialization: {:?}",
+                sent()
+            );
+            initializing.store(false, Ordering::Release);
+            app.control_windows_initialized();
+            pump(&app);
+            assert_eq!(sent(), expected);
+            if let Some(&on) = choices.last() {
+                assert_eq!(app.program_control_on(), on);
+                assert!(!app.control_stopped_itself());
+                app.set_control_by_user(!on);
+                app.set_control_by_user(on);
+                app.control_windows_initialized();
+                pump(&app);
+                expected.extend([json!({ "on": !on }), json!({ "on": on })]);
+                assert_eq!(sent(), expected, "post-startup writes changed order");
+                assert_eq!(app.program_control_on(), on);
+                app.begin_shutdown();
+            } else {
+                app.sync_control_server();
+                assert!(sent().is_empty(), "shutdown started the deferred server");
+            }
+        }
+    }
 
     #[test]
     fn drags_the_engine_ended_count_once_from_its_running_totals_like_the_old_app() {

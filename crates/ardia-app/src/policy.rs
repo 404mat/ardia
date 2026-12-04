@@ -133,6 +133,17 @@ impl HostPolicy for AppPolicy {
             .is_some_and(|coordinator| coordinator.holds_system_quit())
     }
 
+    fn page_scroll_input(
+        &self,
+        view: ardia_engine::ViewToken,
+        wheel: ardia_engine::PageWheel,
+        takes_swipes: bool,
+    ) -> bool {
+        self.coordinator
+            .upgrade()
+            .is_some_and(|app| app.page_scroll_from_native(view, wheel, takes_swipes))
+    }
+
     fn context_menu_items(
         &self,
         _tab: EngineTabId,
@@ -438,9 +449,8 @@ impl AppCoordinator {
             | "forceReload" | "stop" | "copyUrl" | "copyUrlAsMarkdown" | "share" | "toggleMute"
             | "findInPage" | "zoomIn" | "zoomOut" | "zoomReset" | "devTools" | "toggleDevTools"
             | "viewSource" | "print" | "savePage" => tab.is_some(),
-            "capture" | "captureFullPage" => tab.is_some_and(|t| {
-                crate::capture::captures_page(&t.url) && self.engine_tab(&t.id).is_some()
-            }),
+            "captureFullPage" => tab.is_some_and(|t| self.can_capture_full_page(&t.id)),
+            "capture" => tab.is_some_and(|t| self.can_capture_page(&t.id)),
             "back" => tab.is_some_and(|t| t.live.can_go_back),
             "forward" => tab.is_some_and(|t| t.live.can_go_forward),
             "returnToPinnedUrl" => tab.is_some_and(|t| {

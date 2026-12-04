@@ -16,6 +16,7 @@
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/native_ui_types.h"
 #include "ui/ozone/platform_selection.h"
+#include "ui/ozone/public/ozone_platform.h"
 
 #if BUILDFLAG(SUPPORTS_OZONE_X11)
 #include "ui/gfx/x/connection.h"
@@ -79,6 +80,7 @@ void LinuxDisplayInfo::EnsureInitialized() {
 
   if (platform == "wayland") {
     display_.kind = ARDIA_ENGINE_SURFACE_WAYLAND;
+    display_.nativeDisplay = ui::OzonePlatform::GetInstance()->GetSharedWaylandDisplay();
     name_ = env->GetVar("WAYLAND_DISPLAY").value_or("");
     display_.name = name_.c_str();
     return;
@@ -101,7 +103,7 @@ bool IsRunningOnX11() {
 }
 
 uint32_t X11WindowOf(BrowserWindowInterface* browser) {
-  if (!browser) {
+  if (!IsRunningOnX11() || !browser) {
     return 0;
   }
   ui::BaseWindow* window = browser->GetWindow();
@@ -173,6 +175,44 @@ void ParkX11PageWindow(uint32_t page_xid) {
       .border_width = 0u,
   });
   connection->Flush();
+#endif
+}
+
+bool PrepareX11PageWindow(BrowserWindowInterface* browser) {
+#if BUILDFLAG(SUPPORTS_OZONE_X11)
+  x11::Connection* connection = ActiveX11Connection();
+  const uint32_t xid = X11WindowOf(browser);
+  if (!connection || xid == 0) {
+    return false;
+  }
+  static x11::Window holding = x11::Window::None;
+  if (holding == x11::Window::None) {
+    const auto candidate = connection->GenerateId<x11::Window>();
+    auto created = connection->CreateWindow({
+        .wid = candidate,
+        .parent = connection->default_root(),
+        .x = kParkedX11Coord,
+        .y = kParkedX11Coord,
+        .width = 1,
+        .height = 1,
+        .c_class = x11::WindowClass::InputOutput,
+        .override_redirect = x11::Bool32(true),
+    }).Sync();
+    if (created.error) {
+      return false;
+    }
+    holding = candidate;
+  }
+  const auto page = static_cast<x11::Window>(xid);
+  if (connection->UnmapWindow({page}).Sync().error ||
+      connection->ReparentWindow({page, holding, 0, 0}).Sync().error) {
+    return false;
+  }
+  browser->GetWindow()->ShowInactive();
+  ParkX11PageWindow(xid);
+  return true;
+#else
+  return false;
 #endif
 }
 

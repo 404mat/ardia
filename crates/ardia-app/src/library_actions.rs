@@ -627,6 +627,17 @@ impl AppCoordinator {
         self.test_confirm_titled(question, "Cancel")
     }
 
+    pub(crate) fn a_person_can_see_questions(&self) -> bool {
+        let test = std::env::var(crate::control_peer::TEST_ENV).ok();
+        !self.config.background
+            || crate::menu_test::dialog_test_file(
+                self.config.scratch,
+                self.config.data_dir.as_deref(),
+                test.as_deref(),
+            )
+            .is_some()
+    }
+
     fn test_confirm_titled(
         &self,
         question: &Confirmation,
@@ -752,37 +763,96 @@ impl AppCoordinator {
         };
         #[cfg(target_os = "macos")]
         {
-            use ardia_engine::macos::dialogs::Alert;
-            let mut alert = Alert::confirm(
-                &question.title,
-                &question.message,
-                &question.confirm,
-                cancel,
-            );
-            if question.destructive {
-                alert = alert.destructive();
-            }
-            let parent = self
-                .config
-                .hosts_native_windows
-                .then(|| self.engine_window(window))
-                .flatten()
-                .and_then(|engine_window| {
-                    self.engine()
-                        .and_then(|engine| engine.native_window_handle(engine_window).ok())
-                });
-            let shown = alert.show(parent.as_ref());
+            let shown = self.confirm_alert(window, &question, cancel);
             self.spawn_under(crate::counted::token(), async move {
                 let _ = answer.send(shown.await.map_or(unshown, |choice| choice.chose(0)));
             });
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (window, question, cancel);
-            log::warn!("there's no dialog to ask in on this platform");
-            let _ = answer.send(unshown);
+            let shown = self.ask_confirmation(crate::webkit::tabs::ConfirmRequest {
+                id: 0,
+                window: Some(window.clone()),
+                title: question.title,
+                message: question.message,
+                confirm: question.confirm,
+                cancel: cancel.to_owned(),
+                unshown,
+            });
+            self.spawn_under(crate::counted::token(), async move {
+                let _ = answer.send(shown.await.unwrap_or(unshown));
+            });
         }
         reply
+    }
+
+    pub fn ask_in_window_seen(
+        &self,
+        window: &WindowId,
+        question: Confirmation,
+    ) -> oneshot::Receiver<Option<bool>> {
+        let (answer, reply) = oneshot::channel();
+        let given = self.test_confirm_titled(&question, "Cancel").or_else(|| {
+            let mut bridge = self.bridge.lock();
+            let held = bridge.confirm_hold.as_mut()?;
+            let (said, given) = oneshot::channel();
+            held.push(said);
+            Some(given)
+        });
+        if let Some(given) = given {
+            self.spawn_under(crate::counted::token(), async move {
+                let _ = answer.send(given.await.ok());
+            });
+            return reply;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let shown = self.confirm_alert(window, &question, "Cancel");
+            self.spawn_under(crate::counted::token(), async move {
+                let _ = answer.send(
+                    shown
+                        .await
+                        .ok()
+                        .filter(|choice| choice.shown)
+                        .map(|choice| choice.chose(0)),
+                );
+            });
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (window, question);
+            let _ = answer.send(None);
+        }
+        reply
+    }
+
+    #[cfg(target_os = "macos")]
+    fn confirm_alert(
+        &self,
+        window: &WindowId,
+        question: &Confirmation,
+        cancel: &str,
+    ) -> ardia_engine::Reply<ardia_engine::macos::dialogs::AlertResponse> {
+        use ardia_engine::macos::dialogs::Alert;
+        let mut alert = Alert::confirm(
+            &question.title,
+            &question.message,
+            &question.confirm,
+            cancel,
+        );
+        if question.destructive {
+            alert = alert.destructive();
+        }
+        let parent = self
+            .config
+            .hosts_native_windows
+            .then(|| self.engine_window(window))
+            .flatten()
+            .and_then(|engine_window| {
+                self.engine()
+                    .and_then(|engine| engine.native_window_handle(engine_window).ok())
+            });
+        alert.show(parent.as_ref())
     }
 
     pub fn clear_browsing_data_for(
@@ -1187,6 +1257,96 @@ mod tests {
         app.start();
         app.pump();
         (app, engine)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn desktop_confirmations_wait_for_the_shell_answer() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let (app, _) = downloads_app("desktop-confirmation");
+        let window = app.store.snapshot().window_order[0].clone();
+        app.take_effects();
+        for accepted in [false, true] {
+            let mut reply = app.ask_in_window_titled(
+                &window,
+                Confirmation {
+                    title: "Delete bookmark?".into(),
+                    message: "This bookmark will be removed.".into(),
+                    confirm: "Delete".into(),
+                    destructive: true,
+                },
+                "Keep Bookmark",
+            );
+            assert_eq!(reply.try_recv().unwrap(), None);
+            let request = app
+                .take_effects()
+                .into_iter()
+                .find_map(|effect| match effect {
+                    crate::coordinator::ShellEffect::Confirm(request) => Some(request),
+                    _ => None,
+                })
+                .expect("the shell receives the confirmation");
+            assert_eq!(request.window, Some(window.clone()));
+            assert_eq!(request.cancel, "Keep Bookmark");
+            app.answer_confirm(request.id, accepted);
+            app.poll_parked();
+            assert_eq!(reply.try_recv().unwrap(), Some(accepted));
+        }
+        for choice in [None, Some(0), Some(1), Some(99)] {
+            let mut reply = app.ask_in_window_unless_unshown(
+                &WindowId::new(ardia_ui::host::SETTINGS_WINDOW_ID),
+                Confirmation {
+                    title: crate::import_clash::CLASH_TITLE.into(),
+                    message: crate::import_clash::CLASH_MESSAGE.into(),
+                    confirm: crate::import_clash::CLASH_NEW.into(),
+                    destructive: false,
+                },
+                crate::import_clash::CLASH_REPLACE,
+                true,
+            );
+            let request = app
+                .take_effects()
+                .into_iter()
+                .find_map(|effect| match effect {
+                    crate::coordinator::ShellEffect::Confirm(request) => Some(request),
+                    _ => None,
+                })
+                .expect("the import clash reaches the shell");
+            assert!(request.unshown);
+            assert!(request.buttons()[0].is_cancel());
+            assert!(!request.buttons()[1].is_cancel());
+            app.answer_confirm(request.id, request.answered(choice));
+            app.poll_parked();
+            assert_eq!(reply.try_recv().unwrap(), Some(choice != Some(1)));
+        }
+        for kind in [
+            crate::close_warnings::WarningKind::ClosingWindow,
+            crate::close_warnings::WarningKind::ClosingLastTab,
+            crate::close_warnings::WarningKind::ClosingTabGroup,
+            crate::close_warnings::WarningKind::MovingTabsToProfile,
+        ] {
+            let mut reply = app.ask_warning(&crate::close_warnings::Warning {
+                kind,
+                window: Some(window.clone()),
+                title: "Close?".into(),
+                message: "Your tabs will close.".into(),
+                confirm: "Close".into(),
+                suppression: crate::close_warnings::ASK_AGAIN,
+                closing: Vec::new(),
+            });
+            assert_eq!(reply.try_recv().unwrap(), None);
+            let request = app
+                .take_effects()
+                .into_iter()
+                .find_map(|effect| match effect {
+                    crate::coordinator::ShellEffect::Confirm(request) => Some(request),
+                    _ => None,
+                })
+                .expect("close and profile warnings reach the shell");
+            app.answer_confirm(request.id, true);
+            app.poll_parked();
+            assert!(reply.try_recv().unwrap().unwrap().confirmed);
+        }
     }
 
     fn send_download(

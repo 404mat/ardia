@@ -745,7 +745,10 @@ impl AppCoordinator {
                 _ => Err("which layout?".into()),
             },
             "toggleTabLayout" => {
-                let layout = match state.settings.tab_layout {
+                let current = window.as_ref().map_or(state.settings.tab_layout, |id| {
+                    state.tab_layout(id.as_str())
+                });
+                let layout = match current {
                     TabLayout::Sidebar => TabLayout::Top,
                     TabLayout::Top => TabLayout::Sidebar,
                 };
@@ -2145,6 +2148,58 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn keys_moved_in_settings_move_in_the_menu_a_focused_page_uses() {
+        use ardia_engine::macos::menu::MenuContext;
+        use ardia_state::shortcuts::{Platform, Shortcut, set_override};
+
+        let mut state = ardia_state::BrowserState::default();
+        let shortcuts = &mut std::sync::Arc::make_mut(&mut state.settings).shortcuts;
+        set_override(shortcuts, "bookmarkPage", None);
+        for (id, glyphs) in [("duplicateTab", "⌘D"), ("searchTabs", "⇧⌘E")] {
+            set_override(shortcuts, id, Shortcut::parse_glyphs(glyphs).as_ref());
+        }
+        let mut bar = native::menu_bar(&MenuContext::default());
+        native::apply_shortcuts(&mut bar, &state.shortcut_map(Platform::Mac));
+        let keyed = native::commands_with_keys(&bar);
+        let holders = |keys: &str| -> Vec<&str> {
+            keyed
+                .iter()
+                .filter(|(_, _, held)| held == keys)
+                .map(|(command, _, _)| command.as_str())
+                .collect()
+        };
+        assert_eq!(holders("cmd-d"), ["duplicateTab"]);
+        assert_eq!(holders("shift-cmd-e"), ["searchTabs"]);
+        assert!(
+            holders("shift-cmd-a").is_empty(),
+            "{:?}",
+            holders("shift-cmd-a")
+        );
+        let bookmark_rows: Vec<_> = bar
+            .commands()
+            .into_iter()
+            .filter(|item| item.command == "bookmarkPage")
+            .collect();
+        assert!(!bookmark_rows.is_empty());
+        assert!(bookmark_rows.iter().all(|item| item.shortcut.is_none()));
+        let reserved = crate::policy::reserved_chords(&bar);
+        let chord = |key: &str| {
+            ardia_engine::KeyChord::new(
+                key,
+                ardia_engine::Modifiers::SHIFT | ardia_engine::Modifiers::COMMAND,
+            )
+        };
+        assert!(reserved.contains(&chord("e")));
+        assert!(!reserved.contains(&chord("a")));
+        assert!(
+            bar.shortcut_conflicts().is_empty(),
+            "{:?}",
+            bar.shortcut_conflicts()
+        );
     }
 
     #[cfg(target_os = "macos")]

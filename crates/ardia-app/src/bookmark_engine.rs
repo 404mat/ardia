@@ -2622,6 +2622,12 @@ impl AppCoordinator {
             .any(|p| !p.is_incognito() && state.engine_profile(p) == engine)
     }
 
+    pub(crate) fn forget_deleted_bookmark_engine(&self, engine: &str) {
+        if !Self::has_bookmark_profile(&self.store.snapshot(), engine) {
+            self.bridge.lock().bookmark_sync.engines.remove(engine);
+        }
+    }
+
     fn loaded_bookmark_profile(&self, state: &BrowserState, engine: &str) -> Option<ProfileId> {
         let canonical = crate::reconcile::chromium_profile_folder(engine);
         state
@@ -3195,6 +3201,10 @@ impl AppCoordinator {
 
     fn work_engine_bookmarks(&self, engine: &str) {
         if self.is_shutting_down() {
+            return;
+        }
+        if !Self::has_bookmark_profile(&self.store.snapshot(), engine) {
+            self.forget_deleted_bookmark_engine(engine);
             return;
         }
         let take = {
@@ -5306,6 +5316,7 @@ mod tests {
     fn deleting_profile_mid_read_or_mid_push_does_not_recreate_bookmarks_cache() {
         use ardia_state::actions::Action;
 
+        let _scope = crate::control_scope::ControlScope::isolated();
         let world = crate::tab_lifecycle::tests::World::new(0);
         let app = &world.app;
         let window = app.store().snapshot().window_order[0].clone();
@@ -5354,12 +5365,31 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
 
-        app.dispatch_action(Action::DeleteProfile { profile: work_read })
-            .unwrap();
+        app.dispatch_action(Action::DeleteProfile {
+            profile: work_read.clone(),
+        })
+        .unwrap();
+        let deleting = (!cfg!(target_os = "macos")).then(|| {
+            tasks
+                .borrow_mut()
+                .pop()
+                .expect("the native deletion task is queued last")
+        });
         world.engine.gate().stop_holding();
         world.engine.gate().release_all();
-        drain_manual(app, &key_read, &tasks, &waker, &|| true);
+        if let Some(deleting) = deleting {
+            drain_manual(app, &key_read, &tasks, &waker, &|| {
+                app.engine_bookmarks_read(&key_read)
+            });
+            assert!(app.store().snapshot().profiles.contains_key(&work_read));
+            assert!(app.store().snapshot().bookmarks.contains_key(&key_read));
+            tasks.borrow_mut().push(deleting);
+        }
+        drain_manual(app, &key_read, &tasks, &waker, &|| {
+            !app.store().snapshot().profiles.contains_key(&work_read)
+        });
         assert!(app.store().snapshot().bookmarks.get(&key_read).is_none());
+        app.work_engine_bookmarks(&key_read);
         assert!(
             !app.bridge
                 .lock()
@@ -5367,6 +5397,7 @@ mod tests {
                 .engines
                 .contains_key(&key_read)
         );
+        assert!(app.engine_bookmarks_read(""));
 
         let work_push = app
             .dispatch_action(Action::CreateProfile {
@@ -5403,11 +5434,15 @@ mod tests {
             poll_once(app, &tasks, &waker);
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        app.dispatch_action(Action::DeleteProfile { profile: work_push })
-            .unwrap();
+        app.dispatch_action(Action::DeleteProfile {
+            profile: work_push.clone(),
+        })
+        .unwrap();
         world.engine.gate().stop_holding();
         world.engine.gate().release_all();
-        drain_manual(app, &key_push, &tasks, &waker, &|| true);
+        drain_manual(app, &key_push, &tasks, &waker, &|| {
+            !app.store().snapshot().profiles.contains_key(&work_push)
+        });
         assert!(app.store().snapshot().bookmarks.get(&key_push).is_none());
         assert!(
             !app.bridge

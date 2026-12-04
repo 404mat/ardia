@@ -40,6 +40,7 @@ def module(name, path):
 sys.dont_write_bytecode = True
 runtime = module('runtime_files', LINUX / 'runtime_files.py')
 packaging = module('packaging', LINUX / 'package.py')
+elf_fixture = module('elf_fixture', LINUX / 'elf_fixture.py')
 
 
 def has_build_id(path):
@@ -58,14 +59,14 @@ def fake_runtime(directory, junk=True, elf=False):
             (directory / name / 'en-US.pak.info').write_bytes(b'info')
         else:
             (directory / name).write_bytes(b'runtime')
-    for name in ('libEGL.so', 'libGLESv2.so', 'snapshot_blob.bin', 'vk_swiftshader_icd.json', 'libvulkan.so.1'):
+    for name in ('libEGL.so', 'libGLESv2.so', 'snapshot_blob.bin', 'vk_swiftshader_icd.json', 'libvulkan.so.1', 'libwayland-client.so.0'):
         (directory / name).write_bytes(b'optional')
     if elf:
         shutil.copyfile(ELF, directory / 'chrome')
         shutil.copyfile(ELF, directory / 'libEGL.so')
     (directory / 'chrome').chmod(0o755)
     if junk:
-        for name in ('libEGL.so.TOC', 'libVkICD_mock_icd.so', 'libVkLayer_khronos_validation.so', 'chrome.debug', 'args.gn', 'build.ninja'):
+        for name in ('libEGL.so.TOC', 'libwayland-client.so.0.TOC', 'libVkICD_mock_icd.so', 'libVkLayer_khronos_validation.so', 'chrome.debug', 'args.gn', 'build.ninja'):
             (directory / name).write_bytes(b'junk')
         (directory / 'obj').mkdir(exist_ok=True)
     return directory
@@ -280,9 +281,9 @@ class RuntimeSelectionTests(unittest.TestCase):
             out = fake_runtime(pathlib.Path(scratch) / 'out')
             names = runtime.select(out)
             self.assertEqual(names[:len(runtime.REQUIRED)], list(runtime.REQUIRED))
-            for name in ('libEGL.so', 'libGLESv2.so', 'snapshot_blob.bin', 'vk_swiftshader_icd.json', 'libvulkan.so.1'):
+            for name in ('libEGL.so', 'libGLESv2.so', 'snapshot_blob.bin', 'vk_swiftshader_icd.json', 'libvulkan.so.1', 'libwayland-client.so.0'):
                 self.assertIn(name, names)
-            for name in ('libEGL.so.TOC', 'libVkICD_mock_icd.so', 'libVkLayer_khronos_validation.so', 'chrome.debug', 'args.gn', 'obj', 'chrome_sandbox', 'manifest.json'):
+            for name in ('libEGL.so.TOC', 'libwayland-client.so.0.TOC', 'libVkICD_mock_icd.so', 'libVkLayer_khronos_validation.so', 'chrome.debug', 'args.gn', 'obj', 'chrome_sandbox', 'manifest.json'):
                 self.assertNotIn(name, names)
             copied = pathlib.Path(scratch) / 'copy'
             runtime.copy(out, copied)
@@ -293,6 +294,8 @@ class RuntimeSelectionTests(unittest.TestCase):
             self.assertIn('chrome_sandbox', runtime.select(out))
             self.assertIn('manifest.json', runtime.select(out))
             self.assertNotIn(out / 'chrome_sandbox', runtime.strippable(out))
+            (out / 'libwayland-client.so.0').unlink()
+            self.assertNotIn('libwayland-client.so.0', runtime.select(out))
 
     def test_missing_required_file_fails(self):
         with tempfile.TemporaryDirectory() as scratch:
@@ -302,8 +305,10 @@ class RuntimeSelectionTests(unittest.TestCase):
                 runtime.select(out)
             with self.assertRaisesRegex(ValueError, 'resources.pak'):
                 runtime.copy(out, pathlib.Path(scratch) / 'copy')
+            app_lib = pathlib.Path(scratch) / 'libardia_app_host.so'
+            app_lib.write_bytes(elf_fixture.elf_needing('GLIBC_2.2.5', 'GLIBC_2.28'))
             with self.assertRaisesRegex(ValueError, 'resources.pak'):
-                packaging.package(out, pathlib.Path(scratch), pathlib.Path(scratch) / 'a.tar.xz')
+                packaging.package(out, app_lib, pathlib.Path(scratch) / 'a.tar.xz')
             (out / 'resources.pak').write_bytes(b'runtime')
             (out / 'chrome').chmod(0o644)
             with self.assertRaisesRegex(ValueError, 'executable'):
@@ -315,14 +320,14 @@ class RuntimeSelectionTests(unittest.TestCase):
             engine = fake_runtime(root / 'engine', junk=False)
             (engine / 'manifest.json').write_text('{"format": 1}')
             (engine / '.complete').write_text('x\n')
-            ui = root / 'ui'
-            ui.mkdir()
-            (ui / 'index.html').write_text('<html></html>')
-            archive = packaging.package(engine, ui, root / 'ardia.tar.xz')
+            app_lib = root / 'libardia_app_host.so'
+            app_lib.write_bytes(elf_fixture.elf_needing('GLIBC_2.2.5', 'GLIBC_2.28'))
+            archive = packaging.package(engine, app_lib, root / 'ardia.tar.xz')
             with tarfile.open(archive) as packed:
                 names = packed.getnames()
             self.assertIn('ardia/lib/ardia/manifest.json', names)
             self.assertIn('ardia/lib/ardia/chrome', names)
+            self.assertIn('ardia/lib/ardia/libardia_app.so', names)
             self.assertIn('ardia/lib/ardia/locales/en-US.pak', names)
             self.assertNotIn('ardia/lib/ardia/.complete', names)
             self.assertFalse([name for name in names if name.endswith(('.TOC', '.info'))])

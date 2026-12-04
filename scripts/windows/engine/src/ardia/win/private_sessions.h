@@ -39,6 +39,7 @@ class PrivateSessions {
 
   void Open(const std::string& name, Profile* original, Opened opened);
   void Release(const std::string& name);
+  void ReleaseProfile(Profile* original);
   int SessionNumber(Profile* profile) const;
   int LiveSessions() const;
 

@@ -83,6 +83,7 @@
 #include "ardia/linux/ac_linux_saved_history.h"
 #include "ardia/linux/ac_linux_saved_history_engine.h"
 #include "chrome/browser/ardia/ac_tab_restore.h"
+#include "chrome/browser/ardia/ac_tab_restore_internal.h"
 #include "ardia/linux/ac_linux_launch_steps.h"
 #include "ardia/linux/ac_linux_launch_urls.h"
 #include "ardia/linux/ac_linux_link_tabs.h"
@@ -792,30 +793,7 @@ int TabId(content::WebContents* contents) {
   return sessions::SessionTabHelper::IdForTab(contents).id();
 }
 
-struct SavedNavigations {
-  int selected = 0;
-  std::vector<sessions::SerializedNavigationEntry> entries;
-};
-
-std::optional<SavedNavigations> UnpackNavigations(const std::string& state) {
-  const auto bytes = base::Base64Decode(state);
-  if (!bytes || bytes->empty()) return std::nullopt;
-  base::Pickle pickle = base::Pickle::WithUnownedBuffer(*bytes);
-  base::PickleIterator it(pickle);
-  int version = 0, selected = 0, count = 0;
-  if (!it.ReadInt(&version) || version != 1 || !it.ReadInt(&selected) || !it.ReadInt(&count) || count <= 0 ||
-      count > 1000) {
-    return std::nullopt;
-  }
-  SavedNavigations saved;
-  for (int i = 0; i < count; ++i) {
-    sessions::SerializedNavigationEntry entry;
-    if (!entry.ReadFromPickle(&it)) return std::nullopt;
-    saved.entries.push_back(std::move(entry));
-  }
-  saved.selected = std::clamp(selected, 0, count - 1);
-  return saved;
-}
+using ardia::tab_restore_internal::UnpackNavigations;
 
 void IgnoreEngineReply(void*, const char*) {}
 
@@ -8304,23 +8282,24 @@ void TabBinding::AttachPageChannel() {
   if (!page_ || !contents_) return;
   const auto weak = GetWeakPtr();
   ardiacore::LinuxPageChannel::GetOrCreate(contents_)->Attach({
-      base::BindRepeating([](base::WeakPtr<TabBinding> binding) {
+      .raw = {},
+      .visible = base::BindRepeating([](base::WeakPtr<TabBinding> binding) {
         return binding && binding->presented && binding->pane_visible;
       }, weak),
-      base::BindRepeating([](base::WeakPtr<TabBinding> binding, std::string name, base::Value data) {
+      .emit = base::BindRepeating([](base::WeakPtr<TabBinding> binding, std::string name, base::Value data) {
         return binding && binding->page() && binding->page()->EmitDocument(std::move(name), std::move(data));
       }, weak),
-      base::BindRepeating([](base::WeakPtr<TabBinding> binding, std::optional<ardiacore::LinuxTheme::Sample> sample,
+      .theme = base::BindRepeating([](base::WeakPtr<TabBinding> binding, std::optional<ardiacore::LinuxTheme::Sample> sample,
                              content::WeakDocumentPtr document) {
         return binding && binding->page() && binding->page()->SetSampledTheme(std::move(sample), std::move(document));
       }, weak),
-      base::BindRepeating([](base::WeakPtr<TabBinding> binding, gfx::PointF point) -> std::optional<gfx::PointF> {
+      .shell_point = base::BindRepeating([](base::WeakPtr<TabBinding> binding, gfx::PointF point) -> std::optional<gfx::PointF> {
         return binding ? binding->ShellPoint(point) : std::nullopt;
       }, weak),
-      base::BindRepeating([](base::WeakPtr<TabBinding> binding) {
+      .peeks_other_sites = base::BindRepeating([](base::WeakPtr<TabBinding> binding) {
         return binding && binding->PeeksOtherSites();
       }, weak),
-      base::BindRepeating([](base::WeakPtr<TabBinding> binding, base::DictValue swipe) {
+      .swipe = base::BindRepeating([](base::WeakPtr<TabBinding> binding, base::DictValue swipe) {
         if (binding) binding->ReportSwipe(std::move(swipe));
       }, weak),
   });

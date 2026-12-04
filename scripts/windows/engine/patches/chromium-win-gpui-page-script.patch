@@ -1,0 +1,85 @@
+--- a/chrome/renderer/chrome_content_renderer_client.cc
++++ b/chrome/renderer/chrome_content_renderer_client.cc
+@@ -33,8 +33,11 @@
+ #include "build/branding_buildflags.h"
+ #include "build/build_config.h"
+ 
+-#if BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
+ #include "ardia/linux/renderer/ac_linux_page_agent.h"  // nogncheck
++#if BUILDFLAG(IS_WIN)
++#include "ardia/desktop/ac_desktop_renderer_page_config.h"
++#endif
+ #endif
+ #include "chrome/common/buildflags.h"
+ #include "chrome/common/channel_info.h"
+@@ -410,6 +413,9 @@
+ ChromeContentRendererClient::~ChromeContentRendererClient() = default;
+ 
+ void ChromeContentRendererClient::RenderThreadStarted() {
++#if BUILDFLAG(IS_WIN)
++  ardia::desktop_page::InstallRendererConfig();
++#endif
+   RenderThread* thread = RenderThread::Get();
+ 
+   main_thread_profiler_->SetAuxUnwinderFactory(base::BindRepeating(
+@@ -661,7 +667,7 @@
+   service_manager::BinderRegistry* registry = render_frame_observer->registry();
+ 
+   new prerender::NoStatePrefetchRenderFrameObserver(render_frame);
+-#if BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
+   ardia::CreateLinuxPageAgent(render_frame);
+ #endif
+ 
+@@ -1496,7 +1502,11 @@
+ 
+ void ChromeContentRendererClient::RunScriptsAtDocumentStart(
+     content::RenderFrame* render_frame) {
+-#if BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_WIN)
++  if (ardia::desktop_page::ConfiguredPageScript()) {
++    ardia::RunLinuxPageAgentAtDocumentStart(render_frame);
++  }
++#elif BUILDFLAG(IS_LINUX)
+   ardia::RunLinuxPageAgentAtDocumentStart(render_frame);
+ #endif
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+--- a/chrome/renderer/BUILD.gn
++++ b/chrome/renderer/BUILD.gn
+@@ -247,8 +247,11 @@
+     deps += [ "//components/webapps/isolated_web_apps:scheme" ]
+   }
+ 
+-  if (is_linux) {
++  if (is_linux || is_win) {
+     deps += [ "//ardia/linux:page_agent" ]
++  }
++  if (is_win) {
++    deps += [ "//ardia/desktop:renderer_page_config" ]
+   }
+ 
+   data_deps = [ "//tools/v8_context_snapshot" ]
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -1876,6 +1876,10 @@
+ #endif
+ }
+ 
++#if BUILDFLAG(IS_WIN)
++void (*g_ardia_win_send_page_script)(content::RenderProcessHost*) = nullptr;
++#endif
++
+ void ChromeContentBrowserClient::RenderProcessWillLaunch(
+     content::RenderProcessHost* host) {
+   Profile* profile = Profile::FromBrowserContext(host->GetBrowserContext());
+@@ -1897,6 +1901,9 @@
+   for (auto& part : extra_parts_) {
+     part->RenderProcessWillLaunch(host);
+   }
++#if BUILDFLAG(IS_WIN)
++  if (g_ardia_win_send_page_script) g_ardia_win_send_page_script(host);
++#endif
+ }
+ 
+ std::optional<GURL> ChromeContentBrowserClient::GetEffectiveURL(

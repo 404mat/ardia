@@ -404,7 +404,7 @@ bool PreTranslate(const MSG& msg) {
   App& app = TheApp();
   const bool engine_window = ForEngineWindow(msg);
   bool taken = false;
-  if (app.started && app.pre_translate && !engine_window) {
+  if (app.started && app.pre_translate && (!engine_window || EngineUsesV2())) {
     taken = app.pre_translate(&msg) != 0;
   }
   Trace(msg, engine_window, taken);
@@ -501,7 +501,17 @@ bool StartApp() {
   if (!traced.empty()) {
     _wfopen_s(&InputTrace(), traced.c_str(), L"w");
   }
-  int result = start(EngineApi());
+  auto abi_version = reinterpret_cast<ArdiaAppAbiVersionFunction>(
+      ::GetProcAddress(app.module, ARDIA_APP_ABI_VERSION_SYMBOL));
+  const uint32_t version = abi_version ? abi_version() : 1;
+  const ArdiaEngineApi* api = EngineApi(version);
+  if (!api) {
+    FailStart(L"Ardia's app library ABI is too old for its engine.");
+    return false;
+  }
+  BeginEngineApi();
+  int result = start(api);
+  FinishEngineApiStart(result == ARDIA_APP_START_OK);
   if (result != 0) {
     FailStart(AppRefusal(app.module, result));
     return false;
@@ -514,10 +524,12 @@ bool StartApp() {
 void StopApp() {
   App& app = TheApp();
   base::g_ardia_pre_translate_message = nullptr;
-  if (app.started && app.stop) {
+  const bool stopping = BeginEngineApiStop();
+  if (app.started && stopping && app.stop) {
     app.stop();
   }
   app.started = false;
+  FinishEngineApiStop();
 }
 
 class MainParts : public ChromeBrowserMainExtraParts {

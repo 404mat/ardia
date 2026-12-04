@@ -428,8 +428,8 @@ extern "C" __declspec(dllexport) int ArdiaAppStart(const ArdiaEngineApi* engine)
   if (!log_path.empty()) {
     fopen_s(&g_log, log_path.c_str(), "w");
   }
-  if (!engine || engine->version != ARDIA_ENGINE_API_VERSION ||
-      engine->size < sizeof(ArdiaEngineApi)) {
+  if (!engine || engine->version < ARDIA_ENGINE_API_MIN_VERSION ||
+      engine->size < ARDIA_ENGINE_API_V1_SIZE) {
     Log("start", "the engine's API does not match");
     return 1;
   }

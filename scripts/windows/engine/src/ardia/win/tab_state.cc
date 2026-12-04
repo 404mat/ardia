@@ -2,14 +2,22 @@
 
 #include <algorithm>
 #include <utility>
+#include <limits>
 
 #include "ardia/win/api.h"
+#include "ardia/win/devtools.h"
+#include "ardia/linux/ac_linux_page_media.h"
 #include "ardia/win/autoplay.h"
 #include "ardia/win/host.h"
+#include "ardia/win/input.h"
 #include "ardia/win/page_links.h"
+#include "ardia/win/page_script.h"
 #include "ardia/win/tab_events.h"
 #include "base/functional/bind.h"
 #include "base/process/kill.h"
+#include "chrome/browser/lifetime/browser_shutdown.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+#include "chrome/browser/ui/unload_controller.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
@@ -29,6 +37,7 @@
 #include "net/base/net_errors.h"
 #include "net/http/http_response_headers.h"
 #include "third_party/skia/include/core/SkColor.h"
+#include "url/origin.h"
 
 namespace ardia_win {
 
@@ -37,6 +46,8 @@ TabState::TabState(content::WebContents* contents)
       content::WebContentsUserData<TabState>(*contents) {}
 
 TabState::~TabState() {
+  media_.reset();
+  CancelLeave();
   StopWatchingKeys();
 }
 
@@ -50,9 +61,19 @@ TabState* TabState::Bind(content::WebContents* contents, std::string key) {
       state->favicon_observation_.Observe(driver);
     }
   }
-  PageLinks::Watch(contents);
+  if (EngineUsesV2()) {
+    AttachPageScript(contents);
+  } else {
+    PageLinks::Watch(contents);
+  }
   WatchAutoplay(contents);
   state->WatchKeys();
+  if (EngineUsesV2() && !state->media_) {
+    state->media_ = std::make_unique<ardiacore::LinuxPageMedia>(contents,
+        base::BindRepeating([](base::WeakPtr<TabState> state, std::string name, base::DictValue data) {
+          if (state && name != "media") state->Send(name, std::move(data));
+        }, state->weak_factory_.GetWeakPtr()));
+  }
   return state;
 }
 
@@ -130,6 +151,8 @@ void TabState::SendNavigation() {
   data.Set("canGoForward", controller.CanGoForward());
   data.Set("isLoading", contents->ShouldShowLoadingUI());
   data.Set("committedUrl", contents->GetLastCommittedURL().spec());
+  data.Set("documentCount", static_cast<int>(std::min(document_generation_, static_cast<uint64_t>(std::numeric_limits<int>::max()))));
+  data.Set("committedOrigin", contents->GetPrimaryMainFrame()->GetLastCommittedOrigin().Serialize());
   if (http_status_) {
     data.Set("httpStatus", http_status_);
   }
@@ -143,6 +166,7 @@ void TabState::SendNavigation() {
     data.Set("themeColorSource", base::Value());
   }
   Send("navigation", std::move(data));
+  if (media_) media_->ReconcileDocumentMedia();
 }
 
 void TabState::SendMedia() {
@@ -155,6 +179,10 @@ void TabState::SendMedia() {
 
 void TabState::DidStartNavigation(content::NavigationHandle* handle) {
   if (handle->IsInPrimaryMainFrame()) {
+    if (!handle->IsSameDocument()) {
+      ResetPageInput(web_contents());
+      CancelLeave();
+    }
     left_by_download_ = false;
     NoteNavigation();
   }
@@ -171,6 +199,12 @@ void TabState::DidFinishNavigation(content::NavigationHandle* handle) {
     return;
   }
   if (handle->HasCommitted() && !handle->IsSameDocument()) {
+    ResetPageInput(web_contents());
+    ++document_generation_;
+    ++leave_generation_;
+    if (leave_reply_) {
+      std::move(leave_reply_).Run(false);
+    }
     const net::HttpResponseHeaders* headers = handle->GetResponseHeaders();
     http_status_ = headers ? headers->response_code() : 0;
   }
@@ -253,6 +287,9 @@ void TabState::OnWebContentsFocused(
 
 void TabState::PrimaryMainFrameRenderProcessGone(
     base::TerminationStatus status) {
+  ResetPageInput(web_contents());
+  CancelPictureInPicture();
+  CancelLeave();
   if (status == base::TERMINATION_STATUS_NORMAL_TERMINATION ||
       status == base::TERMINATION_STATUS_STILL_RUNNING) {
     return;
@@ -381,7 +418,99 @@ void TabState::EnforceCloseDeadline(bool unload_given) {
   StartUnload();
 }
 
+void TabState::set_closed_by_host() {
+  ReleaseDevToolsView(web_contents());
+  CancelPictureInPicture();
+  closed_by_host_ = true;
+  CancelLeave();
+}
+
+void TabState::ReleaseKey() {
+  key_.clear();
+  CancelLeave();
+}
+
+void TabState::CancelLeave() {
+  ++leave_generation_;
+  leave_approved_until_ = base::TimeTicks();
+  if (leave_reply_) {
+    std::move(leave_reply_).Run(false);
+  }
+}
+
+bool TabState::HasLeaveApproval() const {
+  return approved_document_ == document_generation_ &&
+      leave_approved_until_ > base::TimeTicks::Now();
+}
+
+bool TabState::TakeLeaveApproval() {
+  const bool approved = HasLeaveApproval();
+  leave_approved_until_ = base::TimeTicks();
+  return approved;
+}
+
+void TabState::NotePictureInPicture(bool active, const std::string& kind, bool left_tab) {
+  if (media_) media_->NotePictureInPicture(active, kind, left_tab);
+}
+
+void TabState::CancelPictureInPicture() {
+  if (media_) media_->CancelPendingPictureInPicture();
+}
+
+void TabState::EnterPictureInPicture(ValueReply reply) {
+  if (!media_ || key_.empty() || Host::Get()->CaptureTab(key_) != web_contents()) {
+    return std::move(reply).Run(base::Value(Error("the page is unavailable")));
+  }
+  media_->EnterPictureInPictureFromBrowserUi(base::BindOnce(
+      [](ValueReply reply, bool ok, base::Value value) {
+        if (!ok || !value.is_bool()) {
+          return std::move(reply).Run(base::Value(Error(value.is_string() ? value.GetString()
+                                                       : "the picture in picture request failed")));
+        }
+        std::move(reply).Run(base::Value(base::DictValue().Set("route", "native").Set("opened", value.GetBool())));
+      }, std::move(reply)));
+}
+
+void TabState::ExitPictureInPicture(ValueReply reply) {
+  if (!media_) return std::move(reply).Run(base::Value(Error("unsupported")));
+  CancelPictureInPicture();
+  media_->Dispatch("exitPictureInPicture", base::ListValue(), false,
+      base::BindOnce([](ValueReply reply, bool ok, base::Value value) {
+        std::move(reply).Run(ok ? base::Value(base::DictValue().Set("ok", true))
+                               : base::Value(Error("the picture in picture request failed")));
+      }, std::move(reply)));
+}
+
+void TabState::AskBeforeLeaving(base::OnceCallback<void(bool)> reply) {
+  auto* browser = GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(web_contents());
+  if (leave_reply_ || key_.empty() || closed_by_host_ || closing_after_unload() ||
+      browser_shutdown::IsTryingToQuit() ||
+      (browser && UnloadController::From(browser)->is_attempting_to_close_browser())) {
+    std::move(reply).Run(false);
+    return;
+  }
+  if (!web_contents()->NeedToFireBeforeUnload()) {
+    std::move(reply).Run(true);
+    return;
+  }
+  leave_reply_ = std::move(reply);
+  web_contents()->DispatchBeforeUnload(false);
+}
+
 void TabState::BeforeUnloadFired(bool proceed) {
+  if (leave_reply_) {
+    approved_document_ = document_generation_;
+    leave_approved_until_ = proceed ? base::TimeTicks::Now() + base::Seconds(60) : base::TimeTicks();
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(
+            [](base::WeakPtr<TabState> state, uint64_t generation,
+               base::OnceCallback<void(bool)> reply, bool proceed) {
+              std::move(reply).Run(proceed && state && state->leave_generation_ == generation &&
+                  !state->key_.empty() && !state->closed_by_host_ && !state->closing_after_unload() &&
+                  !browser_shutdown::IsTryingToQuit());
+            }, weak_factory_.GetWeakPtr(), leave_generation_, std::move(leave_reply_), proceed));
+    return;
+  }
   if (close_step_ == CloseStep::kOpen) {
     return;
   }
@@ -395,6 +524,12 @@ void TabState::BeforeUnloadFired(bool proceed) {
 }
 
 void TabState::WebContentsDestroyed() {
+  ReleaseDevToolsView(web_contents());
+  media_.reset();
+  ResetPageInput(web_contents());
+  if (leave_reply_) {
+    std::move(leave_reply_).Run(false);
+  }
   StopWatchingKeys();
   favicon_observation_.Reset();
   Host::Get()->TabDestroyed(this);

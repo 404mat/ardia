@@ -23,6 +23,7 @@ extern "C" {
 #define ARDIA_ENGINE_API_VERSION 2
 #define ARDIA_ENGINE_API_MIN_VERSION 1
 #define ARDIA_ENGINE_API_V1_SIZE 40
+#define ARDIA_ENGINE_API_V2_SIZE 104
 #define ARDIA_APP_ABI_VERSION 2
 
 #define ARDIA_ENGINE_OK 0
@@ -75,6 +76,50 @@ typedef struct ArdiaEngineWindowSurface {
   void *nativeSurface;
 } ArdiaEngineWindowSurface;
 
+#define ARDIA_CAPTURE_BGRA 1u
+#define ARDIA_CAPTURE_PNG 2u
+#define ARDIA_CAPTURE_CANCELLED 5
+#define ARDIA_CAPTURE_FAILED 6
+#define ARDIA_CAPTURE_MAX_DIMENSION 16384u
+#define ARDIA_CAPTURE_MAX_PIXEL_BYTES 134217728u
+#define ARDIA_CAPTURE_MAX_ENCODED_BYTES 67108864u
+#define ARDIA_CAPTURE_MAX_JOBS 8u
+
+typedef struct ArdiaCaptureRect {
+  double x;
+  double y;
+  double width;
+  double height;
+  double pointsWidth;
+  double pointsHeight;
+} ArdiaCaptureRect;
+
+typedef struct ArdiaCaptureImage {
+  uint32_t size;
+  uint32_t format;
+  uint64_t frame;
+  uint32_t width;
+  uint32_t height;
+  uint32_t stride;
+  uint32_t reserved;
+  double pointsWidth;
+  double pointsHeight;
+  const uint8_t *bytes;
+  uint64_t byteLength;
+} ArdiaCaptureImage;
+
+typedef void (ARDIA_CALL *ArdiaCaptureReply)(void *context, int32_t status, const ArdiaCaptureImage *image);
+
+typedef struct ArdiaCaptureApi {
+  uint32_t size;
+  uint32_t reserved;
+  int32_t (ARDIA_CALL *takeFrame)(const char *tabKey, ArdiaCaptureReply reply, void *context);
+  int32_t (ARDIA_CALL *copyArea)(uint64_t frame, const ArdiaCaptureRect *area, ArdiaCaptureReply reply, void *context);
+  void (ARDIA_CALL *releaseFrame)(uint64_t frame);
+  int32_t (ARDIA_CALL *copyFullPage)(const char *tabKey, uint64_t attempt, ArdiaCaptureReply reply, void *context);
+  void (ARDIA_CALL *cancelFullPage)(uint64_t attempt);
+} ArdiaCaptureApi;
+
 typedef struct ArdiaEngineApi {
   uint32_t version;
   uint32_t size;
@@ -90,6 +135,7 @@ typedef struct ArdiaEngineApi {
   void (ARDIA_CALL *detachWindow)(uint64_t windowHandle);
   void (ARDIA_CALL *setQuestionHandler)(ArdiaEngineAsk ask, void *context);
   void (ARDIA_CALL *setDisplayDispatch)(ArdiaEngineTask dispatch, void *context);
+  const ArdiaCaptureApi *capture;
 } ArdiaEngineApi;
 
 typedef uint32_t (ARDIA_CALL *ArdiaAppAbiVersionFunction)(void);
@@ -106,7 +152,11 @@ ARDIA_STATIC_ASSERT(sizeof(uint64_t) == 8, "64-bit handles are 8 bytes");
 #if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFu
 ARDIA_STATIC_ASSERT(offsetof(ArdiaEngineApi, postTask) == ARDIA_ENGINE_API_V1_SIZE, "the v1 table is 40 bytes");
 ARDIA_STATIC_ASSERT(offsetof(ArdiaEngineApi, setDisplayDispatch) == 96, "setDisplayDispatch is the last v2 field");
-ARDIA_STATIC_ASSERT(sizeof(ArdiaEngineApi) == 104, "the v2 table is 104 bytes");
+ARDIA_STATIC_ASSERT(offsetof(ArdiaEngineApi, capture) == ARDIA_ENGINE_API_V2_SIZE, "the v2 prefix is 104 bytes");
+ARDIA_STATIC_ASSERT(sizeof(ArdiaEngineApi) == 112, "the extended table is 112 bytes");
+ARDIA_STATIC_ASSERT(sizeof(ArdiaCaptureApi) == 48, "ArdiaCaptureApi is 48 bytes");
+ARDIA_STATIC_ASSERT(sizeof(ArdiaCaptureRect) == 48, "ArdiaCaptureRect is 48 bytes");
+ARDIA_STATIC_ASSERT(sizeof(ArdiaCaptureImage) == 64, "ArdiaCaptureImage is 64 bytes");
 ARDIA_STATIC_ASSERT(sizeof(ArdiaEngineDisplay) == 24, "ArdiaEngineDisplay is 24 bytes");
 ARDIA_STATIC_ASSERT(offsetof(ArdiaEngineDisplay, nativeDisplay) == 16, "nativeDisplay follows name");
 ARDIA_STATIC_ASSERT(sizeof(ArdiaEngineWindowSurface) == 32, "ArdiaEngineWindowSurface is 32 bytes");

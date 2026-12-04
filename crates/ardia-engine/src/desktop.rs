@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
-use std::ffi::{c_char, c_void};
+use std::ffi::{CString, c_char, c_void};
 use std::marker::PhantomData;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -11,7 +11,9 @@ use parking_lot::{Mutex, RwLock};
 use serde_json::{Value, json};
 
 use crate::BrowserEngine;
-use crate::abi::{self, AcEngineDispatch, AcEngineSetEventSink, ServiceRoute, c_string, text_of};
+use crate::abi::{
+    self, AcEngineDispatch, AcEngineReply, AcEngineSetEventSink, ServiceRoute, c_string, text_of,
+};
 use crate::bridge_event::{
     APP_OWNED_EVENTS, DECIMAL_ID_FIELDS, MAC_ONLY_EVENTS, TAB_TOPIC_EVENTS, decode_bridge_value,
 };
@@ -30,10 +32,12 @@ pub use crate::engine_api::{
 };
 use crate::engine_api::{
     ARDIA_ENGINE_ERROR_BAD_ARGUMENT, ARDIA_ENGINE_ERROR_STOPPING, ARDIA_ENGINE_ERROR_UNSUPPORTED,
-    ARDIA_ENGINE_ERROR_WRONG_THREAD, ARDIA_ENGINE_OK, ARDIA_ENGINE_SURFACE_WIN32,
-    ARDIA_ENGINE_SURFACE_X11, ArdiaEngineWindowSurface,
+    ARDIA_ENGINE_ERROR_WRONG_THREAD, ARDIA_ENGINE_OK, ARDIA_ENGINE_SURFACE_WAYLAND,
+    ARDIA_ENGINE_SURFACE_WIN32, ARDIA_ENGINE_SURFACE_X11, ArdiaEngineWindowSurface,
 };
 
+#[path = "desktop_capture.rs"]
+mod capture_ops;
 #[path = "desktop_ops.rs"]
 mod ops;
 
@@ -46,6 +50,7 @@ pub enum HostPayload<'a> {
 }
 
 pub type Sink = Arc<dyn Fn(&str, HostPayload<'_>) + Send + Sync>;
+pub type Questions = Arc<dyn Fn(&Value) -> Option<Value> + Send + Sync>;
 
 pub const MAX_HOST_EVENT_BYTES: usize = 4 * 1024 * 1024;
 pub const PENDING_CONFIRMATION_LIMIT: usize = 16;
@@ -157,6 +162,15 @@ fn admits(topic: &str, json: &[u8]) -> bool {
 pub trait DesktopTransport: Send + Sync + 'static {
     fn backend(&self) -> EngineBackend;
     fn has_host_calls(&self) -> bool;
+    fn capture_api(&self) -> Option<crate::capture_api::ArdiaCaptureApi> {
+        None
+    }
+    fn capture_owner(&self) -> u64 {
+        0
+    }
+    fn has_questions(&self) -> bool {
+        false
+    }
     fn host_call(&self, verb: &str, args: &Value, window: u64, done: Done);
     fn engine_call(&self, name: &ServiceName, profile: &str, args: ServiceArgs) -> Reply<Value>;
     fn engine_call_secret(
@@ -167,6 +181,8 @@ pub trait DesktopTransport: Send + Sync + 'static {
     ) -> Reply<SecretValue>;
     fn install_sink(&self, sink: Sink) -> EngineResult<()>;
     fn remove_sink(&self) {}
+    fn install_questions(&self, _questions: Questions) {}
+    fn remove_questions(&self) {}
     fn abandon_host_calls(&self);
     fn cancel_service_calls(&self);
     fn attach_surface(&self, _window_handle: u64) -> EngineResult<()> {
@@ -195,9 +211,18 @@ pub fn surface_status(status: i32) -> EngineResult<()> {
 }
 
 static ATTACHMENT: Mutex<Option<(u64, Sink)>> = Mutex::new(None);
+static QUESTIONER: Mutex<Option<(u64, Questions)>> = Mutex::new(None);
 static NEXT_ATTACHMENT: AtomicU64 = AtomicU64::new(1);
 static NEXT_TAB_KEY: AtomicU64 = AtomicU64::new(1);
 static NEXT_TRANSPORT: AtomicU64 = AtomicU64::new(1);
+
+thread_local! {
+    static ANSWERING: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+fn answering_a_question() -> bool {
+    ANSWERING.with(|depth| depth.get() > 0)
+}
 
 pub fn wire_profile_name(folder: &str) -> &str {
     if folder == "Default" {
@@ -266,6 +291,43 @@ unsafe extern "C" fn desktop_event(
     }));
 }
 
+unsafe extern "C" fn desktop_ask(
+    context: *mut c_void,
+    question: *const c_char,
+    answer: AcEngineReply,
+    answer_context: *mut c_void,
+) {
+    if question.is_null() {
+        return;
+    }
+    let installed = context as usize as u64;
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let questions = QUESTIONER
+            .lock()
+            .as_ref()
+            .filter(|(current, _)| *current == installed)
+            .map(|(_, questions)| questions.clone());
+        let Some(questions) = questions else {
+            return;
+        };
+        let Some(length) = length_within(question, MAX_HOST_EVENT_BYTES) else {
+            return;
+        };
+        let bytes = unsafe { std::slice::from_raw_parts(question.cast::<u8>(), length) };
+        let Ok(question) = serde_json::from_slice::<Value>(bytes) else {
+            return;
+        };
+        ANSWERING.with(|depth| depth.set(depth.get() + 1));
+        let answered = Finally::new(|| ANSWERING.with(|depth| depth.set(depth.get() - 1)));
+        let reply = questions(&question);
+        drop(answered);
+        let Some(reply) = reply.and_then(|reply| CString::new(reply.to_string()).ok()) else {
+            return;
+        };
+        unsafe { answer(answer_context, reply.as_ptr()) };
+    }));
+}
+
 struct NativeLink {
     owner: ThreadId,
     set_sink: SetSinkFn,
@@ -310,7 +372,7 @@ impl NativeLink {
         if id == 0 {
             return;
         }
-        if self.check().is_ok() {
+        if self.check().is_ok() && !answering_a_question() {
             unsafe { (self.set_sink)(None, std::ptr::null_mut()) };
         }
         let mut slot = ATTACHMENT.lock();
@@ -325,6 +387,7 @@ pub struct ApiTransport {
     backend: EngineBackend,
     link: NativeLink,
     instance: u64,
+    questioner: AtomicU64,
     stopped: std::sync::atomic::AtomicBool,
 }
 
@@ -384,13 +447,18 @@ impl ApiTransport {
             backend,
             link: NativeLink::here(set_sink),
             instance: NEXT_TRANSPORT.fetch_add(1, Ordering::Relaxed),
+            questioner: AtomicU64::new(0),
             stopped: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
     fn usable(&self) -> EngineResult<()> {
         self.link.check()?;
-        if self.stopped.load(Ordering::Acquire) {
+        if answering_a_question() {
+            Err(EngineError::failed(
+                "the app called the engine while answering one of its questions",
+            ))
+        } else if self.stopped.load(Ordering::Acquire) {
             Err(EngineError::NotStarted)
         } else {
             Ok(())
@@ -406,6 +474,7 @@ impl ApiTransport {
 
 impl Drop for ApiTransport {
     fn drop(&mut self) {
+        self.remove_questions();
         self.link.detach();
         abi::abandon_host_calls(self.instance);
         abi::cancel_service_calls(self.instance);
@@ -419,6 +488,15 @@ impl DesktopTransport for ApiTransport {
 
     fn has_host_calls(&self) -> bool {
         true
+    }
+
+    fn capture_api(&self) -> Option<crate::capture_api::ArdiaCaptureApi> {
+        self.usable().ok()?;
+        unsafe { crate::capture_api::ArdiaCaptureApi::read(self.api.capture) }
+    }
+
+    fn capture_owner(&self) -> u64 {
+        self.instance
     }
 
     fn host_call(&self, verb: &str, args: &Value, window: u64, done: Done) {
@@ -496,6 +574,49 @@ impl DesktopTransport for ApiTransport {
         self.link.detach();
     }
 
+    fn has_questions(&self) -> bool {
+        self.api.set_question_handler.is_some() && self.questioner.load(Ordering::Acquire) != 0
+    }
+
+    fn install_questions(&self, questions: Questions) {
+        let Some(set_handler) = self.api.set_question_handler else {
+            return;
+        };
+        if self.usable().is_err() {
+            return;
+        }
+        let installed = NEXT_ATTACHMENT.fetch_add(1, Ordering::Relaxed);
+        {
+            let mut slot = QUESTIONER.lock();
+            if slot.is_some() {
+                return;
+            }
+            *slot = Some((installed, questions));
+        }
+        self.questioner.store(installed, Ordering::Release);
+        unsafe { set_handler(Some(desktop_ask), installed as usize as *mut c_void) };
+    }
+
+    fn remove_questions(&self) {
+        let installed = self.questioner.swap(0, Ordering::AcqRel);
+        if installed == 0 {
+            return;
+        }
+        if self.link.check().is_ok()
+            && !answering_a_question()
+            && let Some(set_handler) = self.api.set_question_handler
+        {
+            unsafe { set_handler(None, std::ptr::null_mut()) };
+        }
+        let mut slot = QUESTIONER.lock();
+        if slot
+            .as_ref()
+            .is_some_and(|(current, _)| *current == installed)
+        {
+            *slot = None;
+        }
+    }
+
     fn abandon_host_calls(&self) {
         abi::abandon_host_calls(self.instance);
     }
@@ -521,7 +642,21 @@ impl DesktopTransport for ApiTransport {
             EngineBackend::Linux => ARDIA_ENGINE_SURFACE_X11,
             _ => ARDIA_ENGINE_SURFACE_WIN32,
         };
-        let surface = ArdiaEngineWindowSurface::new(kind, window_handle);
+        let mut surface = ArdiaEngineWindowSurface::new(kind, window_handle);
+        if self.backend == EngineBackend::Linux
+            && let Some(display) = self.api.display
+        {
+            let display = unsafe { display() };
+            if !display.is_null()
+                && unsafe { (*display).size }
+                    >= std::mem::size_of::<crate::engine_api::ArdiaEngineDisplay>() as u32
+                && unsafe { (*display).kind } == ARDIA_ENGINE_SURFACE_WAYLAND
+            {
+                surface.kind = ARDIA_ENGINE_SURFACE_WAYLAND;
+                surface.native_display = unsafe { (*display).native_display };
+                surface.native_surface = window_handle as usize as *mut std::ffi::c_void;
+            }
+        }
         let status = catch_unwind(AssertUnwindSafe(|| unsafe { attach(&surface) }))
             .map_err(|_| EngineError::failed("the engine failed while attaching the window"))?;
         surface_status(status)
@@ -685,6 +820,7 @@ struct DesktopState {
     windows: BTreeMap<EngineWindowId, DesktopWindow>,
     tabs: BTreeMap<EngineTabId, DesktopTab>,
     keys: HashMap<String, EngineTabId>,
+    capture_jobs: HashMap<u64, (EngineTabId, bool)>,
 }
 
 impl DesktopState {
@@ -873,6 +1009,9 @@ struct DesktopShared {
     state: Mutex<DesktopState>,
     waiting_confirmations: Mutex<std::collections::VecDeque<EngineEvent>>,
     rejected: AtomicU64,
+    scroll_observer: std::sync::atomic::AtomicBool,
+    capture_capabilities: crate::CaptureCapabilities,
+    capture_overlay: std::sync::atomic::AtomicBool,
 }
 
 fn chromium_tab_id(answer: &Value) -> Option<i32> {
@@ -956,6 +1095,46 @@ impl DesktopShared {
             counter();
         }
         log::debug!("dropped a message from the desktop host: {why}");
+    }
+
+    fn answer(&self, question: &Value) -> Option<Value> {
+        let Value::Object(question) = question else {
+            return None;
+        };
+        if question.get("question").and_then(Value::as_str) == Some("holdsTerminate") {
+            return None;
+        }
+        let mut question = question.clone();
+        {
+            let state = self.state.try_lock()?;
+            let tab = match question.remove("tab") {
+                None | Some(Value::Null) => None,
+                Some(key) => Some(*state.keys.get(key.as_str()?)?),
+            };
+            let window = match question.remove("window") {
+                None | Some(Value::Null) => None,
+                Some(handle) => {
+                    let native = handle.as_str()?.parse::<u64>().ok()?;
+                    let (id, _) = state
+                        .windows
+                        .iter()
+                        .find(|(_, window)| window.native == native)?;
+                    Some(*id)
+                }
+            };
+            if let Some(tab) = tab {
+                question.insert("tab".into(), json!(tab.get()));
+            }
+            if let Some(window) = window {
+                question.insert("window".into(), json!(window.get()));
+            }
+        }
+        let policy = self.policy.read().clone();
+        crate::policy::answer(
+            &*policy,
+            &|| self.bus.has_subscribers(),
+            &Value::Object(question),
+        )
     }
 
     fn deliver(&self, topic: &str, payload: HostPayload<'_>) {
@@ -1443,6 +1622,32 @@ impl DesktopShared {
                     },
                 }),
                 "security" => events.push(EngineEvent::SecurityChanged { tab }),
+                "pictureInPicture" => {
+                    if data.get("active").is_some_and(Value::is_boolean)
+                        && let Ok(state) = serde_json::from_value(data.clone())
+                    {
+                        events.push(EngineEvent::PipChanged { tab, state });
+                    }
+                }
+                "nowPlaying" => {
+                    if let Some(state) = data.get("state")
+                        && (state.is_null() || state.is_object())
+                    {
+                        events.push(EngineEvent::NowPlaying {
+                            tab,
+                            state: (!state.is_null()).then(|| state.clone()),
+                        });
+                    }
+                }
+                "mediaAccess" => {
+                    if ["camera", "microphone", "screen"]
+                        .iter()
+                        .all(|field| data.get(*field).is_some_and(Value::is_boolean))
+                        && let Ok(access) = serde_json::from_value(data.clone())
+                    {
+                        events.push(EngineEvent::MediaAccessChanged { tab, access });
+                    }
+                }
                 "media" => {
                     let audible = flag("audible");
                     let muted = data
@@ -1601,11 +1806,13 @@ pub struct DesktopEngine<T: DesktopTransport> {
 
 impl<T: DesktopTransport> Drop for DesktopEngine<T> {
     fn drop(&mut self) {
+        self.cancel_all_capture_copies();
         let _closed = Finally::new(|| self.shared.bus.close());
         let _cancelled = Finally::new(|| self.transport.cancel_service_calls());
         let _abandoned = Finally::new(|| self.transport.abandon_host_calls());
         if self.on_owner().is_ok() {
             let _detached = Finally::new(|| self.transport.remove_sink());
+            let _unasked = Finally::new(|| self.transport.remove_questions());
             let open: Vec<(String, u64)> = {
                 let mut state = self.shared.state.lock();
                 state.keys.clear();
@@ -1663,6 +1870,16 @@ impl<T: DesktopTransport> DesktopEngine<T> {
             state: Mutex::new(DesktopState::default()),
             waiting_confirmations: Mutex::new(std::collections::VecDeque::new()),
             rejected: AtomicU64::new(0),
+            scroll_observer: std::sync::atomic::AtomicBool::new(false),
+            capture_overlay: std::sync::atomic::AtomicBool::new(false),
+            capture_capabilities: transport
+                .capture_api()
+                .map(|api| crate::CaptureCapabilities {
+                    viewport: api.viewport(),
+                    full_page: api.full_page(),
+                    overlay: false,
+                })
+                .unwrap_or_default(),
         });
         let weak: Weak<DesktopShared> = Arc::downgrade(&shared);
         transport.install_sink(Arc::new(move |topic, payload| {
@@ -1670,6 +1887,14 @@ impl<T: DesktopTransport> DesktopEngine<T> {
                 shared.deliver(topic, payload);
             }
         }))?;
+        let weak: Weak<DesktopShared> = Arc::downgrade(&shared);
+        let owner = std::thread::current().id();
+        transport.install_questions(Arc::new(move |question| {
+            if std::thread::current().id() != owner {
+                return None;
+            }
+            weak.upgrade()?.answer(question)
+        }));
         Ok(Self {
             shared,
             transport: Arc::new(transport),
@@ -1706,6 +1931,10 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         if self.on_owner().is_err() {
             return;
         }
+        self.cancel_all_capture_copies();
+        self.shared.scroll_observer.store(false, Ordering::Release);
+        self.shared.capture_overlay.store(false, Ordering::Release);
+        self.transport.remove_questions();
         self.transport.remove_sink();
         let attached: Vec<u64> = {
             let mut state = self.shared.state.lock();
@@ -1720,6 +1949,7 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         }
         {
             let mut state = self.shared.state.lock();
+            state.started = false;
             state.keys.clear();
             state.tabs.clear();
             for window in state.windows.values_mut() {
@@ -2233,6 +2463,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
             state.started = true;
             state.profile_named("");
         }
+        self.negotiate_capture_overlay();
         self.shared.bus.publish(EngineEvent::Started);
         Ok(0)
     }
@@ -2310,17 +2541,13 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         let bad = directory_name.is_empty()
             || directory_name == "."
             || directory_name == ".."
-            || directory_name.contains(['/', '\\', '\0']);
+            || directory_name.contains(['/', '\\', '\0', '@']);
         if bad {
             return Reply::err(EngineError::bad_argument(
                 "a profile is a folder name inside the data folder",
             ));
         }
-        let mut state = self.shared.state.lock();
-        if !state.started {
-            return Reply::err(EngineError::NotStarted);
-        }
-        Reply::ok(state.profile_named(wire_profile_name(directory_name)))
+        self.load_profile_op(wire_profile_name(directory_name))
     }
 
     fn off_the_record_profile(&self, profile: EngineProfileId) -> Reply<EngineProfileId> {
@@ -2702,7 +2929,24 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
     }
 
     fn tab_info(&self, tab: EngineTabId) -> EngineResult<TabInfo> {
-        Ok(self.shared.state.lock().tab(tab)?.info.clone())
+        let mut info = self.shared.state.lock().tab(tab)?.info.clone();
+        if self.backend() == EngineBackend::Windows && self.transport.speaks_v2() {
+            match self.tab_query::<Value>(tab, json!({ "op": "tabState" })) {
+                Ok(state) => {
+                    info.asks_before_leaving = state
+                        .get("asksBeforeLeaving")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    info.has_dev_tools = state
+                        .get("hasDevTools")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                }
+                Err(EngineError::Unsupported(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(info)
     }
 
     fn native_view_handle(&self, tab: EngineTabId) -> EngineResult<NativeView> {
@@ -3037,6 +3281,48 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         reply
     }
 
+    fn capture_capabilities(&self) -> crate::CaptureCapabilities {
+        self.capture_capabilities_now()
+    }
+
+    fn capture_frame(&self, tab: EngineTabId) -> Reply<Option<crate::CaptureFrame>> {
+        self.capture_frame_now(tab)
+    }
+
+    fn capture_blocks(
+        &self,
+        tab: EngineTabId,
+        frame: u64,
+        point: (f64, f64),
+        backing: f64,
+    ) -> Reply<Value> {
+        self.capture_blocks_op(tab, frame, point, backing)
+    }
+
+    fn copy_capture(&self, frame: u64, area: crate::CaptureArea) -> Reply<crate::CapturedImage> {
+        self.copy_capture_now(frame, area)
+    }
+
+    fn release_capture(&self, frame: u64) {
+        self.release_capture_now(frame);
+    }
+
+    fn begin_capture_copy(&self, tab: EngineTabId, job: u64) -> bool {
+        self.begin_capture_copy_now(tab, job)
+    }
+
+    fn cancel_capture_copy(&self, job: u64) {
+        self.cancel_capture_copy_now(job);
+    }
+
+    fn capture_copy_is_live(&self, job: u64) -> bool {
+        self.capture_copy_is_live_now(job)
+    }
+
+    fn copy_full_page(&self, tab: EngineTabId, job: u64) -> Reply<crate::CapturedImage> {
+        self.copy_full_page_now(tab, job)
+    }
+
     fn ask_before_leaving(&self, tab: EngineTabId) -> Reply<bool> {
         self.ask_before_leaving_op(tab)
     }
@@ -3086,16 +3372,20 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         }
     }
 
-    fn page_view(&self, _: &NativeView, _: PageViewQuery) -> EngineResult<bool> {
-        Err(EngineError::Unsupported(
-            "inspect page views on this platform",
-        ))
+    fn page_view(&self, view: &NativeView, query: PageViewQuery) -> EngineResult<bool> {
+        self.page_view_op(view, query)
     }
 
-    fn set_scroll_observer(&self, _: bool) -> EngineResult<()> {
-        Err(EngineError::Unsupported(
-            "observe page scrolling on this platform",
-        ))
+    fn history_swipes_available(&self) -> bool {
+        self.shared.scroll_observer.load(Ordering::Acquire)
+    }
+
+    fn forward_page_wheel(&self, tab: EngineTabId, wheel: crate::PageWheel) -> EngineResult<()> {
+        self.forward_page_wheel_op(tab, wheel)
+    }
+
+    fn set_scroll_observer(&self, enabled: bool) -> EngineResult<()> {
+        self.set_scroll_observer_op(enabled)
     }
 }
 
@@ -3196,6 +3486,9 @@ mod tests {
             }
             done(Ok(match (verb, method) {
                 ("tab.create", _) => json!({ "tab": 77 }),
+                ("profile.op", _) if args.get("op").and_then(Value::as_str) == Some("load") => {
+                    json!({ "profile": args["profile"] })
+                }
                 ("tab.call", "navigationEntries") => {
                     json!({ "entries": [{ "url": "https://a.test/", "title": "A", "committed": true, "current": true }] })
                 }
@@ -3296,6 +3589,75 @@ mod tests {
             "tab",
             json!({ "key": key, "name": "navigation", "data": data }),
         );
+    }
+
+    #[test]
+    fn native_media_reports_decode_without_inventing_absent_state() {
+        let (engine, host, window, profile) = desktop();
+        let tab = open(&engine, window, profile, true);
+        let key = key_of(&engine, tab);
+        let events = engine.subscribe();
+        let playing = json!({
+            "title": "Synthetic track", "artist": "Artist", "album": "Album",
+            "artwork": null, "playbackState": "playing", "position": -1.5,
+            "duration": null, "playbackRate": -1.0, "timestamp": -123.5,
+            "hasVideo": true, "actions": ["pause"], "controllable": true
+        });
+        for (name, data, expected) in [
+            (
+                "pictureInPicture",
+                json!({"active":true,"kind":"document","fullScreenSpaces":false,"leftTab":true}),
+                EngineEvent::PipChanged {
+                    tab,
+                    state: PipState {
+                        active: true,
+                        kind: PipKind::Document,
+                        extra: serde_json::from_value(
+                            json!({"fullScreenSpaces":false,"leftTab":true}),
+                        )
+                        .unwrap(),
+                        ..PipState::default()
+                    },
+                },
+            ),
+            (
+                "nowPlaying",
+                json!({"state":playing}),
+                EngineEvent::NowPlaying {
+                    tab,
+                    state: Some(playing),
+                },
+            ),
+            (
+                "nowPlaying",
+                json!({"state":null}),
+                EngineEvent::NowPlaying { tab, state: None },
+            ),
+            (
+                "mediaAccess",
+                json!({"camera":false,"microphone":true,"screen":false}),
+                EngineEvent::MediaAccessChanged {
+                    tab,
+                    access: MediaAccess {
+                        camera: false,
+                        microphone: true,
+                        screen: false,
+                    },
+                },
+            ),
+        ] {
+            send(&host, "tab", json!({"key":key,"name":name,"data":data}));
+            assert_eq!(events.drain(), vec![expected]);
+        }
+        for (name, data) in [
+            ("nowPlaying", json!({})),
+            ("nowPlaying", json!({"state":false})),
+            ("pictureInPicture", json!({"kind":"video"})),
+            ("mediaAccess", json!({"camera":false,"microphone":false})),
+        ] {
+            send(&host, "tab", json!({"key":key,"name":name,"data":data}));
+            assert!(events.drain().is_empty());
+        }
     }
 
     #[test]
@@ -5953,7 +6315,15 @@ mod tests {
     #[test]
     fn load_profile_rejects_invalid_folder_names() {
         let (engine, _host, _window, _profile) = desktop();
-        for invalid in ["", ".", "..", "Profile team/a", r"Profile team\a", "a\0b"] {
+        for invalid in [
+            "",
+            ".",
+            "..",
+            "Profile team/a",
+            r"Profile team\a",
+            "a\0b",
+            "Profile team@other",
+        ] {
             assert!(
                 matches!(
                     block_on(engine.load_profile(invalid)),

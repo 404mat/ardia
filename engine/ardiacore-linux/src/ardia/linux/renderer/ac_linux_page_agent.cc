@@ -5,6 +5,7 @@
 #include <tuple>
 
 #include "ardia/linux/ac_linux_page_messages.h"
+#include "ardia/desktop/ac_desktop_renderer_page_config.h"
 #include "ardia/linux/mojom/page.mojom.h"
 #include "ardia/linux/page_script.h"
 #include "base/functional/bind.h"
@@ -90,6 +91,8 @@ class LinuxPageAgent : public content::RenderFrameObserver,
   void RunAtDocumentStart() {
     const GURL url = render_frame()->GetWebFrame()->GetDocument().Url();
     if (!url.SchemeIsHTTPOrHTTPS() && !url.SchemeIsFile()) return;
+    const auto script = desktop_page::ConfiguredPageScript();
+    if (script && script->empty()) return;
     Install();
   }
 
@@ -133,7 +136,9 @@ class LinuxPageAgent : public content::RenderFrameObserver,
     base::WeakPtr<LinuxPageAgent> alive = weak_factory_.GetWeakPtr();
     v8::Local<v8::Value> install = frame->ExecuteScriptInIsolatedWorldAndReturnValue(
         ISOLATED_WORLD_ID_ARDIA_PAGE,
-        blink::WebScriptSource(blink::WebString::FromUtf8(kArdiaLinuxPageScript), blink::WebURL(GURL("ardia://page-script"))),
+        blink::WebScriptSource(blink::WebString::FromUtf8(
+            desktop_page::ConfiguredPageScript().value_or(kArdiaLinuxPageScript)),
+            blink::WebURL(GURL("ardia://page-script"))),
         blink::BackForwardCacheAware::kAllow);
     if (!alive || install.IsEmpty() || !install->IsFunction()) return;
     v8::Local<v8::Context> context = frame->GetScriptContextFromWorldId(isolate, ISOLATED_WORLD_ID_ARDIA_PAGE);
@@ -163,14 +168,17 @@ class LinuxPageAgent : public content::RenderFrameObserver,
     const std::string kind = gin::V8ToString(isolate, kind_value);
     std::string json = "null";
     v8::Local<v8::Value> value;
-    if (args->GetNext(&value) && value->IsString() && kind == "nowPlaying") {
+    if (args->GetNext(&value) && value->IsString() && kind == "nowPlaying" &&
+        !desktop_page::ConfiguredPageScript()) {
       if (!FitsUtf8(isolate, value.As<v8::String>(), ardiacore::kLinuxNowPlayingBytesMax)) return;
       json = NowPlayingReport(isolate, value.As<v8::String>());
     } else if (!value.IsEmpty() && value->IsString()) {
-      if (!FitsUtf8(isolate, value.As<v8::String>(), ardiacore::kLinuxPageMessageBytesMax)) return;
+      const size_t limit = kind == "nowPlaying" || kind == "notification"
+                               ? ardiacore::kLinuxNowPlayingBytesMax : ardiacore::kLinuxPageMessageBytesMax;
+      if (!FitsUtf8(isolate, value.As<v8::String>(), limit)) return;
       json = gin::V8ToString(isolate, value);
     }
-    if (!ardiacore::LinuxPageMessageKindOf(kind)) return;
+    if (!desktop_page::ConfiguredPageScript() && !ardiacore::LinuxPageMessageKindOf(kind)) return;
     if (!host_.is_bound()) render_frame()->GetRemoteAssociatedInterfaces()->GetInterface(&host_);
     host_->Post(kind, json);
   }

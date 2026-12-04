@@ -46,7 +46,10 @@ pub fn attached_windows_application(
     any(target_os = "linux", target_os = "freebsd"),
     not(target_env = "ohos")
 ))]
-pub use gpui_linux::{ATTACHED_NEEDS_X11, FdInterest, HostLoop, HostWatch};
+pub use gpui_linux::{
+    ATTACHED_NEEDS_X11, FdInterest, HostLoop, HostWatch, SharedWaylandDisplay, WaylandNativeView,
+    WaylandViewPlacement,
+};
 
 #[cfg(all(
     any(target_os = "linux", target_os = "freebsd"),

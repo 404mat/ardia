@@ -13,7 +13,7 @@ use ardia_state::engines::{
 use ardia_state::model::PageEngine;
 use ardia_state::settings::{EngineMode, SettingsPatch};
 use ardia_state::tabs::FindState;
-use ardia_state::windows::{Toast, ToastKind};
+use ardia_state::windows::ToastKind;
 use ardia_state::{Action, BrowserState, ProfileId, TabId, WindowId};
 use ardia_telemetry::Consent;
 use ardia_ui::host::HostTabView;
@@ -82,6 +82,31 @@ pub struct ConfirmRequest {
     pub message: String,
     pub confirm: String,
     pub cancel: String,
+    pub unshown: bool,
+}
+
+impl ConfirmRequest {
+    pub fn answered(&self, index: Option<usize>) -> bool {
+        match index {
+            Some(0) => true,
+            Some(1) => false,
+            _ => self.unshown,
+        }
+    }
+
+    pub fn buttons(&self) -> [gpui::PromptButton; 2] {
+        if self.unshown {
+            [
+                gpui::PromptButton::cancel(self.confirm.clone()),
+                gpui::PromptButton::new(self.cancel.clone()),
+            ]
+        } else {
+            [
+                gpui::PromptButton::new(self.confirm.clone()),
+                gpui::PromptButton::cancel(self.cancel.clone()),
+            ]
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -433,6 +458,10 @@ impl AppCoordinator {
             book.pending_moves.retain(|tab, _| open(tab));
             book.last_moved.retain(|tab, _| open(tab));
         }
+        page::keep_copied_history(|tab| {
+            state.tab(tab.as_str()).is_some()
+                && tab_engine(state, tab.as_str()) == PageEngine::Webkit
+        });
         self.end_closed_private_sessions(state);
         let shown = webkit_shown_tabs(state);
         for tab in live {
@@ -1653,17 +1682,16 @@ impl AppCoordinator {
             return;
         }
         telemetry::note_engine_mode_video_notice(false);
+        let mut toast = ardia_ui::popovers::toast::toast(
+            chromium_mode_toast(site),
+            ToastKind::Info,
+            Some(OPEN_SETTINGS),
+            ardia_state::store::now_ms(),
+        );
+        toast.icon = Some("play.rectangle".into());
         self.dispatch_quietly(Action::PushToast {
             window: listed.window_id.clone(),
-            toast: Toast {
-                id: 0,
-                kind: ToastKind::Info,
-                message: chromium_mode_toast(site),
-                action: Some(OPEN_SETTINGS.into()),
-                icon: Some("play.rectangle".into()),
-                created_at: ardia_state::Millis::default(),
-                expires_at: None,
-            },
+            toast,
         });
     }
 
@@ -1973,22 +2001,27 @@ impl AppCoordinator {
         confirm: String,
         cancel: &str,
     ) -> oneshot::Receiver<bool> {
+        self.ask_confirmation(ConfirmRequest {
+            id: 0,
+            window,
+            title,
+            message,
+            confirm,
+            cancel: cancel.to_owned(),
+            unshown: false,
+        })
+    }
+
+    pub(crate) fn ask_confirmation(&self, mut request: ConfirmRequest) -> oneshot::Receiver<bool> {
         let (answer, reply) = oneshot::channel();
-        let id = {
+        request.id = {
             let mut bridge = self.bridge.lock();
             bridge.webkit.next_confirm += 1;
             let id = bridge.webkit.next_confirm;
             bridge.webkit.confirms.insert(id, answer);
             id
         };
-        self.effect(ShellEffect::Confirm(ConfirmRequest {
-            id,
-            window,
-            title,
-            message,
-            confirm,
-            cancel: cancel.to_owned(),
-        }));
+        self.effect(ShellEffect::Confirm(request));
         reply
     }
 
