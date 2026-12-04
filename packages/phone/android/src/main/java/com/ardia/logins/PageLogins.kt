@@ -62,6 +62,7 @@ class PageLogins(
     private val context: Context,
     private val isPrivate: Boolean,
     private val committedUrl: () -> String?,
+    tabId: String? = null,
     private val store: () -> LoginStore = { LoginStore.shared(context) },
     private val clock: () -> Long = SystemClock::uptimeMillis,
     private val authenticator: LoginAuthenticator = SystemLoginAuthenticator,
@@ -94,12 +95,17 @@ class PageLogins(
     private var navigating = false
     private var holder: Any? = null
     private val main by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+    internal val saves = PageLoginSaves(isPrivate, committedUrl, SystemLoginSaveHost(context, tabId, ::count), ::visible)
+    val saveAsk: StateFlow<PageLoginSaves.Ask?> get() = saves.ask
 
     @Volatile
     var shown: Boolean = false
         set(value) {
             field = value
-            if (!value) clear()
+            if (!value) {
+                clear()
+                saves.dropAsk()
+            }
         }
 
     init {
@@ -109,6 +115,7 @@ class PageLogins(
     val holdsAuthorizedKey: Boolean get() = held != null
 
     fun heard(data: String?, frameOrigin: String, isMainFrame: Boolean, reply: JavaScriptReplyProxy, view: Any): Boolean {
+        if (saves.heard(data, frameOrigin, isMainFrame, view)) return true
         if (!LoginFields.isReport(data)) return false
         if (!isMainFrame) return true
         LoginFields.ack(data)?.let { ack ->
@@ -201,8 +208,23 @@ class PageLogins(
         clear()
     }
 
+    fun committed(view: Any?) {
+        saves.dropAsk()
+        saves.committed(view)
+    }
+
+    fun saveShown(ask: PageLoginSaves.Ask) = saves.shown(ask)
+
+    fun answerSave(ask: PageLoginSaves.Ask, answer: SaveAnswer) = saves.answer(ask, answer)
+
+    fun forget() {
+        clear()
+        saves.forget()
+    }
+
     fun navigationEvent(started: Boolean) {
         if (started) {
+            saves.dropAsk()
             page++
             navigating = true
             clear()
@@ -357,7 +379,10 @@ class PageLogins(
 
         fun clearAll() {
             val all = synchronized(live) { live.keys.toList() }
-            all.forEach { it.clear() }
+            all.forEach {
+                it.clear()
+                it.saves.dropAsk()
+            }
         }
 
         fun activationChanged(activation: String?) {

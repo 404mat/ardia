@@ -1,6 +1,7 @@
 package com.ardia.phone
 
 import android.content.Context
+import com.ardia.logins.LoginSaveSettings
 import com.ardia.logins.LoginStore
 import com.ardia.logins.PageLogins
 import com.ardia.sync.SyncController
@@ -61,6 +62,21 @@ class LoginsModule : Module() {
 
         AsyncFunction("openProviderSettings") { -> Unit }
 
+        AsyncFunction("setOffersToSave") { on: Boolean ->
+            val app = context
+            val saved = LoginSaveSettings.shared(app).setOffers(on)
+            lab("offer to save asked ${if (on) "on" else "off"}${if (saved) "" else " (not saved)"}")
+            LoginStore.changed()
+            if (saved) state(app) else state(app) + ("saveFailed" to true)
+        }
+
+        AsyncFunction("clearNeverSaved") { ->
+            val app = context
+            val saved = LoginSaveSettings.shared(app).clearNever()
+            LoginStore.changed()
+            if (saved) state(app) else state(app) + ("saveFailed" to true)
+        }
+
         OnStartObserving("onLoginsChange") {
             watching?.cancel()
             watching = scope.launch {
@@ -106,6 +122,9 @@ class LoginsModule : Module() {
             put("supported", supported)
             put("providerEnabled", on)
             put("count", if (ready) store.count else 0)
+            val saves = LoginSaveSettings.shared(app)
+            put("offersToSave", saves.offers())
+            put("neverSaved", saves.never().size)
             if (on) {
                 when (LoginStore.lock(app)) {
                     com.ardia.logins.Readiness.NOT_READY -> put("needsScreenLock", true)

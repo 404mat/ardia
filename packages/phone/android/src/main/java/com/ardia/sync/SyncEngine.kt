@@ -123,6 +123,19 @@ class SyncEngine(
         null
     }
 
+    fun sealPassword(password: CharArray, origin: String, username: String): String? = try {
+        host.keys.sealPasswordChars(password, origin, username)
+    } catch (error: Exception) {
+        null
+    }
+
+    @Synchronized
+    fun saveLogin(origin: String, username: String, sealed: String, profileSyncId: String) {
+        checkLive()
+        load()
+        mutate("companionSaveLogin", syncJson.encodeToString(LoginSaveInput(profileSyncId, origin, username, sealed)))
+    }
+
     @Synchronized
     fun cycle(local: LocalBrowsing, retiring: Boolean = false): CycleOutcome {
         checkLive()
@@ -376,6 +389,9 @@ private data class AckInput(val items: List<Item>) {
 
 @Serializable
 private data class BookmarkInput(val profile: String, val key: String, val u: String, val t: String, val at: Double)
+
+@Serializable
+private data class LoginSaveInput(val profile: String, val origin: String, val username: String, val sealed: String)
 
 @Serializable
 private data class RemovalsInput(val items: List<Item>) {

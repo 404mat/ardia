@@ -39,6 +39,9 @@ object PageLoginScript {
 
     const val WORLD = "ardia-logins"
     const val BRIDGE = "ardiaLogins"
+    private const val LONGEST_PASSWORD = LoginSubmits.LONGEST_PASSWORD
+    private const val LONGEST_USERNAME = LoginRows.LONGEST_USERNAME_BYTES
+    private const val SAME_SUBMIT_MILLIS = 2_000
 
     val script: String = """
 (() => {
@@ -121,6 +124,52 @@ object PageLoginScript {
     }, 0);
   }, true);
   addEventListener("pagehide", hide, true);
+  const shown = (el) => !!el && el.isConnected && el.getClientRects().length > 0;
+  const lonePassword = (scope) => {
+    const all = Array.from(scope.querySelectorAll("input[type=password]")).filter(visible);
+    return all.length === 1 ? all[0] : null;
+  };
+  let lastSubmit = null;
+  const submitted = (password) => {
+    if (!password || password.tagName !== "INPUT" || password.type !== "password" || !visible(password) || document !== page) return;
+    if (lonePassword(password.form || document) !== password) return;
+    const user = usernameFor(password);
+    const p = valueOf.get.call(password);
+    const u = user ? valueOf.get.call(user) : "";
+    if (typeof p !== "string" || !p || p.length > $LONGEST_PASSWORD || typeof u !== "string" || u.length > $LONGEST_USERNAME) return;
+    const now = Date.now();
+    if (lastSubmit && lastSubmit.u === u && lastSubmit.p === p && now - lastSubmit.at < $SAME_SUBMIT_MILLIS) return;
+    const id = mint();
+    lastSubmit = { u, p, at: now };
+    setTimeout(() => {
+      if (lastSubmit && lastSubmit.at === now) lastSubmit = null;
+    }, $SAME_SUBMIT_MILLIS);
+    send("loginSubmit:" + JSON.stringify({ t: token, s: id, u, p }));
+    const field = new WeakRef(password);
+    let told = false;
+    for (const wait of [1000, 2500, 5000]) {
+      setTimeout(() => {
+        if (told || shown(field.deref())) return;
+        told = true;
+        send("loginSubmitGone:" + JSON.stringify({ t: token, s: id }));
+      }, wait);
+    }
+  };
+  addEventListener("submit", (e) => {
+    if (!e.isTrusted || !e.target || e.target.tagName !== "FORM") return;
+    submitted(lonePassword(e.target));
+  }, true);
+  addEventListener("keydown", (e) => {
+    if (!e.isTrusted || e.key !== "Enter" || e.isComposing) return;
+    const el = e.target;
+    if (el && el.tagName === "INPUT" && el.type === "password") submitted(el);
+  }, true);
+  addEventListener("click", (e) => {
+    if (!e.isTrusted || !e.target || typeof e.target.closest !== "function") return;
+    const control = e.target.closest("button, input[type=submit]");
+    if (!control || control.type !== "submit" || !control.form) return;
+    submitted(lonePassword(control.form));
+  }, true);
   const stillTheBoundField = (found) => {
     if (!found || document !== page) return false;
     const { password, username, form, focused } = found;
