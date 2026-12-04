@@ -1103,7 +1103,7 @@ class AppTabObserver
   std::string last_security_json_;
   raw_ptr<find_in_page::FindTabHelper> find_helper_ = nullptr;
   raw_ptr<zoom::ZoomController> zoom_ = nullptr;
-  raw_ptr<blocked_content::PopupBlockerTabHelper> popups_ = nullptr;
+  bool observing_popups_ = false;
   base::CallbackListSubscription audible_subscription_;
   base::ScopedObservation<favicon::FaviconDriver, favicon::FaviconDriverObserver>
       favicon_observation_{this};
@@ -4231,10 +4231,10 @@ void AppTabObserver::ObserveHelpers() {
       zoom_->AddObserver(this);
     }
   }
-  if (!popups_) {
-    popups_ = blocked_content::PopupBlockerTabHelper::FromWebContents(contents);
-    if (popups_) {
-      popups_->manager()->AddObserver(this);
+  if (!observing_popups_) {
+    if (auto* popups = blocked_content::PopupBlockerTabHelper::FromWebContents(contents)) {
+      popups->manager()->AddObserver(this);
+      observing_popups_ = true;
     }
   }
   if (!audible_subscription_) {
@@ -4405,9 +4405,10 @@ void AppTabObserver::WebContentsDestroyed() {
   if (media_) media_->CancelPendingPictureInPicture();
   audible_subscription_ = {};
   favicon_observation_.Reset();
-  if (popups_) {
-    popups_->manager()->RemoveObserver(this);
-    popups_ = nullptr;
+  if (std::exchange(observing_popups_, false)) {
+    if (auto* popups = blocked_content::PopupBlockerTabHelper::FromWebContents(web_contents())) {
+      popups->manager()->RemoveObserver(this);
+    }
   }
   if (zoom_) {
     zoom_->RemoveObserver(this);
