@@ -410,17 +410,20 @@ internal class WebViewPage(
     override suspend fun sampleTone(topInset: Int, bottomInset: Int): PageTone? = withContext(Dispatchers.Main.immediate) {
         val web = webView ?: return@withContext null
         if (!ErrorPages.capturable(mutableState.value.failure)) return@withContext null
-        if (!PageCapture.isDrawable(web)) return@withContext null
-        val band = (ToneSampler.BAND_HEIGHT_DP * web.resources.displayMetrics.density).roundToInt().coerceAtLeast(1)
-        if (web.height <= topInset + bottomInset + band * 3) return@withContext null
-        val top = Rect(0, topInset + 1, web.width, topInset + 1 + band)
-        val bottomEdge = web.height - bottomInset - band - 2
-        val bottom = Rect(0, bottomEdge, web.width, bottomEdge + band)
         val route = toneRoute(web) ?: return@withContext null
+        if (!PageCapture.isDrawable(web)) return@withContext null
+        val width = web.width
+        val height = web.height
+        val band = (ToneSampler.BAND_HEIGHT_DP * web.resources.displayMetrics.density).roundToInt().coerceAtLeast(1)
+        if (height <= topInset + bottomInset + band * 3) return@withContext null
+        val top = Rect(0, topInset + 1, width, topInset + 1 + band)
+        val bottomEdge = height - bottomInset - band - 2
+        val bottom = Rect(0, bottomEdge, width, bottomEdge + band)
+        val unchanged = { webView === web && web.width == width && web.height == height && currentToneRoute(web) == route }
         val topPixels = sampleBand(web, top, route) ?: return@withContext null
-        if (webView !== web || currentToneRoute(web) != route) return@withContext null
+        if (!unchanged()) return@withContext null
         val bottomPixels = sampleBand(web, bottom, route) ?: return@withContext null
-        if (webView !== web || currentToneRoute(web) != route) return@withContext null
+        if (!unchanged()) return@withContext null
         val tone = PageTone(ToneSampler.dominant(topPixels), ToneSampler.dominant(bottomPixels), ToneSampler.shade(topPixels), ToneSampler.shade(bottomPixels))
         if (tone == PageTone()) null else tone
     }
