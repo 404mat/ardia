@@ -273,30 +273,93 @@ pub(crate) fn moved_outline(
     )
 }
 
-pub(crate) fn filled_spans(curves: &[PathCurve], even_odd: bool, y: f32) -> Vec<(f32, f32)> {
-    let mut crossings = curves
+const MAX_COVER_SPLITS: u32 = 10;
+
+pub(crate) fn covered_spans(
+    curves: &[PathCurve],
+    even_odd: bool,
+    top: f32,
+    bottom: f32,
+) -> Vec<(f32, f32)> {
+    let mut cuts = curves
         .iter()
-        .filter(|curve| curve.crosses(y))
-        .map(|curve| (curve.x_at_y(y), curve.step()))
+        .flat_map(|curve| [curve.p0.y, curve.p1.y])
+        .filter(|y| top < *y && *y < bottom)
+        .collect::<Vec<_>>();
+    cuts.push(top);
+    cuts.push(bottom);
+    cuts.sort_by(f32::total_cmp);
+    cuts.dedup();
+    let mut spans = Vec::new();
+    for pair in cuts.windows(2) {
+        cover_between(curves, even_odd, pair[0], pair[1], 0, &mut spans);
+    }
+    spans
+}
+
+fn cover_between(
+    curves: &[PathCurve],
+    even_odd: bool,
+    from: f32,
+    to: f32,
+    depth: u32,
+    spans: &mut Vec<(f32, f32)>,
+) {
+    if !(from < to) {
+        return;
+    }
+    let middle = (from + to) / 2.0;
+    let active = curves
+        .iter()
+        .filter(|curve| curve.crosses(middle))
+        .collect::<Vec<_>>();
+    let order_at = |y: f32| {
+        let mut order = (0..active.len()).collect::<Vec<_>>();
+        order.sort_by(|a, b| active[*a].x_at_y(y).total_cmp(&active[*b].x_at_y(y)));
+        order
+    };
+    let inset = (to - from) / 1024.0;
+    let crossing = active.len() > 1 && order_at(from + inset) != order_at(to - inset);
+    if crossing && depth < MAX_COVER_SPLITS {
+        cover_between(curves, even_odd, from, middle, depth + 1, spans);
+        cover_between(curves, even_odd, middle, to, depth + 1, spans);
+        return;
+    }
+    let mut crossings = active
+        .iter()
+        .map(|curve| (curve.x_at_y(middle), curve.step(), *curve))
         .collect::<Vec<_>>();
     crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut spans = Vec::new();
     let mut winding = 0;
-    let mut start = None;
-    for (x, step) in crossings {
+    let mut start: Option<(f32, &PathCurve)> = None;
+    let mut found = Vec::new();
+    for (x, step, curve) in crossings {
         winding += step;
         match (start, fills(winding, even_odd)) {
-            (None, true) => start = Some(x),
-            (Some(from), false) => {
-                if x > from {
-                    spans.push((from, x));
+            (None, true) => start = Some((x, curve)),
+            (Some((left_x, left)), false) => {
+                if x > left_x {
+                    let (left_min, _) = left.x_range(from, to);
+                    let (_, right_max) = curve.x_range(from, to);
+                    found.push((left_min.fast_min(left_x), right_max.fast_max(x)));
                 }
                 start = None;
             }
             _ => {}
         }
     }
-    spans
+    if crossing {
+        let (low, high) =
+            active
+                .iter()
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), curve| {
+                    let (min_x, max_x) = curve.x_range(from, to);
+                    (low.fast_min(min_x), high.fast_max(max_x))
+                });
+        spans.push((low, high));
+    } else {
+        spans.extend(found);
+    }
 }
 
 fn fills(winding: i32, even_odd: bool) -> bool {

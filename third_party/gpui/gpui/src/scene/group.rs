@@ -1267,6 +1267,56 @@ mod tests {
     }
 
     #[test]
+    fn a_path_covering_part_of_a_glass_pixel_frosts_it() {
+        assert!(!lifted_with(
+            glass_in(10., 0., 1., 1.),
+            |scene| insert_path(
+                scene,
+                crate::FillRule::NonZero,
+                &[&[(0., 0.), (12., 0.), (0., 2.)]],
+            )
+        ));
+        assert!(!lifted_with(glass_in(0., 0., 100., 100.), |scene| {
+            insert_path(
+                scene,
+                crate::FillRule::NonZero,
+                &[&[(10., 10.1), (90., 10.1), (90., 10.3), (10., 10.3)]],
+            )
+        }));
+    }
+
+    fn bordered(radius: f32, widths: crate::Edges<ScaledPixels>) -> crate::Quad {
+        crate::Quad {
+            border_color: crate::red(),
+            border_widths: widths,
+            corner_radii: crate::Corners::all(ScaledPixels(radius)),
+            ..quad_at(0., 0., 100., 100., Hsla::transparent_black())
+        }
+    }
+
+    #[test]
+    fn a_border_opening_is_the_one_metal_draws() {
+        let even = crate::Edges::all(ScaledPixels(10.));
+        assert!(!lifted_with(glass_in(23., 23., 1., 1.), |scene| {
+            scene.insert_primitive(bordered(70., even))
+        }));
+        let wide_left = crate::Edges {
+            left: ScaledPixels(60.),
+            ..even
+        };
+        assert!(lifted_with(glass_in(55., 49., 1., 1.), |scene| {
+            scene.insert_primitive(bordered(40., wide_left))
+        }));
+        let round = LiquidGlassRegion {
+            corner_radius: ScaledPixels(9.),
+            ..glass_in(17., 17., 18., 18.)
+        };
+        assert!(lifted_with(round, |scene| {
+            scene.insert_primitive(bordered(40., even))
+        }));
+    }
+
+    #[test]
     fn a_glass_inserted_while_its_layer_is_still_queued_sees_the_paint_before_it() {
         let lifted = |paint: crate::Quad| {
             let mut scene = Scene::default();
