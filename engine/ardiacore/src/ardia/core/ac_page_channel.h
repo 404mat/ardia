@@ -127,6 +127,12 @@ class PageChannel : public content::WebContentsObserver,
       base::TimeTicks click,
       base::OnceCallback<void(bool)> opened,
       const std::optional<std::string>& document);
+  void ChildFrameEnteredPictureInPicture(
+      std::vector<content::GlobalRenderFrameHostId> frames,
+      size_t index,
+      base::TimeTicks click,
+      base::OnceCallback<void(bool)> opened,
+      bool entered);
   void ForgetPlayingVideo(const content::MediaPlayerId& id);
 
   struct Held {

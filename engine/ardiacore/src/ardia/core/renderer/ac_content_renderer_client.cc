@@ -69,7 +69,8 @@ std::string& PageScript() {
 
 constexpr char kPictureInPictureCandidates[] =
     "const videos = [...document.querySelectorAll('video')].filter((v) => "
-    "v.readyState > 0 && v.clientWidth * v.clientHeight > 0);";
+    "v.readyState > 0 && v.videoWidth > 0 && v.videoHeight > 0 && "
+    "!v.disablePictureInPicture && v.clientWidth * v.clientHeight > 0);";
 
 constexpr char kHasPictureInPictureCandidateScript[] =
     "return videos.length > 0;";
@@ -79,7 +80,10 @@ constexpr char kPictureInPictureForUserScript[] =
     "b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight);"
     "if (!videos.length) return false;"
     "if (document.pictureInPictureElement === videos[0]) return true;"
-    "return videos[0].requestPictureInPicture().then(() => true, () => false);";
+    "const open = (i) => i < videos.length ? "
+    "videos[i].requestPictureInPicture().then(() => true, () => open(i + 1)) "
+    ": false;"
+    "return open(0);";
 
 bool InOutermostPage(blink::WebLocalFrame* frame) {
   blink::WebFrame* top = frame->Top();

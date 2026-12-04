@@ -490,7 +490,25 @@ void PageChannel::EnterPictureInPictureInChildFrame(
     return;
   }
   child_picture_in_picture_page_->EnterPictureInPictureForUser(
-      *document, std::move(opened));
+      *document,
+      base::BindOnce(&PageChannel::ChildFrameEnteredPictureInPicture,
+                     weak_factory_.GetWeakPtr(), std::move(frames), index,
+                     click, std::move(opened)));
+}
+
+void PageChannel::ChildFrameEnteredPictureInPicture(
+    std::vector<content::GlobalRenderFrameHostId> frames,
+    size_t index,
+    base::TimeTicks click,
+    base::OnceCallback<void(bool)> opened,
+    bool entered) {
+  if (entered) {
+    child_picture_in_picture_page_.reset();
+    std::move(opened).Run(true);
+    return;
+  }
+  EnterPictureInPictureInChildFrames(std::move(frames), index + 1, click,
+                                     std::move(opened));
 }
 
 void PageChannel::MediaStartedPlaying(const MediaPlayerInfo& video_type,
