@@ -4,7 +4,7 @@ import { canonical } from "../canon.ts";
 import { Clock } from "../hlc.ts";
 import { compact, syncScope, visible } from "../scope.ts";
 import { emptyScope, type Adapter, type SyncRecord, type Listing, type LogFile, type ScopeState, type Transport } from "../scopeState.ts";
-import { companionAcknowledge, companionAddBookmark, companionRemoveBookmark, companionRemovalsDone, companionSend, runCompanionCycle, type CycleInput } from "./cycle.ts";
+import { companionAcknowledge, companionAddBookmark, companionRemoveBookmark, companionRemovalsDone, companionSaveLogin, companionSend, runCompanionCycle, type CycleInput } from "./cycle.ts";
 import { companionChangeFolder, companionForgetView, companionLoad, companionUnload, loaded, type CompanionState, type Host } from "./state.ts";
 import { escapedBytes, fillableOrigin, INDEX_HEADER_BYTES, LONGEST_PROFILE_ESCAPED_BYTES, LONGEST_SEALED, LONGEST_USERNAME, MOST_INDEX_BYTES, MOST_LOGIN_BYTES, MOST_LOGINS, ROW_OVERHEAD } from "./logins.ts";
 import { buildView, type ViewBookmark } from "./view.ts";
@@ -831,6 +831,35 @@ test("bookmarks added on the iPhone land after the last of Other Bookmarks, and 
   assert.deepEqual(["bm:f1", "bm:b0", "bm:b1"].map((k) => mac.store[s1]!.has(k)), [false, false, false]);
   assert.ok(mac.store[s1]!.has("bm:orphan"));
   assert.equal(phone.state().bookmarks.length, 0);
+});
+
+test("a login saved on the phone reaches the Mac as one upsert in its owner's scope, and the phone never deletes or rewrites another login", async () => {
+  const { folder, mac, phone } = await joined();
+  mac.put(s1, "pws:https://shop.example\nzed", { o: "https://shop.example", u: "zed", s: "c2VhbGVkLXplZA==" });
+  await mac.sync();
+  folder.now += 1000;
+  await phone.cycle();
+  const saved = { o: "https://shop.example", u: "ada", s: "c2VhbGVkLWFkYQ==" };
+  const updated = { o: "https://bank.example", u: "luke", s: "dXBkYXRlZC1sdWtl" };
+  assert.deepEqual(companionSaveLogin({ profile: P1, origin: saved.o, username: saved.u, sealed: "c3RhbGU=" }), { saved: true });
+  assert.deepEqual(companionSaveLogin({ profile: P1, origin: saved.o, username: saved.u, sealed: saved.s }), { saved: true });
+  assert.deepEqual(companionSaveLogin({ profile: P1, origin: updated.o, username: updated.u, sealed: updated.s }), { saved: true });
+  const rejected: [string, string, string][] = [["http://plain.example", "ada", saved.s], ["https://path.example/login", "ada", saved.s], [saved.o, "x".repeat(LONGEST_USERNAME + 1), saved.s], [saved.o, "ada", "not a seal"], [saved.o, "ada", ""]];
+  for (const [origin, username, sealed] of rejected) {
+    assert.deepEqual(companionSaveLogin({ profile: P1, origin, username, sealed }), { saved: false, refused: true });
+  }
+  assert.deepEqual(companionSaveLogin({ profile: "gone", origin: saved.o, username: saved.u, sealed: saved.s }), { saved: false, refused: true });
+  folder.now += 1000;
+  await phone.cycle();
+  await mac.sync();
+  assert.deepEqual(mac.store[s1]!.get("pws:https://shop.example\nada"), saved);
+  assert.deepEqual(mac.store[s1]!.get("pws:https://bank.example\nluke"), updated);
+  assert.deepEqual(mac.store[s1]!.get("pws:https://shop.example\nzed"), { o: "https://shop.example", u: "zed", s: "c2VhbGVkLXplZA==" });
+  assert.equal(phone.state().logins!.length, 0);
+  folder.now += 1000;
+  await phone.cycle();
+  const ops = folder.logs(PHONE).flatMap((f) => f.ops).filter((op) => op.k.startsWith("pws:"));
+  assert.deepEqual(ops.map((op) => [op.k, op.v]).sort(), [["pws:https://bank.example\nluke", updated], ["pws:https://shop.example\nada", saved]]);
 });
 
 test("pinning a page that already has a bookmark adds nothing, whether a Mac or the iPhone made it", async () => {

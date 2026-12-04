@@ -3,6 +3,7 @@ import { syncScope, visible } from "../scope.ts";
 import { emptyScope, type Adapter, type Listing, type LogFile, type ScopeOptions, type ScopeState, type Transport } from "../scopeState.ts";
 import {
   bookmarksAdapter,
+  loginsAdapter,
   deviceAdapter,
   deviceTabsAdapter,
   historyAdapter,
@@ -18,6 +19,7 @@ import {
   type SendRecord,
 } from "./adapters.ts";
 import { fromLegacyUrl } from "./legacy.ts";
+import { escapedBytes, fillableOrigin, isSeal, LONGEST_USERNAME, MOST_PENDING_LOGINS } from "./logins.ts";
 import { buildView, dataOwner, defaultProfileId, liveProfiles, type View } from "./view.ts";
 import { host, loaded, save, viewIsNew, type CompanionState } from "./state.ts";
 
@@ -199,6 +201,13 @@ export async function runCompanionCycle(input: CycleInput): Promise<CycleOutput>
                   c.bookmarks = dropFrom(c.bookmarks, s, keys);
                 },
               }),
+              loginsAdapter({
+                scope,
+                saves: () => c.logins ?? [],
+                drop: (s, keys) => {
+                  c.logins = dropFrom(c.logins ?? [], s, keys);
+                },
+              }),
             ]
           : []),
       ];
@@ -333,5 +342,19 @@ export function companionRemoveBookmark(input: { profile: string; key: string })
   const scope = scopeFor(input.profile);
   c.bookmarks = c.bookmarks.filter((o) => !(o.scope === scope && o.key === input.key));
   c.bookmarks.push({ scope, op: "remove", key: input.key });
+  return { saved: save(true) };
+}
+
+export function companionSaveLogin(input: { profile: string; origin: string; username: string; sealed: string }) {
+  const c = loaded();
+  if (!isLive(input.profile)) return refused;
+  const { origin, username, sealed } = input;
+  if (typeof origin !== "string" || typeof username !== "string" || typeof sealed !== "string") return refused;
+  if (!fillableOrigin(origin) || escapedBytes(username) > LONGEST_USERNAME || !isSeal(sealed)) return refused;
+  const scope = scopeFor(input.profile);
+  const key = `pws:${origin}\n${username}`;
+  const others = (c.logins ?? []).filter((l) => l.scope !== scope || l.key !== key);
+  if (others.length >= MOST_PENDING_LOGINS) return refused;
+  c.logins = [...others, { scope, key, value: { o: origin, u: username, s: sealed } }];
   return { saved: save(true) };
 }
