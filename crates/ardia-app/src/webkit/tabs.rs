@@ -787,6 +787,7 @@ impl AppCoordinator {
                             ..PageUpdate::default()
                         },
                     });
+                    self.wake_lifecycle();
                 }
             }
             WebKitEvent::Fullscreen(on) => {

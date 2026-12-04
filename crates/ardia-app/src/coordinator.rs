@@ -1219,14 +1219,22 @@ impl AppCoordinator {
                 } else if let Some(shared_engine) = shared_engine
                     && crate::idle_profiles::unloadable(&folder)
                 {
-                    let mut bridge = self.bridge.lock();
-                    if !bridge.profiles.iter().any(|(_, id)| id == shared_engine) {
-                        bridge
-                            .lifecycle
-                            .profiles
-                            .orphaned
-                            .insert(folder.clone(), shared_engine);
-                        bridge.lifecycle.profiles.had_pages.insert(folder);
+                    let orphaned = {
+                        let mut bridge = self.bridge.lock();
+                        if !bridge.profiles.iter().any(|(_, id)| id == shared_engine) {
+                            bridge
+                                .lifecycle
+                                .profiles
+                                .orphaned
+                                .insert(folder.clone(), shared_engine);
+                            bridge.lifecycle.profiles.had_pages.insert(folder);
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if orphaned {
+                        self.wake_lifecycle();
                     }
                 }
             }
@@ -1291,13 +1299,16 @@ impl AppCoordinator {
                         } else if !bound_elsewhere
                             && crate::idle_profiles::unloadable(&previous_folder)
                         {
-                            let mut bridge = self.bridge.lock();
-                            bridge
-                                .lifecycle
-                                .profiles
-                                .orphaned
-                                .insert(previous_folder.clone(), old_engine);
-                            bridge.lifecycle.profiles.had_pages.insert(previous_folder);
+                            {
+                                let mut bridge = self.bridge.lock();
+                                bridge
+                                    .lifecycle
+                                    .profiles
+                                    .orphaned
+                                    .insert(previous_folder.clone(), old_engine);
+                                bridge.lifecycle.profiles.had_pages.insert(previous_folder);
+                            }
+                            self.wake_lifecycle();
                         }
                     }
                 } else {
@@ -2808,6 +2819,7 @@ impl AppCoordinator {
         self.download_quit_holds.lock().clear();
         self.shutting_down.store(false, Ordering::Release);
         self.hidden_wake();
+        self.wake_lifecycle();
         self.control_quit_cancelled();
     }
 

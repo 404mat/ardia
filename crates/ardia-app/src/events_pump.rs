@@ -2359,6 +2359,7 @@ impl AppCoordinator {
                 ..PageUpdate::default()
             },
         });
+        self.wake_lifecycle();
         self.mark_dirty();
     }
 

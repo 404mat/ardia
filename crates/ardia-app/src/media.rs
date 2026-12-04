@@ -235,6 +235,7 @@ impl AppCoordinator {
                     };
                     if changed {
                         self.signal.emit(HostTopics::PAGE);
+                        self.wake_lifecycle();
                     }
                 }
             }
@@ -441,6 +442,9 @@ impl AppCoordinator {
                 },
             });
         }
+        if card || pip {
+            self.wake_lifecycle();
+        }
         if !self.is_shutting_down() {
             if card {
                 ardia_telemetry::counts::count("media_cards_cleared");
@@ -569,6 +573,7 @@ impl AppCoordinator {
             return;
         };
         self.signal.emit(HostTopics::PAGE);
+        self.wake_lifecycle();
         if !asleep {
             self.send_media_command(&tab, command);
         } else if command.starts_playback() {
@@ -658,6 +663,7 @@ impl AppCoordinator {
     pub(crate) fn dismiss_media_player(&self, tab: &TabId) {
         if self.bridge.lock().media.book.dismiss(tab) {
             self.signal.emit(HostTopics::PAGE);
+            self.wake_lifecycle();
         }
     }
 

@@ -258,6 +258,7 @@ impl AppCoordinator {
             return;
         };
         if profile.is_incognito() {
+            self.wake_lifecycle();
             return;
         }
         let folder = crate::reconcile::canonical_profile_folder(&state, &profile);

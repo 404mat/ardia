@@ -50,7 +50,6 @@ pub struct BlockerBook {
     loaded: HashMap<EngineProfileId, String>,
     pages: HashMap<EngineProfileId, (EngineWindowId, EngineTabId)>,
     locks: HashMap<EngineProfileId, ProfileLock>,
-    uses: HashMap<EngineProfileId, u64>,
     idle_deadlines: HashMap<EngineProfileId, Instant>,
     idle_watching: HashSet<EngineProfileId>,
     default_profile: Option<EngineProfileId>,
@@ -96,7 +95,6 @@ impl BlockerBook {
         self.loaded.remove(&profile);
         self.pages.remove(&profile);
         self.locks.remove(&profile);
-        self.uses.remove(&profile);
         self.idle_deadlines.remove(&profile);
         self.idle_watching.remove(&profile);
         self.waiting.retain(|id| *id != profile);
@@ -549,8 +547,6 @@ impl AppCoordinator {
         let (should_spawn, mut wait) = {
             let mut bridge = self.bridge.lock();
             let idle = bridge.blocker.idle_after.unwrap_or(PAGE_IDLE);
-            let uses = bridge.blocker.uses.entry(profile).or_default();
-            *uses += 1;
             bridge.blocker.idle_deadlines.insert(profile, now + idle);
             let should_spawn = bridge.blocker.idle_watching.insert(profile);
             (should_spawn, idle)

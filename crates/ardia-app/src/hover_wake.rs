@@ -12,6 +12,7 @@ use crate::system_state::MemoryPressure;
 pub const HOVER_WAKE_OPENED_WITHIN_MS: Millis = 10_000;
 pub const HOVER_WAKE_KEPT_MS: Millis = 2 * 60_000;
 pub const HOVER_WAKE_PUT_BACK_FOR_MS: Millis = 10 * 60_000;
+pub const HOVER_WAKE_RETRY_MS: Millis = 5_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HoverWake {
@@ -59,6 +60,7 @@ pub struct Wake {
     pub consent: Option<Consent>,
     pub kind: HoverWake,
     pub refused: Option<&'static str>,
+    pub retry_at: Option<Millis>,
 }
 
 impl Wake {
@@ -68,7 +70,12 @@ impl Wake {
             consent,
             kind,
             refused: None,
+            retry_at: None,
         }
+    }
+
+    pub fn due_at(&self) -> Millis {
+        self.retry_at.unwrap_or(self.at + HOVER_WAKE_KEPT_MS)
     }
 }
 
@@ -90,10 +97,7 @@ impl HoverWakes {
     }
 
     pub fn next_due_at(&self) -> Option<Millis> {
-        self.woken
-            .values()
-            .map(|wake| wake.at + HOVER_WAKE_KEPT_MS)
-            .min()
+        self.woken.values().map(Wake::due_at).min()
     }
 
     pub fn has(&self, tab: &TabId) -> bool {
@@ -118,7 +122,7 @@ impl HoverWakes {
     pub fn take_due(&mut self, now: Millis) -> Vec<(TabId, Wake)> {
         let (due, kept) = std::mem::take(&mut self.woken)
             .into_iter()
-            .partition(|(_, wake)| now - wake.at >= HOVER_WAKE_KEPT_MS);
+            .partition(|(_, wake)| now >= wake.due_at());
         self.woken = kept;
         due.into_iter().collect()
     }
@@ -134,6 +138,7 @@ impl HoverWakes {
             return false;
         }
         wake.refused = Some(why);
+        wake.retry_at = Some(now + HOVER_WAKE_RETRY_MS);
         self.woken.insert(tab.clone(), wake);
         true
     }
@@ -490,5 +495,27 @@ mod tests {
         );
         assert_eq!(wakes.take_due(1_000_000 + HOVER_WAKE_KEPT_MS).len(), 1);
         assert!(!wakes.has(&tab));
+    }
+
+    #[test]
+    fn try_again_advances_the_next_due_deadline_until_put_back_window_expires() {
+        let mut wakes = HoverWakes::default();
+        let tab = TabId::new("t");
+        let start = 1_000_000;
+        let wake = Wake::new(start, None, HoverWake::Discarded);
+        wakes.note_woken(&tab, wake);
+        assert_eq!(wakes.next_due_at(), Some(start + HOVER_WAKE_KEPT_MS));
+        let due_at = start + HOVER_WAKE_KEPT_MS;
+        let taken = wakes.take_due(due_at);
+        assert_eq!(taken.len(), 1);
+        let (id, wake) = taken.into_iter().next().expect("due wake");
+        assert!(wakes.try_again(&id, wake, due_at, "loading"));
+        assert_eq!(wakes.next_due_at(), Some(due_at + HOVER_WAKE_RETRY_MS));
+        assert!(wakes.take_due(due_at + HOVER_WAKE_RETRY_MS - 1).is_empty());
+        let retry = wakes.take_due(due_at + HOVER_WAKE_RETRY_MS);
+        assert_eq!(retry.len(), 1);
+        let (id, wake) = retry.into_iter().next().expect("retry wake");
+        assert!(!wakes.try_again(&id, wake, start + HOVER_WAKE_PUT_BACK_FOR_MS, "loading"));
+        assert_eq!(wakes.next_due_at(), None);
     }
 }
