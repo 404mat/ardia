@@ -758,8 +758,6 @@ impl AppCoordinator {
         unshown: bool,
         import_run: Option<u64>,
     ) -> oneshot::Receiver<bool> {
-        #[cfg(target_os = "macos")]
-        let _ = import_run;
         if let Some(reply) = self.test_confirm_titled(&question, cancel) {
             return reply;
         }
@@ -775,13 +773,13 @@ impl AppCoordinator {
             }
         };
         #[cfg(target_os = "macos")]
-        {
+        if import_run.is_none() {
             let shown = self.confirm_alert(window, &question, cancel);
             self.spawn_under(crate::counted::token(), async move {
                 let _ = answer.send(shown.await.map_or(unshown, |choice| choice.chose(0)));
             });
+            return reply;
         }
-        #[cfg(not(target_os = "macos"))]
         {
             let shown = self.ask_confirmation(crate::webkit::tabs::ConfirmRequest {
                 id: 0,
@@ -792,6 +790,7 @@ impl AppCoordinator {
                 cancel: cancel.to_owned(),
                 unshown,
                 import_run,
+                requires_visible: false,
             });
             self.spawn_under(crate::counted::token(), async move {
                 let _ = answer.send(shown.await.unwrap_or(unshown));
@@ -806,6 +805,10 @@ impl AppCoordinator {
         question: Confirmation,
     ) -> oneshot::Receiver<Option<bool>> {
         let (answer, reply) = oneshot::channel();
+        if !self.a_person_can_see_questions() {
+            let _ = answer.send(None);
+            return reply;
+        }
         let given = self.test_confirm_titled(&question, "Cancel").or_else(|| {
             let mut bridge = self.bridge.lock();
             let held = bridge.confirm_hold.as_mut()?;
@@ -834,8 +837,20 @@ impl AppCoordinator {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (window, question);
-            let _ = answer.send(None);
+            let shown = self.ask_confirmation_seen(crate::webkit::tabs::ConfirmRequest {
+                id: 0,
+                import_run: None,
+                requires_visible: true,
+                window: Some(window.clone()),
+                title: question.title,
+                message: question.message,
+                confirm: question.confirm,
+                cancel: "Cancel".to_owned(),
+                unshown: false,
+            });
+            self.spawn_under(crate::counted::token(), async move {
+                let _ = answer.send(shown.await.ok().flatten());
+            });
         }
         reply
     }
