@@ -3385,6 +3385,72 @@
     "crates/ardia-app/src/sync_engine/drive/oauth.rs#fn token"
    ],
    "detected": false
+  },
+  {
+   "id": "desktop-folder:linux-plugin-launch",
+   "source": "plugin",
+   "guard": "The Linux launch opens executable and folder grants by descriptor through the shared process seam. The shared jail checks the approved parent folders, confines the plugin host before executing a script, keeps script hosts offline, and restricts networked native sidecars to IPv4/IPv6 stream and datagram sockets while denying AF_UNIX and raw sockets.",
+   "checks": [
+    "crates/ardia-app/src/plugins/process.rs#pub fn spawn",
+    "crates/ardia-app/src/plugins/process/linux.rs#pub(super) fn launch",
+    "packages/plugin-broker/crates/jail/src/supervise.rs#pub fn spawn",
+    "packages/plugin-broker/crates/jail/src/seccomp.rs#pub fn sidecar_online",
+    "packages/plugin-broker/crates/integration/src/launcher.rs#fn main"
+   ],
+   "detected": false
+  },
+  {
+   "id": "desktop-folder:windows-plugin-launch",
+   "source": "plugin",
+   "guard": "The Windows launch confines plugins in a per-plugin AppContainer and a Job Object with KILL_ON_JOB_CLOSE and UI restrictions, passes only the overlapped duplex pipe and log handles via PROC_THREAD_ATTRIBUTE_HANDLE_LIST, grants filesystem ACLs solely to the approved plugin and program folders, keeps script hosts offline and single-process, and reads script entries via handle-relative NtCreateFile refusing reparse points and alternate data streams.",
+   "checks": [
+    "crates/ardia-app/src/plugins/process/windows.rs#pub(super) fn launch",
+    "crates/ardia-app/src/plugins/process/windows.rs#fn create_job",
+    "packages/plugin-broker/crates/host/src/platform/windows.rs#pub fn read_entry_from_dir"
+   ],
+   "detected": false
+  },
+  {
+   "id": "desktop-folder:windows-legacy-adoption",
+   "source": "plugin",
+   "guard": "Windows legacy CLI adoption opens the known root relative to a held owner-checked Folder, takes a non-blocking exclusive LockFileEx on .lock, checks active process leases with GetProcessTimes, swaps the current pointer atomically, and removes only unleased version folders without following reparse points.",
+   "checks": [
+    "crates/ardia-app/src/plugins/legacy_install.rs#pub fn lock",
+    "crates/ardia-app/src/plugins/legacy_install.rs#pub fn adopt_locked"
+   ],
+   "detected": false
+  },
+  {
+   "id": "desktop-folder:relative-files",
+   "source": "plugin",
+   "guard": "Linux opens descendants beneath a held folder with openat2 and refuses symbolic links and mount crossings. Windows opens plain names relative to a held handle, refuses named streams and every reparse point that can redirect (links, junctions and any tag other than a cloud-file placeholder), reopens a cloud-file placeholder through its own validated handle so reading it hydrates the same file, and applies the same size limits as the other platforms.",
+   "checks": [
+    "crates/ardia-app/src/plugins/beneath.rs#fn open_relative",
+    "crates/ardia-app/src/plugins/beneath_windows.rs#fn entry",
+    "crates/ardia-app/src/plugins/beneath_windows.rs#fn name_utf16"
+   ],
+   "detected": false
+  },
+  {
+   "id": "desktop-folder:windows-shared-roots",
+   "source": "sync",
+   "guard": "Windows checks the approved shared folder by filesystem identity, walks descendants relative to the held directory, and refuses reparse points and malformed names. Scans cap the entry count, depth and bytes.",
+   "checks": [
+    "crates/ardia-app/src/shared_folders/windows.rs#pub(super) fn open_root",
+    "crates/ardia-app/src/shared_folders/windows.rs#pub(super) fn parent_of",
+    "crates/ardia-app/src/shared_folders.rs#fn level"
+   ],
+   "detected": false
+  },
+  {
+   "id": "desktop-folder:windows-dropped-crx",
+   "source": "other-app",
+   "guard": "Windows copies only a bounded regular .crx from an absolute path into a newly created folder beneath the held app staging root. The engine receives the staged copy. Cleanup keeps the folder identity and removes only its marked staging files.",
+   "checks": [
+    "crates/ardia-app/src/extensions.rs#pub fn stage_dropped_crx",
+    "crates/ardia-app/src/extensions.rs#fn reclaim_one"
+   ],
+   "detected": false
   }
  ]
 }

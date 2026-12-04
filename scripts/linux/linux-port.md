@@ -661,6 +661,7 @@ python3 scripts/linux/package.py \
   --out "$CB/chromium_git/chromium/src/out/$GN_OUT_CONFIGS" \
   --app-lib "$app_lib" \
   --content-blocker "$(scripts/linux/fetch-ubo.sh)" \
+  --plugin-launcher packages/plugin-broker/target/x86_64-unknown-linux-gnu/release/ardia-plugin-launcher \
   --destination "$CB/artifacts/ardia-linux-$AC_TARGET_CPU.tar.xz"
 ```
 
