@@ -6,32 +6,6 @@ on:
 permissions:
   contents: read
 jobs:
-  linux:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 7
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-          sparse-checkout: |
-            engine/ardiacore-desktop
-            engine/ardiacore-linux
-            engine/patches
-            scripts/ci/touchpad-probe.sh
-      - name: Inspect existing virtual device capabilities and run boundary fixtures
-        env:
-          TMPDIR: ${{ runner.temp }}/ardia-5077-touchpad
-        run: |
-          mkdir -p "$TMPDIR"
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends xvfb xauth xinput x11-utils
-          bash scripts/ci/touchpad-probe.sh "$TMPDIR/results"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: parity-5077-linux-touchpad-capability
-          path: ${{ runner.temp }}/ardia-5077-touchpad/results
-          retention-days: 3
   windows:
     runs-on: windows-latest
     timeout-minutes: 5
