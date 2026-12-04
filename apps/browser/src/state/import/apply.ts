@@ -1,3 +1,4 @@
+import { asSecret } from "@ardia/core";
 import { savePassword } from "../../platform/passwords";
 import {
   importModule,
@@ -11,112 +12,96 @@ import {
   type SafariExport,
   type SpaceSuggestion,
 } from "../../platform/importModule";
-import { addGroupsFromDrafts } from "../bookmarks/bookmarkGroups";
-import { adoptFavicons } from "../favicons/favicons";
-import { paneChunks } from "../splits/splits";
 import { passwordImportTally } from "../telemetry/passwordSaves";
-import { noteImportedPins } from "../telemetry/usage";
-import { bookmarkRoots, type BookmarkDraft } from "../bookmarks/bookmarks";
-import type { GroupDraft } from "../groups/draftGroups";
+import { withPresetChosen } from "../../lib/presetLook";
+import { noteHistoryImport, noteRepeatBookmarks } from "../telemetry/importRuns";
+import { reloadEngineHistory } from "../history/engineSync";
+import type { ConsentToken } from "../telemetry/choice";
+import { bookmarkRoots } from "../bookmarks/bookmarks";
+import { bookmarksCurrent } from "../bookmarks/engineSync";
 import { useBrowser } from "../browser/store";
-import { engineProfile, isIncognitoProfile, ROW_PIN } from "../browser/model";
-import { openPages, pageKey, pinnedPages, tilePages } from "../tabs/pageKeys";
-import { withNewTab } from "../tabs/tabs";
+import { engineProfile, isIncognitoProfile } from "../browser/model";
+import { openPages, pageKey } from "../tabs/pageKeys";
 import type { ProfileColor } from "../browser/types";
 import { DEFAULT_PROFILE } from "../profiles/profiles";
-import { setProfileTheme } from "../profiles/themeActions";
-import { parseArcTheme } from "./arcTheme";
-import { newProfileLiveFolder } from "../live/engine";
-import { live } from "../live/store";
-import type { LiveSourceId } from "../live/types";
-import { isWebPageUrl, withoutFragment } from "../../lib/url";
 import { focusedWindowOf } from "../windows/ui";
 import { originOfLogin } from "../site/savedPasswords";
-import { IDLE } from "../tabs/pageSession";
+import { importFavicons, importTabs, linksOf, windowFor } from "./tabImport";
+import { bookmarkedPages, mergeImportedBookmarks } from "./bookmarkMerge";
+import { readImportedFolders, saveImportedFolders } from "./importedFolders";
 
-export type { BrowserProfile, BrowserSource, DiaTabsResult, ImportedExtension, ImportKind, ImportResult, SpaceSuggestion, SpaceSummary } from "../../platform/importModule";
+export { importTabs };
+export { importArcSpace } from "./sidebarTree";
 
-export type ImportCounts = { bookmarks: number; history: number; tabs: number; passwords: number; cookies: number; addresses: number; cards: number };
+export type { BrowserProfile, BrowserSource, DiaTabsResult, ImportedExtension, ImportedSearchEngine, ImportKind, ImportResult, SpaceSummary } from "../../platform/importModule";
 
-export const emptyCounts = (): ImportCounts => ({ bookmarks: 0, history: 0, tabs: 0, passwords: 0, cookies: 0, addresses: 0, cards: 0 });
+export type ImportCounts = { bookmarks: number; history: number; tabs: number; passwords: number; cookies: number; addresses: number; cards: number; rules: number; archived: number; settings: number };
 
-const toDraft = (n: ImportedNode): BookmarkDraft =>
-  n.type === "url"
-    ? { title: n.title || n.url || "", url: n.url ?? "", addedAt: n.dateAdded }
-    : { title: n.title, addedAt: n.dateAdded, children: (n.children ?? []).map(toDraft) };
+export const emptyCounts = (): ImportCounts => ({ bookmarks: 0, history: 0, tabs: 0, passwords: 0, cookies: 0, addresses: 0, cards: 0, rules: 0, archived: 0, settings: 0 });
 
-const toGroupDraft = (n: ImportedNode): GroupDraft =>
-  n.type === "url"
-    ? { title: n.pageTitle ?? n.title, url: n.url ?? "", ...(n.pageTitle ? { customTitle: n.title } : {}) }
-    : { title: n.title, ...(n.role === SPLIT_ROLE ? { split: true } : {}), children: (n.children ?? []).map(toGroupDraft) };
+const linkCount = (nodes: ImportedNode[], counts: (link: ImportedNode) => boolean = () => true): number =>
+  nodes.reduce((n, c) => n + (c.type === "url" ? (counts(c) ? 1 : 0) : linkCount(c.children ?? [], counts)), 0);
 
-const SPLIT_ROLE = "split";
-const isSplitNode = (n: ImportedNode) => n.type === "folder" && n.role === SPLIT_ROLE;
+export const untitledLinks = (root: ImportedNode | undefined): number => linkCount(root?.children ?? [], (link) => link.title === "");
 
-const LIVE_SOURCES: Partial<Record<NonNullable<ImportedNode["role"]>, LiveSourceId>> = {
-  liveGitHubPullRequests: "github",
-  liveBitbucketPullRequests: "bitbucket",
-};
-const liveSourceOf = (n: ImportedNode) => (n.role ? LIVE_SOURCES[n.role] : undefined);
-const liveSources = (nodes: ImportedNode[]): LiveSourceId[] =>
-  nodes.flatMap((n) => [...(liveSourceOf(n) ? [liveSourceOf(n)!] : []), ...liveSources(n.children ?? [])]);
-const withoutLiveFolders = (nodes: ImportedNode[]): ImportedNode[] =>
-  nodes.filter((n) => !liveSourceOf(n)).map((n) => (n.children ? { ...n, children: withoutLiveFolders(n.children) } : n));
-
-function importPullRequestsFolders(profileId: string, nodes: ImportedNode[]) {
-  for (const source of new Set(liveSources(nodes))) {
-    const have = Object.values(live().folders).some((f) => f.profileId === profileId && f.kind === "pullRequests" && f.sources.includes(source));
-    if (!have) newProfileLiveFolder(profileId, "pullRequests", [source]);
-  }
-}
-
-const linksOf = (nodes: ImportedNode[]): string[] => nodes.flatMap((n) => (n.type === "url" ? (n.url ? [n.url] : []) : linksOf(n.children ?? [])));
-
-function importFavicons(profileId: string, favicons: ImportedFavicon[] | undefined, urls: string[]) {
-  if (!favicons?.length || !urls.length) return;
-  const wanted = new Set(urls.map(withoutFragment));
-  adoptFavicons(profileId, favicons.filter((f) => wanted.has(withoutFragment(f.page))));
-}
-
-const linkCount = (nodes: ImportedNode[]): number => nodes.reduce((n, c) => n + (c.type === "url" ? 1 : linkCount(c.children ?? [])), 0);
-
-export function importBookmarks(profileId: string, root: ImportedNode | undefined, browserName: string): number {
+export async function importBookmarks(
+  profileId: string,
+  root: ImportedNode | undefined,
+  browserName: string,
+  consent?: ConsentToken | null,
+  onFailed?: (kind: ImportKind) => void,
+): Promise<number> {
   if (!root?.children?.length) return 0;
+  if (!(await bookmarksCurrent(engineProfile(useBrowser.getState(), profileId)))) {
+    onFailed?.("bookmarks");
+    return 0;
+  }
   if (!bookmarkRoots(useBrowser.getState(), profileId)) useBrowser.getState().addBookmarkTree(profileId, []);
   const roots = bookmarkRoots(useBrowser.getState(), profileId)!;
   const toolbar = root.children.filter((c) => c.role === "toolbar").flatMap((c) => c.children ?? []);
   const rest = root.children.filter((c) => c.role !== "toolbar");
-  const other = rest.flatMap((c) => (c.role === "other" || !c.role ? (c.type === "folder" ? (c.children ?? []) : [c]) : [c]));
-  const title = `Imported from ${browserName}`;
-  const place = (nodes: ImportedNode[], parentId: string) => {
-    if (!nodes.length) return;
-    const parent = useBrowser.getState().bookmarks.nodes[parentId];
-    const empty = parent?.kind === "folder" && parent.children.length === 0;
-    const drafts = nodes.map(toDraft);
-    useBrowser.getState().addBookmarkTree(profileId, empty ? drafts : [{ title, children: drafts }], parentId);
-  };
-  place(toolbar, roots.bar);
-  place(other, roots.other);
-  return linkCount([...toolbar, ...other]);
+  const other = rest.flatMap((c) => (c.type === "folder" && (c.role === "other" || c.role === "list") ? (c.children ?? []) : [c]));
+  const s = useBrowser.getState();
+  const engine = engineProfile(s, profileId);
+  const nodes = { ...s.bookmarks.nodes };
+  const seen = bookmarkedPages(nodes, [roots.bar, roots.other]);
+  const made = readImportedFolders();
+  const merged = mergeImportedBookmarks(nodes, seen, [{ rootId: roots.bar, nodes: toolbar }, { rootId: roots.other, nodes: other }], { source: browserName, engine, made });
+  if (merged.links || merged.folders) useBrowser.setState({ bookmarks: { ...s.bookmarks, nodes } });
+  const kept = Object.entries(made).filter(([id, f]) => f.engine !== engine || !s.bookmarksReady[engine] || nodes[id]);
+  if (Object.keys(merged.made).length || kept.length !== Object.keys(made).length) saveImportedFolders({ ...Object.fromEntries(kept), ...merged.made }, consent ?? null);
+  noteRepeatBookmarks({ skipped: merged.skipped, foldersReused: merged.intoEarlier ? 1 : 0 }, consent);
+  return merged.links;
 }
 
-export function importHistory(profileId: string, entries: { url: string; title: string; visits: number; lastVisit: number }[]): number {
-  return useBrowser.getState().importHistory(profileId, entries);
+export async function importHistory(
+  profileId: string,
+  entries: { url: string; title: string; visits: number; lastVisit: number }[],
+  onFailed?: (kind: ImportKind) => void,
+  consent?: ConsentToken | null,
+): Promise<number> {
+  const engine = engineProfile(useBrowser.getState(), profileId);
+  const { added, batches, failedBatches } = await useBrowser.getState().importHistory(profileId, entries);
+  if (batches) void reloadEngineHistory(engine);
+  noteHistoryImport(batches, failedBatches, consent);
+  if (failedBatches) onFailed?.("history");
+  return added;
 }
 
-async function importPasswords(profileId: string, credentials: Credential[]): Promise<number> {
+async function importPasswords(profileId: string, credentials: Credential[], signal?: AbortSignal): Promise<number> {
   const tally = passwordImportTally("browser");
   let saved = 0;
   for (const c of credentials) {
+    if (signal?.aborted) break;
     const origin = originOfLogin(c.realm?.startsWith("http") ? c.realm : c.url);
     if (!origin || !c.password) continue;
-    if (await tally.attempt(savePassword(engineProfile(useBrowser.getState(), profileId), origin, c.username, c.password))) saved++;
+    if (await tally.attempt(savePassword(engineProfile(useBrowser.getState(), profileId), origin, c.username, asSecret("password", c.password)))) saved++;
   }
   tally.done();
   return saved;
 }
 
-export async function importNative(
+async function importNative(
   profileId: string,
   token: string | undefined,
   kinds: ("cookies" | "autofill")[],
@@ -140,115 +125,10 @@ export async function importNative(
   }
 }
 
-function windowFor(profileId: string): string {
-  const s = useBrowser.getState();
-  const regular = s.ui.focusOrder.find((id) => s.windows[id] && s.windows[id]!.kind !== "private") ?? s.windowOrder.find((id) => s.windows[id]!.kind !== "private");
-  return regular ?? s.createWindow({ profileId });
-}
-
 export function openInWebStore(profileId: string, urls: string[]) {
   if (!urls.length) return;
   const windowId = windowFor(profileId);
   urls.forEach((url, i) => useBrowser.getState().newTab(windowId, { url, profileId, background: i > 0 }));
-}
-
-type IncomingTab = Pick<ImportedTab, "url" | "title" | "pinned" | "customTitle" | "splitId"> & { row?: boolean };
-
-function freshTabs<T extends IncomingTab>(tabs: T[], pinned: Set<string>, open: Set<string>): T[] {
-  const out: T[] = [];
-  const keep = (t: T) => {
-    const seen = t.pinned ? pinned : open;
-    const key = pageKey(t.url);
-    if (seen.has(key)) return;
-    seen.add(key);
-    out.push(t);
-  };
-  for (let i = 0; i < tabs.length; ) {
-    const splitId = tabs[i]!.splitId;
-    let end = i + 1;
-    while (splitId && end < tabs.length && tabs[end]!.splitId === splitId) end++;
-    const unit = tabs.slice(i, end).filter((t) => isWebPageUrl(t.url));
-    i = end;
-    if (unit.length < 2) {
-      unit.forEach((t) => keep({ ...t, splitId: undefined }));
-      continue;
-    }
-    const seen = unit[0]!.pinned ? pinned : open;
-    if (unit.every((t) => seen.has(pageKey(t.url)))) continue;
-    unit.forEach((t) => seen.add(pageKey(t.url)));
-    out.push(...unit);
-  }
-  return out;
-}
-
-export function importTabs(profileId: string, tabs: IncomingTab[], group: string | null, pinnedAgainst: "anyPin" | "tiles" = "anyPin"): number {
-  return importTabsWithSplits(profileId, tabs, group, pinnedAgainst).tabs;
-}
-
-function importTabsWithSplits(
-  profileId: string,
-  tabs: IncomingTab[],
-  group: string | null,
-  pinnedAgainst: "anyPin" | "tiles" = "anyPin",
-): { tabs: number; splits: number } {
-  const s = useBrowser.getState();
-  const pinned = pinnedAgainst === "tiles" ? tilePages(s, profileId) : pinnedPages(s, profileId);
-  const open = openPages(s, profileId);
-  const usable = freshTabs(tabs, pinned, open);
-  if (!usable.length) return { tabs: 0, splits: 0 };
-  const windowId = windowFor(profileId);
-  let next = useBrowser.getState();
-  const unpinned: string[] = [];
-  const panes = new Map<string, string[]>();
-  for (const t of usable) {
-    const after = t.pinned ? undefined : unpinned.at(-1);
-    const [made, id] = withNewTab(next, windowId, {
-      url: t.url,
-      profileId,
-      background: true,
-      pinned: t.pinned,
-      snapshot: { title: t.title, customTitle: t.customTitle ?? null, ...(t.pinned && t.row ? { pin: ROW_PIN } : {}) },
-      index: after ? next.windows[windowId]!.tabIds.indexOf(after) + 1 : undefined,
-    });
-    if (!id) continue;
-    next = { ...made, tabs: { ...made.tabs, [id]: { ...made.tabs[id]!, page: IDLE } } };
-    if (!t.pinned) unpinned.push(id);
-    if (t.splitId) panes.set(t.splitId, [...(panes.get(t.splitId) ?? []), id]);
-  }
-  useBrowser.setState(next);
-  if (group && unpinned.length) useBrowser.getState().createGroup(unpinned, { name: group });
-  let splits = 0;
-  for (const ids of panes.values()) for (const chunk of paneChunks(ids)) if (useBrowser.getState().createSplit(chunk)) splits++;
-  return { tabs: usable.length, splits };
-}
-
-const rowTab = (n: ImportedNode): IncomingTab => ({ url: n.url!, title: n.pageTitle ?? n.title, pinned: true, row: true, customTitle: n.pageTitle ? n.title : undefined });
-
-export function importArcSpace(profileId: string, space: SpaceSuggestion, favicons?: ImportedFavicon[]): { tabs: number; bookmarks: number; skipped: number } {
-  importFavicons(profileId, favicons, [...linksOf(space.pinned), ...space.tabs.map((t) => t.url)]);
-  const rows = space.pinned.flatMap((n, i): IncomingTab[] => {
-    if (n.type === "url") return n.url ? [rowTab(n)] : [];
-    if (!isSplitNode(n)) return [];
-    return (n.children ?? []).filter((c) => c.type === "url" && c.url).map((c) => ({ ...rowTab(c), splitId: `pinned-${i}` }));
-  });
-  importPullRequestsFolders(profileId, space.pinned);
-  const folders = withoutLiveFolders(space.pinned.filter((n) => n.type === "folder" && !isSplitNode(n)));
-  const pinnedRows = importTabsWithSplits(profileId, rows, null);
-  const today = importTabsWithSplits(profileId, space.tabs.map((t) => ({ ...t, pinned: false })), "Imported");
-  let tabs = pinnedRows.tabs + today.tabs;
-  let splits = pinnedRows.splits + today.splits;
-  const theme = space.theme ? parseArcTheme(space.theme) : null;
-  if (theme) setProfileTheme(profileId, theme);
-  let skipped = 0;
-  if (folders.length) {
-    const drafts = addGroupsFromDrafts(profileId, folders.map(toGroupDraft), windowFor(profileId), { collapsed: true });
-    const groups = useBrowser.getState().groups;
-    tabs += drafts.made.reduce((n, id) => n + (groups[id]?.tabIds.length ?? 0), 0);
-    splits += drafts.splits;
-    skipped = drafts.skipped;
-  }
-  noteImportedPins({ rows: pinnedRows.tabs, splits });
-  return { tabs, bookmarks: 0, skipped };
 }
 
 export function importFavorites(profileId: string, tabs: ImportedTab[], favicons?: ImportedFavicon[]): number {
@@ -272,29 +152,60 @@ export async function applyResult(
   browserName: string,
   requested: ImportKind[],
   onFailed?: (kind: ImportKind) => void,
+  consent?: ConsentToken | null,
+  signal?: AbortSignal,
 ): Promise<ImportCounts> {
-  const toolbar = (result.bookmarks?.children ?? []).filter((c) => c.role === "toolbar");
-  importFavicons(profileId, result.favicons, [...result.favorites.map((t) => t.url), ...(result.spaces.length ? [] : result.tabs.map((t) => t.url)), ...linksOf(toolbar)]);
-  const counts = emptyCounts();
-  counts.bookmarks += importBookmarks(profileId, result.bookmarks, browserName);
-  if (result.history.length) counts.history += importHistory(profileId, result.history);
-  const native = (["cookies", "autofill"] as const).filter((k) => requested.includes(k));
-  Object.assign(counts, await importNative(profileId, result.vaultToken, native, onFailed));
-  if (result.tabs.length && !result.spaces.length) counts.tabs += importTabs(profileId, result.tabs, "Imported");
-  if (result.favorites.length) counts.tabs += importTabs(profileId, result.favorites.map((t) => ({ ...t, pinned: true })), null, "tiles");
-  if (result.credentials.length) counts.passwords += await importPasswords(profileId, result.credentials);
-  return counts;
+  let token = result.vaultToken;
+  try {
+    const counts = emptyCounts();
+    if (signal?.aborted) return counts;
+    const toolbar = (result.bookmarks?.children ?? []).filter((c) => c.role === "toolbar");
+    importFavicons(profileId, result.favicons, [...result.favorites.map((t) => t.url), ...(result.spaces.length ? [] : result.tabs.map((t) => t.url)), ...linksOf(toolbar)]);
+    counts.bookmarks += await importBookmarks(profileId, result.bookmarks, browserName, consent, onFailed);
+    if (signal?.aborted) return counts;
+    if (result.history.length) counts.history += await importHistory(profileId, result.history, onFailed, consent);
+    if (signal?.aborted) return counts;
+    const native = (["cookies", "autofill"] as const).filter((k) => requested.includes(k));
+    const currentToken = token;
+    token = undefined;
+    Object.assign(counts, await importNative(profileId, currentToken, native, onFailed));
+    if (signal?.aborted) return counts;
+    if (result.tabs.length && !result.spaces.length) counts.tabs += importTabs(profileId, result.tabs, "Imported");
+    if (result.favorites.length) counts.tabs += importTabs(profileId, result.favorites.map((t) => ({ ...t, pinned: true })), null, "tiles");
+    if (result.credentials.length) counts.passwords += await importPasswords(profileId, result.credentials, signal);
+    return counts;
+  } finally {
+    if (token) importModule().discardImported(token);
+  }
 }
 
-export async function applySafari(profileId: string, data: SafariExport, cookies = true, onFailed?: (kind: ImportKind) => void): Promise<ImportCounts> {
-  const counts = emptyCounts();
-  counts.bookmarks = importBookmarks(profileId, data.bookmarks, "Safari");
-  const history = data.profiles.find((p) => !p.name)?.history ?? data.profiles[0]?.history ?? [];
-  counts.history = importHistory(profileId, history);
-  Object.assign(counts, await importNative(profileId, data.vaultToken, cookies ? ["cookies", "autofill"] : ["autofill"], onFailed));
-  if (data.tabs.length) counts.tabs += importTabs(profileId, data.tabs, "Imported");
-  counts.passwords = await importPasswords(profileId, data.credentials);
-  return counts;
+export async function applySafari(
+  profileId: string,
+  data: SafariExport,
+  cookies = true,
+  onFailed?: (kind: ImportKind) => void,
+  consent?: ConsentToken | null,
+  signal?: AbortSignal,
+): Promise<ImportCounts> {
+  let token = data.vaultToken;
+  try {
+    const counts = emptyCounts();
+    if (signal?.aborted) return counts;
+    counts.bookmarks = await importBookmarks(profileId, data.bookmarks, "Safari", consent, onFailed);
+    if (signal?.aborted) return counts;
+    const history = data.profiles.find((p) => !p.name)?.history ?? data.profiles[0]?.history ?? [];
+    counts.history = await importHistory(profileId, history, onFailed, consent);
+    if (signal?.aborted) return counts;
+    const currentToken = token;
+    token = undefined;
+    Object.assign(counts, await importNative(profileId, currentToken, cookies ? ["cookies", "autofill"] : ["autofill"], onFailed));
+    if (signal?.aborted) return counts;
+    if (data.tabs.length) counts.tabs += importTabs(profileId, data.tabs, "Imported");
+    counts.passwords = await importPasswords(profileId, data.credentials, signal);
+    return counts;
+  } finally {
+    if (token) importModule().discardImported(token);
+  }
 }
 
 export function profileColorFor(hex: string | undefined): ProfileColor | undefined {
@@ -342,7 +253,8 @@ export function adoptSpaceIdentity(profileId: string, space: Pick<SpaceSuggestio
   if (!profile || !untouched || !name || s.profileOrder.length !== 1) return false;
   s.updateProfile(profileId, { name, icon: space.emoji ?? null });
   const color = profileColorFor(space.color);
-  if (color) s.setProfileLook(profileId, { color });
+  const chosen = color && s.profiles[profileId] ? withPresetChosen(s.profiles[profileId]!, color) : null;
+  if (chosen) s.setProfileLook(profileId, chosen);
   return true;
 }
 

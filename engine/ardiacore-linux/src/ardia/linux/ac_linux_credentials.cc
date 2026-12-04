@@ -792,8 +792,18 @@ Plan PlanInvoke(std::string_view method, const std::vector<Arg>& values) {
   return Engine("ac_passwords_update", json, Reply::kOk, {Store::kPasswords});
 }
 
-Plan PlanExport(std::string_view path) {
-  if (path.empty() || path[0] != '/' || !PlainText(path, kMaxPathBytes)) {
+namespace {
+
+bool AbsoluteExportPath(std::string_view path, char separator) {
+  if (separator == '/') return !path.empty() && path[0] == '/';
+  const bool drive = path.size() >= 3 && ((path[0] >= 'a' && path[0] <= 'z') || (path[0] >= 'A' && path[0] <= 'Z'));
+  return drive && path[1] == ':' && path[2] == separator;
+}
+
+}
+
+Plan PlanExport(std::string_view path, char separator) {
+  if (!AbsoluteExportPath(path, separator) || !PlainText(path, kMaxPathBytes)) {
     return Invalid("ERR_EXPORT_PATH", "An absolute export path is required");
   }
   return Engine("ac_passwords_export", Json().Text("path", std::string(path)), Reply::kExport,
@@ -801,7 +811,7 @@ Plan PlanExport(std::string_view path) {
 }
 
 Plan PlanSyncedLogin(std::string_view profile, std::string_view origin, std::string_view username,
-                     std::string_view password, bool replacing) {
+                     std::string_view password, std::optional<std::string_view> expected) {
   const std::optional<std::string> normalized = NormalizeOrigin(origin);
   if (!normalized || *normalized != origin) {
     return Invalid("ERR_CREDENTIAL_REQUEST", "The origin is not a valid web origin");
@@ -813,10 +823,19 @@ Plan PlanSyncedLogin(std::string_view profile, std::string_view origin, std::str
   values.push_back(Arg::String(password));
   Plan save = PlanInvoke("ArdiaPasswords.save", values);
   values.clear();
-  if (replacing && save.ok()) {
-    save.service = "ac_passwords_replace";
+  if (!save.ok()) {
+    return save;
   }
-  return save;
+  if (expected && (expected->empty() || !PlainText(*expected, kMaxSavedSecretBytes))) {
+    return Invalid("ERR_CREDENTIAL_REQUEST", "A non-empty password of bounded length is required");
+  }
+  Json json;
+  json.Text("origin", std::string(origin)).Text("username", std::string(username));
+  json.Secret("password", password);
+  if (expected) {
+    json.Secret("expected", *expected);
+  }
+  return Engine("ac_passwords_replace", json, Reply::kOk, {Store::kPasswords});
 }
 
 bool PasswordsSyncUsable(bool skip_undecryptable, bool service, StoreError error) {

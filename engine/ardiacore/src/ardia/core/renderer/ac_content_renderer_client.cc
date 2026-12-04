@@ -26,15 +26,18 @@
 #include "mojo/public/cpp/bindings/associated_receiver_set.h"
 #include "mojo/public/cpp/bindings/associated_remote.h"
 #include "ardia/core/ac_page_limits.h"
+#include "ardia/core/ac_prerender_posts.h"
 #include "ardia/core/mojom/ardiacore.mojom.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_registry.h"
+#include "third_party/blink/public/common/tokens/tokens.h"
 #include "third_party/blink/public/platform/scheduler/web_agent_group_scheduler.h"
 #include "third_party/blink/public/platform/web_string.h"
 #include "third_party/blink/public/platform/web_url.h"
 #include "third_party/blink/public/web/web_document.h"
 #include "third_party/blink/public/web/web_document_loader.h"
 #include "third_party/blink/public/web/web_local_frame.h"
+#include "third_party/blink/public/web/web_node.h"
 #include "third_party/blink/public/mojom/frame/user_activation_notification_type.mojom.h"
 #include "third_party/blink/public/mojom/script/script_evaluation_params.mojom.h"
 #include "third_party/blink/public/web/web_script_execution_callback.h"
@@ -46,6 +49,14 @@
 #include "v8/include/v8-local-handle.h"
 #include "v8/include/v8-persistent-handle.h"
 #include "v8/include/v8-primitive.h"
+
+namespace blink {
+BLINK_EXPORT bool ArdiaAllowsPageWindowDrag(const WebNode& hit,
+                                            v8::Isolate* isolate,
+                                            int app_script_id,
+                                            double x,
+                                            double y);
+}
 
 namespace ardiacore {
 
@@ -164,6 +175,7 @@ class ACPageObserver : public content::RenderFrameObserver,
     if (!alive || install.IsEmpty() || !install->IsFunction()) {
       return;
     }
+    const int script_id = install.As<v8::Function>()->ScriptId();
     v8::Local<v8::Value> post = PostFunction(isolate, context, std::nullopt);
     v8::Local<v8::Value> receive;
     const bool ran = frame
@@ -175,6 +187,7 @@ class ACPageObserver : public content::RenderFrameObserver,
         frame->MainWorldScriptContext() != context) {
       return;
     }
+    page_script_id_ = script_id;
     receive_.Reset(isolate, receive.As<v8::Function>());
     receive_context_.Reset(isolate, context);
   }
@@ -186,6 +199,7 @@ class ACPageObserver : public content::RenderFrameObserver,
     }
     receive_.Reset();
     receive_context_.Reset();
+    page_script_id_ = -1;
     installed_for_web_ = false;
     AnswerAll();
   }
@@ -203,6 +217,40 @@ class ACPageObserver : public content::RenderFrameObserver,
                                    gin::StringToV8(isolate, json)};
     std::ignore = frame->CallFunctionEvenIfScriptDisabled(
         receive_.Get(isolate), v8::Undefined(isolate), 2, args);
+  }
+
+  void PageWindowDragHit(const std::string& hit_test,
+                         PageWindowDragHitCallback reply) override {
+    blink::WebLocalFrame* frame = render_frame()->GetWebFrame();
+    if (!frame->IsOutermostMainFrame() ||
+        !GURL(frame->GetDocument().Url()).SchemeIsHTTPOrHTTPS()) {
+      std::move(reply).Run(false);
+      return;
+    }
+    auto* isolate = frame->GetAgentGroupScheduler()->Isolate();
+    v8::HandleScope scope(isolate);
+    auto alive = weak_factory_.GetWeakPtr();
+    auto hit = frame->ExecuteScriptInIsolatedWorldAndReturnValue(
+        ISOLATED_WORLD_ID_CHROME_INTERNAL,
+        Source(hit_test, "ardia://page-window-drag"),
+        blink::BackForwardCacheAware::kAllow);
+    if (!alive || hit.IsEmpty() || !hit->IsArray()) {
+      std::move(reply).Run(false);
+      return;
+    }
+    auto location = hit.As<v8::Array>();
+    v8::Local<v8::Context> context;
+    v8::Local<v8::Value> target, x, y;
+    const bool valid = location->Length() == 3 &&
+                       location->GetCreationContext(isolate).ToLocal(&context) &&
+                       location->Get(context, 0).ToLocal(&target) &&
+                       location->Get(context, 1).ToLocal(&x) && x->IsNumber() &&
+                       location->Get(context, 2).ToLocal(&y) && y->IsNumber();
+    std::move(reply).Run(
+        valid && alive &&
+        blink::ArdiaAllowsPageWindowDrag(
+            blink::WebNode::FromV8Value(isolate, target), isolate, page_script_id_,
+            x.As<v8::Number>()->Value(), y.As<v8::Number>()->Value()));
   }
 
   void Execute(const std::string& code) override {
@@ -385,10 +433,33 @@ class ACPageObserver : public content::RenderFrameObserver,
       Answer(*evaluation, std::move(json));
       return;
     }
+    blink::WebDocument document = render_frame()->GetWebFrame()->GetDocument();
+    switch (prerender_posts_.Take(document.Token(), document.IsPrerendering(),
+                                  kind, json)) {
+      case PrerenderPosts<blink::DocumentToken>::Verdict::kSend:
+        SendToHost(kind, json);
+        return;
+      case PrerenderPosts<blink::DocumentToken>::Verdict::kHold:
+        return;
+      case PrerenderPosts<blink::DocumentToken>::Verdict::kHoldUntilActivated:
+        document.AddPostPrerenderingActivationStep(base::BindOnce(
+            &ACPageObserver::SendPrerenderPosts, weak_factory_.GetWeakPtr(),
+            document.Token()));
+        return;
+    }
+  }
+
+  void SendToHost(const std::string& kind, const std::string& json) {
     if (!host_.is_bound()) {
       render_frame()->GetRemoteAssociatedInterfaces()->GetInterface(&host_);
     }
     host_->Post(kind, json);
+  }
+
+  void SendPrerenderPosts(blink::DocumentToken document) {
+    for (const auto& [kind, json] : prerender_posts_.Release(document)) {
+      SendToHost(kind, json);
+    }
   }
 
   void Answer(int id, std::optional<std::string> json) {
@@ -411,8 +482,10 @@ class ACPageObserver : public content::RenderFrameObserver,
 
   mojo::AssociatedReceiverSet<mojom::ACPage> page_receivers_;
   mojo::AssociatedRemote<mojom::ACPageHost> host_;
+  PrerenderPosts<blink::DocumentToken> prerender_posts_;
   v8::Global<v8::Function> receive_;
   v8::Global<v8::Context> receive_context_;
+  int page_script_id_ = -1;
   std::map<int, EvaluateCallback> evaluations_;
   int last_evaluation_ = 0;
   std::string page_color_;

@@ -8,13 +8,14 @@ import hills from "../assets/paint/hills.png";
 ---
 
 <Base title="Not found · Ardia" description="There’s no page at this address." noindex>
+  <link slot="head" rel="expect" blocking="render" href="#missing-end" />
   <Header home={`${base}/`} />
-  <main class="missing">
+  <main id="main" class="missing">
     <div class="wrap missing-grid">
       <div>
         <p class="label kicker">Error 404</p>
         <h1 class="poster">Nothing out<br />here.</h1>
-        <p class="body">Just an empty field where a page should be. Even the sun clocked off.</p>
+        <p class="body">Just an empty field where a page should be.</p>
         <p class="back"><a class="link" href={`${base}/`}>Back to the front page</a></p>
       </div>
       <Picture
@@ -28,6 +29,7 @@ import hills from "../assets/paint/hills.png";
         loading="eager"
       />
     </div>
+    <span id="missing-end" aria-hidden="true"></span>
   </main>
   <Footer />
 </Base>

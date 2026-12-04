@@ -7,6 +7,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'src'
+DESKTOP_SOURCE = SOURCE.parents[1] / 'ardiacore-desktop' / 'src'
 LINUX = SOURCE / 'ardia/linux'
 REPO = ROOT.parents[1]
 
@@ -21,7 +22,7 @@ class CrashDumpTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='ardia-crash-') as directory:
             binary = Path(directory) / 'crash-dumps'
             subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-Wall', '-Wextra', '-Werror', '-g',
-                            '-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-I', str(SOURCE),
+                            '-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-I', str(SOURCE), '-I', str(DESKTOP_SOURCE),
                             str(ROOT / 'tests/crash_dumps_core_test.cc'), str(LINUX / 'ac_linux_crash_dumps_core.cc'),
                             '-o', str(binary)], check=True, text=True, timeout=180)
             result = subprocess.run([str(binary)], text=True, timeout=60, capture_output=True,
@@ -55,12 +56,9 @@ class CrashDumpTests(unittest.TestCase):
         start = body(host, 'void StartLinuxHost() {', 'g_ardia_auto_picture_in_picture_off = true;')
         self.assertIn('ardiacore::AnnotateLinuxCrashVersion();', start)
         core = (LINUX / 'ac_linux_crash_dumps_core.h').read_text()
-        shell = (REPO / 'apps/linux/src/hostCrashReports.ts').read_text()
         for constant, value in (('kCapability', 'crash.dumps'), ('kListCall', 'ArdiaCrash.list'), ('kReadCall', 'ArdiaCrash.read'), ('kVersionKey', 'ardia-ver')):
             self.assertIn(f'inline constexpr char {constant}[] = "{value}";', core)
-            self.assertIn(f'"{value}"', shell)
         self.assertIn('kListMost = 32', core)
-        self.assertRegex(shell, r'READ_AT_MOST = 16;')
         build = (LINUX / 'BUILD.gn').read_text()
         for name in ('ac_linux_crash_dumps.cc', 'ac_linux_crash_dumps_core.cc', '//third_party/crashpad/crashpad/client', '//components/crash/core/common:crash_key'):
             self.assertIn(f'"{name}"', build)

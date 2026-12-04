@@ -38,16 +38,17 @@ behave more like Dia is almost always welcome. A change that restyles it to tast
 
 Out of scope:
 
-- **AI features.** The owner decided against them. Dia's AI rows in `docs/dia-feature-parity.md` stay ⏸.
+- **AI features in the base browser.** AI ships only as a first-party plugin on the plugin host (#2462, #2463), off
+  until the user enables it. Dia's AI rows in `spec/dia-parity.md` stay ⏸ until the plugin ships them.
 - **Accounts or sign-in of our own.** Sync goes through the user's iCloud Drive and nothing else.
 - **Telemetry that carries browsing data.** Crash reports are opt-in and never include sites or searches.
 
-`docs/dia-feature-parity.md` is the checklist of what's done and what isn't. If you're vouched and want something to
+`spec/dia-parity.md` is the checklist of what's done and what isn't. If you're vouched and want something to
 do, pick from there, and update its row in the same PR.
 
 ## Getting it running
 
-You need an Apple Silicon Mac on macOS 14 or later, Xcode, CocoaPods, Node and pnpm 11.
+You need an Apple Silicon Mac on macOS 14 or later, Xcode, CocoaPods, Node and pnpm 12.
 
 ```sh
 pnpm install
@@ -59,7 +60,7 @@ pnpm macos    # builds the Debug app and opens it
 You don't need to build Chromium. When there's no Chromium tree at `~/chromium-build`, the app's build downloads the
 prebuilt engine that matches your checkout's `engine/` folder
 (`packages/ardiacore/scripts/fetch-engine.sh`). That only works while `engine/` is unchanged from a commit on `main`.
-If you change the engine you need your own Chromium build: `docs/engine-build.md` has the whole thing, and a first
+If you change the engine you need your own Chromium build: `spec/engine/build.md` has the whole thing, and a first
 build takes about five hours.
 
 `pnpm macos` runs the app on its own data folder, `~/Library/Application Support/Ardia Dev`, so it never touches the
@@ -77,16 +78,17 @@ Where things live:
 
 | Path | What |
 | --- | --- |
-| `apps/browser` | The React Native macOS app: UI, store, actions |
+| `crates/` | The GPUI desktop app |
+| `apps/browser` | Shared browser source for the website demo |
 | `packages/ardiacore` | The engine, ArdiaCore: Chrome's framework and the native modules the app calls |
-| `packages/shell` | Menus, shortcuts, windows, native views |
+| `packages/demo-shell` | Host bindings used by the website demo |
 | `packages/core` | Omnibox parsing and suggestions, pure TypeScript with tests |
 | `packages/import`, `packages/sync`, `packages/shaders` | Importing from other browsers, iCloud sync, Metal views |
 | `engine/` | Our patches to Chromium and our Chrome-side code |
 | `apps/site` | ardia.dev (Astro) |
 | `infra/<service>` | Deploy setups, one folder per service |
 
-`docs/agent-brief.md` explains the architecture in depth. It's written for agents and is just as useful to people.
+`.agents/guides/architecture.md` explains the architecture in depth. It's written for agents and is just as useful to people.
 
 ## What a good change looks like
 
@@ -94,7 +96,7 @@ Where things live:
 
 "Looks close" isn't a match. Compare against a Dia capture of the same state with the same crop, and give the
 numbers: sizes, spacing, colours, and for motion, timing in frames. Record both browsers and step through at 30 fps.
-A bug fixed at 24 fps has come back more than once because the glitch lived between frames. `docs/dia-spec.md` holds
+A bug fixed at 24 fps has come back more than once because the glitch lived between frames. `spec/dia-spec.md` holds
 the values already measured from Dia.
 
 Parity covers behaviour too. Most bugs the owner reports are UX that any browser user expects without thinking:
@@ -130,7 +132,7 @@ layer, not adding a guard. Prefer the change that removes code. Reject complexit
 ### It's fast, and stays fast
 
 Performance is judged against the previous stable release: same or better, measured interleaved on a quiet machine
-(`docs/perf/README.md`). Every cache, prefetch or cut request ships with a staleness test. Create something, reload,
+(`scripts/benchmarks/perf/README.md`). Every cache, prefetch or cut request ships with a staleness test. Create something, reload,
 and it's there. Delete it, and it's gone. Fewer requests isn't a goal by itself, and a metric that hasn't been shown
 to follow real wall-clock time doesn't count as proof.
 
@@ -141,12 +143,12 @@ to follow real wall-clock time doesn't count as proof.
   stay.
 - Read the surrounding code first and match its naming and idioms. New features go in new files where that makes
   sense.
-- Read `docs/store-api.md` before you touch app state.
+- Read `apps/browser/store-api.md` before you touch app state.
 - Skills live only in the root `.claude/skills`. Deploy setups live only in `infra/<service>`.
-- Patched npm dependencies live in `patches/`, listed in `pnpm-workspace.yaml`. `docs/agent-brief.md` explains how
+- Patched npm dependencies live in `patches/`, listed in `pnpm-workspace.yaml`. `.agents/guides/architecture.md` explains how
   to change one.
-- When JS starts needing native code older builds lack, bump `NATIVE_API_VERSION` in `apps/browser/src/platform/nativeApi.ts`
-  and `apiVersion` in `packages/shell/ios/AppModule.swift` together.
+- When the shared UI starts needing desktop host code older hosts lack, bump `NATIVE_API_VERSION` in
+  `apps/browser/src/platform/nativeApi.ts`.
 
 ## Testing
 
@@ -163,7 +165,7 @@ python3 engine/patches/series.py check  # if you touched engine/patches
 ```
 
 The end-to-end checks (shortcuts, tab dragging, profile swipes, windowing, sync, import, the engine acceptance run)
-need a built app and run hidden instances. `docs/testing.md` lists each one with what it guards. When you fix a
+need a built app and run hidden instances. `.agents/guides/testing.md` lists each one with what it guards. When you fix a
 regression, add its case to the matching check so it can't come back quietly.
 
 Never read a real browser profile in a test, Ardia's included. Build fixtures. Screenshots for the site, the README or
@@ -173,7 +175,7 @@ a PR use neutral pages, never someone's feed or personal data.
 
 Chromium builds are incremental. Never run `gn clean` or `gclient sync` on a tree you care about, and don't delete
 `out/`: a full rebuild costs about five hours. Patches go in `engine/patches/` in the order `engine/patches/series`
-gives, and our Chrome-side code lives in `engine/chromium` and `engine/ardiacore`. `docs/engine-build.md` covers
+gives, and our Chrome-side code lives in `engine/chromium` and `engine/ardiacore`. `spec/engine/build.md` covers
 both. A PR that changes `engine/` means the next release publishes a new prebuilt engine, so say so in the
 description.
 
@@ -219,7 +221,7 @@ issue.
 
 - **Issue first.** Every PR closes an issue. Open one (or find the existing one) describing the bug or the request
   before you open the PR, then put `Closes #<issue>` in the PR description. A PR with no linked issue fails the
-  "Linked issue" check and won't be reviewed. Take the issue first ([Claiming an issue](#claiming-an-issue)): one
+  "Land gate" check and won't be reviewed. Take the issue first ([Claiming an issue](#claiming-an-issue)): one
   person's PRs may close the same issue, but a PR for an issue someone else holds gets `already-claimed`. GitHub
   links an issue only for a PR into `main`; for a PR stacked on another PR's branch the check reads
   `Closes #<issue>` from the description itself.
@@ -242,6 +244,10 @@ issue.
   ones is merged or closed.
 - **Keep it mergeable.** `main` moves fast and the owner commits straight to it. A PR that conflicts gets
   `needs-rebase`; rebase and it comes off.
+- **Quiet PRs close.** An `incomplete`, `needs-rebase` or `vouch:unvouched` PR from outside the team with no push,
+  comment or review for 7 days gets a note saying what's missing and the `stale` label; after 7 more quiet days it
+  closes. Any push or comment takes the label off, and commenting on a PR it closed reopens it. `ready`, `pinned`
+  and `keep-open` PRs are never touched.
 - **Getting vouched.** Maintainers vouch for contributors with [vouch](https://github.com/mitchellh/vouch). The list
   is `.github/VOUCHED.td`; collaborators and bots always count as vouched. Being vouched means we take features from
   you, so it follows a few good bug fixes, not a first pull request. A maintainer comments `vouch` on your issue or
@@ -249,7 +255,8 @@ issue.
   then your PR carries `vouch:unvouched`, and the iOS and Android builds and CodeRabbit wait for a maintainer to
   start them with the `run-ci` label; you don't need to push again.
 - **Denouncing is for spam and abuse.** A maintainer does it by hand. No automation denounces anyone, and breaking a
-  rule on this page never does. It is the only thing that closes pull requests and issues automatically.
+  rule on this page never does. Apart from quiet PRs closing, it is the only thing that closes pull requests and
+  issues automatically.
 - Commit messages carry the why, since the code doesn't have comments. Look at `git log` for the style: a short
   subject saying what changed for the user, then a plain paragraph.
 - Sometimes the owner lands your work in a different shape, or pulls part of a PR into their own commit. When that
@@ -264,11 +271,11 @@ in a PR.
 Copy in the app, on the site and in release notes is short, plain and a little funny. Internet slang is fine.
 Corporate-cute lines aren't. "Sign-up not included" got cut for being cringe, and so did the "no account" and
 "no sign-up" tags and the price badge. Say what the thing does with a number or a mechanism. Release notes
-follow `docs/release-notes/README.md`. The site has to look right on a phone.
+follow `apps/site/src/content/release-notes/README.md`. The site has to look right on a phone.
 
 ## Working with a coding agent
 
-Plenty of Ardia was written by agents, so using one is fine. Point it at `AGENTS.md` and `docs/agent-brief.md`
+Plenty of Ardia was written by agents, so using one is fine. Point it at `AGENTS.md` and `.agents/guides/architecture.md`
 first. Those files hold the owner's standing rules (hidden test instances, no focus stealing, isolated builds, the
 no-comments rule), and they're why a change goes in without a long back-and-forth. For risky logic (races, object
 lifetimes, security, migrations, sync), get a second model to review the change before and after, and reproduce each

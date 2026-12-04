@@ -1,19 +1,25 @@
 import type { GroupPlacement } from "../pins/tabGrouping";
 import type { StateCreator } from "zustand";
 import type { BrowserState } from "../browser/store";
-import { bookmarkProfileId, isPinnedRow, newId, snapshotTab, tabTitle } from "../browser/model";
+import { bookmarkProfileId, isPinnedRow, newId, pinKeyOf, snapshotTab, tabTitle } from "../browser/model";
 import { closingGroup, nestedSnapshot, rebuildNested, restoreSnapshots } from "../pins/closedTabs";
 import { groupLabel, movingGroup, withGroup, withRowsGrouped } from "../pins/tabGrouping";
 import { withSplitRows } from "../splits/splits";
 import { removeTabs, withNewTab } from "../tabs/tabs";
 import type { BrowserWindow, ClosedGroup, ClosedGroupInfo, GroupColor, Tab, TabGroup } from "../browser/types";
-import { depthOf, descendantIds, innermostGroupOf, nestGroups, reparent } from "./groupNesting";
+import { depthsIn, descendantIds, innermostGroupOf, nestGroups, reparent } from "./groupNesting";
 import { withShownTab, withoutShownTabs } from "./shownTabs";
 import { pinnedGroupMembers } from "../browser/structure";
 import { newTabHome } from "../tabs/newTabHome";
 import { groupingOnto } from "../pins/placing";
+import type { CloseOptions } from "../tabs/tabs";
+import { isRegularWindow } from "../windows/small";
+import { noteSharedGroupUngroup, noteSharedGroupUnpin } from "../telemetry/sharedGroupCounts";
+import { keepUngroupedTabs, unpinsMirrors, withMirrorsUnpinned } from "./sharedUngroupSplits";
 
-export { ancestorIds, canNest, commonGroup, depthOf, descendantIds, groupPath, innermostGroupOf, nestGroups, reparent, rootOf, withParent } from "./groupNesting";
+export { ancestorIds, canNest, commonGroup, depthOf, depthsIn, descendantIds, groupPath, innermostGroupOf, nestGroups, reparent, rootOf, rootsIn, withParent } from "./groupNesting";
+
+type GroupTabsOptions = { pinned?: boolean; name?: string };
 
 export type GroupsSlice = {
   groups: Record<string, TabGroup>;
@@ -24,16 +30,16 @@ export type GroupsSlice = {
   removeTabsFromGroup(tabIds: string[]): void;
   ungroup(groupId: string): void;
   newNestedGroup(parentId: string): string;
-  closeGroup(groupId: string): void;
-  deleteGroup(groupId: string): void;
+  closeGroup(groupId: string, options?: CloseOptions): void;
+  deleteGroup(groupId: string, options?: CloseOptions): void;
   closedGroups: ClosedGroup[];
   deletedGroups: ClosedGroup[];
-  groupTabs(ids: string[], options?: { pinned?: boolean; name?: string }): string;
+  groupTabs(ids: string[], options?: GroupTabsOptions): string;
   groupOnto(ids: string[], targetId: string): string;
   moveGroup(groupId: string, placement: GroupPlacement): void;
   duplicateGroup(groupId: string): string;
   newTabInGroup(groupId: string): string;
-  moveGroupToBookmarksBar(groupId: string): void;
+  moveGroupToBookmarksBar(groupId: string, options?: CloseOptions): void;
 };
 
 export function syncGroupOrder(groups: Record<string, TabGroup>, window: BrowserWindow): Record<string, TabGroup> {
@@ -72,9 +78,10 @@ export function placeBlock(tabIds: string[], block: string[]): string[] {
 }
 
 export function placeGroups(tabIds: string[], groups: Record<string, TabGroup>, windowId: string): string[] {
+  const depth = depthsIn(groups);
   const own = Object.values(groups)
     .filter((g) => g.windowId === windowId)
-    .map((g) => [g, depthOf(groups, g.id)] as const)
+    .map((g) => [g, depth(g.id)] as const)
     .sort((a, z) => a[1] - z[1]);
   let at = new Map(tabIds.map((id, i) => [id, i]));
   for (const [g] of own) {
@@ -162,6 +169,7 @@ export const createGroupsSlice: StateCreator<BrowserState, [], [], GroupsSlice> 
   },
 
   updateGroup(id, patch) {
+    let mirrored = false;
     set((s) => {
       const g = s.groups[id];
       if (!g) return {};
@@ -171,9 +179,13 @@ export const createGroupsSlice: StateCreator<BrowserState, [], [], GroupsSlice> 
       const groups = withoutShownTabs({ ...s.groups, [id]: { ...g, ...patch } }, reset);
       const w = s.windows[g.windowId];
       if (patch.pinned === undefined || patch.pinned === g.pinned || !w) return { groups };
-      const window = { ...w, tabIds: orderSections(w.tabIds, s.tabs, groups) };
-      return { groups: syncGroupOrder(groups, window), windows: { ...s.windows, [w.id]: window } };
+      const nested = nestGroups(groups);
+      const window = { ...w, tabIds: orderSections(w.tabIds, s.tabs, nested) };
+      const local = { ...s, groups: syncGroupOrder(nested, window), windows: { ...s.windows, [w.id]: window } };
+      mirrored = unpinsMirrors(s, local, id);
+      return withMirrorsUnpinned(s, local, id);
     });
+    if (mirrored) noteSharedGroupUnpin();
   },
 
   addTabsToGroup(groupId, tabIds) {
@@ -199,15 +211,19 @@ export const createGroupsSlice: StateCreator<BrowserState, [], [], GroupsSlice> 
       let groups = s.groups;
       const windows = { ...s.windows };
       const touched = new Set<string>();
+      const leaving = new Map<string, Set<string>>();
       for (const id of withSplitRows(s, tabIds)) {
         const g = innermostGroupOf(groups, id);
-        const w = g && windows[g.windowId];
-        if (!g || !w) continue;
+        if (g && windows[g.windowId]) leaving.set(g.id, (leaving.get(g.id) ?? new Set()).add(id));
+      }
+      for (const [groupId, out] of leaving) {
+        const g = groups[groupId]!;
+        const w = windows[g.windowId]!;
         touched.add(w.id);
-        const kept = g.tabIds.filter((x) => x !== id);
+        const kept = g.tabIds.filter((x) => !out.has(x));
         if (kept.length) {
-          const order = w.tabIds.filter((x) => x !== id);
-          order.splice(order.indexOf(kept.at(-1)!) + 1, 0, id);
+          const order = w.tabIds.filter((x) => !out.has(x));
+          insertAll(order, order.indexOf(kept.at(-1)!) + 1, w.tabIds.filter((x) => out.has(x)));
           windows[w.id] = { ...w, tabIds: order };
           groups = { ...groups, [g.id]: { ...g, tabIds: kept } };
         } else {
@@ -222,15 +238,26 @@ export const createGroupsSlice: StateCreator<BrowserState, [], [], GroupsSlice> 
   },
 
   ungroup(groupId) {
+    let mirrored = false;
     set((s) => {
       const group = s.groups[groupId];
       if (!group) return {};
-      const { [groupId]: _, ...rest } = s.groups;
+      const shared = group.pinned && s.settings.shareTabsAcrossWindows && isRegularWindow(s.windows[group.windowId]);
+      const removing = shared
+        ? Object.values(s.groups).filter((g) => g.pinned && g.profileId === group.profileId && pinKeyOf(g) === pinKeyOf(group) && isRegularWindow(s.windows[g.windowId]))
+        : [group];
+      const rest = { ...s.groups };
+      for (const g of removing) delete rest[g.id];
       const groups = reparent(rest, s.groups);
-      if (!s.windows[group.windowId]) return { groups };
-      const next = withGroupsPlaced(s, group.windowId, groups);
-      return { groups: next.groups, windows: next.windows };
+      let next = { tabs: s.tabs, windows: s.windows, groups };
+      for (const windowId of new Set(removing.map((g) => g.windowId))) {
+        if (s.windows[windowId]) next = withGroupsPlaced(next, windowId, next.groups);
+      }
+      if (!shared) return { groups: next.groups, windows: next.windows };
+      mirrored = new Set(removing.map((g) => g.windowId)).size > 1;
+      return keepUngroupedTabs({ ...s, groups: next.groups, windows: next.windows }, group.windowId, new Set(removing.flatMap((g) => g.tabIds)));
     });
+    if (mirrored) noteSharedGroupUngroup();
   },
 
   newNestedGroup(parentId) {
@@ -257,15 +284,15 @@ export const createGroupsSlice: StateCreator<BrowserState, [], [], GroupsSlice> 
     return group.id;
   },
 
-  closeGroup(groupId) {
-    set(closingGroup(get(), groupId));
+  closeGroup(groupId, options) {
+    set(closingGroup(get(), groupId, false, options?.userClose));
   },
 
-  deleteGroup(groupId) {
-    set(closingGroup(get(), groupId, true));
+  deleteGroup(groupId, options) {
+    set(closingGroup(get(), groupId, true, options?.userClose));
   },
 
-  groupTabs(ids, { pinned = true, name } = {}) {
+  groupTabs(ids, { pinned = true, name }: GroupTabsOptions = {}) {
     const [next, id] = withRowsGrouped(get(), ids, { pinned, name });
     if (id) set({ ...next, selection: { ...next.selection, [next.groups[id]!.windowId]: [] } });
     return id;
@@ -278,7 +305,13 @@ export const createGroupsSlice: StateCreator<BrowserState, [], [], GroupsSlice> 
   },
 
   moveGroup(groupId, p) {
-    set((s) => movingGroup(s, groupId, p));
+    let mirrored = false;
+    set((s) => {
+      const moved = movingGroup(s, groupId, p);
+      mirrored = unpinsMirrors(s, { ...s, ...moved }, groupId);
+      return moved;
+    });
+    if (mirrored) noteSharedGroupUnpin();
   },
 
   duplicateGroup(groupId) {
@@ -316,7 +349,7 @@ export const createGroupsSlice: StateCreator<BrowserState, [], [], GroupsSlice> 
     return id;
   },
 
-  moveGroupToBookmarksBar(groupId) {
+  moveGroupToBookmarksBar(groupId, options) {
     const s = get();
     const g = s.groups[groupId];
     if (!g) return;
@@ -338,6 +371,6 @@ export const createGroupsSlice: StateCreator<BrowserState, [], [], GroupsSlice> 
       }
     };
     file(g);
-    set(closingGroup(get(), groupId));
+    set(closingGroup(get(), groupId, false, options?.userClose));
   },
 });

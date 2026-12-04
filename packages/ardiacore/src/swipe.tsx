@@ -11,6 +11,7 @@ export type SwipeEvent = {
   velocity: number;
   available: boolean;
   width: number;
+  mouseButton?: boolean;
 };
 
 export type SwipeStep = {
@@ -30,6 +31,10 @@ export type PagerStateEvent = {
   selected: number;
   profileId?: string | null;
   velocity: number;
+  motion?: number;
+  frames?: number;
+  longFrames?: number;
+  worstGapMs?: number;
 };
 
 export type PagerSnapshot = {
@@ -49,10 +54,12 @@ export type SwipeAreaProps = ViewProps & {
   tracksUnavailableDirections?: boolean;
   allowsVerticalMotion?: boolean;
   isPager?: boolean;
+  mouseSideButtons?: boolean;
   onSwipe: (event: SwipeEvent) => void;
   nativePager?: NativePagerConfig;
   onPagerPosition?: (event: { nativeEvent: { position: number } }) => void;
   onPagerState?: (event: PagerStateEvent) => void;
+  pageTabId?: string;
 };
 
 export type SwipeAreaHandle = {
@@ -92,7 +99,8 @@ export const selectPager = (key: string, profileId: string, order: readonly stri
   Module.selectPager(key, profileId, order);
 export const pagerState = (key: string): PagerSnapshot | null => Module.pagerState(key);
 
-export const SwipeArea = forwardRef<SwipeAreaHandle, SwipeAreaProps>(function SwipeArea({ onSwipe, onPagerState, ...props }, ref) {
+export const SwipeArea = forwardRef<SwipeAreaHandle, SwipeAreaProps>(function SwipeArea({ onSwipe, onPagerState, pageTabId, ...props }, ref) {
+  void pageTabId;
   const handle = useRef<NativeHandle>(null);
   useImperativeHandle(ref, () => ({
     async devSimulate(steps, options = {}) {

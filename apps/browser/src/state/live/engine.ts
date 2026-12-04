@@ -1,59 +1,95 @@
 import { onWindowEvent } from "../../platform/windows";
 import { everySlowly } from "../../platform/slowTimers";
 import { useBrowser, type BrowserState } from "../browser/store";
-import { activeTabId, inPinnedContainer, viewTabIds } from "../browser/model";
+import { inPinnedContainer, viewTabIds } from "../browser/model";
 import { awayFromPin } from "../pins/organize";
 import { pinnedGroupMembers } from "../browser/structure";
 import { shownTabIds } from "../tabs/shownTabs";
+import { tabsLeftInOpenWindows } from "../windows/frontTabs";
 import { repoKey } from "./rows";
 import { hideNewRepos } from "./repoFilter";
-import { SOURCES } from "./sources";
-import { beginLiveRefresh, applyFetch, createFolder, finishCompleting, live, markRead, removeFolder, setStatus, unhide, useLive } from "./store";
+import { SOURCES, githubAccountGeneration } from "./sources";
+import { beginLiveRefresh, applyFetch, createFolder, finishCompleting, live, markRead, removeFolder, setStatus, unhide, updateFolder, useLive } from "./store";
 import { LiveError, type CompletionState, type LiveFolder, type LiveFolderKind, type LiveItem, type LiveSourceId, type PullRequestSection } from "./types";
 import { noteLiveCompletedTabsClosed } from "../telemetry/liveCompletedTabs";
 import { noteLiveSourceFetch } from "../telemetry/workCounts";
+import { consentToken } from "../telemetry/client";
+import { warnFor } from "../telemetry/logs";
 import { isPlaying, useMedia } from "../media/media";
 import { usePages } from "../tabs/pageState";
-import type { MediaAccess } from "../../platform/tabs";
+import { liveOf, onLiveChange } from "../tabs/tabLive";
+import { capturing, whenCaptureEndsUnderHiddenCompleted } from "./captureEnds";
+import { during } from "../app/jobActivity";
+import { scrubTokens } from "../telemetry/sanitize";
+import { userClose, type ByUser } from "../tabs/closeActivation";
 
 const INTERVAL_MS: Record<LiveFolderKind, number> = { pullRequests: 3 * 60_000, documents: 10 * 60_000 };
 const STALE_ON_FOCUS_MS = 60_000;
 export const COMPLETION_MS = 2600;
 
 const inflight = new Map<string, Promise<void>>();
+const fetchingWith = new Map<string, string>();
+const followUps = new Map<string, { allowed: () => boolean; interactive: boolean; onlyIfRateLimited: boolean }>();
+const passGuards = new Map<string, () => boolean>();
+const passInteractive = new Map<string, boolean>();
+const always = () => true;
+const accountVersion = (source: LiveSourceId) => (source === "github" ? [live().accounts[source]?.connectedAt ?? null, githubAccountGeneration()] : (live().accounts[source]?.connectedAt ?? null));
+const settingsOf = (folder: LiveFolder | undefined) => (folder ? JSON.stringify([folder.sources, folder.filters, folder.sources.map(accountVersion)], sortedKeys) : "");
 const fetchedSources = new Map<string, Set<LiveSourceId>>();
-const sharedFetches = new Map<string, Promise<LiveItem[]>>();
+const sharedFetches = new Map<string, { interactive: boolean; promise: Promise<LiveItem[]> }>();
+const nextAutoAt = new Map<string, number>();
+const heldForManual = (error: unknown) => error instanceof LiveError && "held" in error && !!error.held;
 
-function fetchSource(source: LiveSourceId, folder: LiveFolder): Promise<LiveItem[]> {
-  const key = JSON.stringify([source, live().accounts[source]?.connectedAt ?? null, folder.filters]);
+function fetchSource(source: LiveSourceId, folder: LiveFolder, interactive: boolean, consent: ReturnType<typeof consentToken>, githubGeneration: number, connectedAt: number | null): Promise<LiveItem[]> {
+  const key = JSON.stringify([source, source === "github" ? [connectedAt, githubGeneration] : connectedAt, folder.filters]);
   const running = sharedFetches.get(key);
   noteLiveSourceFetch(!!running);
-  if (running) return running;
-  const task = SOURCES[source].fetch(folder).finally(() => sharedFetches.delete(key));
-  sharedFetches.set(key, task);
-  return task;
+  if (running) return interactive && !running.interactive ? running.promise.catch((error) => (heldForManual(error) ? fetchSource(source, folder, true, consent, githubGeneration, connectedAt) : Promise.reject(error))) : running.promise;
+  const entry = { interactive, promise: null as unknown as Promise<LiveItem[]> };
+  entry.promise = SOURCES[source].fetch(folder, { interactive, consent, githubGeneration }).finally(() => void (sharedFetches.get(key) === entry && sharedFetches.delete(key)));
+  sharedFetches.set(key, entry);
+  return entry.promise;
 }
 
 const SECTION_ORDER: Record<PullRequestSection, number> = { authored: 0, review: 1, team: 2 };
+const order = (items: LiveItem[]): LiveItem[] => [...items].sort((a, b) => (SECTION_ORDER[a.section ?? "authored"] ?? 0) - (SECTION_ORDER[b.section ?? "authored"] ?? 0) || b.updatedAt - a.updatedAt);
 
-function order(items: LiveItem[]): LiveItem[] {
-  return [...items].sort(
-    (a, b) => (SECTION_ORDER[a.section ?? "authored"] ?? 0) - (SECTION_ORDER[b.section ?? "authored"] ?? 0) || b.updatedAt - a.updatedAt,
-  );
+function queueFollowUp(folderId: string, allowed: () => boolean, interactive = false, onlyIfRateLimited = false) {
+  const earlier = followUps.get(folderId);
+  followUps.set(folderId, { allowed: earlier && earlier.allowed !== allowed ? () => earlier.allowed() || allowed() : allowed, interactive: interactive || !!earlier?.interactive, onlyIfRateLimited: onlyIfRateLimited && (earlier ? earlier.onlyIfRateLimited : true) });
 }
 
-export function refreshFolder(folderId: string): Promise<void> {
+export const refreshFolder = (folderId: string, interactive = false): Promise<void> => refreshFolderWhile(folderId, interactive, always);
+
+export function refreshFolderWhile(folderId: string, interactive: boolean, allowed: () => boolean): Promise<void> {
   const running = inflight.get(folderId);
-  if (running) return running;
-  const task = run(folderId).finally(() => inflight.delete(folderId));
+  if (running) {
+    if (passGuards.get(folderId) !== allowed) return running.catch(() => undefined).then(() => (allowed() ? refreshFolderWhile(folderId, interactive, allowed) : undefined));
+    const currentInteractive = !!passInteractive.get(folderId);
+    if (fetchingWith.has(folderId) && settingsOf(live().folders[folderId]) !== fetchingWith.get(folderId)) queueFollowUp(folderId, allowed, interactive || currentInteractive);
+    else if (interactive && !currentInteractive) queueFollowUp(folderId, allowed, true, true);
+    return running;
+  }
+  passGuards.set(folderId, allowed);
+  passInteractive.set(folderId, interactive);
+  const task = during("liveFolders", () => runUntilCurrent(folderId, interactive, allowed)).finally(() => [inflight, fetchingWith, followUps, passGuards, passInteractive].forEach((m) => m.delete(folderId)));
   inflight.set(folderId, task);
   return task;
 }
 
-export function manualRefresh(folderId: string): Promise<void> {
-  unhide(folderId);
-  return refreshFolder(folderId);
+async function runUntilCurrent(folderId: string, interactive: boolean, allowed: () => boolean) {
+  for (let pass: { allowed: () => boolean; interactive: boolean; onlyIfRateLimited?: boolean } | undefined = { allowed, interactive }; pass && live().folders[folderId]; ) {
+    passGuards.set(folderId, pass.allowed);
+    passInteractive.set(folderId, pass.interactive);
+    const rateLimited = await run(folderId, pass.interactive, pass.allowed);
+    fetchingWith.delete(folderId);
+    const next = followUps.get(folderId);
+    followUps.delete(folderId);
+    pass = next && (!next.onlyIfRateLimited || rateLimited) ? next : undefined;
+  }
 }
+
+export function manualRefresh(folderId: string, allowed: () => boolean = always): Promise<void> { unhide(folderId); return refreshFolderWhile(folderId, true, allowed); }
 
 const sortedKeys = (_key: string, value: unknown) =>
   value && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : value;
@@ -61,23 +97,35 @@ const sameFolder = (a: unknown, b: unknown) => JSON.stringify(a, sortedKeys) ===
 
 function claimRefresh(folderId: string) {
   const refresh = beginLiveRefresh(folderId);
-  return refresh?.catch((error: unknown) => { console.warn("Couldn't claim the live folder refresh", error); return null; }).then((fence) => {
+  const consent = consentToken();
+  return refresh?.catch((error: unknown) => { warnFor(consent, "Couldn't claim the live folder refresh", error); return null; }).then((fence) => {
     if (fence === null && live().folders[folderId]) setStatus(folderId, { state: "idle" });
     return fence;
   });
 }
 
-async function run(folderId: string) {
-  if (!live().folders[folderId]) return;
+function staleRun(folderId: string, startSettings: string, allowed: () => boolean): boolean {
+  if (!allowed()) return (setStatus(folderId, { state: "idle" }), true);
+  if (settingsOf(live().folders[folderId]) === startSettings) return false;
+  queueFollowUp(folderId, allowed, !!passInteractive.get(folderId));
+  return true;
+}
+
+async function run(folderId: string, interactive: boolean, allowed: () => boolean): Promise<boolean> {
+  if (!live().folders[folderId] || !allowed()) return false;
+  const consent = consentToken();
   const claim = claimRefresh(folderId);
   let fence = claim ? await claim : undefined;
-  if (fence === null) return;
+  if (fence === null) return false;
   const folder = live().folders[folderId];
-  if (!folder) return;
+  if (!folder) return false;
+  if (!allowed()) return (setStatus(folderId, { state: "idle" }), false);
+  const githubGen = githubAccountGeneration();
+  const startSettings = settingsOf(folder);
+  fetchingWith.set(folderId, startSettings);
   const before = live();
   setStatus(folderId, { state: before.status[folderId]?.lastFetch ? "updating" : "initializing" });
-  const results = await Promise.allSettled(folder.sources.map((id) => fetchSource(id, folder)));
-
+  const results = await Promise.allSettled(folder.sources.map((id) => fetchSource(id, folder, interactive, consent, githubGen, before.accounts[id]?.connectedAt ?? null)));
   const fetched: LiveItem[] = [];
   const failed: { source: LiveSourceId; error: unknown }[] = [];
   results.forEach((r, i) => {
@@ -85,13 +133,10 @@ async function run(folderId: string) {
     if (r.status === "fulfilled") fetched.push(...r.value);
     else failed.push({ source, error: r.reason });
   });
-  if (!live().folders[folderId]) return;
+  if (!live().folders[folderId] || staleRun(folderId, startSettings, allowed)) return false;
   const fromFailedSource = (it: LiveItem) => failed.some((f) => f.source === it.source);
   const listedByFilters = (it: LiveItem) => (it.section === "review" || it.section === "team" ? folder.filters.reviewRequests : folder.filters.authored);
-  const repoShown = (it: LiveItem) => {
-    const repo = repoKey(it);
-    return !repo || !live().folders[folderId]?.hiddenRepos.includes(repo);
-  };
+  const repoShown = (it: LiveItem) => { const repo = repoKey(it); return !repo || !live().folders[folderId]?.hiddenRepos.includes(repo); };
   const fetchWouldList = (it: LiveItem) => folder.sources.includes(it.source) && !fromFailedSource(it) && listedByFilters(it) && repoShown(it);
 
   const landed = live();
@@ -99,33 +144,49 @@ async function run(folderId: string) {
   const animatingAtLanding = new Set(landed.completing[folderId] ?? []);
   const missing = [...(landed.items[folderId] ?? []), ...(landed.hidden[folderId] ?? [])].filter((it) => !ids.has(it.id) && !animatingAtLanding.has(it.id) && fetchWouldList(it));
   const gone: Record<string, CompletionState> = {};
+  const unresolved = new Set<string>();
+  const resolveFailed: { source: LiveSourceId; error: unknown }[] = [];
   for (const source of new Set(missing.map((it) => it.source))) {
+    if (!live().folders[folderId] || staleRun(folderId, startSettings, allowed)) return false;
     const resolve = SOURCES[source].resolveGone;
     if (!resolve) continue;
-    Object.assign(gone, await resolve(missing.filter((it) => it.source === source)).catch(() => ({})));
+    const group = missing.filter((it) => it.source === source);
+    try { Object.assign(gone, await resolve(group, { interactive, consent, githubGeneration: githubGen })); } catch (error) {
+      for (const it of group) unresolved.add(it.id);
+      resolveFailed.push({ source, error });
+    }
   }
-
+  if (!live().folders[folderId] || staleRun(folderId, startSettings, allowed)) return false;
   const folderBeforeHiding = live().folders[folderId];
   hideNewRepos(folderId, fetched);
   const folderAfterHiding = live().folders[folderId];
-  if (fence !== undefined && sameFolder(folderBeforeHiding, folder) && !sameFolder(folderAfterHiding, folderBeforeHiding)) {
+  if (fence !== undefined && allowed() && sameFolder(folderBeforeHiding, folder) && !sameFolder(folderAfterHiding, folderBeforeHiding)) {
     const reclaim = claimRefresh(folderId);
     fence = reclaim ? await reclaim : undefined;
-    if (fence === null || !live().folders[folderId]) return;
-    if (!sameFolder(live().folders[folderId], folderAfterHiding)) {
-      setStatus(folderId, { state: "idle" });
-      return;
-    }
+    if (fence === null || !live().folders[folderId]) return false;
+    if (!sameFolder(live().folders[folderId], folderAfterHiding)) return (setStatus(folderId, { state: "idle" }), false);
   }
+  if (staleRun(folderId, startSettings, allowed)) return false;
   const current = live();
   const prev = current.items[folderId] ?? [];
   const animating = new Set(current.completing[folderId] ?? []);
-  const next = [...fetched.filter(repoShown), ...prev.filter((it) => fromFailedSource(it) && !animating.has(it.id))];
-
+  const next = [...fetched.filter(repoShown), ...prev.filter((it) => (fromFailedSource(it) || unresolved.has(it.id)) && !animating.has(it.id))];
+  const failures = [...failed, ...resolveFailed];
+  const needsManualRetry = failures.some((f) => heldForManual(f.error));
+  const setAutoRetry = () => {
+    if (!failures.length) return void nextAutoAt.delete(folderId);
+    const now = Date.now(), normal = now + INTERVAL_MS[folder.kind];
+    nextAutoAt.set(folderId, Math.min(...folder.sources.map((s) => {
+      const f = failed.find((x) => x.source === s)?.error, r = resolveFailed.find((x) => x.source === s)?.error;
+      if ((f instanceof LiveError && f.kind === "rateLimited") || (r instanceof LiveError && r.kind === "rateLimited")) return ((p) => (p > now ? p : normal))(SOURCES[s].pausedUntil?.() ?? 0);
+      return f instanceof LiveError && (f.kind === "signedOut" || f.kind === "notConfigured") ? Infinity : normal;
+    })));
+  };
   const firstFailure = failed[0];
   if (firstFailure && failed.length === folder.sources.length && !prev.length && !before.status[folderId]?.lastFetch) {
     setStatus(folderId, { state: "error", error: describe(firstFailure.source, firstFailure.error) });
-    return;
+    setAutoRetry();
+    return needsManualRetry;
   }
   const lastSources = fetchedSources.get(folderId);
   const quiet = new Set(lastSources ? next.filter((it) => !lastSources.has(it.source)).map((it) => it.id) : []);
@@ -133,46 +194,47 @@ async function run(folderId: string) {
   fetchedSources.set(folderId, succeeded);
   applyFetch(folderId, order(next), gone, Date.now(), quiet, fence, succeeded);
   markCompletedTabs(folderId, gone, ids);
-  if (firstFailure) setStatus(folderId, { state: "error", error: describe(firstFailure.source, firstFailure.error) });
+  const warned = failures.length ? null : folder.sources.map((source) => ({ source, error: SOURCES[source].warning?.() ?? null })).find((w) => w.error);
+  const problem = firstFailure ?? resolveFailed[0] ?? warned;
+  if (problem) setStatus(folderId, { state: "error", error: describe(problem.source, problem.error), ...(failures.length ? { lastFetch: before.status[folderId]?.lastFetch ?? null } : {}) });
+  setAutoRetry();
   const leaving = Object.keys(gone);
   if (leaving.length) setTimeout(() => finishCompleting(folderId, leaving, fence), COMPLETION_MS);
+  return needsManualRetry;
 }
 
-function describe(source: LiveSourceId, error: unknown) {
-  if (error instanceof LiveError) return { kind: error.kind, message: error.message, source };
-  return { kind: "other" as const, message: String((error as Error)?.message ?? error), source };
-}
+const describe = (source: LiveSourceId, error: unknown) => (error instanceof LiveError ? { kind: error.kind, message: scrubTokens(error.message), source } : { kind: "other" as const, message: "Something went wrong", source });
 
-export function statusText(folderId: string, now = Date.now()): string {
+export const statusText = (folderId: string, now = Date.now()): string => {
   const hidden = live().hidden[folderId]?.length ?? 0;
   return hidden ? `${fetchText(folderId, now)} · ${hidden} hidden until you refresh` : fetchText(folderId, now);
-}
+};
 
 function fetchText(folderId: string, now: number): string {
   const st = live().status[folderId];
   if (!st || st.state === "initializing") return "Loading…";
   if (st.state === "updating") return "Updating…";
-  if (st.error) return errorText(st.error.kind, st.error.source);
+  if (st.error) return errorText(st.error.kind, st.error.source, now);
   if (!st.lastFetch) return "Not updated yet";
   const min = Math.floor((now - st.lastFetch) / 60_000);
   return min < 1 ? "Updated just now" : min < 60 ? `Updated ${min} min ago` : `Updated ${Math.floor(min / 60)} hr ago`;
 }
 
-export function errorText(kind: LiveError["kind"], source: LiveSourceId): string {
+export function errorText(kind: LiveError["kind"], source: LiveSourceId, now = Date.now()): string {
   const name = SOURCES[source].name;
   switch (kind) {
-    case "notConfigured":
-      return `Connect ${name} in Settings`;
-    case "signedOut":
-      return `Sign back in to ${name}`;
-    case "sso":
-      return `${name} needs Single Sign-On for this organization`;
-    case "rateLimited":
-      return `${name} rate limit exceeded. Try again in a few minutes.`;
-    case "network":
-      return `Couldn't connect to ${name}`;
-    default:
-      return `We're having trouble connecting to ${name}`;
+    case "notConfigured": return `Connect ${name} in Settings`;
+    case "signedOut": return `Sign back in to ${name}`;
+    case "sso": return `${name} needs Single Sign-On for this organization`;
+    case "tokenBlocked": return `An organization's token policy hides its pull requests. Update your ${name} token.`;
+    case "rateLimited": {
+      const until = SOURCES[source].pausedUntil?.() ?? null;
+      const minutes = until === null ? 0 : Math.ceil((until - now) / 60_000);
+      if (minutes <= 0) return `${name} rate limit exceeded. Try again in a few minutes.`;
+      return `${name} rate limit reached. Updating again in ${minutes === 1 ? "a minute" : `${minutes} minutes`}.`;
+    }
+    case "network": return `Couldn't connect to ${name}`;
+    default: return `We're having trouble connecting to ${name}`;
   }
 }
 
@@ -182,14 +244,16 @@ export function newLiveFolder(windowId: string, kind: LiveFolderKind): string | 
   return newProfileLiveFolder(w.profileId, kind);
 }
 
-export function newProfileLiveFolder(profileId: string, kind: LiveFolderKind, sources?: LiveSourceId[]): string {
+export const connectedSourcesOf = (kind: LiveFolderKind): LiveSourceId[] => {
   const s = live();
-  const connected: LiveSourceId[] =
-    kind === "pullRequests"
-      ? (["github", "bitbucket"] as const).filter((id) => s.accounts[id])
-      : (["notion", "confluence", "gdrive"] as const).filter((id) => s.accounts[id]);
+  return kind === "pullRequests" ? (["github", "bitbucket"] as const).filter((id) => s.accounts[id]) : (["notion", "confluence", "gdrive"] as const).filter((id) => s.accounts[id]);
+};
+
+export function newProfileLiveFolder(profileId: string, kind: LiveFolderKind, sources?: LiveSourceId[], options: { name?: string; allowed?: () => boolean } = {}): string {
+  const connected = connectedSourcesOf(kind);
   const id = createFolder(profileId, kind, sources ?? (connected.length ? connected : undefined));
-  void refreshFolder(id);
+  if (options.name !== undefined) updateFolder(id, { name: options.name });
+  void refreshFolderWhile(id, true, options.allowed ?? always);
   return id;
 }
 
@@ -214,19 +278,13 @@ function folderItem(folderId: string, itemId: string): LiveItem | undefined {
   return (l.items[folderId] ?? []).find((i) => i.id === itemId) ?? (l.hidden[folderId] ?? []).find((i) => i.id === itemId) ?? l.completed[folderId]?.find((c) => c.item.id === itemId)?.item;
 }
 
-export function liveTabAway(tabId: string | null, s: BrowserState = useBrowser.getState()) {
-  const tab = tabId ? s.tabs[tabId] : undefined;
-  return !!tab && awayFromPin(tab);
-}
+export const liveTabAway = (tabId: string | null, s: BrowserState = useBrowser.getState()) => !!tabId && !!s.tabs[tabId] && awayFromPin(s.tabs[tabId]!);
+export const returnLiveTab = (tabId: string) => void useBrowser.getState().returnToPinnedUrl(tabId);
 
-export function returnLiveTab(tabId: string) {
-  useBrowser.getState().returnToPinnedUrl(tabId);
-}
-
-export function deleteLiveFolder(folderId: string) {
+export function deleteLiveFolder(folderId: string, user?: ByUser) {
   const s = useBrowser.getState();
   const tabs = Object.values(s.tabs).filter((t) => t.liveItem?.folderId === folderId).map((t) => t.id);
-  if (tabs.length) s.closeTabs(tabs);
+  if (tabs.length) s.closeTabs(tabs, user ? userClose(tabs, user) : {});
   removeFolder(folderId);
 }
 
@@ -254,14 +312,10 @@ function markCompletedTabs(folderId: string, gone: Record<string, CompletionStat
   closeCompletedTabs();
 }
 
-const capturing = (access: MediaAccess | null | undefined) => !!access && (access.camera || access.microphone || access.screen);
-
 const inUse = (s: BrowserState, id: string) => {
   const media = useMedia.getState();
-  return !!s.live[id]?.playingAudio || !!media.pipOpen[id] || isPlaying(media.sessions[id]) || capturing(usePages.getState().pages[id]?.mediaAccess) || !!media.tabShares[id] || Object.values(media.tabShares).some((share) => share.capturedTabId === id);
+  return liveOf(id).playingAudio || !!media.pipOpen[id] || isPlaying(media.sessions[id]) || capturing(usePages.getState().pages[id]?.mediaAccess) || !!media.tabShares[id] || Object.values(media.tabShares).some((share) => share.capturedTabId === id);
 };
-
-const playbackEnded = (s: BrowserState, prev: BrowserState) => s.live !== prev.live && Object.keys(prev.live).some((id) => prev.live[id]?.playingAudio && !s.live[id]?.playingAudio);
 
 function closeCompletedTabs() {
   const s = useBrowser.getState();
@@ -278,6 +332,16 @@ function closeCompletedTabs() {
 let started = false;
 const lastNudge = new Map<string, number>();
 
+function nudgeFoldersOfTabsLeft(prev: BrowserState) {
+  const s = useBrowser.getState();
+  for (const id of tabsLeftInOpenWindows(prev, s)) {
+    const folderId = s.tabs[id]?.liveItem?.folderId;
+    if (!folderId || Date.now() - (lastNudge.get(folderId) ?? 0) < 20_000 || Date.now() < (nextAutoAt.get(folderId) ?? 0)) continue;
+    lastNudge.set(folderId, Date.now());
+    setTimeout(() => { if (Date.now() >= (nextAutoAt.get(folderId) ?? 0)) void refreshFolder(folderId); }, 3000);
+  }
+}
+
 export function startLiveEngine() {
   if (started) return;
   started = true;
@@ -290,24 +354,26 @@ export function startLiveEngine() {
   orphans();
   syncLiveHomes();
   useLive.subscribe((s, prev) => {
-    if (s.folders !== prev.folders) orphans();
+    if (s.folders !== prev.folders) { orphans(); for (const id of nextAutoAt.keys()) if (!s.folders[id] || s.folders[id] !== prev.folders[id]) nextAutoAt.delete(id); }
+    if (s.accounts !== prev.accounts) for (const [id, f] of Object.entries(s.folders)) if (f.sources.some((src) => s.accounts[src] !== prev.accounts[src])) nextAutoAt.delete(id);
     if (s.items !== prev.items || s.hidden !== prev.hidden || s.completed !== prev.completed) syncLiveHomes();
     if (s.folders !== prev.folders || s.items !== prev.items) closeCompletedTabs();
   });
   closeCompletedTabs();
-
-  useBrowser.subscribe((s, prev) => {
+  useBrowser.subscribeTo(["groups", "profiles"], (s, prev) => {
     if (s.groups !== prev.groups) syncLiveHomes();
     if (s.profiles === prev.profiles) return;
     for (const f of Object.values(live().folders)) if (!s.profiles[f.profileId]) removeFolder(f.id);
   });
-
   const due = (id: string, maxAge: number) => {
     const f = live().folders[id];
     const st = live().status[id];
-    return !!f && (!st?.lastFetch || Date.now() - st.lastFetch >= maxAge);
+    if (!f) return false;
+    const retryAt = nextAutoAt.get(id);
+    if (retryAt !== undefined) return Date.now() >= retryAt;
+    return !st?.lastFetch || Date.now() - st.lastFetch >= maxAge;
   };
-  setTimeout(() => live().folderOrder.forEach((id) => void refreshFolder(id)), 2500);
+  setTimeout(() => live().folderOrder.forEach((id) => { if (Date.now() >= (nextAutoAt.get(id) ?? 0)) void refreshFolder(id); }), 2500);
   everySlowly({
     every: 30_000,
     run: () => {
@@ -320,25 +386,15 @@ export function startLiveEngine() {
     if (e.type === "focus") for (const id of live().folderOrder) if (due(id, STALE_ON_FOCUS_MS)) void refreshFolder(id);
   });
 
-  useBrowser.subscribe((s, prev) => {
-    if (s.windows !== prev.windows || s.splits !== prev.splits || s.peeks !== prev.peeks || playbackEnded(s, prev)) closeCompletedTabs();
+  useBrowser.subscribeTo(["windows", "splits", "peeks"], (s, prev) => {
+    if (s.windows !== prev.windows || s.splits !== prev.splits || s.peeks !== prev.peeks) closeCompletedTabs();
+    nudgeFoldersOfTabsLeft(prev);
   });
-  usePages.subscribe((p, prev) => {
-    if (p.pages !== prev.pages && Object.keys(prev.pages).some((id) => capturing(prev.pages[id]?.mediaAccess) && !capturing(p.pages[id]?.mediaAccess))) closeCompletedTabs();
+  onLiveChange((id, now, was) => {
+    if (was.playingAudio && !now.playingAudio && useBrowser.getState().tabs[id]) closeCompletedTabs();
   });
+  whenCaptureEndsUnderHiddenCompleted(closeCompletedTabs);
   useMedia.subscribe((m, prev) => {
     if (m.pipOpen !== prev.pipOpen || m.sessions !== prev.sessions || m.tabShares !== prev.tabShares) closeCompletedTabs();
-  });
-
-  useBrowser.subscribe((s, prev) => {
-    if (s.windows === prev.windows) return;
-    for (const windowId of s.windowOrder) {
-      const before = activeTabId(prev, windowId);
-      if (!before || before === activeTabId(s, windowId)) continue;
-      const folderId = s.tabs[before]?.liveItem?.folderId;
-      if (!folderId || Date.now() - (lastNudge.get(folderId) ?? 0) < 20_000) continue;
-      lastNudge.set(folderId, Date.now());
-      setTimeout(() => void refreshFolder(folderId), 3000);
-    }
   });
 }

@@ -6,6 +6,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'src'
+DESKTOP_SOURCE = SOURCE.parents[1] / 'ardiacore-desktop' / 'src'
 LINUX = SOURCE / 'ardia/linux'
 REPO = ROOT.parents[1]
 
@@ -20,7 +21,7 @@ class AutomationWindowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='ardia-automation-window-') as directory:
             binary = Path(directory) / 'automation-window'
             subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-Wall', '-Wextra', '-Werror', '-g',
-                            '-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-I', str(SOURCE),
+                            '-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-I', str(SOURCE), '-I', str(DESKTOP_SOURCE),
                             str(ROOT / 'tests/automation_window_test.cc'), '-o', str(binary)],
                            check=True, text=True, timeout=180)
             result = subprocess.run([str(binary)], text=True, timeout=60, capture_output=True,
@@ -50,6 +51,14 @@ class AutomationWindowTests(unittest.TestCase):
         self.assertIn('offscreen_released_.insert(id);', move)
         release = body(host, 'if (method == "tab.release") {', 'if (method == "session.read") {')
         self.assertLess(release.index('offscreen_released_.erase('), release.index('return std::move(done).Run(false, base::Value("No owned live tab"));'))
+
+    def test_releasing_a_tab_the_host_already_closed_succeeds_before_the_no_owned_live_tab_refusal(self):
+        host = (LINUX / 'ac_linux_host.cc').read_text()
+        release = body(host, 'if (method == "tab.release") {', 'if (method == "session.read") {')
+        gone = 'if (!binding && TabIsGone(args.FindInt("id").value_or(0))) return std::move(done).Run(true, base::Value());'
+        self.assertIn(gone, release)
+        self.assertLess(release.index('offscreen_released_.erase('), release.index(gone))
+        self.assertLess(release.index(gone), release.index('return std::move(done).Run(false, base::Value("No owned live tab"));'))
 
     def test_off_screen_tabs_close_with_the_last_browser_window_so_they_never_keep_ardia_running(self):
         host = (LINUX / 'ac_linux_host.cc').read_text()

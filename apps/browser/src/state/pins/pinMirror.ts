@@ -1,17 +1,16 @@
 import type { BrowserState } from "../browser/store";
 import { changedIds } from "../browser/changes";
-import { ancestorIds, depthOf, orderSections, placeBlock, syncGroupOrder, withParent } from "../groups/groups";
-import { IDLE_LIVE, isIncognitoProfile, isPinnedRow, makeTab, newId, pinKeyOf, pinSection, TILE_PIN, without } from "../browser/model";
-import { ASLEEP, hasPage, holderOfPage } from "../tabs/pageSession";
-import { mapSlotIds, removeFromSplits, splitTabIds, stackAt } from "../splits/splits";
+import { ancestorIds, depthsIn, orderSections, placeBlock, syncGroupOrder, withParent } from "../groups/groups";
+import { isIncognitoProfile, makeTab, newId, pinHomeOf, pinKeyOf, pinSection, TILE_PIN, without } from "../browser/model";
+import { ASLEEP, hasPage, holderOfPage, withWake } from "../tabs/pageSession";
+import { mapSlotIds, normalized, removeFromSplits, splitTabIds, stackAt } from "../splits/splits";
 import { sharedListTab, sharesTabs } from "../tabs/tabShare";
 import { removeTabs } from "../tabs/tabs";
 import type { BrowserWindow, SplitView, Tab, TabGroup } from "../browser/types";
-import { samePage } from "../../lib/url";
+import { sameAddress, samePage } from "../../lib/url";
 import { isRegularWindow } from "../windows/small";
-import { tileFolderOf } from "./tileFolders";
-
-const homeOf = (t: Pick<Tab, "url" | "pinnedUrl">) => t.pinnedUrl || t.url;
+import { keepsLastPage } from "./pinHomes";
+import { editedSidebarKeys, memberSig, mirroredTiles, sidebarSection, tileSig } from "./tileMirror";
 
 export type Item = { tab: Tab; group: string | null };
 export type Section = { items: Item[]; groups: Map<string, { group: TabGroup; parent: string | null }>; own: TabGroup[]; duplicate?: boolean; splits?: PinnedSplit[] };
@@ -31,7 +30,8 @@ const splitSig = (v: PinnedSplit) => `S${splitTabIds(v).join("\u0003")}\u0001${v
 
 function innermostPinned(s: Pick<BrowserState, "groups">, own: TabGroup[]): Map<string, TabGroup> {
   const inner = new Map<string, TabGroup>();
-  for (const g of own.map((g) => [g, depthOf(s.groups, g.id)] as const).sort((a, z) => a[1] - z[1]).map(([g]) => g)) for (const id of g.tabIds) inner.set(id, g);
+  const depth = depthsIn(s.groups);
+  for (const g of own.map((g) => [g, depth(g.id)] as const).sort((a, z) => a[1] - z[1]).map(([g]) => g)) for (const id of g.tabIds) inner.set(id, g);
   return inner;
 }
 
@@ -75,9 +75,6 @@ export function chainOf(x: Pick<Section, "groups">, key: string | null): string[
   return out;
 }
 
-export const tileSig = (t: Tab) =>
-  `${pinKeyOf(t)}\u0001${t.pinnedUrl ?? ""}\u0001${t.customTitle ?? ""}\u0001${t.customIcon ?? ""}\u0001${isPinnedRow(t) ? "r" : ""}\u0001${tileFolderOf(t)?.id ?? ""}\u0001${tileFolderOf(t)?.name ?? ""}\u0001${tileFolderOf(t)?.renamedAt ?? ""}`;
-const memberSig = (t: Tab) => `${pinKeyOf(t)}\u0001${t.pinnedUrl ?? ""}\u0001${t.customTitle ?? ""}\u0001${t.customIcon ?? ""}`;
 export function signature(x: Section): string {
   const shown = new Set<string>();
   const lines: string[] = [];
@@ -110,7 +107,7 @@ export function hasDuplicates(x: Section): boolean {
   return !!x.duplicate || new Set(tabs).size < tabs.length;
 }
 
-const PIN_FIELDS = ["pin", "pinnedUrl", "customTitle", "customIcon", "profileId", "windowId", "pinKey"] as const;
+const PIN_FIELDS = ["pin", "pinnedUrl", "customTitle", "customIcon", "tileLetters", "reopenAtPinnedUrl", "profileId", "windowId", "pinKey"] as const;
 function pinnedSplitsChanged(s: BrowserState, prev: BrowserState): boolean {
   if (s.splits === prev.splits) return false;
   const members = new Set(pinnedGroupsOf(s).flatMap((g) => g.tabIds));
@@ -118,8 +115,15 @@ function pinnedSplitsChanged(s: BrowserState, prev: BrowserState): boolean {
   return [...Object.values(s.splits), ...Object.values(prev.splits)].some((v) => splitTabIds(v).some(pinnedPane));
 }
 
+const windowsAlike = (windows: BrowserState["windows"], was: BrowserState["windows"]) =>
+  changedIds(windows, was).every((id) => {
+    const w = windows[id];
+    const b = was[id];
+    return !!w && !!b && w.tabIds === b.tabIds && w.profileId === b.profileId && w.kind === b.kind;
+  });
+
 export function pinsMayDiffer(s: BrowserState, prev: BrowserState): boolean {
-  if (s.windows !== prev.windows || s.groups !== prev.groups || pinnedSplitsChanged(s, prev)) return true;
+  if (s.groups !== prev.groups || pinnedSplitsChanged(s, prev) || !windowsAlike(s.windows, prev.windows)) return true;
   if (s.tabs === prev.tabs) return false;
   let members: Set<string> | null = null;
   for (const id of changedIds(s.tabs, prev.tabs)) {
@@ -157,7 +161,7 @@ export function union(sections: Section[], samePages = true): Section {
         anchor = spec.items.findIndex((i) => pinKeyOf(i.tab) === key);
         continue;
       }
-      if (samePages && !item.group && !paired.has(key) && earlier.some((o) => samePage(homeOf(o), homeOf(item.tab)))) continue;
+      if (samePages && !item.group && !paired.has(key) && earlier.some((o) => samePage(pinHomeOf(o), pinHomeOf(item.tab)))) continue;
       keys.add(key);
       const host = chainOf(spec, item.group).reverse().find((k) => lastIn(k) >= 0);
       const at = host
@@ -190,8 +194,8 @@ export function treeOrder(x: Pick<Section, "items" | "groups">): Item[] {
 
 export const keyField = (id: string, key: string) => (id === key ? { pinKey: undefined } : { pinKey: key });
 
-export function copyOf(src: Tab, windowId: string, tile: boolean, profileId = src.profileId): Tab {
-  const url = tile ? homeOf(src) : src.url;
+export function copyOf(src: Tab, windowId: string, tile: boolean, profileId = src.profileId, keepPage = false): Tab {
+  const url = tile && !keepPage ? pinHomeOf(src) : src.url;
   const atSource = samePage(src.url, url);
   return {
     ...makeTab(windowId, profileId, url, {
@@ -201,6 +205,8 @@ export function copyOf(src: Tab, windowId: string, tile: boolean, profileId = sr
       pinnedUrl: src.pinnedUrl || (tile ? src.url : null) || null,
       customTitle: src.customTitle,
       customIcon: src.customIcon,
+      ...(src.tileLetters ? { tileLetters: src.tileLetters } : {}),
+      ...(src.reopenAtPinnedUrl !== undefined ? { reopenAtPinnedUrl: src.reopenAtPinnedUrl } : {}),
       muted: src.muted,
       zoom: src.zoom,
     }),
@@ -215,7 +221,6 @@ export function conform(s: BrowserState, windowId: string, profileId: string, sp
   const mine = cur.items.map((i) => i.tab);
   const used = new Set<string>();
   const tabs = { ...s.tabs };
-  const live = { ...s.live };
   let groups = { ...s.groups };
   const wantedKeys = new Set(spec.items.map((i) => pinKeyOf(i.tab)));
   const byKey = new Map<string, Tab[]>();
@@ -224,11 +229,10 @@ export function conform(s: BrowserState, windowId: string, profileId: string, sp
     const key = pinKeyOf(src);
     const same = (byKey.get(key) ?? []).filter((m) => !used.has(m.id));
     let t = same.find(hasPage) ?? same[0];
-    if (!t && tile) t = mine.find((m) => m.pin && !used.has(m.id) && !wantedKeys.has(pinKeyOf(m)) && samePage(homeOf(m), homeOf(src)));
+    if (!t && tile) t = mine.find((m) => m.pin && !used.has(m.id) && !wantedKeys.has(pinKeyOf(m)) && samePage(pinHomeOf(m), pinHomeOf(src)));
     if (!t) {
-      const copy = copyOf(src, windowId, tile, profileId);
+      const copy = copyOf(src, windowId, tile, profileId, keepsLastPage(s.settings, src));
       tabs[copy.id] = copy;
-      live[copy.id] = IDLE_LIVE;
       used.add(copy.id);
       return copy.id;
     }
@@ -238,9 +242,12 @@ export function conform(s: BrowserState, windowId: string, profileId: string, sp
       pin: tile ? (src.pin ?? TILE_PIN) : null,
       customTitle: src.customTitle,
       customIcon: src.customIcon,
+      tileLetters: src.tileLetters,
+      reopenAtPinnedUrl: src.reopenAtPinnedUrl,
     };
     patch.pinnedUrl = src.pinnedUrl || (tile ? src.url : null) || null;
-    if (tile && !hasPage(t) && !samePage(t.url, homeOf(src))) Object.assign(patch, { url: homeOf(src), title: src.title, favicon: src.favicon });
+    const target = tile ? pinHomeOf(src) : src.pinnedUrl && t.pinnedUrl && !sameAddress(t.pinnedUrl, src.pinnedUrl) ? src.pinnedUrl : null;
+    if (target && !hasPage(t) && !sameAddress(t.url, target) && !keepsLastPage(s.settings, { ...t, reopenAtPinnedUrl: src.reopenAtPinnedUrl })) Object.assign(patch, { url: target, title: src.title, favicon: src.favicon, page: withWake(t.page, undefined) });
     tabs[t.id] = { ...t, ...patch };
     return t.id;
   };
@@ -286,25 +293,25 @@ export function conform(s: BrowserState, windowId: string, profileId: string, sp
   if (spec.splits) {
     const paneOf = new Map([...tiles, ...members].filter(([i]) => !isTile(i.tab)).map(([i, id]) => [pinKeyOf(i.tab), id]));
     const panes = new Set(paneOf.values());
-    const wanted = spec.splits.map((v): PinnedSplit => ({ orientation: v.orientation, slots: mapSlotIds(v.slots, (k) => paneOf.get(k) ?? "") })).filter((v) => splitTabIds(v).every(Boolean));
+    const wanted = spec.splits.map((v): PinnedSplit => normalized({ orientation: v.orientation, slots: mapSlotIds(v.slots, (k) => paneOf.get(k) ?? "") })).filter((v) => splitTabIds(v).every(Boolean));
     const same = (v: SplitView, x: PinnedSplit) => splitTabIds(v).join() === splitTabIds(x).join() && v.orientation === x.orientation && stackAt(v) === stackAt(x);
     const stale = Object.values(splits).filter((v) => v.windowId === windowId && splitTabIds(v).every((id) => panes.has(id)) && !wanted.some((x) => same(v, x)));
     if (stale.length) splits = without(splits, stale.map((v) => v.id));
     for (const x of wanted) {
       if (!Object.values(splits).some((v) => same(v, x))) {
         const id = newId("split");
-        splits = { ...removeFromSplits(splits, new Set(splitTabIds(x))), [id]: { id, windowId, orientation: x.orientation, slots: x.slots } };
+        splits = { ...removeFromSplits(splits, new Set(splitTabIds(x))), [id]: normalized({ id, windowId, orientation: x.orientation, slots: x.slots }) };
       }
       ids = placeBlock(ids, ids.filter((id) => splitTabIds(x).includes(id)));
     }
   }
   const window = { ...w, tabIds: orderSections(ids, tabs, groups) };
   groups = syncGroupOrder(groups, window);
-  const next: BrowserState = { ...s, tabs, live, groups, splits, windows: { ...s.windows, [windowId]: window } };
+  const next: BrowserState = { ...s, tabs, groups, splits, windows: { ...s.windows, [windowId]: window } };
   return gone.length ? removeTabs(next, gone, false) : next;
 }
 
-export function mirrorPins(s: BrowserState, prev: BrowserState): BrowserState | null {
+export function mirrorPins(s: BrowserState, prev: BrowserState, moved: ReadonlySet<string> = new Set()): BrowserState | null {
   if (!pinsMayDiffer(s, prev)) return null;
   const order = [...new Set([...s.ui.focusOrder, ...s.windowOrder])].filter((id) => isRegularWindow(s.windows[id]));
   const byProfile = new Map<string, string[]>();
@@ -323,16 +330,18 @@ export function mirrorPins(s: BrowserState, prev: BrowserState): BrowserState | 
     const sections = new Map(ids.map((id) => [id, withSplits(next, next.windows[id]!, sectionOf(next, next.windows[id]!, profileId, nowGroups))]));
     const sigs = new Map(ids.map((id) => [id, signature(sections.get(id)!)]));
     if (new Set(sigs.values()).size === 1) continue;
-    const before = ids.filter((id) => isRegularWindow(prev.windows[id]) && profilesOf(prev, prev.windows[id]!).has(profileId));
-    const source = before.find((id) => signature(withSplits(prev, prev.windows[id]!, sectionOf(prev, prev.windows[id]!, profileId, prevGroups))) !== sigs.get(id));
-    const spec: Section = source
-      ? sections.get(source)!
-      : union([...before, ...ids.filter((id) => !before.includes(id))].map((id) => sections.get(id)!));
-    const want = source ? sigs.get(source)! : null;
-    for (const id of ids) {
-      if (id === source || (want !== null && sigs.get(id) === want) || !next.windows[id]) continue;
-      next = conform(next, id, profileId, spec);
-    }
+    const before = new Map(ids.filter((id) => isRegularWindow(prev.windows[id]) && profilesOf(prev, prev.windows[id]!).has(profileId))
+      .map((id) => [id, withSplits(prev, prev.windows[id]!, sectionOf(prev, prev.windows[id]!, profileId, prevGroups))]));
+    const ordered = [...before.keys(), ...ids.filter((id) => !before.has(id))];
+    const sidebars = new Map(ids.map((id) => [id, sidebarSection(sections.get(id)!)]));
+    const source = [...before].find(([id, was]) => signature(sidebarSection(was)) !== signature(sidebars.get(id)!));
+    const section = source ? sidebars.get(source[0])! : union(ordered.map((id) => sidebars.get(id)!));
+    const blocked = source ? editedSidebarKeys(sidebarSection(source[1]), sections.get(source[0])!, moved, signature) : new Set<string>();
+    const tiles = mirroredTiles(ordered, before, sections, blocked);
+    const keys = new Set(tiles.map(({ tab }) => pinKeyOf(tab)));
+    const spec = { ...section, items: [...tiles, ...section.items.filter(({ tab }) => !keys.has(pinKeyOf(tab)))] };
+    const want = signature(spec);
+    for (const id of ids) if (sigs.get(id) !== want) next = conform(next, id, profileId, spec);
   }
   return next === s ? null : next;
 }
@@ -345,7 +354,6 @@ export function settleMovedPins(before: BrowserState, after: BrowserState, moved
     .filter((t): t is Tab => !!t && (t.pin || memberOf.has(t.id) || sharedListTab(before, t)) && t.windowId !== targetId && after.tabs[t.id]?.windowId === targetId);
   if (!pins.length) return after;
   const tabs = { ...after.tabs };
-  const live = { ...after.live };
   const windows = { ...after.windows };
   const groups = { ...after.groups };
   for (const sourceId of new Set(pins.map((t) => t.windowId))) {
@@ -358,7 +366,6 @@ export function settleMovedPins(before: BrowserState, after: BrowserState, moved
       if (t.windowId !== sourceId) continue;
       const copy = copyOf(t, sourceId, !!t.pin);
       tabs[copy.id] = copy;
-      live[copy.id] = IDLE_LIVE;
       swap.set(t.id, copy.id);
       if (shown[t.profileId] === t.id && !t.pin && !memberOf.has(t.id)) activeTabIds = { ...activeTabIds, [t.profileId]: copy.id };
     }
@@ -387,6 +394,6 @@ export function settleMovedPins(before: BrowserState, after: BrowserState, moved
     } else gone.push(copy);
   }
   windows[targetId] = { ...target, tabIds: orderSections(tabIds, tabs, groups) };
-  const next: BrowserState = { ...after, tabs, live, windows, groups };
+  const next: BrowserState = { ...after, tabs, windows, groups };
   return gone.length ? removeTabs(next, gone, false) : next;
 }

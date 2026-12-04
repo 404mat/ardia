@@ -151,7 +151,7 @@ void HandlesAndProfiles() {
   }
   assert(IsContentBlockerCall("contentBlocker.state") && !IsContentBlockerCall("sites.settings"));
   const auto capabilities = Capabilities();
-  assert(capabilities.size() == 17);
+  assert(capabilities.size() == 19);
   for (const auto name : capabilities) assert(Handles(name) && name != "contentBlocker.devDelayNextLoad");
   auto route = [](std::string_view name, std::string_view requested) { return RouteProfile(name, requested, false); };
   auto from_private = [](std::string_view name, std::string_view requested) { return RouteProfile(name, requested, true); };
@@ -351,11 +351,16 @@ void HiddenElementRequests() {
   }
   assert(!AnswersWithoutBlocker(std::get<BlockerRequest>(read)));
   for (const char* bad : {"a.test#.x", "A.test##.x", "a.test##+js(alert)", "a.test##^script", "a.test## div", "a.test##\tdiv",
-                          "a.test##.x{color:red}", "a.test##.x}", "##.x", "a_b.test##.x", "a.test##"}) {
+                          "a.test##.x{color:red}", "a.test##.x}", "##.x", "a_b.test##.x", "a.test##",
+                          "a.test##.x\f##+js(alert)", "a.test##.x\v##+js(alert)", "a.test##.x\t.y", "a.test##.x\x7f",
+                          "a.test##.x\x1f", "a.test##.x\xC2\x85##+js(alert)", "a.test##.x\xE2\x80\xA8##+js(alert)",
+                          "a.test##.x\xE2\x80\xA9##+js(alert)", "a.test##.x/*", "a.test##head/*\r*##+js(alert)\r*/",
+                          "a.test##\xC2\xA0" "div", "a.test##\xEF\xBB\xBF" "div", "a.test##\xE3\x80\x80" "div"}) {
     assert(AsFailure(PrepareBlockerCall("contentBlocker.hideElements", base::DictValue().Set("filters", Filters({bad})))));
   }
   assert(!AsFailure(PrepareBlockerCall("contentBlocker.hideElements", base::DictValue().Set("filters", Filters({"a-b.c0.test##div:nth-of-type(2) > a[href^=\"/x\"]"})))));
   assert(!AsFailure(PrepareBlockerCall("contentBlocker.hideElements", base::DictValue().Set("filters", Filters({"a.test##.x"})))));
+  assert(!AsFailure(PrepareBlockerCall("contentBlocker.hideElements", base::DictValue().Set("filters", Filters({"a.test##div[data-x=\"\xC3\xA9\xE2\x80\x8B\"] / p"})))));
   for (BlockerOp op : {BlockerOp::kHiddenElements, BlockerOp::kHideElements, BlockerOp::kRestoreElements}) assert(!Mutates(op));
   assert(BridgeOpName(BlockerOp::kHiddenElements) == "hiddenElements");
   assert(BridgeOpName(BlockerOp::kHideElements) == "hideElements");
@@ -373,10 +378,13 @@ void HiddenElementRequests() {
   answered.Append(base::Value("a.test##.x"));
   answered.Append(base::Value(7));
   answered.Append(base::Value("news.example##.banner"));
+  answered.Append(base::Value("a.test##div\t.banner"));
+  answered.Append(base::Value("a.test##+js(alert)"));
   base::Value answer(std::move(answered));
   auto listed = CompleteBlockerCall(std::get<BlockerRequest>(read), &answer, nullptr, "1.75.0");
   const base::Value& kept = std::get<base::Value>(listed);
-  assert(kept.is_list() && kept.GetList().size() == 2 && kept.GetList()[1].GetString() == "news.example##.banner");
+  assert(kept.is_list() && kept.GetList().size() == 3 && kept.GetList()[1].GetString() == "news.example##.banner");
+  assert(kept.GetList()[2].GetString() == "a.test##div\t.banner");
   base::Value not_a_list{base::DictValue()};
   assert(AsFailure(CompleteBlockerCall(std::get<BlockerRequest>(read), &not_a_list, nullptr, "1.75.0"))->code == "ERR_BAD_REPLY");
   assert(AsFailure(CompleteBlockerCall(std::get<BlockerRequest>(read), nullptr, nullptr, "1.75.0"))->code == "ERR_BAD_REPLY");
@@ -439,6 +447,40 @@ void CustomFilterLists() {
   assert(PrivateBlockerRefusal("contentBlocker.removeList", id_args, true)->code == "ERR_PROFILE_PRIVATE");
   assert(!PrivateBlockerRefusal("contentBlocker.addList", url_args, false));
   assert(!PrivateBlockerRefusal("contentBlocker.removeList", id_args, false));
+  const auto removed_allowed = PrepareBlockerCall("contentBlocker.removeAllowed", base::DictValue().Set("host", "Shop.Example.com"));
+  assert(std::get<BlockerRequest>(removed_allowed).op == BlockerOp::kRemoveAllowed);
+  assert(std::get<BlockerRequest>(removed_allowed).host == "shop.example.com");
+  for (const char* host : {"", "*.example.com", "example.com/x", "a b", "example.com\nfoo"}) {
+    assert(AsFailure(PrepareBlockerCall("contentBlocker.removeAllowed", base::DictValue().Set("host", host))));
+  }
+  assert(AsFailure(PrepareBlockerCall("contentBlocker.removeAllowed", base::DictValue().Set("host", "example.com").Set("allowed", base::Value(false)))));
+  assert(Mutates(BlockerOp::kRemoveAllowed));
+  const base::Value removed_yes(true);
+  const base::Value removed_no(false);
+  assert(ChangedBlocker(BlockerOp::kRemoveAllowed, &removed_yes));
+  assert(!ChangedBlocker(BlockerOp::kRemoveAllowed, &removed_no));
+  assert(!ChangedBlocker(BlockerOp::kRemoveAllowed, nullptr));
+  assert(ChangedBlocker(BlockerOp::kSetAllowed, &removed_no));
+  assert(!ChangedBlocker(BlockerOp::kIsAllowed, &removed_yes));
+  assert(WaitsForFollowers(BlockerOp::kRemoveAllowed) && !WaitsForFollowers(BlockerOp::kSetAllowed));
+  {
+    auto all_followed = AfterFollowers(base::Value(base::DictValue().Set("removed", base::Value(true))), 0);
+    assert(std::holds_alternative<base::Value>(all_followed));
+    auto partial = AfterFollowers(base::Value(base::DictValue().Set("removed", base::Value(true))), 1);
+    assert(std::get<Failure>(partial).code == "ERR_PARTIAL");
+    auto earlier_failure = AfterFollowers(Failure{"ERR_X", "x"}, 2);
+    assert(std::get<Failure>(earlier_failure).code == "ERR_X");
+  }
+  assert(BridgeOpName(BlockerOp::kRemoveAllowed) == "removeAllowed");
+  assert(PrivateBlockerRefusal("contentBlocker.removeAllowed", base::DictValue().Set("host", "example.com"), true)->code == "ERR_PROFILE_PRIVATE");
+  auto registrable = PrepareServiceCall("sites.registrableDomains", base::DictValue().Set("hosts", base::Value(base::ListValue().Append(base::Value("a.example.com")).Append(base::Value("ardia-probe.a.example.com")))));
+  assert(std::get<ServiceRequest>(registrable).service == "ac_registrable_domains");
+  assert(AsFailure(PrepareServiceCall("sites.registrableDomains", base::DictValue())));
+  assert(AsFailure(PrepareServiceCall("sites.registrableDomains", base::DictValue().Set("hosts", base::Value(base::ListValue())))));
+  assert(AsFailure(PrepareServiceCall("sites.registrableDomains", base::DictValue().Set("hosts", base::Value(base::ListValue().Append(base::Value(3)))))));
+  auto domains = CompleteServiceCall("sites.registrableDomains", base::Value(base::DictValue().Set("domains", base::Value(base::ListValue().Append(base::Value("example.com")).Append(base::Value("example.com"))))));
+  assert(std::get<base::Value>(domains).GetDict().Find("domains")->GetList().size() == 2);
+  assert(Handles("sites.registrableDomains") && Handles("contentBlocker.removeAllowed"));
   assert(BridgeOpName(BlockerOp::kAddList) == "addList");
   assert(BridgeOpName(BlockerOp::kRemoveList) == "removeList");
 

@@ -2,16 +2,29 @@ name: Checks
 
 on:
   pull_request:
-    paths: &code
-      - "apps/**"
+    paths: &inputs
+      - ".gitattributes"
+      - "apps/browser/**"
+      - "crates/**"
+      - "apps/site/**"
+      - "apps/phone/**"
+      - "apps/cli/**"
+      - "apps/docs/**"
       - "packages/**"
-      - "extras/**"
-      - "scripts/**"
-      - "docs/**"
-      - "infra/**"
       - "engine/**"
+      - "scripts/**"
+      - "extras/**"
+      - "tests/**"
+      - "packages/plugin-broker/plugin.schema.json"
+      - "packages/plugin-broker/plugins.md"
+      - "spec/privacy.md"
+      - "spec/engine/build.md"
+      - "scripts/benchmarks/perf/vs-browsers.md"
+      - "apps/site/src/content/release-notes/**"
+      - "infra/site/**"
+      - ".agents/**"
       - ".claude/**"
-      - ".github/vouch/**"
+      - ".github/**"
       - "package.json"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
@@ -19,74 +32,189 @@ on:
       - "tsconfig.base.json"
       - ".nvmrc"
       - "patches/**"
-      - ".github/workflows/checks.yml"
+      - "spec/dia-parity.md"
+      - "**/*.test.*"
+      - "**/*-test.mjs"
+      - "**/*Tests.swift"
+      - "**/test_*.py"
+      - "**/*Test.kt"
   push:
     branches: [main]
-    paths: *code
+    paths: *inputs
 
 permissions:
   contents: read
 
 concurrency:
-  group: checks-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: checks-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
+  changes:
+    name: which checks run
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      code: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.code == 'true' }}
+      repo: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.repo == 'true' }}
+      phone: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.phone == 'true' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: github.event_name == 'push'
+        with:
+          persist-credentials: false
+      - id: filter
+        if: github.event_name != 'pull_request' || github.event.pull_request.changed_files < 3000
+        continue-on-error: true
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d
+        with:
+          filters: |
+            code:
+              - ".gitattributes"
+              - "apps/browser/**"
+              - "apps/phone/scripts/**"
+              - "apps/site/src/assets/**"
+              - "apps/site/src/scripts/meadowApp.ts"
+              - "apps/site/src/scripts/meadow/**"
+              - "apps/site/src/data/heroPoster.ts"
+              - "apps/site/src/data/heroFrames.mjs"
+              - "packages/**"
+              - "engine/ardiacore/src/**"
+              - "engine/ardiacore-linux/src/**"
+              - "engine/ardiacore-desktop/src/**"
+              - "engine/patches/**"
+              - "spec/engine/build.md"
+              - "scripts/lib/**"
+              - "scripts/security/**"
+              - "tests/**"
+              - "package.json"
+              - "pnpm-lock.yaml"
+              - "pnpm-workspace.yaml"
+              - "turbo.json"
+              - "tsconfig.base.json"
+              - ".nvmrc"
+              - "patches/**"
+              - ".github/workflows/checks.yml"
+            repo:
+              - "packages/**"
+              - "packages/plugin-broker/plugin.schema.json"
+              - "packages/plugin-broker/plugins.md"
+              - "spec/privacy.md"
+              - "scripts/benchmarks/perf/vs-browsers.md"
+              - "apps/browser/src/**"
+              - "crates/**"
+              - "scripts/**"
+              - "extras/**"
+              - "apps/site/**"
+              - "apps/cli/**"
+              - "apps/docs/**"
+              - "apps/phone/scripts/**"
+              - "apps/phone/package.json"
+              - "apps/browser/official-plugins.json"
+              - "apps/browser/official-plugins-history.json"
+              - "apps/browser/assets/offline-game/**"
+              - "apps/browser/assets/offline-game-pipeline/**"
+              - "engine/**"
+              - "apps/site/src/content/release-notes/**"
+              - "infra/site/**"
+              - ".agents/**"
+              - ".claude/**"
+              - ".github/**"
+              - "package.json"
+              - ".nvmrc"
+              - "spec/dia-parity.md"
+              - "**/*.test.*"
+              - "**/*-test.mjs"
+              - "**/*Tests.swift"
+              - "**/test_*.py"
+              - "**/*Test.kt"
+            phone:
+              - "apps/phone/**"
+              - "packages/phone/**"
+              - "packages/core/**"
+              - ".github/workflows/checks.yml"
+
   check:
-    name: ${{ matrix.name }}
-    runs-on: ubuntu-latest
+    name: typecheck and tests
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
+    concurrency:
+      group: checks-code-${{ github.ref }}
+      cancel-in-progress: true
+    runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: "typecheck and tests", part: rest }
-          - { name: "browser tests, share 1 of 4", part: browser, shard: 1 }
-          - { name: "browser tests, share 2 of 4", part: browser, shard: 2 }
-          - { name: "browser tests, share 3 of 4", part: browser, shard: 3 }
-          - { name: "browser tests, share 4 of 4", part: browser, shard: 4 }
-          - { name: "Mac bundle", part: bundle }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Typecheck
-        if: matrix.part == 'rest'
         run: pnpm typecheck
-      - name: Tests that need no Mac, the browser's aside
-        if: ${{ !cancelled() && matrix.part == 'rest' }}
-        run: pnpm run test:portable:packages --filter=!@ardia/browser
-      - name: The tests of the Mac packages that need no Mac
-        if: ${{ !cancelled() && matrix.part == 'rest' }}
+      - name: Portable workspace tests
+        if: ${{ !cancelled() }}
+        run: pnpm run test:portable:packages
+      - name: The packages' portable tests
+        if: ${{ !cancelled() }}
         run: pnpm run test:portable:mac
+
+  repo:
+    name: repository, vouch and stale tests
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.repo == 'true') }}
+    concurrency:
+      group: checks-repo-${{ github.ref }}
+      cancel-in-progress: true
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
       - name: Repository tests
-        if: ${{ !cancelled() && matrix.part == 'rest' }}
-        run: pnpm run test:root
-      - name: Vouch tests
-        if: ${{ !cancelled() && matrix.part == 'rest' }}
-        run: node --test .github/vouch/vouch.test.cjs
-      - name: This share of the browser's tests
-        if: matrix.part == 'browser'
-        env:
-          NODE_OPTIONS: --test-shard=${{ matrix.shard }}/4
-        run: pnpm --filter @ardia/browser test
-      - name: Bundle the Mac app's JavaScript as a release build does
-        if: matrix.part == 'bundle'
-        working-directory: apps/browser
-        run: |
-          npx react-native bundle --platform macos --entry-file index.js --dev false --minify false --reset-cache --bundle-output "$RUNNER_TEMP/main.jsbundle" --assets-dest "$RUNNER_TEMP/assets"
-          ls -l "$RUNNER_TEMP/main.jsbundle"
-      - name: Compile the bundle with Hermes
-        if: matrix.part == 'bundle'
-        run: |
-          hermesc=$(find node_modules -path '*linux64-bin/hermesc' -type f | head -1)
-          [ -n "$hermesc" ] || { echo "::error::no Linux hermesc under node_modules"; exit 1; }
-          echo "compiling with $hermesc"
-          "$hermesc" -emit-binary -O -out "$RUNNER_TEMP/main.hbc" "$RUNNER_TEMP/main.jsbundle"
-          ls -l "$RUNNER_TEMP/main.hbc"
+        run: node --run test:root
+      - name: Vouch and stale tests
+        if: ${{ !cancelled() }}
+        run: node --test .github/vouch/vouch.test.cjs .github/vouch/engine.test.cjs .github/stale/stale.test.cjs .github/cla/cla.test.cjs .github/land/gate.test.cjs .github/land/json-merge.test.cjs .github/land/merge-main.test.cjs .github/land/shepherd.test.cjs .github/land/nudge.test.cjs
+
+  phone:
+    name: phone typecheck and node tests
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.phone == 'true') }}
+    concurrency:
+      group: checks-phone-${{ github.ref }}
+      cancel-in-progress: true
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps/phone
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: apps/phone/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Typecheck
+        run: pnpm run typecheck
+      - name: Node tests
+        if: ${{ !cancelled() }}
+        run: pnpm test

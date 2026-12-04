@@ -208,6 +208,12 @@
         return send({ what: "setWhitelist", whitelist: (allowed ? kept.concat([host]) : kept).join("\n") }).then(() => null);
       });
 
+    const removeAllowed = ({ host }) =>
+      trusted().then((t) => {
+        if (typeof host !== "string" || !t.whitelist.includes(host) || (t.whitelistDefault || []).includes(host)) return false;
+        return send({ what: "setWhitelist", whitelist: t.whitelist.filter((d) => d !== host).join("\n") }).then(() => true);
+      });
+
     const sameSet = (a, b) => a.length === b.length && a.every((x) => b.includes(x));
     const strings = (value) => Array.isArray(value) && value.every((x) => typeof x === "string");
 
@@ -241,6 +247,7 @@
       });
 
     const hidingRule = /^[a-z0-9.-]+##[^+^\s][^\n{}]*$/;
+    const savedHidingRule = /^[a-z0-9.-]+##(?![+^\s])(?!.*\/\*)[^\0-\x1f\x7f\x85\u2028\u2029{}]+$/;
     const lines = (content) => content.split("\n").map((l) => l.trim());
     const core = () => {
       const background = chrome.extension.getBackgroundPage && chrome.extension.getBackgroundPage();
@@ -263,7 +270,7 @@
         .then(() => {
           if (!strings(filters)) throw new Error("not a hiding rule");
           for (const f of filters) {
-            if (f.length > 1024 || !hidingRule.test(f)) throw new Error("not a hiding rule");
+            if (f.length > 1024 || !savedHidingRule.test(f)) throw new Error("not a hiding rule");
             document.createDocumentFragment().querySelector(f.slice(f.indexOf("##") + 2));
           }
           return userFilters();
@@ -298,6 +305,7 @@
       setList,
       isAllowed,
       setAllowed,
+      removeAllowed,
       settings,
       follow,
       addList,

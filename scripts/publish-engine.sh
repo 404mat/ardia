@@ -3,10 +3,10 @@
 # release.sh packs it), the dSYMs the build wrote beside it (ArdiaCore-<key:12>-symbols.tar.xz, with
 # ArdiaCore-<key:12>-uuids.txt naming the dSYM of each image by its UUID: scripts/symbolicate-crash.sh reads them) and
 # its source, then uploads them to the GitHub prerelease engine-<engine key:12> (never latest) and appends the key's
-# line to packages/ardiacore/prebuilt-engines.tsv. The key (engine/engine-key.sh) covers engine/ and the offline game
-# the framework packs.
+# line to packages/ardiacore/prebuilt-engines.tsv. The key (engine/engine-key.sh --platform macos) covers what the macOS
+# engine is built from: engine/ but for Linux's lines of the series, and the offline game the framework packs.
 #
-#   scripts/publish-engine.sh [--dry-run] [--out <dir>] [<Chromium Framework.framework>]
+#   scripts/publish-engine.sh [--dry-run] [--keep-assets] [--out <dir>] [<Chromium Framework.framework>]
 #   scripts/publish-engine.sh -h | --help
 #
 # The framework defaults to $CHROMIUM_SRC/out/Release_GN_arm64 (~/chromium-build/chromium_git/chromium/src). It must
@@ -14,6 +14,7 @@
 # Its dSYMs are the *.dSYM folders beside it, copied with it under the chromium lock; the framework's own must match it.
 # --dry-run packs into <dir> (default dist/engine-<tree:12>), prints the gh commands and the table line, and
 # publishes nothing; staleness is a warning there instead of an error. Commit the table line after a real run.
+# --keep-assets never replaces an asset the release already has (Engine CI's publish uses it): the upload fails instead.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
@@ -21,11 +22,12 @@ root="$(cd "$(dirname "$0")/.." && pwd -P)"
 . "$root/scripts/lib/paths.sh"
 table="$root/packages/ardiacore/prebuilt-engines.tsv"
 die() { echo "error: $*" >&2; exit 1; }
-dry=0 out="" framework=""
+dry=0 keep=0 out="" framework=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -h | --help) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 0 ;;
     --dry-run) dry=1 ;;
+    --keep-assets) keep=1 ;;
     --out) out="${2:?--out takes a directory}"; shift ;;
     -*) die "unknown option $1 (--help)" ;;
     *) framework="$1" ;;
@@ -41,8 +43,8 @@ run() {
 
 [ -f "$framework/Versions/Current/Chromium Framework" ] || die "no Chromium Framework at $framework"
 [[ " $(lipo -archs "$framework/Versions/Current/Chromium Framework") " == *" arm64 "* ]] || die "$framework has no arm64 slice"
-tree="$("$root/engine/engine-key.sh")"
-key_paths=($("$root/engine/engine-key.sh" --paths))
+tree="$("$root/engine/engine-key.sh" --platform macos)"
+key_paths=($("$root/engine/engine-key.sh" --platform macos --paths))
 short="${tree:0:12}"
 tag="engine-$short"
 commit="$(git -C "$root" rev-parse HEAD)"
@@ -75,7 +77,7 @@ echo "==> Strip"
 "$root/packages/ardiacore/scripts/strip-engine.sh" "$work/Ardia.app" "$out/symbols"
 echo "==> Pack"
 tar --no-mac-metadata -cf - -C "$work/Ardia.app/Contents/Frameworks" "Chromium Framework.framework" | xz -T0 -9 >"$archive"
-rm -rf "$work"
+packed="$work/Ardia.app/Contents/Frameworks/Chromium Framework.framework"
 sha="$(shasum -a 256 "$archive" | awk '{ print $1 }')"
 echo "$sha  $(basename "$archive")" >"$archive.sha256"
 echo "==> Source"
@@ -84,17 +86,23 @@ assets=("$archive" "$archive.sha256" "$symbols_archive" "$uuids_file" "$source_a
 line="$(printf '%s\t%s\t%s' "$tree" "$tag" "$sha")"
 
 echo "==> Publish"
-notes="ArdiaCore's engine for engine key $tree (commit $commit), for builds without a Chromium tree (packages/ardiacore/scripts/fetch-engine.sh), with its dSYMs for scripts/symbolicate-crash.sh. Not an app release."
+notes="ArdiaCore's macOS engine for engine key $tree (engine/engine-key.sh --platform macos, commit $commit), for builds without a Chromium tree (packages/ardiacore/scripts/fetch-engine.sh), with its dSYMs for scripts/symbolicate-crash.sh. Not an app release."
 if [ "$dry" = 1 ] || ! gh release view "$tag" -R "$REPO" >/dev/null 2>&1; then
   run gh release create "$tag" -R "$REPO" --prerelease --latest=false --target "$commit" --title "Engine $short" --notes "$notes"
 fi
-run gh release upload "$tag" -R "$REPO" --clobber "${assets[@]}"
+if [ "$keep" = 1 ]; then
+  run gh release upload "$tag" -R "$REPO" "${assets[@]}"
+else
+  run gh release upload "$tag" -R "$REPO" --clobber "${assets[@]}"
+fi
 if [ "$dry" = 1 ]; then
   echo "dry run: nothing published. The table line would be:"
   echo "$line"
 else
   [ "$(gh release view "$tag" -R "$REPO" --json isPrerelease -q .isPrerelease)" = true ] || die "$tag isn't a prerelease"
+  "$root/scripts/lib/engine-symbols-published.sh" "$tag" "$packed" || die "$tag went up without symbols that name this engine's crashes (above): upload them again before committing the table line"
   printf '%s\n' "$line" >>"$table"
   echo "Published $tag. Commit packages/ardiacore/prebuilt-engines.tsv (appended: $line)."
 fi
+rm -rf "$work"
 du -sh "${assets[@]}"

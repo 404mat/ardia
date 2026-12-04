@@ -2,7 +2,7 @@
 # The engine's edit → build loop in one command: copy our code into the Chromium tree and build it, holding the
 # chromium lock throughout.
 #
-#   scripts/agent/engine-build [--as WHO] [--wait SECS] [--no-series-check] [target…]
+#   scripts/agent/engine-build [--as WHO] [--wait SECS] [--no-series-check] [--dry-run] [target…]
 #   scripts/agent/engine-build -h | --help
 #
 # Steps, stopping at the first that fails (it names the step and exits with its status):
@@ -13,12 +13,18 @@
 #   3. engine/chromium/apply.sh --check and engine/ardiacore/apply.sh --check (the tree matches the repo);
 #   4. engine/patches/series.py check (the patch series reproduces the tree; ~5 s, no writes outside a scratch
 #      dir; --no-series-check skips it while you're remaking a patch);
-#   5. autoninja -C out/Release_GN_arm64 <target…> in ~/chromium-build/chromium_git/chromium/src, with
+#   5. gn gen out/Release_GN_arm64 under the build's own environment (below), every time: gn sizes lld's
+#      --read-workers by cpu_count(), so a gn run without the worker cap writes different link flags, every tool
+#      relinks and everything the tools generate rebuilds (69,881 steps on mbp2, 2026-11-28, for an 89-step change);
+#      never run gn, autoninja or siso in the tree yourself;
+#   6. autoninja -C out/Release_GN_arm64 <target…> in ~/chromium-build/chromium_git/chromium/src, with
 #      engine/patches/build/env.sh's environment (depot_tools on PATH, DEPOT_TOOLS_UPDATE=0), at most one local job
 #      per 2.5 GB of RAM (and per CPU) and twice that many steps in flight, through -local_jobs and SISO_LIMITS:
 #      siso's defaults let ~150 mojom generators (~225 MB each) run at once, which panicked a 32 GB Mac twice.
 #      PYTHONPATH also loads scripts/agent/python-worker-cap, so a Python step's multiprocessing pool (mojom_parser.py
 #      starts one worker per CPU in every step) gets 2 workers: 12 steps x 12 workers panicked it a third time.
+# --dry-run stops after step 5 and prints siso's planned step count instead of building. It undercounts: siso -n
+# leaves out steps whose command line changed, so it can't see a change of build flags.
 # Targets default to chrome_framework (ArdiaCore's framework; the app's next build stages it, so say so).
 # --wait is how long to wait for the lock (locked's default: 500 s). A real build can take far longer than the
 # Bash tool's 10 minutes: run this with run_in_background and act on the notification.
@@ -34,11 +40,11 @@ help() {
   exit 0
 }
 usage() {
-  echo "usage: scripts/agent/engine-build [--as WHO] [--wait SECS] [--no-series-check] [target…]  (--help for more)" >&2
+  echo "usage: scripts/agent/engine-build [--as WHO] [--wait SECS] [--no-series-check] [--dry-run] [target…]  (--help for more)" >&2
   exit 64
 }
 
-as="" wait="" series_check=1 targets=()
+as="" wait="" series_check=1 dry_run="" targets=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h | --help) help ;;
@@ -48,6 +54,7 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --no-series-check) series_check=""; shift ;;
+    --dry-run) dry_run=1; shift ;;
     --) shift; targets+=("$@"); break ;;
     -*) echo "engine-build: unknown option $1" >&2; usage ;;
     *) targets+=("$1"); shift ;;
@@ -62,6 +69,7 @@ if [[ -z "${AC_ENGINE_BUILD_LOCKED:-}" ]]; then
   [[ -n "$wait" ]] && lock+=(--wait "$wait")
   args=()
   [[ -z "$series_check" ]] && args+=(--no-series-check)
+  [[ -n "$dry_run" ]] && args+=(--dry-run)
   echo "engine-build: taking the chromium lock" >&2
   AC_ENGINE_BUILD_LOCKED=1 "$repo/scripts/agent/locked" "${lock[@]}" -- "$0" ${args[@]+"${args[@]}"} -- "${targets[@]}"
   status=$?
@@ -105,6 +113,12 @@ local_jobs=$(( memory_gb * 10 / 25 ))
 (( local_jobs < 2 )) && local_jobs=2
 export SISO_LIMITS="step=$(( local_jobs * 2 )),local=$local_jobs,remote=$local_jobs,startlocal=$local_jobs,fastlocal=$local_jobs"
 export PYTHONPATH="$repo/scripts/agent/python-worker-cap${PYTHONPATH:+:$PYTHONPATH}"
+step "gn gen $out" "$src/buildtools/mac/gn" gen -q "$out"
+if [[ -n "$dry_run" ]]; then
+  planned=$(autoninja -C "$out" -n --quiet=false "${targets[@]}" 2>&1 | tr '\r' '\n' | grep -E 'Build Succeeded|FAILED|error' | tail -1)
+  echo "engine-build: dry run: ${planned:-no plan printed} (siso -n leaves out steps whose command line changed)" >&2
+  exit 0
+fi
 echo "engine-build: $local_jobs local jobs, $(( local_jobs * 2 )) steps in flight (SISO_LIMITS=$SISO_LIMITS)" >&2
 step "autoninja -C $out ${targets[*]}" autoninja -C "$out" -local_jobs="$local_jobs" "${targets[@]}"
 echo "engine-build: built ${targets[*]} in $src/$out" >&2

@@ -1,5 +1,5 @@
 import { devRegister } from "../dev/devRegister";
-import { SwipeArea, type SwipeAreaHandle, type SwipeEvent, concentric, POPOVER_MARGIN, radius, space, Surface, Symbol, Text, VisualEffect } from "../ui";
+import { SwipeArea, type SwipeAreaHandle, type SwipeEvent, concentric, radius, space, Surface, Symbol, Text, VisualEffect } from "../ui";
 import { swipeHaptic } from "../../state/app/system";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Animated, StyleSheet, View } from "react-native";
@@ -8,9 +8,7 @@ import { spring as springOf, springSpec, type SpringSpec } from "../ui/motion";
 import { SHADOWS, SWIPE_CONFIRMED_WASH, SWIPE_MOTION, SWIPE_PILL_SPRING, windowColors } from "./tokens";
 import { useTab } from "../../state/browser/hooks";
 import { Favicon, NewTabIcon } from "../favicon/Favicon";
-import { HISTORY_MENU_WIDTH, underButton, HistoryPopover } from "./HistoryPopover";
 import { goBack, goForward, goToHistoryItem, historyFavicons, historyItems, openHistoryMenu, useHistoryAvailability, useHistoryMenu, type HistoryItem } from "../../state/tabs/navigation";
-import { historyMenuLeft, type PageAnchor } from "./pageAnchors";
 import { useSwipeClose } from "./swipeClose";
 import {
   CAPSULE_INSET,
@@ -23,6 +21,7 @@ import {
   swipeProgress,
 } from "./swipeMotion";
 import { noteSwipeHistoryList } from "../../state/telemetry/swipeHistoryListCounts";
+import { consentToken } from "../../state/telemetry/client";
 
 const SIZE = CAPSULE_SIZE;
 const SIZE_CONFIRMED = CAPSULE_SIZE_CONFIRMED;
@@ -39,16 +38,6 @@ function spring(value: Animated.Value, toValue: number, spec: SpringSpec, native
 
 const rowsAboveSelected = (count: number, selected: number) => count - 1 - selected;
 const listTop = (height: number, count: number, selected: number) => height / 2 - ROW / 2 - LIST_PAD - rowsAboveSelected(count, selected) * ROW;
-
-export function NavigationOverlays({ tabId, windowId, anchor, paneWidth, historyMenu }: { tabId: string; windowId: string; anchor: PageAnchor; paneWidth: number; historyMenu: boolean }) {
-  const historyLeft = (direction: -1 | 1) => historyMenuLeft(anchor, underButton(direction < 0 ? anchor.toolbar?.back ?? 0 : anchor.toolbar?.forward ?? 0), paneWidth, HISTORY_MENU_WIDTH);
-  return (
-    <>
-      <SwipeOverlay tabId={tabId} />
-      {historyMenu && <HistoryPopover tabId={tabId} windowId={windowId} top={POPOVER_MARGIN} left={historyLeft} />}
-    </>
-  );
-}
 
 type Shown = { direction: "back" | "forward"; confirmed: boolean; list: HistoryItem[] | null; selected: number };
 
@@ -133,6 +122,7 @@ export function SwipeOverlay({ tabId }: { tabId: string }) {
 
   const presentList = async () => {
     const gesture = g.items;
+    const consent = consentToken();
     const items = (await gesture) ?? [];
     if (g.items !== gesture || !g.active || g.list || !g.confirmed || items.length < 2) return;
     const { height } = sizeRef.current;
@@ -146,7 +136,7 @@ export function SwipeOverlay({ tabId }: { tabId: string }) {
     layoutTo(LIST_WIDTH, list.length * ROW + LIST_PAD * 2, listTop(height, list.length, 0), radius.sheet);
     Animated.timing(v.list, { toValue: 1, ...SWIPE_MOTION.list, useNativeDriver: true }).start();
     setShown((s) => (s ? { ...s, list, selected: 0 } : s));
-    noteSwipeHistoryList("opened");
+    noteSwipeHistoryList("opened", consent);
   };
 
   const foldList = () => {
@@ -236,6 +226,7 @@ export function SwipeOverlay({ tabId }: { tabId: string }) {
         canSwipeBack={history.back || !!swipeClose}
         canSwipeForward={history.forward}
         allowsVerticalMotion={!!shown?.list}
+        pageTabId={tabId}
         onSwipe={onSwipe}
         onLayout={(e) => void (sizeRef.current = { width: e.nativeEvent.layout.width, height: e.nativeEvent.layout.height })}
       />

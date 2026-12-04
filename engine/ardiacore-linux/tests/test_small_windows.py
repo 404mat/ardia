@@ -39,13 +39,8 @@ class SmallWindowTests(unittest.TestCase):
         self.assertIn('kSmallWindowMinHeight = 300;', core)
         self.assertIn('kSmallWindowWidth = 900;', core)
         self.assertIn('kSmallWindowHeight = 640;', core)
-        manager = (REPO / 'packages/shell/ios/WindowManager.swift').read_text()
-        self.assertIn('window.minSize = NSSize(width: 420, height: 300)', manager)
-        self.assertIn('let width = min(max(size?.width ?? 900, window.minSize.width), visible.width)', manager)
-        self.assertIn('let height = min(max(size?.height ?? 640, window.minSize.height), visible.height)', manager)
-        self.assertIn('let origin = NSPoint(x: (visible.midX - width / 2).rounded(), y: (visible.midY - height / 2).rounded())', manager)
-        self.assertNotIn('lift', manager)
-        self.assertIn('size?: [number, number];', (REPO / 'packages/shell/src/windows.ts').read_text())
+        self.assertIn('kSmallWindowLargestShare = 0.8;', core)
+        self.assertIn('size?: [number, number];', (REPO / 'packages/demo-shell/src/windows.ts').read_text())
 
     def test_a_small_window_without_a_frame_opens_at_its_size_on_the_openers_display(self):
         frame = self.open.index('requested = linux_window::RequestedFrame(numbers, PrimaryScreenRect(), GlobalScreenCoordinates());')
@@ -60,7 +55,7 @@ class SmallWindowTests(unittest.TestCase):
 
     def test_a_small_window_has_the_minimum_from_the_moment_it_is_one(self):
         self.assertIn('extern void (*g_ardia_linux_minimum_size)(const BrowserWindowInterface*, gfx::Size* minimum);', self.host)
-        hook = self.host[self.host.index('g_ardia_linux_minimum_size = []('):self.host.index('g_ardia_linux_unhandled_key = [](')]
+        hook = self.host[self.host.index('g_ardia_linux_minimum_size = []('):self.host.index('g_ardia_linux_renderer_unresponsive = [](')]
         self.assertIn('Hosts().find(browser->GetSessionID().id())', hook)
         self.assertIn('found->second->MinimumSize(minimum);', hook)
         self.assertIn('if (small_ && !is_utility()) *minimum = gfx::Size(linux_window::kSmallWindowMinWidth, linux_window::kSmallWindowMinHeight);', self.host)

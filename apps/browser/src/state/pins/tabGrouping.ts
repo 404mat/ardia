@@ -1,3 +1,4 @@
+import { withSidebarMove } from "./sidebarOrderEdits";
 import type { BrowserState } from "../browser/store";
 import { autoGroupName } from "../groups/groupNames";
 import { ancestorIds, canNest, commonGroup, innermostGroupOf, insertAll, leaveGroups, nestGroups, orderSections, placeBlock, placeGroups, reparent, syncGroupOrder, withParent } from "../groups/groups";
@@ -5,6 +6,7 @@ import { withShownTab } from "../groups/shownTabs";
 import { inPinnedContainer, isIncognitoProfile, isPinnedRow, newId, pinKeyOf } from "../browser/model";
 import { splitOf, splitTabIdsOf, withSplitRows } from "../splits/splits";
 import { markPinned } from "./pinChoices";
+import { withMirrorsUnpinned } from "../groups/sharedUngroupSplits";
 import type { BrowserWindow, Tab, TabGroup } from "../browser/types";
 
 export type GroupPlacement = { pinned: boolean; beforeId?: string | null; parentId?: string | null };
@@ -122,6 +124,11 @@ export function canMoveGroup(groups: Record<string, TabGroup>, groupId: string, 
 }
 
 export function movingGroup(s: BrowserState, groupId: string, p: GroupPlacement): Partial<BrowserState> {
+  const local = movingGroupHere(s, groupId, p);
+  return s.groups[groupId]?.pinned && local.groups?.[groupId]?.pinned === false ? withMirrorsUnpinned(s, { ...s, ...local }, groupId) : local;
+}
+
+export function movingGroupHere(s: BrowserState, groupId: string, p: GroupPlacement): Partial<BrowserState> {
   const g = s.groups[groupId];
   const w = g && s.windows[g.windowId];
   if (!g || !w || !canMoveGroup(s.groups, groupId, p)) return {};
@@ -157,5 +164,5 @@ export function movingGroup(s: BrowserState, groupId: string, p: GroupPlacement)
   } else at = rest.length;
   insertAll(rest, at, g.tabIds);
   const window = { ...w, tabIds: orderSections(placeGroups(rest, groups, w.id), s.tabs, groups) };
-  return { groups: syncGroupOrder(groups, window), windows: { ...s.windows, [w.id]: window }, pinChoices };
+  return { ...withSidebarMove(s, w.tabIds, window.tabIds, g.tabIds), groups: syncGroupOrder(groups, window), windows: { ...s.windows, [w.id]: window }, pinChoices };
 }

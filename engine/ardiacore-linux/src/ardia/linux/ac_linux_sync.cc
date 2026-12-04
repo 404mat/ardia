@@ -6,6 +6,7 @@
 
 #include <cerrno>
 #include <cstdio>
+#include <map>
 #include <set>
 #include <utility>
 
@@ -71,6 +72,11 @@ std::string Parent(const std::string& path) {
   return path.substr(0, slash);
 }
 
+bool ChainExistsFor(const Bytes& entropy, const std::string& folder) {
+  const auto keys = SyncKeys::Make(entropy);
+  return keys && Vault(folder, *keys).ChainExists();
+}
+
 bool WriteFileAtomically(const std::string& path, const std::string& contents) {
   const std::string staging = path + ".ardia-staging";
   unlink(staging.c_str());
@@ -110,7 +116,10 @@ StoredLogin::StoredLogin(std::string realm, std::string username, std::string&& 
 }
 
 StoredLogin::StoredLogin(StoredLogin&& other) noexcept
-    : realm(std::move(other.realm)), username(std::move(other.username)), created_ms(other.created_ms) {
+    : realm(std::move(other.realm)),
+      username(std::move(other.username)),
+      created_ms(other.created_ms),
+      modified_ms(other.modified_ms) {
   TakeSecret(password, other.password);
 }
 
@@ -119,6 +128,7 @@ StoredLogin& StoredLogin::operator=(StoredLogin&& other) noexcept {
     realm = std::move(other.realm);
     username = std::move(other.username);
     created_ms = other.created_ms;
+    modified_ms = other.modified_ms;
     TakeSecret(password, other.password);
   }
   return *this;
@@ -159,11 +169,19 @@ std::optional<PasswordSave> ParsePasswordSave(const std::vector<JsonValue>& args
   const std::string* username = StringArg(args, 2, kMaxSyncedFieldBytes);
   const std::string* sealed = StringArg(args, 3, kMaxSealedPasswordBytes);
   const JsonValue* replacing = ArgAt(args, 4);
-  if (!profile || !origin || !username || !sealed || !replacing || replacing->type != JsonValue::Type::kBool) {
+  if (!profile || !origin || !username || !sealed || !replacing) {
+    return std::nullopt;
+  }
+  std::optional<std::string> replaced;
+  if (replacing->is_string()) {
+    if (replacing->text.size() > kMaxSealedPasswordBytes) return std::nullopt;
+    if (!replacing->text.empty()) replaced = replacing->text;
+  } else if (replacing->type != JsonValue::Type::kNull &&
+             (replacing->type != JsonValue::Type::kBool || replacing->flag)) {
     return std::nullopt;
   }
   const bool holdable = LoginOrigin(*origin) == *origin && username->size() <= kMaxLoginUsernameBytes;
-  return PasswordSave{std::move(*profile), *origin, *username, *sealed, replacing->flag, holdable};
+  return PasswordSave{std::move(*profile), *origin, *username, *sealed, std::move(replaced), holdable};
 }
 
 std::optional<Route> RouteOf(std::string_view method) {
@@ -171,6 +189,32 @@ std::optional<Route> RouteOf(std::string_view method) {
     if (method == entry.name) return entry.route;
   }
   return std::nullopt;
+}
+
+void OpenFailureCounts::Note(OpenError error) {
+  switch (error) {
+    case OpenError::kNone:
+      return;
+    case OpenError::kFormat:
+      ++format;
+      return;
+    case OpenError::kAuthentication:
+      ++authentication;
+      return;
+    case OpenError::kTooLarge:
+      ++too_large;
+      return;
+    case OpenError::kOther:
+      ++other;
+      return;
+  }
+}
+
+JsonValue OpenFailureCounts::ToJson() const {
+  return JsonValue::Object({{"format", JsonValue::Number(format)},
+                            {"authentication", JsonValue::Number(authentication)},
+                            {"too_large", JsonValue::Number(too_large)},
+                            {"other", JsonValue::Number(other)}});
 }
 
 Outcome Outcome::Value(JsonValue value) {
@@ -222,11 +266,14 @@ void SyncCore::SetEntropy(std::optional<Bytes> entropy, std::string account) {
   key_account_.clear();
   unreadable_ = false;
   ++generation_;
-  if (entropy) {
-    entropy_ = std::move(*entropy);
-    keys_ = std::make_unique<SyncKeys>(entropy_);
-    key_account_ = std::move(account);
+  if (!entropy) return;
+  keys_ = SyncKeys::Make(*entropy);
+  if (!keys_) {
+    Wipe(*entropy);
+    return;
   }
+  entropy_ = std::move(*entropy);
+  key_account_ = std::move(account);
 }
 
 bool SyncCore::HoldsKeyFor(const std::string& account) const {
@@ -263,6 +310,7 @@ Outcome SyncCore::Dispatch(std::string_view method, const std::vector<JsonValue>
   if (method == "ArdiaSync.sealLocal") return SealLocal(args);
   if (method == "ArdiaSync.openLocal") return OpenLocal(args);
   if (method == "ArdiaSync.recoveryWords") return RecoveryWords();
+  if (method == "ArdiaSync.core") return Outcome::Value(JsonValue::String(kSyncCore));
   return Outcome::Error("ERR_UNKNOWN_CALL", "Unknown sync operation");
 }
 
@@ -323,12 +371,7 @@ Outcome SyncCore::EnterPhrase(const std::vector<JsonValue>& args) {
     case PhraseProblem::Kind::kNone:
       break;
   }
-  bool matches = false;
-  {
-    const SyncKeys keys(entropy);
-    matches = Vault(*folder, keys).ChainExists();
-  }
-  if (!matches) {
+  if (!ChainExistsFor(entropy, *folder)) {
     Wipe(entropy);
     return Outcome::Value(JsonValue::Object({{"error", JsonValue::String(HasSyncData(*folder) ? "mismatch" : "noData")}}));
   }
@@ -359,12 +402,7 @@ Outcome SyncCore::ResumeFromKeyring(const std::string& account, const std::strin
     Wipe(entropy);
     return refuse();
   }
-  bool matches = false;
-  {
-    const SyncKeys keys(entropy);
-    matches = Vault(folder, keys).ChainExists();
-  }
-  if (!matches) {
+  if (!ChainExistsFor(entropy, folder)) {
     Wipe(entropy);
     return mismatch();
   }
@@ -428,6 +466,7 @@ Outcome SyncCore::Write(const std::vector<JsonValue>& args) {
   std::string id;
   const VaultError error = Vault(*folder, *keys_).Write(*scope, bytes, &id);
   Wipe(bytes);
+  if (error.chain_missing) return Outcome::Error("ERR_SYNC_CHAIN_MISSING", error.message);
   if (!error.ok()) return Outcome::Error("ERR_SYNC_FOLDER", error.message);
   return Outcome::Value(JsonValue::String(id));
 }
@@ -441,7 +480,9 @@ Outcome SyncCore::Read(const std::vector<JsonValue>& args, int64_t now_seconds) 
   Listing listing = Vault(*folder, *keys_).Read(*scope, *known, now_seconds);
   JsonValue files = JsonValue::Array();
   JsonValue damaged = JsonValue::Array();
+  OpenFailureCounts failures;
   for (const auto& entry : listing.damaged) {
+    failures.Note(entry.reason);
     damaged.Append(JsonValue::Object({{"id", JsonValue::String(entry.id)},
                                       {"age", JsonValue::Number(entry.age_seconds * 1000)}}));
   }
@@ -456,10 +497,12 @@ Outcome SyncCore::Read(const std::vector<JsonValue>& args, int64_t now_seconds) 
     }
     files.Append(JsonValue::Object({{"id", JsonValue::String(file.id)}, {"payload", JsonValue::String(std::move(*hidden))}}));
   }
-  return Outcome::Value(JsonValue::Object({{"files", std::move(files)},
-                                           {"pending", Strings(listing.pending)},
-                                           {"damaged", std::move(damaged)},
-                                           {"present", Strings(listing.present)}}));
+  JsonValue result = JsonValue::Object({{"files", std::move(files)},
+                                        {"pending", Strings(listing.pending)},
+                                        {"damaged", std::move(damaged)},
+                                        {"present", Strings(listing.present)}});
+  if (!failures.empty()) result.Set("openFailures", failures.ToJson());
+  return Outcome::Value(std::move(result));
 }
 
 Outcome SyncCore::Remove(const std::vector<JsonValue>& args) {
@@ -498,8 +541,8 @@ Outcome SyncCore::OpenLocal(const std::vector<JsonValue>& args) {
   auto data = Base64Decode(*sealed);
   if (!data) return Outcome::Value(JsonValue::Null());
   Bytes plain;
-  if (keys_->Open(*data, kLocalScopeTag, kLocalFileId, &plain) != OpenError::kNone)
-    return Outcome::Value(JsonValue::Null());
+  if (const OpenError error = keys_->Open(*data, kLocalScopeTag, kLocalFileId, &plain); error != OpenError::kNone)
+    return Outcome::Value(JsonValue::Object({{"openFailure", JsonValue::String(std::string(OpenFailureCode(error)))}}));
   std::string text = LossyUtf8(plain);
   Wipe(plain);
   auto hidden = HideLegacyPasswords(text, *keys_);
@@ -542,13 +585,33 @@ Outcome SyncCore::SaveKit(const std::string& path, std::string_view created) {
 Outcome SyncCore::SealLogins(LoginRead read) {
   if (!keys_ || !read.complete) return Outcome::Value(JsonValue::Null());
   JsonValue logins = JsonValue::Array();
-  std::set<std::pair<std::string, std::string>> seen;
-  for (StoredLogin& login : read.logins) {
-    auto origin = login.password.empty() || login.password.size() > kMaxLoginPasswordBytes ||
-                          login.username.size() > kMaxLoginUsernameBytes
-                      ? std::nullopt
-                      : LoginOrigin(login.realm);
-    if (!origin || !seen.emplace(*origin, login.username).second) continue;
+  std::vector<std::optional<std::string>> origins;
+  origins.reserve(read.logins.size());
+  std::map<std::pair<std::string, std::string>, size_t> newest;
+  for (size_t index = 0; index < read.logins.size(); ++index) {
+    const StoredLogin& login = read.logins[index];
+    origins.push_back(login.password.empty() || login.username.size() > kMaxLoginUsernameBytes
+                          ? std::nullopt
+                          : LoginOrigin(login.realm));
+    if (!origins.back()) continue;
+    auto [found, added] = newest.emplace(std::make_pair(*origins.back(), login.username), index);
+    if (!added && login.modified_ms > read.logins[found->second].modified_ms) found->second = index;
+  }
+  for (size_t index = 0; index < read.logins.size(); ++index) {
+    StoredLogin& login = read.logins[index];
+    const std::optional<std::string>& origin = origins[index];
+    if (!origin || newest[{*origin, login.username}] != index) {
+      Wipe(login.password);
+      continue;
+    }
+    if (login.password.size() > kMaxLoginPasswordBytes) {
+      Wipe(login.password);
+      logins.Append(JsonValue::Object({{"origin", JsonValue::String(*origin)},
+                                       {"username", JsonValue::String(login.username)},
+                                       {"passwordless", JsonValue::Bool(true)},
+                                       {"created", JsonValue::Number(login.created_ms)}}));
+      continue;
+    }
     auto sealed = keys_->SealPassword(login.password, *origin, login.username);
     Wipe(login.password);
     if (!sealed) {
@@ -563,15 +626,25 @@ Outcome SyncCore::SealLogins(LoginRead read) {
   return Outcome::Value(std::move(logins));
 }
 
-std::optional<StoredLogin> SyncCore::OpenLogin(const PasswordSave& save) {
+std::optional<SyncedLogin> SyncCore::OpenLogin(const PasswordSave& save) {
   if (!keys_) return std::nullopt;
-  std::string password;
-  if (keys_->OpenPassword(save.sealed, save.origin, save.username, &password) != OpenError::kNone ||
-      password.empty() || password.size() > kMaxLoginPasswordBytes) {
-    Wipe(password);
-    return std::nullopt;
+  const auto open = [&](const std::string& sealed) -> std::optional<StoredLogin> {
+    std::string password;
+    if (keys_->OpenPassword(sealed, save.origin, save.username, &password) != OpenError::kNone ||
+        password.empty() || password.size() > kMaxLoginPasswordBytes) {
+      Wipe(password);
+      return std::nullopt;
+    }
+    return StoredLogin(save.origin, save.username, std::move(password), 0);
+  };
+  std::optional<StoredLogin> login = open(save.sealed);
+  if (!login) return std::nullopt;
+  SyncedLogin synced{std::move(*login), std::nullopt};
+  if (save.replaced) {
+    synced.replaced = open(*save.replaced);
+    if (!synced.replaced) return std::nullopt;
   }
-  return StoredLogin(save.origin, save.username, std::move(password), 0);
+  return synced;
 }
 
 ClipboardWrite PhraseClipboard(std::string words) {

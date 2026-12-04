@@ -8,11 +8,16 @@ import { engineProfile, isIncognitoProfile } from "../browser/model";
 import { reloadRecentTabs } from "./recentTabWarmup";
 import { everySlowly } from "../../platform/slowTimers";
 import { webviews } from "../../platform/webviews";
-import { useLifecycle } from "./sleepingTabs";
+import { forgetSleptByHand, useLifecycle } from "./sleepingTabs";
 import { startMemorySaver } from "./memorySaver";
-import { noteTabGone, noteTabWoke, startLoadedTabBudget } from "./loadedTabBudget";
+import { noteTabGone, pressureChanged, startLoadedTabBudget } from "./loadedTabBudget";
+import { noteTabReady } from "./sleepAsks";
+import { pressureOf } from "./sleepPolicy";
 import { focusedWindowOf } from "../windows/ui";
-import { noteTabSlept } from "../telemetry/tabSleepCounts";
+import { noteMemoryPressure, noteTabSlept } from "../telemetry/tabSleepCounts";
+import { noteTabLoaded } from "./busyTabWatch";
+import { consentToken } from "../telemetry/client";
+import type { ConsentToken } from "../telemetry/choice";
 
 export { useIsSleeping, useLifecycle } from "./sleepingTabs";
 
@@ -29,8 +34,9 @@ const currentSystem = () => (system ? { ...system, ...systemOverride } : null);
 export function noteReady(tabId: string) {
   const tab = store().tabs[tabId];
   if (tab) loadedProfiles.add(engineProfile(useBrowser.getState(), tab.profileId));
-  noteTabWoke(tabId);
+  noteTabReady(tabId);
   forget(tabId);
+  noteTabLoaded(tabId);
 }
 
 export function noteDiscarded(tabId: string, reason: string | null = null) {
@@ -44,6 +50,7 @@ export function noteGone(tabId: string) {
 }
 
 function forget(tabId: string) {
+  forgetSleptByHand(tabId);
   const l = useLifecycle.getState();
   if (!l.discarded[tabId]) return;
   const discarded = { ...l.discarded };
@@ -79,6 +86,14 @@ export function batterySaverWanted(when: BatterySaverWhen, sys: SystemState | nu
 
 let lowBatteryHeld = false;
 
+function updateMemoryPressure(consent: ConsentToken | null) {
+  const pressure = pressureOf(currentSystem()?.memoryPressure);
+  if (pressure === useLifecycle.getState().memoryPressure) return;
+  useLifecycle.setState({ memoryPressure: pressure });
+  if (pressure !== "normal") noteMemoryPressure(pressure, consent);
+  pressureChanged(consent);
+}
+
 function updateBatterySaver(announce: boolean) {
   const wanted = batterySaverWanted(store().settings.batterySaverWhen, currentSystem(), lowBatteryHeld);
   lowBatteryHeld = wanted.lowBatteryHeld;
@@ -106,7 +121,7 @@ export function startTabLifecycle() {
 
   startMemorySaver();
   startLoadedTabBudget(currentSystem);
-  useBrowser.subscribe((s: BrowserState, prev: BrowserState) => {
+  useBrowser.subscribeTo(["settings"], (s: BrowserState, prev: BrowserState) => {
     if (s.settings.batterySaverWhen !== prev.settings.batterySaverWhen) {
       lowBatteryHeld = false;
       updateBatterySaver(false);
@@ -119,10 +134,13 @@ export function startTabLifecycle() {
       (state) => {
         system = state;
         updateBatterySaver(false);
+        updateMemoryPressure(consentToken());
         syncBatterySaver();
         onSystemState((next) => {
+          const consent = consentToken();
           system = next;
           updateBatterySaver(true);
+          updateMemoryPressure(consent);
         });
         setTimeout(() => {
           const sys = currentSystem();
@@ -147,6 +165,7 @@ export function startTabLifecycle() {
       simulate: (patch: Partial<SystemState> | null) => {
         systemOverride = patch;
         updateBatterySaver(true);
+        updateMemoryPressure(consentToken());
       },
     };
   }

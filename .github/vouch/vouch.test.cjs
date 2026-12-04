@@ -1,5 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
 const vouch = require("./vouch.cjs");
 
 const FILES = {
@@ -169,8 +171,8 @@ function fakeGithub({
   repoLabels = vouch.LABEL_SPECS.map(({ name }) => ({ name })),
   runs = {},
   androidRuns = {},
-  linuxRuns = {},
-  windowsRuns = {},
+  linuxEngineRuns = {},
+  gpuiRuns = {},
   jobs = {},
   currentList = FILES.list,
   defaultBranch = "main",
@@ -246,7 +248,7 @@ function fakeGithub({
     },
     actions: {
       listWorkflowRuns: record("actions.listWorkflowRuns", ({ head_sha, workflow_id }) => {
-        const found = ({ "ios.yml": runs, "android.yml": androidRuns, "linux.yml": linuxRuns, "windows.yml": windowsRuns }[workflow_id] || {})[head_sha] || [];
+        const found = ({ "ios.yml": runs, "android.yml": androidRuns, "linux-engine-fixtures.yml": linuxEngineRuns, "gpui.yml": gpuiRuns }[workflow_id] || {})[head_sha] || [];
         return { data: { workflow_runs: typeof found === "function" ? found() : found } };
       }),
       listJobsForWorkflowRun: record("actions.listJobsForWorkflowRun", ({ run_id }) => ({ data: jobs[run_id] || [] })),
@@ -648,21 +650,16 @@ test("the run-ci label waits for a run that is still deciding, then starts its s
   assert.deepEqual(github.named("actions.reRunWorkflow").map((call) => call.params.run_id), [900]);
 });
 
-test("a Windows build waiting at the gate starts with the iPhone one", async () => {
-  const windowsWaiting = [
+test("a Linux engine fixture run waiting at the gate starts with the iPhone one", async () => {
+  const linuxWaiting = [
     { name: "gate", conclusion: "success" },
-    { name: "javascript", conclusion: "skipped" },
-    { name: "app", conclusion: "skipped" },
-    { name: "arm64-app", conclusion: "skipped" },
-    { name: "x64", conclusion: "skipped" },
-    { name: "x64-gate", conclusion: "skipped" },
-    { name: "arm64", conclusion: "skipped" },
-    { name: "arm64-gate", conclusion: "skipped" },
+    { name: "checks (scripts)", conclusion: "skipped" },
+    { name: "checks (engine fixtures)", conclusion: "skipped" },
   ];
   const github = fakeGithub({
     runs: { s9: [runOf(9, 900)] },
-    windowsRuns: { s9: [runOf(9, 960)] },
-    jobs: { 900: GATE_SKIPPED, 960: windowsWaiting },
+    linuxEngineRuns: { s9: [runOf(9, 960)] },
+    jobs: { 900: GATE_SKIPPED, 960: linuxWaiting },
   });
   await invoke("run", {
     github,
@@ -672,19 +669,60 @@ test("a Windows build waiting at the gate starts with the iPhone one", async () 
   assert.deepEqual(github.named("actions.reRunWorkflow").map((call) => call.params.run_id), [900, 960]);
 });
 
-test("the run-ci label re-runs the skipped build of every gated workflow", async () => {
+test("a fork build that ran, with its route job skipped, is not started again", async () => {
+  const built = [{ name: "gate", conclusion: "success" }, { name: "route", conclusion: "skipped" }, { name: "app", conclusion: "success" }];
+  const waiting = [{ name: "gate", conclusion: "success" }, { name: "route", conclusion: "skipped" }, { name: "package", conclusion: "skipped" }];
   const github = fakeGithub({
     runs: { s9: [runOf(9, 900)] },
     androidRuns: { s9: [runOf(9, 950)] },
-    linuxRuns: { s9: [runOf(9, 970)] },
-    jobs: { 900: GATE_SKIPPED, 950: GATE_SKIPPED, 970: GATE_SKIPPED },
+    linuxEngineRuns: { s9: [runOf(9, 970)] },
+    jobs: { 900: GATE_SKIPPED, 950: built, 970: waiting },
   });
   await invoke("run", {
     github,
     eventName: "pull_request_target",
     payload: { action: "labeled", label: { name: "run-ci" }, pull_request: pr(9, "stranger", { sha: "s9" }) },
   });
-  assert.deepEqual(github.named("actions.reRunWorkflow").map((call) => call.params.run_id), [900, 950, 970]);
+  assert.deepEqual(github.named("actions.reRunWorkflow").map((call) => call.params.run_id), [900, 970]);
+});
+
+test("the run-ci label re-runs the skipped build of every gated workflow", async () => {
+  const github = fakeGithub({
+    runs: { s9: [runOf(9, 900)] },
+    androidRuns: { s9: [runOf(9, 950)] },
+    linuxEngineRuns: { s9: [runOf(9, 970)] },
+    gpuiRuns: { s9: [runOf(9, 990)] },
+    jobs: { 900: GATE_SKIPPED, 950: GATE_SKIPPED, 970: GATE_SKIPPED, 990: [{ name: "gate", conclusion: "success" }, { name: "compile (Debug)", conclusion: "skipped" }] },
+  });
+  await invoke("run", {
+    github,
+    eventName: "pull_request_target",
+    payload: { action: "labeled", label: { name: "run-ci" }, pull_request: pr(9, "stranger", { sha: "s9" }) },
+  });
+  assert.deepEqual(github.named("actions.reRunWorkflow").map((call) => call.params.run_id), [900, 950, 970, 990]);
+});
+
+test("every gated workflow has a gate job that only fork pull requests run, and builds when it is skipped", () => {
+  const workflows = path.join(__dirname, "..", "workflows");
+  const forkOnly = "if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository";
+  const buildsWhenSkipped = "needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')";
+  for (const workflow of vouch.GATED_WORKFLOWS) {
+    const text = fs.readFileSync(path.join(workflows, workflow), "utf8");
+    const gateJob = text.match(/^  gate:\n((?:    .*\n|\n)*)/m);
+    assert.ok(gateJob, `${workflow} has a gate job`);
+    assert.ok(gateJob[1].includes(`    ${forkOnly}\n`), `${workflow}'s gate runs for fork pull requests only`);
+    assert.ok(gateJob[1].includes("vouch.gate("), `${workflow}'s gate asks vouch.gate`);
+    assert.ok(text.includes(buildsWhenSkipped), `${workflow} builds when its gate is skipped`);
+    assert.ok(!/^    if: needs\.gate\.outputs\.run == 'true'$/m.test(text), `${workflow} has no job that a skipped gate would skip`);
+    const runChecks = text.match(/[^\n]{0,40}needs\.gate\.outputs\.run == 'true'/g) || [];
+    assert.ok(runChecks.length > 0, `${workflow} reads the gate's decision`);
+    for (const check of runChecks) {
+      assert.ok(check.endsWith("needs.gate.result == 'success' && needs.gate.outputs.run == 'true'"), `${workflow} trusts run only from a gate that succeeded: ${check}`);
+    }
+    for (const line of text.match(/^    if: .*needs\.gate\..*$/gm) || []) {
+      assert.ok(line.startsWith("    if: ${{ !cancelled() && "), `${workflow}: ${line.trim()} starts with !cancelled()`);
+    }
+  }
 });
 
 test("the run-ci label re-runs that pull request's skipped build; other labels do nothing", async () => {
@@ -705,12 +743,12 @@ test("the run-ci label re-runs that pull request's skipped build; other labels d
   assert.deepEqual(other.calls, []);
 });
 
-async function gateFor({ author, labels = [], attempt = 1, actor, permissions = {}, github: given }) {
+async function gateFor({ author, labels = [], payloadLabels = labels, association, attempt = 1, actor, permissions = {}, github: given }) {
   const github = given || fakeGithub({ permissions, pulls: [pr(42, author, { labels })] });
   const { core, result } = await invoke("gate", {
     github,
     eventName: "pull_request",
-    payload: { pull_request: pr(42, author) },
+    payload: { pull_request: pr(42, author, { labels: payloadLabels, association }) },
     env: { GITHUB_RUN_ATTEMPT: String(attempt), GITHUB_TRIGGERING_ACTOR: actor || author },
   });
   assert.equal(core.outputs.run, result.run ? "true" : "false");
@@ -737,9 +775,35 @@ test("the gate skips an unvouched author and says how to start the build", async
   assert.match(core.summaries[0], /run-ci/);
 });
 
-test("the gate passes an unvouched author's pull request labelled run-ci, read from the API", async () => {
+test("the gate passes an unvouched author's pull request labelled run-ci", async () => {
   const { result } = await gateFor({ author: "stranger", labels: ["run-ci"] });
   assert.equal(result.run, true);
+});
+
+test("the gate's first attempt reads the payload and calls no API for a trusted or denounced author; a re-run reads the labels again", async () => {
+  for (const author of ["alice", "shivamhwp", "renovate[bot]", "mallory"]) {
+    const github = fakeGithub({ pulls: [pr(42, author)] });
+    await gateFor({ author, association: "CONTRIBUTOR", github });
+    assert.deepEqual(github.calls, [], author);
+  }
+  const labelledSince = fakeGithub({ pulls: [pr(42, "stranger", { labels: ["run-ci"], association: "CONTRIBUTOR" })] });
+  const { result } = await gateFor({ author: "stranger", payloadLabels: [], attempt: 2, actor: "stranger", github: labelledSince });
+  assert.equal(result.run, true);
+  assert.deepEqual(labelledSince.calls.map((call) => call.name), ["pulls.get"]);
+});
+
+test("a run-ci label in the event is confirmed live, so a maintainer who took it off is obeyed", async () => {
+  const removed = fakeGithub({ pulls: [pr(42, "stranger", { association: "CONTRIBUTOR" })] });
+  const { result } = await gateFor({ author: "stranger", association: "CONTRIBUTOR", payloadLabels: ["run-ci"], github: removed });
+  assert.equal(result.run, false);
+  assert.deepEqual(removed.calls.map((call) => call.name), ["pulls.get"]);
+});
+
+test("a run-ci label added after the event, while the run waited in the queue, still lets the first attempt build", async () => {
+  const added = fakeGithub({ pulls: [pr(42, "stranger", { labels: ["run-ci"], association: "CONTRIBUTOR" })] });
+  const { result } = await gateFor({ author: "stranger", association: "CONTRIBUTOR", labels: ["run-ci"], payloadLabels: [], github: added });
+  assert.equal(result.run, true);
+  assert.deepEqual(added.calls.map((call) => call.name), ["pulls.get"]);
 });
 
 test("the gate passes a re-run started by a user with write or admin", async () => {
@@ -922,7 +986,7 @@ test("a review bot's block in the description is not the author's media", () => 
   assert.ok(vouch.hasMedia(`${greptile}\n\n${coderabbit}\n\n${SHOT}`));
 });
 
-test("closing references use linked-issue.yml's rule", () => {
+test("closing references use the Land gate's rule", () => {
   assert.deepEqual(vouch.closingIssueNumbers("Closes #12, fixes: #3\nResolved #12\nFIXED #40"), [3, 12, 40]);
   assert.deepEqual(vouch.closingIssueNumbers("prefixes #5 and closes#6 and refs #7 and fix\n#8"), []);
 });
@@ -1036,6 +1100,30 @@ test("the team and bots get no rule labels and no status, whatever they send", a
     assert.deepEqual(ruleWrites(github), [], login);
     assert.deepEqual(github.named("issues.createComment"), [], login);
   }
+});
+
+test("a push or edit to a team or bot pull request costs no API call", async () => {
+  for (const login of ["shivamhwp", "MantraKP04", "renovate[bot]"]) {
+    const pull = fresh(62, login, { mergeable: ["UNKNOWN", "UNKNOWN", "UNKNOWN", "UNKNOWN"] });
+    const github = fakeGithub({ pulls: [pull] });
+    for (const action of ["synchronize", "edited", "ready_for_review", "converted_to_draft"]) await event(github, action, pull);
+    assert.deepEqual(github.calls, [], login);
+  }
+});
+
+test("an outsider's push reads the pull request once and their open pull requests once, and writes only what changed", async () => {
+  const pull = fresh(63, "stranger", { association: "CONTRIBUTOR", labels: [vouch.READY], bugFix: { state: "SUCCESS", description: "A linked issue is labelled bug", targetUrl: "https://github.com/acme/ardia/blob/main/CONTRIBUTING.md#pull-requests" } });
+  const github = fakeGithub({ pulls: [pull], issues: [BUG] });
+  await event(github, "synchronize", pull);
+  assert.deepEqual(github.calls.map((call) => call.name), ["graphql.VouchRulePull", "pulls.list"]);
+});
+
+test("a team pull request's opened event reads no rules for itself and never waits on mergeable", async () => {
+  const pull = fresh(65, "shivamhwp", { mergeable: ["UNKNOWN", "UNKNOWN", "UNKNOWN", "UNKNOWN"], linked: [] });
+  const github = fakeGithub({ pulls: [pull] });
+  await event(github, "opened", pull);
+  assert.deepEqual(github.named("graphql.VouchRulePull"), []);
+  assert.deepEqual(github.named("graphql.VouchMergeable"), []);
 });
 
 test("a denounced author's new pull request is closed as before and gets no rule labels", async () => {
@@ -1154,12 +1242,24 @@ test("an unknown mergeable state is asked again, and when it stays unknown the l
   assert.deepEqual(ruleWrites(cleanGithub)[0], ["add", 92, READY]);
 });
 
+test("a failed check the retired Linked issue workflow left on a head never keeps a pull request incomplete, since nothing can re-run it", async () => {
+  const left = (event) => ({ __typename: "CheckRun", name: "linked-issue", status: "COMPLETED", conclusion: "FAILURE", startedAt: "2026-11-15T01:00:00Z", checkSuite: { workflowRun: { event, workflow: { name: "Linked issue" } } } });
+  const retired = fresh(94, "stranger", { checks: [left("pull_request_target")] });
+  const github = fakeGithub({ pulls: [retired], issues: [BUG] });
+  await event(github, "edited", retired);
+  assert.deepEqual(ruleWrites(github)[0], ["add", 94, READY]);
+  const live = fresh(95, "stranger", { checks: [left("pull_request")] });
+  const other = fakeGithub({ pulls: [live], issues: [BUG] });
+  await event(other, "edited", live);
+  assert.deepEqual(ruleWrites(other)[0], ["add", 95, INCOMPLETE]);
+});
+
 test("open bot review threads and failing head checks keep a pull request incomplete", async () => {
   const pull = fresh(93, "stranger", {
     threads: [{ by: "coderabbitai[bot]" }, { by: "alice" }],
     checks: [
-      { __typename: "CheckRun", name: "linked-issue", status: "COMPLETED", conclusion: "FAILURE", startedAt: "2026-11-15T01:00:00Z", checkSuite: { workflowRun: { workflow: { name: "Linked issue" } } } },
-      { __typename: "CheckRun", name: "linked-issue", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-11-15T02:00:00Z", checkSuite: { workflowRun: { workflow: { name: "Linked issue" } } } },
+      { __typename: "CheckRun", name: "conventions", status: "COMPLETED", conclusion: "FAILURE", startedAt: "2026-11-15T01:00:00Z", checkSuite: { workflowRun: { event: "pull_request", workflow: { name: "Conventions" } } } },
+      { __typename: "CheckRun", name: "conventions", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-11-15T02:00:00Z", checkSuite: { workflowRun: { event: "pull_request", workflow: { name: "Conventions" } } } },
       { __typename: "CheckRun", name: "app", status: "IN_PROGRESS", conclusion: null, startedAt: "2026-11-15T02:00:00Z" },
     ],
   });

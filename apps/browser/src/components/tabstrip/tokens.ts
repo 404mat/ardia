@@ -1,4 +1,5 @@
-import { duration, spring } from "../ui/motion";
+import { Easing } from "react-native";
+import { curve, duration, spring } from "../ui/motion";
 import { concentric, iconButton, radius, space } from "../ui/tokens";
 
 export const TOP_STRIP_HEIGHT = 42;
@@ -7,6 +8,7 @@ export const ITEM_HEIGHT = 32;
 export const ITEM_TOP = MID - ITEM_HEIGHT / 2;
 export const TAB_TOP = 3;
 export const tabRadius = () => radius.chrome;
+export const tabCloseRadius = () => concentric(tabRadius(), (ITEM_HEIGHT - iconButton.xs.box) / 2);
 export const FLARE = 15;
 export const RIM_HEIGHT = 27.5;
 export const RIM_WIDTH = 0.5;
@@ -23,13 +25,20 @@ export const pinnedFaceRadius = () => concentric(radius.chrome, PINNED_FACE_INSE
 export const PINNED_RING_STROKE = 2;
 export const DOCK_GAP = 4.5;
 export const COMPACT_CHIP = 32;
-export const TITLED_CHIP = 64;
-export const SELECTED_MIN_CHIP = 128;
-export const TITLE_MIN_CHIP = 52;
+export const TITLED_CHIP = 96;
+export const TITLE_MIN_CHIP = 80;
 export const TITLE_FADE_MIN = 8;
 export const TITLE_FADE_MAX = 24;
 export const CLOSE_MIN_CHIP = 84;
+export const CLOSE_AFTER_SELECT_MS = 500;
 export const MAX_CHIP = 173;
+export const EVEN_CHIP_MAX = 200;
+export const EVEN_CHIP_MIN = 120;
+export const STRIP_COUNT_BOX = 36;
+export const EDGE_PLAYING_BOX = 22;
+export const SELECTED_MIN_CHIP = MAX_CHIP;
+export const SELECTED_TIGHT_CHIP = 128;
+export const SELECTED_STEPS = [SELECTED_MIN_CHIP, 150, SELECTED_TIGHT_CHIP] as const;
 export const GAP = 4;
 export const CHIP_PAD = { left: 9.5, right: 6 } as const;
 export const FAVICON = 16;
@@ -39,12 +48,14 @@ export const CHIP_HAIRLINE = 0.5;
 export const GROUP_CHIP_PAD = { left: 8.5, right: 7 } as const;
 export const GROUP_TITLE_GAP = 12.5;
 export const GROUP_TITLE_MAX = 120;
+export const GROUP_TITLE_TIGHT = 80;
 export const GROUP_DIVIDER_LENGTH = 15;
+export const GROUP_TRAY_ALPHA = 0.18;
 export const FOLDER_HEIGHT = 24;
 export const folderRadius = () => radius.tile;
 export const FOLDER_PAD = { left: space.m, right: space.s } as const;
 export const FOLDER_TITLE_GAP = space.m;
-export const FOLDER_TITLE_MAX = 110;
+export const FOLDER_TITLE_MAX = 80;
 export const DROP_RING_WIDTH = 1.5;
 export const NEW_TAB_ICON = 13;
 export const OVERFLOW_BUTTON = iconButton.s;
@@ -69,9 +80,8 @@ export const DROP_GLOW_MS = duration.base;
 export const INCOMING_GAP_MS = duration.fast;
 export const FADE_IN_MS = duration.fast;
 export const TUCK_FADE_MS = 120;
+export const STRIP_MOTION = { slide: 200, appear: 140, fade: 100, slideEasing: Easing.out(Easing.quad), appearEasing: curve.cssEaseOut, fadeEasing: curve.cssEaseOut } as const;
 
-export const GROUP_SPRING = spring({ response: 0.3, damping: 0.82 });
-export const WIDTH_SPRING = { ...GROUP_SPRING, restDisplacementThreshold: 0.25, restSpeedThreshold: 2, useNativeDriver: false } as const;
 
 const REORDER_OMEGA = 90;
 

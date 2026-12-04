@@ -7,6 +7,7 @@ import { engineProfile, isIncognitoProfile, privateSession } from "../browser/mo
 import { focusedWindowOf, patchWindowUi } from "../windows/ui";
 import { awaitsKeep } from "./status";
 import { noteDownloadsPanel } from "../telemetry/downloadsPanelCounts";
+import { noteDownloadSeen } from "../telemetry/downloadWork";
 import { forgetDownloadProgress, showDownloadProgress, withoutProgress } from "./progress";
 
 export type DownloadsSlice = {
@@ -20,8 +21,16 @@ export type DownloadsSlice = {
 
 const MAX_DOWNLOADS = 100;
 
+export function downloadEngineProfile(profile: string | undefined): string {
+  const trimmed = (profile ?? "").replace(/[\\/]+$/, "");
+  const slash = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  const folder = slash < 0 ? trimmed : trimmed.slice(slash + 1);
+  if (folder === "Default") return "";
+  return folder.startsWith("Profile ") ? folder.slice("Profile ".length) : folder;
+}
+
 export function downloadSession(s: Pick<BrowserState, "profiles">, d: Pick<Download, "profile" | "offTheRecord">): string | null {
-  if (d.offTheRecord) return d.profile ?? "";
+  if (d.offTheRecord) return downloadEngineProfile(d.profile);
   return d.profile && isIncognitoProfile(d.profile) ? privateSession(s, d.profile) : null;
 }
 
@@ -29,7 +38,7 @@ export function downloadVisibleIn(s: Pick<BrowserState, "profiles">, d: Pick<Dow
   if (!window) return false;
   const session = downloadSession(s, d);
   if (window.kind === "private") return session !== null && session === privateSession(s, window.profileId);
-  return session === null && (d.profile ?? "") === engineProfile(s, window.profileId);
+  return session === null && downloadEngineProfile(d.profile) === engineProfile(s, window.profileId);
 }
 
 const sessionOpen = (s: Pick<BrowserState, "windows" | "profiles">, session: string) =>
@@ -40,20 +49,31 @@ export function withoutRepeats<Row extends Pick<Download, "url" | "path" | "prof
   const seen = new Set<string>();
   return downloads.filter((d) => {
     if (!d.path || d.startTime === undefined) return true;
-    const key = `${d.profile ?? ""}\n${d.url}\n${d.path}\n${d.startTime}`;
+    const key = `${downloadEngineProfile(d.profile)}\n${d.url}\n${d.path}\n${d.startTime}`;
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
   });
 }
 
-export const downloadsIn = (s: Pick<BrowserState, "downloads" | "windows" | "profiles">, windowId: string) =>
-  s.downloads.filter((d) => downloadVisibleIn(s, d, s.windows[windowId]));
+const shownDownloads = new WeakMap<BrowserState["downloads"], Map<string, { window: BrowserWindow | undefined; profiles: BrowserState["profiles"]; shown: BrowserState["downloads"] }>>();
+
+export function downloadsIn(s: Pick<BrowserState, "downloads" | "windows" | "profiles">, windowId: string): BrowserState["downloads"] {
+  const window = s.windows[windowId];
+  let byWindow = shownDownloads.get(s.downloads);
+  const hit = byWindow?.get(windowId);
+  if (hit && hit.window === window && hit.profiles === s.profiles) return hit.shown;
+  const shown = s.downloads.filter((d) => downloadVisibleIn(s, d, window));
+  if (!byWindow) shownDownloads.set(s.downloads, (byWindow = new Map()));
+  byWindow.set(windowId, { window, profiles: s.profiles, shown });
+  return shown;
+}
 
 export const createDownloadsSlice: StateCreator<BrowserState, [], [], DownloadsSlice> = (set, get) => ({
   downloads: [],
 
   upsertDownload(d) {
+    noteDownloadSeen(d);
     const before = get().downloads;
     set((s) => {
       const listed = s.downloads.find((x) => x.id === d.id);
@@ -93,7 +113,8 @@ export const createDownloadsSlice: StateCreator<BrowserState, [], [], DownloadsS
 
   forgetDownloads(profile) {
     const session = privateSession(get(), profile);
-    const gone = (d: Download) => (session !== null ? downloadSession(get(), d) === session : d.profile === profile);
+    const key = downloadEngineProfile(profile);
+    const gone = (d: Download) => (session !== null ? downloadSession(get(), d) === session : downloadEngineProfile(d.profile) === key);
     const forgotten = get().downloads.filter(gone).map((d) => d.id);
     if (session !== null) for (const id of forgotten) endedPrivateDownloads.add(id);
     if (!forgotten.length) return;

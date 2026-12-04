@@ -22,8 +22,11 @@ class RenderWidgetHost;
 class WebContents;
 
 extern bool g_ardia_opacity_from_default_color;
+extern int (*g_ardia_own_visible_capture_count)(WebContents* contents);
 
 bool ArdiaHasAccessedInitialMainDocument(WebContents* contents);
+
+bool ArdiaIsVisiblyCapturedByOthers(WebContents* contents);
 
 bool ArdiaMainFrameHandlesEnterPictureInPicture(WebContents* contents);
 
@@ -66,6 +69,8 @@ enum ArdiaDragEnd {
 extern int g_ardia_drags_ended[kArdiaDragEndKinds];
 
 extern bool g_ardia_auto_picture_in_picture_off;
+
+extern bool g_ardia_pip_close_pauses_video;
 
 extern bool g_ardia_widevine_without_cdm;
 
@@ -150,16 +155,14 @@ class ArdiaDevToolsTokenClient {
 
 extern std::unique_ptr<ArdiaDevToolsTokenClient> (*g_ardia_devtools_token_client)(
     const content::DevToolsSocketFactory* factory,
+    std::string_view token,
     content::DevToolsAgentHostClient* client,
-    content::DevToolsAgentHost* host);
+    content::DevToolsAgentHost* host,
+    base::RepeatingClosure close);
 
 extern bool (*g_ardia_devtools_may_attach)(
     content::DevToolsAgentHostClient* root_client,
     content::DevToolsAgentHost* host);
-
-extern bool (*g_ardia_devtools_may_input)(
-    content::DevToolsAgentHostClient* root_client,
-    content::RenderFrameHost* frame);
 
 extern void (*g_ardia_devtools_session_attached)(
     content::DevToolsAgentHostClient* root_client,

@@ -7,7 +7,7 @@
 #include <string_view>
 #include <vector>
 
-#include "ardia/linux/ac_linux_sync_crypto.h"
+#include "ardia/linux/ac_linux_sync_keys.h"
 
 namespace ardia::linux_sync {
 
@@ -39,6 +39,7 @@ struct SyncFile {
 struct DamagedFile {
   std::string id;
   double age_seconds = 0;
+  OpenError reason = OpenError::kOther;
 };
 
 struct Listing {
@@ -51,6 +52,7 @@ struct Listing {
 struct VaultError {
   bool ok() const { return message.empty(); }
   std::string message;
+  bool chain_missing = false;
 };
 
 class Vault {
@@ -68,6 +70,8 @@ class Vault {
   VaultError DeleteChain() const;
 
  private:
+  VaultError MissingOr(std::string message) const;
+
   std::string folder_;
   const SyncKeys& keys_;
 };

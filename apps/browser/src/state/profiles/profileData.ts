@@ -1,9 +1,17 @@
-import { deleteProfileData } from "../../platform/profiles";
+import { clearBrowsingData as clearEngineBrowsingData, deleteProfileData, type BrowsingDataType } from "../../platform/profiles";
 import { useBrowser } from "../browser/store";
 import { engineProfile } from "../browser/model";
 import { noteProfileDataDeleted } from "../telemetry/profileDataCounts";
+import { forgetSiteDataProfile, whileClearingSiteData } from "../engines/siteData";
+import { forgetTypedRedirectsProfile } from "../omnibox/typedRedirectsStore";
+import { consentToken } from "../telemetry/client";
+import { warnFor } from "../telemetry/logs";
 
-export { clearBrowsingData, type BrowsingDataType } from "../../platform/profiles";
+export type { BrowsingDataType };
+
+export function clearBrowsingData(profile: string, types: BrowsingDataType[], since?: number) {
+  return whileClearingSiteData(profile, types, () => clearEngineBrowsingData(profile, types, since));
+}
 
 const CLOSE_DELAY_MS = 1500;
 
@@ -18,6 +26,7 @@ const inUse = (engine: string) => {
 async function drain() {
   if (running) return;
   running = true;
+  const consent = consentToken();
   try {
     for (;;) {
       const engine = useBrowser.getState().orphanedProfileData.find((e) => !failed.has(e));
@@ -27,11 +36,13 @@ async function drain() {
         useBrowser.getState().profileDataDeleted(engine);
         continue;
       }
+      forgetSiteDataProfile(engine);
+      forgetTypedRedirectsProfile(engine);
       const remaining = await deleteProfileData(engine).catch((error: unknown) => [String(error)]);
-      noteProfileDataDeleted(!remaining.length);
+      noteProfileDataDeleted(!remaining.length, consent);
       if (remaining.length) {
         failed.add(engine);
-        console.warn(`Couldn't delete profile data (${engine || "original profile"}): ${remaining.join(", ")}`);
+        warnFor(consent, `Couldn't delete profile data (${engine || "original profile"}): ${remaining.join(", ")}`);
       } else {
         useBrowser.getState().profileDataDeleted(engine);
       }
@@ -44,7 +55,7 @@ async function drain() {
 export function startProfileDataCleanup() {
   failed.clear();
   void drain();
-  return useBrowser.subscribe((s, prev) => {
+  return useBrowser.subscribeTo(["orphanedProfileData"], (s, prev) => {
     if (s.orphanedProfileData !== prev.orphanedProfileData) void drain();
   });
 }

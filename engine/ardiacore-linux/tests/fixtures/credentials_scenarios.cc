@@ -144,6 +144,12 @@ void TypedMethods() {
   ExpectInvalid(PlanExport("relative.csv"), "ERR_EXPORT_PATH");
   ExpectInvalid(PlanExport(""), "ERR_EXPORT_PATH");
   ExpectInvalid(PlanExport(std::string("/tmp/a\0b", 8)), "ERR_EXPORT_PATH");
+  ExpectEngine(PlanExport("C:\\Users\\u\\Ardia Passwords.csv", '\\'), "ac_passwords_export",
+               R"({"path":"C:\\Users\\u\\Ardia Passwords.csv"})", Reply::kExport, {Store::kPasswords});
+  ExpectInvalid(PlanExport("C:\\Users\\u\\Ardia Passwords.csv"), "ERR_EXPORT_PATH");
+  ExpectInvalid(PlanExport("/tmp/scratch/a.csv", '\\'), "ERR_EXPORT_PATH");
+  ExpectInvalid(PlanExport("C:relative.csv", '\\'), "ERR_EXPORT_PATH");
+  ExpectInvalid(PlanExport("\\\\server\\share\\a.csv", '\\'), "ERR_EXPORT_PATH");
 
   Plan card = PlanInvoke("ArdiaAutofill.saveCard",
                          Values({Arg::String(""),
@@ -213,14 +219,25 @@ void Origins() {
 }
 
 void SyncedLogins() {
+  const std::string old_password = FixtureSecret("old \"saved\" \\ ");
   const std::string hex = std::string(R"({"origin":"https://example.com","username":"me","passwordHex":")") + Hex(kPassword) + "\"}";
-  ExpectEngine(PlanSyncedLogin("", "https://example.com", "me", kPassword, true), "ac_passwords_replace", hex, Reply::kOk,
-               {Store::kPasswords});
-  ExpectEngine(PlanSyncedLogin("", "https://example.com", "me", kPassword, false), "ac_passwords_add", hex, Reply::kOk,
-               {Store::kPasswords});
-  ExpectInvalid(PlanSyncedLogin("", "HTTPS://Example.com", "me", kPassword, true), "ERR_CREDENTIAL_REQUEST");
-  ExpectInvalid(PlanSyncedLogin("", "https://example.com", "me", "", true), "ERR_CREDENTIAL_REQUEST");
-  ExpectInvalid(PlanSyncedLogin("", "https://example.com", "me", std::string(kMaxSecretBytes + 1, 'p'), true),
+  const std::string replace = std::string(R"({"origin":"https://example.com","username":"me","passwordHex":")") +
+                              Hex(kPassword) + R"(","expectedHex":")" + Hex(old_password) + "\"}";
+  ExpectEngine(PlanSyncedLogin("", "https://example.com", "me", kPassword, old_password), "ac_passwords_replace", replace,
+               Reply::kOk, {Store::kPasswords});
+  ExpectEngine(PlanSyncedLogin("", "https://example.com", "me", kPassword, std::nullopt), "ac_passwords_replace", hex,
+               Reply::kOk, {Store::kPasswords});
+  const std::string long_saved(kMaxSavedSecretBytes, 'p');
+  const std::string long_replace = std::string(R"({"origin":"https://example.com","username":"me","passwordHex":")") +
+                                   Hex(kPassword) + R"(","expectedHex":")" + Hex(long_saved) + "\"}";
+  ExpectEngine(PlanSyncedLogin("", "https://example.com", "me", kPassword, long_saved), "ac_passwords_replace",
+               long_replace, Reply::kOk, {Store::kPasswords});
+  ExpectInvalid(PlanSyncedLogin("", "HTTPS://Example.com", "me", kPassword, old_password), "ERR_CREDENTIAL_REQUEST");
+  ExpectInvalid(PlanSyncedLogin("", "https://example.com", "me", "", old_password), "ERR_CREDENTIAL_REQUEST");
+  ExpectInvalid(PlanSyncedLogin("", "https://example.com", "me", kPassword, std::string_view()), "ERR_CREDENTIAL_REQUEST");
+  ExpectInvalid(PlanSyncedLogin("", "https://example.com", "me", kPassword, std::string(kMaxSavedSecretBytes + 1, 'p')),
+                "ERR_CREDENTIAL_REQUEST");
+  ExpectInvalid(PlanSyncedLogin("", "https://example.com", "me", std::string(kMaxSecretBytes + 1, 'p'), old_password),
                 "ERR_CREDENTIAL_REQUEST");
 }
 

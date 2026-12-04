@@ -65,7 +65,7 @@ Martian Mono, with the tie's blue and the stamp's red.
 - `kit.tsx` has the window (real footage, the macOS corner and shadow, a camera that can aim a window's corner at
   the frame, and motion blur used only on the dive), the pointer, the trackpad glyph, the type styles, the springs
   and the paper.
-- `Mark.tsx` draws the logo (docs/brand/ardia): the hills and the sun as two layers cut from the same painting, so
+- `Mark.tsx` draws the logo (assets/brand/ardia): the hills and the sun as two layers cut from the same painting, so
   the sun can rise from behind the hills, hop and glow while the hills rise, lean and shove. Pure in time.
 - `Film.tsx` places the shots on the beat grid and plays the score. `footage.json` indexes the captured frames;
   `scripts/capture/composite.py` writes it.
@@ -118,7 +118,7 @@ It ends on a chat callback ("it's all in the folder 📁") and the end card. Cap
 
 ### Footage
 
-Every Ardia pixel is captured from hidden Debug instances whose `sharedFolders` location is a scratch folder they share. The sync is the app's own (`docs/shared-folders.md`, "Testing it"), and nothing touches iCloud Drive.
+Every Ardia pixel is captured from hidden Debug instances whose `sharedFolders` location is a scratch folder they share. The sync is the app's own (`packages/sync/shared-folders.md`, "Testing it"), and nothing touches iCloud Drive.
 
 ```bash
 scripts/capture/sf-run.sh <Debug Ardia.app> <scratch dir>          # Priya and Tomás: share, add, drop, rename, reorder, subfolder
@@ -171,9 +171,8 @@ scripts/prepare-assets.sh          # fonts, the logo (app icon, mark, its sun an
 python3 scripts/capture/sites/fetch-images.py   # CC0 / public-domain photos for the stand-in sites
 scripts/music/fetch-samples.sh     # the CC0 samples (public/music/samples)
 python3 scripts/music/score.py     # public/music/launch.wav, teaser.wav (numpy + scipy)
-# footage: a DEV build, captured hidden (needs Metro on :8081, like any DEV instance)
-../../scripts/agent/build-app --as videos
-scripts/capture/run-all.sh ../browser/build-videos/Build/Products/Debug/Ardia.app <scratch dir> [scene…]
+# footage: scripts/capture drove the React Native app's dev harness and is being ported to the GPUI app (#5188)
+scripts/capture/run-all.sh <app> <scratch dir> [scene…]
 ```
 
 ### How the footage is made
@@ -276,7 +275,7 @@ appeared on 2026-10-03.
 ## Checking a render
 
 ```bash
-pnpm exec tsc --noEmit
+pnpm -C apps/videos typecheck
 pnpm -C apps/videos render launch-16x9
 ffmpeg -i out/launch-16x9.mp4 -af ebur128=peak=true -f null - 2>&1 | tail -12   # -11 LUFS, true peak under -1 dBTP
 ```

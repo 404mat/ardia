@@ -6,6 +6,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'src'
+DESKTOP_SOURCE = SOURCE.parents[1] / 'ardiacore-desktop' / 'src'
 LINUX = SOURCE / 'ardia/linux'
 
 
@@ -19,7 +20,7 @@ class HiddenPageDepartureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='ardia-auto-pip-hidden-') as directory:
             binary = Path(directory) / 'auto-pip-hidden'
             subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-Wall', '-Wextra', '-Werror', '-g',
-                            '-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-I', str(SOURCE),
+                            '-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-I', str(SOURCE), '-I', str(DESKTOP_SOURCE),
                             str(ROOT / 'tests/auto_pip_hidden_page_test.cc'), '-o', str(binary)],
                            check=True, text=True, timeout=180)
             result = subprocess.run([str(binary)], text=True, timeout=60, capture_output=True,
@@ -50,6 +51,8 @@ class HiddenPageDepartureTests(unittest.TestCase):
     def test_automatic_document_picture_in_picture_is_no_longer_refused(self):
         host = (LINUX / 'ac_linux_host.cc').read_text()
         self.assertNotIn('g_ardia_linux_refuses_document_picture_in_picture', host)
+        patch = ROOT.parent / 'patches/chromium-linux-pip-in-window.patch'
+        self.assertNotIn('g_ardia_linux_refuses_document_picture_in_picture', patch.read_text())
 
     def test_a_fresh_picture_in_picture_says_whether_its_tab_was_left(self):
         host = (LINUX / 'ac_linux_host.cc').read_text()

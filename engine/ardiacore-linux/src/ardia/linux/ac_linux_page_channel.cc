@@ -311,8 +311,10 @@ void LinuxPageChannel::Greet(content::RenderFrameHost& frame) {
       LinuxAutoplayBlocked(frame.GetOutermostMainFrame()->GetLastCommittedURL(), frame.GetBrowserContext());
   const bool main = frame.IsInPrimaryMainFrame();
   const bool other_sites = main && PeeksOtherSites();
+  const std::optional<int> embed_input_age_ms =
+      main ? std::nullopt : trusted_inputs_.AgeMs(frame.GetLastCommittedOrigin().Serialize(), Now());
   Call(&frame, "peekConfig", Json(base::Value(Options().PeekConfig(other_sites))));
-  Call(&frame, "config", Json(base::Value(Options().PageConfig(main, block_autoplay, other_sites))));
+  Call(&frame, "config", Json(base::Value(Options().PageConfig(main, block_autoplay, other_sites, embed_input_age_ms))));
 }
 
 void LinuxPageChannel::PushOptions() {
@@ -351,8 +353,13 @@ void LinuxPageChannel::Post(const std::string& kind, const std::string& json) {
 void LinuxPageChannel::Accept(content::RenderFrameHost& frame, LinuxPageMessage message) {
   switch (message.kind) {
     case LinuxPageMessageKind::kHello:
+      if (frame.IsInPrimaryMainFrame()) trusted_inputs_.Reset();
+      return Greet(frame);
     case LinuxPageMessageKind::kPeekHello:
       return Greet(frame);
+    case LinuxPageMessageKind::kTrustedInput:
+      if (!frame.IsInPrimaryMainFrame()) trusted_inputs_.Note(frame.GetLastCommittedOrigin().Serialize(), Now());
+      return;
     case LinuxPageMessageKind::kPeekGone:
       return;
     case LinuxPageMessageKind::kPeek:
@@ -483,6 +490,7 @@ void LinuxPageChannel::RenderFrameHostChanged(content::RenderFrameHost* old_host
 }
 
 void LinuxPageChannel::PrimaryPageChanged(content::Page& page) {
+  trusted_inputs_.Reset();
   ForgetDocument();
   Watch(page.GetMainDocument().GetRenderWidgetHost());
   if (!hooks_) return;
@@ -538,7 +546,7 @@ void LinuxPageChannel::OnInputEventAck(const content::RenderWidgetHost& widget,
   const auto& gesture = static_cast<const blink::WebGestureEvent&>(event);
   if (gesture.SourceDevice() != blink::mojom::GestureDevice::kTouchpad) return;
   using Type = blink::WebInputEvent::Type;
-  std::optional<ardia::linux_swipe::Step> step;
+  std::optional<ardia::desktop_swipe::Step> step;
   switch (event.GetType()) {
     case Type::kGestureScrollBegin:
       swipe_.Begin(gesture.data.scroll_begin.delta_hint_units == ui::ScrollGranularity::kScrollByPrecisePixel);
@@ -561,13 +569,13 @@ void LinuxPageChannel::OnInputEventAck(const content::RenderWidgetHost& widget,
   if (step) ForwardSwipe(*step, gesture.PositionInWidget());
 }
 
-void LinuxPageChannel::ForwardSwipe(const ardia::linux_swipe::Step& step, std::optional<gfx::PointF> page_point) {
+void LinuxPageChannel::ForwardSwipe(const ardia::desktop_swipe::Step& step, std::optional<gfx::PointF> page_point) {
   if (!hooks_ || !hooks_->swipe) return;
   base::DictValue swipe = base::DictValue()
-      .Set("phase", std::string(ardia::linux_swipe::PhaseName(step.phase)))
+      .Set("phase", std::string(ardia::desktop_swipe::PhaseName(step.phase)))
       .Set("dx", step.dx)
       .Set("dy", step.dy);
-  if (step.phase == ardia::linux_swipe::Phase::kBegan) {
+  if (step.phase == ardia::desktop_swipe::Phase::kBegan) {
     std::optional<gfx::PointF> point =
         page_point && hooks_->shell_point ? hooks_->shell_point.Run(*page_point) : std::nullopt;
     if (!point) {

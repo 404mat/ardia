@@ -27,11 +27,14 @@ inline void Cleanse(std::u16string& text) {
 }
 class Secret {
  public:
-  explicit Secret(std::string value) : value_(std::move(value)) {}
+  Secret() = default;
+  explicit Secret(std::string value) : value_(std::move(value)), present_(true) {}
+  bool present() const { return present_; }
   const std::string& value() const { return value_; }
 
  private:
   std::string value_;
+  bool present_ = false;
 };
 struct Sensitive {
   size_t max_bytes;
@@ -42,6 +45,7 @@ struct Outcome {
   int replies = 0;
   bool ok = false;
   std::string error;
+  std::string json;
 };
 class Reply {
  public:
@@ -56,6 +60,12 @@ class Reply {
   }
   void Ok() { Answer(true, {}); }
   void Error(std::string_view message) { Answer(false, message); }
+  void SendSecretJSON(std::string& json) {
+    if (outcome_) {
+      outcome_->json = json;
+    }
+    Answer(true, {});
+  }
 
  private:
   void Answer(bool ok, std::string_view error) {
@@ -67,17 +77,48 @@ class Reply {
   }
   Outcome* outcome_;
 };
+struct FakeReceiptValue {
+  std::string password;
+  const std::string* GetIfString() const { return &password; }
+};
+
+struct FakeReceiptDict {
+  std::map<std::string, FakeReceiptValue> entries;
+  const auto* GetIfDict() const { return &entries; }
+};
+
+struct FakeArgs {
+  FakeReceiptDict revisions;
+  const FakeReceiptDict* Find(std::string_view key) const {
+    return key == "partialRevisions" ? &revisions : nullptr;
+  }
+};
+
 class Call {
  public:
+  bool Bool(std::string_view key) const { return String(key) == "true"; }
   Call(Profile* profile, std::map<std::string, std::string> strings, std::optional<std::string> password,
-       Outcome* outcome)
-      : profile_(profile), strings_(std::move(strings)), password_(std::move(password)), reply_(outcome) {}
+       Outcome* outcome, std::optional<std::string> expected = std::nullopt,
+       std::map<std::string, std::string> revisions = {})
+      : profile_(profile),
+        strings_(std::move(strings)),
+        password_(std::move(password)),
+        expected_(std::move(expected)),
+        reply_(outcome) {
+    for (auto& [revision, password] : revisions) {
+      args_.revisions.entries.emplace(revision, FakeReceiptValue{std::move(password)});
+    }
+  }
+  const FakeArgs& args() const { return args_; }
   Profile* profile() const { return profile_; }
   std::string String(std::string_view key) const {
     auto found = strings_.find(std::string(key));
     return found == strings_.end() ? std::string() : found->second;
   }
   std::optional<Secret> SecretAt(std::string_view key) const {
+    if (key == "expected") {
+      return expected_ ? Secret(*expected_) : Secret();
+    }
     return key == "password" && password_ ? std::optional<Secret>(Secret(*password_)) : std::nullopt;
   }
   Reply TakeReply() { return std::move(reply_); }
@@ -86,6 +127,8 @@ class Call {
   Profile* profile_;
   std::map<std::string, std::string> strings_;
   std::optional<std::string> password_;
+  std::optional<std::string> expected_;
+  FakeArgs args_;
   Reply reply_;
 };
 class ProfileState : public ProfileStateBase {

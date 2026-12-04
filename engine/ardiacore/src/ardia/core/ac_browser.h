@@ -85,13 +85,18 @@ class WindowHost : public TabStripModelObserver,
   static WindowHost* ForContents(content::WebContents* contents);
 
   Browser* BrowserFor(Profile* profile);
-  bool AdmitsTabsFor(Profile* profile) const;
+  enum class TabAdmission { kReady, kBusy, kRefused };
+  TabAdmission AdmitTabsFor(Profile* profile) const;
   static bool LetsTabsGo(BrowserWindowInterface* browser,
                          content::WebContents* contents);
   Browser* ExistingBrowserFor(Profile* profile) const;
   std::vector<Browser*> browsers() const;
+  bool HasTabAskingBeforeLeaving() const;
+  static bool AnyTabAskingBeforeLeaving();
+  static void ResumeClosesAfterLeaveAsk();
+  static void CloseBrowserlessWindows();
   void SetActiveProfile(Profile* profile);
-  Profile* active_profile() const { return active_profile_; }
+  Profile* active_profile() const { return active_profile_.get(); }
   void NoteHostActivated(Browser* browser);
   bool IsUsersWindow();
   void RequestActivation(Browser* browser);
@@ -153,6 +158,7 @@ class WindowHost : public TabStripModelObserver,
   void CancelClose();
   void CommitClose();
   void CloseWidget();
+  void FinishWidgetClose(bool immediate);
   int DownloadsCancelledByClose() const;
 
   __weak ArdiaCoreWindow* owner_;
@@ -162,9 +168,10 @@ class WindowHost : public TabStripModelObserver,
   NSView* __strong host_view_;
   std::map<Profile*, raw_ptr<Browser>> browsers_;
   std::map<const Browser*, base::CallbackListSubscription> close_cancelled_;
-  raw_ptr<Profile> active_profile_ = nullptr;
+  base::WeakPtr<Profile> active_profile_;
   CloseState close_state_ = CloseState::kOpen;
   raw_ptr<Browser> asking_ = nullptr;
+  bool waiting_for_leave_ask_ = false;
   int close_attempt_ = 0;
   bool widget_close_allowed_ = false;
   bool internal_ = false;
@@ -258,6 +265,9 @@ class ACWebContentsDelegate : public BrowserWebContentsDelegate {
   void RendererResponsive(content::WebContents* source,
                           content::RenderWidgetHost* render_widget_host) override;
   void CloseContents(content::WebContents* source) override;
+  void BeforeUnloadFired(content::WebContents* source,
+                         bool proceed,
+                         bool* proceed_to_fire_unload) override;
   content::WebContents* AddNewContents(
       content::WebContents* source,
       std::unique_ptr<content::WebContents> new_contents,
@@ -266,6 +276,9 @@ class ACWebContentsDelegate : public BrowserWebContentsDelegate {
       const blink::mojom::WindowFeatures& window_features,
       bool user_gesture,
       bool* was_blocked) override;
+  void RunFileChooser(content::RenderFrameHost* render_frame_host,
+                      scoped_refptr<content::FileSelectListener> listener,
+                      const blink::mojom::FileChooserParams& params) override;
 
  private:
   base::WeakPtr<WindowHost> host_;
@@ -294,6 +307,7 @@ class TabBridge : public content::WebContentsObserver,
   void EnsureFindObserved();
   void EnsureZoomObserved();
   void EnsurePopupsObserved();
+  blocked_content::PopupBlockerTabHelper* LivePopups();
   void EnsureAudibleObserved();
   [[nodiscard]] base::AutoReset<bool> HostFocuses() {
     return base::AutoReset<bool>(&host_focusing_, true);
@@ -324,6 +338,15 @@ class TabBridge : public content::WebContentsObserver,
   bool closing_after_unload() const {
     return close_step_ >= CloseStep::kAwaitingBeforeUnload;
   }
+  void AskBeforeLeaving(base::OnceCallback<void(bool)> answer);
+  bool TakeAnsweredLeaveAsk();
+  void AnswerLeaveAsk(bool leave);
+  bool asking_before_leaving() const { return !leave_answer_.is_null(); }
+  void CloseAfterLeaveAsk() { close_after_leave_ask_ = true; }
+  bool holds_leave_ask() const {
+    return asking_before_leaving() || close_after_leave_ask_;
+  }
+  void ForgetLeaveAsk();
   void SetTemporary(bool temporary);
   void SetTemporarySource(int32_t source_id);
   bool temporary() const { return temporary_id_ != 0; }
@@ -396,6 +419,11 @@ class TabBridge : public content::WebContentsObserver,
   base::WeakPtrFactory<TabBridge> weak_factory_{this};
   float pinch_scale_ = 1;
   CloseStep close_step_ = CloseStep::kOpen;
+  base::OnceCallback<void(bool)> leave_answer_;
+  bool leave_ask_answered_ = false;
+  base::TimeTicks leave_approved_until_;
+  int leave_ask_generation_ = 0;
+  bool close_after_leave_ask_ = false;
   int32_t temporary_id_ = 0;
   int32_t temporary_source_id_ = 0;
   bool made_ahead_ = false;

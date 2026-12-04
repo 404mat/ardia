@@ -1,12 +1,17 @@
+import { linkEdits } from "../browser/changes";
 import type { BrowserState } from "../browser/store";
 import { withShownTab } from "../groups/shownTabs";
 import { inPinnedContainer } from "../browser/model";
 import { groupOf, pinnedChildGroup } from "../pins/tabGrouping";
 import { splitOf, splitTabIds, splitTabIdsOf } from "../splits/splits";
 import type { BrowserWindow, Tab } from "../browser/types";
-import { isAsleep } from "./pageSession";
+import { holderOfPage, isAsleep } from "./pageSession";
+import { isSleeping } from "./sleepingTabs";
+import { geniusStrip, newTabPositionIn } from "./stripMode";
 
 const regular = (s: BrowserState, id: string) => !inPinnedContainer(s, id);
+
+export const sleepsNow = (s: BrowserState, id: string) => isAsleep(s.tabs[id]) || isSleeping(holderOfPage(s.tabs[id]) ?? id);
 
 export function insertionIndex(s: BrowserState, w: BrowserWindow, tab: Tab, background: boolean): number {
   const opener = tab.openerId ? s.tabs[tab.openerId] : undefined;
@@ -14,7 +19,8 @@ export function insertionIndex(s: BrowserState, w: BrowserWindow, tab: Tab, back
   if (opener && opener.windowId === w.id && opener.profileId === tab.profileId && regular(s, opener.id)) {
     const panes = splitTabIdsOf(splitOf(s, opener.id)) ?? [opener.id];
     const at = Math.max(...panes.map((id) => w.tabIds.indexOf(id))) + 1;
-    index = background ? afterFamily(s, w, tab, at, opener.id) : at;
+    const genius = geniusStrip(s, w.id);
+    index = background || genius ? afterFamily(s, w, tab, at, opener.id, genius) : at;
   } else if (opener && opener.windowId === w.id && opener.profileId === tab.profileId) {
     const gathered = pinnedChildGroup(s, opener.id, tab.profileId);
     index = gathered
@@ -34,7 +40,7 @@ export function firstRegular(s: BrowserState, w: BrowserWindow, profileId: strin
 
 export function newTabPlacement(s: BrowserState, w: BrowserWindow, profileId: string | undefined): { index: number; openerId?: string } {
   const profile = w.kind !== "private" && profileId && s.profiles[profileId] ? profileId : w.profileId;
-  const beside = s.settings.newTabPosition === "nextToCurrent" ? belowCurrent(s, w, profile) : undefined;
+  const beside = newTabPositionIn(s, w.id) === "nextToCurrent" ? belowCurrent(s, w, profile) : undefined;
   return beside ?? { index: listStart(s, w, profile) };
 }
 
@@ -58,16 +64,17 @@ export function joinedWithCurrent(s: BrowserState, ids: string[], openerId: stri
 }
 
 const listStart = (s: BrowserState, w: BrowserWindow, profileId: string) =>
-  s.settings.newTabPosition === "top" ? firstRegular(s, w, profileId) : w.tabIds.length;
+  newTabPositionIn(s, w.id) === "top" ? firstRegular(s, w, profileId) : w.tabIds.length;
 
-function afterFamily(s: BrowserState, w: BrowserWindow, tab: Tab, from: number, openerId: string): number {
+function afterFamily(s: BrowserState, w: BrowserWindow, tab: Tab, from: number, openerId: string, byLink = false): number {
   const family = new Set([openerId]);
   const group = s.tabs[openerId]?.windowId === w.id && regular(s, openerId) ? groupOf(s, openerId)?.id : undefined;
   let index = from;
   for (let i = from; i < w.tabIds.length; i++) {
     const t = s.tabs[w.tabIds[i]!];
     if (!t || t.profileId !== tab.profileId) continue;
-    if (!t.openerId || !family.has(t.openerId) || groupOf(s, t.id)?.id !== group) break;
+    const parent = t.openerId ?? (byLink ? t.linkOpenerId : undefined);
+    if (!parent || !family.has(parent) || groupOf(s, t.id)?.id !== group) break;
     family.add(t.id);
     index = i + 1;
   }
@@ -81,13 +88,12 @@ function outsideSplit(s: BrowserState, w: BrowserWindow, index: number): number 
   return Math.max(...splitTabIds(split).map((id) => w.tabIds.indexOf(id))) + 1;
 }
 
-export function forgetOpeners(s: BrowserState, windowId: string, keep?: string): BrowserState {
-  const w = s.windows[windowId];
-  const ids = w?.tabIds.filter((id) => id !== keep && s.tabs[id]?.openerId);
+export function forgetOpeners(s: BrowserState, windowId: string, profileId: string): BrowserState {
+  const ids = s.windows[windowId]?.tabIds.filter((id) => s.tabs[id]?.openerId && s.tabs[id]!.profileId === profileId);
   if (!ids?.length) return s;
   const tabs = { ...s.tabs };
   for (const id of ids) tabs[id] = { ...tabs[id]!, openerId: null };
-  return { ...s, tabs };
+  return { ...s, tabs: linkEdits(tabs, s.tabs, ids) };
 }
 
 export function switchKeepsOpeners(s: BrowserState, from: string, to: string): boolean {
@@ -98,8 +104,9 @@ export function switchKeepsOpeners(s: BrowserState, from: string, to: string): b
 export function closeSuccessor(s: BrowserState, closed: string, order: string[], left: string[]): string | undefined {
   const at = order.indexOf(closed);
   const nearest = [...left.filter((id) => order.indexOf(id) > at), ...left.filter((id) => order.indexOf(id) < at).reverse()];
-  const awake = nearest.filter((id) => !isAsleep(s.tabs[id]));
-  const pool = awake.length ? awake : nearest;
+  const awake = nearest.filter((id) => !sleepsNow(s, id));
+  const open = nearest.filter((id) => !isAsleep(s.tabs[id]));
+  const pool = awake.length ? awake : open.length ? open : nearest;
   const seen = pool.filter((id) => !s.tabs[id]!.unseen);
   if (!seen.length) return pool[0];
   return seen.reduce((best, id) => (s.tabs[id]!.lastActiveAt > s.tabs[best]!.lastActiveAt ? id : best));

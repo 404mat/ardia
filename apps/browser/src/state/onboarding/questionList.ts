@@ -1,6 +1,6 @@
 import type { Settings } from "../settings/settings";
 
-export type OnboardingStep = "intro" | "source" | "layout" | "tabs" | "look" | "searchPrivacy" | "pins" | "home" | "outro";
+export type OnboardingStep = "intro" | "source" | "layout" | "tabs" | "look" | "searchPrivacy" | "pins" | "home" | "plugins" | "outro";
 
 export type QuestionId =
   | "source"
@@ -9,16 +9,18 @@ export type QuestionId =
   | "cmdl"
   | "newTab"
   | "newTabPosition"
+  | "ctrlTab"
   | "tidy"
   | "quit"
   | "windows"
   | "tabsMore"
-  | "color" | "switcher" | "appearance" | "style" | "frame" | "siteColor" | "lookMore"
+  | "color" | "appearance" | "style" | "frame" | "siteColor" | "lookMore"
   | "engine"
   | "crash"
   | "pins"
   | "default"
   | "links"
+  | "plugins"
   | "outro";
 
 export type Question = { id: QuestionId; keys: readonly (keyof Settings)[]; askedWithPreset?: true };
@@ -27,22 +29,22 @@ export const QUESTIONS: Record<Exclude<OnboardingStep, "intro">, Question[]> = {
   source: [{ id: "source", keys: [] }],
   layout: [
     { id: "tabs", keys: ["tabLayout"] },
+    { id: "color", keys: [] },
+    { id: "style", keys: ["interfaceStyle", "glassTintWithTheme", "glassTintAmount"], askedWithPreset: true },
     { id: "address", keys: ["addressBar"] },
     { id: "cmdl", keys: ["commandBarPlacement"] },
   ],
   tabs: [
     { id: "newTab", keys: ["newTabOpens"] },
     { id: "newTabPosition", keys: ["newTabPosition", "newTabButtonPosition"] },
+    { id: "ctrlTab", keys: ["tabSwitcherOrder", "tabSwitcherView"], askedWithPreset: true },
     { id: "tidy", keys: ["cleanUpInactiveTabsAfterMinutes"] },
     { id: "quit", keys: ["restoreSession"] },
     { id: "windows", keys: ["shareTabsAcrossWindows"] },
     { id: "tabsMore", keys: ["balancedTopApps", "peekModifier", "undoReopensClosedTab", "cmdClickCreatesTabGroup"] },
   ],
   look: [
-    { id: "color", keys: [] },
-    { id: "switcher", keys: ["profileSwitcherIcons"], askedWithPreset: true },
     { id: "appearance", keys: ["appearance"] },
-    { id: "style", keys: ["interfaceStyle", "glassTintWithTheme", "glassTintAmount"], askedWithPreset: true },
     { id: "frame", keys: ["pageFrame", "borderlessMode"], askedWithPreset: true },
     { id: "siteColor", keys: ["extendWebsiteColor"] },
     { id: "lookMore", keys: ["hideToolbarWhileScrolling", "bookmarksBar"] },
@@ -56,6 +58,7 @@ export const QUESTIONS: Record<Exclude<OnboardingStep, "intro">, Question[]> = {
     { id: "default", keys: [] },
     { id: "links", keys: ["openLinksInLittleArdia"] },
   ],
+  plugins: [{ id: "plugins", keys: [] }],
   outro: [{ id: "outro", keys: [] }],
 };
 

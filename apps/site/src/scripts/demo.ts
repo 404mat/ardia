@@ -14,6 +14,10 @@ const PHONE_BOX_WIDTH = 400;
 const DESKTOP_BOX_WIDTH = 860;
 const NUDGE_DELAY_MS = 900;
 const FAR_SCREENS = 1;
+const DEFER_SCROLL_PX = 40;
+const DEFER_PRELOAD_MARGIN = "200px 0px";
+const SCROLL_IDLE_MS = 280;
+const HERO_WAIT_MS = 1500;
 
 const root = document.querySelector<HTMLElement>("[data-demo]");
 const stage = root?.querySelector<HTMLElement>("[data-demo-stage]");
@@ -129,6 +133,109 @@ function restWhileFar(box: HTMLElement) {
   ).observe(box);
 }
 
+function deferFrame(root: HTMLElement, frame: HTMLIFrameElement, deferredSrc: string, onLoad: () => void) {
+  let started = false;
+  let inView = false;
+  let visibleObserver: IntersectionObserver | null = null;
+  let heroObserver: MutationObserver | null = null;
+  let heroTimer = 0;
+  let scrollIdleTimer = 0;
+  let lastScrollAt = 0;
+
+  const cleanup = () => {
+    visibleObserver?.disconnect();
+    heroObserver?.disconnect();
+    clearTimeout(heroTimer);
+    clearTimeout(scrollIdleTimer);
+    removeEventListener("scroll", onScroll);
+    document.removeEventListener("click", onNavClick, true);
+    poster?.removeEventListener("pointerdown", loadNow);
+    poster?.removeEventListener("pointerenter", onPointerEnter);
+  };
+
+  const loadNow = () => {
+    if (started) return;
+    started = true;
+    cleanup();
+    delete frame.dataset.src;
+    frame.addEventListener("load", onLoad, { once: true });
+    frame.src = deferredSrc;
+  };
+
+  const isScrolling = () => lastScrollAt > 0 && performance.now() - lastScrollAt < SCROLL_IDLE_MS;
+
+  const scheduleWhenIdle = () => {
+    if (started || !inView) return;
+    const elapsed = lastScrollAt > 0 ? performance.now() - lastScrollAt : SCROLL_IDLE_MS;
+    clearTimeout(scrollIdleTimer);
+    if (elapsed >= SCROLL_IDLE_MS) {
+      loadAfterHero();
+      return;
+    }
+    scrollIdleTimer = window.setTimeout(() => {
+      scrollIdleTimer = 0;
+      if (inView) loadAfterHero();
+    }, SCROLL_IDLE_MS - elapsed);
+  };
+
+  const loadAfterHero = () => {
+    if (started || !inView) return;
+    const hero = document.querySelector<HTMLElement>("[data-meadow]");
+    if (!hero || hero.dataset.meadow === "ready" || hero.dataset.meadow === "failed" || window.scrollY >= DEFER_SCROLL_PX) {
+      loadNow();
+      return;
+    }
+    if (heroObserver) return;
+    heroObserver = new MutationObserver(() => {
+      if (hero.dataset.meadow === "ready" || hero.dataset.meadow === "failed") scheduleWhenIdle();
+    });
+    heroObserver.observe(hero, { attributes: true, attributeFilter: ["data-meadow"] });
+    heroTimer = window.setTimeout(scheduleWhenIdle, HERO_WAIT_MS);
+  };
+
+  const onScroll = () => {
+    lastScrollAt = performance.now();
+    if (started) return;
+    clearTimeout(scrollIdleTimer);
+    if (inView) {
+      scrollIdleTimer = window.setTimeout(() => {
+        scrollIdleTimer = 0;
+        if (inView) loadAfterHero();
+      }, SCROLL_IDLE_MS);
+    }
+  };
+
+  const onNavClick = (event: MouseEvent) => {
+    const link = (event.target as Element | null)?.closest<HTMLAnchorElement>('a[href$="#demo"], a[data-section="demo"]');
+    if (link) loadNow();
+  };
+
+  const onPointerEnter = () => {
+    if (started) return;
+    if (isScrolling()) {
+      scheduleWhenIdle();
+      return;
+    }
+    loadNow();
+  };
+
+  visibleObserver = new IntersectionObserver(
+    (entries) => {
+      inView = entries[entries.length - 1]?.isIntersecting ?? false;
+      if (inView) scheduleWhenIdle();
+      else clearTimeout(scrollIdleTimer);
+    },
+    { rootMargin: DEFER_PRELOAD_MARGIN },
+  );
+  visibleObserver.observe(root);
+
+  addEventListener("scroll", onScroll, { passive: true });
+  document.addEventListener("click", onNavClick, { capture: true, passive: true });
+  poster?.addEventListener("pointerdown", loadNow, { passive: true });
+  poster?.addEventListener("pointerenter", onPointerEnter, { passive: true });
+  if (location.hash === "#demo") loadNow();
+}
+
 function start(root: HTMLElement, box: HTMLElement, frame: HTMLIFrameElement) {
   fit(frame, box);
   new ResizeObserver(() => fit(frame, box)).observe(box);
@@ -140,7 +247,6 @@ function start(root: HTMLElement, box: HTMLElement, frame: HTMLIFrameElement) {
     root.dataset.live = "";
     poster?.setAttribute("inert", "");
     if (bar) bar.hidden = false;
-    document.querySelector("[data-band-lead]")?.replaceChildren("That was a demo. ");
     watchForNudge(frame, box);
   };
   addEventListener("message", (event: MessageEvent<Outbound>) => {
@@ -150,7 +256,13 @@ function start(root: HTMLElement, box: HTMLElement, frame: HTMLIFrameElement) {
     if (event.data.type === "ardia-demo:customize-state") customize?.showState(event.data);
     if (event.data.type === "ardia-demo:download") customize?.downloadFromDemo();
   });
-  frame.contentWindow?.postMessage({ type: "ardia-demo:hello" }, location.origin);
+  const sayHello = () => frame.contentWindow?.postMessage({ type: "ardia-demo:hello" }, location.origin);
+  const deferredSrc = frame.dataset.src;
+  if (deferredSrc && !frame.getAttribute("src")) deferFrame(root, frame, deferredSrc, sayHello);
+  else {
+    frame.addEventListener("load", sayHello, { once: true });
+    sayHello();
+  }
 }
 
 if (root && stage && frame) start(root, stage, frame);

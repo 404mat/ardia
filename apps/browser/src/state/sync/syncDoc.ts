@@ -1,4 +1,4 @@
-import type { ScopeState } from "../../platform/sync";
+import type { HLC, ScopeState } from "../../platform/sync";
 import type { Profile } from "../browser/types";
 import { unchanged, type Migrations } from "../../lib/savedDocument";
 import type { DeviceKind, SendRecord } from "./records";
@@ -44,6 +44,8 @@ export type ProfileLink = {
   tabsRetire?: true;
 };
 
+export type ChainOutage = { folder: string; seen: string | null; counted: boolean };
+
 export type SyncDoc = {
   v: 1;
   enabled: boolean;
@@ -57,11 +59,20 @@ export type SyncDoc = {
   setupAt: number | null;
   joining: boolean;
   seqs?: Record<string, number>;
+  reseedScopes?: string[];
+  reseedCycleOwed?: true;
+  chainOutage?: ChainOutage;
   sends?: Record<string, SendLedger>;
   tabCloses?: Record<string, string[]>;
-  removing?: string[];
-  removingDevices?: string[];
+  removing?: string[] | Record<string, ProfileRemoval>;
+  removingDevices?: string[] | Record<string, HLC>;
+  sessionMark?: string;
+  deviceCheckpoints?: true;
+  themesChosenWhileJoining?: string[];
+  rebaseScopes?: Record<string, string>;
 };
+
+export type ProfileRemoval = { keys: Record<string, HLC>; returned?: boolean };
 
 export const DOC = "sync.json";
 export const DOC_VERSION = 1;
@@ -86,7 +97,7 @@ export const emptyDoc = (): SyncDoc => ({
   joining: false,
 });
 
-export type SyncStatus = "off" | "starting" | "updating" | "updated" | "stalled" | "offline" | "locked" | "reset" | "unavailable";
+export type SyncStatus = "off" | "starting" | "updating" | "updated" | "stalled" | "offline" | "locked" | "unavailable";
 
 export type SyncedDevice = { id: string; name: string; kind: DeviceKind; receivesTabs: boolean; lastSeen: number | null; current: boolean; version?: string; os?: string };
 export type RemoteTabs = { deviceId: string; name: string; kind: DeviceKind; tabs: { url: string; title: string }[] };
@@ -98,13 +109,34 @@ export type SyncUi = {
   status: SyncStatus;
   enabled: boolean;
   joining: boolean;
+  reseeding: boolean;
+  dataMissing: boolean;
   folder: string | null;
   types: Record<DataType, boolean>;
   profiles: Record<string, ProfileLink>;
   lastSyncedAt: number | null;
+  firstSync: boolean;
   error: string | null;
   pending: number;
   devices: SyncedDevice[];
   remoteTabs: Record<string, RemoteTabs[]>;
   remoteProfiles: RemoteProfile[];
 };
+
+export const emptyUi = (status: SyncStatus): SyncUi => ({
+  status,
+  enabled: false,
+  joining: false,
+  reseeding: false,
+  dataMissing: false,
+  folder: null,
+  types: defaultTypes(),
+  profiles: {},
+  lastSyncedAt: null,
+  firstSync: false,
+  error: null,
+  pending: 0,
+  devices: [],
+  remoteTabs: {},
+  remoteProfiles: [],
+});

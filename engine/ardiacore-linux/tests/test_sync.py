@@ -1,4 +1,3 @@
-import json
 import os
 import pathlib
 import re
@@ -8,13 +7,15 @@ import subprocess
 import tempfile
 import unittest
 
+from support import core_rs_flags
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 REPO = ROOT.parents[1]
 LINUX = ROOT / 'src/ardia/linux'
 SEALED = REPO / 'packages/sync/tests/fixtures/sealed-0.2.32.b64'
 WORDLIST = REPO / 'packages/sync/ios/Core/Wordlist.swift'
-HELPERS = ['ac_linux_sync.cc', 'ac_linux_sync_crypto.cc', 'ac_linux_sync_wordlist.cc', 'ac_linux_sync_json.cc',
-           'ac_linux_sync_vault.cc', 'ac_linux_sync_keystore.cc', 'ac_linux_credentials.cc']
+HELPERS = ['ac_linux_sync.cc', 'ac_linux_sync_keys.cc', 'ac_linux_sync_json.cc', 'ac_linux_sync_vault.cc',
+           'ac_linux_sync_keystore.cc', 'ac_linux_credentials.cc']
 
 
 def build(test, directory, name, fixture):
@@ -22,10 +23,11 @@ def build(test, directory, name, fixture):
     if compiler is None:
         test.skipTest('C++ compiler is unavailable')
     executable = pathlib.Path(directory) / name
+    includes, core = core_rs_flags(test, directory)
     compiled = subprocess.run([
         compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-g', '-fsanitize=address,undefined',
-        '-fno-omit-frame-pointer', '-I', str(ROOT / 'src'), *[str(LINUX / source) for source in HELPERS],
-        str(ROOT / 'tests/fixtures' / fixture), '-o', str(executable), '-lcrypto', '-ldl',
+        '-fno-omit-frame-pointer', '-I', str(ROOT / 'src'), '-I', str(ROOT.parent / 'ardiacore-desktop' / 'src'), *includes, *[str(LINUX / source) for source in HELPERS],
+        str(ROOT / 'tests/fixtures' / fixture), '-o', str(executable), *core, '-ldl',
     ], capture_output=True, text=True, timeout=300)
     test.assertEqual(compiled.returncode, 0, compiled.stderr)
     return executable
@@ -58,11 +60,6 @@ class SyncHelperTests(unittest.TestCase):
             self.assertIn('reference verified 2 Linux files and 1 passwords', verified)
             self.assertNotIn(fixture_secret, output)
             native = re.findall(r'^capability (\S+)$', output, re.M)
-            script = ("import('./src/hostSync.ts').then((m) => console.log(JSON.stringify(m.SYNC_CAPABILITIES)))")
-            result = subprocess.run(['node', '--experimental-strip-types', '--input-type=module', '-e', script],
-                                    cwd=REPO / 'apps/linux', capture_output=True, text=True, timeout=60)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(sorted(native), sorted(json.loads(result.stdout)))
 
     def test_two_devices_merge_through_the_native_vault(self):
         if shutil.which('node') is None:
@@ -70,7 +67,7 @@ class SyncHelperTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='ardia-sync-tool-') as directory:
             tool = build(self, directory, 'sync_device_tool', 'sync_device_tool.cc')
             output = run(self, ['node', '--experimental-strip-types', '--no-warnings', '--import',
-                                REPO / 'apps/linux/scripts/host-test-loader.mjs', '--test', '--test-reporter=tap',
+                                REPO / 'scripts/ci/tsx-test-loader.mjs', '--test', '--test-reporter=tap',
                                 ROOT / 'tests/sync_devices.test.mjs'],
                          env={'SYNC_DEVICE_TOOL': str(tool)}, timeout=300)
             self.assertIn("# pass 1", output)

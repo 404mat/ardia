@@ -1,9 +1,9 @@
 import type { BarPlacement } from "../omnibox/barPlacement";
 import type { TabGroupColor } from "@ardia/core";
 import type { PageEngine } from "../../platform/tabs";
-import type { ProfileColor, ProfileTheme } from "../../lib/profileLook";
+import type { PresetThemes, ProfileColor, ProfileTheme } from "../../lib/profileLook";
 
-export type { ProfileColor, ProfileTheme, ThemeColor, ThemeLook, ThemeStop } from "../../lib/profileLook";
+export type { PresetThemes, ProfileColor, ProfileTheme, ThemeColor, ThemeLook } from "../../lib/profileLook";
 export type { ThemeMode, ThemeTexture } from "@ardia/core";
 
 export type Frame = [number, number, number, number];
@@ -13,12 +13,17 @@ export type Profile = {
   name: string;
   color: ProfileColor;
   icon: string | null;
+  switcherDot?: true;
   createdAt: number;
   dataId?: string;
   theme?: ProfileTheme | null;
+  presetThemes?: PresetThemes;
+  seenTheme?: ProfileTheme | null;
+  seenColor?: ProfileColor;
   pinnedCollapsed?: boolean;
   shareTopApps?: true;
   syncTabs?: true;
+  passwordManager?: string;
 };
 
 type WindowBase = {
@@ -56,13 +61,16 @@ export type Tab = {
   zoom: number;
   customTitle: string | null;
   customIcon: string | null;
+  tileLetters?: string;
   pinnedUrl: string | null;
+  reopenAtPinnedUrl?: boolean;
   page: TabPage;
   openerId: string | null;
   linkOpenerId?: string;
   liveItem?: { folderId: string; itemId: string; completed?: true };
   pinKey?: string;
   engine?: PageEngine;
+  chromeOpened?: true;
   createdAt: number;
   lastActiveAt: number;
   restoredAt?: number;
@@ -147,7 +155,7 @@ export type TabSnapshot = Pick<
   Tab,
   "url" | "title" | "favicon" | "pin" | "muted" | "zoom" | "customTitle" | "customIcon" | "profileId"
 > &
-  Partial<Pick<Tab, "pinnedUrl" | "engine" | "lastActiveAt">>;
+  Partial<Pick<Tab, "pinnedUrl" | "reopenAtPinnedUrl" | "engine" | "lastActiveAt" | "tileLetters">>;
 
 export type ClosedTab = {
   kind: "tab";
@@ -155,12 +163,15 @@ export type ClosedTab = {
   tab: TabSnapshot;
   tabId?: string;
   restoreFrom?: string;
+  closeBatch?: string;
   windowId: string;
   index: number;
+  profileIndex?: number;
   group: ClosedGroupInfo | null;
   parents?: ClosedGroupInfo[];
   closedAt: number;
   pinnedTile?: boolean;
+  pinKey?: string;
   small?: boolean;
 };
 
@@ -193,6 +204,7 @@ export type ClosedGroup = {
   nested?: NestedGroupSnapshot[];
   windowId: string;
   index: number;
+  profileIndex?: number;
   closedAt: number;
 };
 

@@ -5,15 +5,20 @@
 #include <string>
 #include <vector>
 
+#include "base/cancelable_callback.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/no_destructor.h"
 #include "base/scoped_observation.h"
+#include "base/path_service.h"
 #include "base/strings/sys_string_conversions.h"
+#include "base/task/single_thread_task_runner.h"
+#include "chrome/common/chrome_paths.h"
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
 #include "chrome/browser/apps/platform_apps/shortcut_manager.h"
+#include "chrome/browser/ardia/ac_engine.h"
 #include "chrome/browser/ardia/ac_tab_restore.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
@@ -27,8 +32,7 @@
 #include "chrome/browser/profiles/profile_metrics.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window.h"
-#include "chrome/browser/ui/browser_window/public/desktop_browser_window_capabilities.h"
-#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+#include "chrome/browser/webauthn/chrome_authenticator_request_delegate_mac.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/keep_alive_registry/keep_alive_registry.h"
 #include "components/prefs/pref_service.h"
@@ -45,7 +49,6 @@
 #include "ardia/core/ac_external_apps.h"
 #include "ardia/core/ac_hooks.h"
 #include "ardia/core/ac_host_visibility.h"
-#include "ardia/core/ac_installed_bubble.h"
 #include "ardia/core/ac_lifetime.h"
 #include "ardia/core/ac_main_delegate.h"
 #include "ardia/core/ac_page_script.h"
@@ -73,10 +76,38 @@ NSString* NS(const std::u16string& s) {
 }
 
 using ardiacore::g_delegate;
+
+@protocol ArdiaCoreSessionEnding <NSObject>
+@optional
+- (void)engineSessionWillEnd;
+- (void)engineShutdownWillBegin:(BOOL)sessionEnding;
+@end
 using ardiacore::g_engine;
 using ardiacore::NS;
 
 namespace {
+
+class OffTheRecordRelease : public ardia::ProfileState {
+ public:
+  using ProfileState::ProfileState;
+
+  base::CancelableOnceClosure pending;
+
+ private:
+  void Release() override { pending.Cancel(); }
+};
+
+void ReleaseOffTheRecordProfile(base::WeakPtr<Profile> profile) {
+  if (!profile || ardiacore::IsProfileDying(profile.get()) ||
+      !g_browser_process || g_browser_process->IsShuttingDown()) {
+    return;
+  }
+  if (profile->IsPrimaryOTRProfileWithRegularParent() &&
+      !profile->IsSystemProfile() &&
+      !ardia::UsesBrowserOwnedPrivateProfileLifetime(profile.get())) {
+    ProfileDestroyer::DestroyOTRProfileWhenAppropriate(profile.get());
+  }
+}
 
 void ApplyAutoPictureInPicture(Profile* profile) {
   HostContentSettingsMapFactory::GetForProfile(profile)->SetDefaultContentSetting(
@@ -118,6 +149,13 @@ void StartApplyingProfilePrefs() {
   static base::NoDestructor<ProfilePrefsApplier> applier(manager);
 }
 
+void NotifyShutdownWillBegin(BOOL session_ending) {
+  id<ArdiaCoreEngineDelegate> delegate = g_delegate;
+  if ([delegate respondsToSelector:@selector(engineShutdownWillBegin:)]) {
+    [(id<ArdiaCoreSessionEnding>)delegate engineShutdownWillBegin:session_ending];
+  }
+}
+
 
 }
 
@@ -135,9 +173,34 @@ void OnEngineStarted() {
   [g_delegate engineDidStart];
 }
 
+int OnProfileAcquired() {
+  id<ArdiaCoreEngineDelegate> delegate = g_delegate;
+  if (![delegate respondsToSelector:@selector(engineDidAcquireProfileAtPath:)]) {
+    return 0;
+  }
+  base::FilePath user_data_dir;
+  if (!base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir)) {
+    return 1;
+  }
+  return [delegate engineDidAcquireProfileAtPath:base::SysUTF8ToNSString(user_data_dir.value())];
+}
+
 void OnEngineShuttingDown() {
+  NotifyShutdownWillBegin(NO);
   CloseAllExtensionViews();
+  WindowHost::CloseBrowserlessWindows();
   [g_delegate engineWillShutDown];
+}
+
+void OnSessionEnding() {
+  NotifyShutdownWillBegin(YES);
+  CloseAllExtensionViews();
+  id<ArdiaCoreEngineDelegate> delegate = g_delegate;
+  if ([delegate respondsToSelector:@selector(engineSessionWillEnd)]) {
+    [(id<ArdiaCoreSessionEnding>)delegate engineSessionWillEnd];
+    return;
+  }
+  [delegate engineWillShutDown];
 }
 
 }
@@ -176,6 +239,10 @@ extern "C" __attribute__((visibility("default"))) int ArdiaCoreMain(
   return g_engine;
 }
 
++ (BOOL)reportsProfileAcquisition {
+  return YES;
+}
+
 - (ArdiaCoreProfile*)defaultProfile {
   Profile* profile = ProfileManager::GetLastUsedProfileIfLoaded();
   return profile ? [ArdiaCoreProfile wrapperFor:profile] : nil;
@@ -198,6 +265,7 @@ extern "C" __attribute__((visibility("default"))) int ArdiaCoreMain(
     completion(nil);
     return;
   }
+  ScopedICloudKeychainAnswerForPrefDefaults cached_passkey_default;
   manager->CreateProfileAsync(
       path, base::BindOnce(
                 [](void (^completion)(ArdiaCoreProfile*), Profile* profile) {
@@ -257,6 +325,10 @@ extern "C" __attribute__((visibility("default"))) int ArdiaCoreMain(
 
 + (NSDictionary<NSString*, id>*)videoUpscalingState {
   return ardiacore::VideoUpscalingState();
+}
+
++ (void)setPictureInPictureClosePausesVideo:(BOOL)pauses {
+  g_ardia_pip_close_pauses_video = pauses;
 }
 
 + (void)setAutoPictureInPicture:(BOOL)enabled {
@@ -341,15 +413,11 @@ extern "C" __attribute__((visibility("default"))) int ArdiaCoreMain(
   if (!chrome_profile || !chrome_profile->IsOffTheRecord()) {
     return;
   }
-  bool in_use = false;
-  GlobalBrowserCollection::GetInstance()->ForEach([&](BrowserWindowInterface* browser) {
-    in_use |= browser->GetProfile() == chrome_profile &&
-              !browser->capabilities()->IsAttemptingToCloseBrowser();
-    return !in_use;
-  });
-  if (!in_use) {
-    ProfileDestroyer::DestroyOTRProfileWhenAppropriate(chrome_profile);
-  }
+  auto& pending = ardia::StateFor<OffTheRecordRelease>(chrome_profile).pending;
+  pending.Reset(base::BindOnce(&ReleaseOffTheRecordProfile,
+                              chrome_profile->GetWeakPtr()));
+  content::GetUIThreadTaskRunner({})->PostNonNestableTask(FROM_HERE,
+                                                       pending.callback());
 }
 
 + (void)allowDesktopCapture:(NSString*)sourceId
@@ -404,6 +472,11 @@ extern "C" __attribute__((visibility("default"))) int ArdiaCoreMain(
                             }));
     return;
   }
+  if (current) {
+    if (auto* release = ardia::ExistingStateFor<OffTheRecordRelease>(current)) {
+      release->pending.Cancel();
+    }
+  }
   ArdiaCoreProfile* otr =
       [ArdiaCoreProfile wrapperFor:original->GetPrimaryOTRProfile(true)];
   completion(otr, otr ? nil : @"Chrome is destroying it");
@@ -414,6 +487,10 @@ extern "C" __attribute__((visibility("default"))) int ArdiaCoreMain(
   out << *KeepAliveRegistry::GetInstance()
       << " trying_to_quit=" << browser_shutdown::IsTryingToQuit();
   return NS(out.str());
+}
+
+- (NSString*)pictureInPictureCloses {
+  return NS(ardiacore::PictureInPictureCloseRecord());
 }
 
 - (NSString*)chromiumVersion {
