@@ -1,28 +1,19 @@
-#[cfg(target_os = "macos")]
 use std::time::Duration;
 
-use ardia_engine::EngineError;
-#[cfg(target_os = "macos")]
-use ardia_engine::{BrowserEngine, EngineTabId};
+use ardia_engine::{BrowserEngine, EngineError, EngineTabId};
 use ardia_state::WindowId;
 use ardia_ui::host_data::HostTopics;
 use ardia_ui::window::capture::{CaptureLookup, CaptureRect};
-use serde_json::Value;
-#[cfg(target_os = "macos")]
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::coordinator::AppCoordinator;
 
-#[cfg(any(target_os = "macos", test))]
 pub const TARGET_SCRIPT: &str = include_str!("../../assets/capture/target.js");
-#[cfg(target_os = "macos")]
 pub const CAPTURE_WORLD: &str = "ardia-capture";
-#[cfg(target_os = "macos")]
 pub const LOOKUP_DEADLINE: Duration = Duration::from_millis(1000);
 pub const MOST_BLOCKS: usize = 12;
 const FARTHEST: f64 = 100_000.0;
 
-#[cfg(any(target_os = "macos", test))]
 pub fn lookup_expression(point: (f32, f32), backing: f32) -> String {
     format!(
         "(() => {{ let result = null; const post = (kind, json) => {{ if (kind === \"result\") result = json; }}; ({TARGET_SCRIPT})({}, {}, {}); return result; }})()",
@@ -68,7 +59,6 @@ pub fn parse_blocks(reply: &str) -> Option<(Vec<CaptureRect>, Option<usize>)> {
     Some((blocks, best))
 }
 
-#[cfg(target_os = "macos")]
 async fn open_world(engine: &dyn BrowserEngine, tab: EngineTabId) -> Result<i64, EngineError> {
     let tree = engine
         .devtools_call(tab, "Page.getFrameTree", Some(json!({})), LOOKUP_DEADLINE)
@@ -93,7 +83,7 @@ async fn open_world(engine: &dyn BrowserEngine, tab: EngineTabId) -> Result<i64,
 }
 
 pub enum Looked {
-    Answer(Option<String>, Option<i64>),
+    Answer(Option<String>, i64),
     TimedOut,
     Failed,
 }
@@ -102,7 +92,6 @@ fn timed_out(problem: &EngineError) -> bool {
     problem.to_string().contains("timed out")
 }
 
-#[cfg(target_os = "macos")]
 pub async fn look_up(
     engine: &dyn BrowserEngine,
     tab: EngineTabId,
@@ -128,14 +117,14 @@ pub async fn look_up(
             .await;
         match answer {
             Ok(answer) if answer.get("exceptionDetails").is_some() => {
-                return Looked::Answer(None, Some(context));
+                return Looked::Answer(None, context);
             }
             Ok(answer) => {
                 let text = answer
                     .pointer("/result/value")
                     .and_then(Value::as_str)
                     .map(str::to_owned);
-                return Looked::Answer(text, Some(context));
+                return Looked::Answer(text, context);
             }
             Err(problem) if timed_out(&problem) => return Looked::TimedOut,
             Err(_) => {}
@@ -146,34 +135,17 @@ pub async fn look_up(
 
 impl AppCoordinator {
     pub(crate) fn capture_lookup_in(&self, window: &WindowId, ask: u64, point: (f32, f32)) {
-        let Some((tab, world, backing, frame)) = self.bridge.lock().capture.lookup_target(window)
-        else {
+        let Some((tab, world, backing)) = self.bridge.lock().capture.lookup_target(window) else {
             return;
         };
         let (Some(engine), Some(engine_tab)) = (self.engine(), self.engine_tab(&tab)) else {
             return;
         };
-        #[cfg(target_os = "macos")]
         let code = lookup_expression(point, backing);
         let me = self.weak();
         let window = window.clone();
         self.spawn(async move {
-            #[cfg(target_os = "macos")]
             let looked = look_up(engine.as_ref(), engine_tab, world, &code).await;
-            #[cfg(not(target_os = "macos"))]
-            let looked = match engine
-                .capture_blocks(
-                    engine_tab,
-                    frame,
-                    (f64::from(point.0), f64::from(point.1)),
-                    f64::from(backing),
-                )
-                .await
-            {
-                Ok(answer) => Looked::Answer(Some(answer.to_string()), None),
-                Err(problem) if timed_out(&problem) => Looked::TimedOut,
-                Err(_) => Looked::Failed,
-            };
             let (lookup, world) = match looked {
                 Looked::Answer(text, context) => {
                     let (blocks, best) = text.as_deref().and_then(parse_blocks).unwrap_or_default();
@@ -185,7 +157,7 @@ impl AppCoordinator {
                             best,
                             timed_out: false,
                         },
-                        context,
+                        Some(context),
                     )
                 }
                 Looked::TimedOut => (
@@ -209,12 +181,7 @@ impl AppCoordinator {
             let Some(me) = me.upgrade() else {
                 return;
             };
-            if me
-                .bridge
-                .lock()
-                .capture
-                .answered(&window, lookup, world, frame)
-            {
+            if me.bridge.lock().capture.answered(&window, lookup, world) {
                 me.signal.emit(HostTopics::PAGE | HostTopics::PICTURES);
             }
         });

@@ -95,7 +95,6 @@ struct Lookup<'a> {
     me: &'a AppCoordinator,
     lists: &'a HashSet<WindowId>,
     begin: Option<SwipeBegin>,
-    takes: Option<(u64, bool)>,
 }
 
 impl SwipeLookup for Lookup<'_> {
@@ -108,40 +107,24 @@ impl SwipeLookup for Lookup<'_> {
     }
 
     fn system_swipe(&self) -> bool {
-        if cfg!(target_os = "macos") {
-            system_swipe_enabled()
-        } else {
-            self.me
-                .engine()
-                .is_some_and(|engine| engine.history_swipes_available())
-        }
+        system_swipe_enabled()
     }
 
     fn take_swipes(&mut self, page: u64) -> bool {
-        if let Some((known, takes)) = self.takes
-            && known == page
-        {
-            return takes;
-        }
         self.me.take_page_swipes_on(page)
     }
 
     fn availability(&self, window: &WindowId, tab: &TabId) -> Availability {
         let state = self.me.store.snapshot();
         let shown = state.window(window.as_str());
-        let history = state.tab(tab.as_str()).map(|tab| {
-            if cfg!(target_os = "macos") {
-                let history = ardia_ui::content::nav_buttons::history_of(&state, tab, self.me);
-                (history.back, history.forward)
-            } else {
-                (tab.live.can_go_back, tab.live.can_go_forward)
-            }
-        });
+        let history = state
+            .tab(tab.as_str())
+            .map(|t| ardia_ui::content::nav_buttons::history_of(&state, t, self.me));
         swipe_availability(
             shown.map(|w| w.kind),
             shown.is_some_and(|w| w.is_full_screen()),
-            history.is_some_and(|h| h.0),
-            history.is_some_and(|h| h.1),
+            history.is_some_and(|h| h.back),
+            history.is_some_and(|h| h.forward),
             self.lists.contains(window),
         )
     }
@@ -188,13 +171,7 @@ impl AppCoordinator {
         Some((page, self.state_tab(engine_tab)?))
     }
 
-    fn feed_swipe(
-        &self,
-        source: Source,
-        input: ScrollInput,
-        begin: Option<SwipeBegin>,
-        takes: Option<(u64, bool)>,
-    ) -> bool {
+    fn feed_swipe(&self, source: Source, input: ScrollInput, begin: Option<SwipeBegin>) -> bool {
         let mut guard = swipes().lock();
         let PageSwipes {
             tracker,
@@ -214,7 +191,6 @@ impl AppCoordinator {
             me: self,
             lists,
             begin,
-            takes,
         };
         let Handled { swallow, emitted } = tracker.scroll(input, &mut lookup);
         log::debug!(
@@ -246,7 +222,7 @@ impl AppCoordinator {
             tab: tab.clone(),
             page: None,
         });
-        self.feed_swipe(Source::Gpui, input, begin, None)
+        self.feed_swipe(Source::Gpui, input, begin)
     }
 
     pub(crate) fn page_scroll_from_page(&self, candidates: &[u64], input: ScrollInput) -> bool {
@@ -271,54 +247,7 @@ impl AppCoordinator {
                 system_swipe_enabled()
             );
         }
-        self.feed_swipe(Source::Page { hit_page }, input, begin, None)
-    }
-
-    pub(crate) fn page_scroll_from_native(
-        &self,
-        view: ardia_engine::ViewToken,
-        wheel: ardia_engine::PageWheel,
-        takes_swipes: bool,
-    ) -> bool {
-        if !wheel.is_valid() {
-            return false;
-        }
-        let phase = |phase| match phase {
-            ardia_engine::WheelPhase::None => ScrollPhase::None,
-            ardia_engine::WheelPhase::MayBegin => ScrollPhase::MayBegin,
-            ardia_engine::WheelPhase::Began => ScrollPhase::Began,
-            ardia_engine::WheelPhase::Changed => ScrollPhase::Changed,
-            ardia_engine::WheelPhase::Stationary => ScrollPhase::Stationary,
-            ardia_engine::WheelPhase::Ended => ScrollPhase::Ended,
-            ardia_engine::WheelPhase::Cancelled => ScrollPhase::Cancelled,
-        };
-        let Some((page, tab)) = self.page_tab_of(&[view.get()]) else {
-            return false;
-        };
-        let Some(window) = self.window_of(&tab) else {
-            return false;
-        };
-        if wheel.phase == ardia_engine::WheelPhase::Began && !takes_swipes {
-            return false;
-        }
-        let begin = (wheel.phase == ardia_engine::WheelPhase::Began).then_some(SwipeBegin {
-            window,
-            tab,
-            page: Some(page),
-        });
-        self.feed_swipe(
-            Source::Page { hit_page: true },
-            ScrollInput {
-                phase: phase(wheel.phase),
-                momentum: phase(wheel.momentum),
-                dx: wheel.dx as f32,
-                dy: wheel.dy as f32,
-                precise: wheel.precise,
-                time: wheel.time,
-            },
-            begin,
-            Some((page, takes_swipes)),
-        )
+        self.feed_swipe(Source::Page { hit_page }, input, begin)
     }
 
     pub(crate) fn page_discrete_swipe(&self, candidates: &[u64], dx: f32) -> bool {
@@ -343,7 +272,6 @@ impl AppCoordinator {
                 tab,
                 page: Some(page),
             }),
-            takes: None,
         };
         let Some((window, swipe)) = tracker.discrete(dx, &mut lookup) else {
             return false;

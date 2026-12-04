@@ -12,7 +12,6 @@ pub mod loader;
 pub mod menu;
 pub mod mock;
 pub mod mock_gate;
-pub mod page_input;
 pub mod policy;
 pub mod reply;
 pub mod services;
@@ -43,7 +42,6 @@ pub use events::{
 };
 pub use launch::{LaunchOptions, is_background, merge_feature_lists};
 pub use mock::MockBrowserEngine;
-pub use page_input::{PageWheel, WheelPhase};
 pub use policy::{
     ArmedPanel, DefaultPolicy, FileChooserAsk, FilePanelAsk, HostPolicy, NewBrowserWindow,
 };
@@ -257,18 +255,7 @@ pub trait BrowserEngine {
         CaptureCapabilities {
             viewport: cfg!(target_os = "macos"),
             full_page: cfg!(target_os = "macos"),
-            overlay: cfg!(target_os = "macos"),
         }
-    }
-    fn capture_blocks(
-        &self,
-        tab: EngineTabId,
-        frame: u64,
-        point: (f64, f64),
-        backing: f64,
-    ) -> Reply<serde_json::Value> {
-        let _ = (tab, frame, point, backing);
-        Reply::err(EngineError::Unsupported("look up capture blocks"))
     }
     fn copy_full_page(&self, tab: EngineTabId, job: u64) -> Reply<CapturedImage> {
         let _ = (tab, job);
@@ -333,15 +320,6 @@ pub trait BrowserEngine {
     fn page_frame(&self, view: &NativeView) -> EngineResult<PageFrame> {
         let _ = view;
         Ok(PageFrame::default())
-    }
-    fn history_swipes_available(&self) -> bool {
-        cfg!(target_os = "macos")
-    }
-    fn forward_page_wheel(&self, tab: EngineTabId, wheel: PageWheel) -> EngineResult<()> {
-        let _ = (tab, wheel);
-        Err(EngineError::Unsupported(
-            "forward wheel input on this platform",
-        ))
     }
     fn set_scroll_observer(&self, enabled: bool) -> EngineResult<()>;
 

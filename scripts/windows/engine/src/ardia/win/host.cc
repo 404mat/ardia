@@ -1442,36 +1442,49 @@ void Host::HoldPagePlace(HWND window, WINDOWPOS& change) {
 }
 
 void Host::PageMoved(HWND window, const WINDOWPOS& change) {
-  if (placing_ || NeitherMovesNorSizes(change) ||
-      !put_back_pending_.insert(window).second) {
+  if (placing_ || (NeitherMovesNorSizes(change) && !(change.flags & SWP_SHOWWINDOW)) ||
+      !pending_page_placements_.insert(window).second) {
     return;
   }
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE,
-      base::BindOnce(&Host::PutBack, weak_factory_.GetWeakPtr(), window));
+      base::BindOnce(&Host::FinishPagePlacement, weak_factory_.GetWeakPtr(), window));
 }
 
 void Host::PageDestroyed(HWND window) {
   fullscreen_pages_.erase(window);
   leaving_fullscreen_.erase(window);
-  put_back_pending_.erase(window);
+  pending_page_placements_.erase(window);
 }
 
 void Host::FullscreenLeft(HWND window) {
   if (!leaving_fullscreen_.erase(window) ||
-      !put_back_pending_.insert(window).second) {
+      !pending_page_placements_.insert(window).second) {
     return;
   }
-  PutBack(window);
+  FinishPagePlacement(window);
 }
 
-void Host::PutBack(HWND window) {
-  if (!put_back_pending_.erase(window) || !ShownParentOf(window)) {
+void Host::FinishPagePlacement(HWND window) {
+  if (!pending_page_placements_.erase(window)) {
     return;
   }
   for (const auto& [browser, hosted] : hosted_) {
-    if (hosted.app_owned_placement || hosted.shown.empty() || WindowOf(browser) != window) {
+    if (WindowOf(browser) != window) {
       continue;
+    }
+    if (hosted.app_owned_placement) {
+      auto* base_window = browser->GetWindow();
+      auto* native = base_window->GetNativeWindow();
+      if (native && !native->TargetVisibility() &&
+          (::GetWindowLongPtrW(window, GWL_STYLE) & WS_VISIBLE) &&
+          hosted.parent && ::IsChild(hosted.parent, window)) {
+        base_window->ShowInactive();
+      }
+      return;
+    }
+    if (!ShownParentOf(window)) {
+      return;
     }
     POINT origin = {hosted.place.x(), hosted.place.y()};
     RECT now;

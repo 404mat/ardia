@@ -116,57 +116,7 @@ impl DesktopState {
 
 type Target = EngineResult<(Value, u64)>;
 
-fn capture_overlay_supported(viewport: bool, answer: &Value) -> bool {
-    viewport
-        && answer.get("version").and_then(Value::as_u64) == Some(1)
-        && ["blockLookup", "forwardWheel", "pageAgent"]
-            .iter()
-            .all(|field| answer.get(*field).and_then(Value::as_bool) == Some(true))
-}
-
 impl<T: DesktopTransport> DesktopEngine<T> {
-    pub(super) fn negotiate_capture_overlay(&self) {
-        let supported = self.shared.capture_capabilities.viewport
-            && self
-                .now("engine.op", self.engine_target(op("captureCapabilities")))
-                .is_ok_and(|answer| {
-                    capture_overlay_supported(self.shared.capture_capabilities.viewport, &answer)
-                });
-        self.shared
-            .capture_overlay
-            .store(supported, Ordering::Release);
-    }
-
-    pub(super) fn capture_blocks_op(
-        &self,
-        tab: EngineTabId,
-        frame: u64,
-        point: (f64, f64),
-        backing: f64,
-    ) -> Reply<Value> {
-        if !self.capture_capabilities_now().overlay {
-            return Reply::err(EngineError::Unsupported("look up capture blocks"));
-        }
-        if frame == 0
-            || ![point.0, point.1]
-                .into_iter()
-                .all(|n| n.is_finite() && (0.0..=100_000.0).contains(&n))
-            || !backing.is_finite()
-            || backing <= 0.0
-            || backing > 16.0
-        {
-            return Reply::err(EngineError::bad_argument("the capture lookup is invalid"));
-        }
-        self.later(
-            "tab.op",
-            self.tab_target(
-                tab,
-                json!({"op":"captureBlocks","frame":frame.to_string(),"x":point.0,"y":point.1,"backing":backing,"timeoutMs":1000}),
-            ),
-            Ok,
-        )
-    }
-
     fn require_ops(&self) -> EngineResult<()> {
         self.require_host("run that engine operation")?;
         if self.transport.speaks_v2() {
@@ -243,60 +193,6 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         let mut payload = state.wire(payload, COMMAND_IDS)?;
         payload["key"] = json!(key);
         Ok((payload, native))
-    }
-
-    pub(super) fn page_view_op(
-        &self,
-        view: &NativeView,
-        query: PageViewQuery,
-    ) -> EngineResult<bool> {
-        let payload =
-            json!({"op": "pageViewQuery", "view": view.token().get().to_string(), "query": query});
-        let answer = self.now("engine.op", self.engine_target(payload))?;
-        field("pageViewQuery", &answer, "value")
-    }
-
-    pub(super) fn forward_page_wheel_op(
-        &self,
-        tab: EngineTabId,
-        wheel: crate::PageWheel,
-    ) -> EngineResult<()> {
-        if !wheel.is_valid() {
-            return Err(EngineError::bad_argument("the wheel input is invalid"));
-        }
-        let answer = self.now(
-            "tab.op",
-            self.tab_target(tab, json!({"op": "forwardWheel", "wheel": wheel})),
-        )?;
-        if field::<bool>("forwardWheel", &answer, "forwarded")? {
-            Ok(())
-        } else {
-            Err(EngineError::failed(
-                "the engine did not forward the wheel input",
-            ))
-        }
-    }
-
-    pub(super) fn set_scroll_observer_op(&self, enabled: bool) -> EngineResult<()> {
-        self.shared.scroll_observer.store(false, Ordering::Release);
-        if enabled && !self.transport.has_questions() {
-            return Err(EngineError::Unsupported(
-                "page input needs synchronous engine questions",
-            ));
-        }
-        let answer = self.now(
-            "engine.op",
-            self.engine_target(json!({"op": "setScrollObserver", "enabled": enabled})),
-        )?;
-        if field::<bool>("setScrollObserver", &answer, "enabled")? != enabled {
-            return Err(EngineError::BadReply(
-                "the scroll observer did not change state".into(),
-            ));
-        }
-        self.shared
-            .scroll_observer
-            .store(enabled, Ordering::Release);
-        Ok(())
     }
 
     pub(super) fn query_op(&self, query: EngineQuery) -> EngineResult<Value> {
@@ -989,25 +885,6 @@ impl<T: DesktopTransport> DesktopEngine<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn capture_overlay_requires_viewport_and_the_complete_versioned_contract() {
-        let complete = json!({"version":1,"blockLookup":true,"forwardWheel":true,"pageAgent":true});
-        assert!(capture_overlay_supported(true, &complete));
-        assert!(!capture_overlay_supported(false, &complete));
-        assert!(!capture_overlay_supported(true, &Value::Null));
-        for field in ["version", "blockLookup", "forwardWheel", "pageAgent"] {
-            let mut missing = complete.clone();
-            missing.as_object_mut().unwrap().remove(field);
-            assert!(!capture_overlay_supported(true, &missing));
-            let mut refused = complete.clone();
-            refused[field] = Value::Bool(false);
-            assert!(!capture_overlay_supported(true, &refused));
-        }
-        let mut future = complete;
-        future["version"] = json!(2);
-        assert!(!capture_overlay_supported(true, &future));
-    }
 
     #[derive(Default)]
     struct Host {

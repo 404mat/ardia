@@ -181,21 +181,26 @@ fn firefox_profiles_in_roots(
     definition: &BrowserDefinition,
     roots: &[PathBuf],
 ) -> Vec<ImportBrowserProfile> {
-    let mut seen = std::collections::HashSet::new();
-    roots
+    let mut profiles: Vec<ImportBrowserProfile> = Vec::new();
+    let mut indices = std::collections::HashMap::<PathBuf, usize>::new();
+    for mut profile in roots
         .iter()
         .flat_map(|root| firefox_profiles(definition, root))
-        .filter_map(|mut profile| {
-            let path = std::fs::canonicalize(&profile.path).ok()?;
-            if !seen.insert(path.clone()) {
-                return None;
-            }
-            if roots.len() > 1 {
-                profile.id = path.to_string_lossy().into_owned();
-            }
-            Some(profile)
-        })
-        .collect()
+    {
+        let Ok(path) = std::fs::canonicalize(&profile.path) else {
+            continue;
+        };
+        if let Some(&index) = indices.get(&path) {
+            profiles[index].is_default |= profile.is_default;
+            continue;
+        }
+        if roots.len() > 1 {
+            profile.id = path.to_string_lossy().into_owned();
+        }
+        indices.insert(path, profiles.len());
+        profiles.push(profile);
+    }
+    profiles
 }
 
 const fn chromium(
@@ -1479,10 +1484,26 @@ mod tests {
             {
                 let alias = home.join(format!("{id}-alias"));
                 std::os::unix::fs::symlink(&roots[0], &alias).unwrap();
-                let mut with_alias = roots.clone();
+                let mut with_alias = roots;
                 with_alias.push(alias);
                 assert_eq!(firefox_profiles_in_roots(definition, &with_alias), profiles);
             }
+            let native = &expected[0];
+            let nested = native.join("Profiles");
+            std::fs::write(
+                native.join("profiles.ini"),
+                "[Profile0]\nName=Native\nIsRelative=1\nPath=Profiles/default\n",
+            )
+            .unwrap();
+            std::fs::write(
+                nested.join("profiles.ini"),
+                "[Profile0]\nName=Packaged\nIsRelative=1\nPath=default\nDefault=1\n",
+            )
+            .unwrap();
+            let same_profile = firefox_profiles_in_roots(definition, &[native.clone(), nested]);
+            assert_eq!(same_profile.len(), 1);
+            assert_eq!(same_profile[0].name, "Native");
+            assert!(same_profile[0].is_default);
             let old = sandbox.join(legacy);
             std::fs::create_dir_all(old.join("Profiles/older")).unwrap();
             std::fs::write(
