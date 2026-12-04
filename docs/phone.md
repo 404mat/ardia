@@ -60,6 +60,39 @@ forward.
   sends both on one `onPageEvent` channel; the wrapper splits them.
 - Handle: `loadUrl`, `goBack`, `goForward`, `reload`, `stopLoading`. `closePage(pageId)` ends a page.
 
+**Page Zoom.** iPhone scales text, images and layout with `WKWebView.pageZoom`. Android keeps the per-site
+level as text zoom (`WebViewPage.applyZoom`, `pageZoomScalesTextOnly`). WebView has pinch zoom and a viewport
+zoom API (`zoomBy`), but no equivalent to `WKWebView.pageZoom` (#5711). Three ways to scale the whole page were tried:
+
+- Rewriting the viewport meta fought pages that set or restored their own viewport.
+- `useWideViewPort = false` with `setInitialScale` broke Capture more, and wide pages fell back to text zoom.
+- CSS `zoom` on the root made scroll positions and element positions disagree on WebView 157. Infinite scroll
+  stopped loading at 85% zoom, jump links landed 90–300 px off, and window-scrolled virtual lists went blank at 150%.
+
+See [the first two designs](https://github.com/ardia-browser/ardia/issues/5711#issuecomment-7304925343),
+[the WebView 124 and 157 measurements](https://github.com/ardia-browser/ardia/issues/5711#issuecomment-7397649488), and
+[the CSS zoom branch at 09f8a3dfc3](https://github.com/ardia-browser/ardia/commit/09f8a3dfc3dd29d8b379317a552b9238dcc97028).
+
+**Clear Browsing Data.** History follows the chosen time range on both phones. Android clears cookies and cache
+for all time. `DevelopmentWebViewEngine.clearWebsiteData` uses `CookieManager.removeAllCookies`,
+`WebStorage.deleteAllData` and `WebView.clearCache(true)`. `CookieManager` can clear all cookies or session cookies,
+and `WebStorage` clears all storage or one origin. `clearCache` takes only a flag to include files on disk.
+AndroidX WebKit's `Profile` gives each profile its own `CookieManager` and `WebStorage`. `WebStorageCompat` can
+clear browsing data for a profile or a site. None of these APIs accepts a time range.
+[CookieManager](https://developer.android.com/reference/android/webkit/CookieManager) ·
+[WebStorage](https://developer.android.com/reference/android/webkit/WebStorage) ·
+[WebView.clearCache](https://developer.android.com/reference/android/webkit/WebView#clearCache(boolean)) ·
+[Profile](https://developer.android.com/reference/androidx/webkit/Profile) ·
+[WebStorageCompat](https://developer.android.com/reference/androidx/webkit/WebStorageCompat)
+
+**Incognito on Android.** `DevelopmentWebViewEngine` checks AndroidX WebKit's `MULTI_PROFILE` feature before
+opening a private page and gives it a separate WebView profile. System WebView added profiles in version 119.
+AndroidX WebKit also requires WebView's multiprocess mode. When profiles are unavailable, Ardia shows
+"Update Android System WebView for Incognito" with a link to the WebView's store listing.
+[WebView 119 source](https://chromium.googlesource.com/chromium/src/+/refs/tags/119.0.6045.193/android_webview/support_library/java/src/org/chromium/support_lib_glue/SupportLibWebViewChromiumFactory.java#95) ·
+[AndroidX WebKit 1.9.0](https://developer.android.com/jetpack/androidx/releases/webkit#1.9.0) ·
+[AndroidX feature check](https://android.googlesource.com/platform/frameworks/support/+/androidx-main/webkit/webkit/src/main/java/androidx/webkit/internal/WebViewFeatureInternal.java#629)
+
 **Scriptlets on iPhone and Android** (#4653, 2026-11-28; Android #5722, 2026-12-01). On iPhone the filter lists'
 network and element-hiding rules compile into WebKit content rules (`FilterListConverter`); on both phones their
 `##+js()` scriptlets run from `ScriptletTable` (Swift and Kotlin, held to the same test cases) as one page-world script
@@ -520,8 +553,21 @@ The Expo app has the Compose app's entry points, beside the iPhone's:
 | Share extension | a share target (`ShareActivity`): Open in Ardia, Search in Ardia, and Send to Your Mac where sync is offered |
 | Open in Ardia action | the same share target, and Search in Ardia in the text selection menu (`PROCESS_TEXT`) |
 | App Intents and Siri phrases | `WEB_SEARCH` intents; no assistant phrases |
-| Spotlight for open and archived tabs | none |
+| Spotlight for open and archived tabs | no documented way for a sideloaded app to publish tabs to Pixel system search on Android 15 or 16 (#5712) |
 | Handoff of the current page | none: Android has no counterpart |
+
+**Open and archived tabs in system search.** We found no documented route for a sideloaded app to publish tabs
+to Pixel system search on Android 15 or 16. AppSearch's `setSchemaTypeDisplayedBySystem` and
+`setPubliclyVisibleSchema` control read access. The launcher still has to read the schema and show its results.
+The global AppSearch read permission is `internal|role`. Chrome publishes `builtin:WebPage` documents, and Google
+documents system tab search only for selected Samsung tablets. Google's Pixel guide describes the home-screen bar
+as web search. Dynamic shortcuts are capped.
+[AppSearch schema visibility](https://developer.android.com/reference/android/app/appsearch/SetSchemaRequest.Builder) ·
+[AOSP search permissions](https://github.com/aosp-mirror/platform_frameworks_base/blob/android16-release/core/res/AndroidManifest.xml#L8472-L8485) ·
+[Chromium's AppSearch schema](https://chromium.googlesource.com/chromium/src/+/main/chrome/browser/auxiliary_search/java/src/org/chromium/chrome/browser/auxiliary_search/AuxiliarySearchDonor.java#89) ·
+[Chrome tab search](https://support.google.com/chrome/answer/16191646?hl=en) ·
+[Pixel search](https://support.google.com/pixelphone/answer/15629302?hl=en) ·
+[Shortcut limits](https://developer.android.com/reference/android/content/pm/ShortcutManager#getMaxShortcutCountPerActivity())
 
 Where it can be shared, it is the app's own code:
 - **Launcher entry.** The real activity is `BrowserActivity`. `.MainActivity` is an `activity-alias` of it, the
@@ -5334,7 +5380,8 @@ titles and phrases that post links instead.
         Down empties it and the service stops.
       - **No Play after a pause.** The controls offer Pause and Stop, and skip, next and previous for an identified
         playing record; nothing from them starts playback. Play from the system media controls after a pause is
-        #6269. Every record carries its frame's token and the script's playback id, and skip, the track buttons and
+        #6269 and waits on page-media document identity (#6336).
+        Every record carries its frame's token and the script's playback id, and skip, the track buttons and
         the record's own Pause name both, so they reach that frame's playback or do nothing (two frames may number
         their playbacks the same). A bare item offers Pause and Stop only. A page start retires every frame token the page knew
         (the newest 64), so a late message carrying one is refused. That is best effort, not a document identity: a
