@@ -80,6 +80,7 @@ pub(crate) mod sharing;
 mod sheet_keys;
 mod shortcut_keywords;
 mod sidebar_edges;
+mod sidebar_field_corners;
 mod sidebar_holds;
 mod sidebar_lanes;
 mod sidebar_mouse_buttons;
