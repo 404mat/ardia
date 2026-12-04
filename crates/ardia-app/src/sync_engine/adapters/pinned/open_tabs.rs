@@ -325,12 +325,14 @@ pub fn cleaned_up_here(s: &BrowserState, profile: &ProfileId) -> HashSet<String>
         .cleaned_tabs
         .iter()
         .filter(|c| c.tab.profile_id == *profile)
-        .filter_map(|c| {
-            c.pin_key
-                .clone()
-                .or_else(|| c.tab_id.as_ref().map(|id| id.as_str().to_owned()))
-        })
+        .filter_map(cleaned_key)
         .collect()
+}
+
+fn cleaned_key(c: &ardia_state::closed::ClosedTab) -> Option<String> {
+    c.pin_key
+        .clone()
+        .or_else(|| c.tab_id.as_ref().map(|id| id.as_str().to_owned()))
 }
 
 fn orphans(
@@ -369,7 +371,7 @@ fn adopted_tabs(
 ) -> Option<BrowserState> {
     let local = local_open_tabs(s, profile);
     let mut waiting: HashMap<String, Vec<String>> = HashMap::new();
-    for (key, value) in missing {
+    for (key, value) in missing.iter().filter(|(key, _)| !local.held.contains(key)) {
         waiting
             .entry(value.u.clone())
             .or_default()
@@ -1247,7 +1249,7 @@ pub fn closed_open_tabs(
         if families.contains(&(was.profile_id.clone(), key.clone())) {
             continue;
         }
-        if now.is_none() && cleaned_up.contains(id) {
+        if now.is_none() && cleaned_up.contains(&(was.profile_id.clone(), key.clone())) {
             kept_local += 1;
             continue;
         }
@@ -1262,7 +1264,7 @@ pub fn closed_open_tabs(
     out
 }
 
-fn newly_cleaned_up(prev: &BrowserState, next: &BrowserState) -> HashSet<TabId> {
+fn newly_cleaned_up(prev: &BrowserState, next: &BrowserState) -> HashSet<(ProfileId, String)> {
     if Arc::ptr_eq(&prev.closed, &next.closed) {
         return HashSet::new();
     }
@@ -1276,6 +1278,6 @@ fn newly_cleaned_up(prev: &BrowserState, next: &BrowserState) -> HashSet<TabId> 
         .cleaned_tabs
         .iter()
         .filter(|c| !before.contains(c.id.as_str()))
-        .filter_map(|c| c.tab_id.clone())
+        .filter_map(|c| Some((c.tab.profile_id.clone(), cleaned_key(c)?)))
         .collect()
 }

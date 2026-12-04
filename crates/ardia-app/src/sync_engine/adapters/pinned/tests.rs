@@ -1283,3 +1283,41 @@ fn a_close_from_another_mac_can_be_reopened_here() {
         "the tab A reopened reaches B"
     );
 }
+
+#[test]
+fn cleaning_up_a_tab_shared_across_windows_sends_no_close_for_its_other_copy() {
+    let a = open_tabs_device("devA", "wA");
+    let dispatch = |action| a.store.dispatch(action).expect("action");
+    dispatch(ardia_state::Action::OpenWindow {
+        kind: WindowKind::Main,
+        profile: Some(profile()),
+        url: None,
+        frame: None,
+    });
+    add_regular(&a, "wA", "s1", "https://shared.example/");
+    dispatch(ardia_state::Action::UpdateSettings {
+        patch: ardia_state::settings::SettingsPatch::new().set("shareTabsAcrossWindows", true),
+        from_sync: false,
+    });
+    let copies: Vec<TabId> = a
+        .state()
+        .tabs
+        .values()
+        .filter(|t| t.pin_key() == "s1")
+        .map(|t| t.id.clone())
+        .collect();
+    assert!(copies.len() >= 2, "every window lists s1: {copies:?}");
+    let before = a.state();
+    dispatch(ardia_state::Action::CleanUpTabs {
+        tabs: vec![TabId::new("s1")],
+    });
+    assert!(
+        !a.state().tabs.values().any(|t| t.pin_key() == "s1"),
+        "the sweep took every copy"
+    );
+    assert_eq!(
+        closed_open_tabs(&before, &a.state(), false),
+        Vec::<(ProfileId, String)>::new(),
+        "no copy of a cleaned-up tab goes out as a close"
+    );
+}

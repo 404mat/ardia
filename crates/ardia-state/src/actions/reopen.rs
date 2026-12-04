@@ -508,13 +508,18 @@ impl Tx<'_> {
             .pin_key
             .clone()
             .or_else(|| entry.tab_id.as_ref().map(|id| id.as_str().to_owned()))?;
-        let held = self.s.tabs.values().any(|t| t.pin_key() == key)
+        let profile = &entry.tab.profile_id;
+        let held = self
+            .s
+            .tabs
+            .values()
+            .any(|t| t.profile_id == *profile && t.pin_key() == key)
             || self
                 .s
                 .persisted
                 .parked_pins
-                .values()
-                .any(|park| park.tabs.iter().any(|p| p.id == key));
+                .get(profile)
+                .is_some_and(|park| park.tabs.iter().any(|p| p.id == key));
         (!held).then_some(key)
     }
 
