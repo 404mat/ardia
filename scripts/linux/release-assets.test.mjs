@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -69,4 +69,13 @@ test("a test build or one without provenance is never a release", (t) => {
   const bare = build(t);
   unlinkSync(join(bare, "provenance.txt"));
   assert.match(check(bare).stderr, /has no provenance\.txt/);
+});
+
+test("a sidecar copied from another package fails even when it checks out", (t) => {
+  const dir = build(t);
+  const appImage = `Ardia-${version}-linux-x64.AppImage`;
+  writeFileSync(join(dir, `${appImage}.sha256`), readFileSync(join(dir, `ardia-cli-${version}-linux-x64.tar.gz.sha256`)));
+  const run = check(dir);
+  assert.notEqual(run.status, 0);
+  assert.match(run.stderr, /AppImage\.sha256 isn't one checksum line naming/);
 });

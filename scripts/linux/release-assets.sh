@@ -5,8 +5,8 @@ usage='usage: scripts/linux/release-assets.sh <linux dir> <version>
 Checks that a Linux release build in <linux dir> can ship as <version>: its
 provenance.txt names this commit'"'"'s exact engine and no uncommitted changes,
 every package the release carries is there with its .sha256 (a format
-provenance.txt records as dropped is left out), and every file matches its
-.sha256. On success it prints each asset to upload, one path per line. The
+provenance.txt records as dropped is left out), each .sha256 is one line naming
+its own file, and every file matches its .sha256. On success it prints each asset to upload, one path per line. The
 Release workflow runs it before it tags, and publish.sh runs it again to collect
 the uploads.'
 case "${1:-}" in
@@ -34,6 +34,8 @@ for file in "${files[@]}"; do
   for asset in "$file" "$file.sha256"; do
     [ -f "$linux/$asset" ] || fail "$linux has no $asset (build with scripts/linux/release.sh first, or remove $linux to publish without Linux)"
   done
+  awk -v name="$file" 'NF { lines++; named = ($0 ~ /^[0-9a-f]{64} [ *]/ && substr($0, 67) == name) } END { exit !(lines == 1 && named) }' "$linux/$file.sha256" \
+    || fail "$file.sha256 isn't one checksum line naming $file"
   sums+=("$file.sha256")
 done
 if command -v shasum >/dev/null; then
