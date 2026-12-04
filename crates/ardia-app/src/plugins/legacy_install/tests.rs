@@ -226,7 +226,10 @@ fn each_platform_adopts_the_folder_its_old_installer_used() {
     let home = Path::new("/home/someone");
     assert_eq!(
         legacy_root_for("macos", home, None),
-        (home.to_path_buf(), "Library/Application Support/Ardia/CLI".to_owned())
+        (
+            home.to_path_buf(),
+            "Library/Application Support/Ardia/CLI".to_owned()
+        )
     );
     assert_eq!(
         legacy_root_for("windows", home, None),

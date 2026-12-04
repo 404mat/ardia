@@ -271,13 +271,18 @@ const WINDOWS_DEVICE_NAMES: [&str; 22] = [
 ];
 
 fn trimmed_name(text: &str) -> &str {
-    text.trim_start_matches('.').trim().trim_end_matches(['.', ' '])
+    text.trim_start_matches('.')
+        .trim()
+        .trim_end_matches(['.', ' '])
 }
 
 fn outside_device_names(name: String) -> String {
     let stem_end = name.find('.').unwrap_or(name.len());
     let (stem, rest) = name.split_at(stem_end);
-    if WINDOWS_DEVICE_NAMES.iter().any(|device| stem.eq_ignore_ascii_case(device)) {
+    if WINDOWS_DEVICE_NAMES
+        .iter()
+        .any(|device| stem.eq_ignore_ascii_case(device))
+    {
         format!("{stem}-{rest}")
     } else {
         name
@@ -297,7 +302,11 @@ pub fn clean_name(name: &str, fallback: &str) -> String {
         .collect();
     let collapsed = replaced.split_whitespace().collect::<Vec<_>>().join(" ");
     let cleaned = trimmed_name(&collapsed);
-    let base = if cleaned.is_empty() { fallback } else { cleaned };
+    let base = if cleaned.is_empty() {
+        fallback
+    } else {
+        cleaned
+    };
     let capped = trimmed_name(&cap_bytes(base, MAX_NAME_BYTES)).to_owned();
     outside_device_names(if capped.is_empty() {
         fallback.to_owned()

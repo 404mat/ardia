@@ -410,7 +410,12 @@ fn making_a_new_sync_folder_on_windows_places_its_chain_and_refuses_a_second() {
     let leftovers: Vec<_> = std::fs::read_dir(root.path())
         .unwrap()
         .filter_map(|entry| entry.ok())
-        .filter(|entry| entry.file_name().to_string_lossy().starts_with(".ardia-vault-"))
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".ardia-vault-")
+        })
         .collect();
     assert!(leftovers.is_empty(), "{leftovers:?}");
     assert!(matches!(

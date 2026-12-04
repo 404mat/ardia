@@ -743,10 +743,16 @@ mod tests {
             .find(|plugin| plugin["name"] == "cli")
             .is_some_and(|plugin| plugin["artifacts"].get(PLATFORM_ARTIFACT).is_some());
         let Some(cli) = pin.iter().find(|e| e.name == "cli") else {
-            assert!(!built_here, "the CLI has a {PLATFORM_ARTIFACT} build but isn't pinned");
+            assert!(
+                !built_here,
+                "the CLI has a {PLATFORM_ARTIFACT} build but isn't pinned"
+            );
             return;
         };
-        assert!(built_here, "the CLI is pinned without a {PLATFORM_ARTIFACT} build");
+        assert!(
+            built_here,
+            "the CLI is pinned without a {PLATFORM_ARTIFACT} build"
+        );
         assert!(cli.trusts(&cli.sha256));
         assert!(cli.trusts(TRUSTED_HISTORY[2]));
         assert!(!cli.trusts(&"0".repeat(64)));

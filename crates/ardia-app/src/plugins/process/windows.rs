@@ -159,7 +159,12 @@ impl Writer {
             let mut written = 0u32;
             if ok != 0 {
                 if unsafe {
-                    winio::GetOverlappedResult(self.pipe.handle.as_raw_handle(), &ov, &mut written, 0)
+                    winio::GetOverlappedResult(
+                        self.pipe.handle.as_raw_handle(),
+                        &ov,
+                        &mut written,
+                        0,
+                    )
                 } == 0
                 {
                     return false;
@@ -176,12 +181,22 @@ impl Writer {
                     unsafe { winio::CancelIoEx(self.pipe.handle.as_raw_handle(), &ov) };
                     let mut ignored = 0u32;
                     unsafe {
-                        winio::GetOverlappedResult(self.pipe.handle.as_raw_handle(), &ov, &mut ignored, 1)
+                        winio::GetOverlappedResult(
+                            self.pipe.handle.as_raw_handle(),
+                            &ov,
+                            &mut ignored,
+                            1,
+                        )
                     };
                     return false;
                 }
                 if unsafe {
-                    winio::GetOverlappedResult(self.pipe.handle.as_raw_handle(), &ov, &mut written, 0)
+                    winio::GetOverlappedResult(
+                        self.pipe.handle.as_raw_handle(),
+                        &ov,
+                        &mut written,
+                        0,
+                    )
                 } == 0
                 {
                     return false;
@@ -250,8 +265,9 @@ impl Reader {
             };
             let mut read = 0u32;
             if ok != 0 {
-                if unsafe { winio::GetOverlappedResult(self.pipe.handle.as_raw_handle(), &ov, &mut read, 0) }
-                    == 0
+                if unsafe {
+                    winio::GetOverlappedResult(self.pipe.handle.as_raw_handle(), &ov, &mut read, 0)
+                } == 0
                 {
                     break;
                 }
@@ -266,12 +282,18 @@ impl Reader {
                     unsafe { winio::CancelIoEx(self.pipe.handle.as_raw_handle(), &ov) };
                     let mut ignored = 0u32;
                     unsafe {
-                        winio::GetOverlappedResult(self.pipe.handle.as_raw_handle(), &ov, &mut ignored, 1)
+                        winio::GetOverlappedResult(
+                            self.pipe.handle.as_raw_handle(),
+                            &ov,
+                            &mut ignored,
+                            1,
+                        )
                     };
                     break;
                 }
-                if unsafe { winio::GetOverlappedResult(self.pipe.handle.as_raw_handle(), &ov, &mut read, 0) }
-                    == 0
+                if unsafe {
+                    winio::GetOverlappedResult(self.pipe.handle.as_raw_handle(), &ov, &mut read, 0)
+                } == 0
                 {
                     break;
                 }
@@ -348,7 +370,8 @@ fn open_pipe_pair() -> io::Result<(Arc<PipeCore>, OwnedHandle)> {
     let client = unsafe { OwnedHandle::from_raw_handle(client) };
     if pending {
         let mut ignored = 0u32;
-        if unsafe { winio::GetOverlappedResult(server.as_raw_handle(), &ov, &mut ignored, 1) } == 0 {
+        if unsafe { winio::GetOverlappedResult(server.as_raw_handle(), &ov, &mut ignored, 1) } == 0
+        {
             return Err(io::Error::last_os_error());
         }
     }
@@ -566,7 +589,8 @@ fn label_low_integrity(path: &Path) -> Result<(), String> {
     let mut present = 0;
     let mut defaulted = 0;
     let mut sacl: *mut sec::ACL = null_mut();
-    let found = unsafe { sec::GetSecurityDescriptorSacl(sd, &mut present, &mut sacl, &mut defaulted) };
+    let found =
+        unsafe { sec::GetSecurityDescriptorSacl(sd, &mut present, &mut sacl, &mut defaulted) };
     let applied = if found != 0 && present != 0 && !sacl.is_null() {
         unsafe {
             authz::SetNamedSecurityInfoW(
@@ -876,11 +900,12 @@ impl Waiter {
     pub(super) fn wait(self) -> (Option<i32>, Option<i32>) {
         unsafe { proc::WaitForSingleObject(self.process.as_raw_handle(), proc::INFINITE) };
         let mut code = 0u32;
-        let exit_code = if unsafe { proc::GetExitCodeProcess(self.process.as_raw_handle(), &mut code) } != 0 {
-            Some(code as i32)
-        } else {
-            None
-        };
+        let exit_code =
+            if unsafe { proc::GetExitCodeProcess(self.process.as_raw_handle(), &mut code) } != 0 {
+                Some(code as i32)
+            } else {
+                None
+            };
         self.control.kill_now();
         (exit_code, None)
     }
@@ -1130,7 +1155,9 @@ pub(super) fn launch(launch: &Launch) -> Result<Spawned, String> {
     }
     let process = unsafe { OwnedHandle::from_raw_handle(info.hProcess) };
     let thread = unsafe { OwnedHandle::from_raw_handle(info.hThread) };
-    if unsafe { job::AssignProcessToJobObject(job_handle.as_raw_handle(), process.as_raw_handle()) } == 0 {
+    if unsafe { job::AssignProcessToJobObject(job_handle.as_raw_handle(), process.as_raw_handle()) }
+        == 0
+    {
         let error = io::Error::last_os_error();
         unsafe { proc::TerminateProcess(process.as_raw_handle(), 1) };
         return Err(format!("couldn't assign plugin to job object ({error})"));
@@ -1171,14 +1198,20 @@ mod tests {
         let data = dir.path().join("PluginData").join("helper");
         std::fs::create_dir_all(&data).unwrap();
         label_low_integrity(&data).unwrap();
-        let shown = std::process::Command::new("icacls").arg(&data).output().unwrap();
+        let shown = std::process::Command::new("icacls")
+            .arg(&data)
+            .output()
+            .unwrap();
         let text = String::from_utf8_lossy(&shown.stdout);
         assert!(
             text.contains("Mandatory Label\\Low Mandatory Level:(OI)(CI)(NW)"),
             "{text}"
         );
         std::fs::create_dir(data.join("settings")).unwrap();
-        let inner = std::process::Command::new("icacls").arg(data.join("settings")).output().unwrap();
+        let inner = std::process::Command::new("icacls")
+            .arg(data.join("settings"))
+            .output()
+            .unwrap();
         let inner = String::from_utf8_lossy(&inner.stdout);
         assert!(inner.contains("Low Mandatory Level"), "{inner}");
     }
