@@ -1,0 +1,58 @@
+--- a/chrome/browser/extensions/api/extension_action/extension_action_api.cc
++++ b/chrome/browser/extensions/api/extension_action/extension_action_api.cc
+@@ -62,6 +62,11 @@
+ using content::WebContents;
+ using extensions::browser_window_util::GetLastActiveBrowserWithProfile;
+
++#if BUILDFLAG(IS_WIN)
++std::optional<bool> (*g_ardia_win_active_extension_browser)(
++    BrowserWindowInterface*) = nullptr;
++#endif
++
+ std::optional<bool> (*g_ardia_open_action_popup)(
+     BrowserWindowInterface& browser,
+     const extensions::Extension& extension,
+@@ -115,6 +120,18 @@
+   return true;
+ }
+
++bool IsActiveExtensionBrowser(BrowserWindowInterface* browser) {
++#if BUILDFLAG(IS_WIN)
++  if (browser && g_ardia_win_active_extension_browser) {
++    if (std::optional<bool> active =
++            g_ardia_win_active_extension_browser(browser)) {
++      return *active;
++    }
++  }
++#endif
++  return browser && browser->GetWindow()->IsActive();
++}
++
+ // Returns the browser that is active in the given `profile`, optionally
+ // also checking the incognito profile.
+ BrowserWindowInterface* FindActiveBrowserWindow(Profile& profile,
+@@ -122,7 +139,7 @@
+   BrowserWindowInterface* browser = GetLastActiveBrowserWithProfile(
+       profile,
+       /*include_incognito_or_parent=*/check_incognito_profile);
+-  return browser && browser->GetWindow()->IsActive() ? browser : nullptr;
++  return IsActiveExtensionBrowser(browser) ? browser : nullptr;
+ }
+
+ // Returns true if the given `extension` has an active popup on the active tab
+@@ -576,7 +593,7 @@
+     }
+   }
+
+-  if (!browser->GetWindow()->IsActive()) {
++  if (!IsActiveExtensionBrowser(browser)) {
+     return RespondNow(Error(kOpenPopupInactiveWindow));
+   }
+
+
+--- a/chrome/BUILD.gn
++++ b/chrome/BUILD.gn
+@@ -423,2 +423,3 @@
+   shared_library("chrome_dll") {
++    ldflags = [ "/lldmap:chrome.dll.lldmap" ]
+     configs -= [ "//build/config/compiler:thinlto_optimize_default" ]

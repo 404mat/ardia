@@ -31,6 +31,27 @@ jobs:
         run: scripts/engine/ci/tree.sh build --platform win-x64 --root "$TREE_ROOT" --budget-minutes 25
       - name: Package the test engine
         run: scripts/engine/ci/tree.sh package --platform win-x64 --root "$TREE_ROOT" --dest "$RUNNER_TEMP/engine"
+      - name: Retain the link map for the packaged DLL
+        run: |
+          set -eu -o pipefail
+          out="$TREE_ROOT/chromium_git/chromium/src/out/Release_GN_win_x64"
+          mkdir -p "$RUNNER_TEMP/symbols"
+          test -s "$out/chrome.dll.lldmap"
+          package=$(find "$RUNNER_TEMP/engine" -maxdepth 1 -name '*.zip' -print -quit)
+          member=$(unzip -Z1 "$package" | awk 'tolower($0) ~ /(^|\/)chrome\.dll$/')
+          test -n "$member"
+          archive_hash=$(unzip -p "$package" "$member" | sha256sum | cut -d' ' -f1)
+          dll_hash=$(sha256sum "$out/chrome.dll" | cut -d' ' -f1)
+          test "$archive_hash" = "$dll_hash"
+          echo "$dll_hash  chrome.dll" > "$RUNNER_TEMP/symbols/SHA256SUMS"
+          gzip -1 -c "$out/chrome.dll.lldmap" > "$RUNNER_TEMP/symbols/chrome.dll.lldmap.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: engine-dev-win-x64-link-map
+          path: ${{ runner.temp }}/symbols
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: engine-dev-win-x64

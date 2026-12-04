@@ -438,7 +438,8 @@ impl AppCoordinator {
             | "forceReload" | "stop" | "copyUrl" | "copyUrlAsMarkdown" | "share" | "toggleMute"
             | "findInPage" | "zoomIn" | "zoomOut" | "zoomReset" | "devTools" | "toggleDevTools"
             | "viewSource" | "print" | "savePage" => tab.is_some(),
-            "capture" | "captureFullPage" => tab.is_some_and(|t| {
+            "captureFullPage" => tab.is_some_and(|t| self.can_capture_full_page(&t.id)),
+            "capture" => tab.is_some_and(|t| {
                 crate::capture::captures_page(&t.url) && self.engine_tab(&t.id).is_some()
             }),
             "back" => tab.is_some_and(|t| t.live.can_go_back),

@@ -22,6 +22,14 @@ When a bug or feature belongs in the engine, make the change in the same branch,
 
 ## Engine CI and Seeds
 
+### Linux and Windows capture blocks
+
+`ardia::desktop_capture::Service::CaptureBlocks(key, frame, x, y, backing, timeout, done)` accepts only an existing binary viewport frame lease. Native `tab.op captureBlocks` bindings parse the decimal lease and pass page-local points, the original lease's `bitmap.width / points.width` backing ratio, and a timeout of at most one second. The callback runs on the UI sequence with `Status` and `{candidates, best}`; failed or cancelled replies contain only an `error`, including `timed out` on the deadline. Releasing the frame, navigating, closing the tab, or stopping the service settles pending lookups as cancelled.
+
+The fixed query reuses `crates/ardia-app/assets/capture/target.js` in the Chrome internal isolated world. `engine/ardiacore-desktop/assets/capture_geometry.js` records viewport, zoom, scroll, and element geometry before and after the original screenshot, before and after the query, and again when its answer completes. The native service also checks the original tab, weak document, view size, and scale. Geometry inspection stops after 4096 elements or four nested same-origin frame/open shadow roots. Unavailable or oversized geometry disables block lookup for that lease while frame capture, area copy, and full-page copy remain available. Cross-origin frames are only considered as their outer elements.
+
+After changing either script, run `python3 engine/ardiacore-desktop/tools/generate_capture_scripts.py` and commit `src/ardia/desktop/generated/ac_desktop_capture_scripts.h` with the change. The generated header is a GN source in the shared capture target and is copied unchanged by both platform layers. The Linux layer checks freshness before copying; the desktop fixture checks freshness and stale geometry behavior with `node --test engine/ardiacore-desktop/tests/capture_blocks.test.mjs`. This fixture does not replace production Chromium compilation or a synthetic native capture test that exercises scroll, reload, resize, frame release, and engine stop.
+
 Linux x64, Windows x64, and branch engine builds run on CI via `.github/workflows/engine-ci.yml` (`gh workflow run engine-ci.yml --ref <branch>`).
 
 - **Cache trust boundary**: only trusted runs on `main` write caches/artifacts that `main` and releases restore (`scripts/ci/engine-trust.test.mjs` enforces this). PR and fork runs restore read-only and write only PR-scoped keys.
@@ -41,3 +49,15 @@ Linux x64, Windows x64, and branch engine builds run on CI via `.github/workflow
   3. After step 4, put the kept directory back at `src/out/<config>` (never `mv keep src/out`, which nests it).
   4. Restore nanosecond mtimes for every source file whose SHA-256 matches the exported `siso` state (using `git status` alone misses files Helium changed and our series reverted back to HEAD).
 - **Snapshot/fork `siso` rescue**: if a VM snapshot truncates mtimes to whole seconds or changes toolchain symlink mtimes, restore file/symlink mtimes from `siso fs export` by SHA-256, patch FUSE/ciopfs `win_toolchain` entries in the state to disk mtimes (`siso fs import`), and patch `.siso_deps` if a build already ran. Don't trust `siso -n` after a manifest regen.
+
+## Tab-owned observer lifetimes
+
+On desktop Chromium, `PopupBlockerTabHelper` is owned by `TabInterface`, not by `WebContentsUserData`. Tab destruction can delete its `UrlListManager` before `WebContentsObserver::WebContentsDestroyed`. Do not retain and dereference that helper during WebContents teardown. Re-query `PopupBlockerTabHelper::FromWebContents` before removing an observer; it returns null after the tab's unowned data is gone. Find and zoom observers have explicit source-destruction callbacks, while `ContentFaviconDriver` remains WebContents user data.
+
+The Linux app host is stopped both before browser closure and by `PostMainMessageLoopRun`. Stop must claim the stopping phase before invoking app callbacks and return immediately when already stopping or stopped. Clear browser and tab registries after the first native detach; the post-loop call cannot revisit browser-window pointers after Chromium has destroyed them.
+
+## GPUI Linux hosted frame geometry
+
+`LinuxHostedFrameView` must implement `RestoredMirroredFrameBorderInsets`, `GetInputInsets`, and `GetRestoredClipRegion`. Chromium's `BrowserFrameView` defaults call `NOTREACHED()` even though these methods are not pure virtual, so a successful compile does not establish a working custom frame. The Linux desktop window host queries them during geometry and DevTools updates. An embedded borderless frame returns empty frame/input insets and a rectangular clip covering its bounds. `test_gpui_hosted_frame.py` exercises these virtual calls through the actual hosted frame class; native F12 and resize verification remains necessary.
+
+The X11 GPUI host must show the Chromium Views widget as well as map its XID. GPUI's native-view attachment maps the child directly, which does not update Views or Aura visibility. A mapped child can therefore stay white even when `CopyFromSurface` returns painted page pixels. `PrepareX11PageWindow` initializes Views visibility with `ShowInactive` beneath a process-owned unmapped holding window, then parks the child before exposing its handle. The holding parent prevents a top-level flash while Chromium chooses initial geometry. Do not replace this with `Show`, or show the widget as an ordinary root child. Verify actual child pixels and map state; a root screenshot's theme-colored toolbar is not page-rendering proof.
