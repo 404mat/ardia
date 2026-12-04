@@ -1,6 +1,5 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use sha2::{Digest, Sha256};
@@ -48,17 +47,27 @@ pub fn step(shown: &str, disk: &Disk, chosen: bool) -> Step {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Refresh {
+    #[default]
+    Unknown,
+    Pending,
+    Current,
+}
+
 pub fn reregisters(
     step: Step,
     changed: bool,
     writable: bool,
     disk: &Disk,
     shown: &str,
-    registered: bool,
+    refresh: Refresh,
 ) -> bool {
-    match step {
-        Step::Write | Step::Clear => changed,
-        Step::Keep => writable && !registered && matches!(disk, Disk::Ours(id) if id == shown),
+    match (step, refresh) {
+        (Step::Write | Step::Clear, _) if changed => true,
+        (_, Refresh::Pending) => writable,
+        (Step::Keep, Refresh::Unknown) => writable && matches!(disk, Disk::Ours(id) if id == shown),
+        _ => false,
     }
 }
 
@@ -434,7 +443,7 @@ pub struct BundleIconWriter {
     disk: Arc<dyn IconDisk>,
     queue: Mutex<Queue>,
     work: Mutex<()>,
-    registered: AtomicBool,
+    refresh: Mutex<Refresh>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -570,7 +579,7 @@ impl BundleIconWriter {
             disk,
             queue: Mutex::new(Queue::default()),
             work: Mutex::new(()),
-            registered: AtomicBool::new(false),
+            refresh: Mutex::new(Refresh::Unknown),
         })
     }
 
@@ -629,16 +638,17 @@ impl BundleIconWriter {
         } else {
             can_write
         };
-        if reregisters(
-            step,
-            ok || cleared_damaged,
-            writable,
-            &disk,
-            shown,
-            self.registered.load(Ordering::Relaxed),
-        ) && self.disk.reregister()
-        {
-            self.registered.store(true, Ordering::Relaxed);
+        let changed = step != Step::Keep && (ok || cleared_damaged);
+        let mut refresh = self.refresh.lock().unwrap_or_else(|p| p.into_inner());
+        if changed {
+            *refresh = Refresh::Pending;
+        }
+        if reregisters(step, changed, writable, &disk, shown, *refresh) {
+            *refresh = if self.disk.reregister() {
+                Refresh::Current
+            } else {
+                Refresh::Pending
+            };
         }
         if !ok && can_write {
             if cleared_damaged {
@@ -668,6 +678,7 @@ impl BundleIconWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::Ordering;
 
     #[test]
     fn steps_and_states_match_the_old_writer() {
@@ -865,18 +876,34 @@ mod tests {
     }
 
     #[test]
-    fn reregisters_follows_changes_and_a_first_kept_pick_on_a_writable_bundle() {
+    fn reregisters_follows_changes_pending_refreshes_and_a_first_kept_pick() {
+        use Refresh::{Current, Pending, Unknown};
         let ours = |id: &str| Disk::Ours(id.into());
         let none = Disk::None;
-        assert!(reregisters(Step::Write, true, true, &none, "flat", true));
-        assert!(!reregisters(Step::Write, false, true, &none, "flat", false));
+        assert!(reregisters(Step::Write, true, true, &none, "flat", Current));
+        assert!(!reregisters(
+            Step::Write,
+            false,
+            true,
+            &none,
+            "flat",
+            Unknown
+        ));
+        assert!(reregisters(
+            Step::Write,
+            false,
+            true,
+            &none,
+            "flat",
+            Pending
+        ));
         assert!(reregisters(
             Step::Clear,
             true,
             true,
             &ours("flat"),
             "default",
-            true
+            Current
         ));
         assert!(!reregisters(
             Step::Clear,
@@ -884,7 +911,7 @@ mod tests {
             true,
             &ours("flat"),
             "default",
-            false
+            Unknown
         ));
         assert!(reregisters(
             Step::Keep,
@@ -892,7 +919,7 @@ mod tests {
             true,
             &ours("flat"),
             "flat",
-            false
+            Unknown
         ));
         assert!(!reregisters(
             Step::Keep,
@@ -900,7 +927,7 @@ mod tests {
             true,
             &ours("flat"),
             "flat",
-            true
+            Current
         ));
         assert!(!reregisters(
             Step::Keep,
@@ -908,7 +935,31 @@ mod tests {
             false,
             &ours("flat"),
             "flat",
-            false
+            Unknown
+        ));
+        assert!(!reregisters(
+            Step::Keep,
+            true,
+            false,
+            &none,
+            "default",
+            Pending
+        ));
+        assert!(reregisters(
+            Step::Keep,
+            true,
+            true,
+            &none,
+            "default",
+            Pending
+        ));
+        assert!(reregisters(
+            Step::Keep,
+            true,
+            true,
+            &ours("noir"),
+            "flat",
+            Pending
         ));
         assert!(!reregisters(
             Step::Keep,
@@ -916,7 +967,7 @@ mod tests {
             true,
             &Disk::Foreign,
             "flat",
-            false
+            Unknown
         ));
         assert!(!reregisters(
             Step::Keep,
@@ -924,8 +975,87 @@ mod tests {
             true,
             &none,
             "default",
-            false
+            Unknown
         ));
+    }
+
+    #[test]
+    fn a_refused_refresh_of_a_second_pick_is_retried_after_the_first_succeeded() {
+        let disk = fake(None, true);
+        let writer = BundleIconWriter::new(disk.clone());
+        let t = writer.ticket(true);
+        assert_eq!(
+            writer.sync_now(t, "flat").map(|s| s.step),
+            Some(Step::Write)
+        );
+        assert_eq!(reregistered(&disk), 1);
+
+        disk.refuses_registration.store(true, Ordering::SeqCst);
+        let t = writer.ticket(true);
+        assert_eq!(
+            writer.sync_now(t, "noir").map(|s| s.step),
+            Some(Step::Write)
+        );
+        assert_eq!(reregistered(&disk), 2);
+
+        disk.refuses_registration.store(false, Ordering::SeqCst);
+        let t = writer.ticket(false);
+        assert_eq!(writer.sync_now(t, "noir").map(|s| s.step), Some(Step::Keep));
+        assert_eq!(reregistered(&disk), 3);
+
+        let t = writer.ticket(false);
+        assert_eq!(writer.sync_now(t, "noir").map(|s| s.step), Some(Step::Keep));
+        assert_eq!(reregistered(&disk), 3);
+    }
+
+    #[test]
+    fn a_refused_refresh_after_clearing_to_default_is_retried() {
+        let disk = fake(None, true);
+        let writer = BundleIconWriter::new(disk.clone());
+        let t = writer.ticket(true);
+        assert_eq!(
+            writer.sync_now(t, "flat").map(|s| s.step),
+            Some(Step::Write)
+        );
+        assert_eq!(reregistered(&disk), 1);
+
+        disk.refuses_registration.store(true, Ordering::SeqCst);
+        let t = writer.ticket(true);
+        assert_eq!(
+            writer.sync_now(t, "default").map(|s| s.step),
+            Some(Step::Clear)
+        );
+        assert_eq!(*disk.icon.lock().unwrap(), None);
+        assert_eq!(reregistered(&disk), 2);
+
+        disk.refuses_registration.store(false, Ordering::SeqCst);
+        let t = writer.ticket(false);
+        assert_eq!(
+            writer.sync_now(t, "default").map(|s| s.step),
+            Some(Step::Keep)
+        );
+        assert_eq!(reregistered(&disk), 3);
+
+        let t = writer.ticket(false);
+        assert_eq!(
+            writer.sync_now(t, "default").map(|s| s.step),
+            Some(Step::Keep)
+        );
+        assert_eq!(reregistered(&disk), 3);
+    }
+
+    #[test]
+    fn a_fresh_launch_on_the_default_icon_never_registers() {
+        let disk = fake(None, true);
+        let writer = BundleIconWriter::new(disk.clone());
+        for _ in 0..3 {
+            let t = writer.ticket(false);
+            assert_eq!(
+                writer.sync_now(t, "default").map(|s| s.step),
+                Some(Step::Keep)
+            );
+        }
+        assert_eq!(reregistered(&disk), 0);
     }
 
     #[test]
