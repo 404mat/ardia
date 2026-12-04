@@ -3,6 +3,7 @@ use ardia_state::{Action, TabId};
 use gpui::{AppContext as _, NativeViewId, TestAppContext};
 
 use super::support::Browser;
+use crate::host::UiHost;
 use crate::window::switch_hold::SWITCH_HOLD_MAX;
 
 fn handle_of(raw: usize) -> ardia_engine::NativeViewHandle {
@@ -172,6 +173,123 @@ fn a_link_status_bubble_leaves_with_its_tab(cx: &mut TestAppContext) {
     assert!(
         browser.bounds(cx, "status-bubble").is_none(),
         "the tab you left takes its link status with it"
+    );
+    crate::sidebar::motion_clock::run_freely();
+}
+
+#[gpui::test]
+fn switching_to_a_cold_page_wakes_it_behind_the_outgoing_page_before_draw(cx: &mut TestAppContext) {
+    let (browser, first, second) = two_pages(cx);
+    let first_view = view_id(&browser, cx, &first);
+    let second_view = view_id(&browser, cx, &second);
+    let third = browser.new_tab(cx, "https://third.example/c");
+    browser
+        .host
+        .set_native_views(third.clone(), Some(handle_of(0x4100_0300)), None);
+    browser.act(cx, Action::ActivateTab { tab: first.clone() });
+    browser.redraw(cx);
+    let _ = cx.take_woken_native_views(browser.handle.into());
+
+    browser.host.set_page_frame(second.clone(), cold(41));
+    browser.act(
+        cx,
+        Action::ActivateTab {
+            tab: second.clone(),
+        },
+    );
+    assert_eq!(
+        cx.take_woken_native_views(browser.handle.into()),
+        vec![(second_view, first_view)],
+        "a switch to a cold page wakes its native view behind the outgoing page before GPUI draws"
+    );
+
+    browser.host.set_page_frame(third.clone(), cold(42));
+    browser.act(cx, Action::ActivateTab { tab: third.clone() });
+    let third_view = view_id(&browser, cx, &third);
+    assert_eq!(
+        cx.take_woken_native_views(browser.handle.into()),
+        vec![(third_view, first_view)],
+        "a rapid second switch keeps waking behind the held outgoing page"
+    );
+    assert_eq!(
+        painted(&browser, cx),
+        [(third_view, 0.0), (first_view, 1.0)],
+        "the skipped intermediate page is left out of the painted scene so it hides cleanly"
+    );
+
+    browser.host.set_page_frame(third.clone(), drawn(43));
+    assert_eq!(painted(&browser, cx), [(third_view, 1.0)]);
+
+    browser.host.set_page_frame(first.clone(), drawn(44));
+    browser.act(cx, Action::ActivateTab { tab: first });
+    assert_eq!(
+        cx.take_woken_native_views(browser.handle.into()),
+        Vec::new(),
+        "an already-drawing page needs no switch hold or background wake"
+    );
+    crate::sidebar::motion_clock::run_freely();
+}
+
+#[gpui::test]
+fn sync_store_applies_external_tab_switch_before_the_window_draws(cx: &mut TestAppContext) {
+    let (browser, first, second) = two_pages(cx);
+    let first_view = view_id(&browser, cx, &first);
+    let second_view = view_id(&browser, cx, &second);
+    let _ = cx.take_woken_native_views(browser.handle.into());
+
+    browser.host.set_page_frame(second.clone(), cold(51));
+    browser
+        .host
+        .store()
+        .dispatch(Action::ActivateTab {
+            tab: second.clone(),
+        })
+        .expect("activated");
+    browser
+        .handle
+        .update(cx, |view, window, cx| view.sync_store(window, cx))
+        .expect("open");
+    assert_eq!(
+        cx.take_woken_native_views(browser.handle.into()),
+        vec![(second_view, first_view)],
+        "sync_store wakes the switched-to page immediately without waiting for the async store task"
+    );
+    assert_eq!(
+        painted(&browser, cx),
+        [(second_view, 0.0), (first_view, 1.0)],
+        "the first frame after sync_store already paints the new tab instead of a stale frame"
+    );
+    crate::sidebar::motion_clock::run_freely();
+}
+
+#[gpui::test]
+fn window_title_waits_for_switch_hold_to_settle(cx: &mut TestAppContext) {
+    let (browser, first, second) = two_pages(cx);
+    browser.act(cx, Action::ActivateTab { tab: first.clone() });
+    browser.redraw(cx);
+    let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
+    let before_title = visual.window_title();
+
+    browser.host.set_page_frame(second.clone(), cold(61));
+    browser.act(
+        cx,
+        Action::ActivateTab {
+            tab: second.clone(),
+        },
+    );
+    browser.redraw(cx);
+    assert_eq!(
+        visual.window_title(),
+        before_title,
+        "window title stays put while switch hold keeps the outgoing page on screen"
+    );
+
+    browser.host.set_page_frame(second, drawn(62));
+    browser.redraw(cx);
+    assert_ne!(
+        visual.window_title(),
+        before_title,
+        "window title updates as soon as switch hold settles"
     );
     crate::sidebar::motion_clock::run_freely();
 }

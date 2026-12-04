@@ -709,6 +709,14 @@ impl TestAppContext {
         self.test_window(window).hit_test_native_view(position)
     }
 
+    #[allow(missing_docs)]
+    pub fn take_woken_native_views(
+        &self,
+        window: AnyWindowHandle,
+    ) -> Vec<(crate::NativeViewId, crate::NativeViewId)> {
+        self.test_window(window).take_woken_native_views()
+    }
+
     /// Returns a stream of notifications whenever the Entity is updated.
     pub fn notifications<T: 'static>(
         &mut self,

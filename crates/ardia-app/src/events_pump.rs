@@ -1402,6 +1402,7 @@ impl AppCoordinator {
             };
             let left_closed = bridge.strip_follow.awaiting_echo(&window, now)
                 || bridge.strip_follow.closing_shown(&window, now)
+                || bridge.deferred_activate.contains_key(&window)
                 || bridge.closing_tabs.contains(&previous)
                 || bridge.tabs.by_right(&previous).is_none();
             let trigger = if inserted {
@@ -2173,6 +2174,7 @@ impl AppCoordinator {
         {
             let mut bridge = self.bridge.lock();
             bridge.engine_active.remove(&state_window);
+            bridge.deferred_activate.remove(&state_window);
             bridge.strip_follow.forget(&state_window);
             bridge.shown.remove(&state_window);
             bridge.window_profiles.remove(&state_window);

@@ -620,7 +620,11 @@ impl BrowserWindowView {
         if self.removed {
             return;
         }
-        if change.revision < self.applied_revision {
+        if change.revision < self.applied_revision
+            || (change.revision == self.applied_revision
+                && !change.topics.contains(Topics::ALL)
+                && Arc::ptr_eq(&change.state, &self.state))
+        {
             ardia_telemetry::counts::count("window_store_batches_already_applied");
             return;
         }
@@ -669,6 +673,14 @@ impl BrowserWindowView {
         self.apply_store(next, revision, topics, false, window, cx);
     }
 
+    pub fn sync_store(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (revision, next) = self.host.store().current();
+        if revision <= self.applied_revision || Arc::ptr_eq(&next, &self.state) {
+            return;
+        }
+        self.apply_store(next, revision, Topics::ALL, false, window, cx);
+    }
+
     fn apply_store(
         &mut self,
         next: Arc<BrowserState>,
@@ -691,6 +703,10 @@ impl BrowserWindowView {
                 ardia_telemetry::counts::count("window_pages_shown_this_turn");
                 window.draw_this_turn();
                 self.switch_hold = self.begin_switch_hold(before, &shown_now, cx);
+                self.wake_switch_hold_page(window, cx);
+                if self.switch_hold.is_none() {
+                    self.host.finish_tab_switch(&self.window_id);
+                }
             }
         }
         crate::scale::sync(&self.state, cx);
@@ -3257,11 +3273,39 @@ impl BrowserWindowView {
         Some(hold)
     }
 
+    fn wake_switch_hold_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((outgoing, incoming)) = self
+            .switch_hold
+            .as_ref()
+            .map(|hold| (hold.outgoing.clone(), hold.incoming.clone()))
+        else {
+            return;
+        };
+        let Some(outgoing_view) = self.natives.view_of(&outgoing, self.gpui_window, cx) else {
+            return;
+        };
+        let incoming_view = self
+            .natives
+            .view_of(&incoming, self.gpui_window, cx)
+            .or_else(|| {
+                let handle = self
+                    .host
+                    .tab_native_views(incoming.clone())
+                    .and_then(|views| views.page_view);
+                self.natives
+                    .attach(&incoming, false, handle, self.look.p.card, window, cx)
+            });
+        if let Some(incoming_view) = incoming_view {
+            window.wake_native_view_behind(&incoming_view, &outgoing_view);
+        }
+    }
+
     fn settle_switch_hold(&mut self, window: &mut Window) -> Option<(TabId, TabId)> {
         use crate::window::switch_hold::Settled;
         let hold = self.switch_hold.as_ref()?;
         if self.shown_page_ids().as_slice() != [hold.incoming.clone()] {
             self.switch_hold = None;
+            self.host.finish_tab_switch(&self.window_id);
             return None;
         }
         let now = crate::sidebar::motion_clock::now();
@@ -3290,6 +3334,7 @@ impl BrowserWindowView {
             Settled::Gone => {}
         }
         self.switch_hold = None;
+        self.host.finish_tab_switch(&self.window_id);
         None
     }
 
@@ -3689,13 +3734,15 @@ impl BrowserWindowView {
             .map(traffic_light_origin)
             .unwrap_or_else(|| tucked_traffic_lights(ardia_theme::layout::lights::CENTER[1]));
         self.backdrop.place_lights(origin, window);
-        let title = self
-            .active_tab()
-            .map(|tab| tab.display_title())
-            .unwrap_or_else(|| "Ardia".to_owned());
-        if title != self.title {
-            window.set_window_title(&title);
-            self.title = title;
+        if self.switch_hold.is_none() {
+            let title = self
+                .active_tab()
+                .map(|tab| tab.display_title())
+                .unwrap_or_else(|| "Ardia".to_owned());
+            if title != self.title {
+                window.set_window_title(&title);
+                self.title = title;
+            }
         }
         fading
     }

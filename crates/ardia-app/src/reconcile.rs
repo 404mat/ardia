@@ -16,6 +16,7 @@ use crate::coordinator::{AppCoordinator, Applied, HostedWindow, ShellEffect};
 
 const PROFILE_ATTEMPTS: u32 = 3;
 const WINDOW_ATTEMPTS: u32 = 2;
+const DEFERRED_ACTIVATE_DEADLINE: std::time::Duration = std::time::Duration::from_millis(40);
 
 pub(crate) enum ExpectedProfile {
     Regular(String),
@@ -683,6 +684,7 @@ impl AppCoordinator {
                     .closing_windows
                     .insert(engine_window, crate::counted::token());
                 bridge.engine_active.remove(&window);
+                bridge.deferred_activate.remove(&window);
                 bridge.strip_follow.forget(&window);
                 bridge.shown.remove(&window);
                 bridge.window_profiles.remove(&window);
@@ -785,36 +787,63 @@ impl AppCoordinator {
             .and_then(|tab| live.iter().find(|(shown, _)| shown == tab))
             .map(|(_, engine_tab)| *engine_tab);
         if let Some(engine_tab) = active {
-            let current = self.bridge.lock().engine_active.get(&window.id).copied();
-            if current != Some(engine_tab) {
+            let (current, already_deferred) = {
+                let bridge = self.bridge.lock();
+                (
+                    bridge.engine_active.get(&window.id).copied(),
+                    bridge
+                        .deferred_activate
+                        .get(&window.id)
+                        .is_some_and(|(_, pending, _, _)| *pending == engine_tab),
+                )
+            };
+            if current == Some(engine_tab) {
+                self.bridge.lock().deferred_activate.remove(&window.id);
+            } else if !already_deferred {
                 if let Some(previous) = current {
                     self.cancel_scroll_for_engine_tab(previous);
                 }
                 let now = std::time::Instant::now();
-                self.bridge
-                    .lock()
-                    .strip_follow
-                    .sent(&window.id, engine_tab, now);
-                match engine.activate_tab(engine_window, engine_tab) {
-                    Ok(()) => {
-                        {
-                            let mut bridge = self.bridge.lock();
-                            let left = current.and_then(|c| bridge.tabs.by_right(&c).cloned());
-                            bridge.engine_active.insert(window.id.clone(), engine_tab);
-                            if let Some(tab) = window.active_tab() {
-                                bridge
-                                    .strip_follow
-                                    .switched(&window.id, left, tab.clone(), now);
-                            }
-                        }
-                        if let Some(tab) = window.active_tab() {
-                            self.note_front_tab(&window.id, tab);
-                        }
-                    }
-                    Err(problem) => {
-                        ardia_telemetry::counts::count("tab_strip_commands_refused");
-                        log::debug!("{} couldn't show its tab: {problem}", window.id)
-                    }
+                let defer_for_wake = cfg!(target_os = "macos")
+                    && current.is_some()
+                    && self.gpui_window(&window.id).is_some()
+                    && window.active_tab().is_some_and(|tab| {
+                        ardia_ui::UiHost::page_frame(self, tab)
+                            .is_some_and(|frame| frame.widget_hidden)
+                    });
+                if defer_for_wake && let Some(tab) = window.active_tab() {
+                    let seq = {
+                        let mut bridge = self.bridge.lock();
+                        bridge.strip_follow.sent(&window.id, engine_tab, now);
+                        bridge.deferred_activate_seq += 1;
+                        let seq = bridge.deferred_activate_seq;
+                        bridge.deferred_activate.insert(
+                            window.id.clone(),
+                            (engine_window, engine_tab, tab.clone(), seq),
+                        );
+                        seq
+                    };
+                    self.note_front_tab(&window.id, tab);
+                    let window_id = window.id.clone();
+                    self.later_under(
+                        "ardia-tab-activate",
+                        crate::counted::token(),
+                        DEFERRED_ACTIVATE_DEADLINE,
+                        move |coordinator| {
+                            coordinator.flush_deferred_activate(&window_id, Some(seq));
+                        },
+                    );
+                } else {
+                    self.bridge.lock().deferred_activate.remove(&window.id);
+                    self.activate_engine_tab(
+                        &window.id,
+                        engine,
+                        engine_window,
+                        engine_tab,
+                        window.active_tab(),
+                        current,
+                        now,
+                    );
                 }
             }
         }
@@ -864,6 +893,92 @@ impl AppCoordinator {
                 self.park_hidden_page(engine_window, engine_tab, first);
             }
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn activate_engine_tab(
+        &self,
+        window_id: &WindowId,
+        engine: &Arc<dyn BrowserEngine>,
+        engine_window: EngineWindowId,
+        engine_tab: EngineTabId,
+        active_tab: Option<&TabId>,
+        current: Option<EngineTabId>,
+        now: std::time::Instant,
+    ) {
+        self.bridge
+            .lock()
+            .strip_follow
+            .sent(window_id, engine_tab, now);
+        match engine.activate_tab(engine_window, engine_tab) {
+            Ok(()) => {
+                {
+                    let mut bridge = self.bridge.lock();
+                    let left = current.and_then(|c| bridge.tabs.by_right(&c).cloned());
+                    bridge.engine_active.insert(window_id.clone(), engine_tab);
+                    if let Some(tab) = active_tab {
+                        bridge
+                            .strip_follow
+                            .switched(window_id, left, tab.clone(), now);
+                    }
+                }
+                if let Some(tab) = active_tab {
+                    self.note_front_tab(window_id, tab);
+                }
+            }
+            Err(problem) => {
+                ardia_telemetry::counts::count("tab_strip_commands_refused");
+                log::debug!("{window_id} couldn't show its tab: {problem}")
+            }
+        }
+    }
+
+    pub(crate) fn flush_deferred_activate(&self, window_id: &WindowId, expected_seq: Option<u64>) {
+        if self.is_shutting_down() {
+            return;
+        }
+        let pending = {
+            let mut bridge = self.bridge.lock();
+            let Some(entry) = bridge.deferred_activate.get(window_id) else {
+                return;
+            };
+            if expected_seq.is_some_and(|seq| entry.3 != seq) {
+                return;
+            }
+            let Some((engine_window, engine_tab, tab, _)) =
+                bridge.deferred_activate.remove(window_id)
+            else {
+                return;
+            };
+            let current = bridge.engine_active.get(window_id).copied();
+            if current == Some(engine_tab)
+                || bridge.windows.by_left(window_id) != Some(&engine_window)
+                || bridge.tabs.by_left(&tab) != Some(&engine_tab)
+            {
+                return;
+            }
+            (engine_window, engine_tab, tab, current)
+        };
+        let state = self.store().snapshot();
+        if state
+            .window(window_id.as_str())
+            .and_then(|window| window.active_tab())
+            != Some(&pending.2)
+        {
+            return;
+        }
+        let Some(engine) = self.engine() else {
+            return;
+        };
+        self.activate_engine_tab(
+            window_id,
+            &engine,
+            pending.0,
+            pending.1,
+            Some(&pending.2),
+            pending.3,
+            std::time::Instant::now(),
+        );
     }
 
     pub(crate) fn forget_engine_profile(&self, engine_profile: EngineProfileId) -> Vec<ProfileId> {
@@ -2051,6 +2166,9 @@ impl AppCoordinator {
                 bridge
                     .engine_active
                     .retain(|_, active| *active != engine_tab);
+                bridge
+                    .deferred_activate
+                    .retain(|_, (_, active, _, _)| *active != engine_tab);
             }
             engine_tab
         };

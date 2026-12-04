@@ -1158,6 +1158,128 @@ pub(super) fn apply_layout(window_state: &Rc<Mutex<MacWindowState>>, layout: Lay
     }
 }
 
+struct PlaceBehind {
+    target: *const NSView,
+    behind_pos: usize,
+    current: Vec<*const NSView>,
+}
+
+impl PlaceBehind {
+    fn rank(&self, view: *const NSView) -> usize {
+        if view == self.target {
+            return self.behind_pos * 2;
+        }
+        self.current
+            .iter()
+            .position(|current| *current == view)
+            .unwrap_or(self.current.len())
+            * 2
+            + 1
+    }
+}
+
+unsafe extern "C-unwind" fn compare_place_behind(
+    first: NonNull<NSView>,
+    second: NonNull<NSView>,
+    context: *mut c_void,
+) -> NSComparisonResult {
+    let order = unsafe { &*context.cast::<PlaceBehind>() };
+    match order.rank(first.as_ptr()).cmp(&order.rank(second.as_ptr())) {
+        std::cmp::Ordering::Less => NSComparisonResult::Ascending,
+        std::cmp::Ordering::Equal => NSComparisonResult::Same,
+        std::cmp::Ordering::Greater => NSComparisonResult::Descending,
+    }
+}
+
+pub(super) fn wake_behind(
+    window_state: &Rc<Mutex<MacWindowState>>,
+    id: NativeViewId,
+    behind: NativeViewId,
+) -> bool {
+    if id == behind {
+        return false;
+    }
+    let prepared = {
+        let mut lock = window_state.lock();
+        if lock.closed.load(std::sync::atomic::Ordering::Acquire)
+            || !lock.deferred_presents.is_empty()
+        {
+            return false;
+        }
+        let Some((mut placement, behind_ptr)) = lock
+            .native_views
+            .views
+            .iter()
+            .find(|attached| attached.id == behind)
+            .filter(|attached| attached.is_in_container())
+            .and_then(|attached| {
+                attached
+                    .placement
+                    .filter(|placement| placement.layer.is_none())
+                    .map(|placement| (placement, Retained::as_ptr(&attached.container)))
+            })
+        else {
+            return false;
+        };
+        placement.alpha = 0.0;
+        let Some(target) = lock
+            .native_views
+            .views
+            .iter_mut()
+            .find(|attached| attached.id == id)
+            .filter(|attached| attached.placement.is_none() && attached.is_in_container())
+        else {
+            return false;
+        };
+        target.placement = Some(placement);
+        target.placed_while_away = false;
+        let corners = CornerShape::new(&placement, target.corner_radii);
+        let corners = (corners != target.corners).then(|| {
+            target.corners = corners;
+            corners
+        });
+        let view = target.view.clone();
+        let container = target.container.clone();
+        let gpui_view = lock.native_view.as_ptr();
+        lock.native_views.stacked.clear();
+        lock.native_views.drew_since_pointer_check = true;
+        (gpui_view, view, container, behind_ptr, placement, corners)
+    };
+    let (gpui_view, view, container, behind_ptr, placement, corners) = prepared;
+    unsafe {
+        let content_view: *mut NSView = msg_send![gpui_view, superview];
+        if let Some(content_view) = content_view.as_ref() {
+            let current: Vec<*const NSView> = content_view
+                .subviews()
+                .iter()
+                .map(|subview| Retained::as_ptr(&subview))
+                .collect();
+            let target_ptr = Retained::as_ptr(&container);
+            if let (Some(target_pos), Some(behind_pos)) = (
+                current.iter().position(|view| *view == target_ptr),
+                current.iter().position(|view| *view == behind_ptr),
+            ) && target_pos > behind_pos
+            {
+                let mut order = PlaceBehind {
+                    target: target_ptr,
+                    behind_pos,
+                    current,
+                };
+                content_view.sortSubviewsUsingFunction_context(
+                    compare_place_behind,
+                    (&raw mut order).cast(),
+                );
+            }
+        }
+    }
+    place_view(&view, &container, &placement);
+    if let Some(corners) = corners {
+        with_disabled_actions(|| corners.apply(&container));
+    }
+    container.setHidden(false);
+    true
+}
+
 fn is_in_container(view: &NSView, container: &NSView) -> bool {
     // SAFETY: The view is live, and views are only read on the main thread.
     unsafe { view.superview() }.is_some_and(|superview| ptr::eq(&*superview, container))
@@ -3806,5 +3928,23 @@ mod tests {
         assert!(has_overlapping_restack(&[a, b], &[b, a]));
         assert!(has_overlapping_restack(&[a, c], &[c, a]));
         assert!(!has_overlapping_restack(&[a, far], &[far, a]));
+    }
+
+    #[test]
+    fn place_behind_moves_only_the_target_below_the_shown_view() {
+        let back = 1 as *const NSView;
+        let outgoing = 2 as *const NSView;
+        let glass = 3 as *const NSView;
+        let incoming = 4 as *const NSView;
+        let gpui_view = 5 as *const NSView;
+        let current = vec![back, outgoing, glass, incoming, gpui_view];
+        let order = PlaceBehind {
+            target: incoming,
+            behind_pos: 1,
+            current: current.clone(),
+        };
+        let mut sorted = current;
+        sorted.sort_by_key(|view| order.rank(*view));
+        assert_eq!(sorted, vec![back, incoming, outgoing, glass, gpui_view]);
     }
 }

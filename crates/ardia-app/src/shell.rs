@@ -185,12 +185,22 @@ impl Shell {
             crate::hidden_frames::nudges_hidden_windows(self.coordinator.config().background);
         for window in report.refresh {
             if let Some(handle) = self.coordinator.gpui_window(&window) {
-                let _ = handle.update(cx, |_, window, _| {
-                    window.refresh();
-                    if hidden {
-                        crate::hidden_frames::request_frame(window);
-                    }
-                });
+                if let Some(browser) = handle.downcast::<ardia_ui::BrowserWindowView>() {
+                    let _ = browser.update(cx, |view, window, cx| {
+                        view.sync_store(window, cx);
+                        window.refresh();
+                        if hidden {
+                            crate::hidden_frames::request_frame(window);
+                        }
+                    });
+                } else {
+                    let _ = handle.update(cx, |_, window, _| {
+                        window.refresh();
+                        if hidden {
+                            crate::hidden_frames::request_frame(window);
+                        }
+                    });
+                }
             }
         }
         self.sync_menu(cx);
