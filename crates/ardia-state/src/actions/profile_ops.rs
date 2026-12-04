@@ -331,8 +331,6 @@ impl Tx<'_> {
                 .filter(|key| !was.chosen_here(key) || before.get(key) != settings.get(key));
             meta.stamp_chosen(newly, self.now as f64);
         }
-        let clear_auto_hide = (!from_sync && !inferring && patch.contains("autoHideTabs"))
-            || applied.auto_hide_changed;
         let clear_tab_layouts =
             (!from_sync && !inferring && patch.contains("tabLayout")) || applied.tab_layout_changed;
         if settings != *self.s.settings || meta != *self.s.settings_meta {
@@ -347,7 +345,7 @@ impl Tx<'_> {
             self.s.settings_meta = Arc::new(meta);
             self.out.changes.note(Topics::SETTINGS, false);
         }
-        if clear_auto_hide {
+        if applied.auto_hide_changed {
             let overridden: Vec<WindowId> = self
                 .s
                 .windows

@@ -515,6 +515,26 @@ fn turning_auto_hide_on_everywhere_drops_window_overrides() {
 }
 
 #[test]
+fn resending_the_global_auto_hide_value_keeps_a_window_hidden_by_hand() {
+    let mut w = World::new();
+    let win = w.open();
+    assert!(!w.state.settings.auto_hide_tabs);
+    w.act(Action::ToggleSidebar {
+        window: win.clone(),
+    });
+    assert_eq!(w.state.windows[&win].auto_hide_tabs, Some(true));
+    w.act(Action::UpdateSettings {
+        patch: SettingsPatch::new()
+            .set("tabLayout", TabLayout::Sidebar)
+            .set("autoHideTabs", false)
+            .set("appearance", "dark"),
+        from_sync: false,
+    });
+    assert_eq!(w.state.windows[&win].auto_hide_tabs, Some(true));
+    assert!(!w.state.sidebar_shown(win.as_str()));
+}
+
+#[test]
 fn setting_global_tab_layout_clears_per_window_overrides_even_when_setting_matches() {
     let mut w = World::new();
     let win = w.open();
