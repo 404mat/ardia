@@ -24,7 +24,7 @@ namespace ardia_win {
 namespace {
 
 using Wheel = blink::WebMouseWheelEvent;
-constexpr double kPixelsPerLine = 40;
+constexpr double kPixelsPerLine = 100.0 / 3.0;
 bool g_observer = false;
 std::map<content::RenderWidgetHost*, base::WeakPtr<content::WebContents>> g_reserved;
 std::map<content::WebContents*, uint64_t> g_documents;
@@ -189,8 +189,16 @@ base::Value ForwardWheel(content::WebContents* contents, const base::DictValue& 
   event.SetPositionInWidget(*x, *y);
   event.delta_x = *dx * (*precise ? 1 : kPixelsPerLine);
   event.delta_y = *dy * (*precise ? 1 : kPixelsPerLine);
-  event.wheel_ticks_x = event.delta_x / ui::MouseWheelEvent::kWheelDelta;
-  event.wheel_ticks_y = event.delta_y / ui::MouseWheelEvent::kWheelDelta;
+  if (*precise) {
+    event.wheel_ticks_x = event.delta_x / ui::MouseWheelEvent::kWheelDelta;
+    event.wheel_ticks_y = event.delta_y / ui::MouseWheelEvent::kWheelDelta;
+  } else {
+    UINT chars = 3, lines = 3;
+    ::SystemParametersInfoW(SPI_GETWHEELSCROLLCHARS, 0, &chars, 0);
+    ::SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
+    event.wheel_ticks_x = chars ? *dx / chars : 0;
+    event.wheel_ticks_y = lines && lines != WHEEL_PAGESCROLL ? *dy / lines : 0;
+  }
   event.delta_units = *precise ? ui::ScrollGranularity::kScrollByPrecisePixel : ui::ScrollGranularity::kScrollByPixel;
   event.phase = *phase;
   event.momentum_phase = *momentum;
