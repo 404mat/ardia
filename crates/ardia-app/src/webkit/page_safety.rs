@@ -4005,4 +4005,65 @@ mod challenge_tests {
             g.borrow_mut().remove(&grant);
         });
     }
+
+    #[test]
+    fn forget_external_asks_for_delegate_keeps_replacement_delegate_asks_for_same_tab() {
+        let tab = TabId::new("wk-replacement-delegate-tab");
+        let old_grant = (
+            "profile-old-delegate".to_owned(),
+            "https://old.example".to_owned(),
+            "zoommtg".to_owned(),
+        );
+        let new_grant = (
+            "profile-new-delegate".to_owned(),
+            "https://new.example".to_owned(),
+            "slack".to_owned(),
+        );
+        let old_id = "wk-external-test-old-delegate";
+        let new_id = "wk-external-test-new-delegate";
+        store_pending_external(
+            old_id.to_owned(),
+            PendingExternal {
+                url: "zoommtg://zoom.us/join".to_owned(),
+                rememberable: Some(old_grant.clone()),
+                from: Some(tab.clone()),
+                delegate: 0x7001,
+                document: 1,
+            },
+        );
+        store_pending_external(
+            new_id.to_owned(),
+            PendingExternal {
+                url: "slack://open".to_owned(),
+                rememberable: Some(new_grant.clone()),
+                from: Some(tab),
+                delegate: 0x7002,
+                document: 1,
+            },
+        );
+        forget_external_asks_for_delegate_key(0x7001);
+        assert!(!PENDING_EXTERNAL.with(|p| p.borrow().contains_key(old_id)));
+        assert!(PENDING_EXTERNAL.with(|p| p.borrow().contains_key(new_id)));
+        let mut launched = Vec::new();
+        assert!(!resolve_external_with(
+            old_id,
+            true,
+            true,
+            |_| true,
+            |url, _| launched.push(url.to_owned()),
+        ));
+        assert!(resolve_external_with(
+            new_id,
+            true,
+            true,
+            |pending| pending.delegate == 0x7002 && pending.document == 1,
+            |url, _| launched.push(url.to_owned()),
+        ));
+        assert_eq!(launched, vec!["slack://open".to_owned()]);
+        assert!(!EXTERNAL_GRANTS.with(|g| g.borrow().contains(&old_grant)));
+        assert!(EXTERNAL_GRANTS.with(|g| g.borrow().contains(&new_grant)));
+        EXTERNAL_GRANTS.with(|g| {
+            g.borrow_mut().remove(&new_grant);
+        });
+    }
 }

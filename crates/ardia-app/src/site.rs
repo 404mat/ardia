@@ -1261,7 +1261,7 @@ mod tests {
     }
 
     #[test]
-    fn an_overflow_resync_drops_an_untagged_ask_when_document_commit_is_lost() {
+    fn an_overflow_resync_drops_an_untagged_ask_when_the_ledger_settles_on_commit() {
         use ardia_engine::mock::MockCall;
         use ardia_engine::{
             BrowserEngine, DEFAULT_EVENT_CAPACITY, EngineTabId, GlobalCommand, PromptKey,
@@ -1310,6 +1310,96 @@ mod tests {
         assert!(world.engine.calls().contains(&MockCall::Global(
             GlobalCommand::ResolveExternalApp {
                 request_id: "x-untagged-overflow".into(),
+                open: false,
+                remember: false,
+            }
+        )));
+    }
+
+    #[test]
+    fn an_overflow_resync_drops_an_untagged_ask_via_saved_arrival_commit_count_when_ledger_still_lists_it()
+     {
+        use ardia_engine::mock::MockCall;
+        use ardia_engine::{
+            BrowserEngine, DEFAULT_EVENT_CAPACITY, EngineTabId, GlobalCommand, PromptKey,
+        };
+        let world = crate::tab_lifecycle::tests::World::new(1);
+        let tab = world.hidden[0].clone();
+        let page = world.engine_tab(&tab);
+        world
+            .engine
+            .load_url(page, "https://first.example", true)
+            .expect("navigated");
+        world.pump();
+        let first_commits = world
+            .engine
+            .tab_info(page)
+            .expect("tab info")
+            .committed_document_count;
+        world.engine.emit(EngineEvent::ExternalAppRequest {
+            tab: page,
+            request: json!({
+                "id": "x-arrival-fallback",
+                "app": "Zoom",
+                "title": "Open Zoom?",
+            }),
+        });
+        world.pump();
+        assert!(
+            world
+                .app
+                .site_page_for(&tab)
+                .and_then(|page| page.external_app)
+                .is_some()
+        );
+        world
+            .engine
+            .load_url(page, "https://second.example", true)
+            .expect("navigated");
+        world.engine.emit(EngineEvent::ExternalAppRequest {
+            tab: page,
+            request: json!({
+                "id": "x-arrival-fallback",
+                "app": "Zoom",
+                "title": "Open Zoom?",
+            }),
+        });
+        for n in 0..(DEFAULT_EVENT_CAPACITY as u64 * 4 + 1) {
+            world.engine.emit(EngineEvent::TabWillClose {
+                tab: EngineTabId::from_raw(55_000_000 + n).expect("an id"),
+            });
+        }
+        assert!(
+            world
+                .engine
+                .tab_info(page)
+                .expect("tab info")
+                .committed_document_count
+                > first_commits
+        );
+        assert!(
+            world
+                .engine
+                .events()
+                .has_open_prompt(&PromptKey::ExternalApp("x-arrival-fallback".into()))
+        );
+        world.pump();
+        assert!(
+            world
+                .app
+                .site_page_for(&tab)
+                .and_then(|page| page.external_app)
+                .is_none()
+        );
+        assert!(
+            !world
+                .engine
+                .events()
+                .has_open_prompt(&PromptKey::ExternalApp("x-arrival-fallback".into()))
+        );
+        assert!(world.engine.calls().contains(&MockCall::Global(
+            GlobalCommand::ResolveExternalApp {
+                request_id: "x-arrival-fallback".into(),
                 open: false,
                 remember: false,
             }

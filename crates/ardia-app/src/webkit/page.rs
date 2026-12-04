@@ -1074,7 +1074,6 @@ mod mac {
             if let Some(tab) = self.ivars().tab.borrow().as_ref() {
                 crate::webkit::services::forget_frames(tab);
                 drop_capture_requests(tab);
-                forget_external_asks(tab);
             }
             committed(self, web);
             self.emit(WebKitEvent::Committed {
@@ -2356,7 +2355,6 @@ mod mac {
         if let Some(tab) = page.delegate.ivars().tab.borrow().as_ref() {
             crate::webkit::page_events::forget_security(tab);
             drop_capture_requests(tab);
-            forget_external_asks(tab);
         }
         page.delegate.unwatch(&page.web);
         unsafe {
@@ -2690,6 +2688,7 @@ mod mac {
 
     pub fn hold_retiring(tab: &TabId) -> Option<NativeViewHandle> {
         let page = PAGES.with(|pages| pages.borrow_mut().remove(tab))?;
+        forget_external_asks_for_delegate(&page.delegate);
         *page.delegate.ivars().sink.borrow_mut() = None;
         let handle = handle_of(&page.web);
         if let Some(old) = RETIRING.with(|r| r.borrow_mut().insert(tab.clone(), page)) {
