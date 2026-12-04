@@ -27,7 +27,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           github-token: ${{ github.token }}
-          run-id: 47427048201
+          run-id: 47431628263
           name: engine-dev-win-x64
           path: ${{ runner.temp }}/ardia-5077-windows/engine
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -65,8 +65,8 @@ jobs:
         with:
           name: parity-5077-windows-private-features
           path: |
-            ${{ runner.temp }}/ardia-5077-windows/results/**/*.json
-            ${{ runner.temp }}/ardia-5077-windows/results/**/*.png
-            ${{ runner.temp }}/ardia-5077-windows/results/**/*.log
+            ${{ runner.temp }}/ardia-5077-windows/results/*/*.json
+            ${{ runner.temp }}/ardia-5077-windows/results/*/*.png
+            ${{ runner.temp }}/ardia-5077-windows/results/*/*.log
             ${{ runner.temp }}/ardia-5077-windows/results/**/summary.txt
           retention-days: 1

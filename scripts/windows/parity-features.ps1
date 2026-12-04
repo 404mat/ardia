@@ -406,6 +406,21 @@ try {
   Assert (@($windows|Where-Object {$_.parent -in $hosts.handle -and $_.kind -like 'Chrome_WidgetWin*' -and $_.width -gt 20 -and $_.height -gt 20}).Count -ge 1) 'no attached native page child HWND'
   Rpc 'settings.set' @{values=@{shortcuts=@{capture='f9';captureFullPage='f8';toggleDevTools='f12'}}}|Out-Null
   Capture-Window 'initial'
+  $shot=[Drawing.Bitmap]::new("$outRoot/initial-desktop.png")
+  $green=0
+  try {
+   $page=$windows|Where-Object {$_.kind -eq 'Chrome_WidgetWin_1' -and $_.parent -in $hosts.handle}|Select-Object -First 1
+   $left=[Math]::Max(0,$page.left-$root.left)
+   $top=[Math]::Max(0,$page.top-$root.top)
+   for($y=$top;$y -lt [Math]::Min($shot.Height,$top+$page.height);$y+=8){
+    for($x=$left;$x -lt [Math]::Min($shot.Width,$left+$page.width);$x+=8){
+     $color=$shot.GetPixel($x,$y)
+     if($color.R -eq 214 -and $color.G -eq 232 -and $color.B -eq 223){$green++}
+    }
+   }
+  }finally{$shot.Dispose()}
+  Write-Json 'visible-page-pixels' @{sampledFixturePixels=$green;stride=8;expectedColor='d6e8df'}
+  Assert ($green -gt 50) 'the ordinary page child did not paint the loopback fixture block on the desktop' 
   "real GPUI root $($root.handle), dpi $($root.dpi), local page loaded"
  }
  Case 'duplicate-tab' {
