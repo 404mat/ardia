@@ -5152,8 +5152,8 @@ mod tests {
 
     #[test]
     fn the_edge_hold_is_short() {
-        assert!(EDGE_HOLD_MS <= 350);
-        assert!(EDGE_HOLD_MS > SPLIT_HOLD_MS);
+        const { assert!(EDGE_HOLD_MS <= 350) };
+        const { assert!(EDGE_HOLD_MS > SPLIT_HOLD_MS) };
     }
 
     fn edge_zone(left: f32, width: f32, window_width: f32, scale: f32) -> EdgeZone {
