@@ -27,3 +27,15 @@ export function frameRates(events, pid, t0, t1, refreshMs) {
     stalePct: draws.length > 1 ? Math.round((100 * stale) / (draws.length - 1)) : null,
   };
 }
+
+export function scrollDrawFailure(rows, expected, floor) {
+  const moving = rows.filter((r) =>
+    !r.error && Number.isFinite(r.dy) && r.dy > 0 && Number.isFinite(r.drawHz) && r.drawHz > 0
+  );
+  if (rows.length !== expected || moving.length !== expected) {
+    return `expected ${expected} moving samples with draw rates, received ${moving.length} valid out of ${rows.length}`;
+  }
+  const rates = moving.map((r) => r.drawHz).sort((a, b) => a - b);
+  const hz = rates[Math.floor(rates.length / 2)];
+  return hz < floor ? `${hz} Hz is below ${floor.toFixed(1)} Hz` : null;
+}

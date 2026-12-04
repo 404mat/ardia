@@ -17,7 +17,7 @@
 //     --min-draw-ratio <r>
 //                        exit 1 when a trackpad, fingers or wheel case's median compositor draw rate (drawHz) for any
 //                        arm is under r times the display rate (0.9 with a battery arm checks that Battery Saver never
-//                        caps page scrolling)
+//                        caps page scrolling). Requires movement and measured draws in every requested repetition.
 //
 // Input: trackpad, fingers and wheel gestures are CGEvent scroll-wheel events posted to the instance's pid and window
 // (acperf postscroll: phases, then momentum events, at 120 events/s unless the case says 90 or 60; wheel is 12 notches
@@ -53,7 +53,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { devtools, launch, sleep } from "../../lib/instance.mjs";
-import { frameRates, rate } from "./frame-rates.mjs";
+import { frameRates, rate, scrollDrawFailure } from "./frame-rates.mjs";
 import { gpuiSeedSession } from "./gpui-driver.mjs";
 import { pdfFrameTargets, pdfRates, pdfRep, servePdf } from "./scroll-frames-pdf.mjs";
 
@@ -142,13 +142,23 @@ if (minDrawRatio !== null && (!Number.isFinite(minDrawRatio) || minDrawRatio <= 
   console.error("--min-draw-ratio must be a finite positive number");
   process.exit(64);
 }
-const out = resolve(opt.out);
-mkdirSync(out, { recursive: true });
-const reps = +opt.reps;
+const reps = Number(opt.reps);
+const rounds = Number(opt.rounds);
+if (![reps, rounds].every((n) => Number.isSafeInteger(n) && n > 0)) {
+  console.error("--reps and --rounds must be positive integers");
+  process.exit(64);
+}
 const port = +opt.port;
 const pagePort = +opt["page-port"];
 const only = opt.cases?.split(",");
 const cases = CASES.filter((c) => !only || only.includes(c.id) || only.includes(c.page));
+const drawCases = cases.filter((c) => !c.pdf && ["trackpad", "fingers", "wheel"].includes(c.src));
+if (minDrawRatio !== null && !drawCases.length) {
+  console.error("--min-draw-ratio requires a non-PDF trackpad, fingers or wheel case");
+  process.exit(64);
+}
+const out = resolve(opt.out);
+mkdirSync(out, { recursive: true });
 const arms = opt.arm.map((spec) => {
   const [label, rest] = spec.split(/=(.*)/s);
   const [app, ...envs] = rest.split(",");
@@ -285,7 +295,7 @@ const refreshMs = 1000 / (+screen.maxHz || 60);
 const results = [];
 const acperf = acperfBin();
 try {
-  for (let round = 0; round < +opt.rounds; round++) {
+  for (let round = 0; round < rounds; round++) {
     for (const arm of round % 2 ? [...arms].reverse() : arms) {
       const data = join(out, `data-${arm.label}`);
       const startUrl = `http://127.0.0.1:${pagePort}/article`;
@@ -373,14 +383,16 @@ for (const c of cases)
 for (const r of results.filter((r) => r.error && cases.some((c) => c.pdf && c.id === r.case))) console.log(`${r.case} ${r.arm} ${r.role ?? "frames"}: ${r.error}`);
 if (minDrawRatio !== null) {
   const floor = minDrawRatio * (+screen.maxHz || 60);
-  const slow = [];
-  for (const c of cases.filter((c) => !c.pdf && ["trackpad", "fingers", "wheel"].includes(c.src)))
+  const failures = [];
+  for (const c of drawCases) {
     for (const arm of arms) {
-      const hz = median(results.filter((r) => r.case === c.id && r.arm === arm.label && !r.error).map((r) => r.drawHz));
-      if (hz === null || hz < floor) slow.push(`${c.id} ${arm.label}: ${hz ?? "no draws"} Hz`);
+      const rows = results.filter((r) => r.case === c.id && r.arm === arm.label);
+      const failure = scrollDrawFailure(rows, rounds * reps, floor);
+      if (failure) failures.push(`${c.id} ${arm.label}: ${failure}`);
     }
-  if (slow.length) {
-    console.log(`draws under ${floor.toFixed(1)} Hz:\n  ${slow.join("\n  ")}`);
+  }
+  if (failures.length) {
+    console.error(failures.join("\n"));
     process.exitCode = 1;
   }
 }
