@@ -24,7 +24,7 @@ import org.robolectric.annotation.Config
 class DownloadNotificationsTest {
     private val context = RuntimeEnvironment.getApplication()
     private val manager = context.getSystemService(NotificationManager::class.java)
-    private val notifications = DownloadNotifications(context)
+    private val notifications = DownloadNotifications(context) { true }
 
     private fun page(name: String, url: String = "https://files.example/$name", isPrivate: Boolean = false, session: String? = null, length: Long = -1) =
         PageDownload(url, name, null, length, null, null, null, isPrivate, session)

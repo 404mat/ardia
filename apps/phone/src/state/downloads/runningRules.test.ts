@@ -137,7 +137,7 @@ test("the last download finishing shows the check for 1.5 s, but not when one fa
   }
 });
 
-test("a failure Ardia stops showing takes its notification with it, but one only trimmed off a full list keeps it", () => {
+test("a failure Ardia stops showing takes its notification with it, even one trimmed off a full list, and only that one", () => {
   forgetDownloadOutcomes();
   const forgotten: string[][] = [];
   const stop = onFailuresForgotten((ids) => forgotten.push([...ids]));
@@ -154,8 +154,14 @@ test("a failure Ardia stops showing takes its notification with it, but one only
   assert.deepEqual(forgotten, [["retried"], ["again"], ["first"], ["incognito"], ["cleared", "second"]]);
   forgotten.length = 0;
   for (let index = 0; index < KEPT_FAILED_DOWNLOADS + 2; index++) noteDownloadFailed({ ...failure(String(index)), fileName: `${index}.pdf` });
+  const newest = String(KEPT_FAILED_DOWNLOADS + 1);
+  const updated = { ...failure(newest), reason: "Check your connection and try again." };
+  noteDownloadFailed(updated);
   forgetFailedDownload("missing");
-  assert.deepEqual(forgotten, []);
+  assert.deepEqual(forgotten, [["0"], ["1"]]);
+  assert.equal(useDownloadOutcomes.getState().failed.length, KEPT_FAILED_DOWNLOADS);
+  assert.equal(useDownloadOutcomes.getState().failed[0], updated);
+  forgotten.length = 0;
   stop();
   forgetDownloadOutcomes();
   assert.deepEqual(forgotten, []);

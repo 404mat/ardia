@@ -26,7 +26,8 @@ export function onFailuresForgotten(listener: (ids: readonly string[]) => void) 
 
 function keepFailures(failed: readonly FailedDownload[], kept: FailedDownload[]) {
   useDownloadOutcomes.setState({ failed: kept });
-  const gone = failed.filter((entry) => !kept.includes(entry)).map((entry) => entry.id);
+  const retained = new Set(kept.map((entry) => entry.id));
+  const gone = failed.filter((entry) => !retained.has(entry.id)).map((entry) => entry.id);
   if (gone.length > 0) failuresForgotten?.(gone);
 }
 
@@ -67,10 +68,8 @@ export function noteDownloadFailed(entry: FailedDownload) {
   batchFailed = true;
   clearDone();
   const { failed } = useDownloadOutcomes.getState();
-  const kept = failed.filter((shown) => shown.id !== entry.id && !sameLink(shown, entry));
-  useDownloadOutcomes.setState({ failed: [entry, ...kept].slice(0, KEPT_FAILED_DOWNLOADS) });
-  const replaced = failed.filter((shown) => shown.id !== entry.id && !kept.includes(shown)).map((shown) => shown.id);
-  if (replaced.length > 0) failuresForgotten?.(replaced);
+  const shown = [entry, ...failed.filter((earlier) => earlier.id !== entry.id && !sameLink(earlier, entry))].slice(0, KEPT_FAILED_DOWNLOADS);
+  keepFailures(failed, shown);
   endBatchIfIdle();
 }
 

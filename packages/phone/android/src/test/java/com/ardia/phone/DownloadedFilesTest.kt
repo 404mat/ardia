@@ -1,5 +1,6 @@
 package com.ardia.phone
 
+import android.app.NotificationManager
 import android.content.ContentProvider
 import android.content.ContentUris
 import android.content.ContentValues
@@ -7,6 +8,9 @@ import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
 import android.provider.MediaStore
+import com.ardia.browser.DownloadFailure
+import com.ardia.browser.DownloadOutcome
+import com.ardia.browser.PageDownload
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -124,6 +128,34 @@ internal class DownloadedFilesTest {
         assertEquals(2, DownloadedFiles.deleteAll(context))
         assertEquals(setOf(1L, 2L), media.deleted.toSet())
         assertEquals(listOf(3L, 4L, 5L), media.rows.map { it.id })
+    }
+
+    @Test
+    fun deletingFilesDismissesOnlyTheirCompletionNotices() {
+        val notifications = PhonePages.downloadNotices(context)
+        val manager = context.getSystemService(NotificationManager::class.java)
+        fun begin(id: Long) {
+            notifications.started(id, PageDownload("https://files.example/report.pdf", "report.pdf", null, 128, null, null, null, false, null), "t0")
+        }
+        fun shown() = manager.activeNotifications.filter { it.tag == DownloadNotices.TAG }.map { it.id }.toSet()
+        fun noticeIds(vararg ids: Long) = ids.map(DownloadNotices::noticeId).toSet()
+
+        begin(101)
+        notifications.finished(101, DownloadOutcome.Finished("report.pdf", Uri.parse(uri(1))))
+        begin(102)
+        notifications.finished(102, DownloadOutcome.Finished("photo.jpg", Uri.parse(uri(2))))
+        begin(103)
+        notifications.finished(103, DownloadOutcome.Failed("report.pdf", DownloadFailure.Network))
+        assertEquals(noticeIds(101, 102, 103), shown())
+
+        assertTrue(DownloadedFiles.delete(context, uri(1)))
+        assertEquals(noticeIds(102, 103), shown())
+        assertEquals(1, DownloadedFiles.deleteAll(context))
+        assertEquals(noticeIds(103), shown())
+
+        begin(104)
+        notifications.finished(104, DownloadOutcome.Finished("report.pdf", Uri.parse(uri(1))))
+        assertEquals(noticeIds(103), shown())
     }
 
     @Test

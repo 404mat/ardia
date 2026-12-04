@@ -9,7 +9,9 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -19,13 +21,14 @@ import com.ardia.browser.DownloadOutcome
 import com.ardia.browser.DownloadProgress
 import com.ardia.browser.PageDownload
 
-class DownloadNotifications(private val context: Context) {
+class DownloadNotifications(context: Context, private val fileVisible: (Uri) -> Boolean = { DownloadedFiles.file(context, it.toString()) != null }) {
     private val app: Context = context.applicationContext ?: context
     private val known = LinkedHashMap<Long, NoticeDownload>()
     private val running = LinkedHashMap<Long, NoticeDownload>()
     private val shownSteps = HashMap<Long, Int>()
     private val totals = HashMap<Long, Long>()
     private val finishedPrivate = HashMap<Long, String?>()
+    private val completedUris = LinkedHashMap<Int, String>()
 
     fun started(id: Long, download: PageDownload, pageId: String) = synchronized(this) {
         val notice = NoticeDownload(id, download.fileName, download.url, pageId, download.isPrivate, download.privateSession)
@@ -58,7 +61,15 @@ class DownloadNotifications(private val context: Context) {
         when (outcome) {
             is DownloadOutcome.Finished -> {
                 val uri = outcome.uri
-                if (uri == null) cancel(id) else post(DownloadNotices.done(notice, outcome.fileName, total), id, uri.toString(), outcome.fileName)
+                if (uri == null || !fileVisible(uri)) {
+                    cancel(id)
+                } else {
+                    val file = uri.toString()
+                    val completion = DownloadNotices.done(notice, outcome.fileName, total)
+                    completedUris[completion.id] = file
+                    while (completedUris.size > KEEP_KNOWN) completedUris.remove(completedUris.keys.first())
+                    post(completion, id, file, outcome.fileName)
+                }
             }
             is DownloadOutcome.Failed -> {
                 if (outcome.reason == DownloadFailure.PrivateSessionEnded) {
@@ -76,12 +87,30 @@ class DownloadNotifications(private val context: Context) {
         shownSteps.remove(id)
         totals.remove(id)
         known.remove(id)
+        finishedPrivate.remove(id)
         cancel(id)
         postSummary()
     }
 
     fun dismiss(id: Long) = synchronized(this) {
-        if (!running.containsKey(id)) cancel(id)
+        if (!running.containsKey(id)) {
+            known.remove(id)
+            finishedPrivate.remove(id)
+            cancel(id)
+        }
+    }
+
+    fun dismissFile(uri: Uri) = synchronized(this) {
+        val file = uri.toString()
+        val manager = app.getSystemService(NotificationManager::class.java) ?: return@synchronized
+        val ids = completedUris.filterValues { it == file }.keys.toMutableSet()
+        runCatching { manager.activeNotifications }.getOrNull()?.forEach { notice ->
+            if (notice.tag == DownloadNotices.TAG && notice.notification.extras.getString(EXTRA_URI) == file) ids.add(notice.id)
+        }
+        for (id in ids) {
+            completedUris.remove(id)
+            runCatching { manager.cancel(DownloadNotices.TAG, id) }
+        }
     }
 
     fun endPrivateSession(session: String?) = synchronized(this) {
@@ -114,7 +143,9 @@ class DownloadNotifications(private val context: Context) {
     }
 
     private fun cancel(id: Long) {
-        runCatching { NotificationManagerCompat.from(app).cancel(DownloadNotices.TAG, DownloadNotices.noticeId(id)) }
+        val noticeId = DownloadNotices.noticeId(id)
+        completedUris.remove(noticeId)
+        runCatching { NotificationManagerCompat.from(app).cancel(DownloadNotices.TAG, noticeId) }
     }
 
     private fun post(notice: DownloadNotice, downloadId: Long?, uri: String? = null, fileName: String? = null) {
@@ -199,7 +230,10 @@ class DownloadNotifications(private val context: Context) {
             }
             val redacted = notice.publicTitle != null && !notice.isSummary
             when (notice.tap) {
-                NoticeTap.OpenFile -> if (uri != null && downloadId != null) builder.setContentIntent(openIntent(context, notice.id, downloadId, uri, fileName.orEmpty(), redacted))
+                NoticeTap.OpenFile -> if (uri != null && downloadId != null) {
+                    builder.addExtras(Bundle().apply { putString(EXTRA_URI, uri) })
+                    builder.setContentIntent(openIntent(context, notice.id, downloadId, uri, fileName.orEmpty(), redacted))
+                }
                 NoticeTap.OpenApp -> launchIntent(context, notice.id)?.let(builder::setContentIntent)
                 NoticeTap.None -> Unit
             }

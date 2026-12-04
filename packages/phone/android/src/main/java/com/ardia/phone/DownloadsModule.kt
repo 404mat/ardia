@@ -100,7 +100,7 @@ class DownloadsModule : Module() {
         AsyncFunction("dismissNotices") { ids: List<String> ->
             val notices = PhonePages.downloadNotices(context)
             ids.mapNotNull { it.toLongOrNull() }.forEach(notices::dismiss)
-        }
+        }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("askForDownloadNotifications") { DownloadNotifications.askOnce(appContext.currentActivity) }.runOnQueue(Queues.MAIN)
 
