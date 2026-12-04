@@ -48,6 +48,10 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
         os: "ios",
       },
       {
+        text: "With each launch, while sync is on a phone that can fill passwords: whether filling inside Ardia is turned on, and roughly how many synced passwords are ready to fill (none, up to 10, up to 100, up to 1,000, or more). Never which sites or usernames",
+        fields: ["passwords_mirrored_bucket", "autofill_provider_enabled"],
+      },
+      {
         text: "With each launch, whether your color matches your Mac, is one of Ardia’s colors, or is a custom theme. Never which colors",
         fields: ["color_choice"],
       },
@@ -204,6 +208,10 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
         fields: ["glass_doze_misses"],
       },
       {
+        text: "In the same daily counts: how often Ardia filled a synced password into its own page, directly or from its list of logins, how often you cancelled the face, fingerprint or passcode check before a fill or it failed, and how often a synced password couldn’t be opened, or couldn’t be set up or removed on this phone. Counts only, never which site, username, password or how often each one",
+        fields: ["autofill_fills_suggestion", "autofill_fills_list", "autofill_auth_cancelled", "autofill_auth_failed", "passwords_open_failed", "passwords_store_failed"],
+      },
+      {
         text: "In the same daily counts, on iPhone: how often Ardia opened with a different space’s colors, or light or dark, than the space you were in when you left it, before your space showed. Counts only, never which space or colors",
         fields: ["launch_looks_stale"],
       },
@@ -218,6 +226,10 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
       {
         text: "In the same daily counts: how often you opened one of the Settings panes, such as General or Tabs. Counts only, never which pane or what you changed",
         fields: ["settings_panes_opened"],
+      },
+      {
+        text: "In the same daily counts: how often you opened Talk to Me’s Engine in Open Source Licenses. Counts only",
+        fields: ["talk_to_me_notices_opened"],
       },
       {
         text: "In the same daily counts, on Android: how many actions you chose in menus Ardia draws, never which action or while browsing privately",
