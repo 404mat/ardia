@@ -37,15 +37,18 @@ shared document names). The GPUI app keeps its documents in `${XDG_DATA_HOME:-~/
   Chromium on `~/.config/ardia`, as the Windows app keeps the web UI's `User Data`. Logins, cookies, extensions,
   history and site settings carry over with nothing copied, and the web UI can still open the folder. `ardia-launch`
   passes that folder as `--user-data-dir`, and the app reaches the same answer (`cli::kept_engine_dir_for`), since the
-  app refuses an engine folder it doesn't expect. Without that profile, Chromium lives in `ardia-gpui/Chromium`.
+  app refuses an engine folder it doesn't expect. A `--user-data-dir` naming that same folder (a relaunch carries it)
+  keeps it; one naming any other folder turns the rule off on both sides. Without that profile, Chromium lives in
+  `ardia-gpui/Chromium`.
 - **The documents are imported once** (`crates/ardia-app/src/webui_import.rs`), before the store opens. Every regular
   file in `Default/Ardia/` is copied into a staging folder in `ardia-gpui`, with `linux-session.json` becoming
   `session.json` (same schema and version; the store reads its table-shaped rows and keeps them as tables).
   `shell-recovery*.json`, dot files and links stay behind. Files the GPUI app already had under those names (a start
   of 0.2.50-nightly.5, which opened onboarding) move to `Backups/before-linux-webui-import-<ms>/` first, then the
   staged files move in and `linux-webui-imported.json` records it, so the import never runs again. The web UI's
-  folder is only read. A failed import leaves the marker unwritten and the next start tries again; it is counted as
-  `linux_webui_import_failures`, a finished one as `linux_webui_imports`.
+  folder is only read. Every move is recorded, so a failure at any move or at the marker puts `ardia-gpui` back exactly
+  as it was and the next start tries again; if putting it back fails too, the start stops rather than open a
+  half-imported store. Failures count as `linux_webui_import_failures`, finished imports as `linux_webui_imports`.
 
 ## Architecture
 

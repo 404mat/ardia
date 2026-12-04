@@ -146,7 +146,13 @@ fn clear_stale_staging(data_dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn write_marker(data_dir: &Path, marker: &serde_json::Value) -> std::io::Result<()> {
+type Rename<'a> = &'a dyn Fn(&Path, &Path) -> std::io::Result<()>;
+
+fn write_marker(
+    data_dir: &Path,
+    marker: &serde_json::Value,
+    rename: Rename<'_>,
+) -> std::io::Result<()> {
     let staging = data_dir.join(format!("{STAGING_PREFIX}marker"));
     let _ = std::fs::remove_file(&staging);
     {
@@ -154,7 +160,7 @@ fn write_marker(data_dir: &Path, marker: &serde_json::Value) -> std::io::Result<
         file.write_all(&serde_json::to_vec_pretty(marker)?)?;
         file.sync_all()?;
     }
-    std::fs::rename(&staging, data_dir.join(MARKER_FILE))?;
+    rename(&staging, &data_dir.join(MARKER_FILE))?;
     sync_dir(data_dir)
 }
 
@@ -162,7 +168,96 @@ pub fn imported(data_dir: &Path) -> bool {
     regular_file(&data_dir.join(MARKER_FILE))
 }
 
-pub fn import(engine_dir: &Path, data_dir: &Path, stamp: u128) -> std::io::Result<Imported> {
+#[derive(Debug)]
+pub enum Failure {
+    Untouched(std::io::Error),
+    Stranded {
+        problem: std::io::Error,
+        undo: String,
+    },
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Failure::Untouched(problem) => write!(f, "{problem}"),
+            Failure::Stranded { problem, undo } => {
+                write!(f, "{problem}, and putting the folder back failed: {undo}")
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct Applied {
+    backups_made: Option<PathBuf>,
+    aside: Option<PathBuf>,
+    moved_aside: Vec<String>,
+    moved_in: Vec<String>,
+}
+
+impl Applied {
+    fn undo(&self, data_dir: &Path, staging: &Path) -> Result<(), String> {
+        let mut problems = Vec::new();
+        let mut step = |what: String, done: std::io::Result<()>| {
+            if let Err(problem) = done
+                && problem.kind() != std::io::ErrorKind::NotFound
+            {
+                problems.push(format!("{what}: {problem}"));
+            }
+        };
+        step(
+            format!("removing {}", data_dir.join(MARKER_FILE).display()),
+            std::fs::remove_file(data_dir.join(MARKER_FILE)),
+        );
+        for name in self.moved_in.iter().rev() {
+            step(
+                format!("taking {name} back out"),
+                std::fs::rename(data_dir.join(name), staging.join(name)),
+            );
+        }
+        if let Some(aside) = &self.aside {
+            for name in self.moved_aside.iter().rev() {
+                step(
+                    format!("putting {name} back"),
+                    std::fs::rename(aside.join(name), data_dir.join(name)),
+                );
+            }
+            step(
+                format!("removing {}", aside.display()),
+                std::fs::remove_dir(aside),
+            );
+        }
+        if let Some(backups) = &self.backups_made {
+            step(
+                format!("removing {}", backups.display()),
+                std::fs::remove_dir(backups),
+            );
+        }
+        step(
+            format!("syncing {}", data_dir.display()),
+            sync_dir(data_dir),
+        );
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(problems.join("; "))
+        }
+    }
+}
+
+pub fn import(engine_dir: &Path, data_dir: &Path, stamp: u128) -> Result<Imported, Failure> {
+    import_with(engine_dir, data_dir, stamp, &|from, to| {
+        std::fs::rename(from, to)
+    })
+}
+
+fn import_with(
+    engine_dir: &Path,
+    data_dir: &Path,
+    stamp: u128,
+    rename: Rename<'_>,
+) -> Result<Imported, Failure> {
     if imported(data_dir) {
         return Ok(Imported::AlreadyImported);
     }
@@ -170,12 +265,12 @@ pub fn import(engine_dir: &Path, data_dir: &Path, stamp: u128) -> std::io::Resul
     if !real_dir(&source) || !regular_file(&source.join(WEBUI_SESSION)) {
         return Ok(Imported::NothingToImport);
     }
-    let names = listing(&source)?;
-    std::fs::create_dir_all(data_dir)?;
-    clear_stale_staging(data_dir)?;
+    let names = listing(&source).map_err(Failure::Untouched)?;
     let staging = data_dir.join(format!("{STAGING_PREFIX}{stamp}"));
-    std::fs::create_dir(&staging)?;
     let staged = (|| {
+        std::fs::create_dir_all(data_dir)?;
+        clear_stale_staging(data_dir)?;
+        std::fs::create_dir(&staging)?;
         let mut budget = MAX_TOTAL;
         for name in &names {
             copy_bounded(
@@ -188,35 +283,74 @@ pub fn import(engine_dir: &Path, data_dir: &Path, stamp: u128) -> std::io::Resul
     })();
     if let Err(problem) = staged {
         let _ = std::fs::remove_dir_all(&staging);
-        return Err(problem);
+        return Err(Failure::Untouched(problem));
     }
     let targets: Vec<&str> = names.iter().map(|name| target_name(name)).collect();
+    let mut applied = Applied::default();
+    let done = apply(
+        data_dir,
+        &staging,
+        &targets,
+        stamp,
+        &source,
+        rename,
+        &mut applied,
+    );
+    match done {
+        Ok(kept_aside) => {
+            let _ = std::fs::remove_dir_all(&staging);
+            Ok(Imported::Done {
+                files: targets.len(),
+                kept_aside,
+            })
+        }
+        Err(problem) => {
+            let undone = applied.undo(data_dir, &staging);
+            let _ = std::fs::remove_dir_all(&staging);
+            match undone {
+                Ok(()) => Err(Failure::Untouched(problem)),
+                Err(undo) => Err(Failure::Stranded { problem, undo }),
+            }
+        }
+    }
+}
+
+fn apply(
+    data_dir: &Path,
+    staging: &Path,
+    targets: &[&str],
+    stamp: u128,
+    source: &Path,
+    rename: Rename<'_>,
+    applied: &mut Applied,
+) -> std::io::Result<Option<PathBuf>> {
     let in_the_way: Vec<&str> = targets
         .iter()
         .copied()
         .filter(|name| std::fs::symlink_metadata(data_dir.join(name)).is_ok())
         .collect();
-    let kept_aside = if in_the_way.is_empty() {
-        None
-    } else {
+    if !in_the_way.is_empty() {
         let backups = data_dir.join(crate::adopt::BACKUPS_DIR);
         if !real_dir(&backups) {
             std::fs::create_dir(&backups)?;
+            applied.backups_made = Some(backups.clone());
         }
         let aside = backups.join(format!("{KEPT_ASIDE_PREFIX}{stamp}"));
         std::fs::create_dir(&aside)?;
+        applied.aside = Some(aside.clone());
         for name in &in_the_way {
-            std::fs::rename(data_dir.join(name), aside.join(name))?;
+            rename(&data_dir.join(name), &aside.join(name))?;
+            applied.moved_aside.push((*name).to_owned());
         }
         sync_dir(&aside)?;
         sync_dir(&backups)?;
-        Some(aside)
-    };
-    for name in &targets {
-        std::fs::rename(staging.join(name), data_dir.join(name))?;
+    }
+    for name in targets {
+        rename(&staging.join(name), &data_dir.join(name))?;
+        applied.moved_in.push((*name).to_owned());
     }
     sync_dir(data_dir)?;
-    std::fs::remove_dir(&staging)?;
+    let kept_aside = applied.aside.clone();
     write_marker(
         data_dir,
         &serde_json::json!({
@@ -227,16 +361,14 @@ pub fn import(engine_dir: &Path, data_dir: &Path, stamp: u128) -> std::io::Resul
             "keptAside": kept_aside.as_ref().and_then(|aside| aside.strip_prefix(data_dir).ok()).map(|aside| aside.to_string_lossy().into_owned()),
             "app": crate::cli::current_app_version(),
         }),
+        rename,
     )?;
-    Ok(Imported::Done {
-        files: targets.len(),
-        kept_aside,
-    })
+    Ok(kept_aside)
 }
 
-pub fn import_for_start(config: &crate::cli::LaunchConfig) {
+pub fn import_for_start(config: &crate::cli::LaunchConfig) -> Result<(), String> {
     let Some(engine_dir) = config.kept_engine_dir.as_deref() else {
-        return;
+        return Ok(());
     };
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -249,24 +381,35 @@ pub fn import_for_start(config: &crate::cli::LaunchConfig) {
             log::warn!("couldn't keep the {field} count: {problem}");
         }
     };
+    let source = documents_of(engine_dir);
     match import(engine_dir, &config.data_dir, stamp) {
         Ok(Imported::Done { files, kept_aside }) => {
             log::info!(
                 "carried {files} documents of the earlier Linux app over from {}{}",
-                documents_of(engine_dir).display(),
+                source.display(),
                 kept_aside
                     .map(|aside| format!(", keeping what was here in {}", aside.display()))
                     .unwrap_or_default()
             );
             counted(IMPORTS);
+            Ok(())
         }
-        Ok(Imported::AlreadyImported | Imported::NothingToImport) => {}
-        Err(problem) => {
+        Ok(Imported::AlreadyImported | Imported::NothingToImport) => Ok(()),
+        Err(Failure::Untouched(problem)) => {
             log::error!(
-                "couldn't carry the earlier Linux app's documents over from {}; they stay there and the next start tries again: {problem}",
-                documents_of(engine_dir).display()
+                "couldn't carry the earlier Linux app's documents over from {}; nothing changed and the next start tries again: {problem}",
+                source.display()
             );
             counted(IMPORT_FAILURES);
+            Ok(())
+        }
+        Err(stranded) => {
+            counted(IMPORT_FAILURES);
+            Err(format!(
+                "Ardia didn't start because carrying the earlier Linux app's documents over from {} into {} stopped halfway: {stranded}",
+                source.display(),
+                config.data_dir.display()
+            ))
         }
     }
 }
@@ -486,6 +629,75 @@ mod tests {
             .map(|key| saved[*key].as_object().map_or(0, |rows| rows.len()))
             .sum();
         assert_eq!(kept, rows);
+    }
+
+    fn snapshot(dir: &Path) -> Vec<(String, Option<Vec<u8>>)> {
+        let mut seen = Vec::new();
+        let mut folders = vec![dir.to_path_buf()];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(&folder).unwrap() {
+                let path = entry.unwrap().path();
+                let relative = path
+                    .strip_prefix(dir)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned();
+                if path.is_dir() {
+                    seen.push((relative, None));
+                    folders.push(path);
+                } else {
+                    seen.push((relative, Some(std::fs::read(&path).unwrap())));
+                }
+            }
+        }
+        seen.sort();
+        seen
+    }
+
+    #[test]
+    fn a_failure_at_any_move_or_the_marker_puts_the_folder_back_exactly_and_the_next_start_retries()
+    {
+        let engine = webui_profile(&[
+            (WEBUI_SESSION, SESSION_TABLES),
+            ("onboarding.json", r#"{"done":true}"#),
+            ("sync-state.nns", "state"),
+        ]);
+        let renames = 2 + 3 + 1;
+        for failing in 1..=renames {
+            let data = tempfile::tempdir().unwrap();
+            std::fs::write(data.path().join(SESSION), "fresh session").unwrap();
+            std::fs::write(data.path().join("onboarding.json"), "fresh onboarding").unwrap();
+            std::fs::write(data.path().join("downloads.json"), "[]").unwrap();
+            let before = snapshot(data.path());
+            let calls = std::cell::Cell::new(0);
+            let rename = |from: &Path, to: &Path| {
+                calls.set(calls.get() + 1);
+                if calls.get() == failing {
+                    return Err(std::io::Error::other("the disk filled"));
+                }
+                std::fs::rename(from, to)
+            };
+            let result = import_with(engine.path(), data.path(), 11, &rename);
+            assert!(
+                matches!(result, Err(Failure::Untouched(_))),
+                "rename {failing}: {result:?}"
+            );
+            assert_eq!(
+                snapshot(data.path()),
+                before,
+                "rename {failing} left changes"
+            );
+            assert!(!imported(data.path()));
+            assert!(matches!(
+                import(engine.path(), data.path(), 12).unwrap(),
+                Imported::Done { files: 3, .. }
+            ));
+            assert_eq!(read(data.path(), SESSION), SESSION_TABLES);
+        }
+        assert_eq!(
+            read(&documents_of(engine.path()), WEBUI_SESSION),
+            SESSION_TABLES
+        );
     }
 
     #[test]

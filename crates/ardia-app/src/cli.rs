@@ -388,16 +388,33 @@ pub fn linux_webui_profile(
         .then_some(profile)
 }
 
+pub struct EngineFolderChoice<'a> {
+    pub linux: bool,
+    pub scratch: bool,
+    pub data_dir_from_env: bool,
+    pub named_engine_dir: Option<&'a Path>,
+}
+
 pub fn kept_engine_dir_for(
-    linux: bool,
-    scratch: bool,
-    data_dir_from_env: bool,
+    choice: EngineFolderChoice<'_>,
     home: Option<&Path>,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Option<PathBuf> {
-    (linux && !scratch && !data_dir_from_env)
-        .then(|| linux_webui_profile(home, env))
-        .flatten()
+    if !choice.linux || choice.scratch || choice.data_dir_from_env {
+        return None;
+    }
+    let earlier = linux_webui_profile(home, env)?;
+    match choice.named_engine_dir {
+        Some(named) if !same_folder(named, &earlier) => None,
+        _ => Some(earlier),
+    }
+}
+
+fn named_engine_dir(switch: &str) -> Option<PathBuf> {
+    switch
+        .strip_prefix("--user-data-dir=")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
 }
 
 pub const PIPE_REFUSAL: &str = "\
@@ -450,6 +467,7 @@ pub fn parse(
     let mut onboarding = true;
     let mut ipc = true;
     let mut engine_only = false;
+    let mut named_engine: Option<PathBuf> = None;
     while let Some(arg) = args.next() {
         if engine_only {
             switches.push(arg);
@@ -514,7 +532,12 @@ pub fn parse(
                 Err(outcome) => return outcome,
             },
             _ if arg.starts_with("-psn_") => {}
-            _ if arg.starts_with("--") => switches.push(arg),
+            _ if arg.starts_with("--") => {
+                if let Some(named) = named_engine_dir(&arg) {
+                    named_engine = Some(named);
+                }
+                switches.push(arg)
+            }
             _ if is_cocoa_default(&arg) => {
                 args.next();
             }
@@ -542,9 +565,12 @@ pub fn parse(
         .is_some_and(|named| !same_folder(named, &installed));
     let data_dir = named.unwrap_or(installed);
     let kept_engine_dir = kept_engine_dir_for(
-        cfg!(target_os = "linux"),
-        scratch,
-        data_dir_from_env,
+        EngineFolderChoice {
+            linux: cfg!(target_os = "linux"),
+            scratch,
+            data_dir_from_env,
+            named_engine_dir: named_engine.as_deref(),
+        },
         home.as_deref(),
         env,
     );
@@ -1218,22 +1244,35 @@ mod tests {
             Some(earlier.clone())
         );
 
+        let choice = |linux, scratch, data_dir_from_env, named_engine_dir| EngineFolderChoice {
+            linux,
+            scratch,
+            data_dir_from_env,
+            named_engine_dir,
+        };
+        let kept = |choice| kept_engine_dir_for(choice, Some(home_path), &no_env);
         assert_eq!(
-            kept_engine_dir_for(true, false, false, Some(home_path), &no_env),
+            kept(choice(true, false, false, None)),
             Some(earlier.clone())
         );
+        assert_eq!(kept(choice(false, false, false, None)), None);
+        assert_eq!(kept(choice(true, true, false, None)), None);
+        assert_eq!(kept(choice(true, false, true, None)), None);
         assert_eq!(
-            kept_engine_dir_for(false, false, false, Some(home_path), &no_env),
+            kept(choice(true, false, false, Some(earlier.as_path()))),
+            Some(earlier.clone())
+        );
+        let chosen = home_path.join(".local/share/ardia-gpui/Chromium");
+        assert_eq!(
+            kept(choice(true, false, false, Some(chosen.as_path()))),
             None
         );
         assert_eq!(
-            kept_engine_dir_for(true, true, false, Some(home_path), &no_env),
-            None
+            named_engine_dir("--user-data-dir=/x"),
+            Some(PathBuf::from("/x"))
         );
-        assert_eq!(
-            kept_engine_dir_for(true, false, true, Some(home_path), &no_env),
-            None
-        );
+        assert_eq!(named_engine_dir("--user-data-dir="), None);
+        assert_eq!(named_engine_dir("--user-data-directory=/x"), None);
 
         let home_text = home_path.to_str().unwrap().to_owned();
         let installed = config(&[], &[("HOME", home_text.as_str())]);
@@ -1247,7 +1286,20 @@ mod tests {
         );
         assert_eq!(scratch.kept_engine_dir, None);
         assert_eq!(scratch.chromium_data_dir(), scratch_dir.join("Chromium"));
+        let chosen_switch = format!("--user-data-dir={}", chosen.display());
+        let named_elsewhere = config(&[chosen_switch.as_str()], &[("HOME", home_text.as_str())]);
+        assert_eq!(named_elsewhere.kept_engine_dir, None);
+        assert_eq!(
+            named_elsewhere.chromium_data_dir(),
+            named_elsewhere.data_dir.join("Chromium")
+        );
+        let relaunch_switch = format!("--user-data-dir={}", earlier.display());
+        let relaunch = config(
+            &[relaunch_switch.as_str(), "--", "--user-data-dir=/elsewhere"],
+            &[("HOME", home_text.as_str())],
+        );
         if cfg!(target_os = "linux") {
+            assert_eq!(relaunch.kept_engine_dir, Some(earlier.clone()));
             assert_eq!(installed.kept_engine_dir, Some(earlier.clone()));
             assert_eq!(installed.chromium_data_dir(), earlier);
             assert_eq!(installed.launch_options().user_data_dir, earlier);

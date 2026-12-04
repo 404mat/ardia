@@ -142,7 +142,7 @@ pub fn prepare_profile(config: &LaunchConfig) -> anyhow::Result<crate::instance:
             config.data_dir.display()
         ),
     };
-    crate::webui_import::import_for_start(config);
+    crate::webui_import::import_for_start(config).map_err(anyhow::Error::msg)?;
     let env = |name: &str| std::env::var(name).ok();
     let adopts = crate::adopt::adopts(
         config.scratch,
