@@ -54,27 +54,43 @@ jobs:
             sudo chmod 4755 /usr/lib/ardia/chrome-sandbox
           fi
           sudo apparmor_parser -r scripts/linux/ardia.apparmor
-          sudo apt-get install -y --no-install-recommends imagemagick xdotool python3-gi gir1.2-gtk-3.0
+          sudo apt-get install -y --no-install-recommends imagemagick xdotool x11-utils python3-gi python3-pil gir1.2-gtk-3.0 gdb
+          tar -xf "$scratch"/engine/ArdiaCore-*-linux-x64-symbols.tar.xz -C "$scratch/unpacked"
+          mkdir -m 700 "$scratch/cores"
+          sudo sysctl -w kernel.core_pattern="$scratch/cores/core.%e.%p"
+          ulimit -c unlimited
           export ARDIA_LOG="warn,ardia_app::program_control=trace,ardia_app::boot=info,ardia_app::shell=info"
           export XDG_DATA_HOME="$scratch/xdg-data" XDG_RUNTIME_DIR="$scratch/xdg-runtime"
           mkdir -m 700 "$XDG_DATA_HOME" "$XDG_RUNTIME_DIR"
           mkdir -m 700 "$scratch/results"
-          cp scripts/linux/parity-clipboard.py "$scratch/results/clipboard.py"
-          dbus-run-session -- bash -ec 'printf ardia-ci | gnome-keyring-daemon --unlock --components=secrets >/dev/null; exec xvfb-run -a -s "-screen 0 1440x1000x24" timeout 300 node scripts/linux/parity-features.mjs "$1/results"' _ "$scratch"
+          failed=0
+          for phase in reopen tools capture forms ops; do
+            if ! ARDIA_PARITY_PHASE="$phase" dbus-run-session -- bash -ec 'printf ardia-ci | gnome-keyring-daemon --unlock --components=secrets >/dev/null; exec xvfb-run -a -s "-screen 0 1440x1000x24" timeout 150 node scripts/linux/parity-features.mjs "$1/results/$2"' _ "$scratch" "$phase" >"$scratch/results/$phase-phase.log" 2>&1; then
+              failed=1
+            fi
+          done
+          python3 scripts/linux/parity-pixels.py "$scratch/results"
+          exit "$failed"
       - if: always()
         run: |
           results="$RUNNER_TEMP/parity-5077/results"
-          for report in features.md stderr.log stdout.log; do
-            if test -f "$results/$report"; then tail -c 18000 "$results/$report"; fi
+          for report in "$results"/*/features.md "$results"/*/stderr.log; do
+            if test -f "$report"; then tail -c 18000 "$report"; fi
+          done
+          scratch="$RUNNER_TEMP/parity-5077"
+          for dump in "$scratch"/cores/core.chrome.*; do
+            if test -f "$dump"; then
+              gdb -nx -batch -iex "set debug-file-directory $scratch/unpacked/ardiacore-linux-x64-symbols:/usr/lib/debug" -ex 'set print frame-arguments none' -ex 'thread apply all bt 35' /usr/lib/ardia/chrome "$dump" >"$results/$(basename "$dump").backtrace.log" 2>&1
+            fi
           done
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: parity-5077-linux-features
           path: |
-            ${{ runner.temp }}/parity-5077/results/*.json
-            ${{ runner.temp }}/parity-5077/results/*.md
-            ${{ runner.temp }}/parity-5077/results/*.log
-            ${{ runner.temp }}/parity-5077/results/*.png
-            ${{ runner.temp }}/parity-5077/results/*error.txt
+            ${{ runner.temp }}/parity-5077/results/**/*.json
+            ${{ runner.temp }}/parity-5077/results/**/*.md
+            ${{ runner.temp }}/parity-5077/results/**/*.log
+            ${{ runner.temp }}/parity-5077/results/**/*.png
+            ${{ runner.temp }}/parity-5077/results/**/*.txt
           retention-days: 7
