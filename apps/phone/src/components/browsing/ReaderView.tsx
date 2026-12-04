@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { FlatList, Image, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View, type ViewInstance } from "react-native";
 import Animated, { FadeIn, FadeOut, runOnJS, SlideInDown, SlideOutDown, useAnimatedStyle, useSharedValue, withSpring, withTiming } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useSystemBars } from "../../state/app/systemBars";
+import { SystemBarsFor } from "../../state/app/systemBars";
 import { closeReader, readableContent, setReaderSerif, setReaderStep, setReaderTheme, type ReadableContent } from "../../state/page/actions";
 import { useReaderSettings } from "../../state/page/hooks";
 import { useTab } from "../../state/tabs/hooks";
@@ -68,9 +68,10 @@ function useReaderExit(closing: boolean, reduced: boolean, hidden?: () => void) 
       ? withTiming(target, { duration: tabsMotion.sheetReduced }, settled)
       : withSpring(target, tabsMotion.sheetOut, settled);
   }, [closing, reduced, hidden]);
-  return useAnimatedStyle(() => reduced
-    ? { opacity: 1 - progress.value }
-    : { transform: [{ translateY: height * progress.value }] });
+  return useAnimatedStyle(() => ({
+    opacity: reduced ? 1 - progress.value : 1,
+    transform: [{ translateY: reduced ? 0 : height * progress.value }],
+  }));
 }
 
 type Load = { kind: "loading" } | { kind: "failed" } | { kind: "loaded"; content: ReadableContent };
@@ -90,7 +91,6 @@ export function ReaderView({ tabId, closing = false, onHidden }: { tabId: string
   const shown = readerTheme(settings.theme, dark);
   const ink = readerInk[shown];
   const [load, setLoad] = useState<Load>({ kind: "loading" });
-  useSystemBars(shown === "dark");
   useEffect(() => {
     let live = true;
     void readableContent(tabId).then((content) => {
@@ -122,6 +122,7 @@ export function ReaderView({ tabId, closing = false, onHidden }: { tabId: string
   ];
   return (
     <Animated.View testID="readerView" entering={reduceMotion ? riseReduced : rise} exiting={onHidden ? undefined : reduceMotion ? fallReduced : fall} pointerEvents={onHidden && closing ? "none" : undefined} style={[StyleSheet.absoluteFill, { backgroundColor: ink.background }, onHidden ? exit : null]}>
+      {onHidden && closing ? null : <SystemBarsFor lightStatus={shown === "dark"} />}
       <FrostSource name={READER_FROST} style={StyleSheet.absoluteFill} pointerEvents="none" collapsable={false}>
         <View testID="readerBackdrop" style={[StyleSheet.absoluteFill, { backgroundColor: ink.background }]} />
       </FrostSource>

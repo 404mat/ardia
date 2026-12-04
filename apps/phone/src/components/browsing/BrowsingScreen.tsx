@@ -8,7 +8,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { BAR_SHOWN, barShown, bottomBarCollapses, followScroll, obscuredBottom, pageInsets, type BarCollapse } from "../../lib/barCollapse";
 import type { Design } from "../../lib/design";
 import { neighbours, PAGER } from "../../lib/pagerPhysics";
-import { useSystemBars } from "../../state/app/systemBars";
+import { SystemBarsFor } from "../../state/app/systemBars";
 import { notePageBar } from "../../state/toasts/store";
 import { useNavigation, usePageTone } from "../../state/browse/hooks";
 import { armDeckPull, beginDeckPull, deckCutOwns, deckPull, disarmDeckPull, pageBarPreviewShown, pageBarShown, pageBodyShown, previewPageBar, releaseDeckPull, trackDeckPull, usePageBarPreview, type PullSettled } from "../../state/browse/deckPull";
@@ -97,11 +97,6 @@ import { MINI_PLAYER_BESIDE } from "../media/miniPlayerTokens";
 export function BrowsingScreen({ tabId }: { tabId: string }) {
   const tab = useChromeTab(tabId);
   return tab ? <BrowsingPage tab={tab} /> : null;
-}
-
-function SystemBarsFor({ lightStatus, lightNavigation }: { lightStatus: boolean; lightNavigation: boolean }) {
-  useSystemBars(lightStatus, lightNavigation);
-  return null;
 }
 
 function PageSystemBars({ kept, lightStatus, lightNavigation }: { kept: boolean; lightStatus: boolean; lightNavigation: boolean }) {
