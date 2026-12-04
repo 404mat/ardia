@@ -28,6 +28,7 @@ data class PageMediaReport(
     val aspect: Double = 0.0,
     val systemPause: Int = 0,
     val systemPlay: Int = 0,
+    val element: Int = 0,
 )
 
 enum class PageMediaLeaveOutcome(val wire: String) {
@@ -157,6 +158,7 @@ sealed interface PageMediaMessage {
                 isFullscreen = flag(fields.opt("isFullscreen")),
                 systemPause = exactCount(fields.opt("systemPause")),
                 systemPlay = exactCount(fields.opt("systemPlay")),
+                element = exactCount(fields.opt("element")),
                 aspect = (finite(fields.opt("aspect")) ?: 0.0).takeIf { it >= NARROWEST_ASPECT && it <= WIDEST_ASPECT } ?: 0.0,
             )
         }

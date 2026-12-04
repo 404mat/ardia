@@ -19,6 +19,7 @@ import androidx.core.content.ContextCompat
 import com.ardia.browser.DevelopmentWebViewEngine
 import com.ardia.browser.PageMediaFloat
 import com.ardia.browser.PageMediaFloatParams
+import com.ardia.browser.PageMediaFloatTarget
 import com.ardia.browser.PageMediaPublisher
 import com.ardia.browser.PageMediaSettingsStore
 import com.ardia.browser.floatChanged
@@ -28,13 +29,14 @@ object PictureInPicture {
     private const val TAG = "ArdiaFloat"
     private const val ACTION = "com.ardia.phone.PICTURE_IN_PICTURE_ACTION"
     private const val COMMAND = "command"
+    private const val GENERATION = "generation"
     private var engine: () -> DevelopmentWebViewEngine? = { null }
     private var activity: () -> Activity? = { null }
     private var sink: (Map<String, Any?>) -> Unit = { }
     private var fullscreen: FullscreenHost? = null
     private var listening: Context? = null
     private val payloads = HashMap<String, Map<String, Any?>>()
-    private var target: Triple<String, String?, Int?>? = null
+    private val target = PageMediaFloatTarget()
     private var sentParams: PageMediaFloatParams? = null
     private var sentRect: android.graphics.Rect? = null
 
@@ -42,6 +44,7 @@ object PictureInPicture {
         override fun onReceive(context: Context, intent: Intent) {
             val pageId = rule.floatingPage ?: return
             val skip = engine()?.mediaSettingsNow?.skipSeconds?.toDouble() ?: return
+            if (target.command(pageId, intent.getIntExtra(GENERATION, 0)) == null) return
             when (intent.getStringExtra(COMMAND)) {
                 "back" -> floatingCommand(pageId, "skip", -skip)
                 "play" -> floatingCommand(pageId, "play", null)
@@ -125,6 +128,7 @@ object PictureInPicture {
         if (payload["name"] != PageMediaPublisher.EVENT) return payload
         val pageId = payload["pageId"] as? String ?: return payload
         val state = payload["state"]
+        target.update(payload)
         lab("record $state, video ${payload["hasVideo"]}, full screen ${payload["isFullscreen"]}")
         if (payload["hasVideo"] == true && payload["isFullscreen"] == true && (state == "playing" || state == "paused")) {
             payloads[pageId] = payload
@@ -137,7 +141,10 @@ object PictureInPicture {
     }
 
     private fun floatingCommand(pageId: String, command: String, seconds: Double?): Boolean {
-        val (page, frame, playback) = target?.takeIf { it.first == pageId } ?: return false
+        val selected = target.command(pageId, target.generation) ?: return false
+        val page = selected.pageId
+        val frame = selected.frame
+        val playback = selected.playback
         val sent = engine()?.mediaCommand(page, command, seconds, playback, frame) == true
         lab("$command to the floating video: ${if (sent) "sent" else "not sent"}")
         return sent
@@ -155,6 +162,7 @@ object PictureInPicture {
 
     internal fun forget(pageId: String) {
         payloads.remove(pageId)
+        target.clear(pageId)
         rule.forget(pageId)
     }
 
@@ -168,6 +176,7 @@ object PictureInPicture {
         listening = null
         sentParams = null
         sentRect = null
+        target.clear()
         rule.detached()
     }
 
@@ -192,9 +201,12 @@ object PictureInPicture {
         if (inPictureInPicture) listen(activity)
         rule.modeChanged(inPictureInPicture, stage)
         val after = rule.floatingPage
+        if (after == null) target.clear()
         lab("mode ${if (inPictureInPicture) "pinned" else "left"} in $stage, floating ${after != null}")
         if (after != null && before == null) {
-            target = payloads[after]?.let { Triple(after, it["frame"] as? String, (it["playback"] as? Number)?.toInt()) }
+            target.enter(payloads[after])
+            sentParams = null
+            rule.layoutChanged()
             engine()?.floatChanged(after)
         }
     }
@@ -218,8 +230,8 @@ object PictureInPicture {
     }
 
     private fun action(context: Context, command: String, icon: Int, title: String, code: Int): RemoteAction {
-        val intent = Intent(ACTION).setPackage(context.packageName).putExtra(COMMAND, command)
-        val pending = PendingIntent.getBroadcast(context, code, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val intent = Intent(ACTION).setPackage(context.packageName).putExtra(COMMAND, command).putExtra(GENERATION, target.generation)
+        val pending = PendingIntent.getBroadcast(context, (target.generation % (Int.MAX_VALUE / 8)) * 8 + code, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         return RemoteAction(Icon.createWithResource("android", icon), title, title, pending)
     }
 

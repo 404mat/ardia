@@ -164,7 +164,7 @@
     if (duration === Infinity || duration > 5) return true;
     return !(duration > 0) && sessionSaysPlaying();
   };
-  const attached = controls.attached;
+  const attached = (element) => !(element instanceof HTMLVideoElement) || element.isConnected !== false;
   const controllable = (element) => !!element && attached(element) && heard.has(element) && longEnough(element);
 
   const pick = () => {

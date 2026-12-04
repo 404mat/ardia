@@ -32,10 +32,11 @@ class PageMediaPublisher<R : Any>(
     }
 
     fun forget(reply: R) {
+        val before = control.revision
         control.forget(reply)
         away.forget(reply)
         timers(Timer.Departure, away.dueAt)
-        deliver(intake.forget(reply))
+        deliver(intake.forget(reply), before)
     }
 
     fun fire(timer: Timer) {
@@ -150,10 +151,9 @@ class PageMediaPublisher<R : Any>(
         shownState = event["state"]
     }
 
-    private fun deliver(result: PageMediaIntake.Heard<R>?) {
+    private fun deliver(result: PageMediaIntake.Heard<R>?, before: Int = control.revision) {
         scheduleIntake()
         result ?: return
-        val before = control.revision
         result.message?.let { message ->
             val owner = intake.frames.ownerOf(message.token)
             if (owner != null) control.heard(owner, message)
@@ -200,6 +200,7 @@ class PageMediaPublisher<R : Any>(
                 "canPrevious" to report.canPrevious,
                 "canNext" to report.canNext,
                 "playback" to report.playback,
+                "element" to report.element,
                 "frame" to report.token,
                 "ended" to report.ended,
                 "canPictureInPicture" to false,

@@ -1,5 +1,7 @@
 (() => {
   const playbackIds = new WeakMap();
+  const elements = new WeakMap();
+  let elementSequence = 0;
   const attachedOnce = new WeakSet();
   const independent = new WeakSet();
   const cancelled = new WeakMap();
@@ -8,6 +10,7 @@
   let pause = null;
   let run = null;
   let observer = null;
+  let rollback = null;
   const freshPlayback = (element) => { sequence = sequence >= 2147483646 ? 1 : sequence + 1; playbackIds.set(element, sequence); return sequence; };
   const playbackOf = (element) => !element ? 0 : playbackIds.get(element) || freshPlayback(element);
   const attached = (element) => !!element && element.ownerDocument === document && (element.isConnected !== false || (!(element instanceof HTMLVideoElement) && !attachedOnce.has(element)));
@@ -33,6 +36,8 @@
       body.canPrevious = actions.has("previoustrack");
       body.canNext = actions.has("nexttrack");
       body.playback = playbackOf(element);
+      if (!elements.has(element)) elements.set(element, ++elementSequence);
+      body.element = elements.get(element);
       if (pause && pause.element === element) body.systemPause = pause.request;
       if (run && run.element === element && run.playback === body.playback) body.systemPlay = run.request;
       body.canPictureInPicture = canPictureInPicture(element);
@@ -78,7 +83,7 @@
     observer.observe(document, { subtree: true, childList: true });
   };
   const interrupted = (element, playing) => {
-    if (playing) { cancelled.delete(element); freshPlayback(element); independent.add(element); }
+    if (playing) { cancelled.delete(element); freshPlayback(element); independent.add(element); if (rollback && rollback.element.deref() === element) rollback = null; }
     if (pause && pause.element === element) clearPause();
     if (run && run.element === element) cancel();
   };
@@ -100,12 +105,20 @@
     if (name === "cancelSystem") {
       if (pause && pause.request === request && pause.target === generationOf(stamp)) clearPause();
       if (run && run.request === request && run.target === generationOf(stamp)) cancel();
+      if (rollback && rollback.request === request && rollback.target === generationOf(stamp)) {
+        const record = rollback;
+        rollback = null;
+        const element = record.element.deref();
+        if (element && playbackOf(element) === record.playback && element.currentSrc === record.source) { try { originalPause.call(element); } catch (_) {} }
+        changedReport();
+      }
       return true;
     }
     if (name === "confirmSystem") {
       if (!run || !run.settled || run.request !== request || run.target !== generationOf(stamp) || wallNow() >= run.deadline || playbackOf(run.element) !== run.playback || !isPlaying(run.element)) return false;
       const completed = run;
       const receipt = snapshot(completed.element);
+      rollback = { element: new WeakRef(completed.element), request: completed.request, target: completed.target, playback: completed.playback, source: completed.source };
       run = null;
       clearTimeout(completed.timer);
       stopObserving();
@@ -119,6 +132,7 @@
       if (!element || !attached(element)) return false;
       if (!isPlaying(element)) { if (pause && pause.target === generationOf(stamp)) clearPause(); return false; }
       reset();
+      rollback = null;
       leaving = null;
       askedPause.set(element, Date.now());
       if (departed) departed.elements.delete(element);
@@ -133,7 +147,7 @@
       changedReport();
       return { accepted: true, receipt: snapshot(element) };
     }
-    if (name !== "systemPlay" || !valid() || pause.target !== generationOf(stamp)) return false;
+    if (name !== "systemPlay" || typeof WeakRef !== "function" || !valid() || pause.target !== generationOf(stamp)) return false;
     const offered = pause;
     clearPause();
     cancel();

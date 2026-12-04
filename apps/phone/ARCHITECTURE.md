@@ -5415,7 +5415,9 @@ titles and phrases that post links instead.
       - **Bounded confirmation.** System Pause and Play each have three seconds. Play stays paused in Media3's
         placeholder while its promise is pending. The page acknowledges the outcome, then native confirms an accepted
         Play and the page acknowledges receiving that confirmation. Without it the page cancels even a promise
-        that already succeeded. A timeout cancels the
+        that already succeeded. After sending the confirmation reply, the renderer retains one weak rollback receipt
+        for that original request and attempted session, so a reply dropped or received after the native deadline
+        remains cancellable without affecting a later independent play. A timeout cancels the
         operation as well as its waiter. Late promises cannot restart it or pause a newer user-started session.
         A tentative playback gets a fresh identity and remains suppressed from the controls and foreground service
         after cancellation until rollback or a fresh independent play. Commands-only changes immediately republish the buttons. The Android transport and sound script run
@@ -5503,6 +5505,10 @@ titles and phrases that post links instead.
         itself, `auto_pip_refused` when Android didn't float one it was offered as the person left Ardia (below 12,
         `enterPictureInPictureMode` said no; from 12, Ardia stopped after `onUserLeaveHint` without floating; a screen
         lock is not counted), `pip_returned_to_tab`, and the `auto_pip` launch field.
+    - **Floating controls follow the element.** A stable per-element id is separate from each play session id.
+      PiP updates its playback target after Play only while page, frame and element still match. Replacing the
+      element or frame invalidates that target. Floating-window generations and distinct PendingIntents prevent
+      an old window's actions from controlling a replacement. `PageMediaFloatTargetTest` covers the binding.
     - **Not built:** playback resumption after Ardia's process dies (no media button receiver and no
       `onPlaybackResumption`), so a Bluetooth play after that does nothing.
     - **Not shown on the emulator:** OEM battery managers, streaming during deep Doze, unplugging headphones,

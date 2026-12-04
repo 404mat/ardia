@@ -80,6 +80,53 @@ class PageMediaPublisherTest {
     }
 
     @Test
+    fun retiringAnOfferFrameRepublishesEvenWhenAnUnrelatedPausedFrameWasAlreadyBest() {
+        for (retire in listOf<(PageMediaPublisher<String>) -> Unit>(
+            { it.forget("player") },
+            { it.heard(PageMediaScript.PREFIX + """{"type":"gone","token":"frame123"}""", "player", it.currentGeneration) },
+            { it.documentChanged() },
+        )) {
+            val bench = Bench()
+            val page = bench.publisher("page", keepsPlaying = true)
+            page.heard(PageMediaScript.PREFIX + """{"type":"media","token":"frame123","state":"playing","playback":1}""", "player", page.currentGeneration)
+            page.systemCommand("systemPause", 1, "frame123") { }
+            page.heard(PageMediaScript.PREFIX + """{"type":"controlAnswer","token":"frame123","request":1,"playback":1,"accepted":true,"receipt":{"state":"paused","playback":1,"systemPause":1}}""", "player", page.currentGeneration)
+            page.heard(PageMediaScript.PREFIX + """{"type":"media","token":"frame123","state":"paused","playback":1,"systemPause":1}""", "player", page.currentGeneration)
+            page.heard(PageMediaScript.PREFIX + """{"type":"media","token":"decoy123","state":"paused","playback":9}""", "decoy", page.currentGeneration)
+            bench.runUntil(200)
+            assertNotNull(bench.emitted.last().second["resumeUntil"])
+            val before = bench.emitted.size
+            retire(page)
+            assertTrue(bench.emitted.size > before)
+            assertNull(bench.emitted.last().second["resumeUntil"])
+        }
+    }
+
+    @Test
+    fun aLateOrBudgetDroppedConfirmationThroughIntakeCancelsTheOriginalRequest() {
+        for (drop in listOf(false, true)) {
+            val bench = Bench()
+            val page = bench.publisher("page", keepsPlaying = true)
+            fun heard(body: String) = page.heard(PageMediaScript.PREFIX + body, "player", page.currentGeneration)
+            heard("""{"type":"media","token":"frame123","state":"playing","playback":1}""")
+            page.systemCommand("systemPause", 1, "frame123") { }
+            heard("""{"type":"controlAnswer","token":"frame123","request":1,"playback":1,"accepted":true,"receipt":{"state":"paused","playback":1,"systemPause":1}}""")
+            val results = ArrayList<Boolean>()
+            page.systemCommand("systemPlay", 1, "frame123", results::add)
+            heard("""{"type":"controlAnswer","token":"frame123","request":2,"playback":1,"accepted":true,"receipt":{"state":"playing","playback":2,"systemPlay":2}}""")
+            val answer = """{"type":"controlConfirmed","token":"frame123","request":2,"playback":1,"accepted":true,"receipt":{"state":"playing","playback":2}}"""
+            if (drop) { repeat(30) { heard("""{"type":"hello","token":"frame123"}""") }; heard(answer) }
+            assertTrue(results.isEmpty())
+            bench.now = PageMediaControl.COMMAND_MILLIS
+            page.fire(PageMediaPublisher.Timer.Control)
+            if (!drop) heard(answer)
+            assertEquals(listOf(false), results)
+            assertTrue(bench.posted.any { it.third.contains("\"name\":\"cancelSystem\"") && it.third.contains("\"request\":2") && it.third.contains("\"stamp\":1") })
+            assertEquals(true, bench.emitted.last().second["controlSuppressed"])
+        }
+    }
+
+    @Test
     fun aPageStartStopsThePagesSoundBeforeItSaysNothingPlays() {
         val steps = ArrayList<String>()
         val page = PageMediaPublisher<String>(

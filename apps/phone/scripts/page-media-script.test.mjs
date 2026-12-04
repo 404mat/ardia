@@ -1967,3 +1967,30 @@ test("a restored history document cannot reuse its former system Pause receipt",
   assert.equal(one.media.paused, true);
   assert.equal(one.sent.filter((body) => body.type === "controlAnswer" && body.request === 2).at(-1).accepted, false);
 });
+
+test("a confirmation reply delivered late or dropped still leaves rollback addressable by the original request", async () => {
+  for (const independent of [false, true]) {
+    const one = systemPlayback();
+    one.pause();
+    const original = one.report().playback;
+    one.order("systemPlay", 2);
+    await new Promise(setImmediate);
+    one.order("confirmSystem", 2, { stamp: original });
+    assert.ok(one.sent.some((body) => body.type === "controlConfirmed" && body.request === 2));
+    if (independent) await one.media.play();
+    one.flush(4000);
+    one.order("cancelSystem", 2, { stamp: original });
+    assert.equal(one.media.paused, !independent);
+  }
+});
+
+test("removing playing audio preserves ordinary reporting while its system Pause offer cannot survive removal", () => {
+  const one = systemPlayback();
+  one.remove(one.media);
+  one.order("report", 9);
+  one.flush();
+  assert.equal(one.report().state, "playing");
+  one.order("systemPause", 1);
+  assert.equal(one.sent.filter((body) => body.type === "controlAnswer" && body.request === 1).at(-1).accepted, false);
+  assert.equal(one.media.paused, false);
+});
