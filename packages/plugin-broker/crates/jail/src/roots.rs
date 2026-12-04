@@ -50,6 +50,7 @@ pub struct Granted<'a> {
     pub data: Option<RawFd>,
     pub program: Option<RawFd>,
     pub plugin_parents: &'a [OwnedFd],
+    pub linked_plugins: &'a [OwnedFd],
     pub forbidden: &'a [OwnedFd],
 }
 
@@ -83,6 +84,12 @@ pub fn check(granted: &Granted<'_>) -> Result<ProgramPlacement, Refusal> {
     let mut inside_a_parent = false;
     for parent_fd in granted.plugin_parents {
         if strictly_contains(parent_fd.as_raw_fd(), granted.plugin).map_err(io_refusal)? {
+            inside_a_parent = true;
+        }
+    }
+    let plugin_identity = sys::identity(granted.plugin).map_err(io_refusal)?;
+    for linked in granted.linked_plugins {
+        if sys::identity(linked.as_raw_fd()).map_err(io_refusal)? == plugin_identity {
             inside_a_parent = true;
         }
     }
@@ -313,6 +320,7 @@ mod tests {
             data: Some(data.as_raw_fd()),
             program: None,
             plugin_parents: &parents,
+            linked_plugins: &[],
             forbidden: &forbidden,
         };
         assert_eq!(check(&ok), Ok(ProgramPlacement::None));
@@ -343,6 +351,46 @@ mod tests {
             ..ok
         };
         assert!(check(&whole_disk).unwrap_err().0.contains("whole disk"));
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_linked_plugin_folder_is_accepted_only_as_the_folder_its_link_names() {
+        let base = scratch("linked");
+        let home = dir(&base.join("home"));
+        let plugins = dir(&base.join("home/.config/ardia/plugins"));
+        let target = dir(&base.join("dotfiles/ardia-plugins/notes"));
+        let neighbor = dir(&base.join("dotfiles/ardia-plugins/other"));
+        let data = dir(&base.join("home/.local/share/ardia/PluginData/notes"));
+        let parents = vec![plugins];
+        let forbidden = vec![home];
+        let linked = vec![dir(&base.join("dotfiles/ardia-plugins/notes"))];
+        let accepted = Granted {
+            plugin: target.as_raw_fd(),
+            data: Some(data.as_raw_fd()),
+            program: None,
+            plugin_parents: &parents,
+            linked_plugins: &linked,
+            forbidden: &forbidden,
+        };
+        assert_eq!(check(&accepted), Ok(ProgramPlacement::None));
+        let unlinked = Granted {
+            linked_plugins: &[],
+            ..accepted
+        };
+        assert!(check(&unlinked).unwrap_err().0.contains("isn't inside"));
+        let beside_it = Granted {
+            plugin: neighbor.as_raw_fd(),
+            ..accepted
+        };
+        assert!(check(&beside_it).unwrap_err().0.contains("isn't inside"));
+        let linked_home = vec![dir(&base.join("home"))];
+        let takes_home = Granted {
+            plugin: forbidden[0].as_raw_fd(),
+            linked_plugins: &linked_home,
+            ..accepted
+        };
+        assert!(check(&takes_home).unwrap_err().0.contains("would take in"));
         fs::remove_dir_all(base).unwrap();
     }
 }

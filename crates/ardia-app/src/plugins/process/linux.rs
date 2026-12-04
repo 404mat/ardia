@@ -96,6 +96,18 @@ fn directory(path: &str) -> io::Result<OwnedFd> {
     held(path, libc::O_PATH | libc::O_DIRECTORY)
 }
 
+fn linked_plugin(config: &str, name: &str) -> Option<OwnedFd> {
+    let link = Path::new(config).join("plugins").join(name);
+    if !std::fs::symlink_metadata(&link)
+        .ok()?
+        .file_type()
+        .is_symlink()
+    {
+        return None;
+    }
+    directory(link.to_str()?).ok()
+}
+
 fn find_bwrap() -> Option<OwnedFd> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Some(given) = std::env::var_os("ARDIA_PLUGIN_BWRAP").filter(|v| !v.is_empty()) {
@@ -163,6 +175,9 @@ pub(super) fn launch(launch: &Launch) -> Result<Spawned, String> {
     .iter()
     .filter_map(|path| path.to_str().and_then(|path| directory(path).ok()))
     .collect();
+    config.linked_plugins = linked_plugin(&spec.config, &launch.name)
+        .into_iter()
+        .collect();
     let work = match spec.kind {
         Kind::Script => {
             let Some((mode, args)) = launch.arguments.split_first() else {
@@ -261,6 +276,15 @@ mod tests {
 
     #[test]
     fn desktop_folder_plugin_host_runs_under_the_existing_jail() {
+        notes_host_round_trip(false);
+    }
+
+    #[test]
+    fn a_plugin_folder_linked_from_a_dotfiles_repo_runs_under_the_jail() {
+        notes_host_round_trip(true);
+    }
+
+    fn notes_host_round_trip(linked: bool) {
         let Some(exe) = super::super::host_binary() else {
             assert!(std::env::var_os("ARDIA_REQUIRE_PLUGIN_LAUNCHER").is_none());
             return;
@@ -268,10 +292,20 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path();
         let config = base.join("config");
-        let plugin = config.join("plugins/notes");
+        let listed = config.join("plugins/notes");
         let app = base.join("app");
         let data = app.join("PluginData/notes");
-        std::fs::create_dir_all(&plugin).unwrap();
+        let plugin = if linked {
+            let target = base.join("dotfiles/ardia-plugins/notes");
+            std::fs::create_dir_all(&target).unwrap();
+            std::fs::create_dir_all(base.join("dotfiles/ardia-plugins/other")).unwrap();
+            std::fs::create_dir_all(config.join("plugins")).unwrap();
+            std::os::unix::fs::symlink(&target, &listed).unwrap();
+            std::fs::canonicalize(&listed).unwrap()
+        } else {
+            std::fs::create_dir_all(&listed).unwrap();
+            listed
+        };
         std::fs::create_dir_all(&data).unwrap();
         std::fs::write(
             plugin.join("main.js"),
