@@ -3,6 +3,7 @@ use crate::model::Millis;
 use crate::omnibox::suggest::{PageRow, page_key};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
+use std::cmp::Reverse;
 
 pub const MAX_ENTRIES: usize = 100_000;
 pub const MAX_VISIT_TIMES: usize = 50;
@@ -37,10 +38,11 @@ impl HistoryEntry {
             31..=89 => 30.0,
             _ => 10.0,
         };
-        let samples: Vec<Millis> = if self.visit_times.is_empty() {
-            vec![self.last_visit]
+        let last = [self.last_visit];
+        let samples: &[Millis] = if self.visit_times.is_empty() {
+            &last
         } else {
-            self.visit_times.clone()
+            &self.visit_times
         };
         let mean = samples.iter().map(|&at| weight(at)).sum::<f64>() / samples.len() as f64;
         mean * f64::from(self.visits.max(1))
@@ -155,17 +157,33 @@ impl History {
     }
 
     pub fn recent(&self, limit: usize) -> Vec<&HistoryEntry> {
-        let mut list: Vec<&HistoryEntry> = self.entries.values().collect();
-        list.sort_by_key(|e| std::cmp::Reverse(e.last_visit));
-        list.truncate(limit);
-        list
+        if limit >= self.entries.len() {
+            let mut list: Vec<&HistoryEntry> = self.entries.values().collect();
+            list.sort_by_key(|e| Reverse(e.last_visit));
+            return list;
+        }
+        self.newest_where(limit, |_| true)
     }
 
     pub fn top_sites(&self, limit: usize, now: Millis) -> Vec<&HistoryEntry> {
-        let mut list: Vec<&HistoryEntry> = self.entries.values().collect();
-        list.sort_by(|a, b| b.frecency(now).total_cmp(&a.frecency(now)));
-        list.truncate(limit);
-        list
+        if self.entries.len() < 2 {
+            return self.entries.values().take(limit).collect();
+        }
+        let mut scored: Vec<(f64, usize, &HistoryEntry)> = self
+            .entries
+            .values()
+            .enumerate()
+            .map(|(at, e)| (e.frecency(now), at, e))
+            .collect();
+        let order = |a: &(f64, usize, &HistoryEntry), b: &(f64, usize, &HistoryEntry)| {
+            b.0.total_cmp(&a.0).then(a.1.cmp(&b.1))
+        };
+        if limit < scored.len() {
+            scored.select_nth_unstable_by(limit, order);
+            scored.truncate(limit);
+        }
+        scored.sort_unstable_by(order);
+        scored.into_iter().map(|(_, _, e)| e).collect()
     }
 
     pub fn search(&self, text: &str, limit: usize) -> Vec<&HistoryEntry> {
@@ -173,16 +191,43 @@ impl History {
         if needle.is_empty() {
             return self.recent(limit);
         }
-        let mut found: Vec<&HistoryEntry> = self
-            .entries
-            .values()
-            .filter(|e| {
-                e.url.to_lowercase().contains(&needle) || e.title.to_lowercase().contains(&needle)
-            })
-            .collect();
-        found.sort_by_key(|e| std::cmp::Reverse(e.last_visit));
-        found.truncate(limit);
-        found
+        self.newest_where(limit, |e| {
+            e.url.to_lowercase().contains(&needle) || e.title.to_lowercase().contains(&needle)
+        })
+    }
+
+    fn newest_where(
+        &self,
+        limit: usize,
+        keep: impl Fn(&HistoryEntry) -> bool,
+    ) -> Vec<&HistoryEntry> {
+        if limit >= self.entries.len() {
+            let mut found: Vec<&HistoryEntry> = self.entries.values().filter(|e| keep(e)).collect();
+            found.sort_by_key(|e| Reverse(e.last_visit));
+            return found;
+        }
+        let order = |a: &(usize, &HistoryEntry), b: &(usize, &HistoryEntry)| {
+            b.1.last_visit.cmp(&a.1.last_visit).then(a.0.cmp(&b.0))
+        };
+        let mut kept: Vec<(usize, &HistoryEntry)> = Vec::new();
+        let mut cutoff: Option<(usize, &HistoryEntry)> = None;
+        for (at, e) in self.entries.values().enumerate() {
+            if cutoff.is_some_and(|c| order(&(at, e), &c).is_gt()) || !keep(e) {
+                continue;
+            }
+            kept.push((at, e));
+            if kept.len() > limit.saturating_mul(2) {
+                kept.select_nth_unstable_by(limit, order);
+                cutoff = Some(kept[limit]);
+                kept.truncate(limit);
+            }
+        }
+        if kept.len() > limit {
+            kept.select_nth_unstable_by(limit, order);
+            kept.truncate(limit);
+        }
+        kept.sort_unstable_by(order);
+        kept.into_iter().map(|(_, e)| e).collect()
     }
 }
 
@@ -240,6 +285,7 @@ mod tests {
         ]);
         assert_eq!(history.top_sites(1, NOW)[0].url, "b");
         assert_eq!(history.search("B", 5).len(), 1);
+        assert_eq!(history.search(" ", 1)[0].url, "b");
         assert_eq!(
             history.remove_between(NOW - 300 * DAY_MS, NOW - 100 * DAY_MS),
             1
