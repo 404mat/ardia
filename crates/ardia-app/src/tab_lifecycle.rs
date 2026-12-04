@@ -780,6 +780,90 @@ fn delay_then(
     }
 }
 
+struct LifecycleTicker {
+    boot_until: Instant,
+    last_queued: Option<Instant>,
+}
+
+impl LifecycleTicker {
+    fn new(boot_until: Instant) -> Self {
+        Self {
+            boot_until,
+            last_queued: None,
+        }
+    }
+
+    fn step(
+        &mut self,
+        me: &Weak<AppCoordinator>,
+        wake: &LifecycleWake,
+        on_queue: &mut impl FnMut(&Arc<AppCoordinator>),
+    ) -> bool {
+        let now_instant = Instant::now();
+        let next_wait = {
+            let Some(coordinator) = me.upgrade() else {
+                return false;
+            };
+            if coordinator.is_shutting_down() {
+                None
+            } else if now_instant < self.boot_until {
+                Some(self.boot_until.saturating_duration_since(now_instant))
+            } else {
+                let system = crate::system_state::current();
+                let now = ardia_state::store::now_ms();
+                let state = coordinator.store().snapshot();
+                coordinator.next_lifecycle_wait(&state, system, now, now_instant)
+            }
+        };
+        wake.wait(next_wait);
+        let Some(coordinator) = self.after_min_gap(me, wake) else {
+            return me.strong_count() > 0;
+        };
+        let system = crate::system_state::current();
+        let now = ardia_state::store::now_ms();
+        let state = coordinator.store().snapshot();
+        let busy = coordinator.begin_busy_tick(&state, now).map(|generation| {
+            let readings = crate::child_cpu::sample();
+            (readings, now, generation)
+        });
+        let had_busy = busy.is_some();
+        let queued = coordinator.queue_lifecycle_tick(&state, system, busy, now);
+        if queued {
+            self.last_queued = Some(Instant::now());
+            on_queue(&coordinator);
+        } else if !had_busy && next_wait == Some(Duration::ZERO) {
+            wake.wait(Some(Duration::from_millis(50)));
+        }
+        true
+    }
+
+    fn after_min_gap(
+        &self,
+        me: &Weak<AppCoordinator>,
+        wake: &LifecycleWake,
+    ) -> Option<Arc<AppCoordinator>> {
+        let gap_ends = self.last_queued.map(|at| at + LIFECYCLE_MIN_GAP);
+        let coordinator = loop {
+            let coordinator = me.upgrade()?;
+            if coordinator.is_shutting_down() || Instant::now() < self.boot_until {
+                return None;
+            }
+            let Some(gap_left) = gap_ends
+                .map(|ends| ends.saturating_duration_since(Instant::now()))
+                .filter(|left| !left.is_zero())
+            else {
+                break coordinator;
+            };
+            let state = coordinator.store().snapshot();
+            coordinator.note_profiles_in_use(&state, ardia_state::store::now_ms());
+            drop(state);
+            drop(coordinator);
+            wake.wait(Some(gap_left));
+        };
+        Some(coordinator)
+    }
+}
+
 impl AppCoordinator {
     pub(crate) fn wake_lifecycle(&self) {
         let wake = Arc::clone(&self.bridge.lock().lifecycle.wake_signal);
@@ -802,63 +886,6 @@ impl AppCoordinator {
                 wake.notify();
             },
         )
-    }
-
-    fn run_lifecycle_tick_loop(
-        me: Weak<AppCoordinator>,
-        wake: Arc<LifecycleWake>,
-        boot_until: Instant,
-        mut on_queue: impl FnMut(&Arc<AppCoordinator>),
-    ) {
-        let mut last_queued: Option<Instant> = None;
-        loop {
-            let now_instant = Instant::now();
-            let next_wait = {
-                let Some(coordinator) = me.upgrade() else {
-                    return;
-                };
-                if coordinator.is_shutting_down() {
-                    None
-                } else if now_instant < boot_until {
-                    Some(boot_until.saturating_duration_since(now_instant))
-                } else {
-                    let system = crate::system_state::current();
-                    let now = ardia_state::store::now_ms();
-                    let state = coordinator.store().snapshot();
-                    coordinator.next_lifecycle_wait(&state, system, now, now_instant)
-                }
-            };
-            wake.wait(next_wait);
-            let Some(coordinator) = me.upgrade() else {
-                return;
-            };
-            if coordinator.is_shutting_down() || Instant::now() < boot_until {
-                continue;
-            }
-            if let Some(gap_left) =
-                last_queued.and_then(|at| LIFECYCLE_MIN_GAP.checked_sub(at.elapsed()))
-                && !gap_left.is_zero()
-            {
-                drop(coordinator);
-                wake.wait(Some(gap_left));
-                continue;
-            }
-            let system = crate::system_state::current();
-            let now = ardia_state::store::now_ms();
-            let state = coordinator.store().snapshot();
-            let busy = coordinator.begin_busy_tick(&state, now).map(|generation| {
-                let readings = crate::child_cpu::sample();
-                (readings, now, generation)
-            });
-            let had_busy = busy.is_some();
-            let queued = coordinator.queue_lifecycle_tick(&state, system, busy, now);
-            if queued {
-                last_queued = Some(Instant::now());
-                on_queue(&coordinator);
-            } else if !had_busy && next_wait == Some(Duration::ZERO) {
-                wake.wait(Some(Duration::from_millis(50)));
-            }
-        }
     }
 
     pub(crate) fn note_shown_tabs(&self, state: &BrowserState, now: Millis) {
@@ -907,16 +934,17 @@ impl AppCoordinator {
         let spawned = std::thread::Builder::new()
             .name("ardia-tab-lifecycle-tick".into())
             .spawn(move || {
-                Self::run_lifecycle_tick_loop(
-                    me,
-                    wake,
-                    Instant::now() + LIFECYCLE_TICK,
-                    |coordinator| {
-                        coordinator.post(|coordinator| {
-                            coordinator.drain_lifecycle_tick();
-                        });
-                    },
-                );
+                let mut ticker = LifecycleTicker::new(Instant::now() + LIFECYCLE_TICK);
+                let mut on_queue = |coordinator: &Arc<AppCoordinator>| {
+                    coordinator.post(|coordinator| {
+                        coordinator.drain_lifecycle_tick();
+                    });
+                };
+                loop {
+                    if !ticker.step(&me, &wake, &mut on_queue) {
+                        return;
+                    }
+                }
             });
         if let Err(problem) = spawned {
             log::warn!("tabs won't sleep on their own: {problem}");
@@ -3644,17 +3672,14 @@ pub(crate) mod tests {
         let loop_wake = std::sync::Arc::clone(&wake);
         let (exited_tx, exited) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            AppCoordinator::run_lifecycle_tick_loop(
-                me,
-                loop_wake,
-                Instant::now(),
-                move |coordinator| {
-                    let count = counter.fetch_add(1, Ordering::AcqRel) + 1;
-                    if count <= LOOP_TEST_TICK_CAP {
-                        coordinator.drain_lifecycle_tick();
-                    }
-                },
-            );
+            let mut ticker = LifecycleTicker::new(Instant::now());
+            let mut on_queue = move |coordinator: &std::sync::Arc<AppCoordinator>| {
+                let count = counter.fetch_add(1, Ordering::AcqRel) + 1;
+                if count <= LOOP_TEST_TICK_CAP {
+                    coordinator.drain_lifecycle_tick();
+                }
+            };
+            while ticker.step(&me, &loop_wake, &mut on_queue) {}
             let _ = exited_tx.send(());
         });
         LoopUnderTest {
@@ -3676,7 +3701,7 @@ pub(crate) mod tests {
         });
         let under_test = spawn_lifecycle_loop_for_test(&world.app);
         world.app.wake_lifecycle();
-        std::thread::sleep(Duration::from_millis(120));
+        std::thread::sleep(LIFECYCLE_MIN_GAP * 2 + Duration::from_millis(300));
         let during_playback = under_test.ticks();
         assert!(
             (1..=2).contains(&during_playback),
@@ -3723,6 +3748,88 @@ pub(crate) mod tests {
                 .last_audible_at
                 .contains_key(&world.front),
             "stopping audio must record last_audible_at promptly"
+        );
+        under_test.finish(world);
+    }
+
+    #[test]
+    fn a_profile_visit_inside_the_tick_gap_still_resets_its_idle_timer() {
+        let world = World::new(0);
+        let work = world
+            .app
+            .store()
+            .dispatch(Action::CreateProfile {
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            })
+            .expect("profile")
+            .profile
+            .expect("profile id");
+        let work_folder =
+            crate::reconcile::canonical_profile_folder(&world.app.store().snapshot(), &work);
+        let delay = Some(15 * MINUTE_MS);
+        {
+            let mut bridge = world.app.bridge.lock();
+            bridge.lifecycle.memory_saver_sent = None;
+            bridge.lifecycle.memory_saver_retry_at = Some(ardia_state::store::now_ms() - 1_000);
+        }
+        let under_test = spawn_lifecycle_loop_for_test(&world.app);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while under_test.ticks() == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(under_test.ticks(), 1);
+        let now = ardia_state::store::now_ms();
+        {
+            let mut bridge = world.app.bridge.lock();
+            let mut loaded = HashSet::new();
+            loaded.insert(work_folder.clone());
+            bridge.lifecycle.profiles.idle.ready(
+                &loaded,
+                &HashSet::new(),
+                now - 30 * MINUTE_MS,
+                delay,
+            );
+        }
+        assert!(
+            world
+                .app
+                .bridge
+                .lock()
+                .lifecycle
+                .profiles
+                .idle
+                .due(&work_folder, now, delay)
+        );
+        let visit = world
+            .app
+            .store()
+            .dispatch(Action::OpenWindow {
+                kind: WindowKind::Main,
+                profile: Some(work),
+                url: None,
+                frame: None,
+            })
+            .expect("work window")
+            .window
+            .expect("window id");
+        world.app.wake_lifecycle();
+        std::thread::sleep(Duration::from_millis(60));
+        world
+            .app
+            .store()
+            .dispatch(Action::CloseWindow { window: visit })
+            .expect("close work window");
+        world.app.wake_lifecycle();
+        std::thread::sleep(LIFECYCLE_MIN_GAP + Duration::from_millis(200));
+        assert!(
+            !world.app.bridge.lock().lifecycle.profiles.idle.due(
+                &work_folder,
+                ardia_state::store::now_ms(),
+                delay
+            ),
+            "a profile shown during the tick gap must still count as recently used"
         );
         under_test.finish(world);
     }

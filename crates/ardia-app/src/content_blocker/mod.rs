@@ -400,7 +400,9 @@ async fn page_loaded(
         if started.elapsed() > PAGE_LOAD_LIMIT {
             return Err("the extension page didn't load".into());
         }
-        let _ = delay(Duration::from_millis(50)).await;
+        if delay(Duration::from_millis(50)).await.is_err() {
+            return Err("the extension page's wait timer didn't start".into());
+        }
     }
 }
 
@@ -557,10 +559,14 @@ impl AppCoordinator {
         let me = self.weak();
         self.spawn(async move {
             loop {
-                let _ = delay(wait).await;
+                let timed = delay(wait).await.is_ok();
                 let Some(me) = me.upgrade() else {
                     return;
                 };
+                if !timed {
+                    me.bridge.lock().blocker.idle_watching.remove(&profile);
+                    return;
+                }
                 let now = me.clock_now();
                 let next = {
                     let mut bridge = me.bridge.lock();
@@ -728,8 +734,9 @@ impl AppCoordinator {
                             && scripts::retriable(&error, on_own_page)
                         {
                             attempts -= 1;
-                            let _ = delay(RETRY_AFTER).await;
-                            continue;
+                            if delay(RETRY_AFTER).await.is_ok() {
+                                continue;
+                            }
                         }
                         break Err(error);
                     }
