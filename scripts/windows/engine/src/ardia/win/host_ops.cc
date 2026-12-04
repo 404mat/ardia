@@ -408,6 +408,7 @@ void Host::CallOp(const std::string& verb, base::DictValue args,
     return std::move(reply).Run(base::Value(base::DictValue().Set("handle",
         base::NumberToString(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(handle))))));
   }
+  if (op == "devToolsCall") return CallDevToolsOp(contents, args, std::move(reply));
   if (op == "forwardWheel") return std::move(reply).Run(ForwardWheel(contents, args));
   if (op == "callPage" || op == "callFrame") {
     if (!CallPageScript(contents, Text(args, "kind"), Text(args, "json"),
