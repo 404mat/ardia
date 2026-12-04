@@ -56,9 +56,7 @@ fn build_rules(classes: &Classes) -> Rules {
                 "<token>",
             ),
             (
-                compile(
-                    r"\b(?:[rsp]k_(?:live|test)_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9]{16,})",
-                ),
+                compile(r"\b(?:[rsp]k_(?:live|test)_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9]{16,})"),
                 "<token>",
             ),
             (
@@ -73,9 +71,7 @@ fn build_rules(classes: &Classes) -> Rules {
             ),
             (compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), "<token>"),
             (
-                compile(&format!(
-                    r"\beyJ[{w}-]{{6,}}\.[{w}-]{{6,}}(?:\.[{w}-]*)?"
-                )),
+                compile(&format!(r"\beyJ[{w}-]{{6,}}\.[{w}-]{{6,}}(?:\.[{w}-]*)?")),
                 "<token>",
             ),
         ],
@@ -101,19 +97,12 @@ fn build_rules(classes: &Classes) -> Rules {
                 "<email>",
             ),
             (
-                compile(
-                    r#"(^|[\s(\[{=:,"'])~?/?(?:[^\s/"'<>()\[\]{}]+/)+[^\s"'<>()\[\]{},;]*"#,
-                ),
+                compile(r#"(^|[\s(\[{=:,"'])~?/?(?:[^\s/"'<>()\[\]{}]+/)+[^\s"'<>()\[\]{},;]*"#),
                 "${1}<path>",
             ),
+            (compile(r"(^|[\s(\[{=:,])~($|[\s)\]},;])"), "${1}<path>${2}"),
             (
-                compile(r"(^|[\s(\[{=:,])~($|[\s)\]},;])"),
-                "${1}<path>${2}",
-            ),
-            (
-                compile(
-                    r"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
-                ),
+                compile(r"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b"),
                 "<id>",
             ),
             (
@@ -136,9 +125,7 @@ fn build_rules(classes: &Classes) -> Rules {
                 "<host>",
             ),
             (
-                compile(&format!(
-                    r"(?i)\b(?:localhost|127\.0\.0\.1)(?::[{d}]+)?\b"
-                )),
+                compile(&format!(r"(?i)\b(?:localhost|127\.0\.0\.1)(?::[{d}]+)?\b")),
                 "<host>",
             ),
             (compile(&format!(r"\b[{d}]{{5,}}\b")), "<n>"),
@@ -482,10 +469,7 @@ mod tests {
             "read <path> failed"
         );
         assert_eq!(scrub_text("code ١٢٣٤٥٦ é", 200), "code <n> é");
-        assert_eq!(
-            scrub_text("ip ١٠.٠.٠.١ é", 200),
-            "ip <ip> é"
-        );
+        assert_eq!(scrub_text("ip ١٠.٠.٠.١ é", 200), "ip <ip> é");
     }
 
     #[test]
