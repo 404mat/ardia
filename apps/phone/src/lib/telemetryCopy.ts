@@ -212,7 +212,7 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
         fields: ["full_page_pdf_provided"],
       },
       {
-        text: "In the same daily counts, on iPhone: how often you started swiping a page back or forward while the last swipe was still settling. Counts only, never which page",
+        text: "In the same daily counts, on iPhone: how often a swipe back or forward on a page was ignored because the last swipe was still settling. Counts only, never which page",
         fields: ["page_swipes_overlapped"],
       },
       {
