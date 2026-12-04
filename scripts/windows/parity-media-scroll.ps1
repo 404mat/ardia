@@ -123,6 +123,7 @@ public class ArdiaNativeWindow {
 }
 public static class ArdiaNative {
  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+ [DllImport("user32.dll")] public static extern void keybd_event(byte key,byte scan,uint flags,UIntPtr extra);
  public delegate bool Callback(IntPtr hwnd, IntPtr state);
  [StructLayout(LayoutKind.Sequential)] public struct ScreenPoint { public int X,Y; }
  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(ScreenPoint point);
@@ -172,45 +173,6 @@ public static class ArdiaNative {
 }
 '@
 
-Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-public static class PrecisionPad {
- [StructLayout(LayoutKind.Sequential)] public struct Point { public int x,y; }
- [StructLayout(LayoutKind.Sequential)] public struct Creation {
-  public uint type,maxCount,feedback;
-  public IntPtr monitor;
-  public uint width,height,options;
- }
- [StructLayout(LayoutKind.Sequential)] public struct Info {
-  public uint type,id,frameId,flags;
-  public IntPtr source,target;
-  public Point pixel,himetric,pixelRaw,himetricRaw;
-  public uint time,history;
-  public int inputData;
-  public uint keys;
-  public ulong performance;
-  public uint buttonChange;
- }
- [StructLayout(LayoutKind.Explicit,Size=152)] public struct Contact {
-  [FieldOffset(0)] public uint type;
-  [FieldOffset(8)] public Info info;
- }
- [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
- [DllImport("user32.dll",SetLastError=true)] public static extern IntPtr CreateSyntheticPointerDevice2(ref Creation parameters);
- [DllImport("user32.dll",SetLastError=true)] public static extern bool InjectSyntheticPointerInput(IntPtr device,[In] Contact[] contacts,uint count);
- [DllImport("user32.dll")] public static extern void DestroySyntheticPointerDevice(IntPtr device);
- public static IntPtr Create() {
-  Creation p=new Creation {type=5,maxCount=2,feedback=3,monitor=IntPtr.Zero,width=12000,height=8000,options=3};
-  return CreateSyntheticPointerDevice2(ref p);
- }
- public static int Frame(IntPtr device,int displacement,uint flags) {
-  var contacts=new Contact[2];
-  for(int i=0;i<2;i++) contacts[i]=new Contact {type=5,info=new Info {type=5,id=(uint)(i+1),flags=flags,himetric=new Point {x=3000+i*2000+displacement,y=3500}}};
-  return InjectSyntheticPointerInput(device,contacts,2)?0:Marshal.GetLastWin32Error();
- }
-}
-'@
 function Write-Json([string]$name, $value) {
  [System.IO.File]::WriteAllText((Join-Path $outRoot "$name.json"), ($value | ConvertTo-Json -Depth 40), $utf8)
 }
@@ -225,7 +187,7 @@ function Pump-Http {
    $ctx.Response.ContentType = 'image/svg+xml'
   } else {
    $seed = if ($path.StartsWith('/seed')) { "localStorage.setItem('parity5077','synthetic');document.cookie='parity5077=synthetic;path=/';" } else { '' }
-   $html=[IO.File]::ReadAllText((Join-Path $PSScriptRoot '../touchpad-fixture.html'))
+   $html=[IO.File]::ReadAllText((Join-Path $PSScriptRoot '../media-fixture.html'))
    $body = [Text.Encoding]::UTF8.GetBytes($html)
    $ctx.Response.ContentType = 'text/html; charset=utf-8'
   }
@@ -323,7 +285,7 @@ function Case([string]$name,[scriptblock]$body) {
   captureArea=@('startup-and-native-page-host','capture-area-and-native-paste','clean-quit-before-restore')
   capture=@('startup-and-native-page-host','site-data-clearing','native-full-page-capture-and-paste','capture-area-and-native-paste','capture-cancel-and-same-origin-reload','clean-quit-before-restore')
   profiles=@('startup-and-native-page-host','duplicate-tab','restore-in-initially-unloaded-profile-prepare','clean-quit-before-restore','restore-in-initially-unloaded-profile','delete-synthetic-profile-confirmation','final-clean-quit')
-  touchpad=@('startup-and-native-page-host','consumed-horizontal-content','edge-history-positive','edge-history-negative','cancelled-history','clean-quit-before-restore')
+  matrix=@('startup-and-native-page-host','silent-matrix','muted-matrix','media-regression-agreement','clean-quit-before-restore')
   media=@('startup-and-native-page-host','scrollable-element','uncaptured-horizontal-wheel','navigation-back-forward','media-play-pause','media-pip-entry-exit','media-navigation-cleanup','clean-quit-before-restore')
   extensions=@('startup-and-native-page-host','synthetic-extension-popup','synthetic-extension-side-panel','clean-quit-before-restore')
  }
@@ -468,65 +430,54 @@ try {
    [ArdiaNative]::SetForegroundWindow([IntPtr]$root.handle)|Out-Null
    [ArdiaNative]::SetCursorPos([int]($page.left+$point.x),[int]($page.top+$point.y))|Out-Null
    Wait-Frames 100
-   if($action -eq 'click'){[ArdiaNative]::mouse_event(2,0,0,0,[UIntPtr]::Zero);[ArdiaNative]::mouse_event(4,0,0,0,[UIntPtr]::Zero)}else{[ArdiaNative]::mouse_event(4096,0,0,[uint32]$delta,[UIntPtr]::Zero)}
+   if($action -eq 'click'){Assert ([ArdiaNative]::ClickInside([IntPtr]$page.handle,[int]$point.x,[int]$point.y)) 'test page is covered; refusing native click'}else{[ArdiaNative]::mouse_event(4096,0,0,[uint32]$delta,[UIntPtr]::Zero)}
    Write-Json 'native-input-fallback' @{reason=$_.Exception.Message;method='Win32 mouse_event on disposable CI desktop';action=$action;target=$target;delta=$delta}
   }
  }
 
- $script:gestures=[Collections.Generic.List[object]]::new()
- function Gesture([string]$label,[string]$target,[int]$direction,[int]$distance,[int]$steps,[bool]$cancel=$false) {
-  $point=(Latest).rects.$target
-  $windows=@([ArdiaNative]::Windows($script:proc.Id));$root=$windows|Where-Object {$_.kind -eq 'Zed::Window' -and $_.width -gt 100}|Select-Object -First 1
-  $hosts=@($windows|Where-Object {$_.kind -eq 'Zed::NativeViewHost' -and $_.parent -eq $root.handle})
-  $page=$windows|Where-Object {$_.kind -like 'Chrome_WidgetWin*' -and $_.parent -in $hosts.handle -and $_.width -gt 100}|Select-Object -First 1
-  Assert ([bool]$page) 'no visible test-page target'
-  [ArdiaNative]::SetForegroundWindow([IntPtr]$root.handle)|Out-Null
-  [ArdiaNative]::SetCursorPos([int]($page.left+$point.x),[int]($page.top+$point.y))|Out-Null
-  Wait-Frames 250
-  $hit=[ArdiaNative]::WindowFromPoint([ArdiaNative+ScreenPoint]@{X=[int]($page.left+$point.x);Y=[int]($page.top+$point.y)})
-  Write-Json "$label-target" @{foreground=[PrecisionPad]::GetForegroundWindow().ToInt64();root=$root;page=$page;hit=$hit.ToInt64();point=$point}
-  $device=[PrecisionPad]::Create()
-  Assert ($device -ne [IntPtr]::Zero) "ordinary precision touchpad creation failed: $([Runtime.InteropServices.Marshal]::GetLastWin32Error())"
-  Wait-Frames 700
-  $frames=[Collections.Generic.List[object]]::new()
-  $before=@{state=(Latest);tab=(Rpc 'tabs.get' @{tab=$script:tab})}
-  try {
-   $frames.Add(@{phase='down';error=[PrecisionPad]::Frame($device,0,81927)})
-   Wait-Frames 30
-   for($i=1;$i -le $steps;$i++){
-    $offset=[int]($direction*$distance*$i/$steps)
-    $frames.Add(@{phase='move';offset=$offset;error=[PrecisionPad]::Frame($device,$offset,147462)})
-    Wait-Frames 20
+ Rpc 'close_tab' @{tab=$script:tab}|Out-Null
+ $script:matrix=[System.Collections.Generic.List[object]]::new()
+ function Checkpoint([string]$label,[string]$marker){Wait-Frames 650;$s=Latest;$script:matrix.Add(@{label=$label;marker=$marker;state=$s;media=@(Rpc 'media.list');tab=(Rpc 'tabs.get' @{tab=$script:tab})});Write-Json 'matrix' $script:matrix;return $s}
+ foreach($mode in @('silent','muted')) {
+ Case "$mode-matrix" {
+  $script:tab=(Rpc 'new_tab' @{url="$script:origin/$mode-a"}).tab;Wait-Tab $script:tab "$mode-a"|Out-Null;Wait-Frames 700
+  foreach($stage in @('fresh','restored')){
+   $marker="$mode-$stage"
+   if($stage -eq 'restored'){
+    Rpc 'tabs.navigate' @{tab=$script:tab;url="$script:origin/$mode-b"}|Out-Null;Wait-Tab $script:tab "$mode-b"|Out-Null
+    Fixture-Input 'click' 'pip'|Out-Null;Wait-Frames 400
+    Rpc 'tabs.back' @{tab=$script:tab}|Out-Null;Wait-Tab $script:tab "$mode-a"|Out-Null
+    Rpc 'tabs.forward' @{tab=$script:tab}|Out-Null;Wait-Tab $script:tab "$mode-b"|Out-Null;Wait-Frames 400
    }
-   $flags=if($cancel){311296}else{278528}
-   $frames.Add(@{phase=if($cancel){'cancel-up'}else{'up'};error=[PrecisionPad]::Frame($device,($direction*$distance),$flags)})
-   Wait-Frames 1100
-   $after=@{state=(Latest);tab=(Rpc 'tabs.get' @{tab=$script:tab});status=(Rpc 'status')}
-   $script:gestures.Add(@{label=$label;target=$target;direction=$direction;distanceHimetric=$distance;cancel=$cancel;api='CreateSyntheticPointerDevice2 options=SDCO_PHYSICAL_SIZE|SDCO_TOUCHPAD_GESTURE_ONLY, InjectSyntheticPointerInput PT_TOUCHPAD';infoBytes=[Runtime.InteropServices.Marshal]::SizeOf([type][PrecisionPad+Info]);contactBytes=[Runtime.InteropServices.Marshal]::SizeOf([type][PrecisionPad+Contact]);frames=$frames;before=$before;after=$after})
-   Write-Json 'gestures' $script:gestures
-   Capture-Window $label
-   Assert (@($frames|Where-Object {$_.error -ne 0}).Count -eq 0) 'an ordinary touchpad contact injection failed'
-   return $after
-  } finally {
-   [PrecisionPad]::Frame($device,0,311296)|Out-Null
-   [PrecisionPad]::DestroySyntheticPointerDevice($device)
+   Fixture-Input 'click' 'pip'|Out-Null;$s=Checkpoint 'page-play' $marker;Assert (-not$s.paused) "page play failed: $($s.error)"
+   Fixture-Input 'click' 'exit'|Out-Null;$s=Checkpoint 'page-pause' $marker;Assert ($s.paused) 'normal page pause failed'
+   Fixture-Input 'click' 'pip'|Out-Null;Checkpoint 'page-resume' $marker|Out-Null
+   Rpc 'media.control' @{tab=$script:tab;action='pause'}|Out-Null;Checkpoint 'ardia-pause' $marker|Out-Null
+   Rpc 'media.control' @{tab=$script:tab;action='play'}|Out-Null;Checkpoint 'ardia-resume' $marker|Out-Null
+   Capture-Window "$marker-resume"
   }
+  Rpc 'close_tab' @{tab=$script:tab}|Out-Null
+  'comparison states recorded; verdict is in matrix.json'
  }
- function Edge-Page {
-  Rpc 'tabs.navigate' @{tab=$script:tab;url="$script:origin/edge-a"}|Out-Null;Wait-Tab $script:tab 'edge-a'|Out-Null
-  Rpc 'tabs.navigate' @{tab=$script:tab;url="$script:origin/edge-b"}|Out-Null;Wait-Tab $script:tab 'edge-b'|Out-Null
-  Wait-Frames 500
  }
- Case 'consumed-horizontal-content' {
-  $before=Latest
-  $after=Gesture 'consumed-horizontal' 'horizontal' 1 1600 16
-  Assert ($after.state.scrollLeft -ne $before.scrollLeft) 'touchpad did not scroll horizontal content'
-  Assert ($after.state.path -eq $before.path) 'consumed horizontal content navigated history'
-  'virtual precision touchpad scrolled the element and retained the document; native phases must be checked in app logs'
+ Case 'media-regression-agreement' {
+  $failures=[Collections.Generic.List[object]]::new()
+  foreach($row in $script:matrix){
+   $expectedPaused=$row.label -in @('page-pause','ardia-pause');$expected=if($expectedPaused){'paused'}else{'playing'}
+   if($row.state.paused -ne $expectedPaused){$failures.Add(@{marker=$row.marker;label=$row.label;problem='renderer state';state=$row.state})}
+   $app=@($row.media|Where-Object {$_.tab -eq $row.tab.id})|Select-Object -First 1
+   if(-not$app -or $app.state -ne $expected){$failures.Add(@{marker=$row.marker;label=$row.label;problem='app state';expected=$expected;app=$app})}
+   if($row.marker.EndsWith('-restored') -and @($script:states|Where-Object {$_.reason -eq 'pageshow' -and $_.persisted -eq $true -and $_.instance -eq $row.state.instance}).Count -eq 0){$failures.Add(@{marker=$row.marker;problem='no confirmed history-cache restoration'})}
+   if($row.label -eq 'ardia-resume'){
+    $before=$script:matrix|Where-Object {$_.marker -eq $row.marker -and $_.label -eq 'ardia-pause'}|Select-Object -First 1
+    $advance=($row.state.time-$before.state.time+$row.state.duration)%$row.state.duration
+    if(-not($advance -gt 0.1)){$failures.Add(@{marker=$row.marker;problem='renderer time did not advance after Ardia resume';advance=$advance})}
+   }
+  }
+  Write-Json 'regression-verdict' @{passed=($failures.Count -eq 0);failures=$failures;pairedCheckpoints=$script:matrix.Count}
+  Assert ($failures.Count -eq 0) ($failures|ConvertTo-Json -Depth 12 -Compress)
+  'all fresh/restored short silent and muted audio/video renderer/app states agree'
  }
- Case 'edge-history-positive' {Edge-Page;$after=Gesture 'edge-positive' 'plain' 1 4500 30;"observed document $($after.state.path), native phase verdict from app log"}
- Case 'edge-history-negative' {Edge-Page;$after=Gesture 'edge-negative' 'plain' -1 2400 20;"observed document $($after.state.path), native phase verdict from app log"}
- Case 'cancelled-history' {Edge-Page;$after=Gesture 'edge-cancel' 'plain' 1 1800 18 $true;"observed document $($after.state.path), native cancellation verdict from app log"}
  Case 'clean-quit-before-restore' {Quit-App;'first phase exited 0'}
  if($Slice -in @('full','profiles')) {Start-App}
  Case 'restore-in-initially-unloaded-profile' {

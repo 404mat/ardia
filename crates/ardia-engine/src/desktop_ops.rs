@@ -638,12 +638,16 @@ impl<T: DesktopTransport> DesktopEngine<T> {
     pub(super) fn open_extension_view_op(
         &self,
         window: EngineWindowId,
+        source: Option<EngineTabId>,
         url: &str,
         profile: EngineProfileId,
         kind: ExtensionViewKind,
     ) -> EngineResult<Option<EngineTabId>> {
-        let payload =
+        let mut payload =
             json!({ "op": "openExtensionView", "url": url, "profile": profile, "kind": kind });
+        if let Some(source) = source {
+            payload["source"] = json!(source);
+        }
         self.open_by_op(window, profile, true, payload)
     }
 

@@ -1,5 +1,5 @@
 name: Engine CI
-run-name: Windows11 virtual precision touchpad over the packaged production hooks
+run-name: Corrected media DLLs, one focused fresh and restored silent and muted regression
 on:
   push:
     branches: [agent-check/parity-5077-media-scroll]
@@ -7,8 +7,88 @@ permissions:
   contents: read
   actions: read
 jobs:
-  features:
-    runs-on: windows-11-arm
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/linux
+            scripts/ci
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47422053757
+          name: engine-dev-linux-x64
+          path: ${{ runner.temp }}/parity-5077/engine
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47445144913
+          name: parity-dev-linux-app-host
+          path: ${{ runner.temp }}/parity-5077/app
+      - name: Exercise Linux X11 features with synthetic data
+        run: |
+          set -euo pipefail
+          scratch="$RUNNER_TEMP/parity-5077"
+          scripts/ci/gpui-linux-dev-packages.sh "$RUNNER_TEMP/gpui-apt"
+          mkdir -p "$scratch/unpacked"
+          shopt -s nullglob
+          archives=("$scratch"/engine/ArdiaCore-*-linux-x64.tar.xz)
+          [[ ${#archives[@]} == 1 ]] || { echo "Expected one Linux x64 runtime archive, found ${#archives[@]}"; exit 1; }
+          tar -xf "${archives[0]}" -C "$scratch/unpacked"
+          mapfile -t binaries < <(find "$scratch/unpacked" -type f -name chrome)
+          [[ ${#binaries[@]} == 1 ]] || { echo "Expected one chrome executable, found ${#binaries[@]}"; exit 1; }
+          runtime=$(dirname "${binaries[0]}")
+          install -m 755 "$scratch/app/libardia_app_host.so" "$runtime/libardia_app.so"
+          test ! -e /usr/lib/ardia
+          sudo install -d /usr/lib/ardia
+          sudo cp -a "$runtime/." /usr/lib/ardia/
+          sudo chown -R root:root /usr/lib/ardia
+          if [[ -f /usr/lib/ardia/chrome_sandbox ]]; then
+            sudo mv /usr/lib/ardia/chrome_sandbox /usr/lib/ardia/chrome-sandbox
+          fi
+          if [[ -f /usr/lib/ardia/chrome-sandbox ]]; then
+            sudo chmod 4755 /usr/lib/ardia/chrome-sandbox
+          fi
+          sudo apparmor_parser -r scripts/linux/ardia.apparmor
+          sudo apt-get install -y --no-install-recommends imagemagick xdotool x11-utils python3-gi python3-pil gir1.2-gtk-3.0 gdb tesseract-ocr
+          tar -xf "$scratch"/engine/ArdiaCore-*-linux-x64-symbols.tar.xz -C "$scratch/unpacked"
+          mkdir -m 700 "$scratch/cores"
+          sudo sysctl -w kernel.core_pattern="$scratch/cores/core.%e.%p"
+          ulimit -c unlimited
+          export ARDIA_LOG="warn,ardia_app::program_control=trace,ardia_app::boot=info,ardia_app::shell=info"
+          export XDG_DATA_HOME="$scratch/xdg-data" XDG_RUNTIME_DIR="$scratch/xdg-runtime"
+          mkdir -m 700 "$XDG_DATA_HOME" "$XDG_RUNTIME_DIR"
+          mkdir -m 700 "$scratch/results"
+          dbus-run-session -- bash -ec 'printf ardia-ci | gnome-keyring-daemon --unlock --components=secrets >/dev/null; exec xvfb-run -a -s "-screen 0 1440x1000x24" timeout 180 node scripts/linux/parity-media-scroll.mjs "$1/results/media"' _ "$scratch"
+      - if: always()
+        run: |
+          results="$RUNNER_TEMP/parity-5077/results"
+          for report in "$results"/*/features.md "$results"/*/stderr.log; do
+            if test -f "$report"; then tail -c 18000 "$report"; fi
+          done
+          scratch="$RUNNER_TEMP/parity-5077"
+          for dump in "$scratch"/cores/core.chrome.*; do
+            if test -f "$dump"; then
+              gdb -nx -batch -iex "set debug-file-directory $scratch/unpacked/ardiacore-linux-x64-symbols:/usr/lib/debug" -ex 'set print frame-arguments none' -ex 'thread apply all bt 35' /usr/lib/ardia/chrome "$dump" >"$results/$(basename "$dump").backtrace.log" 2>&1
+            fi
+          done
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: parity-5077-linux-media-scroll
+          path: |
+            ${{ runner.temp }}/parity-5077/results/**/*.json
+            ${{ runner.temp }}/parity-5077/results/**/*.md
+            ${{ runner.temp }}/parity-5077/results/**/*.log
+            ${{ runner.temp }}/parity-5077/results/**/*.png
+            ${{ runner.temp }}/parity-5077/results/**/*.txt
+          retention-days: 7
+  windows:
+    runs-on: windows-latest
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -17,13 +97,13 @@ jobs:
           sparse-checkout: |
             .github/workflows
             scripts/windows
-            scripts/touchpad-fixture.html
+            scripts/media-fixture.html
       - name: Parse the bounded acceptance harness
         shell: pwsh
         run: |
           $tokens = $null
           $errors = $null
-          [System.Management.Automation.Language.Parser]::ParseFile("$pwd/scripts/windows/parity-touchpad.ps1", [ref]$tokens, [ref]$errors) | Out-Null
+          [System.Management.Automation.Language.Parser]::ParseFile("$pwd/scripts/windows/parity-media-scroll.ps1", [ref]$tokens, [ref]$errors) | Out-Null
           if ($errors.Count) { $errors | Format-List; throw "Feature harness parse failed" }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
@@ -34,7 +114,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           github-token: ${{ github.token }}
-          run-id: 47433898906
+          run-id: 47445087087
           name: parity-dev-windows-app-host
           path: ${{ runner.temp }}/ardia-5077-windows/app
       - name: Exercise the normal GPUI app with synthetic local fixtures
@@ -56,15 +136,15 @@ jobs:
           New-Item -ItemType Directory -Path "$caseDir/results" -Force | Out-Null
           Get-FileHash "$app/chrome.dll","$app/ArdiaApp.dll","$app/Ardia.exe" -Algorithm SHA256 | ConvertTo-Json | Set-Content "$caseDir/results/artifact-hashes.json"
           $failed = $false
-          foreach ($slice in @('touchpad')) {
-            & pwsh -NoLogo -NoProfile -File scripts/windows/parity-touchpad.ps1 -App $app -Out "$caseDir/results/$slice" -Slice $slice
+          foreach ($slice in @('matrix')) {
+            & pwsh -NoLogo -NoProfile -File scripts/windows/parity-media-scroll.ps1 -App $app -Out "$caseDir/results/$slice" -Slice $slice
             if ($LASTEXITCODE) { $failed = $true }
           }
           if ($failed) { throw "A bounded feature slice failed" }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: parity-5077-windows-native-touchpad
+          name: parity-5077-windows-media-scroll
           path: |
             ${{ runner.temp }}/ardia-5077-windows/results/artifact-hashes.json
             ${{ runner.temp }}/ardia-5077-windows/results/*/*.json

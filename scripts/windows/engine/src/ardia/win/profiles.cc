@@ -145,7 +145,7 @@ class ProfileDeletion : public ProfileObserver, public ProfileManagerObserver,
                         public std::enable_shared_from_this<ProfileDeletion> {
  public:
   ProfileDeletion(base::FilePath path, Reply reply)
-      : path_(std::move(path)), reply_(std::move(reply)), deadline_(base::TimeTicks::Now() + base::Seconds(20)) {}
+      : path_(std::move(path)), reply_(std::move(reply)) {}
 
   ~ProfileDeletion() override = default;
 
@@ -212,27 +212,45 @@ class ProfileDeletion : public ProfileObserver, public ProfileManagerObserver,
       return Fail("the profile has another live owner");
     }
     if (next_ == pages_.size()) return Retire();
-    auto& page = pages_[next_++];
-    if (!page.contents) return QueueConfirm();
+    auto& page = pages_[next_];
+    if (!page.contents) return NextPage();
     if (page.document.AsRenderFrameHostIfValid() != page.contents->GetPrimaryMainFrame()) {
       return Fail("a profile page changed during deletion; try again");
     }
     auto* state = TabState::FromWebContents(page.contents.get());
-    if ((state && state->closing_after_unload()) || !page.contents->NeedToFireBeforeUnload()) return QueueConfirm();
-    if (!state || state->key().empty() || !Host::Get()->Shows(state->key())) {
-      return Fail("show the page that needs confirmation before deleting this profile");
+    if ((state && state->closing_after_unload()) || !page.contents->NeedToFireBeforeUnload()) return NextPage();
+    auto* host = Host::Get();
+    if (!state || state->key().empty() || !host->CanPresentProfileQuestion(page.contents.get())) {
+      return Fail("the page that needs confirmation cannot be shown");
+    }
+    if (!host->Shows(state->key()) || ::GetForegroundWindow() != host->ParentFor(page.contents.get())) {
+      const auto now = base::TimeTicks::Now();
+      if (presentation_deadline_.is_null()) {
+        presentation_deadline_ = now + base::Seconds(5);
+        Emit("bridge", base::DictValue().Set("event", "activation").Set("key", state->key())
+            .Set("reason", "profileDeletion"));
+      } else if (now >= presentation_deadline_) {
+        return Fail("the page that needs confirmation did not become visible");
+      }
+      return QueueConfirm(base::Milliseconds(50));
     }
     state->AskBeforeLeaving(base::BindOnce([](std::shared_ptr<ProfileDeletion> request, bool leave) {
       if (!leave) return request->Fail("a page refused to close; the profile was kept");
-      request->QueueConfirm();
+      request->NextPage();
     }, shared_from_this()));
   }
 
-  void QueueConfirm() {
-    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+  void NextPage() {
+    ++next_;
+    presentation_deadline_ = base::TimeTicks();
+    QueueConfirm(base::TimeDelta());
+  }
+
+  void QueueConfirm(base::TimeDelta delay) {
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
         FROM_HERE, base::BindOnce([](std::shared_ptr<ProfileDeletion> request) {
           request->ConfirmNext();
-        }, shared_from_this()));
+        }, shared_from_this()), delay);
   }
 
   void Retire() {
@@ -250,6 +268,7 @@ class ProfileDeletion : public ProfileObserver, public ProfileManagerObserver,
     for (const auto& page : pages_) {
       if (page.contents) Host::Get()->CloseProfilePage(page.contents.get());
     }
+    deadline_ = base::TimeTicks::Now() + base::Seconds(20);
     WaitForPages();
   }
 
@@ -302,6 +321,7 @@ class ProfileDeletion : public ProfileObserver, public ProfileManagerObserver,
   std::shared_ptr<ProfileDeletion> pending_mark_;
   base::WeakPtr<Profile> original_;
   base::TimeTicks deadline_;
+  base::TimeTicks presentation_deadline_;
   std::vector<Page> pages_;
   size_t next_ = 0;
   base::ScopedObservation<Profile, ProfileObserver> observation_{this};
