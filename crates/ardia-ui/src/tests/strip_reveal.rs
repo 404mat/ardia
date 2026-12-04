@@ -614,6 +614,11 @@ fn a_drag_inside_the_open_strip_keeps_it_open_until_the_drag_leaves_it(cx: &mut 
             peek.leave_at.is_some(),
             "releasing the drag outside the strip starts its close delay"
         );
+        peek.tick(std::time::Instant::now() + crate::sidebar::tab_strip::PEEK_CLOSE_DELAY * 2);
+        assert!(
+            !peek.out,
+            "the strip closes once the delay after the release passes"
+        );
     });
 }
 
