@@ -156,11 +156,11 @@ pub fn window_options(spec: WindowSpec) -> WindowOptions {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::host::UiHost;
 
     #[gpui::test]
     #[cfg(target_os = "macos")]
     fn browser_windows_enable_deep_color_only_for_the_new_tab_glow(cx: &mut gpui::TestAppContext) {
+        use crate::host::UiHost;
         let browser = crate::tests::support::Browser::open(cx);
         let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
         visual.run_until_parked();
