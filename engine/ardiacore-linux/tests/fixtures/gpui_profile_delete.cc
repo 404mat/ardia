@@ -13,7 +13,7 @@ using FilePath = std::string;
 using OnceClosure = std::function<void()>;
 inline std::deque<OnceClosure> tasks;
 template<class T> struct WeakPtr {
-  T* pointer;
+  T* pointer = nullptr;
   std::weak_ptr<bool> live;
   explicit operator bool() const { auto alive = live.lock(); return alive && *alive; }
   T* get() const { return *this ? pointer : nullptr; }
@@ -56,6 +56,7 @@ struct OneShotTimer {
   void Stop() { callback = {}; }
 };
 using RepeatingTimer = OneShotTimer;
+struct CallbackListSubscription {};
 template<class Source, class Observer> struct ScopedObservation {
   Source* source = nullptr;
   Observer* observer;
@@ -82,8 +83,32 @@ struct ProfileManagerObserver {
   virtual void OnProfileManagerDestroying() {}
 };
 struct BrowserWindowInterface {
+  enum class ClosingStatus { kDeniedByUser, kDeniedByPolicy, kDeniedUnloadHandlersNeedTime };
   Profile* profile;
+  int closes = 0;
+  base::WeakPtrFactory<BrowserWindowInterface> weak{this};
+  explicit BrowserWindowInterface(Profile* value) : profile(value) {}
   Profile* GetProfile() { return profile; }
+  auto GetWeakPtr() { return weak.GetWeakPtr(); }
+  BrowserWindowInterface* GetWindow() { return this; }
+  void Close() { ++closes; }
+};
+struct UnloadController {
+  inline static std::map<BrowserWindowInterface*, UnloadController> controllers;
+  bool confirmed = false;
+  int resets = 0;
+  std::function<void(bool)> pending;
+  static UnloadController* From(BrowserWindowInterface* browser) { return &controllers[browser]; }
+  bool RunBeforeUnloadForShutdown(bool skip, std::function<void(bool)> answer) {
+    assert(!skip);
+    if (confirmed) return false;
+    pending = std::move(answer);
+    return true;
+  }
+  void ResetBeforeUnloadForShutdown() { ++resets; pending = {}; confirmed = false; }
+  base::CallbackListSubscription RegisterBrowserCloseCancelled(
+      std::function<void(BrowserWindowInterface*, BrowserWindowInterface::ClosingStatus)>) { return {}; }
+  void Answer(bool value) { confirmed = value; auto done = std::move(pending); done(value); }
 };
 struct BrowserCollectionObserver {
   virtual ~BrowserCollectionObserver() = default;
@@ -120,15 +145,6 @@ namespace ProfileDestroyer {
 inline int destroyed = 0;
 void DestroyOTRProfileWhenAppropriate(Profile*) { ++destroyed; }
 }
-namespace chrome {
-std::function<void(const base::FilePath&)> approved;
-std::function<void(const base::FilePath&)> refused;
-void CloseAllBrowsersWithProfile(Profile*, bool skip, auto success, auto aborted) {
-  assert(!skip);
-  approved = std::move(success);
-  refused = std::move(aborted);
-}
-}
 struct Result { int calls = 0; bool deleted = false; std::string error; };
 struct AppReply {
   Result* result;
@@ -140,18 +156,24 @@ ARDIA_PROFILE_DELETE
 
 int main() {
   Profile profile;
+  BrowserWindowInterface browser{&profile};
+  GlobalBrowserCollection::GetInstance()->browsers = {&browser};
+  bool exclusive = true;
   Result success;
-  ProfileDeletion::Start(&profile, [](Profile*) { return true; }, {&success});
+  ProfileDeletion::Start(&profile, [&](Profile*) { return exclusive; }, {&success});
   auto* operation = base::WeakPtrFactory<ProfileDeletion>::last;
   assert(DeletingDesktopProfiles().contains("Work"));
   Result duplicate;
   ProfileDeletion::Start(&profile, [](Profile*) { return true; }, {&duplicate});
   assert(duplicate.calls == 1 && !duplicate.error.empty());
-  BrowserWindowInterface browser{&profile};
-  GlobalBrowserCollection::GetInstance()->browsers = {&browser};
-  chrome::approved("Work");
+  auto deadline_already_posted = operation->timeout_.callback;
+  UnloadController::From(&browser)->Answer(true);
   base::Drain();
-  assert(process.manager.marks == 0 && success.calls == 0);
+  assert(browser.closes == 1 && process.manager.marks == 0 && success.calls == 0);
+  assert(!operation->timeout_.callback);
+  deadline_already_posted();
+  base::Drain();
+  assert(success.calls == 0);
   GlobalBrowserCollection::GetInstance()->browsers.clear();
   Profile private_profile;
   private_profile.path = "@Work";
@@ -162,10 +184,8 @@ int main() {
   operation->drain_.callback();
   assert(ProfileDestroyer::destroyed == 1);
   profile.private_profiles.clear();
-  auto deadline_already_posted = operation->timeout_.callback;
   operation->drain_.callback();
   assert(process.manager.marks == 1 && success.calls == 0);
-  assert(!operation->timeout_.callback);
   deadline_already_posted();
   base::Drain();
   assert(success.calls == 0 && DeletingDesktopProfiles().contains("Work"));
@@ -178,20 +198,44 @@ int main() {
   assert(success.calls == 1 && success.deleted && DeletingDesktopProfiles().contains("Work"));
   DeletingDesktopProfiles().clear();
   marked.clear();
+  GlobalBrowserCollection::GetInstance()->browsers = {&browser};
   Result cancelled;
-  ProfileDeletion::Start(&profile, [](Profile*) { return true; }, {&cancelled});
-  chrome::refused("Work");
-  chrome::approved("Work");
+  ProfileDeletion::Start(&profile, [&](Profile*) { return exclusive; }, {&cancelled});
+  UnloadController::From(&browser)->Answer(false);
   base::Drain();
   assert(cancelled.calls == 1 && !cancelled.error.empty() && DeletingDesktopProfiles().empty());
+  Result popup_arrival;
+  ProfileDeletion::Start(&profile, [&](Profile*) { return exclusive; }, {&popup_arrival});
+  operation = base::WeakPtrFactory<ProfileDeletion>::last;
+  auto held_approval = UnloadController::From(&browser)->pending;
+  BrowserWindowInterface foreign_popup{&profile};
+  GlobalBrowserCollection::GetInstance()->browsers.push_back(&foreign_popup);
+  exclusive = false;
+  operation->OnBrowserCreated(&foreign_popup);
+  base::Drain();
+  held_approval(true);
+  base::Drain();
+  assert(popup_arrival.calls == 1 && !popup_arrival.error.empty());
+  assert(foreign_popup.closes == 0 && browser.closes == 1 && DeletingDesktopProfiles().empty());
+  exclusive = true;
+  GlobalBrowserCollection::GetInstance()->browsers = {&browser};
+  Result timeout;
+  ProfileDeletion::Start(&profile, [&](Profile*) { return exclusive; }, {&timeout});
+  operation = base::WeakPtrFactory<ProfileDeletion>::last;
+  held_approval = UnloadController::From(&browser)->pending;
+  operation->timeout_.callback();
+  base::Drain();
+  held_approval(true);
+  base::Drain();
+  assert(timeout.calls == 1 && !timeout.error.empty() && browser.closes == 1 && DeletingDesktopProfiles().empty());
   Result foreign;
   ProfileDeletion::Start(&profile, [](Profile*) { return false; }, {&foreign});
   base::Drain();
   assert(foreign.calls == 1 && !foreign.error.empty() && DeletingDesktopProfiles().empty());
+  GlobalBrowserCollection::GetInstance()->browsers.clear();
   process.manager.keepalives[ProfileKeepAliveOrigin::kForeign] = 1;
   Result shared;
   ProfileDeletion::Start(&profile, [](Profile*) { return true; }, {&shared});
-  chrome::approved("Work");
   base::Drain();
   assert(shared.calls == 1 && !shared.error.empty() && process.manager.marks == 1);
   assert(DeletingDesktopProfiles().empty());
