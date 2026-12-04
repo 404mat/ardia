@@ -58,6 +58,7 @@ class Host : public TabStripModelObserver,
   void ForgetProfile(Profile* profile);
   bool Shows(const std::string& key) const;
   bool OpensLivePage(const content::WebContents* contents) const;
+  bool CanPresentProfileQuestion(content::WebContents* page) const;
   HWND VisibleParent() const;
   HWND ParentFor(content::WebContents* contents) const;
   uint64_t PageViewFor(content::WebContents* contents) const;

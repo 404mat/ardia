@@ -2774,7 +2774,18 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         profile: EngineProfileId,
         kind: ExtensionViewKind,
     ) -> EngineResult<Option<EngineTabId>> {
-        self.open_extension_view_op(window, url, profile, kind)
+        self.open_extension_view_op(window, None, url, profile, kind)
+    }
+
+    fn open_extension_view_for_tab(
+        &self,
+        window: EngineWindowId,
+        source: EngineTabId,
+        url: &str,
+        profile: EngineProfileId,
+        kind: ExtensionViewKind,
+    ) -> EngineResult<Option<EngineTabId>> {
+        self.open_extension_view_op(window, Some(source), url, profile, kind)
     }
 
     fn restore_tab(

@@ -4183,10 +4183,22 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return;
     }
     Browser* browser = nullptr;
+    const std::string source = StringArg(args, "source");
+    if (!source.empty()) {
+      auto* page = FindTab(source);
+      browser = page ? BrowserOf(page) : nullptr;
+      auto found = hosted_.find(browser);
+      if (!browser || found == hosted_.end() || found->second.parent != parent ||
+          found->second.profile != profile || found->second.shown != source) {
+        reply.SendError("the extension source page is unavailable");
+        return;
+      }
+    }
     ShowPopupCallback shown;
     const uint64_t serial = ++extension_surface_serial_;
     const GURL target(url);
     for (auto it = pending_extension_popups_.begin(); it != pending_extension_popups_.end(); ++it) {
+      if (browser && it->first != browser) continue;
       auto* frame = it->second.document.AsRenderFrameHostIfValid();
       if (kind == "popup" && it->second.parent == parent && it->second.extension == target.GetHost() && !frame) {
         Browser* stale = it->first;
