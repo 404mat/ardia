@@ -42,7 +42,7 @@ import { NIGHT_SHADE, SWIPE_NAVIGATION } from "../settings/SitePages";
 import { useThisSite } from "../settings/ThisSite";
 import { actionColumns } from "../../state/page/menuActionColumns";
 import { menuSwitchHint, type MenuModel, type MenuSwitch } from "../../state/page/pageMenu";
-import { useMenuTitle, useTitleFeedback } from "../../state/page/hooks";
+import { useTitleFeedback } from "../../state/page/hooks";
 import { useIsPinned, useSendTargets } from "../../state/sync/hooks";
 import { useTab } from "../../state/tabs/hooks";
 import { font, iconRoles, pageMenuLayout, pageMenuMotion, PressInPlace, SheetScrollView, smoothCorners, space, Symbol, ToggleRow as SharedToggleRow, useDesign, usePressStyle, useTheme, type MenuItem, type PressKind, type SymbolName } from "../ui";
@@ -50,6 +50,7 @@ import { MenuTrigger } from "../ui/MenuTrigger";
 import { syncOffered } from "../../state/sync/offer";
 import { usePageSummariesEnabled } from "../../state/pageSummary/enabled";
 import { fillCurrentPassword, usePasswordFillOffered } from "../../state/page/passwords";
+import { AddressButton, useMenuAddress } from "./pageMenuAddress";
 import { pageMenuCards, pageMenuInkFrom } from "./pageMenuTokens";
 
 export const usePageMenuInk = () => pageMenuInkFrom(useTheme());
@@ -315,24 +316,23 @@ function ZoomRow({ model, large }: { model: MenuModel; large: boolean }) {
 function NavigationBar({ tabId, model, large, topRadius }: { tabId: string; model: MenuModel; large: boolean; topRadius?: number }) {
   const theme = useTheme();
   const ink = usePageMenuInk();
-  const title = useMenuTitle(tabId);
+  const address = useMenuAddress(tabId);
   const feedback = useTitleFeedback();
-  const shown = feedback ?? title;
-  const titleStyle = usePressStyle("text", { style: large ? styles.titleBelow : styles.title });
+  const shown = feedback ?? address;
   const titleButton = (
-    <Pressable testID="pageMenuTitle" accessibilityRole="button" accessibilityLabel={shown} accessibilityHint="Edits the search" onPress={editPageQuery} style={titleStyle}>
+    <AddressButton testID="pageMenuTitle" label={shown} hint="Edits the search" onPress={editPageQuery} pressKind="text" style={large ? styles.titleBelow : styles.title} lineHeight={font.subheadline.lineHeight} lines={large ? pageMenuCards.addressLinesBelow : pageMenuCards.addressLines}>
       <LayoutAnimationConfig skipEntering>
         <Animated.Text
           key={shown}
           entering={TITLE_IN}
           exiting={TITLE_OUT}
-          style={[font.body, styles.titleText, large && !feedback ? styles.leading : styles.centered, feedback ? styles.feedback : null, { color: feedback ? theme.spaceAccentInk : theme.label }]}
-          numberOfLines={large ? 3 : feedback ? pageMenuCards.feedbackLines : 1}
+          style={[feedback ? font.body : font.subheadline, large && !feedback ? styles.leading : styles.centered, feedback ? styles.feedback : null, { color: feedback ? theme.spaceAccentInk : theme.label }]}
+          numberOfLines={feedback ? pageMenuCards.feedbackLines : undefined}
         >
           {shown}
         </Animated.Text>
       </LayoutAnimationConfig>
-    </Pressable>
+    </AddressButton>
   );
   return (
     <View testID="pageMenuCapsule" style={[styles.navigation, { backgroundColor: ink.cell }, topRadius === undefined ? null : { borderTopLeftRadius: topRadius, borderTopRightRadius: topRadius }]}>
@@ -477,9 +477,8 @@ const styles = StyleSheet.create({
   navigationRow: { flexDirection: "row", alignItems: "center", minHeight: pageMenuCards.barHeight },
   barButton: { minWidth: pageMenuCards.barButton, minHeight: pageMenuCards.barHeight, alignItems: "center", justifyContent: "center" },
   navigationDivider: { height: pageMenuCards.divider, marginHorizontal: pageMenuCards.rowInset },
-  title: { flex: 1, paddingHorizontal: space.xs, justifyContent: "center", minHeight: pageMenuCards.barHeight },
+  title: { flex: 1, paddingHorizontal: space.xs, paddingVertical: space.xs, justifyContent: "center", minHeight: pageMenuCards.barHeight },
   titleBelow: { paddingHorizontal: space.s, paddingVertical: space.m },
-  titleText: { fontWeight: "600" },
   fill: { flex: 1 },
   centered: { textAlign: "center" },
   leading: { textAlign: "left" },
