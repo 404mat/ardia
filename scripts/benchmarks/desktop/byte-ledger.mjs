@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { binaryOf, devtools, launch, processInfo, processTable, withCleanup } from "../../lib/instance.mjs";
 import { gpuiSeedSession, isGpuiApp } from "./gpui-driver.mjs";
+import { CaptureRejected, rejectedExitCode, rejectionReport } from "./byte-ledger/capture-outcome.mjs";
 
 const help = `Usage: node scripts/benchmarks/desktop/byte-ledger.mjs --app <scratch GPUI.app>
   --out <private scratch root> --interface <physical interface> --revision <app commit>
@@ -18,7 +19,11 @@ Launch a fresh hidden instance and print a JSON ledger of attributed IP bytes.
 Omit --url for an about:blank startup. The capture runs tcpdump under a Perl
 supervisor using noninteractive sudo. Use the Mac's active physical default
 interface. The run requires at least 1 KiB of Chromium IP traffic each way.
---net-log saves Chromium's default network log in the scratch profile.`;
+--net-log saves Chromium's default network log in the scratch profile.
+A capture whose HTTPS document is missing or unloaded, or that falls below that
+traffic floor, exits ${rejectedExitCode} once its packets are attributed and the app
+has exited. It prints only {"outcome":"rejected","reason":...} on standard output.
+Every other failure exits 1.`;
 
 const supervisor = `
 my $pid = fork();
@@ -148,17 +153,21 @@ async function capture(iface, data, signal) {
     },
     async finish() {
       return withCleanup(async () => {
-        const code = await stop();
-        const kernelDrops = Number(/^(\d+) packets dropped by kernel$/m.exec(stderr)?.[1]);
-        if (code !== 0 || kernelDrops !== 0) {
-          throw new Error(`tcpdump did not finish with zero kernel drops: ${failure ?? stderr.trim()}`);
-        }
+        const kernelDrops = requireCleanTcpdumpExit(await stop(), stderr, failure);
         const input = createReadStream(path, { fd: output, start: 0, autoClose: false });
         const rows = await collectPacketRows(createInterface({ input }), window);
         return { kernelDrops, rows };
       }, () => closeSync(output));
     },
   };
+}
+
+export function requireCleanTcpdumpExit(code, stderr, failure) {
+  const kernelDrops = Number(/^(\d+) packets dropped by kernel$/m.exec(stderr)?.[1]);
+  if (failure || code !== 0 || kernelDrops !== 0) {
+    throw new Error(`tcpdump did not finish cleanly with zero kernel drops: ${failure ?? stderr.trim()}`);
+  }
+  return kernelDrops;
 }
 
 function processes() {
@@ -194,8 +203,8 @@ export function ledger(rows, pid, helpers) {
   for (const row of rows.values()) {
     const owner = [row.effective, row.pid].find((id) => id === pid || helpers.has(id));
     if (!owner) continue;
-    if (row.last > (helpers.get(owner)?.until ?? Infinity)) throw new Error(`Packet arrived after the last verified process sample for helper PID ${owner}`);
     if (row.unreadable) throw new Error(`Could not read ${row.unreadable} attributed IP packet headers`);
+    if (row.last > (helpers.get(owner)?.until ?? Infinity)) throw new Error(`Packet arrived after the last verified process sample for helper PID ${owner}`);
     add(owner === pid ? processes.app : processes.chromiumHelpers, row);
     const delegated = owner === row.effective && row.pid && row.pid !== owner;
     if (delegated) add(viaEffectivePid, row);
@@ -221,7 +230,7 @@ export function ledger(rows, pid, helpers) {
 
 export function requireOnlineCapture(chromium) {
   if (chromium.sent < 1024 || chromium.received < 1024) {
-    throw new Error("The capture needs at least 1 KiB of Chromium IP traffic in each direction");
+    throw new CaptureRejected("insufficient-traffic", "The capture needs at least 1 KiB of Chromium IP traffic in each direction");
   }
 }
 
@@ -253,7 +262,7 @@ export function summarizeNetLog(log, start, end) {
 async function verifyPage(instance, url, end) {
   const response = await fetch(`http://127.0.0.1:${instance.port}/json/list`, { signal: AbortSignal.timeout(1000) });
   const target = (await response.json()).find((target) => target.type === "page" && target.url === url);
-  if (!target) throw new Error("The HTTPS document did not reach the supplied URL");
+  if (!target) return new CaptureRejected("document-not-found", "The HTTPS document did not reach the supplied URL");
   const page = await devtools(target, { connectTimeout: 1000 });
   try {
     const loaded = await page.eval(`(() => {
@@ -261,23 +270,36 @@ async function verifyPage(instance, url, end) {
       return nav?.responseStatus >= 200 && nav.responseStatus < 300 && nav.loadEventEnd > 0
         ? performance.timeOrigin + nav.loadEventEnd : null;
     })()`, { timeout: 1000 });
-    if (!loaded || loaded >= end) throw new Error("The HTTPS document did not finish loading in the capture window");
+    return !loaded || loaded >= end
+      ? new CaptureRejected("document-not-loaded", "The HTTPS document did not finish loading in the capture window") : null;
   } finally { page.close(); }
+}
+
+async function exited(pid, ms) {
+  for (const end = Date.now() + ms; ; await delay(50)) {
+    try { process.kill(pid, 0); } catch (error) {
+      if (error.code === "ESRCH") return true;
+      throw error;
+    }
+    if (Date.now() >= end) return false;
+  }
+}
+
+export async function stopOwnedApp(pid, command, { grace = 2000, wait = 5000 } = {}) {
+  const send = (signal) => {
+    if (processInfo(pid)?.command !== command) return;
+    try { process.kill(pid, signal); } catch (error) { if (error.code !== "ESRCH") throw error; }
+  };
+  if (await exited(pid, 0)) return;
+  send("SIGTERM");
+  if (await exited(pid, grace)) return;
+  send("SIGKILL");
+  if (!(await exited(pid, wait))) throw new Error(`The app (pid ${pid}) did not exit`);
 }
 
 async function stopPendingApp(command) {
   const app = processes().find(({ args }) => args === command);
-  if (!app) return;
-  const { pid } = app;
-  const owned = () => processInfo(pid)?.command === command;
-  const kill = (signal) => {
-    if (!owned()) return;
-    try { process.kill(pid, signal); } catch (error) { if (error.code !== "ESRCH") throw error; }
-  };
-  kill("SIGTERM");
-  const end = Date.now() + 2000;
-  while (owned() && Date.now() < end) await delay(50);
-  kill("SIGKILL");
+  if (app) await stopOwnedApp(app.pid, command);
 }
 
 async function sha256(path) {
@@ -358,6 +380,7 @@ async function main() {
   let started;
   let end;
   let result;
+  let documentRejection = null;
   await withCleanup(async () => {
     await withCleanup(async () => {
       sample();
@@ -382,12 +405,13 @@ async function main() {
       sample();
       if (!helpers.size || !instance.stillOwned()) throw new Error(`The Chromium instance did not run through the capture window: ${instance.log}`);
     }, async () => { result = await tap.finish(); });
-    if (page.protocol === "https:") await verifyPage(instance, page.href, end);
+    if (page.protocol === "https:") documentRejection = await verifyPage(instance, page.href, end);
   }, async () => {
-    if (instance) await instance.quit();
-    else await stopPendingApp(command);
+    if (!instance) return stopPendingApp(command);
+    await withCleanup(() => instance.quit(), () => stopOwnedApp(instance.pid, command));
   });
   const totals = ledger(result.rows, instance.pid, helpers);
+  if (documentRejection) throw documentRejection;
   requireOnlineCapture(totals.processes.chromiumHelpers);
   const httpReceived = netLog ? summarizeNetLog(JSON.parse(readFileSync(netLog, "utf8")), started, end) : undefined;
   console.log(JSON.stringify({ ...provenance, startedAt: new Date(started).toISOString(),
@@ -395,5 +419,11 @@ async function main() {
 }
 
 if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main().catch((error) => { console.error(error.message); process.exitCode = 1; });
+  main().catch((error) => {
+    console.error(error.message);
+    if (error instanceof CaptureRejected) {
+      process.stdout.write(rejectionReport(error));
+      process.exitCode = rejectedExitCode;
+    } else process.exitCode = 1;
+  });
 }

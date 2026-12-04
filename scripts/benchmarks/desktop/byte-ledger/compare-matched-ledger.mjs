@@ -1,12 +1,40 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import { mirrorEncoding } from './build-ledger-records.mjs';
 
-export function matchedPairAccounting(records) {
-  const primary = records.filter(({ host }) => host === 'Primary')
+const schemas = {
+  current: { hosts: ['Primary', 'Secondary'], fields: ['interface', 'machine', 'target'], status: true },
+  legacy: { hosts: ['Mini', 'Hosted'], fields: [], status: false },
+};
+
+function requireSchema(records, legacy) {
+  const schema = legacy ? schemas.legacy : schemas.current;
+  const hint = legacy ? '' : '. Pass --legacy for an archive with Mini and Hosted records.';
+  for (const [index, row] of records.entries()) {
+    const fields = schemas.current.fields.filter((key) => Object.hasOwn(row, key));
+    const statuses = row.urlhaus.filter((response) => Object.hasOwn(response, 'status')).length;
+    if (!schema.hosts.includes(row.host) || fields.join() !== schema.fields.join()
+      || statuses !== (schema.status ? row.urlhaus.length : 0)) {
+      throw new Error(`Record ${index + 1} does not use the ${legacy ? 'legacy' : 'current'} schema${hint}`);
+    }
+    if (mirrorEncoding(row.urlhaus, { legacy }) !== row.mirror) {
+      throw new Error(`Record ${index + 1} stores mirror ${row.mirror} but its URLhaus response does not match it`);
+    }
+  }
+}
+
+export function matchedPairAccounting(records, { legacy = false } = {}) {
+  requireSchema(records, legacy);
+  const primaryHost = legacy ? 'Mini' : 'Primary';
+  const primary = records.filter(({ host }) => host === primaryHost)
     .sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
   const baseline = primary.filter(({ mode }) => mode === 'baseline');
-  assert(baseline.length > 0 && baseline.length % 2 === 0);
+  if (baseline.length === 0) {
+    throw new Error(`No ${primaryHost} baseline records${legacy ? '' : '. Pass --legacy for an archive with Mini and Hosted records.'}`);
+  }
+  assert(baseline.length % 2 === 0);
   const [first] = baseline;
   for (const [index, row] of baseline.entries()) {
     assert.equal(row.scenario, index % 2 ? 'site' : 'blank');
@@ -69,6 +97,13 @@ export function matchedPairAccounting(records) {
 }
 
 if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const rows = readFileSync(process.argv[2] ?? 'runs.jsonl', 'utf8').trimEnd().split('\n').map(JSON.parse);
-  console.log(JSON.stringify(matchedPairAccounting(rows), null, 2));
+  try {
+    const { values, positionals } = parseArgs({ options: { legacy: { type: 'boolean' } }, allowPositionals: true });
+    if (positionals.length > 1) throw new Error('Usage: compare-matched-ledger.mjs [--legacy] [runs.jsonl]');
+    const rows = readFileSync(positionals[0] ?? 'runs.jsonl', 'utf8').trimEnd().split('\n').map(JSON.parse);
+    console.log(JSON.stringify(matchedPairAccounting(rows, values), null, 2));
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
 }
