@@ -659,7 +659,7 @@ mod tests {
         let mut pictures = TabPictures::default();
         let (seen, unseen) = (TabId::new("seen"), TabId::new("unseen"));
         pictures.keep_bytes(seen.clone(), jpeg());
-        pictures.keep_bytes(unseen.clone(), jpeg());
+        pictures.keep_bytes(unseen, jpeg());
         let (shown, job) = pictures.wanted(&seen);
         assert!(shown.is_none(), "nothing is decoded on the caller's thread");
         let job = job.expect("the asked tab is decoded");

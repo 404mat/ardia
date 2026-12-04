@@ -182,7 +182,7 @@ mod tests {
             "a fresh new tab page switches the window to deep color for its glow"
         );
         browser.host.dispatch(ardia_state::Action::ActivateTab {
-            tab: first_tab.clone(),
+            tab: first_tab,
         });
         visual.run_until_parked();
         visual
