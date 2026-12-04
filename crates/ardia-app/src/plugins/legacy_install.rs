@@ -280,6 +280,7 @@ mod os {
 
     pub(super) type Root = OwnedFd;
     pub(super) type Lock = OwnedFd;
+    const SHARED_LOCK_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
 
     fn c_name(name: &str) -> Option<CString> {
         CString::new(name).ok()
@@ -369,15 +370,20 @@ mod os {
         if !owned {
             return LockState::Failed(Some(lock));
         }
-        if unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        let waiting_until = std::time::Instant::now() + SHARED_LOCK_GRACE;
+        loop {
+            if unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+                return LockState::Acquired(lock);
+            }
             let busy = std::io::Error::last_os_error().raw_os_error() == Some(libc::EWOULDBLOCK);
-            return if busy {
-                LockState::Busy(Some(lock))
-            } else {
-                LockState::Failed(Some(lock))
-            };
+            if !busy {
+                return LockState::Failed(Some(lock));
+            }
+            if std::time::Instant::now() >= waiting_until {
+                return LockState::Busy(Some(lock));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        LockState::Acquired(lock)
     }
 
     pub(super) fn read_pointer(root: &Root, name: &str) -> Option<String> {
