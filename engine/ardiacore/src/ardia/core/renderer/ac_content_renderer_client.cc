@@ -30,6 +30,7 @@
 #include "ardia/core/ac_page_limits.h"
 #include "ardia/core/ac_prerender_posts.h"
 #include "ardia/core/mojom/ardiacore.mojom.h"
+#include "ardia/core/renderer/ac_blink_hooks.h"
 #include "ardia/core/renderer/ac_picture_in_picture_scripts.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_registry.h"
@@ -51,20 +52,6 @@
 #include "v8/include/v8-local-handle.h"
 #include "v8/include/v8-persistent-handle.h"
 #include "v8/include/v8-primitive.h"
-
-namespace blink {
-BLINK_EXPORT bool ArdiaAllowsPageWindowDrag(const WebNode& hit,
-                                            v8::Isolate* isolate,
-                                            int app_script_id,
-                                            double x,
-                                            double y);
-BLINK_EXPORT void ArdiaGrantPictureInPictureRequest(
-    const WebDocument& document);
-BLINK_EXPORT void ArdiaRevokePictureInPictureRequest(
-    const WebDocument& document);
-BLINK_EXPORT int ArdiaTakePictureInPictureRequestPlayer(
-    const WebDocument& document);
-}
 
 namespace ardiacore {
 
@@ -288,6 +275,20 @@ class ACPageObserver : public content::RenderFrameObserver,
     ForgetPictureInPictureTries(std::nullopt);
   }
 
+  int TakeOpenedPictureInPicturePlayer(uint64_t search) {
+    blink::WebLocalFrame* frame = render_frame()->GetWebFrame();
+    v8::Isolate* isolate = frame->GetAgentGroupScheduler()->Isolate();
+    v8::HandleScope handle_scope(isolate);
+    v8::Local<v8::Value> video = frame->ExecuteScriptInIsolatedWorldAndReturnValue(
+        ISOLATED_WORLD_ID_CHROME_INTERNAL,
+        Source(TakeOpenedPictureInPictureVideoScript(search),
+               "ardia://picture-in-picture-opened"),
+        blink::BackForwardCacheAware::kAllow);
+    return video.IsEmpty() ? -1
+                           : blink::ArdiaTakePictureInPictureRequestPlayer(
+                                 blink::WebNode::FromV8Value(isolate, video));
+  }
+
   void ForgetPictureInPictureTries(std::optional<uint64_t> search) {
     blink::WebLocalFrame* frame = render_frame()->GetWebFrame();
     v8::HandleScope handle_scope(frame->GetAgentGroupScheduler()->Isolate());
@@ -321,7 +322,6 @@ class ACPageObserver : public content::RenderFrameObserver,
     const std::string script = PictureInPictureForUserScript(search);
     const blink::WebScriptSource source =
         Source(script, "ardia://picture-in-picture-for-user");
-    blink::ArdiaTakePictureInPictureRequestPlayer(frame->GetDocument());
     blink::ArdiaGrantPictureInPictureRequest(frame->GetDocument());
     frame->RequestExecuteScript(
         ISOLATED_WORLD_ID_CHROME_INTERNAL, base::span_from_ref(source),
@@ -357,11 +357,9 @@ class ACPageObserver : public content::RenderFrameObserver,
                                    std::move(callback));
       return;
     }
-    const int player =
-        result && result->is_bool() && result->GetBool()
-            ? blink::ArdiaTakePictureInPictureRequestPlayer(
-                  render_frame()->GetWebFrame()->GetDocument())
-            : -1;
+    const int player = result && result->is_bool() && result->GetBool()
+                           ? TakeOpenedPictureInPicturePlayer(search)
+                           : -1;
     std::move(callback).Run(player >= 0 ? std::optional<int32_t>(player)
                                         : std::nullopt);
   }

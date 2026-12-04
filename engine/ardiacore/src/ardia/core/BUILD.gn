@@ -162,6 +162,7 @@ source_set("core") {
     "ardiacore_window.mm",
     "ardiacore_window_picture.mm",
     "public/ArdiaCore.h",
+    "renderer/ac_blink_hooks.h",
     "renderer/ac_content_renderer_client.cc",
     "renderer/ac_content_renderer_client.h",
     "renderer/ac_picture_in_picture_scripts.cc",

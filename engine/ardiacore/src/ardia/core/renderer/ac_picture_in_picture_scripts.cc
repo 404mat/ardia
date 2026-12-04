@@ -40,18 +40,37 @@ std::string PictureInPictureForUserScript(uint64_t search) {
        "const video = videos.find((v) => !tried.has(v));"
        "if (!video) return done(null);"
        "tried.add(video);"
-       "return video.requestPictureInPicture().then("
-       "() => done(document.pictureInPictureElement === video), "
-       "() => false);"}));
+       "return video.requestPictureInPicture().then(() => {"
+       "(globalThis.ardiaPictureInPictureOpened ??= new Map()).set(search, "
+       "video);"
+       "return done(document.pictureInPictureElement === video);"
+       "}, () => false);"}));
+}
+
+std::string TakeOpenedPictureInPictureVideoScript(uint64_t search) {
+  return base::StrCat(
+      {"(() => {"
+       "const opened = globalThis.ardiaPictureInPictureOpened;"
+       "const search = ",
+       base::NumberToString(search),
+       ";"
+       "const video = opened?.get(search) ?? null;"
+       "opened?.delete(search);"
+       "return video;"
+       "})()"});
 }
 
 std::string ForgetPictureInPictureTriesScript(std::optional<uint64_t> search) {
   if (!search) {
-    return "delete globalThis.ardiaPictureInPictureTried;";
+    return "delete globalThis.ardiaPictureInPictureTried;"
+           "delete globalThis.ardiaPictureInPictureOpened;";
   }
+  const std::string number = base::NumberToString(*search);
   return base::StrCat({"if (globalThis.ardiaPictureInPictureTried?.search === ",
-                       base::NumberToString(*search),
-                       ") delete globalThis.ardiaPictureInPictureTried;"});
+                       number,
+                       ") delete globalThis.ardiaPictureInPictureTried;"
+                       "globalThis.ardiaPictureInPictureOpened?.delete(",
+                       number, ");"});
 }
 
 }

@@ -13,6 +13,7 @@ inline constexpr size_t kMaxPictureInPictureCandidates = 8;
 std::string HasPictureInPictureCandidateScript();
 std::string PictureInPictureForUserScript(uint64_t search);
 std::string ForgetPictureInPictureTriesScript(std::optional<uint64_t> search);
+std::string TakeOpenedPictureInPictureVideoScript(uint64_t search);
 
 }
 

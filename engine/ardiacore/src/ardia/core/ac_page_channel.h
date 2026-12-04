@@ -170,6 +170,7 @@ class PageChannel : public content::WebContentsObserver,
   std::optional<content::MediaPlayerId> picture_in_picture_player_;
   uint64_t child_attempts_ = 0;
   uint64_t pending_child_attempt_ = 0;
+  uint64_t timed_out_child_attempt_ = 0;
   std::map<content::GlobalRenderFrameHostId, std::map<int, base::TimeTicks>>
       playing_video_;
   content::GlobalRenderFrameHostId main_page_frame_;

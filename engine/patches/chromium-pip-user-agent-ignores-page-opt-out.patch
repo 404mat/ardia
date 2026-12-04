@@ -55,16 +55,17 @@ diff --git a/third_party/blink/renderer/modules/document_picture_in_picture/pict
 diff --git a/third_party/blink/renderer/modules/picture_in_picture/html_video_element_picture_in_picture.cc b/third_party/blink/renderer/modules/picture_in_picture/html_video_element_picture_in_picture.cc
 --- a/third_party/blink/renderer/modules/picture_in_picture/html_video_element_picture_in_picture.cc
 +++ b/third_party/blink/renderer/modules/picture_in_picture/html_video_element_picture_in_picture.cc
-@@ -4,6 +4,8 @@
+@@ -4,6 +4,9 @@
  
  #include "third_party/blink/renderer/modules/picture_in_picture/html_video_element_picture_in_picture.h"
  
 +#include "third_party/blink/public/platform/web_media_player.h"
 +#include "third_party/blink/public/web/web_document.h"
++#include "third_party/blink/public/web/web_node.h"
  #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
  #include "third_party/blink/renderer/core/dom/document.h"
  #include "third_party/blink/renderer/core/dom/dom_exception.h"
-@@ -12,7 +14,12 @@
+@@ -12,7 +15,12 @@
  #include "third_party/blink/renderer/core/frame/picture_in_picture_controller.h"
  #include "third_party/blink/renderer/core/html/media/html_video_element.h"
  #include "third_party/blink/renderer/modules/picture_in_picture/picture_in_picture_window.h"
@@ -77,11 +78,11 @@ diff --git a/third_party/blink/renderer/modules/picture_in_picture/html_video_el
  
  namespace blink {
  
-@@ -38,6 +45,15 @@
+@@ -38,6 +46,15 @@
  const char kAutoPipAndroid[] = "The video is currently in auto-pip mode.";
  const char kDocumentPip[] = "The video is currently in document pip mode.";
  
-+using RequestedPlayers = HeapHashMap<WeakMember<Document>, int>;
++using RequestedPlayers = HeapHashMap<WeakMember<HTMLVideoElement>, int>;
 +
 +RequestedPlayers& UserAgentRequestedPlayers() {
 +  using Holder = DisallowNewWrapper<RequestedPlayers>;
@@ -93,7 +94,7 @@ diff --git a/third_party/blink/renderer/modules/picture_in_picture/html_video_el
  }  // namespace
  
  // static
-@@ -46,10 +62,16 @@
+@@ -46,10 +63,16 @@
      ScriptState* script_state,
      HTMLVideoElement& element,
      ExceptionState& exception_state) {
@@ -104,14 +105,14 @@ diff --git a/third_party/blink/renderer/modules/picture_in_picture/html_video_el
      return EmptyPromise();
  
 +  if (script_state->World().IsIsolatedWorld() && element.GetWebMediaPlayer()) {
-+    UserAgentRequestedPlayers().Set(&element.GetDocument(),
++    UserAgentRequestedPlayers().Set(&element,
 +                                    element.GetWebMediaPlayer()->GetPlayerId());
 +  }
 +
    auto* resolver =
        MakeGarbageCollected<ScriptPromiseResolver<PictureInPictureWindow>>(
            script_state, exception_state.GetContext());
-@@ -72,6 +94,7 @@
+@@ -72,6 +95,7 @@
  // static
  void HTMLVideoElementPictureInPicture::CheckIfPictureInPictureIsAllowed(
      HTMLVideoElement& element,
@@ -119,7 +120,7 @@ diff --git a/third_party/blink/renderer/modules/picture_in_picture/html_video_el
      ExceptionState& exception_state) {
    Document& document = element.GetDocument();
    PictureInPictureController& controller =
-@@ -94,6 +117,9 @@
+@@ -94,6 +118,9 @@
        exception_state.ThrowSecurityError(kFeaturePolicyBlocked);
        return;
      case Status::kDisabledByAttribute:
@@ -129,7 +130,7 @@ diff --git a/third_party/blink/renderer/modules/picture_in_picture/html_video_el
        exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
                                          kDisablePictureInPicturePresent);
        return;
-@@ -136,4 +162,36 @@
+@@ -136,4 +163,37 @@
    }
  }
  
@@ -150,13 +151,14 @@ diff --git a/third_party/blink/renderer/modules/picture_in_picture/html_video_el
 +}
 +
 +BLINK_EXPORT int ArdiaTakePictureInPictureRequestPlayer(
-+    const WebDocument& web_document) {
-+  Document* document = web_document;
-+  if (!document) {
++    const WebNode& web_video) {
++  Node* node = web_video;
++  auto* video = DynamicTo<HTMLVideoElement>(node);
++  if (!video) {
 +    return -1;
 +  }
 +  RequestedPlayers& players = UserAgentRequestedPlayers();
-+  auto it = players.find(document);
++  auto it = players.find(video);
 +  if (it == players.end()) {
 +    return -1;
 +  }

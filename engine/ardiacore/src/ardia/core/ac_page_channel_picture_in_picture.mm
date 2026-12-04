@@ -245,11 +245,15 @@ uint64_t PageChannel::ArmChildFrameDeadline() {
 }
 
 void PageChannel::ChildFrameAttemptTimedOut(uint64_t attempt) {
-  if (attempt != pending_child_attempt_ || !child_picture_in_picture_page_) {
+  if (attempt != pending_child_attempt_) {
     return;
   }
-  child_picture_in_picture_page_->CancelPictureInPictureForUser();
-  child_picture_in_picture_page_.reset();
+  timed_out_child_attempt_ = attempt;
+  pending_child_attempt_ = 0;
+  if (child_picture_in_picture_page_) {
+    child_picture_in_picture_page_->CancelPictureInPictureForUser();
+    child_picture_in_picture_page_.reset();
+  }
 }
 
 void PageChannel::EnterPictureInPictureInChildFrame(
@@ -260,13 +264,14 @@ void PageChannel::EnterPictureInPictureInChildFrame(
     base::TimeTicks click,
     base::OnceCallback<void(bool)> opened,
     const std::optional<std::string>& document) {
-  if (attempt != pending_child_attempt_) {
+  const bool timed_out = attempt == timed_out_child_attempt_;
+  if (!timed_out && attempt != pending_child_attempt_) {
     std::move(opened).Run(false);
     return;
   }
   content::RenderFrameHost* frame =
       content::RenderFrameHost::FromID(frames[index]);
-  if (search != picture_in_picture_search_ || !document ||
+  if (timed_out || search != picture_in_picture_search_ || !document ||
       !child_picture_in_picture_page_ ||
       !MainDocumentUnchangedSince(click) ||
       !ChildFrameMayEnterPictureInPicture(frame, click)) {
@@ -292,13 +297,14 @@ void PageChannel::ChildFrameEnteredPictureInPicture(
     base::TimeTicks click,
     base::OnceCallback<void(bool)> opened,
     std::optional<int32_t> player) {
-  if (attempt != pending_child_attempt_ ||
+  const bool timed_out = attempt == timed_out_child_attempt_;
+  if ((!timed_out && attempt != pending_child_attempt_) ||
       search != picture_in_picture_search_) {
     std::move(opened).Run(false);
     return;
   }
   pending_child_attempt_ = 0;
-  if (player) {
+  if (player && !timed_out) {
     std::move(opened).Run(NotePictureInPictureOpenedIn(frames[index], player));
     return;
   }
