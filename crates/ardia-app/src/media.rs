@@ -70,6 +70,7 @@ pub struct MediaState {
     pub waiting_for_wake: HashSet<TabId>,
     pub auto_pip_applied: Option<bool>,
     pub video_upscaling_applied: Option<bool>,
+    pub pip_close_pauses_video_applied: Option<bool>,
     pub autoplay_blocked_at: HashMap<TabId, std::time::Instant>,
     pub full_screen_refused_at: HashMap<TabId, std::time::Instant>,
     pub full_screen_pip_hold: FullScreenPipHold,
@@ -769,6 +770,22 @@ impl AppCoordinator {
         match engine.set_auto_pip(enabled) {
             Ok(()) => self.bridge.lock().media.auto_pip_applied = Some(enabled),
             Err(problem) => log::debug!("the engine didn't take the auto PiP setting: {problem}"),
+        }
+    }
+
+    pub(crate) fn apply_pip_close_pauses_video(
+        &self,
+        pauses: bool,
+        engine: &Arc<dyn BrowserEngine>,
+    ) {
+        if self.bridge.lock().media.pip_close_pauses_video_applied == Some(pauses) {
+            return;
+        }
+        match engine.set_pip_close_pauses_video(pauses) {
+            Ok(()) => self.bridge.lock().media.pip_close_pauses_video_applied = Some(pauses),
+            Err(problem) => {
+                log::debug!("the engine didn't take the PiP close setting: {problem}")
+            }
         }
     }
 

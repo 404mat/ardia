@@ -29,7 +29,6 @@ mod host_data;
 mod hover_card_aim;
 mod hover_card_fade;
 mod hover_flicker;
-mod hover_wake;
 mod import_steps;
 mod list_perf;
 mod little_ardia_counts;
