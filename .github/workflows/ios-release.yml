@@ -1,4 +1,5 @@
 name: iOS Release
+run-name: ${{ inputs.mode == 'upload' && (inputs.version != '' && format('Upload iOS TestFlight build {0}', inputs.version) || 'Upload iOS TestFlight build') || inputs.mode == 'app-store' && (inputs.version != '' && format('Submit iOS App Store release {0}', inputs.version) || 'Submit iOS App Store release') || inputs.mode == 'public-link' && 'Submit iOS TestFlight build for beta review' || 'iOS release maintenance' }}
 
 on:
   workflow_dispatch:
