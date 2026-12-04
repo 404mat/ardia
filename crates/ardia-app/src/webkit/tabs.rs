@@ -812,6 +812,7 @@ impl AppCoordinator {
                             ..PageUpdate::default()
                         },
                     });
+                    self.wake_lifecycle();
                 }
             }
             WebKitEvent::Fullscreen(on) => {
@@ -1291,7 +1292,9 @@ impl AppCoordinator {
                 if Instant::now() + OPENER_RETRY > until {
                     return OpenerState::Unknown;
                 }
-                let _ = pause(OPENER_RETRY).await;
+                if pause(OPENER_RETRY).await.is_err() {
+                    return OpenerState::Unknown;
+                }
             }
         }
         .boxed_local()
