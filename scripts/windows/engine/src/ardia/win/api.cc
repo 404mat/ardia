@@ -19,6 +19,7 @@
 #include "ardia/win/capture.h"
 #include "ardia/win/host.h"
 #include "ardia/win/main.h"
+#include "ardia/win/input.h"
 #include "ardia/win/page_script.h"
 #include "ardia/win/profiles.h"
 #include "base/auto_reset.h"
@@ -40,6 +41,10 @@ namespace {
 
 ArdiaEngineEventSink g_sink = nullptr;
 void* g_sink_context = nullptr;
+ArdiaEngineAsk g_ask = nullptr;
+void* g_ask_context = nullptr;
+bool g_asking = false;
+ardiacore::linux_app::QuestionExchange g_questions;
 ardiacore::linux_app::AppLifecycle g_lifecycle;
 std::mutex g_runner_mutex;
 scoped_refptr<base::SingleThreadTaskRunner> g_runner;
@@ -162,6 +167,13 @@ void SetEventSink(ArdiaEngineEventSink sink, void* context) {
   }
   g_sink = sink;
   g_sink_context = context;
+}
+
+void ARDIA_CALL SetQuestionHandler(ArdiaEngineAsk ask, void* context) {
+  if (!g_lifecycle.OnUiThread()) return;
+  if (!ask) SetScrollObserver(false);
+  g_ask = ask;
+  g_ask_context = context;
 }
 
 void HostCall(const char* verb,
@@ -330,7 +342,7 @@ const ArdiaEngineApi kApiV1 = {
 const ArdiaEngineApi kApiV2 = {
     ARDIA_ENGINE_API_VERSION, sizeof(ArdiaEngineApi), &SetEventSink, &HostCall,
     &EngineCall, &TestGateDecision, &PostTask, nullptr, nullptr, &Display,
-    &AttachWindow, &DetachWindow, nullptr, nullptr, CaptureApi()};
+    &AttachWindow, &DetachWindow, &SetQuestionHandler, nullptr, CaptureApi()};
 
 }
 
@@ -362,6 +374,9 @@ void FinishEngineApiStart(bool started) {
 }
 
 bool BeginEngineApiStop() {
+  SetScrollObserver(false);
+  g_ask = nullptr;
+  g_ask_context = nullptr;
   Host::Get()->CancelPendingLeaves();
   if (g_v2) StopPageScripts();
   StopCapture();
@@ -387,6 +402,20 @@ int32_t EngineApiStatus() {
     return ARDIA_ENGINE_ERROR_WRONG_THREAD;
   }
   return g_lifecycle.CanDeliverCallback() ? ARDIA_ENGINE_OK : ARDIA_ENGINE_ERROR_STOPPING;
+}
+
+bool EngineQuestionHandlerAvailable() {
+  return g_v2 && g_ask && g_lifecycle.OnUiThread() && g_lifecycle.CanDeliverCallback();
+}
+
+std::optional<base::DictValue> AskEngineQuestion(base::DictValue question) {
+  if (!g_v2 || g_asking || !g_ask || !g_lifecycle.OnUiThread() ||
+      !g_lifecycle.CanDeliverCallback()) return std::nullopt;
+  base::AutoReset<bool> asking(&g_asking, true);
+  const uint64_t epoch = g_epoch.load();
+  auto answer = g_questions.Ask(g_ask, g_ask_context, Json(question));
+  if (!answer || epoch != g_epoch.load() || !g_lifecycle.CanDeliverCallback()) return std::nullopt;
+  return base::JSONReader::ReadDict(*answer, base::JSON_PARSE_RFC);
 }
 
 bool EngineUsesV2() {

@@ -9,9 +9,11 @@
 
 #include "ardia/core/ac_host_visibility.h"
 #include "ardia/linux/ac_linux_extensions.h"
+#include "ardia/linux/ac_linux_app_core.h"
 #include "ardia/linux/ac_linux_page_prompts_internal.h"
 #include "ardia/win/ac_calls.h"
 #include "ardia/win/icon_fetch.h"
+#include "ardia/win/input.h"
 #include "ardia/win/page_script.h"
 #include "ardia/desktop/ac_desktop_page_script.h"
 #include "ardia/win/private_sessions.h"
@@ -180,6 +182,26 @@ content::WebContents* Host::CaptureTab(std::string_view key) const {
       ? contents : nullptr;
 }
 
+uint64_t Host::PageViewFor(content::WebContents* contents) const {
+  auto* state = contents ? TabState::FromWebContents(contents) : nullptr;
+  auto* browser = contents ? BrowserOf(contents) : nullptr;
+  auto found = hosted_.find(browser);
+  if (!state || state->closed_by_host() || !EngineWindowAttached(ParentFor(contents)) ||
+      found == hosted_.end() || !found->second.app_owned_placement ||
+      found->second.native_key != state->key()) return 0;
+  return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(NativeWindow(browser)));
+}
+
+content::WebContents* Host::PageForView(uint64_t view) const {
+  if (!view) return nullptr;
+  for (const auto& [browser, placement] : hosted_) {
+    if (!placement.app_owned_placement) continue;
+    auto* contents = CaptureTab(placement.native_key);
+    if (contents && PageViewFor(contents) == view) return contents;
+  }
+  return nullptr;
+}
+
 HWND Host::ParentFor(content::WebContents* contents) const {
   auto found = hosted_.find(BrowserOf(contents));
   return found == hosted_.end() ? nullptr : found->second.parent;
@@ -322,6 +344,18 @@ void Host::CallOp(const std::string& verb, base::DictValue args,
     return Fail(std::move(reply), "unsupported");
   }
   if (verb == "engine.op") {
+    if (op == "setScrollObserver") {
+      auto enabled = args.FindBool("enabled");
+      if (!enabled) return Fail(std::move(reply), "a boolean observer setting is required");
+      if (*enabled && !EngineQuestionHandlerAvailable()) return Fail(std::move(reply), "unsupported");
+      SetScrollObserver(*enabled);
+      return std::move(reply).Run(base::Value(base::DictValue().Set("enabled", *enabled)));
+    }
+    if (op == "pageViewQuery") {
+      auto view = ardiacore::linux_app::ParseDecimalUint64(Text(args, "view"));
+      if (!view || !*view) return Fail(std::move(reply), "invalid page view");
+      return std::move(reply).Run(PageViewQuery(PageForView(*view), Text(args, "query")));
+    }
     if (op == "setPageScript") {
       const auto* script = args.Find("script");
       if (script && !script->is_string() && !script->is_none()) {
@@ -374,6 +408,7 @@ void Host::CallOp(const std::string& verb, base::DictValue args,
     return std::move(reply).Run(base::Value(base::DictValue().Set("handle",
         base::NumberToString(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(handle))))));
   }
+  if (op == "forwardWheel") return std::move(reply).Run(ForwardWheel(contents, args));
   if (op == "callPage" || op == "callFrame") {
     if (!CallPageScript(contents, Text(args, "kind"), Text(args, "json"),
                         op == "callFrame" ? Text(args, "frame") : std::string())) {
