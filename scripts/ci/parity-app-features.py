@@ -81,8 +81,9 @@ def ui(action='dump',node=None):
   if len(nodes)>1800 or depth>25:return
   try:
    ident='.'.join(map(str,path));name=e.name or '';role=e.getRoleName()
+   if role in ['frame','dialog','window']:window=name
    nodes.append({'id':ident,'parent':parent,'name':name,'role':role,'window':window,'enabled':True,'checked':bool(e.getState().contains(pyatspi.STATE_CHECKED))});objects[ident]=e
-   for i in range(e.childCount):visit(e[i],path+[i],ident,window or name,depth+1)
+   for i in range(e.childCount):visit(e[i],path+[i],ident,window,depth+1)
   except Exception:pass
  for i in range(desktop.childCount):
   try:
