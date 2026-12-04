@@ -104,6 +104,7 @@ chromium-linux-unhandled-key.patch
 chromium-linux-window-minimum-size.patch
 chromium-linux-geolocation.patch
 chromium-desktop-page-input.patch
+chromium-desktop-profile-deletion-cancelled.patch
 chromium-win-rtl-unittest-domsub.patch
 chromium-win-ardia-layer-calls-mac-only.patch
 chromium-win-mac-host-sdk-any-toolchain.patch

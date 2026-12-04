@@ -10,6 +10,7 @@
 #include "ardia/win/private_sessions.h"
 #include "ardia/win/host.h"
 #include "ardia/win/tab_state.h"
+#include "base/callback_list.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/no_destructor.h"
@@ -157,6 +158,10 @@ class ProfileDeletion : public ProfileObserver, public ProfileManagerObserver,
     if (profile && profile->GetPath() == path_) TryFinishDeletion();
   }
 
+  void OnDeletionCancelled(const base::FilePath& path) {
+    if (path == path_) Fail("Chromium cancelled the profile deletion");
+  }
+
   void OnProfileManagerDestroying() override {
     mark_observation_.Reset();
     Fail("the profile manager stopped before confirming deletion");
@@ -191,6 +196,7 @@ class ProfileDeletion : public ProfileObserver, public ProfileManagerObserver,
   void Finish(base::DictValue answer) {
     if (!reply_) return;
     auto keep_alive = std::move(pending_mark_);
+    deletion_cancelled_ = {};
     mark_observation_.Reset();
     observation_.Reset();
     DeletingProfiles().erase(path_);
@@ -270,6 +276,8 @@ class ProfileDeletion : public ProfileObserver, public ProfileManagerObserver,
   void RequestDeletion() {
     auto* manager = g_browser_process->profile_manager();
     mark_observation_.Observe(manager);
+    deletion_cancelled_ = AddProfileDeletionCancelledCallback(
+        base::BindRepeating(&ProfileDeletion::OnDeletionCancelled, base::Unretained(this)));
     pending_mark_ = shared_from_this();
     manager->GetDeleteProfileHelper().MaybeScheduleProfileForDeletion(
         path_, base::BindOnce([](std::shared_ptr<ProfileDeletion> request, Profile*) {
@@ -290,6 +298,7 @@ class ProfileDeletion : public ProfileObserver, public ProfileManagerObserver,
 
   base::FilePath path_;
   Reply reply_;
+  base::CallbackListSubscription deletion_cancelled_;
   std::shared_ptr<ProfileDeletion> pending_mark_;
   base::WeakPtr<Profile> original_;
   base::TimeTicks deadline_;
