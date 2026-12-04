@@ -53,3 +53,5 @@ Linux x64, Windows x64, and branch engine builds run on CI via `.github/workflow
 ## Tab-owned observer lifetimes
 
 On desktop Chromium, `PopupBlockerTabHelper` is owned by `TabInterface`, not by `WebContentsUserData`. Tab destruction can delete its `UrlListManager` before `WebContentsObserver::WebContentsDestroyed`. Do not retain and dereference that helper during WebContents teardown. Re-query `PopupBlockerTabHelper::FromWebContents` before removing an observer; it returns null after the tab's unowned data is gone. Find and zoom observers have explicit source-destruction callbacks, while `ContentFaviconDriver` remains WebContents user data.
+
+The Linux app host is stopped both before browser closure and by `PostMainMessageLoopRun`. Stop must claim the stopping phase before invoking app callbacks and return immediately when already stopping or stopped. Clear browser and tab registries after the first native detach; the post-loop call cannot revisit browser-window pointers after Chromium has destroyed them.

@@ -1355,6 +1355,9 @@ class LinuxAppHost : public BrowserCollectionObserver,
   }
 
   void StopLibrary() {
+    const AppPhase phase = TheLifecycle().phase();
+    if (phase != AppPhase::kRunning && phase != AppPhase::kStarting) return;
+    const bool call_stop = TheLifecycle().BeginStop();
     SetScrollObserver(false);
     g_ardia_devtools_dock_changed = nullptr;
     g_ardia_open_action_popup = nullptr;
@@ -1371,7 +1374,6 @@ class LinuxAppHost : public BrowserCollectionObserver,
     terminate_check_timer_.Stop();
     pending_terminate_attempt_.reset();
     quit_committed_ = true;
-    const bool call_stop = TheLifecycle().BeginStop();
     fd_watches_.StopAll();
     if (capture_) capture_->Stop();
     if (call_stop && stop_fn_) {
@@ -1388,6 +1390,12 @@ class LinuxAppHost : public BrowserCollectionObserver,
     display_dispatch_context_ = nullptr;
     DetachAllWindows();
     browser_observation_.Reset();
+    hosted_.clear();
+    foreign_.clear();
+    popup_browsers_.clear();
+    tabs_.clear();
+    offers_.clear();
+    keyboard_wanted_.clear();
     keep_alive_.reset();
     g_ardia_linux_defer_quit = nullptr;
     g_ardia_linux_before_shutdown = nullptr;
