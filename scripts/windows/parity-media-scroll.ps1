@@ -122,6 +122,9 @@ public class ArdiaNativeWindow {
  public uint dpi;
 }
 public static class ArdiaNative {
+ [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+ [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
+ [DllImport("user32.dll")] public static extern void mouse_event(uint flags,uint dx,uint dy,uint data,UIntPtr extra);
  public delegate bool Callback(IntPtr hwnd, IntPtr state);
  [StructLayout(LayoutKind.Sequential)] public struct ScreenPoint { public int X,Y; }
  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(ScreenPoint point);
@@ -335,7 +338,7 @@ function Wait-Tab([string]$id,[string]$contains) {
  while((Get-Date)-lt$until) {
   $rows=@(Rpc 'list_tabs')
   $found=$rows|Where-Object {$_.id -eq $id}|Select-Object -First 1
-  if($found -and -not$found.loading -and $found.title -like "*$contains*"){return $found}
+  if($found -and -not$found.loading -and $found.url -like "*$contains*"){return $found}
   Wait-Frames 100
  }
  throw "tab $id did not load $contains"
@@ -415,7 +418,21 @@ try {
  function Latest {Wait-Frames 300;Write-Json 'states' $script:states;return $script:latest}
  function Fixture-Input([string]$action,[string]$target,[int]$delta=0) {
   $point=(Latest).rects.$target
-  return Rpc 'tabs.input' @{tab=$script:tab;action=$action;x=$point.x;y=$point.y;deltaX=$delta;deltaY=0}
+  try {
+   if($action -eq 'wheel'){return Rpc 'tabs.input' @{tab=$script:tab;action=$action;x=$point.x;y=$point.y;deltaX=$delta;deltaY=0}}
+   return Rpc 'tabs.input' @{tab=$script:tab;action=$action;x=$point.x;y=$point.y}
+  } catch {
+   if($_.Exception.Message -notmatch 'no ac_tab_input|not implemented|unsupported'){throw}
+   $windows=@([ArdiaNative]::Windows($script:proc.Id));$root=$windows|Where-Object {$_.kind -eq 'Zed::Window' -and $_.width -gt 100}|Select-Object -First 1
+   $hosts=@($windows|Where-Object {$_.kind -eq 'Zed::NativeViewHost' -and $_.parent -eq $root.handle})
+   $page=$windows|Where-Object {$_.kind -like 'Chrome_WidgetWin*' -and $_.parent -in $hosts.handle -and $_.width -gt 100}|Select-Object -First 1
+   Assert ([bool]$page) 'no native page for disposable VM input'
+   [ArdiaNative]::SetForegroundWindow([IntPtr]$root.handle)|Out-Null
+   [ArdiaNative]::SetCursorPos([int]($page.left+$point.x),[int]($page.top+$point.y))|Out-Null
+   Wait-Frames 100
+   if($action -eq 'click'){[ArdiaNative]::mouse_event(2,0,0,0,[UIntPtr]::Zero);[ArdiaNative]::mouse_event(4,0,0,0,[UIntPtr]::Zero)}else{[ArdiaNative]::mouse_event(4096,0,0,[uint32]$delta,[UIntPtr]::Zero)}
+   Write-Json 'native-input-fallback' @{reason=$_.Exception.Message;method='Win32 mouse_event on disposable CI desktop';action=$action;target=$target;delta=$delta}
+  }
  }
  Case 'scrollable-element' {
   Write-Json 'element-before' (Latest)
@@ -450,13 +467,15 @@ try {
   'ordinary media controls changed the real WebM playback state'
  }
  Case 'media-pip-entry-exit' {
-  $point=(Latest).rects.pip
-  Rpc 'tabs.input' @{tab=$script:tab;action='click';x=$point.x;y=$point.y}|Out-Null;Wait-Frames 1200
+  Fixture-Input 'click' 'pip'|Out-Null;Wait-Frames 1200
   Write-Json 'pip-enter-state' (Latest);Write-Json 'pip-enter-media' (Rpc 'media.list');Capture-Window 'pip-enter'
   Native-Windows 'pip-windows'|Out-Null
+  Add-Type -AssemblyName System.Windows.Forms
+  $size=[Windows.Forms.SystemInformation]::VirtualScreen
+  $image=[Drawing.Bitmap]::new($size.Width,$size.Height);$g=[Drawing.Graphics]::FromImage($image)
+  try{$g.CopyFromScreen($size.Left,$size.Top,0,0,$size.Size);$image.Save("$outRoot/pip-desktop.png",[Drawing.Imaging.ImageFormat]::Png)}finally{$g.Dispose();$image.Dispose()}
   Assert ((Latest).pip) 'ordinary page PiP button did not enter PiP'
-  $point=(Latest).rects.exit
-  Rpc 'tabs.input' @{tab=$script:tab;action='click';x=$point.x;y=$point.y}|Out-Null;Wait-Frames 700
+  Fixture-Input 'click' 'exit'|Out-Null;Wait-Frames 700
   Assert (-not (Latest).pip) 'page PiP exit did not close PiP'
   Write-Json 'pip-exit-media' (Rpc 'media.list');Native-Windows 'pip-exit-windows'|Out-Null
   'page PiP request and exit observed through actual DOM events and native window inventory'
