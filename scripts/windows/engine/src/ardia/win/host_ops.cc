@@ -155,7 +155,12 @@ void Host::CloseProfilePage(content::WebContents* contents) {
   if (auto* state = TabState::FromWebContents(contents)) {
     if (state->closing_after_unload()) return;
     if (!state->key().empty()) {
-      CloseTab(base::DictValue().Set("key", state->key()));
+      const std::string key = state->key();
+      auto answer = CloseTab(base::DictValue().Set("key", key));
+      if (!answer.contains("error")) {
+        Emit("tab", base::DictValue().Set("key", key).Set("name", "windowClose")
+            .Set("data", base::DictValue().Set("profileDeletion", true)));
+      }
       return;
     }
   }
