@@ -425,7 +425,7 @@ impl LinuxPlatform {
             {
                 let attached = platform.attached.as_ref().unwrap();
                 *attached.wayland.borrow_mut() =
-                    Some(unsafe { crate::linux::SharedWaylandConnection::new(display)? });
+                    Some(unsafe { crate::linux::SharedWaylandConnection::new(display.as_ptr())? });
                 let this = Rc::downgrade(&platform);
                 let host = attached.host.clone();
                 attached.host.set_display_dispatch(Some(Box::new(move || {

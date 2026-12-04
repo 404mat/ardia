@@ -12,7 +12,7 @@ use ardia_engine::engine_api::{
     ARDIA_ENGINE_SURFACE_WAYLAND, ARDIA_ENGINE_SURFACE_X11, ArdiaEngineApi, ArdiaEngineDisplay,
     PostTaskFn, SetDisplayDispatchFn, UnwatchFdFn, WatchFdFn,
 };
-use gpui_platform::{ATTACHED_NEEDS_X11, FdInterest, HostLoop, HostWatch};
+use gpui_platform::{ATTACHED_NEEDS_X11, FdInterest, HostLoop, HostWatch, SharedWaylandDisplay};
 
 type Task = Box<dyn FnOnce()>;
 type Ready = Box<dyn FnMut()>;
@@ -293,8 +293,9 @@ impl HostLoop for TableLoop {
         }
     }
 
-    fn wayland_display(&self) -> Option<std::ptr::NonNull<c_void>> {
+    fn wayland_display(&self) -> Option<SharedWaylandDisplay> {
         self.wayland_display
+            .map(|display| unsafe { SharedWaylandDisplay::from_ptr(display) })
     }
 
     fn set_display_dispatch(&self, callback: Option<Ready>) -> anyhow::Result<()> {

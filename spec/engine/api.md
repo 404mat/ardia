@@ -173,8 +173,29 @@ typedef struct ArdiaEngineWindowSurface { uint32_t size; uint32_t kind; uint64_t
   `registry_queue_init`, which all read. The app bootstraps asynchronously. It creates its registry on its own queue,
   sends a `wl_display.sync`, and carries on from the `done` callback, which arrives through the dispatch hook. GPUI's
   Wayland client (`third_party/gpui/gpui_linux/src/linux/wayland/client.rs`) does a blocking bootstrap today, so the
-  attached mode needs that changed. An attach whose `nativeDisplay` is not the engine's returns
-  `ARDIA_ENGINE_ERROR_BAD_ARGUMENT`.
+  attached mode previously used that blocking bootstrap. The experimental shared-display path now
+  waits for two asynchronous sync callbacks, first for the registry and then for bound outputs and
+  seat state. It dispatches only pending events and leaves the display fd to Chromium. The engine
+  invokes the dispatch hook after its normal UI-thread queue dispatch and after an Ozone roundtrip,
+  including when a read carried events only for GPUI.
+
+  Chromium and GPUI must use the same libwayland implementation. Chromium normally bundles a hidden
+  copy, while `wayland-backend` loads `libwayland-client.so.0`. The Ozone adapter compares the system
+  library's `wl_display_create_queue` symbol with its own and exposes a display only when they match.
+  A bundled build keeps `nativeDisplay` null. A coordinated system-library build is required for the
+  experimental path. Never pass a bundled display into the system library.
+
+  Shared-connection events can name another toolkit's surfaces or output bindings. Ozone tags its
+  own proxies and checks that tag before reading C++ user data. GPUI ignores objects absent from its
+  own window and output maps. A `SharedWaylandDisplay` may only be constructed from a live display
+  using GPUI's libwayland implementation, with the host retaining it until the platform is dropped.
+  Drop the platform and unregister its dispatch hook before the engine releases the display.
+
+  Native Wayland startup remains experimental under both `ARDIA_TEST_WAYLAND_HOST=1` and
+  `ARDIA_TEST_INPUT=1`. The native page attachment, clipping, scene ordering, keyboard and IME
+  routing still need integrated compositor proof. These transport changes do not advertise page
+  hosting support. X11 and the v1 table keep their existing behavior. An attach whose `nativeDisplay`
+  is not the engine's returns `ARDIA_ENGINE_ERROR_BAD_ARGUMENT`.
 - **Windows:** v1 engines take the `HWND` straight from `hostCall`'s `windowHandle`; `attachWindow` is optional there,
   but a v2 engine uses it to unhook its parent subclass before the window dies.
 

@@ -16,6 +16,20 @@ impl FdInterest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct HostWatch(pub u64);
 
+#[derive(Clone, Copy)]
+pub struct SharedWaylandDisplay(std::ptr::NonNull<std::ffi::c_void>);
+
+impl SharedWaylandDisplay {
+    #[allow(clippy::missing_safety_doc)]
+    pub unsafe fn from_ptr(display: std::ptr::NonNull<std::ffi::c_void>) -> Self {
+        Self(display)
+    }
+
+    pub(crate) fn as_ptr(self) -> std::ptr::NonNull<std::ffi::c_void> {
+        self.0
+    }
+}
+
 pub trait HostLoop {
     fn watch_fd(
         &self,
@@ -30,7 +44,7 @@ pub trait HostLoop {
 
     fn request_quit(&self);
 
-    fn wayland_display(&self) -> Option<std::ptr::NonNull<std::ffi::c_void>> {
+    fn wayland_display(&self) -> Option<SharedWaylandDisplay> {
         None
     }
 
