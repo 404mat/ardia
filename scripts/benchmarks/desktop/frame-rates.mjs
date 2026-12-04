@@ -1,3 +1,5 @@
+import { median } from "./median.mjs";
+
 export const DRAW = "ProxyImpl::ScheduledActionDraw";
 export const MAIN = "ProxyMain::BeginMainFrame";
 const ACTIVATE = "ProxyImpl::DidActivateSyncTreeOnImplThread";
@@ -35,7 +37,6 @@ export function scrollDrawFailure(rows, expected, floor) {
   if (rows.length !== expected || moving.length !== expected) {
     return `expected ${expected} moving samples with draw rates, received ${moving.length} valid out of ${rows.length}`;
   }
-  const rates = moving.map((r) => r.drawHz).sort((a, b) => a - b);
-  const hz = rates[Math.floor(rates.length / 2)];
+  const hz = median(moving.map((row) => row.drawHz));
   return hz < floor ? `${hz} Hz is below ${floor.toFixed(1)} Hz` : null;
 }

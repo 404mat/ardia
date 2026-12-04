@@ -54,6 +54,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { devtools, launch, sleep } from "../../lib/instance.mjs";
 import { frameRates, rate, scrollDrawFailure } from "./frame-rates.mjs";
+import { medianOrNull as median } from "./median.mjs";
 import { gpuiSeedSession } from "./gpui-driver.mjs";
 import { pdfFrameTargets, pdfRates, pdfRep, servePdf } from "./scroll-frames-pdf.mjs";
 
@@ -233,8 +234,6 @@ async function keys(d) {
   await press("ArrowDown", 40, false, "keyUp");
 }
 
-const sorted = (xs) => [...xs].sort((a, b) => a - b);
-const median = (xs) => { const s = sorted(xs.filter((x) => x !== null && Number.isFinite(x))); return s.length ? s[s.length >> 1] : null; };
 const gaps = (ts) => ts.slice(1).map((t, i) => t - ts[i]).filter((g) => g < 100);
 
 function analyse(events, rep, refreshMs) {

@@ -249,6 +249,7 @@ test("the scroll draw gate requires every requested repetition to move and repor
   assert.match(scrollDrawFailure([moving, { error: "missing mark" }], 2, 108), /1 valid out of 2/);
   assert.match(scrollDrawFailure([moving], 2, 108), /expected 2/);
   assert.match(scrollDrawFailure([{ ...moving, drawHz: 30 }], 1, 108), /30 Hz is below/);
+  assert.match(scrollDrawFailure([moving, { ...moving, drawHz: 30 }], 2, 108), /75 Hz is below/);
   const idle = spawnSync(process.execPath, [bench, "--cases", "jsticky/idle", "--arm", "app=unused", "--out", ".", "--min-draw-ratio", "0.9"], { encoding: "utf8" });
   assert.equal(idle.status, 64, idle.stderr);
   assert.match(idle.stderr, /requires a non-PDF trackpad, fingers or wheel case/);
