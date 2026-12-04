@@ -565,6 +565,7 @@ pub(super) unsafe fn attach(
             }
         } else {
             container.addSubview(&view);
+            fit_render_widget_layers(&view);
         }
         let content_view: *mut AnyObject = msg_send![gpui_view, superview];
         let _: () = msg_send![
@@ -1172,16 +1173,21 @@ fn place_view(view: &NSView, container: &NSView, placement: &Placement) -> bool 
     let to_rect = |[x, y, width, height]: [f64; 4]| {
         NSRect::new(NSPoint::new(x, y), NSSize::new(width, height))
     };
+    let in_container = is_in_container(view, container);
+    if in_container {
+        fit_render_widget_layers(view);
+    }
     let container_frame = to_rect(placement.container);
     if container.frame() != container_frame {
         container.setFrame(container_frame);
     }
     placement.transform_container(container);
     let frame = to_rect(placement.view);
-    if is_in_container(view, container) {
+    if in_container {
         if view.frame() != frame {
             view.setFrame(frame);
         }
+        fit_render_widget_layers(view);
         return true;
     }
     for placeholder in container.subviews().iter() {
@@ -1190,6 +1196,104 @@ fn place_view(view: &NSView, container: &NSView, placement: &Placement) -> bool 
         }
     }
     false
+}
+
+const K_CALAYER_FULL_SIZE: u32 = (1 << 1) | (1 << 4);
+
+thread_local! {
+    static WIDGET_LAYER_FIT: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
+}
+
+fn widget_layer_fit_class() -> &'static AnyClass {
+    static CLASS: OnceLock<&'static AnyClass> = OnceLock::new();
+    CLASS.get_or_init(|| {
+        let name = c"GPUIWidgetLayerFit";
+        let Some(mut decl) = ClassBuilder::new(name, class!(NSObject)) else {
+            return AnyClass::get(name).unwrap_or(class!(NSObject));
+        };
+        unsafe {
+            decl.add_method(
+                sel!(layoutSublayersOfLayer:),
+                widget_layer_fit_layout_sublayers as extern "C" fn(_, Sel, *mut AnyObject),
+            );
+        }
+        decl.register()
+    })
+}
+
+fn widget_layer_fit_manager() -> Retained<AnyObject> {
+    WIDGET_LAYER_FIT.with_borrow_mut(|slot| {
+        slot.get_or_insert_with(|| unsafe { msg_send![widget_layer_fit_class(), new] })
+            .clone()
+    })
+}
+
+extern "C" fn widget_layer_fit_layout_sublayers(_: &AnyObject, _: Sel, layer: *mut AnyObject) {
+    if let Some(layer) = unsafe { layer.as_ref() } {
+        fit_full_size_sublayers(layer);
+    }
+}
+
+fn fit_full_size_sublayers(layer: &AnyObject) {
+    let bounds: NSRect = unsafe { msg_send![layer, bounds] };
+    let sublayers: Option<Retained<AnyObject>> = unsafe { msg_send![layer, sublayers] };
+    let Some(sublayers) = sublayers else {
+        return;
+    };
+    let count: usize = unsafe { msg_send![&*sublayers, count] };
+    for index in 0..count {
+        let sublayer: *mut AnyObject = unsafe { msg_send![&*sublayers, objectAtIndex: index] };
+        let Some(sublayer) = (unsafe { sublayer.as_ref() }) else {
+            continue;
+        };
+        let mask: u32 = unsafe { msg_send![sublayer, autoresizingMask] };
+        if mask != K_CALAYER_FULL_SIZE {
+            continue;
+        }
+        let frame: NSRect = unsafe { msg_send![sublayer, frame] };
+        if frame != bounds {
+            with_disabled_actions(|| unsafe {
+                let _: () = msg_send![sublayer, setFrame: bounds];
+            });
+        }
+    }
+}
+
+fn install_full_size_sublayer_fit(layer: &AnyObject) {
+    let manager = widget_layer_fit_manager();
+    let current: *mut AnyObject = unsafe { msg_send![layer, layoutManager] };
+    if current.is_null() {
+        unsafe {
+            let _: () = msg_send![layer, setLayoutManager: &*manager];
+        }
+    }
+    fit_full_size_sublayers(layer);
+}
+
+fn fit_render_widget_layers(root: &NSView) {
+    let Some(widget_class) = AnyClass::get(c"RenderWidgetHostViewCocoa") else {
+        return;
+    };
+    let Some(root) = (unsafe { Retained::retain(root as *const NSView as *mut NSView) }) else {
+        return;
+    };
+    let mut queue: Vec<Retained<NSView>> = vec![root];
+    let mut index = 0;
+    while index < queue.len() {
+        let view = queue[index].clone();
+        index += 1;
+        let is_widget: Bool = unsafe { msg_send![&*view, isKindOfClass: widget_class] };
+        if is_widget.as_bool() {
+            let layer: Option<Retained<AnyObject>> = unsafe { msg_send![&*view, layer] };
+            if let Some(layer) = layer {
+                install_full_size_sublayer_fit(&layer);
+            }
+            continue;
+        }
+        for subview in view.subviews().iter() {
+            queue.push(subview);
+        }
+    }
 }
 
 /// Takes `container` out of the window, with `view` if it is still inside.
@@ -3810,5 +3914,57 @@ mod tests {
         assert!(has_overlapping_restack(&[a, b], &[b, a]));
         assert!(has_overlapping_restack(&[a, c], &[c, a]));
         assert!(!has_overlapping_restack(&[a, far], &[far, a]));
+    }
+
+    #[test]
+    fn full_size_sublayer_fit_eliminates_autoresizing_drift_and_keeps_other_sublayers() {
+        unsafe {
+            let root: Retained<AnyObject> = msg_send![class!(CALayer), layer];
+            let flipped: Retained<AnyObject> = msg_send![class!(CALayer), layer];
+            let badge: Retained<AnyObject> = msg_send![class!(CALayer), layer];
+            let _: () = msg_send![&*flipped, setGeometryFlipped: Bool::YES];
+            let _: () = msg_send![&*flipped, setAnchorPoint: NSPoint::new(0., 0.)];
+            let _: () = msg_send![&*flipped, setAutoresizingMask: K_CALAYER_FULL_SIZE];
+            let _: () = msg_send![&*root, addSublayer: &*flipped];
+            let badge_frame = NSRect::new(NSPoint::new(12., 14.), NSSize::new(40., 20.));
+            let _: () = msg_send![&*badge, setFrame: badge_frame];
+            let _: () = msg_send![&*root, addSublayer: &*badge];
+
+            let initial = NSRect::new(NSPoint::new(0., 0.), NSSize::new(800., 600.));
+            let _: () = msg_send![&*root, setBounds: initial];
+            let drifted = NSRect::new(NSPoint::new(0., -3.5), NSSize::new(800., 600.));
+            let _: () = msg_send![&*flipped, setFrame: drifted];
+
+            install_full_size_sublayer_fit(&root);
+            let fitted: NSRect = msg_send![&*flipped, frame];
+            assert_eq!(fitted, initial);
+            let kept_badge: NSRect = msg_send![&*badge, frame];
+            assert_eq!(kept_badge, badge_frame);
+
+            for step in 0..24 {
+                let delta = if step < 12 {
+                    21.0 * (step as f64 + 1.0) / 12.0
+                } else {
+                    21.0 * (23 - step) as f64 / 12.0
+                };
+                let next = NSRect::new(NSPoint::new(0., 0.), NSSize::new(800., 600. + delta));
+                let _: () = msg_send![&*root, setBounds: next];
+                let slipped = NSRect::new(NSPoint::new(0., -0.5), NSSize::new(800., 600. + delta));
+                let _: () = msg_send![&*flipped, setFrame: slipped];
+                let _: () = msg_send![&*root, layoutSublayers];
+                let after: NSRect = msg_send![&*flipped, frame];
+                assert_eq!(after, next);
+            }
+
+            let foreign_root: Retained<AnyObject> = msg_send![class!(CALayer), layer];
+            let foreign_manager: Retained<AnyObject> = msg_send![class!(NSObject), new];
+            let _: () = msg_send![&*foreign_root, setLayoutManager: &*foreign_manager];
+            install_full_size_sublayer_fit(&foreign_root);
+            let after_manager: *mut AnyObject = msg_send![&*foreign_root, layoutManager];
+            assert_eq!(
+                after_manager,
+                Retained::as_ptr(&foreign_manager) as *mut AnyObject
+            );
+        }
     }
 }
