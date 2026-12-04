@@ -69,6 +69,13 @@ if [[ -z "${BREAKPAD_DUMP_LOCATION:-}" ]]; then
   done
 fi
 
+if [[ -f "$here/libardia_app.so" ]]; then
+  platform_chosen=""
+  for argument in "$@"; do
+    [[ "$argument" == --ozone-platform=* ]] && platform_chosen=1
+  done
+  [[ -n "$platform_chosen" ]] || set -- --ozone-platform=x11 "$@"
+fi
 for argument in "$@"; do
   if [[ "$argument" == --no-sandbox ]]; then
     exec "$chrome" "--ardia-sandbox-decision=Ardia was started with --no-sandbox" "$@"
