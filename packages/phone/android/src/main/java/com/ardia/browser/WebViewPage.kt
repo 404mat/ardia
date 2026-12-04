@@ -456,7 +456,7 @@ internal class WebViewPage(
         repeat(DRAW_ATTEMPTS) { attempt ->
             if (webView !== web || !PageCapture.isDrawable(web)) return@withContext null
             val drawn = PageCapture.drawView(web, region, width, height)
-            if (!isSuspect(drawn)) {
+            if (!isSuspect(web, drawn)) {
                 lastCaptureRoute = CaptureRoute.ViewDraw
                 return@withContext drawn
             }
@@ -465,7 +465,7 @@ internal class WebViewPage(
         }
         if (!windowCopy || webView !== web || !PageCapture.windowCopyIsTrustworthy(web)) return@withContext null
         val copied = PageCapture.copyWindow(web, region, width, height) ?: return@withContext null
-        if (isSuspect(copied)) {
+        if (isSuspect(web, copied)) {
             copied.recycle()
             return@withContext null
         }
@@ -517,8 +517,10 @@ internal class WebViewPage(
         return Capture(copied, CaptureRoute.WindowCopy)
     }
 
-    private fun isSuspect(picture: Bitmap): Boolean =
-        PageCapture.isBlank(picture, blackIsBlank = true) || (reportsContent && PageCapture.isNearlyUniform(picture))
+    private fun isSuspect(web: WebView, picture: Bitmap): Boolean =
+        PageCapture.isBlank(picture, blackIsBlank = true) ||
+            (hasPendingCoverNavigation(web) && PageCapture.isEmptyNavigationFrame(picture)) ||
+            (reportsContent && PageCapture.isNearlyUniform(picture))
 
     @SuppressLint("RequiresFeature")
     private suspend fun awaitPaintedFrame(web: WebView) {
