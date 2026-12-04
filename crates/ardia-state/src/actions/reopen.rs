@@ -317,6 +317,7 @@ impl Tx<'_> {
         entry: &ClosedTab,
         requested: Option<&WindowId>,
     ) -> Result<TabId, ActionError> {
+        let sync_key = self.free_sync_key_of_cleaned(entry);
         self.closed_mut().remove(entry.id.as_str());
         let wake = entry
             .tab_id
@@ -440,6 +441,11 @@ impl Tx<'_> {
                 nav_seq: 0,
                 made_by: None,
             };
+            if let Some(key) = sync_key
+                && t.profile_id == entry.tab.profile_id
+            {
+                t.pin_key = (key != id.as_str()).then_some(key);
+            }
         }
         if let Some(info) = &entry.group {
             let existing = self
@@ -490,6 +496,31 @@ impl Tx<'_> {
         }
         self.activate(&id);
         Ok(id)
+    }
+
+    fn free_sync_key_of_cleaned(&self, entry: &ClosedTab) -> Option<String> {
+        if entry.tab.profile_id.is_incognito()
+            || !self.s.closed.cleaned_tabs.iter().any(|c| c.id == entry.id)
+        {
+            return None;
+        }
+        let key = entry
+            .pin_key
+            .clone()
+            .or_else(|| entry.tab_id.as_ref().map(|id| id.as_str().to_owned()))?;
+        let profile = &entry.tab.profile_id;
+        let held = self
+            .s
+            .tabs
+            .values()
+            .any(|t| t.profile_id == *profile && t.pin_key() == key)
+            || self
+                .s
+                .persisted
+                .parked_pins
+                .get(profile)
+                .is_some_and(|park| park.tabs.iter().any(|p| p.id == key));
+        (!held).then_some(key)
     }
 
     pub(super) fn index_for_profile_index(
@@ -637,9 +668,11 @@ impl Tx<'_> {
                         .and_then(|i| made.get(i).cloned())
                 })
                 .collect();
-            let Some(panes) =
-                panes.filter(|p| p.len() >= 2 && p.iter().all(|t| !taken.contains(t)))
-            else {
+            let Some(panes) = panes.filter(|p| {
+                p.len() >= 2
+                    && p.iter().collect::<HashSet<_>>().len() == p.len()
+                    && p.iter().all(|t| !taken.contains(t))
+            }) else {
                 continue;
             };
             if panes
