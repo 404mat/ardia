@@ -279,24 +279,7 @@ fn decode_thumbnail_bgra(bytes: &[u8]) -> Option<image::RgbaImage> {
     use std::ffi::c_void;
     use std::ptr;
 
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct Point {
-        x: f64,
-        y: f64,
-    }
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct Size {
-        w: f64,
-        h: f64,
-    }
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct Rect {
-        origin: Point,
-        size: Size,
-    }
+    use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 
     #[link(name = "ImageIO", kind = "framework")]
     unsafe extern "C" {
@@ -366,7 +349,7 @@ fn decode_thumbnail_bgra(bytes: &[u8]) -> Option<image::RgbaImage> {
             space: *mut c_void,
             bitmap_info: u32,
         ) -> *mut c_void;
-        fn CGContextDrawImage(ctx: *mut c_void, rect: Rect, image: *mut c_void);
+        fn CGContextDrawImage(ctx: *mut c_void, rect: CGRect, image: *mut c_void);
         fn CGContextRelease(ctx: *mut c_void);
     }
 
@@ -473,13 +456,10 @@ fn decode_thumbnail_bgra(bytes: &[u8]) -> Option<image::RgbaImage> {
         }
         CGContextDrawImage(
             ctx,
-            Rect {
-                origin: Point { x: 0.0, y: 0.0 },
-                size: Size {
-                    w: f64::from(w),
-                    h: f64::from(h),
-                },
-            },
+            CGRect::new(
+                CGPoint::new(0.0, 0.0),
+                CGSize::new(f64::from(w), f64::from(h)),
+            ),
             thumb,
         );
         CGContextRelease(ctx);
