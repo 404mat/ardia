@@ -229,6 +229,10 @@ jobs:
         if: env.SLUG == 'x64'
         shell: pwsh
         run: scripts/windows/pe-imports.test.ps1
+      - name: Check how the installer picks its Inno Setup compiler
+        if: env.SLUG == 'x64'
+        shell: pwsh
+        run: scripts/windows/inno-compiler.test.ps1
       - name: Check the Windows update verifier script
         if: env.SLUG == 'x64'
         shell: pwsh
@@ -352,6 +356,7 @@ jobs:
             ${{ runner.temp }}/smoke-gpui/stdout.log
             ${{ runner.temp }}/smoke-gpui/stderr.log
             ${{ runner.temp }}/smoke-gpui/scratch-data/logs
+            ${{ runner.temp }}/smoke-gpui/scratch-data/session.json
           if-no-files-found: ignore
           retention-days: 14
 

@@ -142,7 +142,7 @@ $psi.RedirectStandardOutput = $true
 $psi.RedirectStandardError = $true
 $psi.EnvironmentVariables["ARDIA_BACKGROUND"] = "1"
 $psi.EnvironmentVariables["ARDIA_DATA_DIR"] = $dataDir
-$psi.EnvironmentVariables["RUST_LOG"] = "info"
+$psi.EnvironmentVariables["RUST_LOG"] = "info,ardia_app=debug"
 
 $proc = New-Object System.Diagnostics.Process
 $proc.StartInfo = $psi
@@ -251,6 +251,15 @@ try {
     if ($stdoutTask.Wait(3000)) { [System.IO.File]::WriteAllText($stdoutPath, $stdoutTask.Result, $utf8) }
     if ($stderrTask.Wait(3000)) { [System.IO.File]::WriteAllText($stderrPath, $stderrTask.Result, $utf8) }
   } catch {}
+  $sessionPath = Join-Path $dataDir "session.json"
+  if (Test-Path -LiteralPath $sessionPath -PathType Leaf) {
+    try {
+      $saved = Get-Content -LiteralPath $sessionPath -Raw | ConvertFrom-Json
+      $results.Add("INFO  session after the run: cliControl=$($saved.settings.cliControl), chosen=$(@($saved.settingsMeta.chosen) -join ','), inferred=$(@($saved.settingsMeta.inferred) -join ',')")
+    } catch {
+      $results.Add("INFO  session after the run is unreadable: $($_.Exception.Message)")
+    }
+  }
   $summary = @("### Windows GPUI smoke", '```') + $results + @('```')
   [System.IO.File]::WriteAllText((Join-Path $outRoot "smoke-gpui.md"), ($summary -join "`n") + "`n", $utf8)
   foreach ($line in $results) { Write-Host $line }
