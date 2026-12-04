@@ -139,18 +139,21 @@
  }
 
  void WaylandEventWatcher::StopProcessingEvents() {
-@@ -287,6 +292,10 @@
+@@ -287,6 +292,13 @@
    }
  }
 
 +void WaylandEventWatcher::SetSharedDisplayDispatch(base::RepeatingClosure dispatch) {
 +  shared_display_dispatch_ = std::move(dispatch);
++  if (shared_display_dispatch_) {
++    StartProcessingEvents();
++  }
 +}
 +
  void WaylandEventWatcher::WlDisplayDispatchPendingQueueInternal(
      base::WaitableEvent* event) {
    // wl_display_dispatch_queue_pending may block if dispatching events results
-@@ -299,6 +308,11 @@
+@@ -299,6 +311,11 @@
    // browser as this is an unrecoverable error.
    if (wl_display_dispatch_queue_pending(display_, event_queue_) < 0) {
      WlDisplayCheckForErrors();
