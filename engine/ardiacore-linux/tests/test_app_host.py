@@ -334,11 +334,12 @@ Log("stop_fn_(now)", 'x', 1'000);
             in_order(watching, ('TabStripModelObserver::StopObservingAll(this);', cleared), 'StopWatchingBrowsers()')
         create = body('  void FinishCreateTab(')
         guard = create.index('if (library_stopped_ || quit_committed_) {')
-        guard_block = create[guard:create.index('\n    }\n', guard)]
-        self.assertIn('reply.SendError(', guard_block)
-        self.assertIn('return;', guard_block)
-        for later in ('if (!profile) {', 'NewPage(', 'FindTab(key)'):
-            self.assertLess(guard, create.index(later), later)
+        send_error = create.index('reply.SendError(', guard)
+        early_return = create.index('return;', send_error)
+        first_work = min(create.index(later) for later in ('if (!profile) {', 'FindTab(key)', 'NewPage('))
+        self.assertLess(guard, send_error)
+        self.assertLess(send_error, early_return)
+        self.assertLess(early_return, first_work)
 
     def test_app_host_wires_v2_api_never_dlcloses_and_hooks_lifecycle(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()
