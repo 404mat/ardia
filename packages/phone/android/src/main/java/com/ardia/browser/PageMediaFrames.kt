@@ -46,8 +46,17 @@ class PageMediaFrames<R : Any> {
                 remember(owner, message.report.token)
                 take(owner, message.report, now, wallMs)
             }
+            is PageMediaMessage.Left, is PageMediaMessage.Undone, is PageMediaMessage.Answer -> Unit
         }
     }
+
+    fun owns(owner: R, token: String): Boolean = known[owner] == token
+
+    fun ownerOf(token: String): R? = known.entries.firstOrNull { it.value == token }?.key
+
+    val knownFrames: List<Pair<R, String>> get() = known.entries.map { it.key to it.value }
+
+    val playingFrames: List<Pair<R, String>> get() = frames.values.filter { it.report.state == PageMediaState.Playing }.map { it.reply to it.report.token }
 
     fun settle(now: Long): Boolean {
         if (now >= transferUntil) continuing.entries.removeAll { it.value.until <= now }
@@ -125,8 +134,8 @@ class PageMediaFrames<R : Any> {
             .thenBy { if (it.report.state == PageMediaState.Playing) it.startedAt else it.updatedAt },
     )
 
-    fun order(command: String, seconds: Double?): Order<R>? {
-        val frame = best() ?: return null
+    fun order(command: String, seconds: Double?, playback: Int? = null, token: String? = null): Order<R>? {
+        val frame = (if (token.isNullOrEmpty()) best() else frames.values.firstOrNull { it.report.token == token }) ?: return null
         val report = frame.report
         val accepted = when (command) {
             "play", "pause" -> true
@@ -136,12 +145,24 @@ class PageMediaFrames<R : Any> {
             else -> false
         }
         if (!accepted) return null
-        return build(frame, command, if (command == "skip") skipSeconds(seconds) else null)
+        return order(frame.reply, frame.report.token, command, if (command == "skip") skipSeconds(seconds) else null, stamp = playback?.takeIf { it > 0 })
     }
 
     fun refreshOrder(): Order<R>? = best()?.let { build(it, REFRESH_COMMAND, null) }
 
     fun refreshOrder(owner: R): Order<R>? = frames[owner]?.let { build(it, REFRESH_COMMAND, null) }
+
+    fun leaveOrder(owner: R, token: String, departure: Int, clock: Long): Order<R> = order(owner, token, LEAVE_COMMAND, stamp = departure, clock = clock)
+
+    fun departOrder(owner: R, token: String, generation: Int, spares: Int, asked: Int, clock: Long): Order<R> =
+        order(owner, token, DEPART_COMMAND, seconds = spares, stamp = generation, clock = clock, asked = asked)
+
+    fun returnedOrder(owner: R, token: String, undo: Int, clock: Long): Order<R> = order(owner, token, RETURNED_COMMAND, stamp = undo, clock = clock)
+
+    fun keepPlayingOrder(owner: R, token: String, keepsPlaying: Boolean, clock: Long): Order<R> =
+        order(owner, token, KEEP_PLAYING_COMMAND, seconds = if (keepsPlaying) 1 else 0, clock = clock)
+
+    fun syncOrder(owner: R, token: String, clock: Long): Order<R> = order(owner, token, SYNC_COMMAND, clock = clock)
 
     private fun build(frame: Frame<R>, command: String, seconds: Int?): Order<R> = order(frame.reply, frame.report.token, command, seconds)
 
@@ -154,11 +175,20 @@ class PageMediaFrames<R : Any> {
     }
 
     companion object {
-        fun <R> order(reply: R, token: String, command: String, seconds: Int? = null): Order<R> {
+        fun <R> order(reply: R, token: String, command: String, seconds: Int? = null, stamp: Int? = null, clock: Long? = null, asked: Int? = null): Order<R> {
             val body = JSONObject().put("token", token).put("name", command)
             if (seconds != null) body.put("seconds", seconds)
+            if (stamp != null) body.put("stamp", stamp)
+            if (clock != null) body.put("clock", clock)
+            if (asked != null) body.put("answer", asked)
             return Order(reply, PageMediaScript.PREFIX + body)
         }
+
+        const val LEAVE_COMMAND = "leave"
+        const val DEPART_COMMAND = "depart"
+        const val RETURNED_COMMAND = "returned"
+        const val KEEP_PLAYING_COMMAND = "keepPlaying"
+        const val SYNC_COMMAND = "sync"
 
         const val REPORTING_FRAMES = 8
         const val KNOWN_FRAMES = 16
