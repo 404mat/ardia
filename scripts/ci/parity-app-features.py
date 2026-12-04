@@ -110,7 +110,7 @@ def act(name,window=None):
  n=find(name,window);ui('act',n['id']);time.sleep(.5)
 
 def shortcuts():
- rpc('settings.set',{'values':{'shortcuts':{'openSettings':'f6','importBrowserData':'f8','closeWindow':'f10'}}});key('f6');time.sleep(.7);shot('00-settings-general')
+ rpc('settings.set',{'values':{'shortcuts':{'openSettings':'f6','importBrowserData':'f8','closeTab':'f10'}}});key('f6');time.sleep(.7);shot('00-settings-general')
  try:act('Shortcuts','Settings')
  except Blocked:act('Keyboard Shortcuts','Settings')
  shot('01-settings-shortcuts')
@@ -124,7 +124,11 @@ def shortcuts():
  assert len(after)>len(before),'rebound New Tab shortcut did not create a tab'
  return {'list':names,'persisted':s,'tabsBefore':len(before),'tabsAfter':len(after)}
 def close_dismissal():
- rpc('settings.set',{'values':{'warnBeforeClosingWindow':True}})
+ rpc('settings.set',{'values':{'warnBeforeClosingLastTab':True}})
+ for attempt in range(5):
+  tabs=rpc('list_tabs')
+  if len(tabs)<=1:break
+  key('f10')
  before=rpc('windows');key('f10');time.sleep(.5);shot('03-close-warning')
  nodes=ui()
  if not any(n['name'].lower() in ['cancel','keep window','keep browsing'] for n in nodes):raise Blocked('close command sent; no observable ordinary confirmation to dismiss')
@@ -187,7 +191,7 @@ try:
   except Blocked as e:
    if "didn't answer in time" in str(e):return False
    raise
- until(hello_ready,60);status=rpc('status');save('startup-status',status);main=status.get('focusedWindow')
+ until(hello_ready,60);status=rpc('status');save('startup-status',status);save('commands',rpc('commands'));main=status.get('focusedWindow')
  if not main:raise Blocked('no restored ordinary browser window')
  ui();time.sleep(.3)
  try:act('Not now')
