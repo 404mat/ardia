@@ -5683,8 +5683,7 @@ mod tests {
             ),
             ardia_state::ids::IdGen::with_launch("unit-primary-hold"),
         ));
-        let mock = Arc::new(ardia_engine::MockBrowserEngine::started());
-        let engine: Arc<dyn BrowserEngine> = mock.clone();
+        let engine: Arc<dyn BrowserEngine> = Arc::new(ardia_engine::MockBrowserEngine::started());
         let app = AppCoordinator::new(store, engine, CoordinatorConfig::default());
         app.show_windows_before_tabs();
         let work = app
@@ -5717,7 +5716,7 @@ mod tests {
             .window
             .expect("second id");
         assert_eq!(app.focused_window().as_ref(), Some(&second));
-        app.bridge.lock().profile_waits.insert(work.clone(), 1);
+        app.bridge.lock().profile_waits.insert(work, 1);
         let opened = |app: &AppCoordinator| -> Vec<WindowId> {
             app.take_effects()
                 .into_iter()
@@ -5728,7 +5727,7 @@ mod tests {
                 .collect()
         };
         app.start();
-        assert_eq!(opened(&app), vec![second.clone()]);
+        assert_eq!(opened(&app), vec![second]);
         for _ in 0..3 {
             app.mark_dirty();
             app.pump();
