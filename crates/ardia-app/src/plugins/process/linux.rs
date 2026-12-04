@@ -96,6 +96,11 @@ fn directory(path: &str) -> io::Result<OwnedFd> {
     held(path, libc::O_PATH | libc::O_DIRECTORY)
 }
 
+fn parse_identity(text: &str) -> Option<(u64, u64)> {
+    let (device, inode) = text.split_once(':')?;
+    Some((device.parse().ok()?, inode.parse().ok()?))
+}
+
 fn linked_plugin(config: &str, name: &str) -> Option<OwnedFd> {
     let link = Path::new(config).join("plugins").join(name);
     if !std::fs::symlink_metadata(&link)
@@ -175,7 +180,22 @@ pub(super) fn launch(launch: &Launch) -> Result<Spawned, String> {
     .iter()
     .filter_map(|path| path.to_str().and_then(|path| directory(path).ok()))
     .collect();
-    config.linked_plugins = linked_plugin(&spec.config, &launch.name)
+    config.private_roots = [&spec.config, &spec.app_data]
+        .into_iter()
+        .filter_map(|path| directory(path).ok())
+        .collect();
+    let plugin_dir = directory(&spec.plugin).map_err(setup)?;
+    let approved = launch.plugin_identity.as_deref().and_then(parse_identity);
+    if let Some(approved) = approved
+        && jail::sys::identity(plugin_dir.as_raw_fd()).map_err(setup)? != approved
+    {
+        return Err("its folder was replaced after you approved it".into());
+    }
+    config.linked_plugins = approved
+        .and_then(|approved| {
+            linked_plugin(&spec.config, &launch.name)
+                .filter(|linked| jail::sys::identity(linked.as_raw_fd()).ok() == Some(approved))
+        })
         .into_iter()
         .collect();
     let work = match spec.kind {
@@ -230,7 +250,7 @@ pub(super) fn launch(launch: &Launch) -> Result<Spawned, String> {
             SpawnRequest {
                 work,
                 plugin_name: launch.name.clone(),
-                plugin_dir: directory(&spec.plugin).map_err(setup)?,
+                plugin_dir,
                 data_dir: data,
                 channel: peer.into(),
                 env,
@@ -276,15 +296,27 @@ mod tests {
 
     #[test]
     fn desktop_folder_plugin_host_runs_under_the_existing_jail() {
-        notes_host_round_trip(false);
+        notes_host_round_trip(Layout::Listed);
     }
 
     #[test]
     fn a_plugin_folder_linked_from_a_dotfiles_repo_runs_under_the_jail() {
-        notes_host_round_trip(true);
+        notes_host_round_trip(Layout::Linked);
     }
 
-    fn notes_host_round_trip(linked: bool) {
+    #[test]
+    fn a_linked_folder_replaced_after_approval_is_refused() {
+        notes_host_round_trip(Layout::ReplacedAfterApproval);
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Layout {
+        Listed,
+        Linked,
+        ReplacedAfterApproval,
+    }
+
+    fn notes_host_round_trip(layout: Layout) {
         let Some(exe) = super::super::host_binary() else {
             assert!(std::env::var_os("ARDIA_REQUIRE_PLUGIN_LAUNCHER").is_none());
             return;
@@ -295,7 +327,7 @@ mod tests {
         let listed = config.join("plugins/notes");
         let app = base.join("app");
         let data = app.join("PluginData/notes");
-        let plugin = if linked {
+        let plugin = if layout != Layout::Listed {
             let target = base.join("dotfiles/ardia-plugins/notes");
             std::fs::create_dir_all(&target).unwrap();
             std::fs::create_dir_all(base.join("dotfiles/ardia-plugins/other")).unwrap();
@@ -306,6 +338,12 @@ mod tests {
             std::fs::create_dir_all(&listed).unwrap();
             listed
         };
+        let approved = crate::plugins::folders::folder_id(&plugin);
+        assert!(approved.is_some());
+        if layout == Layout::ReplacedAfterApproval {
+            std::fs::rename(&plugin, base.join("dotfiles/ardia-plugins/notes-approved")).unwrap();
+            std::fs::create_dir_all(&plugin).unwrap();
+        }
         std::fs::create_dir_all(&data).unwrap();
         std::fs::write(
             plugin.join("main.js"),
@@ -331,10 +369,11 @@ __ardiaBridge.send(JSON.stringify({ id: 1, method: "hello" }));"#,
             arguments: vec!["host".into(), "--entry".into(), "main.js".into()],
             env: Vec::new(),
             log: data.join("plugin.log"),
+            plugin_identity: approved,
         };
         let (lines, input) = mpsc::channel();
         let (exit, exited) = mpsc::channel();
-        let running = spawn(
+        let started = spawn(
             &launch,
             |_| true,
             move |line| {
@@ -343,8 +382,13 @@ __ardiaBridge.send(JSON.stringify({ id: 1, method: "hello" }));"#,
             move |code, signal| {
                 let _ = exit.send((code, signal));
             },
-        )
-        .unwrap();
+        );
+        if layout == Layout::ReplacedAfterApproval {
+            let refused = started.err().expect("a replaced folder must not start");
+            assert!(refused.contains("replaced"), "{refused}");
+            return;
+        }
+        let running = started.unwrap();
         let first = input.recv_timeout(Duration::from_secs(5));
         let response = r#"{"id":1,"result":"acknowledged"}"#;
         assert!(running.send(response));
@@ -440,6 +484,7 @@ __ardiaBridge.send(JSON.stringify({ id: 1, method: "hello" }));"#,
                 arguments: vec!["-c".into(), script.clone()],
                 env,
                 log: data.join("plugin.log"),
+                plugin_identity: None,
             };
             let _ = &exe;
             let (lines, input) = mpsc::channel();

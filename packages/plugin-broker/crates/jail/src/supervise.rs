@@ -40,6 +40,7 @@ pub struct SupervisorConfig {
     pub bwrap: Option<OwnedFd>,
     pub plugin_parents: Vec<OwnedFd>,
     pub linked_plugins: Vec<OwnedFd>,
+    pub private_roots: Vec<OwnedFd>,
     pub forbidden: Vec<OwnedFd>,
     pub ready_deadline: Duration,
     pub landlock_abi_cap: u32,
@@ -55,6 +56,7 @@ impl SupervisorConfig {
             bwrap,
             plugin_parents: Vec::new(),
             linked_plugins: Vec::new(),
+            private_roots: Vec::new(),
             forbidden: Vec::new(),
             ready_deadline: READY_DEADLINE,
             landlock_abi_cap: landlock::NEWEST_KNOWN_ABI,
@@ -932,6 +934,7 @@ impl Supervisor {
             program: program_dir.as_ref().map(|fd| fd.as_raw_fd()),
             plugin_parents: &self.config.plugin_parents,
             linked_plugins: &self.config.linked_plugins,
+            private_roots: &self.config.private_roots,
             forbidden: &self.config.forbidden,
         })
         .map_err(|refusal| SpawnError::Refused(refusal.0))?;

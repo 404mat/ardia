@@ -51,6 +51,7 @@ pub struct Granted<'a> {
     pub program: Option<RawFd>,
     pub plugin_parents: &'a [OwnedFd],
     pub linked_plugins: &'a [OwnedFd],
+    pub private_roots: &'a [OwnedFd],
     pub forbidden: &'a [OwnedFd],
 }
 
@@ -85,6 +86,16 @@ pub fn check(granted: &Granted<'_>) -> Result<ProgramPlacement, Refusal> {
     for parent_fd in granted.plugin_parents {
         if strictly_contains(parent_fd.as_raw_fd(), granted.plugin).map_err(io_refusal)? {
             inside_a_parent = true;
+        }
+    }
+    if !inside_a_parent {
+        for private in granted.private_roots {
+            if contains(private.as_raw_fd(), granted.plugin).map_err(io_refusal)? {
+                return Err(Refusal(
+                    "the plugin folder is inside Ardia's data or settings, outside its plugin folders"
+                        .into(),
+                ));
+            }
         }
     }
     let plugin_identity = sys::identity(granted.plugin).map_err(io_refusal)?;
@@ -321,6 +332,7 @@ mod tests {
             program: None,
             plugin_parents: &parents,
             linked_plugins: &[],
+            private_roots: &[],
             forbidden: &forbidden,
         };
         assert_eq!(check(&ok), Ok(ProgramPlacement::None));
@@ -371,6 +383,7 @@ mod tests {
             program: None,
             plugin_parents: &parents,
             linked_plugins: &linked,
+            private_roots: &[],
             forbidden: &forbidden,
         };
         assert_eq!(check(&accepted), Ok(ProgramPlacement::None));
@@ -391,6 +404,52 @@ mod tests {
             ..accepted
         };
         assert!(check(&takes_home).unwrap_err().0.contains("would take in"));
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_linked_plugin_folder_inside_ardias_data_or_settings_is_refused() {
+        let base = scratch("private");
+        let home = dir(&base.join("home"));
+        let config = dir(&base.join("home/.config/ardia"));
+        let app_data = dir(&base.join("home/.local/share/ardia"));
+        let plugins = dir(&base.join("home/.config/ardia/plugins"));
+        let store = dir(&base.join("home/.config/ardia/plugins/good"));
+        let secrets = dir(&base.join("home/.config/ardia/secrets"));
+        let profiles = dir(&base.join("home/.local/share/ardia/Profiles/Default"));
+        let outside = dir(&base.join("dotfiles/ardia-plugins/notes"));
+        let data = dir(&base.join("home/.local/share/ardia/PluginData/notes"));
+        let parents = vec![plugins];
+        let forbidden = vec![home];
+        let private = vec![config, app_data];
+        let linked_to = |path: &str| vec![dir(&base.join(path))];
+        let into_secrets = linked_to("home/.config/ardia/secrets");
+        let into_profiles = linked_to("home/.local/share/ardia/Profiles/Default");
+        let into_dotfiles = linked_to("dotfiles/ardia-plugins/notes");
+        let granted = |plugin: &OwnedFd, linked: &[OwnedFd]| -> Result<ProgramPlacement, Refusal> {
+            check(&Granted {
+                plugin: plugin.as_raw_fd(),
+                data: Some(data.as_raw_fd()),
+                program: None,
+                plugin_parents: &parents,
+                linked_plugins: linked,
+                private_roots: &private,
+                forbidden: &forbidden,
+            })
+        };
+        assert!(granted(&secrets, &into_secrets)
+            .unwrap_err()
+            .0
+            .contains("Ardia's data or settings"));
+        assert!(granted(&profiles, &into_profiles)
+            .unwrap_err()
+            .0
+            .contains("Ardia's data or settings"));
+        assert_eq!(
+            granted(&outside, &into_dotfiles),
+            Ok(ProgramPlacement::None)
+        );
+        assert_eq!(granted(&store, &[]), Ok(ProgramPlacement::None));
         fs::remove_dir_all(base).unwrap();
     }
 }

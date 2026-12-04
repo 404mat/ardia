@@ -823,6 +823,7 @@ impl PluginService {
             cwd: folder,
             env: process::helper_environment(&listing.name, &data),
             log: data.join("plugin.log"),
+            plugin_identity: listing.identity.clone(),
         })
     }
 

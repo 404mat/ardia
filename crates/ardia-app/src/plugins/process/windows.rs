@@ -1490,6 +1490,7 @@ mod tests {
             arguments: vec!["\"".repeat(600); 31],
             env: helper_environment("long", &data),
             log: data.join("plugin.log"),
+            plugin_identity: None,
         };
         let sid = ensure_app_container_sid("long", &launch.sandbox.app_data).unwrap();
         let rx = fs::FILE_GENERIC_READ | fs::FILE_GENERIC_EXECUTE;
@@ -1721,6 +1722,7 @@ __ardiaBridge.send(JSON.stringify({ id: 1, method: "hello" }));"#,
             arguments: vec!["host".into(), "--entry".into(), "main.js".into()],
             env: helper_environment("notes", &data),
             log: data.join("plugin.log"),
+            plugin_identity: None,
         };
         let (lines, input) = mpsc::channel();
         let (exit, exited) = mpsc::channel();
