@@ -2,6 +2,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import re
 from pathlib import Path
 import tempfile
 import unittest
@@ -156,6 +157,27 @@ class ScopeTest(unittest.TestCase):
             self.assertTrue(scope["full"])
             self.assertTrue(scope["bundle"])
             self.assertTrue(scope["desktop"])
+
+
+class MacosCasesTest(unittest.TestCase):
+    def macos_only_ui_modules(self):
+        tests = gpui.REPO / "crates/ardia-ui/src/tests"
+        lines = (tests / "mod.rs").read_text().splitlines()
+        for gate, line in zip(lines, lines[1:]):
+            module = re.fullmatch(r"mod (\w+);", line.strip())
+            if gate.strip() == '#[cfg(target_os = "macos")]' and module:
+                yield module.group(1), (tests / f"{module.group(1)}.rs").read_text()
+
+    def test_every_test_in_a_macos_only_ui_module_runs_in_the_macos_lane(self):
+        listed = gpui.MACOS_CASES[("ardia-ui", "ardia_ui")]
+        modules = list(self.macos_only_ui_modules())
+        self.assertTrue(modules)
+        for module, source in modules:
+            names = re.findall(r"#\[(?:gpui::)?test\]\s*(?:#\[[^\]]*\]\s*)*fn (\w+)", source)
+            self.assertTrue(names, module)
+            missing = sorted(f"tests::{module}::{name}" for name in names
+                             if f"tests::{module}::{name}" not in listed)
+            self.assertEqual(missing, [], f"add these macOS-only tests to MACOS_CASES: {missing}")
 
 
 if __name__ == "__main__":
