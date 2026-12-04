@@ -47,12 +47,19 @@ struct WaylandOutput { static WaylandOutput* FromNativeOutput(wl_output*); };
 void wl_display_create_queue() {}
 void fixture_queue_implementation() {}
 #define WAYLAND_VERSION "1.26.0"
+#ifndef FIXTURE_CFI_ICALL
+#define FIXTURE_CFI_ICALL 0
+#endif
+#define FIXTURE_FEATURE_cfi_icall_sanitizer FIXTURE_CFI_ICALL
+#define HAS_FEATURE(FEATURE) FIXTURE_FEATURE_##FEATURE
 char ArdiaWaylandClientBuildVersion[] = WAYLAND_VERSION;
 const char other_marker[] = WAYLAND_VERSION;
 constexpr void* RTLD_DEFAULT = nullptr;
 constexpr int RTLD_NOW = 1;
 constexpr int RTLD_LOCAL = 2;
+int library_opens = 0;
 void* dlopen(const char* name, int) {
+  ++library_opens;
   assert(std::strcmp(name, "libwayland-client.so.0") == 0);
   return std::getenv("MISSING") ? nullptr : reinterpret_cast<void*>(2);
 }
@@ -110,8 +117,9 @@ int run() {
   if (std::getenv("WRONG_BUILD")) std::memcpy(ArdiaWaylandClientBuildVersion, "1.25.0", 7);
   Connection connection;
   Platform platform{&connection};
-  const bool refused = std::getenv("STATIC_BUILD") || std::getenv("MISSING") || std::getenv("DIFFERENT") || std::getenv("NO_MARKER") || std::getenv("WRONG_BUILD") || std::getenv("OTHER_MARKER") || std::getenv("NO_DEFAULT");
+  const bool refused = std::getenv("UNAVAILABLE_DISPLAY") || std::getenv("MISSING") || std::getenv("DIFFERENT") || std::getenv("NO_MARKER") || std::getenv("WRONG_BUILD") || std::getenv("OTHER_MARKER") || std::getenv("NO_DEFAULT");
   assert(platform.GetSharedWaylandDisplay() == (refused ? nullptr : &connection));
+  if (std::getenv("UNAVAILABLE_DISPLAY")) assert(library_opens == 0);
   platform.connection_ = nullptr;
   assert(!platform.GetSharedWaylandDisplay());
   return 0;
@@ -124,17 +132,18 @@ int main() { return fixture::run(); }
             binary = Path(folder) / 'fixture'
             source.write_text(fixture)
             variables = ['MISSING', 'DIFFERENT', 'NO_MARKER', 'WRONG_BUILD', 'OTHER_MARKER', 'NO_DEFAULT']
-            for shared in [False, True]:
+            for shared, cfi_icall in [(False, False), (True, False), (True, True)]:
                 subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-Wall', '-Wextra',
                                 '-Werror', '-no-pie', '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
                                 *(['-DARDIA_USE_SHARED_WAYLAND_CLIENT'] if shared else []),
+                                *(['-DFIXTURE_CFI_ICALL=1'] if cfi_icall else []),
                                 str(source), '-o', str(binary)], check=True)
                 for variable in [None, *variables]:
                     env = dict(os.environ)
-                    for key in [*variables, 'STATIC_BUILD']:
+                    for key in [*variables, 'UNAVAILABLE_DISPLAY']:
                         env.pop(key, None)
-                    if not shared:
-                        env['STATIC_BUILD'] = '1'
+                    if not shared or cfi_icall:
+                        env['UNAVAILABLE_DISPLAY'] = '1'
                     if variable:
                         env[variable] = '1'
                     subprocess.run([str(binary)], env=env, check=True)

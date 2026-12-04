@@ -226,6 +226,38 @@ typedef struct ArdiaEngineWindowSurface { uint32_t size; uint32_t kind; uint64_t
   using GPUI's libwayland implementation, with the host retaining it until the platform is dropped.
   Drop the platform and unregister its dispatch hook before the engine releases the display.
 
+  The current external Rust app dispatcher is incompatible with Chromium's closed-world
+  `cfi-icall` client library. Run [47444864628](https://github.com/ardia-browser/ardia/actions/runs/47444864628)
+  paired engine `47443743610` (`451a38edf687b47b1cfc08263d1c599e94f97e5f`, artifact `15898053673`)
+  with app `47342684039` (`f4542b0a2432472ae9875ec58f3886d7a940e7f5`, artifact `15846741859`).
+  Its first GPUI registry event trapped at `wl_closure_dispatch+4` in `libwayland-client.so.0`.
+  `wl_proxy_add_dispatcher` installs a typed Wayland callback, but does not register the external
+  Rust code as a validated target in that library's CFI domain. Ozone therefore keeps
+  `nativeDisplay` null when `HAS_FEATURE(cfi_icall_sanitizer)` is true, even for an opt-in shared
+  build. The sanitizer and callback validation remain enabled. A gated build is not native parity.
+
+  A supported design needs the same pinned Wayland client for both toolkits and callback bodies
+  with validated, compatible CFI type metadata in the caller's domain or a supported cross-DSO
+  model. Chromium 158 pins Clang `llvmorg-24-init-14453-ge063be79-1`; the supplied app uses Rust
+  `1.100.0`, `wayland-backend 0.3.17`, and `wayland-client 0.31.15` in a separate `cdylib`, with no
+  compatible CFI registration established. A matching Rust/LLVM/linker configuration and positive
+  typed-registration tests plus wrong-signature and unregistered-callback rejection tests must
+  precede enabling this configuration. No such packaged configuration has been verified.
+
+  Build dependencies remain the pinned Wayland scanner, headers and client, Chromium's configured
+  libffi, and the GPUI Linux dependencies in `scripts/ci/gpui-linux-dev-packages.sh`. Runtime needs
+  the matching client SONAME, xkbcommon, fontconfig/freetype, Vulkan or a supported software driver,
+  and the session D-Bus services. The private proof uses Sway/wlroots, `grim`, `wayland-utils`, and
+  `python3-pil`. Upgrading system Wayland packages alone does not provide the missing CFI metadata.
+
+  The normal packaged launcher uses `--ozone-platform=x11` with the app library present unless
+  the caller explicitly selects another platform. On a Wayland desktop this needs XWayland and
+  a valid `DISPLAY`. An explicit native override does not switch backends inside a running process:
+  the old experimental app reports `the engine cannot dispatch a shared Wayland display` and opens
+  no GPUI window when the engine refuses. Remove the native override and experimental environment
+  flags, or relaunch with `--ozone-platform=x11`. No XWayland or usable `DISPLAY` means the attached
+  app cannot start. The X11 adapter, launcher defaults and v1 table are unchanged by this guard.
+
   Native Wayland startup remains experimental under both `ARDIA_TEST_WAYLAND_HOST=1` and
   `ARDIA_TEST_INPUT=1`. The native page attachment, clipping, scene ordering, keyboard and IME
   routing still need integrated compositor proof. These transport changes do not advertise page

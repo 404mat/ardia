@@ -35,23 +35,31 @@
 
  #include <memory>
  #include <string>
-@@ -78,6 +83,10 @@
+@@ -10,6 +15,7 @@
+ #include <vector>
+
+ #include "base/command_line.h"
++#include "base/compiler_specific.h"
+ #include "base/files/scoped_file.h"
+ #include "base/functional/bind.h"
+ #include "base/logging.h"
+@@ -78,6 +84,10 @@
  #include "ui/ozone/platform/wayland/common/drm_render_node_path_finder.h"
  #endif
 
-+#if defined(ARDIA_USE_SHARED_WAYLAND_CLIENT)
++#if defined(ARDIA_USE_SHARED_WAYLAND_CLIENT) && !HAS_FEATURE(cfi_icall_sanitizer)
 +extern "C" const char ArdiaWaylandClientBuildVersion[];
 +#endif
 +
  namespace ui {
 
  namespace {
-@@ -117,6 +126,35 @@
+@@ -117,6 +127,35 @@
    }
 
    // OzonePlatform
 +  void* GetSharedWaylandDisplay() override {
-+#if defined(ARDIA_USE_SHARED_WAYLAND_CLIENT)
++#if defined(ARDIA_USE_SHARED_WAYLAND_CLIENT) && !HAS_FEATURE(cfi_icall_sanitizer)
 +    static const bool same_library = [] {
 +      void* library = dlopen("libwayland-client.so.0", RTLD_NOW | RTLD_LOCAL);
 +      if (!library) {
