@@ -839,6 +839,22 @@ public final class SyncService {
     return .pinned
   }
 
+  public func sealLogin(_ password: String, origin: String, username: String) async -> String? {
+    guard !isDemo, let engine else { return nil }
+    return try? await engine.sealPassword(password, origin: origin, username: username)
+  }
+
+  public func saveLogin(origin: String, username: String, sealed: String, profileSyncId: String? = nil) async -> Bool {
+    guard !isDemo, let engine, let profile = profileSyncId ?? selectedProfile?.syncId else { return false }
+    do {
+      try await engine.saveLogin(origin: origin, username: username, sealed: sealed, profileSyncId: profile)
+    } catch {
+      return false
+    }
+    Task { await runCycle() }
+    return true
+  }
+
   public static func registerBackgroundRefresh() {
     #if os(iOS)
     BGTaskScheduler.shared.register(forTaskWithIdentifier: backgroundTaskIdentifier, using: .main) { task in

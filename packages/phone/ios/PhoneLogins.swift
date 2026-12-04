@@ -26,10 +26,13 @@ final class PhoneLogins {
     var lockUnavailable = false
     var offNotSaved = false
     var saveFailed = false
+    var offersToSave = true
+    var neverSaved = 0
 
     var payload: [String: Any] {
       ["supported": supported, "providerEnabled": providerEnabled, "count": count, "leftOnPhone": leftOnPhone,
-       "needsScreenLock": needsScreenLock, "lockUnavailable": lockUnavailable, "offNotSaved": offNotSaved, "saveFailed": saveFailed]
+       "needsScreenLock": needsScreenLock, "lockUnavailable": lockUnavailable, "offNotSaved": offNotSaved, "saveFailed": saveFailed,
+       "offersToSave": offersToSave, "neverSaved": neverSaved]
     }
   }
 
@@ -48,6 +51,8 @@ final class PhoneLogins {
   private var lockUnavailable = false
   private var offNotSaved = false
   private var saveFailed = false
+  private var offers = true
+  private var neverSavedCount = 0
   private(set) var state: State
   private var tickets = 0
   private var publishedTicket = 0
@@ -61,7 +66,9 @@ final class PhoneLogins {
     }
     enabled = files?.isEnabled == true
     preferenceLoaded = UIApplication.shared.isProtectedDataAvailable
-    state = State(supported: publisher != nil, providerEnabled: enabled, count: 0, leftOnPhone: false)
+    offers = files?.offersToSave ?? true
+    neverSavedCount = files?.neverSaved.count ?? 0
+    state = State(supported: publisher != nil, providerEnabled: enabled, count: 0, leftOnPhone: false, offersToSave: offers, neverSaved: neverSavedCount)
     Task { [publisher] in
       await publisher?.onRevokeSettled {
         Task { @MainActor in await PhoneLogins.shared.revokeSettled() }
@@ -111,6 +118,7 @@ final class PhoneLogins {
   }
 
   func currentState() async -> State {
+    readSavePreferences()
     guard let publisher else { return state }
     let ticket = takeTicket()
     let status = await LoginsStatus.sample(publisher) { epoch in await self.providerState(epoch: epoch) }
@@ -216,6 +224,61 @@ final class PhoneLogins {
     }
   }
 
+  var offersToSave: Bool {
+    readSavePreferences()
+    return offers
+  }
+
+  func neverSaved() -> [String] {
+    files?.neverSaved ?? []
+  }
+
+  func setOffersToSave(_ on: Bool) async -> State {
+    try? files?.setOffersToSave(on)
+    return await currentState()
+  }
+
+  func clearNeverSaved() async -> State {
+    try? files?.setNeverSaved([])
+    return await currentState()
+  }
+
+  func neverSave(_ origin: String) async {
+    guard let files else { return }
+    try? files.setNeverSaved(SaveOffer.neverSaving(origin, in: files.neverSaved))
+    _ = await currentState()
+  }
+
+  var savesLogins: Bool { session() != nil }
+
+  func entries(origin: String) async -> [IndexEntry]? {
+    guard let asked = session(), let store, let files else { return nil }
+    let found = await Task.detached(priority: .userInitiated) { () -> [IndexEntry]? in
+      guard let shelf = LoginsFill.shelf(store: store, files: files), shelf.state.connection == asked.connection.id, shelf.state.content == asked.content else { return nil }
+      return shelf.index.entries.filter { $0.origin == origin }
+    }.value
+    return isCurrent(asked) ? found : nil
+  }
+
+  func seal(_ submission: LoginSubmission, origin: String, username: String) async -> String? {
+    let password = submission.passwordText()
+    submission.wipe()
+    guard savesLogins, let service = driver?.service, let password else { return nil }
+    let sealed = await service.sealLogin(password, origin: origin, username: username)
+    return savesLogins ? sealed : nil
+  }
+
+  func save(origin: String, username: String, sealed: String, profileSyncId: String?) async -> Bool {
+    guard savesLogins, let service = driver?.service else { return false }
+    return await service.saveLogin(origin: origin, username: username, sealed: sealed, profileSyncId: profileSyncId)
+  }
+
+  private func readSavePreferences() {
+    guard let files, UIApplication.shared.isProtectedDataAvailable else { return }
+    offers = files.offersToSave
+    neverSavedCount = files.neverSaved.count
+  }
+
   func takeExtensionCounts() {
     PendingCounts.takeAutoFill()
   }
@@ -241,6 +304,8 @@ final class PhoneLogins {
     fresh.lockUnavailable = lockUnavailable
     fresh.offNotSaved = offNotSaved
     fresh.saveFailed = saveFailed
+    fresh.offersToSave = offers
+    fresh.neverSaved = neverSavedCount
     guard fresh != state else { return state }
     state = fresh
     listener?(fresh)

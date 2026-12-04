@@ -3092,6 +3092,26 @@
   ],
   "detected": false
  },
+ {
+  "id": "phone-passwords:loginReport",
+  "source": "page",
+  "guard": "Save Password on iPhone. The capture script runs only in the main frame inside the fill's dedicated ArdiaPasswordFields WKContentWorld, and its report handler (ardiaLoginReport) is registered for that world only, so the page's own scripts can neither see nor call it; native also drops any message whose frameInfo is not the main frame or whose world is not that one. The world listens only to trusted submit, Enter-in-a-password-field and submit-control clicks in the capture phase, reads values with the HTMLInputElement value getter it captured at document start, requires exactly one visible password input in the form (or the formless document), and reports at most once per 2 s for the same values. SubmissionReport.parse accepts only {kind:\"submit\",field:<32 lowercase hex>,username,password} or {kind:\"gone\",field}: a non-empty well-formed password of at most 4,096 UTF-16 units and 4,096 UTF-8 bytes, and a username of at most 512 UTF-16 units that fits the companion's 512 escaped-byte rule with no control or format characters; anything else is dropped. The origin is never taken from the message: it is the URL WebKit reported at the tab's latest didCommit, through RequestedOrigin.canonical (the fill's storage rule), and the report counts only while that document is still the tab's current one and the sending frame's WKSecurityOrigin canonicalizes to the same origin. Native ignores private tabs (WebTab and PageView), synthetic, failed or uncommitted documents, hidden tabs, and every report unless the in-app fill is on with a live sync session, Offer to Save is on and the origin is not on the local never list; reports are rate limited to 5 per 10 s per tab and only the latest pending submission per tab is kept, in a LoginSubmission whose bytes are zeroed when decided, replaced, after 60 s, on tab close, on background past 60 s, when protected data goes away and on deinit. A prompt appears only on the same tab's next committed document within 60 s or when the world reports the submitted field gone, while that tab is shown and the scene is active; it is dropped on hide, navigation or background. Native seals the password with the sync keys (SyncEngine.sealPassword) and wipes the plain copy before deciding against the exact-origin encrypted mirror; only the Base64 seal, origin and username reach the companion (companionSaveLogin), and nothing plain reaches React Native, telemetry or the page. The shared hostile list runs through the parser in SaveOfferTests.",
+  "checks": [
+   "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/PagePasswordFields.swift#install",
+   "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/PagePasswordFields.swift#PageLoginReports",
+   "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/LoginSubmission.swift#parse",
+   "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/SaveOffer.swift#watchedOrigin",
+   "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/SaveOffer.swift#decide",
+   "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/RequestedOrigin.swift#canonical",
+   "packages/phone/ios/PageLoginSaves.swift#watched",
+   "packages/phone/ios/PageLoginSaves.swift#offer",
+   "packages/phone/ios/PageLoginSaves.swift#presentable",
+   "packages/phone/ios/PhoneLogins.swift#seal",
+   "packages/phone/ios/ArdiaKit/Sources/ArdiaSync/SyncEngine.swift#saveLogin",
+   "packages/phone/ios/ArdiaKit/Tests/ArdiaPasswordsTests/SaveOfferTests.swift#parsesOnlyWellFormedReportsAndDropsEverySharedHostileInput"
+  ],
+  "detected": false
+ },
   {
    "id": "android-logins:synced-record",
    "source": "sync",

@@ -6890,8 +6890,8 @@ The iPhone fills synced Mac passwords only inside Ardia (#5700). Turn on **Fill 
 Settings › Passwords, focus a username or current-password field, and choose **Fill Password** in the page menu.
 Ardia lists the logins for that exact HTTPS origin and asks for Face ID or the passcode before opening the chosen
 password. Normal and Incognito tabs use the same native path with their existing separate WebView data stores.
-There is no credential-provider extension or system AutoFill setting to enable, and the phone never writes a
-password back to sync. There is no save or update flow.
+There is no credential-provider extension or system AutoFill setting to enable. After you sign in, Ardia offers to
+save a new password or update a changed one, and the saved login syncs to the Mac (#5702, below).
 
 - **Storage.** The existing sealed mirror and sync lifecycle remain. `LoginFiles.shared` uses the app's private
   `Application Support/Ardia/InAppLogins` directory for `index`, `off`, `enabled` and `vault.lock`.
@@ -6957,6 +6957,30 @@ password back to sync. There is no save or update flow.
   authorized page can read its own fields as it can when the person types them. Password strings and copies made by
   WebKit cannot be wiped; the native opener wipes its decoded buffers and key bytes. No password or username passes
   through React Native's logins API, which takes a page ID and returns a boolean or status flags and a count.
+- **Save and update.** With filling on, a live sync session and **Offer to Save Passwords** on (default on; a local
+  `save-offers` file in the same directory holds only "off"), the `ArdiaPasswordFields` world also listens, in the main
+  frame and capture phase, for trusted form `submit`, Enter in a password field and clicks on a submit control in that
+  field's form. The form (or the formless document) must hold exactly one visible password field; the username is the
+  last visible text, email or tel field before it, possibly empty. Values come from the value getter captured at
+  document start. The world posts `{kind:"submit",field,username,password}` once per 2 s for the same values to the
+  `ardiaLoginReport` handler registered for that world only, then checks the field 1 s, 2.5 s and 5 s later and posts
+  `{kind:"gone",field}` if it was removed or hidden. `SubmissionReport.parse` drops anything else, empty or
+  over-4,096 passwords and usernames over 512. `PageLoginSaves` takes the origin from the URL recorded at the tab's latest commit with the fill's
+  `RequestedOrigin.canonical`, requires the sending frame's security origin to match it, ignores Incognito, synthetic, failed and hidden tabs and origins on the never list,
+  charges at most 5 reports per 10 s per tab and keeps only the latest submission per tab in a `LoginSubmission` whose
+  bytes are zeroed when decided or replaced, after 60 s, on tab close, when protected data goes away and on deinit.
+  The tab's next committed document within 60 s, or a `gone` report on the same document, prompts while that tab is
+  shown and the scene is active. Native seals the password with the sync keys (`SyncEngine.sealPassword`, the seal is
+  deterministic), wipes the plain copy and compares the seal with the encrypted mirror's rows for that exact origin:
+  the same username and seal prompts nothing, the same username with another seal asks **Update Password?**, anything
+  else (or an unreadable mirror) asks **Save Password?**. The system alert shows the origin and the username (or "No
+  username") with Save or Update, **Never for This Site** (Save only) and **Not Now**; hiding the tab, navigating
+  again or backgrounding dismisses it. Save and Update call `companionSaveLogin` with only the origin, username and
+  seal for the selected profile (the native page layer doesn't know a tab's profile; the shown tab is in the selected
+  space), then start a cycle; the companion publishes one `pws:` upsert and the mirror shows it from the next view.
+  A refusal shows "Ardia couldn’t save this password." Never adds the origin to the local `never-saved` list (at most
+  500, oldest dropped, never synced), which **Clear Never-Saved Sites** empties. The logins module's state returns
+  `offersToSave` and `neverSaved`, and `setOffersToSave` and `clearNeverSaved` emit `onLoginsChange`.
 - **Bounds.** The companion and native mirror share limits: 5,000 logins, a 4 MiB aggregate budget, at most 256
   contributing owners, usernames of at most 512 JSON-escaped UTF-8 bytes and Base64 seals of at most 8 KiB. Profile
   names fit 192 UTF-8 and 384 escaped bytes. Each row adds at most 640 bytes and the file adds 1,024 header/framing
@@ -6967,7 +6991,9 @@ password back to sync. There is no save or update flow.
 - **Counts.** The app uses consent-gated `PendingCounts`, sampled for the operation's sharing window. A confirmed
   native-picker fill increments `autofill_fills_list`; cancelled or failed authentication and failed password opening
   use `autofill_auth_cancelled`, `autofill_auth_failed` and `passwords_open_failed`. No per-page password operation is
-  counted in Incognito. Mirror write/removal failures use `passwords_store_failed`. With sync on, each launch sends
+  counted in Incognito. Mirror write/removal failures use `passwords_store_failed`. Saving counts
+  `passwords_save_offered` when the prompt shows, then `passwords_saved`, `passwords_updated`, `passwords_save_never`
+  or `passwords_save_failed`. With sync on, each launch sends
   `passwords_mirrored_bucket` and the legacy field `autofill_provider_enabled`, which now means the local in-Ardia
   filling setting on both phones, not an OS provider. Counts contain no URLs, site names, usernames or passwords.
   `autofill_fills_suggestion` remains an existing field for the Android direct-fill path; iPhone uses its native list.
