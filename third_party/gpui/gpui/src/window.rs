@@ -1717,7 +1717,7 @@ struct ModifierState {
 
 /// Tracks input event timestamps to determine if input is arriving at a high rate.
 /// Used for selective VRR (Variable Refresh Rate) optimization.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(crate) struct InputRateTracker {
     timestamps: Vec<Instant>,
     window: Duration,
@@ -1725,6 +1725,7 @@ pub(crate) struct InputRateTracker {
     sustain_until: Instant,
     sustain_duration: Duration,
     interactive_until: Option<Instant>,
+    interactive_clock: Rc<dyn Fn() -> Instant>,
 }
 
 const FRAME_INTERVAL_TOLERANCE: Duration = Duration::from_millis(1);
@@ -1845,6 +1846,7 @@ impl Default for InputRateTracker {
             sustain_until: Instant::now(),
             sustain_duration: Duration::from_secs(1),
             interactive_until: None,
+            interactive_clock: Rc::new(Instant::now),
         }
     }
 }
@@ -1873,6 +1875,22 @@ impl InputRateTracker {
 
     pub(crate) fn is_interactive_at(&self, now: Instant) -> bool {
         self.interactive_until.is_some_and(|until| now < until)
+    }
+
+    pub(crate) fn with_interactive_clock(clock: Rc<dyn Fn() -> Instant>) -> Self {
+        Self {
+            interactive_clock: clock,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn hold_interactive_for(&mut self, hold: Duration) {
+        let until = (self.interactive_clock)() + hold;
+        self.hold_interactive(until);
+    }
+
+    pub(crate) fn is_interactive(&self) -> bool {
+        self.is_interactive_at((self.interactive_clock)())
     }
 
     fn prune_old_timestamps(&mut self, now: Instant) {
@@ -2199,7 +2217,10 @@ impl Window {
         let needs_present = Rc::new(Cell::new(false));
         let scene_animation_interval = Rc::new(Cell::new(None::<Duration>));
         let next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>> = Default::default();
-        let input_rate_tracker = Rc::new(RefCell::new(InputRateTracker::default()));
+        let input_rate_tracker = Rc::new(RefCell::new(InputRateTracker::with_interactive_clock({
+            let executor = cx.background_executor().clone();
+            Rc::new(move || executor.now())
+        })));
 
         platform_window
             .request_decorations(window_decorations.unwrap_or(WindowDecorations::Server));
@@ -2429,10 +2450,7 @@ impl Window {
                 // underclocking, but subject to the same power limits as redraws.
                 let (high_rate_input, interactive_motion) = {
                     let tracker = input_rate_tracker.borrow();
-                    (
-                        tracker.is_high_rate(),
-                        tracker.is_interactive_at(Instant::now()),
-                    )
+                    (tracker.is_high_rate(), tracker.is_interactive())
                 };
                 let has_next_frame_callbacks = !next_frame_callbacks.borrow().is_empty();
                 let has_demand_besides_animation = invalidator.is_dirty()
@@ -2803,7 +2821,7 @@ impl Window {
                     let mut tracker = input_rate_tracker.borrow_mut();
                     tracker.record_input();
                     if interactive_input {
-                        tracker.hold_interactive(Instant::now() + INTERACTIVE_INPUT_HOLD);
+                        tracker.hold_interactive_for(INTERACTIVE_INPUT_HOLD);
                     }
                 }
                 result
@@ -3765,7 +3783,7 @@ impl Window {
     pub fn hold_interactive_motion(&self) {
         self.input_rate_tracker
             .borrow_mut()
-            .hold_interactive(Instant::now() + INTERACTIVE_MOTION_HOLD);
+            .hold_interactive_for(INTERACTIVE_MOTION_HOLD);
     }
 
     pub(crate) fn advance_scene_animations(&mut self, cx: &App) {
@@ -4009,6 +4027,18 @@ impl Window {
     /// painted output without rasterizing the frame. Quad bounds are in scaled pixels and are
     /// not clipped; each quad carries the content mask it will be clipped to when drawn. Quads
     /// whose bounds don't intersect their content mask are culled at paint time and won't appear.
+    #[cfg(any(test, feature = "test-support"))]
+    #[allow(missing_docs)]
+    pub fn holds_interactive_motion(&self) -> bool {
+        self.input_rate_tracker.borrow().is_interactive()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    #[allow(missing_docs)]
+    pub fn end_interactive_motion(&self) {
+        self.input_rate_tracker.borrow_mut().interactive_until = None;
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn painted_quads(&self) -> Vec<Quad> {
         self.rendered_frame.scene.flatten_groups().quads
@@ -8034,7 +8064,7 @@ impl Window {
             let mut tracker = self.input_rate_tracker.borrow_mut();
             tracker.record_input();
             if interactive_input {
-                tracker.hold_interactive(Instant::now() + INTERACTIVE_INPUT_HOLD);
+                tracker.hold_interactive_for(INTERACTIVE_INPUT_HOLD);
             }
         }
         #[cfg(feature = "profiler")]
@@ -11597,6 +11627,103 @@ mod tests {
         }
     }
 
+    struct ScrollsList {
+        content_height: Pixels,
+    }
+
+    impl Render for ScrollsList {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .id("list")
+                .size_full()
+                .overflow_y_scroll()
+                .child(div().w_full().h(self.content_height))
+        }
+    }
+
+    fn scroll_list(platform_window: &mut crate::TestWindow, dy: f32) -> crate::DispatchEventResult {
+        let result = platform_window
+            .simulate_dispatch(PlatformInput::Scroll(ScrollEvent {
+                position: point(px(10.), px(10.)),
+                delta: crate::ScrollDelta::Pixels(point(px(0.), px(dy))),
+                ..Default::default()
+            }))
+            .expect("dispatch scroll");
+        platform_window.simulate_frame_request(RequestFrameOptions::default());
+        result
+    }
+
+    fn holds_interactive_motion(
+        cx: &mut TestAppContext,
+        window: crate::WindowHandle<ScrollsList>,
+    ) -> bool {
+        window
+            .update(cx, |_, window, _| {
+                window.input_rate_tracker.borrow().is_interactive()
+            })
+            .expect("window")
+    }
+
+    fn open_list(
+        cx: &mut TestAppContext,
+        content_height: Pixels,
+    ) -> (crate::WindowHandle<ScrollsList>, crate::TestWindow) {
+        cx.app.borrow_mut().mode = crate::app::GpuiMode::Production;
+        let window = cx
+            .app
+            .borrow_mut()
+            .open_window(WindowOptions::default(), |_, cx| {
+                cx.new(|_| ScrollsList { content_height })
+            })
+            .expect("open list window");
+        let platform_window = cx.test_window(window.into());
+        platform_window.simulate_frame_request(RequestFrameOptions::default());
+        (window, platform_window)
+    }
+
+    #[gpui::test]
+    fn test_a_scroll_that_moves_nothing_neither_redraws_nor_holds_interactive_motion(
+        cx: &mut TestAppContext,
+    ) {
+        let (fitting, mut fitting_window) = open_list(cx, px(10.));
+        let result = scroll_list(&mut fitting_window, -40.);
+        assert!(
+            !result.invalidated,
+            "a scroll over a list that fits redraws nothing"
+        );
+        assert!(
+            !holds_interactive_motion(cx, fitting),
+            "a scroll over a list that fits holds no interactive motion"
+        );
+
+        let (long, mut long_window) = open_list(cx, px(100_000.));
+        let moved = scroll_list(&mut long_window, -40.);
+        assert!(moved.invalidated, "a scroll that moves the list redraws it");
+        assert!(
+            holds_interactive_motion(cx, long),
+            "a scroll that moves the list holds interactive motion"
+        );
+        scroll_list(&mut long_window, -1_000_000.);
+        long.update(cx, |_, window, _| {
+            window.input_rate_tracker.borrow_mut().interactive_until = None
+        })
+        .expect("window");
+        let pinned = scroll_list(&mut long_window, -40.);
+        assert!(
+            !pinned.invalidated,
+            "a scroll past the end of a list pinned there redraws nothing"
+        );
+        assert!(
+            !holds_interactive_motion(cx, long),
+            "a scroll past the end of a list pinned there holds no interactive motion"
+        );
+        let back = scroll_list(&mut long_window, 40.);
+        assert!(
+            back.invalidated,
+            "a scroll back from the end moves the list at once"
+        );
+    }
+
     #[gpui::test]
     fn test_a_scroll_whose_redraw_is_deferred_still_holds_interactive_motion(
         cx: &mut TestAppContext,
@@ -11623,10 +11750,7 @@ mod tests {
         );
         let held = window
             .update(cx, |_, window, _| {
-                window
-                    .input_rate_tracker
-                    .borrow()
-                    .is_interactive_at(super::Instant::now())
+                window.input_rate_tracker.borrow().is_interactive()
             })
             .expect("window");
         assert!(

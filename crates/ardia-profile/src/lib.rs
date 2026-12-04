@@ -23,7 +23,7 @@ pub use record::{
     WindowFrames, actions, command, current_span, frame_counts, hang_total, input_waited,
     keystroke_began, keystroke_handled, latency_band, main_busy_for, mark_main_thread, note_input,
     note_window_input, now_ns, recent_hangs, record, record_input_latency, record_latency_since,
-    record_since, set_action_in_flight, span, static_bytes, window_opening,
+    record_since, set_action_in_flight, span, static_bytes, window_frame_counts, window_opening,
 };
 
 pub const ENV: &str = "ARDIA_PROFILE";
@@ -249,6 +249,30 @@ pub(crate) mod tests {
             before.since(frame_counts(FrameSlot::Main)),
             FrameCounts::default()
         );
+        record::reset_for_tests();
+    }
+
+    #[test]
+    fn each_window_reads_only_the_frames_it_drew() {
+        let _lock = lock();
+        record::reset_for_tests();
+        let sliding = 9_001;
+        let other = 9_002;
+        let before = window_frame_counts(sliding);
+        let mut sliding_frames = WindowFrames::new(FrameSlot::Main, sliding);
+        let mut other_frames = WindowFrames::new(FrameSlot::Main, other);
+        let start = Instant::now();
+        for index in 0..5 {
+            let at = start + Duration::from_millis(17 * index);
+            sliding_frames.presented(&drawn(at, [1, 1, 1], 1));
+        }
+        for index in 0..7 {
+            let at = start + Duration::from_millis(17 * index);
+            other_frames.presented(&drawn(at, [1, 1, 1], 1));
+        }
+        assert_eq!(window_frame_counts(sliding).since(before).frames, 5);
+        assert_eq!(window_frame_counts(other).frames, 7);
+        assert_eq!(window_frame_counts(9_003), FrameCounts::default());
         record::reset_for_tests();
     }
 

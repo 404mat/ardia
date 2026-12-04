@@ -11,7 +11,8 @@ Rebuilds third_party/gpui from the bootstrap commit plus patches/gpui-liquid-gla
   write       regenerate patches/gpui-liquid-glass.patch from the current third_party/gpui,
               keeping the patch's header
   check       apply the patch to a fresh bootstrap copy, require it to match third_party/gpui
-              exactly (diff -r), and require it to reverse-apply cleanly to the tree
+              exactly (diff -r, and the same files executable), and require it to reverse-apply
+              cleanly to the tree
 EOF
 }
 
@@ -54,10 +55,15 @@ write_patch() {
   echo "gpui-patch: wrote $patch"
 }
 
+executables_in() {
+  (cd "$1" && find . \( -name .DS_Store -o -name target \) -prune -o -type f -perm -u+x -print | LC_ALL=C sort)
+}
+
 check_patch() {
   scratch=$(mktemp -d)
   apply_into "$scratch"
   diff -r "${excludes[@]}" "$scratch/third_party/gpui" "$root/third_party/gpui"
+  diff <(executables_in "$scratch/third_party/gpui") <(executables_in "$root/third_party/gpui")
   git -C "$root" apply -R --check "$patch"
   echo "gpui-patch: the patch reproduces third_party/gpui"
 }

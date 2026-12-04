@@ -111,10 +111,7 @@ pub struct BrowserWindowView {
     pub(crate) backdrop: BackdropDriver,
     pub(crate) ui: ChromeUi,
     pub(crate) dock: Motion,
-    slide_frames: Option<(
-        ardia_profile::FrameCounts,
-        Option<ardia_telemetry::consent::Consent>,
-    )>,
+    slide_frames: Option<crate::window::slide_frames::SlideFrames>,
     pub(crate) peek: Motion,
     pub(crate) peek_motion: crate::content::peek_motion::PeekDriver,
     pub(crate) capture: crate::window::capture::CaptureUi,
@@ -819,12 +816,10 @@ impl BrowserWindowView {
                 if !window.is_window_active() {
                     ardia_telemetry::counts::count("sidebar_slides_inactive_window");
                 }
-                self.slide_frames.get_or_insert_with(|| {
-                    (
-                        ardia_profile::frame_counts(ardia_profile::FrameSlot::Main),
-                        ardia_telemetry::counts::consent_in_scope(),
-                    )
-                });
+                crate::window::slide_frames::begin(
+                    &mut self.slide_frames,
+                    window.window_handle().window_id().as_u64(),
+                );
             }
             self.dock.go(target, duration, curve, now);
             self.sidebar_dock_changed(shown);
@@ -3957,10 +3952,10 @@ impl BrowserWindowView {
         let capture_scene = self.sync_capture(layout.page(), window, cx);
         let toolbar_gliding = toolbar_moving
             && crate::content::auto_hide::with_motion(&self.window_id, |m| m.gliding(now));
-        if swipe_motion || toolbar_gliding || self.dock.running(now) || self.peek.running(now) {
+        if sliding || toolbar_gliding || self.dock.running(now) || self.peek.running(now) {
             window.request_interactive_frame();
         } else if fading
-            || sliding
+            || swipe_motion
             || overlay_motion
             || panel_motion.moving
             || share_moving
@@ -4120,17 +4115,9 @@ impl BrowserWindowView {
         let card = layout.card;
         let page = layout.page();
         if !self.dock.running(now)
-            && let Some((start, consent)) = self.slide_frames.take()
+            && let Some(slide) = self.slide_frames.take()
         {
-            let slide = ardia_profile::frame_counts(ardia_profile::FrameSlot::Main).since(start);
-            let consent = consent.as_ref();
-            ardia_telemetry::counts::add_for(consent, "sidebar_slide_frames", slide.frames);
-            ardia_telemetry::counts::add_for(consent, "sidebar_slide_late_frames", slide.late);
-            ardia_telemetry::counts::add_for(
-                consent,
-                "sidebar_slide_dropped_frames",
-                slide.dropped,
-            );
+            slide.finish();
         }
         let sidebar_toggle = layout.layout != EffectiveLayout::TopStrip && self.has_sidebar();
         let peek_tab = state

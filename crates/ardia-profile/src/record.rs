@@ -72,6 +72,10 @@ impl FrameCounts {
     }
 }
 
+pub fn window_frame_counts(window: u64) -> FrameCounts {
+    with_window(window, None, |entry| entry.counts).unwrap_or_default()
+}
+
 pub fn frame_counts(slot: FrameSlot) -> FrameCounts {
     let stats = &SLOTS[slot as usize];
     FrameCounts {
@@ -709,6 +713,7 @@ struct WindowEntry {
     input_ns: u64,
     input_period: u64,
     used_ns: u64,
+    counts: FrameCounts,
 }
 
 static WINDOWS: Mutex<Vec<WindowEntry>> = Mutex::new(Vec::new());
@@ -739,6 +744,7 @@ fn with_window<R>(
                 input_ns: 0,
                 input_period: 0,
                 used_ns: now,
+                counts: FrameCounts::default(),
             });
             windows.len() - 1
         }
@@ -790,6 +796,9 @@ pub(crate) fn record_frame(slot: FrameSlot, window: u64, frame: &PresentedFrame,
         (0, 0)
     } else {
         with_window(window, Some(slot), |entry| {
+            entry.counts.frames += 1;
+            entry.counts.late += u64::from(frame.late());
+            entry.counts.dropped += dropped;
             (std::mem::take(&mut entry.input_ns), entry.input_period)
         })
         .unwrap_or((0, 0))
