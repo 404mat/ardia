@@ -13,7 +13,6 @@ import android.media.AudioPlaybackConfiguration
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.util.Log
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
 import android.webkit.WebStorage
@@ -44,7 +43,7 @@ class DevelopmentWebViewEngine(
     internal val mainHandler = Handler(Looper.getMainLooper())
     internal val scripts = PageScriptSources(appContext.assets)
     private val mediaKeeper = PageMediaKeeper()
-    private val roster = LivePageRoster<WebViewPage>(liveLimit) { mediaKeeper.kept(android.os.SystemClock.uptimeMillis()) }
+    internal val roster = LivePageRoster<WebViewPage>(liveLimit) { mediaKeeper.kept(SystemClock.uptimeMillis()) }
     var onPageMedia: ((Map<String, Any?>) -> Unit)? = null
     private val contextWrappers = WeakHashMap<MutableContextWrapper, Unit>()
     private var hostActivity: Context? = null
@@ -94,8 +93,6 @@ class DevelopmentWebViewEngine(
 
     var onNightShadeVerdict: ((NightShadeVerdictUse) -> Unit)? = null
 
-    var onSoundKeptPlaying: (() -> Unit)? = null
-
     var onScriptletPage: ((Boolean) -> Unit)? = null
 
     override var isInspectable: Boolean = false
@@ -142,31 +139,21 @@ class DevelopmentWebViewEngine(
     private val shownPage = ShownPage()
     private val audio: AudioManager? = appContext.getSystemService(AudioManager::class.java)
     private val soundIsPlaying: Boolean get() = audio?.activePlaybackConfigurations?.isNotEmpty() == true
-    private val pagesSounding: Boolean get() = roster.allPages.any { it.isSounding }
-    private val soundHold = SoundHold(SystemClock::elapsedRealtime)
-    private val soundGraceEnded = Runnable { soundChanged() }
-    private var watchingSound = false
-    private val checkSound = object : Runnable {
-        override fun run() {
-            for (page in roster.allPages) page.forgetSilentSound()
-            soundChanged()
-            watchingSound = pagesSounding || soundHold.state != SoundHold.State.Down
-            if (watchingSound) mainHandler.postDelayed(this, SOUND_CHECK_MILLIS)
-        }
-    }
-    private val checkKeptPlaying = Runnable {
-        soundChanged()
-        val heard = PageSoundService.isKeepingAppAlive && soundHold.state == SoundHold.State.Heard
-        if (heard && roster.allPages.none { it.isPrivate && it.isLive }) onSoundKeptPlaying?.invoke()
+    private val sound: PageSoundWatch = PageSoundWatch(mainHandler, { roster.allPages }, { soundIsPlaying }, { PageMediaSessionHub.serviceState().foreground }) {
+        mediaAway.soundChanged()
+        webViewLifecycle.holdsChanged()
     }
 
-    private val webViewLifecycle = WebViewLifecyclePause(
+    var onSoundKeptPlaying by sound::onKeptPlaying
+
+    private val webViewLifecycle: WebViewLifecyclePause<WebView> = WebViewLifecyclePause(
         live = { roster.allPages.mapNotNull { it.webViewOrNull } },
         pauseView = WebView::onPause,
         resumeView = WebView::onResume,
         pauseTimers = WebView::pauseTimers,
         resumeTimers = WebView::resumeTimers,
-        timersHeld = { WebViewTimerHolds.held || soundIsPlaying || soundHold.state == SoundHold.State.Lingering },
+        timersHeld = { WebViewTimerHolds.held || (mediaKeepsPlaying() && (soundIsPlaying || sound.state == SoundHold.State.Lingering)) },
+        keepsRunning = { (it as? PageMediaWebView)?.holdsWindowVisible == true },
     )
 
     fun isShown(id: String): Boolean = shownPage.isShown(id)
@@ -184,40 +171,23 @@ class DevelopmentWebViewEngine(
     }
 
     fun hostStarted() {
-        mainHandler.removeCallbacks(checkKeptPlaying)
         webViewLifecycle.enterFront()
-        for (page in roster.allPages) page.forgetSilentSound()
-        soundChanged()
+        sound.cameBack()
+        mediaAway.cameBack()
+        sound.soundChanged()
     }
 
     fun hostStopped() {
+        mediaAway.left()
+        holdPlayingVideo(SystemClock.uptimeMillis())
         webViewLifecycle.leaveFront()
-        mainHandler.removeCallbacks(checkKeptPlaying)
-        if (pagesSounding) mainHandler.postDelayed(checkKeptPlaying, KEPT_PLAYING_CHECK_MILLIS)
+        sound.left()
+        if (!mediaKeepsPlaying()) sound.pause()
     }
 
-    internal fun soundChanged() {
-        if (pagesSounding && !watchingSound) {
-            watchingSound = true
-            mainHandler.postDelayed(checkSound, SOUND_CHECK_MILLIS)
-        }
-        mainHandler.removeCallbacks(soundGraceEnded)
-        when (soundHold.update(pagesSounding, soundIsPlaying)) {
-            SoundHold.State.Heard -> PageSoundService.playing(appContext, soundingHost(), ::pauseSound) { Log.w(LOG_TAG, "page sound could not keep the app running") }
-            SoundHold.State.Lingering -> {
-                PageSoundService.paused()
-                mainHandler.postDelayed(soundGraceEnded, soundHold.lingerLeft)
-            }
-            SoundHold.State.Down -> PageSoundService.stop()
-        }
-        webViewLifecycle.holdsChanged()
-    }
+    internal fun soundChanged() = sound.soundChanged()
 
-    private fun soundingHost(): String? = roster.allPages.firstOrNull { it.isSounding && !it.isPrivate }?.state?.value?.url?.let(BrowserUrl::host)
-
-    private fun pauseSound() {
-        for (page in roster.allPages) page.pauseSound()
-    }
+    private val sessionCommands = PageMediaSessionCommands(roster::page)
 
     private fun recoverIfWaiting(id: String) {
         if (roster.page(id)?.revivesWhenShown == true) roster.activate(id)
@@ -281,21 +251,71 @@ class DevelopmentWebViewEngine(
     private val mediaSettler: PageMediaSettler = PageMediaSettler(
         keeper = mediaKeeper,
         roster = roster,
-        clock = android.os.SystemClock::uptimeMillis,
+        clock = SystemClock::uptimeMillis,
         scheduleAt = { at ->
             mainHandler.removeCallbacks(mediaSettle)
             if (at != null) mainHandler.postAtTime(mediaSettle, at)
         },
-        parkAll = { now -> for (page in roster.allPages) settleParking(page, now) },
+        parkAll = { now ->
+            for (page in roster.allPages) settleParking(page, now)
+            holdPlayingVideo(now)
+        },
         refresh = { id -> roster.page(id)?.media?.refresh() },
     )
 
     internal fun mediaHeard(pageId: String, heard: PageMediaIntake.Heard<*>) {
-        if (mediaKeeper.take(pageId, heard, android.os.SystemClock.uptimeMillis())) mediaSettleSoon()
+        if (mediaKeeper.take(pageId, heard, SystemClock.uptimeMillis())) mediaSettleSoon()
     }
 
     internal fun mediaEvent(payload: Map<String, Any?>) {
         onPageMedia?.invoke(payload)
+        mediaAway.took(payload)
+    }
+
+    internal val mediaSettings = PageMediaSettingsStore(appContext)
+
+    internal fun mediaKeepsPlaying(): Boolean = mediaSettings.current.keepsPlaying
+
+    internal fun mediaDocumentStarted(pageId: String) = mediaAway.forgot(pageId)
+
+    private val mediaAwayCheck: Runnable = Runnable { mediaAway.fire() }
+
+    internal val mediaAway: PageMediaBackground = PageMediaBackground(
+        settings = { mediaSettings.current },
+        targets = { roster.allPages.map { it.media } },
+        clock = SystemClock::uptimeMillis,
+        wallClock = { System.currentTimeMillis().toDouble() },
+        scheduleAt = { at ->
+            mainHandler.removeCallbacks(mediaAwayCheck)
+            if (at != null) mainHandler.postAtTime(mediaAwayCheck, at)
+        },
+        service = { order -> PageMediaServiceControl.order(appContext, order) },
+        serviceState = { PageMediaSessionHub.serviceState() },
+        session = { item, skip ->
+            PageMediaSessionHub.host = { id -> roster.page(id)?.state?.value?.url?.let(BrowserUrl::host) ?: "" }
+            PageMediaSessionHub.pageTitle = { id -> roster.page(id)?.state?.value?.title ?: "" }
+            PageMediaSessionHub.command = sessionCommands::command
+            PageMediaSessionHub.pauseAll = { sound.pause() }
+            PageMediaSessionHub.publish(item, skip)
+        },
+        sound = { sound.state },
+        soundingPages = { sound.soundingPages() },
+    )
+
+    init {
+        PageMediaSessionHub.serviceChanged = { mainHandler.post { mediaAway.serviceChanged() } }
+    }
+
+    fun setMediaSettings(next: PageMediaSettings) {
+        val keepsPlayingChanged = mediaSettings.apply(next)
+        mediaAway.settingsChanged(keepsPlayingChanged)
+        holdPlayingVideo(SystemClock.uptimeMillis())
+    }
+
+    private fun holdPlayingVideo(now: Long) {
+        val held = mediaKeeper.visibleHold(now, mediaSettings.current.keepsPlaying)
+        for (page in roster.allPages) page.holdWindow(page.id == held)
+        webViewLifecycle.keepsRunningChanged()
     }
 
     internal fun mediaSettleSoon() {
@@ -311,14 +331,14 @@ class DevelopmentWebViewEngine(
 
     fun parksMedia(view: android.view.View): Boolean = mediaParking.holds(view)
 
-    fun mediaCommand(pageId: String, command: String, seconds: Double?): Boolean {
+    fun mediaCommand(pageId: String, command: String, seconds: Double?, playback: Int? = null, frame: String? = null): Boolean {
         val page = roster.page(pageId) ?: return false
-        val now = android.os.SystemClock.uptimeMillis()
+        val now = SystemClock.uptimeMillis()
         if (command == "play") {
             mediaKeeper.playAsked(pageId, now)
             settleParking(page, now)
         }
-        val sent = page.media.command(command, seconds)
+        val sent = page.media.command(command, seconds, playback, frame)
         if (!sent && command == "play") mediaKeeper.playRefused(pageId)
         mediaSettleSoon()
         return sent
@@ -326,6 +346,7 @@ class DevelopmentWebViewEngine(
 
     override fun close(id: String) {
         mediaKeeper.forget(id)
+        mediaAway.forgot(id)
         val page = roster.remove(id) ?: return
         page.release()
         if (page.isPrivate && roster.allPages.none { it.isPrivate }) endPrivateBrowsing()
@@ -409,7 +430,7 @@ class DevelopmentWebViewEngine(
         prepareProfiles()
         val wrapper = MutableContextWrapper(pageNightBinding.forNewPage())
         contextWrappers[wrapper] = Unit
-        val webView = WebView(wrapper)
+        val webView = PageMediaWebView(wrapper)
         if (isPrivate) WebViewCompat.setProfile(webView, privateProfile())
         val passkeys = PagePasskeys.allowForAnySite(webView.settings, passkeysSupported ?: passkeysFeature)
         if (passkeys != passkeysNoted) {
@@ -574,8 +595,5 @@ class DevelopmentWebViewEngine(
     companion object {
         const val LIVE_LIMIT = 6
         private const val PRIVATE_PROFILE_PREFIX = "ardia-private-"
-        private const val LOG_TAG = "ArdiaPageSound"
-        private const val SOUND_CHECK_MILLIS = 10_000L
-        private const val KEPT_PLAYING_CHECK_MILLIS = 5_000L
     }
 }

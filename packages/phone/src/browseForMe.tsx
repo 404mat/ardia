@@ -17,6 +17,23 @@ export type ChatGPTAccountState = {
   models: ChatGPTModelChoice[];
 };
 
+export type TalkToMeDownload =
+  | { kind: "checking" }
+  | { kind: "absent"; bytes: number }
+  | { kind: "downloading"; fraction: number }
+  | { kind: "ready"; bytes: number }
+  | { kind: "failed"; message: string };
+
+export type TalkToMeState = {
+  on: boolean;
+  voice: string;
+  speed: number;
+  sampling: string | null;
+  download: TalkToMeDownload;
+  voices: { name: string; accent: string }[];
+  speeds: number[];
+};
+
 export type BrowseForMeEvent =
   | { name: "openSource"; url: string }
   | { name: "searchWeb"; query: string }
@@ -24,6 +41,7 @@ export type BrowseForMeEvent =
   | { name: "closed" }
   | { name: "settled"; outcome: BrowseForMeOutcome; chatGPTFellBack: boolean; geminiNanoMissing?: string | null; rewroteAfterGeminiNanoDownload?: boolean; refusedPrivateAddress?: boolean }
   | { name: "talkToMe"; count: string }
+  | { name: "talkToMeState"; state: TalkToMeState }
   | { name: "account"; connected: boolean; account?: ChatGPTAccountState };
 
 type BrowseForMeNative = {
@@ -36,6 +54,14 @@ type BrowseForMeNative = {
   chooseEffort?(effort: string | null): Promise<void>;
   clearProblem?(): Promise<void>;
   openUsage?(): Promise<void>;
+  talkToMe?(): Promise<TalkToMeState>;
+  setTalkToMeOn?(on: boolean): Promise<void>;
+  downloadTalkToMeVoice?(): Promise<void>;
+  cancelTalkToMeVoice?(): Promise<void>;
+  removeTalkToMeVoice?(): Promise<void>;
+  setTalkToMeSpeed?(speed: number): Promise<void>;
+  sampleTalkToMeVoice?(name: string): Promise<void>;
+  talkToMeNotices?(): Promise<string | null>;
   addListener(eventName: "onBrowseForMe", listener: (event: BrowseForMeEvent) => void): Subscription;
 };
 
@@ -68,6 +94,29 @@ export const browseForMe = {
     await native()?.openUsage?.();
   },
   addListener: (listener: (event: BrowseForMeEvent) => void): Subscription => native()?.addListener("onBrowseForMe", listener) ?? { remove() {} },
+  talkToMe: {
+    offered: (): boolean => typeof native()?.talkToMe === "function",
+    state: async (): Promise<TalkToMeState | null> => (await native()?.talkToMe?.()) ?? null,
+    setOn: async (on: boolean): Promise<void> => {
+      await native()?.setTalkToMeOn?.(on);
+    },
+    download: async (): Promise<void> => {
+      await native()?.downloadTalkToMeVoice?.();
+    },
+    cancel: async (): Promise<void> => {
+      await native()?.cancelTalkToMeVoice?.();
+    },
+    remove: async (): Promise<void> => {
+      await native()?.removeTalkToMeVoice?.();
+    },
+    setSpeed: async (speed: number): Promise<void> => {
+      await native()?.setTalkToMeSpeed?.(speed);
+    },
+    sample: async (name: string): Promise<void> => {
+      await native()?.sampleTalkToMeVoice?.(name);
+    },
+    notices: async (): Promise<string | null> => (await native()?.talkToMeNotices?.()) ?? null,
+  },
 };
 
 let settingsView: ComponentType<{ testID?: string }> | undefined;
