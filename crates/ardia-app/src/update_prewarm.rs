@@ -776,7 +776,8 @@ impl Attempt {
             }
             let mut quiet_since: Option<Instant> = None;
             loop {
-                if group::others_alive(group) {
+                let members_seen = group::others_alive(group);
+                if members_seen {
                     quiet_since = None;
                 } else if quiet_since.get_or_insert_with(Instant::now).elapsed() >= GROUP_QUIET {
                     break;
@@ -789,7 +790,8 @@ impl Attempt {
                     gone = false;
                     break;
                 }
-                if leader.is_some() || !group::LEADER_PINS_GROUP {
+                let group_pinned = group::LEADER_PINS_GROUP && leader.is_some();
+                if group_pinned || members_seen {
                     group::kill(group);
                 }
                 std::thread::sleep(Duration::from_millis(5));
@@ -2198,7 +2200,7 @@ mod tests {
     const KINFO_PROC_STAT_OFFSET: usize = 36;
 
     #[cfg(target_os = "macos")]
-    fn is_zombie(pid: libc::pid_t) -> bool {
+    fn process_state(pid: libc::pid_t) -> Option<((i64, i64), bool)> {
         let mut buffer = [0u8; KINFO_PROC_SIZE];
         let mut length = buffer.len();
         let mut name = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid];
@@ -2212,26 +2214,65 @@ mod tests {
                 0,
             )
         };
-        read == 0
-            && length == KINFO_PROC_SIZE
-            && u32::from(buffer[KINFO_PROC_STAT_OFFSET]) == libc::SZOMB
+        assert_eq!(
+            read,
+            0,
+            "sysctl(KERN_PROC_PID) failed for {pid}: {}",
+            std::io::Error::last_os_error()
+        );
+        if length == 0 {
+            return None;
+        }
+        assert_eq!(length, KINFO_PROC_SIZE);
+        let seconds = i64::from_ne_bytes(buffer[0..8].try_into().unwrap());
+        let micros = i32::from_ne_bytes(buffer[8..12].try_into().unwrap());
+        let zombie = u32::from(buffer[KINFO_PROC_STAT_OFFSET]) == libc::SZOMB;
+        Some(((seconds, i64::from(micros)), zombie))
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
-    fn is_zombie(pid: libc::pid_t) -> bool {
-        std::fs::read_to_string(format!("/proc/{pid}/stat"))
-            .ok()
-            .and_then(|stat| {
-                stat.rsplit_once(')')
-                    .map(|(_, rest)| rest.trim_start().starts_with('Z'))
-            })
-            .unwrap_or(false)
+    fn process_state(pid: libc::pid_t) -> Option<((i64, i64), bool)> {
+        let stat = match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => stat,
+            Err(problem)
+                if problem.kind() == std::io::ErrorKind::NotFound
+                    || problem.raw_os_error() == Some(libc::ESRCH) =>
+            {
+                return None;
+            }
+            Err(problem) => panic!("couldn't read /proc/{pid}/stat: {problem}"),
+        };
+        let (_, rest) = stat.rsplit_once(')')?;
+        let fields: Vec<&str> = rest.split_whitespace().collect();
+        let zombie = fields.first()?.starts_with('Z');
+        let started: i64 = fields.get(19)?.parse().ok()?;
+        Some(((started, 0), zombie))
     }
 
     #[cfg(unix)]
-    fn process_alive(pid: libc::pid_t) -> bool {
-        let signalable = unsafe { libc::kill(pid, 0) == 0 };
-        signalable && !is_zombie(pid)
+    #[derive(Clone, Copy, Debug)]
+    struct ProcessSeen {
+        pid: libc::pid_t,
+        started: (i64, i64),
+    }
+
+    #[cfg(unix)]
+    impl ProcessSeen {
+        fn of(pid: libc::pid_t) -> Option<Self> {
+            let (started, zombie) = process_state(pid)?;
+            (!zombie).then_some(Self { pid, started })
+        }
+
+        fn track(pid: libc::pid_t) -> Self {
+            Self::of(pid).expect("the process is running when it is first seen")
+        }
+
+        fn alive(&self) -> bool {
+            matches!(
+                process_state(self.pid),
+                Some((started, false)) if started == self.started
+            )
+        }
     }
 
     #[cfg(unix)]
@@ -2440,7 +2481,7 @@ mod tests {
         let chosen_at = Instant::now();
         let hold = prewarmer.install_after_warm(
             "146",
-            Duration::from_secs(10),
+            EVENTUALLY * 4,
             Duration::from_secs(5),
             move |outcome| {
                 let _ = tx.send(outcome);
@@ -3003,16 +3044,16 @@ sleep 0.2
         assert!(wait_until(
             || read_pid(&leader_file).is_some() && read_pid(&kid_file).is_some()
         ));
-        let leader = read_pid(&leader_file).unwrap();
-        let kid = read_pid(&kid_file).unwrap();
-        assert!(process_alive(leader) && process_alive(kid));
+        let leader = ProcessSeen::track(read_pid(&leader_file).unwrap());
+        let kid = ProcessSeen::track(read_pid(&kid_file).unwrap());
+        assert!(leader.alive() && kid.alive());
         let (tx, rx) = std::sync::mpsc::channel();
         let _hold = prewarmer.park_install_with(
             "146",
             Duration::from_millis(100),
             EVENTUALLY * 2,
             move |outcome| {
-                let _ = tx.send((outcome, process_alive(leader), process_alive(kid)));
+                let _ = tx.send((outcome, leader.alive(), kid.alive()));
             },
         );
         let (outcome, leader_alive, kid_alive) = rx.recv_timeout(EVENTUALLY).unwrap();
@@ -3041,11 +3082,11 @@ sleep 0.2
         );
         assert!(prewarmer.warm_staged(staged, copy, trusting(), Duration::from_secs(30), None));
         assert!(wait_until(|| read_pid(&kid_file).is_some()));
-        let kid = read_pid(&kid_file).unwrap();
+        let kid = ProcessSeen::track(read_pid(&kid_file).unwrap());
         let (tx, rx) = std::sync::mpsc::channel();
         let _hold =
             prewarmer.park_install_with("146", EVENTUALLY * 2, EVENTUALLY * 2, move |outcome| {
-                let _ = tx.send((outcome, process_alive(kid)));
+                let _ = tx.send((outcome, kid.alive()));
             });
         let (outcome, kid_alive) = rx.recv_timeout(EVENTUALLY).unwrap();
         assert_eq!(outcome, InstallOutcome::Proceed);
@@ -3071,17 +3112,17 @@ sleep 0.2
         assert!(wait_until(
             || read_pid(&leader_file).is_some() && read_pid(&kid_file).is_some()
         ));
-        let leader = read_pid(&leader_file).unwrap();
-        let kid = read_pid(&kid_file).unwrap();
+        let leader = ProcessSeen::track(read_pid(&leader_file).unwrap());
+        let kid = ProcessSeen::track(read_pid(&kid_file).unwrap());
         let attempt = prewarmer.state.lock().attempt.clone().expect("attempt");
         prewarmer.stop();
         assert!(attempt.inner.lock().ended);
         assert!(
-            !process_alive(leader),
+            !leader.alive(),
             "stop() returned with the prewarm still running"
         );
         assert!(
-            wait_until(|| !process_alive(kid)),
+            wait_until(|| !kid.alive()),
             "stop() left a process the prewarm started"
         );
     }
@@ -3100,7 +3141,7 @@ sleep 0.2
             Spawned::Running
         ));
         assert!(wait_until(|| read_pid(&kid_file).is_some()));
-        let kid = read_pid(&kid_file).unwrap();
+        let kid = ProcessSeen::track(read_pid(&kid_file).unwrap());
         let worker = Arc::clone(&attempt);
         let handle = std::thread::spawn(move || {
             let status = wait_child(&worker, Duration::from_secs(10));
@@ -3114,7 +3155,7 @@ sleep 0.2
         assert!(stopped_at.elapsed() < Duration::from_secs(8));
         assert!(attempt.inner.lock().leader.is_none());
         assert!(
-            !process_alive(kid),
+            !kid.alive(),
             "a process the prewarm child started outlived it"
         );
     }
@@ -3132,13 +3173,13 @@ sleep 0.2
             Spawned::Running
         ));
         assert!(wait_until(|| read_pid(&pid_file).is_some()));
-        let pid = read_pid(&pid_file).unwrap();
+        let pid = ProcessSeen::track(read_pid(&pid_file).unwrap());
         assert_eq!(
             wait_child(&attempt, Duration::from_millis(150)),
             STATUS_STOPPED
         );
         assert!(attempt.end_group(EVENTUALLY));
-        assert!(!process_alive(pid));
+        assert!(!pid.alive());
     }
 
     #[cfg(unix)]
@@ -3157,7 +3198,7 @@ sleep 0.2
     }
 
     #[cfg(unix)]
-    static REFUSED_PID: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+    static REFUSED: Mutex<Option<ProcessSeen>> = parking_lot::const_mutex(None);
 
     #[cfg(unix)]
     #[test]
@@ -3173,15 +3214,14 @@ sleep 0.2
         let refusing = Verifier {
             bundle: |_| Some(vec![1]),
             running: |pid, _, _| {
-                REFUSED_PID.store(pid, std::sync::atomic::Ordering::Release);
+                *REFUSED.lock() = ProcessSeen::of(pid);
                 false
             },
         };
         assert!(prewarmer.warm_staged(staged, copy, refusing, Duration::from_secs(30), None));
         assert!(wait_until(|| prewarmer.state.lock().running.is_none()));
-        let pid = REFUSED_PID.load(std::sync::atomic::Ordering::Acquire);
-        assert!(pid > 0);
-        assert!(!process_alive(pid), "a refused copy was left running");
+        let refused = REFUSED.lock().expect("the refused copy was seen");
+        assert!(!refused.alive(), "a refused copy was left running");
         assert!(prewarmer.state.lock().completed.is_none());
         #[cfg(target_os = "macos")]
         assert!(

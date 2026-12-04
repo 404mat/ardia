@@ -585,13 +585,13 @@ impl PluginService {
                 .filter(|n| state.active(n).is_some_and(PluginManifest::runs_eagerly))
                 .collect()
         };
-        self.finish_discovery();
         for name in eager {
             if respect_stopped && self.state.lock().stopped {
                 return false;
             }
             self.supervise(&name);
         }
+        self.finish_discovery();
         if respect_stopped && self.state.lock().stopped {
             return false;
         }
