@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { backtraceCommand, checkLayout, crashedBeforeSocket, parseArgs, resolveAppLayout, runSmoke, statusReady, tabLoaded } from "./smoke-gpui.mjs";
+import { backtraceCommand, captureBacktrace, checkLayout, crashedBeforeSocket, parseArgs, resolveAppLayout, runSmoke, statusReady, tabLoaded } from "./smoke-gpui.mjs";
 
 function makeTempDir(t) {
   const dir = mkdtempSync(join(tmpdir(), "smoke-gpui-test-"));
@@ -238,4 +238,50 @@ setTimeout(() => process.exit(0), 10000);
   chmodSync(join(runtime, "chrome"), 0o755);
   await assert.rejects(runSmoke(crashOptions(join(dir, "app"), out, join(dir, "no-gdb"))), /not an object: null/);
   assert.match(readFileSync(join(out, "smoke-gpui.md"), "utf8"), /FAIL  control socket sent a reply that is not an object/);
+});
+
+function alive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+test("a launcher that dies leaves no child of its process group running", async (t) => {
+  const dir = makeTempDir(t);
+  const runtime = join(dir, "app/lib/ardia");
+  const out = join(dir, "out");
+  const pidFile = join(dir, "child.pid");
+  mkdirSync(runtime, { recursive: true });
+  writeFileSync(join(runtime, "libardia_app.so"), "so");
+  writeFileSync(join(runtime, "chrome"), `#!/bin/sh\nsleep 60 &\necho $! > "${pidFile}"\nexit 132\n`, "utf8");
+  chmodSync(join(runtime, "chrome"), 0o755);
+  await assert.rejects(runSmoke(crashOptions(join(dir, "app"), out, join(dir, "no-gdb"))), /exited early \(code=132/);
+  const child = Number(readFileSync(pidFile, "utf8"));
+  assert.ok(child > 0);
+  assert.equal(alive(child), false, `the launcher's child ${child} outlived the smoke`);
+});
+
+test("a debugger run past its deadline is stopped with its whole process group", async (t) => {
+  const dir = makeTempDir(t);
+  const pidFile = join(dir, "child.pid");
+  const launcher = join(dir, "chrome");
+  writeFileSync(launcher, "#!/bin/sh\n");
+  const slowGdb = join(dir, "gdb");
+  writeFileSync(slowGdb, `#!/bin/sh\nsleep 60 &\necho $! > "${pidFile}"\nsleep 60\n`, "utf8");
+  chmodSync(slowGdb, 0o755);
+  const childStarted = new Promise((done) => {
+    const watcher = watch(dir, () => {
+      if (existsSync(pidFile) && readFileSync(pidFile, "utf8").trim()) {
+        watcher.close();
+        done();
+      }
+    });
+  });
+  const lines = await captureBacktrace({ launcher, args: [], env: process.env, cwd: dir, xvfb: false }, slowGdb, dir, childStarted);
+  assert.match(lines.join("\n"), /caught no frames/);
+  assert.match(readFileSync(join(dir, "crash-backtrace.log"), "utf8"), /ran past its deadline and was stopped/);
+  assert.equal(alive(Number(readFileSync(pidFile, "utf8"))), false);
 });

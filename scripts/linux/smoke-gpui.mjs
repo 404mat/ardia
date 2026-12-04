@@ -338,15 +338,72 @@ export function crashedBeforeSocket(exitInfo) {
   return Boolean(exitInfo && (exitInfo.signal || (exitInfo.code ?? 0) > 128));
 }
 
-export function captureBacktrace(launch, debuggerPath, outRoot) {
+function groupAlive(pid) {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === "EPERM";
+  }
+}
+
+export async function stopProcessGroup(pid, graceMs = 5_000) {
+  if (!pid || !groupAlive(pid)) return;
+  try {
+    process.kill(-pid, "SIGTERM");
+  } catch {}
+  const soft = Date.now() + graceMs;
+  while (groupAlive(pid) && Date.now() < soft) await waitTick(100);
+  if (!groupAlive(pid)) return;
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch {}
+  const hard = Date.now() + 2_000;
+  while (groupAlive(pid) && Date.now() < hard) await waitTick(50);
+}
+
+export function captureBacktrace(launch, debuggerPath, outRoot, deadline = 180_000) {
   const [command, args] = backtraceCommand({ debuggerPath, launcher: launch.launcher, args: launch.args, xvfb: launch.xvfb });
-  const res = spawnSync(command, args, { cwd: launch.cwd, env: launch.env, encoding: "utf8", timeout: 180_000, maxBuffer: 32 * 1024 * 1024 });
-  if (res.error?.code === "ENOENT") return [`INFO  no backtrace: ${res.error.path ?? command} is not installed`];
-  const text = `${res.stdout ?? ""}${res.stderr ?? ""}`;
-  writeFileSync(join(outRoot, "crash-backtrace.log"), text, "utf8");
-  const frames = text.split(/\r?\n/).filter((line) => /^#\d+\s/.test(line)).slice(0, 15);
-  if (!frames.length) return [`INFO  ${debuggerPath} caught no frames of the early exit; its output is in crash-backtrace.log`];
-  return ["INFO  backtrace of the early exit (crash-backtrace.log):", ...frames.map((frame) => `INFO    ${frame.trim()}`)];
+  return new Promise((resolvePromise) => {
+    let text = "";
+    let settled = false;
+    const child = spawn(command, args, { cwd: launch.cwd, env: launch.env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    const finish = (lines) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolvePromise(lines);
+    };
+    const overdue = () => {
+      if (settled) return;
+      text += `\n${debuggerPath} ran past its deadline and was stopped\n`;
+      stopProcessGroup(child.pid);
+    };
+    const timer = typeof deadline === "number" ? setTimeout(overdue, deadline) : null;
+    if (timer === null) deadline.then(overdue);
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      text += chunk;
+    });
+    child.stderr.on("data", (chunk) => {
+      text += chunk;
+    });
+    child.on("error", (error) => {
+      finish([error.code === "ENOENT" ? `INFO  no backtrace: ${error.path ?? command} is not installed` : `INFO  no backtrace: ${error.message}`]);
+    });
+    child.on("close", async () => {
+      if (settled) return;
+      await stopProcessGroup(child.pid);
+      writeFileSync(join(outRoot, "crash-backtrace.log"), text, "utf8");
+      const frames = text.split(/\r?\n/).filter((line) => /^#\d+\s/.test(line)).slice(0, 15);
+      if (!frames.length) {
+        finish([`INFO  ${debuggerPath} caught no frames of the early exit; its output is in crash-backtrace.log`]);
+        return;
+      }
+      finish(["INFO  backtrace of the early exit (crash-backtrace.log):", ...frames.map((frame) => `INFO    ${frame.trim()}`)]);
+    });
+  });
 }
 
 export function statusReady(status) {
@@ -523,17 +580,13 @@ export async function runSmoke(options) {
   } catch (error) {
     results.push(`FAIL  ${error.message}`);
     if (launch && !connected && crashedBeforeSocket(exitInfo)) {
-      results.push(...captureBacktrace(launch, options.debugger ?? "gdb", outRoot));
+      results.push(...(await captureBacktrace(launch, options.debugger ?? "gdb", outRoot)));
     }
     throw error;
   } finally {
     if (client) client.close();
     if (server) await server.close().catch(() => {});
-    if (proc && !exitInfo) {
-      try {
-        process.kill(-proc.pid, "SIGKILL");
-      } catch {}
-    }
+    if (proc) await stopProcessGroup(proc.pid);
     if (scratch) rmSync(scratch, { recursive: true, force: true });
     for (const kept of ["logs", "session.json"]) {
       if (existsSync(join(dataDir, kept))) cpSync(join(dataDir, kept), join(keptData, kept), { recursive: true });

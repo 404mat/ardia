@@ -549,12 +549,9 @@ jobs:
         with:
           name: linux-update
           path: dist/${{ inputs.version }}/linux
-      - name: Linux checksums
+      - name: Linux assets complete
         if: needs.linux.result == 'success'
-        run: |
-          linux="dist/$VERSION/linux"
-          compgen -G "$linux/*.sha256" >/dev/null || { echo "::error::$linux has no .sha256 files, so v$VERSION isn't tagged"; exit 1; }
-          (cd "$linux" && shasum -a 256 -c --quiet ./*.sha256) || { echo "::error::the Linux packages don't match their .sha256 files, so v$VERSION isn't tagged"; exit 1; }
+        run: scripts/linux/release-assets.sh "dist/$VERSION/linux" "$VERSION" >/dev/null || { echo "::error::the Linux build can't ship as $VERSION (above), so v$VERSION isn't tagged"; exit 1; }
       - name: Linux self-update manifest
         if: needs.linux.result == 'success' && needs.linux-sign.result != 'success'
         env:

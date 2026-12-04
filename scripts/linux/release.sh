@@ -89,7 +89,8 @@ cd "$root"
 project_version=$(app_version)
 [ "$project_version" = "$version" ] \
   || die "version.env's ARDIA_VERSION is '$project_version', not $version: the Linux release follows the macOS release of the same version"
-[ -f "docs/release-notes/$version.md" ] || die "no release notes: write docs/release-notes/$version.md first"
+notes="apps/site/src/content/release-notes/$version.md"
+[ -f "$notes" ] || die "no release notes: write $notes first"
 
 dirty=$(git status --porcelain -- version.env crates third_party/gpui Cargo.toml Cargo.lock packages/core-rs packages/plugin-broker engine scripts/linux || true)
 if [ -n "$dirty" ]; then
@@ -101,8 +102,8 @@ fi
 for tool in node python3 sha256sum tar xz git dpkg-deb readelf; do
   command -v "$tool" >/dev/null || die "$tool is required"
 done
-node scripts/lib/release-note.mjs "docs/release-notes/$version.md" headline >/dev/null \
-  || die "docs/release-notes/$version.md: its frontmatter doesn't read (above)"
+node scripts/lib/release-note.mjs "$notes" headline >/dev/null \
+  || die "$notes: its frontmatter doesn't read (above)"
 
 release_output_entry() {
   case $1 in
