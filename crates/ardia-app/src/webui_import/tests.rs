@@ -1,0 +1,511 @@
+use super::*;
+use std::os::unix::fs::MetadataExt;
+
+const NOW: i64 = 1_795_660_000_000;
+
+fn session(version: Option<u64>) -> String {
+    let mut doc: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../ardia-state/tests/fixtures/session-v11.json"
+    ))
+    .unwrap();
+    for key in ["windows", "tabs", "groups", "splits"] {
+        let listed = doc[key].as_array().cloned().unwrap_or_default();
+        doc[key] = serde_json::Value::Object(
+            listed
+                .into_iter()
+                .map(|row| (row["id"].as_str().unwrap().to_owned(), row))
+                .collect(),
+        );
+    }
+    match version {
+        Some(version) => doc["version"] = version.into(),
+        None => {
+            doc.as_object_mut().unwrap().remove("version");
+        }
+    }
+    doc.to_string()
+}
+
+fn webui_profile(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let engine = tempfile::tempdir().unwrap();
+    std::fs::write(engine.path().join("Local State"), "{}").unwrap();
+    let documents = documents_of(engine.path());
+    std::fs::create_dir_all(&documents).unwrap();
+    for (name, body) in files {
+        std::fs::write(documents.join(name), body).unwrap();
+    }
+    engine
+}
+
+fn read(dir: &Path, name: &str) -> String {
+    std::fs::read_to_string(dir.join(name)).unwrap()
+}
+
+fn snapshot(dir: &Path) -> Vec<(String, Option<Vec<u8>>)> {
+    let mut seen = Vec::new();
+    let mut folders = vec![dir.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            let relative = path
+                .strip_prefix(dir)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            if path.is_dir() {
+                seen.push((relative, None));
+                folders.push(path);
+            } else {
+                seen.push((relative, Some(std::fs::read(&path).unwrap())));
+            }
+        }
+    }
+    seen.sort();
+    seen
+}
+
+fn loads_primary(data: &Path) -> ardia_state::persistence::session::LoadReport {
+    let (_, report, _) = ardia_state::store::load_state(
+        &ardia_state::persistence::DataDir::new(data),
+        ardia_state::persistence::session::LoadOptions::default(),
+        NOW,
+    );
+    report
+}
+
+#[test]
+fn only_listed_documents_are_carried_and_the_session_is_renamed() {
+    let current = session(Some(11));
+    let engine = webui_profile(&[
+        (WEBUI_SESSION, &current),
+        ("onboarding.json", r#"{"done":true}"#),
+        ("live.canonical.json", r#"{"payload":{}}"#),
+        ("sync-state.nns", "state"),
+        ("pins-backup-1795660000000.json", "{}"),
+        ("shell-recovery.json", "{}"),
+        ("linux-fresh-profile.json", "{}"),
+        (".hidden.json", "{}"),
+        ("ardia.lock", "legacy lock"),
+        ("gpui-adopted.json", "{}"),
+        (MARKER_FILE, "{}"),
+        (JOURNAL_FILE, "{}"),
+    ]);
+    let data = tempfile::tempdir().unwrap();
+    assert_eq!(
+        import(engine.path(), data.path(), 7).unwrap(),
+        Imported::Done {
+            files: 5,
+            kept_aside: None
+        }
+    );
+    assert_eq!(read(data.path(), SESSION), current);
+    assert_eq!(read(data.path(), "onboarding.json"), r#"{"done":true}"#);
+    assert_eq!(read(data.path(), "sync-state.nns"), "state");
+    assert_eq!(read(data.path(), "pins-backup-1795660000000.json"), "{}");
+    for left in [
+        WEBUI_SESSION,
+        "shell-recovery.json",
+        "linux-fresh-profile.json",
+        ".hidden.json",
+        "ardia.lock",
+        "gpui-adopted.json",
+        JOURNAL_FILE,
+    ] {
+        assert!(!data.path().join(left).exists(), "{left} was carried");
+    }
+    assert!(imported(data.path()));
+    let marker: serde_json::Value = serde_json::from_str(&read(data.path(), MARKER_FILE)).unwrap();
+    assert_eq!(marker["importedAt"], 7);
+    assert_eq!(marker["files"].as_array().unwrap().len(), 5);
+    assert_eq!(read(&documents_of(engine.path()), WEBUI_SESSION), current);
+    assert!(std::fs::read_dir(data.path()).unwrap().all(|entry| {
+        !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(STAGING_PREFIX)
+    }));
+}
+
+#[test]
+fn a_legacy_ardia_lock_never_replaces_the_live_one() {
+    let engine = webui_profile(&[
+        (WEBUI_SESSION, &session(Some(11))),
+        ("ardia.lock", "legacy lock"),
+    ]);
+    let data = tempfile::tempdir().unwrap();
+    let lock = data.path().join(crate::instance::LOCK_FILE);
+    std::fs::write(&lock, "live lock").unwrap();
+    let inode = std::fs::metadata(&lock).unwrap().ino();
+    assert!(matches!(
+        import(engine.path(), data.path(), 3).unwrap(),
+        Imported::Done { files: 1, .. }
+    ));
+    assert_eq!(std::fs::metadata(&lock).unwrap().ino(), inode);
+    assert_eq!(read(data.path(), crate::instance::LOCK_FILE), "live lock");
+    assert!(!data.path().join(crate::adopt::BACKUPS_DIR).exists());
+}
+
+#[test]
+fn a_versionless_earlier_session_is_stamped_as_version_9_and_loads() {
+    let engine = webui_profile(&[(WEBUI_SESSION, &session(None))]);
+    let data = tempfile::tempdir().unwrap();
+    assert!(matches!(
+        import(engine.path(), data.path(), 4).unwrap(),
+        Imported::Done { files: 1, .. }
+    ));
+    let saved: serde_json::Value = serde_json::from_str(&read(data.path(), SESSION)).unwrap();
+    assert_eq!(saved["version"], UNSTAMPED_SESSION_VERSION);
+    let report = loads_primary(data.path());
+    assert_eq!(
+        report.source,
+        ardia_state::persistence::session::SessionSource::Primary
+    );
+    assert_eq!(report.from_version, Some(UNSTAMPED_SESSION_VERSION));
+    assert_eq!(report.dropped_rows, 0);
+}
+
+#[test]
+fn a_session_this_app_would_reject_stops_the_import_before_anything_moves() {
+    for broken in [
+        r#"{"version":11,"windows":"not rows"}"#,
+        r#"{"version":99,"windows":{}}"#,
+        "not json",
+        "[]",
+    ] {
+        let engine = webui_profile(&[(WEBUI_SESSION, broken), ("onboarding.json", "{}")]);
+        let data = tempfile::tempdir().unwrap();
+        std::fs::write(data.path().join(SESSION), "fresh session").unwrap();
+        std::fs::write(data.path().join("onboarding.json"), "fresh onboarding").unwrap();
+        let before = snapshot(data.path());
+        let result = import(engine.path(), data.path(), 5);
+        assert!(
+            matches!(result, Err(Failure::Untouched(_))),
+            "{broken}: {result:?}"
+        );
+        assert_eq!(snapshot(data.path()), before, "{broken} changed the folder");
+        assert!(!imported(data.path()));
+    }
+}
+
+#[test]
+fn a_real_shaped_linux_session_loads_whole_after_the_import() {
+    let engine = webui_profile(&[(WEBUI_SESSION, &session(Some(11)))]);
+    let data = tempfile::tempdir().unwrap();
+    import(engine.path(), data.path(), 6).unwrap();
+    let (state, report, _) = ardia_state::store::load_state(
+        &ardia_state::persistence::DataDir::new(data.path()),
+        ardia_state::persistence::session::LoadOptions::default(),
+        NOW,
+    );
+    assert_eq!(report.dropped_rows, 0);
+    assert!(state.persisted.row_tables);
+}
+
+#[test]
+fn a_fresh_start_of_the_new_app_is_kept_aside_not_lost_and_the_import_runs_once() {
+    let current = session(Some(11));
+    let engine = webui_profile(&[
+        (WEBUI_SESSION, &current),
+        ("onboarding.json", r#"{"done":true}"#),
+    ]);
+    let data = tempfile::tempdir().unwrap();
+    std::fs::write(data.path().join(SESSION), r#"{"version":11,"fresh":true}"#).unwrap();
+    std::fs::write(data.path().join("onboarding.json"), r#"{"fresh":true}"#).unwrap();
+    std::fs::write(data.path().join("downloads.json"), "[]").unwrap();
+    let Imported::Done { files, kept_aside } = import(engine.path(), data.path(), 9).unwrap()
+    else {
+        panic!("the import must run over a fresh start");
+    };
+    assert_eq!(files, 2);
+    let aside = kept_aside.unwrap();
+    assert_eq!(
+        aside,
+        std::fs::canonicalize(data.path())
+            .unwrap()
+            .join(crate::adopt::BACKUPS_DIR)
+            .join(format!("{KEPT_ASIDE_PREFIX}9"))
+    );
+    assert_eq!(read(&aside, SESSION), r#"{"version":11,"fresh":true}"#);
+    assert_eq!(read(&aside, "onboarding.json"), r#"{"fresh":true}"#);
+    assert_eq!(read(data.path(), SESSION), current);
+    assert_eq!(read(data.path(), "downloads.json"), "[]");
+    std::fs::write(data.path().join(SESSION), "later").unwrap();
+    assert_eq!(
+        import(engine.path(), data.path(), 10).unwrap(),
+        Imported::AlreadyImported
+    );
+    assert_eq!(read(data.path(), SESSION), "later");
+}
+
+#[test]
+fn a_profile_without_a_saved_session_imports_nothing_and_leaves_no_marker() {
+    let engine = webui_profile(&[("onboarding.json", "{}")]);
+    let data = tempfile::tempdir().unwrap();
+    assert_eq!(
+        import(engine.path(), data.path(), 1).unwrap(),
+        Imported::NothingToImport
+    );
+    assert!(!imported(data.path()));
+    assert_eq!(std::fs::read_dir(data.path()).unwrap().count(), 0);
+    let none = tempfile::tempdir().unwrap();
+    assert_eq!(
+        import(&none.path().join("missing"), data.path(), 1).unwrap(),
+        Imported::NothingToImport
+    );
+}
+
+#[test]
+fn a_document_that_cant_be_read_leaves_both_folders_as_they_were_and_the_next_start_retries() {
+    use std::os::unix::fs::PermissionsExt;
+    let current = session(Some(11));
+    let engine = webui_profile(&[(WEBUI_SESSION, &current), ("telemetry.json", "{}")]);
+    let blocked = documents_of(engine.path()).join("telemetry.json");
+    std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::File::open(&blocked).is_ok() {
+        return;
+    }
+    let data = tempfile::tempdir().unwrap();
+    std::fs::write(data.path().join(SESSION), "mine").unwrap();
+    let before = snapshot(data.path());
+    assert!(matches!(
+        import(engine.path(), data.path(), 3),
+        Err(Failure::Untouched(_))
+    ));
+    assert_eq!(snapshot(data.path()), before);
+    std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(matches!(
+        import(engine.path(), data.path(), 4).unwrap(),
+        Imported::Done { files: 2, .. }
+    ));
+    assert_eq!(read(data.path(), SESSION), current);
+}
+
+#[test]
+fn a_linked_document_or_documents_folder_is_not_followed() {
+    let engine = webui_profile(&[(WEBUI_SESSION, &session(Some(11)))]);
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("secret"), "outside").unwrap();
+    std::os::unix::fs::symlink(
+        outside.path().join("secret"),
+        documents_of(engine.path()).join("telemetry.json"),
+    )
+    .unwrap();
+    let data = tempfile::tempdir().unwrap();
+    assert!(matches!(
+        import(engine.path(), data.path(), 5).unwrap(),
+        Imported::Done { files: 1, .. }
+    ));
+    assert!(!data.path().join("telemetry.json").exists());
+
+    let linked_engine = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(linked_engine.path().join(HOST_PROFILE)).unwrap();
+    std::os::unix::fs::symlink(
+        documents_of(engine.path()),
+        documents_of(linked_engine.path()),
+    )
+    .unwrap();
+    let other = tempfile::tempdir().unwrap();
+    assert_eq!(
+        import(linked_engine.path(), other.path(), 6).unwrap(),
+        Imported::NothingToImport
+    );
+}
+
+#[test]
+fn a_data_folder_that_resolves_into_the_earlier_profile_is_refused_before_anything_changes() {
+    let current = session(Some(11));
+    let engine = webui_profile(&[(WEBUI_SESSION, &current), ("onboarding.json", "{}")]);
+    let links = tempfile::tempdir().unwrap();
+    for (name, target) in [
+        ("into-documents", documents_of(engine.path())),
+        ("into-profile", engine.path().join("Default")),
+        ("the-profile", engine.path().to_path_buf()),
+    ] {
+        let linked = links.path().join(name);
+        std::os::unix::fs::symlink(&target, &linked).unwrap();
+        let before = snapshot(engine.path());
+        assert!(overlapping(engine.path(), &linked), "{name}");
+        let result = import(engine.path(), &linked, 8);
+        assert!(
+            matches!(result, Err(Failure::Untouched(_))),
+            "{name}: {result:?}"
+        );
+        assert_eq!(snapshot(engine.path()), before, "{name} changed the source");
+    }
+    let apart = tempfile::tempdir().unwrap();
+    assert!(!overlapping(engine.path(), apart.path()));
+    assert!(overlapping(engine.path(), &engine.path().join("gpui-data")));
+}
+
+#[test]
+fn a_staging_folder_left_by_a_killed_start_is_cleared_first() {
+    let current = session(Some(11));
+    let engine = webui_profile(&[(WEBUI_SESSION, &current)]);
+    let data = tempfile::tempdir().unwrap();
+    let stale = data.path().join(format!("{STAGING_PREFIX}1"));
+    std::fs::create_dir(&stale).unwrap();
+    std::fs::write(stale.join(SESSION), "half").unwrap();
+    assert!(matches!(
+        import(engine.path(), data.path(), 2).unwrap(),
+        Imported::Done { files: 1, .. }
+    ));
+    assert!(!stale.exists());
+    assert_eq!(read(data.path(), SESSION), current);
+}
+
+fn three_documents() -> (tempfile::TempDir, String) {
+    let current = session(Some(11));
+    let engine = webui_profile(&[
+        (WEBUI_SESSION, &current),
+        ("onboarding.json", r#"{"done":true}"#),
+        ("sync-state.nns", "state"),
+    ]);
+    (engine, current)
+}
+
+fn fresh_nightly_start() -> tempfile::TempDir {
+    let data = tempfile::tempdir().unwrap();
+    std::fs::write(data.path().join(SESSION), "fresh session").unwrap();
+    std::fs::write(data.path().join("onboarding.json"), "fresh onboarding").unwrap();
+    std::fs::write(data.path().join("downloads.json"), "[]").unwrap();
+    data
+}
+
+const ASIDE_MOVES: usize = 2;
+const MOVES_IN: usize = 3;
+const MARKER_STEP: usize = ASIDE_MOVES + MOVES_IN + 1;
+const AFTER_MARKER: usize = MARKER_STEP + 1;
+
+#[test]
+fn a_failure_at_any_move_or_the_marker_puts_the_folder_back_exactly_and_the_next_start_retries() {
+    let (engine, current) = three_documents();
+    for failing in 1..=MARKER_STEP {
+        let data = fresh_nightly_start();
+        let before = snapshot(data.path());
+        let hook = |step: usize| {
+            if step == failing {
+                Err(std::io::Error::other("the disk filled"))
+            } else {
+                Ok(())
+            }
+        };
+        let result = imp::import_with(engine.path(), data.path(), 11, &hook);
+        assert!(
+            matches!(result, Err(Failure::Untouched(_))),
+            "step {failing}: {result:?}"
+        );
+        assert_eq!(snapshot(data.path()), before, "step {failing} left changes");
+        assert!(matches!(
+            import(engine.path(), data.path(), 12).unwrap(),
+            Imported::Done { files: 3, .. }
+        ));
+        assert_eq!(read(data.path(), SESSION), current);
+    }
+}
+
+#[test]
+fn a_crash_at_any_step_is_undone_or_finished_from_the_journal_before_the_next_start_opens_the_store()
+ {
+    let (engine, current) = three_documents();
+    for crashing in 1..=AFTER_MARKER {
+        let data = fresh_nightly_start();
+        let before = snapshot(data.path());
+        let hook = |step: usize| -> std::io::Result<()> {
+            if step == crashing {
+                panic!("the machine lost power at step {step}");
+            }
+            Ok(())
+        };
+        let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            imp::import_with(engine.path(), data.path(), 21, &hook)
+        }));
+        assert!(crashed.is_err(), "step {crashing} didn't crash");
+        assert!(
+            data.path().join(JOURNAL_FILE).is_file(),
+            "step {crashing} left no journal"
+        );
+        let recovered = recover_in(data.path()).unwrap();
+        assert!(!data.path().join(JOURNAL_FILE).exists());
+        if crashing == AFTER_MARKER {
+            assert_eq!(recovered, Recovered::Committed);
+            assert_eq!(read(data.path(), SESSION), current);
+            assert!(imported(data.path()));
+            assert_eq!(
+                import(engine.path(), data.path(), 22).unwrap(),
+                Imported::AlreadyImported
+            );
+        } else {
+            assert_eq!(recovered, Recovered::RolledBack, "step {crashing}");
+            assert_eq!(
+                snapshot(data.path()),
+                before,
+                "step {crashing} wasn't undone"
+            );
+            assert!(matches!(
+                import(engine.path(), data.path(), 22).unwrap(),
+                Imported::Done { files: 3, .. }
+            ));
+            assert_eq!(read(data.path(), SESSION), current);
+        }
+    }
+}
+
+#[test]
+fn a_journal_this_app_couldnt_have_written_stops_the_start() {
+    let data = tempfile::tempdir().unwrap();
+    for journal in [
+        "not json".to_owned(),
+        serde_json::json!({
+            "version": 1, "stamp": 1, "staging": "../outside", "aside": null,
+            "backupsMade": false, "targets": [SESSION], "inTheWay": []
+        })
+        .to_string(),
+        serde_json::json!({
+            "version": 1, "stamp": 1, "staging": format!("{STAGING_PREFIX}1"), "aside": null,
+            "backupsMade": false, "targets": ["ardia.lock"], "inTheWay": []
+        })
+        .to_string(),
+    ] {
+        std::fs::write(data.path().join(JOURNAL_FILE), &journal).unwrap();
+        assert!(
+            matches!(recover_in(data.path()), Err(Failure::Stranded { .. })),
+            "{journal}"
+        );
+    }
+    std::fs::remove_file(data.path().join(JOURNAL_FILE)).unwrap();
+    assert_eq!(recover_in(data.path()).unwrap(), Recovered::Nothing);
+}
+
+#[test]
+fn only_supported_document_names_are_importable() {
+    for name in [
+        WEBUI_SESSION,
+        "onboarding.json",
+        "sync-state.nns",
+        "bangs.txt",
+        "pins-backup.json",
+        "pins-backup-1795660000000.json",
+    ] {
+        assert!(importable(name), "{name}");
+    }
+    for name in [
+        SESSION,
+        "ardia.lock",
+        "ardia.lock.pid",
+        MARKER_FILE,
+        JOURNAL_FILE,
+        "gpui-adopted.json",
+        crate::adopt::BACKUPS_DIR,
+        "shell-recovery.json",
+        "linux-fresh-profile.json",
+        "pins-backup-.json",
+        "pins-backup-1x.json",
+        "session.json.tmp",
+        ".linux-session.json",
+    ] {
+        assert!(!importable(name), "{name}");
+    }
+    assert_eq!(target_name(WEBUI_SESSION), SESSION);
+    assert_eq!(target_name("onboarding.json"), "onboarding.json");
+}

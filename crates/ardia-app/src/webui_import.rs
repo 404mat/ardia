@@ -1,20 +1,49 @@
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 pub const MARKER_FILE: &str = "linux-webui-imported.json";
+pub const JOURNAL_FILE: &str = "linux-webui-import.journal";
 pub const DOCUMENTS_DIR: &str = "Ardia";
 pub const HOST_PROFILE: &str = "Default";
 pub const WEBUI_SESSION: &str = "linux-session.json";
 pub const SESSION: &str = "session.json";
+pub const UNSTAMPED_SESSION_VERSION: u64 = 9;
 pub const STAGING_PREFIX: &str = ".linux-webui-import-";
 pub const KEPT_ASIDE_PREFIX: &str = "before-linux-webui-import-";
-pub const LEFT_BEHIND: &[&str] = &["shell-recovery.json", "shell-recovery-previous.json"];
+pub const CHECK_DIR: &str = "check";
+pub const DOCUMENTS: &[&str] = &[
+    WEBUI_SESSION,
+    "onboarding.json",
+    "release-notes.json",
+    "air-traffic.json",
+    "link-sources.json",
+    "omnibox-redirects.json",
+    "bookmarks-cache.json",
+    "shared-folders.json",
+    "pins-backup.json",
+    "bangs.txt",
+    "sync.json",
+    "sync-state.nns",
+    "sync-journal.nns",
+    "sync-extensions.json",
+    "plugins.json",
+    "live.canonical.json",
+    "live.json",
+    "imported-bookmarks.json",
+    "download-moves.json",
+    "downloads.json",
+    "extensions-load-health.json",
+    "report-draft.json",
+    "telemetry.json",
+    "telemetry-queue.json",
+    "telemetry-daily.json",
+    "automation-approvals.json",
+];
 pub const MAX_FILES: usize = 512;
 pub const MAX_FILE: u64 = 64 * 1024 * 1024;
 pub const MAX_TOTAL: u64 = 512 * 1024 * 1024;
-pub const MAX_NAME: usize = 128;
 pub const IMPORTS: &str = "linux_webui_imports";
 pub const IMPORT_FAILURES: &str = "linux_webui_import_failures";
+pub const RECOVERIES: &str = "linux_webui_import_recoveries";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Imported {
@@ -26,150 +55,11 @@ pub enum Imported {
     },
 }
 
-pub fn documents_of(engine_dir: &Path) -> PathBuf {
-    engine_dir.join(HOST_PROFILE).join(DOCUMENTS_DIR)
-}
-
-fn regular_file(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_file())
-}
-
-fn real_dir(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_dir())
-}
-
-fn importable(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= MAX_NAME
-        && !name.starts_with('.')
-        && !name.ends_with(".tmp")
-        && !LEFT_BEHIND.contains(&name)
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
-}
-
-pub fn target_name(name: &str) -> &str {
-    if name == WEBUI_SESSION { SESSION } else { name }
-}
-
-fn open_regular(path: &Path) -> std::io::Result<std::fs::File> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    let file = options.open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(std::io::Error::other(format!(
-            "{} isn't a regular file",
-            path.display()
-        )));
-    }
-    Ok(file)
-}
-
-fn create_new(path: &Path) -> std::io::Result<std::fs::File> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW).mode(0o600);
-    }
-    options.open(path)
-}
-
-fn sync_dir(path: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
-    std::fs::File::open(path)?.sync_all()?;
-    #[cfg(not(unix))]
-    let _ = path;
-    Ok(())
-}
-
-fn listing(source: &Path) -> std::io::Result<Vec<String>> {
-    let mut names = Vec::new();
-    for entry in std::fs::read_dir(source)? {
-        let entry = entry?;
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
-        if !importable(&name) || !entry.file_type()?.is_file() {
-            continue;
-        }
-        names.push(name);
-        if names.len() > MAX_FILES {
-            return Err(std::io::Error::other(format!(
-                "{} holds more than {MAX_FILES} documents",
-                source.display()
-            )));
-        }
-    }
-    names.sort();
-    Ok(names)
-}
-
-fn copy_bounded(from: &Path, to: &Path, budget: &mut u64) -> std::io::Result<()> {
-    let source = open_regular(from)?;
-    let mut limited = source.take(MAX_FILE.min(*budget) + 1);
-    let mut copy = create_new(to)?;
-    let copied = std::io::copy(&mut limited, &mut copy)?;
-    if copied > MAX_FILE || copied > *budget {
-        return Err(std::io::Error::other(format!(
-            "{} is larger than an import carries",
-            from.display()
-        )));
-    }
-    *budget -= copied;
-    copy.flush()?;
-    copy.sync_all()
-}
-
-fn clear_stale_staging(data_dir: &Path) -> std::io::Result<()> {
-    for entry in std::fs::read_dir(data_dir)? {
-        let entry = entry?;
-        if entry
-            .file_name()
-            .to_str()
-            .is_some_and(|name| name.starts_with(STAGING_PREFIX))
-        {
-            if entry.file_type()?.is_dir() {
-                std::fs::remove_dir_all(entry.path())?;
-            } else {
-                std::fs::remove_file(entry.path())?;
-            }
-        }
-    }
-    Ok(())
-}
-
-type Rename<'a> = &'a dyn Fn(&Path, &Path) -> std::io::Result<()>;
-
-fn marker_staging(data_dir: &Path) -> PathBuf {
-    data_dir.join(format!("{STAGING_PREFIX}marker"))
-}
-
-fn write_marker(
-    data_dir: &Path,
-    marker: &serde_json::Value,
-    rename: Rename<'_>,
-) -> std::io::Result<()> {
-    let staging = marker_staging(data_dir);
-    let _ = std::fs::remove_file(&staging);
-    {
-        let mut file = create_new(&staging)?;
-        file.write_all(&serde_json::to_vec_pretty(marker)?)?;
-        file.sync_all()?;
-    }
-    rename(&staging, &data_dir.join(MARKER_FILE))?;
-    sync_dir(data_dir)
-}
-
-pub fn imported(data_dir: &Path) -> bool {
-    regular_file(&data_dir.join(MARKER_FILE))
+#[derive(Debug, PartialEq, Eq)]
+pub enum Recovered {
+    Nothing,
+    RolledBack,
+    Committed,
 }
 
 #[derive(Debug)]
@@ -192,196 +82,736 @@ impl std::fmt::Display for Failure {
     }
 }
 
-#[derive(Default)]
-struct Applied {
-    backups_made: Option<PathBuf>,
-    aside: Option<PathBuf>,
-    moved_aside: Vec<String>,
-    moved_in: Vec<String>,
+pub fn documents_of(engine_dir: &Path) -> PathBuf {
+    engine_dir.join(HOST_PROFILE).join(DOCUMENTS_DIR)
 }
 
-impl Applied {
-    fn undo(&self, data_dir: &Path, staging: &Path) -> Result<(), String> {
+pub fn importable(name: &str) -> bool {
+    DOCUMENTS.contains(&name)
+        || name
+            .strip_prefix("pins-backup-")
+            .and_then(|rest| rest.strip_suffix(".json"))
+            .is_some_and(|stamp| {
+                !stamp.is_empty() && stamp.len() <= 20 && stamp.bytes().all(|b| b.is_ascii_digit())
+            })
+}
+
+pub fn target_name(name: &str) -> &str {
+    if name == WEBUI_SESSION { SESSION } else { name }
+}
+
+pub fn overlapping(engine_dir: &Path, data_dir: &Path) -> bool {
+    let engine = crate::cli::resolved_folder(engine_dir);
+    let data = crate::cli::resolved_folder(data_dir);
+    engine.starts_with(&data) || data.starts_with(&engine)
+}
+
+#[cfg(unix)]
+fn invalid(message: String) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, message)
+}
+
+#[cfg(unix)]
+mod at {
+    use std::ffi::CString;
+    use std::fs::File;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::path::Path;
+
+    pub struct Dir {
+        fd: OwnedFd,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Kind {
+        File,
+        Dir,
+        Other,
+    }
+
+    fn name_of(name: &str) -> std::io::Result<CString> {
+        if name.is_empty() || name.contains('/') || name == "." || name == ".." {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("{name:?} isn't a plain name"),
+            ));
+        }
+        CString::new(name).map_err(|_| std::io::Error::other("a name holds a NUL"))
+    }
+
+    fn checked(result: libc::c_int) -> std::io::Result<libc::c_int> {
+        if result < 0 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(result)
+        }
+    }
+
+    impl Dir {
+        pub fn open(path: &Path) -> std::io::Result<Dir> {
+            let path = CString::new(path.as_os_str().as_encoded_bytes())
+                .map_err(|_| std::io::Error::other("a path holds a NUL"))?;
+            let fd = checked(unsafe {
+                libc::open(
+                    path.as_ptr(),
+                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+                )
+            })?;
+            Ok(Dir {
+                fd: unsafe { OwnedFd::from_raw_fd(fd) },
+            })
+        }
+
+        fn raw(&self) -> libc::c_int {
+            self.fd.as_raw_fd()
+        }
+
+        pub fn child(&self, name: &str) -> std::io::Result<Dir> {
+            let name = name_of(name)?;
+            let fd = checked(unsafe {
+                libc::openat(
+                    self.raw(),
+                    name.as_ptr(),
+                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                )
+            })?;
+            Ok(Dir {
+                fd: unsafe { OwnedFd::from_raw_fd(fd) },
+            })
+        }
+
+        pub fn kind(&self, name: &str) -> std::io::Result<Option<Kind>> {
+            let name = name_of(name)?;
+            let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+            let result = unsafe {
+                libc::fstatat(
+                    self.raw(),
+                    name.as_ptr(),
+                    &mut stat,
+                    libc::AT_SYMLINK_NOFOLLOW,
+                )
+            };
+            if result < 0 {
+                let problem = std::io::Error::last_os_error();
+                return if problem.kind() == std::io::ErrorKind::NotFound {
+                    Ok(None)
+                } else {
+                    Err(problem)
+                };
+            }
+            Ok(Some(match stat.st_mode & libc::S_IFMT {
+                libc::S_IFREG => Kind::File,
+                libc::S_IFDIR => Kind::Dir,
+                _ => Kind::Other,
+            }))
+        }
+
+        pub fn names(&self) -> std::io::Result<Vec<String>> {
+            let copy = checked(unsafe { libc::dup(self.raw()) })?;
+            let stream = unsafe { libc::fdopendir(copy) };
+            if stream.is_null() {
+                let problem = std::io::Error::last_os_error();
+                unsafe { libc::close(copy) };
+                return Err(problem);
+            }
+            unsafe { libc::rewinddir(stream) };
+            let mut names = Vec::new();
+            loop {
+                let entry = unsafe { libc::readdir(stream) };
+                if entry.is_null() {
+                    break;
+                }
+                let name = unsafe { std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()) };
+                if let Ok(name) = name.to_str()
+                    && name != "."
+                    && name != ".."
+                {
+                    names.push(name.to_owned());
+                }
+            }
+            unsafe { libc::closedir(stream) };
+            Ok(names)
+        }
+
+        pub fn mkdir(&self, name: &str) -> std::io::Result<()> {
+            let name = name_of(name)?;
+            checked(unsafe { libc::mkdirat(self.raw(), name.as_ptr(), 0o700) }).map(drop)
+        }
+
+        pub fn create(&self, name: &str) -> std::io::Result<File> {
+            let name = name_of(name)?;
+            let fd = checked(unsafe {
+                libc::openat(
+                    self.raw(),
+                    name.as_ptr(),
+                    libc::O_WRONLY
+                        | libc::O_CREAT
+                        | libc::O_EXCL
+                        | libc::O_NOFOLLOW
+                        | libc::O_CLOEXEC,
+                    0o600 as libc::c_uint,
+                )
+            })?;
+            Ok(unsafe { File::from_raw_fd(fd) })
+        }
+
+        pub fn read_file(&self, name: &str) -> std::io::Result<File> {
+            let cname = name_of(name)?;
+            let fd = checked(unsafe {
+                libc::openat(
+                    self.raw(),
+                    cname.as_ptr(),
+                    libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+                )
+            })?;
+            let file = unsafe { File::from_raw_fd(fd) };
+            if !file.metadata()?.is_file() {
+                return Err(super::invalid(format!("{name} isn't a regular file")));
+            }
+            Ok(file)
+        }
+
+        pub fn rename(&self, from: &str, to_dir: &Dir, to: &str) -> std::io::Result<()> {
+            let (from, to) = (name_of(from)?, name_of(to)?);
+            checked(unsafe { libc::renameat(self.raw(), from.as_ptr(), to_dir.raw(), to.as_ptr()) })
+                .map(drop)
+        }
+
+        pub fn remove_file(&self, name: &str) -> std::io::Result<()> {
+            let name = name_of(name)?;
+            checked(unsafe { libc::unlinkat(self.raw(), name.as_ptr(), 0) }).map(drop)
+        }
+
+        pub fn remove_dir(&self, name: &str) -> std::io::Result<()> {
+            let name = name_of(name)?;
+            checked(unsafe { libc::unlinkat(self.raw(), name.as_ptr(), libc::AT_REMOVEDIR) })
+                .map(drop)
+        }
+
+        pub fn remove_tree(&self, name: &str) -> std::io::Result<()> {
+            match self.kind(name)? {
+                None => Ok(()),
+                Some(Kind::Dir) => {
+                    let inner = self.child(name)?;
+                    for entry in inner.names()? {
+                        inner.remove_tree(&entry)?;
+                    }
+                    self.remove_dir(name)
+                }
+                Some(_) => self.remove_file(name),
+            }
+        }
+
+        pub fn sync(&self) -> std::io::Result<()> {
+            checked(unsafe { libc::fsync(self.raw()) }).map(drop)
+        }
+    }
+}
+
+#[cfg(unix)]
+mod imp {
+    use super::at::{Dir, Kind};
+    use super::*;
+    use std::io::{Read, Write};
+
+    pub type Hook<'a> = &'a dyn Fn(usize) -> std::io::Result<()>;
+
+    #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct Journal {
+        pub version: u64,
+        pub stamp: u64,
+        pub staging: String,
+        pub aside: Option<String>,
+        pub backups_made: bool,
+        pub targets: Vec<String>,
+        pub in_the_way: Vec<String>,
+    }
+
+    fn not_found(problem: &std::io::Error) -> bool {
+        problem.kind() == std::io::ErrorKind::NotFound
+    }
+
+    fn quietly(done: std::io::Result<()>) -> std::io::Result<()> {
+        match done {
+            Err(problem) if not_found(&problem) => Ok(()),
+            other => other,
+        }
+    }
+
+    fn write_atomically(dir: &Dir, temp: &str, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+        quietly(dir.remove_file(temp))?;
+        {
+            let mut file = dir.create(temp)?;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+        }
+        dir.rename(temp, dir, name)?;
+        dir.sync()
+    }
+
+    fn read_small(dir: &Dir, name: &str) -> std::io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        dir.read_file(name)?
+            .take(crate::adopt::MAX_SMALL_DOC + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > crate::adopt::MAX_SMALL_DOC {
+            return Err(invalid(format!("{name} is larger than it can be")));
+        }
+        Ok(bytes)
+    }
+
+    fn marker_stamp(data: &Dir) -> Option<u64> {
+        let bytes = read_small(data, MARKER_FILE).ok()?;
+        serde_json::from_slice::<serde_json::Value>(&bytes)
+            .ok()?
+            .get("importedAt")?
+            .as_u64()
+    }
+
+    pub fn journal(data: &Dir) -> std::io::Result<Option<Journal>> {
+        match data.kind(JOURNAL_FILE)? {
+            None => Ok(None),
+            Some(Kind::File) => {
+                let bytes = read_small(data, JOURNAL_FILE)?;
+                let journal: Journal = serde_json::from_slice(&bytes).map_err(|problem| {
+                    invalid(format!("{JOURNAL_FILE} can't be read: {problem}"))
+                })?;
+                let plain = |name: &str| {
+                    !name.is_empty() && !name.contains('/') && name != "." && name != ".."
+                };
+                if journal.version != 1
+                    || !journal.staging.starts_with(STAGING_PREFIX)
+                    || !plain(&journal.staging)
+                    || journal
+                        .aside
+                        .as_deref()
+                        .is_some_and(|aside| !aside.starts_with(KEPT_ASIDE_PREFIX) || !plain(aside))
+                    || journal
+                        .targets
+                        .iter()
+                        .chain(&journal.in_the_way)
+                        .any(|name| !importable(name) && name != SESSION)
+                {
+                    return Err(invalid(format!(
+                        "{JOURNAL_FILE} names files it can't have written"
+                    )));
+                }
+                Ok(Some(journal))
+            }
+            Some(_) => Err(invalid(format!("{JOURNAL_FILE} isn't a regular file"))),
+        }
+    }
+
+    pub fn roll_back(data: &Dir, journal: &Journal) -> Result<(), String> {
         let mut problems = Vec::new();
         let mut step = |what: String, done: std::io::Result<()>| {
-            if let Err(problem) = done
-                && problem.kind() != std::io::ErrorKind::NotFound
-            {
+            if let Err(problem) = quietly(done) {
                 problems.push(format!("{what}: {problem}"));
             }
         };
-        step(
-            format!("removing {}", data_dir.join(MARKER_FILE).display()),
-            std::fs::remove_file(data_dir.join(MARKER_FILE)),
-        );
-        step(
-            format!("removing {}", marker_staging(data_dir).display()),
-            std::fs::remove_file(marker_staging(data_dir)),
-        );
-        for name in self.moved_in.iter().rev() {
+        if marker_stamp(data) == Some(journal.stamp) {
             step(
-                format!("taking {name} back out"),
-                std::fs::rename(data_dir.join(name), staging.join(name)),
+                format!("removing {MARKER_FILE}"),
+                data.remove_file(MARKER_FILE),
             );
         }
-        if let Some(aside) = &self.aside {
-            for name in self.moved_aside.iter().rev() {
+        step(
+            "removing the marker's staging file".into(),
+            data.remove_file(&format!("{STAGING_PREFIX}marker")),
+        );
+        let backups = data.child(crate::adopt::BACKUPS_DIR).ok();
+        let aside = journal
+            .aside
+            .as_deref()
+            .and_then(|aside| backups.as_ref()?.child(aside).ok());
+        for name in &journal.targets {
+            let was_here = journal.in_the_way.contains(name);
+            let kept = match &aside {
+                Some(aside) if was_here => matches!(aside.kind(name), Ok(Some(_))),
+                _ => false,
+            };
+            if was_here && !kept {
+                continue;
+            }
+            step(format!("taking {name} back out"), data.remove_file(name));
+            if let Some(aside) = &aside
+                && kept
+            {
                 step(
                     format!("putting {name} back"),
-                    std::fs::rename(aside.join(name), data_dir.join(name)),
+                    aside.rename(name, data, name),
                 );
             }
+        }
+        if let (Some(backups), Some(aside_name)) = (&backups, journal.aside.as_deref()) {
             step(
-                format!("removing {}", aside.display()),
-                std::fs::remove_dir(aside),
+                format!("removing {aside_name}"),
+                backups.remove_dir(aside_name),
             );
         }
-        if let Some(backups) = &self.backups_made {
+        if journal.backups_made {
             step(
-                format!("removing {}", backups.display()),
-                std::fs::remove_dir(backups),
+                format!("removing {}", crate::adopt::BACKUPS_DIR),
+                data.remove_dir(crate::adopt::BACKUPS_DIR),
             );
         }
         step(
-            format!("syncing {}", data_dir.display()),
-            sync_dir(data_dir),
+            format!("removing {}", journal.staging),
+            data.remove_tree(&journal.staging),
         );
-        if problems.is_empty() {
-            Ok(())
-        } else {
-            Err(problems.join("; "))
+        step("syncing the data folder".into(), data.sync());
+        if !problems.is_empty() {
+            return Err(problems.join("; "));
         }
+        data.remove_file(JOURNAL_FILE)
+            .and_then(|()| data.sync())
+            .map_err(|problem| format!("removing {JOURNAL_FILE}: {problem}"))
     }
-}
 
-pub fn import(engine_dir: &Path, data_dir: &Path, stamp: u128) -> Result<Imported, Failure> {
-    import_with(engine_dir, data_dir, stamp, &|from, to| {
-        std::fs::rename(from, to)
-    })
-}
+    fn commit(data: &Dir, journal: &Journal) -> std::io::Result<()> {
+        quietly(data.remove_tree(&journal.staging))?;
+        data.remove_file(JOURNAL_FILE)?;
+        data.sync()
+    }
 
-fn import_with(
-    engine_dir: &Path,
-    data_dir: &Path,
-    stamp: u128,
-    rename: Rename<'_>,
-) -> Result<Imported, Failure> {
-    if imported(data_dir) {
-        return Ok(Imported::AlreadyImported);
-    }
-    let source = documents_of(engine_dir);
-    if !real_dir(&source) || !regular_file(&source.join(WEBUI_SESSION)) {
-        return Ok(Imported::NothingToImport);
-    }
-    let names = listing(&source).map_err(Failure::Untouched)?;
-    let staging = data_dir.join(format!("{STAGING_PREFIX}{stamp}"));
-    let staged = (|| {
-        std::fs::create_dir_all(data_dir)?;
-        clear_stale_staging(data_dir)?;
-        std::fs::create_dir(&staging)?;
-        let mut budget = MAX_TOTAL;
-        for name in &names {
-            copy_bounded(
-                &source.join(name),
-                &staging.join(target_name(name)),
-                &mut budget,
-            )?;
+    pub fn recover(data: &Dir) -> Result<Recovered, Failure> {
+        let journal = match journal(data) {
+            Ok(Some(journal)) => journal,
+            Ok(None) => return Ok(Recovered::Nothing),
+            Err(problem) => {
+                return Err(Failure::Stranded {
+                    problem,
+                    undo: format!("{JOURNAL_FILE} is left for a later start"),
+                });
+            }
+        };
+        if marker_stamp(data) == Some(journal.stamp) {
+            return commit(data, &journal)
+                .map(|()| Recovered::Committed)
+                .map_err(|problem| Failure::Stranded {
+                    problem,
+                    undo: "finishing a committed import".into(),
+                });
         }
-        sync_dir(&staging)
-    })();
-    if let Err(problem) = staged {
-        let _ = std::fs::remove_dir_all(&staging);
-        return Err(Failure::Untouched(problem));
-    }
-    let targets: Vec<&str> = names.iter().map(|name| target_name(name)).collect();
-    let mut applied = Applied::default();
-    let done = apply(
-        data_dir,
-        &staging,
-        &targets,
-        stamp,
-        &source,
-        rename,
-        &mut applied,
-    );
-    match done {
-        Ok(kept_aside) => {
-            let _ = std::fs::remove_dir_all(&staging);
-            Ok(Imported::Done {
-                files: targets.len(),
-                kept_aside,
+        roll_back(data, &journal)
+            .map(|()| Recovered::RolledBack)
+            .map_err(|undo| Failure::Stranded {
+                problem: std::io::Error::other("an interrupted import was found"),
+                undo,
             })
-        }
-        Err(problem) => {
-            let undone = applied.undo(data_dir, &staging);
-            let _ = std::fs::remove_dir_all(&staging);
-            match undone {
-                Ok(()) => Err(Failure::Untouched(problem)),
-                Err(undo) => Err(Failure::Stranded { problem, undo }),
+    }
+
+    fn listing(source: &Dir) -> std::io::Result<Vec<String>> {
+        let mut names = Vec::new();
+        for name in source.names()? {
+            if importable(&name) && source.kind(&name)? == Some(Kind::File) {
+                names.push(name);
             }
         }
+        if names.len() > MAX_FILES {
+            return Err(invalid(format!(
+                "more than {MAX_FILES} documents to carry over"
+            )));
+        }
+        names.sort();
+        Ok(names)
+    }
+
+    fn copy_bounded(
+        source: &Dir,
+        name: &str,
+        staging: &Dir,
+        to: &str,
+        budget: &mut u64,
+    ) -> std::io::Result<()> {
+        let mut limited = source.read_file(name)?.take(MAX_FILE.min(*budget) + 1);
+        let mut copy = staging.create(to)?;
+        let copied = std::io::copy(&mut limited, &mut copy)?;
+        if copied > MAX_FILE || copied > *budget {
+            return Err(invalid(format!("{name} is larger than an import carries")));
+        }
+        *budget -= copied;
+        copy.flush()?;
+        copy.sync_all()
+    }
+
+    fn clear_stale_staging(data: &Dir) -> std::io::Result<()> {
+        for name in data.names()? {
+            if name.starts_with(STAGING_PREFIX) {
+                data.remove_tree(&name)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn stamped_session(staging: &Dir) -> std::io::Result<()> {
+        let mut bytes = Vec::new();
+        staging
+            .read_file(SESSION)?
+            .take(MAX_FILE + 1)
+            .read_to_end(&mut bytes)?;
+        let mut session: serde_json::Value = serde_json::from_slice(&bytes)
+            .map_err(|problem| invalid(format!("{WEBUI_SESSION} isn't JSON: {problem}")))?;
+        let Some(fields) = session.as_object_mut() else {
+            return Err(invalid(format!("{WEBUI_SESSION} isn't an object")));
+        };
+        if fields.contains_key("version") {
+            return Ok(());
+        }
+        fields.insert("version".into(), UNSTAMPED_SESSION_VERSION.into());
+        let stamped = serde_json::to_vec(&session)?;
+        write_atomically(staging, "session.json.stamped", SESSION, &stamped)
+    }
+
+    fn session_loads(staging: &Dir, staging_path: &Path) -> std::io::Result<()> {
+        staging.mkdir(CHECK_DIR)?;
+        let check = staging.child(CHECK_DIR)?;
+        let mut bytes = Vec::new();
+        staging
+            .read_file(SESSION)?
+            .take(MAX_FILE + 1)
+            .read_to_end(&mut bytes)?;
+        {
+            let mut copy = check.create(SESSION)?;
+            copy.write_all(&bytes)?;
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_millis() as i64)
+            .unwrap_or_default();
+        let (_, report, _) = ardia_state::store::load_state(
+            &ardia_state::persistence::DataDir::new(staging_path.join(CHECK_DIR)),
+            ardia_state::persistence::session::LoadOptions::default(),
+            now,
+        );
+        staging.remove_tree(CHECK_DIR)?;
+        if report.source != ardia_state::persistence::session::SessionSource::Primary {
+            return Err(invalid(format!(
+                "this app wouldn't open the earlier session ({})",
+                report.problem.unwrap_or("it loaded something else")
+            )));
+        }
+        Ok(())
+    }
+
+    fn apply(
+        data: &Dir,
+        staging: &Dir,
+        journal: &Journal,
+        source: &Path,
+        hook: Hook<'_>,
+    ) -> std::io::Result<()> {
+        let mut moves = 0;
+        let next = |moves: &mut usize| {
+            *moves += 1;
+            hook(*moves)
+        };
+        if let Some(aside_name) = &journal.aside {
+            if journal.backups_made {
+                data.mkdir(crate::adopt::BACKUPS_DIR)?;
+            }
+            let backups = data.child(crate::adopt::BACKUPS_DIR)?;
+            backups.mkdir(aside_name)?;
+            let aside = backups.child(aside_name)?;
+            for name in &journal.in_the_way {
+                next(&mut moves)?;
+                data.rename(name, &aside, name)?;
+            }
+            aside.sync()?;
+            backups.sync()?;
+        }
+        for name in &journal.targets {
+            next(&mut moves)?;
+            staging.rename(name, data, name)?;
+        }
+        data.sync()?;
+        let marker = serde_json::json!({
+            "version": 1,
+            "importedAt": journal.stamp,
+            "from": source.to_string_lossy(),
+            "files": journal.targets,
+            "keptAside": journal.aside.as_ref().map(|aside| format!("{}/{aside}", crate::adopt::BACKUPS_DIR)),
+            "app": crate::cli::current_app_version(),
+        });
+        next(&mut moves)?;
+        write_atomically(
+            data,
+            &format!("{STAGING_PREFIX}marker"),
+            MARKER_FILE,
+            &serde_json::to_vec_pretty(&marker)?,
+        )?;
+        next(&mut moves)
+    }
+
+    pub fn import_with(
+        engine_dir: &Path,
+        data_dir: &Path,
+        stamp: u128,
+        hook: Hook<'_>,
+    ) -> Result<Imported, Failure> {
+        let untouched = Failure::Untouched;
+        std::fs::create_dir_all(data_dir).map_err(untouched)?;
+        let data_path = std::fs::canonicalize(data_dir).map_err(untouched)?;
+        let engine_path = std::fs::canonicalize(engine_dir).ok();
+        if let Some(engine_path) = &engine_path
+            && (engine_path.starts_with(&data_path) || data_path.starts_with(engine_path))
+        {
+            return Err(Failure::Untouched(invalid(format!(
+                "{} and {} overlap, so neither can be carried into the other",
+                engine_path.display(),
+                data_path.display()
+            ))));
+        }
+        let data = Dir::open(&data_path).map_err(untouched)?;
+        recover(&data)?;
+        if data.kind(MARKER_FILE).map_err(untouched)?.is_some() {
+            return Ok(Imported::AlreadyImported);
+        }
+        let Some(engine_path) = engine_path else {
+            return Ok(Imported::NothingToImport);
+        };
+        let Some(source) = Dir::open(&engine_path)
+            .and_then(|engine| engine.child(HOST_PROFILE))
+            .and_then(|profile| profile.child(DOCUMENTS_DIR))
+            .ok()
+        else {
+            return Ok(Imported::NothingToImport);
+        };
+        if source.kind(WEBUI_SESSION).map_err(untouched)? != Some(Kind::File) {
+            return Ok(Imported::NothingToImport);
+        }
+        let names = listing(&source).map_err(untouched)?;
+        let staging_name = format!("{STAGING_PREFIX}{stamp}");
+        let staged = (|| {
+            clear_stale_staging(&data)?;
+            data.mkdir(&staging_name)?;
+            let staging = data.child(&staging_name)?;
+            let mut budget = MAX_TOTAL;
+            for name in &names {
+                copy_bounded(&source, name, &staging, target_name(name), &mut budget)?;
+            }
+            stamped_session(&staging)?;
+            session_loads(&staging, &data_path.join(&staging_name))?;
+            staging.sync()?;
+            Ok::<Dir, std::io::Error>(staging)
+        })();
+        let staging = match staged {
+            Ok(staging) => staging,
+            Err(problem) => {
+                let _ = data.remove_tree(&staging_name);
+                return Err(Failure::Untouched(problem));
+            }
+        };
+        let targets: Vec<String> = names
+            .iter()
+            .map(|name| target_name(name).to_owned())
+            .collect();
+        let mut in_the_way = Vec::new();
+        for name in &targets {
+            if data.kind(name).map_err(untouched)?.is_some() {
+                in_the_way.push(name.clone());
+            }
+        }
+        let backups_made = !in_the_way.is_empty()
+            && data
+                .kind(crate::adopt::BACKUPS_DIR)
+                .map_err(untouched)?
+                .is_none();
+        let journal = Journal {
+            version: 1,
+            stamp: stamp as u64,
+            staging: staging_name.clone(),
+            aside: (!in_the_way.is_empty()).then(|| format!("{KEPT_ASIDE_PREFIX}{stamp}")),
+            backups_made,
+            targets: targets.clone(),
+            in_the_way,
+        };
+        let journaled = serde_json::to_vec_pretty(&journal)
+            .map_err(std::io::Error::from)
+            .and_then(|bytes| {
+                write_atomically(
+                    &data,
+                    &format!("{STAGING_PREFIX}journal"),
+                    JOURNAL_FILE,
+                    &bytes,
+                )
+            });
+        if let Err(problem) = journaled {
+            let _ = data.remove_tree(&staging_name);
+            let _ = data.remove_file(JOURNAL_FILE);
+            return Err(Failure::Untouched(problem));
+        }
+        let source_path = engine_path.join(HOST_PROFILE).join(DOCUMENTS_DIR);
+        if let Err(problem) = apply(&data, &staging, &journal, &source_path, hook) {
+            if marker_stamp(&data) == Some(journal.stamp) {
+                log::warn!(
+                    "the import finished but its journal stays for the next start: {problem}"
+                );
+            } else {
+                return match roll_back(&data, &journal) {
+                    Ok(()) => Err(Failure::Untouched(problem)),
+                    Err(undo) => Err(Failure::Stranded { problem, undo }),
+                };
+            }
+        }
+        if let Err(problem) = commit(&data, &journal) {
+            log::warn!("the import finished but its journal stays for the next start: {problem}");
+        }
+        Ok(Imported::Done {
+            files: targets.len(),
+            kept_aside: journal
+                .aside
+                .map(|aside| data_path.join(crate::adopt::BACKUPS_DIR).join(aside)),
+        })
+    }
+
+    pub fn recover_in(data_dir: &Path) -> Result<Recovered, Failure> {
+        let Ok(data_path) = std::fs::canonicalize(data_dir) else {
+            return Ok(Recovered::Nothing);
+        };
+        let data = Dir::open(&data_path).map_err(Failure::Untouched)?;
+        recover(&data)
     }
 }
 
-fn apply(
-    data_dir: &Path,
-    staging: &Path,
-    targets: &[&str],
-    stamp: u128,
-    source: &Path,
-    rename: Rename<'_>,
-    applied: &mut Applied,
-) -> std::io::Result<Option<PathBuf>> {
-    let in_the_way: Vec<&str> = targets
-        .iter()
-        .copied()
-        .filter(|name| std::fs::symlink_metadata(data_dir.join(name)).is_ok())
-        .collect();
-    if !in_the_way.is_empty() {
-        let backups = data_dir.join(crate::adopt::BACKUPS_DIR);
-        if !real_dir(&backups) {
-            std::fs::create_dir(&backups)?;
-            applied.backups_made = Some(backups.clone());
-        }
-        let aside = backups.join(format!("{KEPT_ASIDE_PREFIX}{stamp}"));
-        std::fs::create_dir(&aside)?;
-        applied.aside = Some(aside.clone());
-        for name in &in_the_way {
-            rename(&data_dir.join(name), &aside.join(name))?;
-            applied.moved_aside.push((*name).to_owned());
-        }
-        sync_dir(&aside)?;
-        sync_dir(&backups)?;
+#[cfg(unix)]
+pub fn import(engine_dir: &Path, data_dir: &Path, stamp: u128) -> Result<Imported, Failure> {
+    imp::import_with(engine_dir, data_dir, stamp, &|_| Ok(()))
+}
+
+#[cfg(not(unix))]
+pub fn import(_: &Path, _: &Path, _: u128) -> Result<Imported, Failure> {
+    Ok(Imported::NothingToImport)
+}
+
+#[cfg(unix)]
+pub fn recover_in(data_dir: &Path) -> Result<Recovered, Failure> {
+    imp::recover_in(data_dir)
+}
+
+#[cfg(not(unix))]
+pub fn recover_in(_: &Path) -> Result<Recovered, Failure> {
+    Ok(Recovered::Nothing)
+}
+
+pub fn imported(data_dir: &Path) -> bool {
+    std::fs::symlink_metadata(data_dir.join(MARKER_FILE))
+        .is_ok_and(|meta| meta.file_type().is_file())
+}
+
+pub fn refuse_overlap(config: &crate::cli::LaunchConfig) -> Result<(), String> {
+    match config.kept_engine_dir.as_deref() {
+        Some(engine_dir) if overlapping(engine_dir, &config.data_dir) => Err(format!(
+            "Ardia didn't start because its data folder {} and the earlier Linux app's profile {} overlap; point one of them elsewhere",
+            config.data_dir.display(),
+            engine_dir.display()
+        )),
+        _ => Ok(()),
     }
-    for name in targets {
-        rename(&staging.join(name), &data_dir.join(name))?;
-        applied.moved_in.push((*name).to_owned());
-    }
-    sync_dir(data_dir)?;
-    let kept_aside = applied.aside.clone();
-    write_marker(
-        data_dir,
-        &serde_json::json!({
-            "version": 1,
-            "importedAt": stamp as u64,
-            "from": source.to_string_lossy(),
-            "files": targets,
-            "keptAside": kept_aside.as_ref().and_then(|aside| aside.strip_prefix(data_dir).ok()).map(|aside| aside.to_string_lossy().into_owned()),
-            "app": crate::cli::current_app_version(),
-        }),
-        rename,
-    )?;
-    Ok(kept_aside)
 }
 
 pub fn import_for_start(config: &crate::cli::LaunchConfig) -> Result<(), String> {
-    let Some(engine_dir) = config.kept_engine_dir.as_deref() else {
-        return Ok(());
-    };
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_millis())
-        .unwrap_or_default();
     let counted = |field: &'static str| {
         if let Some(pending) = crate::adopt::PendingCounts::for_start(&config.data_dir)
             && let Err(problem) = pending.record(field)
@@ -389,6 +819,35 @@ pub fn import_for_start(config: &crate::cli::LaunchConfig) -> Result<(), String>
             log::warn!("couldn't keep the {field} count: {problem}");
         }
     };
+    let stranded = |problem: &Failure| {
+        format!(
+            "Ardia didn't start because an import of the earlier Linux app's documents into {} stopped halfway: {problem}",
+            config.data_dir.display()
+        )
+    };
+    match recover_in(&config.data_dir) {
+        Ok(Recovered::Nothing) => {}
+        Ok(recovered) => {
+            log::warn!(
+                "finished an interrupted import of the earlier Linux app's documents: {recovered:?}"
+            );
+            counted(RECOVERIES);
+        }
+        Err(Failure::Untouched(problem)) => {
+            log::warn!("couldn't look for an interrupted import: {problem}");
+        }
+        Err(problem) => {
+            counted(IMPORT_FAILURES);
+            return Err(stranded(&problem));
+        }
+    }
+    let Some(engine_dir) = config.kept_engine_dir.as_deref() else {
+        return Ok(());
+    };
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis())
+        .unwrap_or_default();
     let source = documents_of(engine_dir);
     match import(engine_dir, &config.data_dir, stamp) {
         Ok(Imported::Done { files, kept_aside }) => {
@@ -411,314 +870,12 @@ pub fn import_for_start(config: &crate::cli::LaunchConfig) -> Result<(), String>
             counted(IMPORT_FAILURES);
             Ok(())
         }
-        Err(stranded) => {
+        Err(problem) => {
             counted(IMPORT_FAILURES);
-            Err(format!(
-                "Ardia didn't start because carrying the earlier Linux app's documents over from {} into {} stopped halfway: {stranded}",
-                source.display(),
-                config.data_dir.display()
-            ))
+            Err(stranded(&problem))
         }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn webui_profile(files: &[(&str, &str)]) -> tempfile::TempDir {
-        let engine = tempfile::tempdir().unwrap();
-        std::fs::write(engine.path().join("Local State"), "{}").unwrap();
-        let documents = documents_of(engine.path());
-        std::fs::create_dir_all(&documents).unwrap();
-        for (name, body) in files {
-            std::fs::write(documents.join(name), body).unwrap();
-        }
-        engine
-    }
-
-    fn read(dir: &Path, name: &str) -> String {
-        std::fs::read_to_string(dir.join(name)).unwrap()
-    }
-
-    const SESSION_TABLES: &str = r#"{"version":11,"windows":{"w1":{"id":"w1"}},"tabs":{"t1":{"id":"t1","url":"https://example.com/"}}}"#;
-
-    #[test]
-    fn the_earlier_linux_apps_documents_become_this_apps_and_the_session_is_renamed() {
-        let engine = webui_profile(&[
-            (WEBUI_SESSION, SESSION_TABLES),
-            ("onboarding.json", r#"{"done":true}"#),
-            ("live.canonical.json", r#"{"payload":{}}"#),
-            ("sync-state.nns", "state"),
-            ("shell-recovery.json", "{}"),
-            (".hidden.json", "{}"),
-        ]);
-        let data = tempfile::tempdir().unwrap();
-        let result = import(engine.path(), data.path(), 7).unwrap();
-        assert_eq!(
-            result,
-            Imported::Done {
-                files: 4,
-                kept_aside: None
-            }
-        );
-        assert_eq!(read(data.path(), SESSION), SESSION_TABLES);
-        assert_eq!(read(data.path(), "onboarding.json"), r#"{"done":true}"#);
-        assert_eq!(
-            read(data.path(), "live.canonical.json"),
-            r#"{"payload":{}}"#
-        );
-        assert_eq!(read(data.path(), "sync-state.nns"), "state");
-        assert!(!data.path().join(WEBUI_SESSION).exists());
-        assert!(!data.path().join("shell-recovery.json").exists());
-        assert!(!data.path().join(".hidden.json").exists());
-        assert!(imported(data.path()));
-        let marker: serde_json::Value =
-            serde_json::from_str(&read(data.path(), MARKER_FILE)).unwrap();
-        assert_eq!(marker["files"].as_array().unwrap().len(), 4);
-        assert!(marker["keptAside"].is_null());
-        assert_eq!(
-            read(&documents_of(engine.path()), WEBUI_SESSION),
-            SESSION_TABLES
-        );
-        assert!(std::fs::read_dir(data.path()).unwrap().all(|entry| {
-            !entry
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .starts_with(STAGING_PREFIX)
-        }));
-    }
-
-    #[test]
-    fn a_fresh_start_of_the_new_app_is_kept_aside_not_lost_and_the_import_runs_once() {
-        let engine = webui_profile(&[
-            (WEBUI_SESSION, SESSION_TABLES),
-            ("onboarding.json", r#"{"done":true}"#),
-        ]);
-        let data = tempfile::tempdir().unwrap();
-        std::fs::write(data.path().join(SESSION), r#"{"version":11,"fresh":true}"#).unwrap();
-        std::fs::write(data.path().join("onboarding.json"), r#"{"fresh":true}"#).unwrap();
-        std::fs::write(data.path().join("downloads.json"), "[]").unwrap();
-        let Imported::Done { files, kept_aside } = import(engine.path(), data.path(), 9).unwrap()
-        else {
-            panic!("the import must run over a fresh start");
-        };
-        assert_eq!(files, 2);
-        let aside = kept_aside.unwrap();
-        assert_eq!(
-            aside,
-            data.path()
-                .join(crate::adopt::BACKUPS_DIR)
-                .join(format!("{KEPT_ASIDE_PREFIX}9"))
-        );
-        assert_eq!(read(&aside, SESSION), r#"{"version":11,"fresh":true}"#);
-        assert_eq!(read(&aside, "onboarding.json"), r#"{"fresh":true}"#);
-        assert_eq!(read(data.path(), SESSION), SESSION_TABLES);
-        assert_eq!(read(data.path(), "downloads.json"), "[]");
-        std::fs::write(data.path().join(SESSION), r#"{"version":11,"later":true}"#).unwrap();
-        assert_eq!(
-            import(engine.path(), data.path(), 10).unwrap(),
-            Imported::AlreadyImported
-        );
-        assert_eq!(read(data.path(), SESSION), r#"{"version":11,"later":true}"#);
-    }
-
-    #[test]
-    fn a_profile_without_a_saved_session_imports_nothing_and_leaves_no_marker() {
-        let engine = webui_profile(&[("onboarding.json", "{}")]);
-        let data = tempfile::tempdir().unwrap();
-        assert_eq!(
-            import(engine.path(), data.path(), 1).unwrap(),
-            Imported::NothingToImport
-        );
-        assert!(!imported(data.path()));
-        assert_eq!(std::fs::read_dir(data.path()).unwrap().count(), 0);
-        let none = tempfile::tempdir().unwrap();
-        assert_eq!(
-            import(&none.path().join("missing"), data.path(), 1).unwrap(),
-            Imported::NothingToImport
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_document_that_cant_be_read_leaves_both_folders_as_they_were_and_the_next_start_retries() {
-        use std::os::unix::fs::PermissionsExt;
-        let engine = webui_profile(&[
-            (WEBUI_SESSION, SESSION_TABLES),
-            ("zz-unreadable.json", "{}"),
-        ]);
-        let blocked = documents_of(engine.path()).join("zz-unreadable.json");
-        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o000)).unwrap();
-        if std::fs::File::open(&blocked).is_ok() {
-            return;
-        }
-        let data = tempfile::tempdir().unwrap();
-        std::fs::write(data.path().join(SESSION), "mine").unwrap();
-        assert!(import(engine.path(), data.path(), 3).is_err());
-        assert_eq!(read(data.path(), SESSION), "mine");
-        assert!(!imported(data.path()));
-        assert!(!data.path().join(crate::adopt::BACKUPS_DIR).exists());
-        assert_eq!(std::fs::read_dir(data.path()).unwrap().count(), 1);
-        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o600)).unwrap();
-        assert!(matches!(
-            import(engine.path(), data.path(), 4).unwrap(),
-            Imported::Done { files: 2, .. }
-        ));
-        assert_eq!(read(data.path(), SESSION), SESSION_TABLES);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_linked_document_is_not_followed() {
-        let engine = webui_profile(&[(WEBUI_SESSION, SESSION_TABLES)]);
-        let outside = tempfile::tempdir().unwrap();
-        std::fs::write(outside.path().join("secret"), "outside").unwrap();
-        std::os::unix::fs::symlink(
-            outside.path().join("secret"),
-            documents_of(engine.path()).join("linked.json"),
-        )
-        .unwrap();
-        let data = tempfile::tempdir().unwrap();
-        assert!(matches!(
-            import(engine.path(), data.path(), 5).unwrap(),
-            Imported::Done { files: 1, .. }
-        ));
-        assert!(!data.path().join("linked.json").exists());
-    }
-
-    #[test]
-    fn a_staging_folder_left_by_a_killed_start_is_cleared_first() {
-        let engine = webui_profile(&[(WEBUI_SESSION, SESSION_TABLES)]);
-        let data = tempfile::tempdir().unwrap();
-        let stale = data.path().join(format!("{STAGING_PREFIX}1"));
-        std::fs::create_dir(&stale).unwrap();
-        std::fs::write(stale.join(SESSION), "half").unwrap();
-        assert!(matches!(
-            import(engine.path(), data.path(), 2).unwrap(),
-            Imported::Done { files: 1, .. }
-        ));
-        assert!(!stale.exists());
-        assert_eq!(read(data.path(), SESSION), SESSION_TABLES);
-    }
-
-    #[test]
-    fn a_real_shaped_linux_session_loads_whole_after_the_import() {
-        let mut doc: serde_json::Value = serde_json::from_str(include_str!(
-            "../../ardia-state/tests/fixtures/session-v11.json"
-        ))
-        .unwrap();
-        let mut rows = 0;
-        for key in ["windows", "tabs", "groups", "splits"] {
-            let listed = doc[key].as_array().cloned().unwrap_or_default();
-            rows += listed.len();
-            doc[key] = serde_json::Value::Object(
-                listed
-                    .into_iter()
-                    .map(|row| (row["id"].as_str().unwrap().to_owned(), row))
-                    .collect(),
-            );
-        }
-        assert!(rows > 0);
-        let engine = webui_profile(&[(WEBUI_SESSION, &doc.to_string())]);
-        let data = tempfile::tempdir().unwrap();
-        import(engine.path(), data.path(), 6).unwrap();
-        let (state, report, _) = ardia_state::store::load_state(
-            &ardia_state::persistence::DataDir::new(data.path()),
-            ardia_state::persistence::session::LoadOptions::default(),
-            1_795_660_000_000,
-        );
-        assert_eq!(report.dropped_rows, 0);
-        assert!(state.persisted.row_tables);
-        let saved = state.to_session_value();
-        let kept: usize = ["windows", "tabs", "groups", "splits"]
-            .iter()
-            .map(|key| saved[*key].as_object().map_or(0, |rows| rows.len()))
-            .sum();
-        assert_eq!(kept, rows);
-    }
-
-    fn snapshot(dir: &Path) -> Vec<(String, Option<Vec<u8>>)> {
-        let mut seen = Vec::new();
-        let mut folders = vec![dir.to_path_buf()];
-        while let Some(folder) = folders.pop() {
-            for entry in std::fs::read_dir(&folder).unwrap() {
-                let path = entry.unwrap().path();
-                let relative = path
-                    .strip_prefix(dir)
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned();
-                if path.is_dir() {
-                    seen.push((relative, None));
-                    folders.push(path);
-                } else {
-                    seen.push((relative, Some(std::fs::read(&path).unwrap())));
-                }
-            }
-        }
-        seen.sort();
-        seen
-    }
-
-    #[test]
-    fn a_failure_at_any_move_or_the_marker_puts_the_folder_back_exactly_and_the_next_start_retries()
-    {
-        let engine = webui_profile(&[
-            (WEBUI_SESSION, SESSION_TABLES),
-            ("onboarding.json", r#"{"done":true}"#),
-            ("sync-state.nns", "state"),
-        ]);
-        let renames = 2 + 3 + 1;
-        for failing in 1..=renames {
-            let data = tempfile::tempdir().unwrap();
-            std::fs::write(data.path().join(SESSION), "fresh session").unwrap();
-            std::fs::write(data.path().join("onboarding.json"), "fresh onboarding").unwrap();
-            std::fs::write(data.path().join("downloads.json"), "[]").unwrap();
-            let before = snapshot(data.path());
-            let calls = std::cell::Cell::new(0);
-            let rename = |from: &Path, to: &Path| {
-                calls.set(calls.get() + 1);
-                if calls.get() == failing {
-                    return Err(std::io::Error::other("the disk filled"));
-                }
-                std::fs::rename(from, to)
-            };
-            let result = import_with(engine.path(), data.path(), 11, &rename);
-            assert!(
-                matches!(result, Err(Failure::Untouched(_))),
-                "rename {failing}: {result:?}"
-            );
-            assert_eq!(
-                snapshot(data.path()),
-                before,
-                "rename {failing} left changes"
-            );
-            assert!(!imported(data.path()));
-            assert!(matches!(
-                import(engine.path(), data.path(), 12).unwrap(),
-                Imported::Done { files: 3, .. }
-            ));
-            assert_eq!(read(data.path(), SESSION), SESSION_TABLES);
-        }
-        assert_eq!(
-            read(&documents_of(engine.path()), WEBUI_SESSION),
-            SESSION_TABLES
-        );
-    }
-
-    #[test]
-    fn only_plain_document_names_are_carried() {
-        assert!(importable("session-backup-1.json"));
-        assert!(importable("sync-state.nns"));
-        assert!(importable("bangs.txt"));
-        assert!(!importable("shell-recovery.json"));
-        assert!(!importable(".linux-session.json"));
-        assert!(!importable("session.json.tmp"));
-        assert!(!importable("a b.json"));
-        assert!(!importable(&"x".repeat(MAX_NAME + 1)));
-        assert_eq!(target_name(WEBUI_SESSION), SESSION);
-        assert_eq!(target_name("onboarding.json"), "onboarding.json");
-    }
-}
+#[cfg(all(test, unix))]
+mod tests;

@@ -283,6 +283,35 @@ pub fn prewarm_env(
     }
 }
 
+pub fn resolved_folder(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|here| here.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    let parts: Vec<Component<'_>> = absolute.components().collect();
+    for kept in (1..=parts.len()).rev() {
+        let head: PathBuf = parts[..kept].iter().collect();
+        let Ok(mut resolved) = std::fs::canonicalize(&head) else {
+            continue;
+        };
+        for part in &parts[kept..] {
+            match part {
+                Component::ParentDir => {
+                    resolved.pop();
+                }
+                Component::Normal(name) => resolved.push(name),
+                _ => {}
+            }
+        }
+        return resolved;
+    }
+    absolute
+}
+
 pub fn same_folder(a: &Path, b: &Path) -> bool {
     #[cfg(unix)]
     if let (Ok(first), Ok(second)) = (std::fs::metadata(a), std::fs::metadata(b)) {
@@ -290,7 +319,7 @@ pub fn same_folder(a: &Path, b: &Path) -> bool {
         return first.dev() == second.dev() && first.ino() == second.ino();
     }
     let resolved = |path: &Path| {
-        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let path = resolved_folder(path);
         if cfg!(target_os = "windows") {
             let text = path.to_string_lossy();
             if let Some(stripped) = text.strip_prefix(r"\\?\") {
@@ -1203,6 +1232,32 @@ mod tests {
             None,
             Some("0.2.50-nightly.3")
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_folder_behind_a_linked_parent_matches_the_launchers_readlink_m() {
+        let root = tempfile::tempdir().unwrap();
+        let real = root.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let linked = root.path().join("linked");
+        std::os::unix::fs::symlink(&real, &linked).unwrap();
+        let real = std::fs::canonicalize(&real).unwrap();
+        assert_eq!(
+            resolved_folder(&linked.join("missing")),
+            real.join("missing")
+        );
+        assert_eq!(
+            resolved_folder(&linked.join("missing/deeper/../leaf")),
+            real.join("missing/leaf")
+        );
+        assert!(same_folder(&linked.join("missing"), &real.join("missing")));
+        assert!(same_folder(
+            &linked.join("a/../missing"),
+            &real.join("./missing")
+        ));
+        assert!(!same_folder(&linked.join("missing"), &real.join("other")));
+        assert_eq!(resolved_folder(&real), real);
     }
 
     #[test]

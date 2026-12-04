@@ -133,6 +133,7 @@ pub fn start(
 }
 
 pub fn prepare_profile(config: &LaunchConfig) -> anyhow::Result<crate::instance::InstanceLock> {
+    crate::webui_import::refuse_overlap(config).map_err(anyhow::Error::msg)?;
     let instance = match crate::instance::claim(&config.data_dir)? {
         crate::instance::Claim::Ours(lock) => lock,
         crate::instance::Claim::Taken { pid } => anyhow::bail!(

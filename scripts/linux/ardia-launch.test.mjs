@@ -176,3 +176,12 @@ test("a linked Local State doesn't count as the earlier Linux profile", (t) => {
   };
   assert.deepEqual(launch(t, [], { appLibrary: true, setup: linked }), ["browser --ozone-platform=x11"]);
 });
+
+test("a launch the engine won't host the GPUI app in never gets the earlier Linux profile, so headless keeps its throwaway one", (t) => {
+  for (const switches of [["--headless"], ["--headless=new"], ["-headless"], ["--headless", "--dump-dom", "https://example.com"], ["--dump-dom"], ["--print-to-pdf=ROOT/out.pdf"], ["--screenshot"], ["--type=renderer"], ["--ardia-shell=webui"]]) {
+    const lines = launch(t, switches, { appLibrary: true, setup: earlierProfile() });
+    assert.ok(!lines.some((line) => line.startsWith("browser --user-data-dir=")), `${switches.join(" ")}: ${lines.join(" | ")}`);
+  }
+  assert.deepEqual(launch(t, ["--", "--headless"], { appLibrary: true, setup: earlierProfile() }), ["browser --ozone-platform=x11", "browser --user-data-dir=ROOT/home/.config/ardia", "browser --", "browser --headless"]);
+  assert.deepEqual(launch(t, ["--headless-ish"], { appLibrary: true, setup: earlierProfile() }), ["browser --ozone-platform=x11", "browser --user-data-dir=ROOT/home/.config/ardia", "browser --headless-ish"]);
+});

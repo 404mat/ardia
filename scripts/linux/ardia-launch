@@ -67,6 +67,17 @@ same_folder() {
   first=$(readlink -m -- "$1" 2>/dev/null) && second=$(readlink -m -- "$2" 2>/dev/null) && [[ -n "$first" && "$first" == "$second" ]]
 }
 
+gpui_skips_launch() {
+  local name
+  [[ "$1" == -?* ]] || return 1
+  name=${1#-}
+  name=${name#-}
+  case "$name" in
+    headless | headless=* | type | type=* | dump-dom | print-to-pdf | print-to-pdf=* | screenshot | screenshot=* | ardia-shell=webui) return 0 ;;
+  esac
+  return 1
+}
+
 earlier_linux_profile() {
   local config_home=${XDG_CONFIG_HOME:-} app_data_home=${XDG_DATA_HOME:-} named="" wanted="" argument
   [[ "$config_home" == /* ]] || { [[ -n "${HOME:-}" ]] || return 1; config_home="$HOME/.config"; }
@@ -78,6 +89,7 @@ earlier_linux_profile() {
     fi
     [[ "$argument" == -- ]] && break
     [[ "$argument" == --user-data-dir || "$argument" == --user-data-dir=* ]] && return 1
+    gpui_skips_launch "$argument" && return 1
     [[ "$argument" == --data-dir ]] && wanted=1
     [[ "$argument" == --data-dir=?* ]] && named=${argument#--data-dir=}
   done

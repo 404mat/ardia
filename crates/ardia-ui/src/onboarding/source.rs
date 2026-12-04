@@ -180,6 +180,7 @@ pub fn source_tiles_on(macos: bool, exists: impl Fn(&str) -> bool) -> Vec<Source
     GROUPS
         .iter()
         .filter(|group| !group[0].listed_only)
+        .filter(|group| macos || !macos_only(group[0].source))
         .filter_map(|group| {
             if let Some(found) = group.iter().find(|c| !c.app.is_empty() && exists(c.app)) {
                 return Some(SourceTile {
@@ -190,7 +191,7 @@ pub fn source_tiles_on(macos: bool, exists: impl Fn(&str) -> bool) -> Vec<Source
                     import_id: found.import_id,
                 });
             }
-            if group.iter().all(|c| c.only_when_found) || (!macos && macos_only(group[0].source)) {
+            if group.iter().all(|c| c.only_when_found) {
                 return None;
             }
             let mut names: Vec<&str> = Vec::new();
@@ -1075,6 +1076,17 @@ mod tests {
                 .iter()
                 .any(|t| t.source == Source::Safari),
             cfg!(target_os = "macos")
+        );
+        let safari = |path: &str| path.contains("Safari.app");
+        assert!(
+            !source_tiles_on(false, safari)
+                .iter()
+                .any(|t| t.source == Source::Safari)
+        );
+        assert!(
+            source_tiles_on(true, safari)
+                .iter()
+                .any(|t| t.source == Source::Safari && t.found)
         );
     }
 
