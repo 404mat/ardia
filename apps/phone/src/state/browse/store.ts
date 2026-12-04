@@ -1363,7 +1363,7 @@ function snapshotLanded(id: string, uri: string, generation: number) {
 
 function frontPageShown(id: string) {
   if (currentTabs().selectedId !== id) return true;
-  return useBrowse.getState().surface === "browsing" && !pageCovered();
+  return useBrowse.getState().surface === "browsing" && !pageCovered() && (Platform.OS !== "android" || !arrivalCovers(id));
 }
 
 function snapshotAllowed(id: string) {
