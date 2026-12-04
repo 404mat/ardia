@@ -144,6 +144,7 @@ struct Host {
   struct WeakFactory { Host* host; Host* GetWeakPtr() { return host; } } weak_factory_{this};
   void RunProfileOperation(base::DictValue, AppReply reply, Profile*) { reply.SendError("unused"); }
   void ReleaseProfile(std::string_view) {}
+  void OpenExtensionView(const base::DictValue&, uint64_t, AppReply) { assert(false); }
 
   struct Hosted { std::string owner_key; };
   AttachedWindows attached_windows_;
