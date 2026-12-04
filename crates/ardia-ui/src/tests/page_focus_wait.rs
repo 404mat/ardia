@@ -149,4 +149,15 @@ fn a_page_that_came_back_with_a_new_view_takes_focus_on_that_view(cx: &mut TestA
         page_holds_focus(&browser, cx, &tab),
         "a page shown with focus that gets a new view, as when it changes engine, keeps focus on the new view"
     );
+    browser.host.set_native_views(tab.clone(), None, None);
+    browser.redraw(cx);
+    frames_as_the_platform_asks(&browser, cx, 4);
+    browser
+        .host
+        .set_native_views(tab.clone(), view_at(0x4000), None);
+    frames_as_the_platform_asks(&browser, cx, retry_frames);
+    assert!(
+        page_holds_focus(&browser, cx, &tab),
+        "a page whose old view went before its new one arrived, as when it changes engine without keeping the old page on screen, takes focus on the new view"
+    );
 }

@@ -169,32 +169,6 @@ impl NativeViews {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<NativeView> {
-        let replaced_focused = handle
-            .filter(|handle| !handle.is_null())
-            .is_some_and(|handle| {
-                self.slots
-                    .get(&(tab.clone(), devtools))
-                    .is_some_and(|&previous| {
-                        previous != key_of(handle) && view_holds_focus(previous, window, cx)
-                    })
-            });
-        let view = self.attach_view(tab, devtools, handle, background, window, cx)?;
-        if replaced_focused {
-            ardia_telemetry::counts::count("page_focus_moved_to_replacing_views");
-            window.focus(&view.focus_handle(cx), cx);
-        }
-        Some(view)
-    }
-
-    fn attach_view(
-        &mut self,
-        tab: &TabId,
-        devtools: bool,
-        handle: Option<NativeViewHandle>,
-        background: Hsla,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Option<NativeView> {
         let me = window.window_handle().window_id();
         let slot = (tab.clone(), devtools);
         let Some(handle) = handle.filter(|handle| !handle.is_null()) else {
@@ -330,6 +304,12 @@ impl NativeViews {
     pub fn shows_page(&self, tab: &TabId, page: Option<NativeViewHandle>) -> bool {
         page.filter(|page| !page.is_null())
             .is_some_and(|page| self.slots.get(&(tab.clone(), false)) == Some(&key_of(page)))
+    }
+
+    pub fn page_holds_focus(&self, window: &Window, cx: &App) -> bool {
+        self.slots
+            .iter()
+            .any(|((_, devtools), &pointer)| !devtools && view_holds_focus(pointer, window, cx))
     }
 
     pub fn holds_focus(&self, window: &Window, cx: &App) -> bool {
