@@ -12,6 +12,7 @@ valid:
             unsafe { windows::Win32::System::Com::CoUninitialize() };
         }
     }
+  - "use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};"
 invalid:
   - |
     fn toast_xml() {
@@ -24,4 +25,13 @@ invalid:
         if initialized.is_ok() {
             unsafe { CoUninitialize() };
         }
+    }
+  - "use windows::Win32::System::Ole::OleUninitialize as leave_apartment;"
+  - |
+    fn later() -> unsafe fn() {
+        RoUninitialize
+    }
+  - |
+    fn leave() {
+        unsafe { windows::Win32::System::WinRT::RoUninitialize() };
     }
