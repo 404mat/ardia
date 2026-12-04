@@ -97,7 +97,7 @@ fn fallback_confirmation_wraps_and_exposes_the_actual_safe_and_replace_choices(
     const MESSAGE: &str = "Import this data as a new profile to avoid data loss. If you replace a profile, your passwords, cookies, and payment info will be replaced, while your bookmarks and history will be combined.";
     cx.update(|cx| cx.set_prompt_builder(gpui::fallback_prompt_renderer));
     let dimensions = gpui::size(gpui::px(640.), gpui::px(600.));
-    let handle = cx.open_window(dimensions, |_, _| gpui::Empty);
+    let handle: AnyWindowHandle = cx.open_window(dimensions, |_, _| gpui::Empty).into();
     let mut answer = handle
         .update(cx, |_, window, cx| {
             assert_eq!(window.viewport_size(), dimensions);
@@ -113,7 +113,7 @@ fn fallback_confirmation_wraps_and_exposes_the_actual_safe_and_replace_choices(
             )
         })
         .unwrap();
-    let tree = spoken(cx, handle.into());
+    let tree = spoken(cx, handle);
     assert_spoken(
         &tree,
         &[
@@ -141,7 +141,7 @@ fn fallback_confirmation_wraps_and_exposes_the_actual_safe_and_replace_choices(
         .unwrap();
     let replace = find(&tree, Role::Button, "Replace this profile");
     assert!(replace.presses);
-    press(cx, handle.into(), replace.node);
+    press(cx, handle, replace.node);
     assert_eq!(answer.try_recv().unwrap(), Some(1));
     for (navigation, key, expected) in [
         ("", "space", 0),
@@ -166,12 +166,12 @@ fn fallback_confirmation_wraps_and_exposes_the_actual_safe_and_replace_choices(
             })
             .unwrap();
         if !navigation.is_empty() {
-            cx.simulate_keystrokes(handle.into(), navigation);
+            cx.simulate_keystrokes(handle, navigation);
             handle
                 .update(cx, |_, window, cx| window.draw(cx).clear(cx))
                 .unwrap();
         }
-        cx.simulate_keystrokes(handle.into(), key);
+        cx.simulate_keystrokes(handle, key);
         handle
             .update(cx, |_, window, cx| {
                 use gpui::InputEvent as _;
