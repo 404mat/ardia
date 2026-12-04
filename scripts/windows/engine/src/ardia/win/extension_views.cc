@@ -63,9 +63,9 @@ uint64_t g_popup_serial = 0;
 decltype(g_ardia_open_action_popup) g_previous_popup_hook = nullptr;
 decltype(g_ardia_win_active_extension_browser) g_previous_active_hook = nullptr;
 
-std::optional<bool> ActiveExtensionBrowser(BrowserWindowInterface* interface) {
-  if (!interface || !Host::Get()->Keeps(interface)) return std::nullopt;
-  auto* browser = static_cast<Browser*>(interface);
+std::optional<bool> ActiveExtensionBrowser(BrowserWindowInterface* browser_window) {
+  if (!browser_window || !Host::Get()->Keeps(browser_window)) return std::nullopt;
+  auto* browser = static_cast<Browser*>(browser_window);
   auto* contents = browser->GetTabStripModel()->GetActiveWebContents();
   auto* state = contents ? TabState::FromWebContents(contents) : nullptr;
   auto* frame = contents ? contents->GetPrimaryMainFrame() : nullptr;
@@ -85,10 +85,10 @@ void FailPending(Browser* browser) {
       base::BindOnce(std::move(callback), nullptr));
 }
 
-std::optional<bool> ActionPopup(BrowserWindowInterface& interface, const extensions::Extension& extension,
+std::optional<bool> ActionPopup(BrowserWindowInterface& browser_window, const extensions::Extension& extension,
                                 ShowPopupCallback& callback, std::string* error) {
-  if (!Host::Get()->Keeps(&interface)) return std::nullopt;
-  auto* browser = static_cast<Browser*>(&interface);
+  if (!Host::Get()->Keeps(&browser_window)) return std::nullopt;
+  auto* browser = static_cast<Browser*>(&browser_window);
   auto* contents = browser->GetTabStripModel()->GetActiveWebContents();
   auto* state = contents ? TabState::FromWebContents(contents) : nullptr;
   HWND parent = contents ? Host::Get()->ParentFor(contents) : nullptr;
