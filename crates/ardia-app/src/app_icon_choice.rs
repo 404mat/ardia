@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub const DEFAULTS_KEY: &str = "ACAppIcon";
@@ -297,7 +297,13 @@ pub fn set(id: &str, apply: bool) {
     platform::announce(canonical);
 }
 
-pub fn restore() {
+static REGISTERS_WITH_LAUNCH_SERVICES: AtomicBool = AtomicBool::new(false);
+
+pub fn restore(scratch: bool) {
+    REGISTERS_WITH_LAUNCH_SERVICES.store(
+        crate::bundle_icon::registers_with_launch_services(scratch),
+        Ordering::Relaxed,
+    );
     platform::note_launch();
     platform::watch_icon_style();
     invalidate_current_cache();
@@ -330,7 +336,7 @@ mod platform {
     use objc2_foundation::{NSArray, NSData, NSPoint, NSRect, NSSize, NSString};
 
     use super::{DEFAULTS_KEY, PREVIEW_PIXELS, VARIANTS};
-    use crate::bundle_icon::{BundleIconWriter, IconDisk, IconProbe, WRITTEN_KEY};
+    use crate::bundle_icon::{BundleIconWriter, BundleIdentity, IconDisk, IconProbe, WRITTEN_KEY};
 
     fn defaults() -> Option<Retained<AnyObject>> {
         unsafe { msg_send![class!(NSUserDefaults), standardUserDefaults] }
@@ -435,8 +441,20 @@ mod platform {
 
     struct BundleDisk {
         path: PathBuf,
+        identity: Option<BundleIdentity>,
         written_key: String,
         kind: BundleKind,
+    }
+
+    impl BundleDisk {
+        fn new(path: PathBuf, written_key: String, kind: BundleKind) -> Self {
+            BundleDisk {
+                identity: crate::bundle_icon::bundle_identity(&path),
+                path,
+                written_key,
+                kind,
+            }
+        }
     }
 
     #[link(name = "CoreServices", kind = "framework")]
@@ -576,6 +594,16 @@ mod platform {
                 #[cfg(test)]
                 BundleKind::Unregistered => return true,
             };
+            if !super::REGISTERS_WITH_LAUNCH_SERVICES.load(Ordering::Relaxed) {
+                return true;
+            }
+            if !crate::bundle_icon::still_names(&self.path, self.identity) {
+                log::debug!(
+                    "[app-icon] {} is no longer the bundle Ardia started from; not registering it",
+                    self.path.display()
+                );
+                return false;
+            }
             let registered = register_with_launch_services(&self.path);
             if !registered {
                 ardia_telemetry::counts::count(failure);
@@ -589,11 +617,11 @@ mod platform {
         WRITER
             .get_or_init(|| {
                 bundle_path().map(|path| {
-                    BundleIconWriter::new(Arc::new(BundleDisk {
+                    BundleIconWriter::new(Arc::new(BundleDisk::new(
                         path,
-                        written_key: WRITTEN_KEY.to_owned(),
-                        kind: BundleKind::App,
-                    }))
+                        WRITTEN_KEY.to_owned(),
+                        BundleKind::App,
+                    )))
                 })
             })
             .as_ref()
@@ -607,11 +635,12 @@ mod platform {
                 .unwrap_or_default()
                 .into_iter()
                 .map(|path| {
-                    BundleIconWriter::new(Arc::new(BundleDisk {
-                        written_key: crate::bundle_icon::helper_written_key(&path),
+                    let written_key = crate::bundle_icon::helper_written_key(&path);
+                    BundleIconWriter::new(Arc::new(BundleDisk::new(
                         path,
-                        kind: BundleKind::AlertHelper,
-                    }))
+                        written_key,
+                        BundleKind::AlertHelper,
+                    )))
                 })
                 .collect()
         })
@@ -779,11 +808,11 @@ mod platform {
 
     #[cfg(test)]
     pub fn test_writer(path: PathBuf, written_key: String) -> Arc<BundleIconWriter> {
-        BundleIconWriter::new(Arc::new(BundleDisk {
+        BundleIconWriter::new(Arc::new(BundleDisk::new(
             path,
             written_key,
-            kind: BundleKind::Unregistered,
-        }))
+            BundleKind::Unregistered,
+        )))
     }
 
     fn rasterize(image: &AnyObject, pixels: isize) -> Option<Vec<u8>> {

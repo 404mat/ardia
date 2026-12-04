@@ -1283,7 +1283,7 @@ impl AppCoordinator {
         self.prewarm_automation_rules();
         self.recover_download_moves_at_launch();
         self.reclaim_dropped_crx_at_launch();
-        self.after_first_windows(|_| crate::app_icon_choice::restore());
+        self.after_first_windows(|app| crate::app_icon_choice::restore(app.config.scratch));
         crate::system_probe::prewarm_login_item();
         let launch_consent = crate::counted::token();
         crate::system_probe::prewarm_default_browser_then(move |is_default| {
