@@ -202,6 +202,19 @@ class PageMediaControlTest {
     }
 
     @Test
+    fun aConfirmedPlaybackThatPausesDoesNotKeepItsPlayingReceiptForTheConfirmationHold() {
+        val bench = Bench()
+        bench.pause()
+        bench.start(play = true)
+        bench.report(PageMediaState.Playing, playback = 2, systemPlay = 2)
+        bench.answer(2)
+        bench.answer(2, confirmed = true)
+        bench.report(PageMediaState.Paused, playback = 2)
+        assertNull(bench.control.holdUntil)
+        assertEquals(PageMediaState.Paused, bench.control.view(bench.frame)!!.report.state)
+    }
+
+    @Test
     fun sleepCountsAgainstTheFixedPauseAndCommandDeadlines() {
         var awake = 10L
         var elapsed = 100L

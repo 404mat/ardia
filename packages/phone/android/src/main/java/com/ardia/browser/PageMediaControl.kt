@@ -76,6 +76,8 @@ internal class PageMediaControl<R : Any>(
                 val newer = report.playback > (latest[owner] ?: 0)
                 latest[owner] = maxOf(latest[owner] ?: 0, report.playback)
                 if (report.systemPlay > 0) retire(frame)
+                val active = state
+                if (active is Warm && same(active.frame, frame) && report.state != PageMediaState.Playing) clear()
                 if (report.state == PageMediaState.Playing && report.systemPlay == 0 && newer && !suppressed(frame)) {
                     clear()
                     confirmed.remove(owner)
