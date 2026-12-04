@@ -2682,7 +2682,8 @@ impl BrowserWindowView {
         let Some((tab, since)) = self.pending_page_focus.take() else {
             return;
         };
-        let moved_on = self.page_focus_target().map(|t| t.id.clone()) != Some(tab.clone());
+        let moved_on = self.page_focus_target().map(|t| t.id.clone()) != Some(tab.clone())
+            || self.natives.holds_focus(window, cx);
         let late = !moved_on && since.elapsed() > PAGE_FOCUS_RESTORE_WINDOW;
         if moved_on || late || !self.chrome_free_for_page(window, cx) {
             if let Some(consent) = self.webkit_focus_restore.take()
@@ -2763,7 +2764,9 @@ impl BrowserWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.switcher_took_page_focus && self.natives.holds_focus(window, cx) {
+        if !self.switcher_took_page_focus
+            && (self.natives.holds_focus(window, cx) || self.pending_page_focus.is_some())
+        {
             self.switcher_took_page_focus = true;
             window.focus(&self.focus, cx);
         }
