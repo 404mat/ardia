@@ -220,6 +220,10 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
         fields: ["settings_panes_opened"],
       },
       {
+        text: "In the same daily counts: how often you opened Talk to Me’s Engine in Open Source Licenses. Counts only",
+        fields: ["talk_to_me_notices_opened"],
+      },
+      {
         text: "In the same daily counts, on Android: how many actions you chose in menus Ardia draws, never which action or while browsing privately",
         fields: ["drawn_menu_actions_chosen"],
       },
