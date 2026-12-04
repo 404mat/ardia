@@ -4489,7 +4489,7 @@ impl BrowserWindowView {
             cx.background_executor().now(),
             window,
         );
-        let downloads_now = Instant::now();
+        let downloads_now = cx.background_executor().now();
         let downloads_open = matches!(popover, Some(Popover::Downloads));
         self.downloads_motion.update(
             downloads_open,
