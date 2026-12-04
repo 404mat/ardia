@@ -198,7 +198,20 @@ function Connect-Control {
  Rpc 'hello' @{protocol=4} $connection | Out-Null
  return $connection
 }
+function Reply-Result($reply) {
+ if($reply.error){
+  $code=$reply.error.code
+  $message=$reply.error.message
+  if($code -in @('unknown_method','unsupported') -or $message -match '(?i)not supported|not available on|not implemented|unsupported|engine has no ac_') {throw "SKIP: $code $message"}
+  throw "$code $message"
+ }
+ return $reply.result
+}
 function Read-Reply($connection,[int]$id) {
+ if($script:replies.ContainsKey($id)) {
+  $cached=$script:replies[$id];$script:replies.Remove($id)
+  return Reply-Result $cached
+ }
  $until=(Get-Date).AddSeconds(18)
  while((Get-Date) -lt $until) {
   $task=$connection.reader.ReadLineAsync()
@@ -209,14 +222,11 @@ function Read-Reply($connection,[int]$id) {
   $line=$task.GetAwaiter().GetResult()
   if(-not $line){throw 'control pipe closed'}
   $reply=$line|ConvertFrom-Json
-  if($reply.id -ne $id) {$script:events.Add($reply);continue}
-  if($reply.error){
-   $code=$reply.error.code
-   $message=$reply.error.message
-   if($code -in @('unknown_method','unsupported') -or $message -match '(?i)not supported|not available on|not implemented|unsupported|engine has no ac_') {throw "SKIP: $code $message"}
-   throw "$code $message"
+  if($reply.id -ne $id) {
+   if($null -ne $reply.id){$script:replies[[int]$reply.id]=$reply}else{$script:events.Add($reply)}
+   continue
   }
-  return $reply.result
+  return Reply-Result $reply
  }
  throw "control timeout for request $id"
 }
@@ -265,9 +275,9 @@ function Quit-App {
  try {Rpc 'quit' @{} $connection | Out-Null} finally {Disconnect-Control $connection;$script:connection=$null}
  $until=(Get-Date).AddSeconds(25)
  while(-not$script:proc.HasExited -and (Get-Date)-lt$until){Pump-Http;Start-Sleep -Milliseconds 100}
+ Save-Logs
  Assert $script:proc.HasExited 'clean quit timed out'
  Assert ($script:proc.ExitCode -eq 0) "clean quit code $($script:proc.ExitCode)"
- Save-Logs
  $script:proc=$null
 }
 function Wait-Tab([string]$id,[string]$contains) {
@@ -504,8 +514,7 @@ try {
   $script:counter++;$id=$script:counter
   $script:connection.writer.WriteLine((@{id=$id;method='profiles.delete';params=@{profile=$script:profileB}}|ConvertTo-Json -Compress));$script:connection.writer.Flush()
   Wait-Frames 600
-  $inputConnection=Connect-Control
-  try {Rpc 'input' @{window=$script:window;actions=@(@{type='key';key='enter'})} $inputConnection|Out-Null}finally{Disconnect-Control $inputConnection}
+  Rpc 'input' @{window=$script:window;actions=@(@{type='key';key='enter'})}|Out-Null
   $answer=Read-Reply $script:connection $id
   Write-Json 'profile-delete-answer' $answer
   Assert $answer.deleted 'normal confirmation did not delete synthetic secondary profile'
