@@ -23,11 +23,12 @@ fn key(name: &str) -> String {
     name.trim().to_lowercase()
 }
 
-pub fn profile_named(state: &BrowserState, name: &str) -> Option<ProfileId> {
+fn other_profile_named(state: &BrowserState, name: &str, skipped: &ProfileId) -> Option<ProfileId> {
     let wanted = key(name);
     state
         .profile_order
         .iter()
+        .filter(|id| *id != skipped)
         .find(|id| {
             state
                 .profile(id.as_str())
@@ -94,11 +95,19 @@ pub fn clashes(
         if asked.iter().any(|(seen, _)| key(seen) == key(name)) {
             continue;
         }
-        if let Some(existing) = profile_named(state, name).filter(|id| id != filled_first) {
+        if let Some(existing) = other_profile_named(state, name, filled_first) {
             asked.push((name.clone(), existing));
         }
     }
     asked
+}
+
+fn still_open(state: &BrowserState, target: ProfileId) -> ProfileId {
+    if state.profile(target.as_str()).is_some() {
+        target
+    } else {
+        state.last_active_profile()
+    }
 }
 
 pub fn replacing(state: &BrowserState, name: &str) -> Option<ProfileId> {
@@ -133,7 +142,7 @@ impl AppCoordinator {
         &self,
         run: u64,
         cancel: Arc<AtomicBool>,
-        plan: ImportPlan,
+        mut plan: ImportPlan,
         read: Result<Vec<ReadProfile>, String>,
         consent: Option<ardia_telemetry::Consent>,
     ) {
@@ -144,6 +153,7 @@ impl AppCoordinator {
             .target
             .clone()
             .unwrap_or_else(|| state.last_active_profile());
+        plan.target = Some(target.clone());
         let asking = read
             .as_ref()
             .map(|read| clashes(&state, &destination_names(zen, read), &target))
@@ -181,6 +191,9 @@ impl AppCoordinator {
             if cancel.load(Ordering::Acquire) {
                 return;
             }
+            let target = still_open(&app.store().snapshot(), target);
+            chosen.retain(|_, existing| *existing != target);
+            plan.target = Some(target);
             applying_with(chosen, || {
                 app.apply_import(run, &cancel, plan, read, consent)
             });
@@ -258,6 +271,35 @@ mod tests {
         let taken = state.profile(starter.as_str()).unwrap().name.clone();
         let names = vec!["Work".to_owned(), taken];
         assert!(clashes(&state, &names, &starter).is_empty());
+    }
+
+    #[test]
+    fn a_same_named_profile_behind_the_one_filled_first_is_still_offered() {
+        let store = ardia_state::BrowserStore::in_memory(
+            fresh_state(),
+            ardia_state::ids::IdGen::with_launch("clash"),
+        );
+        let starter = store.snapshot().profile_order[0].clone();
+        let taken = store
+            .snapshot()
+            .profile(starter.as_str())
+            .unwrap()
+            .name
+            .clone();
+        let imported = store
+            .dispatch(ardia_state::Action::CreateProfile {
+                name: taken.clone(),
+                color: None,
+                icon: None,
+            })
+            .unwrap()
+            .profile
+            .expect("a second profile");
+        let names = vec!["Work".to_owned(), taken.clone()];
+        assert_eq!(
+            clashes(&store.snapshot(), &names, &starter),
+            vec![(taken, imported)]
+        );
     }
 
     #[test]

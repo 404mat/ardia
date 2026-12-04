@@ -107,6 +107,51 @@ fn cmd_d_duplicates_once_bookmark_lets_it_go(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn cmd_d_still_duplicates_after_reopening_from_saved_settings(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    rebound(
+        &browser,
+        cx,
+        &[("bookmarkPage", None), ("duplicateTab", Some("⌘D"))],
+    );
+    let saved = browser.state().settings.shortcuts.clone();
+    let browser = browser.reopened(cx);
+    let shortcuts = &browser.state().settings.shortcuts;
+    assert_eq!(
+        shortcuts.get("bookmarkPage"),
+        Some(&vec![String::new()]),
+        "the cleared Bookmark stays cleared"
+    );
+    assert_eq!(
+        shortcuts.get("duplicateTab"),
+        saved.get("duplicateTab"),
+        "Duplicate Tab keeps ⌘D"
+    );
+    assert_eq!(
+        crate::keybindings::hint(&browser.state(), "bookmarkPage"),
+        None,
+        "no default key comes back to Bookmark"
+    );
+    let page = browser
+        .state()
+        .active_tab(browser.window.as_str())
+        .expect("a page")
+        .url
+        .clone();
+    let before = browser.tab_count();
+    browser.keys(cx, "cmd-d");
+    assert_eq!(
+        browser.tab_count(),
+        before + 1,
+        "⌘D duplicates the tab after reopening"
+    );
+    assert!(
+        !bookmarked(&browser, &page),
+        "⌘D bookmarks nothing after reopening"
+    );
+}
+
+#[gpui::test]
 fn copy_url_copies_the_peek_from_the_chrome(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     peeked(&browser, cx);

@@ -3319,6 +3319,187 @@ mod tests {
             .collect()
     }
 
+    fn import_replacing_on_ask(
+        app: &AppCoordinator,
+        plan: ImportPlan,
+        read: Vec<ReadProfile>,
+        mut while_asked: impl FnMut(&AppCoordinator),
+    ) -> usize {
+        app.hold_confirmations();
+        let run = app.begin_import(
+            &plan.source_name,
+            stages_for(&ImportRequest {
+                source: plan.source_id.clone(),
+                data: plan.kinds.clone(),
+            }),
+        );
+        app.apply_import_after_asking(
+            run,
+            Arc::new(AtomicBool::new(false)),
+            plan,
+            Ok(read),
+            ardia_telemetry::consent_now(),
+        );
+        let mut asked = 0;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !app.import_progress().is_some_and(|p| p.finished) {
+            assert!(std::time::Instant::now() < deadline, "the import finishes");
+            if app.held_confirmations() > 0 {
+                asked += app.held_confirmations();
+                while_asked(app);
+                app.answer_held_confirmations(false);
+                app.hold_confirmations();
+            }
+            app.pump();
+            app.poll_parked();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        asked
+    }
+
+    fn group_home(state: &ardia_state::BrowserState, name: &str) -> ProfileId {
+        state
+            .groups
+            .values()
+            .find(|g| g.name == name)
+            .map(|g| g.profile_id.clone())
+            .unwrap_or_else(|| panic!("the {name} group came over"))
+    }
+
+    fn dia_tabs_into(target: Option<ProfileId>) -> ImportPlan {
+        ImportPlan {
+            source_id: "dia".into(),
+            source_name: "Dia".into(),
+            kinds: vec!["tabs".into(), "pinnedTabs".into()],
+            target,
+            ..ImportPlan::default()
+        }
+    }
+
+    fn made_profile(app: &AppCoordinator, name: &str) -> ProfileId {
+        app.dispatch_action(ardia_state::Action::CreateProfile {
+            name: name.into(),
+            color: None,
+            icon: None,
+        })
+        .unwrap()
+        .profile
+        .expect("a new profile")
+    }
+
+    fn main_window(app: &AppCoordinator) -> ardia_state::WindowId {
+        let state = app.store().snapshot();
+        state
+            .focus_order
+            .iter()
+            .find(|id| {
+                state
+                    .window(id.as_str())
+                    .is_some_and(|w| w.kind == ardia_state::windows::WindowKind::Main)
+            })
+            .cloned()
+            .expect("a main window")
+    }
+
+    fn alpha_then_work() -> Vec<ReadProfile> {
+        vec![
+            dia_profile_read(
+                "Alpha",
+                "Default",
+                vec![dia_group("Studio", &["https://studio.example/"])],
+            ),
+            dia_profile_read(
+                "Work",
+                "Profile 1",
+                vec![dia_group("Desk", &["https://desk.example/"])],
+            ),
+        ]
+    }
+
+    #[test]
+    fn switching_profiles_while_asked_keeps_the_profile_the_import_fills_first() {
+        let _serial = crate::telemetry::test_client::serial();
+        let app = coordinator(|_| {});
+        let starter = app.store().snapshot().last_active_profile();
+        let work = made_profile(&app, "Work");
+        let window = main_window(&app);
+        let asked = import_replacing_on_ask(&app, dia_tabs_into(None), alpha_then_work(), |app| {
+            app.dispatch_action(ardia_state::Action::SwitchProfile {
+                window: window.clone(),
+                profile: work.clone(),
+            })
+            .unwrap();
+            assert_eq!(app.store().snapshot().last_active_profile(), work);
+        });
+        assert_eq!(asked, 1, "Dia's Work asks about Ardia's Work");
+        let state = app.store().snapshot();
+        assert_eq!(group_home(&state, "Studio"), starter);
+        assert_eq!(group_home(&state, "Desk"), work);
+    }
+
+    #[test]
+    fn a_first_profile_deleted_while_asked_hands_over_without_merging() {
+        let _serial = crate::telemetry::test_client::serial();
+        let app = coordinator(|_| {});
+        let starter = app.store().snapshot().last_active_profile();
+        let work = made_profile(&app, "Work");
+        let window = main_window(&app);
+        let asked = import_replacing_on_ask(&app, dia_tabs_into(None), alpha_then_work(), |app| {
+            app.dispatch_action(ardia_state::Action::SwitchProfile {
+                window: window.clone(),
+                profile: work.clone(),
+            })
+            .unwrap();
+            app.dispatch_action(ardia_state::Action::DeleteProfile {
+                profile: starter.clone(),
+            })
+            .unwrap();
+        });
+        assert_eq!(asked, 1);
+        let state = app.store().snapshot();
+        assert_eq!(group_home(&state, "Studio"), work);
+        let desk = group_home(&state, "Desk");
+        assert_ne!(
+            desk, work,
+            "Dia's Work doesn't merge into the profile filled first"
+        );
+        assert!(state.profile(desk.as_str()).is_some());
+    }
+
+    #[test]
+    fn importing_again_into_the_starter_offers_the_imported_profile_of_the_same_name() {
+        let _serial = crate::telemetry::test_client::serial();
+        let app = coordinator(|_| {});
+        let starter = app.store().snapshot().profile_order[0].clone();
+        let taken = app
+            .store()
+            .snapshot()
+            .profile(starter.as_str())
+            .unwrap()
+            .name
+            .clone();
+        let imported = made_profile(&app, &taken);
+        let read = vec![
+            dia_profile_read(
+                "Work",
+                "Default",
+                vec![dia_group("Inbox", &["https://mail.example/"])],
+            ),
+            dia_profile_read(
+                &taken,
+                "Profile 1",
+                vec![dia_group("Reading", &["https://one.example/"])],
+            ),
+        ];
+        let asked =
+            import_replacing_on_ask(&app, dia_tabs_into(Some(starter.clone())), read, |_| {});
+        assert_eq!(asked, 1, "the imported {taken} is offered for replacing");
+        let state = app.store().snapshot();
+        assert_eq!(group_home(&state, "Inbox"), starter);
+        assert_eq!(group_home(&state, "Reading"), imported);
+        assert_eq!(state.profile_order.len(), 2, "no third profile is made");
+    }
+
     #[test]
     fn two_dia_profiles_land_in_two_profiles_with_their_groups_whole() {
         let _serial = crate::telemetry::test_client::serial();
@@ -3372,43 +3553,10 @@ mod tests {
                 ],
             ),
         ];
-        app.hold_confirmations();
-        let run = app.begin_import(
-            &plan.source_name,
-            stages_for(&ImportRequest {
-                source: plan.source_id.clone(),
-                data: plan.kinds.clone(),
-            }),
-        );
-        app.apply_import_after_asking(
-            run,
-            Arc::new(AtomicBool::new(false)),
-            plan,
-            Ok(read),
-            ardia_telemetry::consent_now(),
-        );
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !app.import_progress().is_some_and(|p| p.finished) {
-            assert!(std::time::Instant::now() < deadline, "the import finishes");
-            if app.held_confirmations() > 0 {
-                app.answer_held_confirmations(false);
-                app.hold_confirmations();
-            }
-            app.pump();
-            app.poll_parked();
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+        import_replacing_on_ask(&app, plan, read, |_| {});
         let state = app.store().snapshot();
-        let home_of = |name: &str| {
-            state
-                .groups
-                .values()
-                .find(|g| g.name == name)
-                .map(|g| g.profile_id.clone())
-                .unwrap_or_else(|| panic!("Dia's {name} group came over"))
-        };
-        let work = home_of("Inbox");
-        let personal = home_of("Reading");
+        let work = group_home(&state, "Inbox");
+        let personal = group_home(&state, "Reading");
         assert_ne!(
             work, personal,
             "Dia's Work and Personal profiles stay apart in Ardia"
