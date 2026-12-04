@@ -758,8 +758,6 @@ impl AppCoordinator {
         unshown: bool,
         import_run: Option<u64>,
     ) -> oneshot::Receiver<bool> {
-        #[cfg(target_os = "macos")]
-        let _ = import_run;
         if let Some(reply) = self.test_confirm_titled(&question, cancel) {
             return reply;
         }
@@ -775,13 +773,13 @@ impl AppCoordinator {
             }
         };
         #[cfg(target_os = "macos")]
-        {
+        if import_run.is_none() {
             let shown = self.confirm_alert(window, &question, cancel);
             self.spawn_under(crate::counted::token(), async move {
                 let _ = answer.send(shown.await.map_or(unshown, |choice| choice.chose(0)));
             });
+            return reply;
         }
-        #[cfg(not(target_os = "macos"))]
         {
             let shown = self.ask_confirmation(crate::webkit::tabs::ConfirmRequest {
                 id: 0,

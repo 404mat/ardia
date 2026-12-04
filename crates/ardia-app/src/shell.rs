@@ -1616,7 +1616,6 @@ mod tests {
         assert_eq!(counts["dock_reopens_past_floating"], 1);
     }
 
-    #[cfg(not(target_os = "macos"))]
     #[gpui::test]
     fn import_clashes_prompt_in_the_originating_utility_and_default_safely_when_closed(
         cx: &mut gpui::TestAppContext,
@@ -1644,6 +1643,7 @@ mod tests {
             ardia_ui::UtilityWindowKind::Settings,
             ardia_ui::UtilityWindowKind::Import,
         ] {
+            let run = app.begin_import("Clash", Vec::new());
             cx.update(|cx| cx.reset_prompt_builder());
             cx.update(|cx| shell.open_utility(ardia_ui::UtilityWindowKind::Settings, cx));
             cx.update(|cx| shell.open_utility(kind, cx));
@@ -1653,7 +1653,7 @@ mod tests {
             } else {
                 WindowId::new(ardia_ui::host::SETTINGS_WINDOW_ID)
             };
-            let mut reply = app.ask_import_as_new(&origin, None);
+            let mut reply = app.ask_import_as_new(&origin, run);
             cx.update(|cx| {
                 shell.apply_effects(cx);
             });
@@ -1664,7 +1664,7 @@ mod tests {
             assert_eq!(reply.try_recv().unwrap(), Some(false));
 
             cx.update(|cx| cx.set_prompt_builder(gpui::fallback_prompt_renderer));
-            let mut reply = app.ask_import_as_new(&origin, None);
+            let mut reply = app.ask_import_as_new(&origin, run);
             cx.update(|cx| {
                 shell.apply_effects(cx);
             });
@@ -1682,7 +1682,7 @@ mod tests {
             if kind == ardia_ui::UtilityWindowKind::Import {
                 cx.update(|cx| shell.open_utility(kind, cx));
             }
-            let mut reply = app.ask_import_as_new(&origin, None);
+            let mut reply = app.ask_import_as_new(&origin, run);
             cx.update(|cx| {
                 shell.apply_effects(cx);
             });
@@ -1691,10 +1691,8 @@ mod tests {
             assert_eq!(reply.try_recv().unwrap(), Some(true));
         }
         let run = app.begin_import("Cancelled", Vec::new());
-        let mut reply = app.ask_import_as_new(
-            &WindowId::new(ardia_ui::host::SETTINGS_WINDOW_ID),
-            Some(run),
-        );
+        let mut reply =
+            app.ask_import_as_new(&WindowId::new(ardia_ui::host::SETTINGS_WINDOW_ID), run);
         app.begin_import("Replacement", Vec::new());
         cx.update(|cx| {
             shell.apply_effects(cx);
