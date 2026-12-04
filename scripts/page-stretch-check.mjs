@@ -8,17 +8,24 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { GpuiControl, gpuiSeedSession, writeGpuiAccess } from "./benchmarks/desktop/gpui-driver.mjs";
 import { devtools, launch, sleep } from "./lib/instance.mjs";
+import { judgeRound } from "./lib/page-stretch-verdict.mjs";
 
 const usage = `Checks that a page is never left drawn away from where it takes clicks after a trackpad rubber-band:
 the page's elastic stretch must spring back to 0 px, and a click on what is drawn must reach that element.
 
   node scripts/page-stretch-check.mjs <Ardia.app> [--reps N] [--port CDP] [--page-port HTTP]
 
-It opens a hidden instance on a page whose top band is the page's own and whose lower part is a cross-site iframe,
-stretches the page from the band with a real phased trackpad scroll (scripts/agent/trackpad), lifts the fingers and
-puts them straight back down over the iframe, as a quick second flick does (#6249). The page port and the port after
-it serve the two sites. Prints one JSON line per round and exits 1 when any round stays stretched or misses its click.
-macOS only. It reads the page's own compositor frame over CDP, so it works with the screen locked.`;
+It opens a hidden instance on a page whose top band is the page's own and whose lower part is a cross-site iframe.
+Each round first holds a real phased trackpad stretch over the band (scripts/agent/trackpad) and captures it, so the
+round knows the page stretches there, lifts and lets it settle. Then one trackpad run stretches it again, lifts, and
+puts the fingers straight back down over the iframe for a second scroll, as a quick second flick does (#6249).
+The page and the iframe log when their wheel events arrive and the iframe how far it scrolled, so a round only counts
+when the second scroll reached the iframe within 100 ms of the page's last one (Chromium holds a lift that long) and
+scrolled it by everything that was posted. A round is ok, failed (left stretched, the click on the drawn band missed,
+or the iframe lost part of its scroll), or not exercised (the timing or delivery didn't happen as posted).
+Prints one JSON line per round. Exits 0 when every round is ok, 1 when any failed, 3 when none failed but some were
+not exercised, and 2 on a usage error. The page port and the port after it serve the two sites. macOS only. It reads
+the page's own compositor frame over CDP, so it works with the screen locked.`;
 
 const { values: opt, positionals } = parseArgs({
   allowPositionals: true,
@@ -29,7 +36,11 @@ const { values: opt, positionals } = parseArgs({
     help: { type: "boolean", short: "h", default: false },
   },
 });
-if (opt.help || positionals.length !== 1) {
+const whole = (text, low, high) => /^\d+$/.test(text) && Number(text) >= low && Number(text) <= high ? Number(text) : null;
+const reps = whole(opt.reps, 1, 100);
+const cdpPort = whole(opt.port, 1024, 65535);
+const pagePort = whole(opt["page-port"], 1024, 65534);
+if (opt.help || positionals.length !== 1 || reps === null || cdpPort === null || pagePort === null) {
   console.log(usage);
   process.exit(opt.help ? 0 : 2);
 }
@@ -40,18 +51,37 @@ if (process.platform !== "darwin") {
 
 const app = positionals[0];
 const trackpad = join(dirname(fileURLToPath(import.meta.url)), "agent", "trackpad");
-const pagePort = Number(opt["page-port"]);
 const framePort = pagePort + 1;
 const BAND_TOP = 120;
 const BAND_HEIGHT = 30;
+const HELD_LIFT_MS = 100;
+const STRETCH = { dy: -30, steps: 12 };
+const SECOND = { dy: 30, steps: 4 };
+const SECOND_POSTED_PX = SECOND.dy * (SECOND.steps + 1);
 
 const rows = (n) => Array.from({ length: n }, (_, i) => `<div style="height:40px;border-bottom:1px solid #ddd">row ${i}</div>`).join("");
+const clock = "performance.timeOrigin + performance.now()";
 const PAGE = `<!doctype html><meta charset=utf-8><title>stretch</title><style>html,body{margin:0;height:100%;background:#fff}
 #band{position:absolute;left:0;right:0;top:${BAND_TOP}px;height:${BAND_HEIGHT}px;background:#ff00ff}
 iframe{position:absolute;left:0;top:220px;width:100%;height:calc(100% - 220px);border:0}</style>
 <div id=band></div><iframe id=frame src="http://localhost:${framePort}/inner"></iframe>
-<script>window.__hits = []; addEventListener("mousedown", (e) => __hits.push([e.target.id || e.target.tagName, e.clientX, e.clientY]), true);</script>`;
-const INNER = `<!doctype html><meta charset=utf-8><body style="margin:0;background:#f4f4f4">${rows(200)}<script>scrollTo(0, 1e9)</script>`;
+<script>
+window.__hits = [];
+window.__page = { lastWheelAt: 0, wheels: 0 };
+window.__inner = null;
+addEventListener("mousedown", (e) => __hits.push([e.target.id || e.target.tagName, e.clientX, e.clientY]), true);
+addEventListener("wheel", () => { __page.lastWheelAt = ${clock}; __page.wheels++; }, { passive: true });
+addEventListener("message", (e) => { if (e.data && e.data.inner) __inner = e.data.inner; });
+</script>`;
+const INNER = `<!doctype html><meta charset=utf-8><body style="margin:0;background:#f4f4f4">${rows(200)}<script>
+scrollTo(0, 1e9);
+const state = { firstWheelAt: 0, wheels: 0, startY: scrollY, y: scrollY };
+const report = () => parent.postMessage({ inner: { ...state, y: scrollY } }, "*");
+addEventListener("wheel", () => { if (!state.wheels) state.firstWheelAt = ${clock}; state.wheels++; report(); }, { passive: true });
+addEventListener("scroll", report, { passive: true });
+addEventListener("message", (e) => { if (e.data === "reset") { state.firstWheelAt = 0; state.wheels = 0; state.startY = scrollY; report(); } });
+report();
+</script>`;
 const serve = (port, host) => new Promise((resolve) => {
   const server = createServer((req, res) => {
     res.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" });
@@ -68,7 +98,7 @@ function windowOf(pid) {
   return all.find((w) => w.on) ?? all[0];
 }
 
-function bandRows(png, x) {
+function bandRow(png, x) {
   const bmp = png.replace(/\.png$/, ".bmp");
   const converted = spawnSync("sips", ["-s", "format", "bmp", png, "--out", bmp], { encoding: "utf8", timeout: 20000 });
   if (converted.status !== 0 || !existsSync(bmp)) return null;
@@ -89,13 +119,13 @@ chmodSync(data, 0o700);
 writeGpuiAccess(data);
 const servers = [await serve(pagePort, "127.0.0.1"), await serve(framePort, "::")];
 const inst = await launch(app, {
-  data, port: Number(opt.port), js: "none", ready: false, onboarded: true,
+  data, port: cdpPort, js: "none", ready: false, onboarded: true,
   session: gpuiSeedSession(`http://127.0.0.1:${pagePort}/`, { warnBeforeQuitting: false }),
   files: { "telemetry.json": { sharing: false, installId: null, decidedAt: 1, askDoneAt: 1 } },
   env: { ARDIA_TEST_INPUT: "1" },
 });
 let control = null;
-let failures = 0;
+const tally = { ok: 0, failed: 0, "not-exercised": 0 };
 try {
   control = await GpuiControl.open(data, { timeoutMs: 60000 });
   let target = null;
@@ -114,8 +144,13 @@ try {
     const shot = await page.send("Page.captureScreenshot", { format: "png", fromSurface: true }, { timeout: 15000 });
     writeFileSync(png, Buffer.from(shot.data, "base64"));
     const width = await page.eval("innerWidth");
-    const row = bandRows(png, width * 0.75);
+    const row = bandRow(png, width * 0.75);
     unlinkSync(png);
+    return row;
+  };
+  const settle = async (name, rest, ms) => {
+    let row = null;
+    for (const end = Date.now() + ms; row !== rest && Date.now() < end; await sleep(100)) row = await capture(name);
     return row;
   };
   const click = async (x, y) => {
@@ -131,10 +166,10 @@ try {
     const run = spawnSync(trackpad, [inst.pid, win.id, ...args].map(String), { encoding: "utf8", timeout: 60000 });
     if (run.status !== 0) throw new Error(`trackpad ${args.join(" ")}: ${run.stderr || run.error}`);
   };
-  for (let round = 0; round < Number(opt.reps); round++) {
+  for (let round = 0; round < reps; round++) {
     await page.send("Page.navigate", { url: `http://127.0.0.1:${pagePort}/?round=${round}` });
     for (const end = Date.now() + 15000; Date.now() < end; await sleep(150)) {
-      if (await page.eval("document.readyState === 'complete' && !!window.__hits").catch(() => false)) break;
+      if (await page.eval("document.readyState === 'complete' && !!window.__hits && !!window.__inner").catch(() => false)) break;
     }
     const calibration = await click(win.b.Width * 0.6, 150);
     if (!calibration) throw new Error("a native click never reached the page");
@@ -142,23 +177,39 @@ try {
     const width = await page.eval("innerWidth");
     const header = [Math.round(origin.x + width * 0.75), Math.round(origin.y + 60)];
     const frame = [Math.round(origin.x + width * 0.5), Math.round(origin.y + 500)];
-    let rest = null;
-    for (const end = Date.now() + 5000; rest !== BAND_TOP && Date.now() < end; await sleep(100)) rest = await capture("rest");
-    scroll([...header, -30, 12, "hold"]);
+    const rest = await settle("rest", BAND_TOP, 5000);
+    scroll([...header, STRETCH.dy, STRETCH.steps, "hold"]);
     const held = await capture("held");
-    scroll([...header, 0, 0, "retouch", ...frame, 30, 4]);
-    let after = held;
-    for (const end = Date.now() + 2500; after !== rest && Date.now() < end; await sleep(100)) after = await capture("after");
+    scroll([...header, 0, 0, "end"]);
+    await settle("released", rest, 3000);
+    await page.eval("__page.lastWheelAt = 0; __page.wheels = 0; document.getElementById('frame').contentWindow.postMessage('reset', '*')");
+    for (const end = Date.now() + 2000; Date.now() < end; await sleep(50)) {
+      if (await page.eval("!!__inner && __inner.wheels === 0")) break;
+    }
+    scroll([...header, STRETCH.dy, STRETCH.steps, "retouch", ...frame, SECOND.dy, SECOND.steps]);
+    const after = await settle("after", rest, 2500);
+    let inner = null;
+    for (const end = Date.now() + 2000; Date.now() < end; await sleep(100)) {
+      inner = await page.eval("__inner");
+      if (inner && inner.startY - inner.y >= SECOND_POSTED_PX) break;
+    }
+    const pageWheels = await page.eval("__page");
     const hit = after === null ? null : await click(origin.x + width * 0.75, origin.y + after + BAND_HEIGHT / 2);
-    const stretched = held !== null && rest !== null ? held - rest : null;
-    const left = after !== null && rest !== null ? after - rest : null;
-    const ok = stretched !== null && stretched < -4 && left === 0 && hit?.[0] === "band";
-    if (!ok) failures++;
-    console.log(JSON.stringify({ round, ok, stretchedPx: stretched, leftStretchedPx: left, clickOnDrawnBandReached: hit?.[0] ?? null }));
+    const measured = {
+      heldPx: held !== null && rest !== null ? held - rest : null,
+      leftPx: after !== null && rest !== null ? after - rest : null,
+      hit: hit?.[0] ?? null,
+      gapMs: inner?.wheels && pageWheels.wheels ? Math.round(inner.firstWheelAt - pageWheels.lastWheelAt) : null,
+      innerWheels: inner?.wheels ?? 0,
+      innerScrolledPx: inner ? Math.round(inner.startY - inner.y) : null,
+    };
+    const verdict = judgeRound(measured, { holdMs: HELD_LIFT_MS, postedPx: SECOND_POSTED_PX });
+    tally[verdict.status]++;
+    console.log(JSON.stringify({ round, ...verdict, ...measured }));
   }
   page.close();
 } catch (error) {
-  failures++;
+  tally.failed++;
   console.log(JSON.stringify({ error: String(error?.message || error) }));
 } finally {
   control?.close();
@@ -166,5 +217,5 @@ try {
   for (const server of servers) server.close();
   rmSync(data, { recursive: true, force: true });
 }
-console.log(JSON.stringify({ check: "page-stretch", rounds: Number(opt.reps), failures }));
-process.exit(failures ? 1 : 0);
+console.log(JSON.stringify({ check: "page-stretch", rounds: reps, ...tally }));
+process.exit(tally.failed ? 1 : tally["not-exercised"] ? 3 : 0);

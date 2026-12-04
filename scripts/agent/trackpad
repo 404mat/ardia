@@ -11,7 +11,8 @@ devSimulate hands events straight to NSApp instead: a scroll view only shows the
   scripts/agent/trackpad <pid> <window-number> <x> <y> <dy-per-step> <steps> [end|hold|continue|momentum]
   scripts/agent/trackpad <pid> <window-number> <x> <y> <dy-per-step> <steps> retouch <x2> <y2> <dy2> <steps2>
 
-<window-number> is the CGWindowID (CGWindowListCopyWindowInfo, or cua-driver's list_windows), <x> <y> are points
+Deltas are at most 10000 points a step and steps at most 10000; anything else, or a value that isn't a number, is a
+usage error. <window-number> is the CGWindowID (CGWindowListCopyWindowInfo, or cua-driver's list_windows), <x> <y> are points
 from the window's top left, and a negative <dy-per-step> scrolls the content up (toward the end of a list).
 end (default) lifts the fingers, hold keeps them down for a mid-gesture capture, continue moves fingers already held
 down by an earlier hold, and momentum lifts them and coasts. Send `0 0 end` to lift held fingers.
@@ -29,6 +30,15 @@ guard let pidValue = Int32(args[1]), let windowNumber = Int(args[2]), let localX
   print(usage)
   exit(2)
 }
+let maxDelta = 10_000.0
+let maxSteps = 10_000
+func validPoint(_ value: Double) -> Bool { value.isFinite && abs(value) <= 100_000 }
+func validDelta(_ value: Double) -> Bool { value.isFinite && abs(value) <= maxDelta }
+func validSteps(_ value: Int) -> Bool { (0...maxSteps).contains(value) }
+guard validPoint(localX), validPoint(localY), validDelta(perStep), validSteps(steps) else {
+  print(usage)
+  exit(2)
+}
 let pid = pid_t(pidValue)
 let release = args.count > 7 ? args[7] : "end"
 guard ["end", "hold", "continue", "momentum", "retouch"].contains(release) else {
@@ -37,7 +47,8 @@ guard ["end", "hold", "continue", "momentum", "retouch"].contains(release) else 
 }
 var retouch: (x: Double, y: Double, dy: Double, steps: Int)?
 if release == "retouch" {
-  guard args.count >= 12, let x2 = Double(args[8]), let y2 = Double(args[9]), let dy2 = Double(args[10]), let steps2 = Int(args[11]) else {
+  guard args.count >= 12, let x2 = Double(args[8]), let y2 = Double(args[9]), let dy2 = Double(args[10]), let steps2 = Int(args[11]),
+        validPoint(x2), validPoint(y2), validDelta(dy2), validSteps(steps2) else {
     print(usage)
     exit(2)
   }

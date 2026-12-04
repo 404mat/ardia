@@ -1,0 +1,1 @@
+Times a scroll event from a page's earlier trackpad gesture (its coasting momentum) arrived after a new touch had already ended that gesture, and Ardia kept it from reaching the page so it could not end or move the new scroll
