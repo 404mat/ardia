@@ -2813,7 +2813,8 @@ impl AppCoordinator {
         };
         match engine.duplicate_tab(engine_window, source_tab, profile, false) {
             Ok(Some(engine_tab)) => {
-                self.bind_tab_in(copy, engine_tab, &listed.window_id, Some(profile))
+                self.bind_tab_in(copy, engine_tab, &listed.window_id, Some(profile));
+                self.tag_for_restore(copy, engine_tab, &listed.profile_id, &engine);
             }
             Ok(None) => log::debug!("the engine didn't copy {source}'s history"),
             Err(problem) => log::warn!("{source} couldn't be copied: {problem}"),
@@ -4347,6 +4348,64 @@ mod tests {
         assert!(live_tab.is_some());
         let active = app.bridge.lock().engine_active.get(&window).copied();
         assert_eq!(active, live_tab);
+    }
+
+    #[test]
+    fn a_duplicate_tags_its_own_restore_key_without_loading_over_forward_history() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let world = World::new(1);
+        let source = &world.hidden[0];
+        world
+            .app
+            .dispatch_action(Action::Navigate {
+                tab: source.clone(),
+                input: "https://next.example/".into(),
+            })
+            .unwrap();
+        world.pump();
+        let original = world.engine_tab(source);
+        world.engine.go_back(original).unwrap();
+        world.pump();
+        let history = world.engine.navigation_entries(original).unwrap();
+        assert!(world.engine.tab_info(original).unwrap().can_go_forward);
+        world.engine.take_calls();
+        let copy = world
+            .app
+            .dispatch_action(Action::DuplicateTab {
+                tab: source.clone(),
+                background: true,
+            })
+            .unwrap()
+            .tab
+            .expect("the duplicate row");
+        world.pump();
+        let copied = world.engine_tab(&copy);
+        let info = world.engine.tab_info(copied).unwrap();
+        assert!(info.can_go_forward);
+        assert_eq!(world.engine.navigation_entries(copied).unwrap(), history);
+        let tags: Vec<Value> = world
+            .engine
+            .calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                ardia_engine::mock::MockCall::Service { name, args, .. }
+                    if name == "ac_tab_restore_tag" =>
+                {
+                    Some(args)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tags, [json!({ "tab": info.tab_id, "key": copy.as_str() })]);
+        assert!(
+            world
+                .app
+                .bridge
+                .lock()
+                .lifecycle
+                .history_bound
+                .contains(&copy)
+        );
     }
 
     #[test]
