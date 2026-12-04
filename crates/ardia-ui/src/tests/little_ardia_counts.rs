@@ -122,6 +122,71 @@ fn escape_with_nothing_focused_counts_an_unfocused_close(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn copy_url_in_little_ardia_shows_a_toast_that_expires(cx: &mut TestAppContext) {
+    let sharing = sharing_on("little-copy-url-toast");
+    let host = MockUiHost::fresh();
+    let (handle, _) = little_ardia(cx, &host, false);
+    let window = handle
+        .read_with(cx, |view, _| view.window_id().clone())
+        .expect("open");
+    let _ = ardia_telemetry::counts::take(sharing.on.as_ref());
+    cx.simulate_keystrokes(handle.into(), "shift-cmd-c");
+    cx.run_until_parked();
+    let toasts = |host: &MockUiHost| {
+        host.store()
+            .snapshot()
+            .window(window.as_str())
+            .expect("window")
+            .chrome
+            .toasts
+            .clone()
+    };
+    let shown = toasts(&host);
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].message, "Copied Current URL");
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("https://news.example/story")
+    );
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("toasts").is_some());
+    assert_eq!(taken(&sharing)("little_ardia_url_copies"), 1);
+    visual.executor().advance_clock(
+        std::time::Duration::from_millis(crate::popovers::toast::TOAST_MS as u64)
+            + crate::primitives::sheets::TOAST_FADE_OUT.0
+            + std::time::Duration::from_millis(100),
+    );
+    visual.run_until_parked();
+    assert!(toasts(&host).is_empty());
+
+    let reveal = format!("{}/tmp/report.pdf", crate::popovers::toast::REVEAL_ACTION);
+    host.dispatch(Action::PushToast {
+        window: window.clone(),
+        toast: crate::popovers::toast::toast(
+            "Saved report.pdf",
+            ardia_state::windows::ToastKind::Info,
+            Some(&reveal),
+            ardia_state::store::now_ms(),
+        ),
+    });
+    visual.run_until_parked();
+    let button = visual
+        .debug_bounds("toast-action")
+        .expect("the toast's button");
+    host.take_calls();
+    visual.simulate_click(button.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+    assert!(
+        host.calls()
+            .contains(&crate::mock::HostCall::Reveal("/tmp/report.pdf".into()))
+    );
+    assert!(toasts(&host).is_empty());
+}
+
+#[gpui::test]
 fn escape_from_the_page_counts_a_page_close(cx: &mut TestAppContext) {
     let sharing = sharing_on("little-escape-page");
     let host = MockUiHost::fresh();
