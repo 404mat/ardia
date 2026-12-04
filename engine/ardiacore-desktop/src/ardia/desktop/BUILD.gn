@@ -3,6 +3,7 @@ assert(is_linux || is_win)
 source_set("policies") {
   sources = [
     "ac_desktop_bang_list_policy.h",
+    "ac_desktop_capture_policy.h",
     "ac_desktop_favicon_policy.h",
     "ac_desktop_gesture_router.h",
     "ac_desktop_glass_geometry.h",
@@ -55,6 +56,24 @@ source_set("platform") {
     "ac_desktop_platform.h",
   ]
   deps = [ "//base" ]
+}
+
+source_set("page_capture") {
+  sources = [
+    "ac_desktop_page_capture.cc",
+    "ac_desktop_page_capture.h",
+  ]
+  public_deps = [
+    "//base",
+    "//skia",
+    "//ui/gfx/geometry",
+  ]
+  deps = [
+    ":policies",
+    "//content/public/browser",
+    "//ui/gfx/codec",
+    "//url",
+  ]
 }
 
 group("desktop") {
