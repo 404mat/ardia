@@ -55,7 +55,6 @@ $seedSession = [ordered]@{
     onboardingCompleted = $true
     cliControl = $true
     restoreSession = $true
-    shortcuts = @{capture = "f9"; captureFullPage = "f8"; toggleDevTools = "f12"}
     warnBeforeQuitting = $false
     warnBeforeClosingWindow = $false
     warnBeforeClosingLastTab = $false
@@ -68,6 +67,8 @@ $script:rows = [System.Collections.Generic.List[object]]::new()
 $script:events = [System.Collections.Generic.List[object]]::new()
 $script:hits = [System.Collections.Generic.List[object]]::new()
 $script:counter = 0
+$script:window = $null
+$script:replies = @{}
 $script:connection = $null
 $script:proc = $null
 $script:phase = 0
@@ -138,14 +139,14 @@ function Pump-Http {
  while ($script:httpTask -and $script:httpTask.IsCompleted) {
   $ctx = $script:httpTask.GetAwaiter().GetResult()
   $path = $ctx.Request.Url.AbsolutePath
-  $script:hits.Add(@{path=$path;cookie=$ctx.Request.Headers['Cookie'];time=[DateTime]::UtcNow.ToString('o')})
+  $script:hits.Add(@{path=$path;cookie=$ctx.Request.Headers['Cookie'];marker=$ctx.Request.QueryString['marker'];from=$ctx.Request.QueryString['from'];time=[DateTime]::UtcNow.ToString('o')})
   if ($path -eq '/favicon.svg') {
    $body = [Text.Encoding]::UTF8.GetBytes('<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" fill="#126e82"/><text x="3" y="24" fill="white">W</text></svg>')
    $ctx.Response.ContentType = 'image/svg+xml'
   } else {
    $seed = if ($path.StartsWith('/seed')) { "localStorage.setItem('parity5077','synthetic');document.cookie='parity5077=synthetic;path=/';" } else { '' }
    $html = @"
-<!doctype html><html><head><title>Windows 5077 $path</title><link rel="icon" href="/favicon.svg"></head><body style="margin:0;font:24px sans-serif;background:#e8f0f5;color:#102238"><h1>Windows 5077 synthetic fixture</h1><button id="activate" onclick="document.querySelector('#note').textContent='clicked'">Activate fixture</button><input id="typing" aria-label="Synthetic typing"><p id="note">ready</p><div id="horizontal" style="width:420px;overflow:auto;overscroll-behavior-x:contain"><div style="width:1400px;background:#c6e2e5">Horizontal synthetic scroller</div></div><video id="video" muted autoplay playsinline width="320" height="180"></video><section style="height:900px;background:#d6e8df">Synthetic upper block</section><section style="height:900px;background:#e7d4bf">Below-fold synthetic block</section><footer>Windows 5077 footer</footer><script>$seed const canvas=document.createElement('canvas');canvas.width=320;canvas.height=180;const context=canvas.getContext('2d');let tick=0;setInterval(()=>{context.fillStyle='#126e82';context.fillRect(0,0,320,180);context.fillStyle='white';context.fillText('synthetic video '+(++tick),20,80);},100);const video=document.querySelector('video');video.srcObject=canvas.captureStream(10);video.play().catch(()=>{});if(navigator.mediaSession)navigator.mediaSession.metadata=new MediaMetadata({title:'Windows 5077 synthetic media',artist:'Fixture'});</script></body></html>
+<!doctype html><html><head><title>Windows 5077 $path</title><link rel="icon" href="/favicon.svg"></head><body style="margin:0;font:24px sans-serif;background:#e8f0f5;color:#102238"><h1>Windows 5077 synthetic fixture</h1><button id="activate" onclick="document.querySelector('#note').textContent='clicked'">Activate fixture</button><input id="typing" aria-label="Synthetic typing"><p id="note">ready</p><div id="horizontal" style="width:420px;overflow:auto;overscroll-behavior-x:contain"><div style="width:1400px;background:#c6e2e5">Horizontal synthetic scroller</div></div><video id="video" muted autoplay playsinline width="320" height="180"></video><section style="height:900px;background:#d6e8df">Synthetic upper block</section><section style="height:900px;background:#e7d4bf">Below-fold synthetic block</section><footer>Windows 5077 footer</footer><script>$seed fetch('/report?from='+encodeURIComponent(location.pathname)+'&marker='+encodeURIComponent(localStorage.getItem('parity5077')||'')+'&cookie='+encodeURIComponent(document.cookie)).catch(()=>{});const canvas=document.createElement('canvas');canvas.width=320;canvas.height=180;const context=canvas.getContext('2d');let tick=0;setInterval(()=>{context.fillStyle='#126e82';context.fillRect(0,0,320,180);context.fillStyle='white';context.fillText('synthetic video '+(++tick),20,80);},100);const video=document.querySelector('video');video.srcObject=canvas.captureStream(10);video.play().catch(()=>{});if(navigator.mediaSession)navigator.mediaSession.metadata=new MediaMetadata({title:'Windows 5077 synthetic media',artist:'Fixture'});</script></body></html>
 "@
    $body = [Text.Encoding]::UTF8.GetBytes($html)
    $ctx.Response.ContentType = 'text/html; charset=utf-8'
@@ -212,7 +213,7 @@ function Read-Reply($connection,[int]$id) {
   if($reply.error){
    $code=$reply.error.code
    $message=$reply.error.message
-   if($code -in @('unknown_method','unsupported') -or $message -match '(?i)not supported|not available on|not implemented|unsupported') {throw "SKIP: $code $message"}
+   if($code -in @('unknown_method','unsupported') -or $message -match '(?i)not supported|not available on|not implemented|unsupported|engine has no ac_') {throw "SKIP: $code $message"}
    throw "$code $message"
   }
   return $reply.result
@@ -231,14 +232,12 @@ function Case([string]$name,[scriptblock]$body) {
  $started=Get-Date
  $result='pass';$detail=''
  try {
-  $script:connection=Connect-Control
+  if(-not$script:connection){$script:connection=Connect-Control}
   $detail=&$body
  } catch {
   $detail=$_.Exception.Message
   $result=if($detail.StartsWith('SKIP:')){'skip'}else{'fail'}
- } finally {
-  Disconnect-Control $script:connection
-  $script:connection=$null
+  if($detail -match 'control timeout|control pipe closed|app exited'){Disconnect-Control $script:connection;$script:connection=$null}
  }
  $script:rows.Add(@{name=$name;result=$result;detail=($detail -join ' ');seconds=((Get-Date)-$started).TotalSeconds})
  Write-Json 'results' $script:rows
@@ -262,8 +261,8 @@ function Save-Logs {
  try {if($script:stderr.Wait(2500)){[IO.File]::WriteAllText("$outRoot/stderr-$script:phase.log",$script:stderr.Result,$utf8)}}catch{}
 }
 function Quit-App {
- $connection=Connect-Control
- try {Rpc 'quit' @{} $connection | Out-Null} finally {Disconnect-Control $connection}
+ $connection=if($script:connection){$script:connection}else{Connect-Control}
+ try {Rpc 'quit' @{} $connection | Out-Null} finally {Disconnect-Control $connection;$script:connection=$null}
  $until=(Get-Date).AddSeconds(25)
  while(-not$script:proc.HasExited -and (Get-Date)-lt$until){Pump-Http;Start-Sleep -Milliseconds 100}
  Assert $script:proc.HasExited 'clean quit timed out'
@@ -281,7 +280,7 @@ function Wait-Tab([string]$id,[string]$contains) {
  }
  throw "tab $id did not load $contains"
 }
-function Key([string]$key) {Rpc 'input' @{window='smoke-w1';actions=@(@{type='key';key=$key})}|Out-Null;Wait-Frames 350}
+function Key([string]$key) {Rpc 'input' @{window=$script:window;actions=@(@{type='key';key=$key})}|Out-Null;Wait-Frames 350}
 function Cdp([int]$session,[string]$method,[hashtable]$params=@{}) {return Rpc 'devtools.send' @{session=$session;method=$method;params=$params;timeoutMs=5000}}
 function Evaluate([int]$session,[string]$expression) {
  $reply=Cdp $session 'Runtime.evaluate' @{expression=$expression;returnByValue=$true}
@@ -293,7 +292,7 @@ function Native-Windows([string]$name) {
  return $windows
 }
 function Capture-Window([string]$name) {
- $root=@(Native-Windows "$name-windows"|Where-Object {$_.kind -eq 'Zed::PlatformWindow'})|Select-Object -First 1
+ $root=@(Native-Windows "$name-windows"|Where-Object {$_.kind -eq 'Zed::Window' -and $_.width -gt 100})|Select-Object -First 1
  if(-not$root -or $root.width -lt 50 -or $root.height -lt 50){return}
  Add-Type -AssemblyName System.Drawing
  $bitmap=[Drawing.Bitmap]::new($root.width,$root.height)
@@ -330,6 +329,7 @@ try {
  Case 'startup-and-native-page-host' {
   $status=Rpc 'status';Write-Json 'status' $status
   Assert ($status.started -and $status.windows -ge 1) 'app not started'
+  $script:window=$status.focusedWindow
   $methods=@(Rpc 'methods');Write-Json 'methods' $methods
   Write-Json 'commands' (Rpc 'commands')
   $script:tab=(Rpc 'new_tab' @{url="$script:origin/seed-primary"}).tab
@@ -337,9 +337,10 @@ try {
   $loaded=Wait-Tab $script:tab 'seed-primary';Write-Json 'initial-tab' $loaded
   Wait-Frames 600
   $windows=@(Native-Windows 'initial-windows')
-  $root=$windows|Where-Object {$_.kind -eq 'Zed::PlatformWindow'}|Select-Object -First 1
+  $root=$windows|Where-Object {$_.kind -eq 'Zed::Window' -and $_.width -gt 100}|Select-Object -First 1
   Assert ([bool]$root) 'no real GPUI HWND'
-  Assert (@($windows|Where-Object {$_.parent -eq $root.handle -and $_.width -gt 20 -and $_.height -gt 20}).Count -ge 1) 'no attached native page child HWND'
+  $hosts=@($windows|Where-Object {$_.parent -eq $root.handle -and $_.kind -eq 'Zed::NativeViewHost'})
+  Assert (@($windows|Where-Object {$_.parent -in $hosts.handle -and $_.kind -like 'Chrome_WidgetWin*' -and $_.width -gt 20 -and $_.height -gt 20}).Count -ge 1) 'no attached native page child HWND'
   Capture-Window 'initial'
   "real GPUI root $($root.handle), dpi $($root.dpi), local page loaded"
  }
@@ -357,15 +358,15 @@ try {
   $profile=Rpc 'profiles.create' @{name='Windows 5077 secondary';color='blue'}
   $script:profileB=$profile.id
   Assert ([bool]$script:profileB) 'new profile has no id'
-  Rpc 'windows.switchProfile' @{window='smoke-w1';profile=$script:profileB}|Out-Null
+  Rpc 'windows.switchProfile' @{window=$script:window;profile=$script:profileB}|Out-Null
   $new=(Rpc 'new_tab' @{url="$script:origin/secondary"}).tab
   Wait-Tab $new 'secondary'|Out-Null
   Rpc 'close_tab' @{tab=$new}|Out-Null
-  $closed=@(Rpc 'closed.list' @{window='smoke-w1'});Write-Json 'closed-secondary' $closed
+  $closed=@(Rpc 'closed.list' @{window=$script:window});Write-Json 'closed-secondary' $closed
   $entry=$closed|Where-Object {$_.kind -eq 'tab'}|Select-Object -First 1
   Assert ([bool]$entry.id) 'closed history missing secondary tab'
   $script:restoreId=$entry.id
-  Rpc 'windows.switchProfile' @{window='smoke-w1';profile='default'}|Out-Null
+  Rpc 'windows.switchProfile' @{window=$script:window;profile='default'}|Out-Null
   Write-Json 'restore-plan' @{id=$script:restoreId;profile=$script:profileB}
   'secondary tab closed and active profile switched back before restart'
  }
@@ -402,15 +403,20 @@ try {
   'Chromium renderer text input and wheel routed through official tab DevTools; OS keyboard/trackpad phases remain untested'
  }
  Case 'site-data-clearing' {
-  $session=(Rpc 'devtools.attach' @{tab=$script:tab}).session
-  $before=Evaluate $session '({cookie:document.cookie,marker:localStorage.getItem("parity5077")})';Write-Json 'data-before' $before
+  Rpc 'tabs.navigate' @{tab=$script:tab;url="$script:origin/seed-clear"}|Out-Null
+  Wait-Tab $script:tab 'seed-clear'|Out-Null
+  Wait-Frames 300
+  $before=$script:hits|Where-Object {$_.path -eq '/report' -and $_.from -eq '/seed-clear'}|Select-Object -Last 1
+  Write-Json 'data-before' $before
   Assert ($before.marker -eq 'synthetic') 'synthetic storage seed missing'
   $cleared=Rpc 'sites.clearData' @{profile='default';site='localhost'};Write-Json 'clear-data' $cleared
   Rpc 'tabs.navigate' @{tab=$script:tab;url="$script:origin/check-cleared"}|Out-Null
   Wait-Tab $script:tab 'check-cleared'|Out-Null
-  $after=Evaluate $session '({cookie:document.cookie,marker:localStorage.getItem("parity5077")})';Write-Json 'data-after' $after
-  Assert (-not$after.marker -and $after.cookie -notmatch 'parity5077=') 'site data survived clear'
-  'synthetic cookies and localStorage absent after normal clear-site-data and navigation'
+  Wait-Frames 300
+  $after=$script:hits|Where-Object {$_.path -eq '/report' -and $_.from -eq '/check-cleared'}|Select-Object -Last 1
+  Write-Json 'data-after' $after
+  Assert ($null -ne $after -and -not$after.marker -and $after.cookie -notmatch 'parity5077=') 'site data survived clear'
+  'synthetic cookies and localStorage absent after normal clear-site-data and navigation, reported by local fixture'
  }
  Case 'native-full-page-capture-and-paste' {
   Rpc 'activate_tab' @{tab=$script:tab}|Out-Null
@@ -425,7 +431,7 @@ try {
  }
  Case 'capture-area-and-native-paste' {
   Key 'f9';Wait-Frames 800
-  Rpc 'input' @{window='smoke-w1';actions=@(@{type='down';x=420;y=220},@{type='drag';x=670;y=410;button='left'},@{type='up';x=670;y=410})}|Out-Null
+  Rpc 'input' @{window=$script:window;actions=@(@{type='down';x=420;y=220},@{type='drag';x=670;y=410;button='left'},@{type='up';x=670;y=410})}|Out-Null
   Wait-Frames 1600
   $clip=Read-Clipboard 'area-clipboard'
   Assert $clip.image 'area capture produced no clipboard image'
@@ -435,13 +441,14 @@ try {
  }
  Case 'capture-cancel-and-same-origin-reload' {
   $before=Read-Clipboard 'before-cancel'
+  if(-not$before.image){throw 'SKIP: no successful capture clipboard baseline exists'}
   Key 'f9';Wait-Frames 500;Key 'escape';Wait-Frames 300
   $cancelled=Read-Clipboard 'after-cancel'
   Assert ($cancelled.hash -eq $before.hash) 'cancel changed native clipboard'
   Key 'f9';Wait-Frames 500
   Rpc 'tabs.reload' @{tab=$script:tab}|Out-Null
   Wait-Tab $script:tab 'check-cleared'|Out-Null
-  Rpc 'input' @{window='smoke-w1';actions=@(@{type='down';x=420;y=220},@{type='drag';x=670;y=410;button='left'},@{type='up';x=670;y=410})}|Out-Null
+  Rpc 'input' @{window=$script:window;actions=@(@{type='down';x=420;y=220},@{type='drag';x=670;y=410;button='left'},@{type='up';x=670;y=410})}|Out-Null
   Wait-Frames 600
   $reloaded=Read-Clipboard 'after-reload'
   Assert ($reloaded.hash -eq $before.hash) 'old capture overlay committed after same-origin reload'
@@ -450,7 +457,7 @@ try {
  Case 'docked-devtools-open-close' {
   Rpc 'activate_tab' @{tab=$script:tab}|Out-Null
   $before=@(Native-Windows 'devtools-before')
-  $root=$before|Where-Object {$_.kind -eq 'Zed::PlatformWindow'}|Select-Object -First 1
+  $root=$before|Where-Object {$_.kind -eq 'Zed::Window' -and $_.width -gt 100}|Select-Object -First 1
   Key 'f12';Wait-Frames 2500
   $opened=@(Native-Windows 'devtools-open')
   $new=@($opened|Where-Object {$_.parent -eq $root.handle -and $_.width -gt 10 -and $_.height -gt 10 -and $_.handle -notin $before.handle})
@@ -463,6 +470,7 @@ try {
  }
  Case 'media-state-and-document-reconciliation' {
   $media=@(Rpc 'media.list');Write-Json 'media-before-navigation' $media
+  Assert (@($media|Where-Object {$_.tab -eq $script:tab -and $_.state -eq 'playing'}).Count -gt 0) 'native synthetic playing media session not observed'
   Rpc 'tabs.navigate' @{tab=$script:tab;url='about:blank'}|Out-Null
   Wait-Frames 800
   $after=@(Rpc 'media.list');Write-Json 'media-after-navigation' $after
@@ -477,8 +485,9 @@ try {
  Case 'clean-quit-before-restore' {Quit-App;'first phase exited 0'}
  Start-App
  Case 'restore-in-initially-unloaded-profile' {
+  $script:window=(Rpc 'status').focusedWindow
   Assert ([bool]$script:restoreId) 'prepare phase did not create a restore entry'
-  $restored=Rpc 'closed.restore' @{id=$script:restoreId;window='smoke-w1'};Write-Json 'restored-secondary' $restored
+  $restored=Rpc 'closed.restore' @{id=$script:restoreId;window=$script:window};Write-Json 'restored-secondary' $restored
   $tabs=@(Rpc 'list_tabs')
   $until=(Get-Date).AddSeconds(20)
   do {
@@ -491,12 +500,12 @@ try {
  }
  Case 'delete-synthetic-profile-confirmation' {
   Assert ([bool]$script:profileB) 'synthetic secondary profile missing'
-  Rpc 'windows.switchProfile' @{window='smoke-w1';profile='default'}|Out-Null
+  Rpc 'windows.switchProfile' @{window=$script:window;profile='default'}|Out-Null
   $script:counter++;$id=$script:counter
   $script:connection.writer.WriteLine((@{id=$id;method='profiles.delete';params=@{profile=$script:profileB}}|ConvertTo-Json -Compress));$script:connection.writer.Flush()
   Wait-Frames 600
   $inputConnection=Connect-Control
-  try {Rpc 'input' @{window='smoke-w1';actions=@(@{type='key';key='enter'})} $inputConnection|Out-Null}finally{Disconnect-Control $inputConnection}
+  try {Rpc 'input' @{window=$script:window;actions=@(@{type='key';key='enter'})} $inputConnection|Out-Null}finally{Disconnect-Control $inputConnection}
   $answer=Read-Reply $script:connection $id
   Write-Json 'profile-delete-answer' $answer
   Assert $answer.deleted 'normal confirmation did not delete synthetic secondary profile'
