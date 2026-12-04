@@ -10,6 +10,7 @@ Hard-won rules and pitfalls for the Rust/GPUI desktop app in `crates/` and `thir
 - **Metal Toolchain**: a fresh Mac fails GPUI builds with `cannot execute tool 'metal' due to missing Metal Toolchain`. Fix once per machine: `xcodebuild -downloadComponent MetalToolchain`.
 - **Two apps on one profile**: running legacy React Native Ardia and GPUI Ardia simultaneously on the same profile is unsupported; keep ownership-first boot and bounded drain/`_exit`.
 - **Portable Windows debug builds**: shader compilation uses the development HLSL files when present and embedded sources when the checkout is absent. Verify a packaged debug DLL from a directory without the build checkout. A live `Zed::PlatformWindow` is only a dispatcher; require a real `Zed::Window` and page load. Log window errors with `{problem:#}` so the DirectX failure chain survives.
+- **Linux control startup**: keep native control synchronization in the launch tail after the first GPUI windows. Software GPU initialization and first-frame work can block the UI thread for more than the native control server's five-second startup deadline, delaying its publication reply and turning persisted control consent off. Queue settings changes until that startup work finishes; preserve the native deadline and permission checks.
 
 ## Parity Rule
 
