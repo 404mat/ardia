@@ -1,6 +1,6 @@
 # Sync
 
-End-to-end-encrypted sync with no server, no account and no Apple entitlement. Every Mac reads
+End-to-end-encrypted sync needs no Ardia server, Ardia account or Apple entitlement. With folder storage, each Mac reads
 and writes sealed files in a folder the user picks; any service that syncs a folder carries them
 between Macs. The default is `iCloud Drive › Ardia Sync`
 (`~/Library/Mobile Documents/com~apple~CloudDocs/Ardia Sync`: iCloud Drive syncs any folder
@@ -175,6 +175,85 @@ Reading (`SyncVault.read`) handles files that aren't there in full yet:
   while the other Mac listed its Personal (#514, tested in `fileHealth.test.ts` and `sharedData.test.mjs`).
 - Everything else is read in a coordinated read.
 - Nothing half-arrived is ever applied.
+
+### Google Drive storage
+
+Google Drive is an optional sync location for macOS and Android. Both clients use Drive API v3 with
+`https://www.googleapis.com/auth/drive.appdata`, under OAuth clients in the same Google Cloud project.
+Drive carries the same sealed files as folder sync. Google can see the account, the opaque names, file
+sizes and timestamps. The recovery phrase and encryption keys stay on the device. iPhone keeps folder
+sync for now and can use this transport when its Google authorization is added.
+
+Each object lives directly under `appDataFolder`. The adapters expose directories to the sync engine by
+mapping them onto flat names. Drive supports prefix queries on names, so one paged scope listing finds
+all its files, even when clients race to create the same directory. There is no Drive folder ID to
+choose, cache or distribute between devices.
+
+| Logical path | Drive name | Content |
+| --- | --- | --- |
+| `<chain>/` | `ardia-sync-v1.root.<chain>.chain` | Empty marker |
+| Deleted chain | `ardia-sync-v1.root.<chain>.deleted` | Empty marker |
+| `<chain>/<scope>/` | `ardia-sync-v1.<chain>.<scope>.scope` | Empty marker |
+| `<chain>/<scope>/<id>.nns` | `ardia-sync-v1.<chain>.<scope>.<id>.nns` | Original NNS1 sealed file |
+
+`chain`, `scope` and `id` are the existing 26-character lowercase base32 tags. Readers validate
+returned names against the exact namespace and requested path, check metadata and bound response
+sizes. The flat name changes only where the file is stored. AES-GCM still authenticates the original
+logical path. One multipart `files.create` publishes metadata and complete sealed media together. Each Drive file
+is at most 4 MB to bound transfer time and Android decryption memory. Devices split large groups of
+edits into consecutive logs before journaling. When a whole-replica snapshot exceeds the limit, the
+Mac keeps the logs. A record that exceeds the file limit stays local and leaves the outgoing queue.
+Ardia counts the skip once for that version and shows the number and types of affected items in Sync settings.
+The last successful sync time stays put while those versions remain unsent. A newer, smaller value
+clears the warning once it syncs. The Mac keeps
+the existing logs while the skipped record remains, so a snapshot cannot publish it or erase its last synced version.
+An upload uses a pre-generated Drive ID to retry the same bytes. After an ambiguous create, the
+client confirms the file name, size and checksum at that ID. A truncated download or a file that
+fails authentication never reaches merge.
+
+Drive allows duplicate names. A directory exists as soon as one valid marker is present. A listing
+returns each logical name once. For media, try copies in ascending Drive file ID order until one
+passes the sealed-file checks. Copies of an immutable write are interchangeable. If all copies are
+damaged, keep the logical file visible as damaged and use the youngest copy's age. Age comes from
+Drive's RFC 3339 `modifiedTime` and is clamped at zero for a future timestamp. The sync engine
+still measures the damage grace period from its first failed read. Compaction permanently deletes
+all visible copies of a covered logical file. A 404 for a previously listed ID is an idempotent
+delete. Removing a chain writes its deletion marker before removing media and scope markers, then
+removes the chain marker. An absent marker makes an existing chain temporarily unavailable. Only
+the deletion marker means the chain was deleted. That marker takes precedence if a device already in a cycle
+finishes a write. A late upload can leave sealed data in Drive that no device will merge. Setting up
+again after deletion requires a new chain and recovery phrase.
+
+Network failure, a timed-out request, or an incomplete or unfinished listing stalls the cycle. These failures must
+never look like an empty folder or a damaged file. A completed listing can return pending media
+when its read budget runs out. Deferred scopes take turns getting the next cycle’s budget, and each
+scope starts after the last file it tried. Unchanged damaged media is retried after five minutes.
+The existing local journal keeps pending edits
+until the next successful cycle. Drive's HTTP 429 and rate-limit 403 responses use bounded exponential
+backoff with jitter and honor `Retry-After`. A delay beyond the cycle's retry budget carries over to
+later cycles. A full Drive pauses writes and keeps authorization. Permission 403 and expired or
+revoked authorization follow the access flow. Background
+cycles can renew silently and must never open a sign-in prompt.
+
+On the Mac, Settings › General › Sync offers **Use Google Drive…** next to **Choose Folder…**.
+On Android, Settings › Sync With Mac offers the same choice in setup and when changing the sync
+location. The Android choice uses the existing lab build switch. The Mac shows the choice in builds
+with its OAuth client configured and `ARDIA_GOOGLE_DRIVE_MAC_LAB=1` at build time. In both apps the same Google account and recovery phrase identify
+the chain. To move from iCloud Drive, turn off sync on the Mac, start a fresh Drive chain there, then
+join it from Android using the new phrase. An Android device that already syncs to a folder also needs
+fresh setup. Reconnect keeps the current replica only when the Drive account and chain still match.
+
+Android uses the Google Identity authorization API. Play Services associates the app with its OAuth
+client through the package and signing certificate, and holds the underlying authorization for silent
+renewal. Ardia keeps its access token in memory. The Mac opens Google's consent in the system browser,
+checks state and PKCE on an ephemeral loopback callback, and saves a refresh token in Keychain.
+
+Both clients bind the saved location to Drive's `user.permissionId` and verify it after authorization
+and renewal. Revocation or a different account pauses Drive sync and offers **Reconnect Google Drive…**.
+The local replica and journal stay in place. Disconnecting clears local credentials and leaves the
+Drive objects in place. The Mac's stop dialog separately offers to delete the shared chain. Telemetry
+records connection, access and oversized record counts. Cross-client visibility in one Cloud project still needs a
+paired real-account check.
 
 ## Merge
 
@@ -432,11 +511,18 @@ It covers profiles that share another's data (tabs are each profile's own).
   time takes the later of the two, so Clean Up agrees across Macs. Moves and group changes rearrange the synced tabs
   within each window; sync never moves a tab between windows, so a group whose tabs sit in two windows here is two
   groups with one key.
-- **Closing.** Only a close made here goes out as a deletion: a store watcher (`openTabCloses.ts`) records each regular
+- **Closing.** Only a close made here goes out as a deletion: a store watcher (`closed_open_tabs` in
+  `crates/ardia-app/src/sync_engine/adapters/pinned/open_tabs.rs`) records each regular
   tab (whatever its page, so one that navigated to a page that doesn't sync still closes its old record) that leaves while its window stays, while another main window still shows the profile, or by ⌘W on a window's last
   tab, and keeps the list in `sync.json` (`tabCloses`) until its batch is on disk. A tab moved to another profile, or whose
-  key changes, counts as closed in the profile it left. A deletion from another Mac closes the tab here without a
-  Recently Closed entry; a selected tab hands the selection to its neighbour as a normal close does, and a window left
+  key changes, counts as closed in the profile it left. Clean Up, by hand or automatic, stays on this Mac: a tab that
+  goes to Recently Cleaned sends no deletion, so one Mac's clean-up never closes tabs another Mac is using. This Mac
+  doesn't reopen a tab whose key is in its Recently Cleaned list, even when another Mac edits it: the list is the
+  memory, saved with the session in the same change as the sweep. Bringing one back from Recently Cleaned restores it
+  under its old key when no tab or parked pin holds that key, so the other Mac's tab isn't doubled, whatever page
+  either Mac is on. Once the entry leaves Recently Cleaned (it keeps 100 entries, or a whole larger sweep, and drops
+  entries older than a week), a tab still open on another Mac comes back unloaded (tested). A
+  deletion from another Mac closes the tab here and puts it in Recently Closed, so it can be reopened; a selected tab hands the selection to its neighbour as a normal close does, and a window left
   with nothing gets a New Tab page instead of closing.
 - **Quiet profiles.** When no main window here shows or holds the profile (its last window closed, the app windowless,
   a launch without session restore), its adapter publishes only the closes it has recorded and applies nothing. Every

@@ -4,7 +4,8 @@ import { canonical } from "../canon.ts";
 import { Clock } from "../hlc.ts";
 import { compact, syncScope, visible } from "../scope.ts";
 import { emptyScope, type Adapter, type SyncRecord, type Listing, type LogFile, type ScopeState, type Transport } from "../scopeState.ts";
-import { companionAcknowledge, companionAddBookmark, companionRemoveBookmark, companionRemovalsDone, companionSaveLogin, companionSend, runCompanionCycle, type CycleInput } from "./cycle.ts";
+import { companionAcknowledge, companionAddBookmark, companionRemoveBookmark, companionRemovalsDone, companionSend, runCompanionCycle, type CycleInput } from "./cycle.ts";
+import { companionSaveLogin } from "./saves.ts";
 import { companionChangeFolder, companionForgetView, companionLoad, companionUnload, loaded, type CompanionState, type Host } from "./state.ts";
 import { escapedBytes, fillableOrigin, INDEX_HEADER_BYTES, LONGEST_PROFILE_ESCAPED_BYTES, LONGEST_SEALED, LONGEST_USERNAME, MOST_INDEX_BYTES, MOST_LOGIN_BYTES, MOST_LOGINS, ROW_OVERHEAD } from "./logins.ts";
 import { buildView, type ViewBookmark } from "./view.ts";
@@ -277,6 +278,30 @@ async function joined() {
 
 const recordsWithout = (scopes: Record<string, ScopeState>, keys: string[]) =>
   canonical(Object.fromEntries(Object.entries(scopes).map(([scope, s]) => [scope, Object.fromEntries(Object.entries(s.records).filter(([k]) => !keys.includes(k)))])));
+
+test("Drive cycles report the kinds of oversized records until a smaller version syncs", async () => {
+  const { folder, phone } = await joined();
+  const options = { drivePayloadBytes: 2048 };
+  await phone.cycle(options);
+  phone.tabs = [{ u: "https://phone.example/", t: "x".repeat(4096), at: START }];
+  folder.now += 1000;
+  const skipped = await phone.cycle(options);
+  assert.equal(skipped.oversized, 1);
+  assert.deepEqual(skipped.skippedOversized, { "tab list": 1 });
+
+  phone.launch();
+  folder.now += 1000;
+  const unchanged = await phone.cycle(options);
+  assert.equal(unchanged.status, "ok");
+  assert.equal(unchanged.oversized, undefined);
+  assert.deepEqual(unchanged.skippedOversized, { "tab list": 1 });
+
+  phone.tabs = [{ u: "https://phone.example/", t: "Shorter", at: START }];
+  folder.now += 1000;
+  const recovered = await phone.cycle(options);
+  assert.equal(recovered.skippedOversized, undefined);
+  assert.equal(recovered.published, 1);
+});
 
 test("the iPhone never tombstones or rewrites a record it doesn't own", async () => {
   const { folder, mac, phone } = await joined();

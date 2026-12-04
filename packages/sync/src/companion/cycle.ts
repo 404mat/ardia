@@ -3,7 +3,6 @@ import { syncScope, visible } from "../scope.ts";
 import { emptyScope, type Adapter, type Listing, type LogFile, type ScopeOptions, type ScopeState, type Transport } from "../scopeState.ts";
 import {
   bookmarksAdapter,
-  loginsAdapter,
   deviceAdapter,
   deviceTabsAdapter,
   historyAdapter,
@@ -19,7 +18,7 @@ import {
   type SendRecord,
 } from "./adapters.ts";
 import { fromLegacyUrl } from "./legacy.ts";
-import { escapedBytes, fillableOrigin, isSeal, LOGIN_SAVE_LIFETIME_MS, LONGEST_USERNAME, MOST_PENDING_LOGINS } from "./logins.ts";
+import { expireQueuedLogins, queuedLogins } from "./saves.ts";
 import { buildView, dataOwner, defaultProfileId, liveProfiles, type View } from "./view.ts";
 import { host, loaded, save, viewIsNew, type CompanionState } from "./state.ts";
 
@@ -29,6 +28,7 @@ export type CycleInput = {
   name: string;
   now?: number;
   retiring?: boolean;
+  drivePayloadBytes?: number;
   tabs?: LocalTab[] | null;
   visits?: LocalVisit[] | null;
   fetchedDue?: string[];
@@ -46,11 +46,34 @@ type CycleOutput = {
   published: number;
   changed: number;
   pending: number;
+  oversized?: number;
+  skippedOversized?: Record<string, number>;
   saved: boolean;
 };
 
 const APP = "app";
 const GHOST_MS = 30 * 86_400_000;
+
+const oversizedKinds = new Map([
+  ["tabs", "tab list"],
+  ["h", "history item"],
+  ["bm", "bookmark"],
+  ["send", "sent tab"],
+  ["dev", "device"],
+]);
+
+function oversizedByKind(scopes: (ScopeState | undefined)[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const scope of scopes) {
+    if (!scope) continue;
+    for (const [key, stamp] of Object.entries(scope.skippedOversized ?? {})) {
+      if (scope.records[key]?.h !== stamp) continue;
+      const kind = oversizedKinds.get(key.slice(0, key.indexOf(":"))) ?? "item";
+      counts[kind] = (counts[kind] ?? 0) + 1;
+    }
+  }
+  return counts;
+}
 
 function removalsOf(c: CompanionState): Removal[] {
   const fallback = defaultProfileId(liveProfiles(c.scopes[APP]));
@@ -77,7 +100,8 @@ const persistJournal =
     if (host().persistJournal(scope, JSON.stringify(batches.map((batch) => JSON.stringify(batch)))) !== "ok") throw new Error("couldn't save the sync journal");
   };
 
-const scopeOptions = (scope: string, profile: boolean): ScopeOptions => ({
+const scopeOptions = (scope: string, profile: boolean, driveOptions: ScopeOptions): ScopeOptions => ({
+  ...driveOptions,
   persist: persistJournal(scope),
   compactAfterFiles: Infinity,
   ...(profile ? { expired: historyExpired } : {}),
@@ -86,15 +110,6 @@ const scopeOptions = (scope: string, profile: boolean): ScopeOptions => ({
 function dropFrom<T extends { scope: string; key: string }>(list: T[], scope: string, keys: Set<string>): T[] {
   return keys.size ? list.filter((x) => x.scope !== scope || !keys.has(x.key)) : list;
 }
-
-const queuedLogins = (c: CompanionState, scope: string) =>
-  loginsAdapter({
-    scope,
-    saves: () => c.logins ?? [],
-    drop: (s, keys) => {
-      c.logins = dropFrom(c.logins ?? [], s, keys);
-    },
-  });
 
 function profileOf(app: ScopeState | undefined, profiles: Set<string>, fallback: string | null, p: string | null | undefined): string | null {
   if (p && profiles.has(p)) return p;
@@ -113,12 +128,23 @@ export async function runCompanionCycle(input: CycleInput): Promise<CycleOutput>
   let published = 0;
   let changed = 0;
   let pending = 0;
+  let oversized = 0;
+  const checkpointOutgoing = input.drivePayloadBytes === undefined ? undefined : () => {
+    c.clock = clock.last;
+    if (!save(true)) throw new Error("couldn't checkpoint the Google Drive sync journal");
+  };
+  const driveOptions: ScopeOptions = {
+    maxPayloadBytes: input.drivePayloadBytes,
+    checkpointOutgoing,
+    countOversized: (count) => { oversized += count; },
+  };
   const run = async (scope: string, adapters: Adapter[], profile: boolean) => {
     const state = (c.scopes[scope] ??= emptyScope());
+    const options = scopeOptions(scope, profile, driveOptions);
     const passes = retiring && !state.joined ? 2 : 1;
     let remaining = 0;
     for (let pass = 0; pass < passes; pass++) {
-      const result = await syncScope({ scope, state, transport, adapters, clock, device, now, options: scopeOptions(scope, profile) });
+      const result = await syncScope({ scope, state, transport, adapters, clock, device, now, options });
       published += result.published;
       changed += result.changed;
       remaining = result.pending;
@@ -139,7 +165,7 @@ export async function runCompanionCycle(input: CycleInput): Promise<CycleOutput>
     const ids = new Set(profiles.keys());
     const fallback = defaultProfileId(profiles);
     const owner = new Map([...ids].map((id) => [id, dataOwner(app, id)]));
-    c.logins = (c.logins ?? []).filter((l) => now() - l.at < LOGIN_SAVE_LIFETIME_MS);
+    expireQueuedLogins(c, now());
     const tabsOf = new Map<string, LocalTab[]>();
     for (const t of input.tabs ?? []) {
       const p = profileOf(app, ids, fallback, t.p);
@@ -249,6 +275,9 @@ export async function runCompanionCycle(input: CycleInput): Promise<CycleOutput>
     received.sort((a, z) => a.at - z.at || (a.key < z.key ? -1 : 1));
   }
 
+  const skippedOversized = input.drivePayloadBytes !== undefined && !retiring
+    ? oversizedByKind([app, ...[...liveProfiles(app).keys()].map((id) => c.scopes[profileScope(id)])])
+    : undefined;
   const out: CycleOutput = {
     status,
     received,
@@ -257,6 +286,8 @@ export async function runCompanionCycle(input: CycleInput): Promise<CycleOutput>
     published,
     changed,
     pending,
+    ...(oversized ? { oversized } : {}),
+    ...(skippedOversized && Object.keys(skippedOversized).length ? { skippedOversized } : {}),
     saved: save(published > 0 || changed > 0),
   };
   if (!retiring) {
@@ -347,28 +378,4 @@ export function companionRemoveBookmark(input: { profile: string; key: string })
   c.bookmarks = c.bookmarks.filter((o) => !(o.scope === scope && o.key === input.key));
   c.bookmarks.push({ scope, op: "remove", key: input.key });
   return { saved: save(true) };
-}
-
-export function companionSaveLogin(input: { profile: string; owner: string; origin: string; username: string; sealed: string; at?: number }) {
-  const c = loaded();
-  if (!isLive(input.profile)) return refused;
-  const { owner, origin, username, sealed } = input;
-  if (typeof owner !== "string" || typeof origin !== "string" || typeof username !== "string" || typeof sealed !== "string") return refused;
-  if (!fillableOrigin(origin) || escapedBytes(username) > LONGEST_USERNAME || !isSeal(sealed)) return refused;
-  const scope = scopeFor(input.profile);
-  if (scope !== profileScope(owner)) return refused;
-  const key = `pws:${origin}\n${username}`;
-  const others = (c.logins ?? []).filter((l) => l.scope !== scope || l.key !== key);
-  if (others.length >= MOST_PENDING_LOGINS) return refused;
-  const previous = c.logins;
-  const at = typeof input.at === "number" && Number.isFinite(input.at) ? input.at : Date.now();
-  const seen = c.scopes[scope]?.records[key]?.h ?? null;
-  c.logins = [...others, { scope, key, value: { o: origin, u: username, s: sealed }, seen, at }];
-  let saved = false;
-  try {
-    saved = save(true);
-  } finally {
-    if (!saved) c.logins = previous;
-  }
-  return { saved };
 }
