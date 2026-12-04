@@ -3270,6 +3270,193 @@ mod tests {
         assert!(!research.pinned);
     }
 
+    fn dia_group(title: &str, urls: &[&str]) -> PinNode {
+        PinNode {
+            title: title.into(),
+            children: urls
+                .iter()
+                .map(|url| PinNode {
+                    title: (*url).into(),
+                    url: Some((*url).into()),
+                    ..PinNode::default()
+                })
+                .collect(),
+            ..PinNode::default()
+        }
+    }
+
+    fn dia_profile_read(name: &str, folder: &str, groups: Vec<PinNode>) -> ReadProfile {
+        ReadProfile {
+            name: name.into(),
+            dia_spaces: Some((
+                vec![SpaceSuggestion {
+                    id: format!("dia-{folder}"),
+                    name: "Space 1".into(),
+                    profile_id: folder.into(),
+                    open_groups: groups,
+                    ..SpaceSuggestion::default()
+                }],
+                Some(format!("dia-{folder}")),
+            )),
+            dia: DiaOutcome {
+                source: true,
+                file: true,
+                ..DiaOutcome::default()
+            },
+            ..ReadProfile::default()
+        }
+    }
+
+    fn group_urls(
+        state: &ardia_state::BrowserState,
+        group: &ardia_state::groups::TabGroup,
+    ) -> Vec<String> {
+        group
+            .tab_ids
+            .iter()
+            .filter_map(|id| state.tabs.get(id))
+            .map(|t| t.url.clone())
+            .collect()
+    }
+
+    #[test]
+    fn two_dia_profiles_land_in_two_profiles_with_their_groups_whole() {
+        let _serial = crate::telemetry::test_client::serial();
+        let app = coordinator(|_| {});
+        let starter = app.store().snapshot().profile_order.clone();
+        assert_eq!(starter.len(), 1);
+        assert_eq!(
+            app.store()
+                .snapshot()
+                .profile(starter[0].as_str())
+                .unwrap()
+                .name,
+            "Personal"
+        );
+        let plan = ImportPlan {
+            source_id: "dia".into(),
+            source_name: "Dia".into(),
+            kinds: vec!["tabs".into(), "pinnedTabs".into()],
+            target: Some(starter[0].clone()),
+            ..ImportPlan::default()
+        };
+        let read = vec![
+            dia_profile_read(
+                "Work",
+                "Default",
+                vec![
+                    dia_group(
+                        "Inbox",
+                        &[
+                            "https://mail.example/",
+                            "https://calendar.example/",
+                            "https://docs.example/",
+                        ],
+                    ),
+                    dia_group("Launch", &["https://tracker.example/"]),
+                ],
+            ),
+            dia_profile_read(
+                "Personal",
+                "Profile 1",
+                vec![
+                    dia_group(
+                        "Reading",
+                        &[
+                            "https://one.example/",
+                            "https://two.example/",
+                            "https://three.example/",
+                        ],
+                    ),
+                    dia_group("Trips", &["https://mail.example/", "https://maps.example/"]),
+                ],
+            ),
+        ];
+        app.hold_confirmations();
+        let run = app.begin_import(
+            &plan.source_name,
+            stages_for(&ImportRequest {
+                source: plan.source_id.clone(),
+                data: plan.kinds.clone(),
+            }),
+        );
+        app.apply_import_after_asking(
+            run,
+            Arc::new(AtomicBool::new(false)),
+            plan,
+            Ok(read),
+            ardia_telemetry::consent_now(),
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !app.import_progress().is_some_and(|p| p.finished) {
+            assert!(std::time::Instant::now() < deadline, "the import finishes");
+            if app.held_confirmations() > 0 {
+                app.answer_held_confirmations(false);
+                app.hold_confirmations();
+            }
+            app.pump();
+            app.poll_parked();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let state = app.store().snapshot();
+        let home_of = |name: &str| {
+            state
+                .groups
+                .values()
+                .find(|g| g.name == name)
+                .map(|g| g.profile_id.clone())
+                .unwrap_or_else(|| panic!("Dia's {name} group came over"))
+        };
+        let work = home_of("Inbox");
+        let personal = home_of("Reading");
+        assert_ne!(
+            work, personal,
+            "Dia's Work and Personal profiles stay apart in Ardia"
+        );
+        let groups_of = |profile: &ProfileId| {
+            let mut found: Vec<(String, Vec<String>)> = state
+                .groups
+                .values()
+                .filter(|g| &g.profile_id == profile)
+                .map(|g| (g.name.clone(), group_urls(&state, g)))
+                .collect();
+            found.sort();
+            found
+        };
+        let owned = |urls: &[&str]| urls.iter().map(|u| (*u).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            groups_of(&work),
+            vec![
+                (
+                    "Inbox".to_owned(),
+                    owned(&[
+                        "https://mail.example/",
+                        "https://calendar.example/",
+                        "https://docs.example/",
+                    ])
+                ),
+                ("Launch".to_owned(), owned(&["https://tracker.example/"])),
+            ]
+        );
+        assert_eq!(
+            groups_of(&personal),
+            vec![
+                (
+                    "Reading".to_owned(),
+                    owned(&[
+                        "https://one.example/",
+                        "https://two.example/",
+                        "https://three.example/",
+                    ])
+                ),
+                (
+                    "Trips".to_owned(),
+                    owned(&["https://mail.example/", "https://maps.example/"])
+                ),
+            ]
+        );
+    }
+
     #[test]
     fn nested_pinned_folders_keep_their_parents() {
         let space = SpaceSuggestion {
