@@ -437,6 +437,10 @@ impl<'a> Tx<'a> {
                 self.close_tabs_recording(&tabs, false, false);
                 Ok(())
             }
+            Action::CloseTabsClosedElsewhere { tabs } => {
+                self.close_tabs_closed_elsewhere(&tabs);
+                Ok(())
+            }
             Action::ForgetTabs { tabs } => {
                 self.close_tabs_recording(&tabs, false, false);
                 Ok(())

@@ -1,14 +1,17 @@
 # Landing pull requests
 
-GitHub lands PRs on its own servers. Nobody runs a merge queue on a Mac, keeps a hold list, or polls GitHub to see
-whether a PR can go in. The design and the settings it needs are in #5613.
+The Land gate decides on GitHub's servers whether a PR can go in, and the PR's agent merges it by hand once the gate
+is green. Auto-merge stays off for this repository (owner's decision, 2026-12-04, #6510). Nobody runs a merge queue on
+a Mac, keeps a hold list, or polls GitHub to see whether a PR can go in. The original design is in #5613.
 
 ## How a PR lands
 
 1. Open the PR (it closes an issue, as always). Once it's truly done (CI green, threads resolved, its review round and
    any real-input check finished, no owner decision pending), run `scripts/agent/land <pr>`. It adds the `land`
-   label, the author's opt-in to the merge queue, then queues GitHub's auto-merge with a squash (two GraphQL calls). It never merges on the spot: when GitHub would merge at once (before the
-   Land gate is required), it says so, merges nothing and exits 3.
+   label, the author's opt-in to the merge queue, then tries GitHub's auto-merge with a squash (two GraphQL calls).
+   Here auto-merge is off, so it says the repository merges by hand and queues nothing. It never merges on the spot.
+   Once `scripts/agent/land --watch <pr>` or `--status` says "it's green: merge it by hand", merge it with
+   `gh pr merge <pr> --squash`.
 2. The **Land gate** check (`.github/workflows/land.yml`, `.github/land/gate.cjs`) is green only when all of these hold:
    - the latest run of every other check and status on the head passed or was skipped, and none is running;
    - `Conventions` ran on the head (it runs on every PR, so its run proves the PR's workflows started);
@@ -28,11 +31,12 @@ whether a PR can go in. The design and the settings it needs are in #5613.
    - its author isn't unvouched or denounced. An unvouched author's PR lands only by a maintainer's hand, even after
      `run-ci`.
    - When several open PRs share a head, they share the strictest verdict.
-3. The ruleset "land on green" requires the Land gate and resolved conversations. GitHub merges the moment both hold.
+3. Nothing merges by itself: auto-merge and the "land on green" ruleset are off. Once the gate is green, the PR's agent
+   merges it with `gh pr merge <pr> --squash`.
 4. `scripts/agent/land --watch <pr> --deadline 3600`, run with `run_in_background`, reads the PR board and exits:
    - 0 when the PR landed;
-   - 3 when it needs you, printing why (a failed check, a workflow that didn't start, no closing issue, a conflict,
-     an open thread, a base that isn't `main`);
+   - 3 when it needs you, printing why (it's green and waits for your hand merge, a failed check, a workflow that
+     didn't start, no closing issue, a conflict, an open thread, a base that isn't `main`);
    - 4 when it was closed without landing;
    - 124 at the deadline.
 
@@ -59,7 +63,15 @@ or calls a script other than its reviewed entry point.
 
 ## The PR shepherd
 
-`.github/workflows/pr-shepherd.yml` runs every 5 minutes on the Actions token, from the default branch:
+`.github/workflows/pr-shepherd.yml` runs every 5 minutes on the Actions token, from the default branch. GitHub drops
+scheduled runs on this repository (in one 48-hour stretch it ran twice, and the board went 1,167 minutes stale, #6553),
+so Land nudges it. On each `pull_request_target` event, Land's `nudge` job fetches `pr-board` anonymously with `git`
+and reads `board.json`'s `generatedAt`, the time `scripts/agent/land` measures. When the board is over 5 minutes old
+(or unreadable, or dated more than 5 minutes ahead) and no shepherd run started in the last 5 minutes, it dispatches
+the shepherd (`.github/land/nudge.cjs`). The job holds only `actions: write` and `contents: read`, checks out only the
+default branch and reads no pull request data. It nudges only the shepherd: the Land sweep stays a best-effort
+schedule, since the gate already re-runs on pull request, workflow run and check run events. The nudge needs pull
+request activity, so during a quiet stretch with no PR events the board can still age until the schedule fires.
 
 - **Landed bases.** A PR whose base branch already landed in `main` is retargeted to `main`.
 - **Known flakes.** A failed run is re-run once when every failed job's log matches an entry in
@@ -89,8 +101,8 @@ an hour.
 
 ## Migration
 
-Until the owner turns on auto-merge and the "land on green" ruleset (#5613), the Land gate, the stalled notes and the
-board only report: they block nothing. After that:
+Auto-merge stays off (#6510), so the Land gate, the stalled notes and the board only report: they block nothing,
+and agents merge a green PR by hand. If the owner ever turns on auto-merge and the "land on green" ruleset (#5613):
 
 - delete the local merge-queue and stalled-PR scripts;
 - replace hold lists with the `hold` label;
