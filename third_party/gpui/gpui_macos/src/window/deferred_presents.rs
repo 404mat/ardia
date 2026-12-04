@@ -145,7 +145,6 @@ impl<P: Pending, L: Supersedes> DeferredPresents<P, L> {
 
 pub(super) struct DeferredPresentDelivery {
     source: DispatchRetained<DispatchSource>,
-    window_state: *const Mutex<MacWindowState>,
 }
 
 impl DeferredPresentDelivery {
@@ -160,13 +159,11 @@ impl DeferredPresentDelivery {
             );
             source.set_context(window_state as *mut c_void);
             source.set_event_handler_f(present_ready_frame);
+            source.set_cancel_handler_f(release_delivery_context);
             source.resume();
             source
         };
-        Self {
-            source,
-            window_state,
-        }
+        Self { source }
     }
 
     pub(super) fn ready(&self) -> DeferredPresentReady {
@@ -178,8 +175,11 @@ impl DeferredPresentDelivery {
 impl Drop for DeferredPresentDelivery {
     fn drop(&mut self) {
         self.source.cancel();
-        drop(unsafe { Weak::from_raw(self.window_state) });
     }
+}
+
+extern "C" fn release_delivery_context(context: *mut c_void) {
+    drop(unsafe { Weak::from_raw(context as *const Mutex<MacWindowState>) });
 }
 
 extern "C" fn present_ready_frame(context: *mut c_void) {

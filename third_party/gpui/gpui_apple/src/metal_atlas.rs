@@ -19,7 +19,7 @@ use std::{
     ptr::NonNull,
     sync::{
         Arc, Weak,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
 };
 
@@ -28,10 +28,15 @@ pub struct MetalAtlas(Mutex<AtlasState<MetalAtlasTextures>>);
 pub(crate) type AtlasReclaimable = Arc<dyn Fn() + Send + Sync>;
 
 #[derive(Default)]
+struct ReadProgress {
+    completed: u64,
+    retired: usize,
+}
+
+#[derive(Default)]
 pub(crate) struct AtlasGpuReads {
     submitted: AtomicU64,
-    completed: AtomicU64,
-    retired: AtomicUsize,
+    progress: Mutex<ReadProgress>,
     on_reclaimable: Mutex<Option<AtlasReclaimable>>,
 }
 
@@ -41,8 +46,12 @@ impl AtlasGpuReads {
     }
 
     pub(crate) fn finish(&self, serial: u64) {
-        self.completed.fetch_max(serial, Ordering::AcqRel);
-        if self.retired.load(Ordering::Acquire) == 0 {
+        let wake = {
+            let mut progress = self.progress.lock();
+            progress.completed = progress.completed.max(serial);
+            progress.retired > 0
+        };
+        if !wake {
             return;
         }
         let notify = self.on_reclaimable.lock().clone();
@@ -59,8 +68,26 @@ impl AtlasGpuReads {
         self.submitted.load(Ordering::Acquire)
     }
 
-    fn is_finished(&self, serial: u64) -> bool {
-        self.completed.load(Ordering::Acquire) >= serial
+    fn retire_unless_finished(&self, serial: u64) -> bool {
+        let mut progress = self.progress.lock();
+        if progress.completed >= serial {
+            return false;
+        }
+        progress.retired += 1;
+        true
+    }
+
+    fn split_finished(
+        &self,
+        retired: Vec<(u64, AtlasTile)>,
+    ) -> (Vec<(u64, AtlasTile)>, Vec<(u64, AtlasTile)>) {
+        let mut progress = self.progress.lock();
+        let completed = progress.completed;
+        let (finished, pending): (Vec<_>, Vec<_>) = retired
+            .into_iter()
+            .partition(|(serial, _)| *serial <= completed);
+        progress.retired = pending.len();
+        (finished, pending)
     }
 }
 
@@ -106,21 +133,27 @@ impl MetalAtlas {
 
 pub(crate) struct AtlasReclaimer {
     source: DispatchRetained<DispatchSource>,
+    #[cfg(test)]
     atlas: *const MetalAtlas,
 }
 
 impl AtlasReclaimer {
     pub(crate) fn new(atlas: &Arc<MetalAtlas>) -> Self {
+        Self::on_queue(atlas, DispatchQueue::main())
+    }
+
+    fn on_queue(atlas: &Arc<MetalAtlas>, queue: &DispatchQueue) -> Self {
         let context = Weak::into_raw(Arc::downgrade(atlas));
         let source = unsafe {
             let source = DispatchSource::new(
                 &raw const _dispatch_source_type_data_add as *mut _,
                 0,
                 0,
-                Some(DispatchQueue::main()),
+                Some(queue),
             );
             source.set_context(context as *mut c_void);
             source.set_event_handler_f(reclaim_atlas);
+            source.set_cancel_handler_f(release_reclaimer_context);
             source.resume();
             source
         };
@@ -130,6 +163,7 @@ impl AtlasReclaimer {
             .notify_reclaimable_with(Arc::new(move || notify_source.merge_data(1)));
         Self {
             source,
+            #[cfg(test)]
             atlas: context,
         }
     }
@@ -143,7 +177,6 @@ impl AtlasReclaimer {
 impl Drop for AtlasReclaimer {
     fn drop(&mut self) {
         self.source.cancel();
-        drop(unsafe { Weak::from_raw(self.atlas) });
     }
 }
 
@@ -153,6 +186,10 @@ extern "C" fn reclaim_atlas(context: *mut c_void) {
     if let Some(atlas) = atlas.upgrade() {
         atlas.reclaim_finished_tiles();
     }
+}
+
+extern "C" fn release_reclaimer_context(context: *mut c_void) {
+    drop(unsafe { Weak::from_raw(context as *const MetalAtlas) });
 }
 
 struct MetalAtlasTextures {
@@ -226,13 +263,10 @@ impl AtlasBackend for MetalAtlasTextures {
     fn remove(&mut self, tile: AtlasTile) {
         self.reclaim_finished_tiles();
         let serial = self.gpu_reads.latest_submitted();
-        if self.gpu_reads.is_finished(serial) {
-            self.release_tile(tile);
-        } else {
+        if self.gpu_reads.retire_unless_finished(serial) {
             self.retired_tiles.push((serial, tile));
-            self.gpu_reads
-                .retired
-                .store(self.retired_tiles.len(), Ordering::Release);
+        } else {
+            self.release_tile(tile);
         }
     }
 }
@@ -242,15 +276,10 @@ impl MetalAtlasTextures {
         if self.retired_tiles.is_empty() {
             return;
         }
-        let gpu_reads = self.gpu_reads.clone();
-        let (finished, pending): (Vec<_>, Vec<_>) = self
-            .retired_tiles
-            .drain(..)
-            .partition(|(serial, _)| gpu_reads.is_finished(*serial));
+        let (finished, pending) = self
+            .gpu_reads
+            .split_finished(std::mem::take(&mut self.retired_tiles));
         self.retired_tiles = pending;
-        gpu_reads
-            .retired
-            .store(self.retired_tiles.len(), Ordering::Release);
         for (_, tile) in finished {
             self.release_tile(tile);
         }
@@ -522,9 +551,11 @@ fn point_from_etagere(value: etagere::Point) -> Point<DevicePixels> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dispatch2::DispatchQueueAttr;
     use gpui::{PlatformAtlas, point, size};
     use objc2_metal::{MTLCreateSystemDefaultDevice, MTLGPUFamily};
     use std::borrow::Cow;
+    use std::sync::atomic::AtomicUsize;
 
     #[test]
     fn test_remove_clears_stale_keys_from_tiles_by_key() {
@@ -701,6 +732,82 @@ mod tests {
             notified.load(Ordering::SeqCst),
             1,
             "frames with nothing retired don't wake the main queue"
+        );
+    }
+
+    #[test]
+    fn a_frame_finishing_while_a_tile_retires_never_strands_the_tile() {
+        let Some(atlas) = create_atlas() else {
+            return;
+        };
+        let atlas = Arc::new(atlas);
+        let gpu_reads = atlas.gpu_reads();
+        let woken = Arc::new(AtomicUsize::new(0));
+        let counted = woken.clone();
+        gpu_reads.notify_reclaimable_with(Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }));
+        let small = Size {
+            width: DevicePixels(16),
+            height: DevicePixels(16),
+        };
+        for round in 0..400 {
+            let key = make_image_key(round + 10, 0);
+            insert_tile(&atlas, key.clone(), small);
+            let serial = gpu_reads.begin();
+            let woken_before = woken.load(Ordering::SeqCst);
+            let finishing = gpu_reads.clone();
+            let finisher = std::thread::spawn(move || finishing.finish(serial));
+            atlas.remove(&key);
+            finisher.join().expect("the finishing thread");
+            assert!(
+                atlas.retired_tile_count() == 0 || woken.load(Ordering::SeqCst) > woken_before,
+                "round {round}: a retired tile was left with no wake to reclaim it"
+            );
+            atlas.reclaim_finished_tiles();
+            assert_eq!(atlas.retired_tile_count(), 0, "round {round}");
+        }
+    }
+
+    #[test]
+    fn a_reclaimer_dropped_mid_callback_keeps_its_context_until_the_callback_ends() {
+        let Some(atlas) = create_atlas() else {
+            return;
+        };
+        let atlas = Arc::new(atlas);
+        let queue = DispatchQueue::new("atlas-reclaim-test", DispatchQueueAttr::SERIAL);
+        let reclaimer = AtlasReclaimer::on_queue(&atlas, &queue);
+        let gpu_reads = atlas.gpu_reads();
+        let held = atlas.0.lock();
+        let notify = gpu_reads
+            .on_reclaimable
+            .lock()
+            .clone()
+            .expect("the reclaimer listens for finished frames");
+        notify();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while Arc::strong_count(&atlas) < 2 && std::time::Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            Arc::strong_count(&atlas),
+            2,
+            "the callback is running and waits on the atlas"
+        );
+        drop(reclaimer);
+        assert_eq!(
+            Arc::weak_count(&atlas),
+            1,
+            "cancelling doesn't free the context a running callback still reads"
+        );
+        drop(held);
+        while Arc::weak_count(&atlas) > 0 && std::time::Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            Arc::weak_count(&atlas),
+            0,
+            "the cancel handler frees the context once the callback ends"
         );
     }
 
