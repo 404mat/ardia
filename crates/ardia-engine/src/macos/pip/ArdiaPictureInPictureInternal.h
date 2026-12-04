@@ -17,7 +17,8 @@ constexpr CGFloat kPeek = 28;
 constexpr CGFloat kReturnMargin = 16;
 constexpr CGFloat kButtonMargin = 12, kButtonSize = 28;
 constexpr CFTimeInterval kCornerBendDuration = 0.2;
-constexpr CGFloat kRimAlpha = 0.17;
+
+void StyleVideoClip(CALayer *layer);
 
 }
 

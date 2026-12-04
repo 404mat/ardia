@@ -1,5 +1,6 @@
 pub mod backdrop;
 pub mod browser_window;
+pub mod capture;
 pub mod chrome;
 pub mod command_home;
 pub mod commands;

@@ -3820,6 +3820,7 @@ pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
                     .border_color(p.popover_border)
                     .bg(hsla(c.look.theme.window_tint[0]))
                     .shadow(crate::primitives::controls::panel_shadows(&p))
+                    .occlude()
                     .overflow_hidden()
                     .on_hover(move |hovered, w, _| {
                         let y = crate::scale::points(w.mouse_position().y);
