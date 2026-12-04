@@ -87,6 +87,11 @@ unsafe extern "C" {
 
 #[cfg(test)]
 pub(crate) fn write_database(path: &Path, sql: &str) {
+    with_written_database(path, sql, || {});
+}
+
+#[cfg(test)]
+pub(crate) fn with_written_database(path: &Path, sql: &str, while_open: impl FnOnce()) {
     const SQLITE_OPEN_CREATE: c_int = 0x0000_0004;
     let name = CString::new(path.to_string_lossy().as_bytes()).unwrap();
     let statements = CString::new(sql).unwrap();
@@ -109,8 +114,9 @@ pub(crate) fn write_database(path: &Path, sql: &str) {
             std::ptr::null_mut(),
         )
     };
-    unsafe { sqlite3_close(db) };
     assert_eq!(ran, SQLITE_OK, "the test database's statements run");
+    while_open();
+    unsafe { sqlite3_close(db) };
 }
 
 pub struct Snapshot {

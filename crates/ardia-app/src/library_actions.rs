@@ -778,9 +778,18 @@ impl AppCoordinator {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (window, question, cancel);
-            log::warn!("there's no dialog to ask in on this platform");
-            let _ = answer.send(unshown);
+            let shown = self.ask_confirmation(crate::webkit::tabs::ConfirmRequest {
+                id: 0,
+                window: Some(window.clone()),
+                title: question.title,
+                message: question.message,
+                confirm: question.confirm,
+                cancel: cancel.to_owned(),
+                unshown,
+            });
+            self.spawn_under(crate::counted::token(), async move {
+                let _ = answer.send(shown.await.unwrap_or(unshown));
+            });
         }
         reply
     }
@@ -1187,6 +1196,96 @@ mod tests {
         app.start();
         app.pump();
         (app, engine)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn desktop_confirmations_wait_for_the_shell_answer() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let (app, _) = downloads_app("desktop-confirmation");
+        let window = app.store.snapshot().window_order[0].clone();
+        app.take_effects();
+        for accepted in [false, true] {
+            let mut reply = app.ask_in_window_titled(
+                &window,
+                Confirmation {
+                    title: "Delete bookmark?".into(),
+                    message: "This bookmark will be removed.".into(),
+                    confirm: "Delete".into(),
+                    destructive: true,
+                },
+                "Keep Bookmark",
+            );
+            assert_eq!(reply.try_recv().unwrap(), None);
+            let request = app
+                .take_effects()
+                .into_iter()
+                .find_map(|effect| match effect {
+                    crate::coordinator::ShellEffect::Confirm(request) => Some(request),
+                    _ => None,
+                })
+                .expect("the shell receives the confirmation");
+            assert_eq!(request.window, Some(window.clone()));
+            assert_eq!(request.cancel, "Keep Bookmark");
+            app.answer_confirm(request.id, accepted);
+            app.poll_parked();
+            assert_eq!(reply.try_recv().unwrap(), Some(accepted));
+        }
+        for choice in [None, Some(0), Some(1), Some(99)] {
+            let mut reply = app.ask_in_window_unless_unshown(
+                &WindowId::new(ardia_ui::host::SETTINGS_WINDOW_ID),
+                Confirmation {
+                    title: crate::import_clash::CLASH_TITLE.into(),
+                    message: crate::import_clash::CLASH_MESSAGE.into(),
+                    confirm: crate::import_clash::CLASH_NEW.into(),
+                    destructive: false,
+                },
+                crate::import_clash::CLASH_REPLACE,
+                true,
+            );
+            let request = app
+                .take_effects()
+                .into_iter()
+                .find_map(|effect| match effect {
+                    crate::coordinator::ShellEffect::Confirm(request) => Some(request),
+                    _ => None,
+                })
+                .expect("the import clash reaches the shell");
+            assert!(request.unshown);
+            assert!(request.buttons()[0].is_cancel());
+            assert!(!request.buttons()[1].is_cancel());
+            app.answer_confirm(request.id, request.answered(choice));
+            app.poll_parked();
+            assert_eq!(reply.try_recv().unwrap(), Some(choice != Some(1)));
+        }
+        for kind in [
+            crate::close_warnings::WarningKind::ClosingWindow,
+            crate::close_warnings::WarningKind::ClosingLastTab,
+            crate::close_warnings::WarningKind::ClosingTabGroup,
+            crate::close_warnings::WarningKind::MovingTabsToProfile,
+        ] {
+            let mut reply = app.ask_warning(&crate::close_warnings::Warning {
+                kind,
+                window: Some(window.clone()),
+                title: "Close?".into(),
+                message: "Your tabs will close.".into(),
+                confirm: "Close".into(),
+                suppression: crate::close_warnings::ASK_AGAIN,
+                closing: Vec::new(),
+            });
+            assert_eq!(reply.try_recv().unwrap(), None);
+            let request = app
+                .take_effects()
+                .into_iter()
+                .find_map(|effect| match effect {
+                    crate::coordinator::ShellEffect::Confirm(request) => Some(request),
+                    _ => None,
+                })
+                .expect("close and profile warnings reach the shell");
+            app.answer_confirm(request.id, true);
+            app.poll_parked();
+            assert!(reply.try_recv().unwrap().unwrap().confirmed);
+        }
     }
 
     fn send_download(

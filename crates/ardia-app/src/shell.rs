@@ -270,13 +270,46 @@ impl Shell {
                 ardia_ui::settings::request_plugin_page(&name, cx);
                 self.open_utility(UtilityWindowKind::Settings, cx);
             }
+            ShellEffect::Message {
+                window,
+                title,
+                message,
+            } => {
+                let shown = match window.as_ref() {
+                    Some(window) if window.as_str() == ardia_ui::host::SETTINGS_WINDOW_ID => {
+                        self.utility.get(&UtilityWindowKind::Settings).copied()
+                    }
+                    Some(window) => self.coordinator.gpui_window(window),
+                    None => cx.active_window(),
+                };
+                if let Some(prompt) = shown.and_then(|handle| {
+                    handle
+                        .update(cx, |_, window, cx| {
+                            window.prompt(
+                                gpui::PromptLevel::Warning,
+                                &title,
+                                Some(&message),
+                                &["OK"],
+                                cx,
+                            )
+                        })
+                        .ok()
+                }) {
+                    cx.spawn(async move |_| {
+                        let _ = prompt.await;
+                    })
+                    .detach();
+                }
+            }
             ShellEffect::Confirm(request) => {
                 let coordinator = self.coordinator.clone();
-                let shown = request
-                    .window
-                    .as_ref()
-                    .and_then(|window| self.coordinator.gpui_window(window))
-                    .or_else(|| cx.active_window());
+                let shown = match request.window.as_ref() {
+                    Some(window) if window.as_str() == ardia_ui::host::SETTINGS_WINDOW_ID => {
+                        self.utility.get(&UtilityWindowKind::Settings).copied()
+                    }
+                    Some(window) => self.coordinator.gpui_window(window),
+                    None => cx.active_window(),
+                };
                 let prompt = shown.and_then(|handle| {
                     handle
                         .update(cx, |_, window, cx| {
@@ -284,7 +317,7 @@ impl Shell {
                                 gpui::PromptLevel::Warning,
                                 &request.title,
                                 Some(&request.message),
-                                &[request.confirm.as_str(), request.cancel.as_str()],
+                                &request.buttons(),
                                 cx,
                             )
                         })
@@ -295,12 +328,12 @@ impl Shell {
                 match prompt {
                     Some(prompt) => cx
                         .spawn(async move |_| {
-                            let chose = prompt.await.is_ok_and(|choice| choice == 0);
+                            let chose = request.answered(prompt.await.ok());
                             let _counting = carried.enter();
                             coordinator.answer_confirm(id, chose)
                         })
                         .detach(),
-                    None => coordinator.answer_confirm(id, false),
+                    None => coordinator.answer_confirm(id, request.answered(None)),
                 }
             }
             ShellEffect::ConfirmCloseWithDownloads {
@@ -1570,6 +1603,66 @@ mod tests {
         let counts = ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
         assert_eq!(counts["dock_reopens"], 2);
         assert_eq!(counts["dock_reopens_past_floating"], 1);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[gpui::test]
+    fn import_clashes_prompt_in_live_settings_and_default_safely_when_closed(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use ardia_engine::{BrowserEngine, MockBrowserEngine};
+        use std::sync::Arc;
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let store = Arc::new(ardia_state::BrowserStore::in_memory(
+            ardia_state::BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(
+                    ardia_state::persistence::session::LoadOptions::default(),
+                ),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch("settings-clash"),
+        ));
+        let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
+        let app = crate::AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
+        app.start();
+        app.pump();
+        app.take_effects();
+        let mut shell = super::Shell::new(app.clone(), super::ShellMode::Standalone);
+        cx.update(|cx| shell.open_utility(ardia_ui::UtilityWindowKind::Settings, cx));
+        let settings = shell.utility[&ardia_ui::UtilityWindowKind::Settings];
+        let mut reply = app.ask_import_as_new();
+        cx.update(|cx| {
+            shell.apply_effects(cx);
+        });
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer(crate::import_clash::CLASH_REPLACE);
+        cx.run_until_parked();
+        app.poll_parked();
+        assert_eq!(reply.try_recv().unwrap(), Some(false));
+
+        cx.update(|cx| cx.set_prompt_builder(gpui::fallback_prompt_renderer));
+        let mut reply = app.ask_import_as_new();
+        cx.update(|cx| {
+            shell.apply_effects(cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes(settings, "escape");
+        cx.run_until_parked();
+        app.poll_parked();
+        assert_eq!(reply.try_recv().unwrap(), Some(true));
+
+        cx.update(|cx| {
+            settings
+                .update(cx, |_, window, _| window.remove_window())
+                .unwrap()
+        });
+        let mut reply = app.ask_import_as_new();
+        cx.update(|cx| {
+            shell.apply_effects(cx);
+        });
+        cx.run_until_parked();
+        app.poll_parked();
+        assert_eq!(reply.try_recv().unwrap(), Some(true));
     }
 
     #[cfg(target_os = "macos")]

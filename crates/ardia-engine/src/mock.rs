@@ -119,6 +119,7 @@ struct MockState {
     lacks_sleep_if_unused: bool,
     redirects: HashMap<String, String>,
     profile_info_errors: HashMap<EngineProfileId, EngineError>,
+    profile_deletion_answers: HashMap<EngineProfileId, EngineResult<bool>>,
     defer_tab_opens: bool,
     opening_tabs: HashMap<EngineTabId, (i32, Vec<EngineEvent>)>,
 }
@@ -628,6 +629,22 @@ impl MockBrowserEngine {
             }
             None => {
                 state.profile_info_errors.remove(&profile);
+            }
+        }
+    }
+
+    pub fn answer_profile_deletion(
+        &self,
+        profile: EngineProfileId,
+        answer: Option<EngineResult<bool>>,
+    ) {
+        let mut state = self.state.lock();
+        match answer {
+            Some(answer) => {
+                state.profile_deletion_answers.insert(profile, answer);
+            }
+            None => {
+                state.profile_deletion_answers.remove(&profile);
             }
         }
     }
@@ -1205,6 +1222,19 @@ impl BrowserEngine for MockBrowserEngine {
     }
 
     fn delete_profile(&self, profile: EngineProfileId) -> Reply<bool> {
+        if let Some(answer) = self
+            .state
+            .lock()
+            .profile_deletion_answers
+            .get(&profile)
+            .cloned()
+            && !matches!(answer, Ok(true))
+        {
+            return self.gate.pass(
+                crate::mock_gate::HeldKind::DeleteProfile { profile },
+                Reply::ready(answer),
+            );
+        }
         let mut events = Vec::new();
         let deleted = {
             let mut state = self.state.lock();
@@ -1213,23 +1243,40 @@ impl BrowserEngine for MockBrowserEngine {
             } else if state.profile(profile).is_err() {
                 return Reply::err(EngineError::UnknownProfile(profile));
             } else {
+                let private = state
+                    .profiles
+                    .get(&profile)
+                    .and_then(|entry| entry.off_the_record);
+                let owned = |id| id == Some(profile) || (private.is_some() && id == private);
+                if state
+                    .tabs
+                    .iter()
+                    .any(|(id, tab)| owned(tab.info.profile) && state.held_closes.contains(id))
+                {
+                    return Reply::ok(false);
+                }
                 let tabs: Vec<EngineTabId> = state
                     .tabs
                     .iter()
-                    .filter(|(_, t)| !t.info.closed && t.info.profile == Some(profile))
+                    .filter(|(_, t)| !t.info.closed && owned(t.info.profile))
                     .map(|(id, _)| *id)
                     .collect();
                 for tab in tabs {
                     state.remove_tab(tab, &mut events);
                 }
-                if let Some(entry) = state.profiles.get_mut(&profile) {
-                    entry.info.destroyed = true;
+                for id in std::iter::once(profile).chain(private) {
+                    if let Some(entry) = state.profiles.get_mut(&id) {
+                        entry.info.destroyed = true;
+                    }
                 }
                 true
             }
         };
         self.publish_all(events);
-        Reply::ok(deleted)
+        self.gate.pass(
+            crate::mock_gate::HeldKind::DeleteProfile { profile },
+            Reply::ok(deleted),
+        )
     }
 
     fn profile_info(&self, profile: EngineProfileId) -> EngineResult<ProfileInfo> {

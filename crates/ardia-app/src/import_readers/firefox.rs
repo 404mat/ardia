@@ -564,30 +564,18 @@ mod tests {
         let profile = tempfile::tempdir().unwrap();
         let source = made.path().join("cookies.sqlite");
         let copy = profile.path().join("cookies.sqlite");
-        let sql = [
-            "PRAGMA journal_mode=WAL;".to_owned(),
-            "CREATE TABLE moz_cookies(host TEXT, name TEXT, value TEXT, path TEXT, expiry INTEGER, originAttributes TEXT);".to_owned(),
-            "INSERT INTO moz_cookies VALUES ('.example.com', 'checkpointed', 'one', '/', 0, '');".to_owned(),
-            "PRAGMA wal_checkpoint(TRUNCATE);".to_owned(),
-            "INSERT INTO moz_cookies VALUES ('.example.com', 'only_in_wal', 'two', '/', 0, '');".to_owned(),
-            format!(
-                ".shell cp '{0}' '{1}' && cp '{0}-wal' '{1}-wal'",
-                source.display(),
-                copy.display()
-            ),
-        ]
-        .join("\n");
-        let status = std::process::Command::new("/usr/bin/sqlite3")
-            .arg(&source)
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .and_then(|mut child| {
-                use std::io::Write;
-                child.stdin.take().unwrap().write_all(sql.as_bytes())?;
-                child.wait()
-            })
-            .unwrap();
-        assert!(status.success());
+        super::super::sqlite::with_written_database(
+            &source,
+            "PRAGMA journal_mode=WAL;
+             CREATE TABLE moz_cookies(host TEXT, name TEXT, value TEXT, path TEXT, expiry INTEGER, originAttributes TEXT);
+             INSERT INTO moz_cookies VALUES ('.example.com', 'checkpointed', 'one', '/', 0, '');
+             PRAGMA wal_checkpoint(TRUNCATE);
+             INSERT INTO moz_cookies VALUES ('.example.com', 'only_in_wal', 'two', '/', 0, '');",
+            || {
+                std::fs::copy(&source, &copy).unwrap();
+                std::fs::copy(source.with_extension("sqlite-wal"), copy.with_extension("sqlite-wal")).unwrap();
+            },
+        );
         assert!(
             std::fs::metadata(format!("{}-wal", copy.display()))
                 .unwrap()

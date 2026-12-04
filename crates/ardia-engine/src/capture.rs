@@ -1,5 +1,11 @@
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CaptureCapabilities {
+    pub viewport: bool,
+    pub full_page: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CaptureFrame {
     pub frame: u64,

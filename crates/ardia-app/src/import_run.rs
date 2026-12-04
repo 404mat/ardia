@@ -340,13 +340,12 @@ fn read_autofill(
     read.autofill = Some(found);
 }
 
-#[cfg(target_os = "macos")]
 fn read_firefox(
     plan: &ImportPlan,
     profile: &ImportBrowserProfile,
     cancel: &AtomicBool,
 ) -> ReadProfile {
-    use crate::import_readers::{favicons, firefox, firefox_logins, zen};
+    use crate::import_readers::{favicons, firefox, zen};
     let dir = PathBuf::from(&profile.path);
     let places = dir.join("places.sqlite");
     let mut read = ReadProfile {
@@ -391,7 +390,16 @@ fn read_firefox(
         _ => {}
     }
     if wants(plan, "passwords") {
-        read.passwords = Some(firefox_logins::logins(&dir, ""));
+        #[cfg(target_os = "macos")]
+        {
+            read.passwords = Some(crate::import_readers::firefox_logins::logins(&dir, ""));
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            read.passwords = Some(Err(
+                "Import Firefox passwords from an exported CSV file.".into()
+            ));
+        }
     }
     if wants(plan, "cookies") {
         let found = firefox::cookies(&dir, ardia_state::store::now_ms() as f64);
@@ -411,19 +419,6 @@ fn read_firefox(
     ardia_telemetry::counts::count("import_firefox_profiles");
     ardia_telemetry::counts::add("import_firefox_favicons", read.favicons.len() as u64);
     read
-}
-
-#[cfg(not(target_os = "macos"))]
-fn read_firefox(
-    _plan: &ImportPlan,
-    profile: &ImportBrowserProfile,
-    _cancel: &AtomicBool,
-) -> ReadProfile {
-    ReadProfile {
-        name: profile.name.clone(),
-        bookmarks: Some(Err("Firefox can only be imported on a Mac".into())),
-        ..ReadProfile::default()
-    }
 }
 
 fn read_pages(read: &ReadProfile) -> Vec<String> {
@@ -532,7 +527,6 @@ fn read_chromium(
     if cancel.load(Ordering::Acquire) {
         return read;
     }
-    #[cfg(target_os = "macos")]
     if wants(plan, "history") {
         read.history = Some(crate::import_readers::chromium_history::read_cancellable(
             &path, cancel,
@@ -656,10 +650,12 @@ fn read_chromium_favicons(
 fn read_chromium_favicons(
     _plan: &ImportPlan,
     _home: Option<&Path>,
-    _profile: &ImportBrowserProfile,
+    profile: &ImportBrowserProfile,
     _sidebar: Option<&crate::import_readers::arc_sidebar::ArcSidebar>,
-    _read: &mut ReadProfile,
+    read: &mut ReadProfile,
 ) {
+    read.favicons =
+        crate::import_readers::favicons::chromium(&[Path::new(&profile.path)], &read_pages(read));
 }
 
 pub fn read_plan_reading(
