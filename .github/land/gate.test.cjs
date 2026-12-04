@@ -710,7 +710,7 @@ const METADATA_SCRIPTS = {
   "land.yml": {
     evaluate: [[metadataScript("gate", "land/gate", "run", ", sha: process.env.LAND_SHA, numbers: process.env.LAND_NUMBERS"), LAND_INPUTS]],
     sweep: [[metadataScript("gate", "land/gate", "run")]],
-    nudge: [[metadataScript("nudge", "land/nudge", "run", ", boardWrittenAt: process.env.BOARD_WRITTEN_AT"), { BOARD_WRITTEN_AT: "${{ steps.board.outputs.written_at }}" }]],
+    nudge: [[metadataScript("nudge", "land/nudge", "run", ", boardGeneratedAt: process.env.BOARD_GENERATED_AT"), { BOARD_GENERATED_AT: "${{ steps.board.outputs.generated_at }}" }]],
   },
   "cla.yml": { cla: [[metadataScript("cla", "cla/cla", "run")]] },
   "stale.yml": { stale: [[metadataScript("stale", "stale/stale", "run")]] },
@@ -735,11 +735,11 @@ const ENGINE_STORE_RUN = 'scripts/engine/ci/store-pr-engines.sh --run "$RUN_ID" 
 const NUDGE_BOARD_RUN = [
   'dir="$RUNNER_TEMP/pr-board"',
   'git -c init.defaultBranch=board init -q "$dir"',
-  'written_at=""',
+  'generated_at=""',
   'if GIT_TERMINAL_PROMPT=0 timeout 60 git -C "$dir" -c credential.helper= fetch -q --depth=1 --no-tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" refs/heads/pr-board; then',
-  '  written_at=$(git -C "$dir" log -1 --format=%ct FETCH_HEAD) || written_at=""',
+  '  generated_at=$(git -C "$dir" show FETCH_HEAD:board.json | jq -r \'.generatedAt | strings | select(test("^[0-9][0-9TZ:.+-]{0,39}$"))\' 2>/dev/null) || generated_at=""',
   "fi",
-  'echo "written_at=$written_at" >> "$GITHUB_OUTPUT"',
+  'echo "generated_at=$generated_at" >> "$GITHUB_OUTPUT"',
   "",
 ].join("\n");
 const STEP_KEYS = ["id", "name", "if", "env", "uses", "with", "run"];

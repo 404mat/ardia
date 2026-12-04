@@ -6,7 +6,7 @@ const YAML = require("yaml");
 const nudge = require("./nudge.cjs");
 
 const NOW = Date.parse("2026-12-04T12:00:00Z");
-const secondsAgo = (minutes) => String(Math.floor((NOW - minutes * 60000) / 1000));
+const generatedAgo = (minutes) => new Date(NOW - minutes * 60000).toISOString();
 const WORKFLOWS = path.resolve(__dirname, "..", "workflows");
 const context = { repo: { owner: "o", repo: "r" }, payload: { repository: { default_branch: "main" } } };
 
@@ -35,54 +35,52 @@ function fakeCore() {
   return { lines, info: (line) => lines.push(line), warning: (line) => lines.push(line) };
 }
 
-test("a board under 5 minutes old costs no API call", async () => {
-  for (const minutes of [0, 1, 4.9]) {
+const nudgeWith = (boardGeneratedAt, github = fakeGithub(), core = fakeCore()) => nudge.run({ github, context, core, boardGeneratedAt, now: NOW });
+
+test("a board generated under 5 minutes ago costs no API call", async () => {
+  for (const minutes of [0, 1, 4.9, -0.5, -4.9]) {
     const github = fakeGithub();
     const core = fakeCore();
-    const result = await nudge.run({ github, context, core, boardWrittenAt: secondsAgo(minutes), now: NOW });
+    const result = await nudgeWith(generatedAgo(minutes), github, core);
     assert.equal(result.action, "fresh", String(minutes));
     assert.deepEqual(github.calls, [], String(minutes));
-    assert.match(core.lines.join("\n"), /fresh|old/);
+    assert.doesNotMatch(core.lines.join("\n"), /-\d/, String(minutes));
   }
 });
 
 test("a stale board with a shepherd run from the last 5 minutes makes only the list call", async () => {
   const github = fakeGithub({ runs: [{ id: 42, status: "queued", created_at: new Date(NOW - 60000).toISOString() }] });
   const core = fakeCore();
-  const result = await nudge.run({ github, context, core, boardWrittenAt: secondsAgo(30), now: NOW });
+  const result = await nudgeWith(generatedAgo(30), github, core);
   assert.equal(result.action, "running");
   assert.deepEqual(github.calls, [{ kind: "list", params: { owner: "o", repo: "r", workflow_id: "pr-shepherd.yml", created: `>=${new Date(NOW - 5 * 60000).toISOString()}`, per_page: 1 } }]);
   assert.match(core.lines.join("\n"), /42/);
 });
 
-test("a stale board with no recent shepherd run dispatches the shepherd and the sweep on the default branch", async () => {
+test("a stale board with no recent shepherd run dispatches only the shepherd, on the default branch", async () => {
   const github = fakeGithub();
   const core = fakeCore();
-  const result = await nudge.run({ github, context, core, boardWrittenAt: secondsAgo(1167), now: NOW });
+  const result = await nudgeWith(generatedAgo(1167), github, core);
   assert.equal(result.action, "dispatched");
-  assert.equal(github.calls.length, 3);
-  assert.equal(github.calls[0].kind, "list");
-  const dispatches = github.calls.slice(1).map((call) => call.params).sort((a, b) => a.workflow_id.localeCompare(b.workflow_id));
-  assert.deepEqual(dispatches, [
-    { owner: "o", repo: "r", workflow_id: "land.yml", ref: "main", inputs: { sha: "" } },
-    { owner: "o", repo: "r", workflow_id: "pr-shepherd.yml", ref: "main" },
-  ]);
+  assert.deepEqual(github.calls.map((call) => call.kind), ["list", "dispatch"]);
+  assert.deepEqual(github.calls[1].params, { owner: "o", repo: "r", workflow_id: "pr-shepherd.yml", ref: "main" });
   assert.match(core.lines.join("\n"), /1167 min/);
 });
 
-test("a missing or unreadable board counts as stale", async () => {
-  for (const boardWrittenAt of [null, undefined, "", "not a time", "-5"]) {
+test("a missing or unreadable generatedAt counts as stale", async () => {
+  for (const boardGeneratedAt of [null, undefined, "", "not a time", "NaN", "2026-13-45T99:99:99Z"]) {
     const github = fakeGithub();
-    const result = await nudge.run({ github, context, core: fakeCore(), boardWrittenAt, now: NOW });
-    assert.equal(result.action, "dispatched", JSON.stringify(boardWrittenAt));
-    assert.equal(github.calls.filter((call) => call.kind === "dispatch").length, 2, JSON.stringify(boardWrittenAt));
+    const result = await nudgeWith(boardGeneratedAt, github);
+    assert.equal(result.action, "dispatched", JSON.stringify(boardGeneratedAt));
+    assert.deepEqual(github.calls.map((call) => call.kind), ["list", "dispatch"], JSON.stringify(boardGeneratedAt));
   }
 });
 
-test("a board dated far in the future counts as stale", async () => {
-  const github = fakeGithub();
-  const result = await nudge.run({ github, context, core: fakeCore(), boardWrittenAt: secondsAgo(-60), now: NOW });
+test("a board generated more than 5 minutes in the future counts as stale", async () => {
+  const core = fakeCore();
+  const result = await nudgeWith(generatedAgo(-60), fakeGithub(), core);
   assert.equal(result.action, "dispatched");
+  assert.match(core.lines.join("\n"), /future/);
 });
 
 test("a failed dispatch fails the run", async () => {
@@ -90,16 +88,16 @@ test("a failed dispatch fails the run", async () => {
   github.rest.actions.createWorkflowDispatch = async () => {
     throw Object.assign(new Error("Server Error"), { status: 500 });
   };
-  await assert.rejects(nudge.run({ github, context, core: fakeCore(), boardWrittenAt: null, now: NOW }), /Server Error/);
+  await assert.rejects(nudgeWith(null, github), /Server Error/);
 });
 
 const land = () => YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "land.yml"), "utf8"));
 
-test("the nudge job holds only actions: write and contents: read, and collapses bursts", () => {
+test("the nudge job holds only actions: write and contents: read, and lets a started nudge finish", () => {
   const job = land().jobs.nudge;
   assert.ok(job, "land.yml has a nudge job");
   assert.deepEqual(job.permissions, { actions: "write", contents: "read" });
-  assert.deepEqual(job.concurrency, { group: "land-nudge", "cancel-in-progress": true });
+  assert.deepEqual(job.concurrency, { group: "land-nudge", "cancel-in-progress": false });
 });
 
 test("the nudge job runs only on pull request events, never on the runs it dispatches or the checks and runs Land follows", () => {
@@ -120,10 +118,12 @@ test("the nudge job checks out only the default branch, reads no pull request da
   assert.doesNotMatch(board.run, /\$\{\{/);
   assert.doesNotMatch(board.run, /TOKEN|Authorization|extraheader/i);
   assert.match(board.run, /fetch .*--depth=1 .*"\$GITHUB_SERVER_URL\/\$GITHUB_REPOSITORY" refs\/heads\/pr-board/);
-  assert.match(board.run, /%ct/);
+  assert.match(board.run, /git -C "\$dir" show FETCH_HEAD:board\.json/);
+  assert.match(board.run, /generatedAt/);
   const script = job.steps.find((step) => String(step.uses).startsWith("actions/github-script@"));
-  assert.deepEqual(script.env, { BOARD_WRITTEN_AT: "${{ steps.board.outputs.written_at }}" });
+  assert.deepEqual(script.env, { BOARD_GENERATED_AT: "${{ steps.board.outputs.generated_at }}" });
   assert.match(script.with.script, /\.github\/land\/nudge\.cjs/);
+  assert.equal(script.with.retries, 0);
 });
 
 test("the nudge job uses the same action pins as the other Land jobs", () => {

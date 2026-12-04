@@ -116,7 +116,7 @@ jobs:
     if: github.event_name == 'pull_request_target'
     concurrency:
       group: land-nudge
-      cancel-in-progress: true
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -128,16 +128,16 @@ jobs:
         run: |
           dir="$RUNNER_TEMP/pr-board"
           git -c init.defaultBranch=board init -q "$dir"
-          written_at=""
+          generated_at=""
           if GIT_TERMINAL_PROMPT=0 timeout 60 git -C "$dir" -c credential.helper= fetch -q --depth=1 --no-tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" refs/heads/pr-board; then
-            written_at=$(git -C "$dir" log -1 --format=%ct FETCH_HEAD) || written_at=""
+            generated_at=$(git -C "$dir" show FETCH_HEAD:board.json | jq -r '.generatedAt | strings | select(test("^[0-9][0-9TZ:.+-]{0,39}$"))' 2>/dev/null) || generated_at=""
           fi
-          echo "written_at=$written_at" >> "$GITHUB_OUTPUT"
+          echo "generated_at=$generated_at" >> "$GITHUB_OUTPUT"
       - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
         env:
-          BOARD_WRITTEN_AT: ${{ steps.board.outputs.written_at }}
+          BOARD_GENERATED_AT: ${{ steps.board.outputs.generated_at }}
         with:
-          retries: 3
+          retries: 0
           script: |
             const nudge = require(`${process.env.GITHUB_WORKSPACE}/.github/land/nudge.cjs`);
-            await nudge.run({ github, context, core, boardWrittenAt: process.env.BOARD_WRITTEN_AT });
+            await nudge.run({ github, context, core, boardGeneratedAt: process.env.BOARD_GENERATED_AT });
