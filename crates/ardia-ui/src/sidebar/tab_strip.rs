@@ -3760,6 +3760,10 @@ pub fn forget_window(window: &WindowId) {
     crate::sidebar::strip_counts::forget(window);
 }
 
+pub fn over_peek_edge(x: f32, y: f32) -> bool {
+    x >= TRAFFIC_LIGHTS_WIDTH && (0.0..PEEK_HOVER_HEIGHT).contains(&y)
+}
+
 pub fn over_peek_panel(x: f32, y: f32, window_width: f32) -> bool {
     (PEEK_LEFT..=window_width - PEEK_LEFT).contains(&x)
         && (PEEK_TOP..PEEK_TOP + PEEK_HEIGHT).contains(&y)
@@ -3880,8 +3884,10 @@ pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
                         }
                     })
                     .on_hover(move |hovered, w, _| {
-                        let y = crate::scale::points(w.mouse_position().y);
-                        if !*hovered && y >= PEEK_HOVER_HEIGHT {
+                        let pointer = w.mouse_position();
+                        let x = crate::scale::points(pointer.x);
+                        let y = crate::scale::points(pointer.y);
+                        if !*hovered && !over_peek_edge(x, y) {
                             with_peek(&leave_window, |p| p.leave(std::time::Instant::now()));
                             w.refresh();
                         }

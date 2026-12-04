@@ -461,3 +461,31 @@ fn leaving_the_top_edge_into_the_margin_beside_the_strip_starts_closing_it(
         );
     });
 }
+
+#[gpui::test]
+fn leaving_the_strip_up_into_the_traffic_lights_starts_closing_it(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, VisualTestContext, point, px};
+
+    let browser = auto_hidden_top_strip_with_open_peek(cx);
+    let panel = browser.bounds(cx, "strip-peek").expect("the peeked strip");
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_move(
+        point(panel.left() + px(20.0), panel.center().y),
+        None,
+        Modifiers::none(),
+    );
+    crate::sidebar::tab_strip::with_peek(&browser.window, |peek| {
+        assert!(peek.leave_at.is_none(), "the pointer is on the strip");
+    });
+    visual.simulate_mouse_move(
+        point(panel.left() + px(20.0), px(2.0)),
+        None,
+        Modifiers::none(),
+    );
+    crate::sidebar::tab_strip::with_peek(&browser.window, |peek| {
+        assert!(
+            peek.leave_at.is_some(),
+            "leaving the strip up into the traffic-light corner starts its close delay"
+        );
+    });
+}
