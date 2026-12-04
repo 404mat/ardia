@@ -2242,7 +2242,7 @@ mod tests {
 
     #[cfg(all(unix, not(target_os = "macos")))]
     fn process_state(pid: libc::pid_t) -> Option<((i64, i64), bool)> {
-        let stat = match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        let stat = match std::fs::read(format!("/proc/{pid}/stat")) {
             Ok(stat) => stat,
             Err(problem)
                 if problem.kind() == std::io::ErrorKind::NotFound
@@ -2252,8 +2252,9 @@ mod tests {
             }
             Err(problem) => panic!("couldn't read /proc/{pid}/stat: {problem}"),
         };
-        let (_, rest) = stat.rsplit_once(')')?;
-        let fields: Vec<&str> = rest.split_whitespace().collect();
+        let name_end = stat.iter().rposition(|byte| *byte == b')')?;
+        let fields = std::str::from_utf8(&stat[name_end + 1..]).ok()?;
+        let fields: Vec<&str> = fields.split_ascii_whitespace().collect();
         let zombie = fields.first()?.starts_with('Z');
         let started: i64 = fields.get(19)?.parse().ok()?;
         Some(((started, 0), zombie))
