@@ -79,6 +79,23 @@ impl BrowserDefinition {
         self.data_dir_at(home, configured_local_app_data().as_deref())
     }
 
+    fn firefox_roots_at(&self, home: &Path, local: Option<&Path>) -> Vec<PathBuf> {
+        if cfg!(target_os = "linux") {
+            self.linux_path
+                .map(|legacy| {
+                    linux_firefox_roots(
+                        home,
+                        configured_data_home("XDG_CONFIG_HOME").as_deref(),
+                        self.id,
+                        legacy,
+                    )
+                })
+                .unwrap_or_default()
+        } else {
+            self.data_dir_at(home, local).into_iter().collect()
+        }
+    }
+
     fn data_dir_at(&self, home: &Path, local: Option<&Path>) -> Option<PathBuf> {
         if cfg!(target_os = "macos") {
             Some(
@@ -123,24 +140,62 @@ fn windows_firefox_root(roaming: &Path, id: &str) -> Option<PathBuf> {
     }))
 }
 
-fn linux_firefox_root(home: &Path, config: Option<&Path>, id: &str, legacy: &str) -> PathBuf {
-    let legacy = home.join(legacy);
-    if legacy.join("profiles.ini").is_file() {
-        return legacy;
+fn preferred_firefox_root(legacy: PathBuf, current: PathBuf) -> PathBuf {
+    if legacy.join("profiles.ini").is_file() || !current.join("profiles.ini").is_file() {
+        legacy
+    } else {
+        current
     }
+}
+
+fn linux_firefox_roots(home: &Path, config: Option<&Path>, id: &str, legacy: &str) -> Vec<PathBuf> {
     let config = config
         .map(Path::to_path_buf)
         .unwrap_or_else(|| home.join(".config"));
-    let current = config.join(match id {
-        "firefox" => "mozilla/firefox",
-        "zen" => "zen",
-        _ => return legacy,
-    });
-    if current.join("profiles.ini").is_file() {
-        current
-    } else {
-        legacy
+    let (current, flatpak) = match id {
+        "firefox" => ("mozilla/firefox", "org.mozilla.firefox"),
+        "zen" => ("zen", "app.zen_browser.zen"),
+        _ => return vec![home.join(legacy)],
+    };
+    let sandbox = home.join(".var/app").join(flatpak);
+    let mut roots = vec![
+        preferred_firefox_root(home.join(legacy), config.join(current)),
+        preferred_firefox_root(sandbox.join(legacy), sandbox.join("config").join(current)),
+    ];
+    if id == "firefox" {
+        roots.push(home.join("snap/firefox/common/.mozilla/firefox"));
     }
+    roots
+}
+
+fn linux_firefox_root(home: &Path, config: Option<&Path>, id: &str, legacy: &str) -> PathBuf {
+    let roots = linux_firefox_roots(home, config, id, legacy);
+    roots
+        .iter()
+        .find(|root| root.join("profiles.ini").is_file())
+        .unwrap_or(&roots[0])
+        .clone()
+}
+
+fn firefox_profiles_in_roots(
+    definition: &BrowserDefinition,
+    roots: &[PathBuf],
+) -> Vec<ImportBrowserProfile> {
+    let mut seen = std::collections::HashSet::new();
+    roots
+        .iter()
+        .flat_map(|root| firefox_profiles(definition, root))
+        .filter_map(|mut profile| {
+            let path = std::fs::canonicalize(&profile.path).ok()?;
+            if !seen.insert(path.clone()) {
+                return None;
+            }
+            if roots.len() > 1 {
+                profile.id = path.to_string_lossy().into_owned();
+            }
+            Some(profile)
+        })
+        .collect()
 }
 
 const fn chromium(
@@ -599,10 +654,9 @@ pub fn plan_for_request(
         });
     }
     if let Some(found) = definition(&request.source).filter(|d| d.family == Family::Firefox) {
-        let root = home
-            .and_then(|home| found.data_dir(home))
-            .ok_or("there's no home folder to look in")?;
-        let mut profiles = firefox_profiles(found, &root);
+        let home = home.ok_or("there's no home folder to look in")?;
+        let roots = found.firefox_roots_at(home, configured_local_app_data().as_deref());
+        let mut profiles = firefox_profiles_in_roots(found, &roots);
         profiles.sort_by_key(|p| !p.is_default);
         profiles.truncate(1);
         if profiles.is_empty() {
@@ -1022,7 +1076,7 @@ fn detect_browsers_at(
                     Vec::new()
                 }
                 Family::Firefox => {
-                    firefox_profiles(definition, &definition.data_dir_at(home, local)?)
+                    firefox_profiles_in_roots(definition, &definition.firefox_roots_at(home, local))
                 }
                 Family::Chromium | Family::Arc => {
                     let root = definition.data_dir_at(home, local)?;
@@ -1056,8 +1110,14 @@ fn detect_browsers_at(
             }
             let needs_full_disk_access = definition.family != Family::Safari
                 && profiles.is_empty()
-                && definition.data_dir_at(home, local).is_some_and(|root| {
-                    is_access_denied(&root)
+                && if definition.family == Family::Firefox {
+                    definition.firefox_roots_at(home, local)
+                } else {
+                    definition.data_dir_at(home, local).into_iter().collect()
+                }
+                .iter()
+                .any(|root| {
+                    is_access_denied(root)
                         && ["Local State", "Default", "profiles.ini"]
                             .iter()
                             .any(|name| std::fs::symlink_metadata(root.join(name)).is_ok())
@@ -1361,6 +1421,83 @@ mod tests {
             std::fs::create_dir_all(&older).unwrap();
             std::fs::write(older.join("profiles.ini"), "[General]\n").unwrap();
             assert_eq!(linux_firefox_root(&home, Some(&config), id, legacy), older);
+        }
+    }
+
+    #[test]
+    fn linux_firefox_discovery_combines_packaged_installs_and_deduplicates_aliases() {
+        let scratch = tempfile::tempdir().unwrap();
+        let home = scratch.path().join("home");
+        let config = scratch.path().join("config");
+        for (id, legacy, flatpak, current) in [
+            (
+                "firefox",
+                ".mozilla/firefox",
+                "org.mozilla.firefox",
+                "mozilla/firefox",
+            ),
+            ("zen", ".zen", "app.zen_browser.zen", "zen"),
+        ] {
+            let sandbox = home.join(".var/app").join(flatpak);
+            let mut expected = vec![config.join(current), sandbox.join("config").join(current)];
+            if id == "firefox" {
+                expected.push(home.join("snap/firefox/common/.mozilla/firefox"));
+            }
+            for root in &expected {
+                std::fs::create_dir_all(root.join("Profiles/default")).unwrap();
+                std::fs::write(
+                    root.join("profiles.ini"),
+                    "[Profile0]\nName=Default\nIsRelative=1\nPath=Profiles/default\nDefault=1\n",
+                )
+                .unwrap();
+                std::fs::write(root.join("Profiles/default/places.sqlite"), []).unwrap();
+            }
+            let roots = linux_firefox_roots(&home, Some(&config), id, legacy);
+            assert_eq!(roots, expected);
+            let definition = definition(id).unwrap();
+            let profiles = firefox_profiles_in_roots(definition, &roots);
+            assert_eq!(profiles.len(), expected.len());
+            assert_eq!(
+                profiles
+                    .iter()
+                    .map(|p| &p.id)
+                    .collect::<std::collections::HashSet<_>>()
+                    .len(),
+                expected.len()
+            );
+            let duplicate_roots = roots
+                .iter()
+                .cloned()
+                .chain(roots.iter().cloned())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                firefox_profiles_in_roots(definition, &duplicate_roots),
+                profiles
+            );
+            #[cfg(unix)]
+            {
+                let alias = home.join(format!("{id}-alias"));
+                std::os::unix::fs::symlink(&roots[0], &alias).unwrap();
+                let mut with_alias = roots.clone();
+                with_alias.push(alias);
+                assert_eq!(firefox_profiles_in_roots(definition, &with_alias), profiles);
+            }
+            let old = sandbox.join(legacy);
+            std::fs::create_dir_all(old.join("Profiles/older")).unwrap();
+            std::fs::write(
+                old.join("profiles.ini"),
+                "[Profile0]\nName=Older\nIsRelative=1\nPath=Profiles/older\n",
+            )
+            .unwrap();
+            let roots = linux_firefox_roots(&home, Some(&config), id, legacy);
+            assert_eq!(roots[1], old);
+            assert!(
+                firefox_profiles_in_roots(definition, &roots)
+                    .iter()
+                    .any(|p| p.name == "Older")
+            );
+            std::fs::remove_file(config.join(current).join("profiles.ini")).unwrap();
+            assert_eq!(linux_firefox_root(&home, Some(&config), id, legacy), old);
         }
     }
 
