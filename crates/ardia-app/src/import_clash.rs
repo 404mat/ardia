@@ -111,7 +111,7 @@ fn applying_with<R>(chosen: HashMap<String, ProfileId>, run: impl FnOnce() -> R)
 }
 
 impl AppCoordinator {
-    fn ask_import_as_new(&self) -> oneshot::Receiver<bool> {
+    pub(crate) fn ask_import_as_new(&self) -> oneshot::Receiver<bool> {
         self.ask_in_window_unless_unshown(
             &WindowId::new(ardia_ui::host::SETTINGS_WINDOW_ID),
             ardia_ui::Confirmation {
