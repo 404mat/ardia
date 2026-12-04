@@ -163,6 +163,20 @@ export const syncConnectSession = () =>
     (phrase) => checkPhrase(phrase).isValid,
   );
 
+export const offersGoogleDrive = (): boolean => {
+  try {
+    return sync.offersGoogleDrive();
+  } catch {
+    return false;
+  }
+};
+
+export async function useGoogleDrive(phrase: string | null = null): Promise<ConnectResult> {
+  const result = await settled(() => sync.useGoogleDrive(phrase), { result: "folderUnavailable" } as ConnectResult);
+  if (phrase && result.result === "connected") showToast(CONNECTED_TOAST, "checkmark");
+  return result;
+}
+
 export const changeSyncFolder = (): Promise<ConnectResult> => settled(() => sync.changeFolder(), { result: "folderUnavailable" } as ConnectResult);
 
 export const pastedText = () => settled(() => pasteText(), "");
