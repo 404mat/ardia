@@ -20,6 +20,7 @@
 
 #include "ardia/core/ac_hooks.h"
 #include "ardia/desktop/ac_desktop_page_capture.h"
+#include "ardia/desktop/ac_desktop_page_script.h"
 #include "ardia/core/ac_host_visibility.h"
 #include "ardia/core/ac_launch_switches.h"
 #include "ardia/linux/ac_linux_app_core.h"
@@ -31,6 +32,7 @@
 #include "ardia/linux/ac_linux_launch_config.h"
 #include "ardia/linux/ac_linux_launch_urls.h"
 #include "ardia/linux/ac_linux_page_prompts.h"
+#include "ardia/linux/ac_linux_page_channel.h"
 #include "ardia/linux/ac_linux_tab_sleep.h"
 #include "ardia/linux/ac_linux_x11_host.h"
 #include "ardia/linux/public/ardia_engine_api.h"
@@ -76,9 +78,9 @@
 #include "chrome/browser/profiles/delete_profile_helper.h"
 #include "chrome/browser/profiles/profile_metrics.h"
 #include "chrome/browser/profiles/profile_destroyer.h"
+#include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profile_manager_observer.h"
 #include "chrome/browser/profiles/nuke_profile_directory_utils.h"
-#include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/resource_coordinator/lifecycle_unit_state.mojom.h"
 #include "chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h"
 #include "chrome/browser/ui/browser.h"
@@ -157,6 +159,7 @@ extern std::unique_ptr<BrowserFrameView> (*g_ardia_linux_frame_view)(
     BrowserView* browser_view);
 extern void (*g_ardia_linux_before_shutdown)();
 extern bool (*g_ardia_linux_defer_quit)();
+extern void (*g_ardia_linux_page_host_binder)(content::RenderFrameHost&, blink::AssociatedInterfaceRegistry&);
 
 namespace ardiacore {
 
@@ -804,6 +807,7 @@ class AppTabObserver
   bool left_by_download_ = false;
   bool discarded_ = false;
   bool fullscreen_ = false;
+  bool page_channel_attached_ = false;
   int http_status_ = 0;
   int document_count_ = 0;
   int64_t opening_navigation_id_ = 0;
@@ -840,6 +844,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     g_ardia_linux_frame_view = &CreateLinuxHostedFrameView;
     g_ardia_linux_before_shutdown = &StopLinuxAppHost;
     g_ardia_linux_defer_quit = []() { return TheHost().DeferQuitIfAsked(); };
+    g_ardia_linux_page_host_binder = &RegisterLinuxPageHostBinder;
   }
 
   bool StartLibrary(const base::FilePath& library_path) {
@@ -1391,6 +1396,12 @@ class LinuxAppHost : public BrowserCollectionObserver,
     payload.Set("event", "openUrls");
     payload.Set("urls", std::move(urls));
     Emit("bridge", std::move(payload));
+  }
+
+  uint64_t ParentOf(content::WebContents* contents) const {
+    auto found = hosted_.find(BrowserOf(contents));
+    return found != hosted_.end() && attached_windows_.Contains(found->second.parent)
+               ? found->second.parent : 0;
   }
 
   void TabDestroyed(AppTabObserver* observer) {
@@ -2531,6 +2542,24 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return;
     }
     const std::string op = StringArg(args, "op");
+    if (op == "callPage" || op == "callFrame") {
+      const std::string frame = op == "callFrame" ? StringArg(args, "frame") : std::string();
+      if (op == "callFrame" && frame.empty()) {
+        reply.SendError("frame is required");
+        return;
+      }
+      if (!LinuxPageChannel::GetOrCreate(contents)->CallPage(
+              StringArg(args, "kind"), StringArg(args, "json"), frame)) {
+        reply.SendError("the page frame is unavailable");
+      } else {
+        reply.SendDict(OkDict());
+      }
+      return;
+    }
+    if (op == "hasFrame") {
+      reply.SendValue(base::Value(LinuxPageChannel::GetOrCreate(contents)->HasFrame(StringArg(args, "frame"))));
+      return;
+    }
     if (op == "executeExtensionAction") {
       base::ListValue values;
       values.Append(StringArg(args, "extensionId"));
@@ -2686,6 +2715,16 @@ class LinuxAppHost : public BrowserCollectionObserver,
 
   void DispatchEngineOp(const base::DictValue& args, AppReply reply) {
     const std::string op = StringArg(args, "op");
+    if (op == "setPageScript") {
+      const base::Value* script = args.Find("script");
+      if (script && !script->is_string() && !script->is_none()) {
+        reply.SendError("page script must be a string or null");
+        return;
+      }
+      ardia::desktop_page::SetPageScript(StringArg(args, "script"));
+      reply.SendDict(OkDict());
+      return;
+    }
     if (op == "chromiumVersion") {
       reply.SendValue(base::Value(std::string(version_info::GetVersionNumber())));
       return;
@@ -3474,6 +3513,29 @@ void AppTabObserver::ObserveHelpers() {
   content::WebContents* contents = web_contents();
   if (!contents) {
     return;
+  }
+  if (!page_channel_attached_) {
+    LinuxPageChannelHooks hooks;
+    hooks.raw = base::BindRepeating(
+        [](base::WeakPtr<AppTabObserver> observer, content::RenderFrameHost& frame,
+           const std::string& kind, const std::string& json) {
+          if (!observer || observer->key().empty()) return false;
+          const uint64_t parent = TheHost().ParentOf(observer->web_contents());
+          if (!parent) return false;
+          base::DictValue event;
+          event.Set("event", "pageMessage");
+          event.Set("key", observer->key());
+          event.Set("windowHandle", FormatDecimalUint64(parent));
+          event.Set("kind", kind);
+          event.Set("json", json);
+          event.Set("frame", LinuxPageChannel::FrameId(&frame));
+          event.Set("main", frame.IsInPrimaryMainFrame());
+          event.Set("origin", frame.GetLastCommittedOrigin().Serialize());
+          TheHost().Emit("bridge", std::move(event));
+          return true;
+        }, weak_factory_.GetWeakPtr());
+    LinuxPageChannel::GetOrCreate(contents)->Attach(std::move(hooks));
+    page_channel_attached_ = true;
   }
   if (!favicon_observation_.IsObserving()) {
     if (auto* driver = favicon::ContentFaviconDriver::FromWebContents(contents)) {
