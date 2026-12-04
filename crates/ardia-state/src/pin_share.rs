@@ -189,6 +189,14 @@ pub fn holder_of<'a>(s: &'a BrowserState, id: &TabId) -> Option<&'a Arc<Tab>> {
     best
 }
 
+pub fn live_page_of(s: &BrowserState, id: &TabId) -> TabId {
+    s.tabs
+        .get(id)
+        .filter(|t| is_frozen(t))
+        .and_then(|_| holder_of(s, id))
+        .map_or_else(|| id.clone(), |holder| holder.id.clone())
+}
+
 pub fn is_page_unloaded(s: &BrowserState, id: &TabId) -> bool {
     let Some(t) = s.tabs.get(id) else {
         return false;
@@ -359,12 +367,12 @@ pub fn swap_pin_page(s: &BrowserState, id: &TabId) -> Option<Swapped> {
         let tabs = Arc::make_mut(&mut next.tabs);
         let mut moved = (*holder).clone();
         moved.window_id = to.clone();
-        moved.profile_id = copy.profile_id.clone();
+        moved.move_to_profile(copy.profile_id.clone());
         tabs.insert(a.clone(), Arc::new(moved));
         let mut frozen = (*copy).clone();
         take_shown_fields(&mut frozen, &holder);
         frozen.window_id = from.clone();
-        frozen.profile_id = holder.profile_id.clone();
+        frozen.move_to_profile(holder.profile_id.clone());
         frozen.page = frozen_on(&copy, &a);
         tabs.insert(b.clone(), Arc::new(frozen));
         for t in s.tabs.values() {

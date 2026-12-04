@@ -97,6 +97,21 @@ impl Extras {
             _subscriptions: vec![subscription],
         }
     }
+
+    pub fn set_style(
+        &self,
+        style: InputStyle,
+        field_style: InputStyle,
+        cx: &mut Context<SettingsWindowView>,
+    ) {
+        self.setup_input
+            .update(cx, |input, cx| input.set_style(style, cx));
+        for field in self.plugin_values.fields.values() {
+            field
+                .input
+                .update(cx, |input, cx| input.set_style(field_style, cx));
+        }
+    }
 }
 
 fn cmd(text: impl Into<String>) -> Msg {

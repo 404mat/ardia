@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const shepherd = require("./shepherd.cjs");
+const gate = require("./gate.cjs");
 const appToken = require("./app-token.cjs");
 
 const NOW = Date.parse("2026-11-30T20:00:00Z");
@@ -173,10 +174,10 @@ test("review threads past the first page count as unresolved", () => {
 const conventionsNode = { __typename: "CheckRun", databaseId: 1, name: "conventions", status: "COMPLETED", conclusion: "SUCCESS", checkSuite: { databaseId: 10, app: { slug: "github-actions" }, workflowRun: { databaseId: 5, event: "pull_request", workflow: { name: "Conventions" } } } };
 const greptileNode = { __typename: "CheckRun", databaseId: 2, name: "Greptile Review", status: "COMPLETED", conclusion: "SUCCESS", checkSuite: { databaseId: 20, app: { slug: "greptile-apps" }, workflowRun: null } };
 const failedNode = { __typename: "CheckRun", databaseId: 3, name: "GPUI crates", status: "COMPLETED", conclusion: "FAILURE", checkSuite: { databaseId: 30, app: { slug: "github-actions" }, workflowRun: { databaseId: 77, event: "pull_request", workflow: { name: "GPUI" } } } };
-const linkedNode = { __typename: "CheckRun", databaseId: 4, name: "linked-issue", status: "COMPLETED", conclusion: "SUCCESS", checkSuite: { databaseId: 40, app: { slug: "github-actions" }, workflowRun: { databaseId: 6, event: "pull_request_target", workflow: { name: "Linked issue" } } } };
-const passing = [conventionsNode, greptileNode, linkedNode];
+const gateNode = (status = "COMPLETED", conclusion = "SUCCESS", databaseId = 9) => ({ __typename: "CheckRun", databaseId, name: gate.GATE, status, conclusion, title: "", checkSuite: { databaseId: 90, app: { slug: "github-actions" }, workflowRun: null } });
+const passing = [conventionsNode, greptileNode, gateNode()];
 
-function node({ number = 1, updatedAt = ago(45), mergeable = "MERGEABLE", base = "main", threads = [], totalThreads, labels = ["vouch:trusted", "land"], author = "mantrakp04", autoMerge = true, contexts = passing, hasNextPage = false, state = "OPEN" } = {}) {
+function node({ number = 1, updatedAt = ago(45), mergeable = "MERGEABLE", base = "main", threads = [], totalThreads, labels = ["vouch:trusted", "land"], author = "mantrakp04", autoMerge = true, contexts = passing, hasNextPage = false, state = "OPEN", body = "Closes #12", closing = [12] } = {}) {
   const head = String(number).repeat(40).slice(0, 40);
   return {
     number,
@@ -188,9 +189,12 @@ function node({ number = 1, updatedAt = ago(45), mergeable = "MERGEABLE", base =
     headRefName: `branch-${number}`,
     headRefOid: head,
     baseRefName: base,
+    body,
+    baseRepository: { nameWithOwner: "o/r", defaultBranchRef: { name: "main" } },
+    closingIssuesReferences: { totalCount: closing.length, nodes: closing.map((issue) => ({ number: issue, repository: { nameWithOwner: "o/r" } })) },
     mergeable,
     state,
-    author: { login: author },
+    author: { __typename: "User", login: author },
     autoMergeRequest: autoMerge ? { enabledAt: ago(60) } : null,
     labels: { totalCount: labels.length, nodes: labels.map((name) => ({ name })) },
     reviewThreads: { totalCount: totalThreads === undefined ? threads.length : totalThreads, nodes: threads.map((isResolved) => ({ isResolved })) },
@@ -513,6 +517,39 @@ test("a held PR outside the read that shares a green head turns the board red, a
   assert.equal(entry.gate, "failure");
   assert.match(entry.gateReasons.join("\n"), /#77: On hold/);
   assert.equal(board.autoMergeAllowed, true);
+});
+
+test("the board judges the closing issue as the gate does: a PR that closes none is red, and so is a green head shared with one outside the read", async () => {
+  const board = await shepherd.run({ github: fakeGithub({ pages: [[node({ number: 1, body: "Docs only", closing: [] }), node({ number: 2 })]] }), context, core, now: NOW, appToken: "", dryRun: true });
+  const bare = board.prs.find((item) => item.number === 1);
+  assert.equal(bare.gate, "failure");
+  assert.match(bare.gateReasons.join("\n"), /Closes no issue/);
+  assert.equal(board.prs.find((item) => item.number === 2).gate, "success");
+  const shown = node({ number: 3 });
+  const outside = { ...node({ number: 78, body: "Docs only", closing: [] }), headRefOid: shown.headRefOid, labels: { totalCount: 2, nodes: [{ name: "vouch:trusted" }, { name: "land" }] } };
+  const shared = await shepherd.run({ github: fakeGithub({ pages: [[shown]], siblings: { [shown.headRefOid]: [outside] } }), context, core, now: NOW, appToken: "", dryRun: true });
+  const entry = shared.prs.find((item) => item.number === 3);
+  assert.equal(entry.gate, "failure");
+  assert.match(entry.gateReasons.join("\n"), /#78: Closes no issue/);
+});
+
+test("the board never shows a head greener than its Land gate check: one the gate marked unread, or hasn't written yet, reads pending", async () => {
+  const pages = [[node({ number: 1 }), node({ number: 2, contexts: [conventionsNode, greptileNode, gateNode("IN_PROGRESS", null)] }), node({ number: 3, contexts: [conventionsNode, greptileNode] })]];
+  const board = await shepherd.run({ github: fakeGithub({ pages }), context, core, now: NOW, appToken: "", dryRun: true });
+  const entry = (number) => board.prs.find((item) => item.number === number);
+  assert.equal(entry(1).gate, "success");
+  for (const number of [2, 3]) {
+    assert.equal(entry(number).gate, "pending", String(number));
+    assert.deepEqual(entry(number).gateReasons, [gate.GATE_UNCONFIRMED]);
+  }
+});
+
+test("PRs sharing a head get one answer: the newest Land gate check any of them was read with decides for all", async () => {
+  const first = node({ number: 1 });
+  const second = { ...node({ number: 2, contexts: [conventionsNode, greptileNode, gateNode("COMPLETED", "SUCCESS", 9), gateNode("IN_PROGRESS", null, 12)] }), headRefOid: first.headRefOid };
+  second.commits.nodes[0].commit.oid = first.headRefOid;
+  const board = await shepherd.run({ github: fakeGithub({ pages: [[first, second]] }), context, core, now: NOW, appToken: "", dryRun: true });
+  assert.deepEqual(board.prs.map((item) => [item.number, item.gate]), [[1, "pending"], [2, "pending"]]);
 });
 
 test("a JSON merge is refused at the last moment when trust was revoked, even with vouch:trusted still on", async () => {

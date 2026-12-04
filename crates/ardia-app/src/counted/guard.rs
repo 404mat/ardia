@@ -26,6 +26,7 @@ const REVIEWED: &[(&str, &str)] = &[
         "no-telemetry",
     ),
     ("control_doorbell.rs present block", "per-event"),
+    ("control_doorbell.rs present executor", "token-captured"),
     (
         "control_doorbell.rs settle_control_ask_off_main thread",
         "token-captured",
@@ -68,6 +69,7 @@ const REVIEWED: &[(&str, &str)] = &[
     ("intro_music.rs stop thread", "no-telemetry"),
     ("ipc.rs admit thread", "per-event"),
     ("ipc.rs start thread", "per-event"),
+    ("ipc_pipe.rs start thread", "per-event"),
     ("link_activation.rs hold block", "per-event"),
     ("link_activation.rs install_hook block", "no-telemetry"),
     ("link_activation.rs observe block", "per-event"),
@@ -82,8 +84,8 @@ const REVIEWED: &[(&str, &str)] = &[
     ("mouse_shortcuts.rs install block", "per-event"),
     ("native_messaging.rs observe_activation block", "per-event"),
     ("notifications.rs post block", "no-telemetry"),
+    ("notifications_freedesktop.rs listen thread", "per-event"),
     ("ntp_extras.rs change thread", "no-telemetry"),
-    ("ntp_extras.rs preload thread", "no-telemetry"),
     ("ntp_extras.rs set_sharing thread", "no-telemetry"),
     ("page_swipe.rs hit_chain block", "per-event"),
     ("page_window_drag.rs install block", "per-event"),
@@ -120,6 +122,9 @@ const REVIEWED: &[(&str, &str)] = &[
     ("screen_lock.rs observe block", "per-event"),
     ("scripting.rs ticks thread", "no-telemetry"),
     ("scripting/mac.rs install executor", "token-captured"),
+    ("scroll_phase.rs install block", "per-event"),
+    ("scroll_phase.rs install block", "per-event"),
+    ("scroll_phase.rs install block", "per-event"),
     ("scroll_zoom.rs install block", "per-event"),
     (
         "settings_services.rs choose_unpacked_extension thread",
@@ -230,8 +235,14 @@ const REVIEWED: &[(&str, &str)] = &[
         "webkit/site_data/native.rs every_cookie block",
         "no-telemetry",
     ),
-    ("webkit/site_data/native.rs write block", "no-telemetry"),
-    ("webkit/site_data/native.rs write block", "no-telemetry"),
+    (
+        "webkit/site_data/native.rs write_tracked block",
+        "no-telemetry",
+    ),
+    (
+        "webkit/site_data/native.rs write_tracked block",
+        "no-telemetry",
+    ),
     ("window_frames.rs after dispatch", "no-telemetry"),
     ("window_frames.rs run_on_main dispatch", "no-telemetry"),
     ("window_frames.rs restore_and_watch_aux block", "per-event"),
@@ -252,6 +263,7 @@ const QUEUE_REASONS: &[&str] = &[
 ];
 
 const REVIEWED_QUEUES: &[(&str, &str)] = &[
+    ("capture/save.rs items", "data"),
     ("control_doorbell.rs queued", "token-captured"),
     ("control_events.rs queues", "data"),
     ("control_ops/devtools.rs CLOSED_UNSEEN", "data"),
@@ -268,6 +280,8 @@ const REVIEWED_QUEUES: &[(&str, &str)] = &[
     ("link_clicks.rs notes", "no-telemetry"),
     ("link_clicks.rs tabs", "no-telemetry"),
     ("link_sources.rs SENDERS", "data"),
+    ("notifications_freedesktop.rs early", "data"),
+    ("notifications_freedesktop.rs shown", "data"),
     ("page_swipe.rs queued", "data"),
     ("page_window_drag.rs queued", "data"),
     ("plugins/service.rs commits", "token-captured"),

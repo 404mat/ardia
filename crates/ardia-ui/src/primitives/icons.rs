@@ -170,6 +170,7 @@ icons! {
     Stethoscope => "stethoscope", "<path d=\"M3.5 2v3.5a2.75 2.75 0 0 0 5.5 0V2M6.25 8.25v1.5a3 3 0 0 0 6 0V8\"/><circle cx=\"12.25\" cy=\"6.75\" r=\"1.25\"/>";
     TextSearch => "text.magnifyingglass", "<path d=\"M2 4h7M2 7h4M2 10h3\"/><circle cx=\"10.5\" cy=\"9.5\" r=\"2.75\"/><path d=\"m12.5 11.5 2 2\"/>";
     Pencil => "pencil", "<path d=\"M10.75 2.75l2.5 2.5-7.5 7.5-3.25.75.75-3.25Z\"/><path d=\"M9.25 4.25l2.5 2.5\"/>";
+    CameraViewfinder => "camera.viewfinder", "<path d=\"M1.75 4.75v-1.5a1.5 1.5 0 0 1 1.5-1.5h1.5M11.25 1.75h1.5a1.5 1.5 0 0 1 1.5 1.5v1.5M14.25 11.25v1.5a1.5 1.5 0 0 1-1.5 1.5h-1.5M4.75 14.25h-1.5a1.5 1.5 0 0 1-1.5-1.5v-1.5\"/><rect x=\"4.25\" y=\"5.5\" width=\"7.5\" height=\"5.5\" rx=\"1\"/><circle cx=\"8\" cy=\"8.25\" r=\"1.4\"/>";
     Photo => "photo", "<rect x=\"1.75\" y=\"2.75\" width=\"12.5\" height=\"10.5\" rx=\"2\"/><circle cx=\"5.5\" cy=\"6.25\" r=\"1.25\"/><path d=\"M1.75 11.5 5.5 8.5l2.5 2 2.75-2.75 3.5 3.25\"/>";
     EyeSlash => "eye.slash", "<path d=\"M1.5 8s2.4-4.75 6.5-4.75S14.5 8 14.5 8s-2.4 4.75-6.5 4.75S1.5 8 1.5 8Z\"/><circle cx=\"8\" cy=\"8\" r=\"2\"/><path d=\"M2.75 2.75l10.5 10.5\"/>";
     PersonCropCircle => "person.crop.circle", "<circle cx=\"8\" cy=\"8\" r=\"6.25\"/><circle cx=\"8\" cy=\"6.5\" r=\"2.25\"/><path d=\"M4 12.4a4.6 4.6 0 0 1 8 0\"/>";

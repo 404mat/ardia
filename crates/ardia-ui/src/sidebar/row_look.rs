@@ -199,7 +199,7 @@ pub fn row_marks(state: &BrowserState, tab: &Tab) -> RowMarks {
     let unloaded = ardia_state::pin_share::is_page_unloaded(state, &tab.id);
     let faded = (state.settings.fade_unloaded_tabs && unloaded) || closed_top_app(state, tab);
     let sleeping = tab.page.is_asleep();
-    let dim_title = state.settings.strike_sleeping_tabs && (sleeping || faded);
+    let dim_title = state.settings.strike_sleeping_tabs && (sleeping || unloaded);
     RowMarks {
         faded,
         sleeping,
@@ -611,6 +611,34 @@ mod tests {
         assert!(strong.new_tab_label.a > base.new_tab_label.a);
         assert!(strong.new_tab_icon.a > base.new_tab_icon.a);
         assert_eq!(strong.multi_selected, base.multi_selected);
+    }
+
+    #[test]
+    fn dim_title_alone_dims_an_unloaded_tab_and_fade_alone_only_fades_it() {
+        use ardia_state::{ProfileId, TabId, WindowId};
+        let mut tab = Tab::new(
+            TabId::new("a"),
+            WindowId::new("w"),
+            ProfileId::default_profile(),
+            "https://example.com/",
+            0,
+        );
+        tab.page = ardia_state::model::TabPage::IDLE;
+        let mut state = BrowserState::default();
+        std::sync::Arc::make_mut(&mut state.tabs)
+            .insert(tab.id.clone(), std::sync::Arc::new(tab.clone()));
+        let marks_with = |state: &mut BrowserState, fade: bool, dim: bool| {
+            let settings = std::sync::Arc::make_mut(&mut state.settings);
+            settings.fade_unloaded_tabs = fade;
+            settings.strike_sleeping_tabs = dim;
+            row_marks(state, &tab)
+        };
+        let dim_only = marks_with(&mut state, false, true);
+        assert!(dim_only.dim_title && !dim_only.faded);
+        let fade_only = marks_with(&mut state, true, false);
+        assert!(fade_only.faded && !fade_only.dim_title);
+        let both = marks_with(&mut state, true, true);
+        assert!(both.faded && both.dim_title);
     }
 
     #[test]

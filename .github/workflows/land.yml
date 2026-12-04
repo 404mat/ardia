@@ -2,7 +2,7 @@ name: Land
 
 on:
   pull_request_target:
-    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, labeled, unlabeled]
+    types: [opened, edited, reopened, synchronize, ready_for_review, converted_to_draft, labeled, unlabeled]
   workflow_run:
     types: [requested, in_progress, completed]
     workflows:
@@ -14,7 +14,6 @@ on:
       - Engine series
       - GPUI
       - iOS
-      - Linked issue
       - Linux engine fixtures
       - Rust
       - Stale pull requests
@@ -44,6 +43,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       checks: write
+      issues: read
       pull-requests: read
       statuses: read
       contents: read
