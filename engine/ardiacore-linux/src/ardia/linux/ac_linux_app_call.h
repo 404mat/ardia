@@ -4,9 +4,9 @@
 #include <utility>
 
 #if defined(__clang__)
-#define ARDIA_CALL_INTO_APP_SKIPS_CFI [[clang::no_sanitize("cfi-icall")]]
+#define ARDIA_CALL_INTO_APP_SKIPS_CFI [[gnu::noinline, clang::no_sanitize("cfi-icall")]]
 #else
-#define ARDIA_CALL_INTO_APP_SKIPS_CFI
+#define ARDIA_CALL_INTO_APP_SKIPS_CFI [[gnu::noinline]]
 #endif
 
 namespace ardiacore {

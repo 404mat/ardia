@@ -50,6 +50,11 @@ APP_POINTER_TYPES = r'(?:ArdiaEngine(?:Reply|EventSink|Task|FdReady|Ask)|ArdiaAp
 APP_ENTRY_POINTS = {'abi_version_fn', 'start_fn', 'stop_fn_', 'failure_text_fn_', 'event_sink_'}
 
 
+def in_member_initializer_list(source, position):
+    statement = source[max(source.rfind('{', 0, position), source.rfind(';', 0, position), source.rfind('}', 0, position)) + 1:position]
+    return '?' not in statement and re.search(r'\)\s*(?:const\s*)?(?:noexcept\s*)?(?<!:):(?!:)', statement) is not None
+
+
 def direct_app_calls(source):
     pointers = set(re.findall(APP_POINTER_TYPES + r'\s+(\w+)\s*[=;,)]', source))
     pointers |= set(re.findall(r'auto\s+(\w+)\s*=\s*reinterpret_cast<' + APP_POINTER_TYPES + '>', source))
@@ -57,7 +62,7 @@ def direct_app_calls(source):
     lines = []
     for pointer in sorted(pointers):
         for match in re.finditer(r'(?<![\w:])' + re.escape(pointer) + r'\s*\(', source):
-            if source[:match.start()].rstrip().endswith((':', ',')):
+            if in_member_initializer_list(source, match.start()):
                 continue
             before = source[source.rfind('\n', 0, match.start()) + 1:match.start()]
             member = re.search(r'(?:->|\.)$', before)
@@ -143,7 +148,8 @@ class LinuxAppHostTests(unittest.TestCase):
 
     def test_every_call_into_the_app_library_skips_cfi(self):
         helper = (LINUX / 'ac_linux_app_call.h').read_text()
-        self.assertIn('[[clang::no_sanitize("cfi-icall")]]', helper)
+        self.assertIn('clang::no_sanitize("cfi-icall")', helper)
+        self.assertIn('gnu::noinline', helper)
         self.assertIn('CallIntoApp(Function function', helper)
         for name in ('ac_linux_app_host.cc', 'ac_linux_app_core.cc', 'ac_linux_fd_watch.cc'):
             calls = direct_app_calls((LINUX / name).read_text())
@@ -161,9 +167,12 @@ struct Host {
   void This() { this->event_sink_(nullptr, "t", "{}"); }
   void Wrapped(void* context) { CallIntoApp(event_sink_, context, "t", "{}"); }
   void Field(Host* source) { CallIntoApp(source->ready, nullptr, 1, 2); }
+  void Ternary(bool quiet) { quiet ? Skip() : event_sink_(nullptr, "t", "{}"); }
+  void Argument(void* context) { Note(context, event_sink_(context, "t", "{}")); }
+  Host(ArdiaEngineFdReady r, int) : ready(r), other(ready) {}
 };
 """
-        self.assertEqual(direct_app_calls(source), [6, 7, 8])
+        self.assertEqual(direct_app_calls(source), [6, 7, 8, 11, 12])
 
     def test_app_host_wires_v2_api_never_dlcloses_and_hooks_lifecycle(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()
