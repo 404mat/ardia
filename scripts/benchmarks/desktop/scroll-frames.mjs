@@ -15,8 +15,9 @@
 //     --port <n>         CDP port (default 9561); --page-port <n> (default 9571)
 //     --list             print the cases and exit
 //     --min-draw-ratio <r>
-//                        exit 1 when a scroll case's median compositor draw rate (drawHz) for any arm is under r times
-//                        the display rate (0.9 with a battery arm checks that Battery Saver never caps page scrolling)
+//                        exit 1 when a trackpad, fingers or wheel case's median compositor draw rate (drawHz) for any
+//                        arm is under r times the display rate (0.9 with a battery arm checks that Battery Saver never
+//                        caps page scrolling)
 //
 // Input: trackpad, fingers and wheel gestures are CGEvent scroll-wheel events posted to the instance's pid and window
 // (acperf postscroll: phases, then momentum events, at 120 events/s unless the case says 90 or 60; wheel is 12 notches
@@ -53,6 +54,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { devtools, launch, sleep } from "../../lib/instance.mjs";
 import { frameRates, rate } from "./frame-rates.mjs";
+import { gpuiSeedSession } from "./gpui-driver.mjs";
 import { pdfFrameTargets, pdfRates, pdfRep, servePdf } from "./scroll-frames-pdf.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -281,14 +283,15 @@ try {
   for (let round = 0; round < +opt.rounds; round++) {
     for (const arm of round % 2 ? [...arms].reverse() : arms) {
       const data = join(out, `data-${arm.label}`);
-      const inst = await launch(arm.app, { data, port, js: "none", ready: false, fresh: true, onboarded: true, env: arm.env, ...(arm.battery ? { test: "lowPowerMode" } : {}) });
+      const startUrl = `http://127.0.0.1:${pagePort}/article`;
+      const inst = await launch(arm.app, { data, port, js: "none", ready: false, fresh: true, onboarded: true, session: gpuiSeedSession(startUrl, { warnBeforeQuitting: false }),
+        files: { "telemetry.json": { sharing: false, installId: null, decidedAt: 1, askDoneAt: 1 } }, env: arm.env, ...(arm.battery ? { test: { lowPowerMode: true } } : {}) });
       try {
         let b = null;
         for (const end = Date.now() + 60000; !b && Date.now() < end; await sleep(200)) b = await inst.browser().catch(() => null);
-        const { targetId } = await b.send("Target.createTarget", { url: `http://127.0.0.1:${pagePort}/article` });
-        await b.send("Target.activateTarget", { targetId });
         let target = null;
-        for (const end = Date.now() + 20000; !target && Date.now() < end; await sleep(150)) target = (await inst.targets()).find((t) => t.id === targetId);
+        for (const end = Date.now() + 30000; !target && Date.now() < end; await sleep(150)) target = (await inst.targets()).find((t) => t.type === "page" && t.url.startsWith(startUrl));
+        if (!target) throw new Error(`the seeded tab never loaded ${startUrl}`);
         const d = await devtools(target);
         await sleep(3000);
         if (arm.battery) await batterySaverOn(inst);
@@ -366,7 +369,7 @@ for (const r of results.filter((r) => r.error && cases.some((c) => c.pdf && c.id
 if (opt["min-draw-ratio"]) {
   const floor = +opt["min-draw-ratio"] * (+screen.maxHz || 60);
   const slow = [];
-  for (const c of cases.filter((c) => !c.pdf && c.src !== "idle"))
+  for (const c of cases.filter((c) => !c.pdf && ["trackpad", "fingers", "wheel"].includes(c.src)))
     for (const arm of arms) {
       const hz = median(results.filter((r) => r.case === c.id && r.arm === arm.label && !r.error).map((r) => r.drawHz));
       if (hz === null || hz < floor) slow.push(`${c.id} ${arm.label}: ${hz ?? "no draws"} Hz`);
