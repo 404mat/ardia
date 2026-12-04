@@ -162,6 +162,7 @@ final class PageGestures: NSObject, UIGestureRecognizerDelegate {
     let width = container.bounds.width
     switch recognizer.state {
     case .began:
+      settleRunningSwipe(of: page)
       let direction: SwipeNavigationDirection = recognizer.velocity(in: container).x > 0 ? .back : .forward
       let isPastHistory = direction == .back ? !page.canGoBack : !page.canGoForward
       let scrollPan = webView.scrollView.panGestureRecognizer
@@ -280,6 +281,13 @@ final class PageGestures: NSObject, UIGestureRecognizerDelegate {
     }
     self.animator = animator
     animator.startAnimation()
+  }
+
+  private func settleRunningSwipe(of page: WebTab) {
+    guard let animator, animator.state == .active else { return }
+    if !page.isPrivate { PendingCounts.add(PendingCounts.pageSwipesOverlapped) }
+    animator.stopAnimation(false)
+    animator.finishAnimation(at: .end)
   }
 
   func cancel() {
