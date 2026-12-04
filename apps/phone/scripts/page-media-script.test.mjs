@@ -2154,6 +2154,24 @@ test("deferred PiP close cannot pause a new native playback after an eventless r
   }
 });
 
+test("deferred PiP close cannot pause native playback after a rejected play on a paused video", async () => {
+  const one = floatingPlayback();
+  one.video.pause();
+  one.video.refuses = true;
+  await assert.rejects(one.video.play(), /NotAllowedError/);
+  one.action("defer");
+  one.flush();
+  const deferred = one.report().playback;
+  one.video.stopped = false;
+  one.video.dispatchEvent({ type: "play" });
+  one.video.dispatchEvent({ type: "playing" });
+  one.flush();
+  const restarted = one.report().playback;
+  one.action("close");
+  assert.equal(one.video.paused, false);
+  assert.notEqual(restarted, deferred);
+});
+
 test("history restoration cannot reuse a floating binding from before pagehide", () => {
   const one = floatingPlayback();
   one.leave();

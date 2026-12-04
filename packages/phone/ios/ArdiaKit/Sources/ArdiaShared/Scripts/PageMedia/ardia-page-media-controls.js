@@ -226,6 +226,7 @@
     const element = active.element.deref();
     if (!element || elements.get(element) !== id || !attached(element)) return false;
     if (action === "defer") {
+      if (isPaused(element)) independent.delete(element);
       closingFloat = { ...active, deferred: playbackOf(element), source: element.currentSrc };
       floating = null;
       return true;
