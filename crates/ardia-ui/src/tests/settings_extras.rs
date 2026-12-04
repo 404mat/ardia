@@ -90,7 +90,10 @@ fn settings_search_resolves_text_chords_and_both_tab_switcher_directions(cx: &mu
                     map.primary(SWITCHER_BACKWARD).unwrap().format(platform),
                 ),
             ];
-            for (id, query) in queries {
+            for (id, query) in queries
+                .into_iter()
+                .chain((!platform.is_mac()).then(|| ("reload", "F5".to_owned())))
+            {
                 view.query = query.clone();
                 view.shortcut_query = query;
                 let hits = crate::settings::panes::key_hits(view);
@@ -101,6 +104,12 @@ fn settings_search_resolves_text_chords_and_both_tab_switcher_directions(cx: &mu
                     "{}",
                     view.shortcut_query
                 );
+                if id == "reload" {
+                    assert!(
+                        rows.iter()
+                            .any(|row| row.id == id && row.shown.contains("F5"))
+                    );
+                }
                 if id.starts_with("tabSwitcher:") {
                     assert!(!hits.iter().any(|hit| hit.id == "tabSwitcher"));
                     assert_eq!(
@@ -110,6 +119,11 @@ fn settings_search_resolves_text_chords_and_both_tab_switcher_directions(cx: &mu
                         1
                     );
                 }
+            }
+            view.shortcut_query = "Tab".to_owned();
+            let rows = crate::settings::panes::shortcut_entries(view);
+            for id in ["newTab", "closeTab"] {
+                assert!(rows.iter().any(|row| row.id == id));
             }
         })
         .expect("settings open");

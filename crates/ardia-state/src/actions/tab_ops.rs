@@ -25,6 +25,10 @@ impl Tx<'_> {
             self.forget_openers(window, &profile);
         }
         let shown_before = w.active_tab_ids.get(&profile).cloned();
+        let shown_top_app = shown_before
+            .as_ref()
+            .filter(|_| !spec.background)
+            .and_then(|id| self.shown_top_app(id));
         let link_opener = spec.opener.clone().filter(|_| !spec.background);
         let id = self.ids.tab();
         let opener = spec
@@ -57,6 +61,7 @@ impl Tx<'_> {
         }
         tab.opener_id = spec.opener.clone();
         tab.link_opener_id = spec.opener;
+        tab.close_return_to = shown_top_app.filter(|_| tab.pin.is_none());
         tab.unseen = spec.background;
         let index =
             spec.index.unwrap_or_else(|| {
@@ -636,6 +641,14 @@ impl Tx<'_> {
         }
         self.out.tab = Some(id.clone());
         Ok(())
+    }
+
+    pub(super) fn shown_top_app(&self, shown: &TabId) -> Option<TabId> {
+        self.s
+            .tabs
+            .get(shown)
+            .filter(|t| crate::pin_share::is_top_app(t))
+            .map(|t| t.id.clone())
     }
 
     pub(super) fn switch_keeps_openers(&self, from: &TabId, to: &TabId) -> bool {
