@@ -36,7 +36,6 @@ On iPhone, missing on Android:
 | Clearing cookies and cache for a time range | all time only; history follows the range |
 | Incognito on every phone | needs a System WebView with profiles, else it asks for a WebView update |
 | Open and archived tabs in system search (#5712) | absent |
-| Fill the desktop's synced passwords inside Ardia, including Incognito (#5700) | equivalent in-app filling is in PR #5771 for #5701, pending landing |
 
 On Android, missing on iPhone: none.
 
@@ -57,3 +56,5 @@ These are decided and are not gaps:
 - Liquid Glass is drawn differently on each phone; the look is the same.
 - Control Center controls on iPhone are Quick Settings tiles on Android.
 - Full Page screenshots on iPhone is Capture more on Android.
+- Synced passwords fill only in Ardia's own tabs, including private tabs, on both iPhone and Android
+  (owner, 2026-12-03).
