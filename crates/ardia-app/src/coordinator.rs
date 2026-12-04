@@ -205,6 +205,13 @@ impl Default for Applied {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TabSwitchTicket {
+    pub tab: TabId,
+    pub generation: u64,
+    pub released: bool,
+}
+
 #[derive(Default)]
 pub struct Bridge {
     pub windows: BiMap<WindowId, EngineWindowId>,
@@ -245,6 +252,9 @@ pub struct Bridge {
     pub confirm_hold: Option<Vec<futures::channel::oneshot::Sender<bool>>>,
     pub control_wait_cap: Option<std::time::Duration>,
     pub engine_active: HashMap<WindowId, EngineTabId>,
+    pub deferred_activate: HashMap<WindowId, (EngineWindowId, EngineTabId, TabId, u64)>,
+    pub tab_switches: HashMap<WindowId, TabSwitchTicket>,
+    pub tab_switch_generation: u64,
     pub strip_follow: crate::strip_follow::StripFollow,
     pub window_profiles: HashMap<WindowId, ProfileId>,
     pub applied: HashMap<TabId, Applied>,
@@ -4948,13 +4958,6 @@ impl UiHost for AppCoordinator {
         self.page_overlay_of(tab_id)
     }
 
-    fn new_tab_notice(
-        &self,
-        window_id: &WindowId,
-    ) -> Option<ardia_ui::window::page_overlays::NewTabNotice> {
-        self.new_tab_notice_of(window_id)
-    }
-
     fn frozen_picture(&self, window_id: &WindowId) -> Option<Arc<gpui::Image>> {
         self.frozen_picture_in(window_id)
     }
@@ -4965,6 +4968,26 @@ impl UiHost for AppCoordinator {
 
     fn remember_tab_picture(&self, tab_id: &TabId) {
         self.remember_picture(tab_id);
+    }
+
+    fn has_retired_tab_pictures(&self) -> bool {
+        self.has_retired_pictures()
+    }
+
+    fn take_retired_tab_pictures(&self) -> Vec<Arc<gpui::RenderImage>> {
+        self.take_retired_pictures()
+    }
+
+    fn tab_switch_ticket(&self, window_id: &WindowId, tab_id: &TabId) -> u64 {
+        self.tab_switch_ticket_for(window_id, tab_id)
+    }
+
+    fn finish_tab_switch(&self, window_id: &WindowId, tab_id: &TabId, ticket: u64) {
+        let window_id = window_id.clone();
+        let tab_id = tab_id.clone();
+        self.post(move |coordinator| {
+            coordinator.release_tab_switch(&window_id, &tab_id, ticket);
+        });
     }
 
     fn capture_shown(
