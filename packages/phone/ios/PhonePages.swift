@@ -127,6 +127,7 @@ final class PhonePages {
     if !isBackground, pageID == nil, let shownPageID, PageView.host(of: shownPageID)?.passwordFill?.keepsShownPageDuringAuthentication == true { return }
     shownPageID = pageID
     engine.show(pageID.flatMap { tabIDs[$0] })
+    PageLoginSaves.shared.shownPageChanged(pageID)
   }
 
   func loadHTML(_ pageID: String, html: String, baseURL: String) throws {
