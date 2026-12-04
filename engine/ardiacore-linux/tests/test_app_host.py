@@ -57,6 +57,9 @@ TYPE_KEYWORDS = {'void', 'bool', 'char', 'char8_t', 'char16_t', 'char32_t', 'wch
                  'consteval', 'constinit', 'thread_local', 'register', 'virtual', 'explicit', 'friend', 'mutable',
                  'typedef', 'struct', 'class', 'enum', 'union', 'typename'}
 CONSTRUCTOR_PREFIX = re.compile(r'(?:^|[;{}]|(?<!:):|template\s*<[^;{}]*>|\b(?:explicit|constexpr|inline))\s*$')
+TEMPLATE_ARGUMENTS = re.compile(r'(?<=[\w:])<((?:[\w:\s,*]|&(?!&))*)>')
+DECLARATION_SUFFIX = re.compile(
+    r'\s*(?:;|\{|->|\[\[|=(?!=)|(?:const|volatile|noexcept|override|final|requires|try)\b)')
 DECLARATION_SCOPE = re.compile(r'(?:\b(?:struct|class|union|namespace)\b[^;{}()]*|extern\s*"C"\s*)$')
 
 
@@ -159,13 +162,33 @@ def is_member_initializer_name(source, position):
 
 def without_template_arguments(text):
     while True:
-        stripped = re.sub(r'<[^<>;{}()]*>', '', text)
+        stripped = TEMPLATE_ARGUMENTS.sub(
+            lambda match: match.group(0) if set(re.findall(r'\w+', match.group(1))) & NON_TYPE_KEYWORDS else '', text)
         if stripped == text:
             return text
         text = stripped
 
 
-def is_declaration(source, position):
+def matching_close(source, open_paren):
+    depth = 0
+    for index in range(open_paren, len(source)):
+        if source[index] in '([{':
+            depth += 1
+        elif source[index] in ')]}':
+            depth -= 1
+            if depth == 0:
+                return index
+    return -1
+
+
+def ends_like_declaration(source, open_paren):
+    close = matching_close(source, open_paren)
+    return close >= 0 and DECLARATION_SUFFIX.match(source, close + 1) is not None
+
+
+def is_declaration(source, position, open_paren):
+    if not ends_like_declaration(source, open_paren):
+        return False
     prefix = without_template_arguments(source[statement_start(source, position):position])
     tokens = re.findall(r'[\w:]+|&&|[*&]|\S', prefix)
     words = [token for token in tokens if re.fullmatch(r'[\w:]+', token)]
@@ -190,7 +213,10 @@ def direct_app_calls(source):
         for match in re.finditer(r'(?<![\w:])' + re.escape(pointer) + r'\s*\(', source):
             before = source[:match.start()].rstrip()
             member = before.endswith(('->', '.'))
-            if not member and (is_member_initializer_name(source, match.start()) or is_declaration(source, match.start())):
+            if member:
+                lines.append(source.count('\n', 0, match.start()) + 1)
+                continue
+            if is_member_initializer_name(source, match.start()) or is_declaration(source, match.start(), match.end() - 1):
                 continue
             lines.append(source.count('\n', 0, match.start()) + 1)
     return sorted(set(lines))
@@ -352,6 +378,26 @@ struct Host {
 };
 """
         self.assertEqual(direct_app_calls(source), [5, 6, 8, 9, 12])
+
+    def test_the_cfi_guard_tells_comparisons_from_template_arguments_and_needs_a_declaration_suffix(self):
+        source = """
+struct Host {
+  ArdiaAppStopFunction stop_fn_ = nullptr;
+  ArdiaAppAbiVersionFunction abi_version_fn = nullptr;
+  void Ternary(int low, int high) { low < high and high > abi_version_fn() ? Yes() : No(); }
+  void And(int low, int high) { low < high and high > abi_version_fn(); }
+  void Logical(int low, int high) { low < high && high > abi_version_fn(); }
+  void Chained(int low, int high) { low < high > abi_version_fn(); }
+  void Compared(int ok) { Foo abi_version_fn() == ok; }
+  std::unique_ptr<Foo<int>> const& abi_version_fn(char);
+  void Local() { const Foo<int, Bar<char>>* abi_version_fn(); ArdiaEngineTask stop_fn_(nullptr); }
+  virtual Foo<Bar&>* abi_version_fn(long) const override;
+  Foo abi_version_fn(short) = delete;
+  auto abi_version_fn(float) -> int;
+  void Run() { unsigned& abi_version_fn(); }
+};
+"""
+        self.assertEqual(direct_app_calls(source), [5, 6, 7, 8, 9])
 
     def test_app_host_wires_v2_api_never_dlcloses_and_hooks_lifecycle(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()
