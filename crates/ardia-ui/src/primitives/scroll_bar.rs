@@ -30,12 +30,6 @@ pub struct Track {
 }
 
 impl Track {
-    pub fn differs(&self, other: &Track) -> bool {
-        (self.length - other.length).abs() > MOVED_SLACK
-            || (self.viewport - other.viewport).abs() > MOVED_SLACK
-            || (self.content - other.content).abs() > MOVED_SLACK
-    }
-
     pub fn room(&self) -> f32 {
         (self.content - self.viewport).max(0.0)
     }
@@ -281,21 +275,9 @@ fn end_drag(state: &Entity<ScrollBarState>, cx: &mut App) {
     });
 }
 
-fn watch(
-    state: Entity<ScrollBarState>,
-    handle: ScrollHandle,
-    insets: Insets,
-    (drawn, drawn_offset): (Track, f32),
-) -> impl IntoElement {
+fn watch(state: Entity<ScrollBarState>) -> impl IntoElement {
     canvas(
-        move |bounds, window, _| {
-            if insets.track(&handle).differs(&drawn)
-                || (scrolled(&handle) - drawn_offset).abs() > MOVED_SLACK
-            {
-                window.request_animation_frame();
-            }
-            window.insert_hitbox(bounds, HitboxBehavior::Normal)
-        },
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
         move |_, hitbox, window, _| {
             let moved = state.clone();
             let over = hitbox.clone();
@@ -416,6 +398,29 @@ fn press(
 
 impl RenderOnce for ScrollBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = window.use_keyed_state(ElementId::Name(self.id.clone()), cx, |_, _| {
+            ScrollBarState::default()
+        });
+        canvas(
+            move |bounds, window, cx| {
+                let mut overlay = self.overlay(state, window, cx).into_any_element();
+                overlay.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
+                overlay
+            },
+            |_, mut overlay, window, cx| overlay.paint(window, cx),
+        )
+        .absolute()
+        .inset_0()
+    }
+}
+
+impl ScrollBar {
+    fn overlay(
+        self,
+        state: Entity<ScrollBarState>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> impl IntoElement {
         let now = motion_clock::now();
         let fade = if cx.reduce_motion() {
             Duration::ZERO
@@ -424,9 +429,6 @@ impl RenderOnce for ScrollBar {
         };
         let track = self.insets.track(&self.handle);
         let overflows = track.overflows();
-        let state = window.use_keyed_state(ElementId::Name(self.id.clone()), cx, |_, _| {
-            ScrollBarState::default()
-        });
         let others_drag = cx.has_active_drag();
         let offset = scrolled(&self.handle);
         let (reveal, held, dragging) = state.update(cx, |bar, _| {
@@ -465,8 +467,8 @@ impl RenderOnce for ScrollBar {
         let hover_state = state.clone();
         let insets = self.insets;
         div()
-            .absolute()
-            .inset_0()
+            .relative()
+            .size_full()
             .when(overflows, |this| {
                 this.child(
                     div()
@@ -512,12 +514,7 @@ impl RenderOnce for ScrollBar {
                         }),
                 )
             })
-            .child(watch(
-                state.clone(),
-                self.handle.clone(),
-                insets,
-                (track, offset),
-            ))
+            .child(watch(state.clone()))
             .when(dragging, |this| {
                 this.child(drag_tracker(state.clone(), self.handle.clone(), insets))
             })
@@ -634,6 +631,7 @@ mod tests {
     }
 
     struct ScrolledByCode {
+        height: std::rc::Rc<std::cell::Cell<f32>>,
         handle: ScrollHandle,
         p: Palette,
     }
@@ -642,7 +640,7 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
             div()
                 .w(gpui::px(200.))
-                .h(gpui::px(300.))
+                .h(gpui::px(self.height.get()))
                 .relative()
                 .child(
                     div()
@@ -673,7 +671,13 @@ mod tests {
         )
         .p;
         let shown = handle.clone();
-        let (view, visual) = cx.add_window_view(move |_, _| ScrolledByCode { handle: shown, p });
+        let height = std::rc::Rc::new(std::cell::Cell::new(300.0));
+        let list_height = height.clone();
+        let (view, visual) = cx.add_window_view(move |_, _| ScrolledByCode {
+            height: list_height,
+            handle: shown,
+            p,
+        });
         motion_clock::step_by_hand();
         visual.run_until_parked();
         let mut settled = false;
@@ -693,10 +697,26 @@ mod tests {
         });
         visual.run_until_parked();
         let went = scrolled(&handle);
-        let asked = visual.update(|window, cx| window.simulate_next_frame(cx));
-        visual.run_until_parked();
         let thumb = visual.debug_bounds("scroll-bar-thumb:scrolled-by-code");
+        let resized = visual.update(|window, cx| {
+            height.set(180.0);
+            window.refresh();
+            window.draw(cx).clear(cx);
+            window.debug_bounds("scroll-bar-thumb:scrolled-by-code")
+        });
         motion_clock::run_freely();
+        let resized = resized.expect("the revealed thumb remains visible during resize");
+        let viewport = points(handle.bounds().size.height);
+        assert_eq!(viewport, 180.0);
+        let expected = track(
+            viewport - 2.0 * TRACK_END,
+            viewport,
+            viewport + points(handle.max_offset().y),
+        );
+        assert!(
+            (points(resized.size.height) - expected.thumb_length()).abs() < 1.0,
+            "the first resized frame uses the new thumb length: {resized:?}, {expected:?}"
+        );
         assert!(settled, "the first frames stop asking for more");
         assert_eq!(
             hidden,
@@ -704,11 +724,7 @@ mod tests {
             "an untouched list follows the system scroller preference"
         );
         assert!(went > 0.0, "the list scrolled to the row");
-        assert!(
-            asked > 0,
-            "the bar asked for a frame after layout moved the list"
-        );
-        let thumb = thumb.expect("the bar shows once the list has moved, on the next frame");
+        let thumb = thumb.expect("the bar shows on the frame that moved the list");
         assert!(
             f32::from(thumb.top()) > 0.0,
             "the thumb sits where the list went: {thumb:?}"
