@@ -54,6 +54,11 @@ jobs:
             sudo chmod 4755 /usr/lib/ardia/chrome-sandbox
           fi
           sudo apparmor_parser -r scripts/linux/ardia.apparmor
+          sudo apt-get install -y --no-install-recommends gdb
+          tar -xf "$scratch"/engine/ArdiaCore-*-linux-x64-symbols.tar.xz -C "$scratch/unpacked"
+          mkdir -m 700 "$scratch/cores"
+          sudo sysctl -w kernel.core_pattern="$scratch/cores/core.%e.%p"
+          ulimit -c unlimited
           export ARDIA_LOG="warn,ardia_app::program_control=trace,ardia_app::boot=info,ardia_app::shell=info"
           export XDG_DATA_HOME="$scratch/xdg-data" XDG_RUNTIME_DIR="$scratch/xdg-runtime"
           mkdir -m 700 "$XDG_DATA_HOME" "$XDG_RUNTIME_DIR"
@@ -63,6 +68,12 @@ jobs:
           results="$RUNNER_TEMP/parity-5077/results"
           for session in "$results"/seed-session.json "$results"/scratch-data/session.json; do
             if test -f "$session"; then jq '{version,cliControl:.settings.cliControl,chosen:.settingsMeta.chosen,inferred:.settingsMeta.inferred}' "$session"; fi
+          done
+          scratch="$RUNNER_TEMP/parity-5077"
+          for dump in "$scratch"/cores/core.chrome.*; do
+            if test -f "$dump"; then
+              gdb -nx -batch -iex "set debug-file-directory $scratch/unpacked/ardiacore-linux-x64-symbols:/usr/lib/debug" -ex 'set print frame-arguments none' -ex 'bt 50' /usr/lib/ardia/chrome "$dump" 2>&1 | tail -75
+            fi
           done
           for report in smoke-gpui.md stderr.log stdout.log crash-backtrace.log; do
             if test -f "$results/$report"; then tail -c 12000 "$results/$report"; fi
