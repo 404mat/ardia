@@ -5055,10 +5055,12 @@ titles and phrases that post links instead.
   media-session play, plays. Nothing reads a clock and no timer runs. A claim is released by a trusted `pointerdown`,
   `keydown` or `click` anywhere in that document (a TalkBack activation arrives as a click; typing in any field releases
   every claim there too), the page's own `play()` (so a page that restarts itself on `visibilitychange` is not held
-  back, as on iPhone), Ardia's play command, `emptied` (a new source or `load()`), a navigation, or Keep playing turning
+  back, as on iPhone), Ardia's play command, `emptied` (a new source or `load()`, which also forgets the engine's
+  earlier pause, so the next departure doesn't claim the new source), a navigation, or Keep playing turning
   on. Leaving the document releases nothing: a claim holds wherever its element goes (moved, removed, inside a shadow
   root, or never in the document, as an `Audio` player), since the engine's resume reaches it there too, and no
-  `MutationObserver` runs, so no DOM change on the page runs any of this script. A new departure
+  `MutationObserver` runs, so no DOM change on the page runs any of this script. The one move that ends it is adoption
+  into another document (a same-origin frame), where this window never sees the person's tap. A new departure
   keeps every claim not yet released or spent and claims what else applies. At the edges: an element the engine never
   resumes (the person paused it through its own controls long ago) costs one swallowed hardware-key play, and nothing
   else; a muted looping video the page restarts outside `play()` (as `autoplay` does) is held once, which main doesn't

@@ -86,6 +86,7 @@ function page({ keepsPlaying = true, android = false } = {}) {
       this.stopped = true;
       this.length = duration;
       this.isConnected = true;
+      this.ownerDocument = document;
       this.displays = [];
       const element = this;
       const values = new Map();
@@ -1078,6 +1079,25 @@ test("on Android the page's play(), Ardia's play command, a new source, Keep pla
     engineResumes(one, one.music);
     assert.equal(one.music.paused, false, what);
   }
+});
+
+test("on Android a player adopted into another document is no longer held: the person's play there plays", () => {
+  const one = androidDeparting();
+  browserPauses(one, one.music);
+  leaveAndReturn(one, 7);
+  one.music.ownerDocument = {};
+  engineResumes(one, one.music);
+  assert.equal(one.music.paused, false);
+});
+
+test("on Android a new source forgets the engine's earlier pause: the next departure doesn't claim it and its first play plays", () => {
+  const one = androidDeparting();
+  browserPauses(one, one.music);
+  leaveAndReturn(one, 7);
+  one.music.dispatchEvent(new one.Event("emptied"));
+  leaveAndReturn(one, 8);
+  engineResumes(one, one.music);
+  assert.equal(one.music.paused, false);
 });
 
 const shadowHost = { querySelectorAll: () => [] };

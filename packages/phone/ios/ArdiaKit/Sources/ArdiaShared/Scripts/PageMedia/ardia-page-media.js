@@ -95,7 +95,7 @@
   let sessionPauseAt = -Infinity;
   let unaskedPause = null;
   const engine = transport.claimsHiddenPauses === true && typeof WeakRef === "function" ? { claims: new WeakMap(), era: 0, pausedHere: new WeakSet(), unasked: new WeakMap(), refs: new Set(), away: false, turn: 0, mark: null } : null;
-  const claimed = (element) => !!engine && engine.claims.get(element) === engine.era, unclaim = (element) => { if (engine) engine.claims.delete(element); }, releaseClaims = () => { if (engine) engine.era += 1; };
+  const claimed = (element) => !!engine && engine.claims.get(element) === engine.era && element.ownerDocument === document, unclaim = (element) => { if (engine) engine.claims.delete(element); }, releaseClaims = () => { if (engine) engine.era += 1; };
   const noteUnasked = (element, paused) => {
     const ref = engine && engine.unasked.get(element);
     if (ref && !paused) { engine.refs.delete(ref); engine.unasked.delete(element); }
@@ -349,7 +349,7 @@
         try { originalPause.call(element); } catch (_) {}
       } else if (kind === "play" && departed) departed.elements.delete(element);
       if (kind === "play" && engine) { engine.pausedHere.delete(element); noteUnasked(element, false); }
-      if (kind === "emptied") unclaim(element); if (kind === "play" || kind === "playing" || kind === "emptied") unmark(element);
+      if (kind === "emptied") { unclaim(element); noteUnasked(element, false); } if (kind === "play" || kind === "playing" || kind === "emptied") unmark(element);
       const unaskedNow = kind === "pause" && Date.now() - Math.max(askedPause.get(element) ?? -Infinity, sessionPauseAt) > ASKED_PAUSE_MS;
       if (unaskedNow) unaskedPause = { element, at: Date.now() };
       if (kind === "pause") noteUnasked(element, unaskedNow);
