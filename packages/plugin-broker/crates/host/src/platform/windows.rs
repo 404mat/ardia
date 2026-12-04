@@ -628,10 +628,13 @@ pub fn read_entry(relative: &str) -> Result<String, String> {
 }
 
 pub mod stderr_io {
-    use std::ptr::null_mut;
-    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
-    use windows_sys::Win32::Storage::FileSystem::WriteFile;
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{GetFileType, WriteFile, FILE_TYPE_PIPE};
     use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE};
+    use windows_sys::Win32::System::Pipes::{
+        SetNamedPipeHandleState, PIPE_NOWAIT, PIPE_READMODE_BYTE,
+    };
 
     pub fn make_nonblocking() -> bool {
         false
@@ -655,7 +658,23 @@ pub mod stderr_io {
     }
 
     pub fn last_words(bytes: &[u8]) {
-        write_all(bytes, false);
+        let handle = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            return;
+        }
+        last_words_to(handle, bytes);
+    }
+
+    pub(crate) fn last_words_to(handle: HANDLE, bytes: &[u8]) {
+        if unsafe { GetFileType(handle) } == FILE_TYPE_PIPE {
+            let mode = PIPE_READMODE_BYTE | PIPE_NOWAIT;
+            if unsafe { SetNamedPipeHandleState(handle, &mode, null(), null()) } == 0 {
+                return;
+            }
+        }
+        let mut written = 0u32;
+        let chunk = bytes.len().min(u32::MAX as usize) as u32;
+        unsafe { WriteFile(handle, bytes.as_ptr(), chunk, &mut written, null_mut()) };
     }
 }
 
@@ -741,6 +760,28 @@ mod tests {
     use super::*;
 
     static WAKE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn last_words_into_a_full_pipe_return_at_once() {
+        use std::os::windows::io::AsRawHandle;
+        let (reader, writer) = std::io::pipe().unwrap();
+        let handle = writer.as_raw_handle() as usize;
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let flood = vec![b'x'; 4 << 20];
+            stderr_io::last_words_to(handle as win::HANDLE, &flood);
+            stderr_io::last_words_to(handle as win::HANDLE, b"[ardia] over its limit\n");
+            let _ = done.send(());
+        });
+        assert!(
+            finished
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .is_ok(),
+            "the last words blocked on a full pipe"
+        );
+        drop(reader);
+        drop(writer);
+    }
 
     #[test]
     fn usable_size_handles_null() {
