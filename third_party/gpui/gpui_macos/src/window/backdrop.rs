@@ -42,8 +42,12 @@ const DARK_INACTIVE_FILL: Rgba = Rgba {
     a: 1.,
 };
 
+pub(super) fn may_need_backing(material: isize) -> bool {
+    material == DARK_MATERIAL
+}
+
 pub(super) fn inactive_backing(material: isize, dark: bool) -> Option<Rgba> {
-    (dark && material == DARK_MATERIAL).then_some(DARK_INACTIVE_FILL)
+    (dark && may_need_backing(material)).then_some(DARK_INACTIVE_FILL)
 }
 
 pub(super) fn shows_inactive_look(state: NSVisualEffectState, looks_key: bool) -> bool {
