@@ -340,10 +340,16 @@ __ardiaBridge.send(JSON.stringify({ id: 1, method: "hello" }));"#,
             assert!(std::env::var_os("ARDIA_REQUIRE_PLUGIN_LAUNCHER").is_none());
             return;
         };
+        let required = std::env::var_os("ARDIA_REQUIRE_PLUGIN_LAUNCHER").is_some();
         let Ok(python) = std::fs::canonicalize("/usr/bin/python3") else {
+            assert!(
+                !required,
+                "the required launcher lane has no /usr/bin/python3"
+            );
             return;
         };
         if find_bwrap().is_none() {
+            assert!(!required, "the required launcher lane has no bubblewrap");
             return;
         }
         let python = path(&python);

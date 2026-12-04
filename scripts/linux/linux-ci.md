@@ -131,7 +131,7 @@ package job red after almost every merge.
      warning, and the smoke skips the `cli-*` assertions;
   5. prepares uBlock Origin with `scripts/linux/fetch-ubo.sh` (cached);
   6. runs `scripts/linux/package.py --out <engine> --version <version> --cli <CLI tarball> --plugin-launcher <path>
-     --deb <path> --rpm <path> --appimage <path>` (the static `ardia-plugin-launcher`, built as `docs/plugins.md` says;
+     --deb <path> --rpm <path> --appimage <path>` (the static `ardia-plugin-launcher`, built as `packages/plugin-broker/plugins.md` says;
      package.py refuses to build without it unless `--without-plugin-launcher` is passed), which seeds the packaged uBlock Origin by running the staged `chrome` once
      (`scripts/linux/ubo-seed.mjs`);
   7. runs the smoke gate on the tarball, the `.deb`, the `.rpm` and the AppImage, with `--allow-old-engine` when the

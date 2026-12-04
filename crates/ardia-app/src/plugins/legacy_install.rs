@@ -113,7 +113,7 @@ pub fn resolve(
         (base.is_absolute().then_some(base)?, String::new())
     } else {
         let xdg_data_home = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
-        legacy_root_for(std::env::consts::OS, home?, xdg_data_home.as_deref())
+        legacy_root_for(std::env::consts::OS, home, xdg_data_home.as_deref())?
     };
     Some(LegacyInstall {
         owner: owner.to_owned(),
@@ -124,13 +124,17 @@ pub fn resolve(
     })
 }
 
-pub fn legacy_root_for(os: &str, home: &Path, xdg_data_home: Option<&Path>) -> (PathBuf, String) {
+pub fn legacy_root_for(
+    os: &str,
+    home: Option<&Path>,
+    xdg_data_home: Option<&Path>,
+) -> Option<(PathBuf, String)> {
     match os {
-        "macos" => (home.to_path_buf(), KNOWN_ROOTS[0].to_owned()),
-        "windows" => (home.to_path_buf(), KNOWN_ROOTS[1].to_owned()),
+        "macos" => Some((home?.to_path_buf(), KNOWN_ROOTS[0].to_owned())),
+        "windows" => Some((home?.to_path_buf(), KNOWN_ROOTS[1].to_owned())),
         _ => match xdg_data_home.filter(|path| path.is_absolute()) {
-            Some(data_home) => (data_home.to_path_buf(), "ardia/cli".to_owned()),
-            None => (home.to_path_buf(), KNOWN_ROOTS[2].to_owned()),
+            Some(data_home) => Some((data_home.to_path_buf(), "ardia/cli".to_owned())),
+            None => Some((home?.to_path_buf(), KNOWN_ROOTS[2].to_owned())),
         },
     }
 }
@@ -176,21 +180,14 @@ fn same_pointer(target: &str, managed: &Path) -> bool {
 }
 
 #[cfg(any(all(unix, not(target_os = "macos")), test))]
-fn parse_linux_process_start(pid_stat: &str, proc_stat: &str, clk_tck: u64) -> Option<u64> {
-    if clk_tck == 0 {
-        return None;
-    }
-    let after_comm = pid_stat.rfind(')')?.checked_add(1)?;
-    let mut fields = pid_stat.get(after_comm..)?.split_ascii_whitespace();
-    let state = fields.next()?;
-    if matches!(state, "Z" | "X") {
-        return None;
-    }
-    let starttime_ticks = fields.nth(18)?.parse::<u64>().ok()?;
-    let btime = proc_stat
-        .lines()
-        .find_map(|line| line.strip_prefix("btime ")?.trim().parse::<u64>().ok())?;
-    Some(btime.saturating_add(starttime_ticks / clk_tck))
+fn linux_stat_alive(pid_stat: &str) -> bool {
+    let Some(after_comm) = pid_stat.rfind(')').and_then(|at| at.checked_add(1)) else {
+        return false;
+    };
+    pid_stat
+        .get(after_comm..)
+        .and_then(|rest| rest.split_ascii_whitespace().next())
+        .is_some_and(|state| !matches!(state, "Z" | "X"))
 }
 
 pub fn lock(entry: &LegacyInstall, managed: &Path) -> Held {
@@ -470,26 +467,25 @@ mod os {
         entries_at(root.as_raw_fd())
     }
 
-    fn process_started(pid: i32) -> Option<u64> {
-        #[cfg(target_os = "macos")]
+    #[cfg(target_os = "macos")]
+    fn lease_holds(pid: i32, written: u64) -> bool {
+        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+        let read = unsafe {
+            libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size)
+        };
+        read == size && info.pbi_start_tvsec <= written
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn lease_holds(pid: i32, _written: u64) -> bool {
+        if unsafe { libc::kill(pid, 0) } != 0
+            && std::io::Error::last_os_error().raw_os_error() != Some(libc::EPERM)
         {
-            let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-            let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
-            let read = unsafe {
-                libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size)
-            };
-            (read == size).then_some(info.pbi_start_tvsec)
+            return false;
         }
-        #[cfg(not(target_os = "macos"))]
-        {
-            if unsafe { libc::kill(pid, 0) } != 0 {
-                return None;
-            }
-            let pid_stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-            let proc_stat = std::fs::read_to_string("/proc/stat").ok()?;
-            let clk_tck = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok()?;
-            super::parse_linux_process_start(&pid_stat, &proc_stat, clk_tck)
-        }
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .is_ok_and(|pid_stat| super::linux_stat_alive(&pid_stat))
     }
 
     pub(super) fn is_leased(root: &Root, version: &str) -> bool {
@@ -510,7 +506,7 @@ mod os {
                 continue;
             };
             let written = u64::try_from(info.st_mtime).unwrap_or(0);
-            if process_started(pid).is_some_and(|started| started <= written) {
+            if lease_holds(pid, written) {
                 live = true;
             } else if let Some(name) = c_name(&name) {
                 unsafe { libc::unlinkat(leases.as_raw_fd(), name.as_ptr(), 0) };
@@ -1081,17 +1077,13 @@ mod portable_tests {
     use super::*;
 
     #[test]
-    fn linux_process_start_parses_comm_with_parens_and_rejects_zombies() {
-        let proc_stat = "cpu 1 2 3\nbtime 1700000000\nprocesses 123\n";
+    fn a_linux_lease_holds_for_any_live_process_whatever_the_clock_did() {
         let live = "42 (my (app) 1) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 25000 0";
-        assert_eq!(
-            parse_linux_process_start(live, proc_stat, 100),
-            Some(1700000250)
-        );
+        assert!(linux_stat_alive(live));
         let zombie = "42 (my (app) 1) Z 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 25000 0";
-        assert_eq!(parse_linux_process_start(zombie, proc_stat, 100), None);
+        assert!(!linux_stat_alive(zombie));
         let dead = "42 (app) X 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 25000 0";
-        assert_eq!(parse_linux_process_start(dead, proc_stat, 100), None);
-        assert_eq!(parse_linux_process_start(live, proc_stat, 0), None);
+        assert!(!linux_stat_alive(dead));
+        assert!(!linux_stat_alive("42 (app"));
     }
 }

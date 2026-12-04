@@ -4,6 +4,37 @@ use std::time::Duration;
 
 use parking_lot::{Condvar, Mutex};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReadEnd {
+    Closed,
+    Oversized,
+}
+
+const READER_DRAIN_GRACE: Duration = Duration::from_secs(2);
+
+#[derive(Default)]
+struct ReaderDone {
+    done: Mutex<bool>,
+    ready: Condvar,
+}
+
+impl ReaderDone {
+    fn finish(&self) {
+        *self.done.lock() = true;
+        self.ready.notify_all();
+    }
+
+    fn wait(&self, grace: Duration) {
+        let deadline = std::time::Instant::now() + grace;
+        let mut done = self.done.lock();
+        while !*done {
+            if self.ready.wait_until(&mut done, deadline).timed_out() {
+                return;
+            }
+        }
+    }
+}
+
 #[cfg(unix)]
 mod unix_stream;
 
@@ -50,7 +81,9 @@ mod unsupported {
 
     pub(super) struct Reader;
     impl Reader {
-        pub(super) fn read_lines(self, _on_line: impl FnMut(String)) {}
+        pub(super) fn read_lines(self, _on_line: impl FnMut(String)) -> super::ReadEnd {
+            super::ReadEnd::Closed
+        }
     }
 
     pub(super) struct Control;
@@ -296,6 +329,14 @@ fn is_batch_script(path: &str) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
 }
 
+fn pinned_relative(first: &str, windows: bool) -> String {
+    if windows {
+        first.replace('\\', "/")
+    } else {
+        first.to_owned()
+    }
+}
+
 pub fn sidecar_program(
     first: &str,
     folder: &Path,
@@ -303,7 +344,11 @@ pub fn sidecar_program(
 ) -> Result<(String, String), String> {
     let local = !Path::new(first).is_absolute()
         && (first.contains('/') || (cfg!(windows) && first.contains('\\')));
-    let checked = if local { pinned(first)? } else { None };
+    let checked = if local {
+        pinned(&pinned_relative(first, cfg!(windows)))?
+    } else {
+        None
+    };
     let launched = match &checked {
         Some(path) => path.to_string_lossy().into_owned(),
         None => local_program(first, folder).ok_or_else(|| {
@@ -473,6 +518,16 @@ impl Running {
         self.transport.close();
     }
 
+    fn refuse_oversized_line(&self) {
+        log::warn!(
+            "[plugins] pid {} sent a line over {} bytes, so its channel was closed and it was stopped",
+            self.pid,
+            MAX_INCOMING_LINE
+        );
+        self.close();
+        self.terminate(STALLED_GRACE);
+    }
+
     fn fail(&self) {
         log::warn!(
             "[plugins] pid {} stopped reading, so its channel was closed and it was stopped",
@@ -525,6 +580,10 @@ impl Running {
 }
 
 pub(crate) fn open_log(path: &Path) -> std::io::Result<std::fs::File> {
+    open_log_rotating(path, false)
+}
+
+fn open_log_rotating(path: &Path, rotate: bool) -> std::io::Result<std::fs::File> {
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -533,13 +592,52 @@ pub(crate) fn open_log(path: &Path) -> std::io::Result<std::fs::File> {
         .parent()
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "no log folder"))?;
     let folder = super::beneath::Folder::open(parent)?;
-    if folder
-        .regular_size(name)?
-        .is_some_and(|size| size > LOG_LIMIT)
+    if rotate
+        || folder
+            .regular_size(name)?
+            .is_some_and(|size| size > LOG_LIMIT)
     {
         let _ = folder.rename(name, &format!("{name}.1"));
     }
     folder.append(name)
+}
+
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) fn bounded_log(path: &Path) -> std::io::Result<std::io::PipeWriter> {
+    let file = open_log(path)?;
+    let (reader, writer) = std::io::pipe()?;
+    let path = path.to_path_buf();
+    std::thread::Builder::new()
+        .name("plugin-log".into())
+        .spawn(move || pump_log(reader, file, &path))?;
+    Ok(writer)
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn pump_log(mut reader: std::io::PipeReader, file: std::fs::File, path: &Path) {
+    use std::io::{Read, Write};
+    let mut written = file.metadata().map_or(0, |meta| meta.len());
+    let mut file = Some(file);
+    let mut chunk = vec![0u8; 64 << 10];
+    loop {
+        let count = match reader.read(&mut chunk) {
+            Ok(0) => return,
+            Ok(count) => count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return,
+        };
+        if written + count as u64 > LOG_LIMIT {
+            file = open_log_rotating(path, true).ok();
+            written = 0;
+        }
+        if let Some(open) = file.as_mut() {
+            if open.write_all(&chunk[..count]).is_ok() {
+                written += count as u64;
+            } else {
+                file = None;
+            }
+        }
+    }
 }
 
 pub fn spawn(
@@ -565,11 +663,14 @@ pub fn spawn(
     let name = launch.name.clone();
     let watched = Arc::clone(&running);
     let waiter = spawned.waiter;
+    let drained = Arc::new(ReaderDone::default());
+    let exit_drained = Arc::clone(&drained);
     let watcher = std::thread::Builder::new()
         .name(format!("plugin-{name}-wait"))
         .spawn(move || {
             let (code, signal) = waiter.wait();
             watched.stop_writing();
+            exit_drained.wait(READER_DRAIN_GRACE);
             on_exit(code, signal);
         });
     if let Err(e) = watcher {
@@ -578,9 +679,12 @@ pub fn spawn(
         return Err(format!("no watcher ({e})"));
     }
     if !published {
+        drained.finish();
         return Ok(running);
     }
     let queued = Arc::clone(&running);
+    let reading = Arc::clone(&running);
+    let reader_drained = Arc::clone(&drained);
     let writer = spawned.writer;
     let reader = spawned.reader;
     let started = std::thread::Builder::new()
@@ -589,9 +693,15 @@ pub fn spawn(
         .and_then(|_| {
             std::thread::Builder::new()
                 .name(format!("plugin-{name}-lines"))
-                .spawn(move || reader.read_lines(on_line))
+                .spawn(move || {
+                    if reader.read_lines(on_line) == ReadEnd::Oversized {
+                        reading.refuse_oversized_line();
+                    }
+                    reader_drained.finish();
+                })
         });
     if let Err(e) = started {
+        drained.finish();
         running.close();
         running.terminate(Duration::ZERO);
         return Err(format!("no reader ({e})"));
@@ -910,11 +1020,95 @@ mod tests {
     }
 
     #[test]
+    fn a_helper_that_floods_stderr_keeps_its_log_bounded_while_it_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let launch = helper(
+            dir.path(),
+            "head -c 9000000 /dev/zero | tr '\\0' y >&2; echo '{\"id\":1,\"method\":\"done\"}' >&3; sleep 1",
+        );
+        let log = launch.log.clone();
+        let (lines, received) = std::sync::mpsc::channel();
+        let (exits, exited) = std::sync::mpsc::channel();
+        spawn(
+            &launch,
+            |_| true,
+            move |line| {
+                let _ = lines.send(line);
+            },
+            move |code, _| {
+                let _ = exits.send(code);
+            },
+        )
+        .unwrap();
+        received.recv_timeout(Duration::from_secs(30)).unwrap();
+        let size = std::fs::metadata(&log).unwrap().len();
+        assert!(
+            size <= LOG_LIMIT,
+            "plugin.log grew to {size} bytes while the helper ran"
+        );
+        assert_eq!(
+            exited.recv_timeout(Duration::from_secs(10)).unwrap(),
+            Some(0)
+        );
+        let rotated = log.with_file_name("plugin.log.1");
+        assert!(std::fs::metadata(&rotated).unwrap().len() <= LOG_LIMIT);
+    }
+
+    #[test]
+    fn a_result_written_just_before_exit_is_delivered_before_the_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let launch = helper(dir.path(), "echo '{\"id\":1,\"result\":{}}' >&3; exit 0");
+        let (events, seen) = std::sync::mpsc::channel();
+        let exit_events = events.clone();
+        spawn(
+            &launch,
+            |_| {
+                std::thread::sleep(Duration::from_millis(500));
+                true
+            },
+            move |line| {
+                let _ = events.send(format!("line {line}"));
+            },
+            move |code, _| {
+                let _ = exit_events.send(format!("exit {code:?}"));
+            },
+        )
+        .unwrap();
+        let first = seen.recv_timeout(Duration::from_secs(10)).unwrap();
+        let second = seen.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(first, "line {\"id\":1,\"result\":{}}");
+        assert_eq!(second, "exit Some(0)");
+    }
+
+    #[test]
+    fn a_helper_that_sends_an_oversized_line_is_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let launch = helper(
+            dir.path(),
+            "head -c 34000000 /dev/zero | tr '\\0' x >&3; sleep 60",
+        );
+        let (exits, exited) = std::sync::mpsc::channel();
+        spawn(
+            &launch,
+            |_| true,
+            |_| {},
+            move |code, signal| {
+                let _ = exits.send((code, signal));
+            },
+        )
+        .unwrap();
+        let (code, signal) = exited
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the run stops instead of waiting on a reader that gave up");
+        assert!(code != Some(0) || signal.is_some(), "{code:?} {signal:?}");
+    }
+
+    #[test]
     fn a_line_written_just_before_exit_survives_while_a_child_still_holds_the_channel() {
         let dir = tempfile::tempdir().unwrap();
         let launch = helper(
             dir.path(),
-            "perl -MPOSIX -e 'POSIX::setsid(); sleep 3' & echo '{\"id\":1,\"method\":\"last\"}' >&3; exit 0",
+            r#"perl -MPOSIX -e 'defined(POSIX::setsid()) or exit 1; open(my $channel, ">&=", 3) or exit 2; open(my $marker, ">", "$ENV{TMPDIR}detached") or exit 3; print $marker "held"; close $marker; sleep 3' & tries=0; while [ ! -s "${TMPDIR}detached" ] && [ "$tries" -lt 200 ]; do sleep 0.05; tries=$((tries + 1)); done; echo '{"id":1,"method":"last"}' >&3; exit 0"#,
         );
         let (lines, received) = std::sync::mpsc::channel();
         let (exits, exited) = std::sync::mpsc::channel();
@@ -939,6 +1133,11 @@ mod tests {
         assert_eq!(
             received.recv_timeout(Duration::from_secs(10)).unwrap(),
             "{\"id\":1,\"method\":\"last\"}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("data/PluginData/echo/tmp/detached")).unwrap(),
+            "held",
+            "the child detached and held the channel before the leader exited"
         );
     }
 
@@ -966,6 +1165,30 @@ mod tests {
 #[cfg(test)]
 mod portable_tests {
     use super::*;
+
+    #[test]
+    fn a_windows_relative_sidecar_is_looked_up_with_the_pinned_separator() {
+        assert_eq!(pinned_relative(r"bin\helper.exe", true), "bin/helper.exe");
+        assert_eq!(pinned_relative("bin/helper.exe", true), "bin/helper.exe");
+        assert_eq!(pinned_relative(r"bin\helper", false), r"bin\helper");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_official_sidecar_named_with_backslashes_resolves_its_pinned_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugin = dir.path().join("plugin");
+        std::fs::create_dir_all(&plugin).unwrap();
+        let verified = dir.path().join("verified").join("bin").join("helper.exe");
+        let mut asked = String::new();
+        let (launched, _) = sidecar_program(r"bin\helper.exe", &plugin, |relative| {
+            asked = relative.to_owned();
+            Ok(Some(verified.clone()))
+        })
+        .unwrap();
+        assert_eq!(asked, "bin/helper.exe");
+        assert_eq!(launched, verified.to_string_lossy());
+    }
 
     #[test]
     fn batch_scripts_are_recognised_whatever_their_case() {

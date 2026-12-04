@@ -684,7 +684,9 @@ impl PluginService {
         } else {
             return Err("it names no program".into());
         };
-        let home = super::folders::home_dir().unwrap_or_else(|| self.folders.data_dir.clone());
+        let home = super::folders::home_dir().ok_or(
+            "Ardia couldn't find your home folder, so it won't start the plugin without protecting it",
+        )?;
         let data_path = resolve(&data);
         Ok(Launch {
             name: listing.name.clone(),

@@ -42,8 +42,8 @@ impl Reader {
         Self { stream }
     }
 
-    pub(super) fn read_lines(self, on_line: impl FnMut(String)) {
-        read_lines(self.stream, on_line);
+    pub(super) fn read_lines(self, on_line: impl FnMut(String)) -> super::ReadEnd {
+        read_lines(self.stream, on_line)
     }
 }
 
@@ -133,7 +133,7 @@ fn write_within(writer: &UnixStream, line: &[u8], deadline: Duration) -> bool {
     true
 }
 
-fn read_lines(stream: UnixStream, mut on_line: impl FnMut(String)) {
+fn read_lines(stream: UnixStream, mut on_line: impl FnMut(String)) -> super::ReadEnd {
     let mut reader = BufReader::new(stream);
     let mut buffer = Vec::new();
     loop {
@@ -142,10 +142,10 @@ fn read_lines(stream: UnixStream, mut on_line: impl FnMut(String)) {
             .take(MAX_INCOMING_LINE as u64 + 1)
             .read_until(b'\n', &mut buffer);
         match read {
-            Ok(0) | Err(_) => return,
+            Ok(0) | Err(_) => return super::ReadEnd::Closed,
             Ok(_) => {
                 if buffer.len() > MAX_INCOMING_LINE {
-                    return;
+                    return super::ReadEnd::Oversized;
                 }
                 let text = String::from_utf8_lossy(&buffer);
                 let text = text.trim_end_matches(['\n', '\r']);

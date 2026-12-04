@@ -320,7 +320,7 @@ def main():
     parser.add_argument('--no-ubo-seed', action='store_true', help="don't seed the content blocker (by default package.py runs the staged chrome once to save uBlock Origin's compiled engine, so a new profile filters from its first page)")
     args = parser.parse_args()
     if args.plugin_launcher is None and not args.without_plugin_launcher:
-        parser.error('a package needs --plugin-launcher (docs/plugins.md says how to build it), or --without-plugin-launcher for one that runs no desktop plugins')
+        parser.error('a package needs --plugin-launcher (packages/plugin-broker/plugins.md says how to build it), or --without-plugin-launcher for one that runs no desktop plugins')
     if args.plugin_launcher is not None and args.without_plugin_launcher:
         parser.error('--plugin-launcher and --without-plugin-launcher contradict each other')
     if args.cli is not None and args.version is None:

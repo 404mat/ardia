@@ -168,6 +168,20 @@ fn bad_arguments_are_a_usage_exit() {
         stderr.contains(&format!("{channel_variable} 97 isn't open")),
         "{stderr}"
     );
+    if cfg!(windows) {
+        let output = Command::new(host_binary())
+            .args(["host", "--entry", "main.js"])
+            .env_remove("ARDIA_PLUGIN_HANDLE")
+            .env("ARDIA_PLUGIN_FD", "not-a-handle")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(64));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("ARDIA_PLUGIN_FD isn't a valid handle"),
+            "{stderr}"
+        );
+    }
 }
 
 #[test]

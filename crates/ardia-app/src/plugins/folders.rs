@@ -253,15 +253,69 @@ pub struct PluginFolders {
 
 pub fn home_dir() -> Option<PathBuf> {
     #[cfg(windows)]
-    {
-        std::env::var_os("USERPROFILE")
-            .or_else(|| std::env::var_os("HOME"))
-            .map(PathBuf::from)
-    }
+    let named = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
     #[cfg(not(windows))]
-    {
-        std::env::var_os("HOME").map(PathBuf::from)
+    let named = std::env::var_os("HOME");
+    named
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(account_home)
+}
+
+#[cfg(unix)]
+pub fn account_home() -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut found: *mut libc::passwd = std::ptr::null_mut();
+    let mut buffer = vec![0u8; 16 << 10];
+    let status = unsafe {
+        libc::getpwuid_r(
+            libc::geteuid(),
+            &mut entry,
+            buffer.as_mut_ptr().cast(),
+            buffer.len(),
+            &mut found,
+        )
+    };
+    if status != 0 || found.is_null() || entry.pw_dir.is_null() {
+        return None;
     }
+    let dir = unsafe { std::ffi::CStr::from_ptr(entry.pw_dir) };
+    let path = PathBuf::from(std::ffi::OsStr::from_bytes(dir.to_bytes()));
+    path.is_absolute().then_some(path)
+}
+
+#[cfg(windows)]
+pub fn account_home() -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::Security::TOKEN_QUERY;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    use windows_sys::Win32::UI::Shell::GetUserProfileDirectoryW;
+    let mut token = std::ptr::null_mut();
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return None;
+    }
+    let mut length = 0u32;
+    unsafe { GetUserProfileDirectoryW(token, std::ptr::null_mut(), &mut length) };
+    let mut buffer = vec![0u16; length as usize];
+    let read = length > 0
+        && unsafe { GetUserProfileDirectoryW(token, buffer.as_mut_ptr(), &mut length) } != 0;
+    unsafe { CloseHandle(token) };
+    if !read {
+        return None;
+    }
+    let end = buffer
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(buffer.len());
+    let path = PathBuf::from(std::ffi::OsString::from_wide(&buffer[..end]));
+    path.is_absolute().then_some(path)
+}
+
+#[cfg(not(any(unix, windows)))]
+pub fn account_home() -> Option<PathBuf> {
+    None
 }
 
 pub fn config_dir_for(data_dir: &Path, scratch: bool, home: Option<&Path>) -> PathBuf {
@@ -643,16 +697,14 @@ impl PluginFolders {
                 continue;
             }
             let folder = self.user_root().join(&name);
-            let real = super::process::strip_verbatim_path(
-                std::fs::canonicalize(&folder).unwrap_or(folder),
-            );
-            let Ok(opened) = Folder::open_read_only(&real) else {
+            let canonical = std::fs::canonicalize(&folder).unwrap_or(folder);
+            let Ok(opened) = Folder::open_read_only(&canonical) else {
                 continue;
             };
             let Ok(id) = opened.id() else {
                 continue;
             };
-            out.push(listing(&name, real, Some(&opened), id, false, false));
+            out.push(listing(&name, canonical, Some(&opened), id, false, false));
         }
         out.sort_by(|a, b| a.name.cmp(&b.name));
         out
@@ -758,6 +810,13 @@ impl PluginFolders {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_account_home_comes_from_the_system_when_home_is_unset() {
+        let home = account_home().expect("the test account has a home folder");
+        assert!(home.is_absolute());
+        assert!(home.is_dir(), "{}", home.display());
+    }
 
     #[test]
     fn the_bundled_pin_reads_and_trusts_older_cli_builds() {

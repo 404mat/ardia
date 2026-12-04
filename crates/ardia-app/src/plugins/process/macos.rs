@@ -5,7 +5,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use super::unix_stream;
-use super::{CHANNEL_FD, Kind, Launch, SandboxSpec, is_inside, open_log};
+use super::{CHANNEL_FD, Kind, Launch, SandboxSpec, bounded_log, is_inside};
 
 pub(super) use super::unix_stream::{Reader, Transport, Writer};
 
@@ -313,7 +313,7 @@ pub(super) fn launch(launch: &Launch) -> Result<Spawned, String> {
     let sandbox = launch.sandbox.arguments()?;
     let (transport, writer, reader, theirs) =
         unix_stream::pair().map_err(|e| format!("no channel ({e})"))?;
-    let log = open_log(&launch.log).map_err(|e| format!("its log couldn't be opened ({e})"))?;
+    let log = bounded_log(&launch.log).map_err(|e| format!("its log couldn't be opened ({e})"))?;
     let log_err = log
         .try_clone()
         .map_err(|e| format!("its log couldn't be opened ({e})"))?;

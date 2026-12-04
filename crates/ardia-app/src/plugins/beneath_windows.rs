@@ -252,7 +252,7 @@ impl Folder {
     }
 
     fn entry(&self, name: &str, access: u32, disposition: u32, kind: u32) -> io::Result<File> {
-        let file = self.open_entry(name, access, disposition, kind, nt::FILE_OPEN_REPARSE_POINT)?;
+        let file = self.open_entry(name, access, disposition, kind)?;
         if disposition != nt::FILE_OPEN
             || file.metadata()?.is_dir()
             || !reparse_tag(&file)?.is_some_and(is_cloud_placeholder_tag)
@@ -260,7 +260,18 @@ impl Folder {
             return Ok(file);
         }
         let placeholder = file_identity(&file)?;
-        let hydrating = self.open_entry(name, access, disposition, kind, 0)?;
+        let reopened = unsafe {
+            fs::ReOpenFile(
+                file.as_raw_handle(),
+                access | fs::SYNCHRONIZE | fs::FILE_READ_ATTRIBUTES,
+                SHARING,
+                0,
+            )
+        };
+        if reopened.is_null() || reopened == win::INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        let hydrating = unsafe { File::from_raw_handle(reopened) };
         if file_identity(&hydrating)? != placeholder {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -270,14 +281,7 @@ impl Folder {
         Ok(hydrating)
     }
 
-    fn open_entry(
-        &self,
-        name: &str,
-        access: u32,
-        disposition: u32,
-        kind: u32,
-        reparse: u32,
-    ) -> io::Result<File> {
+    fn open_entry(&self, name: &str, access: u32, disposition: u32, kind: u32) -> io::Result<File> {
         let mut name = name_utf16(name)?;
         let byte_len = (2 * name.len()) as u16;
         let name = win::UNICODE_STRING {
@@ -304,7 +308,7 @@ impl Folder {
                 fs::FILE_ATTRIBUTE_NORMAL,
                 SHARING,
                 disposition,
-                nt::FILE_SYNCHRONOUS_IO_NONALERT | reparse | kind,
+                nt::FILE_SYNCHRONOUS_IO_NONALERT | nt::FILE_OPEN_REPARSE_POINT | kind,
                 null(),
                 0,
             )
@@ -633,9 +637,8 @@ impl Folder {
             .write_all(bytes)
             .and_then(|()| file.sync_all())
             .and_then(|()| rename_entry(&file, None, &name_utf16(name)?, replace));
-        drop(file);
         if result.is_err() {
-            self.remove(&staged);
+            let _ = dispose(file);
         }
         result
     }
@@ -729,6 +732,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_failed_staged_write_is_removed_through_its_own_handle() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("existing"), b"kept").unwrap();
+        let folder = Folder::open(dir.path()).unwrap();
+        let error = folder
+            .write_atomic("existing", b"replacement", false)
+            .expect_err("renaming onto an existing file without replace fails");
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(dir.path().join("existing")).unwrap(), b"kept");
+        let leftovers: Vec<String> = folder
+            .names()
+            .unwrap()
+            .into_iter()
+            .filter(|name| is_staged_write(name))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
+
+    #[test]
     fn only_the_exact_staged_write_names_count_as_leftovers() {
         let staged = format!("{STAGED_WRITE_PREFIX}{}", uuid::Uuid::new_v4().simple());
         assert!(is_staged_write(&staged));
@@ -758,6 +780,173 @@ mod tests {
         let everyone = vec![1u8, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0];
         assert!(!owned_by_any(&file, &[everyone]));
         Folder::open(&made).unwrap();
+    }
+
+    const PLACEHOLDER_BYTES: &[u8] = b"bytes the cloud provider hands over on first read";
+
+    unsafe extern "system" fn hand_over_placeholder_bytes(
+        info: *const windows_sys::Win32::Storage::CloudFilters::CF_CALLBACK_INFO,
+        parameters: *const windows_sys::Win32::Storage::CloudFilters::CF_CALLBACK_PARAMETERS,
+    ) {
+        use windows_sys::Win32::Storage::CloudFilters as cf;
+        let info = unsafe { &*info };
+        let wanted = unsafe { (*parameters).Anonymous.FetchData };
+        let start = usize::try_from(wanted.RequiredFileOffset)
+            .unwrap_or(0)
+            .min(PLACEHOLDER_BYTES.len());
+        let operation = cf::CF_OPERATION_INFO {
+            StructSize: size_of::<cf::CF_OPERATION_INFO>() as u32,
+            Type: cf::CF_OPERATION_TYPE_TRANSFER_DATA,
+            ConnectionKey: info.ConnectionKey,
+            TransferKey: info.TransferKey,
+            CorrelationVector: info.CorrelationVector,
+            SyncStatus: null(),
+            RequestKey: info.RequestKey,
+        };
+        let mut transfer = cf::CF_OPERATION_PARAMETERS {
+            ParamSize: (std::mem::offset_of!(cf::CF_OPERATION_PARAMETERS, Anonymous)
+                + size_of::<cf::CF_OPERATION_PARAMETERS_0_0>()) as u32,
+            Anonymous: cf::CF_OPERATION_PARAMETERS_0 {
+                TransferData: cf::CF_OPERATION_PARAMETERS_0_0 {
+                    Flags: cf::CF_OPERATION_TRANSFER_DATA_FLAG_NONE,
+                    CompletionStatus: 0,
+                    Buffer: PLACEHOLDER_BYTES[start..].as_ptr().cast(),
+                    Offset: start as i64,
+                    Length: (PLACEHOLDER_BYTES.len() - start) as i64,
+                },
+            },
+        };
+        unsafe { cf::CfExecute(&operation, &mut transfer) };
+    }
+
+    #[test]
+    fn a_dehydrated_cloud_placeholder_reads_its_bytes_through_read_bounded() {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::CloudFilters as cf;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("sync-root");
+        std::fs::create_dir(&root).unwrap();
+        let root_wide: Vec<u16> = root
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let name: Vec<u16> = "Ardia test provider"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let version: Vec<u16> = "1".encode_utf16().chain(std::iter::once(0)).collect();
+        let identity = b"ardia-sync-root";
+        let registration = cf::CF_SYNC_REGISTRATION {
+            StructSize: size_of::<cf::CF_SYNC_REGISTRATION>() as u32,
+            ProviderName: name.as_ptr(),
+            ProviderVersion: version.as_ptr(),
+            SyncRootIdentity: identity.as_ptr().cast(),
+            SyncRootIdentityLength: identity.len() as u32,
+            FileIdentity: null(),
+            FileIdentityLength: 0,
+            ProviderId: windows_sys::core::GUID::from_u128(0x6c1f7a3e_52b4_4c8e_9d2a_a7d1a0c10d01),
+        };
+        let policies = cf::CF_SYNC_POLICIES {
+            StructSize: size_of::<cf::CF_SYNC_POLICIES>() as u32,
+            Hydration: cf::CF_HYDRATION_POLICY {
+                Primary: cf::CF_HYDRATION_POLICY_FULL,
+                Modifier: 0,
+            },
+            Population: cf::CF_POPULATION_POLICY {
+                Primary: cf::CF_POPULATION_POLICY_ALWAYS_FULL,
+                Modifier: 0,
+            },
+            InSync: cf::CF_INSYNC_POLICY_NONE,
+            HardLink: cf::CF_HARDLINK_POLICY_NONE,
+            PlaceholderManagement: cf::CF_PLACEHOLDER_MANAGEMENT_POLICY_DEFAULT,
+        };
+        let registered = unsafe {
+            cf::CfRegisterSyncRoot(
+                root_wide.as_ptr(),
+                &registration,
+                &policies,
+                cf::CF_REGISTER_FLAG_NONE,
+            )
+        };
+        assert!(
+            registered >= 0,
+            "CfRegisterSyncRoot failed with {registered:#x}"
+        );
+        let callbacks = [
+            cf::CF_CALLBACK_REGISTRATION {
+                Type: cf::CF_CALLBACK_TYPE_FETCH_DATA,
+                Callback: Some(hand_over_placeholder_bytes),
+            },
+            cf::CF_CALLBACK_REGISTRATION {
+                Type: cf::CF_CALLBACK_TYPE_NONE,
+                Callback: None,
+            },
+        ];
+        let mut key: cf::CF_CONNECTION_KEY = 0;
+        let connected = unsafe {
+            cf::CfConnectSyncRoot(
+                root_wide.as_ptr(),
+                callbacks.as_ptr(),
+                null(),
+                cf::CF_CONNECT_FLAG_NONE,
+                &mut key,
+            )
+        };
+        assert!(
+            connected >= 0,
+            "CfConnectSyncRoot failed with {connected:#x}"
+        );
+        let file_name: Vec<u16> = "notes.txt"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let file_identity = b"notes";
+        let mut placeholder = cf::CF_PLACEHOLDER_CREATE_INFO {
+            RelativeFileName: file_name.as_ptr(),
+            FsMetadata: cf::CF_FS_METADATA {
+                BasicInfo: fs::FILE_BASIC_INFO {
+                    FileAttributes: fs::FILE_ATTRIBUTE_NORMAL,
+                    ..Default::default()
+                },
+                FileSize: PLACEHOLDER_BYTES.len() as i64,
+            },
+            FileIdentity: file_identity.as_ptr().cast(),
+            FileIdentityLength: file_identity.len() as u32,
+            Flags: cf::CF_PLACEHOLDER_CREATE_FLAG_MARK_IN_SYNC,
+            Result: 0,
+            CreateUsn: 0,
+        };
+        let mut processed = 0u32;
+        let created = unsafe {
+            cf::CfCreatePlaceholders(
+                root_wide.as_ptr(),
+                &mut placeholder,
+                1,
+                cf::CF_CREATE_FLAG_NONE,
+                &mut processed,
+            )
+        };
+        let read = Folder::open(&root).and_then(|folder| {
+            let tagged = folder
+                .open_entry(
+                    "notes.txt",
+                    fs::FILE_GENERIC_READ,
+                    nt::FILE_OPEN,
+                    nt::FILE_NON_DIRECTORY_FILE,
+                )
+                .and_then(|file| reparse_tag(&file))?;
+            Ok((tagged, folder.read_bounded("notes.txt", 4096)?))
+        });
+        unsafe { cf::CfDisconnectSyncRoot(key) };
+        unsafe { cf::CfUnregisterSyncRoot(root_wide.as_ptr()) };
+        assert!(
+            created >= 0 && processed == 1,
+            "CfCreatePlaceholders failed with {created:#x}"
+        );
+        let (tag, bytes) = read.unwrap();
+        assert!(tag.is_some_and(is_cloud_placeholder_tag), "{tag:?}");
+        assert_eq!(bytes.as_deref(), Some(PLACEHOLDER_BYTES));
     }
 
     #[test]

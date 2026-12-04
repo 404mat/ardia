@@ -265,9 +265,35 @@ fn cap_bytes(text: &str, limit: usize) -> String {
 }
 
 const UNPORTABLE_NAME_CHARS: [char; 9] = ['/', ':', '\\', '*', '?', '"', '<', '>', '|'];
-const WINDOWS_DEVICE_NAMES: [&str; 22] = [
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+const WINDOWS_DEVICE_NAMES: [&str; 28] = [
+    "CON",
+    "PRN",
+    "AUX",
+    "NUL",
+    "COM1",
+    "COM2",
+    "COM3",
+    "COM4",
+    "COM5",
+    "COM6",
+    "COM7",
+    "COM8",
+    "COM9",
+    "COM\u{b9}",
+    "COM\u{b2}",
+    "COM\u{b3}",
+    "LPT1",
+    "LPT2",
+    "LPT3",
+    "LPT4",
+    "LPT5",
+    "LPT6",
+    "LPT7",
+    "LPT8",
+    "LPT9",
+    "LPT\u{b9}",
+    "LPT\u{b2}",
+    "LPT\u{b3}",
 ];
 
 fn trimmed_name(text: &str) -> &str {
@@ -2222,6 +2248,11 @@ mod tests {
         assert_eq!(clean_name("nul.backup", "Folder"), "nul-.backup");
         assert_eq!(clean_name("Console", "Folder"), "Console");
         assert_eq!(clean_name("COM10", "Folder"), "COM10");
+        assert_eq!(clean_name("COM\u{b9}", "Folder"), "COM\u{b9}-");
+        assert_eq!(clean_name("lpt\u{b3}.notes", "Folder"), "lpt\u{b3}-.notes");
+        assert_eq!(file_name_for("LPT\u{b2}", true), "LPT\u{b2}-.webloc");
+        assert_eq!(file_name_for("COM\u{b3}", false), "COM\u{b3}-");
+        assert_eq!(clean_name("COM\u{b9}0", "Folder"), "COM\u{b9}0");
         assert_eq!(file_name_for("AUX", true), "AUX-.webloc");
         assert_eq!(file_name_for("What's new?", true), "What's new-.webloc");
         assert_eq!(clean_name("???", "Folder"), "---");

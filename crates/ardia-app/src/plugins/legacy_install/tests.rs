@@ -265,27 +265,40 @@ fn a_home_reached_through_a_link_isnt_adopted() {
 fn each_platform_adopts_the_folder_its_old_installer_used() {
     let home = Path::new("/home/someone");
     assert_eq!(
-        legacy_root_for("macos", home, None),
-        (
+        legacy_root_for("macos", Some(home), None),
+        Some((
             home.to_path_buf(),
             "Library/Application Support/Ardia/CLI".to_owned()
-        )
+        ))
     );
     assert_eq!(
-        legacy_root_for("windows", home, None),
-        (home.to_path_buf(), "AppData/Local/Ardia/CLI".to_owned())
+        legacy_root_for("windows", Some(home), None),
+        Some((home.to_path_buf(), "AppData/Local/Ardia/CLI".to_owned()))
     );
     assert_eq!(
-        legacy_root_for("linux", home, None),
-        (home.to_path_buf(), ".local/share/ardia/cli".to_owned())
+        legacy_root_for("linux", Some(home), None),
+        Some((home.to_path_buf(), ".local/share/ardia/cli".to_owned()))
     );
     assert_eq!(
-        legacy_root_for("linux", home, Some(Path::new("/data/someone"))),
-        (PathBuf::from("/data/someone"), "ardia/cli".to_owned())
+        legacy_root_for("linux", Some(home), Some(Path::new("/data/someone"))),
+        Some((PathBuf::from("/data/someone"), "ardia/cli".to_owned()))
     );
     assert_eq!(
-        legacy_root_for("linux", home, Some(Path::new("relative"))),
-        (home.to_path_buf(), ".local/share/ardia/cli".to_owned())
+        legacy_root_for("linux", None, Some(Path::new("/data/someone"))),
+        Some((PathBuf::from("/data/someone"), "ardia/cli".to_owned()))
+    );
+    assert_eq!(
+        legacy_root_for("linux", Some(home), Some(Path::new("relative"))),
+        Some((home.to_path_buf(), ".local/share/ardia/cli".to_owned()))
+    );
+    assert_eq!(
+        legacy_root_for("linux", None, Some(Path::new("relative"))),
+        None
+    );
+    assert_eq!(legacy_root_for("linux", None, None), None);
+    assert_eq!(
+        legacy_root_for("macos", None, Some(Path::new("/data/someone"))),
+        None
     );
     let spec = LegacySpec {
         program: "ardia".into(),
@@ -294,6 +307,7 @@ fn each_platform_adopts_the_folder_its_old_installer_used() {
     };
     let resolved = resolve("cli", &spec, Some(home), false, None).unwrap();
     let xdg = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
-    let (base, relative) = legacy_root_for(std::env::consts::OS, home, xdg.as_deref());
+    let (base, relative) =
+        legacy_root_for(std::env::consts::OS, Some(home), xdg.as_deref()).unwrap();
     assert_eq!(resolved.folder(), base.join(relative));
 }

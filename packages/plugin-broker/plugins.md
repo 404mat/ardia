@@ -1333,8 +1333,9 @@ need a compatible bubblewrap (`ARDIA_PLUGIN_BWRAP`, `ardia-bwrap` beside the
 app, or `/usr/bin/bwrap`). A `.deb` or `.rpm` that bundles the launcher depends on
 `bubblewrap`; the tarball and AppImage use the system's `/usr/bin/bwrap`. Script hosts stay offline; native sidecars stay
 offline by default and, when granted `permissions.network`, receive IPv4/IPv6
-stream and datagram sockets with read-only resolver files while `AF_UNIX`,
-`AF_PACKET`, and raw sockets stay denied.
+stream and datagram sockets with read-only resolver files. `socket(AF_UNIX, ...)`,
+`AF_PACKET`, and raw sockets stay denied, while `socketpair(AF_UNIX, ...)` for
+stream and seqpacket pairs stays allowed online and offline.
 
 Build the Linux launcher with
 `RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --locked --manifest-path packages/plugin-broker/Cargo.toml --target x86_64-unknown-linux-gnu --bin ardia-plugin-launcher`.
@@ -1344,10 +1345,12 @@ The GPUI Windows x64/arm64 host looks for `ardia-plugin-host.exe` beside
 AppContainer and Job Object (`KILL_ON_JOB_CLOSE`, UI restrictions, single
 process for script hosts) over an overlapped duplex named pipe passed via
 `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`, and grants network capabilities only to
-native sidecars with `permissions.network`. Once Windows GPUI packaging
-(`scripts/windows/assemble-gpui.ps1`, #6200) lands, copy `ardia-plugin-host.exe`
-beside `ardia.exe` in the assembled directory.
-A sidecar installed below `Program Files`, `Program Files (x86)` or
-`%LOCALAPPDATA%\Programs` gets read and execute on its install folder; anywhere
-else, its AppContainer is granted the executable alone, so files beside it stay
-unreadable unless they already grant AppContainer access.
+native sidecars with `permissions.network`. `scripts/windows/assemble-gpui.ps1`
+(#6200) doesn't copy `ardia-plugin-host.exe` yet, so put it beside `ardia.exe` (or
+in `..\Helpers`) in the assembled directory.
+A sidecar shipped inside its plugin's folder runs with that folder's inherited read
+and execute grant, so its sibling files are readable to it. An external sidecar
+installed below `Program Files`, `Program Files (x86)` or `%LOCALAPPDATA%\Programs`
+gets read and execute on its install folder; any other external program gets a grant
+on the executable alone, so files beside it stay unreadable unless they already grant
+AppContainer access.

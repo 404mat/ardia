@@ -19,7 +19,7 @@ use windows_sys::Win32::System::JobObjects as job;
 use windows_sys::Win32::System::Pipes as pipes;
 use windows_sys::Win32::System::Threading as proc;
 
-use super::{Kind, Launch, MAX_INCOMING_LINE, open_log};
+use super::{Kind, Launch, MAX_INCOMING_LINE, bounded_log};
 
 pub(super) const HOST_BINARY_CANDIDATES: [&str; 3] = [
     "ardia-plugin-host.exe",
@@ -36,6 +36,7 @@ const ACE_TYPE_ACCESS_ALLOWED: u8 = 0;
 const ACE_TYPE_ACCESS_DENIED: u8 = 1;
 
 static INHERIT_LOCK: Mutex<()> = Mutex::new(());
+static ACL_GRANT_LOCK: Mutex<()> = Mutex::new(());
 
 #[link(name = "userenv")]
 unsafe extern "system" {
@@ -61,10 +62,7 @@ fn wide_os_nul(text: &OsStr) -> Vec<u16> {
     text.encode_wide().chain(std::iter::once(0)).collect()
 }
 
-struct EventHandle(win::HANDLE);
-
-unsafe impl Send for EventHandle {}
-unsafe impl Sync for EventHandle {}
+struct EventHandle(OwnedHandle);
 
 impl EventHandle {
     fn new_manual() -> io::Result<Self> {
@@ -72,27 +70,19 @@ impl EventHandle {
         if handle.is_null() {
             return Err(io::Error::last_os_error());
         }
-        Ok(Self(handle))
+        Ok(Self(unsafe { OwnedHandle::from_raw_handle(handle) }))
     }
 
     fn raw(&self) -> win::HANDLE {
-        self.0
+        self.0.as_raw_handle()
     }
 
     fn reset(&self) {
-        unsafe { proc::ResetEvent(self.0) };
+        unsafe { proc::ResetEvent(self.raw()) };
     }
 
     fn set(&self) {
-        unsafe { proc::SetEvent(self.0) };
-    }
-}
-
-impl Drop for EventHandle {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe { win::CloseHandle(self.0) };
-        }
+        unsafe { proc::SetEvent(self.raw()) };
     }
 }
 
@@ -220,9 +210,9 @@ pub(super) struct Reader {
 }
 
 impl Reader {
-    pub(super) fn read_lines(self, mut on_line: impl FnMut(String)) {
+    pub(super) fn read_lines(self, mut on_line: impl FnMut(String)) -> super::ReadEnd {
         let Ok(event) = EventHandle::new_manual() else {
-            return;
+            return super::ReadEnd::Closed;
         };
         let mut chunk = vec![0u8; 64 << 10];
         let mut pending = Vec::new();
@@ -232,7 +222,7 @@ impl Reader {
             while let Some(offset) = pending[scanned..].iter().position(|&b| b == b'\n') {
                 let end = scanned + offset;
                 if end - start > MAX_INCOMING_LINE {
-                    return;
+                    return super::ReadEnd::Oversized;
                 }
                 let raw = &pending[start..end];
                 let text = String::from_utf8_lossy(raw);
@@ -245,7 +235,7 @@ impl Reader {
             }
             scanned = pending.len();
             if pending.len() - start > MAX_INCOMING_LINE {
-                return;
+                return super::ReadEnd::Oversized;
             }
             if start > 0 && start * 2 >= pending.len() {
                 pending.drain(..start);
@@ -314,6 +304,7 @@ impl Reader {
                 on_line(text.to_owned());
             }
         }
+        super::ReadEnd::Closed
     }
 }
 
@@ -621,6 +612,7 @@ fn label_low_integrity(path: &Path) -> Result<(), String> {
 }
 
 fn grant_sid_access(path: &Path, sid: sec::PSID, rights: u32, inherit: bool) -> Result<(), String> {
+    let _grants = ACL_GRANT_LOCK.lock();
     let wide = wide_os_nul(path.as_os_str());
     let mut old_dacl: *mut sec::ACL = null_mut();
     let mut sd: sec::PSECURITY_DESCRIPTOR = null_mut();
@@ -1086,7 +1078,7 @@ pub(super) fn launch(launch: &Launch) -> Result<Spawned, String> {
         Reserved: 0,
     };
     let (pipe, client_pipe) = open_pipe_pair().map_err(|e| format!("no channel ({e})"))?;
-    let log = open_log(&launch.log).map_err(|e| format!("its log couldn't be opened ({e})"))?;
+    let log = bounded_log(&launch.log).map_err(|e| format!("its log couldn't be opened ({e})"))?;
     let log_handle = log.as_raw_handle() as win::HANDLE;
     let nul = open_nul().map_err(|e| format!("couldn't open NUL ({e})"))?;
     let mut inherited = [client_pipe.as_raw_handle(), log_handle, nul.as_raw_handle()];
@@ -1312,28 +1304,104 @@ mod tests {
         assert!(path_already_grants(&program, &[sid.0], rx));
     }
 
+    const MANDATORY_LABEL_ACE_TYPE: u32 = 17;
+    const NO_WRITE_UP: u32 = 1;
+
+    fn low_integrity_label(path: &Path) -> Option<(u32, u32)> {
+        let wide = wide_os_nul(path.as_os_str());
+        let mut sacl: *mut sec::ACL = null_mut();
+        let mut sd: sec::PSECURITY_DESCRIPTOR = null_mut();
+        let read = unsafe {
+            authz::GetNamedSecurityInfoW(
+                wide.as_ptr(),
+                authz::SE_FILE_OBJECT,
+                sec::LABEL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                &mut sacl,
+                &mut sd,
+            )
+        };
+        if read != 0 {
+            return None;
+        }
+        let low = parse_sid("S-1-16-4096").ok()?;
+        let mut found = None;
+        if !sacl.is_null() {
+            for index in 0..u32::from(unsafe { (*sacl).AceCount }) {
+                let mut ace: *mut std::ffi::c_void = null_mut();
+                if unsafe { sec::GetAce(sacl, index, &mut ace) } == 0 {
+                    continue;
+                }
+                let label = ace.cast::<sec::SYSTEM_MANDATORY_LABEL_ACE>();
+                let header = unsafe { (*label).Header };
+                if u32::from(header.AceType) != MANDATORY_LABEL_ACE_TYPE {
+                    continue;
+                }
+                let sid = unsafe { std::ptr::addr_of_mut!((*label).SidStart) }.cast();
+                if unsafe { sec::EqualSid(sid, low.0) } != 0 {
+                    found = Some((u32::from(header.AceFlags), unsafe { (*label).Mask }));
+                }
+            }
+        }
+        if !sd.is_null() {
+            unsafe { win::LocalFree(sd) };
+        }
+        found
+    }
+
+    #[test]
+    fn concurrent_grants_on_one_folder_keep_every_sid() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = dir.path().join("Vendor");
+        std::fs::create_dir_all(&shared).unwrap();
+        let rx = fs::FILE_GENERIC_READ | fs::FILE_GENERIC_EXECUTE;
+        let names: Vec<String> = (1..=8)
+            .map(|n| format!("S-1-15-2-1-2-3-4-5-6-{n}"))
+            .collect();
+        std::thread::scope(|scope| {
+            for name in &names {
+                let shared = shared.clone();
+                scope.spawn(move || {
+                    let sid = parse_sid(name).unwrap();
+                    grant_sid_access(&shared, sid.0, rx, true).unwrap();
+                });
+            }
+        });
+        for name in &names {
+            let sid = parse_sid(name).unwrap();
+            assert!(
+                path_already_grants(&shared, &[sid.0], rx),
+                "{name} lost its grant"
+            );
+        }
+    }
+
     #[test]
     fn a_sidecar_data_folder_is_labelled_low_integrity_for_everything_inside_it() {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("PluginData").join("helper");
         std::fs::create_dir_all(&data).unwrap();
         label_low_integrity(&data).unwrap();
-        let shown = std::process::Command::new("icacls")
-            .arg(&data)
-            .output()
-            .unwrap();
-        let text = String::from_utf8_lossy(&shown.stdout);
-        assert!(
-            text.contains("Mandatory Label\\Low Mandatory Level:(OI)(CI)(NW)"),
-            "{text}"
-        );
+        let inherit = sec::OBJECT_INHERIT_ACE | sec::CONTAINER_INHERIT_ACE;
+        let (flags, mask) = low_integrity_label(&data).expect("the folder carries the low label");
+        assert_eq!(flags & inherit, inherit, "{flags:#x}");
+        assert_eq!(mask & NO_WRITE_UP, NO_WRITE_UP, "{mask:#x}");
         std::fs::create_dir(data.join("settings")).unwrap();
-        let inner = std::process::Command::new("icacls")
-            .arg(data.join("settings"))
-            .output()
-            .unwrap();
-        let inner = String::from_utf8_lossy(&inner.stdout);
-        assert!(inner.contains("Low Mandatory Level"), "{inner}");
+        std::fs::write(data.join("settings").join("state.json"), b"{}").unwrap();
+        for inside in [
+            data.join("settings"),
+            data.join("settings").join("state.json"),
+        ] {
+            let (flags, _) = low_integrity_label(&inside).expect("children inherit the low label");
+            assert_ne!(
+                flags & sec::INHERITED_ACE,
+                0,
+                "{}: {flags:#x}",
+                inside.display()
+            );
+        }
     }
 
     #[test]

@@ -205,13 +205,15 @@ mod tests {
         );
         let (read, write) = sys::pipe().unwrap();
         sys::set_nonblocking(read.as_raw_fd()).unwrap();
+        let (wrote, written) = std::sync::mpsc::channel();
         let writer = std::thread::spawn(move || {
             let line = vec![b'x'; 65536];
-            for _ in 0..(BUFFER_CAP / line.len() + 8) {
-                if sys::write_all(write.as_raw_fd(), &line).is_err() {
-                    break;
-                }
-            }
+            let wanted = BUFFER_CAP / line.len() + 8;
+            let sent = (0..wanted)
+                .take_while(|_| sys::write_all(write.as_raw_fd(), &line).is_ok())
+                .count();
+            drop(write);
+            let _ = wrote.send(sent == wanted);
         });
         let (done, finished) = std::sync::mpsc::channel();
         let fd = read.as_raw_fd();
@@ -220,11 +222,16 @@ mod tests {
             let _ = done.send(());
             drop(read);
         });
-        writer.join().unwrap();
         assert!(
             finished.recv_timeout(Duration::from_secs(10)).is_ok(),
             "the log pump kept running after the plugin closed stderr"
         );
+        assert_eq!(
+            written.recv_timeout(Duration::from_secs(1)),
+            Ok(true),
+            "the writer delivered the whole fixture before the pipe closed"
+        );
+        writer.join().unwrap();
         pumping.join().unwrap();
         let _ = fs::remove_dir_all(&dir);
     }

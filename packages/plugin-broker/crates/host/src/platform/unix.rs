@@ -391,6 +391,8 @@ pub mod stderr_io {
         }
     }
 
+    const STDERR_WAIT_SLICE_MS: libc::c_int = 100;
+
     fn wait_writable() -> bool {
         loop {
             if TERMINATE.load(Ordering::Relaxed) {
@@ -401,7 +403,7 @@ pub mod stderr_io {
                 events: libc::POLLOUT,
                 revents: 0,
             };
-            let ready = unsafe { libc::poll(&mut fd, 1, -1) };
+            let ready = unsafe { libc::poll(&mut fd, 1, STDERR_WAIT_SLICE_MS) };
             if ready > 0 {
                 return fd.revents & (libc::POLLERR | libc::POLLNVAL) == 0;
             }

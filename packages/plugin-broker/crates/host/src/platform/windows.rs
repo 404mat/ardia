@@ -183,18 +183,20 @@ impl Drop for Wake {
 }
 
 pub fn channel_handle() -> Result<RawHandle, String> {
-    let raw = std::env::var("ARDIA_PLUGIN_HANDLE")
-        .or_else(|_| std::env::var("ARDIA_PLUGIN_FD"))
-        .map_err(|_| "ARDIA_PLUGIN_HANDLE isn't set".to_owned())?
+    let (variable, text) = ["ARDIA_PLUGIN_HANDLE", "ARDIA_PLUGIN_FD"]
+        .into_iter()
+        .find_map(|variable| std::env::var(variable).ok().map(|text| (variable, text)))
+        .ok_or_else(|| "ARDIA_PLUGIN_HANDLE isn't set".to_owned())?;
+    let raw = text
         .parse::<usize>()
-        .map_err(|_| "ARDIA_PLUGIN_HANDLE isn't a valid handle".to_owned())?;
+        .map_err(|_| format!("{variable} isn't a valid handle"))?;
     let handle = raw as win::HANDLE;
     if handle.is_null() || handle == win::INVALID_HANDLE_VALUE {
-        return Err("ARDIA_PLUGIN_HANDLE isn't open".into());
+        return Err(format!("{variable} isn't open"));
     }
     let kind = unsafe { fs::GetFileType(handle) };
     if kind == fs::FILE_TYPE_UNKNOWN && unsafe { win::GetLastError() } != win::NO_ERROR {
-        return Err(format!("ARDIA_PLUGIN_HANDLE {raw} isn't open"));
+        return Err(format!("{variable} {raw} isn't open"));
     }
     Ok(handle as RawHandle)
 }
