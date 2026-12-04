@@ -28,6 +28,16 @@
  },
  "rows": [
   {
+   "id": "desktop-binary-capture-image",
+   "source": "native",
+   "guard": "Size-gated optional capture table; borrowed callback pixels are validated before allocation: bounded dimensions, finite point sizes, checked stride and byte counts, a 128 MiB preview limit and 64 MiB PNG limit. Preview rows are packed and converted once, PNG dimensions must match its header, stale or dropped frame replies release their native lease, full-page jobs are bounded and cancelled on teardown.",
+   "checks": [
+    "crates/ardia-engine/src/desktop_capture.rs#borrowed_preview_pixels_are_packed_and_converted_before_returning",
+    "crates/ardia-engine/src/desktop_capture.rs#a_dropped_request_releases_a_late_frame_and_duplicate_callbacks_are_ignored",
+    "crates/ardia-engine/src/capture_api.rs#a_physically_short_capture_table_exposes_only_complete_entries"
+   ]
+  },
+  {
    "id": "desktop-engine-capture",
    "source": "frame",
    "guard": "The desktop capture service resolves a native tab key to one WebContents and pins its primary document. Navigation, destruction, cancellation and shutdown retire jobs before clipboard commit. Physical dimensions and stride stay within 16384 pixels and 128 MiB; PNG output stays within 64 MiB. Fixed DevTools screenshot replies are bounded before parsing and decoded on a worker after dimensions are checked.",

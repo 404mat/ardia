@@ -45,6 +45,17 @@ fn picture_of(frame: CaptureFrame) -> Option<sessions::Taken> {
 }
 
 impl AppCoordinator {
+    pub(crate) fn can_capture_full_page(&self, tab: &TabId) -> bool {
+        self.store.snapshot().tab(tab.as_str()).is_some_and(|tab| {
+            !tab.url.is_empty()
+                && !ardia_ui::pages::is_internal(&tab.url)
+                && self.engine_tab(&tab.id).is_some()
+                && self
+                    .engine()
+                    .is_some_and(|engine| engine.capture_capabilities().full_page)
+        })
+    }
+
     pub(crate) fn capture_shown_in(&self, window: &WindowId) -> Option<CaptureShown> {
         self.bridge.lock().capture.shown(window)
     }
