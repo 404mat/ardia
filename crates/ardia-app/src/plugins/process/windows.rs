@@ -1431,6 +1431,19 @@ mod tests {
     }
 
     #[test]
+    fn an_appcontainer_helper_gets_the_local_app_data_windows_redirects() {
+        let Ok(local) = std::env::var("LOCALAPPDATA") else {
+            return;
+        };
+        let env = helper_environment("notes", Path::new(r"C:\data\notes"));
+        assert!(
+            env.iter()
+                .any(|(key, value)| key == "LOCALAPPDATA" && *value == local),
+            "{env:?}"
+        );
+    }
+
+    #[test]
     fn windows_command_line_quotes_spaces_and_quotes() {
         let mut out = String::new();
         quote_arg(r#"C:\Program Files\Ardia\host.exe"#, &mut out);

@@ -511,7 +511,13 @@ pub fn helper_environment(name: &str, data: &Path) -> Vec<(String, String)> {
             ("ARDIA_PLUGIN_NAME".into(), name.to_owned()),
             ("ARDIA_PLUGIN_PROTOCOL".into(), "1".into()),
         ];
-        for key in ["SYSTEMROOT", "SystemDrive", "ComSpec", "PATH"] {
+        for key in [
+            "SYSTEMROOT",
+            "SystemDrive",
+            "ComSpec",
+            "PATH",
+            "LOCALAPPDATA",
+        ] {
             if let Ok(value) = std::env::var(key)
                 && !value.is_empty()
             {

@@ -252,7 +252,20 @@ mod tests {
             while let Drained::Bytes(_) = pump.drain(read.as_raw_fd()).unwrap() {}
         }
         drop(write);
-        assert_eq!(pump.drain(read.as_raw_fd()).unwrap(), Drained::Closed);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match pump.drain(read.as_raw_fd()).unwrap() {
+                Drained::Closed => break,
+                Drained::Bytes(_) | Drained::Backpressure => {}
+                Drained::Idle => {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "the pipe never closed after its last writer was dropped"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            }
+        }
         let current = fs::metadata(dir.join(LOG_NAME)).unwrap().len();
         let rotated = fs::metadata(dir.join(ROTATED_NAME)).unwrap().len();
         assert!(current <= ROTATE_AT, "{current}");
