@@ -735,6 +735,8 @@ mod tests {
     impl<T: ?Sized + Sync> AmbiguousWhenSendOrSync<WhenSync> for T {}
     const _: () = <WinRtApartment as AmbiguousWhenSendOrSync<_>>::PINNED;
 
+    const RUNS_POLL: Duration = Duration::from_millis(50);
+
     struct ReapedOnDrop(Vec<std::process::Child>);
 
     impl Drop for ReapedOnDrop {
@@ -746,6 +748,12 @@ mod tests {
                 }
             }
         }
+    }
+
+    struct Run {
+        status: Option<std::process::ExitStatus>,
+        stdout: String,
+        stderr: String,
     }
 
     fn named_child(name: &str) -> bool {
@@ -764,65 +772,79 @@ mod tests {
             failures.len(),
             failures.join("\n\n")
         );
+        println!("{RUNS} of {RUNS} runs of {name} passed alone");
     }
 
-    fn drained(
-        pipe: Option<impl std::io::Read + Send + 'static>,
-    ) -> std::thread::JoinHandle<String> {
-        std::thread::spawn(move || {
-            let mut text = String::new();
-            if let Some(mut pipe) = pipe {
-                let _ = pipe.read_to_string(&mut text);
+    fn run_processes(
+        name: &str,
+        child: &str,
+        extra: &[&str],
+        runs: usize,
+        deadline: Duration,
+    ) -> Vec<Run> {
+        let module = module_path!().split_once("::").map_or("", |(_, rest)| rest);
+        let exe = std::env::current_exe().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let output = |index: usize, stream: &str| folder.path().join(format!("{index}.{stream}"));
+        let mut children = ReapedOnDrop(Vec::with_capacity(runs));
+        for index in 0..runs {
+            let stdout = std::fs::File::create(output(index, "out")).unwrap();
+            let stderr = std::fs::File::create(output(index, "err")).unwrap();
+            children.0.push(
+                std::process::Command::new(&exe)
+                    .args([&format!("{module}::{name}"), "--exact", "--test-threads=1"])
+                    .args(extra)
+                    .env(APARTMENT_CHILD, child)
+                    .stdout(stdout)
+                    .stderr(stderr)
+                    .spawn()
+                    .unwrap_or_else(|problem| {
+                        panic!("run {index} of {name} didn't start: {problem}")
+                    }),
+            );
+        }
+        let ends = Instant::now() + deadline;
+        let mut statuses = vec![None; runs];
+        loop {
+            for (status, child) in statuses.iter_mut().zip(children.0.iter_mut()) {
+                if status.is_none() {
+                    *status = child.try_wait().unwrap_or_else(|problem| {
+                        panic!("a run of {name} couldn't be checked: {problem}")
+                    });
+                }
             }
-            text
-        })
+            if statuses.iter().all(Option::is_some) || Instant::now() >= ends {
+                break;
+            }
+            std::thread::sleep(RUNS_POLL);
+        }
+        drop(children);
+        statuses
+            .into_iter()
+            .enumerate()
+            .map(|(index, status)| Run {
+                status,
+                stdout: std::fs::read_to_string(output(index, "out")).unwrap_or_default(),
+                stderr: std::fs::read_to_string(output(index, "err")).unwrap_or_default(),
+            })
+            .collect()
     }
 
     fn run_alone(name: &str, runs: usize, deadline: Duration) -> Vec<String> {
-        let module = module_path!().split_once("::").map_or("", |(_, rest)| rest);
-        let exe = std::env::current_exe().unwrap();
-        let (closed, closed_pipes) = mpsc::channel();
-        let mut children = ReapedOnDrop(Vec::with_capacity(runs));
-        for index in 0..runs {
-            let mut child = std::process::Command::new(&exe)
-                .args([&format!("{module}::{name}"), "--exact", "--test-threads=1"])
-                .env(APARTMENT_CHILD, name)
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .spawn()
-                .unwrap_or_else(|problem| panic!("run {index} of {name} didn't start: {problem}"));
-            let (stdout, stderr) = (drained(child.stdout.take()), drained(child.stderr.take()));
-            let closed = closed.clone();
-            std::thread::spawn(move || {
-                let out = stdout.join().unwrap_or_default();
-                let err = stderr.join().unwrap_or_default();
-                let _ = closed.send((index, out, err));
-            });
-            children.0.push(child);
-        }
-        drop(closed);
-        let ends = Instant::now() + deadline;
-        let mut finished: Vec<Option<(std::io::Result<std::process::ExitStatus>, String, String)>> =
-            (0..runs).map(|_| None).collect();
-        while finished.iter().any(Option::is_none) {
-            match closed_pipes.recv_timeout(ends.saturating_duration_since(Instant::now())) {
-                Ok((index, out, err)) => {
-                    finished[index] = Some((children.0[index].wait(), out, err))
-                }
-                Err(_) => break,
-            }
-        }
-        finished
+        run_processes(name, name, &[], runs, deadline)
             .into_iter()
             .enumerate()
-            .filter_map(|(index, run)| match run {
-                Some((Ok(status), out, _)) if status.success() && out.contains("1 passed") => None,
-                Some((status, out, err)) => Some(format!(
-                    "run {index} exited with {status:?}\nstdout:\n{out}\nstderr:\n{err}"
-                )),
-                None => Some(format!(
-                    "run {index} was still running after {deadline:?} and was stopped"
-                )),
+            .filter_map(|(index, run)| {
+                let Run { status, stdout, stderr } = run;
+                match status {
+                    Some(status) if status.success() && stdout.contains("1 passed") => None,
+                    Some(status) => Some(format!(
+                        "run {index} exited with {status:?}\nstdout:\n{stdout}\nstderr:\n{stderr}"
+                    )),
+                    None => Some(format!(
+                        "run {index} was still running after {deadline:?} and was stopped\nstdout:\n{stdout}\nstderr:\n{stderr}"
+                    )),
+                }
             })
             .collect()
     }
@@ -837,20 +859,56 @@ mod tests {
     }
 
     #[test]
-    fn a_run_that_never_finishes_is_stopped_at_its_deadline_and_reported() {
+    fn fixture_child_that_closes_its_streams_and_never_finishes() {
+        if named_child("fixture_child_that_closes_its_streams_and_never_finishes") {
+            use std::os::windows::io::{AsRawHandle, FromRawHandle};
+            for handle in [
+                std::io::stdout().as_raw_handle(),
+                std::io::stderr().as_raw_handle(),
+            ] {
+                drop(unsafe { std::fs::File::from_raw_handle(handle) });
+            }
+            loop {
+                std::thread::park();
+            }
+        }
+    }
+
+    #[test]
+    fn runs_that_never_finish_are_stopped_at_the_deadline_with_their_output() {
         let started = Instant::now();
-        let failures = run_alone(
+        for fixture in [
             "fixture_child_that_never_finishes",
-            2,
-            Duration::from_secs(3),
-        );
-        assert_eq!(failures.len(), 2, "{failures:?}");
-        assert!(
-            failures
-                .iter()
-                .all(|failure| failure.contains("was still running after"))
-        );
+            "fixture_child_that_closes_its_streams_and_never_finishes",
+        ] {
+            let failures = run_alone(fixture, 2, Duration::from_secs(3));
+            assert_eq!(failures.len(), 2, "{fixture}: {failures:?}");
+            assert!(
+                failures.iter().all(|failure| {
+                    failure.contains("was still running after")
+                        && failure.contains("running 1 test")
+                }),
+                "{fixture}: {failures:?}"
+            );
+        }
         assert!(started.elapsed() < Duration::from_secs(60));
+    }
+
+    #[test]
+    fn running_one_apartment_test_by_name_still_runs_its_body_in_children() {
+        let name = "toast_xml_contains_safe_text_site_icon_and_silence";
+        let runs = run_processes(name, "", &["--nocapture"], 1, RUNS_DEADLINE * 2);
+        let run = &runs[0];
+        assert!(
+            run.status.is_some_and(|status| status.success())
+                && run
+                    .stdout
+                    .contains(&format!("{RUNS} of {RUNS} runs of {name} passed alone")),
+            "{:?}\nstdout:\n{}\nstderr:\n{}",
+            run.status,
+            run.stdout,
+            run.stderr
+        );
     }
 
     #[test]
