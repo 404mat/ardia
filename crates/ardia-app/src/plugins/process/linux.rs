@@ -101,16 +101,54 @@ fn parse_identity(text: &str) -> Option<(u64, u64)> {
     Some((device.parse().ok()?, inode.parse().ok()?))
 }
 
-fn linked_plugin(config: &str, name: &str) -> Option<OwnedFd> {
-    let link = Path::new(config).join("plugins").join(name);
-    if !std::fs::symlink_metadata(&link)
-        .ok()?
-        .file_type()
-        .is_symlink()
-    {
-        return None;
+fn store_beneath(parent: &Option<OwnedFd>, name: &str) -> io::Result<Option<OwnedFd>> {
+    let Some(parent) = parent else {
+        return Ok(None);
+    };
+    match jail::sys::openat2(
+        parent.as_raw_fd(),
+        Path::new(name),
+        libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW,
+        jail::sys::RESOLVE_BENEATH
+            | jail::sys::RESOLVE_NO_SYMLINKS
+            | jail::sys::RESOLVE_NO_MAGICLINKS,
+    ) {
+        Ok(fd) => Ok(Some(fd)),
+        Err(error)
+            if matches!(
+                error.raw_os_error(),
+                Some(libc::ENOENT | libc::ELOOP | libc::ENOTDIR)
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
     }
-    directory(link.to_str()?).ok()
+}
+
+fn linked_plugin(store: &OwnedFd, name: &str) -> io::Result<Option<OwnedFd>> {
+    let entry = match jail::sys::openat2(
+        store.as_raw_fd(),
+        Path::new(name),
+        libc::O_PATH | libc::O_NOFOLLOW,
+        jail::sys::RESOLVE_BENEATH
+            | jail::sys::RESOLVE_NO_SYMLINKS
+            | jail::sys::RESOLVE_NO_MAGICLINKS,
+    ) {
+        Ok(fd) => fd,
+        Err(error) if error.raw_os_error() == Some(libc::ENOENT) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if jail::sys::fstat(entry.as_raw_fd())?.st_mode & libc::S_IFMT != libc::S_IFLNK {
+        return Ok(None);
+    }
+    jail::sys::openat(
+        store.as_raw_fd(),
+        Path::new(name),
+        libc::O_PATH | libc::O_DIRECTORY,
+        0,
+    )
+    .map(Some)
 }
 
 fn find_bwrap() -> Option<OwnedFd> {
@@ -178,14 +216,15 @@ pub(super) fn launch(launch: &Launch) -> Result<Spawned, String> {
         .map(OwnedFd::try_clone)
         .collect::<io::Result<Vec<_>>>()
         .map_err(setup)?;
+    let user_store = store_beneath(&settings, "plugins").map_err(setup)?;
+    let official_store = store_beneath(&app_data, "OfficialPlugins").map_err(setup)?;
+    let linked_store = user_store
+        .as_ref()
+        .map(OwnedFd::try_clone)
+        .transpose()
+        .map_err(setup)?;
     config.forbidden = [home, settings, app_data].into_iter().flatten().collect();
-    config.plugin_parents = [
-        Path::new(&spec.config).join("plugins"),
-        Path::new(&spec.app_data).join("OfficialPlugins"),
-    ]
-    .iter()
-    .filter_map(|path| path.to_str().and_then(|path| directory(path).ok()))
-    .collect();
+    config.plugin_parents = [user_store, official_store].into_iter().flatten().collect();
     let plugin_dir = match &launch.plugin_folder {
         Some(pinned) => OwnedFd::from(pinned.try_clone().map_err(setup)?),
         None => directory(&spec.plugin).map_err(setup)?,
@@ -201,7 +240,10 @@ pub(super) fn launch(launch: &Launch) -> Result<Spawned, String> {
         in_a_store |= jail::roots::strictly_contains(store.as_raw_fd(), plugin_dir.as_raw_fd())
             .map_err(setup)?;
     }
-    let linked = linked_plugin(&spec.config, &launch.name).filter(|_| !in_a_store);
+    let linked = match &linked_store {
+        Some(store) if !in_a_store => linked_plugin(store, &launch.name).map_err(setup)?,
+        _ => None,
+    };
     if let Some(linked) = &linked
         && jail::sys::identity(linked.as_raw_fd()).map_err(setup)? != plugin_identity
     {
@@ -221,8 +263,16 @@ pub(super) fn launch(launch: &Launch) -> Result<Spawned, String> {
             }
         }
         Kind::Program => {
-            let file = held(&launch.launched, libc::O_PATH).map_err(setup)?;
-            let program = Program::resolve(file, &config.forbidden).map_err(setup)?;
+            let program = match Path::new(&launch.launched).strip_prefix(&spec.plugin) {
+                Ok(relative) => {
+                    Program::resolve_beneath(plugin_dir.as_raw_fd(), relative, &config.forbidden)
+                        .map_err(setup)?
+                }
+                Err(_) => {
+                    let file = held(&launch.launched, libc::O_PATH).map_err(setup)?;
+                    Program::resolve(file, &config.forbidden).map_err(setup)?
+                }
+            };
             Work::Sidecar {
                 program,
                 args: launch.arguments.clone(),
@@ -324,12 +374,98 @@ mod tests {
         notes_host_round_trip(Layout::MovedAfterApproval);
     }
 
+    #[test]
+    fn a_plugin_store_redirected_into_ardias_data_is_refused() {
+        notes_host_round_trip(Layout::RedirectedStore);
+    }
+
+    #[test]
+    fn a_plugin_sidecar_runs_from_the_approved_folder_even_after_its_path_is_reused() {
+        let Some(_) = super::super::host_binary() else {
+            assert!(std::env::var_os("ARDIA_REQUIRE_PLUGIN_LAUNCHER").is_none());
+            return;
+        };
+        if find_bwrap().is_none() {
+            assert!(
+                std::env::var_os("ARDIA_REQUIRE_PLUGIN_LAUNCHER").is_none(),
+                "the required launcher lane has no bubblewrap"
+            );
+            return;
+        }
+        use std::os::unix::fs::PermissionsExt;
+        let helper = |folder: &Path, method: &str| {
+            std::fs::create_dir_all(folder.join("bin")).unwrap();
+            let script = folder.join("bin/helper");
+            std::fs::write(
+                &script,
+                format!("#!/bin/sh\necho '{{\"id\":1,\"method\":\"{method}\"}}' >&3\nsleep 5\n"),
+            )
+            .unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(tmp.path()).unwrap();
+        let config = base.join("config");
+        let plugin = config.join("plugins/tool");
+        let app = base.join("app");
+        let data = app.join("PluginData/tool");
+        helper(&plugin, "approved");
+        let approved = crate::plugins::folders::folder_id(&plugin);
+        let pinned = crate::plugins::beneath::Folder::open_read_only(&plugin)
+            .unwrap()
+            .pinned()
+            .unwrap();
+        std::fs::rename(&plugin, config.join("plugins/tool-approved")).unwrap();
+        helper(&plugin, "impostor");
+        std::fs::create_dir_all(&data).unwrap();
+        let path = |p: &Path| p.to_str().unwrap().to_owned();
+        let program = path(&plugin.join("bin/helper"));
+        let launch = Launch {
+            name: "tool".into(),
+            sandbox: SandboxSpec {
+                home: path(&base),
+                config: path(&config),
+                app_data: path(&app),
+                plugin: path(&plugin),
+                data: path(&data),
+                program: program.clone(),
+                network: false,
+                kind: Kind::Program,
+            },
+            launched: program,
+            cwd: plugin.clone(),
+            arguments: Vec::new(),
+            env: super::super::helper_environment("tool", &data),
+            log: data.join("plugin.log"),
+            plugin_identity: approved,
+            plugin_folder: Some(Arc::new(pinned)),
+        };
+        let (lines, input) = mpsc::channel();
+        let running = spawn(
+            &launch,
+            |_| true,
+            move |line| {
+                let _ = lines.send(line);
+            },
+            |_, _| {},
+        )
+        .unwrap_or_else(|error| panic!("the approved sidecar didn't start: {error}"));
+        let line = input.recv_timeout(Duration::from_secs(10));
+        running.close();
+        running.terminate(Duration::ZERO);
+        let details = std::fs::read_to_string(&launch.log).unwrap_or_default();
+        let line = line.unwrap_or_else(|error| panic!("{error}: {details}"));
+        let said: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(said["method"], "approved", "{details}");
+    }
+
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Layout {
         Listed,
         Linked,
         ReplacedAfterApproval,
         MovedAfterApproval,
+        RedirectedStore,
     }
 
     const APPROVED_MAIN: &[u8] = br#"__ardiaBridge.onLine(line => __ardiaBridge.send(line));
@@ -349,7 +485,13 @@ __ardiaBridge.send(JSON.stringify({ id: 1, method: "hello" }));"#;
         let app = base.join("app");
         let data = app.join("PluginData/notes");
         let linked = matches!(layout, Layout::Linked | Layout::ReplacedAfterApproval);
-        let plugin = if linked {
+        let plugin = if layout == Layout::RedirectedStore {
+            let elsewhere = app.join("Profiles/Default");
+            std::fs::create_dir_all(elsewhere.join("notes")).unwrap();
+            std::fs::create_dir_all(&config).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, config.join("plugins")).unwrap();
+            listed
+        } else if linked {
             let target = base.join("dotfiles/ardia-plugins/notes");
             std::fs::create_dir_all(&target).unwrap();
             std::fs::create_dir_all(base.join("dotfiles/ardia-plugins/other")).unwrap();
@@ -372,7 +514,7 @@ __ardiaBridge.send(JSON.stringify({ id: 1, method: "hello" }));"#;
                 Some(base.join("dotfiles/ardia-plugins/notes-approved"))
             }
             Layout::MovedAfterApproval => Some(config.join("plugins/notes-approved")),
-            Layout::Listed | Layout::Linked => None,
+            Layout::Listed | Layout::Linked | Layout::RedirectedStore => None,
         };
         if let Some(moved_to) = &moved_to {
             std::fs::rename(&plugin, moved_to).unwrap();
@@ -416,6 +558,13 @@ __ardiaBridge.send(JSON.stringify({ id: 1, method: "hello" }));"#;
         if layout == Layout::ReplacedAfterApproval {
             let refused = started.err().expect("a replaced folder must not start");
             assert!(refused.contains("replaced"), "{refused}");
+            return;
+        }
+        if layout == Layout::RedirectedStore {
+            let refused = started
+                .err()
+                .expect("a plugin from a redirected store must not start");
+            assert!(refused.contains("Ardia's data or settings"), "{refused}");
             return;
         }
         let running = started.unwrap();

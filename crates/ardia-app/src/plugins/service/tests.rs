@@ -568,6 +568,28 @@ fn running(service: &PluginService, name: &str) -> u64 {
 }
 
 #[test]
+fn an_official_entry_goes_to_the_host_with_the_digest_it_was_verified_against() {
+    let digest = "ab".repeat(32);
+    assert_eq!(
+        host_arguments("dist/index.js", 256, Some(digest.clone())),
+        vec![
+            "host",
+            "--entry",
+            "dist/index.js",
+            "--memory-mb",
+            "256",
+            "--entry-sha256",
+            digest.as_str()
+        ]
+    );
+    assert!(
+        !host_arguments("dist/index.js", 256, None)
+            .iter()
+            .any(|argument| argument == "--entry-sha256")
+    );
+}
+
+#[test]
 fn a_call_taken_before_the_exit_watcher_fails_to_start_is_answered_at_once() {
     let dir = tempfile::tempdir().unwrap();
     write_plugin(

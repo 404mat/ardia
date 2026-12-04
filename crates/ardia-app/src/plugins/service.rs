@@ -217,6 +217,21 @@ struct PageCommit {
     consent: Option<ardia_telemetry::Consent>,
 }
 
+fn host_arguments(entry: &str, memory_mb: u32, digest: Option<String>) -> Vec<String> {
+    let mut arguments = vec![
+        "host".into(),
+        "--entry".into(),
+        entry.to_owned(),
+        "--memory-mb".into(),
+        memory_mb.to_string(),
+    ];
+    if let Some(digest) = digest {
+        arguments.push("--entry-sha256".into());
+        arguments.push(digest);
+    }
+    arguments
+}
+
 fn take_run(state: &mut State, name: &str, run: u64) -> Vec<(String, Call)> {
     let (gone, kept): (HashMap<String, Call>, HashMap<String, Call>) =
         std::mem::take(&mut state.calls)
@@ -776,19 +791,12 @@ impl PluginService {
                 ));
             }
             let host = host.to_string_lossy().into_owned();
-            (
-                host.clone(),
-                host,
-                vec![
-                    "host".into(),
-                    "--entry".into(),
-                    main.entry.clone(),
-                    "--memory-mb".into(),
-                    main.memory_mb.to_string(),
-                ],
-                Kind::Script,
-                false,
-            )
+            let digest = verified
+                .as_ref()
+                .and_then(|copy| copy.pinned.file(&main.entry))
+                .map(|file| file.digest.clone());
+            let arguments = host_arguments(&main.entry, main.memory_mb, digest);
+            (host.clone(), host, arguments, Kind::Script, false)
         } else if let Some(sidecar) = &manifest.sidecar {
             let (launched, program) =
                 process::sidecar_program(&sidecar.run[0], &folder, pinned_entry)?;

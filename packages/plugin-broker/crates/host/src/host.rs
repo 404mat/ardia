@@ -21,6 +21,7 @@ pub const USAGE: &str = "usage: ardia-plugin-host host --entry <path inside the 
 #[derive(Debug, Clone)]
 pub struct Options {
     pub entry: String,
+    pub entry_sha256: Option<String>,
     #[cfg(unix)]
     pub entry_fd: Option<RawFd>,
     pub limits: Limits,
@@ -28,6 +29,7 @@ pub struct Options {
 
 pub fn parse_options(args: &[String]) -> Result<Options, String> {
     let mut entry = None;
+    let mut entry_sha256 = None;
     let mut limits = Limits::default();
     let mut at = 0;
     while at < args.len() {
@@ -43,6 +45,15 @@ pub fn parse_options(args: &[String]) -> Result<Options, String> {
         match flag {
             "--entry" if entry.is_some() => return Err("--entry is given more than once".into()),
             "--entry" => entry = Some(value.clone()),
+            "--entry-sha256" if entry_sha256.is_some() => {
+                return Err("--entry-sha256 is given more than once".into())
+            }
+            "--entry-sha256"
+                if value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()) =>
+            {
+                entry_sha256 = Some(value.to_ascii_lowercase())
+            }
+            "--entry-sha256" => return Err("--entry-sha256 takes 64 hex digits".into()),
             "--memory-mb" => limits.memory_bytes = (number()? as usize) << 20,
             "--stack-kb" => limits.stack_bytes = (number()? as usize) << 10,
             "--turn-cpu-ms" => limits.turn_cpu = Duration::from_millis(number()?),
@@ -55,6 +66,7 @@ pub fn parse_options(args: &[String]) -> Result<Options, String> {
     }
     Ok(Options {
         entry: entry.ok_or("--entry is required")?,
+        entry_sha256,
         #[cfg(unix)]
         entry_fd: None,
         limits,
@@ -66,6 +78,19 @@ pub fn hard_exit(exit: Exit, message: &'static str) -> ! {
         stderr::last_words(message);
     }
     platform::hard_exit(exit.code())
+}
+
+fn verified_entry(source: String, expected: Option<&str>) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let Some(expected) = expected else {
+        return Ok(source);
+    };
+    let digest = Sha256::digest(source.as_bytes());
+    let actual: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    if actual != expected {
+        return Err("the entry doesn't match the download Ardia verified".into());
+    }
+    Ok(source)
 }
 
 fn entry_filename(entry: &str) -> String {
@@ -113,10 +138,12 @@ pub fn prepare(options: &Options) -> Result<Prepared, Exit> {
     let read = handed.unwrap_or_else(|| entry::read(&options.entry));
     #[cfg(not(unix))]
     let read = entry::read(&options.entry);
-    let source = read.map_err(|problem| {
-        stderr::note(&format!("[ardia] {problem}"));
-        Exit::LoadFailed
-    })?;
+    let source = read
+        .and_then(|source| verified_entry(source, options.entry_sha256.as_deref()))
+        .map_err(|problem| {
+            stderr::note(&format!("[ardia] {problem}"));
+            Exit::LoadFailed
+        })?;
     let filename = entry_filename(&options.entry);
     let wake = Wake::install().map_err(|problem| {
         stderr::note(&format!("[ardia] {problem}"));
@@ -440,6 +467,43 @@ mod tests {
         assert!(parse_options(&strings(&["--entry", "a", "--entry", "b"]))
             .unwrap_err()
             .contains("more than once"));
+    }
+
+    #[test]
+    fn an_entry_runs_only_when_its_bytes_match_the_verified_digest() {
+        let digest = "6c9fe6c9b1b1e1d3f8b1f1d9a1e7a6d48e5d1f7c0b7c3b4e9b2c1a5f0d8e7c6b";
+        let source = "ok()".to_string();
+        let real = {
+            use sha2::{Digest, Sha256};
+            Sha256::digest(source.as_bytes())
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        };
+        assert_eq!(verified_entry(source.clone(), Some(&real)).unwrap(), source);
+        assert!(verified_entry(source.clone(), Some(digest))
+            .unwrap_err()
+            .contains("doesn't match"));
+        assert_eq!(verified_entry(source.clone(), None).unwrap(), source);
+        let options = parse_options(&strings(&[
+            "--entry",
+            "dist/index.js",
+            "--entry-sha256",
+            &real.to_ascii_uppercase(),
+        ]))
+        .unwrap();
+        assert_eq!(options.entry_sha256.as_deref(), Some(real.as_str()));
+        assert!(parse_options(&strings(&["--entry", "a", "--entry-sha256", "abc"])).is_err());
+        assert!(parse_options(&strings(&[
+            "--entry",
+            "a",
+            "--entry-sha256",
+            &real,
+            "--entry-sha256",
+            &real
+        ]))
+        .unwrap_err()
+        .contains("more than once"));
     }
 
     #[test]

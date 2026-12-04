@@ -16,12 +16,19 @@ fn place(fd: RawFd) -> io::Result<(Identity, u64)> {
 }
 
 pub fn ancestors(fd: RawFd) -> io::Result<Vec<Identity>> {
+    let top = sys::open_dir(Path::new("/"))?;
+    let top = place(top.as_raw_fd())?;
     let mut here = place(fd)?;
     let mut chain = vec![here.0];
     let mut current = parent(fd)?;
     loop {
         let next = place(current.as_raw_fd())?;
         if next == here {
+            if here != top {
+                return Err(sys::invalid(
+                    "a folder isn't reachable from the root folder, so it can't be checked",
+                ));
+            }
             return Ok(chain);
         }
         chain.push(next.0);
@@ -328,8 +335,7 @@ mod tests {
 
     const BIND_INNER: &str = "ARDIA_JAIL_BIND_MOUNT_INNER";
 
-    #[test]
-    fn a_folder_bound_onto_its_own_child_cannot_end_the_walk_early() {
+    fn run_inside_a_namespace(inner: &str) {
         let unshare = Path::new("/usr/bin/unshare");
         let required = std::env::var_os("ARDIA_REQUIRE_PLUGIN_LAUNCHER").is_some();
         let usable = unshare.is_file()
@@ -347,11 +353,7 @@ mod tests {
         let output = std::process::Command::new(unshare)
             .arg("-rm")
             .arg(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "roots::tests::inside_a_namespace_a_self_bound_folder_keeps_its_ancestors",
-                "--nocapture",
-            ])
+            .args(["--exact", inner, "--nocapture"])
             .env(BIND_INNER, "1")
             .output()
             .unwrap();
@@ -362,6 +364,52 @@ mod tests {
         );
         assert!(output.status.success(), "{text}");
         assert!(text.contains("1 passed"), "{text}");
+    }
+
+    #[test]
+    fn a_folder_bound_onto_its_own_child_cannot_end_the_walk_early() {
+        run_inside_a_namespace(
+            "roots::tests::inside_a_namespace_a_self_bound_folder_keeps_its_ancestors",
+        );
+    }
+
+    #[test]
+    fn a_detached_mount_is_never_taken_for_the_root_folder() {
+        run_inside_a_namespace("roots::tests::inside_a_namespace_a_detached_mount_is_refused");
+    }
+
+    #[test]
+    fn inside_a_namespace_a_detached_mount_is_refused() {
+        if std::env::var_os(BIND_INNER).is_none() {
+            return;
+        }
+        const OPEN_TREE_CLONE: libc::c_uint = 1;
+        let base = scratch("detached");
+        let folder = base.join("tree/inner");
+        fs::create_dir_all(&folder).unwrap();
+        let path = std::ffi::CString::new(base.join("tree").as_os_str().as_bytes()).unwrap();
+        let detached = unsafe {
+            libc::syscall(
+                libc::SYS_open_tree,
+                libc::AT_FDCWD,
+                path.as_ptr(),
+                OPEN_TREE_CLONE | libc::O_CLOEXEC as libc::c_uint,
+            )
+        };
+        assert!(detached >= 0, "{}", io::Error::last_os_error());
+        let detached =
+            unsafe { <OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(detached as RawFd) };
+        let inner = sys::openat(
+            detached.as_raw_fd(),
+            Path::new("inner"),
+            libc::O_PATH | libc::O_DIRECTORY,
+            0,
+        )
+        .unwrap();
+        let refused = ancestors(inner.as_raw_fd()).unwrap_err();
+        assert!(refused.to_string().contains("root folder"), "{refused}");
+        let base_fd = sys::open_dir(&base).unwrap();
+        assert!(contains(base_fd.as_raw_fd(), inner.as_raw_fd()).is_err());
     }
 
     #[test]

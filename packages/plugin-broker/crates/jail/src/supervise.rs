@@ -88,6 +88,7 @@ pub struct Program {
     folder: Option<OwnedFd>,
     path: PathBuf,
     script: bool,
+    in_plugin: bool,
 }
 
 impl Program {
@@ -122,7 +123,31 @@ impl Program {
             folder,
             path,
             script,
+            in_plugin: false,
         })
+    }
+
+    pub fn resolve_beneath(
+        plugin: RawFd,
+        relative: &Path,
+        forbidden: &[OwnedFd],
+    ) -> io::Result<Program> {
+        let file = sys::openat2(
+            plugin,
+            relative,
+            libc::O_PATH | libc::O_NOFOLLOW,
+            sys::RESOLVE_BENEATH
+                | sys::RESOLVE_NO_XDEV
+                | sys::RESOLVE_NO_SYMLINKS
+                | sys::RESOLVE_NO_MAGICLINKS,
+        )?;
+        let mut program = Program::resolve(file, forbidden)?;
+        program.in_plugin = true;
+        Ok(program)
+    }
+
+    pub fn in_plugin(&self) -> bool {
+        self.in_plugin
     }
 
     pub fn is_script(&self) -> bool {
@@ -942,6 +967,11 @@ impl Supervisor {
         roots::refuse_nested_mounts("the plugin folder", request.plugin_dir.as_raw_fd())
             .map_err(refuse)?;
         if let Work::Sidecar { program, .. } = &request.work {
+            if program.in_plugin && placement != ProgramPlacement::InsidePluginFolder {
+                return Err(SpawnError::Refused(
+                    "the program named inside the plugin folder isn't inside it".into(),
+                ));
+            }
             program
                 .verify_destination(placement, request.plugin_dir.as_raw_fd())
                 .map_err(SpawnError::Refused)?;
@@ -1646,6 +1676,34 @@ impl Drop for Supervisor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_named_inside_the_plugin_folder_is_resolved_beneath_it() {
+        let base = std::env::temp_dir().join(format!("jail-beneath-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("plugin/bin")).unwrap();
+        std::fs::write(base.join("plugin/bin/helper"), "#!/bin/sh\n").unwrap();
+        std::fs::write(base.join("outside"), "#!/bin/sh\n").unwrap();
+        std::os::unix::fs::symlink(base.join("outside"), base.join("plugin/bin/link")).unwrap();
+        let plugin = sys::open_dir(&base.join("plugin")).unwrap();
+        let program =
+            Program::resolve_beneath(plugin.as_raw_fd(), Path::new("bin/helper"), &[]).unwrap();
+        assert!(program.in_plugin());
+        assert!(program.is_script());
+        assert!(Program::resolve_beneath(plugin.as_raw_fd(), Path::new("bin/link"), &[]).is_err());
+        assert!(
+            Program::resolve_beneath(plugin.as_raw_fd(), Path::new("../outside"), &[]).is_err()
+        );
+        let outside = sys::openat(
+            libc::AT_FDCWD,
+            &base.join("outside"),
+            libc::O_PATH | libc::O_NOFOLLOW,
+            0,
+        )
+        .unwrap();
+        assert!(!Program::resolve(outside, &[]).unwrap().in_plugin());
+        std::fs::remove_dir_all(base).unwrap();
+    }
 
     fn child(seconds: u32) -> (i32, OwnedFd) {
         let pid = unsafe { libc::fork() };
