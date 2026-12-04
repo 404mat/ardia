@@ -738,12 +738,14 @@ class ProfileDeletion : public ProfileManagerObserver,
     observation_.Observe(g_browser_process->profile_manager());
     browsers_.Observe(GlobalBrowserCollection::GetInstance());
     timeout_.Start(FROM_HERE, base::Seconds(30),
-                   base::BindOnce(&ProfileDeletion::ScheduleFinish, weak_factory_.GetWeakPtr(),
-                                  false, "the profile is still in use"));
+                   base::BindOnce(&ProfileDeletion::RetirementTimedOut, weak_factory_.GetWeakPtr()));
     chrome::CloseAllBrowsersWithProfile(
         profile_.get(), false,
         base::BindRepeating(&ProfileDeletion::CloseApproved, weak_factory_.GetWeakPtr()),
         base::BindRepeating(&ProfileDeletion::CloseRefused, weak_factory_.GetWeakPtr()));
+  }
+  void RetirementTimedOut() {
+    if (!marking_) ScheduleFinish(false, "the profile is still in use");
   }
   void CloseApproved(const base::FilePath&) {
     if (finishing_ || close_approved_) return;
@@ -787,6 +789,7 @@ class ProfileDeletion : public ProfileManagerObserver,
       }
     }
     marking_ = true;
+    timeout_.Stop();
     drain_.Stop();
     browsers_.Reset();
     const base::FilePath path = path_;

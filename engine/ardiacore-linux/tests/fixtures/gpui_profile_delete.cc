@@ -162,8 +162,13 @@ int main() {
   operation->drain_.callback();
   assert(ProfileDestroyer::destroyed == 1);
   profile.private_profiles.clear();
+  auto deadline_already_posted = operation->timeout_.callback;
   operation->drain_.callback();
   assert(process.manager.marks == 1 && success.calls == 0);
+  assert(!operation->timeout_.callback);
+  deadline_already_posted();
+  base::Drain();
+  assert(success.calls == 0 && DeletingDesktopProfiles().contains("Work"));
   operation->OnProfileMarkedForPermanentDeletion(&private_profile);
   assert(success.calls == 0);
   marked.insert("Work");
