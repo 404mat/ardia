@@ -389,8 +389,8 @@ class PageMediaIntakeTest {
         val keeper = PageMediaKeeper()
         val roster = LivePageRoster<Page>(2) { keeper.kept(now) }
         val pages = List(3) { Page("t$it").also { page -> roster.register(page, page.id) } }
-        keeper.claim("t0", PageMediaKeeper.Claim(playing = false, hasVideo = true, startedAt = 0, pausedAt = 0), now)
-        keeper.claim("t1", PageMediaKeeper.Claim(playing = false, hasVideo = true, startedAt = 0, pausedAt = 10), now)
+        keeper.claim("t0", PageMediaKeeper.Claim(playing = false, hasVideo = false, startedAt = 0, pausedAt = 0), now)
+        keeper.claim("t1", PageMediaKeeper.Claim(playing = false, hasVideo = false, startedAt = 0, pausedAt = 10), now)
         for (page in pages) roster.activate(page.id)
         assertEquals(3, roster.liveIds.size)
         val settler = PageMediaSettler(keeper, roster, { now }, { scheduled = it }, { }, { })

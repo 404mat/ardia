@@ -52,6 +52,27 @@ class PageMediaPublisherTest {
     }
 
     @Test
+    fun aPageStartStopsThePagesSoundBeforeItSaysNothingPlays() {
+        val steps = ArrayList<String>()
+        val page = PageMediaPublisher<String>(
+            pageId = "page",
+            isPrivate = false,
+            clock = { 5_000L },
+            wallClock = { 5_000.0 },
+            timers = { _, _ -> },
+            post = { _, _ -> true },
+            heardBy = { _, _ -> },
+            emit = { if (it["name"] == PageMediaPublisher.EVENT) steps += "media ${it["state"]}" },
+            documentStarting = { steps += "sound reset" },
+        )
+        page.heard(report("oldframe"), "top", page.currentGeneration)
+        assertEquals(listOf("media playing"), steps)
+        steps.clear()
+        page.documentChanged()
+        assertEquals(listOf("sound reset", "media none"), steps)
+    }
+
+    @Test
     fun aPlayersFirstReportIsHeardDespiteIdleHellosFillingEverySecond() {
         val bench = Bench()
         val page = bench.publisher("page")

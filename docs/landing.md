@@ -12,8 +12,17 @@ whether a PR can go in. The design and the settings it needs are in #5613.
 2. The **Land gate** check (`.github/workflows/land.yml`, `.github/land/gate.cjs`) is green only when all of these hold:
    - the latest run of every other check and status on the head passed or was skipped, and none is running;
    - `Conventions` ran on the head (it runs on every PR, so its run proves the PR's workflows started);
-   - only the newest run of each workflow counts, and every workflow run on the head has finished;
-   - `Linked issue` checked the head, and Vouch labelled the author `vouch:trusted`;
+   - only the newest run of each workflow counts, and every workflow run on the head has finished. A run that never
+     started fails the gate and names its run ID: look there for a workflow file error or an Actions policy that
+     blocks its event;
+   - it closes an issue in this repository; one in another repository doesn't count. The gate reads GitHub's
+     closing references each time it runs, so editing the description re-checks it. For a PR stacked on another
+     branch, where GitHub links none, it reads up to 100 `Closes`, `Fixes` or `Resolves` references from the
+     description and counts those that name an issue here. Dependabot's PRs are exempt;
+   - the gate could read the head's PRs. When a read fails, the head goes pending and the run fails, so an earlier
+     green never stands in for it; the next event or the 15-minute sweep reads it again. The PR board shows a head
+     green only once the gate wrote success on it;
+   - Vouch labelled the author `vouch:trusted`;
    - Greptile's `Greptile Review` check passed on the head (or the PR has `greptile-waived`);
    - the PR carries `land`, has no `hold` label and isn't a draft;
    - its author isn't unvouched or denounced. An unvouched author's PR lands only by a maintainer's hand, even after
@@ -22,11 +31,22 @@ whether a PR can go in. The design and the settings it needs are in #5613.
 3. The ruleset "land on green" requires the Land gate and resolved conversations. GitHub merges the moment both hold.
 4. `scripts/agent/land --watch <pr> --deadline 3600`, run with `run_in_background`, reads the PR board and exits:
    - 0 when the PR landed;
-   - 3 when it needs you, printing why (a failed check, a conflict, an open thread, a base that isn't `main`);
+   - 3 when it needs you, printing why (a failed check, a workflow that didn't start, no closing issue, a conflict,
+     an open thread, a base that isn't `main`);
    - 4 when it was closed without landing;
    - 124 at the deadline.
 
    It costs no API quota until the PR leaves the board.
+
+## The events these workflows need
+
+Land, CLA, Vouch and Stale run on `pull_request_target`, which GitHub blocks by default in public repositories
+since 2026-12-02. They need it allowed in the repository's Actions policy (Settings, Actions, Policies). The event
+is dangerous only when a workflow runs the pull request's code with the repository's token. None of ours does:
+each checks out the default branch and reads the PR through the API. `.github/land/gate.test.cjs` fails CI when a
+workflow on this or another privileged event checks out anything but the default branch, sets
+`allow-unsafe-pr-checkout`, uses an action that isn't on its reviewed pin, runs a shell step that wasn't reviewed,
+or calls a script other than its reviewed entry point.
 
 ## Opt-in, holds and waivers
 
