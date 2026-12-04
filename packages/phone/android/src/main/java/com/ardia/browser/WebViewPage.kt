@@ -477,6 +477,9 @@ internal class WebViewPage(
         Capture(copied, CaptureRoute.WindowCopy)
     }
 
+    internal var lastToneCaptureRoute: CaptureRoute? = null
+        private set
+
     override suspend fun sampleTone(topInset: Int, bottomInset: Int): PageTone? = withContext(Dispatchers.Main.immediate) {
         val web = webView ?: return@withContext null
         if (!ErrorPages.capturable(mutableState.value.failure)) return@withContext null
@@ -497,6 +500,7 @@ internal class WebViewPage(
                 return@withContext null
             }
         }
+        lastToneCaptureRoute = topCapture.route
         val topPixels = PageCapture.pixels(topCapture.bitmap)
         val bottomPixels = PageCapture.pixels(bottomCapture.bitmap)
         topCapture.bitmap.recycle()

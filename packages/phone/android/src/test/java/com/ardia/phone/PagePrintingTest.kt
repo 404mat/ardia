@@ -4,6 +4,7 @@ import android.app.Activity
 import android.view.View
 import android.webkit.WebView
 import android.widget.FrameLayout
+import com.ardia.browser.Capture
 import com.ardia.browser.FindResult
 import com.ardia.browser.FullscreenVideo
 import com.ardia.browser.Page
@@ -52,7 +53,7 @@ class PagePrintingTest {
         override fun setDesktopSite(enabled: Boolean) = Unit
         override fun download(url: String, fileName: String?) = Unit
         override suspend fun readableContent(): ReadableContent = throw UnsupportedOperationException()
-        override suspend fun snapshot(maxWidth: Int, windowCopy: Boolean): Nothing? = null
+        override suspend fun snapshot(maxWidth: Int, windowCopy: Boolean): Capture? = null
         override suspend fun sampleTone(topInset: Int, bottomInset: Int): PageTone? = null
         override fun saveState(): ByteArray? = null
         override fun close() = Unit
