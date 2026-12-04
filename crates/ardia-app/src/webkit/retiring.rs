@@ -154,10 +154,14 @@ pub(crate) fn drain_owner(owner: u64, owning_thread: ThreadId) {
     });
     if thread::current().id() == owning_thread {
         release_views(drained);
-        return;
+    } else {
+        schedule_orphan_sweep(!drained.is_empty());
     }
-    #[cfg(target_os = "macos")]
-    if !drained.is_empty() {
+}
+
+#[cfg(target_os = "macos")]
+fn schedule_orphan_sweep(has_drained: bool) {
+    if has_drained {
         crate::counted::main_queue::later_under(
             crate::counted::token(),
             std::time::Duration::ZERO,
@@ -165,6 +169,9 @@ pub(crate) fn drain_owner(owner: u64, owning_thread: ThreadId) {
         );
     }
 }
+
+#[cfg(not(target_os = "macos"))]
+fn schedule_orphan_sweep(_has_drained: bool) {}
 
 pub(crate) fn retired_webkit_tabs_of(owner: u64) -> Vec<TabId> {
     with_retired(|held| {
