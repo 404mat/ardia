@@ -21,6 +21,7 @@ pub mod boot;
 pub mod bundle_icon;
 pub mod busy_tabs;
 pub mod calendar;
+pub mod capture;
 pub mod cast;
 pub mod child_cpu;
 pub mod cli;
@@ -70,7 +71,6 @@ mod host_idn;
 pub mod hosted_desktop;
 #[cfg(target_os = "macos")]
 pub mod hosted_input;
-pub mod hover_wake;
 mod icon_loader;
 pub mod idle_profiles;
 pub mod import;

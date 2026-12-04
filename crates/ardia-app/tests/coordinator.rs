@@ -515,10 +515,68 @@ fn little_ardia_moves_its_live_page_into_the_main_window() {
             .contains(&MockCall::Window(little_engine, WindowCommand::Close))
     );
     assert!(h.engine.live_tabs().contains(&engine_tab));
-    assert!(
-        h.effects()
-            .contains(&ShellEffect::CloseWindow { window: little })
+    let effects = h.effects();
+    let close = effects.iter().position(|effect| {
+        matches!(effect,
+        ShellEffect::CloseWindow { window } if *window == little)
+    });
+    let focus = effects.iter().position(|effect| {
+        matches!(effect,
+        ShellEffect::FocusWindow { window } if *window == main)
+    });
+    assert!(close.unwrap() < focus.unwrap());
+    assert_eq!(h.state().focus_order.first(), Some(&main));
+}
+
+#[test]
+fn promoting_little_ardia_without_a_main_window_opens_it_before_focusing_it() {
+    let h = Harness::new();
+    let old_main = h.window();
+    let little = h
+        .app
+        .dispatch_action(Action::OpenWindow {
+            kind: WindowKind::LittleArdia,
+            profile: None,
+            url: Some("https://little.example".into()),
+            frame: None,
+        })
+        .unwrap()
+        .window
+        .unwrap();
+    h.app
+        .dispatch_action(Action::CloseWindow { window: old_main })
+        .unwrap();
+    h.pump();
+    assert!(h.windows(WindowKind::Main).is_empty());
+    let tab = h.active(&little);
+    let live = h.live(&tab);
+    h.effects();
+
+    let outcome = h
+        .app
+        .dispatch_action(Action::PromoteLittleArdia { window: little })
+        .unwrap();
+    h.pump();
+    let main = h.window();
+    let effects = h.effects();
+    let open = effects.iter().position(|effect| {
+        matches!(effect,
+        ShellEffect::OpenBrowserWindow { window, kind: WindowKind::Main, .. } if *window == main)
+    });
+    let focus = effects.iter().position(|effect| {
+        matches!(effect,
+        ShellEffect::FocusWindow { window } if *window == main)
+    });
+    assert!(open.unwrap() < focus.unwrap());
+    assert_eq!(outcome.window, Some(main.clone()));
+    assert_eq!(outcome.tab, Some(tab.clone()));
+    assert_eq!(h.state().focus_order.first(), Some(&main));
+    assert_eq!(
+        h.state().window(main.as_str()).unwrap().tab_ids.as_slice(),
+        std::slice::from_ref(&tab)
     );
+    assert_eq!(h.live(&tab), live);
+    assert!(h.windows(WindowKind::LittleArdia).is_empty());
 }
 
 #[test]
@@ -805,6 +863,53 @@ fn menu_commands_reach_the_state_the_engine_and_the_shell() {
     h.app.run_command("quit", None).unwrap();
     assert!(h.app.is_shutting_down());
     assert!(h.effects().contains(&ShellEffect::Quit));
+}
+
+#[test]
+fn the_standard_quit_command_reaches_the_shell() {
+    let h = Harness::new();
+    let window = h.window();
+    h.effects();
+    h.app.run_app_command(window, "std:quit:");
+    assert!(h.app.is_shutting_down());
+    assert!(h.effects().contains(&ShellEffect::Quit));
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn the_desktop_quit_command_waits_for_confirmation_and_can_be_retried() {
+    let h = Harness::new();
+    let window = h.window();
+    h.app
+        .dispatch_action(Action::UpdateSettings {
+            patch: SettingsPatch::new().set("warnBeforeQuitting", true),
+            from_sync: false,
+        })
+        .unwrap();
+    h.effects();
+
+    for confirmed in [false, true] {
+        h.app.run_app_command(window.clone(), "std:quit:");
+        h.app.run_app_command(window.clone(), "std:quit:");
+        let confirmations: Vec<_> = h
+            .effects()
+            .into_iter()
+            .filter_map(|effect| match effect {
+                ShellEffect::Confirm(request) => Some(request),
+                _ => None,
+            })
+            .collect();
+        let [request] = confirmations.as_slice() else {
+            panic!("expected one quit confirmation, got {confirmations:?}");
+        };
+        assert_eq!(request.confirm, "Quit");
+        assert!(!h.app.is_shutting_down());
+        h.app.answer_confirm(request.id, confirmed);
+        h.app.poll_parked();
+        h.pump();
+        assert_eq!(h.app.is_shutting_down(), confirmed);
+        assert_eq!(h.effects().contains(&ShellEffect::Quit), confirmed);
+    }
 }
 
 #[test]
@@ -2726,6 +2831,42 @@ fn video_upscaling_follows_its_setting_into_the_engine() {
     });
     h.pump();
     assert_eq!(enabled(&h), Some(true));
+}
+
+#[test]
+fn pip_close_pauses_video_follows_its_setting_into_the_engine() {
+    let h = Harness::new();
+    let told = |h: &Harness| {
+        h.engine
+            .calls()
+            .iter()
+            .filter_map(|call| match call {
+                MockCall::Global(
+                    ardia_engine::GlobalCommand::SetPictureInPictureClosePausesVideo { pauses },
+                ) => Some(*pauses),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(told(&h), vec![false]);
+    h.app.dispatch(Action::UpdateSettings {
+        patch: SettingsPatch::new().set("pipClosePausesVideo", true),
+        from_sync: false,
+    });
+    h.pump();
+    assert_eq!(told(&h), vec![false, true]);
+    h.app.dispatch(Action::UpdateSettings {
+        patch: SettingsPatch::new().set("showTabHoverMenu", false),
+        from_sync: false,
+    });
+    h.pump();
+    assert_eq!(told(&h), vec![false, true]);
+    h.app.dispatch(Action::UpdateSettings {
+        patch: SettingsPatch::new().set("pipClosePausesVideo", false),
+        from_sync: false,
+    });
+    h.pump();
+    assert_eq!(told(&h), vec![false, true, false]);
 }
 
 #[test]

@@ -6,8 +6,8 @@ use crate::scale::px;
 use ardia_state::tabs::Tab;
 use ardia_state::{BrowserState, TabId, WindowId};
 use gpui::{
-    AnyElement, FontWeight, IntoElement, MouseButton, ParentElement, SharedString, Styled, canvas,
-    div, prelude::*,
+    AnyElement, FontWeight, IntoElement, MouseButton, ParentElement, SharedString, Styled, div,
+    prelude::*,
 };
 
 use crate::content::toolbar::ink_for;
@@ -117,7 +117,6 @@ pub fn label_fade(p: f32) -> f32 {
 thread_local! {
     static SHOWN: RefCell<HashMap<WindowId, TabId>> = RefCell::new(HashMap::new());
     static MOTION: RefCell<HashMap<WindowId, HideMotion>> = RefCell::new(HashMap::new());
-    static STILL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 pub(crate) fn forget_window(window: &WindowId) {
@@ -169,25 +168,36 @@ fn wants_collapse(state: &BrowserState, host: &Arc<dyn UiHost>, window: &WindowI
     }) == ToolbarMode::Collapsed
 }
 
+pub struct ToolbarHeight {
+    pub collapsed: Option<f32>,
+    pub moving: bool,
+}
+
 pub fn toolbar_height(
     state: &BrowserState,
     host: &Arc<dyn UiHost>,
     window: &WindowId,
     layout: &ChromeLayout,
-) -> Option<f32> {
+    now: std::time::Instant,
+) -> ToolbarHeight {
     if layout.toolbar <= STRIP_HEIGHT {
-        return None;
+        return ToolbarHeight {
+            collapsed: None,
+            moving: false,
+        };
     }
     let collapse = wants_collapse(state, host, window);
-    let now = std::time::Instant::now();
-    let still = STILL.with(|s| s.get());
-    let p = with_motion(window, |m| {
+    let still = crate::sidebar::motion_clock::still();
+    let (p, moving) = with_motion(window, |m| {
         m.set(collapse, now, still);
         m.tick(now);
-        m.progress(now)
+        (m.progress(now), m.running(now))
     });
     let height = layout.toolbar + (STRIP_HEIGHT - layout.toolbar) * p;
-    (height < layout.toolbar - 0.25).then_some(height)
+    ToolbarHeight {
+        collapsed: (height < layout.toolbar - 0.25).then_some(height),
+        moving,
+    }
 }
 
 pub fn collapsed_bar(
@@ -198,9 +208,8 @@ pub fn collapsed_bar(
     row_height: f32,
     full: impl FnOnce() -> AnyElement,
 ) -> AnyElement {
-    let now = std::time::Instant::now();
-    let (p, peek, running) =
-        with_motion(&c.window.id, |m| (m.progress(now), m.peek, m.running(now)));
+    let now = crate::sidebar::motion_clock::now();
+    let (p, peek) = with_motion(&c.window.id, |m| (m.progress(now), m.peek));
     let ink = ink_for(c, Some(tab));
     let host = Arc::clone(c.host);
     let reveal = tab.id.clone();
@@ -216,19 +225,6 @@ pub fn collapsed_bar(
         .top(px(card.y))
         .w(px(card.w))
         .h(px(if peek { row_height } else { height }))
-        .child(
-            canvas(
-                move |_, window, cx| {
-                    STILL.with(|s| s.set(cx.reduce_motion()));
-                    if running {
-                        window.request_animation_frame();
-                    }
-                },
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .size_0(),
-        )
         .child(
             div()
                 .absolute()
@@ -265,7 +261,7 @@ pub fn collapsed_bar(
                 .on_hover(move |hovered, window, _| {
                     with_motion(&enter, |m| {
                         if *hovered && m.collapsed {
-                            m.hover_since = Some(std::time::Instant::now());
+                            m.hover_since = Some(crate::sidebar::motion_clock::now());
                         } else {
                             m.hover_since = None;
                         }
@@ -310,7 +306,8 @@ pub fn collapsed_bar(
                                 .on_hover(move |hovered, window, _| {
                                     with_motion(&leave, |m| {
                                         if m.peek {
-                                            m.leave_at = (!*hovered).then(std::time::Instant::now);
+                                            m.leave_at =
+                                                (!*hovered).then(crate::sidebar::motion_clock::now);
                                         }
                                     });
                                     window.refresh();
