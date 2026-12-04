@@ -607,9 +607,13 @@ pub(crate) fn bounded_log(path: &Path) -> std::io::Result<std::io::PipeWriter> {
     let file = open_log(path)?;
     let (reader, writer) = std::io::pipe()?;
     let path = path.to_path_buf();
+    let carried = crate::counted::carried();
     std::thread::Builder::new()
         .name("plugin-log".into())
-        .spawn(move || pump_log(reader, file, &path))?;
+        .spawn(move || {
+            let _counting = carried.enter();
+            pump_log(reader, file, &path);
+        })?;
     Ok(writer)
 }
 
