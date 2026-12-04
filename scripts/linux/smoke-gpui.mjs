@@ -437,7 +437,13 @@ export function watchProcessFamily(rootPid, { marker = null, everyMs = 500 } = {
       const hard = soft + 2_000;
       for (;;) {
         note();
-        if (!anyAlive() || Date.now() > hard) return;
+        if (Date.now() > hard) return;
+        if (!anyAlive()) {
+          const known = pids.size + groups.size;
+          note();
+          if (pids.size + groups.size === known && !anyAlive()) return;
+          continue;
+        }
         if (Date.now() < soft) signal("SIGTERM", true);
         else signal("SIGKILL", false);
         await waitTick(Date.now() < soft ? 100 : 50);

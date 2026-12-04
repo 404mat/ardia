@@ -5,10 +5,29 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { backtraceCommand, captureBacktrace, checkLayout, crashedBeforeSocket, parseArgs, resolveAppLayout, runSmoke, statusReady, tabLoaded } from "./smoke-gpui.mjs";
 
-function makeTempDir(t) {
+function makeTempDir(t, beforeRemoving = () => {}) {
   const dir = mkdtempSync(join(tmpdir(), "smoke-gpui-test-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => {
+    try {
+      beforeRemoving(dir);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
   return dir;
+}
+
+function killRecorded(pidFile) {
+  let pid;
+  try {
+    pid = Number(readFileSync(pidFile, "utf8").trim());
+  } catch {
+    return;
+  }
+  if (!Number.isInteger(pid) || pid <= 0) return;
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch {}
 }
 
 test("parseArgs validates required flags and options", () => {
@@ -301,7 +320,7 @@ test("a backtrace log that can't be written is reported instead of stopping the 
 });
 
 test("a grandchild that starts its own session and is orphaned at once is still stopped", async (t) => {
-  const dir = makeTempDir(t);
+  const dir = makeTempDir(t, (folder) => killRecorded(join(folder, "grandchild.pid")));
   const runtime = join(dir, "app/lib/ardia");
   const out = join(dir, "out");
   const pidFile = join(dir, "grandchild.pid");
@@ -309,11 +328,6 @@ test("a grandchild that starts its own session and is orphaned at once is still 
   writeFileSync(join(runtime, "libardia_app.so"), "so");
   writeFileSync(join(runtime, "chrome"), `#!/bin/sh\nperl -e 'use POSIX; POSIX::setsid(); exec @ARGV' "${process.execPath}" -e "setTimeout(() => {}, 60000)" &\necho $! > "${pidFile}"\nexit 132\n`, "utf8");
   chmodSync(join(runtime, "chrome"), 0o755);
-  t.after(() => {
-    try {
-      process.kill(Number(readFileSync(pidFile, "utf8")), "SIGKILL");
-    } catch {}
-  });
   await assert.rejects(runSmoke(crashOptions(join(dir, "app"), out, join(dir, "no-gdb"))), /exited early \(code=132/);
   const grandchild = Number(readFileSync(pidFile, "utf8"));
   assert.ok(grandchild > 0);
@@ -334,7 +348,7 @@ test("a backtrace written right before the debugger exits is read in full", asyn
 });
 
 test("a child a process starts in a new session from its SIGTERM handler is stopped too", async (t) => {
-  const dir = makeTempDir(t);
+  const dir = makeTempDir(t, (folder) => killRecorded(join(folder, "term-child.pid")));
   const runtime = join(dir, "app/lib/ardia");
   const out = join(dir, "out");
   const ready = join(dir, "ready");
@@ -365,11 +379,6 @@ test("a child a process starts in a new session from its SIGTERM handler is stop
     "utf8",
   );
   chmodSync(join(runtime, "chrome"), 0o755);
-  t.after(() => {
-    try {
-      process.kill(Number(readFileSync(childPidFile, "utf8")), "SIGKILL");
-    } catch {}
-  });
   await assert.rejects(runSmoke(crashOptions(join(dir, "app"), out, join(dir, "no-gdb"))), /exited early \(code=132/);
   const child = Number(readFileSync(childPidFile, "utf8"));
   assert.ok(child > 0);
