@@ -747,6 +747,19 @@ impl AppCoordinator {
         cancel: &str,
         unshown: bool,
     ) -> oneshot::Receiver<bool> {
+        self.ask_in_window_for_import(window, question, cancel, unshown, None)
+    }
+
+    pub(crate) fn ask_in_window_for_import(
+        &self,
+        window: &WindowId,
+        question: Confirmation,
+        cancel: &str,
+        unshown: bool,
+        import_run: Option<u64>,
+    ) -> oneshot::Receiver<bool> {
+        #[cfg(target_os = "macos")]
+        let _ = import_run;
         if let Some(reply) = self.test_confirm_titled(&question, cancel) {
             return reply;
         }
@@ -778,6 +791,7 @@ impl AppCoordinator {
                 confirm: question.confirm,
                 cancel: cancel.to_owned(),
                 unshown,
+                import_run,
             });
             self.spawn_under(crate::counted::token(), async move {
                 let _ = answer.send(shown.await.unwrap_or(unshown));
