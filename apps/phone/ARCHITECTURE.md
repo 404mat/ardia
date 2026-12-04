@@ -5407,7 +5407,8 @@ titles and phrases that post links instead.
       - **Play after a system Pause** (#6269). Only the controls' own Pause can offer Play. Native captures the
         displayed frame and playback before the broad sound pause. The page must observe that exact playing element
         become paused, and return a sanitized receipt for that element. Native keeps this receipt independently of
-        the page's picked element and the most recently reporting frame. A page pause, Stop, a bare item, a duplicate Pause and an
+        the page's picked element and the most recently reporting frame, and commits accepted receipts to the frame
+        cache. Confirmation and later display therefore do not depend on an ordinary media report arriving. A page pause, Stop, a bare item, a duplicate Pause and an
         ended track cannot create an offer. Metadata reports can preserve its original request, never rebuild it.
         Navigation and document admission (#6530), frame retirement, source replacement, replay, seeking, an independent
         Play attempt even when its promise rejects, PiP, Stop and Keep playing off withdraw it. Commands name the
@@ -5417,7 +5418,8 @@ titles and phrases that post links instead.
         Play and the page acknowledges receiving that confirmation. Without it the page cancels even a promise
         that already succeeded. After sending the confirmation reply, the renderer retains one weak rollback receipt
         for that original request and attempted session, so a reply dropped or received after the native deadline
-        remains cancellable without affecting a later independent play. A timeout cancels the
+        remains cancellable without affecting a later independent play. Rollback is an intentional pause: it marks
+        the request and clears only that element's leave recovery before pausing, so recovery cannot restart it. A timeout cancels the
         operation as well as its waiter. Late promises cannot restart it or pause a newer user-started session.
         A tentative playback gets a fresh identity and remains suppressed from the controls and foreground service
         after cancellation until rollback or a fresh independent play. Commands-only changes immediately republish the buttons. The Android transport and sound script run
@@ -5506,8 +5508,11 @@ titles and phrases that post links instead.
         `enterPictureInPictureMode` said no; from 12, Ardia stopped after `onUserLeaveHint` without floating; a screen
         lock is not counted), `pip_returned_to_tab`, and the `auto_pip` launch field.
     - **Floating controls follow the element.** A stable per-element id is separate from each play session id.
-      PiP updates its playback target after Play only while page, frame and element still match. Replacing the
-      element or frame invalidates that target. Floating-window generations and distinct PendingIntents prevent
+      PiP commands address the bound page, frame, element and window atomically in the renderer, so Play followed
+      immediately by Skip or Pause does not wait for a new playback report. Replacing the element or frame
+      invalidates that target. A Started exit retains one deferred-close target; the renderer records that window's
+      current play session when exit is deferred, so a late close cannot pause a newer independent play. Expand
+      consumes the deferred target without pausing. Floating-window generations and distinct PendingIntents prevent
       an old window's actions from controlling a replacement. `PageMediaFloatTargetTest` covers the binding.
     - **Not built:** playback resumption after Ardia's process dies (no media button receiver and no
       `onPlaybackResumption`), so a Bluetooth play after that does nothing.

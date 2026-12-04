@@ -127,6 +127,60 @@ class PageMediaPublisherTest {
     }
 
     @Test
+    fun atomicFloatingActionsUseElementAndWindowWithoutWaitingForPlaybackReports() {
+        val bench = Bench()
+        val page = bench.publisher("page", keepsPlaying = true)
+        page.heard(PageMediaScript.PREFIX + """{"type":"media","token":"frame123","state":"playing","playback":1,"element":1,"hasVideo":true,"isFullscreen":true}""", "player", page.currentGeneration)
+        for (action in listOf("bind", "pause", "play", "skip", "pause", "defer", "close")) {
+            assertTrue(action, page.floatingCommand("frame123", 1, 1, action, if (action == "skip") 15.0 else null))
+        }
+        val sent = bench.posted.map { org.json.JSONObject(it.third.removePrefix(PageMediaScript.PREFIX)) }.filter { it.optString("name") == "floating" }
+        assertEquals(listOf("bind", "pause", "play", "skip", "pause", "defer", "close"), sent.map { it.getString("action") })
+        assertTrue(sent.all { it.getInt("element") == 1 && it.getInt("scope") == 1 && !it.has("stamp") })
+        assertFalse(page.floatingCommand("frame123", 1, 1, "bind", null))
+        assertTrue(page.floatingCommand("frame123", 1, 2, "bind", null))
+        val before = bench.posted.size
+        assertFalse(page.floatingCommand("frame123", 1, 1, "close", null))
+        assertEquals(before, bench.posted.size)
+    }
+
+    @Test
+    fun aDeferredFloatingCloseRemainsBoundToItsOldFrameAfterAnotherWindowEnters() {
+        val bench = Bench()
+        val page = bench.publisher("page", keepsPlaying = true)
+        for ((owner, token) in listOf("old" to "frame123", "new" to "other123")) page.heard(PageMediaScript.PREFIX + """{"type":"media","token":"$token","state":"playing","playback":1,"element":1}""", owner, page.currentGeneration)
+        assertTrue(page.floatingCommand("frame123", 1, 1, "bind", null))
+        assertTrue(page.floatingCommand("frame123", 1, 1, "defer", null))
+        assertTrue(page.floatingCommand("other123", 1, 2, "bind", null))
+        assertTrue(page.floatingCommand("frame123", 1, 1, "close", null))
+        assertTrue(page.floatingCommand("other123", 1, 2, "pause", null))
+        assertFalse(page.floatingCommand("frame123", 1, 1, "play", null))
+    }
+
+    @Test
+    fun acknowledgedReceiptsRemainTheFrameStateWithoutDependingOnLaterOrdinaryReports() {
+        val bench = Bench()
+        val page = bench.publisher("page", keepsPlaying = true)
+        fun heard(body: String) = page.heard(PageMediaScript.PREFIX + body, "player", page.currentGeneration)
+        heard("""{"type":"media","token":"frame123","state":"playing","playback":1,"plays":1}""")
+        page.transferring()
+        page.systemCommand("systemPause", 1, "frame123") { }
+        heard("""{"type":"controlAnswer","token":"frame123","request":1,"playback":1,"accepted":true,"receipt":{"state":"paused","playback":1,"systemPause":1,"plays":1}}""")
+        page.systemCommand("systemPlay", 1, "frame123") { }
+        heard("""{"type":"controlAnswer","token":"frame123","request":2,"playback":1,"accepted":true,"receipt":{"state":"playing","playback":2,"plays":2}}""")
+        heard("""{"type":"controlConfirmed","token":"frame123","request":2,"playback":1,"accepted":true,"receipt":{"state":"playing","playback":2,"plays":2}}""")
+        bench.now = PageMediaControl.COMMAND_MILLIS
+        page.fire(PageMediaPublisher.Timer.Control)
+        assertEquals("playing", bench.emitted.last().second["state"])
+        assertEquals(2, bench.emitted.last().second["playback"])
+        assertEquals(false, bench.emitted.last().second["controlSuppressed"])
+        heard("""{"type":"media","token":"frame123","state":"playing","playback":2,"plays":2}""")
+        bench.runUntil(3_200)
+        assertEquals("playing", bench.emitted.last().second["state"])
+        assertEquals(false, bench.emitted.last().second["controlSuppressed"])
+    }
+
+    @Test
     fun aPageStartStopsThePagesSoundBeforeItSaysNothingPlays() {
         val steps = ArrayList<String>()
         val page = PageMediaPublisher<String>(

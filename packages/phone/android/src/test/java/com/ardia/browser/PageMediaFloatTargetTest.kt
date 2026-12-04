@@ -37,6 +37,34 @@ class PageMediaFloatTargetTest {
     }
 
     @Test
+    fun aDeferredCloseKeepsItsOldElementUntilStopAndCannotRetireANewWindow() {
+        val target = PageMediaFloatTarget()
+        target.enter(video(1))
+        val old = target.command("page", target.generation)!!
+        target.deferClose("page")
+        assertNull(target.command("page", old.generation))
+        target.enter(video(2, element = 2))
+        val fresh = target.command("page", target.generation)!!
+        assertEquals(old, target.consumeClose("page"))
+        assertNull(target.consumeClose("page"))
+        target.retire(old)
+        assertEquals(fresh, target.command("page", fresh.generation))
+    }
+
+    @Test
+    fun returningFromAStartedExitConsumesTheDeferredTargetWithoutRetiringOtherPages() {
+        val target = PageMediaFloatTarget()
+        target.enter(video(1))
+        val old = target.command("page", target.generation)!!
+        target.deferClose("page")
+        assertEquals(old, target.consumeClose("page"))
+        assertNull(target.consumeClose("page"))
+        target.enter(video(3, page = "other"))
+        target.clear("page")
+        assertNotNull(target.command("other", target.generation))
+    }
+
+    @Test
     fun anUnrelatedPageCannotReplaceTheBoundElementAndInvalidReportsDisableCommands() {
         val target = PageMediaFloatTarget()
         target.enter(video(1))

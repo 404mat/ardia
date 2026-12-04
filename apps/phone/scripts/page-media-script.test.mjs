@@ -154,6 +154,7 @@ function page({ keepsPlaying = true, android = false, sound = false } = {}) {
       this.dispatchEvent(new Event("webkitpresentationmodechanged"));
     }
     play() {
+      if (this.silentRepeat && !this.stopped) return Promise.resolve();
       if (this.refuses) return Promise.reject(new Error("NotAllowedError"));
       if (this.hangs) return new Promise(() => {});
       if (this.defer) return new Promise((resolve, reject) => {
@@ -1993,4 +1994,157 @@ test("removing playing audio preserves ordinary reporting while its system Pause
   one.order("systemPause", 1);
   assert.equal(one.sent.filter((body) => body.type === "controlAnswer" && body.request === 1).at(-1).accepted, false);
   assert.equal(one.media.paused, false);
+});
+
+
+test("an independent play call that emits no event still publishes its renewed playback identity", async () => {
+  const one = systemPlayback();
+  one.media.silentRepeat = true;
+  const before = one.report().playback;
+  await one.media.play();
+  one.flush();
+  assert.notEqual(one.report().playback, before);
+  one.pause();
+  assert.equal(one.sent.filter((body) => body.type === "controlAnswer" && body.request === 1).at(-1).accepted, true);
+});
+
+function floatingPlayback() {
+  const one = page({ android: true, sound: true });
+  const token = one.sent.find((body) => body.type === "hello").token;
+  one.deliver({ token, name: "keepPlaying", seconds: 1 });
+  const video = new one.Video();
+  video.videoWidth = 1920;
+  video.videoHeight = 1080;
+  video.audioTracks = { length: 1 };
+  one.Media.fullscreen = video;
+  video.play();
+  one.flush();
+  const report = () => one.sent.filter((body) => body.type === "media").at(-1);
+  const element = report().element;
+  const action = (action, seconds, scope = 1, target = element) => one.deliver({ token, name: "floating", action, seconds, scope, element: target });
+  action("bind");
+  return { ...one, token, video, report, element, action };
+}
+
+test("PiP Play Skip and Pause act atomically on the bound element before its renewed playback report arrives", () => {
+  const one = floatingPlayback();
+  const old = one.report().playback;
+  one.action("pause");
+  one.action("play");
+  assert.equal(one.report().playback, old);
+  one.action("skip", 15);
+  one.action("pause");
+  assert.equal(one.video.currentTime, 15);
+  assert.equal(one.video.paused, true);
+  one.flush();
+  assert.notEqual(one.report().playback, old);
+});
+
+test("a replaced floating element and old window scope cannot inherit atomic PiP controls", () => {
+  const one = floatingPlayback();
+  const replacement = new one.Video();
+  replacement.videoWidth = 1920;
+  replacement.audioTracks = { length: 1 };
+  one.Media.fullscreen = replacement;
+  replacement.play();
+  one.flush();
+  one.action("pause");
+  assert.equal(replacement.paused, false);
+  const current = one.report().element;
+  one.action("bind", undefined, 2, current);
+  one.action("pause", undefined, 1, one.element);
+  assert.equal(replacement.paused, false);
+  one.action("pause", undefined, 2, current);
+  assert.equal(replacement.paused, true);
+  one.action("unbind", undefined, 2, current);
+  one.action("bind", undefined, 1, one.element);
+  one.action("play", undefined, 1, one.element);
+  assert.equal(replacement.paused, true);
+});
+
+test("leave recovery cannot restart a checked Play rolled back by timeout or late cancellation", async () => {
+  for (const confirmed of [false, true]) {
+    const one = systemPlayback();
+    one.pause();
+    const original = one.report().playback;
+    one.order("systemPlay", 2);
+    await new Promise(setImmediate);
+    if (confirmed) one.order("confirmSystem", 2, { stamp: original });
+    one.deliver({ token: one.token, name: "leave", stamp: 9, clock: 10000 });
+    one.flush(4000);
+    if (confirmed) one.order("cancelSystem", 2, { stamp: original });
+    await new Promise(setImmediate);
+    one.flush(500);
+    assert.equal(one.media.paused, true, String(confirmed));
+    await one.media.play();
+    one.flush();
+    assert.equal(one.media.paused, false);
+  }
+});
+
+test("a Started PiP exit defers its exact element until close while expansion and later independent play remain untouched", async () => {
+  const closed = floatingPlayback();
+  closed.action("defer");
+  closed.action("close");
+  assert.equal(closed.video.paused, true);
+  const expanded = floatingPlayback();
+  expanded.action("defer");
+  expanded.action("unbind");
+  expanded.action("close");
+  assert.equal(expanded.video.paused, false);
+  const independent = floatingPlayback();
+  independent.action("defer");
+  await independent.video.play();
+  independent.action("close");
+  assert.equal(independent.video.paused, false);
+});
+
+test("history restoration cannot reuse a floating binding from before pagehide", () => {
+  const one = floatingPlayback();
+  one.leave();
+  one.restore();
+  one.flush();
+  one.video.stopped = true;
+  one.action("play");
+  assert.equal(one.video.paused, true);
+  one.action("bind", undefined, 2);
+  one.action("play", undefined, 2);
+  assert.equal(one.video.paused, false);
+});
+
+test("deferred PiP close pauses its old element while a replacement window and same-element reentry stay independent", () => {
+  const one = floatingPlayback();
+  one.action("defer");
+  const replacement = new one.Video();
+  replacement.videoWidth = 1920;
+  replacement.audioTracks = { length: 1 };
+  one.Media.fullscreen = replacement;
+  replacement.play();
+  one.flush();
+  const next = one.report().element;
+  one.action("bind", undefined, 2, next);
+  one.action("close", undefined, 1, one.element);
+  assert.equal(one.video.paused, true);
+  assert.equal(replacement.paused, false);
+  const same = floatingPlayback();
+  same.action("defer");
+  same.action("bind", undefined, 2);
+  same.action("close", undefined, 1);
+  assert.equal(same.video.paused, false);
+});
+
+test("a new play attempt on another element revokes the old page Pause offer even when the new promise rejects", async () => {
+  for (const refuses of [false, true]) {
+    const one = systemPlayback();
+    one.pause();
+    const paused = one.report().playback;
+    const other = new one.Media();
+    other.refuses = refuses;
+    await other.play().catch(() => {});
+    one.flush();
+    one.order("systemPlay", 2, { stamp: paused });
+    assert.equal(one.media.paused, true);
+    assert.equal(one.sent.filter((body) => body.type === "controlAnswer" && body.request === 2).at(-1).accepted, false);
+    assert.equal(other.paused, refuses);
+  }
 });

@@ -11,6 +11,9 @@
   let run = null;
   let observer = null;
   let rollback = null;
+  let floating = null;
+  let closingFloat = null;
+  let floatScope = 0;
   const freshPlayback = (element) => { sequence = sequence >= 2147483646 ? 1 : sequence + 1; playbackIds.set(element, sequence); return sequence; };
   const playbackOf = (element) => !element ? 0 : playbackIds.get(element) || freshPlayback(element);
   const attached = (element) => !!element && element.ownerDocument === document && (element.isConnected !== false || (!(element instanceof HTMLVideoElement) && !attachedOnce.has(element)));
@@ -63,6 +66,14 @@
     if (pause && (!keepsPlaying || !attached(pause.element) || !isPaused(pause.element) || isEnded(pause.element) || pause.element.error || playbackOf(pause.element) !== pause.target || pause.source !== pause.element.currentSrc || wallNow() >= pause.until || hereNow() >= pause.hereUntil)) clearPause();
     return pause !== null;
   };
+  const intentionalPause = (element, holdEngine = false) => {
+    if (leaving && leaving.element === element) leaving = null;
+    askedPause.set(element, Date.now());
+    if (departed) departed.elements.delete(element);
+    const alreadyPaused = !!engine && isPaused(element) && !isEnded(element);
+    try { originalPause.call(element); } catch (_) {}
+    if (alreadyPaused && holdEngine) claim(element); else if (!alreadyPaused && engine && engine.away) engine.mark = new WeakRef(element);
+  };
   const cancel = () => {
     const pending = run;
     if (!pending) return;
@@ -70,7 +81,7 @@
     clearTimeout(pending.timer);
     if (!pending.settled) cancelled.set(pending.element, pending);
     if (playbackOf(pending.element) === pending.playback && pending.element.currentSrc === pending.source) {
-      try { originalPause.call(pending.element); } catch (_) {}
+      intentionalPause(pending.element);
     }
     gone(pending);
     pending.finish({ accepted: false });
@@ -83,15 +94,17 @@
     observer.observe(document, { subtree: true, childList: true });
   };
   const interrupted = (element, playing) => {
-    if (playing) { cancelled.delete(element); freshPlayback(element); independent.add(element); if (rollback && rollback.element.deref() === element) rollback = null; }
-    if (pause && pause.element === element) clearPause();
-    if (run && run.element === element) cancel();
+    if (playing) { cancelled.delete(element); freshPlayback(element); independent.add(element); changedReport(); if (rollback && rollback.element.deref() === element) rollback = null; }
+    if (pause && (playing || pause.element === element)) clearPause();
+    if (run && (playing || run.element === element)) cancel();
   };
   const changed = (element, kind) => {
     if (element.isConnected !== false) attachedOnce.add(element);
     const late = cancelled.get(element);
     if (kind === "play" && late && playbackOf(element) === late.playback && element.currentSrc === late.source) { try { originalPause.call(element); } catch (_) {} return false; }
     if (kind === "play") {
+      if (pause && pause.element !== element) clearPause();
+      if (run && run.element !== element) cancel();
       if (independent.has(element)) independent.delete(element);
       else if (!recovering.has(element) && !(run && run.element === element && playbackOf(element) === run.playback)) freshPlayback(element);
     }
@@ -109,7 +122,7 @@
         const record = rollback;
         rollback = null;
         const element = record.element.deref();
-        if (element && playbackOf(element) === record.playback && element.currentSrc === record.source) { try { originalPause.call(element); } catch (_) {} }
+        if (element && playbackOf(element) === record.playback && element.currentSrc === record.source) intentionalPause(element);
         changedReport();
       }
       return true;
@@ -133,11 +146,8 @@
       if (!isPlaying(element)) { if (pause && pause.target === generationOf(stamp)) clearPause(); return false; }
       reset();
       rollback = null;
-      leaving = null;
-      askedPause.set(element, Date.now());
-      if (departed) departed.elements.delete(element);
       const target = playbackOf(element);
-      try { originalPause.call(element); } catch (_) { return false; }
+      intentionalPause(element);
       if (!isPaused(element) || isEnded(element) || playbackOf(element) !== target || !attached(element)) return false;
       pause = { element, target, request, source: element.currentSrc, until: wallNow() + 600000, hereUntil: hereNow() + 600000, timer: null };
       const record = pause;
@@ -164,7 +174,7 @@
       pending.settled = true;
       if (cancelled.get(element) === pending) cancelled.delete(element);
       if (run !== pending) {
-        if (playbackOf(element) === pending.playback && pending.source === element.currentSrc) { try { originalPause.call(element); } catch (_) {} }
+        if (playbackOf(element) === pending.playback && pending.source === element.currentSrc) intentionalPause(element);
         return;
       }
       if (!accepted || wallNow() >= deadline || !attached(element) || playbackOf(element) !== pending.playback || pending.source !== element.currentSrc || !isPlaying(element) || element.error) { cancel(); return; }
@@ -186,9 +196,64 @@
     const version = holdVersion;
     setTimeout(() => { if (version === holdVersion && !isPlaying(pick())) release(); }, why === "paused" ? (pause ? 600000 : PAUSED_HOLD_MS) : ENDED_HOLD_MS);
   }
+  const floatingCommand = (id, scope, action, seconds) => {
+    if (!generationOf(id) || !generationOf(scope) || !["bind", "unbind", "defer", "close", "play", "pause", "skip"].includes(action)) return false;
+    if (action === "bind") {
+      const element = [current, ...recent].find((one) => one && elements.get(one) === id);
+      if (!element || typeof WeakRef !== "function" || !(element instanceof HTMLVideoElement) || !attached(element) || !snapshot(element).isFullscreen || scope < floatScope || (scope === floatScope && (!floating || floating.id !== id))) return false;
+      if (closingFloat && closingFloat.element.deref() === element) closingFloat = null;
+      floatScope = scope;
+      floating = { element: new WeakRef(element), id, scope };
+      return true;
+    }
+    const active = floating && floating.id === id && floating.scope === scope ? floating : null;
+    const closing = closingFloat && closingFloat.id === id && closingFloat.scope === scope ? closingFloat : null;
+    if (action === "unbind" || action === "close") {
+      const record = closing || active;
+      if (!record) return false;
+      if (record === floating) floating = null;
+      if (record === closingFloat) closingFloat = null;
+      if (action === "unbind") return true;
+      const element = record.element.deref();
+      if (!closing || !element || elements.get(element) !== id || record.deferred !== playbackOf(element) || record.source !== element.currentSrc) return false;
+      interrupted(element, false);
+      intentionalPause(element, true);
+      changedReport();
+      return true;
+    }
+    if (!active) return false;
+    const element = active.element.deref();
+    if (!element || elements.get(element) !== id || !attached(element) || !snapshot(element).isFullscreen) return false;
+    if (action === "defer") {
+      closingFloat = { ...active, deferred: playbackOf(element), source: element.currentSrc };
+      floating = null;
+      return true;
+    }
+    if (action === "play") {
+      interrupted(element, true);
+      unclaim(element);
+      if (leaving && leaving.element === element) leaving = null;
+      try { const result = originalPlay.call(element); if (result && typeof result.catch === "function") result.catch(changedReport); } catch (_) { changedReport(); return false; }
+      return true;
+    }
+    if (action === "skip") {
+      const step = Number(seconds);
+      if (!isFinite(step) || ![10, 15, 30].includes(Math.abs(step))) return false;
+      interrupted(element, false);
+      const duration = Number(read(elementDuration, element, 0));
+      const position = Number(read(elementTime, element, 0)) || 0;
+      try { elementTime.set.call(element, Math.max(0, isFinite(duration) && duration > 0 ? Math.min(duration - 0.25, position + step) : position + step)); } catch (_) { return false; }
+      changedReport();
+      return true;
+    }
+    interrupted(element, false);
+    intentionalPause(element, true);
+    changedReport();
+    return true;
+  };
   const canTakeOver = (element, stamp) => {
     const pending = run && run.element === element ? run : cancelled.get(element);
     return !!pending && pending.target === generationOf(stamp) && pending.playback === playbackOf(element);
   };
-  return { canTakeOver, snapshot, attached, resolve, reset, command, changed, interrupted, clearPause, cancel, valid, playbackOf, settleHold, emptied: (element) => playbackIds.delete(element), interacted: (element) => { if (element instanceof Media) interrupted(element, true); }, otherPlayback: (element, stamp) => generationOf(stamp) > 0 && generationOf(stamp) !== playbackOf(element), get pause() { return pause; }, handles: (name) => ["confirmSystem", "cancelSystem", "systemPause", "systemPlay"].includes(name) };
+  return { documentGone: () => { reset(); if (rollback) command(null, "cancelSystem", rollback.target, rollback.request); floating = null; closingFloat = null; }, floatingCommand, intentionalPause, canTakeOver, snapshot, attached, resolve, reset, command, changed, interrupted, clearPause, cancel, valid, playbackOf, settleHold, emptied: (element) => playbackIds.delete(element), interacted: (element) => { if (element instanceof Media) interrupted(element, true); }, otherPlayback: (element, stamp) => generationOf(stamp) > 0 && generationOf(stamp) !== playbackOf(element), get pause() { return pause; }, handles: (name) => ["confirmSystem", "cancelSystem", "systemPause", "systemPlay"].includes(name) };
 })()

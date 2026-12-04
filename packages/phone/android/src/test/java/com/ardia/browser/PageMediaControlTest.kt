@@ -215,6 +215,39 @@ class PageMediaControlTest {
     }
 
     @Test
+    fun aConfirmedFramesSourceDisappearanceRevokesWarmWithoutClearingOtherPlayingFrames() {
+        val bench = Bench()
+        bench.pause()
+        bench.start(play = true)
+        bench.report(PageMediaState.Playing, playback = 2, systemPlay = 2)
+        bench.answer(2)
+        bench.answer(2, confirmed = true)
+        val unrelated = frame(PageMediaState.Playing, playback = 10, token = "other123")
+        bench.control.heard("other", PageMediaMessage.Report(PageMediaReport("frame123", PageMediaState.None)))
+        assertEquals(2, bench.control.view(unrelated)!!.report.playback)
+        bench.control.heard("reply", PageMediaMessage.Report(PageMediaReport("frame123", PageMediaState.None)))
+        assertNull(bench.control.holdUntil)
+        assertEquals(10, bench.control.view(unrelated)!!.report.playback)
+    }
+
+    @Test
+    fun theConfirmedReceiptPublishesItsNewIdentityBeforeAnyOrdinaryPlayingReportArrives() {
+        val bench = Bench()
+        bench.pause()
+        bench.start(play = true)
+        bench.frame = frame(PageMediaState.Playing, playback = 2, systemPlay = 2)
+        bench.answer(2)
+        bench.answer(2, confirmed = true)
+        bench.report(PageMediaState.Playing, playback = 2)
+        assertFalse(bench.control.suppressed(bench.frame))
+        assertFalse(bench.control.soundSuppressed)
+        assertEquals(PageMediaState.Playing, bench.control.view(bench.frame)!!.report.state)
+        bench.now += PageMediaControl.COMMAND_MILLIS
+        bench.control.expire()
+        assertFalse(bench.control.suppressed(bench.frame))
+    }
+
+    @Test
     fun sleepCountsAgainstTheFixedPauseAndCommandDeadlines() {
         var awake = 10L
         var elapsed = 100L

@@ -29,6 +29,7 @@ internal class PageMediaControl<R : Any>(
 
     val dueAt: Long? get() = state?.until?.let { clock() + (it - elapsed()).coerceAtLeast(0) }
     val playingPending: Boolean get() = (state as? Asked)?.play == true
+    val receipt: PageMediaFrames.Frame<R>? get() = state?.takeIf { it is Offer || it is Warm }?.frame
 
     fun view(best: PageMediaFrames.Frame<R>?): PageMediaFrames.Frame<R>? = state?.let {
         if (it is Asked && !it.play) best else it.frame
@@ -77,7 +78,7 @@ internal class PageMediaControl<R : Any>(
                 latest[owner] = maxOf(latest[owner] ?: 0, report.playback)
                 if (report.systemPlay > 0) retire(frame)
                 val active = state
-                if (active is Warm && same(active.frame, frame) && report.state != PageMediaState.Playing) clear()
+                if (active is Warm && ((same(active.frame, frame) && report.state != PageMediaState.Playing) || (active.frame.reply == reply && active.frame.report.token == report.token && report.state == PageMediaState.None))) clear()
                 if (report.state == PageMediaState.Playing && report.systemPlay == 0 && newer && !suppressed(frame)) {
                     clear()
                     confirmed.remove(owner)
@@ -159,6 +160,7 @@ internal class PageMediaControl<R : Any>(
     private fun retire(frame: PageMediaFrames.Frame<R>) {
         val owner = Owner(frame.reply, frame.report.token)
         val prior = retired[owner] ?: 0
+        latest[owner] = maxOf(latest[owner] ?: 0, frame.report.playback)
         if (frame.report.playback > prior) { retired[owner] = frame.report.playback; revision++ }
     }
 
@@ -170,7 +172,10 @@ internal class PageMediaControl<R : Any>(
 
     private fun same(first: PageMediaFrames.Frame<R>, second: PageMediaFrames.Frame<R>?): Boolean = second != null && first.reply == second.reply && first.report.token == second.report.token && first.report.playback == second.report.playback
     private fun matches(active: State<R>, reply: R, token: String, request: Int, playback: Int): Boolean = active.frame.reply == reply && active.frame.report.token == token && active.request == request && active.frame.report.playback == playback
-    private fun PageMediaFrames.Frame<R>.with(report: PageMediaReport) = PageMediaFrames.Frame(report, reply, clock(), wallClock(), startedAt, startedWallMs, if (report.state == PageMediaState.Paused) clock() else null)
+    private fun PageMediaFrames.Frame<R>.with(report: PageMediaReport): PageMediaFrames.Frame<R> {
+        val started = report.state == PageMediaState.Playing && report.playback != this.report.playback
+        return PageMediaFrames.Frame(report, reply, clock(), wallClock(), if (started) clock() else startedAt, if (started) wallClock() else startedWallMs, if (report.state == PageMediaState.Paused) clock() else null)
+    }
 
     companion object {
         const val COMMAND_MILLIS = 3_000L

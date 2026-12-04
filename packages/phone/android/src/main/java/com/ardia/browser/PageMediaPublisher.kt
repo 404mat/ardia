@@ -1,5 +1,7 @@
 package com.ardia.browser
 
+import org.json.JSONObject
+
 class PageMediaPublisher<R : Any>(
     private val pageId: String,
     private val isPrivate: Boolean,
@@ -19,6 +21,11 @@ class PageMediaPublisher<R : Any>(
     private val control = PageMediaControl(clock, wallClock, post, elapsed)
     private val away = PageMediaAway(intake.frames)
     private val events = PageMediaEvents<Map<String, Any?>>()
+    private data class Floating(val frame: String, val element: Int, val scope: Int)
+
+    private var floating: Floating? = null
+    private var closingFloating: Floating? = null
+    private var lastFloatScope = 0
     private var generation = 0
     private var shownState: Any? = PageMediaState.None.wire
 
@@ -94,6 +101,29 @@ class PageMediaPublisher<R : Any>(
         publishControl()
     }
 
+    fun floatingCommand(frame: String, element: Int, scope: Int, action: String, seconds: Double?): Boolean {
+        val reply = intake.frames.ownerOf(frame) ?: return false
+        if (element <= 0 || scope <= 0 || action !in setOf("bind", "unbind", "defer", "close", "play", "pause", "skip")) return false
+        val binding = Floating(frame, element, scope)
+        if (action == "bind") {
+            if (scope <= lastFloatScope && floating != binding) return false
+        } else if (action == "close" || action == "unbind") {
+            if (floating != binding && closingFloating != binding) return false
+        } else if (floating != binding) return false
+        val skip = if (action == "skip") PageMediaFrames.skipSeconds(seconds) ?: return false else null
+        if (action != "close" && action != "unbind") invalidateControls()
+        val body = JSONObject().put("token", frame).put("name", "floating").put("element", element).put("scope", scope).put("action", action)
+        if (skip != null) body.put("seconds", skip)
+        val sent = post(reply, PageMediaScript.PREFIX + body)
+        if (sent && action == "bind") { floating = binding; lastFloatScope = scope }
+        if (sent && action == "defer") { closingFloating = binding; floating = null }
+        if (sent && action in setOf("unbind", "close")) {
+            if (floating == binding) floating = null
+            if (closingFloating == binding) closingFloating = null
+        }
+        return sent
+    }
+
     fun systemCommand(name: String, playback: Int, frame: String, completed: (Boolean) -> Unit): Boolean {
         if (name == "cancelSystem") { control.clearFor(frame, playback); publishControl(); completed(false); return true }
         val best = control.view(intake.frames.frame(frame))?.takeIf { it.report.token == frame && it.report.playback == playback }
@@ -136,6 +166,9 @@ class PageMediaPublisher<R : Any>(
     }
 
     fun documentChanged() {
+        floating = null
+        closingFloating = null
+        lastFloatScope = 0
         control.resetDocument()
         documentStarting()
         away.forget()
@@ -156,9 +189,15 @@ class PageMediaPublisher<R : Any>(
         result ?: return
         result.message?.let { message ->
             val owner = intake.frames.ownerOf(message.token)
-            if (owner != null) control.heard(owner, message)
+            if (owner != null) {
+                val revision = control.revision
+                control.heard(owner, message)
+                if (message is PageMediaMessage.ControlAnswer && control.revision != revision) control.receipt?.let(intake.frames::receipt)
+            }
             if (owner != null) run(if (message is PageMediaMessage.Answer) away.answered(owner, message) else away.heard(owner, message, keepsPlaying(), clock()))
         }
+        if (floating?.let { intake.frames.ownerOf(it.frame) == null } == true) floating = null
+        if (closingFloating?.let { intake.frames.ownerOf(it.frame) == null } == true) closingFloating = null
         control.reconcile(intake.frames::owns)
         timers(Timer.Control, control.dueAt)
         val until = control.holdUntil

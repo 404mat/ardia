@@ -426,12 +426,13 @@
     }
   };
   window.addEventListener("visibilitychange", onVisibility, true);
-  window.addEventListener("pagehide", () => { clearSystemPause(); cancelSystemPlay(); unhold(); leaving = null; departed = null; releaseClaims(); if (engine) engine.mark = null; autoFloat = null; lastSent = ""; send({ type: "media", token, state: "none", plays, keepsPlaying }); send({ type: "gone", token }); }, true);
+  window.addEventListener("pagehide", () => { controls.documentGone(); unhold(); leaving = null; departed = null; releaseClaims(); if (engine) engine.mark = null; autoFloat = null; lastSent = ""; send({ type: "media", token, state: "none", plays, keepsPlaying }); send({ type: "gone", token }); }, true);
   window.addEventListener("pageshow", (event) => { if (event.persisted) { send({ type: "hello", token, keepsPlaying }); schedule(); } }, true);
   window.addEventListener("webkitvisibilitychange", (event) => { if (held) event.stopImmediatePropagation(); }, true);
 
-  const command = (from, name, seconds, stamp, clock, left, request, deadline) => {
+  const command = (from, name, seconds, stamp, clock, left, request, deadline, elementId, scope, action) => {
     if (from !== token) return false;
+    if (name === "floating") return controls.floatingCommand(elementId, scope, action, seconds);
     noteNativeClock(clock);
     const element = ["play", "pause", "skip", "previous", "next"].includes(name) && generationOf(stamp) > 0 ? controls.resolve(stamp, name === "play") : pick();
     if (controls.handles(name)) return controls.command(element, name, stamp, request, deadline);

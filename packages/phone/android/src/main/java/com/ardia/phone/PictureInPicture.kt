@@ -23,6 +23,7 @@ import com.ardia.browser.PageMediaFloatTarget
 import com.ardia.browser.PageMediaPublisher
 import com.ardia.browser.PageMediaSettingsStore
 import com.ardia.browser.floatChanged
+import com.ardia.browser.floatControl
 import com.ardia.browser.mediaSettingsNow
 
 object PictureInPicture {
@@ -54,7 +55,7 @@ object PictureInPicture {
         }
     }
 
-    private val io = object : PageMediaFloat.Io {
+    private val io: PageMediaFloat.Io = object : PageMediaFloat.Io {
         override fun enter(params: PageMediaFloatParams): Boolean {
             val shown = activity() ?: return false
             val entered = runCatching { shown.enterPictureInPictureMode(build(shown, params)) }
@@ -82,7 +83,9 @@ object PictureInPicture {
         }
 
         override fun pause(pageId: String) {
-            floatingCommand(pageId, "pause", null)
+            val selected = target.consumeClose(pageId) ?: target.command(pageId, target.generation)?.takeIf { rule.floatingPage == null } ?: return
+            engine()?.floatControl(selected, "close")
+            target.retire(selected)
         }
 
         override fun closeWindow() {
@@ -91,7 +94,9 @@ object PictureInPicture {
         }
 
         override fun returned(pageId: String) {
-            engine()?.floatChanged(null)
+            val selected = target.consumeClose(pageId) ?: target.command(pageId, target.generation)
+            selected?.let { engine()?.floatControl(it, "unbind"); target.retire(it) }
+            if (rule.floatingPage == null) engine()?.floatChanged(null)
         }
 
         override fun outcome(outcome: PageMediaFloat.Outcome, isPrivate: Boolean) {
@@ -103,7 +108,7 @@ object PictureInPicture {
         }
     }
 
-    private val rule = PageMediaFloat(
+    private val rule: PageMediaFloat = PageMediaFloat(
         supported = { activity()?.let(::supported) ?: false },
         automatic = { engine()?.mediaSettingsNow?.automaticPictureInPicture ?: true },
         skipSeconds = { engine()?.mediaSettingsNow?.skipSeconds ?: PageMediaSettingsStore.STANDARD_SKIP },
@@ -142,10 +147,7 @@ object PictureInPicture {
 
     private fun floatingCommand(pageId: String, command: String, seconds: Double?): Boolean {
         val selected = target.command(pageId, target.generation) ?: return false
-        val page = selected.pageId
-        val frame = selected.frame
-        val playback = selected.playback
-        val sent = engine()?.mediaCommand(page, command, seconds, playback, frame) == true
+        val sent = engine()?.floatControl(selected, command, seconds) == true
         lab("$command to the floating video: ${if (sent) "sent" else "not sent"}")
         return sent
     }
@@ -198,13 +200,17 @@ object PictureInPicture {
 
     fun modeChanged(activity: Activity, inPictureInPicture: Boolean, stage: PageMediaFloat.Stage) {
         val before = rule.floatingPage
+        if (!inPictureInPicture && before != null) {
+            target.command(before, target.generation)?.let { engine()?.floatControl(it, "defer") }
+            target.deferClose(before)
+        }
         if (inPictureInPicture) listen(activity)
         rule.modeChanged(inPictureInPicture, stage)
         val after = rule.floatingPage
-        if (after == null) target.clear()
         lab("mode ${if (inPictureInPicture) "pinned" else "left"} in $stage, floating ${after != null}")
         if (after != null && before == null) {
             target.enter(payloads[after])
+            target.command(after, target.generation)?.let { engine()?.floatControl(it, "bind") }
             sentParams = null
             rule.layoutChanged()
             engine()?.floatChanged(after)
