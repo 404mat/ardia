@@ -191,13 +191,18 @@ test("--device-build without filters compiles the test app and copies the APK", 
   assert.match(res.stdout, /test app: .*device-tests\.apk/);
 });
 
-test("argument validation rejects missing values, empty values, conflicting modes, and --patch on --device-run", (t) => {
+test("argument validation rejects missing, switch-like, or empty values, conflicting modes, and --patch on --device-run", (t) => {
   const { commit, runCorex } = createFixture(t);
   const cases = [
     [[commit, "--patch"], /--patch requires a value/],
     [[commit, "--device"], /--device requires a value/],
     [[commit, "--device-run"], /--device-run requires a value/],
     [[commit, "--tests"], /--tests requires a value/],
+    [[commit, "--patch", "--device-build"], /--patch requires a value/],
+    [[commit, "--device", "--device-build"], /--device requires a value/],
+    [[commit, "--device-run", "--tests"], /--device-run requires a value/],
+    [[commit, "--tests", "--device-build"], /--tests requires a value/],
+    [[commit, "--tests", "-"], /--tests requires a value/],
     [[commit, "--device", ""], /--device requires a value/],
     [[commit, "--device-run", ""], /--device-run requires a value/],
     [[commit, "--tests", ""], /--tests requires a value/],
@@ -205,6 +210,7 @@ test("argument validation rejects missing values, empty values, conflicting mode
     [[commit, "--device-build", "--device", "SER1"], /choose only one/],
     [[commit, "--device", "SER1", "--device-run", "SER1"], /choose only one/],
     [[commit, "--device-run", "SER1", "--patch", "foo.patch"], /--device-run.*does not take --patch/],
+    [[commit, "--device-run", "SER1", "--patch", "-"], /--device-run.*does not take --patch/],
   ];
   for (const [args, pattern] of cases) {
     const res = runCorex(args);
@@ -270,7 +276,7 @@ test("unmatched filters fail non-zero and name each unmatched filter", (t) => {
   assert.match(mixedRun.stdout, /no test matched com\.ardia, MatcherTest\.param, matchertest, OnlyInSysOutTest, --/);
 });
 
-test("XML matcher handles JUnit suites, nested classes, wildcards, and failures cleanly", (t) => {
+test("XML matcher handles testsuite-named suites, single-filter child-only suites, nested $ classes, wildcards, and failures", (t) => {
   const { commit, runCorex } = createFixture(t);
   const suiteAndNestedSpec = {
     files: {
@@ -301,9 +307,8 @@ test("XML matcher handles JUnit suites, nested classes, wildcards, and failures 
       "*BrowserSuite",
       "ChildA.alpha",
       "OuterTest$InnerTest",
-      "OuterTest.InnerTest",
-      "OuterTest.InnerTest.works",
-      "com.ardia.outer.OuterTest.InnerTest.works",
+      "OuterTest$InnerTest.works",
+      "com.ardia.outer.OuterTest$InnerTest.works",
       "OuterTest",
       "com.ardia.*",
       "*Matcher*",
@@ -315,11 +320,33 @@ test("XML matcher handles JUnit suites, nested classes, wildcards, and failures 
   assert.equal(passRes.status, 0, passRes.stdout + passRes.stderr);
 
   const failRes = runCorex(
-    [commit, "EmptySuite", "AllBrowserSuite.alpha", "OuterTest.works"],
+    [
+      commit,
+      "OuterTest$InnerTest.works",
+      "OuterTest.InnerTest",
+      "OuterTest.InnerTest.works",
+      "com.ardia.outer.OuterTest.InnerTest.works",
+      "EmptySuite",
+      "AllBrowserSuite.alpha",
+      "OuterTest.works",
+    ],
     { spec: suiteAndNestedSpec }
   );
   assert.equal(failRes.status, 1, failRes.stdout + failRes.stderr);
-  assert.match(failRes.stdout, /no test matched EmptySuite, AllBrowserSuite\.alpha, OuterTest\.works/);
+  assert.match(
+    failRes.stdout,
+    /no test matched OuterTest\.InnerTest, OuterTest\.InnerTest\.works, com\.ardia\.outer\.OuterTest\.InnerTest\.works, EmptySuite, AllBrowserSuite\.alpha, OuterTest\.works/
+  );
+
+  const singleFilterChildOnlySuite = runCorex([commit, "com.ardia.suite.ChildOnlySuite"], {
+    spec: {
+      files: {
+        "packages/phone/android/build/test-results/testDebugUnitTest/TEST-com.ardia.suite.ChildA.xml":
+          xmlSuite("com.ardia.suite.ChildA", [{ name: "alpha", classname: "com.ardia.suite.ChildA" }]),
+      },
+    },
+  });
+  assert.equal(singleFilterChildOnlySuite.status, 0, singleFilterChildOnlySuite.stdout + singleFilterChildOnlySuite.stderr);
 
   const failingTestRes = runCorex([commit, "MatcherTest"], {
     spec: {

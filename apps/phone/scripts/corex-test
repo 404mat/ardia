@@ -37,13 +37,16 @@ setMode() {
   mode="$1"
   serial="$2"
 }
+needValue() {
+  [ -n "$2" ] && { { [ "$1" = "--patch" ] && [ "$2" = "-" ]; } || [ "${2#-}" = "$2" ]; } || { echo "$1 requires a value" >&2; exit 64; }
+}
 while [ $# -gt 0 ]; do
   case "$1" in
-    --patch) [ $# -ge 2 ] && [ -n "$2" ] || { echo "$1 requires a value" >&2; exit 64; }; patch="$2"; shift ;;
-    --device) [ $# -ge 2 ] && [ -n "$2" ] || { echo "$1 requires a value" >&2; exit 64; }; setMode device "$2"; shift ;;
+    --patch) needValue "$1" "${2-}"; patch="$2"; shift ;;
+    --device) needValue "$1" "${2-}"; setMode device "$2"; shift ;;
     --device-build) setMode build "" ;;
-    --device-run) [ $# -ge 2 ] && [ -n "$2" ] || { echo "$1 requires a value" >&2; exit 64; }; setMode run "$2"; shift ;;
-    --tests) [ $# -ge 2 ] && [ -n "$2" ] || { echo "$1 requires a value" >&2; exit 64; }; names+=("$2"); shift ;;
+    --device-run) needValue "$1" "${2-}"; setMode run "$2"; shift ;;
+    --tests) needValue "$1" "${2-}"; names+=("$2"); shift ;;
     *) names+=("$1") ;;
   esac
   shift
@@ -219,17 +222,11 @@ filters, folders = sys.argv[3:3 + count], sys.argv[3 + count:]
 def class_targets(owner, simple, include_enclosing):
     pkg, sep, cls = owner.rpartition(".")
     targets = [cls if simple else owner]
-    if "$" in cls:
-        dotted = cls.replace("$", ".")
-        targets.append(dotted if simple else f"{pkg}{sep}{dotted}")
-        if include_enclosing:
-            parts = cls.split("$")
-            for i in range(1, len(parts)):
-                enclosing = "$".join(parts[:i])
-                targets.append(enclosing if simple else f"{pkg}{sep}{enclosing}")
-                if "$" in enclosing:
-                    enclosing_dotted = enclosing.replace("$", ".")
-                    targets.append(enclosing_dotted if simple else f"{pkg}{sep}{enclosing_dotted}")
+    if include_enclosing and "$" in cls:
+        parts = cls.split("$")
+        for i in range(1, len(parts)):
+            enclosing = "$".join(parts[:i])
+            targets.append(enclosing if simple else f"{pkg}{sep}{enclosing}")
     return targets
 def selects(pattern, owner, method=None):
     if not pattern or not owner:
@@ -264,7 +261,13 @@ for path in sorted(p for folder in folders for p in glob.glob(folder + "/**/TEST
                 msg = issue.get("message") or next((line.strip() for line in (issue.text or "").splitlines() if line.strip()), "")
                 print(f"  FAILED {case.get('name', '')}: {msg[:400]}")
 print(f"{total - failed} of {total} passed")
-missed = list(dict.fromkeys(f for f in filters if f not in matched)) if check == "each" else list(dict.fromkeys(filters)) if check == "total" and total == 0 else []
+unique_filters = list(dict.fromkeys(filters))
+if check == "each" and len(unique_filters) > 1:
+    missed = [f for f in unique_filters if f not in matched]
+elif check in ("each", "total") and total == 0:
+    missed = unique_filters
+else:
+    missed = []
 if missed:
     print("no test matched " + ", ".join(missed))
     sys.exit(1)
