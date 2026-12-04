@@ -305,14 +305,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Vendored GPUI matches its patch
+        run: scripts/gpui-patch.sh check
       - name: Rustfmt
         run: |
           rustup toolchain install --profile minimal --component rustfmt
           scripts/gpui-checks.sh fmt
-      - name: The GPUI patch reproduces third_party/gpui
-        run: |
-          git fetch --no-tags --depth=1 origin f3502a2ed01715a2bcf98c959ef25c06d7519c71
-          scripts/gpui-patch.sh check
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 24
