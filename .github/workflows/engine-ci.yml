@@ -1,5 +1,5 @@
 name: Engine CI
-run-name: Corrected media DLLs, remaining Windows focused fresh and restored media regression
+run-name: Measure restored media row convergence without further user input
 on:
   push:
     branches: [agent-check/parity-5077-media-scroll]

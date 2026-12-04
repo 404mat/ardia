@@ -437,7 +437,29 @@ try {
 
  Rpc 'close_tab' @{tab=$script:tab}|Out-Null
  $script:matrix=[System.Collections.Generic.List[object]]::new()
- function Checkpoint([string]$label,[string]$marker){Wait-Frames 650;$s=Latest;$script:matrix.Add(@{label=$label;marker=$marker;state=$s;media=@(Rpc 'media.list');tab=(Rpc 'tabs.get' @{tab=$script:tab})});Write-Json 'matrix' $script:matrix;return $s}
+ $script:convergence=[Collections.Generic.List[object]]::new()
+ function Observe-Convergence([string]$marker,$initial){
+  $clock=[Diagnostics.Stopwatch]::StartNew()
+  $samples=[Collections.Generic.List[object]]::new()
+  $samples.Add(@{elapsedMs=0;utc=[DateTime]::UtcNow.ToString('o');state=$initial.state;media=$initial.media;tab=$initial.tab})
+  foreach($deadline in @(100,250,500,1000,1500,2000,3000,5000,8000,11000,14000)){
+   while($clock.ElapsedMilliseconds -lt $deadline){Wait-Frames 40}
+   Pump-Http
+   $sample=@{elapsedMs=$clock.ElapsedMilliseconds;utc=[DateTime]::UtcNow.ToString('o');state=$script:latest;media=@(Rpc 'media.list');tab=(Rpc 'tabs.get' @{tab=$script:tab})}
+   $samples.Add($sample)
+   Write-Json 'convergence-live' @{marker=$marker;samples=$samples;inputDuringWindow=$false}
+   if($deadline -ge 3000 -and @($samples|Where-Object {@($_.media|Where-Object {$_.tab -eq $script:tab -and $_.state -eq 'playing'}).Count -eq 0}).Count -eq 0){break}
+  }
+  $script:convergence.Add(@{marker=$marker;initialMissing=(@($initial.media|Where-Object {$_.tab -eq $script:tab}).Count -eq 0);inputDuringWindow=$false;samples=$samples})
+  Write-Json 'convergence' $script:convergence
+ }
+ function Checkpoint([string]$label,[string]$marker){
+  Wait-Frames 650;$s=Latest
+  $row=@{label=$label;marker=$marker;utc=[DateTime]::UtcNow.ToString('o');state=$s;media=@(Rpc 'media.list');tab=(Rpc 'tabs.get' @{tab=$script:tab})}
+  $script:matrix.Add($row);Write-Json 'matrix' $script:matrix
+  if($label -eq 'page-play' -and $marker.EndsWith('-restored')){Observe-Convergence $marker $row}
+  return $s
+ }
  foreach($mode in @('silent','muted')) {
  Case "$mode-matrix" {
   $script:tab=(Rpc 'new_tab' @{url="$script:origin/$mode-a"}).tab;Wait-Tab $script:tab "$mode-a"|Out-Null;Wait-Frames 700
