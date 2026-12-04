@@ -20,6 +20,7 @@ __define("packages/sync/src/companion/index.ts", function (exports, __require) {
   __exportAll(exports, __require("packages/sync/src/scopeState.ts"));
   __exportAll(exports, __require("packages/sync/src/companion/state.ts"));
   __exportAll(exports, __require("packages/sync/src/companion/cycle.ts"));
+  __export(exports, "companionSaveLogin", () => __require("packages/sync/src/companion/saves.ts")["companionSaveLogin"]);
   __export(exports, "buildView", () => __require("packages/sync/src/companion/view.ts")["buildView"]);
   __export(exports, "escapedBytes", () => __require("packages/sync/src/companion/logins.ts")["escapedBytes"]);
   __export(exports, "fillableOrigin", () => __require("packages/sync/src/companion/logins.ts")["fillableOrigin"]);
@@ -31,6 +32,7 @@ __define("packages/sync/src/companion/index.ts", function (exports, __require) {
   __export(exports, "MOST_LOGIN_BYTES", () => __require("packages/sync/src/companion/logins.ts")["MOST_LOGIN_BYTES"]);
   __export(exports, "MOST_LOGINS", () => __require("packages/sync/src/companion/logins.ts")["MOST_LOGINS"]);
   __export(exports, "ROW_OVERHEAD", () => __require("packages/sync/src/companion/logins.ts")["ROW_OVERHEAD"]);
+
 
 
 
@@ -1652,13 +1654,12 @@ __define("packages/sync/src/companion/cycle.ts", function (exports, __require) {
   __export(exports, "companionAcknowledge", () => companionAcknowledge);
   __export(exports, "companionAddBookmark", () => companionAddBookmark);
   __export(exports, "companionRemoveBookmark", () => companionRemoveBookmark);
-  __export(exports, "companionSaveLogin", () => companionSaveLogin);
 const { Clock } = __require("packages/sync/src/hlc.ts");
 const { syncScope, visible } = __require("packages/sync/src/scope.ts");
 const { emptyScope } = __require("packages/sync/src/scopeState.ts");
-const { bookmarksAdapter, loginsAdapter, deviceAdapter, deviceTabsAdapter, historyAdapter, historyExpired, HISTORY_WINDOW_MS, isWebUrl, sendsAdapter, SEND_LIFETIME_MS, DAY_MS } = __require("packages/sync/src/companion/adapters.ts");
+const { bookmarksAdapter, deviceAdapter, deviceTabsAdapter, historyAdapter, historyExpired, HISTORY_WINDOW_MS, isWebUrl, sendsAdapter, SEND_LIFETIME_MS, DAY_MS } = __require("packages/sync/src/companion/adapters.ts");
 const { fromLegacyUrl } = __require("packages/sync/src/companion/legacy.ts");
-const { escapedBytes, fillableOrigin, isSeal, LOGIN_SAVE_LIFETIME_MS, LONGEST_USERNAME, MOST_PENDING_LOGINS } = __require("packages/sync/src/companion/logins.ts");
+const { expireQueuedLogins, queuedLogins } = __require("packages/sync/src/companion/saves.ts");
 const { buildView, dataOwner, defaultProfileId, liveProfiles } = __require("packages/sync/src/companion/view.ts");
 const { host, loaded, save, viewIsNew } = __require("packages/sync/src/companion/state.ts");
 
@@ -1751,15 +1752,6 @@ function dropFrom                                          (list     , scope    
   return keys.size ? list.filter((x) => x.scope !== scope || !keys.has(x.key)) : list;
 }
 
-const queuedLogins = (c                , scope        ) =>
-  loginsAdapter({
-    scope,
-    saves: () => c.logins ?? [],
-    drop: (s, keys) => {
-      c.logins = dropFrom(c.logins ?? [], s, keys);
-    },
-  });
-
 function profileOf(app                        , profiles             , fallback               , p                           )                {
   if (p && profiles.has(p)) return p;
   return fallback;
@@ -1814,7 +1806,7 @@ async function runCompanionCycle(input            )                       {
     const ids = new Set(profiles.keys());
     const fallback = defaultProfileId(profiles);
     const owner = new Map([...ids].map((id) => [id, dataOwner(app, id)]));
-    c.logins = (c.logins ?? []).filter((l) => now() - l.at < LOGIN_SAVE_LIFETIME_MS);
+    expireQueuedLogins(c, now());
     const tabsOf = new Map                    ();
     for (const t of input.tabs ?? []) {
       const p = profileOf(app, ids, fallback, t.p);
@@ -2027,30 +2019,6 @@ function companionRemoveBookmark(input                                  ) {
   c.bookmarks = c.bookmarks.filter((o) => !(o.scope === scope && o.key === input.key));
   c.bookmarks.push({ scope, op: "remove", key: input.key });
   return { saved: save(true) };
-}
-
-function companionSaveLogin(input                                                                                                   ) {
-  const c = loaded();
-  if (!isLive(input.profile)) return refused;
-  const { owner, origin, username, sealed } = input;
-  if (typeof owner !== "string" || typeof origin !== "string" || typeof username !== "string" || typeof sealed !== "string") return refused;
-  if (!fillableOrigin(origin) || escapedBytes(username) > LONGEST_USERNAME || !isSeal(sealed)) return refused;
-  const scope = scopeFor(input.profile);
-  if (scope !== profileScope(owner)) return refused;
-  const key = `pws:${origin}\n${username}`;
-  const others = (c.logins ?? []).filter((l) => l.scope !== scope || l.key !== key);
-  if (others.length >= MOST_PENDING_LOGINS) return refused;
-  const previous = c.logins;
-  const at = typeof input.at === "number" && Number.isFinite(input.at) ? input.at : Date.now();
-  const seen = c.scopes[scope]?.records[key]?.h ?? null;
-  c.logins = [...others, { scope, key, value: { o: origin, u: username, s: sealed }, seen, at }];
-  let saved = false;
-  try {
-    saved = save(true);
-  } finally {
-    if (!saved) c.logins = previous;
-  }
-  return { saved };
 }
 
 });
@@ -2415,6 +2383,57 @@ function fromLegacy   (value   )    {
     return out     ;
   }
   return value;
+}
+
+});
+__define("packages/sync/src/companion/saves.ts", function (exports, __require) {
+  __export(exports, "queuedLogins", () => queuedLogins);
+  __export(exports, "expireQueuedLogins", () => expireQueuedLogins);
+  __export(exports, "companionSaveLogin", () => companionSaveLogin);
+const { loginsAdapter } = __require("packages/sync/src/companion/adapters.ts");
+const { escapedBytes, fillableOrigin, isSeal, LOGIN_SAVE_LIFETIME_MS, LONGEST_USERNAME, MOST_PENDING_LOGINS } = __require("packages/sync/src/companion/logins.ts");
+const { loaded, save } = __require("packages/sync/src/companion/state.ts");
+const { dataOwner, liveProfiles } = __require("packages/sync/src/companion/view.ts");
+
+const ownerScope = (syncId        ) => `p:${syncId}`;
+const refused = { saved: false, refused: true }         ;
+
+const queuedLogins = (c                , scope        ) =>
+  loginsAdapter({
+    scope,
+    saves: () => c.logins ?? [],
+    drop: (s, keys) => {
+      c.logins = (c.logins ?? []).filter((l) => l.scope !== s || !keys.has(l.key));
+    },
+  });
+
+function expireQueuedLogins(c                , now        ) {
+  c.logins = (c.logins ?? []).filter((l) => now - l.at < LOGIN_SAVE_LIFETIME_MS);
+}
+
+function companionSaveLogin(input                                                                                                   ) {
+  const c = loaded();
+  const app = c.scopes.app;
+  if (!liveProfiles(app).has(input.profile)) return refused;
+  const { owner, origin, username, sealed } = input;
+  if (typeof owner !== "string" || typeof origin !== "string" || typeof username !== "string" || typeof sealed !== "string") return refused;
+  if (!fillableOrigin(origin) || escapedBytes(username) > LONGEST_USERNAME || !isSeal(sealed)) return refused;
+  const scope = ownerScope(dataOwner(app, input.profile));
+  if (scope !== ownerScope(owner)) return refused;
+  const key = `pws:${origin}\n${username}`;
+  const others = (c.logins ?? []).filter((l) => l.scope !== scope || l.key !== key);
+  if (others.length >= MOST_PENDING_LOGINS) return refused;
+  const previous = c.logins;
+  const at = typeof input.at === "number" && Number.isFinite(input.at) ? input.at : Date.now();
+  const seen = c.scopes[scope]?.records[key]?.h ?? null;
+  c.logins = [...others, { scope, key, value: { o: origin, u: username, s: sealed }, seen, at }];
+  let saved = false;
+  try {
+    saved = save(true);
+  } finally {
+    if (!saved) c.logins = previous;
+  }
+  return { saved };
 }
 
 });
