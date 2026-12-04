@@ -142,10 +142,15 @@ pub fn open_store(config: &LaunchConfig) -> anyhow::Result<(Arc<BrowserStore>, b
         onboarding = false;
     }
     log::info!(
-        "session from {:?} ({} rows dropped{})",
+        "session from {:?} ({} rows dropped{}), program control {}",
         report.source,
         report.dropped_rows,
-        report.problem.map(|p| format!(", {p}")).unwrap_or_default()
+        report.problem.map(|p| format!(", {p}")).unwrap_or_default(),
+        if store.snapshot().settings.cli_control {
+            "on"
+        } else {
+            "off"
+        }
     );
     Ok((
         Arc::new(store),
@@ -1218,6 +1223,7 @@ mod launch_session_counts {
             data_dir: data_dir.to_path_buf(),
             scratch: true,
             force_low_power: false,
+            data_dir_from_env: false,
             engine: crate::cli::EngineChoice::Mock,
             background: true,
             allow_audio: false,

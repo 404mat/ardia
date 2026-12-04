@@ -1633,6 +1633,7 @@ mod tests {
             data_dir: data.path().to_path_buf(),
             scratch: true,
             force_low_power: false,
+            data_dir_from_env: false,
             engine: crate::cli::EngineChoice::Mock,
             background: true,
             allow_audio: false,

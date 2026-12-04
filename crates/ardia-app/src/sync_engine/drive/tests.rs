@@ -1,6 +1,6 @@
 use std::cell::Cell;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{Ipv4Addr, TcpListener};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -22,6 +22,23 @@ pub(super) fn redirect(url: Url) -> Url {
     local.set_path(url.path());
     local.set_query(url.query());
     local
+}
+
+struct Deadline<'a> {
+    stream: &'a TcpStream,
+    at: Instant,
+}
+
+impl Read for Deadline<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let remaining = self.at.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(remaining))?;
+        let mut stream = self.stream;
+        stream.read(buffer)
+    }
 }
 
 fn server(replies: Vec<(u16, String)>, run: impl FnOnce()) -> Vec<(String, Vec<u8>)> {
@@ -54,10 +71,14 @@ fn server_bytes(replies: Vec<(u16, Vec<u8>)>, run: impl FnOnce()) -> Vec<(String
                     Err(error) => panic!("missing fake Drive request: {error}"),
                 }
             };
+            stream.set_nonblocking(false).unwrap();
             stream
-                .set_read_timeout(Some(Duration::from_secs(2)))
+                .set_write_timeout(Some(Duration::from_secs(2)))
                 .unwrap();
-            let mut reader = BufReader::new(&mut stream);
+            let mut reader = BufReader::new(Deadline {
+                stream: &stream,
+                at: Instant::now() + Duration::from_secs(5),
+            });
             let mut headers = String::new();
             loop {
                 let from = headers.len();
