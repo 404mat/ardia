@@ -107,7 +107,7 @@ function topAppLeftFor(s: BrowserState, closed: string, order: string[], removed
   const topApp = closedTab?.closeReturnTo ? s.tabs[closedTab.closeReturnTo] : undefined;
   if (s.settings.afterClosingTab !== "previouslyActive" || !topApp || removed.has(topApp.id)) return undefined;
   if (topApp.pin?.as !== "tile" || isAsleep(topApp) || topApp.page.kind === "frozen" || topApp.windowId !== closedTab!.windowId || topApp.profileId !== closedTab!.profileId) return undefined;
-  const shownLast = order.every((id) => id === topApp.id || id === closed || removed.has(id) || s.tabs[id]!.unseen || isAsleep(s.tabs[id]) || s.tabs[id]!.page.kind === "frozen" || hiddenEmptyCard(s, s.tabs[id]!) || s.tabs[id]!.lastActiveAt <= topApp.lastActiveAt);
+  const shownLast = order.every((id) => id === topApp.id || id === closed || removed.has(id) || s.tabs[id]!.unseen || sleepsNow(s, id) || s.tabs[id]!.page.kind === "frozen" || hiddenEmptyCard(s, s.tabs[id]!) || s.tabs[id]!.lastActiveAt <= topApp.lastActiveAt);
   return shownLast ? topApp.id : undefined;
 }
 
