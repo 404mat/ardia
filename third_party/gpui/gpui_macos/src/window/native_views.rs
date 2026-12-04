@@ -143,6 +143,7 @@ struct AttachedView {
     /// Whether the last placement was applied while the view was outside its
     /// container, which leaves the view itself to be placed once it returns.
     placed_while_away: bool,
+    warming: bool,
     corner_radii: [f64; 4],
     corners: CornerShape,
     /// Keeps gestures over attached views reaching GPUI while any view is attached.
@@ -429,9 +430,9 @@ impl NativeViews {
     /// The view with `id` if it is on screen in this window, which is where
     /// input and focus can reach it.
     fn shown(&self, id: NativeViewId) -> Option<&AttachedView> {
-        self.views.iter().find(|attached| {
-            attached.id == id && attached.placement.is_some() && attached.is_in_container()
-        })
+        self.views
+            .iter()
+            .find(|attached| attached.id == id && attached.is_reachable())
     }
 
     fn focused(&self) -> Option<FocusedNativeView> {
@@ -443,9 +444,7 @@ impl NativeViews {
     }
 
     fn is_showing_any(&self) -> bool {
-        self.views
-            .iter()
-            .any(|attached| attached.placement.is_some() && attached.is_in_container())
+        self.views.iter().any(AttachedView::is_reachable)
     }
 
     fn note_button_pressed_in_view(&mut self, button: isize) {
@@ -586,6 +585,7 @@ pub(super) unsafe fn attach(
         container,
         placement: None,
         placed_while_away: false,
+        warming: false,
         corner_radii: [0.; 4],
         corners: CornerShape::Square,
         _gesture_monitor: GestureMonitor::acquire(),
@@ -1011,6 +1011,9 @@ pub(super) fn apply_layout(window_state: &Rc<Mutex<MacWindowState>>, layout: Lay
             {
                 attached.placement = placement;
                 attached.placed_while_away = !attached.is_in_container();
+                let was_warming = attached.warming;
+                attached.warming = still_warming(was_warming, placement.as_ref());
+                let woke = was_warming && !attached.warming;
                 let corners = placement
                     .map(|placement| CornerShape::new(&placement, attached.corner_radii))
                     .filter(|corners| *corners != attached.corners);
@@ -1022,6 +1025,7 @@ pub(super) fn apply_layout(window_state: &Rc<Mutex<MacWindowState>>, layout: Lay
                     attached.container.clone(),
                     placement,
                     corners,
+                    woke,
                 ));
             }
         }
@@ -1043,7 +1047,10 @@ pub(super) fn apply_layout(window_state: &Rc<Mutex<MacWindowState>>, layout: Lay
         )
     };
     let placed_any = !placements.is_empty();
-    for (view, container, placement, corners) in placements {
+    for (view, container, placement, corners, woke) in placements {
+        if woke {
+            set_accessibility_hidden(&container, false);
+        }
         match placement {
             Some(placement) => {
                 place_view(&view, &container, &placement);
@@ -1171,6 +1178,140 @@ pub(super) fn apply_layout(window_state: &Rc<Mutex<MacWindowState>>, layout: Lay
     // A view that GPUI focused while it was hidden can take keyboard input now.
     if placed_any || restacked {
         reconcile_first_responder(window_state);
+    }
+}
+
+struct PlaceBehind {
+    target: *const NSView,
+    behind_pos: usize,
+    current: Vec<*const NSView>,
+}
+
+impl PlaceBehind {
+    fn rank(&self, view: *const NSView) -> usize {
+        if view == self.target {
+            return self.behind_pos * 2;
+        }
+        self.current
+            .iter()
+            .position(|current| *current == view)
+            .unwrap_or(self.current.len())
+            * 2
+            + 1
+    }
+}
+
+unsafe extern "C-unwind" fn compare_place_behind(
+    first: NonNull<NSView>,
+    second: NonNull<NSView>,
+    context: *mut c_void,
+) -> NSComparisonResult {
+    let order = unsafe { &*context.cast::<PlaceBehind>() };
+    match order.rank(first.as_ptr()).cmp(&order.rank(second.as_ptr())) {
+        std::cmp::Ordering::Less => NSComparisonResult::Ascending,
+        std::cmp::Ordering::Equal => NSComparisonResult::Same,
+        std::cmp::Ordering::Greater => NSComparisonResult::Descending,
+    }
+}
+
+pub(super) fn wake_behind(
+    window_state: &Rc<Mutex<MacWindowState>>,
+    id: NativeViewId,
+    behind: NativeViewId,
+) -> bool {
+    if id == behind {
+        return false;
+    }
+    let prepared = {
+        let mut lock = window_state.lock();
+        if lock.closed.load(std::sync::atomic::Ordering::Acquire)
+            || !lock.deferred_presents.is_empty()
+        {
+            return false;
+        }
+        let Some((mut placement, behind_ptr)) = lock
+            .native_views
+            .views
+            .iter()
+            .find(|attached| attached.id == behind)
+            .filter(|attached| attached.is_in_container())
+            .and_then(|attached| {
+                attached
+                    .placement
+                    .filter(|placement| placement.layer.is_none())
+                    .map(|placement| (placement, Retained::as_ptr(&attached.container)))
+            })
+        else {
+            return false;
+        };
+        placement.alpha = 0.0;
+        let Some(target) = lock
+            .native_views
+            .views
+            .iter_mut()
+            .find(|attached| attached.id == id)
+            .filter(|attached| attached.placement.is_none() && attached.is_in_container())
+        else {
+            return false;
+        };
+        target.placement = Some(placement);
+        target.placed_while_away = false;
+        target.warming = true;
+        let corners = CornerShape::new(&placement, target.corner_radii);
+        let corners = (corners != target.corners).then(|| {
+            target.corners = corners;
+            corners
+        });
+        let view = target.view.clone();
+        let container = target.container.clone();
+        let gpui_view = lock.native_view.as_ptr();
+        lock.native_views.stacked.clear();
+        lock.native_views.drew_since_pointer_check = true;
+        (gpui_view, view, container, behind_ptr, placement, corners)
+    };
+    let (gpui_view, view, container, behind_ptr, placement, corners) = prepared;
+    unsafe {
+        let content_view: *mut NSView = msg_send![gpui_view, superview];
+        if let Some(content_view) = content_view.as_ref() {
+            let current: Vec<*const NSView> = content_view
+                .subviews()
+                .iter()
+                .map(|subview| Retained::as_ptr(&subview))
+                .collect();
+            let target_ptr = Retained::as_ptr(&container);
+            if let (Some(target_pos), Some(behind_pos)) = (
+                current.iter().position(|view| *view == target_ptr),
+                current.iter().position(|view| *view == behind_ptr),
+            ) && target_pos > behind_pos
+            {
+                let mut order = PlaceBehind {
+                    target: target_ptr,
+                    behind_pos,
+                    current,
+                };
+                content_view.sortSubviewsUsingFunction_context(
+                    compare_place_behind,
+                    (&raw mut order).cast(),
+                );
+            }
+        }
+    }
+    place_view(&view, &container, &placement);
+    if let Some(corners) = corners {
+        with_disabled_actions(|| corners.apply(&container));
+    }
+    set_accessibility_hidden(&container, true);
+    container.setHidden(false);
+    true
+}
+
+fn still_warming(was_warming: bool, placement: Option<&Placement>) -> bool {
+    was_warming && placement.is_some_and(|placement| placement.alpha <= 0.0)
+}
+
+fn set_accessibility_hidden(container: &NSView, hidden: bool) {
+    unsafe {
+        let _: () = msg_send![container, setAccessibilityHidden: Bool::new(hidden)];
     }
 }
 
@@ -1727,6 +1868,10 @@ fn rounded_rect_contains([width, height]: [f64; 2], radii: [f64; 4], [x, y]: [f6
 }
 
 impl AttachedView {
+    fn is_reachable(&self) -> bool {
+        self.placement.is_some() && !self.warming && self.is_in_container()
+    }
+
     /// Whether the view is still inside its container. WebKit and Chromium
     /// move a page's view into their own window for HTML full screen, leaving
     /// a placeholder in the container, and put it back when full screen ends.
@@ -3896,6 +4041,7 @@ mod tests {
                 container: container.clone(),
                 placement: None,
                 placed_while_away: false,
+                warming: false,
                 corner_radii: [0.; 4],
                 corners: CornerShape::Square,
                 _gesture_monitor: None,
@@ -4156,5 +4302,67 @@ mod tests {
             let untouched: NSRect = msg_send![&*flipped, frame];
             assert_eq!(untouched, drifted);
         }
+    }
+
+    #[test]
+    fn a_view_woken_behind_the_shown_page_takes_no_input_until_it_is_placed_visibly() {
+        let placed_at = |alpha| Placement {
+            container: [0., 0., 400., 300.],
+            bounds: [400., 300.],
+            view: [0., 0., 400., 300.],
+            alpha,
+            layer: None,
+        };
+        assert!(still_warming(true, Some(&placed_at(0.))));
+        assert!(!still_warming(true, Some(&placed_at(1.))));
+        assert!(!still_warming(true, None));
+        assert!(!still_warming(false, Some(&placed_at(0.))));
+        unsafe {
+            let content: Retained<NSView> = msg_send![class!(NSView), new];
+            let container: Retained<NSView> = msg_send![container_class(), new];
+            let page: Retained<NSView> = msg_send![class!(NSView), new];
+            container.addSubview(&page);
+            content.addSubview(&container);
+            let mut views = NativeViews {
+                views: vec![AttachedView {
+                    id: id(1),
+                    view: page.clone(),
+                    container: container.clone(),
+                    placement: Some(placed_at(0.)),
+                    placed_while_away: false,
+                    warming: true,
+                    corner_radii: [0.; 4],
+                    corners: CornerShape::Square,
+                    _gesture_monitor: None,
+                }],
+                ..NativeViews::default()
+            };
+            assert!(
+                views.shown(id(1)).is_none(),
+                "a warming page takes no keyboard focus or input"
+            );
+            assert!(!views.is_showing_any());
+            views.views[0].warming = false;
+            assert!(views.shown(id(1)).is_some());
+            assert!(views.is_showing_any());
+        }
+    }
+
+    #[test]
+    fn place_behind_moves_only_the_target_below_the_shown_view() {
+        let back = 1 as *const NSView;
+        let outgoing = 2 as *const NSView;
+        let glass = 3 as *const NSView;
+        let incoming = 4 as *const NSView;
+        let gpui_view = 5 as *const NSView;
+        let current = vec![back, outgoing, glass, incoming, gpui_view];
+        let order = PlaceBehind {
+            target: incoming,
+            behind_pos: 1,
+            current: current.clone(),
+        };
+        let mut sorted = current;
+        sorted.sort_by_key(|view| order.rank(*view));
+        assert_eq!(sorted, vec![back, incoming, outgoing, glass, gpui_view]);
     }
 }

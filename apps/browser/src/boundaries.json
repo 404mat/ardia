@@ -924,6 +924,18 @@
    ]
   },
   {
+   "id": "rust-plugin-method:tabs.readActivePage",
+   "source": "main-world",
+   "guard": "GPUI's tabs.readActivePage for a sidecar: on the main thread, right before the page script starts, the run must be live and approved with activePage, the plugin's gesture must still hold (same window, active tab and URL) and the tab's engine document must be the one from the gesture, or the script never runs; the same check runs again on the answer, the page's result counts only when its text is a string, selection and lang are type-checked and lang is cut to 35 characters, and the reply with the page text is queued under the service lock only while the run is still approved with activePage",
+   "checks": [
+    "crates/ardia-app/src/plugins/service.rs#fn page_read_still_granted(",
+    "crates/ardia-app/src/plugins/service.rs#fn reply_while_page_read_granted(",
+    "crates/ardia-app/src/plugins/service.rs#read.filter(|r| r.get(\"text\").is_some_and(Value::is_string))",
+    "crates/ardia-app/src/plugins/mod.rs#if coordinator.on_main_thread()"
+   ],
+   "detected": false
+  },
+  {
    "id": "plugin-method:tools.call",
    "source": "plugin",
    "guard": "The callee's permissions must be a subset of the caller's",
@@ -2153,7 +2165,7 @@
   {
    "id": "rust-webkit-handler:ardia-app/src/webkit/page.rs",
    "source": "page",
-   "guard": "route_message hands service kinds to webkit::services::route, then takes only a main-frame string of at most 64 KiB that page_message parses as the icons kind; everything else is dropped",
+   "guard": "route_message hands service kinds to webkit::services::route, then takes only a main-frame body of at most 64 KiB (message_json) that page_message parses as the icons kind (http and https links, at most 16) or the theme kind (an uppercase #RRGGBB colour with a meta, header or background source, else the reported theme is cleared), and a theme never from a document committed as an error page; everything else is dropped",
    "checks": [
     "crates/ardia-app/src/webkit/page.rs#fn route_message",
     "crates/ardia-app/src/webkit/page.rs#pub fn page_message"
@@ -2163,7 +2175,7 @@
   {
    "id": "rust-webkit-handler:ardia-app/src/webkit/services.rs",
    "source": "page",
-   "guard": "The autofill and services handler: forward parses the body with json_of and parse_body, takes only OWNED_KINDS unless it came through the autofill world, routes each kind only to the tab that owns the web view (owner_of), and validates pip messages through webkit::media::pip_report so active is a boolean and ended/unloaded are absent or booleans before mutating AutoPip or media.book",
+   "guard": "The autofill and services handler: forward parses the body with message_json (at most 64 KiB) and parse_body, takes only OWNED_KINDS unless it came through the autofill world, routes each kind only to the tab that owns the web view (owner_of), and validates pip messages through webkit::media::pip_report so active is a boolean and ended/unloaded are absent or booleans before mutating AutoPip or media.book",
    "checks": [
     "crates/ardia-app/src/webkit/services.rs#pub fn parse_body",
     "crates/ardia-app/src/webkit/services.rs#pub const OWNED_KINDS",

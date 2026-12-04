@@ -414,6 +414,7 @@ impl BrowserWindowView {
         };
         let profile = crate::bookmarks_bar::bookmark_profile(&root.profile_id);
         let store = self.host.store();
+        let mut looks = Vec::new();
         {
             let mut stack: Vec<(
                 Arc<ardia_state::groups::TabGroup>,
@@ -432,6 +433,9 @@ impl BrowserWindowView {
                 let Some(folder) = made else {
                     break;
                 };
+                if let Some(look) = ardia_state::groups::FolderLook::of(&at) {
+                    looks.push((folder.clone(), look));
+                }
                 let children: Vec<_> = state
                     .groups
                     .values()
@@ -459,6 +463,9 @@ impl BrowserWindowView {
                     }
                 }
             }
+        }
+        if !looks.is_empty() {
+            self.dispatch(Action::RememberFolderLooks { looks }, window, cx);
         }
         self.dispatch(Action::CloseGroup { group }, window, cx);
     }
