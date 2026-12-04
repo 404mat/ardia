@@ -9,7 +9,7 @@ responsive scrolling tracks these like a finger, so a list really scrolls, coast
 devSimulate hands events straight to NSApp instead: a scroll view only shows the elastic part of those.
 
   scripts/agent/trackpad <pid> <window-number> <x> <y> <dy-per-step> <steps> [end|hold|continue|momentum]
-  scripts/agent/trackpad <pid> <window-number> <x> <y> <dy-per-step> <steps> retouch <x2> <y2> <dy2> <steps2>
+  scripts/agent/trackpad <pid> <window-number> <x> <y> <dy-per-step> <steps> retouch <x2> <y2> <dy2> <steps2> [gap-ms]
 
 Deltas are at most 10000 points a step and steps at most 10000; anything else, or a value that isn't a number, is a
 usage error. <window-number> is the CGWindowID (CGWindowListCopyWindowInfo, or cua-driver's list_windows), <x> <y> are points
@@ -17,7 +17,9 @@ from the window's top left, and a negative <dy-per-step> scrolls the content up 
 end (default) lifts the fingers, hold keeps them down for a mid-gesture capture, continue moves fingers already held
 down by an earlier hold, and momentum lifts them and coasts. Send `0 0 end` to lift held fingers.
 retouch lifts the fingers and puts them straight back down at <x2> <y2> for a second scroll of <steps2> steps, one
-event frame later, as a quick second flick does: `0 0 retouch …` lifts fingers held by an earlier hold.
+event frame later, as a quick second flick does (or <gap-ms>, 0 to 1000, after that frame): `0 0 retouch …` lifts
+fingers held by an earlier hold. retouch prints one JSON line with the CLOCK_UPTIME_RAW times, in nanoseconds, at
+which it posted the lift and the second touch's MayBegin and Began.
 """
 
 let args = CommandLine.arguments
@@ -45,14 +47,19 @@ guard ["end", "hold", "continue", "momentum", "retouch"].contains(release) else 
   print(usage)
   exit(2)
 }
-var retouch: (x: Double, y: Double, dy: Double, steps: Int)?
+var retouch: (x: Double, y: Double, dy: Double, steps: Int, gapMs: Int)?
 if release == "retouch" {
-  guard args.count >= 12, let x2 = Double(args[8]), let y2 = Double(args[9]), let dy2 = Double(args[10]), let steps2 = Int(args[11]),
-        validPoint(x2), validPoint(y2), validDelta(dy2), validSteps(steps2) else {
+  guard args.count >= 12, args.count <= 13, let x2 = Double(args[8]), let y2 = Double(args[9]), let dy2 = Double(args[10]),
+        let steps2 = Int(args[11]), validPoint(x2), validPoint(y2), validDelta(dy2), validSteps(steps2) else {
     print(usage)
     exit(2)
   }
-  retouch = (x2, y2, dy2, steps2)
+  let gapMs = args.count == 13 ? Int(args[12]) : 0
+  guard let gapMs, (0...1000).contains(gapMs) else {
+    print(usage)
+    exit(2)
+  }
+  retouch = (x2, y2, dy2, steps2, gapMs)
 }
 
 let windows = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []
@@ -69,7 +76,8 @@ typealias SetWindowLocation = @convention(c) (CGEvent, CGPoint) -> Void
 let setWindowLocation = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGEventSetWindowLocation")
   .map { unsafeBitCast($0, to: SetWindowLocation.self) }
 
-func post(_ dy: Double, phase: CGScrollPhase?, momentum: CGMomentumScrollPhase?) {
+@discardableResult
+func post(_ dy: Double, phase: CGScrollPhase?, momentum: CGMomentumScrollPhase?) -> UInt64 {
   guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: Int32(dy.rounded()), wheel2: 0, wheel3: 0) else {
     FileHandle.standardError.write("trackpad: could not create a scroll event\n".data(using: .utf8)!)
     exit(1)
@@ -85,7 +93,9 @@ func post(_ dy: Double, phase: CGScrollPhase?, momentum: CGMomentumScrollPhase?)
   event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(windowNumber))
   setWindowLocation?(event, localPoint)
   event.postToPid(pid)
+  let postedAt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
   usleep(16_000)
+  return postedAt
 }
 
 if release == "continue" {
@@ -98,13 +108,15 @@ if steps > 0 || perStep != 0 {
   for _ in 0..<steps { post(perStep, phase: .changed, momentum: nil) }
 }
 if release == "hold" { exit(0) }
-post(0, phase: .ended, momentum: nil)
+let liftPostedNs = post(0, phase: .ended, momentum: nil)
 if let retouch {
+  if retouch.gapMs > 0 { usleep(UInt32(retouch.gapMs * 1000)) }
   localPoint = CGPoint(x: retouch.x, y: retouch.y)
-  post(0, phase: .mayBegin, momentum: nil)
-  post(retouch.dy, phase: .began, momentum: nil)
+  let mayBeginPostedNs = post(0, phase: .mayBegin, momentum: nil)
+  let beganPostedNs = post(retouch.dy, phase: .began, momentum: nil)
   for _ in 0..<retouch.steps { post(retouch.dy, phase: .changed, momentum: nil) }
   post(0, phase: .ended, momentum: nil)
+  print("{\"liftPostedNs\":\(liftPostedNs),\"mayBeginPostedNs\":\(mayBeginPostedNs),\"beganPostedNs\":\(beganPostedNs)}")
 }
 if release == "momentum" {
   var dy = perStep

@@ -31,7 +31,6 @@ struct CooldownScroll {
 pub enum PhaseAction {
     Pass,
     CancelBeforeForward(ActiveScroll),
-    Swallow,
 }
 
 pub fn classify_phases(phase: ScrollPhase, momentum: ScrollPhase) -> ScrollEventKind {
@@ -64,7 +63,6 @@ pub struct ScrollPhaseGuard {
     active: Option<ActiveScroll>,
     latched: Option<ActiveScroll>,
     cooldown: Option<CooldownScroll>,
-    superseded_momentum_window: Option<u64>,
 }
 
 impl ScrollPhaseGuard {
@@ -121,7 +119,6 @@ impl ScrollPhaseGuard {
                     return PhaseAction::CancelBeforeForward(previous);
                 }
                 if let Some(cd) = self.cooldown.take() {
-                    self.superseded_momentum_window = Some(cd.target.window);
                     return PhaseAction::CancelBeforeForward(cd.target);
                 }
                 PhaseAction::Pass
@@ -135,7 +132,6 @@ impl ScrollPhaseGuard {
                     return PhaseAction::CancelBeforeForward(previous);
                 }
                 if let Some(cd) = previous_cooldown {
-                    self.superseded_momentum_window = Some(cd.target.window);
                     return PhaseAction::CancelBeforeForward(cd.target);
                 }
                 PhaseAction::Pass
@@ -162,12 +158,6 @@ impl ScrollPhaseGuard {
                 PhaseAction::Pass
             }
             ScrollEventKind::Ended => {
-                if self
-                    .superseded_momentum_window
-                    .is_some_and(|window| matches_window(window, event_window))
-                {
-                    self.superseded_momentum_window = None;
-                }
                 if self
                     .active
                     .is_some_and(|active| matches_window(active.window, event_window))
@@ -208,15 +198,6 @@ impl ScrollPhaseGuard {
                 PhaseAction::Pass
             }
             ScrollEventKind::Momentum { ended } => {
-                if self
-                    .superseded_momentum_window
-                    .is_some_and(|window| matches_window(window, event_window))
-                {
-                    if ended {
-                        self.superseded_momentum_window = None;
-                    }
-                    return PhaseAction::Swallow;
-                }
                 if self
                     .active
                     .is_some_and(|active| matches_window(active.window, event_window))
@@ -326,7 +307,6 @@ impl ScrollPhaseGuard {
     pub fn on_cancel_active(&mut self, now: f64) -> PhaseAction {
         self.prune_cooldown(now);
         self.latched = None;
-        self.superseded_momentum_window = None;
         let pending = self
             .active
             .take()
@@ -393,11 +373,6 @@ mod mac {
     const CG_MOMENTUM_PHASE_NONE: i64 = 0;
     const CG_MOMENTUM_PHASE_BEGAN: i64 = 1;
     const CG_EVENT_WINDOW_NUMBER_FIELD: u32 = 51;
-
-    enum ScrollOutcome {
-        Cancel(Rc<TrackedView>, bool),
-        Swallow,
-    }
 
     struct TrackedView {
         id: ActiveScroll,
@@ -699,10 +674,10 @@ mod mac {
         }
     }
 
-    fn handle_event(event: &NSEvent) -> bool {
+    fn handle_event(event: &NSEvent) {
         let sending = STATE.with(|state| state.borrow().sending_cancel.get());
         if sending {
-            return false;
+            return;
         }
         let kind = event.r#type();
         let is_mouse_down = matches!(
@@ -710,7 +685,7 @@ mod mac {
             NSEventType::LeftMouseDown | NSEventType::RightMouseDown | NSEventType::OtherMouseDown
         );
         if !is_mouse_down && kind != NSEventType::ScrollWheel {
-            return false;
+            return;
         }
         let now = now_secs();
         let event_window: Option<Retained<AnyObject>> = unsafe { msg_send![event, window] };
@@ -728,13 +703,13 @@ mod mac {
                 state.sync_slots(&candidates, now);
                 match action {
                     PhaseAction::CancelBeforeForward(id) => find_tracked(id, &candidates),
-                    PhaseAction::Pass | PhaseAction::Swallow => None,
+                    PhaseAction::Pass => None,
                 }
             });
             if let Some(tracked) = pending {
                 deliver_cancel(tracked, &[]);
             }
-            return false;
+            return;
         }
         let scroll_kind =
             classify_phases(phase_of(event.phase().0), phase_of(event.momentumPhase().0));
@@ -785,28 +760,18 @@ mod mac {
             }
             match action {
                 PhaseAction::CancelBeforeForward(expected) => {
-                    find_tracked(expected, &cancel_candidates)
-                        .map(|tracked| ScrollOutcome::Cancel(tracked, retouch))
+                    find_tracked(expected, &cancel_candidates).map(|tracked| (tracked, retouch))
                 }
-                PhaseAction::Swallow => Some(ScrollOutcome::Swallow),
                 PhaseAction::Pass => None,
             }
         });
-        match pending {
-            Some(ScrollOutcome::Cancel(tracked, retouch)) => {
-                let counts: &[&'static str] = if retouch {
-                    &["scroll_phase_retouch_cancellations"]
-                } else {
-                    &[]
-                };
-                deliver_cancel(tracked, counts);
-                false
-            }
-            Some(ScrollOutcome::Swallow) => {
-                ardia_telemetry::counts::count("scroll_phase_superseded_momentum_dropped");
-                true
-            }
-            None => false,
+        if let Some((tracked, retouch)) = pending {
+            let counts: &[&'static str] = if retouch {
+                &["scroll_phase_retouch_cancellations"]
+            } else {
+                &[]
+            };
+            deliver_cancel(tracked, counts);
         }
     }
 
@@ -826,7 +791,7 @@ mod mac {
             state.sync_slots(&candidates, now);
             match action {
                 PhaseAction::CancelBeforeForward(id) => find_tracked(id, &candidates),
-                PhaseAction::Pass | PhaseAction::Swallow => None,
+                PhaseAction::Pass => None,
             }
         });
         if let Some(tracked) = pending {
@@ -850,7 +815,7 @@ mod mac {
             state.sync_slots(&candidates, now);
             match action {
                 PhaseAction::CancelBeforeForward(id) => find_tracked(id, &candidates),
-                PhaseAction::Pass | PhaseAction::Swallow => None,
+                PhaseAction::Pass => None,
             }
         });
         if let Some(tracked) = pending {
@@ -993,11 +958,8 @@ mod mac {
         gpui_macos::observe_native_view_hiding(Some(on_native_view_hiding));
 
         let handler = RcBlock::new(|event: NonNull<NSEvent>| -> *mut NSEvent {
-            if handle_event(unsafe { event.as_ref() }) {
-                ptr::null_mut()
-            } else {
-                event.as_ptr()
-            }
+            handle_event(unsafe { event.as_ref() });
+            event.as_ptr()
         });
         let mask: u64 = (1 << NSEventType::ScrollWheel.0)
             | (1 << NSEventType::LeftMouseDown.0)
@@ -1937,140 +1899,6 @@ mod tests {
     }
 
     #[test]
-    fn old_momentum_arriving_after_a_new_flick_began_is_swallowed_and_keeps_the_new_flick() {
-        let mut guard = ScrollPhaseGuard::default();
-        guard.on_scroll(
-            ScrollEventKind::Began,
-            Some(PAGE_A),
-            Some(PAGE_A.window),
-            1.0,
-        );
-        guard.on_scroll(ScrollEventKind::Ended, None, Some(PAGE_A.window), 1.05);
-        assert_eq!(
-            guard.on_scroll(
-                ScrollEventKind::Momentum { ended: false },
-                None,
-                Some(PAGE_A.window),
-                1.06,
-            ),
-            PhaseAction::Pass
-        );
-        assert_eq!(
-            guard.on_scroll(ScrollEventKind::MayBegin, None, Some(PAGE_A.window), 1.10),
-            PhaseAction::CancelBeforeForward(PAGE_A)
-        );
-        assert_eq!(
-            guard.on_scroll(
-                ScrollEventKind::Began,
-                Some(PAGE_A_SPLIT),
-                Some(PAGE_A.window),
-                1.11,
-            ),
-            PhaseAction::Pass
-        );
-        assert_eq!(
-            guard.on_scroll(
-                ScrollEventKind::Momentum { ended: false },
-                None,
-                Some(PAGE_A.window),
-                1.12,
-            ),
-            PhaseAction::Swallow
-        );
-        assert_eq!(
-            guard.on_scroll(
-                ScrollEventKind::Momentum { ended: true },
-                None,
-                Some(PAGE_A.window),
-                1.13,
-            ),
-            PhaseAction::Swallow
-        );
-        assert_eq!(guard.active(), Some(PAGE_A_SPLIT));
-        assert_eq!(
-            guard.on_scroll(ScrollEventKind::Changed, None, Some(PAGE_A.window), 1.14),
-            PhaseAction::Pass
-        );
-        assert_eq!(guard.active(), Some(PAGE_A_SPLIT));
-        assert_eq!(
-            guard.on_scroll(ScrollEventKind::Ended, None, Some(PAGE_A.window), 1.20),
-            PhaseAction::Pass
-        );
-        assert_eq!(
-            guard.on_scroll(
-                ScrollEventKind::Momentum { ended: false },
-                None,
-                Some(PAGE_A.window),
-                1.21,
-            ),
-            PhaseAction::Pass
-        );
-        assert_eq!(guard.cooldown_target(1.21), Some(PAGE_A_SPLIT));
-    }
-
-    #[test]
-    fn old_momentum_end_after_the_new_flick_ended_belongs_to_the_new_flick() {
-        let mut guard = ScrollPhaseGuard::default();
-        guard.on_scroll(
-            ScrollEventKind::Began,
-            Some(PAGE_A),
-            Some(PAGE_A.window),
-            1.0,
-        );
-        guard.on_scroll(ScrollEventKind::Ended, None, Some(PAGE_A.window), 1.05);
-        guard.on_scroll(ScrollEventKind::MayBegin, None, Some(PAGE_A.window), 1.08);
-        guard.on_scroll(
-            ScrollEventKind::Began,
-            Some(PAGE_A),
-            Some(PAGE_A.window),
-            1.09,
-        );
-        guard.on_scroll(ScrollEventKind::Ended, None, Some(PAGE_A.window), 1.15);
-        assert_eq!(
-            guard.on_scroll(
-                ScrollEventKind::Momentum { ended: true },
-                None,
-                Some(PAGE_A.window),
-                1.16,
-            ),
-            PhaseAction::Pass
-        );
-        assert_eq!(guard.cooldown_target(1.16), None);
-    }
-
-    #[test]
-    fn superseded_momentum_in_another_window_is_not_swallowed() {
-        let mut guard = ScrollPhaseGuard::default();
-        guard.on_scroll(
-            ScrollEventKind::Began,
-            Some(PAGE_A),
-            Some(PAGE_A.window),
-            1.0,
-        );
-        guard.on_scroll(ScrollEventKind::Ended, None, Some(PAGE_A.window), 1.05);
-        guard.on_scroll(ScrollEventKind::MayBegin, None, Some(PAGE_A.window), 1.08);
-        assert_eq!(
-            guard.on_scroll(
-                ScrollEventKind::Momentum { ended: false },
-                None,
-                Some(PAGE_B.window),
-                1.09,
-            ),
-            PhaseAction::Pass
-        );
-        assert_eq!(guard.on_cancel_active(1.10), PhaseAction::Pass);
-        assert_eq!(
-            guard.on_scroll(
-                ScrollEventKind::Momentum { ended: false },
-                None,
-                Some(PAGE_A.window),
-                1.11,
-            ),
-            PhaseAction::Pass
-        );
-    }
-
-    #[test]
     fn resting_touch_without_motion_leaves_no_gesture_behind() {
         let mut guard = ScrollPhaseGuard::default();
         assert_eq!(
@@ -2125,59 +1953,5 @@ mod tests {
             PhaseAction::Pass
         );
         assert_eq!(guard.cooldown_target(1.03), Some(PAGE_A));
-    }
-
-    #[test]
-    fn momentum_of_an_untracked_gesture_after_a_page_retouch_reaches_its_view() {
-        let mut guard = ScrollPhaseGuard::default();
-        guard.on_scroll(
-            ScrollEventKind::Began,
-            Some(PAGE_A),
-            Some(PAGE_A.window),
-            1.0,
-        );
-        guard.on_scroll(ScrollEventKind::Ended, None, Some(PAGE_A.window), 1.05);
-        assert_eq!(
-            guard.on_scroll(ScrollEventKind::MayBegin, None, Some(PAGE_A.window), 1.08),
-            PhaseAction::CancelBeforeForward(PAGE_A)
-        );
-        assert_eq!(
-            guard.on_scroll(ScrollEventKind::Began, None, Some(PAGE_A.window), 1.09),
-            PhaseAction::Pass
-        );
-        assert_eq!(
-            guard.on_scroll(
-                ScrollEventKind::Momentum { ended: false },
-                None,
-                Some(PAGE_A.window),
-                1.10,
-            ),
-            PhaseAction::Swallow
-        );
-        guard.on_scroll(ScrollEventKind::Changed, None, Some(PAGE_A.window), 1.11);
-        assert_eq!(
-            guard.on_scroll(ScrollEventKind::Ended, None, Some(PAGE_A.window), 1.15),
-            PhaseAction::Pass
-        );
-        for at in [1.16, 1.17] {
-            assert_eq!(
-                guard.on_scroll(
-                    ScrollEventKind::Momentum { ended: false },
-                    None,
-                    Some(PAGE_A.window),
-                    at,
-                ),
-                PhaseAction::Pass
-            );
-        }
-        assert_eq!(
-            guard.on_scroll(
-                ScrollEventKind::Momentum { ended: true },
-                None,
-                Some(PAGE_A.window),
-                1.18,
-            ),
-            PhaseAction::Pass
-        );
     }
 }

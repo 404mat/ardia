@@ -1,9 +1,9 @@
-export function judgeRound({ heldPx, leftPx, hit, gapMs, innerWheels, innerScrolledPx }, { holdMs, postedPx }) {
-  if (heldPx === null || heldPx > -5) return { status: "not-exercised", why: "the page didn't stretch at the band" };
-  if (!innerWheels) return { status: "not-exercised", why: "the second scroll never reached the iframe" };
-  if (gapMs === null || gapMs < 0 || gapMs > holdMs) {
-    return { status: "not-exercised", why: `the second scroll reached the iframe ${gapMs} ms after the page's last one, outside 0 to ${holdMs} ms (Chromium's hold)` };
+export function judgeRound({ heldPx, leftPx, hit, nativeGapMs, innerWheels, innerScrolledPx }, { exerciseGapMs, postedPx }) {
+  if (heldPx === null || heldPx > -5) return { status: "not-exercised", why: "the measured gesture didn't stretch the page before its lift" };
+  if (!Number.isFinite(nativeGapMs) || nativeGapMs < 0 || nativeGapMs > exerciseGapMs) {
+    return { status: "not-exercised", why: `the second touch was posted ${nativeGapMs} ms after the lift, outside 0 to ${exerciseGapMs} ms` };
   }
+  if (!innerWheels) return { status: "not-exercised", why: "the second scroll never reached the iframe" };
   const problems = [];
   if (leftPx !== 0) problems.push(`the page stayed stretched by ${leftPx} px`);
   if (hit !== "band") problems.push(`a click on the drawn band reached ${hit ?? "nothing"}`);
