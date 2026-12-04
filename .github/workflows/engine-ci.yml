@@ -1,13 +1,13 @@
 name: Engine CI
-run-name: Launch the Windows x64 GPUI desktop build for 5077
+run-name: Windows 5077 bounded GPUI feature acceptance
 on:
   push:
-    branches: [agent-check/parity-5077-win-smoke]
+    branches: [agent-check/parity-5077-win-features]
 permissions:
   contents: read
   actions: read
 jobs:
-  launch:
+  features:
     runs-on: windows-latest
     timeout-minutes: 12
     steps:
@@ -17,40 +17,51 @@ jobs:
           sparse-checkout: |
             .github/workflows
             scripts/windows
+      - name: Parse the bounded acceptance harness
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("$pwd/scripts/windows/parity-features.ps1", [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count) { $errors | Format-List; throw "Feature harness parse failed" }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           github-token: ${{ github.token }}
           run-id: 47338072477
           name: engine-dev-win-x64
-          path: ${{ runner.temp }}/parity-5077/engine
+          path: ${{ runner.temp }}/ardia-5077-windows/engine
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           github-token: ${{ github.token }}
           run-id: 47334897440
           name: parity-dev-windows-app-host
-          path: ${{ runner.temp }}/parity-5077/app
-      - name: Launch the packaged engine with the actual GPUI DLL
+          path: ${{ runner.temp }}/ardia-5077-windows/app
+      - name: Exercise the normal GPUI app with synthetic local fixtures
         shell: pwsh
         run: |
-          $caseDir = Join-Path $env:RUNNER_TEMP parity-5077
+          $caseDir = Join-Path $env:RUNNER_TEMP ardia-5077-windows
           $archive = @(Get-ChildItem "$caseDir/engine/*.zip")
           if ($archive.Count -ne 1) { throw "Expected one Windows engine archive" }
           $unpacked = Join-Path $caseDir unpacked
           New-Item -ItemType Directory -Path $unpacked | Out-Null
           tar -xf $archive[0].FullName -C $unpacked
-          if ($LASTEXITCODE) { throw "Could not unpack the Windows engine" }
+          if ($LASTEXITCODE) { throw "Could not unpack the verified Windows engine" }
           $chrome = @(Get-ChildItem $unpacked -Filter chrome.exe -File -Recurse)
           if ($chrome.Count -ne 1) { throw "Expected one Chromium executable" }
-          $folder = $chrome[0].DirectoryName
-          $app = Join-Path $caseDir ArdiaGPUI
           $env:ARDIA_BACKGROUND = "1"
           $env:ARDIA_LOG = "info,ardia_app=debug,ardia_app_host=debug,gpui_windows=debug"
-          scripts/windows/assemble-gpui.ps1 -Engine $folder -AppDll "$caseDir/app/ardia_app_host.dll" -Out $app -TestBuild -LauncherName Ardia.exe
-          scripts/windows/smoke-gpui.ps1 -App $app -Out "$caseDir/results"
-      - if: always()
-        shell: pwsh
-        run: |
-          $results = Join-Path $env:RUNNER_TEMP parity-5077/results
-          foreach ($file in @("smoke-gpui.md","stderr.log","stdout.log")) {
-            if (Test-Path "$results/$file") { Get-Content "$results/$file" -Tail 55 }
-          }
+          $app = Join-Path $caseDir ArdiaGPUI
+          scripts/windows/assemble-gpui.ps1 -Engine $chrome[0].DirectoryName -AppDll "$caseDir/app/ardia_app_host.dll" -Out $app -TestBuild -LauncherName Ardia.exe
+          New-Item -ItemType Directory -Path "$caseDir/results" -Force | Out-Null
+          Get-FileHash "$app/chrome.dll","$app/ArdiaApp.dll","$app/Ardia.exe" -Algorithm SHA256 | ConvertTo-Json | Set-Content "$caseDir/results/artifact-hashes.json"
+          scripts/windows/parity-features.ps1 -App $app -Out "$caseDir/results"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: parity-5077-windows-private-features
+          path: |
+            ${{ runner.temp }}/ardia-5077-windows/results/*.json
+            ${{ runner.temp }}/ardia-5077-windows/results/*.png
+            ${{ runner.temp }}/ardia-5077-windows/results/*.log
+            ${{ runner.temp }}/ardia-5077-windows/results/summary.txt
+          retention-days: 1
