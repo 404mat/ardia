@@ -276,6 +276,29 @@ impl Shell {
                 }
                 self.open_utility(UtilityWindowKind::Settings, cx);
             }
+            #[cfg(not(target_os = "macos"))]
+            ShellEffect::ChooseSyncFolder { id, prompt } => {
+                if self.coordinator.pending_sync_picker(id) {
+                    let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+                        files: false,
+                        directories: true,
+                        multiple: false,
+                        prompt: Some(prompt.into()),
+                    });
+                    let coordinator = self.coordinator.clone();
+                    self.coordinator
+                        .spawn_under(crate::counted::token(), async move {
+                            let folder = paths
+                                .await
+                                .ok()
+                                .and_then(Result::ok)
+                                .flatten()
+                                .and_then(|mut paths| (paths.len() == 1).then(|| paths.remove(0)))
+                                .and_then(|path| path.into_os_string().into_string().ok());
+                            coordinator.answer_sync_picker(id, folder);
+                        });
+                }
+            }
             ShellEffect::OpenPluginSettings(name) => {
                 ardia_ui::settings::request_plugin_page(&name, cx);
                 self.open_utility(UtilityWindowKind::Settings, cx);
@@ -1639,7 +1662,16 @@ mod tests {
                 ),
                 ardia_state::ids::IdGen::with_launch("seen-confirmation"),
             ));
-            let window = store.snapshot().window_order[0].clone();
+            let window = store
+                .dispatch(ardia_state::actions::Action::OpenWindow {
+                    kind: ardia_state::windows::WindowKind::Main,
+                    profile: None,
+                    url: None,
+                    frame: None,
+                })
+                .unwrap()
+                .window
+                .expect("the browser window");
             let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
             let app = crate::AppCoordinator::new(
                 store,
@@ -1649,9 +1681,6 @@ mod tests {
                     ..Default::default()
                 },
             );
-            app.start();
-            app.pump();
-            app.take_effects();
             let question = || ardia_ui::settings::delete_profile_question("Work");
             if background {
                 let mut reply = app.ask_in_window_seen(&window, question());
@@ -1688,7 +1717,11 @@ mod tests {
             cx.update(|cx| {
                 shell.apply_effects(cx);
             });
-            cx.run_until_parked();
+            cx.update(|cx| {
+                handle
+                    .update(cx, |_, window, cx| window.draw(cx).clear(cx))
+                    .unwrap();
+            });
             cx.simulate_keystrokes(handle, "escape");
             cx.run_until_parked();
             app.poll_parked();
@@ -1733,9 +1766,6 @@ mod tests {
         ));
         let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
         let app = crate::AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
-        app.start();
-        app.pump();
-        app.take_effects();
         let mut shell = super::Shell::new(app.clone(), super::ShellMode::Standalone);
         for kind in [
             ardia_ui::UtilityWindowKind::Settings,
@@ -1743,9 +1773,17 @@ mod tests {
         ] {
             let run = app.begin_import("Clash", Vec::new());
             cx.update(|cx| cx.reset_prompt_builder());
-            cx.update(|cx| shell.open_utility(ardia_ui::UtilityWindowKind::Settings, cx));
-            cx.update(|cx| shell.open_utility(kind, cx));
-            let handle = shell.utility[&kind];
+            let settings = cx.add_window(|_, _| gpui::Empty).into();
+            shell
+                .utility
+                .insert(ardia_ui::UtilityWindowKind::Settings, settings);
+            let handle = if kind == ardia_ui::UtilityWindowKind::Settings {
+                settings
+            } else {
+                let import = cx.add_window(|_, _| gpui::Empty).into();
+                shell.utility.insert(kind, import);
+                import
+            };
             let origin = if kind == ardia_ui::UtilityWindowKind::Import {
                 WindowId::new(format!("import:{}", handle.window_id().as_u64()))
             } else {
@@ -1766,7 +1804,11 @@ mod tests {
             cx.update(|cx| {
                 shell.apply_effects(cx);
             });
-            cx.run_until_parked();
+            cx.update(|cx| {
+                handle
+                    .update(cx, |_, window, cx| window.draw(cx).clear(cx))
+                    .unwrap();
+            });
             cx.simulate_keystrokes(handle, "escape");
             cx.run_until_parked();
             app.poll_parked();
@@ -1778,7 +1820,8 @@ mod tests {
                     .unwrap()
             });
             if kind == ardia_ui::UtilityWindowKind::Import {
-                cx.update(|cx| shell.open_utility(kind, cx));
+                let replacement = cx.add_window(|_, _| gpui::Empty).into();
+                shell.utility.insert(kind, replacement);
             }
             let mut reply = app.ask_import_as_new(&origin, run);
             cx.update(|cx| {
