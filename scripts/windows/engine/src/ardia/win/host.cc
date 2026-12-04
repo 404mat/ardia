@@ -424,6 +424,7 @@ void Host::Call(const std::string& verb,
       result.Set("reports", links ? links->ReportsForTest() : base::ListValue());
     }
   } else if (verb == "profile.release") {
+    private_profiles_.erase(Text(args, "profile"));
     PrivateSessions::Get()->Release(Text(args, "profile"));
     result = Ok();
   } else if (verb == "app.quit") {
@@ -486,6 +487,13 @@ void Host::CloseBrowsersOf(Profile* profile) {
 
 void Host::ForgetProfile(Profile* profile) {
   profile_names_.erase(profile);
+  for (auto it = private_profiles_.begin(); it != private_profiles_.end();) {
+    if (!it->second || it->second.get() == profile) {
+      it = private_profiles_.erase(it);
+    } else {
+      ++it;
+    }
+  }
 }
 
 void Host::TabDestroyed(TabState* state) {
@@ -495,8 +503,20 @@ void Host::TabDestroyed(TabState* state) {
   }
 }
 
-void Host::AttachParent(HWND parent) {
-  WatchParent(parent);
+void Host::CancelPendingLeaves() {
+  std::vector<base::WeakPtr<content::WebContents>> pending;
+  for (const auto& [key, contents] : tabs_) {
+    if (contents) pending.push_back(contents->GetWeakPtr());
+  }
+  for (const auto& contents : pending) {
+    if (contents) {
+      if (auto* state = TabState::FromWebContents(contents.get())) state->CancelLeave();
+    }
+  }
+}
+
+bool Host::AttachParent(HWND parent) {
+  return WatchParent(parent);
 }
 
 void Host::DetachParent(HWND parent) {
@@ -593,20 +613,22 @@ void Host::CreateTab(base::DictValue args, HWND parent, Reply reply) {
               base::BindOnce(&Host::CreateTabInProfile,
                              weak_factory_.GetWeakPtr(), std::move(key),
                              Text(args, "url"), profile_name, parent,
-                             std::move(reply)));
+                             WindowAttachmentGeneration(parent), std::move(reply)));
 }
 
 void Host::CreateTabInProfile(std::string key,
                               std::string url,
                               std::string profile_name,
                               HWND parent,
+                              uint64_t attachment,
                               Reply reply,
                               Profile* profile) {
-  if (!profile) {
+  if (!profile || ProfilePathUnavailable(profile->GetOriginalProfile()->GetPath())) {
     std::move(reply).Run(Error("the profile did not load"));
     return;
   }
-  if (!::IsWindow(parent) || (EngineUsesV2() && !EngineWindowAttached(parent))) {
+  if (!::IsWindow(parent) || (EngineUsesV2() &&
+      (!attachment || WindowAttachmentGeneration(parent) != attachment))) {
     std::move(reply).Run(Error("the window closed"));
     return;
   }
@@ -623,6 +645,7 @@ void Host::CreateTabInProfile(std::string key,
     std::move(reply).Run(Error("no browser for this profile"));
     return;
   }
+  hosted_[browser].profile_name = profile_name;
   content::WebContents* contents = nullptr;
   int64_t opening_navigation_id = 0;
   {
@@ -1020,7 +1043,8 @@ Browser* Host::BrowserFor(HWND parent, Profile* profile) {
     return free;
   }
   for (auto& entry : hosted_) {
-    if (entry.second.parent == parent && entry.second.profile == profile) {
+    if (entry.second.parent == parent && entry.second.profile == profile &&
+        !entry.second.app_owned_placement) {
       return entry.first;
     }
   }
@@ -1067,6 +1091,7 @@ Browser* Host::NewPage(HWND parent, Profile* profile) {
   Hosted hosted;
   hosted.parent = parent;
   hosted.profile = profile;
+  hosted.profile_name = NameOf(profile);
   hosted_[browser] = hosted;
   WatchParent(parent);
   Adopt(browser);
@@ -1100,6 +1125,24 @@ bool Host::PlaceTab(content::WebContents* contents, HWND parent) {
     return false;
   }
   auto current = hosted_.find(from);
+  if (current != hosted_.end() && current->second.app_owned_placement) {
+    if (!EngineWindowAttached(parent)) {
+      return false;
+    }
+    if (current->second.parent != parent) {
+      HWND window = WindowOf(from);
+      if (!window) {
+        return false;
+      }
+      ::SetLastError(ERROR_SUCCESS);
+      if (!::SetParent(window, parent) && ::GetLastError() != ERROR_SUCCESS) {
+        return false;
+      }
+      current->second.parent = parent;
+      WatchParent(parent);
+    }
+    return true;
+  }
   if (current != hosted_.end() && current->second.parent == parent &&
       current->second.profile == profile) {
     return true;
@@ -1126,6 +1169,11 @@ bool Host::MoveTab(content::WebContents* contents,
   TabState* state = TabState::FromWebContents(contents);
   if (found != hosted_.end() && state && found->second.shown == state->key()) {
     Hide(from, found->second);
+  }
+  if (auto original = hosted_.find(from); original != hosted_.end()) {
+    if (auto destination = hosted_.find(target); destination != hosted_.end()) {
+      destination->second.profile_name = original->second.profile_name;
+    }
   }
   base::AutoReset<bool> moving(&moving_tab_, true);
   std::unique_ptr<tabs::TabModel> moved =
@@ -1186,7 +1234,7 @@ void Host::Hide(Browser* browser, Hosted& hosted) {
   }
   hosted.shown.clear();
   HWND window = WindowOf(browser);
-  if (window && ::IsWindowVisible(window)) {
+  if (!hosted.app_owned_placement && window && ::IsWindowVisible(window)) {
     const bool active = ::GetActiveWindow() == window;
     browser->GetWindow()->Hide();
     if (active && hosted.parent && KeyboardMayMove()) {
@@ -1291,6 +1339,9 @@ HWND Host::ShownParentOf(HWND window) {
   for (const auto& [browser, hosted] : hosted_) {
     if (WindowOf(browser) != window) {
       continue;
+    }
+    if (hosted.app_owned_placement) {
+      return nullptr;
     }
     ui::BaseWindow* base_window = browser->GetWindow();
     if (base_window && base_window->IsFullscreen()) {
@@ -1399,12 +1450,18 @@ void Host::PutBack(HWND window) {
   }
 }
 
-void Host::WatchParent(HWND parent) {
-  if (!parent || parents_.contains(parent)) {
-    return;
+bool Host::WatchParent(HWND parent) {
+  if (!parent || !::IsWindow(parent)) {
+    return false;
+  }
+  if (parents_.contains(parent)) {
+    return true;
+  }
+  if (!::SetWindowSubclass(parent, &ParentProcedure, kParentSubclass, 0)) {
+    return false;
   }
   parents_.insert(parent);
-  ::SetWindowSubclass(parent, &ParentProcedure, kParentSubclass, 0);
+  return true;
 }
 
 std::string Host::PageKeyFor(ui::Event* event) const {
@@ -1570,7 +1627,7 @@ void Host::NoteOpened(Browser* browser,
     opening_ = Opening();
   }
   payload.Set("window", foreign || popup);
-  payload.Set("profile", NameOf(browser->GetProfile()));
+
   std::string opener_key;
   content::WebContents* opener = nullptr;
   if (tabs::TabInterface* opener_tab = model->GetOpenerOfTabAt(index)) {
@@ -1584,6 +1641,10 @@ void Host::NoteOpened(Browser* browser,
       opener_key = state->key();
     }
   }
+  std::string profile_name = NameOf(browser->GetProfile());
+  auto profile_host = hosted_.find(opener ? BrowserOf(opener) : browser);
+  if (profile_host != hosted_.end()) profile_name = profile_host->second.profile_name;
+  payload.Set("profile", profile_name);
   payload.Set("opener", opener_key);
   HWND parent = nullptr;
   auto found = hosted_.find(browser);

@@ -20,6 +20,7 @@ void FinishEngineApiStart(bool started);
 bool BeginEngineApiStop();
 void FinishEngineApiStop();
 bool EngineWindowAttached(HWND window);
+uint64_t WindowAttachmentGeneration(HWND window);
 bool EngineUsesV2();
 int32_t EngineApiStatus();
 void ForgetEngineWindow(HWND window);

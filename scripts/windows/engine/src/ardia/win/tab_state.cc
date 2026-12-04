@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <utility>
+#include <limits>
 
 #include "ardia/win/api.h"
 #include "ardia/win/autoplay.h"
@@ -11,6 +12,8 @@
 #include "base/functional/bind.h"
 #include "base/process/kill.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+#include "chrome/browser/ui/unload_controller.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
@@ -38,6 +41,7 @@ TabState::TabState(content::WebContents* contents)
       content::WebContentsUserData<TabState>(*contents) {}
 
 TabState::~TabState() {
+  CancelLeave();
   StopWatchingKeys();
 }
 
@@ -131,7 +135,8 @@ void TabState::SendNavigation() {
   data.Set("canGoForward", controller.CanGoForward());
   data.Set("isLoading", contents->ShouldShowLoadingUI());
   data.Set("committedUrl", contents->GetLastCommittedURL().spec());
-  data.Set("documentCount", static_cast<double>(document_generation_));
+  data.Set("documentCount", static_cast<int>(std::min(document_generation_, static_cast<uint64_t>(std::numeric_limits<int>::max()))));
+  data.Set("committedOrigin", contents->GetPrimaryMainFrame()->GetLastCommittedOrigin().Serialize());
   if (http_status_) {
     data.Set("httpStatus", http_status_);
   }
@@ -157,6 +162,9 @@ void TabState::SendMedia() {
 
 void TabState::DidStartNavigation(content::NavigationHandle* handle) {
   if (handle->IsInPrimaryMainFrame()) {
+    if (!handle->IsSameDocument()) {
+      CancelLeave();
+    }
     left_by_download_ = false;
     NoteNavigation();
   }
@@ -260,6 +268,7 @@ void TabState::OnWebContentsFocused(
 
 void TabState::PrimaryMainFrameRenderProcessGone(
     base::TerminationStatus status) {
+  CancelLeave();
   if (status == base::TERMINATION_STATUS_NORMAL_TERMINATION ||
       status == base::TERMINATION_STATUS_STILL_RUNNING) {
     return;
@@ -388,8 +397,28 @@ void TabState::EnforceCloseDeadline(bool unload_given) {
   StartUnload();
 }
 
+void TabState::set_closed_by_host() {
+  closed_by_host_ = true;
+  CancelLeave();
+}
+
+void TabState::ReleaseKey() {
+  key_.clear();
+  CancelLeave();
+}
+
+void TabState::CancelLeave() {
+  ++leave_generation_;
+  if (leave_reply_) {
+    std::move(leave_reply_).Run(false);
+  }
+}
+
 void TabState::AskBeforeLeaving(base::OnceCallback<void(bool)> reply) {
-  if (leave_reply_ || closing_after_unload() || browser_shutdown::IsTryingToQuit()) {
+  auto* browser = GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(web_contents());
+  if (leave_reply_ || key_.empty() || closed_by_host_ || closing_after_unload() ||
+      browser_shutdown::IsTryingToQuit() ||
+      (browser && UnloadController::From(browser)->is_attempting_to_close_browser())) {
     std::move(reply).Run(false);
     return;
   }
@@ -407,7 +436,9 @@ void TabState::BeforeUnloadFired(bool proceed) {
         FROM_HERE, base::BindOnce(
             [](base::WeakPtr<TabState> state, uint64_t generation,
                base::OnceCallback<void(bool)> reply, bool proceed) {
-              std::move(reply).Run(proceed && state && state->leave_generation_ == generation);
+              std::move(reply).Run(proceed && state && state->leave_generation_ == generation &&
+                  !state->key_.empty() && !state->closed_by_host_ && !state->closing_after_unload() &&
+                  !browser_shutdown::IsTryingToQuit());
             }, weak_factory_.GetWeakPtr(), leave_generation_, std::move(leave_reply_), proceed));
     return;
   }

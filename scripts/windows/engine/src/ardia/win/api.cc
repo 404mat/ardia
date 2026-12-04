@@ -6,7 +6,8 @@
 #include <limits>
 #include <mutex>
 #include <memory>
-#include <set>
+#include <map>
+#include <atomic>
 #include <thread>
 #include <optional>
 #include <string>
@@ -19,6 +20,7 @@
 #include "ardia/win/host.h"
 #include "ardia/win/main.h"
 #include "ardia/win/profiles.h"
+#include "base/auto_reset.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/json/json_reader.h"
@@ -40,7 +42,32 @@ void* g_sink_context = nullptr;
 ardiacore::linux_app::AppLifecycle g_lifecycle;
 std::mutex g_runner_mutex;
 scoped_refptr<base::SingleThreadTaskRunner> g_runner;
-std::set<HWND> g_windows;
+std::map<HWND, uint64_t> g_windows;
+uint64_t g_next_window = 0;
+std::atomic<uint64_t> g_epoch{0};
+thread_local bool g_marshaled = false;
+
+struct Delivery {
+  ArdiaEngineReply reply;
+  uintptr_t context;
+  uint64_t epoch = g_epoch.load();
+  bool inline_call = !g_marshaled;
+};
+
+using DeliveryPtr = std::shared_ptr<Delivery>;
+
+class CallScope {
+ public:
+  explicit CallScope(DeliveryPtr delivery) : delivery_(std::move(delivery)) {}
+  ~CallScope() { delivery_->inline_call = false; }
+ private:
+  DeliveryPtr delivery_;
+};
+
+bool MayReply(const DeliveryPtr& delivery) {
+  return delivery->reply && delivery->epoch == g_epoch.load() &&
+      g_lifecycle.OnUiThread() && g_lifecycle.CanDeliverReply(delivery->inline_call);
+}
 bool g_v2 = false;
 
 scoped_refptr<base::SingleThreadTaskRunner> UiRunner() {
@@ -61,11 +88,11 @@ int32_t ARDIA_CALL PostTask(uint64_t delay,
     }
     return runner->PostDelayedTask(
         FROM_HERE, base::BindOnce(
-            [](ArdiaEngineTask task, uintptr_t context) {
-              if (g_lifecycle.CanDeliverCallback()) {
+            [](ArdiaEngineTask task, uintptr_t context, uint64_t epoch) {
+              if (epoch == g_epoch.load() && g_lifecycle.CanDeliverCallback()) {
                 task(reinterpret_cast<void*>(context));
               }
-            }, task, reinterpret_cast<uintptr_t>(context)),
+            }, task, reinterpret_cast<uintptr_t>(context), g_epoch.load()),
         base::Microseconds(static_cast<int64_t>(std::min(
             delay, static_cast<uint64_t>(std::numeric_limits<int64_t>::max() / 2)))));
   });
@@ -98,8 +125,12 @@ int32_t ARDIA_CALL AttachWindow(const ArdiaEngineWindowSurface* surface) {
       thread != ::GetCurrentThreadId()) {
     return ARDIA_ENGINE_ERROR_BAD_ARGUMENT;
   }
-  g_windows.insert(window);
-  Host::Get()->AttachParent(window);
+  if (!Host::Get()->AttachParent(window)) {
+    return ARDIA_ENGINE_ERROR_BAD_ARGUMENT;
+  }
+  if (!g_windows.contains(window)) {
+    g_windows[window] = ++g_next_window;
+  }
   return ARDIA_ENGINE_OK;
 }
 
@@ -118,9 +149,9 @@ std::string Json(const base::DictValue& dict) {
   return base::WriteJson(dict).value_or("{}");
 }
 
-void Deliver(ArdiaEngineReply reply, uintptr_t context, base::DictValue result) {
-  if (reply && g_lifecycle.CanDeliverReply(true)) {
-    reply(reinterpret_cast<void*>(context), Json(result).c_str());
+void Deliver(DeliveryPtr delivery, base::DictValue result) {
+  if (MayReply(delivery)) {
+    delivery->reply(reinterpret_cast<void*>(delivery->context), Json(result).c_str());
   }
 }
 
@@ -143,21 +174,24 @@ void HostCall(const char* verb,
           FROM_HERE,
           base::BindOnce(
               [](std::string verb, std::string args, uint64_t window,
-                 ArdiaEngineReply reply, uintptr_t context) {
+                 ArdiaEngineReply reply, uintptr_t context, uint64_t epoch) {
+                if (epoch != g_epoch.load()) return;
+                base::AutoReset<bool> marshaled(&g_marshaled, true);
                 HostCall(verb.c_str(), args.c_str(), window, reply,
                          reinterpret_cast<void*>(context));
               }, std::string(verb ? verb : ""),
               std::string(args_json ? args_json : "{}"), window_handle, reply,
-              reinterpret_cast<uintptr_t>(context)));
+              reinterpret_cast<uintptr_t>(context), g_epoch.load()));
     }
     return;
   }
   ardiacore::linux_app::AppLifecycle::ScopedInlineCall inline_call(g_lifecycle);
-  if (!g_lifecycle.CanDeliverReply(true)) {
+  if (!g_lifecycle.CanDeliverReply(!g_marshaled)) {
     return;
   }
-  Reply done = base::BindOnce(&Deliver, reply,
-                              reinterpret_cast<uintptr_t>(context));
+  auto delivery = std::make_shared<Delivery>(Delivery{reply, reinterpret_cast<uintptr_t>(context)});
+  CallScope call_scope(delivery);
+  Reply done = base::BindOnce(&Deliver, delivery);
   std::optional<base::DictValue> args = base::JSONReader::ReadDict(
       args_json && *args_json ? args_json : "{}", base::JSON_PARSE_RFC);
   if (!args) {
@@ -173,12 +207,12 @@ void HostCall(const char* verb,
   }
   if (name == "engine.op" || name == "profile.op" || name == "window.op" || name == "tab.op") {
     Host::Get()->CallOp(std::string(name), std::move(*args), window,
-        base::BindOnce([](ArdiaEngineReply reply, uintptr_t context, base::Value value) {
-          if (reply && g_lifecycle.CanDeliverReply(true)) {
+        base::BindOnce([](DeliveryPtr delivery, base::Value value) {
+          if (MayReply(delivery)) {
             std::string json = base::WriteJson(value).value_or("null");
-            reply(reinterpret_cast<void*>(context), json.c_str());
+            delivery->reply(reinterpret_cast<void*>(delivery->context), json.c_str());
           }
-        }, reply, reinterpret_cast<uintptr_t>(context)));
+        }, delivery));
     return;
   }
   Host::Get()->Call(verb ? verb : "", std::move(*args),
@@ -189,27 +223,22 @@ void HostCall(const char* verb,
 void RunEngineCall(ac_engine_call_t call,
                    bool off_the_record,
                    ardia::Secret args,
-                   ArdiaEngineReply reply,
-                   uintptr_t context,
+                   DeliveryPtr delivery,
                    Profile* profile) {
   if (!g_lifecycle.CanDeliverCallback()) {
     return;
   }
   if (!profile) {
-    Deliver(reply, context, Error("profile not loaded"));
+    Deliver(delivery, Error("profile not loaded"));
     return;
   }
   std::string directory =
       base::WideToUTF8(profile->GetOriginalProfile()->GetPath().value());
-  struct Pending {
-    ArdiaEngineReply reply;
-    uintptr_t context;
-  };
-  auto* pending = new Pending{reply, context};
+  auto* pending = new DeliveryPtr(delivery);
   auto deliver = [](void* raw, const char* json) {
-    std::unique_ptr<Pending> pending(static_cast<Pending*>(raw));
-    if (pending->reply && g_lifecycle.CanDeliverReply(true)) {
-      pending->reply(reinterpret_cast<void*>(pending->context), json);
+    std::unique_ptr<DeliveryPtr> delivery(static_cast<DeliveryPtr*>(raw));
+    if (MayReply(*delivery)) {
+      (*delivery)->reply(reinterpret_cast<void*>((*delivery)->context), json);
     }
   };
   if (!off_the_record) {
@@ -223,7 +252,7 @@ void RunEngineCall(ac_engine_call_t call,
       ardia::Cleanse(*parsed);
     }
     delete pending;
-    Deliver(reply, context, Error("bad arguments"));
+    Deliver(delivery, Error("bad arguments"));
     return;
   }
   parsed->GetDict().Set("offTheRecord", true);
@@ -244,23 +273,27 @@ void EngineCall(const char* name,
           FROM_HERE,
           base::BindOnce(
               [](std::string name, std::string profile, ardia::Secret args,
-                 ArdiaEngineReply reply, uintptr_t context) {
+                 ArdiaEngineReply reply, uintptr_t context, uint64_t epoch) {
+                if (epoch != g_epoch.load()) return;
+                base::AutoReset<bool> marshaled(&g_marshaled, true);
                 EngineCall(name.c_str(), profile.c_str(), args.value().c_str(),
                            reply, reinterpret_cast<void*>(context));
               }, std::string(name ? name : ""),
               std::string(profile_name ? profile_name : ""),
               ardia::Secret(std::string(args_json ? args_json : "{}")), reply,
-              reinterpret_cast<uintptr_t>(context)));
+              reinterpret_cast<uintptr_t>(context), g_epoch.load()));
     }
     return;
   }
   ardiacore::linux_app::AppLifecycle::ScopedInlineCall inline_call(g_lifecycle);
-  if (!g_lifecycle.CanDeliverReply(true)) {
+  if (!g_lifecycle.CanDeliverReply(!g_marshaled)) {
     return;
   }
+  auto delivery = std::make_shared<Delivery>(Delivery{reply, reinterpret_cast<uintptr_t>(context)});
+  CallScope call_scope(delivery);
   ac_engine_call_t call = FindEngineCall(name ? name : "");
   if (!call) {
-    Deliver(reply, reinterpret_cast<uintptr_t>(context), Error("unknown call"));
+    Deliver(delivery, Error("unknown call"));
     return;
   }
   std::string profile = profile_name ? profile_name : "";
@@ -269,7 +302,7 @@ void EngineCall(const char* name,
                   &RunEngineCall, call, ParseProfileName(profile).off_the_record,
                   ardia::Secret(
                       std::string(args_json && *args_json ? args_json : "{}")),
-                  reply, reinterpret_cast<uintptr_t>(context)));
+                  delivery));
 }
 
 void OnEngineEvent(void* context, const char* topic, const char* json) {
@@ -311,6 +344,7 @@ void BeginEngineApi() {
     std::lock_guard<std::mutex> lock(g_runner_mutex);
     g_runner = base::SingleThreadTaskRunner::GetCurrentDefault();
   }
+  ++g_epoch;
   g_lifecycle.BeginStart(std::this_thread::get_id());
   if (g_v2) {
     StartCapture();
@@ -326,6 +360,7 @@ void FinishEngineApiStart(bool started) {
 }
 
 bool BeginEngineApiStop() {
+  Host::Get()->CancelPendingLeaves();
   StopCapture();
   return g_lifecycle.BeginStop();
 }
@@ -333,10 +368,11 @@ bool BeginEngineApiStop() {
 void FinishEngineApiStop() {
   StopCapture();
   g_lifecycle.FinishStop();
+  ++g_epoch;
   g_sink = nullptr;
   g_sink_context = nullptr;
   while (!g_windows.empty()) {
-    DetachWindow(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(*g_windows.begin())));
+    DetachWindow(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(g_windows.begin()->first)));
   }
   std::lock_guard<std::mutex> lock(g_runner_mutex);
   g_runner = nullptr;
@@ -351,6 +387,11 @@ int32_t EngineApiStatus() {
 
 bool EngineUsesV2() {
   return g_v2;
+}
+
+uint64_t WindowAttachmentGeneration(HWND window) {
+  auto found = g_windows.find(window);
+  return found == g_windows.end() ? 0 : found->second;
 }
 
 bool EngineWindowAttached(HWND window) {

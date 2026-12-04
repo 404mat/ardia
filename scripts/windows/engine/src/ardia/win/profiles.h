@@ -20,6 +20,8 @@ ProfileName ParseProfileName(std::string_view name,
                              std::string_view empty_original = {});
 
 base::FilePath ProfilePath(const ProfileName& name);
+bool ProfilePathUnavailable(const base::FilePath& path);
+void DeleteProfilePath(const base::FilePath& path, base::OnceCallback<void(bool)> reply);
 
 void WithProfile(std::string_view name,
                  base::OnceCallback<void(Profile*)> callback,

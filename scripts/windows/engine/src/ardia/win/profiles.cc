@@ -1,20 +1,31 @@
 #include "ardia/win/profiles.h"
 
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 
 #include "ardia/win/private_sessions.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
+#include "base/no_destructor.h"
 #include "base/strings/utf_string_conversions.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/profiles/profile_metrics.h"
+#include "chrome/browser/profiles/profile_attributes_storage.h"
+#include "chrome/browser/profiles/delete_profile_helper.h"
+#include "chrome/browser/profiles/nuke_profile_directory_utils.h"
 
 namespace ardia_win {
 
 namespace {
+
+std::set<base::FilePath>& DeletingProfiles() {
+  static base::NoDestructor<std::set<base::FilePath>> deleting;
+  return *deleting;
+}
 
 constexpr char kDirectoryPrefix[] = "Ardia ";
 
@@ -61,6 +72,9 @@ void Deliver(std::string name,
              bool off_the_record,
              base::OnceCallback<void(Profile*)> callback,
              Profile* profile) {
+  if (profile && ProfilePathUnavailable(profile->GetOriginalProfile()->GetPath())) {
+    return std::move(callback).Run(nullptr);
+  }
   if (profile && off_the_record) {
     PrivateSessions::Get()->Open(name, profile, std::move(callback));
     return;
@@ -108,12 +122,35 @@ base::FilePath ProfilePath(const ProfileName& name) {
   return manager->user_data_dir().Append(base::UTF8ToWide(name.directory));
 }
 
+bool ProfilePathUnavailable(const base::FilePath& path) {
+  return DeletingProfiles().contains(path) || IsProfileDirectoryMarkedForDeletion(path);
+}
+
+void DeleteProfilePath(const base::FilePath& path, base::OnceCallback<void(bool)> reply) {
+  ProfileManager* manager = g_browser_process->profile_manager();
+  if (path == manager->user_data_dir().Append(ProfileManager::GetInitialProfileDir()) ||
+      !DeletingProfiles().insert(path).second) {
+    return std::move(reply).Run(false);
+  }
+  manager->GetDeleteProfileHelper().MaybeScheduleProfileForDeletion(
+      path, base::BindOnce([](base::FilePath path, base::OnceCallback<void(bool)> reply, Profile*) {
+        const bool deleted = IsProfileDirectoryMarkedForDeletion(path) ||
+            !g_browser_process->profile_manager()->GetProfileAttributesStorage().GetProfileAttributesWithPath(path);
+        DeletingProfiles().erase(path);
+        std::move(reply).Run(deleted);
+      }, path, std::move(reply)), ProfileMetrics::DELETE_PROFILE_SETTINGS);
+}
+
 void WithProfile(std::string_view name,
                  base::OnceCallback<void(Profile*)> callback,
                  std::string_view empty_original) {
   ProfileName parsed = ParseProfileName(name, empty_original);
   ProfileManager* manager = g_browser_process->profile_manager();
   base::FilePath path = ProfilePath(parsed);
+  if (ProfilePathUnavailable(path)) {
+    std::move(callback).Run(nullptr);
+    return;
+  }
   if (Profile* loaded = manager->GetProfileByPath(path)) {
     Deliver(std::string(name), parsed.off_the_record, std::move(callback),
             loaded);

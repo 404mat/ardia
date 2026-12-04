@@ -2706,7 +2706,24 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
     }
 
     fn tab_info(&self, tab: EngineTabId) -> EngineResult<TabInfo> {
-        Ok(self.shared.state.lock().tab(tab)?.info.clone())
+        let mut info = self.shared.state.lock().tab(tab)?.info.clone();
+        if self.backend() == EngineBackend::Windows && self.transport.speaks_v2() {
+            match self.tab_query::<Value>(tab, json!({ "op": "tabState" })) {
+                Ok(state) => {
+                    info.asks_before_leaving = state
+                        .get("asksBeforeLeaving")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    info.has_dev_tools = state
+                        .get("hasDevTools")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                }
+                Err(EngineError::Unsupported(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(info)
     }
 
     fn native_view_handle(&self, tab: EngineTabId) -> EngineResult<NativeView> {

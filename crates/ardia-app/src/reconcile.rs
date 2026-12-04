@@ -1662,10 +1662,15 @@ impl AppCoordinator {
                         self.profile_failed(profile, &EngineError::UnknownProfile(id));
                         return;
                     }
+                    let native_folder = if engine.backend() == EngineBackend::Windows {
+                        windows_profile_folder(&canonical)
+                    } else {
+                        canonical.clone()
+                    };
                     if let ExpectedProfile::Regular(_) = &expected
                         && !info.path.is_empty()
                         && std::path::Path::new(&info.path).file_name()
-                            != Some(std::ffi::OsStr::new(canonical.as_str()))
+                            != Some(std::ffi::OsStr::new(native_folder.as_str()))
                     {
                         self.profile_failed(
                             profile,
@@ -2525,6 +2530,23 @@ fn changed_profile(
             }
         })
     })
+}
+
+fn windows_profile_folder(canonical: &str) -> String {
+    let name = ardia_engine::desktop::wire_profile_name(canonical);
+    if name.is_empty() {
+        return "Default".to_owned();
+    }
+    let mut folder = String::from("Ardia ");
+    use std::fmt::Write as _;
+    for byte in name.bytes() {
+        if byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' {
+            folder.push(char::from(byte));
+        } else {
+            write!(folder, "_{byte:02x}").expect("writing into a String");
+        }
+    }
+    folder
 }
 
 pub fn chromium_profile_folder(engine_profile: &str) -> String {
@@ -3587,6 +3609,19 @@ mod tests {
         let info = world.engine.tab_info(world.engine_tab(tab)).unwrap();
         assert_eq!(info.url, pinned);
         assert!(!consumed.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn windows_profile_paths_match_the_existing_chromium_directory_encoding() {
+        for (canonical, directory) in [
+            ("Default", "Default"),
+            ("Profile team-a", "Ardia team-a"),
+            ("Profile Work", "Ardia _57ork"),
+            ("Profile a_b", "Ardia a_5fb"),
+            ("Profile 日本", "Ardia _e6_97_a5_e6_9c_ac"),
+        ] {
+            assert_eq!(windows_profile_folder(canonical), directory);
+        }
     }
 
     #[test]
