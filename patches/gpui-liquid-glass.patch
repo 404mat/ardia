@@ -48029,10 +48029,10 @@ index 0000000000000000000000000000000000000000..04319aad897667c0685bd650584083a7
 +}
 diff --git a/third_party/gpui/gpui_macos/src/window/commit_request.rs b/third_party/gpui/gpui_macos/src/window/commit_request.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..289bb43f0949fa0f7845aaa0da3a46e2404145c5
+index 0000000000000000000000000000000000000000..b091bd320f0a6964ae62316cc6d971599bca3876
 --- /dev/null
 +++ b/third_party/gpui/gpui_macos/src/window/commit_request.rs
-@@ -0,0 +1,145 @@
+@@ -0,0 +1,146 @@
 +use std::time::{Duration, Instant};
 +
 +#[derive(Debug, Default)]
@@ -48050,6 +48050,7 @@ index 0000000000000000000000000000000000000000..289bb43f0949fa0f7845aaa0da3a46e2
 +}
 +
 +impl CommitRequest {
++    #[cfg(test)]
 +    pub(super) fn requested(&self) -> bool {
 +        self.requested
 +    }

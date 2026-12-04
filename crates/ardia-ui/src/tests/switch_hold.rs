@@ -404,7 +404,7 @@ fn closing_the_outgoing_page_during_a_hold_shows_and_releases_the_incoming_page(
     browser.act(
         cx,
         Action::CloseTabs {
-            tabs: vec![first.clone()],
+            tabs: vec![first],
             last_closes_window: false,
         },
     );
@@ -450,7 +450,7 @@ fn sync_store_leaves_a_progress_tick_to_its_scoped_store_batch(cx: &mut TestAppC
         .host
         .store()
         .dispatch(Action::UpdatePage {
-            tab: first.clone(),
+            tab: first,
             update: ardia_state::PageUpdate {
                 loading: Some(true),
                 ..Default::default()
