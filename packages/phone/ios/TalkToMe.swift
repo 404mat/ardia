@@ -32,14 +32,6 @@ final class TalkToMe {
   static let defaultVoice = "Harper"
   static let speeds: [Double] = [0.8, 0.9, 1, 1.1, 1.25, 1.5]
 
-  enum Download: Equatable {
-    case checking
-    case absent(bytes: Int?)
-    case downloading(Double)
-    case ready(bytes: Int?)
-    case failed(String)
-  }
-
   var isOn: Bool {
     didSet {
       guard isOn != oldValue else { return }
@@ -61,15 +53,14 @@ final class TalkToMe {
     }
   }
 
-  private(set) var download: Download = .checking
+  private(set) var download: TalkToMeDownload = .checking
   private(set) var listening = EarListening()
   private(set) var listeningSessionID: UUID?
   private(set) var isPreparing = false
   private(set) var spokenFraction: Double = 0
   private(set) var sampling: String?
 
-  @ObservationIgnored private var speaker: TalkSpeaker?
-  @ObservationIgnored private var loading: Task<TalkSpeaker, Error>?
+  @ObservationIgnored private let speakerLoad = TalkSpeakerLoad<TalkSpeaker>()
   @ObservationIgnored private var downloadTask: Task<Void, Never>?
   @ObservationIgnored private var downloadID: UUID?
   @ObservationIgnored private let proximity = ProximityFeed()
@@ -77,12 +68,14 @@ final class TalkToMe {
   @ObservationIgnored private var answer = ""
   @ObservationIgnored private var startedAtEar = false
   @ObservationIgnored private var countedRead = false
-  @ObservationIgnored private var speechRequest = 0
+  @ObservationIgnored private let readings = TalkReadings()
   @ObservationIgnored private var overrideRemoved = false
   @ObservationIgnored private var sessionActive = false
   @ObservationIgnored private var observers: [NSObjectProtocol] = []
   @ObservationIgnored private var transcript: FileHandle?
   @ObservationIgnored private var transcriptStart = ContinuousClock.now
+
+  private var speaker: TalkSpeaker? { speakerLoad.speaker }
 
   private init() {
     let defaults = UserDefaults.standard
@@ -155,9 +148,7 @@ final class TalkToMe {
 
   func removeDownload() {
     close()
-    loading?.cancel()
-    loading = nil
-    speaker = nil
+    speakerLoad.cancel()
     downloadTask?.cancel()
     downloadTask = nil
     downloadID = nil
@@ -226,7 +217,8 @@ final class TalkToMe {
   func answerChanged(_ session: ResearchSession) {
     guard listeningSessionID == session.id else { return }
     if session.answer != answer, !answer.isEmpty {
-      speechRequest += 1
+      readings.cancel()
+      isPreparing = false
       speaker?.stop()
       deactivateAudio()
       listening.reset()
@@ -255,14 +247,12 @@ final class TalkToMe {
   }
 
   func close() {
-    speechRequest += 1
     proximity.stop()
     listeningSessionID = nil
     listening = EarListening()
     blocks = []
     answer = ""
     spokenFraction = 0
-    isPreparing = false
     stop()
   }
 
@@ -287,6 +277,8 @@ final class TalkToMe {
   }
 
   func stop() {
+    readings.cancel()
+    isPreparing = false
     sampling = nil
     speaker?.stop()
     speaker?.finishRecording()
@@ -322,48 +314,46 @@ final class TalkToMe {
 
   private func speak(from index: Int) {
     let id = listeningSessionID
-    let request = speechRequest
     let texts = blocks
     isPreparing = speaker == nil
-    Task {
-      do {
-        let speaker = try await loadSpeaker()
-        try await speaker.setVoice(voice)
-        isPreparing = false
-        guard speechRequest == request, listeningSessionID == id, listening.isPlaying, let current = listening.output else { return }
-        guard route(current) else { return listening.routeFailed() }
+    readings.start(
+      load: { try await self.loadSpeaker() },
+      setVoice: { try await $0.setVoice(self.voice) },
+      settled: { self.isPreparing = false },
+      play: { speaker in
+        guard self.listeningSessionID == id, self.listening.isPlaying, let current = self.listening.output else { return }
+        guard self.route(current) else {
+          self.listening.routeFailed()
+          self.deactivateAudio()
+          return
+        }
         speaker.play(texts, from: index)
-      } catch {
-        isPreparing = false
-        guard listeningSessionID == id else { return }
+      },
+      failed: {
+        guard self.listeningSessionID == id else { return }
         BrowseForMeHost.shared.countTalkToMe("failed")
-        listening.routeFailed()
+        self.listening.routeFailed()
+        self.deactivateAudio()
       }
-    }
+    )
   }
 
   private func prepareSpeaker() {
-    guard speaker == nil, loading == nil else { return }
+    guard speaker == nil, !speakerLoad.isLoading else { return }
     Task { _ = try? await loadSpeaker() }
   }
 
   private func loadSpeaker() async throws -> TalkSpeaker {
-    if let speaker { return speaker }
-    if let loading { return try await loading.value }
-    guard let directory = modelsDirectory() else { throw CancellationError() }
-    let chosen = voice
-    let task = Task { try await TalkSpeaker.load(models: directory, voice: chosen) }
-    loading = task
-    do {
-      let made = try await task.value
-      loading = nil
-      configure(made)
-      speaker = made
-      return made
-    } catch {
-      loading = nil
-      throw error
-    }
+    try await speakerLoad.load(
+      input: {
+        guard let directory = modelsDirectory() else { throw CancellationError() }
+        return (directory: directory, voice: voice)
+      },
+      make: { input in
+        try await TalkSpeaker.load(models: input.directory, voice: input.voice)
+      },
+      configure: { self.configure($0) }
+    )
   }
 
   private func configure(_ made: TalkSpeaker) {
@@ -491,7 +481,7 @@ final class TalkToMe {
 
   private func servicesReset() {
     stop()
-    speaker = nil
+    speakerLoad.cancel()
   }
 
   private func overrideDirectory() -> URL? {
@@ -517,10 +507,6 @@ final class TalkToMe {
       if values?.isRegularFile == true { total += values?.totalFileAllocatedSize ?? 0 }
     }
     return total
-  }
-
-  static func size(_ bytes: Int) -> String {
-    ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
   }
 }
 

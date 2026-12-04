@@ -37,6 +37,7 @@ import { offerBrowseForMePage, offerPageSummaryPage, offerPasswordsPage, offerSy
 import { passwordsState, watchPasswords } from "./state/settings/passwords";
 import { passwordsOffered } from "./lib/passwords";
 import { talkToMeOffered } from "./state/browseForMe/talkToMe";
+import { PHONON_NOTICES } from "./state/settings/phononNotices";
 import { useOnboarding } from "./state/onboarding/hooks";
 import { bootApp, useBoot } from "./state/app/boot";
 import { startLinks } from "./state/links/links";
@@ -86,7 +87,7 @@ export default function App() {
     bootApp(() => {
       offerSyncPages(syncOffered);
       offerBrowseForMePage(browseForMeOffered);
-      offerTalkToMeNotices(talkToMeOffered);
+      offerTalkToMeNotices(() => talkToMeOffered() || PHONON_NOTICES !== null);
       offerPageSummaryPage(pageSummaryChoiceOffered);
       offerPasswordsPage(() => passwordsOffered(passwordsState(), syncData().status.isEnabled));
       followDesign(applyDesign);
