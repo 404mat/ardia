@@ -1260,6 +1260,7 @@ mod tests {
         assert_eq!(resolved_folder(&real), real);
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_installed_linux_launch_keeps_the_earlier_linux_apps_chromium_profile_in_place() {
         let home = tempfile::tempdir().unwrap();
