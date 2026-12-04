@@ -1356,7 +1356,10 @@ fn click(stage: &Stage, cx: &mut TestAppContext, at: gpui::Point<Pixels>) {
 }
 
 fn press(stage: &Stage, cx: &mut TestAppContext, keys: &str) {
-    cx.simulate_keystrokes(stage.browser.handle.into(), keys);
+    cx.simulate_keystrokes(
+        stage.browser.handle.into(),
+        &crate::tests::support::chord(keys),
+    );
 }
 
 fn swipe(at: gpui::Point<Pixels>, dx: f32, phase: ScrollPhase) -> ScrollEvent {

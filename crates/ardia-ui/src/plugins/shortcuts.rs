@@ -204,17 +204,30 @@ pub fn shortcut_matches(s: &PluginShortcut, press: &KeyPress) -> bool {
 }
 
 pub fn gpui_key_press(keystroke: &gpui::Keystroke) -> KeyPress {
+    gpui_key_press_on(ardia_state::shortcuts::Platform::current(), keystroke)
+}
+
+pub fn gpui_key_press_on(
+    platform: ardia_state::shortcuts::Platform,
+    keystroke: &gpui::Keystroke,
+) -> KeyPress {
     let key = match keystroke.key.as_str() {
         "space" => " ".to_owned(),
         key if is_function_key(key) => key.to_uppercase(),
         key => key.to_owned(),
     };
+    let modifiers = keystroke.modifiers;
+    let (command, control) = if platform.is_mac() {
+        (modifiers.platform, modifiers.control)
+    } else {
+        (modifiers.control, modifiers.platform)
+    };
     KeyPress {
         key,
-        command: keystroke.modifiers.platform,
-        control: keystroke.modifiers.control,
-        option: keystroke.modifiers.alt,
-        shift: keystroke.modifiers.shift,
+        command,
+        control,
+        option: modifiers.alt,
+        shift: modifiers.shift,
     }
 }
 
@@ -411,6 +424,26 @@ mod tests {
             Some("outer")
         );
         assert_eq!(shortcut_hint(&s), "⇧⌘K");
+    }
+
+    #[test]
+    fn a_plugin_command_key_is_ctrl_on_windows_and_linux() {
+        use ardia_state::shortcuts::Platform;
+        let s = plugin_shortcut_of(&json!("cmd+shift+k")).unwrap();
+        let ctrl = gpui::Keystroke::parse("ctrl-shift-k").unwrap();
+        let cmd = gpui::Keystroke::parse("cmd-shift-k").unwrap();
+        for platform in [Platform::Windows, Platform::Linux] {
+            assert!(shortcut_matches(&s, &gpui_key_press_on(platform, &ctrl)));
+            assert!(!shortcut_matches(&s, &gpui_key_press_on(platform, &cmd)));
+        }
+        assert!(shortcut_matches(
+            &s,
+            &gpui_key_press_on(Platform::Mac, &cmd)
+        ));
+        assert!(!shortcut_matches(
+            &s,
+            &gpui_key_press_on(Platform::Mac, &ctrl)
+        ));
     }
 
     #[test]

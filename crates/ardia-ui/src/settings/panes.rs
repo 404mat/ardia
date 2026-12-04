@@ -1957,7 +1957,7 @@ fn resolve_shortcuts(view: &SettingsWindowView) -> Vec<ResolvedShortcut> {
     let platform = Platform::current();
     let sources = ardia_state::shortcuts::default_sources(platform, &view.state.profile_order);
     let overrides = &view.state.settings.shortcuts;
-    let map = crate::keybindings::resolve_bindings(platform, &sources, overrides);
+    let map = crate::keybindings::resolve_bindings(&sources, overrides);
     let paths = menu_paths();
     let mut listed: Vec<(
         &'static str,
@@ -1981,9 +1981,7 @@ fn resolve_shortcuts(view: &SettingsWindowView) -> Vec<ResolvedShortcut> {
         ])
         .map(|(id, title)| {
             let primary = map.primary(id).copied();
-            let shown = primary.map(|s| {
-                crate::keybindings::desktop_quit_modifiers(platform, id, s).format(platform)
-            });
+            let shown = primary.map(|s| s.format(platform));
             (id, title, primary, shown)
         })
         .collect();
@@ -3679,17 +3677,14 @@ fn resolve_key_hits(view: &SettingsWindowView) -> Vec<KeyHit> {
     };
     let platform = Platform::current();
     let sources = ardia_state::shortcuts::default_sources(platform, &view.state.profile_order);
-    let map =
-        crate::keybindings::resolve_bindings(platform, &sources, &view.state.settings.shortcuts);
+    let map = crate::keybindings::resolve_bindings(&sources, &view.state.settings.shortcuts);
     let keys = combo.format(platform);
     let paths = menu_paths();
     COMMANDS
         .iter()
         .filter(|spec| {
-            map.primary(spec.command.id()).is_some_and(|primary| {
-                crate::keybindings::desktop_quit_modifiers(platform, spec.command.id(), *primary)
-                    == combo
-            })
+            map.primary(spec.command.id())
+                .is_some_and(|primary| *primary == combo)
         })
         .map(|spec| {
             let id = spec.command.id();
