@@ -200,7 +200,7 @@ grep -q "/app/bin/zypak-helper child .*/app/lib/ardia/chrome --type=zygote" <<<"
 echo "ok   $loaded on Xvfb over its control socket, with the zygote in zypak'"'"'s sandbox, $renderers renderers, none with --no-sandbox"
 touch "$box/quit"
 for _ in $(seq 1 30); do flatpak ps --columns=application | grep "$app" >/dev/null || break; sleep 1; done
-[ -e "$box/quitting" ] || { cat "$box/failed" "$box/control.log" 2>/dev/null || true; fail "Ardia did not take a quit over its control socket"; }
+[ -e "$box/quitting" ] || { cat "$box/failed" "$box/control.log" "$box/exited" 2>/dev/null || true; tail -40 "$box/run.log" || true; fail "Ardia did not take a quit over its control socket"; }
 ! flatpak ps --columns=application | grep "$app" >/dev/null || { tail -40 "$box/run.log" || true; fail "Ardia was still running 30 seconds after quit"; }
 exited=$(cat "$box/exited" 2>/dev/null || echo unknown)
 [ "$exited" = 0 ] || { tail -40 "$box/run.log" || true; fail "Ardia exited with $exited after quit"; }
