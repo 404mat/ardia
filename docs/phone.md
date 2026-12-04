@@ -495,37 +495,50 @@ from every other app. The user's own autofill service keeps working in Ardia's p
   (the prompt and picker stubbed): a second password field focused by the page during the prompt or the picker gets
   nothing, and a page that retypes or rerenders the form on the username's `input` event sees both values already
   written.
-- **Saving a login.** Nothing is posted until native arms the document: on a trusted focus in a field whose scope
-  holds exactly one usable password field, the isolated world sends `loginSaveHello:{"t"}`, and native answers
-  `loginSaveArm` on the bridge only when the tab isn't private, the fill switch, Offer to Save Passwords (on until
-  turned off) and a live sync engine are on, and the committed origin isn't on the never list. An armed world watches
+- **Saving a login.** Nothing is posted until native arms the script's instance in that document. The isolated
+  world asks with `loginSaveHello:{"t"}` once the document has a password field (at `DOMContentLoaded`, as fields
+  appear, and again at `load`) and on a trusted focus in a field whose scope holds exactly one usable password field,
+  so a prefilled form submitted without a focus is still seen. Native answers `loginSaveArm` on the bridge only when
+  the tab isn't private, the fill switch, Offer to Save Passwords (on until turned off) and a live sync engine are
+  on, and the committed origin isn't on the never list. When any of that ends (the setting or filling turned off,
+  Never for a site, sync stopped or reconnected), native posts `loginSaveDisarm` to every armed page, wipes its
+  pending submission and dismisses a prompt whose sync engine or login connection is gone. An armed world watches
   trusted form `submit`s, Enter in a password field and clicks on a submit control that has a form. A field is usable
-  when it is connected, not disabled, has client rects and its computed visibility isn't `hidden` or `collapse`; fields
-  are scoped by form owner (`form.elements`, so `form="…"` inputs count; a formless field scopes to the document's
-  inputs with no form owner), and the scope must hold exactly one usable password field. The world reads values with
+  when it is connected, not disabled, has client rects and its computed visibility isn't `hidden` or `collapse`;
+  fields are scoped by form owner through the `HTMLFormElement.prototype.elements` getter captured at start (so an
+  input named `elements` can't hide them and `form="…"` inputs count; a formless field scopes to the document's
+  inputs with no form owner), and the scope must hold exactly one usable password field. The username is the last
+  usable text, email or tel input before it that isn't `autocomplete="one-time-code"`. The world reads values with
   the value getter it captured at start, drops empty passwords, passwords over 4,096 UTF-8 bytes and usernames over
   512, and reports once per submission as `loginSubmit:{"t","s","u","p"}`. Native drops private tabs and subframes,
-  takes the origin from the committed URL, checks eligibility and that the document is armed before reading the
-  password out of the message (`LoginSubmits.parse`), and allows 5 submissions per 10 s per document; a submission
-  over that budget also wipes the older one. It keeps only the latest submission per tab, in a `CharArray` zeroed when
-  it is decided, replaced, after 60 s or when the tab's WebView goes. It decides on the next confirmed commit of a new
-  main-frame document within 60 s (the navigation listener's completed navigation that committed a non-error document,
-  or `onPageCommitVisible` where the WebView has no navigation listener), or when the world reports the password field
-  gone 1, 2.5 or 5 s after the submission (`loginSubmitGone`, matched to the pending submission and never charged to
-  the budget), and only while the tab is shown and the app is in front. A navigation start or redirect only dismisses a
-  shown prompt. Off the main thread, native resolves the tab's profile (else the selected one) and its data owner,
-  seals the password with the sync password key (`SyncKeys.sealPasswordChars`, deterministic) and compares it with
-  the mirrored rows for exactly that origin and owner: the same username and seal asks nothing, the same username with
-  another seal asks **Update Password?**, anything else (or no readable index) **Save Password?**. The dialog, in the
-  app's style, shows the origin and the username (or "No username"), with Save or Update, Not Now, and on Save only
-  Never for This Site; dismissing is Not Now, and a new navigation, a tab switch or leaving the app drops it. The offer
-  is bound to the sync engine and login connection that sealed it: if either changed before Save runs, nothing is
-  saved or counted. Save sends only the seal, origin and username to `companionSaveLogin` and asks for a cycle; the
-  desktop and this phone's index get it from the next view. A refused or failed save shows "Ardia couldn't save this
-  password." Never adds the origin to a local list (at most 500, oldest dropped, in `ardia-logins` preferences with
-  the switch; if the write fails it holds for this session only and isn't counted); Settings › Passwords can clear it.
-  Preference writes run one at a time. Neither setting syncs. The plain password never reaches React Native or the
-  companion script.
+  takes the origin from the committed URL, checks eligibility and that the token is the one it armed before reading
+  the password out of the message (`LoginSubmits.parse`, which also refuses a username the iPhone's mirror refuses:
+  over 512 JSON-escaped bytes, or holding a control, format other than the zero-width joiner, line or paragraph
+  separator, surrogate, private-use or unassigned character), and allows 5 submissions per 10 s per document; a
+  submission over that budget also wipes the older one. It keeps only the latest submission per tab, in a
+  `CharArray` zeroed when it is decided, replaced, after 60 s or when the tab's WebView goes. It decides on the next
+  confirmed commit of a new main-frame document within 60 s (the navigation listener's completed navigation that
+  committed a non-error document, or `onPageCommitVisible` where the WebView has no navigation listener), or when the
+  world reports the password field gone 1, 2.5 or 5 s after the submission (`loginSubmitGone`, matched to the pending
+  submission and never charged to the budget), and only while the tab is shown and the app is in front. A navigation
+  start or redirect only dismisses a shown prompt. Off the main thread, native reads the tab's row: its profile, or
+  the selected profile when the row's profile is empty; a missing row or a failed read gives no prompt. It takes that
+  profile's data owner, seals the password with the sync password key (`SyncKeys.sealPasswordChars`, deterministic)
+  and compares it with the mirrored rows for exactly that origin and owner: the same username and seal asks nothing,
+  the same username with another seal asks **Update Password?**, anything else (or no readable index) **Save
+  Password?**. The dialog, in the app's style, shows the origin and the username (or "No username"), with Save or
+  Update, Not Now, and on Save only Never for This Site; dismissing is Not Now, and a new navigation, a tab switch or
+  leaving the app drops it. Save runs only if the sync engine and login connection that sealed it are unchanged
+  (otherwise nothing is saved or counted). It sends the seal, origin, username, profile and the owner it decided
+  against to `companionSaveLogin`, asks for a cycle and waits, off the main thread and for at most 30 s, for the next
+  cycle to finish. Only when the synced view then holds exactly that seal for that owner, origin and username does it
+  count a save or update; a refusal, a failed or late cycle, or another value winning counts a failure and shows
+  "Ardia couldn't save this password." once. Never adds the origin to a local list (at most 500, oldest dropped, in
+  `ardia-logins` preferences with the switch); Settings › Passwords can clear it. Preference writes run one at a time,
+  and a write that can't be saved puts the previous value back, so a failed Clear keeps the list and a failed
+  turn-on stays off; two exceptions, for privacy, hold for this session only: a failed turn-off of Offer to Save still
+  reads off, and a Never that couldn't be written still applies, uncounted. Neither setting syncs. The plain password
+  never reaches React Native or the companion script.
 - **Permission.** The device check needs `USE_BIOMETRIC` (declared in `packages/phone`'s manifest,
   `LoginsManifestTest`); without it `BiometricManager.canAuthenticate` throws, so the check fails closed.
 - **Telemetry.** `passwords_mirrored_bucket` (the index length, bucketed) and `autofill_provider_enabled` (the

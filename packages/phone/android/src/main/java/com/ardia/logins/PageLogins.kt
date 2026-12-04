@@ -396,6 +396,17 @@ class PageLogins(
             }
         }
 
+        private val mainLooper by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+
+        fun eligibilityChanged() {
+            val all = synchronized(live) { live.keys.toList() }
+            all.forEach { it.saves.recheck() }
+        }
+
+        fun eligibilityChangedSoon() {
+            mainLooper.post { eligibilityChanged() }
+        }
+
         fun activationChanged(activation: String?) {
             val all = synchronized(live) { live.keys.toList() }
             all.forEach { it.activationMoved(activation) }

@@ -48,6 +48,7 @@ class LoginsModule : Module() {
                 val saved = LoginStore.switchOn(app, false)
                 if (!saved) lab("the switch couldn't be saved off; it reads off until a retry saves it")
                 store.revoke()
+                PageLogins.eligibilityChangedSoon()
             }
             state(app)
         }
@@ -56,6 +57,7 @@ class LoginsModule : Module() {
             val app = context
             val saved = LoginStore.switchOn(app, false)
             val ok = LoginStore.shared(app).revoke()
+            PageLogins.eligibilityChangedSoon()
             lab("remove from phone asked: ${if (ok) "nothing left" else "still something on this phone"}; filling turned off${if (saved) "" else " (not saved yet)"}")
             state(app)
         }
@@ -67,6 +69,7 @@ class LoginsModule : Module() {
             val saved = LoginSaveSettings.serially { LoginSaveSettings.shared(app).setOffers(on) }
             lab("offer to save asked ${if (on) "on" else "off"}${if (saved) "" else " (not saved)"}")
             LoginStore.changed()
+            PageLogins.eligibilityChangedSoon()
             state(app)
         }
 

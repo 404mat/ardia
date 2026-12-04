@@ -130,10 +130,10 @@ class SyncEngine(
     }
 
     @Synchronized
-    fun saveLogin(origin: String, username: String, sealed: String, profileSyncId: String) {
+    fun saveLogin(origin: String, username: String, sealed: String, profileSyncId: String, owner: String) {
         checkLive()
         load()
-        mutate("companionSaveLogin", syncJson.encodeToString(LoginSaveInput(profileSyncId, origin, username, sealed)))
+        mutate("companionSaveLogin", syncJson.encodeToString(LoginSaveInput(profileSyncId, owner, origin, username, sealed)))
     }
 
     @Synchronized
@@ -391,7 +391,7 @@ private data class AckInput(val items: List<Item>) {
 private data class BookmarkInput(val profile: String, val key: String, val u: String, val t: String, val at: Double)
 
 @Serializable
-private data class LoginSaveInput(val profile: String, val origin: String, val username: String, val sealed: String)
+private data class LoginSaveInput(val profile: String, val owner: String, val origin: String, val username: String, val sealed: String)
 
 @Serializable
 private data class RemovalsInput(val items: List<Item>) {
