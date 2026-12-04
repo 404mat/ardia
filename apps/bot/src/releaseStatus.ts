@@ -21,7 +21,9 @@ const NO_JOBS_YET_STATUSES = new Set(["queued", "requested", "pending"]);
 const RUN_MARKER_PATTERN = /^Ref ([A-Za-z0-9_-]{12})$/;
 const ANON_MS_PER_REQUEST = 75_000;
 const LIST_PAGE_SIZE = 30;
-const RECOVERY_MAX_PAGES = 5;
+const LOOKUP_PAGE_SIZE = 100;
+const RETRY_WINDOW_MS = 30 * 24 * 60 * 60 * 1_000;
+const STARTED_PATTERN = /^<t:(\d+):R>$/;
 const HISTORY_PAGE_SIZE = 100;
 const HISTORY_MAX_PAGES = 5;
 
@@ -101,6 +103,7 @@ const workflowRun = z.object({
   conclusion: z.string().nullable(),
   created_at: z.iso.datetime(),
   updated_at: z.iso.datetime(),
+  run_attempt: z.int().positive().optional(),
 });
 const workflowRuns = z.object({ workflow_runs: z.array(workflowRun) });
 type Run = z.infer<typeof workflowRun>;
@@ -112,6 +115,7 @@ const checkStatus = z.object({
 const workflowJobs = z.object({
   jobs: z.array(checkStatus.extend({
     name: z.string(),
+    run_attempt: z.int().positive().optional(),
     steps: z.array(checkStatus.extend({ name: z.string() })).nullish(),
   })),
 });
@@ -137,6 +141,10 @@ function matchRelease(workflow: Workflow, run: Run): MatchedRelease | undefined 
 
 function releaseHeading(kind: ReleaseKind, version?: string): string {
   return version ? `${kind.title} v${version}` : kind.title;
+}
+
+function legacyKeyOf(matched: MatchedRelease, run: Run): string {
+  return `${releaseHeading(matched.kind, matched.version)} ${startedAt(run)}`;
 }
 
 function runMarker(runId: number): string {
@@ -184,8 +192,9 @@ function resolveStages(kind: ReleaseKind, run: Run, jobs: Jobs): Array<{ label: 
   return resolved;
 }
 
-function releaseSnapshot(matched: MatchedRelease, run: Run, jobs: Jobs): { embed: APIEmbed; terminal: boolean } {
+function releaseSnapshot(matched: MatchedRelease, run: Run, measured: Jobs | undefined): { embed: APIEmbed; terminal: boolean } {
   const { kind, version } = matched;
+  const jobs = measured ?? [];
   const published = kind.workflow === "release.yml" && jobs.some(
     (job) => job.name === "publish" && job.status === "completed" && job.conclusion === "success",
   );
@@ -198,7 +207,7 @@ function releaseSnapshot(matched: MatchedRelease, run: Run, jobs: Jobs): { embed
   const finished = stages.filter((stage) => stage.state === "done").length;
   const percent = success ? 100 : Math.min(99, Math.floor(finished * 100 / stages.length));
   const filled = Math.floor(percent / 10);
-  const bar = `${"▰".repeat(filled)}${"▱".repeat(10 - filled)} ${percent}%`;
+  const bar = measured || success ? `${"▰".repeat(filled)}${"▱".repeat(10 - filled)} ${percent}%` : "Progress unavailable";
   const markers = { done: "✅", active: "🔄", waiting: "◻️" };
   const summary = success
     ? [`✅ ${kind.success}`, ...(kind.workflow === "release.yml" ? [`[Release notes](${RELEASE_NOTES})`] : [])]
@@ -243,11 +252,13 @@ interface RecoveredMessage {
   message: ReleaseMessage;
   status: string;
   workflow?: Workflow;
-  active: boolean;
+  recoverable: boolean;
+  startedSecond?: number;
 }
 
 interface PostedRelease {
-  message: ReleaseMessage;
+  message?: ReleaseMessage;
+  generation: number;
   status: string;
   workflow: Workflow;
   terminal: boolean;
@@ -307,13 +318,19 @@ class GitHubReleases {
     );
   }
 
-  async listPage(workflow: Workflow, page: number): Promise<Run[] | undefined> {
+  async listStartedAt(workflow: Workflow, second: number): Promise<Run[] | undefined> {
     if (this.signal.aborted || this.remainingBackoff > 0) return;
     const headers = this.requestHeaders();
     this.requestsInPoll++;
+    const at = new Date(second * 1_000).toISOString().replace(".000Z", "Z");
+    const query = new URLSearchParams({
+      event: "workflow_dispatch",
+      created: `${at}..${at}`,
+      per_page: String(LOOKUP_PAGE_SIZE),
+    });
     try {
       const response = await this.fetcher(
-        `https://api.github.com/repos/${REPOSITORY}/actions/workflows/${workflow}/runs?event=workflow_dispatch&per_page=${LIST_PAGE_SIZE}&page=${page}`,
+        `https://api.github.com/repos/${REPOSITORY}/actions/workflows/${workflow}/runs?${query}`,
         {
           headers,
           redirect: "error",
@@ -397,6 +414,10 @@ class GitHubReleases {
       this.jobs,
       (body) => workflowJobs.parse(body).jobs,
     );
+  }
+
+  cachedJobs(id: number): Jobs | undefined {
+    return this.jobs.get(id)?.value;
   }
 
   rememberRuns(ids: ReadonlySet<number>): void {
@@ -493,7 +514,14 @@ class GitHubReleases {
   }
 }
 
-function embedMeta(embed: ReleaseMessage["embeds"][number]): { workflow: Workflow; active: boolean; legacyKey?: string } | undefined {
+interface EmbedMeta {
+  workflow: Workflow;
+  label: string;
+  startedSecond?: number;
+  legacyKey?: string;
+}
+
+function embedMeta(embed: ReleaseMessage["embeds"][number]): EmbedMeta | undefined {
   const title = embed.title;
   if (!title) return;
   const separator = title.indexOf(" · ");
@@ -507,11 +535,19 @@ function embedMeta(embed: ReleaseMessage["embeds"][number]): { workflow: Workflo
   });
   if (!kind) return;
   const started = embed.fields?.find((field) => field.name === "Started")?.value;
+  const second = started ? STARTED_PATTERN.exec(started.trim())?.[1] : undefined;
   return {
     workflow: kind.workflow,
-    active: label === "In Progress" || label === "Queued",
+    label,
+    startedSecond: second ? Number(second) : undefined,
     legacyKey: started ? `${heading} ${started}` : undefined,
   };
+}
+
+function isRecoverable(meta: EmbedMeta | undefined, now: number): boolean {
+  if (!meta || meta.startedSecond === undefined) return false;
+  if (meta.label === "In Progress" || meta.label === "Queued") return true;
+  return meta.label === "Release paused" && now - meta.startedSecond * 1_000 <= RETRY_WINDOW_MS;
 }
 
 function messageStatus(embed: ReleaseMessage["embeds"][number]): string {
@@ -526,7 +562,7 @@ export class ReleaseStatusTracker {
   private readonly recentByMarker = new Map<string, RecoveredMessage>();
   private readonly recentLegacy = new Map<string, RecoveredMessage[]>();
   private readonly activeWorkflows = new Set<Workflow>();
-  private readonly recoveredOffPage = new Set<Workflow>();
+  private readonly legacyOwners = new Map<string, number>();
   private activeRunCount = 0;
   private channel?: ReleaseChannel;
   private timer?: ReturnType<typeof setTimeout>;
@@ -597,10 +633,10 @@ export class ReleaseStatusTracker {
       if (this.controller.signal.aborted) return;
       const history = await channel.recent(this.controller.signal);
       if (this.controller.signal.aborted) return;
-      const managedIds = new Set([...this.messages.values()].map(({ message }) => message.id));
+      const managedIds = new Set([...this.messages.values()].flatMap(({ message }) => message ? [message.id] : []));
       this.recentByMarker.clear();
       this.recentLegacy.clear();
-      this.recoveredOffPage.clear();
+      this.legacyOwners.clear();
       for (const message of history) {
         const embed = message.embeds[0];
         if (!embed || message.author.id !== channel.botId || managedIds.has(message.id)) continue;
@@ -609,7 +645,8 @@ export class ReleaseStatusTracker {
           message,
           status: messageStatus(embed),
           workflow: meta?.workflow,
-          active: meta?.active ?? false,
+          recoverable: isRecoverable(meta, this.now()),
+          startedSecond: meta?.startedSecond,
         };
         const marker = extractRunMarker(embed);
         if (marker) {
@@ -633,6 +670,13 @@ export class ReleaseStatusTracker {
       listed.set(workflow, runs);
     }
 
+    const recovered = new Map<Workflow, Run[]>();
+    for (const [workflow, runs] of listed) {
+      const found = await this.lookUpRecoverable(workflow, runs);
+      if (this.controller.signal.aborted) return;
+      recovered.set(workflow, found);
+    }
+
     const seen = new Set<number>();
     let totalActiveRuns = 0;
     for (const [workflow, runs] of listed) {
@@ -645,27 +689,11 @@ export class ReleaseStatusTracker {
         batch.push({ run, matched });
       }
 
-      if (!this.recoveredOffPage.has(workflow) && runs.length === LIST_PAGE_SIZE) {
-        let incomplete = false;
-        for (let page = 2; page <= RECOVERY_MAX_PAGES; page++) {
-          if (!this.hasUnmatchedActiveRecovery(workflow, batch)) break;
-          const extra = await this.api.listPage(workflow, page);
-          if (this.controller.signal.aborted) return;
-          if (!extra) {
-            incomplete = true;
-            break;
-          }
-          for (const run of extra.toReversed()) {
-            const matched = matchRelease(workflow, run);
-            if (!matched || listedIds.has(run.id)) continue;
-            const legacyKey = `${releaseHeading(matched.kind, matched.version)} ${startedAt(run)}`;
-            if (!this.recentByMarker.has(runMarker(run.id)) && !this.recentLegacy.has(legacyKey)) continue;
-            listedIds.add(run.id);
-            batch.push({ run, matched });
-          }
-          if (extra.length < LIST_PAGE_SIZE) break;
-        }
-        if (!incomplete) this.recoveredOffPage.add(workflow);
+      for (const run of recovered.get(workflow) ?? []) {
+        const matched = matchRelease(workflow, run);
+        if (!matched || listedIds.has(run.id)) continue;
+        listedIds.add(run.id);
+        batch.push({ run, matched });
       }
 
       let active = false;
@@ -691,15 +719,9 @@ export class ReleaseStatusTracker {
         }
       }
 
-      const legacyKeyCounts = new Map<string, number>();
-      for (const { run, matched } of batch) {
-        const key = `${releaseHeading(matched.kind, matched.version)} ${startedAt(run)}`;
-        legacyKeyCounts.set(key, (legacyKeyCounts.get(key) ?? 0) + 1);
-      }
-
       for (const { run, matched } of batch) {
         seen.add(run.id);
-        const posted = this.recoverPosted(workflow, run, matched, legacyKeyCounts);
+        const posted = this.recoverPosted(workflow, run, matched);
         const terminal = run.status === "completed";
         if (terminal && !posted && Date.parse(run.updated_at) < this.started) continue;
         if (terminal && posted?.completedAt === run.updated_at) {
@@ -715,7 +737,9 @@ export class ReleaseStatusTracker {
           active = true;
           totalActiveRuns++;
           if (run.status === "completed" && workflow !== "release.yml") {
-            const snapshot = releaseSnapshot(matched, run, []);
+            const known = this.api.cachedJobs(run.id);
+            const sameAttempt = known?.length && known.every((job) => job.run_attempt === run.run_attempt);
+            const snapshot = releaseSnapshot(matched, run, sameAttempt ? known : undefined);
             await this.show(workflow, run, posted, snapshot.embed, false);
           }
           continue;
@@ -743,31 +767,55 @@ export class ReleaseStatusTracker {
     }
   }
 
-  private hasUnmatchedActiveRecovery(
-    workflow: Workflow,
-    batch: ReadonlyArray<{ run: Run; matched: MatchedRelease }>,
-  ): boolean {
-    const batchMarkers = new Set(batch.map(({ run }) => runMarker(run.id)));
+  private async lookUpRecoverable(workflow: Workflow, listed: readonly Run[]): Promise<Run[]> {
+    const listedMarkers = new Set(listed.map((run) => runMarker(run.id)));
+    const listedLegacyKeys = new Set(listed.flatMap((run) => {
+      const matched = matchRelease(workflow, run);
+      return matched ? [legacyKeyOf(matched, run)] : [];
+    }));
+    const seconds = new Set<number>();
     for (const [marker, entry] of this.recentByMarker) {
-      if (entry.workflow === workflow && entry.active && !batchMarkers.has(marker)) return true;
+      if (entry.workflow !== workflow || !entry.recoverable || listedMarkers.has(marker)) continue;
+      if (entry.startedSecond !== undefined) seconds.add(entry.startedSecond);
     }
-    const batchLegacyKeys = new Set(
-      batch.map(({ run, matched }) => `${releaseHeading(matched.kind, matched.version)} ${startedAt(run)}`),
-    );
     for (const [key, entries] of this.recentLegacy) {
-      if (entries.some((entry) => entry.workflow === workflow && entry.active) && !batchLegacyKeys.has(key)) {
-        return true;
+      const entry = entries[0];
+      if (!entry || entry.workflow !== workflow || entry.startedSecond === undefined) continue;
+      if (this.legacyOwners.has(key)) continue;
+      if (entries.some((candidate) => candidate.recoverable) || listedLegacyKeys.has(key)) seconds.add(entry.startedSecond);
+    }
+
+    const found = new Map<number, Run>();
+    for (const second of seconds) {
+      const runsAt = await this.api.listStartedAt(workflow, second);
+      if (this.controller.signal.aborted) break;
+      if (!runsAt) continue;
+      const releases = runsAt.flatMap((run) => {
+        const matched = matchRelease(workflow, run);
+        return matched ? [{ run, matched }] : [];
+      });
+      for (const [marker, entry] of [...this.recentByMarker]) {
+        if (entry.workflow !== workflow || entry.startedSecond !== second || listedMarkers.has(marker)) continue;
+        const owner = releases.find(({ run }) => runMarker(run.id) === marker);
+        if (owner) found.set(owner.run.id, owner.run);
+        else if (entry.recoverable) this.recentByMarker.delete(marker);
+      }
+      for (const [key, entries] of [...this.recentLegacy]) {
+        const entry = entries[0];
+        if (!entry || entry.workflow !== workflow || entry.startedSecond !== second || this.legacyOwners.has(key)) continue;
+        const owners = releases.filter(({ run, matched }) => legacyKeyOf(matched, run) === key);
+        if (owners.length === 1 && entries.length === 1) {
+          this.legacyOwners.set(key, owners[0]!.run.id);
+          found.set(owners[0]!.run.id, owners[0]!.run);
+        } else {
+          this.recentLegacy.delete(key);
+        }
       }
     }
-    return false;
+    return [...found.values()];
   }
 
-  private recoverPosted(
-    workflow: Workflow,
-    run: Run,
-    matched: MatchedRelease,
-    legacyKeyCounts: ReadonlyMap<string, number>,
-  ): PostedRelease | undefined {
+  private recoverPosted(workflow: Workflow, run: Run, matched: MatchedRelease): PostedRelease | undefined {
     const existing = this.messages.get(run.id);
     if (existing) return existing;
 
@@ -775,22 +823,19 @@ export class ReleaseStatusTracker {
     const byMarker = this.recentByMarker.get(marker);
     if (byMarker) {
       this.recentByMarker.delete(marker);
-      const recovered: PostedRelease = { message: byMarker.message, status: byMarker.status, workflow, terminal: false };
+      const recovered: PostedRelease = { message: byMarker.message, generation: 0, status: byMarker.status, workflow, terminal: false };
       this.messages.set(run.id, recovered);
       return recovered;
     }
 
-    const key = `${releaseHeading(matched.kind, matched.version)} ${startedAt(run)}`;
-    const legacyMatches = this.recentLegacy.get(key);
-    if (legacyMatches?.length === 1 && legacyKeyCounts.get(key) === 1) {
-      const legacy = legacyMatches.pop();
-      if (legacy) {
-        const recovered: PostedRelease = { message: legacy.message, status: legacy.status, workflow, terminal: false };
-        this.messages.set(run.id, recovered);
-        return recovered;
-      }
-    }
-    return undefined;
+    const key = legacyKeyOf(matched, run);
+    const legacy = this.legacyOwners.get(key) === run.id ? this.recentLegacy.get(key)?.[0] : undefined;
+    if (!legacy) return undefined;
+    this.legacyOwners.delete(key);
+    this.recentLegacy.delete(key);
+    const recovered: PostedRelease = { message: legacy.message, generation: 0, status: legacy.status, workflow, terminal: false };
+    this.messages.set(run.id, recovered);
+    return recovered;
   }
 
   private async show(
@@ -802,46 +847,53 @@ export class ReleaseStatusTracker {
   ): Promise<void> {
     const status = messageStatus(embed);
     const completedAt = isTerminal && run.status === "completed" ? run.updated_at : undefined;
-    if (stored?.status === status) {
+    if (stored?.message && stored.status === status) {
       stored.completedAt = completedAt;
       stored.terminal = isTerminal;
       return;
     }
     embed.fields?.push({ name: "Updated", value: `<t:${Math.floor(this.now() / 1000)}:R>`, inline: true });
-    let action: "created" | "edited" = stored ? "edited" : "created";
+    let action: "created" | "edited" = stored?.message ? "edited" : "created";
+    let target = stored;
     try {
-      if (stored) {
+      if (stored?.message) {
         await stored.message.edit({ embeds: [embed] });
         stored.status = status;
         stored.completedAt = completedAt;
         stored.terminal = isTerminal;
         recordReleaseStatusUpdate("edited", "ok");
       } else if (this.channel) {
-        const nonce = createHash("sha256").update(`ardia-release/${run.id}`).digest("base64url").slice(0, 24);
+        const generation = stored?.generation ?? 0;
+        const seed = generation ? `ardia-release/${run.id}/${generation}` : `ardia-release/${run.id}`;
+        const nonce = createHash("sha256").update(seed).digest("base64url").slice(0, 24);
         const message = await this.channel.send({ embeds: [embed], nonce, enforceNonce: true, allowedMentions: { parse: [] } });
         const returnedStatus = message.embeds[0] ? messageStatus(message.embeds[0]) : status;
-        const entry: PostedRelease = {
-          message,
-          status: returnedStatus,
-          completedAt: returnedStatus === status ? completedAt : undefined,
-          workflow,
-          terminal: returnedStatus === status ? isTerminal : false,
-        };
-        this.messages.set(run.id, entry);
+        target = stored ?? { generation, status: "", workflow, terminal: false };
+        target.message = message;
+        target.status = returnedStatus;
+        target.completedAt = returnedStatus === status ? completedAt : undefined;
+        target.terminal = returnedStatus === status ? isTerminal : false;
+        this.messages.set(run.id, target);
         recordReleaseStatusUpdate("created", "ok");
         if (returnedStatus !== status && !this.controller.signal.aborted) {
           action = "edited";
           await message.edit({ embeds: [embed] });
-          entry.status = status;
-          entry.completedAt = completedAt;
-          entry.terminal = isTerminal;
+          target.status = status;
+          target.completedAt = completedAt;
+          target.terminal = isTerminal;
           recordReleaseStatusUpdate("edited", "ok");
         }
       }
     } catch (error) {
       recordReleaseStatusUpdate(action, "error");
       if (action === "edited" && error instanceof DiscordAPIError && error.code === RESTJSONErrorCodes.UnknownMessage) {
-        this.messages.delete(run.id);
+        if (target) {
+          target.message = undefined;
+          target.status = "";
+          target.completedAt = undefined;
+          target.terminal = false;
+          target.generation++;
+        }
         return;
       }
       this.channel = undefined;

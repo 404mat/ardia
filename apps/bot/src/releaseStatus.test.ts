@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import type { APIEmbed, Client, MessageCreateOptions } from "discord.js";
+import { DiscordAPIError, RESTJSONErrorCodes, type APIEmbed, type Client, type MessageCreateOptions } from "discord.js";
+import { parse as parseYaml } from "yaml";
 import { loadConfig } from "./config.js";
 import {
   RELEASE_KINDS,
@@ -118,10 +119,21 @@ function makeGitHubMock(state: {
     const runsMatch = /^\/repos\/[^/]+\/[^/]+\/actions\/workflows\/([^/]+)\/runs$/.exec(key);
     if (runsMatch) {
       const workflow = runsMatch[1]!;
-      const workflowRuns = (state.runs[workflow] ?? []).map((run) => ({
-        event: "workflow_dispatch",
-        ...run,
-      }));
+      const created = parsed.searchParams.get("created");
+      const [createdFrom, createdTo] = created ? created.split("..").map((value) => Date.parse(value)) : [];
+      const perPage = Number(parsed.searchParams.get("per_page") ?? "30");
+      const page = Number(parsed.searchParams.get("page") ?? "1");
+      const workflowRuns = (state.runs[workflow] ?? [])
+        .filter((run) => {
+          if (createdFrom === undefined || createdTo === undefined) return true;
+          const at = Date.parse(run.created_at);
+          return at >= createdFrom && at <= createdTo;
+        })
+        .slice((page - 1) * perPage, page * perPage)
+        .map((run) => ({
+          event: "workflow_dispatch",
+          ...run,
+        }));
       return Response.json(
         { workflow_runs: workflowRuns },
         { headers: etag ? { ETag: etag } : undefined },
@@ -782,42 +794,50 @@ test("release workflow run-names and stage definitions stay aligned and leak-fre
 
     for (const [, ...checks] of kind.stages) {
       for (const [jobName, stepName] of checks) {
-        const escapedJob = jobName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        const jobPattern = new RegExp(`^  ${escapedJob}:`, "m");
-        const jobMatch = jobPattern.exec(content);
-        assert.ok(jobMatch, `${kind.workflow} must contain job "${jobName}"`);
+        const steps = workflowStepNames(content, jobName);
+        assert.ok(steps, `${kind.workflow} must contain job "${jobName}" with steps or a job body`);
         if (stepName) {
-          const afterJob = content.slice(jobMatch.index + jobMatch[0].length);
-          const nextJobOffset = afterJob.search(/\n  [A-Za-z0-9_-]+:/);
-          const jobBlock = nextJobOffset === -1 ? afterJob : afterJob.slice(0, nextJobOffset);
-          const normalizedBlock = jobBlock.replace(
-            "Archive, sign${{ inputs.mode == 'upload' && ', upload' || '' }}",
-            "Archive, sign, upload",
-          );
-          const stepsMatch = /^([ \t]+)steps:\s*$/m.exec(normalizedBlock);
-          assert.ok(stepsMatch, `${kind.workflow} job "${jobName}" must define steps`);
-          const stepsIndent = stepsMatch[1]!;
-          const afterSteps = normalizedBlock.slice(stepsMatch.index + stepsMatch[0].length);
-          const nextSibling = afterSteps.search(new RegExp(`\\n${stepsIndent}[A-Za-z0-9_-]+:`));
-          const stepsBlock = nextSibling === -1 ? afterSteps : afterSteps.slice(0, nextSibling);
-          const firstStep = /^([ \t]+)-[ \t]+/m.exec(stepsBlock);
-          assert.ok(firstStep, `${kind.workflow} job "${jobName}" steps must contain step items`);
-          const bulletIndent = firstStep[1]!;
-          const propIndent = `${bulletIndent}  `;
-          const escapedStep = stepName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-          const stepPattern = new RegExp(
-            `^(?:${bulletIndent}-[ \\t]+|${propIndent})name:[ \\t]*(?:"${escapedStep}"|'${escapedStep}'|${escapedStep})[ \\t]*$`,
-            "m",
-          );
-          assert.match(
-            stepsBlock,
-            stepPattern,
+          assert.ok(
+            steps.includes(stepName),
             `${kind.workflow} job "${jobName}" must contain exact step "${stepName}"`,
           );
         }
       }
     }
   }
+});
+
+function workflowStepNames(content: string, jobName: string): string[] | undefined {
+  const workflow = parseYaml(content) as { jobs?: Record<string, { steps?: Array<{ name?: unknown }> } | null> };
+  const job = workflow.jobs?.[jobName];
+  if (!job) return;
+  return (job.steps ?? []).flatMap((step) =>
+    typeof step?.name === "string"
+      ? [step.name.replace("Archive, sign${{ inputs.mode == 'upload' && ', upload' || '' }}", "Archive, sign, upload")]
+      : [],
+  );
+}
+
+test("workflow step names are read from parsed YAML, so comments and quoting don't matter", () => {
+  const workflow = [
+    "name: Android",
+    "jobs:",
+    "  release:",
+    "    runs-on: ubuntu-latest",
+    "    env:",
+    "      name: Check the signed APK",
+    "    steps: # Android steps",
+    "      - name: Commit, version and tag",
+    "      - name: \"Check the signed APK\" # Release verification",
+    "  other:",
+    "    steps:",
+    "      - name: Sign with the release key",
+  ].join("\n");
+  assert.deepEqual(workflowStepNames(workflow, "release"), ["Commit, version and tag", "Check the signed APK"]);
+  assert.deepEqual(workflowStepNames(workflow, "other"), ["Sign with the release key"]);
+  assert.equal(workflowStepNames(workflow, "missing"), undefined);
+  const envOnly = workflow.replace("      - name: \"Check the signed APK\" # Release verification\n", "");
+  assert.equal(workflowStepNames(envOnly, "release")?.includes("Check the signed APK"), false);
 });
 
 test("anonymous polling budgets interval across all workflow and job requests and honors rate-limit headers", async () => {
@@ -1217,7 +1237,7 @@ test("createReleaseStatusTracker paginates beyond 25 messages during restart rec
   assert.equal(targetEdits[0]?.title, "macOS Release v0.2.72 · Release live");
 });
 
-test("restart recovery paginates workflow runs to update an active run displaced off page 1", async () => {
+test("restart recovery finds an active run by its start second however far back it sits, and retries a failed lookup", async () => {
   const clock = Date.parse("2026-12-03T00:00:00Z");
   const createdAt = "2026-12-02T23:00:00Z";
   const channel = new FakeChannel();
@@ -1247,50 +1267,313 @@ test("restart recovery paginates workflow runs to update an active run displaced
   await initial.poll();
   initial.stop();
   assert.equal(channel.messages.length, 1);
-  assert.equal(channel.messages[0]!.embeds[0]?.title, "iOS TestFlight Release · In Progress");
+  const message = channel.messages[0]!;
+  assert.equal(message.embeds[0]?.title, "iOS TestFlight Release · In Progress");
 
-  const page1Noise = Array.from({ length: 30 }, (_, index) => ({
+  const newerDispatches = Array.from({ length: 200 }, (_, index) => ({
     id: 2000 + index,
-    event: "workflow_dispatch",
     display_title: "Dry run iOS build",
     status: "completed",
     conclusion: "success",
-    created_at: "2026-12-02T23:40:00Z",
-    updated_at: "2026-12-02T23:45:00Z",
+    created_at: new Date(Date.parse("2026-12-02T23:59:00Z") - index * 1_000).toISOString(),
+    updated_at: "2026-12-02T23:59:30Z",
   }));
-  const page2Runs = [
-    {
-      id: 980,
-      event: "workflow_dispatch",
-      display_title: "Upload iOS TestFlight build",
-      status: "completed",
-      conclusion: "success",
-      created_at: createdAt,
-      updated_at: "2026-12-02T23:50:00Z",
+  const { fetcher } = makeGitHubMock({
+    runs: {
+      "ios-release.yml": [
+        ...newerDispatches,
+        {
+          id: 980,
+          display_title: "Upload iOS TestFlight build",
+          status: "completed",
+          conclusion: "success",
+          created_at: createdAt,
+          updated_at: "2026-12-02T23:50:00Z",
+        },
+      ],
     },
-  ];
-  let page2Fetches = 0;
-  const fetcher: typeof fetch = async (input) => {
+    jobs: {},
+  });
+  let lookups = 0;
+  const pagedUrls: string[] = [];
+  const flakyFetcher: typeof fetch = async (input, init) => {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
-    if (url.pathname.endsWith("/actions/workflows/ios-release.yml/runs")) {
-      const page = url.searchParams.get("page");
-      if (page === "2") {
-        page2Fetches++;
-        return Response.json({ workflow_runs: page2Runs });
-      }
-      return Response.json({ workflow_runs: page1Noise });
+    if (url.searchParams.has("page")) pagedUrls.push(url.href);
+    if (url.searchParams.has("created") && lookups++ === 0) {
+      return new Response("unavailable", { status: 503 });
     }
-    return Response.json({ workflow_runs: [] });
+    return fetcher(input, init);
   };
 
-  const restarted = new ReleaseStatusTracker(async () => channel, "tok", fetcher, () => clock);
+  const restarted = new ReleaseStatusTracker(async () => channel, "tok", flakyFetcher, () => clock);
   await restarted.poll();
+  assert.equal(message.embeds[0]?.title, "iOS TestFlight Release · In Progress");
   await restarted.poll();
   restarted.stop();
 
-  assert.equal(page2Fetches, 1);
+  assert.equal(lookups, 2);
+  assert.deepEqual(pagedUrls, []);
   assert.equal(channel.messages.length, 1);
-  assert.equal(channel.messages[0]!.embeds[0]?.title, "iOS TestFlight Release · TestFlight build ready");
+  assert.equal(message.embeds[0]?.title, "iOS TestFlight Release · TestFlight build ready");
+});
+
+test("restart recovery resumes a paused release whose run was retried off page 1", async () => {
+  const clock = Date.parse("2026-12-03T00:30:00Z");
+  const createdAt = "2026-12-02T22:00:00Z";
+  const channel = new FakeChannel();
+  const failed: MockRun = {
+    id: 975,
+    display_title: "Upload iOS TestFlight build",
+    status: "completed",
+    conclusion: "failure",
+    created_at: createdAt,
+    updated_at: "2026-12-02T22:10:00Z",
+    run_attempt: 1,
+  };
+  const initial = new ReleaseStatusTracker(
+    async () => channel,
+    "tok",
+    makeGitHubMock({
+      runs: { "ios-release.yml": [failed] },
+      jobs: { 975: [{ name: "release", status: "completed", conclusion: "failure", run_attempt: 1, steps: [] }] },
+    }).fetcher,
+    () => Date.parse("2026-12-02T22:05:00Z"),
+  );
+  await initial.poll();
+  initial.stop();
+  const message = channel.messages[0]!;
+  assert.equal(message.embeds[0]?.title, "iOS TestFlight Release · Release paused");
+
+  const newerDispatches = Array.from({ length: 30 }, (_, index) => ({
+    id: 3000 + index,
+    display_title: "Dry run iOS build",
+    status: "completed",
+    conclusion: "success",
+    created_at: new Date(Date.parse("2026-12-03T00:20:00Z") - index * 1_000).toISOString(),
+    updated_at: "2026-12-03T00:21:00Z",
+  }));
+  const restarted = new ReleaseStatusTracker(
+    async () => channel,
+    "tok",
+    makeGitHubMock({
+      runs: {
+        "ios-release.yml": [
+          ...newerDispatches,
+          { ...failed, status: "in_progress", conclusion: null, run_attempt: 2, updated_at: "2026-12-03T00:25:00Z" },
+        ],
+      },
+      jobs: { 975: [{ name: "release", status: "in_progress", conclusion: null, run_attempt: 2, steps: [] }] },
+    }).fetcher,
+    () => clock,
+  );
+  await restarted.poll();
+  restarted.stop();
+
+  assert.equal(channel.messages.length, 1);
+  assert.equal(message.embeds[0]?.title, "iOS TestFlight Release · In Progress");
+});
+
+test("a legacy embed is claimed only when its whole start second holds one matching run", async () => {
+  const clock = Date.parse("2026-12-03T00:40:00Z");
+  const createdAt = "2026-12-03T00:35:00Z";
+  const startedField = `<t:${Math.floor(Date.parse(createdAt) / 1000)}:R>`;
+  const legacyEmbed = {
+    title: "macOS Release v0.2.80 · In Progress",
+    description: "▱▱▱▱▱▱▱▱▱▱ 0%\n\n🔄 Preflight",
+    fields: [{ name: "Started", value: startedField, inline: true }],
+  };
+  const newer = Array.from({ length: 29 }, (_, index) => ({
+    id: 4000 + index,
+    display_title: "macOS release maintenance",
+    status: "completed",
+    conclusion: "success",
+    created_at: new Date(Date.parse("2026-12-03T00:39:00Z") - index * 1_000).toISOString(),
+    updated_at: "2026-12-03T00:39:30Z",
+  }));
+  const runAt = (id: number): MockRun => ({
+    id,
+    display_title: "Publish macOS release 0.2.80",
+    status: "in_progress",
+    conclusion: null,
+    created_at: createdAt,
+    updated_at: "2026-12-03T00:36:00Z",
+  });
+  const jobs = {
+    4101: [{ name: "preflight", status: "in_progress", conclusion: null }],
+    4102: [{ name: "preflight", status: "in_progress", conclusion: null }],
+  };
+
+  const splitChannel = new FakeChannel();
+  const splitLegacy = splitChannel.seed(splitChannel.botId, legacyEmbed);
+  const split = new ReleaseStatusTracker(
+    async () => splitChannel,
+    "tok",
+    makeGitHubMock({ runs: { "release.yml": [...newer, runAt(4102), runAt(4101)] }, jobs }).fetcher,
+    () => clock,
+  );
+  await split.poll();
+  await split.poll();
+  split.stop();
+  assert.equal(splitLegacy.edits.length, 0);
+
+  const uniqueChannel = new FakeChannel();
+  const uniqueLegacy = uniqueChannel.seed(uniqueChannel.botId, legacyEmbed);
+  const unique = new ReleaseStatusTracker(
+    async () => uniqueChannel,
+    "tok",
+    makeGitHubMock({ runs: { "release.yml": [...newer, runAt(4102)] }, jobs }).fetcher,
+    () => clock,
+  );
+  await unique.poll();
+  unique.stop();
+  assert.equal(uniqueLegacy.edits.length, 1);
+  assert.equal(uniqueChannel.messages.length, 1);
+});
+
+test("an off-page run whose Discord message was deleted gets a replacement message", async () => {
+  const clock = Date.parse("2026-12-03T00:50:00Z");
+  const createdAt = "2026-12-03T00:00:00Z";
+  const channel = new FakeChannel();
+  const run: MockRun = {
+    id: 960,
+    display_title: "Upload iOS TestFlight build",
+    status: "in_progress",
+    conclusion: null,
+    created_at: createdAt,
+    updated_at: "2026-12-03T00:01:00Z",
+  };
+  const initial = new ReleaseStatusTracker(
+    async () => channel,
+    "tok",
+    makeGitHubMock({
+      runs: { "ios-release.yml": [run] },
+      jobs: { 960: [{ name: "release", status: "in_progress", conclusion: null, steps: [] }] },
+    }).fetcher,
+    () => clock,
+  );
+  await initial.poll();
+  initial.stop();
+  const deleted = channel.messages[0]!;
+  const unknownMessage = new DiscordAPIError(
+    { code: RESTJSONErrorCodes.UnknownMessage, message: "Unknown Message" },
+    RESTJSONErrorCodes.UnknownMessage,
+    404,
+    "PATCH",
+    "/channels/1/messages/1",
+    {},
+  );
+  const deletingChannel: ReleaseChannel = {
+    botId: channel.botId,
+    recent: async () => (await channel.recent()),
+    send: async (options) => {
+      sent.push(options);
+      return channel.send(options);
+    },
+  };
+  const sent: MessageCreateOptions[] = [];
+  const history = [...(await channel.recent())].map((message) =>
+    message.id === deleted.id ? { ...message, embeds: message.embeds, edit: async () => { throw unknownMessage; } } : message,
+  );
+  deletingChannel.recent = async () => history;
+
+  const newerDispatches = Array.from({ length: 30 }, (_, index) => ({
+    id: 5000 + index,
+    display_title: "Dry run iOS build",
+    status: "completed",
+    conclusion: "success",
+    created_at: new Date(Date.parse("2026-12-03T00:45:00Z") - index * 1_000).toISOString(),
+    updated_at: "2026-12-03T00:46:00Z",
+  }));
+  const restarted = new ReleaseStatusTracker(
+    async () => deletingChannel,
+    "tok",
+    makeGitHubMock({
+      runs: { "ios-release.yml": [...newerDispatches, { ...run, updated_at: "2026-12-03T00:49:00Z" }] },
+      jobs: {
+        960: [{
+          name: "release",
+          status: "in_progress",
+          conclusion: null,
+          steps: [{ name: "Build number", status: "completed", conclusion: "success" }],
+        }],
+      },
+    }).fetcher,
+    () => clock,
+  );
+  await restarted.poll();
+  assert.equal(sent.length, 0);
+  await restarted.poll();
+  restarted.stop();
+
+  assert.equal(sent.length, 1);
+  assert.equal(channel.messages[0]?.embeds[0]?.title, "iOS TestFlight Release · In Progress");
+  assert.notEqual(channel.messages[0]?.id, deleted.id);
+});
+
+test("a failed release keeps its last measured progress when jobs are unavailable, and shows none it never measured", async () => {
+  let clock = Date.parse("2026-12-03T01:30:00Z");
+  const channel = new FakeChannel();
+  const android: MockRun = {
+    id: 950,
+    display_title: "Prepare Android release draft 0.2.81",
+    status: "in_progress",
+    conclusion: null,
+    created_at: "2026-12-03T01:20:00Z",
+    updated_at: "2026-12-03T01:25:00Z",
+    run_attempt: 1,
+  };
+  const state: { runs: Record<string, MockRun[]>; jobs: Record<number, MockJob[]> } = {
+    runs: { "android-release.yml": [android] },
+    jobs: {
+      950: [{
+        name: "release",
+        status: "in_progress",
+        conclusion: null,
+        run_attempt: 1,
+        steps: [
+          { name: "Commit, version and tag", status: "completed", conclusion: "success" },
+          { name: "Build the release APK (lab off, sync not offered)", status: "completed", conclusion: "success" },
+          { name: "Sign with the release key", status: "completed", conclusion: "success" },
+          { name: "Check the signed APK", status: "completed", conclusion: "success" },
+        ],
+      }],
+    },
+  };
+  let jobsDown = false;
+  const { fetcher } = makeGitHubMock({
+    ...state,
+    overrides: {
+      "/repos/ardia-browser/ardia/actions/runs/950/jobs": () =>
+        jobsDown ? new Response("unavailable", { status: 503 }) : undefined,
+      "/repos/ardia-browser/ardia/actions/runs/951/jobs": () => new Response("unavailable", { status: 503 }),
+    },
+  });
+  const tracker = new ReleaseStatusTracker(async () => channel, "tok", fetcher, () => clock);
+  await tracker.poll();
+  const androidMsg = channel.messages[0]!;
+  assert.match(androidMsg.embeds[0]?.description ?? "", /^▰{8}▱{2} 80%/);
+
+  clock += 60_000;
+  jobsDown = true;
+  state.runs["android-release.yml"] = [{ ...android, status: "completed", conclusion: "failure", updated_at: "2026-12-03T01:31:00Z" }];
+  state.runs["ios-release.yml"] = [{
+    id: 951,
+    display_title: "Upload iOS TestFlight build",
+    status: "completed",
+    conclusion: "failure",
+    created_at: "2026-12-03T01:29:00Z",
+    updated_at: "2026-12-03T01:31:00Z",
+    run_attempt: 1,
+  }];
+  await tracker.poll();
+  tracker.stop();
+
+  assert.equal(androidMsg.embeds[0]?.title, "Android Release v0.2.81 · Release paused");
+  assert.match(androidMsg.embeds[0]?.description ?? "", /^▰{8}▱{2} 80%/);
+  const iosMsg = channel.messages.find((msg) => msg.embeds[0]?.title?.startsWith("iOS TestFlight Release"));
+  assert.equal(iosMsg?.embeds[0]?.title, "iOS TestFlight Release · Release paused");
+  assert.match(iosMsg?.embeds[0]?.description ?? "", /^Progress unavailable$/m);
+  assert.doesNotMatch(iosMsg?.embeds[0]?.description ?? "", /\d+%/);
 });
 
 test("ambiguous legacy embed stays unclaimed after one same-second run becomes tracked", async () => {
@@ -1409,7 +1692,7 @@ test("failed Android and iOS runs render Release paused when jobs return 503 and
   assert.equal(channel.messages.length, 1);
   const androidMsg = channel.messages[0]!;
   assert.equal(androidMsg.embeds[0]?.title, "Android Release v0.2.74 · Release paused");
-  assert.match(androidMsg.embeds[0]?.description ?? "", /^▱{10} 0%/);
+  assert.match(androidMsg.embeds[0]?.description ?? "", /^Progress unavailable$/m);
 
   failJobs = false;
   await tracker.poll();
