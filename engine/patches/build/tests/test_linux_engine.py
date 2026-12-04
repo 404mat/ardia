@@ -330,6 +330,17 @@ class RuntimeSelectionTests(unittest.TestCase):
             self.assertNotIn('ardia/lib/ardia/.complete', names)
             self.assertFalse([name for name in names if name.endswith(('.TOC', '.info'))])
 
+    def test_package_validates_plugin_launcher_before_staging(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = pathlib.Path(scratch)
+            bad_launcher = root / 'ardia-plugin-launcher'
+            bad_launcher.write_bytes(b'not-an-elf')
+            bad_launcher.chmod(0o755)
+            missing_out = root / 'missing-out'
+            ui = root / 'ui'
+            with self.assertRaisesRegex(ValueError, '64-bit little-endian ELF'):
+                packaging.package(missing_out, ui, root / 'ardia.tar.xz', plugin_launcher=bad_launcher)
+
 
 @unittest.skipUnless(sys.platform.startswith('linux') and shutil.which('flock') and has_build_id(ELF), 'Linux with flock, strip, readelf and an ELF with a build id')
 class PublisherTests(unittest.TestCase):
