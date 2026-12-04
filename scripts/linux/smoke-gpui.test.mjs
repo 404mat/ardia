@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { backtraceCommand, checkLayout, crashedBeforeSocket, parseArgs, resolveAppLayout, runSmoke } from "./smoke-gpui.mjs";
+import { backtraceCommand, checkLayout, crashedBeforeSocket, parseArgs, resolveAppLayout, runSmoke, statusReady, tabLoaded } from "./smoke-gpui.mjs";
 
 function makeTempDir(t) {
   const dir = mkdtempSync(join(tmpdir(), "smoke-gpui-test-"));
@@ -177,4 +177,65 @@ test("the debugger runs a launcher script through bash and wraps in xvfb-run whe
   assert.equal(crashedBeforeSocket({ code: 132, signal: null }), true);
   assert.equal(crashedBeforeSocket({ code: null, signal: "SIGILL" }), true);
   assert.equal(crashedBeforeSocket({ code: 1, signal: null }), false);
+});
+
+test("an extracted .deb or .rpm root resolves to usr/lib/ardia and its ardia-launch", (t) => {
+  const dir = makeTempDir(t);
+  const runtime = join(dir, "usr/lib/ardia");
+  mkdirSync(runtime, { recursive: true });
+  writeFileSync(join(runtime, "chrome"), "bin");
+  writeFileSync(join(runtime, "ardia-launch"), "#!/bin/sh\n");
+  const layout = resolveAppLayout(dir);
+  assert.equal(layout.runtime, runtime);
+  assert.equal(layout.launcher, join(runtime, "ardia-launch"));
+});
+
+test("a directory where chrome or libardia_app.so belongs is not a valid layout", (t) => {
+  const dir = makeTempDir(t);
+  const runtime = join(dir, "lib/ardia");
+  mkdirSync(join(runtime, "libardia_app.so"), { recursive: true });
+  writeFileSync(join(runtime, "chrome"), "bin");
+  assert.throws(() => checkLayout(resolveAppLayout(dir)), /has libardia_app\.so, but it is not a file/);
+});
+
+test("status and tab readiness use one rule before and after the deadline", () => {
+  assert.equal(statusReady({ started: true, windows: 1 }), true);
+  assert.equal(statusReady({ started: true }), false);
+  assert.equal(statusReady({ started: "yes", windows: 2 }), false);
+  assert.equal(statusReady({ started: true, windows: "1" }), false);
+  const url = "http://127.0.0.1:1/smoke";
+  const tab = { url, title: "Ardia GPUI Smoke", loading: false };
+  assert.equal(tabLoaded(tab, url, 1), true);
+  assert.equal(tabLoaded({ ...tab, url: "about:blank" }, url, 1), false);
+  assert.equal(tabLoaded(tab, url, 0), false);
+});
+
+test("a launcher that can't be started still writes the report", async (t) => {
+  const dir = makeTempDir(t);
+  const runtime = join(dir, "app/lib/ardia");
+  const out = join(dir, "out");
+  mkdirSync(runtime, { recursive: true });
+  writeFileSync(join(runtime, "libardia_app.so"), "so");
+  writeFileSync(join(runtime, "chrome"), "not executable");
+  chmodSync(join(runtime, "chrome"), 0o644);
+  await assert.rejects(runSmoke(crashOptions(join(dir, "app"), out, join(dir, "no-gdb"))), /could not be started/);
+  assert.equal(JSON.parse(readFileSync(join(out, "results.json"), "utf8")).ok, false);
+});
+
+test("a reply that isn't an object fails the request instead of crashing the smoke", async (t) => {
+  const dir = makeTempDir(t);
+  const runtime = join(dir, "app/lib/ardia");
+  const out = join(dir, "out");
+  mkdirSync(runtime, { recursive: true });
+  writeFileSync(join(runtime, "libardia_app.so"), "so");
+  writeFileSync(join(runtime, "chrome"), `#!/usr/bin/env node
+const net = require("node:net");
+const path = require("node:path");
+const server = net.createServer((socket) => socket.on("data", () => socket.write("null\\n")));
+server.listen(path.join(process.env.ARDIA_DATA_DIR, "ArdiaControl.sock"));
+setTimeout(() => process.exit(0), 10000);
+`, "utf8");
+  chmodSync(join(runtime, "chrome"), 0o755);
+  await assert.rejects(runSmoke(crashOptions(join(dir, "app"), out, join(dir, "no-gdb"))), /not an object: null/);
+  assert.match(readFileSync(join(out, "smoke-gpui.md"), "utf8"), /FAIL  control socket sent a reply that is not an object/);
 });

@@ -166,6 +166,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: gpui-ubo-linux
+          overwrite: true
           path: ${{ runner.temp }}/gpui-ubo/ubo/ext
           if-no-files-found: error
           retention-days: 3
@@ -190,6 +191,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 24
@@ -378,7 +381,7 @@ jobs:
       - name: RPM package installs
         id: rpm-install
         if: ${{ !cancelled() && (steps.release-build.outcome == 'success' || (steps.ci-package.outcome == 'success' && env.FULL == 'true')) }}
-        continue-on-error: true
+        continue-on-error: ${{ inputs.version != '' }}
         timeout-minutes: 15
         run: |
           set -euo pipefail
@@ -439,6 +442,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: linux
+          overwrite: true
           path: |
             ${{ runner.temp }}/linux/Ardia-${{ inputs.version }}-linux-x64.tar.xz
             ${{ runner.temp }}/linux/Ardia-${{ inputs.version }}-linux-x64.tar.xz.sha256
@@ -462,6 +466,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: smoke-gpui-linux-x64
+          overwrite: true
           path: |
             ${{ runner.temp }}/smoke-gpui/smoke-gpui.md
             ${{ runner.temp }}/smoke-gpui/results.json

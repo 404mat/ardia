@@ -106,7 +106,7 @@ node scripts/lib/release-note.mjs "docs/release-notes/$version.md" headline >/de
 
 release_output_entry() {
   case $1 in
-    provenance.txt|app-lib-build.log|plugin-host-build.log|update-verify.log|ubo.log|rpm-build.log|flatpak-build.log|smoke|smoke-deb|smoke-rpm|smoke-appimage) return 0 ;;
+    provenance.txt|.ardia-linux-release|app-lib-build.log|plugin-host-build.log|update-verify.log|ubo.log|rpm-build.log|flatpak-build.log|smoke|smoke-deb|smoke-rpm|smoke-appimage) return 0 ;;
     Ardia-*-linux-x64.tar.xz|Ardia-*-linux-x64.tar.xz.sha256) return 0 ;;
     Ardia-*-linux-x64.deb|Ardia-*-linux-x64.deb.sha256|Ardia-*-linux-x64.AppImage|Ardia-*-linux-x64.AppImage.sha256) return 0 ;;
     Ardia-*-linux-x64.rpm|Ardia-*-linux-x64.rpm.sha256|Ardia-*-linux-x64.flatpak|Ardia-*-linux-x64.flatpak.sha256) return 0 ;;
@@ -121,7 +121,7 @@ out=${out:-$root/dist/$version/linux}
 if [ -e "$out" ]; then
   [ -d "$out" ] || die "$out is not a directory"
   if [ -n "$(ls -A "$out")" ]; then
-    [ -f "$out/provenance.txt" ] || die "$out is neither empty nor an earlier Linux release output (no provenance.txt): choose another --out"
+    [ -f "$out/provenance.txt" ] || [ -f "$out/.ardia-linux-release" ] || die "$out is neither empty nor an earlier Linux release output (no provenance.txt or .ardia-linux-release): choose another --out"
     while IFS= read -r -d '' entry; do
       release_output_entry "${entry##*/}" || die "$out holds ${entry##*/}, which a Linux release build never writes: move it away or choose another --out"
     done < <(find "$out" -mindepth 1 -maxdepth 1 -print0)
@@ -129,6 +129,7 @@ if [ -e "$out" ]; then
   rm -rf "$out"
 fi
 mkdir -p "$out"
+: >"$out/.ardia-linux-release"
 out=$(cd "$out" && pwd -P)
 package_name="Ardia-$version-linux-x64.tar.xz"
 deb_name="Ardia-$version-linux-x64.deb"
@@ -313,7 +314,13 @@ if [ "$skip_smoke" = 0 ]; then
     || die "the GPUI smoke gate failed for the AppImage ($out/smoke-appimage/results.json)"
 fi
 
+release_build=1
+[ "$exact" = 1 ] && [ -z "$dirty" ] || release_build=0
 echo "==> Update manifest"
+if [ -n "$update_key" ] && [ "$release_build" = 0 ]; then
+  echo "    not signing $update_name: a test build (inexact engine or uncommitted changes) never gets a release signature"
+  update_key=""
+fi
 if [ -n "$update_key" ]; then
   node scripts/linux/sign-update.mjs --key "$update_key" --dir "$out" --version "$version" >/dev/null \
     || die "signing $update_name failed (above)"
@@ -329,6 +336,11 @@ du -sh "${built_names[@]/#/$out/}" "$out/$cli_name"
 upload=()
 for built in "${built_names[@]}" "$cli_name"; do upload+=("$out/$built" "$out/$built.sha256"); done
 echo
+if [ "$release_build" = 0 ]; then
+  echo "Self-update manifest: $out/$update_name, UNSIGNED (a test build)."
+  echo "This is a test build: it can be installed and smoke-tested locally, and is never published or signed."
+  exit 0
+fi
 if [ -n "$update_key" ]; then
   upload+=("$out/$update_name" "$out/$update_name.sig")
   echo "Self-update manifest: $out/$update_name, signed ($update_name.sig)."

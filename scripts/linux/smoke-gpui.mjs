@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -162,6 +162,11 @@ export function unpackPackage(pkgPath, scratch) {
 
 export function resolveAppLayout(appDir) {
   if (!existsSync(appDir) || !statSync(appDir).isDirectory()) throw new Error(`no app directory at ${appDir}`);
+  const systemRuntime = join(appDir, "usr/lib/ardia");
+  if (existsSync(join(systemRuntime, "chrome"))) {
+    const launcher = existsSync(join(systemRuntime, "ardia-launch")) ? join(systemRuntime, "ardia-launch") : join(systemRuntime, "chrome");
+    return { format: "dir", root: appDir, runtime: systemRuntime, launcher };
+  }
   const nestedRuntime = join(appDir, "lib/ardia");
   if (existsSync(join(nestedRuntime, "chrome"))) {
     const launcher = existsSync(join(appDir, "bin/ardia"))
@@ -175,15 +180,17 @@ export function resolveAppLayout(appDir) {
     const launcher = existsSync(join(appDir, "ardia-launch")) ? join(appDir, "ardia-launch") : join(appDir, "chrome");
     return { format: "dir", root: appDir, runtime: appDir, launcher };
   }
-  throw new Error(`'${appDir}' has no chrome or lib/ardia/chrome`);
+  throw new Error(`'${appDir}' has no chrome, lib/ardia/chrome or usr/lib/ardia/chrome`);
 }
 
 export function checkLayout(layout, { requireUbo = false } = {}) {
   const chrome = join(layout.runtime, "chrome");
   const appLib = join(layout.runtime, "libardia_app.so");
   const legacyUi = join(layout.runtime, "ardia-ui");
-  if (!existsSync(chrome)) throw new Error(`'${layout.runtime}' has no chrome`);
-  if (!existsSync(appLib)) throw new Error(`'${layout.runtime}' has no libardia_app.so`);
+  for (const [path, name] of [[chrome, "chrome"], [appLib, "libardia_app.so"]]) {
+    if (!existsSync(path)) throw new Error(`'${layout.runtime}' has no ${name}`);
+    if (!statSync(path).isFile()) throw new Error(`'${layout.runtime}' has ${name}, but it is not a file`);
+  }
   if (existsSync(legacyUi)) throw new Error(`'${layout.runtime}' still contains retired ardia-ui`);
   if (layout.format === "tar.xz" && !existsSync(join(layout.root, "install.sh"))) {
     throw new Error(`'${layout.root}' has no install.sh`);
@@ -217,13 +224,13 @@ class UnixControlClient {
         newline = this.buffer.indexOf("\n");
       }
     });
-    const finishAll = (error) => {
+    this.finishAll = (error) => {
       this.closed = true;
       for (const [, waiter] of this.waiters) waiter.reject(error);
       this.waiters.clear();
     };
-    socket.on("error", (error) => finishAll(error));
-    socket.on("close", () => finishAll(new Error("control socket closed before replying")));
+    socket.on("error", (error) => this.finishAll(error));
+    socket.on("close", () => this.finishAll(new Error("control socket closed before replying")));
   }
 
   onLine(line) {
@@ -231,6 +238,11 @@ class UnixControlClient {
     try {
       reply = JSON.parse(line);
     } catch {
+      return;
+    }
+    if (!reply || typeof reply !== "object" || Array.isArray(reply)) {
+      this.finishAll(new Error(`control socket sent a reply that is not an object: ${line.slice(0, 200)}`));
+      this.socket.destroy();
       return;
     }
     const waiter = this.waiters.get(reply.id);
@@ -337,6 +349,14 @@ export function captureBacktrace(launch, debuggerPath, outRoot) {
   return ["INFO  backtrace of the early exit (crash-backtrace.log):", ...frames.map((frame) => `INFO    ${frame.trim()}`)];
 }
 
+export function statusReady(status) {
+  return Boolean(status && status.started === true && typeof status.windows === "number" && status.windows >= 1);
+}
+
+export function tabLoaded(tab, url, hits) {
+  return Boolean(tab && hits >= 1 && tab.url === url && tab.title === SMOKE_TITLE && !tab.loading);
+}
+
 function waitTick(ms) {
   return new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
 }
@@ -344,8 +364,9 @@ function waitTick(ms) {
 export async function runSmoke(options) {
   mkdirSync(options.out, { recursive: true });
   const outRoot = resolve(options.out);
-  const dataDir = join(outRoot, "scratch-data");
-  mkdirSync(dataDir, { recursive: true });
+  const keptData = join(outRoot, "scratch-data");
+  mkdirSync(keptData, { recursive: true });
+  const dataDir = mkdtempSync(join(tmpdir(), "ardia-smoke-"));
   const results = [];
   let scratch = null;
   let server = null;
@@ -355,6 +376,7 @@ export async function runSmoke(options) {
   let stderrText = "";
   let exitInfo = null;
   let launch = null;
+  let connected = false;
   const stdoutPath = join(outRoot, "stdout.log");
   const stderrPath = join(outRoot, "stderr.log");
   const summaryPath = join(outRoot, "smoke-gpui.md");
@@ -406,17 +428,22 @@ export async function runSmoke(options) {
     proc.on("exit", (code, signal) => {
       exitInfo = { code, signal };
     });
+    proc.on("error", (error) => {
+      exitInfo = exitInfo ?? { code: null, signal: null, error };
+    });
 
     const socketPath = join(dataDir, SOCKET_NAME);
     const socketDeadline = Date.now() + options.timeoutSeconds * 1000;
     let lastConnectError = "socket not created";
     while (Date.now() < socketDeadline) {
+      if (exitInfo?.error) throw new Error(`Ardia could not be started with ${command}: ${exitInfo.error.message}`);
       if (exitInfo) {
         throw new Error(`Ardia exited early (code=${exitInfo.code}, signal=${exitInfo.signal}) before opening ${SOCKET_NAME}`);
       }
       if (existsSync(socketPath)) {
         try {
           client = await tryConnectUnix(socketPath);
+          connected = true;
           break;
         } catch (error) {
           lastConnectError = error.message;
@@ -442,10 +469,10 @@ export async function runSmoke(options) {
     while (Date.now() < statusDeadline) {
       if (exitInfo) throw new Error(`Ardia exited early (code=${exitInfo.code}) while waiting for status`);
       status = await client.request(2, "status", {});
-      if (status && status.started && status.windows >= 1) break;
+      if (statusReady(status)) break;
       await waitTick(250);
     }
-    if (!status || !status.started || status.windows < 1) {
+    if (!statusReady(status)) {
       throw new Error(`status did not report a started window: ${JSON.stringify(status)}`);
     }
     results.push(`PASS  status -> started=${status.started}, windows=${status.windows}, engine=${status.engine}`);
@@ -462,7 +489,7 @@ export async function runSmoke(options) {
       tabs = await client.request(reqId, "list_tabs", {});
       reqId += 1;
       const tab = Array.isArray(tabs) ? tabs.find((item) => item.id === opened.tab) : null;
-      if (tab && server.hits() >= 1 && tab.title === SMOKE_TITLE && !tab.loading) {
+      if (tabLoaded(tab, server.url, server.hits())) {
         loadedTab = tab;
         break;
       }
@@ -495,7 +522,7 @@ export async function runSmoke(options) {
     return { ok: true, results };
   } catch (error) {
     results.push(`FAIL  ${error.message}`);
-    if (launch && !client && crashedBeforeSocket(exitInfo)) {
+    if (launch && !connected && crashedBeforeSocket(exitInfo)) {
       results.push(...captureBacktrace(launch, options.debugger ?? "gdb", outRoot));
     }
     throw error;
@@ -508,6 +535,9 @@ export async function runSmoke(options) {
       } catch {}
     }
     if (scratch) rmSync(scratch, { recursive: true, force: true });
+    for (const kept of ["logs", "session.json"]) {
+      if (existsSync(join(dataDir, kept))) cpSync(join(dataDir, kept), join(keptData, kept), { recursive: true });
+    }
     writeFileSync(stdoutPath, stdoutText, "utf8");
     writeFileSync(stderrPath, stderrText, "utf8");
     const markdown = ["### Linux GPUI smoke", "```", ...results, "```", ""].join("\n");
@@ -527,6 +557,7 @@ export async function runSmoke(options) {
       console.log("--- stderr (tail) ---");
       for (const line of tail) console.log(line);
     }
+    rmSync(dataDir, { recursive: true, force: true });
   }
 }
 
