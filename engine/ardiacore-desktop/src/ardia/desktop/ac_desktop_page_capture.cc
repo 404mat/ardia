@@ -260,18 +260,25 @@ class Service::Impl {
     jobs_[id]->points = gfx::SizeF(points);
     view->CopyFromSurface(
         gfx::Rect(), gfx::Size(static_cast<int>(width), static_cast<int>(height)), base::Seconds(4),
-        base::BindOnce(&Impl::SurfaceCopied, weak_factory_.GetWeakPtr(), id));
+        base::BindOnce(
+            [](scoped_refptr<base::SequencedTaskRunner> runner, base::WeakPtr<Impl> owner,
+               uint64_t id, const content::CopyFromSurfaceResult& result) {
+              std::optional<SkBitmap> bitmap;
+              if (result.has_value()) bitmap = result->bitmap;
+              runner->PostTask(FROM_HERE, base::BindOnce(&Impl::SurfaceCopied, owner, id,
+                                                        std::move(bitmap)));
+            }, base::SequencedTaskRunner::GetCurrentDefault(), weak_factory_.GetWeakPtr(), id));
     return true;
   }
 
-  void SurfaceCopied(uint64_t id, const content::CopyFromSurfaceResult& result) {
+  void SurfaceCopied(uint64_t id, std::optional<SkBitmap> bitmap) {
     auto found = jobs_.find(id);
     if (found == jobs_.end()) return;
     if (!Current(found->second->source)) return Finish(id, Status::kCancelled);
-    if (!result.has_value()) return Finish(id, Status::kFailed);
+    if (!bitmap) return Finish(id, Status::kFailed);
     base::ThreadPool::PostTaskAndReplyWithResult(
         FROM_HERE, {base::TaskPriority::USER_VISIBLE},
-        base::BindOnce(&Normalize, result->bitmap),
+        base::BindOnce(&Normalize, std::move(*bitmap)),
         base::BindOnce(&Impl::PreviewReady, weak_factory_.GetWeakPtr(), id));
   }
 
