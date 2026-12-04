@@ -16,7 +16,7 @@
 # test tool, package com.ardia.browser.test, runner androidx.test.runner.AndroidJUnitRunner, with the argument
 # class=com.ardia.browser.PageSnapshotTest#aSnapshotRightAfterANightModeChangeShowsThePage.
 # Each test task gets every filter, a module none of them matches runs nothing, and the run fails when a filter matches no
-# test in any module (with --device, when none of them matches a test).
+# test in any module (with --device, when none of them matches a test; --device-build takes no filters).
 # Run it inside the bots container on corex (docs/phone.md, "Starting it", has the docker exec -i bots recipe): over
 # plain ssh corex it stops at the container check.
 set -euo pipefail
@@ -29,33 +29,52 @@ export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}"
 wanted="$1"
 shift
 patch=""
-device=""
+mode=""
+serial=""
 names=()
+setMode() {
+  [ -z "$mode" ] || { echo "choose only one of --device, --device-build, or --device-run" >&2; exit 64; }
+  mode="$1"
+  serial="$2"
+}
 while [ $# -gt 0 ]; do
   case "$1" in
-    --patch) patch="$2"; shift ;;
-    --device) device="$2"; shift ;;
-    --device-build) device="build" ;;
-    --device-run) device="run:$2"; shift ;;
-    --tests) names+=("$2"); shift ;;
+    --patch) [ $# -ge 2 ] && [ -n "$2" ] || { echo "$1 requires a value" >&2; exit 64; }; patch="$2"; shift ;;
+    --device) [ $# -ge 2 ] && [ -n "$2" ] || { echo "$1 requires a value" >&2; exit 64; }; setMode device "$2"; shift ;;
+    --device-build) setMode build "" ;;
+    --device-run) [ $# -ge 2 ] && [ -n "$2" ] || { echo "$1 requires a value" >&2; exit 64; }; setMode run "$2"; shift ;;
+    --tests) [ $# -ge 2 ] && [ -n "$2" ] || { echo "$1 requires a value" >&2; exit 64; }; names+=("$2"); shift ;;
     *) names+=("$1") ;;
   esac
   shift
 done
+for name in ${names[@]+"${names[@]}"}; do
+  [ -n "$name" ] || { echo "test filter cannot be empty" >&2; exit 64; }
+done
+if [ "$mode" = "build" ] && [ ${#names[@]} -gt 0 ]; then
+  echo "--device-build builds the test app and does not take test filters" >&2
+  exit 64
+fi
+if [ "$mode" = "run" ] && [ -n "$patch" ]; then
+  echo "--device-run runs the installed test app and does not take --patch" >&2
+  exit 64
+fi
 base="$HOME/Developer/ardia-android-build"
 src="$base/src"
 testApp="$base/device-tests.apk"
 
-if [ "${device#run:}" != "$device" ]; then
-  serial="${device#run:}"
+if [ "$mode" = "run" ]; then
   adb -s "$serial" get-state > /dev/null 2>&1 || { echo "no phone $serial on adb" >&2; exit 64; }
   adb -s "$serial" shell pm path com.ardia.browser.test > /dev/null 2>&1 || { echo "the test app com.ardia.browser.test isn't on $serial: install $testApp first" >&2; exit 64; }
   classes="$(IFS=,; printf '%s' "${names[*]-}")"
+  runnerArgs=()
+  [ -z "$classes" ] || runnerArgs=(-e class "$classes")
   started=$(date +%s)
   status=0
+  mkdir -p "$base"
   raw="$(mktemp "$base/device-run.XXXXXX")"
   trap 'rm -f "$raw"' EXIT
-  adb -s "$serial" shell am instrument -w -r ${classes:+-e class "$classes"} com.ardia.browser.test/androidx.test.runner.AndroidJUnitRunner > "$raw" 2>&1 || true
+  adb -s "$serial" shell am instrument -w -r ${runnerArgs[@]+"${runnerArgs[@]}"} com.ardia.browser.test/androidx.test.runner.AndroidJUnitRunner > "$raw" 2>&1 || true
   (python3 - "$raw" <<'INSTRUMENTED'
 import re, sys
 text = open(sys.argv[1], encoding="utf-8", errors="replace").read()
@@ -100,8 +119,9 @@ fi
 branch="${ARDIA_BUILD_BRANCH:-main}"
 gib=$((1024 * 1024 * 1024))
 
+cgroup="${ARDIA_CGROUP_DIR:-/sys/fs/cgroup}"
 [ "$(uname)" = "Linux" ] || { echo "corex-test runs on corex" >&2; exit 64; }
-limit="$(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo max)"
+limit="$(cat "$cgroup/memory.max" 2>/dev/null || echo max)"
 if [ "$limit" = "max" ] || [ "$limit" -lt $((14 * gib)) ]; then
   echo "this isn't the bots container (memory limit $limit)" >&2
   exit 64
@@ -129,7 +149,7 @@ others() {
   [ $(( $(cpuTicks $pids) - before )) -gt 50 ] && echo "$pids"
   return 0
 }
-spare() { echo $(( (limit - $(cat /sys/fs/cgroup/memory.current) + $(awk '$1 == "inactive_file" || $1 == "slab_reclaimable" { sum += $2 } END { printf "%.0f", sum }' /sys/fs/cgroup/memory.stat)) / gib )); }
+spare() { echo $(( (limit - $(cat "$cgroup/memory.current") + $(awk '$1 == "inactive_file" || $1 == "slab_reclaimable" { sum += $2 } END { printf "%.0f", sum }' "$cgroup/memory.stat")) / gib )); }
 deadline=$(( $(date +%s) + ${ARDIA_BUILD_WAIT:-1800} ))
 while [ -n "$(others)" ] || [ "$(spare)" -lt 6 ]; do
   [ "$(date +%s)" -lt "$deadline" ] || { echo "bots stayed busy; not testing" >&2; exit 75; }
@@ -161,12 +181,12 @@ export GRADLE_OPTS="${GRADLE_OPTS:-} -Djava.net.preferIPv4Stack=true"
 results=("$src/packages/phone/android/build/test-results/testDebugUnitTest" "$src/apps/phone/android/app/build/test-results/testDebugUnitTest" "$src/apps/phone/android/ardia-design/build/test-results/testDebugUnitTest")
 tasks=(:ardia-phone-native:testDebugUnitTest :app:testDebugUnitTest :ardia-design:testDebugUnitTest)
 deviceArgs=()
-case "$device" in
+case "$mode" in
   "") ;;
   build) results=(); tasks=(:ardia-phone-native:assembleDebugAndroidTest) ;;
-  *)
-    adb -s "$device" get-state > /dev/null 2>&1 || { echo "no phone $device on adb" >&2; exit 64; }
-    export ANDROID_SERIAL="$device"
+  device)
+    adb -s "$serial" get-state > /dev/null 2>&1 || { echo "no phone $serial on adb" >&2; exit 64; }
+    export ANDROID_SERIAL="$serial"
     results=("$src/packages/phone/android/build/outputs/androidTest-results/connected")
     tasks=(:ardia-phone-native:connectedDebugAndroidTest)
     [ ${#names[@]} -eq 0 ] || deviceArgs=("-Pandroid.testInstrumentationRunnerArguments.class=$(IFS=,; printf '%s' "${names[*]}")")
@@ -175,7 +195,7 @@ esac
 gradleArgs=()
 for task in "${tasks[@]}"; do
   gradleArgs+=("$task")
-  [ -n "$device" ] && continue
+  [ -n "$mode" ] && continue
   for name in ${names[@]+"${names[@]}"}; do
     gradleArgs+=(--tests "$name")
   done
@@ -186,10 +206,9 @@ status=0
 (cd "$src/apps/phone/android" && ARDIA_LAB=1 EXPO_PUBLIC_ARDIA_LAB=true flock -w 540 /tmp/ardia-android-gradle.lock ./gradlew -PardiaLab=true --no-daemon -Pkotlin.compiler.execution.strategy=in-process "${gradleArgs[@]}" ${deviceArgs[@]+"${deviceArgs[@]}"} --max-workers=4 --console=plain -q > "$base/test.log" 2>&1) || status=$?
 check=""
 if [ "$status" = "0" ] && [ ${#names[@]} -gt 0 ]; then
-  case "$device" in
+  case "$mode" in
     "") check=each ;;
-    build) ;;
-    *) check=total ;;
+    device) check=total ;;
   esac
 fi
 python3 - "$check" ${#names[@]} ${names[@]+"${names[@]}"} ${results[@]+"${results[@]}"} <<'SUMMARY' || status=1
@@ -197,31 +216,61 @@ import glob, re, sys
 import xml.etree.ElementTree as ET
 check, count = sys.argv[1], int(sys.argv[2])
 filters, folders = sys.argv[3:3 + count], sys.argv[3 + count:]
-def selects(pattern, owner, method):
-    target = owner.rsplit(".", 1)[-1] if pattern[:1].isupper() else owner
+def class_targets(owner, simple, include_enclosing):
+    pkg, sep, cls = owner.rpartition(".")
+    targets = [cls if simple else owner]
+    if "$" in cls:
+        dotted = cls.replace("$", ".")
+        targets.append(dotted if simple else f"{pkg}{sep}{dotted}")
+        if include_enclosing:
+            parts = cls.split("$")
+            for i in range(1, len(parts)):
+                enclosing = "$".join(parts[:i])
+                targets.append(enclosing if simple else f"{pkg}{sep}{enclosing}")
+                if "$" in enclosing:
+                    enclosing_dotted = enclosing.replace("$", ".")
+                    targets.append(enclosing_dotted if simple else f"{pkg}{sep}{enclosing_dotted}")
+    return targets
+def selects(pattern, owner, method=None):
+    if not pattern or not owner:
+        return False
     regex = ".*".join(map(re.escape, pattern.split("*")))
-    return re.fullmatch(regex, target) or re.fullmatch(regex, f"{target}.{method}")
+    simple = pattern[:1].isupper()
+    if any(re.fullmatch(regex, target, re.DOTALL) for target in class_targets(owner, simple, True)):
+        return True
+    if method:
+        return any(re.fullmatch(regex, f"{target}.{method}", re.DOTALL) for target in class_targets(owner, simple, False))
+    return False
 total = failed = 0
 matched = set()
 for path in sorted(p for folder in folders for p in glob.glob(folder + "/**/TEST-*.xml", recursive=True)):
     text = open(path, encoding="utf-8", errors="replace").read()
-    tests, failures, errors = map(int, re.search(r'tests="(\d+)".*?failures="(\d+)".*?errors="(\d+)"', text).groups())
+    root = ET.fromstring(text)
+    suites = [root] if root.tag == "testsuite" else list(root.findall("testsuite"))
+    tests = sum(int(suite.get("tests", 0)) for suite in suites)
+    failures = sum(int(suite.get("failures", 0)) for suite in suites)
+    errors = sum(int(suite.get("errors", 0)) for suite in suites)
     total += tests
     failed += failures + errors
     name = path.rsplit("TEST-", 1)[1][:-4].replace("com.ardia.phone.", "")
     print(f"{name}: {tests - failures - errors}/{tests}")
-    for case in ET.fromstring(text).iter("testcase"):
+    for suite in root.iter("testsuite"):
+        if suite.find(".//testcase") is not None:
+            matched.update(f for f in filters if selects(f, suite.get("name", "")))
+    for case in root.iter("testcase"):
         matched.update(f for f in filters if selects(f, case.get("classname", ""), case.get("name", "")))
-    for case in re.finditer(r'<testcase name="([^"]+)"[^>]*>\s*<(?:failure|error) message="([^"]{0,400})', text):
-        print(f"  FAILED {case.group(1)}: {case.group(2)}")
+        for issue in case:
+            if issue.tag in ("failure", "error"):
+                msg = issue.get("message") or next((line.strip() for line in (issue.text or "").splitlines() if line.strip()), "")
+                print(f"  FAILED {case.get('name', '')}: {msg[:400]}")
 print(f"{total - failed} of {total} passed")
-missed = [f for f in filters if f not in matched] if check == "each" else filters if check == "total" and total == 0 else []
+missed = list(dict.fromkeys(f for f in filters if f not in matched)) if check == "each" else list(dict.fromkeys(filters)) if check == "total" and total == 0 else []
 if missed:
     print("no test matched " + ", ".join(missed))
     sys.exit(1)
 SUMMARY
 echo "tests took $(( $(date +%s) - started )) s"
-if [ "$device" = "build" ] && [ "$status" = "0" ]; then
+if [ "$mode" = "build" ] && [ "$status" = "0" ]; then
   built="$(find "$src/packages/phone/android/build/outputs/apk/androidTest" -name "*.apk" | awk 'NR == 1')"
   [ -n "$built" ] && cp "$built" "$testApp" && echo "test app: $testApp ($(sha256sum "$testApp" | cut -c1-12))"
 fi
