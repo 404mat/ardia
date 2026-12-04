@@ -57,12 +57,14 @@ interface SyncDevice {
 
     fun refreshLogins(countEvents: Boolean = true) = Unit
 
-    fun prepareLogin(origin: String, username: String, password: CharArray, profileSyncId: String?): PreparedLogin? {
+    fun prepareLogin(origin: String, username: String, password: CharArray, tab: TabProfile): PreparedLogin? {
         password.fill('\u0000')
         return null
     }
 
     fun saveLogin(origin: String, username: String, prepared: PreparedLogin): Boolean? = null
+
+    fun isCurrent(prepared: PreparedLogin): Boolean = false
 
     fun loginSession(): LoginConnection? = null
 
@@ -466,13 +468,13 @@ class SyncService(
         }
     }
 
-    override fun prepareLogin(origin: String, username: String, password: CharArray, profileSyncId: String?): PreparedLogin? {
+    override fun prepareLogin(origin: String, username: String, password: CharArray, tab: TabProfile): PreparedLogin? {
         try {
             val current = engine ?: return null
             if (!isEnabled || stopRequested) return null
             val connection = loginConnection
             val view = snapshot
-            val profileId = profileSyncId ?: view.profile(selectedProfileId)?.syncId ?: return null
+            val profileId = tab.syncId ?: view.profile(selectedProfileId)?.syncId ?: return null
             val profile = view.profiles.firstOrNull { it.syncId == profileId } ?: return null
             val sealed = current.sealPassword(password, origin, username) ?: return null
             return PreparedLogin(sealed, profile.syncId, profile.loginsOwner ?: profile.syncId, current, connection)
@@ -481,12 +483,17 @@ class SyncService(
         }
     }
 
+    override fun isCurrent(prepared: PreparedLogin): Boolean {
+        val current = engine
+        return current != null && current === prepared.engine && loginConnection == prepared.connection && isEnabled && !stopRequested
+    }
+
     @Synchronized
     override fun saveLogin(origin: String, username: String, prepared: PreparedLogin): Boolean? {
-        val current = engine
-        if (current == null || current !== prepared.engine || loginConnection != prepared.connection || !isEnabled || stopRequested) return null
+        val current = engine ?: return null
+        if (!isCurrent(prepared)) return null
         return try {
-            current.saveLogin(origin, username, prepared.sealed, prepared.profile)
+            current.saveLogin(origin, username, prepared.sealed, prepared.profile, prepared.owner)
             true
         } catch (error: Exception) {
             false

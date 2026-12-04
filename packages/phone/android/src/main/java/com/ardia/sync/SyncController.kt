@@ -75,6 +75,7 @@ class SyncController(
     executor: Executor? = null,
     private val idleThreadMs: Long = IDLE_THREAD_MS,
     private val logins: LoginSink = LoginSink.none,
+    private val loginsMoved: () -> Unit = {},
 ) {
     constructor(
         device: SyncDevice,
@@ -101,6 +102,7 @@ class SyncController(
     private val lock = Any()
     private val cycleQueued = AtomicBoolean(false)
     private val cycleToken = AtomicLong(0)
+    private val cycleCount = CycleCount()
 
     @Volatile
     private var closed = false
@@ -303,29 +305,18 @@ class SyncController(
 
     val savesLogins: Boolean get() = made?.let { !it.isDemo && it.isEnabled && it.isRunning } == true
 
-    fun prepareLogin(origin: String, username: String, password: CharArray, profileSyncId: () -> String?, done: (PreparedLogin?) -> Unit) {
-        val task = Runnable {
-            val prepared = try {
-                val current = made?.takeIf { !closed && !it.isDemo && it.isEnabled }
-                current?.let { runCatching { it.prepareLogin(origin, username, password, runCatching(profileSyncId).getOrNull()) }.getOrNull() }
-            } finally {
-                password.fill('\u0000')
-            }
-            done(prepared)
-        }
-        try {
-            loginWork.execute(task)
-        } catch (shutDown: RejectedExecutionException) {
-            password.fill('\u0000')
-            done(null)
-        }
-    }
+    fun isCurrent(prepared: PreparedLogin): Boolean = !closed && made?.let { runCatching { it.isCurrent(prepared) }.getOrDefault(false) } == true
+
+    fun prepareLogin(origin: String, username: String, password: CharArray, tab: () -> TabProfile?, done: (PreparedLogin?) -> Unit) =
+        SyncLoginWork.prepare(made?.takeIf { !closed && !it.isDemo && it.isEnabled }, origin, username, password, tab, done)
 
     fun saveLogin(origin: String, username: String, prepared: PreparedLogin, done: (Boolean?) -> Unit) {
         val task = Runnable {
-            val saved = if (closed) null else runCatching { device.saveLogin(origin, username, prepared) }.getOrDefault(false)
-            if (saved == true) requestCycle()
-            done(saved)
+            val queued = if (closed) null else runCatching { device.saveLogin(origin, username, prepared) }.getOrDefault(false)
+            if (queued != true) return@Runnable done(queued)
+            val before = cycleCount.now()
+            requestCycle()
+            SyncLoginWork.confirm(cycleCount, before, { closed }, { snapshot.value.holdsLogin(prepared, origin, username) }, done)
         }
         try {
             executor.execute(task)
@@ -383,7 +374,13 @@ class SyncController(
         done
     }
 
-    private fun cycle() {
+    private fun cycle() = try {
+        cycleOnce()
+    } finally {
+        cycleCount.ended()
+    }
+
+    private fun cycleOnce() {
         cancelDebounce()
         val current = device
         if (current.isDemo || !current.isEnabled || !current.isRunning) {
@@ -460,6 +457,7 @@ class SyncController(
         mutableSnapshot.value = fresh
         mutableSelectedProfile.value = if (fresh.profiles.isEmpty()) null else fresh.profile(selected)
         mutableReceivers.value = fresh.devicesThatReceiveTabs(selected)
+        runCatching(loginsMoved)
     }
 
     private fun emit() {
@@ -569,7 +567,6 @@ class SyncController(
         const val SLOW_CYCLE_MS = 1_000L
         const val THREAD_NAME = "ardia-sync"
         const val IDLE_THREAD_MS = 10_000L
-        private val loginWork = java.util.concurrent.Executors.newSingleThreadExecutor { work -> Thread(work, "ardia-sync-logins").apply { isDaemon = true } }
 
         @Volatile
         var active: SyncController? = null
@@ -585,6 +582,7 @@ class SyncController(
                 },
                 background = WorkManagerSyncScheduler(app),
                 logins = logins,
+                loginsMoved = { com.ardia.logins.PageLogins.eligibilityChangedSoon() },
             )
             if (source != null) controller.source = source
             return controller

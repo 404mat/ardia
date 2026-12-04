@@ -25,6 +25,7 @@ class LoginSavesTest {
 
     private inner class Rig(isPrivate: Boolean = false) {
         var eligible = true
+        var current = true
         val rows = HashMap<String, List<StoredSeal>?>()
         var visible = true
         var now = 1_000L
@@ -50,6 +51,8 @@ class LoginSavesTest {
             }
 
             override fun stored(origin: PageOrigin, owner: String) = rows[owner] ?: emptyList()
+
+            override fun current(prepared: PreparedLogin) = current
 
             override fun save(origin: String, username: String, prepared: PreparedLogin, done: (Boolean?) -> Unit) {
                 saved += Triple(origin, username, prepared.sealed)
@@ -182,9 +185,18 @@ class LoginSavesTest {
         turnedOffLater.hello()
         turnedOffLater.submitted()
         turnedOffLater.eligible = false
-        turnedOffLater.saves.committed(null)
-        assertNull(turnedOffLater.saves.ask.value)
+        turnedOffLater.saves.recheck()
+        assertEquals("loginSaveDisarm:{\"t\":\"$token\"}", turnedOffLater.posted.last())
         assertFalse(turnedOffLater.saves.holdsPassword)
+        turnedOffLater.eligible = true
+        turnedOffLater.submitted()
+        assertFalse(turnedOffLater.saves.holdsPassword)
+
+        val syncMoved = Rig()
+        syncMoved.asked()!!
+        syncMoved.current = false
+        syncMoved.saves.recheck()
+        assertNull(syncMoved.saves.ask.value)
     }
 
     @Test
@@ -276,6 +288,7 @@ class LoginSavesTest {
         assertEquals("p\"a\\s/s\n\u2028🔑", String(parsed.password))
         assertEquals("", LoginSubmits.parse(message("", "x"))!!.username)
         assertEquals(2_048, LoginSubmits.parse(message("ada", "é".repeat(2_048)))!!.password.size)
+        assertEquals("a\u200Db", LoginSubmits.parse(message("a\u200Db", "x"))!!.username)
         assertEquals("A", String(LoginSubmits.parse("loginSubmit:{\"t\":\"$token\",\"s\":\"$submit\",\"u\":\"\",\"p\":\"\\u0041\"}")!!.password))
         for (bad in listOf(
             message("ada", ""),
@@ -285,6 +298,8 @@ class LoginSavesTest {
             message("a".repeat(513), "x"),
             message("ada", "\ud800"),
             message("\udc00", "x"),
+            message("a\u200Eb", "x"),
+            message("a\uE000b", "x"),
             message("ada", "x") + " ",
             message("ada", "x").replace("\"s\"", "\"S\""),
             "loginSubmit:{\"s\":\"$submit\",\"t\":\"$token\",\"u\":\"ada\",\"p\":\"x\"}",
@@ -313,7 +328,7 @@ class LoginSavesTest {
             val row = rows.getJSONArray(index)
             val id = row.getString(0)
             val value = row.getString(1)
-            val fits = value.isNotEmpty() && value.length <= 512 && LoginRows.escapedBytes(value) <= 512 && !SharedHostileInputs.hasLoneSurrogate(value)
+            val fits = value.isNotEmpty() && value.length <= 512 && LoginSubmits.usernameFits(value) && !SharedHostileInputs.hasLoneSurrogate(value)
             val parsed = LoginSubmits.parse(row.getString(2))
             if (fits) {
                 assertEquals(id, value, parsed?.username)

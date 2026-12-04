@@ -19,6 +19,8 @@ interface LoginSaveHost {
 
     fun stored(origin: PageOrigin, owner: String): List<StoredSeal>?
 
+    fun current(prepared: PreparedLogin): Boolean
+
     fun save(origin: String, username: String, prepared: PreparedLogin, done: (Boolean?) -> Unit)
 
     fun never(origin: String, done: (Boolean) -> Unit)
@@ -40,12 +42,14 @@ class SystemLoginSaveHost(context: Context, private val tabId: String?, private 
 
     override fun prepare(origin: String, username: String, password: CharArray, done: (PreparedLogin?) -> Unit) {
         val sync = SyncController.active?.takeIf { it.savesLogins }
-        if (sync == null) {
+        if (sync == null || tabId == null) {
             password.fill('\u0000')
             return done(null)
         }
-        sync.prepareLogin(origin, username, password, { tabId?.let { com.ardia.phone.PhoneSync.source(app).profileOf(it) } }) { prepared -> main.post { done(prepared) } }
+        sync.prepareLogin(origin, username, password, { com.ardia.phone.PhoneSync.source(app).profileOf(tabId) }) { prepared -> main.post { done(prepared) } }
     }
+
+    override fun current(prepared: PreparedLogin): Boolean = SyncController.active?.isCurrent(prepared) == true
 
     override fun stored(origin: PageOrigin, owner: String): List<StoredSeal>? = runCatching { LoginStore.shared(app).seals(origin, owner) }.getOrNull()
 
@@ -58,7 +62,10 @@ class SystemLoginSaveHost(context: Context, private val tabId: String?, private 
         LoginSaveSettings.later {
             val saved = settings.addNever(origin)
             LoginStore.changed()
-            main.post { done(saved) }
+            main.post {
+                done(saved)
+                PageLogins.eligibilityChanged()
+            }
         }
     }
 
@@ -89,6 +96,8 @@ class PageLoginSaves(
     private val submits = ArrayDeque<Long>()
     private var budgetToken: String? = null
     private var armedToken: String? = null
+    private var armedOrigin: String? = null
+    private var armedPost: ((String) -> Unit)? = null
     private var deciding = 0L
 
     val holdsPassword: Boolean get() = pending != null
@@ -101,11 +110,15 @@ class PageLoginSaves(
             return true
         }
         val origin = LoginFields.pageOrigin(committedUrl(), frameOrigin) ?: return true
-        if (!visible(view) || !host.eligible(origin.serialized)) return true
         LoginSubmits.hello(data)?.let { token ->
-            if (armedToken != token && runCatching { post(LoginSubmits.arm(token)) }.isSuccess) armedToken = token
+            if (armedToken != token && host.eligible(origin.serialized) && runCatching { post(LoginSubmits.arm(token)) }.isSuccess) {
+                armedToken = token
+                armedOrigin = origin.serialized
+                armedPost = post
+            }
             return true
         }
+        if (!visible(view) || !host.eligible(origin.serialized)) return true
         val token = LoginSubmits.token(data) ?: return true
         if (token != armedToken) return true
         if (!accepts(token)) {
@@ -148,6 +161,20 @@ class PageLoginSaves(
         }
     }
 
+    fun recheck() {
+        val token = armedToken
+        val origin = armedOrigin
+        if (token != null && (origin == null || !host.eligible(origin))) {
+            armedPost?.let { post -> runCatching { post(LoginSubmits.disarm(token)) } }
+            armedToken = null
+            armedOrigin = null
+            armedPost = null
+            wipe()
+        }
+        pending?.let { waiting -> if (!host.eligible(waiting.origin.serialized)) wipe() }
+        mutableAsk.value?.let { shown -> if (!host.eligible(shown.origin) || !host.current(shown.prepared)) dropAsk() }
+    }
+
     fun shown(ask: Ask) {
         if (mutableAsk.value !== ask || ask.counted) return
         ask.counted = true
@@ -184,6 +211,9 @@ class PageLoginSaves(
     fun forget() {
         dropAsk()
         wipe()
+        armedToken = null
+        armedOrigin = null
+        armedPost = null
     }
 
     private fun wipe() {

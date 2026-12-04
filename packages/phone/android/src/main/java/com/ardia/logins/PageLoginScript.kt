@@ -46,6 +46,7 @@ object PageLoginScript {
     private const val GONE = LoginSubmits.GONE
     private const val HELLO = LoginSubmits.HELLO
     private const val ARM = LoginSubmits.ARM
+    private const val DISARM = LoginSubmits.DISARM
     private const val LONGEST_USERNAME = LoginRows.LONGEST_USERNAME_BYTES
     private const val SAME_SUBMIT_MILLIS = 2_000
 
@@ -132,16 +133,25 @@ object PageLoginScript {
   addEventListener("pagehide", hide, true);
   const onScreen = (el) => !!el && el.isConnected && el.getClientRects().length > 0 && !["hidden", "collapse"].includes(getComputedStyle(el).visibility);
   const usable = (el) => onScreen(el) && !el.disabled;
-  const inputsOf = (form) => Array.from(form.elements).filter((el) => el.tagName === "INPUT");
+  const elementsOf = Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, "elements").get;
+  const inputsOf = (form) => Array.from(elementsOf.call(form)).filter((el) => el instanceof HTMLInputElement);
   const scopeOf = (field) => (field.form ? inputsOf(field.form) : Array.from(document.querySelectorAll("input")).filter((el) => !el.form));
   const lonePassword = (inputs) => {
     const all = inputs.filter((el) => el.type === "password" && usable(el));
     return all.length === 1 ? all[0] : null;
   };
-  const savedUsernameFor = (password, inputs) => inputs.filter((el) => usable(el) && isTextLike(el) && el.compareDocumentPosition(password) & Node.DOCUMENT_POSITION_FOLLOWING).pop() || null;
+  const oneTimeCode = (el) => (el.getAttribute("autocomplete") || "").toLowerCase().split(/\s+/).includes("one-time-code");
+  const savedUsernameFor = (password, inputs) => inputs.filter((el) => usable(el) && isTextLike(el) && !oneTimeCode(el) && el.compareDocumentPosition(password) & Node.DOCUMENT_POSITION_FOLLOWING).pop() || null;
   const encoder = new TextEncoder();
   let armed = false;
   const armedMessage = "$ARM" + JSON.stringify({ t: token });
+  const disarmedMessage = "$DISARM" + JSON.stringify({ t: token });
+  let askedToArm = false;
+  const askToArm = () => {
+    if (armed || askedToArm || document !== page || !document.querySelector("input[type=password]")) return;
+    askedToArm = true;
+    send("$HELLO" + JSON.stringify({ t: token }));
+  };
   let lastSubmit = null;
   const submitted = (password) => {
     if (!armed || !password || password.tagName !== "INPUT" || password.type !== "password" || !usable(password) || document !== page) return;
@@ -170,11 +180,33 @@ object PageLoginScript {
     }
   };
   addEventListener("focusin", (e) => {
-    if (armed || !e.isTrusted || !e.target || e.target.tagName !== "INPUT") return;
+    if (armed || !e.isTrusted || !(e.target instanceof HTMLInputElement)) return;
     if (lonePassword(scopeOf(e.target))) send("$HELLO" + JSON.stringify({ t: token }));
   }, true);
+  let armCheck = 0;
+  const watcher = new MutationObserver(() => {
+    if (armed || askedToArm) return watcher.disconnect();
+    if (armCheck) return;
+    armCheck = setTimeout(() => {
+      armCheck = 0;
+      askToArm();
+      if (armed || askedToArm) watcher.disconnect();
+    }, 300);
+  });
+  const watch = () => {
+    askToArm();
+    if (!armed && !askedToArm && document.documentElement) watcher.observe(document.documentElement, { childList: true, subtree: true });
+  };
+  if (document.readyState === "loading") addEventListener("DOMContentLoaded", watch, { once: true });
+  else watch();
+  addEventListener("load", () => {
+    if (!armed) {
+      askedToArm = false;
+      askToArm();
+    }
+  }, { once: true });
   addEventListener("submit", (e) => {
-    if (!e.isTrusted || !e.target || e.target.tagName !== "FORM") return;
+    if (!e.isTrusted || !(e.target instanceof HTMLFormElement)) return;
     submitted(lonePassword(inputsOf(e.target)));
   }, true);
   addEventListener("keydown", (e) => {
@@ -204,6 +236,11 @@ object PageLoginScript {
     const data = event && event.data;
     if (data === armedMessage) {
       armed = true;
+      return;
+    }
+    if (data === disarmedMessage) {
+      armed = false;
+      lastSubmit = null;
       return;
     }
     if (typeof data !== "string" || data.slice(0, 10) !== "loginFill:") return;

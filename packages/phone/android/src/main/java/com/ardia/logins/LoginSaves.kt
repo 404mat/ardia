@@ -17,6 +17,7 @@ object LoginSubmits {
     const val GONE = "loginSubmitGone:"
     const val ARM = "loginSaveArm:"
     const val HELLO = "loginSaveHello:"
+    const val DISARM = "loginSaveDisarm:"
     private val HELLO_REPORT = Regex("^loginSaveHello:\\{\"t\":\"([0-9a-f]{32})\"\\}$")
     const val LONGEST_PASSWORD = 4_096
     const val LONGEST_PASSWORD_BYTES = 4_096
@@ -34,6 +35,30 @@ object LoginSubmits {
     }
 
     fun arm(token: String): String = "$ARM{\"t\":\"$token\"}"
+
+    fun disarm(token: String): String = "$DISARM{\"t\":\"$token\"}"
+
+    fun usernameFits(username: String): Boolean {
+        if (LoginRows.escapedBytes(username) > LoginRows.LONGEST_USERNAME_BYTES) return false
+        var index = 0
+        while (index < username.length) {
+            val point = username.codePointAt(index)
+            if (point != ZERO_WIDTH_JOINER && Character.getType(point).toByte() in REFUSED_TYPES) return false
+            index += Character.charCount(point)
+        }
+        return true
+    }
+
+    private const val ZERO_WIDTH_JOINER = 0x200D
+    private val REFUSED_TYPES = setOf(
+        Character.CONTROL,
+        Character.FORMAT,
+        Character.LINE_SEPARATOR,
+        Character.PARAGRAPH_SEPARATOR,
+        Character.SURROGATE,
+        Character.PRIVATE_USE,
+        Character.UNASSIGNED,
+    )
 
     fun token(data: String?): String? {
         if (data == null || data.length > MOST_SUBMIT) return null
@@ -60,7 +85,7 @@ object LoginSubmits {
             if (afterPassword.first != data.length - 1 || data[data.length - 1] != '}') return null
             if (length <= 0 || !wellFormed(password, length) || !wellFormed(username, afterUsername.second)) return null
             if (utf8Bytes(password, length) > LONGEST_PASSWORD_BYTES) return null
-            if (LoginRows.escapedBytes(usernameText) > LoginRows.LONGEST_USERNAME_BYTES) return null
+            if (!usernameFits(usernameText)) return null
             return LoginSubmission(head.groupValues[1], head.groupValues[2], usernameText, password.copyOf(length))
         } finally {
             password.fill('\u0000')
@@ -219,9 +244,19 @@ class LoginSaveSettings(private val read: (String) -> String?, private val write
                 val preferences = (context.applicationContext ?: context).getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
                 LoginSaveSettings(
                     read = { key -> preferences.getString(key, null) },
-                    write = { key, value -> (if (value == null) preferences.edit().remove(key) else preferences.edit().putString(key, value)).commit() },
+                    write = { key, value ->
+                        val previous = preferences.getString(key, null)
+                        val saved = (if (value == null) preferences.edit().remove(key) else preferences.edit().putString(key, value)).commit()
+                        if (!saved) (if (previous == null) preferences.edit().remove(key) else preferences.edit().putString(key, previous)).apply()
+                        saved
+                    },
                     readOffers = { preferences.getBoolean(OFFERS, true) },
-                    writeOffers = { on -> preferences.edit().putBoolean(OFFERS, on).commit() },
+                    writeOffers = { on ->
+                        val previous = preferences.getBoolean(OFFERS, true)
+                        val saved = preferences.edit().putBoolean(OFFERS, on).commit()
+                        if (!saved) preferences.edit().putBoolean(OFFERS, previous).apply()
+                        saved
+                    },
                 ).also { shared = it }
             }
         }
