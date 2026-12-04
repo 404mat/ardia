@@ -3929,9 +3929,11 @@ impl BrowserWindowView {
         match self.state.split_of(active.id.as_str()) {
             Some(split) => {
                 let gap = chrome.layout.frame.split_gap;
-                let views = (native_page.w > page.w)
-                    .then(|| pane_rects(split, native_page.w, native_page.h, gap))
-                    .unwrap_or_default();
+                let views = if native_page.w > page.w {
+                    pane_rects(split, native_page.w, native_page.h, gap)
+                } else {
+                    Vec::new()
+                };
                 let panes = pane_rects(split, page.w, page.h, gap)
                     .into_iter()
                     .filter_map(|(id, rect)| {
