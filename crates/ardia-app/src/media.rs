@@ -208,6 +208,11 @@ impl AppCoordinator {
 
     pub(crate) fn note_media_event(&self, event: &EngineEvent) {
         match event {
+            EngineEvent::NowPlaying { tab, state } => {
+                if let Some(tab) = self.engine_media_tab(*tab) {
+                    self.set_now_playing(&tab, state.as_ref().and_then(NowPlaying::sanitized));
+                }
+            }
             EngineEvent::PageMessage { tab, message } => {
                 let tab = if message.kind == "nowPlaying" {
                     self.engine_media_tab(*tab)
