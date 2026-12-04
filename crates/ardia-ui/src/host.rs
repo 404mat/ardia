@@ -63,7 +63,13 @@ pub trait UiHost: Send + Sync + 'static {
     fn tracks_page_slots(&self) -> bool {
         false
     }
-    fn page_slots(&self, _window: WindowId, _frames: Vec<(TabId, ardia_engine::Rect)>) {}
+    fn page_slots(
+        &self,
+        _window: WindowId,
+        _frames: Vec<(TabId, ardia_engine::Rect)>,
+        _holes: Vec<ardia_engine::PageHole>,
+    ) {
+    }
     fn devtools_layout(
         &self,
         _tab_id: TabId,

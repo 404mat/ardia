@@ -1,9 +1,10 @@
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::scale::px;
-use ardia_engine::Rect;
+use ardia_engine::{PageHole, Rect};
 use ardia_state::omnibox::url::display_url;
 use ardia_state::tabs::Tab;
 use ardia_state::{TabId, WindowId};
@@ -17,8 +18,17 @@ use crate::primitives::controls::spinner;
 use crate::primitives::favicon::render_favicon;
 use crate::window::chrome::{Chrome, tab_title};
 
+type Holes = Rc<RefCell<Vec<PageHole>>>;
+
+thread_local! {
+    static OPEN_HOLES: RefCell<HashMap<gpui::WindowId, Holes>> = RefCell::new(HashMap::new());
+}
+
 #[derive(Clone, Default)]
-pub(crate) struct PageSlots(Rc<RefCell<Vec<(TabId, Rect)>>>);
+pub(crate) struct PageSlots {
+    frames: Rc<RefCell<Vec<(TabId, Rect)>>>,
+    holes: Holes,
+}
 
 impl PageSlots {
     pub(crate) fn collect(
@@ -31,21 +41,33 @@ impl PageSlots {
             return None;
         }
         let slots = Self::default();
-        let frames = slots.clone();
+        let taken = slots.clone();
+        let window_id = window.window_handle().window_id();
+        OPEN_HOLES.with_borrow_mut(|open| open.insert(window_id, Rc::clone(&slots.holes)));
         let host = Arc::clone(host);
         let id = id.clone();
-        window.defer(cx, move |_, _| host.page_slots(id, frames.0.take()));
+        window.defer(cx, move |_, _| {
+            OPEN_HOLES.with_borrow_mut(|open| {
+                if open
+                    .get(&window_id)
+                    .is_some_and(|holes| Rc::ptr_eq(holes, &taken.holes))
+                {
+                    open.remove(&window_id);
+                }
+            });
+            host.page_slots(id, taken.frames.take(), taken.holes.take());
+        });
         Some(slots)
     }
 
     pub(crate) fn measure(&self, tab: &TabId) -> impl IntoElement {
-        let slots = self.clone();
+        let frames = Rc::clone(&self.frames);
         let tab = tab.clone();
         canvas(
             move |bounds, window, _| {
                 let bounds = bounds.intersect(&window.content_mask().bounds);
                 if let Some(frame) = device_frame(bounds, window.scale_factor()) {
-                    slots.0.borrow_mut().push((tab, frame));
+                    frames.borrow_mut().push((tab, frame));
                 }
             },
             |_, (), _, _| {},
@@ -53,6 +75,36 @@ impl PageSlots {
         .absolute()
         .inset_0()
     }
+}
+
+pub fn page_hole(radius: f32) -> impl IntoElement {
+    canvas(
+        move |bounds, window, _| {
+            let window_id = window.window_handle().window_id();
+            let Some(holes) = OPEN_HOLES.with_borrow(|open| open.get(&window_id).cloned()) else {
+                return;
+            };
+            let bounds = bounds.intersect(&window.content_mask().bounds);
+            let scale = window.scale_factor();
+            if let Some(frame) = covering_frame(bounds, scale) {
+                holes
+                    .borrow_mut()
+                    .push(PageHole::new(frame, f64::from((radius * scale).max(0.0))));
+            }
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
+
+fn covering_frame(bounds: Bounds<Pixels>, scale: f32) -> Option<Rect> {
+    let left = f64::from((f32::from(bounds.left()) * scale).floor());
+    let top = f64::from((f32::from(bounds.top()) * scale).floor());
+    let right = f64::from((f32::from(bounds.right()) * scale).ceil());
+    let bottom = f64::from((f32::from(bounds.bottom()) * scale).ceil());
+    let frame = Rect::new(left, top, right - left, bottom - top);
+    (frame.is_valid() && frame.width > 0.0 && frame.height > 0.0).then_some(frame)
 }
 
 fn device_frame(bounds: Bounds<Pixels>, scale: f32) -> Option<Rect> {
@@ -487,5 +539,87 @@ mod tests {
         assert_eq!(scaled_bottom_devtools.top_right, z);
         assert_eq!(scaled_bottom_devtools.bottom_left, gpui::px(12.0));
         assert_eq!(scaled_bottom_devtools.bottom_right, gpui::px(12.0));
+    }
+
+    #[test]
+    fn page_holes_cover_every_device_pixel_an_overlay_touches() {
+        let bounds = Bounds::from_corners(
+            gpui::point(gpui::px(10.4), gpui::px(20.6)),
+            gpui::point(gpui::px(110.2), gpui::px(80.1)),
+        );
+        assert_eq!(
+            covering_frame(bounds, 1.0),
+            Some(Rect::new(10.0, 20.0, 101.0, 61.0))
+        );
+        assert_eq!(
+            covering_frame(bounds, 1.5),
+            Some(Rect::new(15.0, 30.0, 151.0, 91.0))
+        );
+        let empty = Bounds::from_corners(
+            gpui::point(gpui::px(10.0), gpui::px(20.0)),
+            gpui::point(gpui::px(10.0), gpui::px(80.0)),
+        );
+        assert_eq!(covering_frame(empty, 1.0), None);
+        assert_eq!(covering_frame(bounds, f32::NAN), None);
+    }
+
+    #[gpui::test]
+    fn desktop_menus_and_the_command_bar_cut_holes_where_they_draw_over_the_page(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::msg::{MenuTarget, Msg};
+        use crate::tests::support::Browser;
+        let browser = Browser::open_with(cx, |host| host.enable_page_slots());
+        let visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
+        visual.simulate_resize(gpui::size(gpui::px(1150.0), gpui::px(820.0)));
+        visual.simulate_scale_factor_change(1.0);
+        let holes = |cx: &mut gpui::TestAppContext| {
+            browser.redraw(cx);
+            cx.run_until_parked();
+            browser.host.measured_page_holes()
+        };
+        let send = |cx: &mut gpui::TestAppContext, msg: Msg| {
+            browser
+                .handle
+                .update(cx, |view, window, cx| view.handle(msg, window, cx))
+                .expect("the window is open");
+        };
+        assert!(holes(cx).is_empty(), "nothing is drawn over the page");
+        let page = browser.host.measured_page_slots()[0].1;
+        let at = gpui::point(
+            gpui::px((page.x + 120.0) as f32),
+            gpui::px((page.y + 120.0) as f32),
+        );
+        send(cx, Msg::Menu(Some((MenuTarget::SidebarOverflow, at))));
+        let menu = holes(cx);
+        let inside = |hole: &PageHole, x: f64, y: f64| {
+            hole.frame.x <= x
+                && hole.frame.y <= y
+                && x < hole.frame.x + hole.frame.width
+                && y < hole.frame.y + hole.frame.height
+        };
+        let probe = (page.x + 130.0, page.y + 130.0);
+        assert!(
+            menu.iter()
+                .any(|hole| inside(hole, probe.0, probe.1) && hole.radius > 0.0),
+            "the menu at {at:?} leaves no hole in the page: {menu:?}"
+        );
+        assert!(
+            menu.iter()
+                .all(|hole| hole.frame.width < page.width && hole.frame.height < page.height),
+            "a menu cuts only itself out of the page: {menu:?}"
+        );
+        send(cx, Msg::CloseOverlays);
+        assert!(holes(cx).is_empty(), "a closed menu gives the page back");
+        browser.keys(cx, "cmd-t");
+        let bar = holes(cx);
+        assert!(
+            !bar.is_empty(),
+            "the command bar leaves no hole in the page"
+        );
+        assert!(
+            bar.iter().any(|hole| hole.frame.width >= 300.0),
+            "the command bar's hole is too small: {bar:?}"
+        );
     }
 }

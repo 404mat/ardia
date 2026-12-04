@@ -249,6 +249,8 @@ pub struct Bridge {
     pub(crate) page_notes: crate::page_notifications::Book,
     pub shown: HashMap<WindowId, Vec<TabId>>,
     pub(crate) page_slots: HashMap<WindowId, Vec<(TabId, Rect)>>,
+    pub(crate) page_holes: HashMap<WindowId, Vec<ardia_engine::PageHole>>,
+    pub(crate) cut_holes: HashMap<WindowId, HashMap<EngineTabId, Vec<ardia_engine::PageHole>>>,
     pub(crate) placed_slots:
         HashMap<WindowId, HashMap<EngineTabId, crate::reconcile::SlotPlacement>>,
     pub(crate) page_slot_retries: HashMap<WindowId, std::time::Instant>,
@@ -4363,15 +4365,29 @@ impl UiHost for AppCoordinator {
             .is_some_and(|engine| engine.app_owns_windows())
     }
 
-    fn page_slots(&self, window: WindowId, frames: Vec<(TabId, Rect)>) {
+    fn page_slots(
+        &self,
+        window: WindowId,
+        frames: Vec<(TabId, Rect)>,
+        holes: Vec<ardia_engine::PageHole>,
+    ) {
         if self.is_shutting_down() || self.store.snapshot().window(window.as_str()).is_none() {
             return;
         }
         let mut bridge = self.bridge.lock();
-        if bridge.page_slots.get(&window) == Some(&frames) {
+        let same_holes = bridge
+            .page_holes
+            .get(&window)
+            .map_or(holes.is_empty(), |known| known == &holes);
+        if bridge.page_slots.get(&window) == Some(&frames) && same_holes {
             return;
         }
-        bridge.page_slots.insert(window, frames);
+        bridge.page_slots.insert(window.clone(), frames);
+        if holes.is_empty() {
+            bridge.page_holes.remove(&window);
+        } else {
+            bridge.page_holes.insert(window, holes);
+        }
         drop(bridge);
         self.mark_dirty();
     }

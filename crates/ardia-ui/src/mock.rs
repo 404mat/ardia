@@ -282,6 +282,7 @@ pub struct Staged {
 struct Recorded {
     tracks_page_slots: bool,
     page_slots: Vec<(TabId, ardia_engine::Rect)>,
+    page_holes: Vec<ardia_engine::PageHole>,
     tab_pictures: HashMap<TabId, Arc<gpui::RenderImage>>,
     retired_tab_pictures: Vec<Arc<gpui::RenderImage>>,
     wanted_pictures: Vec<TabId>,
@@ -388,6 +389,11 @@ impl MockUiHost {
     #[cfg(test)]
     pub(crate) fn measured_page_slots(&self) -> Vec<(TabId, ardia_engine::Rect)> {
         self.recorded.lock().page_slots.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn measured_page_holes(&self) -> Vec<ardia_engine::PageHole> {
+        self.recorded.lock().page_holes.clone()
     }
 
     pub fn set_tab_picture(&self, tab: &TabId, picture: Arc<gpui::RenderImage>) {
@@ -1536,8 +1542,15 @@ impl UiHost for MockUiHost {
         self.recorded.lock().tracks_page_slots
     }
 
-    fn page_slots(&self, _: WindowId, frames: Vec<(TabId, ardia_engine::Rect)>) {
-        self.recorded.lock().page_slots = frames;
+    fn page_slots(
+        &self,
+        _: WindowId,
+        frames: Vec<(TabId, ardia_engine::Rect)>,
+        holes: Vec<ardia_engine::PageHole>,
+    ) {
+        let mut recorded = self.recorded.lock();
+        recorded.page_slots = frames;
+        recorded.page_holes = holes;
     }
 
     fn devtools_layout(

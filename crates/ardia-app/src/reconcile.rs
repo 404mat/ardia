@@ -912,11 +912,13 @@ impl AppCoordinator {
         engine: &dyn BrowserEngine,
     ) {
         let now = self.clock_now();
-        let (frames, mut placed) = {
+        let (frames, mut placed, holes, mut cut) = {
             let bridge = self.bridge.lock();
             (
                 bridge.page_slots.get(window).cloned().unwrap_or_default(),
                 bridge.placed_slots.get(window).cloned().unwrap_or_default(),
+                bridge.page_holes.get(window).cloned().unwrap_or_default(),
+                bridge.cut_holes.get(window).cloned().unwrap_or_default(),
             )
         };
         let wanted: HashMap<_, _> = frames
@@ -936,8 +938,9 @@ impl AppCoordinator {
             let Some(placement) = placed.get_mut(&tab) else {
                 continue;
             };
+            cut.remove(&tab);
             match placement.try_update(None, now, |frame| {
-                engine.set_tab_slot(engine_window, tab, frame)
+                engine.set_tab_slot(engine_window, tab, frame, &[])
             }) {
                 Some(Ok(())) | None => {}
                 Some(Err(problem)) if problem.is_gone() => {}
@@ -961,10 +964,34 @@ impl AppCoordinator {
             };
             let mut placement = placed.get(&tab).copied().unwrap_or_default();
             let was_visible = placement.is_visible();
-            match placement.try_update(Some(frame), now, |frame| {
-                engine.set_tab_slot(engine_window, tab, frame)
-            }) {
-                Some(Ok(())) => {
+            let applied = placement.try_update(Some(frame), now, |frame| {
+                engine.set_tab_slot(engine_window, tab, frame, &holes)
+            });
+            let applied = match applied {
+                None if placement.is_visible()
+                    && cut
+                        .get(&tab)
+                        .map_or(!holes.is_empty(), |sent| sent != &holes) =>
+                {
+                    Some(
+                        engine
+                            .set_tab_slot(engine_window, tab, Some(frame), &holes)
+                            .map(|()| true),
+                    )
+                }
+                None => None,
+                Some(result) => Some(result.map(|()| false)),
+            };
+            if matches!(applied, Some(Ok(_))) {
+                if holes.is_empty() {
+                    cut.remove(&tab);
+                } else {
+                    cut.insert(tab, holes.clone());
+                }
+            }
+            match applied {
+                Some(Ok(true)) => {}
+                Some(Ok(false)) => {
                     if !was_visible {
                         self.touch(window.clone());
                     }
@@ -987,11 +1014,17 @@ impl AppCoordinator {
             }
         }
         let next_retry = placed.values().filter_map(SlotPlacement::retry_at).min();
+        cut.retain(|tab, _| placed.get(tab).is_some_and(SlotPlacement::is_visible));
         let mut bridge = self.bridge.lock();
         if placed.is_empty() {
             bridge.placed_slots.remove(window);
         } else {
             bridge.placed_slots.insert(window.clone(), placed);
+        }
+        if cut.is_empty() {
+            bridge.cut_holes.remove(window);
+        } else {
+            bridge.cut_holes.insert(window.clone(), cut);
         }
         if next_retry.is_none() {
             bridge.page_slot_retries.remove(window);
@@ -1087,6 +1120,8 @@ impl AppCoordinator {
                 bridge.strip_follow.forget(&window);
                 bridge.shown.remove(&window);
                 bridge.page_slots.remove(&window);
+                bridge.page_holes.remove(&window);
+                bridge.cut_holes.remove(&window);
                 bridge.placed_slots.remove(&window);
                 bridge.page_slot_retries.remove(&window);
                 bridge.window_profiles.remove(&window);
@@ -4034,7 +4069,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
 
-        app.page_slots(window.clone(), vec![(tab.clone(), frame)]);
+        app.page_slots(window.clone(), vec![(tab.clone(), frame)], Vec::new());
         pump_all();
         assert_eq!(show_calls().len(), 1);
         assert_eq!(show_calls()[0]["visible"], json!(true));
@@ -4044,13 +4079,13 @@ mod tests {
             .fail_shows
             .lock()
             .push_back("hide applied without ack".into());
-        app.page_slots(window.clone(), Vec::new());
+        app.page_slots(window.clone(), Vec::new(), Vec::new());
         pump_all();
         assert_eq!(show_calls().len(), 2);
         assert_eq!(show_calls()[1]["visible"], json!(false));
         assert!(!app.bridge.lock().engine_active.contains_key(&window));
 
-        app.page_slots(window.clone(), vec![(tab.clone(), frame)]);
+        app.page_slots(window.clone(), vec![(tab.clone(), frame)], Vec::new());
         pump_all();
         assert_eq!(show_calls().len(), 3);
         assert_eq!(show_calls()[2]["visible"], json!(true));
@@ -4062,7 +4097,7 @@ mod tests {
             .fail_shows
             .lock()
             .push_back("temporary resize failure".into());
-        app.page_slots(window.clone(), vec![(tab.clone(), resized)]);
+        app.page_slots(window.clone(), vec![(tab.clone(), resized)], Vec::new());
         pump_all();
         assert_eq!(show_calls().len(), 4);
         assert_eq!(show_calls()[3]["width"], json!(820.0));
@@ -4084,7 +4119,7 @@ mod tests {
                 .lock()
                 .push_back("persistent failure".into());
         }
-        app.page_slots(window.clone(), vec![(tab.clone(), failed)]);
+        app.page_slots(window.clone(), vec![(tab.clone(), failed)], Vec::new());
         pump_all();
         let deadline = Instant::now() + Duration::from_secs(2);
         while Instant::now() < deadline && app.bridge.lock().page_slot_retries.contains_key(&window)
@@ -4102,7 +4137,11 @@ mod tests {
             .fail_shows
             .lock()
             .push_back("failure while quitting".into());
-        app.page_slots(window.clone(), vec![(tab.clone(), while_quitting)]);
+        app.page_slots(
+            window.clone(),
+            vec![(tab.clone(), while_quitting)],
+            Vec::new(),
+        );
         pump_all();
         assert!(app.bridge.lock().page_slot_retries.contains_key(&window));
         app.shutting_down.store(true, Ordering::Release);
@@ -4123,7 +4162,11 @@ mod tests {
             .fail_shows
             .lock()
             .push_back("failure after the quit was cancelled".into());
-        app.page_slots(window.clone(), vec![(tab, after_cancel)]);
+        app.page_slots(
+            window.clone(),
+            vec![(tab.clone(), after_cancel)],
+            Vec::new(),
+        );
         pump_all();
         let deadline = Instant::now() + Duration::from_secs(2);
         while Instant::now() < deadline && show_calls().len() < shown_before_quit + 3 {
@@ -4134,6 +4177,39 @@ mod tests {
         assert_eq!(shows.len(), shown_before_quit + 3);
         assert_eq!(shows[shown_before_quit + 2]["width"], json!(780.0));
         assert!(!app.bridge.lock().page_slot_retries.contains_key(&window));
+
+        let menu = ardia_engine::PageHole::new(Rect::new(300.0, 200.0, 240.0, 320.0), 12.0);
+        let placed = show_calls().len();
+        app.page_slots(
+            window.clone(),
+            vec![(tab.clone(), after_cancel)],
+            vec![menu],
+        );
+        pump_all();
+        let shows = show_calls();
+        assert_eq!(shows.len(), placed + 1, "a menu over the page re-places it");
+        assert_eq!(
+            shows[placed]["holes"],
+            json!([[300.0, 200.0, 240.0, 320.0, 12.0]])
+        );
+        assert_eq!(shows[placed]["width"], json!(780.0));
+        app.page_slots(
+            window.clone(),
+            vec![(tab.clone(), after_cancel)],
+            vec![menu],
+        );
+        pump_all();
+        assert_eq!(
+            show_calls().len(),
+            placed + 1,
+            "an unchanged hole sends nothing"
+        );
+        app.page_slots(window.clone(), vec![(tab, after_cancel)], Vec::new());
+        pump_all();
+        let shows = show_calls();
+        assert_eq!(shows.len(), placed + 2, "a closed menu gives the page back");
+        assert!(shows[placed + 1].get("holes").is_none());
+        assert!(!app.bridge.lock().cut_holes.contains_key(&window));
     }
 
     #[test]
@@ -4288,7 +4364,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
 
-        app.page_slots(window.clone(), vec![(tab.clone(), frame)]);
+        app.page_slots(window.clone(), vec![(tab.clone(), frame)], Vec::new());
         pump_all();
         assert_eq!(transport.held_creates.lock().len(), 1);
         for _ in 0..(PAGE_SLOT_ATTEMPTS + 2) {
