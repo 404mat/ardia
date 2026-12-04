@@ -278,6 +278,30 @@ async function joined() {
 const recordsWithout = (scopes: Record<string, ScopeState>, keys: string[]) =>
   canonical(Object.fromEntries(Object.entries(scopes).map(([scope, s]) => [scope, Object.fromEntries(Object.entries(s.records).filter(([k]) => !keys.includes(k)))])));
 
+test("Drive cycles report the kinds of oversized records until a smaller version syncs", async () => {
+  const { folder, phone } = await joined();
+  const options = { drivePayloadBytes: 2048 };
+  await phone.cycle(options);
+  phone.tabs = [{ u: "https://phone.example/", t: "x".repeat(4096), at: START }];
+  folder.now += 1000;
+  const skipped = await phone.cycle(options);
+  assert.equal(skipped.oversized, 1);
+  assert.deepEqual(skipped.skippedOversized, { "tab list": 1 });
+
+  phone.launch();
+  folder.now += 1000;
+  const unchanged = await phone.cycle(options);
+  assert.equal(unchanged.status, "ok");
+  assert.equal(unchanged.oversized, undefined);
+  assert.deepEqual(unchanged.skippedOversized, { "tab list": 1 });
+
+  phone.tabs = [{ u: "https://phone.example/", t: "Shorter", at: START }];
+  folder.now += 1000;
+  const recovered = await phone.cycle(options);
+  assert.equal(recovered.skippedOversized, undefined);
+  assert.equal(recovered.published, 1);
+});
+
 test("the iPhone never tombstones or rewrites a record it doesn't own", async () => {
   const { folder, mac, phone } = await joined();
   phone.tabs = [{ u: "https://phone.example/", t: "Phone", at: START }];

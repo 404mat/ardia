@@ -3893,15 +3893,21 @@ impl BrowserWindowView {
         let pill_room = layout.toolbar <= 0.0
             && !(layout.sidebar_shows_address() && layout.sidebar.is_some())
             && browser.kind != ardia_state::windows::WindowKind::LittleArdia;
+        let active_tab = state.active_tab(self.window_id.as_str());
         let overlay_motion = self.overlays.sync(
             OverlayInput {
                 tab: active_id.as_ref(),
                 overlay: &pane_overlay,
-                loading: pill_room
-                    && state
-                        .active_tab(self.window_id.as_str())
-                        .is_some_and(|tab| tab.live.loading && !is_new_tab_page(Some(tab))),
-                reduce_motion: self.reduce_motion(cx),
+                loading: crate::window::page_overlays::LoadingInput {
+                    loading: pill_room
+                        && active_tab
+                            .is_some_and(|tab| tab.live.loading && !is_new_tab_page(Some(tab))),
+                    progress: active_tab.map_or(0.0, |tab| tab.live.progress),
+                    page_width: active_id.as_ref().map_or(layout.page().w, |tab| {
+                        self.active_pane(layout.page(), tab).w
+                    }),
+                    reduce_motion: self.reduce_motion(cx),
+                },
                 notice: shown_notice(
                     &state,
                     self.window_id.as_str(),

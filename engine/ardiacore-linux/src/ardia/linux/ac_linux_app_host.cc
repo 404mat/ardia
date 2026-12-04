@@ -518,8 +518,8 @@ class LinuxAppHost;
 LinuxAppHost& TheHost();
 
 AppLifecycle& TheLifecycle() {
-  static base::NoDestructor<AppLifecycle> lifecycle;
-  return *lifecycle;
+  static AppLifecycle lifecycle;
+  return lifecycle;
 }
 
 struct TaskRunnerHolder {
@@ -1033,14 +1033,14 @@ class LinuxAppHost : public BrowserCollectionObserver,
     if (!TheLifecycle().OnUiThread()) {
       return nullptr;
     }
-    static const std::string kNoRefusal;
-    static const std::string kLinuxTestRefusal =
+    static constexpr char kNoRefusal[] = "";
+    static constexpr char kLinuxTestRefusal[] =
         "secure test mode is unavailable on Linux";
     const auto* cmd = base::CommandLine::ForCurrentProcess();
     if (cmd && (cmd->HasSwitch(kTestSwitch) || cmd->HasSwitch(kTraceSwitch))) {
-      return kLinuxTestRefusal.c_str();
+      return kLinuxTestRefusal;
     }
-    return kNoRefusal.c_str();
+    return kNoRefusal;
   }
 
   void HostCall(const char* verb_raw,
@@ -2195,7 +2195,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     if (method == "showDevTools") {
       DevToolsWindow::OpenDevToolsWindow(
           contents, DevToolsToggleAction::Show(),
-          DevToolsOpenedByAction::kMainMenuOrCommandShortcut);
+          DevToolsOpenedByAction::kMainMenuOrMainShortcut);
       reply.SendDict(OkDict());
       return;
     }
