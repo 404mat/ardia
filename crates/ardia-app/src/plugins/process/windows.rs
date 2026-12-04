@@ -1302,7 +1302,7 @@ mod tests {
         let roots = vec![super::super::normalize_path(&dir.path().to_string_lossy())];
         assert_eq!(
             windows_install_folder_in(&spec, &program, &roots),
-            Some(tools.clone())
+            Some(tools)
         );
         ensure_program_access_in(&spec, &program, sid.0, all_packages.0, rx, &roots).unwrap();
         assert!(path_already_grants(&program, &[sid.0], rx));
