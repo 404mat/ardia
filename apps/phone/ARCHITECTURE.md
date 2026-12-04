@@ -5108,8 +5108,13 @@ titles and phrases that post links instead.
   media-session play, plays. Nothing reads a clock and no timer runs. A claim is released by a trusted `pointerdown`,
   `keydown` or `click` anywhere in that document (a TalkBack activation arrives as a click; typing in any field releases
   every claim there too), the page's own `play()` (so a page that restarts itself on `visibilitychange` is not held
-  back, as on iPhone), Ardia's play command, `emptied` (a new source or `load()`), the element leaving the document (a
-  `MutationObserver`, even if it is put back before playing), a navigation, or Keep playing turning on. A new departure
+  back, as on iPhone), Ardia's play command, `emptied` (a new source or `load()`, which also forgets the engine's
+  earlier pause, so the next departure doesn't claim the new source), a navigation, or Keep playing turning
+  on. Leaving the document releases nothing: a claim holds wherever its element goes (moved, removed, inside a shadow
+  root, or never in the document, as an `Audio` player), since the engine's resume reaches it there too, and no
+  `MutationObserver` runs, so no DOM change on the page runs any of this script. The one move that ends it is adoption
+  into another document (a same-origin frame), where this window never sees the person's tap: the claim is dropped
+  the first time the script meets the element there (its play, for one), and adopting it back doesn't restore it. A new departure
   keeps every claim not yet released or spent and claims what else applies. At the edges: an element the engine never
   resumes (the person paused it through its own controls long ago) costs one swallowed hardware-key play, and nothing
   else; a muted looping video the page restarts outside `play()` (as `autoplay` does) is held once, which main doesn't
@@ -5339,8 +5344,8 @@ titles and phrases that post links instead.
       the record's `pause` first and `sound:pause` after it (`PageMediaSessionHub.pauseEverywhere`), so the record's
       pause finds that video playing. Nothing draws while the page is held, so a video the controls paused while Ardia
       was away showed the frame from when Ardia left (#6395). The record's `pause` while away (between `leave` and
-      `returned`) marks the video it paused, the latest one only; its `play`, `playing` or `emptied`, its removal and
-      `pagehide` drop the mark. Six animation frames after `returned`, if no `leave` came in between, the page script
+      `returned`) marks the video it paused, the latest one only; its `play`, `playing` or `emptied` and `pagehide`
+      drop the mark, and a video out of the document then is skipped (one moved and back in its place is repainted). Six animation frames after `returned`, if no `leave` came in between, the page script
       seeks the marked video 1 ms past where it is (1 ms before at the end of what can be sought) and drops the mark;
       after a `leave` the mark waits for the next return. A seek to the exact paused time draws nothing, since Chromium
       skips it, and so does any seek issued as the app resumes (`returned` arrives about 20 ms after it); one issued a

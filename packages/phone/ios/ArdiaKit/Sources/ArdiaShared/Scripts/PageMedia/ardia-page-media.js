@@ -94,16 +94,15 @@
   const askedPause = new WeakMap();
   let sessionPauseAt = -Infinity;
   let unaskedPause = null;
-  const engine = transport.claimsHiddenPauses === true && typeof WeakRef === "function" ? { claims: new WeakMap(), era: 0, pausedHere: new WeakSet(), unasked: new WeakMap(), refs: new Set(), watching: false, away: false, turn: 0, mark: null } : null;
-  const claimed = (element) => !!engine && engine.claims.get(element) === engine.era, unclaim = (element) => { if (engine) engine.claims.delete(element); }, releaseClaims = () => { if (engine) engine.era += 1; };
+  const engine = transport.claimsHiddenPauses === true && typeof WeakRef === "function" ? { claims: new WeakMap(), era: 0, pausedHere: new WeakSet(), unasked: new WeakMap(), refs: new Set(), away: false, turn: 0, mark: null } : null;
+  const unclaim = (element) => { if (engine) engine.claims.delete(element); }, claimed = (element) => { if (!engine || engine.claims.get(element) !== engine.era) return false; if (element.ownerDocument !== document) unclaim(element); return engine.claims.has(element); }, releaseClaims = () => { if (engine) engine.era += 1; };
   const noteUnasked = (element, paused) => {
     const ref = engine && engine.unasked.get(element);
     if (ref && !paused) { engine.refs.delete(ref); engine.unasked.delete(element); }
     if (!engine || !paused || ref) return;
     engine.refs.forEach((one) => { if (!one.deref()) engine.refs.delete(one); }); const made = new WeakRef(element); engine.unasked.set(element, made); engine.refs.add(made);
   };
-  const unmark = (one) => { if (engine && engine.mark && engine.mark.deref() === one) engine.mark = null; }, removed = (node) => { unclaim(node); unmark(node); if (node && typeof node.querySelectorAll === "function") node.querySelectorAll("audio, video").forEach((one) => { unclaim(one); unmark(one); }); };
-  const watchRemovals = () => { if (!engine.watching && typeof MutationObserver === "function") try { new MutationObserver((records) => records.forEach((record) => record.removedNodes.forEach(removed))).observe(document, { childList: true, subtree: true }); engine.watching = true; } catch (_) {} }, claim = (element) => { engine.claims.set(element, engine.era); watchRemovals(); };
+  const unmark = (one) => { if (engine && engine.mark && engine.mark.deref() === one) engine.mark = null; }, claim = (element) => { engine.claims.set(element, engine.era); };
   const engineHeld = (one) => !!engine && !isPlaying(one) && !isEnded(one) && !engine.pausedHere.has(one) && (engine.unasked.has(one) || (playingNow.has(one) && Date.now() - (askedPause.get(one) ?? -Infinity) > ASKED_PAUSE_MS));
   const RETURN_SETTLE_FRAMES = 6, repaintTarget = (one) => { const at = Number(read(elementTime, one, NaN)), duration = Number(read(elementDuration, one, NaN)), ranges = one.seekable; if (!isFinite(at) || !isFinite(duration)) return NaN; for (let index = 0; index < ranges.length; index += 1) { const start = ranges.start(index), end = Math.min(ranges.end(index), duration); if (start <= at && at <= end) return at + 0.001 < end ? at + 0.001 : at - 0.001 >= start ? at - 0.001 : NaN; } return NaN; };
   const repaint = (turn, frames) => { if (frames > 0 && typeof requestAnimationFrame === "function") return requestAnimationFrame(() => repaint(turn, frames - 1)); if (engine.turn !== turn) return; const one = engine.mark && engine.mark.deref(); engine.mark = null; try { const to = one && one.isConnected && !claimed(one) && isPaused(one) && !isEnded(one) ? repaintTarget(one) : NaN; if (isFinite(to)) elementTime.set.call(one, to); } catch (_) {} };
@@ -350,7 +349,7 @@
         try { originalPause.call(element); } catch (_) {}
       } else if (kind === "play" && departed) departed.elements.delete(element);
       if (kind === "play" && engine) { engine.pausedHere.delete(element); noteUnasked(element, false); }
-      if (kind === "emptied") unclaim(element); if (kind === "play" || kind === "playing" || kind === "emptied") unmark(element);
+      if (kind === "emptied") { unclaim(element); noteUnasked(element, false); } if (kind === "play" || kind === "playing" || kind === "emptied") unmark(element);
       const unaskedNow = kind === "pause" && Date.now() - Math.max(askedPause.get(element) ?? -Infinity, sessionPauseAt) > ASKED_PAUSE_MS;
       if (unaskedNow) unaskedPause = { element, at: Date.now() };
       if (kind === "pause") noteUnasked(element, unaskedNow);
@@ -561,7 +560,7 @@
         if (element) askedPause.set(element, Date.now());
         if (departed) departed.elements.delete(element);
         try { originalPause.call(element); } catch (_) {}
-        if (alreadyPaused) claim(element); else if (engine && engine.away && element) { engine.mark = new WeakRef(element); watchRemovals(); }
+        if (alreadyPaused) claim(element); else if (engine && engine.away && element) engine.mark = new WeakRef(element);
         return true;
       case "skip": {
         if (otherPlayback(element, stamp)) return false;

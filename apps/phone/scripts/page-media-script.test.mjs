@@ -86,6 +86,7 @@ function page({ keepsPlaying = true, android = false } = {}) {
       this.stopped = true;
       this.length = duration;
       this.isConnected = true;
+      this.ownerDocument = document;
       this.displays = [];
       const element = this;
       const values = new Map();
@@ -216,7 +217,7 @@ function page({ keepsPlaying = true, android = false } = {}) {
   const leave = () => {
     window.dispatchEvent(new Event("pagehide"));
   };
-  return { Media, Video, Event, flush, sent, posted, deliver, deliverRaw, command, now: () => clock, wait, mediaSession, show, hide, leave, tap: (name = "pointerdown", isTrusted = true) => window.dispatchEvent(new Event(name, { isTrusted })), remove: (element) => { element.isConnected = false; mutationObservers.forEach((one) => one.callback([{ removedNodes: [element] }])); }, pendingTimers: () => timers.length };
+  return { Media, Video, Event, flush, sent, posted, deliver, deliverRaw, command, now: () => clock, wait, mediaSession, show, hide, leave, tap: (name = "pointerdown", isTrusted = true) => window.dispatchEvent(new Event(name, { isTrusted })), remove: (element, removedNode = element) => { element.isConnected = false; mutationObservers.forEach((one) => one.callback([{ removedNodes: [removedNode] }])); }, observers: () => mutationObservers.length, pendingTimers: () => timers.length };
 }
 
 async function retained(refs) {
@@ -1063,11 +1064,10 @@ test("on Android only trusted input releases the claims: a tap before leaving or
   }
 });
 
-test("on Android the page's play(), Ardia's play command, a new source, removal from the document, Keep playing on and navigating release a claim", () => {
+test("on Android the page's play(), Ardia's play command, a new source, Keep playing on and navigating release a claim", () => {
   const release = {
     "the page's play()": (one) => one.music.play(),
     "a new source or load()": (one) => one.music.dispatchEvent(new one.Event("emptied")),
-    "removal, even reattached before playing": (one) => { one.remove(one.music); one.music.isConnected = true; },
     "Keep playing turning on": (one) => one.act("keepPlaying", 1),
     "a navigation": (one) => one.leave(),
   };
@@ -1079,6 +1079,71 @@ test("on Android the page's play(), Ardia's play command, a new source, removal 
     engineResumes(one, one.music);
     assert.equal(one.music.paused, false, what);
   }
+});
+
+test("on Android a player adopted into another document is no longer held: the person's play there plays", () => {
+  const one = androidDeparting();
+  browserPauses(one, one.music);
+  leaveAndReturn(one, 7);
+  one.music.ownerDocument = {};
+  engineResumes(one, one.music);
+  assert.equal(one.music.paused, false);
+});
+
+test("on Android a player that played in another document and was adopted back is no longer held: its next play plays", () => {
+  const one = androidDeparting();
+  browserPauses(one, one.music);
+  leaveAndReturn(one, 7);
+  const home = one.music.ownerDocument;
+  one.music.ownerDocument = {};
+  engineResumes(one, one.music);
+  browserPauses(one, one.music);
+  one.music.ownerDocument = home;
+  engineResumes(one, one.music);
+  assert.equal(one.music.paused, false);
+});
+
+test("on Android a new source forgets the engine's earlier pause: the next departure doesn't claim it and its first play plays", () => {
+  const one = androidDeparting();
+  browserPauses(one, one.music);
+  leaveAndReturn(one, 7);
+  one.music.dispatchEvent(new one.Event("emptied"));
+  leaveAndReturn(one, 8);
+  engineResumes(one, one.music);
+  assert.equal(one.music.paused, false);
+});
+
+const shadowHost = { querySelectorAll: () => [] };
+const wherever = {
+  "removed from the document": (one, element) => one.remove(element),
+  "moved: removed and put back": (one, element) => { one.remove(element); element.isConnected = true; },
+  "in a shadow root removed with its host": (one, element) => one.remove(element, shadowHost),
+  "removed inside a shadow root": (one, element) => { element.isConnected = false; },
+  "in a subtree already detached": (one, element) => { element.isConnected = false; },
+};
+for (const [where, move] of Object.entries(wherever)) {
+  test(`on Android a claim holds wherever its element goes, ${where}: the engine's resume is held once and the next play plays`, () => {
+    const one = androidDeparting();
+    browserPauses(one, one.music);
+    one.act("depart", 0, 7);
+    move(one, one.music);
+    one.wait(5_000);
+    one.act("returned", 0, 7);
+    engineResumes(one, one.music);
+    assert.equal(one.music.paused, true, "the engine's resume");
+    engineResumes(one, one.music);
+    assert.equal(one.music.paused, false, "the next unasked play");
+  });
+}
+
+test("on Android claims and marks start no MutationObserver, so no DOM change on the page runs any of the script", () => {
+  const claimed = androidDeparting();
+  browserPauses(claimed, claimed.music);
+  leaveAndReturn(claimed, 7);
+  engineResumes(claimed, claimed.music);
+  assert.equal(claimed.observers(), 0, "after a claim");
+  const { one } = awayCardPause();
+  assert.equal(one.observers(), 0, "after a mark");
 });
 
 test("on Android Ardia's play command releases the claim of what it plays", () => {
@@ -1294,6 +1359,7 @@ test("on Android the repaint waits a few frames after the return, since a seek a
 
 test("on Android a video the page moved while away is repainted where it is on return", () => {
   assert.deepEqual(awayCardPause({ during: (one, video) => { video.time = 20; } }).video.seeks, [20 + 0.001]);
+  assert.deepEqual(awayCardPause({ during: (one, video) => { one.remove(video); video.isConnected = true; } }).video.seeks, [13 + 0.001], "moved in the document");
 });
 
 test("on Android the repaint steps back a millisecond at the end of what can be sought, and never seeks to the end", () => {
@@ -1310,6 +1376,7 @@ const untouched = {
   "in a window that moved past its position": { during: (one, video) => { video.ranges = [[20, 60]]; }, before: (one, video) => { video.ranges = [[0, 40]]; } },
   "played again by the page before the return": { during: (one, video) => { video.play(); one.flush(); } },
   "removed from the document": { during: (one, video) => { one.remove(video); } },
+  "in a shadow root removed with its host": { during: (one, video) => { one.remove(video, shadowHost); } },
   "detached without a removal record": { during: (one, video) => { video.isConnected = false; } },
   "playing again with no event yet": { during: (one, video) => { video.stopped = false; } },
   "ended": { during: (one, video) => { video.finished = true; } },
@@ -1387,7 +1454,6 @@ test("on Android two Pauses for different videos while away repaint the latest o
 for (const [name, drop] of Object.entries({
   "emptied": (one, video) => video.dispatchEvent(new one.Event("emptied")),
   "playing": (one, video) => video.dispatchEvent(new one.Event("playing")),
-  "removal, even when put back": (one, video) => { one.remove(video); video.isConnected = true; },
   "a play event alone": (one, video) => video.dispatchEvent(new one.Event("play")),
   "pagehide": (one) => one.leave(),
 })) {
