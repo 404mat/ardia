@@ -22,7 +22,9 @@ internal enum class CaptureRoute {
     ViewDraw,
 }
 
-internal class Capture(val bitmap: Bitmap, val route: CaptureRoute)
+internal object ToneRoute {
+    fun of(windowCopyTrustworthy: Boolean): CaptureRoute = if (windowCopyTrustworthy) CaptureRoute.WindowCopy else CaptureRoute.ViewDraw
+}
 
 internal object PageCapture {
     private const val PROBE_GRID = 12

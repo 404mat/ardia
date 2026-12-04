@@ -412,39 +412,25 @@ internal class WebViewPage(
         val top = Rect(0, topInset + 1, web.width, topInset + 1 + band)
         val bottomEdge = web.height - bottomInset - band - 2
         val bottom = Rect(0, bottomEdge, web.width, bottomEdge + band)
-        var topCapture = sampleBand(web, top, CaptureRoute.ViewDraw) ?: return@withContext null
-        var bottomCapture = sampleBand(web, bottom, topCapture.route) ?: return@withContext null
-        if (topCapture.route != bottomCapture.route) {
-            topCapture.bitmap.recycle()
-            topCapture = sampleBand(web, top, bottomCapture.route) ?: return@withContext null
-            if (topCapture.route != bottomCapture.route) {
-                topCapture.bitmap.recycle()
-                bottomCapture.bitmap.recycle()
-                return@withContext null
-            }
-        }
-        lastCaptureRoute = topCapture.route
-        val topPixels = PageCapture.pixels(topCapture.bitmap)
-        val bottomPixels = PageCapture.pixels(bottomCapture.bitmap)
-        topCapture.bitmap.recycle()
-        bottomCapture.bitmap.recycle()
+        val route = ToneRoute.of(PageCapture.windowCopyIsTrustworthy(web))
+        val topPixels = sampleBand(web, top, route) ?: return@withContext null
+        if (webView !== web || ToneRoute.of(PageCapture.windowCopyIsTrustworthy(web)) != route) return@withContext null
+        val bottomPixels = sampleBand(web, bottom, route) ?: return@withContext null
+        if (webView !== web) return@withContext null
         val tone = PageTone(ToneSampler.dominant(topPixels), ToneSampler.dominant(bottomPixels), ToneSampler.shade(topPixels), ToneSampler.shade(bottomPixels))
         if (tone == PageTone()) null else tone
     }
 
-    private suspend fun sampleBand(web: WebView, region: Rect, preferred: CaptureRoute): Capture? {
-        if (preferred == CaptureRoute.ViewDraw) {
-            val drawn = PageCapture.drawView(web, region, ToneSampler.SAMPLE_WIDTH, ToneSampler.SAMPLE_HEIGHT)
-            if (!PageCapture.isBlank(drawn, blackIsBlank = false)) return Capture(drawn, CaptureRoute.ViewDraw)
-            drawn.recycle()
+    private suspend fun sampleBand(web: WebView, region: Rect, route: CaptureRoute): IntArray? {
+        val picture = when (route) {
+            CaptureRoute.WindowCopy -> PageCapture.copyWindow(web, region, ToneSampler.SAMPLE_WIDTH, ToneSampler.SAMPLE_HEIGHT)
+            CaptureRoute.ViewDraw -> PageCapture.drawView(web, region, ToneSampler.SAMPLE_WIDTH, ToneSampler.SAMPLE_HEIGHT)
+        } ?: return null
+        return try {
+            PageCapture.pixels(picture).takeUnless { CaptureCheck.isBlank(it, blackIsBlank = false) }
+        } finally {
+            picture.recycle()
         }
-        if (!PageCapture.windowCopyIsTrustworthy(web)) return null
-        val copied = PageCapture.copyWindow(web, region, ToneSampler.SAMPLE_WIDTH, ToneSampler.SAMPLE_HEIGHT) ?: return null
-        if (PageCapture.isBlank(copied, blackIsBlank = false)) {
-            copied.recycle()
-            return null
-        }
-        return Capture(copied, CaptureRoute.WindowCopy)
     }
 
     private fun isSuspect(picture: Bitmap): Boolean =
