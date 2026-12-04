@@ -48,6 +48,7 @@ mod macos {
 
     const UPLOAD: &str = r#"<!doctype html><title>upload</title><input id="one" type="file" accept="image/*,.txt"><input id="many" type="file" multiple>
 <script>for (const field of document.querySelectorAll("input")) field.addEventListener("change", () => { document.body.dataset[field.id] = [...field.files].map((f) => f.name).join(","); });</script>"#;
+    const THEME: &str = r##"<!doctype html><html><head><title>Theme removal</title><meta name="theme-color" content="#2E86DE"></head><body style="margin:0;background:#1E5A3C;min-height:1000px">Theme removal</body></html>"##;
     const PICKER: &str = include_str!("../assets/content_blocker/element_picker.js");
 
     fn picker_page() -> String {
@@ -134,6 +135,7 @@ mod macos {
                 b"<title>popper</title><script>window.open(\"/popup\");</script>".to_vec(),
             ),
             "/upload" | "/upload?again" => ("200 OK", "text/html", "", UPLOAD.as_bytes().to_vec()),
+            "/theme" => ("200 OK", "text/html", "", THEME.as_bytes().to_vec()),
             "/picker" => ("200 OK", "text/html", "", picker_page().into_bytes()),
             "/popup" | "/allowed-popup" => ("200 OK", "text/html", "", b"<title>popup</title>".to_vec()),
             "/cookie-popper" => (
@@ -391,7 +393,9 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             let _: () = msg_send![&*window, setReleasedWhenClosed: objc2::runtime::Bool::NO];
             let content: *mut AnyObject = msg_send![&*window, contentView];
             let _: () = msg_send![content, addSubview: view];
-            let _: () = msg_send![view, setFrame: frame];
+            let view_frame =
+                objc2_foundation::NSRect::new(objc2_foundation::NSPoint::new(0.0, 0.0), frame.size);
+            let _: () = msg_send![view, setFrame: view_frame];
             let _: () = msg_send![&*window, orderBack: std::ptr::null::<AnyObject>()];
             Some(window)
         }
@@ -522,6 +526,89 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             }
             let _: () = msg_send![&*window, close];
         }
+    }
+
+    fn theme_removals_resample_the_page(run: &mut Run, base: &str) {
+        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let tab = TabId::new("native-theme-removals");
+        let opened = page::open(spec(&tab, format!("{base}/theme"), &seen)).is_some();
+        let window = host_in_window(&tab);
+        if let Some(view) = page::view(&tab) {
+            unsafe {
+                let web: *mut AnyObject = view.0.cast();
+                let _: () = msg_send![web, _setWindowOcclusionDetectionEnabled: false];
+            }
+        }
+        let has_theme = |expected: &str| {
+            any(
+                &seen,
+                |event| matches!(event, WebKitEvent::Navigation(nav) if nav.theme_color.as_deref() == Some(expected)),
+            )
+        };
+        run.check(
+            "the theme fixture starts with its blue meta tint",
+            opened && window.is_some() && wait(20, || has_theme("#2E86DE")),
+        );
+        pump(Duration::from_millis(4000));
+        for (name, script, expected) in [
+            (
+                "removing the theme meta resamples the body tint",
+                "document.querySelector('meta[name=\"theme-color\"]').remove(); post('result', '1')",
+                "#1E5A3C",
+            ),
+            (
+                "adding the theme meta restores the meta tint",
+                "const meta = document.createElement('meta'); meta.name = 'theme-color'; meta.content = '#2E86DE'; document.head.append(meta); post('result', '1')",
+                "#2E86DE",
+            ),
+            (
+                "removing the head resamples the body tint",
+                "document.head.remove(); post('result', '1')",
+                "#1E5A3C",
+            ),
+            (
+                "adding a head resumes watching its theme meta",
+                "const head = document.createElement('head'); head.innerHTML = '<meta name=\"theme-color\" content=\"#D35400\">'; document.documentElement.prepend(head); post('result', '1')",
+                "#D35400",
+            ),
+            (
+                "removing meta from the new head resamples the body tint",
+                "document.querySelector('meta[name=\"theme-color\"]').remove(); post('result', '1')",
+                "#1E5A3C",
+            ),
+        ] {
+            if let Ok(mut events) = seen.lock() {
+                events.clear();
+            }
+            let evaluated = evaluated_on(&tab, script);
+            let matched = evaluated.as_deref() == Some("1") && wait(5, || has_theme(expected));
+            if !matched {
+                let themes: Vec<_> = seen
+                    .lock()
+                    .map(|events| {
+                        events
+                            .iter()
+                            .filter_map(|(_, event)| match event {
+                                WebKitEvent::Navigation(nav) => Some(nav.theme_color.clone()),
+                                _ => None,
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                eprintln!("{name}: evaluated {evaluated:?}, themes {themes:?}");
+            }
+            run.check(name, matched);
+        }
+        if let Some(window) = window {
+            unsafe {
+                if let Some(view) = page::view(&tab) {
+                    let view: *mut AnyObject = view.0.cast();
+                    let _: () = msg_send![view, removeFromSuperview];
+                }
+                let _: () = msg_send![&*window, close];
+            }
+        }
+        page::close(&tab);
     }
 
     fn titled<'a>(seen: &'a Seen, title: &'static str) -> impl FnMut() -> bool + 'a {
@@ -1676,6 +1763,7 @@ true"#,
             );
         }
 
+        theme_removals_resample_the_page(&mut run, &base);
         let _ = std::fs::remove_dir_all(&scratch);
         eprintln!("{} passed, {} failed", run.passed, run.failures.len());
         if run.failures.is_empty() { 0 } else { 1 }
