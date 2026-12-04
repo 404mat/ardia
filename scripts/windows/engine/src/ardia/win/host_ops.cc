@@ -254,7 +254,9 @@ void Host::CallOp(const std::string& verb, base::DictValue args,
           contents.reset();
         } else {
           const GURL url(Text(args, "url"));
-          const auto* extension = extensions::ExtensionRegistry::Get(profile)->enabled_extensions().GetByID(url.host());
+          const auto* extension =
+              extensions::ExtensionRegistry::Get(profile)->enabled_extensions().GetByID(
+                  std::string(url.host()));
           if (!url.SchemeIs(extensions::kExtensionScheme) || !extension ||
               url::Origin::Create(url) != url::Origin::Create(extension->url())) {
             return Fail(std::move(reply), "the extension is unavailable in this profile");
