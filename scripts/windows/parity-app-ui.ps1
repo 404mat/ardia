@@ -1,4 +1,4 @@
-param([int]$AppPid,[string]$Action='dump',[string]$Node='',[string]$Out='')
+param([int]$AppPid,[string]$Action='dump',[string]$Node='',[string]$Out='',[int]$X=0,[int]$Y=0)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
@@ -14,6 +14,16 @@ if($Action -eq 'shot') {
 }
 $c=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty,$AppPid)
 $roots=[Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children,$c)
+if($Action -eq 'click') {
+ Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class FeaturePointer { [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h,int m,IntPtr w,IntPtr l); }'
+ $target=@($roots | Where-Object {$_.Current.Name -like "*$Node*"})
+ if($target.Count -ne 1){throw 'Expected one native utility window'}
+ $h=[IntPtr]$target[0].Current.NativeWindowHandle;$point=[IntPtr](($Y -shl 16) -bor $X)
+ [void][FeaturePointer]::PostMessage($h,0x200,[IntPtr]::Zero,$point)
+ [void][FeaturePointer]::PostMessage($h,0x201,[IntPtr]1,$point)
+ [void][FeaturePointer]::PostMessage($h,0x202,[IntPtr]::Zero,$point)
+ exit
+}
 $rows=[Collections.Generic.List[object]]::new()
 foreach($root in $roots) {
  $items=$root.FindAll([Windows.Automation.TreeScope]::Subtree,[Windows.Automation.Condition]::TrueCondition)
@@ -31,8 +41,10 @@ foreach($root in $roots) {
    }
    throw "UI node has no ordinary action: $($e.Current.Name)"
   }
+  $toggle=$null;$checked=$null
+  if($e.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern,[ref]$toggle)){$checked=$toggle.Current.ToggleState -eq [Windows.Automation.ToggleState]::On}
   $parent=[Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($e)
-  $rows.Add(@{id=$id;parent=if($parent){$parent.GetRuntimeId() -join '.'}else{''};name=$e.Current.Name;role=$e.Current.ControlType.ProgrammaticName;enabled=$e.Current.IsEnabled;window=$root.Current.Name})
+  $rows.Add(@{id=$id;parent=if($parent){$parent.GetRuntimeId() -join '.'}else{''};name=$e.Current.Name;role=$e.Current.ControlType.ProgrammaticName;enabled=$e.Current.IsEnabled;checked=$checked;window=$root.Current.Name})
  }
 }
 if($Action -eq 'act'){throw 'UI node disappeared'}

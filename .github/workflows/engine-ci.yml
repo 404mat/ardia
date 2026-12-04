@@ -80,7 +80,7 @@ jobs:
           set -euo pipefail
           taskDir="$RUNNER_TEMP/ardia-5077-app"
           scripts/ci/gpui-linux-dev-packages.sh "$taskDir/apt"
-          sudo apt-get install -y --no-install-recommends python3-pyatspi imagemagick
+          sudo apt-get install -y --no-install-recommends python3-pyatspi imagemagick xdotool
           mkdir -p "$taskDir/unpacked"
           shopt -s nullglob
           archives=("$taskDir"/engine/ArdiaCore-*-linux-x64.tar.xz)

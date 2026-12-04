@@ -80,7 +80,7 @@ def ui(action='dump',node=None):
   if len(nodes)>1800 or depth>25:return
   try:
    ident='.'.join(map(str,path));name=e.name or '';role=e.getRoleName()
-   nodes.append({'id':ident,'parent':parent,'name':name,'role':role,'window':window,'enabled':True});objects[ident]=e
+   nodes.append({'id':ident,'parent':parent,'name':name,'role':role,'window':window,'enabled':True,'checked':bool(e.getState().contains(pyatspi.STATE_CHECKED))});objects[ident]=e
    for i in range(e.childCount):visit(e[i],path+[i],ident,window or name,depth+1)
   except Exception:pass
  for i in range(desktop.childCount):
@@ -102,6 +102,16 @@ def shot(name):
  except Exception as e:save(name+'-capture-error',str(e))
  try:save(name+'-ui',ui())
  except Exception as e:save(name+'-ui-error',str(e))
+def pointer(window,x,y):
+ if windows:
+  r=subprocess.run(['pwsh','-NoProfile','-File',str(root/'scripts/windows/parity-app-ui.ps1'),'-AppPid',str(proc.pid),'-Action','click','-Node',window,'-X',str(x),'-Y',str(y)],capture_output=True,text=True,timeout=10)
+  if r.returncode:raise Blocked(r.stderr[-500:])
+ else:
+  r=subprocess.run(['xdotool','search','--onlyvisible','--pid',str(proc.pid),'--name',window],capture_output=True,text=True,timeout=5)
+  ids=r.stdout.split()
+  if not ids:raise Blocked('ordinary native utility window unavailable: '+window)
+  subprocess.run(['xdotool','mousemove','--window',ids[-1],str(x),str(y),'click','1'],check=True,timeout=5)
+ time.sleep(.5)
 def find(name,window=None):
  nodes=ui();matches=[n for n in nodes if n['name'].casefold()==name.casefold() and (not window or window.casefold() in n['window'].casefold())]
  if not matches:raise Blocked('ordinary accessibility node unavailable: '+name)
@@ -111,15 +121,14 @@ def act(name,window=None):
 
 def shortcuts():
  rpc('settings.set',{'values':{'shortcuts':{'openSettings':'f6','importBrowserData':'f8','closeTab':'f10'}}});key('f6');time.sleep(.7);shot('00-settings-general')
- try:act('Shortcuts','Settings')
- except Blocked:act('Keyboard Shortcuts','Settings')
+ rpc('input',{'window':'settings','actions':[{'type':'click','x':80,'y':308}]});time.sleep(.5)
  shot('01-settings-shortcuts')
  nodes=ui();names=[n['name'] for n in nodes]
  matches=[n for n in nodes if n['name'].replace(' ','').lower() in ['shortcutctrl+t','shortcutcontrol+t']]
  if not matches:raise Blocked('shortcut list screenshot captured; New Tab keycap absent from ordinary accessibility tree')
  ui('act',matches[0]['id']);key('f7','settings');shot('02-rebound-shortcut')
  s=rpc('settings.get',{'keys':['shortcuts']});save('shortcuts-readback',s)
- assert 'f7' in json.dumps(s).lower(),'ordinary shortcut editor did not persist F7'
+ assert 'newTab' in json.dumps(s) and ('f7' in json.dumps(s).lower() or '\uf70a' in json.dumps(s,ensure_ascii=False)),'ordinary shortcut editor did not persist F7'
  before=rpc('list_tabs');key('escape','settings');key('f7');after=rpc('list_tabs')
  assert len(after)>len(before),'rebound New Tab shortcut did not create a tab'
  return {'list':names,'persisted':s,'tabsBefore':len(before),'tabsAfter':len(after)}
@@ -129,6 +138,7 @@ def close_dismissal():
   tabs=rpc('list_tabs')
   if len(tabs)<=1:break
   key('f10')
+ last=rpc('list_tabs')[-1];rpc('tabs.navigate',{'tab':last['id'],'url':'about:blank'});time.sleep(.5)
  before=rpc('windows');key('f10');time.sleep(.5);shot('03-close-warning')
  nodes=ui()
  if not any(n['name'].lower() in ['cancel','keep window','keep browsing'] for n in nodes):raise Blocked('close command sent; no observable ordinary confirmation to dismiss')
@@ -137,12 +147,14 @@ def close_dismissal():
  return {'before':before,'after':after}
 def import_browser(browser):
  key('f8');time.sleep(1);shot('05-'+browser+'-import-choose')
- act('Firefox' if browser=='firefox' else 'Zen')
+ try:act('Firefox' if browser=='firefox' else 'Zen')
+ except Blocked:pointer('Import',200,170 if browser=='firefox' else 230)
  for label in ['History','Bookmarks','Favorites','Pinned Tabs']:
   try:
    n=find(label);role=n['role'].lower()
    if 'check' in role:
     save(browser+'-'+label+'-checkbox',n)
+    if n.get('checked') is False:ui('act',n['id'])
   except Blocked:pass
  act('Continue')
  for i in range(4):
@@ -160,7 +172,10 @@ def import_browser(browser):
  act('Done')
  return {'history':history,'completion':'ordinary import Done observed','favicons':'checked independently after quit'}
 def clash():
- key('f8');time.sleep(.7);act('Firefox');act('Continue');time.sleep(.8)
+ key('f8');time.sleep(.7)
+ try:act('Firefox')
+ except Blocked:pointer('Import',200,170)
+ act('Continue');time.sleep(.8)
  try:find('Replace')
  except Blocked:raise Blocked('fixture import did not produce an ordinary clash prompt; safe dismissal remains unverified')
  before=rpc('profiles.list');key('escape','settings');time.sleep(1);after=rpc('profiles.list');shot('08-import-clash-escape')
@@ -198,10 +213,10 @@ try:
  except Blocked:pass
  rpc('new_tab',{'window':main,'url':'about:blank'})
  case('ordinary-shortcuts-list-and-rebind',shortcuts)
- case('close-confirmation-Escape-keeps-window',close_dismissal)
  case('synthetic-firefox-import',lambda:import_browser('firefox'))
  case('synthetic-zen-import',lambda:import_browser('zen'))
  case('import-clash-safe-dismissal',clash)
+ case('close-confirmation-Escape-keeps-window',close_dismissal)
 except Exception as e:
  for name in ['ordinary-shortcuts-list-and-rebind','close-confirmation-Escape-keeps-window','synthetic-firefox-import','synthetic-zen-import','import-clash-safe-dismissal']:
   if not any(r['name']==name for r in rows):rows.append({'name':name,'status':'BLOCKED','detail':'startup/control: '+repr(e)})
