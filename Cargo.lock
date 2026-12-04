@@ -332,7 +332,6 @@ dependencies = [
  "raw-window-handle",
  "regex",
  "reqwest_client",
- "resvg",
  "security-framework",
  "serde",
  "serde_json",
@@ -513,11 +512,13 @@ dependencies = [
  "log",
  "objc2-core-foundation",
  "parking_lot",
+ "resvg",
  "serde",
  "serde_json",
  "smallvec",
  "unicode-normalization",
  "unicode-segmentation",
+ "usvg",
 ]
 
 [[package]]
