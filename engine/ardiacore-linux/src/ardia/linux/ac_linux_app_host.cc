@@ -2500,6 +2500,22 @@ class LinuxAppHost : public BrowserCollectionObserver,
   void DispatchProfileOp(const base::DictValue& args, AppReply reply) {
     const std::string op = StringArg(args, "op");
     const std::string profile = StringArg(args, "profile");
+    if (op == "load") {
+      ResolveDesktopProfile(
+          profile, false,
+          base::BindOnce(
+              [](std::string name, AppReply reply, Profile* loaded) {
+                if (!loaded || loaded->ShutdownStarted()) {
+                  reply.SendError("profile not loaded");
+                  return;
+                }
+                base::DictValue result;
+                result.Set("profile", name);
+                reply.SendDict(std::move(result));
+              },
+              profile, std::move(reply)));
+      return;
+    }
     if (op == "release") {
       ReleaseProfile(profile);
       reply.SendDict(OkDict());

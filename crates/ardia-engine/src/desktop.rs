@@ -2290,11 +2290,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
                 "a profile is a folder name inside the data folder",
             ));
         }
-        let mut state = self.shared.state.lock();
-        if !state.started {
-            return Reply::err(EngineError::NotStarted);
-        }
-        Reply::ok(state.profile_named(wire_profile_name(directory_name)))
+        self.load_profile_op(wire_profile_name(directory_name))
     }
 
     fn off_the_record_profile(&self, profile: EngineProfileId) -> Reply<EngineProfileId> {
@@ -3121,6 +3117,9 @@ mod tests {
             }
             done(Ok(match (verb, method) {
                 ("tab.create", _) => json!({ "tab": 77 }),
+                ("profile.op", _) if args.get("op").and_then(Value::as_str) == Some("load") => {
+                    json!({ "profile": args["profile"] })
+                }
                 ("tab.call", "navigationEntries") => {
                     json!({ "entries": [{ "url": "https://a.test/", "title": "A", "committed": true, "current": true }] })
                 }
