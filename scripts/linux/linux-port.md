@@ -25,6 +25,28 @@ the record of what the engine host serves until the GPUI port decides what it ke
 | `scripts/linux` | Build, package, install, engine publish and fetch, smoke gate, CI checks, the polkit policy and the Arch `PKGBUILD`. |
 | `.github/workflows/linux.yml` | The Linux workflow ([linux-ci.md](linux-ci.md)). |
 
+### Data folders of the GPUI app
+
+The web UI kept everything in Chromium's own folder, `${XDG_CONFIG_HOME:-~/.config}/ardia`: `Local State` and the
+`Default`/`Profile <id>` folders at its root, and the app's documents in `Default/Ardia/` (`linux-session.json` and the
+shared document names). The GPUI app keeps its documents in `${XDG_DATA_HOME:-~/.local/share}/ardia-gpui`
+(`session.json` and the rest) and its config in `~/.config/ardia/config.json`.
+
+- **The Chromium profile stays where it is.** An installed launch (no `ARDIA_DATA_DIR`, no `--data-dir` other than the
+  installed folder, no `--user-data-dir`) on a machine where `~/.config/ardia/Local State` is a regular file runs
+  Chromium on `~/.config/ardia`, as the Windows app keeps the web UI's `User Data`. Logins, cookies, extensions,
+  history and site settings carry over with nothing copied, and the web UI can still open the folder. `ardia-launch`
+  passes that folder as `--user-data-dir`, and the app reaches the same answer (`cli::kept_engine_dir_for`), since the
+  app refuses an engine folder it doesn't expect. Without that profile, Chromium lives in `ardia-gpui/Chromium`.
+- **The documents are imported once** (`crates/ardia-app/src/webui_import.rs`), before the store opens. Every regular
+  file in `Default/Ardia/` is copied into a staging folder in `ardia-gpui`, with `linux-session.json` becoming
+  `session.json` (same schema and version; the store reads its table-shaped rows and keeps them as tables).
+  `shell-recovery*.json`, dot files and links stay behind. Files the GPUI app already had under those names (a start
+  of 0.2.50-nightly.5, which opened onboarding) move to `Backups/before-linux-webui-import-<ms>/` first, then the
+  staged files move in and `linux-webui-imported.json` records it, so the import never runs again. The web UI's
+  folder is only read. A failed import leaves the marker unwritten and the next start tries again; it is counted as
+  `linux_webui_import_failures`, a finished one as `linux_webui_imports`.
+
 ## Architecture
 
 ### The shell and its bridge

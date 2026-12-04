@@ -168,7 +168,15 @@ pub struct SourceTile {
     pub import_id: Option<&'static str>,
 }
 
+pub fn macos_only(source: Source) -> bool {
+    matches!(source, Source::Safari)
+}
+
 pub fn source_tiles(exists: impl Fn(&str) -> bool) -> Vec<SourceTile> {
+    source_tiles_on(cfg!(target_os = "macos"), exists)
+}
+
+pub fn source_tiles_on(macos: bool, exists: impl Fn(&str) -> bool) -> Vec<SourceTile> {
     GROUPS
         .iter()
         .filter(|group| !group[0].listed_only)
@@ -182,7 +190,7 @@ pub fn source_tiles(exists: impl Fn(&str) -> bool) -> Vec<SourceTile> {
                     import_id: found.import_id,
                 });
             }
-            if group.iter().all(|c| c.only_when_found) {
+            if group.iter().all(|c| c.only_when_found) || (!macos && macos_only(group[0].source)) {
                 return None;
             }
             let mut names: Vec<&str> = Vec::new();
@@ -1050,8 +1058,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn safari_is_offered_only_on_macos() {
+        let names = |macos| -> Vec<String> {
+            source_tiles_on(macos, |_| false)
+                .into_iter()
+                .map(|t| t.name)
+                .collect()
+        };
+        assert!(names(true).contains(&"Safari".to_owned()));
+        assert_eq!(
+            names(false),
+            ["Arc", "Dia", "Chrome", "Firefox", "Zen", "Brave or Edge"]
+        );
+        assert_eq!(
+            source_tiles(|_| false)
+                .iter()
+                .any(|t| t.source == Source::Safari),
+            cfg!(target_os = "macos")
+        );
+    }
+
+    #[test]
     fn tiles_group_brave_and_edge_and_hide_found_only_browsers() {
-        let none = source_tiles(|_| false);
+        let none = source_tiles_on(true, |_| false);
         let names: Vec<&str> = none.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(
             names,

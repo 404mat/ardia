@@ -1219,6 +1219,7 @@ mod launch_session_counts {
             onboarding: false,
             ipc: false,
             force_release_notes: false,
+            kept_engine_dir: None,
         }
     }
 

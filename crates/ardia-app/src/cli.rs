@@ -51,6 +51,7 @@ pub struct LaunchConfig {
     pub onboarding: bool,
     pub ipc: bool,
     pub force_release_notes: bool,
+    pub kept_engine_dir: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -370,6 +371,35 @@ pub fn default_data_dir(home: Option<&Path>, env: &dyn Fn(&str) -> Option<String
     }
 }
 
+pub const LINUX_WEBUI_FOLDER: &str = "ardia";
+pub const ENGINE_STATE_FILE: &str = "Local State";
+
+pub fn linux_webui_profile(
+    home: Option<&Path>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Option<PathBuf> {
+    let config = env("XDG_CONFIG_HOME")
+        .filter(|dir| dir.starts_with('/'))
+        .map(PathBuf::from)
+        .or_else(|| home.map(|home| home.join(".config")))?;
+    let profile = config.join(LINUX_WEBUI_FOLDER);
+    std::fs::symlink_metadata(profile.join(ENGINE_STATE_FILE))
+        .is_ok_and(|meta| meta.file_type().is_file())
+        .then_some(profile)
+}
+
+pub fn kept_engine_dir_for(
+    linux: bool,
+    scratch: bool,
+    data_dir_from_env: bool,
+    home: Option<&Path>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Option<PathBuf> {
+    (linux && !scratch && !data_dir_from_env)
+        .then(|| linux_webui_profile(home, env))
+        .flatten()
+}
+
 pub const PIPE_REFUSAL: &str = "\
 Ardia opens a DevTools pipe (--remote-debugging-pipe) only on a scratch data folder, never on your own profile, so \
 Playwright's chromium.launch() and Puppeteer's pipe mode would wait forever here.
@@ -511,6 +541,13 @@ pub fn parse(
         .as_deref()
         .is_some_and(|named| !same_folder(named, &installed));
     let data_dir = named.unwrap_or(installed);
+    let kept_engine_dir = kept_engine_dir_for(
+        cfg!(target_os = "linux"),
+        scratch,
+        data_dir_from_env,
+        home.as_deref(),
+        env,
+    );
     let instance = env(ardia_engine::launch::INSTANCE_ENV);
     let allow_audio = ardia_engine::launch::instance_flag(instance.as_deref(), "allowAudio");
     let allow_occlusion =
@@ -537,6 +574,7 @@ pub fn parse(
         onboarding,
         ipc,
         force_release_notes,
+        kept_engine_dir,
     }))
 }
 
@@ -546,7 +584,9 @@ fn is_symlink(path: &Path) -> bool {
 
 impl LaunchConfig {
     pub(crate) fn chromium_data_dir_for(&self, windows: bool) -> PathBuf {
-        if windows && !self.scratch && !self.data_dir_from_env {
+        if let Some(kept) = &self.kept_engine_dir {
+            kept.clone()
+        } else if windows && !self.scratch && !self.data_dir_from_env {
             self.data_dir.join("User Data")
         } else {
             self.data_dir.join("Chromium")
@@ -1137,6 +1177,87 @@ mod tests {
             None,
             Some("0.2.50-nightly.3")
         ));
+    }
+
+    #[test]
+    fn an_installed_linux_launch_keeps_the_earlier_linux_apps_chromium_profile_in_place() {
+        let home = tempfile::tempdir().unwrap();
+        let home_path = home.path();
+        let no_env = |_: &str| None;
+        assert_eq!(linux_webui_profile(Some(home_path), &no_env), None);
+        let earlier = home_path.join(".config").join(LINUX_WEBUI_FOLDER);
+        std::fs::create_dir_all(earlier.join("Default")).unwrap();
+        assert_eq!(linux_webui_profile(Some(home_path), &no_env), None);
+        std::fs::write(earlier.join(ENGINE_STATE_FILE), "{}").unwrap();
+        assert_eq!(
+            linux_webui_profile(Some(home_path), &no_env),
+            Some(earlier.clone())
+        );
+
+        let elsewhere = tempfile::tempdir().unwrap();
+        let config_home = elsewhere.path().to_str().unwrap().to_owned();
+        let xdg = |name: &str| (name == "XDG_CONFIG_HOME").then(|| config_home.clone());
+        assert_eq!(linux_webui_profile(Some(home_path), &xdg), None);
+        std::fs::create_dir_all(elsewhere.path().join(LINUX_WEBUI_FOLDER)).unwrap();
+        std::fs::write(
+            elsewhere
+                .path()
+                .join(LINUX_WEBUI_FOLDER)
+                .join(ENGINE_STATE_FILE),
+            "{}",
+        )
+        .unwrap();
+        assert_eq!(
+            linux_webui_profile(Some(home_path), &xdg),
+            Some(elsewhere.path().join(LINUX_WEBUI_FOLDER))
+        );
+        let relative =
+            |name: &str| (name == "XDG_CONFIG_HOME").then(|| "relative/config".to_owned());
+        assert_eq!(
+            linux_webui_profile(Some(home_path), &relative),
+            Some(earlier.clone())
+        );
+
+        assert_eq!(
+            kept_engine_dir_for(true, false, false, Some(home_path), &no_env),
+            Some(earlier.clone())
+        );
+        assert_eq!(
+            kept_engine_dir_for(false, false, false, Some(home_path), &no_env),
+            None
+        );
+        assert_eq!(
+            kept_engine_dir_for(true, true, false, Some(home_path), &no_env),
+            None
+        );
+        assert_eq!(
+            kept_engine_dir_for(true, false, true, Some(home_path), &no_env),
+            None
+        );
+
+        let home_text = home_path.to_str().unwrap().to_owned();
+        let installed = config(&[], &[("HOME", home_text.as_str())]);
+        let scratch_dir = home_path.join("scratch");
+        let scratch = config(
+            &[],
+            &[
+                ("HOME", home_text.as_str()),
+                ("ARDIA_DATA_DIR", scratch_dir.to_str().unwrap()),
+            ],
+        );
+        assert_eq!(scratch.kept_engine_dir, None);
+        assert_eq!(scratch.chromium_data_dir(), scratch_dir.join("Chromium"));
+        if cfg!(target_os = "linux") {
+            assert_eq!(installed.kept_engine_dir, Some(earlier.clone()));
+            assert_eq!(installed.chromium_data_dir(), earlier);
+            assert_eq!(installed.launch_options().user_data_dir, earlier);
+            assert_eq!(
+                installed.data_dir,
+                home_path.join(".local/share/ardia-gpui")
+            );
+        } else {
+            assert_eq!(installed.kept_engine_dir, None);
+        }
     }
 
     #[test]

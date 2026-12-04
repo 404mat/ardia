@@ -42,6 +42,8 @@ pub const PENDING_FIELDS: &[&str] = &[
     BESIDE_REFUSALS,
     ENGINE_REFUSALS,
     FOREIGN_REFUSALS,
+    crate::webui_import::IMPORTS,
+    crate::webui_import::IMPORT_FAILURES,
 ];
 pub const MAX_PENDING: u64 = 10_000;
 pub const MAX_ASKS: usize = 32;
