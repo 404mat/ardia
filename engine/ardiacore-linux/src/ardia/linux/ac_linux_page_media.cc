@@ -43,6 +43,7 @@ LinuxPageMedia::LinuxPageMedia(content::WebContents* contents, LinuxMediaReporte
     : content::WebContentsObserver(contents),
       reporter_(std::move(emit)),
       indicator_(MediaCaptureDevicesDispatcher::GetInstance()->GetMediaStreamCaptureIndicator()) {
+  if (auto* frame = contents->GetPrimaryMainFrame()) media_document_ = frame->GetWeakDocumentPtr();
   indicator_->AddObserver(this);
   reporter_.SetAudio(contents->IsCurrentlyAudible(), contents->IsAudioMuted());
   reporter_.SetAccess(Access());
@@ -114,6 +115,7 @@ void LinuxPageMedia::MediaPictureInPictureChanged(bool active) {
 }
 
 void LinuxPageMedia::NotePictureInPicture(bool active, std::string kind, bool left_tab) {
+  if (!media_document_.AsRenderFrameHostIfValid()) return;
   reporter_.SetPictureInPicture({std::move(kind), active}, left_tab);
   if (active) FinishPictureInPicture(picture_in_picture_attempt_);
 }
@@ -126,6 +128,7 @@ bool LinuxPageMedia::InPictureInPicture() const {
 }
 
 void LinuxPageMedia::MediaSessionInfoChanged(media_session::mojom::MediaSessionInfoPtr info) {
+  if (!media_document_.AsRenderFrameHostIfValid()) return;
   if (!info) return;
   session_.active = info->state != media_session::mojom::MediaSessionInfo::SessionState::kInactive;
   session_.playing = info->playback_state == media_session::mojom::MediaPlaybackState::kPlaying;
@@ -136,6 +139,7 @@ void LinuxPageMedia::MediaSessionInfoChanged(media_session::mojom::MediaSessionI
 
 void LinuxPageMedia::MediaSessionMetadataChanged(
     const std::optional<media_session::MediaMetadata>& metadata) {
+  if (!media_document_.AsRenderFrameHostIfValid()) return;
   session_.title = metadata ? metadata->title : std::u16string();
   session_.artist = metadata ? metadata->artist : std::u16string();
   session_.album = metadata ? metadata->album : std::u16string();
@@ -144,6 +148,7 @@ void LinuxPageMedia::MediaSessionMetadataChanged(
 
 void LinuxPageMedia::MediaSessionActionsChanged(
     const std::vector<media_session::mojom::MediaSessionAction>& actions) {
+  if (!media_document_.AsRenderFrameHostIfValid()) return;
   session_.actions = actions;
   UpdateNowPlaying();
 }
@@ -151,6 +156,7 @@ void LinuxPageMedia::MediaSessionActionsChanged(
 void LinuxPageMedia::MediaSessionImagesChanged(
     const base::flat_map<media_session::mojom::MediaSessionImageType,
                          std::vector<media_session::MediaImage>>& images) {
+  if (!media_document_.AsRenderFrameHostIfValid()) return;
   session_.artwork.reset();
   const auto artwork = images.find(media_session::mojom::MediaSessionImageType::kArtwork);
   if (artwork != images.end() && !artwork->second.empty() && artwork->second.front().src.is_valid())
@@ -160,11 +166,13 @@ void LinuxPageMedia::MediaSessionImagesChanged(
 
 void LinuxPageMedia::MediaSessionPositionChanged(
     const std::optional<media_session::MediaPosition>& position) {
+  if (!media_document_.AsRenderFrameHostIfValid()) return;
   position_ = position;
   UpdateNowPlaying();
 }
 
 void LinuxPageMedia::UpdateNowPlaying() {
+  if (!media_document_.AsRenderFrameHostIfValid()) return;
   if (position_) {
     session_.position = position_->GetPositionAtTime(base::TimeTicks::Now()).InSecondsF();
     const base::TimeDelta duration = position_->duration();
@@ -295,6 +303,46 @@ void LinuxPageMedia::BeginPictureInPicture(LinuxPictureInPictureRoute route, Don
       base::BindOnce(&LinuxPageMedia::FinishPictureInPicture, weak_factory_.GetWeakPtr(), attempt));
   if (route == LinuxPictureInPictureRoute::kMediaSession) return session->EnterPictureInPicture();
   if (!content::ArdiaLinuxRequestPictureInPicture(contents, *player)) FinishPictureInPicture(attempt);
+}
+
+void LinuxPageMedia::ReconcileDocumentMedia() {
+  content::WebContents* contents = web_contents();
+  content::RenderFrameHost* frame = contents ? contents->GetPrimaryMainFrame() : nullptr;
+  if (!frame || !frame->IsRenderFrameLive() || !frame->GetPage().IsPrimary()) return;
+  if (media_document_.AsRenderFrameHostIfValid() == frame) return;
+  const auto weak = weak_factory_.GetWeakPtr();
+  CancelPendingPictureInPicture();
+  if (!weak) return;
+  receiver_.reset();
+  media_document_ = frame->GetWeakDocumentPtr();
+  session_ = {};
+  position_.reset();
+  video_sizes_.clear();
+  content::MediaSession* media = content::MediaSession::GetIfExists(contents);
+  content::RenderFrameHost* routed = media ? media->GetRoutedFrame() : nullptr;
+  if (routed && routed->IsRenderFrameLive() && routed->GetPage().IsPrimary() &&
+      content::WebContents::FromRenderFrameHost(routed) == contents) {
+    auto info = media->GetMediaSessionInfoSync();
+    if (info) {
+      session_.active = info->state != media_session::mojom::MediaSessionInfo::SessionState::kInactive;
+      session_.playing = info->playback_state == media_session::mojom::MediaPlaybackState::kPlaying;
+      session_.controllable = info->is_controllable;
+      session_.has_video = HasVideo(*info);
+    }
+    const auto& metadata = media->GetMediaSessionMetadata();
+    session_.title = metadata.title;
+    session_.artist = metadata.artist;
+    session_.album = metadata.album;
+    session_.actions = media->GetMediaSessionActionsSync();
+    position_ = media->GetMediaSessionPosition();
+  }
+  reporter_.SetAudio(contents->IsCurrentlyAudible(), contents->IsAudioMuted());
+  reporter_.SetAccess(Access());
+  const bool pip = contents->HasPictureInPictureVideo() || contents->HasPictureInPictureDocument();
+  reporter_.SetPictureInPicture({contents->HasPictureInPictureDocument() ? "document" : "video", pip});
+  UpdateNowPlaying();
+  reporter_.Replay();
+  ObserveSession(media);
 }
 
 void LinuxPageMedia::TitleWasSet(content::NavigationEntry*) {
