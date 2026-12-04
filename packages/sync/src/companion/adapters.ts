@@ -24,7 +24,7 @@ export type BookmarkOp =
   | { scope: string; op: "add"; key: string; value: Omit<BookmarkValue, "pos"> & { pos?: string } }
   | { scope: string; op: "remove"; key: string };
 export type LoginValue = { o: string; u: string; s: string };
-export type PendingLogin = { scope: string; key: string; value: LoginValue };
+export type PendingLogin = { scope: string; key: string; value: LoginValue; seen: string | null; at: number };
 
 export const isWebUrl = (url: string) => /^https?:\/\//i.test(url);
 
@@ -220,12 +220,13 @@ const sameLogin = (record: unknown, value: LoginValue) => {
 export function loginsAdapter(ctx: LoginContext): Adapter {
   return {
     prefix: "pws:",
-    extract: (_base, _queued, _now, _known, remote) => {
+    publishAfterPull: true,
+    extract: (_base, _queued, _now, _known, remote, stamp) => {
       const values = new Map<string, unknown>();
       const settled = new Set<string>();
       for (const l of ctx.saves()) {
         if (l.scope !== ctx.scope) continue;
-        if (sameLogin(remote(l.key), l.value)) settled.add(l.key);
+        if (sameLogin(remote(l.key), l.value) || (stamp(l.key) ?? null) !== l.seen) settled.add(l.key);
         else values.set(l.key, l.value);
       }
       if (settled.size) ctx.drop(ctx.scope, settled);
