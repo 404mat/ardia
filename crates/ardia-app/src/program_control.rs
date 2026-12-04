@@ -816,6 +816,7 @@ impl AppCoordinator {
         if !self.commit_app_off(stop.authorised_by) {
             return;
         }
+        log::warn!("control: turned off because the engine's control server failed: {}", stop.reason);
         ardia_telemetry::counts::count("cli_control_failures");
         ardia_telemetry::counts::count(stop.failure.counter());
         ardia_telemetry::counts::count(ControlStopKind::of(&stop.reason).counter());
