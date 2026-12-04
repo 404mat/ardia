@@ -122,10 +122,6 @@ impl WatchHub {
         }
     }
 
-    fn apply(&self, next: SystemState) {
-        self.refresh_with(|| next);
-    }
-
     fn notify_listeners(&self) {
         let targets: Vec<Listener> = self
             .listeners
@@ -513,15 +509,15 @@ mod tests {
         let id = hub.subscribe(Arc::new(move || {
             counter.fetch_add(1, Ordering::Relaxed);
         }));
-        hub.apply(initial);
+        hub.refresh_with(|| initial);
         assert_eq!(hits.load(Ordering::Relaxed), 0);
-        hub.apply(SystemState {
+        hub.refresh_with(|| SystemState {
             on_battery: true,
             ..initial
         });
         assert_eq!(hits.load(Ordering::Relaxed), 1);
         hub.unsubscribe(id);
-        hub.apply(initial);
+        hub.refresh_with(|| initial);
         assert_eq!(hits.load(Ordering::Relaxed), 1);
     }
 
