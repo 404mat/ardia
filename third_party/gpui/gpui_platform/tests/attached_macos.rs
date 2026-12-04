@@ -476,6 +476,7 @@ mod macos {
             style: LiquidGlassStyle::Regular,
             group_id,
             alpha: 1.,
+            triangle: None,
         }
     }
 
@@ -810,6 +811,7 @@ mod macos {
                 display_p3: true,
             })),
             alpha,
+            triangle: None,
         }
     }
 
