@@ -36,16 +36,14 @@ pub struct SystemState {
 pub const LOW_POWER_TEST_KEY: &str = "lowPowerMode";
 
 pub fn low_power_forced(scratch: bool, test: Option<&str>) -> bool {
-    let test_instance = scratch && !crate::control_peer::signed_for_distribution();
-    test.filter(|_| test_instance)
+    test.filter(|_| scratch && !crate::control_peer::signed_for_distribution())
         .and_then(|text| crate::control_peer::test_value(text, LOW_POWER_TEST_KEY))
         .is_some_and(|value| crate::control_peer::truthy(&value))
 }
 
-pub fn read_for(scratch: bool) -> SystemState {
+pub fn read_for(force_low_power: bool) -> SystemState {
     let mut state = read();
-    let test = std::env::var(crate::control_peer::TEST_ENV).ok();
-    state.low_power_mode |= low_power_forced(scratch, test.as_deref());
+    state.low_power_mode |= force_low_power;
     state
 }
 

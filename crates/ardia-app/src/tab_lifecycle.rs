@@ -741,7 +741,7 @@ impl AppCoordinator {
         if !fresh {
             return;
         }
-        let system = crate::system_state::read_for(self.config.scratch);
+        let system = crate::system_state::read_for(self.config.force_low_power);
         self.bridge.lock().lifecycle.system = Some(system);
         self.push_memory_saver();
         self.update_battery_saver(false, true);
@@ -759,7 +759,7 @@ impl AppCoordinator {
                     if coordinator.is_shutting_down() {
                         continue;
                     }
-                    let system = crate::system_state::read_for(coordinator.config.scratch);
+                    let system = crate::system_state::read_for(coordinator.config.force_low_power);
                     let now = ardia_state::store::now_ms();
                     let state = coordinator.store().snapshot();
                     let busy = coordinator.begin_busy_tick(&state, now).map(|generation| {

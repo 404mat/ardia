@@ -137,6 +137,11 @@ const PAGES = {
   nonpassive: () => head("nonpassive") + filler(120) + `<script>let n=0;addEventListener("wheel",e=>{n++;if(e.deltaY===12345)e.preventDefault()},{passive:false});</script>`,
 };
 
+const minDrawRatio = opt["min-draw-ratio"] === undefined ? null : Number(opt["min-draw-ratio"]);
+if (minDrawRatio !== null && (!Number.isFinite(minDrawRatio) || minDrawRatio <= 0)) {
+  console.error("--min-draw-ratio must be a finite positive number");
+  process.exit(64);
+}
 const out = resolve(opt.out);
 mkdirSync(out, { recursive: true });
 const reps = +opt.reps;
@@ -366,8 +371,8 @@ for (const c of cases)
       if (rows.length) console.log([(role ? `${c.id}:${role}` : c.id).padEnd(20), arm.label.padEnd(12), String(rows.length), ...cols.map((k) => String(median(rows.map((r) => r[k])) ?? "-").padStart(9))].join(" "));
     }
 for (const r of results.filter((r) => r.error && cases.some((c) => c.pdf && c.id === r.case))) console.log(`${r.case} ${r.arm} ${r.role ?? "frames"}: ${r.error}`);
-if (opt["min-draw-ratio"]) {
-  const floor = +opt["min-draw-ratio"] * (+screen.maxHz || 60);
+if (minDrawRatio !== null) {
+  const floor = minDrawRatio * (+screen.maxHz || 60);
   const slow = [];
   for (const c of cases.filter((c) => !c.pdf && ["trackpad", "fingers", "wheel"].includes(c.src)))
     for (const arm of arms) {

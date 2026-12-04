@@ -39,6 +39,7 @@ pub struct LaunchConfig {
     pub program: String,
     pub data_dir: PathBuf,
     pub scratch: bool,
+    pub force_low_power: bool,
     pub engine: EngineChoice,
     pub background: bool,
     pub allow_audio: bool,
@@ -350,6 +351,10 @@ pub fn parse(
         program,
         data_dir,
         scratch,
+        force_low_power: crate::system_state::low_power_forced(
+            scratch,
+            env(crate::control_peer::TEST_ENV).as_deref(),
+        ),
         engine: if mock {
             EngineChoice::Mock
         } else {
