@@ -993,6 +993,10 @@ internal class WebViewPage(
         else -> VisitKind.Link
     }
 
+    internal fun cancelLegacyRedirectCover(web: WebView) {
+        if (web === webView && !listensForCoverNavigation && legacyCoverStarted) endCoverNavigation(aborted = true)
+    }
+
     internal fun startRendererNavigation(web: WebView, url: String, isRedirect: Boolean, hasGesture: Boolean) {
         if (isRedirect && !listensForCoverNavigation && coverNavigationUrl != null) {
             coverNavigationUrl = BrowserUrl.withoutFragment(url)
