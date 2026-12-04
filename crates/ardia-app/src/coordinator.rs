@@ -692,8 +692,10 @@ impl AppCoordinator {
     }
 
     pub fn hold_for_quit(&self) {
+        let first = !self.shutting_down.swap(true, Ordering::AcqRel);
+        crate::mouse_gestures::shut_down();
         crate::window_frames::flush_all();
-        if !self.shutting_down.swap(true, Ordering::AcqRel) {
+        if first {
             crate::control_events::emit_quitting();
         }
         self.wake_lifecycle();
@@ -984,6 +986,7 @@ impl AppCoordinator {
         crate::webkit::content_rules::start(self.config.data_dir.as_deref(), None);
         self.install_webkit_services();
         crate::mouse_shortcuts::install(self.weak());
+        crate::mouse_gestures::install(self.weak());
         crate::scroll_phase::install();
         crate::scroll_zoom::install(self.weak());
         crate::page_window_drag::install(self.weak());

@@ -406,9 +406,9 @@ pub const CATALOG: &[MethodSpec] = &[
         name: "status",
         area: "app",
         mutates: false,
-        description: "The app's version, engine and window and tab counts.",
+        description: "The app's version, engine and window and tab counts, and with ARDIA_TEST_INPUT=1 the state of the last mouse gesture.",
         params: none,
-        result: "{ version, engine, started, shuttingDown, windows, tabs, liveTabs, profiles, focusedWindow, activeTab }",
+        result: "{ version, engine, started, shuttingDown, windows, tabs, liveTabs, profiles, focusedWindow, activeTab, mouseGesture? }",
     },
     MethodSpec {
         name: "open_url",

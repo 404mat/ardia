@@ -80,6 +80,8 @@ const REVIEWED: &[(&str, &str)] = &[
     ("little_handoff.rs watch_app_links block", "per-event"),
     ("live/mod.rs start thread", "per-event"),
     ("menu_tracking.rs observe block", "per-event"),
+    ("mouse_gestures/mac.rs install block", "per-event"),
+    ("mouse_gestures/mac.rs observe block", "per-event"),
     ("mouse_shortcuts.rs install block", "per-event"),
     ("native_messaging.rs observe_activation block", "per-event"),
     ("notifications.rs post block", "no-telemetry"),
