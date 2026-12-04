@@ -1562,6 +1562,11 @@ bool Host::OpensLivePage(const content::WebContents* contents) const {
   return false;
 }
 
+bool Host::CanPresentProfileQuestion(content::WebContents* page) const {
+  const HWND parent = ParentFor(page);
+  return parent && EngineWindowAttached(parent) && ::IsWindowVisible(parent) && KeyboardMayMove();
+}
+
 bool Host::Shows(const std::string& key) const {
   if (HWND view = ExtensionViewWindow(Find(key))) return ::IsWindowVisible(view) != FALSE;
   for (const auto& entry : hosted_) {

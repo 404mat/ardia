@@ -215,13 +215,15 @@ HWND Host::ParentFor(content::WebContents* contents) const {
 }
 
 Profile* Host::LoadedProfile(const std::string& name) const {
-  if (ParseProfileName(name).off_the_record) {
+  const auto parsed = ParseProfileName(name);
+  const auto path = ProfilePath(parsed);
+  if (ProfilePathUnavailable(path)) return nullptr;
+  if (parsed.off_the_record) {
     auto found = private_profiles_.find(name);
     return found != private_profiles_.end() && found->second && !found->second->ShutdownStarted()
         ? found->second.get() : nullptr;
   }
-  const auto path = ProfilePath(ParseProfileName(name));
-  return ProfilePathUnavailable(path) ? nullptr : g_browser_process->profile_manager()->GetProfileByPath(path);
+  return g_browser_process->profile_manager()->GetProfileByPath(path);
 }
 
 void Host::CallOp(const std::string& verb, base::DictValue args,
@@ -305,11 +307,23 @@ void Host::CallOp(const std::string& verb, base::DictValue args,
       if (!profile || ProfilePathUnavailable(profile->GetOriginalProfile()->GetPath())) {
         return Fail(std::move(reply), "the extension profile is unavailable");
       }
+      const std::string source = Text(args, "source");
       Browser* browser = nullptr;
-      for (const auto& [candidate, placement] : hosted_) {
-        if (placement.parent == window && candidate->GetProfile() == profile) {
-          browser = candidate;
-          break;
+      if (!source.empty()) {
+        auto* page = Find(source);
+        if (!page || IsExtensionView(page) || page->GetBrowserContext() != profile ||
+            ParentFor(page) != window || !Shows(source)) {
+          return Fail(std::move(reply), "the extension source page is unavailable");
+        }
+        browser = BrowserOf(page);
+      } else {
+        for (const auto& [candidate, placement] : hosted_) {
+          if (placement.parent != window || candidate->GetProfile() != profile) continue;
+          if (!browser) browser = candidate;
+          if (!placement.shown.empty()) {
+            browser = candidate;
+            break;
+          }
         }
       }
       auto* view = OpenExtensionView(browser, window, key, GURL(Text(args, "url")), kind == "popup");
