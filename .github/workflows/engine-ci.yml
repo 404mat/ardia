@@ -27,13 +27,13 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           github-token: ${{ github.token }}
-          run-id: 47338072477
+          run-id: 47343306418
           name: engine-dev-win-x64
           path: ${{ runner.temp }}/ardia-5077-windows/engine
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           github-token: ${{ github.token }}
-          run-id: 47334897440
+          run-id: 47415794953
           name: parity-dev-windows-app-host
           path: ${{ runner.temp }}/ardia-5077-windows/app
       - name: Exercise the normal GPUI app with synthetic local fixtures
@@ -54,14 +54,19 @@ jobs:
           scripts/windows/assemble-gpui.ps1 -Engine $chrome[0].DirectoryName -AppDll "$caseDir/app/ardia_app_host.dll" -Out $app -TestBuild -LauncherName Ardia.exe
           New-Item -ItemType Directory -Path "$caseDir/results" -Force | Out-Null
           Get-FileHash "$app/chrome.dll","$app/ArdiaApp.dll","$app/Ardia.exe" -Algorithm SHA256 | ConvertTo-Json | Set-Content "$caseDir/results/artifact-hashes.json"
-          scripts/windows/parity-features.ps1 -App $app -Out "$caseDir/results"
+          $failed = $false
+          foreach ($slice in @('devtools','capture','profiles','extensions')) {
+            & pwsh -NoLogo -NoProfile -File scripts/windows/parity-features.ps1 -App $app -Out "$caseDir/results/$slice" -Slice $slice
+            if ($LASTEXITCODE) { $failed = $true }
+          }
+          if ($failed) { throw "A bounded feature slice failed" }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
           name: parity-5077-windows-private-features
           path: |
-            ${{ runner.temp }}/ardia-5077-windows/results/*.json
-            ${{ runner.temp }}/ardia-5077-windows/results/*.png
-            ${{ runner.temp }}/ardia-5077-windows/results/*.log
-            ${{ runner.temp }}/ardia-5077-windows/results/summary.txt
+            ${{ runner.temp }}/ardia-5077-windows/results/**/*.json
+            ${{ runner.temp }}/ardia-5077-windows/results/**/*.png
+            ${{ runner.temp }}/ardia-5077-windows/results/**/*.log
+            ${{ runner.temp }}/ardia-5077-windows/results/**/summary.txt
           retention-days: 1

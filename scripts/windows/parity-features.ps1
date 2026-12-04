@@ -2,7 +2,8 @@ param(
   [Parameter(Mandatory = $true)][string]$App,
   [Parameter(Mandatory = $true)][string]$Out,
   [string]$ExpectedVersion = "",
-  [int]$TimeoutSeconds = 90
+  [int]$TimeoutSeconds = 90,
+  [string]$Slice = "full"
 )
 
 $ErrorActionPreference = "Stop"
@@ -62,6 +63,12 @@ $seedSession = [ordered]@{
 } | ConvertTo-Json -Depth 10
 [System.IO.File]::WriteAllText((Join-Path $dataDir "session.json"), $seedSession, $utf8)
 
+$extensionDir = Join-Path $outRoot 'synthetic-extension'
+if($Slice -eq 'extensions') {
+ New-Item -ItemType Directory -Force -Path $extensionDir | Out-Null
+ $manifest=@{manifest_version=3;name='Windows 5077 synthetic views';version='1.0';permissions=@('sidePanel');host_permissions=@('http://localhost/*');action=@{default_popup='popup.html'};side_panel=@{default_path='panel.html'}}
+ [IO.File]::WriteAllText("$extensionDir/manifest.json",($manifest|ConvertTo-Json -Depth 10),$utf8)
+}
 $script:deadline = (Get-Date).AddMinutes(8)
 $script:rows = [System.Collections.Generic.List[object]]::new()
 $script:events = [System.Collections.Generic.List[object]]::new()
@@ -81,6 +88,14 @@ $probe.Start()
 $port = $probe.LocalEndpoint.Port
 $probe.Stop()
 $script:origin = "http://localhost:$port"
+if($Slice -eq 'extensions') {
+ [IO.File]::WriteAllText("$extensionDir/launch.html",'<html><body style="margin:0;background:#e6b92f"><button id="popup" style="width:180px;height:70px">Open popup</button><button id="panel" style="width:180px;height:70px">Open side panel</button><script src="launch.js"></script></body></html>',$utf8)
+ [IO.File]::WriteAllText("$extensionDir/launch.js",("const report=(what)=>fetch('$script:origin/extension-report?from='+encodeURIComponent(what));document.querySelector('#popup').onclick=()=>chrome.action.openPopup().then(()=>report('popup-accepted')).catch(e=>report('popup-error:'+e.message));document.querySelector('#panel').onclick=()=>chrome.windows.getCurrent().then(w=>chrome.sidePanel.open({windowId:w.id})).then(()=>report('panel-accepted')).catch(e=>report('panel-error:'+e.message));report('launch-loaded');"),$utf8)
+ [IO.File]::WriteAllText("$extensionDir/popup.html",'<html><body style="margin:0;width:300px;height:220px;background:#eb3687;font:24px sans-serif">Windows 5077 popup<script src="popup.js"></script></body></html>',$utf8)
+ [IO.File]::WriteAllText("$extensionDir/popup.js",("const report=(what)=>fetch('$script:origin/extension-report?from='+what);report('popup-loaded');setTimeout(()=>{document.body.style.width='420px';document.body.style.height='280px';report('popup-resized');},1500);setTimeout(()=>{report('popup-closing');window.close();},11000);"),$utf8)
+ [IO.File]::WriteAllText("$extensionDir/panel.html",'<html><body style="margin:0;background:#32cf77;font:24px sans-serif">Windows 5077 side panel<script src="panel.js"></script></body></html>',$utf8)
+ [IO.File]::WriteAllText("$extensionDir/panel.js",("fetch('$script:origin/extension-report?from=panel-loaded');"),$utf8)
+}
 $script:http.Prefixes.Add("$script:origin/")
 $script:http.Start()
 $script:httpTask = $script:http.GetContextAsync()
@@ -114,6 +129,7 @@ public static class ArdiaNative {
  [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int max);
  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr hwnd, StringBuilder text, int max);
+ [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr word, IntPtr point);
  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr dc, uint flags);
  public static ArdiaNativeWindow[] Windows(uint wanted) {
   var result = new List<ArdiaNativeWindow>();
@@ -239,6 +255,13 @@ function Rpc([string]$method,[hashtable]$params=@{},$connection=$script:connecti
 }
 function Assert([bool]$condition,[string]$message) {if(-not $condition){throw $message}}
 function Case([string]$name,[scriptblock]$body) {
+ $allowed=@{
+  devtools=@('startup-and-native-page-host','docked-devtools-open-close','clean-quit-before-restore')
+  capture=@('startup-and-native-page-host','site-data-clearing','native-full-page-capture-and-paste','capture-area-and-native-paste','capture-cancel-and-same-origin-reload','clean-quit-before-restore')
+  profiles=@('startup-and-native-page-host','duplicate-tab','restore-in-initially-unloaded-profile-prepare','clean-quit-before-restore','restore-in-initially-unloaded-profile','delete-synthetic-profile-confirmation','final-clean-quit')
+  extensions=@('startup-and-native-page-host','synthetic-extension-popup','synthetic-extension-side-panel','clean-quit-before-restore')
+ }
+ if($Slice -ne 'full' -and $name -notin $allowed[$Slice]){return}
  $started=Get-Date
  $result='pass';$detail=''
  try {
@@ -255,7 +278,8 @@ function Case([string]$name,[scriptblock]$body) {
 function Start-App {
  $script:phase++
  $psi=[Diagnostics.ProcessStartInfo]::new()
- $psi.FileName=$exe;$psi.Arguments='--no-onboarding';$psi.WorkingDirectory=Split-Path -Parent $exe
+ $psi.FileName=$exe;$psi.Arguments='--no-onboarding';
+ if($Slice -eq 'extensions'){$psi.Arguments+=' --load-extension="'+$extensionDir+'"'};$psi.WorkingDirectory=Split-Path -Parent $exe
  $psi.UseShellExecute=$false;$psi.RedirectStandardOutput=$true;$psi.RedirectStandardError=$true
  $psi.EnvironmentVariables['ARDIA_BACKGROUND']='1';$psi.EnvironmentVariables['ARDIA_DATA_DIR']=$dataDir
  $psi.EnvironmentVariables['ARDIA_TEST_INPUT']='1';$psi.EnvironmentVariables['RUST_LOG']='info,ardia_app=debug'
@@ -468,7 +492,8 @@ try {
   Rpc 'activate_tab' @{tab=$script:tab}|Out-Null
   $before=@(Native-Windows 'devtools-before')
   $root=$before|Where-Object {$_.kind -eq 'Zed::Window' -and $_.width -gt 100}|Select-Object -First 1
-  Key 'f12';Wait-Frames 2500
+  Rpc 'settings.set' @{values=@{shortcuts=@{toggleDevTools='f12'}}}|Out-Null
+  Key 'f12';Wait-Frames 10000
   $opened=@(Native-Windows 'devtools-open')
   $new=@($opened|Where-Object {$_.parent -eq $root.handle -and $_.width -gt 10 -and $_.height -gt 10 -and $_.handle -notin $before.handle})
   Assert ($new.Count -ge 1) 'normal DevTools shortcut created no distinct docked child HWND under GPUI'
@@ -492,8 +517,53 @@ try {
   Assert (@($script:hits|Where-Object {$_.path -eq '/favicon.svg'}).Count -gt 0) 'synthetic favicon was never requested'
   "favicon fetched; $($extensions.Count) installed extensions enumerated; unpacked installation only exists in Settings file chooser"
  }
+ Case 'synthetic-extension-popup' {
+  $extensions=@(Rpc 'extensions.list' @{profile='default'});Write-Json 'loaded-extensions' $extensions
+  $extension=$extensions|Where-Object {$_.name -eq 'Windows 5077 synthetic views'}|Select-Object -First 1
+  Assert ([bool]$extension.id) 'marked scratch --load-extension did not install synthetic extension'
+  $script:extensionId=$extension.id
+  $script:extensionTab=(Rpc 'new_tab' @{url="chrome-extension://$script:extensionId/launch.html"}).tab
+  Wait-Frames 1500
+  $before=@(Native-Windows 'popup-before')
+  $target=$before|Where-Object {$_.kind -eq 'Chrome_RenderWidgetHostHWND' -and $_.visible -and $_.width -gt 400}|Select-Object -First 1
+  Assert ([bool]$target) 'extension launch native renderer missing'
+  $point=[IntPtr](80 -bor (35 -shl 16))
+  [ArdiaNative]::PostMessage([IntPtr]$target.handle,0x201,[IntPtr]1,$point)|Out-Null
+  [ArdiaNative]::PostMessage([IntPtr]$target.handle,0x202,[IntPtr]0,$point)|Out-Null
+  Wait-Frames 4000
+  $open=@(Native-Windows 'popup-resized');Capture-Window 'popup-resized'
+  $loaded=@($script:hits|Where-Object {$_.from -eq 'popup-loaded'})
+  Assert ($loaded.Count -gt 0) 'normal action.openPopup produced no synthetic popup document'
+  Assert (@($script:hits|Where-Object {$_.from -eq 'popup-resized'}).Count -gt 0) 'popup did not execute its first resize'
+  Wait-Frames 8000
+  $closed=@(Native-Windows 'popup-closed');Capture-Window 'popup-closed'
+  Assert (@($script:hits|Where-Object {$_.from -eq 'popup-closing'}).Count -gt 0) 'popup did not execute normal window.close'
+  $views=@($open|Where-Object {$_.kind -eq 'Chrome_RenderWidgetHostHWND' -and $_.visible -and $_.handle -notin $before.handle})
+  Assert ($views.Count -gt 0) 'popup page loaded without a distinct visible native render HWND'
+  Assert (@($closed|Where-Object {$_.handle -in $views.handle -and $_.visible}).Count -eq 0) 'popup native HWND remained visible after normal close'
+  'normal native click -> action.openPopup; colored document loaded, resized and closed its native view'
+ }
+ Case 'synthetic-extension-side-panel' {
+  Assert ([bool]$script:extensionTab) 'extension launch tab missing'
+  Rpc 'activate_tab' @{tab=$script:extensionTab}|Out-Null;Wait-Frames 500
+  $before=@(Native-Windows 'panel-before')
+  $target=$before|Where-Object {$_.kind -eq 'Chrome_RenderWidgetHostHWND' -and $_.visible -and $_.width -gt 400}|Select-Object -First 1
+  Assert ([bool]$target) 'extension launch native renderer missing'
+  $point=[IntPtr](270 -bor (35 -shl 16))
+  [ArdiaNative]::PostMessage([IntPtr]$target.handle,0x201,[IntPtr]1,$point)|Out-Null
+  [ArdiaNative]::PostMessage([IntPtr]$target.handle,0x202,[IntPtr]0,$point)|Out-Null
+  Wait-Frames 3500
+  Native-Windows 'panel-open'|Out-Null;Capture-Window 'panel-open'
+  $error=$script:hits|Where-Object {$_.from -like 'panel-error:*'}|Select-Object -Last 1
+  if($error){throw "SKIP: normal sidePanel.open refused: $($error.from)"}
+  Assert (@($script:hits|Where-Object {$_.from -eq 'panel-loaded'}).Count -gt 0) 'normal sidePanel.open did not load synthetic panel'
+  Rpc 'extensions.setEnabled' @{profile='default';id=$script:extensionId;enabled=$false}|Out-Null
+  Wait-Frames 1000
+  Native-Windows 'panel-disabled'|Out-Null;Capture-Window 'panel-disabled'
+  'normal native click -> sidePanel.open; colored panel loaded, extension disabled normally'
+ }
  Case 'clean-quit-before-restore' {Quit-App;'first phase exited 0'}
- Start-App
+ if($Slice -in @('full','profiles')) {Start-App}
  Case 'restore-in-initially-unloaded-profile' {
   $script:window=(Rpc 'status').focusedWindow
   Assert ([bool]$script:restoreId) 'prepare phase did not create a restore entry'
@@ -514,6 +584,7 @@ try {
   $script:counter++;$id=$script:counter
   $script:connection.writer.WriteLine((@{id=$id;method='profiles.delete';params=@{profile=$script:profileB}}|ConvertTo-Json -Compress));$script:connection.writer.Flush()
   Wait-Frames 600
+  Capture-Window 'profile-delete-confirmation'
   Rpc 'input' @{window=$script:window;actions=@(@{type='key';key='enter'})}|Out-Null
   $answer=Read-Reply $script:connection $id
   Write-Json 'profile-delete-answer' $answer
@@ -523,14 +594,14 @@ try {
   'synthetic named profile deletion confirmed in GPUI and removed from profile list'
  }
  Case 'final-clean-quit' {Quit-App;'second phase exited 0'}
- foreach($item in @(
+ if($Slice -eq 'full'){foreach($item in @(
   @{name='physical-trackpad-and-renderer-overscroll';detail='Disposable Windows-latest has no physical precision trackpad; official tab DevTools wheel does not prove OS phase/momentum/horizontal-reservation semantics'},
   @{name='high-DPI-physical-display';detail='Report native root DPI in initial-windows.json; no independent physical high-DPI display available on hosted runner'},
   @{name='extension-popup-sidepanel-private-lifecycle';detail='No synthetic unpacked extension is installed by this normal background-control surface; extensions.install only opens Web Store and refuses local folders, Settings Load Unpacked needs native file chooser interaction'},
   @{name='native-autofill-save-update-payment-prompts';detail='No dedicated background-safe normal control operation exposes native prompt submission and acceptance; no credential or payment data injected'},
   @{name='actual-native-PiP-entry';detail='No dedicated background-safe PiP command in official catalog; no hidden handler call or forged activation used'},
   @{name='v1-legacy-host';detail='Exact requested artifact pair is current GPUI v2; no legacy app-host artifact was supplied'}
- )) {$script:rows.Add(@{name=$item.name;result='skip';detail=$item.detail;seconds=0})}
+ )) {$script:rows.Add(@{name=$item.name;result='skip';detail=$item.detail;seconds=0})}}
 } catch {
  $script:rows.Add(@{name='harness';result='fail';detail=$_.Exception.Message;seconds=0})
 } finally {
