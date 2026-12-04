@@ -923,6 +923,11 @@ impl ToastStack {
         self.leaving_still_matches(toast, hold.deadline(&self.as_shown(toast)))
     }
 
+    pub fn leave_start_for(&self, toast: &Toast, hold: &ToastHold) -> Option<i64> {
+        self.leaving_since(toast.id)
+            .filter(|_| self.leave_still_due(toast, hold))
+    }
+
     pub fn finished_leaving(&self, shown: &[&Toast], hold: &ToastHold, now_ms: i64) -> Vec<u64> {
         shown
             .iter()
@@ -1049,7 +1054,7 @@ pub fn toasts(c: &Chrome, page: Rect, stack: &ToastStack) -> Option<AnyElement> 
                             late,
                             now: now_ms,
                             still,
-                            leave_start: stack.leaving_since(toast.id),
+                            leave_start: stack.leave_start_for(toast, &c.ui.toast_hold),
                         },
                     ))
                     .child(measure(toast.id))
@@ -1104,6 +1109,33 @@ mod tests {
             "kept while it is still queued or leaving, so nothing brings it back"
         );
         assert!(!WITHDRAWN.with(|withdrawn| withdrawn.borrow().contains(&32)));
+    }
+
+    #[test]
+    fn a_card_stops_rising_out_once_its_deadline_moves_on_the_next_paint() {
+        let toast = timed(12, 1_000, 3_600, None);
+        let mut stack = ToastStack::default();
+        let hold = ToastHold::default();
+        stack.note_painted(&[&toast], 1_000, false);
+        let deadline = hold.deadline(&stack.as_shown(&toast)).expect("a deadline");
+        stack.start_leaving(&toast, deadline, deadline);
+        assert_eq!(stack.leave_start_for(&toast, &hold), Some(deadline));
+        stack.note_painted(&[&toast], deadline + 2_000, false);
+        assert_ne!(
+            hold.deadline(&stack.as_shown(&toast)),
+            Some(deadline),
+            "painting again after a stall moves the deadline"
+        );
+        assert_eq!(
+            stack.leaving_since(toast.id),
+            Some(deadline),
+            "the stale leave stays recorded until the leave timer clears it"
+        );
+        assert_eq!(
+            stack.leave_start_for(&toast, &hold),
+            None,
+            "so the card no longer fades or rises from the old start"
+        );
     }
 
     #[test]

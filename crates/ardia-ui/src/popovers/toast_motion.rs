@@ -258,15 +258,19 @@ pub struct NewTabRegions {
 }
 
 impl NewTabRegions {
-    pub fn new(front: Region, area: Region) -> Self {
-        NewTabRegions {
+    pub fn new(front: Region, area: Region) -> Option<Self> {
+        let ring = (front.w * NEW_TAB_RING).round().max(1.0);
+        if !(front.h >= ring && front.w >= 2.0 * ring) {
+            return None;
+        }
+        Some(NewTabRegions {
             area,
             left: front.x,
             top: front.y,
             right: front.x + front.w,
             bottom: front.y + front.h,
-            ring: (front.w * NEW_TAB_RING).round().max(1.0),
-        }
+            ring,
+        })
     }
 
     pub fn outline(&self, fraction: f32) -> Vec<Region> {
@@ -339,7 +343,10 @@ pub fn new_tab_pieces(placed: &PlacedGlyph, frame: NewTabFrame) -> Vec<GlyphPiec
         )
         .map(|front| (front, mask.pixels_wide as f32, mask.pixels_high as f32))
     });
-    let Some((front, wide, high)) = front else {
+    let regions = front.and_then(|(front, wide, high)| {
+        NewTabRegions::new(front, Region::span(-1.0, -1.0, wide + 1.0, high + 1.0))
+    });
+    let Some(regions) = regions else {
         return vec![piece(area, frame.outline, 1.0)];
     };
     let scale = placed.scale_factor.max(f32::MIN_POSITIVE);
@@ -351,7 +358,6 @@ pub fn new_tab_pieces(placed: &PlacedGlyph, frame: NewTabFrame) -> Vec<GlyphPiec
         ),
         size: gpui::size(px(region.w / scale), px(region.h / scale)),
     };
-    let regions = NewTabRegions::new(front, Region::span(-1.0, -1.0, wide + 1.0, high + 1.0));
     let mut pieces: Vec<GlyphPiece> = regions
         .outline(frame.outline)
         .into_iter()
@@ -767,7 +773,7 @@ mod tests {
                 Region::span(-1.0, -1.0, 41.0, 37.0),
             ),
         ] {
-            let regions = NewTabRegions::new(front, glyph);
+            let regions = NewTabRegions::new(front, glyph).expect("a ring that fits");
             for fraction in [0.0, 0.3, 0.71, 1.0] {
                 for region in regions.outline(fraction) {
                     for edge in [region.x, region.y, region.w, region.h] {
@@ -792,9 +798,55 @@ mod tests {
     }
 
     #[test]
+    fn a_front_square_too_shallow_for_its_ring_draws_whole_without_a_panic() {
+        let alpha = vec![255u8; 13];
+        let front = front_square(&alpha, 13, 1).expect("a front");
+        assert_eq!(
+            NewTabRegions::new(front, Region::span(-1.0, -1.0, 14.0, 2.0)),
+            None,
+            "a 13 x 1 front leaves no room for a two-pixel ring"
+        );
+        let narrow = Region::span(0.0, 0.0, 1.0, 20.0);
+        assert_eq!(
+            NewTabRegions::new(narrow, Region::span(-1.0, -1.0, 2.0, 21.0)),
+            None,
+            "a front narrower than two rings has no top run"
+        );
+        let placed = PlacedGlyph {
+            bounds: Bounds {
+                origin: point(px(0.0), px(0.0)),
+                size: gpui::size(px(13.0), px(1.0)),
+            },
+            scale_factor: 1.0,
+            point: 15.0,
+            mask: Some(std::sync::Arc::new(
+                crate::primitives::symbol_glyphs::SymbolMask {
+                    pixels_wide: 13,
+                    pixels_high: 1,
+                    alpha,
+                    width: 13.0,
+                    height: 1.0,
+                    ink_offset: (0.0, 0.0),
+                },
+            )),
+            gained: None,
+        };
+        for step in 0..=20 {
+            let age = step as f32 * 40.0;
+            let pieces = new_tab_pieces(&placed, new_tab_frame(age));
+            assert_eq!(
+                pieces.len(),
+                1,
+                "the whole glyph, faded in with the outline"
+            );
+        }
+    }
+
+    #[test]
     fn the_new_tab_outline_grows_from_the_bottom_centre_to_the_top_right() {
         let front = Region::span(11.0, 10.0, 36.0, 35.0);
-        let regions = NewTabRegions::new(front, Region::span(-1.0, -1.0, 41.0, 37.0));
+        let regions = NewTabRegions::new(front, Region::span(-1.0, -1.0, 41.0, 37.0))
+            .expect("a ring that fits");
         assert!(regions.outline(0.0).is_empty());
         let mut previous = 0.0;
         for step in 1..=20 {

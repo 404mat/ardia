@@ -358,19 +358,23 @@ recording: of three unpinned tabs, the two unselected close and the selected one
   live badge appearing, import's check mark, and the sidebar's edge springing back from a resize past its limit.
 - **Toast.** Every toast (Copied Current URL, New Tab Created, Undo, warnings) sits in one stack at the top centre
   of the page, `POPOVER_MARGIN` (8 pt) under the toolbar, as in Dia (`popovers/toast.rs`, 2026-12-03, #6427). The oldest
-  is on top and a new one joins at the bottom, so nothing already shown moves when one arrives; at most 3 show, and a
-  toast like one already shown (same text, icon and kind of action) replaces it at the bottom with a fresh timer, so
-  ⇧⌘C pressed five times shows one toast. Each keeps its own timer. A toast drops in from 22 pt above its slot,
+  is on top and a new one joins at the bottom, so nothing already shown moves when one arrives while there is room. At
+  most 3 show: when a fourth arrives the oldest leaves, and the two left and the newcomer slide up together by one
+  slot. A toast like one already shown (same text, icon and kind of action) replaces it at the bottom with a fresh
+  timer, so ⇧⌘C pressed five times shows one toast. Clear Tabs Undo toasts replace each other even when their counts
+  differ, because Undo restores only the newest clear. Each keeps its own timer. A toast drops in from 22 pt above its slot,
   fading in over 100 ms and easing straight into place over 240 ms (quartic ease-out). Dia crosses its slot at about
   100 ms, dips 5.5 pt past it and settles by 300 ms; we skip the dip (the motion rule for things used all day). It
   leaves by rising 22 pt on an ease-in (cubic) while fading out over 100 ms, as Dia does, measured from a 60 fps
   recording (2026-12-03). Once one has left, the ones under it slide up into its place over `duration.base` on
   `curve.enter` (no overshoot), and a toast arriving during that slide moves with it. All of a toast's motion and its
   time on screen run from the first frame that paints it, not from when it was pushed: after a ⌘-click the window is
-  busy opening the tab, and the toast still plays its whole drop-in and keeps its full time. A redraw, a hover or an
-  update in place never restarts it. A one-line toast with no
-  buttons is a 32 pt capsule (12 pt sides, 10 pt before the icon, 6 pt icon gap, 6 pt between toasts); one with a
-  second line or buttons is the 16 × 10 pt card. Both use the HUD material with `toast_fill`, a hairline
+  busy opening the tab, and the toast still plays its whole drop-in and keeps its full time. A toast its window never
+  paints is dismissed at its original deadline instead. A redraw, a hover or an update
+  in place never restarts it. A one-line toast with no buttons is a 32 pt capsule (12 pt sides, 10 pt before the
+  icon, 6 pt icon gap, 6 pt between toasts). The 16 × 10 pt card that wraps is used for errors, toasts with buttons
+  or a second line, text over the capsule's character cap, and pages too narrow for the capsule, even when the text
+  is one line. Both use the HUD material with `toast_fill`, a hairline
   `popover_border` and the card shadow. New Tab Created (`plus.square.on.square`, 3.5 s, held while pointed at) is
   pressed whole: it switches to the tab, and it leaves as soon as that tab is shown or closed. Copied toasts show
   `checkmark.circle.fill`, as Dia's do. Both icons animate after Dia's `ToastLinkCopiedIconView` and
