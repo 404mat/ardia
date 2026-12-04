@@ -222,3 +222,35 @@ fn a_minus_hidden_on_a_folded_group_unloads_the_tab_on_screen_when_nothing_else_
     assert!(f.collapsed());
     assert!(!f.members.contains(&f.w.active(&f.win)));
 }
+
+#[test]
+fn the_last_press_in_a_window_holding_only_the_folder_wakes_no_member() {
+    for after in ["previouslyActive", "tabAbove", "tabBelow"] {
+        let mut f = pinned_folder();
+        f.w.act(Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set("afterClosingTab", after),
+            from_sync: false,
+        });
+        let on_screen = f.members[0].clone();
+        f.activate(&on_screen);
+        let others: Vec<TabId> =
+            f.w.order(&f.win)
+                .into_iter()
+                .filter(|t| !f.members.contains(t))
+                .collect();
+        f.w.act(Action::CloseTabs {
+            tabs: others,
+            last_closes_window: false,
+        });
+        f.w.act(Action::SleepTabs {
+            tabs: f.members[1..].to_vec(),
+        });
+        f.press();
+        f.press();
+        assert!(f.open_members().is_empty(), "afterClosingTab {after}");
+        assert!(
+            !f.members.contains(&f.w.active(&f.win)),
+            "afterClosingTab {after}"
+        );
+    }
+}
