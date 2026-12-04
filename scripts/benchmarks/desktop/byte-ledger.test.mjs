@@ -352,12 +352,17 @@ test("series stops without publishing on a failed, malformed or all-rejected cap
   }
 });
 
-test("series cancellation stops the running capture and publishes nothing", async () => {
+test("series cancellation stops the running capture and publishes nothing", async (t) => {
   const root = mkdtempSync(join(scratch, "cancel-"));
   const marker = join(root, "started");
   const fixture = series([ok(0, "about:blank"), { hang: marker }], 1);
   const controller = new AbortController();
   const running = runSeries(fixture.options, { driver: fixture.driver, signal: controller.signal, log: () => {} });
+  const settled = running.catch(() => {});
+  t.after(async () => {
+    controller.abort();
+    await settled;
+  });
   const deadline = Date.now() + 10000;
   while (!existsSync(marker) && Date.now() < deadline) await delay(20);
   const pid = Number(readFileSync(marker, "utf8"));
