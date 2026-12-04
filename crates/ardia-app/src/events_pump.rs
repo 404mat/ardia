@@ -325,6 +325,7 @@ fn drop_retired_media_reports(events: &mut Vec<crate::counted::Counted<EngineEve
             !retired.contains(tab)
         }
         EngineEvent::AudioChanged { tab, .. }
+        | EngineEvent::NowPlaying { tab, .. }
         | EngineEvent::PipChanged { tab, .. }
         | EngineEvent::MediaAccessChanged { tab, .. } => !retired.contains(tab),
         _ => true,
@@ -1111,6 +1112,7 @@ impl AppCoordinator {
             | EngineEvent::StatusText { .. }
             | EngineEvent::FocusGained { .. }
             | EngineEvent::PipChanged { .. }
+            | EngineEvent::NowPlaying { .. }
             | EngineEvent::PipActivity { .. }
             | EngineEvent::AutofillSuggestionsShown { .. }
             | EngineEvent::ContextMenuShown { .. }

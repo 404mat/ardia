@@ -1607,6 +1607,32 @@ impl DesktopShared {
                     },
                 }),
                 "security" => events.push(EngineEvent::SecurityChanged { tab }),
+                "pictureInPicture" => {
+                    if data.get("active").is_some_and(Value::is_boolean)
+                        && let Ok(state) = serde_json::from_value(data.clone())
+                    {
+                        events.push(EngineEvent::PipChanged { tab, state });
+                    }
+                }
+                "nowPlaying" => {
+                    if let Some(state) = data.get("state")
+                        && (state.is_null() || state.is_object())
+                    {
+                        events.push(EngineEvent::NowPlaying {
+                            tab,
+                            state: (!state.is_null()).then(|| state.clone()),
+                        });
+                    }
+                }
+                "mediaAccess" => {
+                    if ["camera", "microphone", "screen"]
+                        .iter()
+                        .all(|field| data.get(*field).is_some_and(Value::is_boolean))
+                        && let Ok(access) = serde_json::from_value(data.clone())
+                    {
+                        events.push(EngineEvent::MediaAccessChanged { tab, access });
+                    }
+                }
                 "media" => {
                     let audible = flag("audible");
                     let muted = data
@@ -3534,6 +3560,75 @@ mod tests {
             "tab",
             json!({ "key": key, "name": "navigation", "data": data }),
         );
+    }
+
+    #[test]
+    fn native_media_reports_decode_without_inventing_absent_state() {
+        let (engine, host, window, profile) = desktop();
+        let tab = open(&engine, window, profile, true);
+        let key = key_of(&engine, tab);
+        let events = engine.subscribe();
+        let playing = json!({
+            "title": "Synthetic track", "artist": "Artist", "album": "Album",
+            "artwork": null, "playbackState": "playing", "position": -1.5,
+            "duration": null, "playbackRate": -1.0, "timestamp": -123.5,
+            "hasVideo": true, "actions": ["pause"], "controllable": true
+        });
+        for (name, data, expected) in [
+            (
+                "pictureInPicture",
+                json!({"active":true,"kind":"document","fullScreenSpaces":false,"leftTab":true}),
+                EngineEvent::PipChanged {
+                    tab,
+                    state: PipState {
+                        active: true,
+                        kind: PipKind::Document,
+                        extra: serde_json::from_value(
+                            json!({"fullScreenSpaces":false,"leftTab":true}),
+                        )
+                        .unwrap(),
+                        ..PipState::default()
+                    },
+                },
+            ),
+            (
+                "nowPlaying",
+                json!({"state":playing}),
+                EngineEvent::NowPlaying {
+                    tab,
+                    state: Some(playing),
+                },
+            ),
+            (
+                "nowPlaying",
+                json!({"state":null}),
+                EngineEvent::NowPlaying { tab, state: None },
+            ),
+            (
+                "mediaAccess",
+                json!({"camera":false,"microphone":true,"screen":false}),
+                EngineEvent::MediaAccessChanged {
+                    tab,
+                    access: MediaAccess {
+                        camera: false,
+                        microphone: true,
+                        screen: false,
+                    },
+                },
+            ),
+        ] {
+            send(&host, "tab", json!({"key":key,"name":name,"data":data}));
+            assert_eq!(events.drain(), vec![expected]);
+        }
+        for (name, data) in [
+            ("nowPlaying", json!({})),
+            ("nowPlaying", json!({"state":false})),
+            ("pictureInPicture", json!({"kind":"video"})),
+            ("mediaAccess", json!({"camera":false,"microphone":false})),
+        ] {
+            send(&host, "tab", json!({"key":key,"name":name,"data":data}));
+            assert!(events.drain().is_empty());
+        }
     }
 
     #[test]

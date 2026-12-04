@@ -17,6 +17,7 @@
 #include "ardia/linux/ac_linux_page_prompts_internal.h"
 #include "ardia/win/ac_calls.h"
 #include "ardia/win/capture.h"
+#include "ardia/win/extension_views.h"
 #include "ardia/win/host.h"
 #include "ardia/win/main.h"
 #include "ardia/win/input.h"
@@ -362,6 +363,7 @@ void BeginEngineApi() {
   if (g_v2) {
     StartCapture();
     StartPageScripts();
+    StartExtensionViews();
     ardiacore::linux_page_prompts::InstallAutofillPrompts();
   }
 }
@@ -378,13 +380,19 @@ bool BeginEngineApiStop() {
   g_ask = nullptr;
   g_ask_context = nullptr;
   Host::Get()->CancelPendingLeaves();
-  if (g_v2) StopPageScripts();
+  if (g_v2) {
+    StopExtensionViews();
+    StopPageScripts();
+  }
   StopCapture();
   return g_lifecycle.BeginStop();
 }
 
 void FinishEngineApiStop() {
-  if (g_v2) StopPageScripts();
+  if (g_v2) {
+    StopExtensionViews();
+    StopPageScripts();
+  }
   StopCapture();
   g_lifecycle.FinishStop();
   ++g_epoch;

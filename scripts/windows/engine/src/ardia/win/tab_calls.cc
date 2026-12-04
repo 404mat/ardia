@@ -1120,6 +1120,29 @@ constexpr NamedMethod kMethods[] = {
 
 }
 
+void CallDevToolsOp(content::WebContents* contents,
+                     const base::DictValue& args, ValueReply reply) {
+  const std::string method = Text(args, "method");
+  const double timeout = args.FindDouble("timeoutSeconds").value_or(0);
+  if (method.empty() || !std::isfinite(timeout) || timeout <= 0 || timeout > 120) {
+    return std::move(reply).Run(base::Value(Error("invalid DevTools request")));
+  }
+  const auto* value = args.Find("params");
+  if (value && !value->is_none() && !value->is_dict()) {
+    return std::move(reply).Run(base::Value(Error("DevTools params must be an object or null")));
+  }
+  const auto* params = args.FindDict("params");
+  CallDevTools(contents, method, params ? params->Clone() : base::DictValue(),
+      base::Seconds(timeout),
+      base::BindOnce([](ValueReply reply, std::optional<base::DictValue> result,
+                       std::optional<std::string> error) {
+        if (!result || error) {
+          return std::move(reply).Run(base::Value(Error(error.value_or("DevTools did not answer"))));
+        }
+        std::move(reply).Run(base::Value(base::DictValue().Set("result", std::move(*result))));
+      }, std::move(reply)));
+}
+
 void UnmarkEngineDevTools(content::WebContents* contents) {
   performance_manager::PageLiveStateDecorator::SetIsDevToolsOpen(contents,
                                                                  false);
