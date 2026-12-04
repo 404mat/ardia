@@ -89,6 +89,10 @@ pub enum HostCall {
         tab: TabId,
         factor: f64,
     },
+    ZoomStep {
+        tab: TabId,
+        direction: i32,
+    },
     Find {
         tab: TabId,
         query: String,
@@ -1377,10 +1381,17 @@ impl UiHost for MockUiHost {
     }
 
     fn zoom_step(&self, tab: TabId, direction: i32) {
+        self.record(HostCall::ZoomStep {
+            tab: tab.clone(),
+            direction,
+        });
         let current = self
             .store
             .read(|state| state.tab(tab.as_str()).map_or(1.0, |t| t.zoom));
-        self.set_zoom(tab, zoom_after(current, direction));
+        self.act(Action::SetZoom {
+            tab,
+            zoom: zoom_after(current, direction),
+        });
     }
 
     fn find_in_page(&self, tab: TabId, query: String, forward: bool) {
