@@ -27,6 +27,8 @@ on:
       - "clippy.toml"
       - ".github/workflows/agent-check.yml"
       - "scripts/gpui-checks.sh"
+      - "scripts/gpui-patch.sh"
+      - "patches/gpui-liquid-glass.patch"
       - "scripts/lint-patterns.sh"
       - "sgconfig.yml"
       - "tools/lint-rules/**"
@@ -303,6 +305,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Vendored GPUI matches its patch
+        run: scripts/gpui-patch.sh check
       - name: Rustfmt
         run: |
           rustup toolchain install --profile minimal --component rustfmt

@@ -205,6 +205,13 @@ impl Default for Applied {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TabSwitchTicket {
+    pub tab: TabId,
+    pub generation: u64,
+    pub released: bool,
+}
+
 #[derive(Default)]
 pub struct Bridge {
     pub windows: BiMap<WindowId, EngineWindowId>,
@@ -236,11 +243,18 @@ pub struct Bridge {
     pub(crate) unbound_commits: crate::control_events::UnboundCommits,
     pub(crate) page_notes: crate::page_notifications::Book,
     pub shown: HashMap<WindowId, Vec<TabId>>,
+    pub(crate) page_slots: HashMap<WindowId, Vec<(TabId, Rect)>>,
+    pub(crate) placed_slots:
+        HashMap<WindowId, HashMap<EngineTabId, crate::reconcile::SlotPlacement>>,
+    pub(crate) page_slot_retries: HashMap<WindowId, std::time::Instant>,
     pub offscreen: crate::control_ops::offscreen::Offscreen,
     pub hidden: crate::hidden_windows::HiddenWindows,
     pub confirm_hold: Option<Vec<futures::channel::oneshot::Sender<bool>>>,
     pub control_wait_cap: Option<std::time::Duration>,
     pub engine_active: HashMap<WindowId, EngineTabId>,
+    pub deferred_activate: HashMap<WindowId, (EngineWindowId, EngineTabId, TabId, u64)>,
+    pub tab_switches: HashMap<WindowId, TabSwitchTicket>,
+    pub tab_switch_generation: u64,
     pub strip_follow: crate::strip_follow::StripFollow,
     pub window_profiles: HashMap<WindowId, ProfileId>,
     pub applied: HashMap<TabId, Applied>,
@@ -370,6 +384,8 @@ pub struct AppCoordinator {
     pub(crate) windows_waiting_to_show: AtomicBool,
     launch_tail: Mutex<Vec<crate::counted::Counted<Job>>>,
     pub(crate) shows_windows_before_tabs: AtomicBool,
+    pub(crate) first_window_tabs_shown: AtomicBool,
+    pub(crate) first_window_hold_since: Mutex<Option<std::time::Instant>>,
     pub(crate) shutting_down: Arc<AtomicBool>,
     pub(crate) quit_attempt: Mutex<Option<QuitAttempt>>,
     download_quit_holds: Mutex<HashMap<u64, DownloadQuitHold>>,
@@ -472,6 +488,8 @@ impl AppCoordinator {
             windows_waiting_to_show: AtomicBool::new(false),
             launch_tail: Mutex::new(Vec::new()),
             shows_windows_before_tabs: AtomicBool::new(false),
+            first_window_tabs_shown: AtomicBool::new(false),
+            first_window_hold_since: Mutex::new(None),
             shutting_down,
             quit_attempt: Mutex::new(None),
             download_quit_holds: Mutex::new(HashMap::new()),
@@ -674,10 +692,13 @@ impl AppCoordinator {
     }
 
     pub fn hold_for_quit(&self) {
+        let first = !self.shutting_down.swap(true, Ordering::AcqRel);
+        crate::mouse_gestures::shut_down();
         crate::window_frames::flush_all();
-        if !self.shutting_down.swap(true, Ordering::AcqRel) {
+        if first {
             crate::control_events::emit_quitting();
         }
+        self.wake_lifecycle();
         crate::webkit::page::capture_history();
     }
 
@@ -721,8 +742,41 @@ impl AppCoordinator {
         crate::config_theme::start(self, config_dir);
     }
 
+    pub fn start_plugins_async(self: &Arc<Self>, data_dir: &std::path::Path, scratch: bool) {
+        let started = std::time::Instant::now();
+        let service = crate::plugins::create(self, data_dir, scratch);
+        service.begin_async_start();
+        let config_dir = service.folders().config_dir.clone();
+        *self.plugins.lock() = Some(service.clone());
+        crate::config_problems::start(self);
+        crate::config_theme::start(self, config_dir);
+        let bg_service = service.clone();
+        let bg_dir = data_dir.to_path_buf();
+        if crate::counted::thread_under("plugins-start", crate::counted::token(), move || {
+            crate::plugins::finish_start(&bg_service, &bg_dir);
+            ardia_telemetry::counts::add(
+                PLUGIN_START_MS,
+                started.elapsed().as_millis().min(u128::from(u32::MAX)) as u64,
+            );
+        })
+        .is_err()
+        {
+            log::warn!("couldn't start plugins in the background; starting synchronously");
+            crate::plugins::finish_start(&service, data_dir);
+            ardia_telemetry::counts::add(
+                PLUGIN_START_MS,
+                started.elapsed().as_millis().min(u128::from(u32::MAX)) as u64,
+            );
+        }
+    }
+
     pub fn plugin_service(&self) -> Option<Arc<crate::plugins::PluginService>> {
         self.plugins.lock().clone()
+    }
+
+    pub(crate) fn plugins_discovering(&self) -> bool {
+        self.plugin_service()
+            .is_some_and(|service| service.is_discovering())
     }
 
     pub fn set_waker(&self, waker: impl Fn() + Send + Sync + 'static) {
@@ -919,10 +973,9 @@ impl AppCoordinator {
         self.reclaim_dropped_crx_at_launch();
         self.after_first_windows(|_| crate::app_icon_choice::restore());
         crate::system_probe::prewarm_login_item();
-        crate::system_probe::prewarm_default_browser();
         let launch_consent = crate::counted::token();
-        std::thread::spawn(move || {
-            if crate::system_probe::is_default_browser() {
+        crate::system_probe::prewarm_default_browser_then(move |is_default| {
+            if is_default {
                 ardia_telemetry::counts::add_for(
                     launch_consent.as_ref(),
                     "launches_as_default_browser",
@@ -933,6 +986,7 @@ impl AppCoordinator {
         crate::webkit::content_rules::start(self.config.data_dir.as_deref(), None);
         self.install_webkit_services();
         crate::mouse_shortcuts::install(self.weak());
+        crate::mouse_gestures::install(self.weak());
         crate::scroll_phase::install();
         crate::scroll_zoom::install(self.weak());
         crate::page_window_drag::install(self.weak());
@@ -997,11 +1051,12 @@ impl AppCoordinator {
         for _ in 0..MAX_PUMP_ROUNDS {
             let events = self.feed.take_counted();
             let jobs: Vec<Job> = self.jobs.lock().drain(..).collect();
-            let urls: Vec<crate::counted::Counted<(String, Batch)>> = if self.is_started() {
-                std::mem::take(&mut *self.pending_urls.lock())
-            } else {
-                Vec::new()
-            };
+            let urls: Vec<crate::counted::Counted<(String, Batch)>> =
+                if self.is_started() && !self.plugins_discovering() {
+                    std::mem::take(&mut *self.pending_urls.lock())
+                } else {
+                    Vec::new()
+                };
             let dirty = self.dirty.swap(false, Ordering::AcqRel);
             if events.is_empty() && jobs.is_empty() && urls.is_empty() && !dirty {
                 break;
@@ -1231,14 +1286,22 @@ impl AppCoordinator {
                 } else if let Some(shared_engine) = shared_engine
                     && crate::idle_profiles::unloadable(&folder)
                 {
-                    let mut bridge = self.bridge.lock();
-                    if !bridge.profiles.iter().any(|(_, id)| id == shared_engine) {
-                        bridge
-                            .lifecycle
-                            .profiles
-                            .orphaned
-                            .insert(folder.clone(), shared_engine);
-                        bridge.lifecycle.profiles.had_pages.insert(folder);
+                    let orphaned = {
+                        let mut bridge = self.bridge.lock();
+                        if !bridge.profiles.iter().any(|(_, id)| id == shared_engine) {
+                            bridge
+                                .lifecycle
+                                .profiles
+                                .orphaned
+                                .insert(folder.clone(), shared_engine);
+                            bridge.lifecycle.profiles.had_pages.insert(folder);
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if orphaned {
+                        self.wake_lifecycle();
                     }
                 }
             }
@@ -1303,13 +1366,16 @@ impl AppCoordinator {
                         } else if !bound_elsewhere
                             && crate::idle_profiles::unloadable(&previous_folder)
                         {
-                            let mut bridge = self.bridge.lock();
-                            bridge
-                                .lifecycle
-                                .profiles
-                                .orphaned
-                                .insert(previous_folder.clone(), old_engine);
-                            bridge.lifecycle.profiles.had_pages.insert(previous_folder);
+                            {
+                                let mut bridge = self.bridge.lock();
+                                bridge
+                                    .lifecycle
+                                    .profiles
+                                    .orphaned
+                                    .insert(previous_folder.clone(), old_engine);
+                                bridge.lifecycle.profiles.had_pages.insert(previous_folder);
+                            }
+                            self.wake_lifecycle();
                         }
                     }
                 } else {
@@ -1414,6 +1480,7 @@ impl AppCoordinator {
             Action::CloseTabs { .. }
             | Action::UnloadTopApp { .. }
             | Action::CloseSyncedTabs { .. }
+            | Action::CloseTabsClosedElsewhere { .. }
             | Action::ClearUnpinned { .. }
             | Action::CloseDuplicateTabs { .. }
             | Action::CloseGroup { .. }
@@ -2379,6 +2446,17 @@ impl AppCoordinator {
         }
     }
 
+    pub fn should_focus_browser_window(&self, window: &WindowId) -> bool {
+        if self.config.background {
+            return false;
+        }
+        let state = self.store.snapshot();
+        match state.focus_order.first() {
+            Some(focused) => focused == window,
+            None => crate::reconcile::primary_browser_window(&state).as_ref() == Some(window),
+        }
+    }
+
     pub fn present_window(&self, window: &WindowId) -> Presentation {
         let focused = self.store.snapshot().focus_order.first() == Some(window);
         if focused && !self.config.background {
@@ -2820,6 +2898,7 @@ impl AppCoordinator {
         self.download_quit_holds.lock().clear();
         self.shutting_down.store(false, Ordering::Release);
         self.hidden_wake();
+        self.wake_lifecycle();
         self.control_quit_cancelled();
     }
 
@@ -3912,6 +3991,24 @@ impl UiHost for AppCoordinator {
         self.tab_views(&tab_id)
     }
 
+    fn tracks_page_slots(&self) -> bool {
+        self.engine()
+            .is_some_and(|engine| engine.app_owns_windows())
+    }
+
+    fn page_slots(&self, window: WindowId, frames: Vec<(TabId, Rect)>) {
+        if self.is_shutting_down() || self.store.snapshot().window(window.as_str()).is_none() {
+            return;
+        }
+        let mut bridge = self.bridge.lock();
+        if bridge.page_slots.get(&window) == Some(&frames) {
+            return;
+        }
+        bridge.page_slots.insert(window, frames);
+        drop(bridge);
+        self.mark_dirty();
+    }
+
     fn devtools_layout(
         &self,
         tab_id: TabId,
@@ -4912,13 +5009,6 @@ impl UiHost for AppCoordinator {
         self.page_overlay_of(tab_id)
     }
 
-    fn new_tab_notice(
-        &self,
-        window_id: &WindowId,
-    ) -> Option<ardia_ui::window::page_overlays::NewTabNotice> {
-        self.new_tab_notice_of(window_id)
-    }
-
     fn frozen_picture(&self, window_id: &WindowId) -> Option<Arc<gpui::Image>> {
         self.frozen_picture_in(window_id)
     }
@@ -4929,6 +5019,26 @@ impl UiHost for AppCoordinator {
 
     fn remember_tab_picture(&self, tab_id: &TabId) {
         self.remember_picture(tab_id);
+    }
+
+    fn has_retired_tab_pictures(&self) -> bool {
+        self.has_retired_pictures()
+    }
+
+    fn take_retired_tab_pictures(&self) -> Vec<Arc<gpui::RenderImage>> {
+        self.take_retired_pictures()
+    }
+
+    fn tab_switch_ticket(&self, window_id: &WindowId, tab_id: &TabId) -> u64 {
+        self.tab_switch_ticket_for(window_id, tab_id)
+    }
+
+    fn finish_tab_switch(&self, window_id: &WindowId, tab_id: &TabId, ticket: u64) {
+        let window_id = window_id.clone();
+        let tab_id = tab_id.clone();
+        self.post(move |coordinator| {
+            coordinator.release_tab_switch(&window_id, &tab_id, ticket);
+        });
     }
 
     fn capture_shown(
@@ -5558,6 +5668,285 @@ mod tests {
         app.pump();
         app.pump();
         assert_eq!(ran.load(Ordering::SeqCst), 1, "and only once");
+    }
+
+    #[test]
+    fn launch_opens_focused_window_before_secondary_windows() {
+        let store = Arc::new(BrowserStore::in_memory(
+            ardia_state::BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(
+                    ardia_state::persistence::session::LoadOptions::default(),
+                ),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch("unit-multi"),
+        ));
+        let mock = Arc::new(ardia_engine::MockBrowserEngine::started());
+        let engine: Arc<dyn BrowserEngine> = mock.clone();
+        let app = AppCoordinator::new(store, engine, CoordinatorConfig::default());
+        app.show_windows_before_tabs();
+        let first = app
+            .dispatch_action(Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: None,
+                url: Some("https://first.example/".into()),
+                frame: None,
+            })
+            .expect("first window")
+            .window
+            .expect("first id");
+        let second = app
+            .dispatch_action(Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: None,
+                url: Some("https://second.example/".into()),
+                frame: None,
+            })
+            .expect("second window")
+            .window
+            .expect("second id");
+        assert_eq!(app.focused_window().as_ref(), Some(&second));
+        assert!(app.should_focus_browser_window(&second));
+        assert!(!app.should_focus_browser_window(&first));
+        app.start();
+        let opened_pass_1: Vec<WindowId> = app
+            .take_effects()
+            .into_iter()
+            .filter_map(|effect| match effect {
+                ShellEffect::OpenBrowserWindow { window, .. } => Some(window),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(opened_pass_1, vec![second]);
+        assert!(mock.live_tabs().is_empty());
+        app.pump();
+        let opened_pass_2: Vec<WindowId> = app
+            .take_effects()
+            .into_iter()
+            .filter_map(|effect| match effect {
+                ShellEffect::OpenBrowserWindow { window, .. } => Some(window),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(opened_pass_2, vec![first]);
+        assert_eq!(mock.live_tabs().len(), 1);
+        app.pump();
+        assert_eq!(mock.live_tabs().len(), 2);
+    }
+
+    #[test]
+    fn secondary_windows_wait_while_the_focused_window_profile_is_loading() {
+        let store = Arc::new(BrowserStore::in_memory(
+            ardia_state::BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(
+                    ardia_state::persistence::session::LoadOptions::default(),
+                ),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch("unit-primary-hold"),
+        ));
+        let engine: Arc<dyn BrowserEngine> = Arc::new(ardia_engine::MockBrowserEngine::started());
+        let app = AppCoordinator::new(store, engine, CoordinatorConfig::default());
+        app.show_windows_before_tabs();
+        let work = app
+            .dispatch_action(Action::CreateProfile {
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            })
+            .expect("work profile")
+            .profile
+            .expect("work id");
+        let first = app
+            .dispatch_action(Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: None,
+                url: Some("https://first.example/".into()),
+                frame: None,
+            })
+            .expect("first window")
+            .window
+            .expect("first id");
+        let second = app
+            .dispatch_action(Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: Some(work.clone()),
+                url: Some("https://second.example/".into()),
+                frame: None,
+            })
+            .expect("second window")
+            .window
+            .expect("second id");
+        assert_eq!(app.focused_window().as_ref(), Some(&second));
+        app.bridge.lock().profile_waits.insert(work, 1);
+        let opened = |app: &AppCoordinator| -> Vec<WindowId> {
+            app.take_effects()
+                .into_iter()
+                .filter_map(|effect| match effect {
+                    ShellEffect::OpenBrowserWindow { window, .. } => Some(window),
+                    _ => None,
+                })
+                .collect()
+        };
+        app.start();
+        assert_eq!(opened(&app), vec![second]);
+        for _ in 0..3 {
+            app.mark_dirty();
+            app.pump();
+            assert!(
+                opened(&app).is_empty(),
+                "a secondary window opened while the focused window's profile was still loading"
+            );
+        }
+        assert!(
+            !app.first_window_tabs_shown
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
+
+        *app.first_window_hold_since.lock() =
+            Some(std::time::Instant::now() - std::time::Duration::from_secs(3));
+        app.mark_dirty();
+        app.pump();
+        assert_eq!(opened(&app), vec![first]);
+        assert!(
+            app.first_window_tabs_shown
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
+    }
+
+    #[test]
+    fn secondary_windows_wait_while_the_focused_plugin_page_waits_for_discovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = std::fs::canonicalize(dir.path()).unwrap();
+        let store = Arc::new(BrowserStore::in_memory(
+            ardia_state::BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(
+                    ardia_state::persistence::session::LoadOptions::default(),
+                ),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch("unit-primary-plugin-hold"),
+        ));
+        let engine: Arc<dyn BrowserEngine> = Arc::new(ardia_engine::MockBrowserEngine::started());
+        let app = AppCoordinator::new(store, engine, CoordinatorConfig::default());
+        app.show_windows_before_tabs();
+        let service = crate::plugins::create(&app, &data, true);
+        service.begin_async_start();
+        *app.plugins.lock() = Some(Arc::clone(&service));
+        let first = app
+            .dispatch_action(Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: None,
+                url: Some("https://first.example/".into()),
+                frame: None,
+            })
+            .expect("first window")
+            .window
+            .expect("first id");
+        let focused = app
+            .dispatch_action(Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: None,
+                url: Some("ardia://demo-plugin/home".into()),
+                frame: None,
+            })
+            .expect("plugin window")
+            .window
+            .expect("plugin window id");
+        assert_eq!(app.focused_window().as_ref(), Some(&focused));
+        let plugin_tab = app
+            .store()
+            .snapshot()
+            .window(focused.as_str())
+            .and_then(|w| w.active_tab().cloned())
+            .expect("plugin tab");
+        let opened = |app: &AppCoordinator| -> Vec<WindowId> {
+            app.take_effects()
+                .into_iter()
+                .filter_map(|effect| match effect {
+                    ShellEffect::OpenBrowserWindow { window, .. } => Some(window),
+                    _ => None,
+                })
+                .collect()
+        };
+        app.start();
+        assert_eq!(opened(&app), vec![focused]);
+        for _ in 0..3 {
+            app.mark_dirty();
+            app.pump();
+            assert!(
+                opened(&app).is_empty(),
+                "a secondary window opened while the focused plugin page waited for discovery"
+            );
+        }
+        assert!(app.engine_tab(&plugin_tab).is_none());
+        assert!(
+            !app.first_window_tabs_shown
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
+
+        service.finish_discovery();
+        let mut later: Vec<WindowId> = Vec::new();
+        for _ in 0..3 {
+            app.mark_dirty();
+            app.pump();
+            later.extend(opened(&app));
+        }
+        assert!(app.engine_tab(&plugin_tab).is_some());
+        assert_eq!(later, vec![first]);
+        assert!(
+            app.first_window_tabs_shown
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
+    }
+
+    #[test]
+    fn saved_plugin_page_and_queued_launch_urls_wait_for_plugin_discovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = std::fs::canonicalize(dir.path()).unwrap();
+        let store = Arc::new(BrowserStore::in_memory(
+            ardia_state::BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(
+                    ardia_state::persistence::session::LoadOptions::default(),
+                ),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch("unit-plugin-defer"),
+        ));
+        let engine: Arc<dyn BrowserEngine> = Arc::new(ardia_engine::MockBrowserEngine::started());
+        let app = AppCoordinator::new(store, engine, CoordinatorConfig::default());
+        let service = crate::plugins::create(&app, &data, true);
+        service.begin_async_start();
+        *app.plugins.lock() = Some(Arc::clone(&service));
+
+        let window = app
+            .dispatch_action(Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: None,
+                url: Some("ardia://demo-plugin/home".into()),
+                frame: None,
+            })
+            .expect("window")
+            .window
+            .expect("window id");
+        let plugin_tab = app
+            .store()
+            .snapshot()
+            .window(window.as_str())
+            .and_then(|w| w.active_tab().cloned())
+            .expect("plugin tab");
+        app.queue_urls(["https://launch-link.example/".to_owned()]);
+        app.start();
+        app.pump();
+
+        assert!(app.engine_tab(&plugin_tab).is_none());
+        assert_eq!(app.pending_urls.lock().len(), 1);
+
+        service.finish_discovery();
+        app.pump();
+
+        assert!(app.engine_tab(&plugin_tab).is_some());
+        assert!(app.pending_urls.lock().is_empty());
     }
 
     #[test]
