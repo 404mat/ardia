@@ -571,6 +571,10 @@ Saved passwords are Chrome's (its password manager).
   - A login changed here but not read yet isn't overwritten.
   - Turning sync off, or turning Passwords off, never removes a password. Only a password
     deleted on another Mac is deleted here.
+- **Phones.** The iPhone and Android phones read `pws:` records and never write them. The companion view hands each
+  profile its sealed logins with canonical https origins only (`fillableOrigin`) and the profile that owns them
+  (`loginsOwner`); native code opens them only for filling inside Ardia after device-owner authentication
+  (`docs/phone.md` › Passwords on iPhone). This never writes a password back to the synced records.
 - **Cadence.** Passwords are read at most every 30 s (and at once with Sync Now; pressed while a cycle runs, the cycle after it reads them).
 
 ## UX (from Dia's binary)
@@ -728,6 +732,9 @@ bookmark, settings, profile or group edit, and on Sync Now. A cycle:
       records through their snapshots; on a framework without the engine calls nothing is published or applied.
     - `companion/companion.test.ts`: the iPhone's adapters and cycle.
   - `apps/phone/scripts/bundle-shared.mjs --check`: the iPhone's bundle of this code is up to date.
+  - `pnpm -C packages/sync run test:bundle`: `companion.test.ts` again, against that bundle instead of the sources, the way
+    Android's `compileDebugSyncBundle` runs it, so a name the tests import that the bundle's entry
+    (`companion/index.ts`) doesn't export fails here and not only in the Android build.
   - `scripts/legacy-migration-e2e.mjs`: the migration tool run end to end on a scratch install.
 - Rust core (`packages/core-rs`; the Mac app, the iPhone and Linux link it, Windows still has its own C++):
   `packages/core-rs/scripts/build-xcframework.sh` builds `ArdiaCoreRS.xcframework` (Mac, iPhone, simulator; release,

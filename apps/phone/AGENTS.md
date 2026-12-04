@@ -36,6 +36,7 @@ On iPhone, missing on Android:
 | Clearing cookies and cache for a time range | all time only; history follows the range |
 | Incognito on every phone | needs a System WebView with profiles, else it asks for a WebView update |
 | Open and archived tabs in system search (#5712) | absent |
+| Fill the desktop's synced passwords inside Ardia, including Incognito (#5700) | equivalent in-app filling is in PR #5771 for #5701, pending landing |
 
 On Android, missing on iPhone:
 
