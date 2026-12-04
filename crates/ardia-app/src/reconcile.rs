@@ -627,6 +627,9 @@ impl AppCoordinator {
         }
         let mut bridge = self.bridge.lock();
         bridge.forget_closed_tabs(|tab| state.tab(tab.as_str()).is_some());
+        bridge
+            .tab_pictures
+            .release_unpainted(!state.windows.is_empty());
         bridge.pending_restores.retain(|tab, _| {
             state
                 .tab(tab.as_str())

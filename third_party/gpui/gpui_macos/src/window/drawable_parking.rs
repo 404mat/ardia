@@ -46,7 +46,9 @@ impl DrawableParking {
     }
 
     pub(super) fn sharing(mut self, instance_buffer_pool: &renderer::Context) -> Self {
-        self.pool_user = Some(instance_buffer_pool.lock().register_user());
+        self.pool_user = Some(renderer::InstanceBufferPool::register_user(
+            instance_buffer_pool,
+        ));
         self
     }
 

@@ -404,6 +404,7 @@ pub struct Switcher {
     pub revealed: Option<(usize, f32)>,
     pub wheeled: bool,
     pub pictured: Option<HashSet<TabId>>,
+    pub asked_at_show: HashSet<TabId>,
     pub late: HashSet<TabId>,
 }
 
@@ -593,7 +594,22 @@ pub fn note_closed_after_asking(state: &BrowserState, window: &str) {
     });
 }
 
-pub fn note_late_pictures(window: &str, pictured: impl Iterator<Item = TabId>) {
+pub fn late_pictures(
+    at_show: &HashSet<TabId>,
+    asked_at_show: &HashSet<TabId>,
+    already_late: &HashSet<TabId>,
+    pictured: &HashSet<TabId>,
+) -> Vec<TabId> {
+    pictured
+        .iter()
+        .filter(|id| {
+            asked_at_show.contains(*id) && !at_show.contains(*id) && !already_late.contains(*id)
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn note_late_pictures(window: &str, asked: &[TabId], pictured: impl Iterator<Item = TabId>) {
     SWITCHERS.with(|s| {
         let mut s = s.borrow_mut();
         let Some(open) = s.get_mut(window) else {
@@ -602,14 +618,10 @@ pub fn note_late_pictures(window: &str, pictured: impl Iterator<Item = TabId>) {
         let pictured: HashSet<TabId> = pictured.collect();
         let Some(at_show) = open.pictured.as_ref() else {
             open.pictured = Some(pictured);
+            open.asked_at_show = asked.iter().cloned().collect();
             return;
         };
-        let late: Vec<TabId> = pictured
-            .iter()
-            .filter(|id| !at_show.contains(*id) && !open.late.contains(*id))
-            .cloned()
-            .collect();
-        for id in late {
+        for id in late_pictures(at_show, &open.asked_at_show, &open.late, &pictured) {
             ardia_telemetry::counts::count("tab_switcher_pictures_late");
             open.late.insert(id);
         }
@@ -734,6 +746,7 @@ pub fn step(state: &BrowserState, window: &str, backward: bool, now: Instant) ->
                 revealed: None,
                 wheeled: false,
                 pictured: None,
+                asked_at_show: HashSet::new(),
                 late: HashSet::new(),
             },
         )
@@ -1290,13 +1303,13 @@ pub fn overlay(c: &Chrome) -> Option<AnyElement> {
             }
         });
     }
-    let pictures = if list {
-        HashMap::new()
+    let asked: &[TabId] = if list {
+        &[]
     } else {
-        let wanted = pictured_range(open.ids.len(), offset, size.viewport, stride);
-        pictures_for(c, &open.ids[wanted])
+        &open.ids[pictured_range(open.ids.len(), offset, size.viewport, stride)]
     };
-    note_late_pictures(&key, pictures.keys().cloned());
+    let pictures = pictures_for(c, asked);
+    note_late_pictures(&key, asked, pictures.keys().cloned());
     let items: Vec<AnyElement> = open
         .ids
         .iter()
@@ -1422,6 +1435,21 @@ mod tests {
             Some("tab_switcher_shown_compact_list")
         );
         assert_eq!(shown_field(TabSwitcherView::None), None);
+    }
+
+    #[test]
+    fn only_cards_asked_for_at_open_count_as_late() {
+        let id = |name: &str| TabId::new(name);
+        let set = |names: &[&str]| names.iter().map(|name| id(name)).collect::<HashSet<_>>();
+        let at_show = set(&["a"]);
+        let asked_at_show = set(&["a", "b"]);
+        let pictured = set(&["a", "b", "far"]);
+        assert_eq!(
+            late_pictures(&at_show, &asked_at_show, &HashSet::new(), &pictured),
+            vec![id("b")],
+            "a card revealed later by scrolling isn't late"
+        );
+        assert!(late_pictures(&at_show, &asked_at_show, &set(&["b"]), &pictured).is_empty());
     }
 
     #[test]

@@ -64,7 +64,7 @@ impl AtlasGpuReads {
         *self.on_reclaimable.lock() = Some(notify);
     }
 
-    fn latest_submitted(&self) -> u64 {
+    pub(crate) fn latest_submitted(&self) -> u64 {
         self.submitted.load(Ordering::Acquire)
     }
 

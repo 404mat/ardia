@@ -211,6 +211,12 @@ impl TabPictures {
         !self.retired.is_empty()
     }
 
+    pub fn release_unpainted(&mut self, browser_windows_left: bool) {
+        if !browser_windows_left {
+            self.retired.clear();
+        }
+    }
+
     pub fn take_retired(&mut self) -> Vec<Arc<RenderImage>> {
         std::mem::take(&mut self.retired)
     }
@@ -634,6 +640,26 @@ mod tests {
     fn has_bytes(pictures: &mut TabPictures, tab: &TabId) -> bool {
         let (shown, job) = pictures.wanted(tab);
         shown.is_some() || job.is_some()
+    }
+
+    #[test]
+    fn retired_pictures_are_let_go_once_no_browser_window_can_sweep_them() {
+        let mut pictures = TabPictures::default();
+        let tab = TabId::new("t");
+        pictures.keep_bytes(tab.clone(), jpeg());
+        shown_now(&mut pictures, &tab);
+        pictures.retain_open(&|_| false);
+        assert!(pictures.has_retired());
+        pictures.release_unpainted(true);
+        assert!(
+            pictures.has_retired(),
+            "a browser window left will sweep them from its atlas"
+        );
+        pictures.release_unpainted(false);
+        assert!(
+            !pictures.has_retired(),
+            "with no browser window left nothing paints them, so the images are freed"
+        );
     }
 
     #[test]

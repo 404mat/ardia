@@ -172,12 +172,24 @@ impl Default for InstanceBufferPool {
 
 #[allow(missing_docs)]
 #[derive(Debug)]
-pub struct InstanceBufferPoolUser(Arc<AtomicBool>);
+pub struct InstanceBufferPoolUser {
+    idle: Arc<AtomicBool>,
+    pool: std::sync::Weak<Mutex<InstanceBufferPool>>,
+}
 
 impl InstanceBufferPoolUser {
     #[allow(missing_docs)]
     pub fn set_idle(&self, idle: bool) {
-        self.0.store(idle, Ordering::Release);
+        self.idle.store(idle, Ordering::Release);
+    }
+}
+
+impl Drop for InstanceBufferPoolUser {
+    fn drop(&mut self) {
+        self.idle.store(true, Ordering::Release);
+        if let Some(pool) = self.pool.upgrade() {
+            pool.lock().shrink_if_every_user_idle();
+        }
     }
 }
 
@@ -196,11 +208,15 @@ impl InstanceBufferPool {
     }
 
     #[allow(missing_docs)]
-    pub fn register_user(&mut self) -> InstanceBufferPoolUser {
+    pub fn register_user(pool: &Arc<Mutex<Self>>) -> InstanceBufferPoolUser {
         let idle = Arc::new(AtomicBool::new(false));
-        self.users.retain(|user| user.strong_count() > 0);
-        self.users.push(Arc::downgrade(&idle));
-        InstanceBufferPoolUser(idle)
+        let mut locked = pool.lock();
+        locked.users.retain(|user| user.strong_count() > 0);
+        locked.users.push(Arc::downgrade(&idle));
+        InstanceBufferPoolUser {
+            idle,
+            pool: Arc::downgrade(pool),
+        }
     }
 
     #[allow(missing_docs)]
@@ -626,6 +642,15 @@ impl MetalRenderer {
         Ok(())
     }
 
+    fn generation_for(&self, format: MTLPixelFormat) -> u64 {
+        let current = self.format_generation.load(Ordering::Acquire);
+        if format == self.drawable_format {
+            current
+        } else {
+            current.wrapping_sub(1)
+        }
+    }
+
     #[allow(missing_docs)]
     pub fn presented_stale_format(&self) -> bool {
         self.presented_stale_format
@@ -1021,13 +1046,14 @@ impl MetalRenderer {
         } else {
             self.transaction_presents_handed_off += 1;
             if self.deferred_present_ready.is_some() {
+                let format_generation = self.generation_for(drawable.texture().pixelFormat());
                 self.deferred_present = Some(DeferredPresent {
                     drawable,
                     composited,
                     handoff,
                     layer,
                     layer_opaque,
-                    format_generation: self.format_generation.load(Ordering::Acquire),
+                    format_generation,
                     current_format_generation: self.format_generation.clone(),
                 });
             } else {
@@ -1143,8 +1169,6 @@ impl MetalRenderer {
             )
         })?;
         let mut surface_textures = Vec::new();
-        let atlas_reads = self.sprite_atlas.gpu_reads();
-        let atlas_read = atlas_reads.begin();
         let command_buffer = self.draw_primitives_to_texture(
             scene,
             &instance_bindings,
@@ -1154,6 +1178,8 @@ impl MetalRenderer {
             &mut writer,
             composited,
         )?;
+        let atlas_reads = self.sprite_atlas.gpu_reads();
+        let atlas_read = atlas_reads.begin();
 
         let instance_buffer_pool = self.instance_buffer_pool.clone();
         let frame_resources = Cell::new(Some((writer.finish(), surface_textures)));
@@ -3046,30 +3072,82 @@ mod tests {
 
     #[test]
     fn the_shared_instance_pool_shrinks_only_once_every_window_is_idle() {
-        let mut pool = InstanceBufferPool::default();
-        let animating = pool.register_user();
-        let first_idle = pool.register_user();
-        let second_idle = pool.register_user();
-        pool.reset(DEFAULT_INSTANCE_BUFFER_SIZE * 8);
+        let pool = Arc::new(Mutex::new(InstanceBufferPool::default()));
+        let animating = InstanceBufferPool::register_user(&pool);
+        let first_idle = InstanceBufferPool::register_user(&pool);
+        let second_idle = InstanceBufferPool::register_user(&pool);
+        pool.lock().reset(DEFAULT_INSTANCE_BUFFER_SIZE * 8);
 
         first_idle.set_idle(true);
-        assert!(!pool.shrink_if_every_user_idle());
+        assert!(!pool.lock().shrink_if_every_user_idle());
         second_idle.set_idle(true);
-        assert!(!pool.shrink_if_every_user_idle());
+        assert!(!pool.lock().shrink_if_every_user_idle());
         assert_eq!(
-            pool.buffer_size(),
+            pool.lock().buffer_size(),
             DEFAULT_INSTANCE_BUFFER_SIZE * 8,
             "an animating window keeps the grown buffers"
         );
 
         drop(animating);
-        assert!(pool.shrink_if_every_user_idle());
-        assert_eq!(pool.buffer_size(), DEFAULT_INSTANCE_BUFFER_SIZE);
+        assert_eq!(
+            pool.lock().buffer_size(),
+            DEFAULT_INSTANCE_BUFFER_SIZE,
+            "the last drawing window closing shrinks the pool with no further park"
+        );
 
-        pool.reset(DEFAULT_INSTANCE_BUFFER_SIZE * 4);
+        pool.lock().reset(DEFAULT_INSTANCE_BUFFER_SIZE * 4);
         first_idle.set_idle(false);
-        assert!(!pool.shrink_if_every_user_idle());
-        assert_eq!(pool.buffer_size(), DEFAULT_INSTANCE_BUFFER_SIZE * 4);
+        drop(second_idle);
+        assert_eq!(
+            pool.lock().buffer_size(),
+            DEFAULT_INSTANCE_BUFFER_SIZE * 4,
+            "a window closing leaves the pool alone while another still draws"
+        );
+    }
+
+    #[test]
+    fn a_deferred_frame_in_an_old_format_drawable_is_stale_at_once() -> Result<()> {
+        let mut renderer =
+            MetalRenderer::new_headless(Arc::new(Mutex::new(InstanceBufferPool::default())))?;
+        renderer.set_drawable_format(drawable_pixel_format(true))?;
+        renderer.set_drawable_format(drawable_pixel_format(false))?;
+        let current = renderer.format_generation.load(Ordering::Acquire);
+        assert_eq!(
+            renderer.generation_for(drawable_pixel_format(false)),
+            current
+        );
+        assert_ne!(
+            renderer.generation_for(drawable_pixel_format(true)),
+            current,
+            "a frame drawn into a drawable from before the switch is stamped stale"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_frame_that_fails_to_encode_holds_no_atlas_read() -> Result<()> {
+        let mut renderer =
+            MetalRenderer::new_headless(Arc::new(Mutex::new(InstanceBufferPool::default())))?;
+        let bounds = scaled_bounds(0., 16., 16.);
+        let mut failing = Scene::default();
+        failing.insert_primitive(PaintSurface {
+            order: 0,
+            bounds,
+            content_mask: ContentMask { bounds },
+            image_buffer: bgra_surface(16, 16),
+        });
+        failing.finish();
+        assert!(
+            renderer
+                .render_scene_to_image(&failing, size(DevicePixels(16), DevicePixels(16)))
+                .is_err()
+        );
+        assert_eq!(
+            renderer.sprite_atlas.gpu_reads().latest_submitted(),
+            0,
+            "a frame that never reached the GPU leaves nothing for retired tiles to wait on"
+        );
+        Ok(())
     }
 
     #[test]
