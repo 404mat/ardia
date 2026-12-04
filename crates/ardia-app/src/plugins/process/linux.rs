@@ -400,25 +400,29 @@ __ardiaBridge.send(JSON.stringify({ id: 1, method: "hello" }));"#,
         let data = app.join("PluginData/netcheck");
         std::fs::create_dir_all(&plugin).unwrap();
         std::fs::create_dir_all(&data).unwrap();
-        let script = format!(
-            "import os, socket, json\n\
-def probe():\n\
-    res = {{'protocol': os.environ.get('ARDIA_PLUGIN_PROTOCOL'), 'custom': os.environ.get('ARDIA_TEST_FLAG')}}\n\
-    try:\n\
-        s = socket.create_connection(('127.0.0.1', {port}), timeout=2)\n\
-        s.close()\n\
-        res['tcp'] = 'ok'\n\
-    except Exception as e:\n\
-        res['tcp'] = type(e).__name__\n\
-    try:\n\
-        u = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\n\
-        u.close()\n\
-        res['unix'] = 'ok'\n\
-    except Exception as e:\n\
-        res['unix'] = type(e).__name__\n\
-    os.write(3, (json.dumps(res) + '\\n').encode())\n\
-probe()\n"
-        );
+        let connect =
+            format!("        s = socket.create_connection(('127.0.0.1', {port}), timeout=2)");
+        let script = [
+            "import os, socket, json",
+            "def probe():",
+            "    res = {'protocol': os.environ.get('ARDIA_PLUGIN_PROTOCOL'), 'custom': os.environ.get('ARDIA_TEST_FLAG')}",
+            "    try:",
+            connect.as_str(),
+            "        s.close()",
+            "        res['tcp'] = 'ok'",
+            "    except Exception as e:",
+            "        res['tcp'] = type(e).__name__",
+            "    try:",
+            "        u = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)",
+            "        u.close()",
+            "        res['unix'] = 'ok'",
+            "    except Exception as e:",
+            "        res['unix'] = type(e).__name__",
+            "    os.write(3, (json.dumps(res) + '\\n').encode())",
+            "probe()",
+            "",
+        ]
+        .join("\n");
         let run_probe = |network: bool| -> serde_json::Value {
             let mut env = super::super::helper_environment("netcheck", &data);
             env.push(("ARDIA_TEST_FLAG".into(), "yes".into()));
