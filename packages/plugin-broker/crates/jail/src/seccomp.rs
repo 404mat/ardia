@@ -308,7 +308,9 @@ pub fn from_bytes(bytes: &[u8]) -> io::Result<Vec<libc::sock_filter>> {
         ));
     }
     Ok(bytes
-        .chunks_exact(8)
+        .as_chunks::<8>()
+        .0
+        .iter()
         .map(|chunk| libc::sock_filter {
             code: u16::from_ne_bytes([chunk[0], chunk[1]]),
             jt: chunk[2],
