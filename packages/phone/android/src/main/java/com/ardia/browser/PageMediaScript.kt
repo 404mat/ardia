@@ -22,15 +22,17 @@ object PageMediaScript {
   const prefix = "$PREFIX";
   Object.defineProperty(window, "__ardiaMediaBridge", { value: true, configurable: false, enumerable: false, writable: false });
   let soundPaused = null;
+  let frame = null;
   listenTo("message", (event) => {
     if (soundPaused && event && event.data === "${PageSound.PAUSE_MESSAGE}") soundPaused();
   });
   return {
-    post: (body) => post(prefix + stringify(body)),
+    post: (body) => { frame = body.token; post(prefix + stringify(body)); },
     claimsHiddenPauses: true,
     soundPaused: (handler) => { soundPaused = handler; },
     listen: (command) => listenTo("message", (event) => {
       const data = event && typeof event.data === "string" ? event.data : "";
+      if (data === "${PageMediaDocument.REFRESH}") { if (frame !== null) command(frame, "report"); return; }
       if (!data.startsWith(prefix)) return;
       let order = null;
       try { order = parse(data.slice(prefix.length)); } catch (_) { return; }

@@ -775,6 +775,14 @@ pub trait UiHost: Send + Sync + 'static {
 
     fn remember_tab_picture(&self, _tab_id: &TabId) {}
 
+    fn has_retired_tab_pictures(&self) -> bool {
+        false
+    }
+
+    fn take_retired_tab_pictures(&self) -> Vec<Arc<gpui::RenderImage>> {
+        Vec::new()
+    }
+
     fn tab_switch_ticket(&self, _window_id: &WindowId, _tab_id: &TabId) -> u64 {
         0
     }
