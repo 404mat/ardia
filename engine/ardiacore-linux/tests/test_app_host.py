@@ -46,6 +46,27 @@ const char* ARDIA_CALL ArdiaAppStartFailureText(void) {
 '''
 
 
+APP_POINTER_TYPES = r'(?:ArdiaEngine(?:Reply|EventSink|Task|FdReady|Ask)|ArdiaApp\w+Function)'
+APP_ENTRY_POINTS = {'abi_version_fn', 'start_fn', 'stop_fn_', 'failure_text_fn_', 'event_sink_'}
+
+
+def direct_app_calls(source):
+    pointers = set(re.findall(APP_POINTER_TYPES + r'\s+(\w+)\s*[=;,)]', source))
+    pointers |= set(re.findall(r'auto\s+(\w+)\s*=\s*reinterpret_cast<' + APP_POINTER_TYPES + '>', source))
+    pointers |= APP_ENTRY_POINTS & set(re.findall(r'\w+', source))
+    lines = []
+    for pointer in sorted(pointers):
+        for match in re.finditer(r'(?<![\w:])' + re.escape(pointer) + r'\s*\(', source):
+            if source[:match.start()].rstrip().endswith((':', ',')):
+                continue
+            before = source[source.rfind('\n', 0, match.start()) + 1:match.start()]
+            member = re.search(r'(?:->|\.)$', before)
+            if not member and re.search(r'[\w>*&]\s+$', before) and not re.search(r'\b(?:return|else|co_return)\s+$', before):
+                continue
+            lines.append(source.count('\n', 0, match.start()) + 1)
+    return sorted(set(lines))
+
+
 class LinuxAppHostTests(unittest.TestCase):
     def test_copied_engine_api_header_matches_canonical_crate_header(self):
         canonical = (REPO / 'crates/ardia-engine/include/ardia_engine_api.h').read_bytes()
@@ -124,23 +145,25 @@ class LinuxAppHostTests(unittest.TestCase):
         helper = (LINUX / 'ac_linux_app_call.h').read_text()
         self.assertIn('[[clang::no_sanitize("cfi-icall")]]', helper)
         self.assertIn('CallIntoApp(Function function', helper)
-        app_types = r'(?:ArdiaEngine(?:Reply|EventSink|Task|FdReady|Ask)|ArdiaApp\w+Function)'
         for name in ('ac_linux_app_host.cc', 'ac_linux_app_core.cc', 'ac_linux_fd_watch.cc'):
-            source = (LINUX / name).read_text()
-            pointers = set(re.findall(app_types + r'\s+(\w+)\s*[=;,)]', source))
-            pointers |= set(re.findall(r'auto\s+(\w+)\s*=\s*reinterpret_cast<' + app_types + '>', source))
-            pointers |= {'abi_version_fn', 'start_fn', 'stop_fn_', 'failure_text_fn_', 'event_sink_'} & set(re.findall(r'\w+', source))
-            self.assertTrue(pointers or name == 'ac_linux_app_core.cc', name)
-            for pointer in sorted(pointers):
-                for match in re.finditer(r'(?<![\w.>:])' + re.escape(pointer) + r'\s*\(', source):
-                    line = source.count('\n', 0, match.start()) + 1
-                    before = source[source.rfind('\n', 0, match.start()) + 1:match.start()]
-                    if source[:match.start()].rstrip().endswith((':', ',')):
-                        continue
-                    if re.search(r'[\w>*&]\s+$', before) and not re.search(r'\b(?:return|else|co_return)\s+$', before):
-                        continue
-                    self.fail(f'{name}:{line} calls the app pointer {pointer} directly; '
-                              'call it through CallIntoApp so cfi-icall does not trap on a pointer from dlsym')
+            calls = direct_app_calls((LINUX / name).read_text())
+            self.assertEqual(calls, [], f'{name} calls app pointers directly at lines {calls}; '
+                             'call them through CallIntoApp so cfi-icall does not trap on a pointer from dlsym')
+
+    def test_the_cfi_guard_finds_bare_and_member_calls_and_accepts_call_into_app(self):
+        source = """
+struct Host {
+  ArdiaEngineEventSink event_sink_ = nullptr;
+  ArdiaEngineFdReady ready;
+  Host(ArdiaEngineFdReady r) : ready(r) {}
+  void Bare(void* context) { event_sink_(context, "t", "{}"); }
+  void Member(Host* source) { source->ready(nullptr, 1, 2); }
+  void This() { this->event_sink_(nullptr, "t", "{}"); }
+  void Wrapped(void* context) { CallIntoApp(event_sink_, context, "t", "{}"); }
+  void Field(Host* source) { CallIntoApp(source->ready, nullptr, 1, 2); }
+};
+"""
+        self.assertEqual(direct_app_calls(source), [6, 7, 8])
 
     def test_app_host_wires_v2_api_never_dlcloses_and_hooks_lifecycle(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()
