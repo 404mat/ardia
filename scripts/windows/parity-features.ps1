@@ -459,6 +459,7 @@ try {
  }
  Case 'native-full-page-capture-and-paste' {
   Rpc 'activate_tab' @{tab=$script:tab}|Out-Null
+  Wait-Frames 3500
   Rpc 'settings.set' @{values=@{shortcuts=@{capture='f9';captureFullPage='f8';toggleDevTools='f12'}}}|Out-Null
   Key 'f8'
   Wait-Frames 5000
@@ -530,9 +531,10 @@ try {
   $script:extensionTab=$script:tab
   Wait-Frames 1500
   $before=@(Native-Windows 'popup-before')
-  $target=$before|Where-Object {$_.kind -eq 'Chrome_RenderWidgetHostHWND' -and $_.visible -and $_.width -gt 400}|Select-Object -First 1
+  $target=$before|Where-Object {$_.kind -eq 'Chrome_WidgetWin_1' -and $_.visible -and $_.width -gt 400}|Select-Object -First 1
   Assert ([bool]$target) 'extension launch native renderer missing'
   $point=[IntPtr](80 -bor (35 -shl 16))
+  [ArdiaNative]::PostMessage([IntPtr]$target.handle,0x200,[IntPtr]0,$point)|Out-Null
   [ArdiaNative]::PostMessage([IntPtr]$target.handle,0x201,[IntPtr]1,$point)|Out-Null
   [ArdiaNative]::PostMessage([IntPtr]$target.handle,0x202,[IntPtr]0,$point)|Out-Null
   Wait-Frames 4000
@@ -554,9 +556,10 @@ try {
   Assert ([bool]$script:extensionTab) 'extension launch tab missing'
   Rpc 'activate_tab' @{tab=$script:extensionTab}|Out-Null;Wait-Frames 500
   $before=@(Native-Windows 'panel-before')
-  $target=$before|Where-Object {$_.kind -eq 'Chrome_RenderWidgetHostHWND' -and $_.visible -and $_.width -gt 400}|Select-Object -First 1
+  $target=$before|Where-Object {$_.kind -eq 'Chrome_WidgetWin_1' -and $_.visible -and $_.width -gt 400}|Select-Object -First 1
   Assert ([bool]$target) 'extension launch native renderer missing'
   $point=[IntPtr](270 -bor (35 -shl 16))
+  [ArdiaNative]::PostMessage([IntPtr]$target.handle,0x200,[IntPtr]0,$point)|Out-Null
   [ArdiaNative]::PostMessage([IntPtr]$target.handle,0x201,[IntPtr]1,$point)|Out-Null
   [ArdiaNative]::PostMessage([IntPtr]$target.handle,0x202,[IntPtr]0,$point)|Out-Null
   Wait-Frames 3500
