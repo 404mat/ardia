@@ -5006,13 +5006,6 @@ impl UiHost for AppCoordinator {
         self.page_overlay_of(tab_id)
     }
 
-    fn new_tab_notice(
-        &self,
-        window_id: &WindowId,
-    ) -> Option<ardia_ui::window::page_overlays::NewTabNotice> {
-        self.new_tab_notice_of(window_id)
-    }
-
     fn frozen_picture(&self, window_id: &WindowId) -> Option<Arc<gpui::Image>> {
         self.frozen_picture_in(window_id)
     }
@@ -5023,6 +5016,14 @@ impl UiHost for AppCoordinator {
 
     fn remember_tab_picture(&self, tab_id: &TabId) {
         self.remember_picture(tab_id);
+    }
+
+    fn has_retired_tab_pictures(&self) -> bool {
+        self.has_retired_pictures()
+    }
+
+    fn take_retired_tab_pictures(&self) -> Vec<Arc<gpui::RenderImage>> {
+        self.take_retired_pictures()
     }
 
     fn tab_switch_ticket(&self, window_id: &WindowId, tab_id: &TabId) -> u64 {

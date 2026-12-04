@@ -22,9 +22,15 @@ mod macos {
     };
     use ardia_engine::ArmedPanel;
     use ardia_state::TabId;
+    use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject, ClassBuilder, NSObjectProtocol};
-    use objc2::{ClassType, MainThreadOnly, class, define_class, msg_send};
+    use objc2::{ClassType, MainThreadMarker, MainThreadOnly, class, define_class, msg_send};
     use objc2_app_kit::NSView;
+    use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+    use objc2_web_kit::{
+        WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView,
+        WKWebViewConfiguration, WKWebpagePreferences,
+    };
     use serde_json::Value;
 
     fn fake_native_view_container_class() -> &'static AnyClass {
@@ -95,7 +101,7 @@ mod macos {
             seen.insert(path.clone());
         }
         let (status, kind, extra, content): (&str, &str, &str, Vec<u8>) = match path.as_str() {
-            "/" | "/again" => ("200 OK", "text/html", "", INDEX.as_bytes().to_vec()),
+            "/" | "/again" | "/third" => ("200 OK", "text/html", "", INDEX.as_bytes().to_vec()),
             "/hsts" => (
                 "200 OK",
                 "text/html",
@@ -846,6 +852,114 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         asked.get() >= 3 && after.is_some() && !landed
     }
 
+    fn clipboard_guarded(web: &WKWebView) -> bool {
+        let guard = NSString::from_str(site_settings::CLIPBOARD_GUARD);
+        let controller = unsafe { web.configuration().userContentController() };
+        unsafe { controller.userScripts() }
+            .iter()
+            .any(|script| unsafe { script.source() }.isEqualToString(&guard))
+    }
+
+    fn page_on(mtm: MainThreadMarker, controller: &WKUserContentController) -> Retained<WKWebView> {
+        unsafe {
+            let config = WKWebViewConfiguration::new(mtm);
+            config.setUserContentController(controller);
+            let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(100.0, 100.0));
+            WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), frame, &config)
+        }
+    }
+
+    fn apply_settings(mtm: MainThreadMarker, web: &WKWebView, profile: &str, url: &str) -> bool {
+        let applied = Arc::new(Mutex::new(false));
+        let done = applied.clone();
+        let preferences = unsafe { WKWebpagePreferences::new(mtm) };
+        site_settings::apply(
+            web,
+            &preferences,
+            profile,
+            url,
+            Box::new(move || {
+                if let Ok(mut done) = done.lock() {
+                    *done = true;
+                }
+            }),
+        );
+        wait(5, || applied.lock().is_ok_and(|done| *done))
+    }
+
+    fn a_page_at_a_closed_pages_address_still_gets_the_clipboard_guard() -> Option<bool> {
+        let mtm = MainThreadMarker::new()?;
+        let profile = "clip@native-clipboard";
+        let url = "https://clipboard.example/";
+        site_settings::set_private_choice(profile, url.trim_end_matches('/'), "clipboard", "block");
+        let (first_guarded, freed) = objc2::rc::autoreleasepool(|_| {
+            let controller = unsafe { WKUserContentController::new(mtm) };
+            let web = page_on(mtm, &controller);
+            let guarded = apply_settings(mtm, &web, profile, url) && clipboard_guarded(&web);
+            let shown = unsafe { web.configuration().userContentController() };
+            (guarded, Retained::as_ptr(&shown) as usize)
+        });
+        if !first_guarded {
+            site_settings::end_private_session("native-clipboard");
+            return Some(false);
+        }
+        pump(Duration::from_millis(200));
+        let mut held = Vec::new();
+        let reused = (0..20_000).find_map(|_| {
+            let controller = unsafe { WKUserContentController::new(mtm) };
+            if Retained::as_ptr(&controller) as usize == freed {
+                return Some(controller);
+            }
+            held.push(controller);
+            None
+        });
+        let outcome = reused.map(|controller| {
+            let web = page_on(mtm, &controller);
+            let shown = unsafe { web.configuration().userContentController() };
+            Retained::as_ptr(&shown) as usize == freed
+                && apply_settings(mtm, &web, profile, url)
+                && clipboard_guarded(&web)
+        });
+        site_settings::end_private_session("native-clipboard");
+        outcome
+    }
+
+    fn turning_the_clipboard_guard_off_keeps_the_pages_other_scripts() -> Option<bool> {
+        let mtm = MainThreadMarker::new()?;
+        let profile = "clip@native-clipboard-off";
+        let url = "https://clipboard-off.example/";
+        let origin = url.trim_end_matches('/');
+        let controller = unsafe { WKUserContentController::new(mtm) };
+        let web = page_on(mtm, &controller);
+        let shown = unsafe { web.configuration().userContentController() };
+        let kept = |source: &str| unsafe {
+            WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
+                WKUserScript::alloc(mtm),
+                &NSString::from_str(source),
+                WKUserScriptInjectionTime::AtDocumentEnd,
+                true,
+            )
+        };
+        let before = kept("window.ardiaKeptBefore = 1");
+        unsafe { shown.addUserScript(&before) };
+        site_settings::set_private_choice(profile, origin, "clipboard", "block");
+        let on = apply_settings(mtm, &web, profile, url) && clipboard_guarded(&web);
+        let after = kept("window.ardiaKeptAfter = 1");
+        unsafe { shown.addUserScript(&after) };
+        site_settings::set_private_choice(profile, origin, "clipboard", "ask");
+        let off = apply_settings(mtm, &web, profile, url) && !clipboard_guarded(&web);
+        let left: Vec<usize> = unsafe { shown.userScripts() }
+            .iter()
+            .map(|script| Retained::as_ptr(&script) as usize)
+            .collect();
+        let expected = vec![
+            Retained::as_ptr(&before) as usize,
+            Retained::as_ptr(&after) as usize,
+        ];
+        site_settings::end_private_session("native-clipboard-off");
+        Some(on && off && left == expected)
+    }
+
     pub fn run() -> i32 {
         unsafe {
             let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
@@ -1325,6 +1439,52 @@ true"#,
         );
         page::close(&tab);
 
+        let source = TabId::new("native-copy-source");
+        let source_seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let landed = |seen: &Seen, path: &str, back: bool, forward: bool| {
+            let path = path.to_owned();
+            any(seen, move |e| {
+                matches!(e, WebKitEvent::Navigation(n)
+                    if n.url.ends_with(&path) && !n.loading
+                        && n.can_go_back == back && n.can_go_forward == forward)
+            })
+        };
+        let mut in_the_middle = page::open(spec(&source, format!("{base}/"), &source_seen))
+            .is_some()
+            && wait(10, || landed(&source_seen, "/", false, false));
+        page::load(&source, &format!("{base}/again"));
+        in_the_middle &= wait(10, || landed(&source_seen, "/again", true, false));
+        page::load(&source, &format!("{base}/third"));
+        in_the_middle &= wait(10, || landed(&source_seen, "/third", true, false));
+        page::go_back(&source);
+        in_the_middle &= wait(10, || landed(&source_seen, "/again", true, true));
+        let opens_in_the_middle = |copy: &TabId| {
+            let copied: Seen = Arc::new(Mutex::new(Vec::new()));
+            page::copy_history(copy, &source, "native-test");
+            let opened = page::open(spec(copy, format!("{base}/again"), &copied)).is_some()
+                && wait(15, || landed(&copied, "/again", true, true));
+            page::close(copy);
+            opened
+        };
+        let source_file = history
+            .join(format!(
+                "p{}",
+                ardia_app::webkit::page_text::hex_upper("native-test")
+            ))
+            .join(ardia_app::webkit::page_text::hex_upper(source.as_str()));
+        let _ = std::fs::remove_file(&source_file);
+        let only_live = !source_file.exists();
+        run.check(
+            "a copy of an open page starts with its back and forward history",
+            in_the_middle && only_live && opens_in_the_middle(&TabId::new("native-copy-of-open")),
+        );
+        page::flush_history();
+        page::close(&source);
+        run.check(
+            "a copy of a closed page starts with its saved back and forward history",
+            in_the_middle && opens_in_the_middle(&TabId::new("native-copy-of-closed")),
+        );
+
         let origin = format!("http://127.0.0.1:{}", server.port);
         let cookie_seen: Seen = Arc::new(Mutex::new(Vec::new()));
         let cookie_tab = TabId::new("native-cookie");
@@ -1440,6 +1600,18 @@ true"#,
         page::close(&opener_cookie_tab);
         ardia_app::webkit::site_answers::note("native-test", &origin, "popups", None);
         site_settings::remember_policy("native-test", &origin, &serde_json::json!({}));
+
+        match a_page_at_a_closed_pages_address_still_gets_the_clipboard_guard() {
+            Some(ok) => run.check(
+                "a page at a closed page's address still gets the clipboard guard",
+                ok,
+            ),
+            None => eprintln!("skip the clipboard guard at a reused address (no address reuse)"),
+        }
+        run.check(
+            "turning the clipboard guard off keeps the page's other scripts",
+            turning_the_clipboard_guard_off_keeps_the_pages_other_scripts() == Some(true),
+        );
 
         content_rules::user_filters_text("||localhost^".into());
         let _ = wait(5, || {
