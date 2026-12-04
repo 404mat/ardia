@@ -743,22 +743,12 @@ impl AppCoordinator {
         Some((Some(engine_tab), info.committed_document_count, info.url))
     }
 
-    fn external_request_id(&self, tab: &TabId) -> Option<String> {
-        self.bridge
-            .lock()
-            .prompts
-            .entries(tab)
-            .iter()
-            .find_map(|entry| match entry {
-                PromptEntry::ExternalApp { request_id, .. } => Some(request_id.clone()),
-                _ => None,
-            })
-    }
-
     pub(crate) fn site_answer_for(&self, tab: TabId, answer: SiteAnswer) {
         match answer {
-            SiteAnswer::ExternalApp { open, remember } => {
-                if let Some(id) = self.external_request_id(&tab) {
+            SiteAnswer::ExternalApp { id, open, remember } => {
+                let owns = self.bridge.lock().prompts.request(&id)
+                    == Some((tab, RequestKind::ExternalApp));
+                if owns {
                     self.resolve_external(&id, open, remember);
                 }
             }
@@ -1384,6 +1374,81 @@ mod tests {
                 open: false,
                 remember: false,
             }
+        )));
+    }
+
+    #[test]
+    fn answering_external_app_resolves_the_exact_displayed_request_id() {
+        use ardia_engine::mock::MockCall;
+        use ardia_engine::{BrowserEngine, GlobalCommand, PromptKey};
+        let world = crate::tab_lifecycle::tests::World::new(1);
+        let tab = world.hidden[0].clone();
+        let page = world.engine_tab(&tab);
+        world.engine.emit(EngineEvent::ExternalAppRequest {
+            tab: page,
+            request: json!({ "id": "x-first", "app": "Zoom", "title": "Open Zoom?" }),
+        });
+        world.engine.emit(EngineEvent::ExternalAppRequest {
+            tab: page,
+            request: json!({ "id": "x-second", "app": "Slack", "title": "Open Slack?" }),
+        });
+        world.pump();
+        let shown = world
+            .app
+            .site_page_for(&tab)
+            .and_then(|page| page.external_app)
+            .expect("displayed external app ask");
+        assert_eq!(shown.id, "x-second");
+        world.app.site_answer_for(
+            tab.clone(),
+            SiteAnswer::ExternalApp {
+                id: shown.id,
+                open: true,
+                remember: true,
+            },
+        );
+        assert!(world.engine.calls().contains(&MockCall::Global(
+            GlobalCommand::ResolveExternalApp {
+                request_id: "x-second".into(),
+                open: true,
+                remember: true,
+            }
+        )));
+        assert!(!world.engine.calls().iter().any(|call| matches!(
+            call,
+            MockCall::Global(GlobalCommand::ResolveExternalApp { request_id, .. })
+                if request_id == "x-first"
+        )));
+        assert!(
+            !world
+                .engine
+                .events()
+                .has_open_prompt(&PromptKey::ExternalApp("x-second".into()))
+        );
+        assert!(
+            world
+                .engine
+                .events()
+                .has_open_prompt(&PromptKey::ExternalApp("x-first".into()))
+        );
+        let next = world
+            .app
+            .site_page_for(&tab)
+            .and_then(|page| page.external_app)
+            .expect("earlier ask remains until answered");
+        assert_eq!(next.id, "x-first");
+        world.app.site_answer_for(
+            tab,
+            SiteAnswer::ExternalApp {
+                id: "x-second".into(),
+                open: true,
+                remember: false,
+            },
+        );
+        assert!(!world.engine.calls().iter().any(|call| matches!(
+            call,
+            MockCall::Global(GlobalCommand::ResolveExternalApp { request_id, .. })
+                if request_id == "x-first"
         )));
     }
 

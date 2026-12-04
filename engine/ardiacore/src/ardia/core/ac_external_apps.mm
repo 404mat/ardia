@@ -37,6 +37,8 @@ struct Pending {
   base::WeakPtr<content::WebContents> contents;
   std::optional<url::Origin> origin;
   content::WeakDocumentPtr initiator;
+  content::WeakDocumentPtr primary_document;
+  bool had_primary_document = false;
   int document_commits = 0;
   bool can_remember = false;
 };
@@ -46,8 +48,17 @@ std::map<std::string, Pending>& PendingRequests() {
   return *pending;
 }
 
+int DocumentCommitsForExternalApp(content::WebContents* contents) {
+  if (!contents || !WindowHost::ForContents(contents)) {
+    return -1;
+  }
+  return TabBridge::GetOrCreate(contents)->document_commits();
+}
+
 bool AskStillOnSameDocument(content::WebContents* contents,
                             int asked_document_commits,
+                            const content::WeakDocumentPtr& primary_document,
+                            bool had_primary_document,
                             const std::optional<url::Origin>& origin,
                             const content::WeakDocumentPtr& initiator) {
   if (!contents) {
@@ -55,6 +66,12 @@ bool AskStillOnSameDocument(content::WebContents* contents,
   }
   if (TabBridge::GetOrCreate(contents)->document_commits() != asked_document_commits) {
     return false;
+  }
+  if (had_primary_document) {
+    content::RenderFrameHost* primary = primary_document.AsRenderFrameHostIfValid();
+    if (!primary || !primary->IsActive() || primary != contents->GetPrimaryMainFrame()) {
+      return false;
+    }
   }
   const bool asked_by_browser_or_extension =
       !origin || origin->scheme() == extensions::kExtensionScheme;
@@ -88,8 +105,14 @@ bool AskHost(const GURL& url,
     return false;
   }
   const int asked_document_commits = bridge->document_commits();
-  if (!AskStillOnSameDocument(contents, asked_document_commits, initiating_origin,
-                              initiator_document)) {
+  content::WeakDocumentPtr primary_document =
+      contents->GetPrimaryMainFrame()
+          ? contents->GetPrimaryMainFrame()->GetWeakDocumentPtr()
+          : content::WeakDocumentPtr();
+  const bool had_primary_document =
+      primary_document.AsRenderFrameHostIfValid() != nullptr;
+  if (!AskStillOnSameDocument(contents, asked_document_commits, primary_document,
+                              had_primary_document, initiating_origin, initiator_document)) {
     return true;
   }
   NSURL* ns_url = [NSURL URLWithString:base::SysUTF8ToNSString(url.spec())];
@@ -117,7 +140,8 @@ bool AskHost(const GURL& url,
   const std::string request_id = "x" + std::to_string(++last_id);
   if (app) {
     PendingRequests()[request_id] = {url, contents->GetWeakPtr(), initiating_origin,
-                                     initiator_document, asked_document_commits, can_remember};
+                                     initiator_document, primary_document, had_primary_document,
+                                     asked_document_commits, can_remember};
   }
   NSString* title = app ? [NSString stringWithFormat:@"Open “%@”?", name]
                         : @"No application is set to open this link";
@@ -150,10 +174,13 @@ bool AskHost(const GURL& url,
                      [](base::WeakPtr<content::WebContents> contents,
                         std::string request_id,
                         int asked_document_commits,
+                        content::WeakDocumentPtr primary_document,
+                        bool had_primary_document,
                         std::optional<url::Origin> initiating_origin,
                         content::WeakDocumentPtr initiator_document,
                         NSDictionary* request) {
                        if (!AskStillOnSameDocument(contents.get(), asked_document_commits,
+                                                   primary_document, had_primary_document,
                                                    initiating_origin, initiator_document)) {
                          PendingRequests().erase(request_id);
                          return;
@@ -167,7 +194,8 @@ bool AskHost(const GURL& url,
                        }
                      },
                      contents->GetWeakPtr(), request_id, asked_document_commits,
-                     initiating_origin, initiator_document, request));
+                     primary_document, had_primary_document, initiating_origin,
+                     initiator_document, request));
   return true;
 }
 
@@ -184,6 +212,7 @@ NSMutableArray<NSDictionary*>* TestLaunches() {
 
 void InstallExternalAppPrompts() {
   g_ardia_external_protocol_dialog = &AskHost;
+  g_ardia_external_protocol_document_commits = &DocumentCommitsForExternalApp;
 }
 
 void ResolveExternalApp(const std::string& request_id, bool open, bool remember) {
@@ -195,6 +224,7 @@ void ResolveExternalApp(const std::string& request_id, bool open, bool remember)
   PendingRequests().erase(it);
   content::WebContents* contents = pending.contents.get();
   if (!open || !AskStillOnSameDocument(contents, pending.document_commits,
+                                       pending.primary_document, pending.had_primary_document,
                                        pending.origin, pending.initiator)) {
     return;
   }
