@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -347,6 +349,31 @@ function processTable() {
     .filter((row) => row.length === 3 && row.every(Number.isInteger));
 }
 
+export const RUN_MARKER = "ARDIA_SMOKE_RUN_ID";
+
+export function markedPids(marker) {
+  if (!marker) return [];
+  const needle = `${RUN_MARKER}=${marker}`;
+  const found = [];
+  if (process.platform === "linux" && existsSync("/proc")) {
+    for (const name of readdirSync("/proc")) {
+      if (!/^\d+$/.test(name) || Number(name) === process.pid) continue;
+      try {
+        if (readFileSync(`/proc/${name}/environ`, "latin1").split("\0").includes(needle)) found.push(Number(name));
+      } catch {}
+    }
+    return found;
+  }
+  const listed = spawnSync("ps", ["-E", "-ww", "-A", "-o", "pid=", "-o", "command="], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  if (listed.status !== 0) return found;
+  for (const line of listed.stdout.split("\n")) {
+    const match = /^\s*(\d+)\s(.*)$/.exec(line);
+    if (!match || Number(match[1]) === process.pid) continue;
+    if (match[2].split(/\s+/).includes(needle)) found.push(Number(match[1]));
+  }
+  return found;
+}
+
 function ownGroup(table) {
   return table.find(([pid]) => pid === process.pid)?.[2];
 }
@@ -360,7 +387,7 @@ function alive(pid) {
   }
 }
 
-export function watchProcessFamily(rootPid, everyMs = 500) {
+export function watchProcessFamily(rootPid, { marker = null, everyMs = 500 } = {}) {
   const pids = new Set([rootPid]);
   const groups = new Set([rootPid]);
   const note = () => {
@@ -370,6 +397,13 @@ export function watchProcessFamily(rootPid, everyMs = 500) {
     for (const [pid, ppid, pgid] of table) {
       if (!children.has(ppid)) children.set(ppid, []);
       children.get(ppid).push([pid, pgid]);
+    }
+    const groupOf = new Map(table.map(([pid, , pgid]) => [pid, pgid]));
+    for (const pid of markedPids(marker)) {
+      if (pid === process.pid || pids.has(pid)) continue;
+      pids.add(pid);
+      const pgid = groupOf.get(pid);
+      if (pgid !== undefined && pgid !== mine) groups.add(pgid);
     }
     const queue = [...pids];
     while (queue.length) {
@@ -421,7 +455,8 @@ export function captureBacktrace(launch, debuggerPath, outRoot, deadline = 180_0
     let settled = false;
     let stopping = null;
     const child = spawn(command, args, { cwd: launch.cwd, env: launch.env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
-    const family = child.pid ? watchProcessFamily(child.pid) : null;
+    const family = child.pid ? watchProcessFamily(child.pid, { marker: launch.env?.[RUN_MARKER] }) : null;
+    const drained = Promise.all([once(child.stdout, "close"), once(child.stderr, "close")]).catch(() => {});
     const finish = (lines) => {
       if (settled) return;
       settled = true;
@@ -442,6 +477,7 @@ export function captureBacktrace(launch, debuggerPath, outRoot, deadline = 180_0
     const wrapUp = () => {
       stopping ??= (family ? family.stop() : Promise.resolve())
         .catch(() => {})
+        .then(() => Promise.race([drained, waitTick(500)]))
         .then(() => {
           child.stdout.destroy();
           child.stderr.destroy();
@@ -526,7 +562,7 @@ export async function runSmoke(options) {
     seedSession(dataDir);
     server = await startSmokeServer();
 
-    const env = { ...process.env, ARDIA_BACKGROUND: "1", ARDIA_DATA_DIR: dataDir, RUST_LOG: "info", XDG_SESSION_TYPE: "x11" };
+    const env = { ...process.env, ARDIA_BACKGROUND: "1", ARDIA_DATA_DIR: dataDir, RUST_LOG: "info", XDG_SESSION_TYPE: "x11", [RUN_MARKER]: randomUUID() };
     delete env.WAYLAND_DISPLAY;
     const ardiaArgs = ["--no-onboarding", "--ozone-platform=x11"];
     if (options.noSandbox) ardiaArgs.push("--no-sandbox");
@@ -543,7 +579,7 @@ export async function runSmoke(options) {
       detached: true,
       stdio: ["ignore", "pipe", "pipe"],
     });
-    family = proc.pid ? watchProcessFamily(proc.pid) : null;
+    family = proc.pid ? watchProcessFamily(proc.pid, { marker: env[RUN_MARKER] }) : null;
     proc.stdout.setEncoding("utf8");
     proc.stderr.setEncoding("utf8");
     proc.stdout.on("data", (chunk) => {

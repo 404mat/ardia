@@ -299,3 +299,36 @@ test("a backtrace log that can't be written is reported instead of stopping the 
   assert.match(lines.join("\n"), /INFO  could not write crash-backtrace\.log: /);
   assert.match(lines.join("\n"), /#0  0x1 in crash \(\)/);
 });
+
+test("a grandchild that starts its own session and is orphaned at once is still stopped", async (t) => {
+  const dir = makeTempDir(t);
+  const runtime = join(dir, "app/lib/ardia");
+  const out = join(dir, "out");
+  const pidFile = join(dir, "grandchild.pid");
+  mkdirSync(runtime, { recursive: true });
+  writeFileSync(join(runtime, "libardia_app.so"), "so");
+  writeFileSync(join(runtime, "chrome"), `#!/bin/sh\nperl -e 'use POSIX; POSIX::setsid(); exec @ARGV' "${process.execPath}" -e "setTimeout(() => {}, 60000)" &\necho $! > "${pidFile}"\nexit 132\n`, "utf8");
+  chmodSync(join(runtime, "chrome"), 0o755);
+  t.after(() => {
+    try {
+      process.kill(Number(readFileSync(pidFile, "utf8")), "SIGKILL");
+    } catch {}
+  });
+  await assert.rejects(runSmoke(crashOptions(join(dir, "app"), out, join(dir, "no-gdb"))), /exited early \(code=132/);
+  const grandchild = Number(readFileSync(pidFile, "utf8"));
+  assert.ok(grandchild > 0);
+  assert.equal(alive(grandchild), false, `the orphaned grandchild ${grandchild} outlived the smoke`);
+});
+
+test("a backtrace written right before the debugger exits is read in full", async (t) => {
+  const dir = makeTempDir(t);
+  const launcher = join(dir, "chrome");
+  writeFileSync(launcher, "#!/bin/sh\n");
+  const chattyGdb = join(dir, "gdb");
+  writeFileSync(chattyGdb, `#!/bin/sh\nperl -e 'print "x" x 1000000, "\\n"; print "#$_  0x$_ in frame$_ ()\\n" for 0..14'\n`, "utf8");
+  chmodSync(chattyGdb, 0o755);
+  const lines = await captureBacktrace({ launcher, args: [], env: process.env, cwd: dir, xvfb: false }, chattyGdb, dir);
+  const frames = lines.filter((line) => /^INFO {4}#\d+ /.test(line));
+  assert.equal(frames.length, 15, lines.slice(0, 3).join("\n"));
+  assert.match(frames.at(-1), /#14  0x14 in frame14 \(\)/);
+});
