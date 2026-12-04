@@ -1483,32 +1483,46 @@ pub mod native {
         for menu in &mut bar.menus {
             walk(&mut menu.items, map, &mut seen, &mut listed);
         }
-        let unlisted: Vec<MenuItem> = map
-            .ids()
-            .filter(|id| !listed.contains(*id))
-            .filter_map(|id| Some((id, ardia_state::commands::Command::parse_id(id)?)))
-            .filter(|(_, (command, _))| !command.id().starts_with("std:"))
-            .flat_map(|(id, (command, arg))| {
-                let listed = &listed;
-                let free = move |key: &&shortcuts::Shortcut| {
-                    !map.holders(key)
-                        .iter()
-                        .any(|holder| listed.contains(holder))
-                };
-                map.bindings(id).iter().filter(free).map(move |key| {
-                    MenuItem::Command(ardia_engine::macos::menu::CommandItem {
-                        title: command.title(arg).to_owned(),
-                        command: command.id().to_owned(),
-                        arg: arg.map(str::to_owned),
-                        shortcut: Some(appkit_shortcut(key)),
-                        hidden: true,
-                        alternate: false,
-                        enabled: true,
-                        checked: false,
-                    })
-                })
-            })
+        let mut taken: Vec<Shortcut> = bar
+            .commands()
+            .into_iter()
+            .filter_map(|item| item.shortcut.clone())
+            .chain(
+                standard_items(bar)
+                    .into_iter()
+                    .filter_map(|item| item.shortcut.clone()),
+            )
             .collect();
+        let mut unlisted = Vec::new();
+        let ids: Vec<&str> = map.ids().filter(|id| !listed.contains(*id)).collect();
+        for id in ids.into_iter().rev() {
+            use ardia_state::commands::Command;
+            let Some((command, arg)) = Command::parse_id(id) else {
+                continue;
+            };
+            if command.id().starts_with("std:")
+                || (command == Command::TabSwitcher && arg.is_none())
+            {
+                continue;
+            }
+            for key in map.bindings(id) {
+                let shortcut = appkit_shortcut(key);
+                if taken.contains(&shortcut) {
+                    continue;
+                }
+                taken.push(shortcut.clone());
+                unlisted.push(MenuItem::Command(ardia_engine::macos::menu::CommandItem {
+                    title: command.title(arg).to_owned(),
+                    command: command.id().to_owned(),
+                    arg: arg.map(str::to_owned),
+                    shortcut: Some(shortcut),
+                    hidden: true,
+                    alternate: false,
+                    enabled: true,
+                    checked: false,
+                }));
+            }
+        }
         if let Some(menu) = bar.menus.first_mut() {
             menu.items.extend(unlisted);
         }
@@ -2094,6 +2108,7 @@ mod tests {
         let wrong: Vec<&str> = sources
             .iter()
             .map(|source| source.id.as_str())
+            .filter(|id| *id != "tabSwitcher")
             .filter(|id| {
                 let mut overrides = Default::default();
                 set_override(&mut overrides, id, Some(&key));
