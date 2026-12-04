@@ -48,11 +48,72 @@ const char* ARDIA_CALL ArdiaAppStartFailureText(void) {
 
 APP_POINTER_TYPES = r'(?:ArdiaEngine(?:Reply|EventSink|Task|FdReady|Ask)|ArdiaApp\w+Function)'
 APP_ENTRY_POINTS = {'abi_version_fn', 'start_fn', 'stop_fn_', 'failure_text_fn_', 'event_sink_'}
+NON_TYPE_KEYWORDS = {'return', 'else', 'co_return', 'co_await', 'co_yield', 'throw', 'case', 'delete', 'new', 'do',
+                     'not', 'and', 'or', 'sizeof'}
+CONSTRUCTOR_PREFIX = re.compile(r'(?:^|[;{}]|(?<!:):|template\s*<[^;{}]*>|\b(?:explicit|constexpr|inline))\s*$')
 
 
-def in_member_initializer_list(source, position):
-    statement = source[max(source.rfind('{', 0, position), source.rfind(';', 0, position), source.rfind('}', 0, position)) + 1:position]
-    return '?' not in statement and re.search(r'\)\s*(?:const\s*)?(?:noexcept\s*)?(?<!:):(?!:)', statement) is not None
+def matching_open(source, close):
+    depth = 0
+    for index in range(close, -1, -1):
+        if source[index] in ')]}':
+            depth += 1
+        elif source[index] in '([{':
+            depth -= 1
+            if depth == 0:
+                return index
+    return -1
+
+
+def skip_space_back(source, index):
+    while index >= 0 and source[index].isspace():
+        index -= 1
+    return index
+
+
+def constructor_initializer_colon(source, colon):
+    if source[colon - 1:colon] == ':' or source[colon + 1:colon + 2] == ':':
+        return False
+    close = skip_space_back(source, colon - 1)
+    noexcept = re.search(r'\bnoexcept\s*$', source[:close + 1])
+    if noexcept:
+        close = skip_space_back(source, noexcept.start() - 1)
+    if source[close:close + 1] != ')':
+        return False
+    open_paren = matching_open(source, close)
+    if open_paren < 0:
+        return False
+    head = source[:open_paren].rstrip()
+    name = re.search(r'~?[\w:<>]*\w$', head)
+    return name is not None and CONSTRUCTOR_PREFIX.search(head[:name.start()].rstrip()) is not None
+
+
+def is_member_initializer_name(source, position):
+    index = skip_space_back(source, position - 1)
+    if index < 0 or source[index] not in ':,':
+        return False
+    while index >= 0:
+        char = source[index]
+        if char in ')]}':
+            index = matching_open(source, index)
+            if index < 0:
+                return False
+        elif char in '([{;?':
+            return False
+        elif char == ':' and source[index - 1:index] == ':':
+            index -= 1
+        elif char == ':':
+            return constructor_initializer_colon(source, index)
+        index -= 1
+    return False
+
+
+def is_declaration(source, position):
+    before = source[source.rfind('\n', 0, position) + 1:position]
+    declared_type = re.search(r'(\w+|>)(?:\*|&){0,2}\s+$', before)
+    if not declared_type or re.search(r'\s(?:\*|&){1,2}\s+$', before):
+        return False
+    return declared_type.group(1) not in NON_TYPE_KEYWORDS
 
 
 def direct_app_calls(source):
@@ -62,11 +123,9 @@ def direct_app_calls(source):
     lines = []
     for pointer in sorted(pointers):
         for match in re.finditer(r'(?<![\w:])' + re.escape(pointer) + r'\s*\(', source):
-            if in_member_initializer_list(source, match.start()):
-                continue
-            before = source[source.rfind('\n', 0, match.start()) + 1:match.start()]
-            member = re.search(r'(?:->|\.)$', before)
-            if not member and re.search(r'[\w>*&]\s+$', before) and not re.search(r'\b(?:return|else|co_return)\s+$', before):
+            before = source[:match.start()].rstrip()
+            member = before.endswith(('->', '.'))
+            if not member and (is_member_initializer_name(source, match.start()) or is_declaration(source, match.start())):
                 continue
             lines.append(source.count('\n', 0, match.start()) + 1)
     return sorted(set(lines))
@@ -173,6 +232,24 @@ struct Host {
 };
 """
         self.assertEqual(direct_app_calls(source), [6, 7, 8, 11, 12])
+
+    def test_the_cfi_guard_finds_calls_after_case_labels_inside_initializers_and_after_logical_and(self):
+        source = """
+struct Host {
+  ArdiaAppStopFunction stop_fn_ = nullptr;
+  ArdiaAppAbiVersionFunction abi_version_fn = nullptr;
+  uint32_t version;
+  explicit Host(ArdiaAppStopFunction stop_fn) : stop_fn_(stop_fn), version{0} {}
+  void Switch(int code) { switch (code) { case Code(): stop_fn_(); } }
+  Host(ArdiaAppStopFunction stop_fn, int)
+      : stop_fn_(stop_fn),
+        version(abi_version_fn()) {}
+  void Ready(bool ready) { ready && stop_fn_(); }
+  void Ok(bool ok) { ok && abi_version_fn(); }
+  Host() noexcept : stop_fn_(nullptr), version(Clamp(1, abi_version_fn())) {}
+};
+"""
+        self.assertEqual(direct_app_calls(source), [7, 10, 11, 12, 13])
 
     def test_app_host_wires_v2_api_never_dlcloses_and_hooks_lifecycle(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()
