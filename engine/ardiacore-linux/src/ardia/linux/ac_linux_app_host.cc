@@ -2323,12 +2323,20 @@ class LinuxAppHost : public BrowserCollectionObserver,
     base::DictValue will_shut_down;
     will_shut_down.Set("event", "willShutDown");
     Emit("bridge", std::move(will_shut_down));
-    keep_alive_.reset();
-    ChromeDevToolsManagerDelegate::AllowBrowserToClose();
     if (ui_task_runner_) {
       ui_task_runner_->PostTask(
-          FROM_HERE, base::BindOnce(&chrome::CloseAllBrowsersAndQuit));
+          FROM_HERE, base::BindOnce(&LinuxAppHost::FinishCommittedQuit,
+                                    weak_factory_.GetWeakPtr()));
     }
+  }
+
+  void FinishCommittedQuit() {
+    if (!quit_committed_) {
+      return;
+    }
+    keep_alive_.reset();
+    ChromeDevToolsManagerDelegate::AllowBrowserToClose();
+    chrome::CloseAllBrowsersAndQuit();
   }
 
   void RunEngineServiceCall(std::string name,
