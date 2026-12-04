@@ -64,6 +64,16 @@ base::DictValue Input(bool precise = true) {
   return data;
 }
 
+base::DictValue CaptureInput() {
+  base::DictValue data;
+  data.Set("frame", "18446744073709551615");
+  data.Set("x", 32.5);
+  data.Set("y", 64.25);
+  data.Set("backing", 2.0);
+  data.Set("timeoutMs", 1000.0);
+  return data;
+}
+
 int main() {
   for (bool precise : {true, false}) {
     for (const auto* phase : {"none", "mayBegin", "began", "changed", "stationary", "ended", "cancelled"}) {
@@ -112,4 +122,33 @@ int main() {
   data = Input();
   data.Set("time", 1e18);
   assert(!ParsePageWheel(data));
+  auto query = ParseCaptureBlockQuery(CaptureInput());
+  assert(query && query->frame == std::numeric_limits<uint64_t>::max());
+  assert(query->x == 32.5f && query->y == 64.25f && query->backing == 2 && query->timeout == 1000);
+  for (const auto* frame : {"", "0", "01", "-1", "+1", "18446744073709551616", "1.0", " 1"}) {
+    auto capture = CaptureInput();
+    capture.Set("frame", frame);
+    assert(!ParseCaptureBlockQuery(capture));
+  }
+  for (const auto* field : {"x", "y", "backing", "timeoutMs"}) {
+    auto capture = CaptureInput();
+    capture.Set(field, std::numeric_limits<double>::quiet_NaN());
+    assert(!ParseCaptureBlockQuery(capture));
+    capture.Set(field, std::numeric_limits<double>::infinity());
+    assert(!ParseCaptureBlockQuery(capture));
+    capture.Set(field, -1.0);
+    assert(!ParseCaptureBlockQuery(capture));
+    capture.Set(field, "3");
+    assert(!ParseCaptureBlockQuery(capture));
+  }
+  auto capture = CaptureInput();
+  capture.Set("backing", 0.0);
+  assert(!ParseCaptureBlockQuery(capture));
+  capture = CaptureInput();
+  capture.Set("timeoutMs", 1.5);
+  assert(!ParseCaptureBlockQuery(capture));
+  capture.Set("timeoutMs", 1001.0);
+  assert(!ParseCaptureBlockQuery(capture));
+  assert(!ParseCaptureBlockQuery(base::DictValue()));
+
 }

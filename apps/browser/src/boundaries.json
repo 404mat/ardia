@@ -43,6 +43,7 @@
    "guard": "Forwarded wheels resolve only an owned active attached tab and reuse Chromium native dispatch. Coordinates and deltas are finite and bounded, time is finite and nonnegative, precision is boolean and phases use an allowlist. Native history reservation applies only to registered live Aura views; a synchronous question missing a valid handled answer leaves Chromium delivery intact. Forwarded overlay wheels bypass the question. Navigation and shutdown release reservations.",
    "checks": [
     "engine/ardiacore-linux/src/ardia/linux/ac_linux_app_host.cc#std::optional<PageWheel> ParsePageWheel",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_app_host.cc#std::optional<CaptureBlockQuery> ParseCaptureBlockQuery",
     "engine/ardiacore-linux/src/ardia/linux/ac_linux_app_host.cc#content::WebContents* PageOfWidget",
     "engine/ardiacore-linux/tests/test_gpui_wheel.py#def test_native_wheel_units_phases_and_untrusted_numeric_bounds"
    ],

@@ -321,6 +321,28 @@ std::optional<int> OptionalIntArg(const base::DictValue& args,
   return std::nullopt;
 }
 
+struct CaptureBlockQuery {
+  uint64_t frame;
+  float x;
+  float y;
+  float backing;
+  int timeout;
+};
+
+std::optional<CaptureBlockQuery> ParseCaptureBlockQuery(const base::DictValue& args) {
+  const auto frame = ParseDecimalUint64(StringArg(args, "frame"));
+  const auto x = args.FindDouble("x");
+  const auto y = args.FindDouble("y");
+  const auto backing = args.FindDouble("backing");
+  const auto timeout = OptionalIntArg(args, "timeoutMs");
+  if (!frame || *frame == 0 || !x || !y || !backing || !timeout ||
+      !std::isfinite(*x) || !std::isfinite(*y) || !std::isfinite(*backing) ||
+      *x < 0 || *y < 0 || *x > 100000 || *y > 100000 ||
+      *backing <= 0 || *backing > 16 || *timeout < 1 || *timeout > 1000) return std::nullopt;
+  return CaptureBlockQuery{*frame, static_cast<float>(*x), static_cast<float>(*y),
+                           static_cast<float>(*backing), *timeout};
+}
+
 std::string KeyboardText(
     const std::array<char16_t, blink::WebKeyboardEvent::kTextLengthCap>& text) {
   size_t length = 0;
@@ -1175,6 +1197,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return true;
     }
 
+    negotiated_v2_ = selection.table == &V2Table();
     TheLifecycle().BeginStart(std::this_thread::get_id());
     ac_engine_set_event_sink(&LinuxAppHost::OnEngineServiceEvent, nullptr);
     InstallCredentialPrompts();
@@ -2955,6 +2978,27 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return;
     }
     const std::string op = StringArg(args, "op");
+    if (op == "captureBlocks") {
+      const auto query = ParseCaptureBlockQuery(args);
+      if (!query) {
+        reply.SendError("invalid capture block lookup");
+        return;
+      }
+      auto done = std::make_shared<AppReply>(std::move(reply));
+      const bool accepted = CaptureService().CaptureBlocks(
+          key, query->frame, query->x, query->y, query->backing, base::Milliseconds(query->timeout),
+          base::BindOnce([](std::shared_ptr<AppReply> done,
+                            ardia::desktop_capture::Status status, base::DictValue result) {
+            if (status != ardia::desktop_capture::Status::kOk) {
+              const std::string* error = result.FindString("error");
+              done->SendError(error ? *error : "the capture block lookup was cancelled");
+            } else {
+              done->SendDict(std::move(result));
+            }
+          }, done));
+      if (!accepted) done->SendError("the capture frame or document is no longer available");
+      return;
+    }
     if (op == "devToolsLayout") {
       auto width = args.FindDouble("width");
       auto height = args.FindDouble("height");
@@ -3220,6 +3264,15 @@ class LinuxAppHost : public BrowserCollectionObserver,
 
   void DispatchEngineOp(const base::DictValue& args, AppReply reply) {
     const std::string op = StringArg(args, "op");
+    if (op == "captureCapabilities") {
+      base::DictValue result;
+      result.Set("version", 1);
+      result.Set("blockLookup", negotiated_v2_);
+      result.Set("forwardWheel", negotiated_v2_);
+      result.Set("pageAgent", negotiated_v2_);
+      reply.SendDict(std::move(result));
+      return;
+    }
     if (op == "setAutoPictureInPicture") {
       SetLinuxAutoPictureInPicture(args.FindBool("enabled").value_or(false));
       reply.SendDict(OkDict());
@@ -3956,6 +4009,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
   void* question_handler_context_ = nullptr;
   ArdiaEngineTask display_dispatch_ = nullptr;
   void* display_dispatch_context_ = nullptr;
+  bool negotiated_v2_ = false;
   bool scroll_observer_ = false;
   bool ask_before_terminating_ = false;
   bool quit_committed_ = false;

@@ -18,9 +18,19 @@ class GpuiWheelTests(unittest.TestCase):
         for signature in ['std::optional<PageWheel::Phase> ParseWheelPhase(', 'std::string WheelPhaseName(',
                           'std::optional<PageWheel> ParsePageWheel(', 'base::DictValue PageWheelData(']:
             helpers += method(source, signature) + '\n'
+        core = (ROOT / 'src/ardia/linux/ac_linux_app_core.cc').read_text()
+        helpers += method(core, 'std::optional<uint64_t> ParseDecimalUint64(') + '\n'
+        helpers += method(core, 'std::optional<int> CheckedInt(') + '\n'
+        helpers += method(source, 'std::optional<int> OptionalIntArg(') + '\n'
+        helpers += method(source, 'struct CaptureBlockQuery') + ';\n'
+        helpers += method(source, 'std::optional<CaptureBlockQuery> ParseCaptureBlockQuery(') + '\n'
         values = VALUES.replace('  const DictValue* FindDict(std::string_view key) const {', '''  std::optional<double> FindDouble(std::string_view key) const {
     const auto* value = Find(key);
     return value && (value->is_double() || value->is_int()) ? std::optional(value->GetDouble()) : std::nullopt;
+  }
+  std::optional<int> FindInt(std::string_view key) const {
+    const auto* value = Find(key);
+    return value && value->is_int() ? std::optional(value->GetInt()) : std::nullopt;
   }
   std::optional<bool> FindBool(std::string_view key) const {
     const auto* value = Find(key);
