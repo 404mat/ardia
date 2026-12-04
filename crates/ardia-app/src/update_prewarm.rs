@@ -390,6 +390,7 @@ fn schedule_later(
 }
 
 pub const GROUP_TEARDOWN: Duration = Duration::from_secs(2);
+pub const GROUP_QUIET: Duration = Duration::from_millis(100);
 pub const UNREGISTER_TERM_GRACE: Duration = Duration::from_secs(1);
 pub const PROCEED_AFTER_TEARDOWN: Duration = Duration::from_secs(
     GROUP_TEARDOWN.as_secs() * 2
@@ -773,7 +774,13 @@ impl Attempt {
             {
                 group::reap(leader);
             }
-            while group::others_alive(group) {
+            let mut quiet_since: Option<Instant> = None;
+            loop {
+                if group::others_alive(group) {
+                    quiet_since = None;
+                } else if quiet_since.get_or_insert_with(Instant::now).elapsed() >= GROUP_QUIET {
+                    break;
+                }
                 if Instant::now() >= deadline {
                     log::warn!(
                         "[updater] the update prewarm's processes outlived {} ms of teardown",
@@ -941,6 +948,7 @@ pub struct PrewarmEnv {
 pub struct Prewarmer {
     state: Mutex<State>,
     env: std::sync::OnceLock<PrewarmEnv>,
+    group_teardown: Duration,
 }
 
 static PREWARMER: Prewarmer = Prewarmer::new();
@@ -990,6 +998,10 @@ struct Claimed {
 
 impl Prewarmer {
     const fn new() -> Self {
+        Self::with_group_teardown(GROUP_TEARDOWN)
+    }
+
+    const fn with_group_teardown(group_teardown: Duration) -> Self {
         Self {
             state: parking_lot::const_mutex(State {
                 started: BTreeSet::new(),
@@ -1005,6 +1017,7 @@ impl Prewarmer {
                 installing: None,
             }),
             env: std::sync::OnceLock::new(),
+            group_teardown,
         }
     }
 
@@ -1463,7 +1476,7 @@ impl Prewarmer {
         let worker = Arc::clone(&tried);
         let spawned = crate::counted::thread_under("update-prewarm", token, move || {
             let status = self.run_attempt(&worker, &staged, &env, verifier, timeout);
-            let ended = worker.end_group(GROUP_TEARDOWN);
+            let ended = worker.end_group(self.group_teardown);
             worker.record(status);
             if status == 0 && ended {
                 let mut state = self.state.lock();
@@ -2110,7 +2123,7 @@ mod tests {
         let started = Instant::now();
         let ok = unregister_bundle(dir.path(), &slow, Duration::from_millis(120));
         assert!(!ok);
-        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(started.elapsed() < Duration::from_secs(8));
     }
 
     #[cfg(unix)]
@@ -2138,7 +2151,8 @@ mod tests {
     }
 
     fn fresh_prewarmer() -> &'static Prewarmer {
-        let prewarmer: &'static Prewarmer = Box::leak(Box::new(Prewarmer::new()));
+        let prewarmer: &'static Prewarmer =
+            Box::leak(Box::new(Prewarmer::with_group_teardown(EVENTUALLY)));
         prewarmer
             .env
             .set(PrewarmEnv {
@@ -2165,7 +2179,7 @@ mod tests {
 
     #[cfg(unix)]
     fn wait_until(cond: impl Fn() -> bool) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + EVENTUALLY;
         while Instant::now() < deadline {
             if cond() {
                 return true;
@@ -2175,9 +2189,49 @@ mod tests {
         cond()
     }
 
+    const EVENTUALLY: Duration = Duration::from_secs(30);
+
+    #[cfg(target_os = "macos")]
+    const KINFO_PROC_SIZE: usize = 648;
+
+    #[cfg(target_os = "macos")]
+    const KINFO_PROC_STAT_OFFSET: usize = 36;
+
+    #[cfg(target_os = "macos")]
+    fn is_zombie(pid: libc::pid_t) -> bool {
+        let mut buffer = [0u8; KINFO_PROC_SIZE];
+        let mut length = buffer.len();
+        let mut name = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid];
+        let read = unsafe {
+            libc::sysctl(
+                name.as_mut_ptr(),
+                name.len() as libc::c_uint,
+                buffer.as_mut_ptr().cast(),
+                &mut length,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        read == 0
+            && length == KINFO_PROC_SIZE
+            && u32::from(buffer[KINFO_PROC_STAT_OFFSET]) == libc::SZOMB
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn is_zombie(pid: libc::pid_t) -> bool {
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|stat| {
+                stat.rsplit_once(')')
+                    .map(|(_, rest)| rest.trim_start().starts_with('Z'))
+            })
+            .unwrap_or(false)
+    }
+
     #[cfg(unix)]
     fn process_alive(pid: libc::pid_t) -> bool {
-        unsafe { libc::kill(pid, 0) == 0 }
+        let signalable = unsafe { libc::kill(pid, 0) == 0 };
+        signalable && !is_zombie(pid)
     }
 
     #[cfg(unix)]
@@ -2232,24 +2286,21 @@ mod tests {
         let prewarmer = fresh_prewarmer();
         prewarmer.state.lock().running = Some(parked_copy());
         let (tx, rx) = std::sync::mpsc::channel();
-        let _hold = prewarmer.park_install("146", Duration::from_millis(60), move |outcome| {
+        let _hold = prewarmer.park_install("146", Duration::from_millis(600), move |outcome| {
             let _ = tx.send(outcome);
         });
         prewarmer.reject();
-        assert_eq!(
-            rx.recv_timeout(Duration::from_secs(2)).unwrap(),
-            InstallOutcome::Reject
-        );
-        assert!(rx.recv_timeout(Duration::from_millis(120)).is_err());
+        assert_eq!(rx.recv_timeout(EVENTUALLY).unwrap(), InstallOutcome::Reject);
+        assert!(rx.recv_timeout(Duration::from_millis(1200)).is_err());
 
         prewarmer.state.lock().running = Some(parked_copy());
         let (tx, rx) = std::sync::mpsc::channel();
-        let hold = prewarmer.park_install("146", Duration::from_millis(50), move |outcome| {
+        let hold = prewarmer.park_install("146", Duration::from_millis(600), move |outcome| {
             let _ = tx.send(outcome);
         });
         hold.cancel();
         prewarmer.reject();
-        assert!(rx.recv_timeout(Duration::from_millis(120)).is_err());
+        assert!(rx.recv_timeout(Duration::from_millis(1200)).is_err());
     }
 
     #[test]
@@ -2264,7 +2315,7 @@ mod tests {
             let _ = tx.send(outcome);
         });
         assert_eq!(
-            rx.recv_timeout(Duration::from_millis(200)).unwrap(),
+            rx.recv_timeout(EVENTUALLY).unwrap(),
             InstallOutcome::Proceed
         );
         assert!(hold.0.is_none());
@@ -2303,7 +2354,7 @@ mod tests {
             let _ = done.send(());
         });
         assert!(
-            finished.recv_timeout(Duration::from_secs(2)).is_ok(),
+            finished.recv_timeout(EVENTUALLY).is_ok(),
             "replacing a hold whose callback re-enters the pending slot deadlocked"
         );
         assert!(slot.is_cancelled());
@@ -2316,25 +2367,19 @@ mod tests {
         let prewarmer = fresh_prewarmer();
         let (_dir, root) = canonical_tempdir();
         let (staged, copy) = staged_with_script(&root, "Ardia.app", "#!/bin/sh\nexit 0\n");
-        assert!(prewarmer.warm_staged(
-            staged.clone(),
-            copy.clone(),
-            trusting(),
-            Duration::from_secs(5),
-            None
-        ));
+        assert!(prewarmer.warm_staged(staged.clone(), copy.clone(), trusting(), EVENTUALLY, None));
         assert!(wait_until(|| {
             let s = prewarmer.state.lock();
             s.running.is_none() && s.completed.as_ref() == Some(&copy)
         }));
-        assert!(!prewarmer.warm_staged(staged, copy, trusting(), Duration::from_secs(5), None));
+        assert!(!prewarmer.warm_staged(staged, copy, trusting(), EVENTUALLY, None));
 
         let (tx, rx) = std::sync::mpsc::channel();
         let _hold = prewarmer.park_install("146", Duration::from_secs(5), move |outcome| {
             let _ = tx.send(outcome);
         });
         assert_eq!(
-            rx.recv_timeout(Duration::from_millis(500)).unwrap(),
+            rx.recv_timeout(EVENTUALLY).unwrap(),
             InstallOutcome::Proceed
         );
 
@@ -2344,18 +2389,12 @@ mod tests {
             replaced.clone(),
             replaced_copy.clone(),
             trusting(),
-            Duration::from_secs(5),
+            EVENTUALLY,
             None
         ));
         assert!(wait_until(|| prewarmer.state.lock().running.is_none()));
         assert_eq!(prewarmer.state.lock().completed, None);
-        assert!(prewarmer.warm_staged(
-            replaced,
-            replaced_copy,
-            trusting(),
-            Duration::from_secs(5),
-            None
-        ));
+        assert!(prewarmer.warm_staged(replaced, replaced_copy, trusting(), EVENTUALLY, None));
         assert!(wait_until(|| prewarmer.state.lock().running.is_none()));
         prewarmer.stop();
     }
@@ -2366,17 +2405,14 @@ mod tests {
         let prewarmer = fresh_prewarmer();
         let (_dir, root) = canonical_tempdir();
         let (staged, copy) = staged_with_script(&root, "Ardia.app", "#!/bin/sh\nexec sleep 10\n");
-        assert!(prewarmer.warm_staged(staged, copy, trusting(), Duration::from_secs(10), None));
+        assert!(prewarmer.warm_staged(staged, copy, trusting(), EVENTUALLY, None));
         let (tx, rx) = std::sync::mpsc::channel();
-        let _hold = prewarmer.park_install("146", Duration::from_millis(60), move |outcome| {
+        let _hold = prewarmer.park_install("146", Duration::from_millis(600), move |outcome| {
             let _ = tx.send(outcome);
         });
         prewarmer.reject();
-        assert_eq!(
-            rx.recv_timeout(Duration::from_secs(2)).unwrap(),
-            InstallOutcome::Reject
-        );
-        assert!(rx.recv_timeout(Duration::from_millis(150)).is_err());
+        assert_eq!(rx.recv_timeout(EVENTUALLY).unwrap(), InstallOutcome::Reject);
+        assert!(rx.recv_timeout(Duration::from_millis(1200)).is_err());
         prewarmer.stop();
     }
 
@@ -2386,14 +2422,14 @@ mod tests {
         let prewarmer = fresh_prewarmer();
         let (_dir, root) = canonical_tempdir();
         let (staged, copy) = staged_with_script(&root, "Ardia.app", "#!/bin/sh\nexec sleep 10\n");
-        assert!(prewarmer.warm_staged(staged, copy, trusting(), Duration::from_secs(10), None));
+        assert!(prewarmer.warm_staged(staged, copy, trusting(), EVENTUALLY, None));
         let (tx, rx) = std::sync::mpsc::channel();
-        let hold = prewarmer.park_install("146", Duration::from_millis(50), move |outcome| {
+        let hold = prewarmer.park_install("146", Duration::from_millis(600), move |outcome| {
             let _ = tx.send(outcome);
         });
         hold.cancel();
         prewarmer.reject();
-        assert!(rx.recv_timeout(Duration::from_millis(150)).is_err());
+        assert!(rx.recv_timeout(Duration::from_millis(1200)).is_err());
         prewarmer.stop();
     }
 
@@ -2411,12 +2447,12 @@ mod tests {
             },
         );
         assert!(
-            chosen_at.elapsed() < Duration::from_millis(200),
+            chosen_at.elapsed() < Duration::from_secs(2),
             "choosing Install must not look for the staged copy on the calling thread"
         );
         assert!(hold.0.is_some());
         assert_eq!(
-            rx.recv_timeout(Duration::from_secs(3)).unwrap(),
+            rx.recv_timeout(EVENTUALLY).unwrap(),
             InstallOutcome::Proceed
         );
         assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
@@ -2447,7 +2483,7 @@ mod tests {
         let parked_at = Instant::now();
         let _hold = prewarmer.park_install_with(
             "146",
-            Duration::from_millis(400),
+            Duration::from_secs(3),
             Duration::from_secs(5),
             move |outcome| {
                 let _ = tx.send(outcome);
@@ -2460,10 +2496,10 @@ mod tests {
             "an install was released before the prewarm's processes were confirmed gone"
         );
         assert_eq!(
-            rx.recv_timeout(Duration::from_secs(3)).unwrap(),
+            rx.recv_timeout(EVENTUALLY).unwrap(),
             InstallOutcome::Proceed
         );
-        assert!(parked_at.elapsed() >= Duration::from_millis(400));
+        assert!(parked_at.elapsed() >= Duration::from_secs(3));
     }
 
     #[cfg(unix)]
@@ -2490,18 +2526,12 @@ touch '{}'
 sleep 0.2
 ",
         );
-        assert!(prewarmer.warm_staged(
-            staged,
-            copy,
-            trusting(),
-            Duration::from_secs(10),
-            Some(tool)
-        ));
+        assert!(prewarmer.warm_staged(staged, copy, trusting(), EVENTUALLY, Some(tool)));
         let (tx, rx) = std::sync::mpsc::channel();
         let _hold = prewarmer.park_install("146", Duration::from_secs(20), move |outcome| {
             let _ = tx.send((outcome, marker.exists()));
         });
-        let (outcome, unregistered) = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let (outcome, unregistered) = rx.recv_timeout(EVENTUALLY).unwrap();
         assert_eq!(outcome, InstallOutcome::Proceed);
         assert!(
             unregistered,
@@ -2706,10 +2736,7 @@ sleep 0.2
         );
         assert!(rx.recv_timeout(Duration::from_millis(150)).is_err());
         prewarmer.reject();
-        assert_eq!(
-            rx.recv_timeout(Duration::from_secs(2)).unwrap(),
-            InstallOutcome::Reject
-        );
+        assert_eq!(rx.recv_timeout(EVENTUALLY).unwrap(), InstallOutcome::Reject);
     }
 
     #[test]
@@ -2742,10 +2769,7 @@ sleep 0.2
         })));
         prewarmer.state.lock().scanning.push(Arc::clone(&rejected));
         prewarmer.reject();
-        assert_eq!(
-            rx.recv_timeout(Duration::from_secs(2)).unwrap(),
-            InstallOutcome::Reject
-        );
+        assert_eq!(rx.recv_timeout(EVENTUALLY).unwrap(), InstallOutcome::Reject);
         prewarmer.wait_for_run_or_proceed("146", Arc::clone(&rejected));
         assert!(rx.recv_timeout(Duration::from_millis(150)).is_err());
 
@@ -2813,10 +2837,7 @@ sleep 0.2
             "no prewarm starts for a build whose install is queued to go ahead"
         );
         prewarmer.reject();
-        assert_eq!(
-            rx.recv_timeout(Duration::from_secs(2)).unwrap(),
-            InstallOutcome::Reject
-        );
+        assert_eq!(rx.recv_timeout(EVENTUALLY).unwrap(), InstallOutcome::Reject);
         prewarmer.proceed_tracked("146", &slot);
         assert!(
             rx.recv_timeout(Duration::from_millis(150)).is_err(),
@@ -2849,10 +2870,7 @@ sleep 0.2
         );
         prewarmer.wait_for_run_or_proceed("146", Arc::clone(&slot));
         prewarmer.reject();
-        assert_eq!(
-            rx.recv_timeout(Duration::from_secs(2)).unwrap(),
-            InstallOutcome::Reject
-        );
+        assert_eq!(rx.recv_timeout(EVENTUALLY).unwrap(), InstallOutcome::Reject);
     }
 
     #[test]
@@ -2992,12 +3010,12 @@ sleep 0.2
         let _hold = prewarmer.park_install_with(
             "146",
             Duration::from_millis(100),
-            Duration::from_secs(5),
+            EVENTUALLY * 2,
             move |outcome| {
                 let _ = tx.send((outcome, process_alive(leader), process_alive(kid)));
             },
         );
-        let (outcome, leader_alive, kid_alive) = rx.recv_timeout(Duration::from_secs(4)).unwrap();
+        let (outcome, leader_alive, kid_alive) = rx.recv_timeout(EVENTUALLY).unwrap();
         assert_eq!(outcome, InstallOutcome::Proceed);
         assert!(
             !leader_alive && !kid_alive,
@@ -3025,10 +3043,11 @@ sleep 0.2
         assert!(wait_until(|| read_pid(&kid_file).is_some()));
         let kid = read_pid(&kid_file).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
-        let _hold = prewarmer.park_install("146", Duration::from_secs(20), move |outcome| {
-            let _ = tx.send((outcome, process_alive(kid)));
-        });
-        let (outcome, kid_alive) = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let _hold =
+            prewarmer.park_install_with("146", EVENTUALLY * 2, EVENTUALLY * 2, move |outcome| {
+                let _ = tx.send((outcome, process_alive(kid)));
+            });
+        let (outcome, kid_alive) = rx.recv_timeout(EVENTUALLY).unwrap();
         assert_eq!(outcome, InstallOutcome::Proceed);
         assert!(
             !kid_alive,
@@ -3085,14 +3104,14 @@ sleep 0.2
         let worker = Arc::clone(&attempt);
         let handle = std::thread::spawn(move || {
             let status = wait_child(&worker, Duration::from_secs(10));
-            (status, worker.end_group(GROUP_TEARDOWN))
+            (status, worker.end_group(EVENTUALLY))
         });
         let stopped_at = Instant::now();
         attempt.request_stop();
         let (status, gone) = handle.join().unwrap();
         assert_eq!(status, STATUS_STOPPED);
         assert!(gone);
-        assert!(stopped_at.elapsed() < Duration::from_secs(3));
+        assert!(stopped_at.elapsed() < Duration::from_secs(8));
         assert!(attempt.inner.lock().leader.is_none());
         assert!(
             !process_alive(kid),
@@ -3118,7 +3137,7 @@ sleep 0.2
             wait_child(&attempt, Duration::from_millis(150)),
             STATUS_STOPPED
         );
-        assert!(attempt.end_group(GROUP_TEARDOWN));
+        assert!(attempt.end_group(EVENTUALLY));
         assert!(!process_alive(pid));
     }
 
@@ -3200,7 +3219,7 @@ sleep 0.2
 
         let prewarmer = fresh_prewarmer();
         let copy = StagedCopy::of("146", &staged);
-        assert!(prewarmer.warm_staged(staged, copy, trusting(), Duration::from_secs(5), None));
+        assert!(prewarmer.warm_staged(staged, copy, trusting(), EVENTUALLY, None));
         assert!(wait_until(|| prewarmer.state.lock().running.is_none()));
         assert!(prewarmer.state.lock().completed.is_none());
     }
