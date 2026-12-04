@@ -12,6 +12,8 @@
 #include "ardia/linux/ac_linux_page_prompts_internal.h"
 #include "ardia/win/ac_calls.h"
 #include "ardia/win/icon_fetch.h"
+#include "ardia/win/page_script.h"
+#include "ardia/desktop/ac_desktop_page_script.h"
 #include "ardia/win/private_sessions.h"
 #include "ardia/win/profiles.h"
 #include "ardia/win/tab_calls.h"
@@ -320,6 +322,16 @@ void Host::CallOp(const std::string& verb, base::DictValue args,
     return Fail(std::move(reply), "unsupported");
   }
   if (verb == "engine.op") {
+    if (op == "setPageScript") {
+      const auto* script = args.Find("script");
+      if (script && !script->is_string() && !script->is_none()) {
+        return Fail(std::move(reply), "page script must be a string or null");
+      }
+      const std::string source = Text(args, "script");
+      if (source.size() > 4 * 1024 * 1024) return Fail(std::move(reply), "page script is too large");
+      ardia::desktop_page::SetPageScript(source);
+      return std::move(reply).Run(base::Value(base::DictValue().Set("ok", true)));
+    }
     if (op == "chromiumVersion") {
       return std::move(reply).Run(base::Value(std::string(version_info::GetVersionNumber())));
     }
@@ -361,6 +373,13 @@ void Host::CallOp(const std::string& verb, base::DictValue args,
     }
     return std::move(reply).Run(base::Value(base::DictValue().Set("handle",
         base::NumberToString(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(handle))))));
+  }
+  if (op == "callPage" || op == "callFrame") {
+    if (!CallPageScript(contents, Text(args, "kind"), Text(args, "json"),
+                        op == "callFrame" ? Text(args, "frame") : std::string())) {
+      return Fail(std::move(reply), "the page frame is unavailable");
+    }
+    return std::move(reply).Run(base::Value(base::DictValue().Set("ok", true)));
   }
   if (op == "tabState") {
     return std::move(reply).Run(base::Value(base::DictValue()

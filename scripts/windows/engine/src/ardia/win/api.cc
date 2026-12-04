@@ -19,6 +19,7 @@
 #include "ardia/win/capture.h"
 #include "ardia/win/host.h"
 #include "ardia/win/main.h"
+#include "ardia/win/page_script.h"
 #include "ardia/win/profiles.h"
 #include "base/auto_reset.h"
 #include "base/files/file_path.h"
@@ -348,6 +349,7 @@ void BeginEngineApi() {
   g_lifecycle.BeginStart(std::this_thread::get_id());
   if (g_v2) {
     StartCapture();
+    StartPageScripts();
     ardiacore::linux_page_prompts::InstallAutofillPrompts();
   }
 }
@@ -361,11 +363,13 @@ void FinishEngineApiStart(bool started) {
 
 bool BeginEngineApiStop() {
   Host::Get()->CancelPendingLeaves();
+  if (g_v2) StopPageScripts();
   StopCapture();
   return g_lifecycle.BeginStop();
 }
 
 void FinishEngineApiStop() {
+  if (g_v2) StopPageScripts();
   StopCapture();
   g_lifecycle.FinishStop();
   ++g_epoch;

@@ -8,6 +8,7 @@
 #include "ardia/win/autoplay.h"
 #include "ardia/win/host.h"
 #include "ardia/win/page_links.h"
+#include "ardia/win/page_script.h"
 #include "ardia/win/tab_events.h"
 #include "base/functional/bind.h"
 #include "base/process/kill.h"
@@ -33,6 +34,7 @@
 #include "net/base/net_errors.h"
 #include "net/http/http_response_headers.h"
 #include "third_party/skia/include/core/SkColor.h"
+#include "url/origin.h"
 
 namespace ardia_win {
 
@@ -55,7 +57,11 @@ TabState* TabState::Bind(content::WebContents* contents, std::string key) {
       state->favicon_observation_.Observe(driver);
     }
   }
-  PageLinks::Watch(contents);
+  if (EngineUsesV2()) {
+    AttachPageScript(contents);
+  } else {
+    PageLinks::Watch(contents);
+  }
   WatchAutoplay(contents);
   state->WatchKeys();
   return state;
