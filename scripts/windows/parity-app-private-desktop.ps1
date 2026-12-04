@@ -26,6 +26,20 @@ public static class PrivateProofDesktop {
  [DllImport("kernel32.dll",SetLastError=true)] public static extern uint WaitForSingleObject(IntPtr handle,uint milliseconds);
  [DllImport("kernel32.dll",SetLastError=true)] public static extern bool GetExitCodeProcess(IntPtr process,out uint code);
  [DllImport("kernel32.dll",SetLastError=true)] public static extern bool CloseHandle(IntPtr handle);
+ [DllImport("kernel32.dll")] static extern void SetLastError(uint error);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern bool GetUserObjectInformation(IntPtr handle,int index,StringBuilder value,int length,out int needed);
+ public static string DesktopName(IntPtr desktop) {
+  var name=new StringBuilder(256); int needed;
+  if(!GetUserObjectInformation(desktop,2,name,512,out needed)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+  return name.ToString();
+ }
+ public static int CountWindows(IntPtr desktop,out bool enumerated,out int error) {
+  int count=0;
+  SetLastError(0);
+  enumerated=EnumDesktopWindows(desktop,(window,context)=>{count++;return true;},IntPtr.Zero);
+  error=Marshal.GetLastWin32Error();
+  return count;
+ }
 }
 '@
 $desktop=[IntPtr]::Zero
@@ -69,11 +83,13 @@ try {
   $state.desktop='Ardia5077-'+[Guid]::NewGuid().ToString('N')
   $desktop=[PrivateProofDesktop]::CreateDesktop($state.desktop,[IntPtr]::Zero,[IntPtr]::Zero,0,0x1ff,[IntPtr]::Zero)
   if($desktop -eq [IntPtr]::Zero){throw 'Fresh private desktop could not be created'}
-  $script:windowCount=0
-  $count=[PrivateProofDesktop+WindowCallback]{param($window,$context) $script:windowCount++;return $true}
-  if(-not [PrivateProofDesktop]::EnumDesktopWindows($desktop,$count,[IntPtr]::Zero)){throw 'Fresh private desktop could not be inspected'}
-  $state.initialWindows=$script:windowCount
-  if($script:windowCount -ne 0){throw 'Fresh private desktop contains another window'}
+  $state.createdDesktop=[PrivateProofDesktop]::DesktopName($desktop)
+  if($state.createdDesktop -ne $state.desktop){throw 'Created desktop identity does not match the fresh name'}
+  $enumerated=$false;$enumError=0
+  $state.initialWindows=[PrivateProofDesktop]::CountWindows($desktop,[ref]$enumerated,[ref]$enumError)
+  $state.enumerated=$enumerated;$state.enumerationError=$enumError
+  if(-not $enumerated -and $enumError -ne 0){throw "Fresh private desktop inspection failed: $enumError"}
+  if($state.initialWindows -ne 0){throw 'Fresh private desktop contains another window'}
   if(-not [PrivateProofDesktop]::SwitchDesktop($desktop)){throw 'Fresh private desktop could not be made visible'}
   $isolated=$true
   $state.privateDesktop=$true

@@ -128,8 +128,26 @@ def import_native(action):
   r=subprocess.run(['xdotool','search','--onlyvisible','--pid',str(proc.pid),'--name','Import'],capture_output=True,text=True,timeout=5)
   ids=r.stdout.split()
   if not ids:raise Blocked('normal Import window unavailable for '+action)
-  command=['xdotool','key','--window',ids[-1],'Escape'] if action=='escape' else ['xdotool','windowclose',ids[-1]]
-  subprocess.run(command,check=True,timeout=5)
+  if action=='escape':subprocess.run(['xdotool','key','--window',ids[-1],'Escape'],check=True,timeout=5)
+  else:
+   import ctypes as c
+   class Data(c.Union):_fields_=[('bytes',c.c_char*20),('shorts',c.c_short*10),('longs',c.c_long*5)]
+   class Message(c.Structure):_fields_=[('type',c.c_int),('serial',c.c_ulong),('send_event',c.c_int),('display',c.c_void_p),('window',c.c_ulong),('message_type',c.c_ulong),('format',c.c_int),('data',Data)]
+   class Event(c.Union):_fields_=[('message',Message),('padding',c.c_long*24)]
+   x=c.CDLL('libX11.so.6');x.XOpenDisplay.argtypes=[c.c_char_p];x.XOpenDisplay.restype=c.c_void_p
+   x.XInternAtom.argtypes=[c.c_void_p,c.c_char_p,c.c_int];x.XInternAtom.restype=c.c_ulong
+   x.XSendEvent.argtypes=[c.c_void_p,c.c_ulong,c.c_int,c.c_long,c.POINTER(Event)]
+   x.XFlush.argtypes=[c.c_void_p];x.XCloseDisplay.argtypes=[c.c_void_p]
+   display=x.XOpenDisplay(None)
+   if not display:raise Blocked('private X11 display unavailable for ordinary window close')
+   try:
+    event=Event();message=event.message
+    message.type=33;message.send_event=1;message.display=display;message.window=int(ids[-1])
+    message.message_type=x.XInternAtom(display,b'WM_PROTOCOLS',0);message.format=32
+    message.data.longs[0]=x.XInternAtom(display,b'WM_DELETE_WINDOW',0)
+    if not x.XSendEvent(display,message.window,0,0,c.byref(event)):raise Blocked('ordinary WM_DELETE_WINDOW was refused')
+    x.XFlush(display)
+   finally:x.XCloseDisplay(display)
  time.sleep(.5)
 def clear_import():
  try:import_native('close')
@@ -160,11 +178,12 @@ def close_dismissal():
  target=rpc('windows.create',{'url':'ardia://history'})['id']
  rpc('new_tab',{'window':target,'url':'ardia://bookmarks'})
  time.sleep(.5);before=rpc('windows');key('ctrl-shift-w',target)
- until(lambda:any(n['name']=='Cancel' for n in ui()),10);shot('03-close-warning')
- act('Cancel');after_cancel=rpc('windows')
+ def browser_cancel():return next((n for n in ui() if n['name']=='Cancel' and 'Import' not in n['window'] and 'Settings' not in n['window']),None)
+ cancel=until(browser_cancel,10);shot('03-close-warning')
+ ui('act',cancel['id']);until(lambda:not browser_cancel(),10);after_cancel=rpc('windows')
  assert target in json.dumps(after_cancel),'Cancel removed the browser window'
- key('ctrl-shift-w',target);until(lambda:any(n['name']=='Cancel' for n in ui()),10)
- key('escape',target);time.sleep(.5);after=rpc('windows');shot('04-close-dismissed')
+ key('ctrl-shift-w',target);until(browser_cancel,10)
+ key('escape',target);until(lambda:not browser_cancel(),10);after=rpc('windows');shot('04-close-dismissed')
  assert target in json.dumps(after),'Escape removed the browser window'
  return {'before':before,'afterCancel':after_cancel,'afterEscape':after,'target':target}
 def select_profiles(browser):
