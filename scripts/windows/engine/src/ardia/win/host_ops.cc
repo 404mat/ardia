@@ -305,7 +305,7 @@ void Host::CallOp(const std::string& verb, base::DictValue args,
       }
       Browser* browser = nullptr;
       for (const auto& [candidate, placement] : hosted_) {
-        if (placement.parent == window && candidate->profile() == profile) {
+        if (placement.parent == window && candidate->GetProfile() == profile) {
           browser = candidate;
           break;
         }
