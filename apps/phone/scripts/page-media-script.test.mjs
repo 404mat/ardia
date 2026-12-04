@@ -2084,19 +2084,45 @@ test("leave recovery cannot restart a checked Play rolled back by timeout or lat
 
 test("a Started PiP exit defers its exact element until close while expansion and later independent play remain untouched", async () => {
   const closed = floatingPlayback();
+  closed.Media.fullscreen = null;
   closed.action("defer");
   closed.action("close");
   assert.equal(closed.video.paused, true);
   const expanded = floatingPlayback();
+  expanded.Media.fullscreen = null;
   expanded.action("defer");
   expanded.action("unbind");
   expanded.action("close");
   assert.equal(expanded.video.paused, false);
-  const independent = floatingPlayback();
-  independent.action("defer");
-  await independent.video.play();
-  independent.action("close");
-  assert.equal(independent.video.paused, false);
+  for (const silentRepeat of [false, true]) {
+    const independent = floatingPlayback();
+    independent.video.silentRepeat = silentRepeat;
+    independent.Media.fullscreen = null;
+    independent.action("defer");
+    await independent.video.play();
+    independent.action("close");
+    assert.equal(independent.video.paused, false, String(silentRepeat));
+  }
+});
+
+test("deferred PiP close cannot pause a new native playback after an eventless repeated play and pause", async () => {
+  for (const silentRepeat of [false, true]) {
+    const native = floatingPlayback();
+    native.video.silentRepeat = silentRepeat;
+    await native.video.play();
+    native.action("defer");
+    native.flush();
+    const before = native.report().playback;
+    native.video.stopped = true;
+    native.video.dispatchEvent({ type: "pause" });
+    native.video.stopped = false;
+    native.video.dispatchEvent({ type: "play" });
+    native.video.dispatchEvent({ type: "playing" });
+    native.action("close");
+    native.flush();
+    assert.equal(native.video.paused, false, String(silentRepeat));
+    assert.notEqual(native.report().playback, before, String(silentRepeat));
+  }
 });
 
 test("history restoration cannot reuse a floating binding from before pagehide", () => {

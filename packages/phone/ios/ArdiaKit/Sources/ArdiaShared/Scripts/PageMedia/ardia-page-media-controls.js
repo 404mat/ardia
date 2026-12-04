@@ -94,12 +94,13 @@
     observer.observe(document, { subtree: true, childList: true });
   };
   const interrupted = (element, playing) => {
-    if (playing) { cancelled.delete(element); freshPlayback(element); independent.add(element); changedReport(); if (rollback && rollback.element.deref() === element) rollback = null; }
+    if (playing) { cancelled.delete(element); freshPlayback(element); if (isPaused(element)) independent.add(element); else independent.delete(element); changedReport(); if (rollback && rollback.element.deref() === element) rollback = null; }
     if (pause && (playing || pause.element === element)) clearPause();
     if (run && (playing || run.element === element)) cancel();
   };
   const changed = (element, kind) => {
     if (element.isConnected !== false) attachedOnce.add(element);
+    if (["pause", "ended", "emptied", "error"].includes(kind)) independent.delete(element);
     const late = cancelled.get(element);
     if (kind === "play" && late && playbackOf(element) === late.playback && element.currentSrc === late.source) { try { originalPause.call(element); } catch (_) {} return false; }
     if (kind === "play") {
@@ -223,12 +224,13 @@
     }
     if (!active) return false;
     const element = active.element.deref();
-    if (!element || elements.get(element) !== id || !attached(element) || !snapshot(element).isFullscreen) return false;
+    if (!element || elements.get(element) !== id || !attached(element)) return false;
     if (action === "defer") {
       closingFloat = { ...active, deferred: playbackOf(element), source: element.currentSrc };
       floating = null;
       return true;
     }
+    if (!snapshot(element).isFullscreen) return false;
     if (action === "play") {
       interrupted(element, true);
       unclaim(element);
