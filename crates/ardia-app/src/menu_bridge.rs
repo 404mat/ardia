@@ -1517,6 +1517,74 @@ pub mod native {
         if let Some(menu) = bar.menus.first_mut() {
             menu.items.extend(unlisted);
         }
+        add_shift_typed_aliases(bar);
+    }
+
+    const TYPED_WITH_SHIFT: &str = "~!@#$%^&*()_+{}|:\"<>?";
+
+    pub fn shift_typed_alias(shortcut: &Shortcut) -> Option<Shortcut> {
+        let modifiers = Modifiers(shortcut.modifiers);
+        let mut chars = shortcut.key.chars();
+        let key = chars.next()?;
+        let typed_with_shift = chars.next().is_none() && TYPED_WITH_SHIFT.contains(key);
+        (typed_with_shift && !modifiers.contains(Modifiers::SHIFT))
+            .then(|| Shortcut::new(&shortcut.key, modifiers | Modifiers::SHIFT))
+    }
+
+    fn add_shift_typed_aliases(bar: &mut MenuBar) {
+        use ardia_engine::macos::menu::MenuItem;
+
+        fn walk(items: &mut Vec<MenuItem>, taken: &mut Vec<Shortcut>) {
+            let mut aliases = Vec::new();
+            for item in items.iter_mut() {
+                let shortcut = match item {
+                    MenuItem::Command(command) => command.shortcut.as_ref(),
+                    MenuItem::Standard(standard) => standard.shortcut.as_ref(),
+                    MenuItem::Submenu(menu) => {
+                        walk(&mut menu.items, taken);
+                        continue;
+                    }
+                    MenuItem::Separator => continue,
+                };
+                let Some(shifted) = shortcut.and_then(shift_typed_alias) else {
+                    continue;
+                };
+                if taken.contains(&shifted) {
+                    continue;
+                }
+                taken.push(shifted.clone());
+                let mut alias = item.clone();
+                match &mut alias {
+                    MenuItem::Command(command) => {
+                        command.shortcut = Some(shifted);
+                        command.hidden = true;
+                        command.alternate = false;
+                    }
+                    MenuItem::Standard(standard) => {
+                        standard.shortcut = Some(shifted);
+                        standard.hidden = true;
+                        standard.alternate = false;
+                    }
+                    MenuItem::Submenu(_) | MenuItem::Separator => continue,
+                }
+                aliases.push(alias);
+            }
+            items.extend(aliases);
+        }
+
+        let mut taken: Vec<Shortcut> = bar
+            .commands()
+            .into_iter()
+            .filter_map(|item| item.shortcut.clone())
+            .chain(
+                standard_items(bar)
+                    .into_iter()
+                    .filter_map(|item| item.shortcut.clone()),
+            )
+            .collect();
+        for menu in &mut bar.menus {
+            walk(&mut menu.items, &mut taken);
+        }
     }
 
     pub fn keystroke(shortcut: &Shortcut) -> Option<String> {
@@ -2120,7 +2188,17 @@ mod tests {
             let commands = bar.commands();
             let items: Vec<_> = commands.iter().filter(|item| item.command == id).collect();
             assert!(items.len() > 1, "{id}");
-            assert_eq!(items.len(), map.bindings(id).len(), "{id}");
+            let resolved = map.bindings(id).len();
+            assert!(items.len() >= resolved, "{id}");
+            for extra in &items[resolved..] {
+                assert!(extra.hidden, "{id}");
+                assert!(
+                    items[..resolved].iter().any(|item| {
+                        item.shortcut.as_ref().and_then(native::shift_typed_alias) == extra.shortcut
+                    }),
+                    "{id}: {extra:?}"
+                );
+            }
             assert!(!items[0].hidden, "{id}");
             for (index, (item, key)) in items.iter().zip(map.bindings(id)).enumerate() {
                 let shortcut = item.shortcut.as_ref().unwrap();
@@ -2148,6 +2226,62 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_focused_page_finds_zoom_in_for_every_way_of_typing_command_plus() {
+        use ardia_engine::macos::menu::MenuContext;
+        use ardia_engine::{KeyChord, KeyEvent, Modifiers};
+        use ardia_state::shortcuts::{Platform, ShortcutMap, default_sources};
+
+        let map = ShortcutMap::resolve(&default_sources(Platform::Mac, &[]), &Default::default());
+        let mut bar = native::menu_bar(&MenuContext::default());
+        native::apply_shortcuts(&mut bar, &map);
+        let page_scan = |chars: &str, modifiers: Modifiers| -> Vec<String> {
+            let pressed = KeyEvent {
+                characters: chars.to_owned(),
+                characters_ignoring_modifiers: chars.to_owned(),
+                modifiers,
+                ..KeyEvent::default()
+            }
+            .chord();
+            let mut found: Vec<String> = bar
+                .commands()
+                .into_iter()
+                .filter(|item| item.enabled)
+                .filter(|item| {
+                    item.shortcut.as_ref().is_some_and(|shortcut| {
+                        KeyChord::new(shortcut.key.clone(), Modifiers(shortcut.modifiers))
+                            .normalized()
+                            == pressed
+                    })
+                })
+                .map(|item| item.command.clone())
+                .collect();
+            found.dedup();
+            found
+        };
+        let cmd = Modifiers::COMMAND;
+        let shift_cmd = Modifiers::SHIFT | cmd;
+        let numpad_cmd = Modifiers::NUMERIC_PAD | cmd;
+        for (chars, modifiers, expected, how) in [
+            ("+", shift_cmd, "zoomIn", "⌘⇧= on a US layout"),
+            ("+", cmd, "zoomIn", "⌘+ on a layout with its own + key"),
+            ("+", numpad_cmd, "zoomIn", "⌘ and the keypad +"),
+            ("=", cmd, "zoomIn", "⌘="),
+            ("-", cmd, "zoomOut", "⌘-"),
+            ("-", numpad_cmd, "zoomOut", "⌘ and the keypad -"),
+            ("0", cmd, "zoomReset", "⌘0"),
+            ("0", numpad_cmd, "zoomReset", "⌘ and the keypad 0"),
+        ] {
+            assert_eq!(page_scan(chars, modifiers), [expected], "{how}");
+        }
+        assert!(
+            bar.shortcut_conflicts().is_empty(),
+            "{:?}",
+            bar.shortcut_conflicts()
+        );
     }
 
     #[cfg(target_os = "macos")]

@@ -794,6 +794,40 @@ mod tests {
     }
 
     #[test]
+    fn every_way_of_typing_command_plus_zooms_in() {
+        for platform in [Platform::Mac, Platform::Windows, Platform::Linux] {
+            let map = ShortcutMap::resolve(&default_sources(platform, &[]), &IndexMap::new());
+            for keys in ["⌘=", "⌘+"] {
+                assert_eq!(
+                    map.command_for(&glyph(keys)),
+                    Some("zoomIn"),
+                    "{keys} on {platform:?}"
+                );
+            }
+            assert_eq!(
+                map.command_for(&glyph("⌘-")),
+                Some("zoomOut"),
+                "{platform:?}"
+            );
+            assert_eq!(
+                map.command_for(&glyph("⌘0")),
+                Some("zoomReset"),
+                "{platform:?}"
+            );
+        }
+        let linux = ShortcutMap::resolve(&default_sources(Platform::Linux, &[]), &IndexMap::new());
+        assert_eq!(
+            linux.command_for(&glyph("⇧⌘=")),
+            Some("zoomIn"),
+            "Ctrl+Shift+= on a desktop"
+        );
+        assert_eq!(
+            linux.hint("zoomIn", Platform::Linux).as_deref(),
+            Some("Ctrl+=")
+        );
+    }
+
+    #[test]
     fn desktop_defaults_use_ctrl_and_function_keys() {
         let sources = default_sources(Platform::Linux, &[ProfileId::new("default")]);
         let map = ShortcutMap::resolve(&sources, &IndexMap::new());

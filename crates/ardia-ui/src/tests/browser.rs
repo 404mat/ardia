@@ -1374,6 +1374,10 @@ fn every_core_shortcut_reaches_its_command(cx: &mut TestAppContext) {
     assert_eq!(browser.state().tab(tab.as_str()).expect("tab").zoom, 1.1);
     browser.keys(cx, "cmd--");
     assert_eq!(browser.state().tab(tab.as_str()).expect("tab").zoom, 1.0);
+    browser.keys(cx, "cmd-+");
+    assert_eq!(browser.state().tab(tab.as_str()).expect("tab").zoom, 1.1);
+    browser.keys(cx, "cmd--");
+    assert_eq!(browser.state().tab(tab.as_str()).expect("tab").zoom, 1.0);
     browser.keys(cx, "cmd-d");
     let profile = browser
         .state()
