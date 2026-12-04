@@ -297,25 +297,25 @@ impl Plane {
 
     fn fit_within(self, side: usize) -> Plane {
         let long = self.width.max(self.height);
-        if long <= side {
+        if long <= side || self.width == 0 || self.height == 0 {
             return self;
         }
         let fit = |extent: usize| ((extent * side) as f64 / long as f64).round().max(1.0) as usize;
         let (width, height) = (fit(self.width), fit(self.height));
+        let columns = area_weights(self.width, width);
+        let rows = area_weights(self.height, height);
         let mut pixels = Vec::with_capacity(width * height);
-        for ty in 0..height {
-            let y0 = ty * self.height / height;
-            let y1 = ((ty + 1) * self.height / height).max(y0 + 1);
-            for tx in 0..width {
-                let x0 = tx * self.width / width;
-                let x1 = ((tx + 1) * self.width / width).max(x0 + 1);
+        for row in &rows {
+            for column in &columns {
                 let mut sum = Pixel::default();
-                for y in y0..y1 {
-                    for x in x0..x1 {
-                        sum = sum.plus(self.pixels[y * self.width + x]);
+                for &(y, row_weight) in row {
+                    for &(x, column_weight) in column {
+                        sum = sum.plus(
+                            self.pixels[y * self.width + x].scaled(row_weight * column_weight),
+                        );
                     }
                 }
-                pixels.push(sum.scaled(1.0 / ((y1 - y0) * (x1 - x0)) as f32));
+                pixels.push(sum);
             }
         }
         Plane {
@@ -343,6 +343,22 @@ impl Plane {
         let bottom = self.at(x0, y0 + 1).mix(self.at(x0 + 1, y0 + 1), tx);
         top.mix(bottom, ty)
     }
+}
+
+fn area_weights(source: usize, target: usize) -> Vec<Vec<(usize, f32)>> {
+    let step = source as f64 / target as f64;
+    (0..target)
+        .map(|index| {
+            let start = index as f64 * step;
+            let end = ((index + 1) as f64 * step).min(source as f64);
+            (start.floor() as usize..(end.ceil() as usize).min(source))
+                .filter_map(|pixel| {
+                    let overlap = end.min(pixel as f64 + 1.0) - start.max(pixel as f64);
+                    (overlap > 0.0).then_some((pixel, (overlap / step) as f32))
+                })
+                .collect()
+        })
+        .collect()
 }
 
 pub fn gaussian_weights() -> Vec<f32> {
@@ -813,7 +829,11 @@ mod tests {
             for (side, pixel) in ring_sides(&backdrop)
                 .into_iter()
                 .filter(|(side, _)| matches!(*side, "top" | "left"))
-                .chain([("top left", backdrop.get_pixel(20, 2).0)])
+                .chain([
+                    ("top left", backdrop.get_pixel(20, 2).0),
+                    ("upper right", backdrop.get_pixel(width - 3, height / 4).0),
+                    ("lower left", backdrop.get_pixel(width / 4, height - 3).0),
+                ])
             {
                 assert!(
                     is_brand_blue(pixel),
@@ -825,6 +845,53 @@ mod tests {
                 corner[0] > corner[2],
                 "dark {dark}: the bottom right corner {corner:?} carries the dot's red"
             );
+        }
+    }
+
+    #[test]
+    fn a_downscale_by_an_uneven_ratio_weighs_each_source_pixel_by_its_overlap() {
+        for (width, height) in [(33u32, 33u32), (33, 49), (64, 37)] {
+            let red_from = width / 2;
+            let green_from = height * 2 / 3;
+            let source = RgbaImage::from_fn(width, height, |x, y| {
+                Rgba([
+                    if x >= red_from { 255 } else { 0 },
+                    if y >= green_from { 255 } else { 0 },
+                    0,
+                    255,
+                ])
+            });
+            let plane = Plane::from_image(&source).fit_within(BLUR_SOURCE_SIDE);
+            assert_eq!(plane.width.max(plane.height), BLUR_SOURCE_SIDE);
+            let covered = |index: usize, count: usize, extent: u32, from: u32| {
+                let step = f64::from(extent) / count as f64;
+                let start = index as f64 * step;
+                let end = (start + step).min(f64::from(extent));
+                ((end - start.max(f64::from(from))).max(0.0) / step) as f32
+            };
+            for ty in 0..plane.height {
+                for tx in 0..plane.width {
+                    let pixel = plane.pixels[ty * plane.width + tx];
+                    let red = covered(tx, plane.width, width, red_from);
+                    let green = covered(ty, plane.height, height, green_from);
+                    assert!(
+                        (pixel.r - red).abs() < 1e-4
+                            && (pixel.g - green).abs() < 1e-4
+                            && (pixel.a - 1.0).abs() < 1e-4,
+                        "{width}x{height} at ({tx}, {ty}) is {pixel:?}, not red {red} green {green}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_icon_with_no_pixels_blurs_to_nothing_without_panicking() {
+        for (width, height) in [(0, 64), (64, 0), (0, 0)] {
+            let blurred = BlurredIcon::of(&RgbaImage::new(width, height));
+            for dark in [false, true] {
+                assert!(compose_backdrop(&blurred, &look(dark)).is_some());
+            }
         }
     }
 
@@ -882,14 +949,14 @@ mod tests {
         assert_eq!(
             drawn,
             [
-                9517206069083498235,
-                10497966224819754611,
-                17718926510352360700,
-                17718926510352360700,
-                10280998536665035006,
-                11255988870726712042,
-                11233094606988360945,
-                11233094606988360945,
+                12122365414852330568,
+                15232240226252634541,
+                8033118962044838493,
+                8033118962044838493,
+                14979472771654170005,
+                7935764699050840037,
+                14868164920234426966,
+                14868164920234426966,
             ]
         );
     }
