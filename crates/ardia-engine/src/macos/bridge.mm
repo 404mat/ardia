@@ -1221,6 +1221,7 @@ void StyleBrowserWindow(NSWindow *window) {
   window.title = @"Ardia";
   window.contentMinSize = NSMakeSize(500, 460);
   window.releasedWhenClosed = NO;
+  window.restorable = NO;
   window.tabbingMode = NSWindowTabbingModeDisallowed;
 }
 
@@ -1921,6 +1922,7 @@ NSMutableSet<ABPopupWindow *> *PopupWindows() {
   _coreWindow.delegate = self;
   window.styleMask |= NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
   window.releasedWhenClosed = NO;
+  window.restorable = NO;
   window.tabbingMode = NSWindowTabbingModeDisallowed;
   window.minSize = NSMakeSize(200, 150);
   [window setContentSize:size];
@@ -3187,7 +3189,7 @@ extern "C" ArdiaBridgeStatus ardia_bridge_page_frame(void *view, uint64_t *out_m
     if (![target isKindOfClass:NSView.class]) return ARDIA_BRIDGE_BAD_ARGUMENT;
     NSView *widget = RenderViewIn(pageView, target);
     if (!widget) return ARDIA_BRIDGE_OK;
-    *out_widget_hidden = widget.hidden;
+    *out_widget_hidden = widget.hiddenOrHasHiddenAncestor;
     uint64_t mark = 1469598103934665603ULL;
     auto mix = [&mark](const void *pointer) { mark = (mark ^ static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pointer))) * 1099511628211ULL; };
     for (CALayer *tree in widget.layer.sublayers)

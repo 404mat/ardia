@@ -325,6 +325,7 @@ fn drop_retired_media_reports(events: &mut Vec<crate::counted::Counted<EngineEve
             !retired.contains(tab)
         }
         EngineEvent::AudioChanged { tab, .. }
+        | EngineEvent::NowPlaying { tab, .. }
         | EngineEvent::PipChanged { tab, .. }
         | EngineEvent::MediaAccessChanged { tab, .. } => !retired.contains(tab),
         _ => true,
@@ -1111,6 +1112,7 @@ impl AppCoordinator {
             | EngineEvent::StatusText { .. }
             | EngineEvent::FocusGained { .. }
             | EngineEvent::PipChanged { .. }
+            | EngineEvent::NowPlaying { .. }
             | EngineEvent::PipActivity { .. }
             | EngineEvent::AutofillSuggestionsShown { .. }
             | EngineEvent::ContextMenuShown { .. }
@@ -1405,6 +1407,7 @@ impl AppCoordinator {
             };
             let left_closed = bridge.strip_follow.awaiting_echo(&window, now)
                 || bridge.strip_follow.closing_shown(&window, now)
+                || bridge.deferred_activate.contains_key(&window)
                 || bridge.closing_tabs.contains(&previous)
                 || bridge.tabs.by_right(&previous).is_none();
             let trigger = if inserted {
@@ -2190,6 +2193,8 @@ impl AppCoordinator {
         {
             let mut bridge = self.bridge.lock();
             bridge.engine_active.remove(&state_window);
+            bridge.deferred_activate.remove(&state_window);
+            bridge.tab_switches.remove(&state_window);
             bridge.strip_follow.forget(&state_window);
             bridge.shown.remove(&state_window);
             bridge.window_profiles.remove(&state_window);
@@ -2376,6 +2381,7 @@ impl AppCoordinator {
                 ..PageUpdate::default()
             },
         });
+        self.wake_lifecycle();
         self.mark_dirty();
     }
 

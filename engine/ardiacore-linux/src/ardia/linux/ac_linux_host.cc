@@ -8282,23 +8282,24 @@ void TabBinding::AttachPageChannel() {
   if (!page_ || !contents_) return;
   const auto weak = GetWeakPtr();
   ardiacore::LinuxPageChannel::GetOrCreate(contents_)->Attach({
-      base::BindRepeating([](base::WeakPtr<TabBinding> binding) {
+      .raw = {},
+      .visible = base::BindRepeating([](base::WeakPtr<TabBinding> binding) {
         return binding && binding->presented && binding->pane_visible;
       }, weak),
-      base::BindRepeating([](base::WeakPtr<TabBinding> binding, std::string name, base::Value data) {
+      .emit = base::BindRepeating([](base::WeakPtr<TabBinding> binding, std::string name, base::Value data) {
         return binding && binding->page() && binding->page()->EmitDocument(std::move(name), std::move(data));
       }, weak),
-      base::BindRepeating([](base::WeakPtr<TabBinding> binding, std::optional<ardiacore::LinuxTheme::Sample> sample,
+      .theme = base::BindRepeating([](base::WeakPtr<TabBinding> binding, std::optional<ardiacore::LinuxTheme::Sample> sample,
                              content::WeakDocumentPtr document) {
         return binding && binding->page() && binding->page()->SetSampledTheme(std::move(sample), std::move(document));
       }, weak),
-      base::BindRepeating([](base::WeakPtr<TabBinding> binding, gfx::PointF point) -> std::optional<gfx::PointF> {
+      .shell_point = base::BindRepeating([](base::WeakPtr<TabBinding> binding, gfx::PointF point) -> std::optional<gfx::PointF> {
         return binding ? binding->ShellPoint(point) : std::nullopt;
       }, weak),
-      base::BindRepeating([](base::WeakPtr<TabBinding> binding) {
+      .peeks_other_sites = base::BindRepeating([](base::WeakPtr<TabBinding> binding) {
         return binding && binding->PeeksOtherSites();
       }, weak),
-      base::BindRepeating([](base::WeakPtr<TabBinding> binding, base::DictValue swipe) {
+      .swipe = base::BindRepeating([](base::WeakPtr<TabBinding> binding, base::DictValue swipe) {
         if (binding) binding->ReportSwipe(std::move(swipe));
       }, weak),
   });

@@ -380,40 +380,15 @@ void ActionStates(const LinuxExtensionWindow& window, Profile* profile, const ba
   std::string code;
   content::WebContents* contents = ProfileTab(window, profile, *input.FindString("tabId"), &code);
   if (!contents) return Fail(std::move(done), code, "The tab is not this profile's tab in this window");
-  content::BrowserContext* context = contents->GetBrowserContext();
-  const int tab_id = extensions::ExtensionTabUtil::GetTabId(contents);
-  base::DictValue states;
-  for (const auto& id : *input.FindList("ids")) {
-    const extensions::Extension* extension = Enabled(context, id.GetString());
-    extensions::ExtensionAction* action =
-        extension ? extensions::ExtensionActionManager::Get(context)->GetExtensionAction(*extension) : nullptr;
-    if (!action) continue;
-    gfx::Image icon = action->GetExplicitlySetIcon(tab_id);
-    if (icon.IsEmpty()) icon = action->GetDeclarativeIcon(tab_id);
-    ext::ActionFacts facts;
-    facts.title = action->GetTitle(tab_id);
-    facts.badge = action->GetDisplayBadgeText(tab_id);
-    facts.badge_color = action->GetBadgeBackgroundColor(tab_id);
-    facts.badge_text_color = action->GetBadgeTextColor(tab_id);
-    facts.popup = action->GetPopupUrl(tab_id).spec();
-    facts.enabled = action->GetIsVisible(tab_id);
-    facts.icon = PngDataUrl(icon);
-    states.Set(id.GetString(), ext::ActionState(facts));
-  }
-  std::move(done).Run(true, base::Value(std::move(states)));
+  std::move(done).Run(true, base::Value(LinuxExtensionActionStates(contents, *input.FindList("ids"))));
 }
 
 void SidePanelUrl(const LinuxExtensionWindow& window, Profile* profile, const base::DictValue& input, Done done) {
   std::string code;
   content::WebContents* contents = ProfileTab(window, profile, *input.FindString("tabId"), &code);
   if (!contents) return Fail(std::move(done), code, "The tab is not this profile's tab in this window");
-  content::BrowserContext* context = contents->GetBrowserContext();
-  const extensions::Extension* extension = Enabled(context, *input.FindString("extensionId"));
-  auto* service = extension ? extensions::SidePanelService::Get(context) : nullptr;
-  if (!service) return std::move(done).Run(true, base::Value());
-  const auto options = service->GetOptions(*extension, extensions::ExtensionTabUtil::GetTabId(contents));
-  if (!options.path || !options.enabled.value_or(false)) return std::move(done).Run(true, base::Value());
-  std::move(done).Run(true, base::Value(extension->GetResourceURL(*options.path).spec()));
+  const auto url = LinuxExtensionSidePanelUrl(contents, *input.FindString("extensionId"));
+  std::move(done).Run(true, url ? base::Value(*url) : base::Value());
 }
 
 bool InstallPromptHook(Profile* profile, content::WebContents* parent, const extensions::InstallPromptData& prompt,
@@ -638,12 +613,50 @@ void LinuxExtensionsCall(const LinuxExtensionWindow& window, std::string_view re
   CallProfile(window, name, requested_profile, base::BindOnce(&Dispatch, window, name, std::move(input), std::move(done)));
 }
 
+base::DictValue LinuxExtensionActionStates(content::WebContents* contents, const base::ListValue& ids) {
+  if (!contents || ids.size() > 256) return base::DictValue();
+  content::BrowserContext* context = contents->GetBrowserContext();
+  const int tab_id = extensions::ExtensionTabUtil::GetTabId(contents);
+  base::DictValue states;
+  for (const auto& id : ids) {
+    if (!id.is_string() || !ext::ValidExtensionId(id.GetString())) continue;
+    const extensions::Extension* extension = Enabled(context, id.GetString());
+    extensions::ExtensionAction* action =
+        extension ? extensions::ExtensionActionManager::Get(context)->GetExtensionAction(*extension) : nullptr;
+    if (!action) continue;
+    gfx::Image icon = action->GetExplicitlySetIcon(tab_id);
+    if (icon.IsEmpty()) icon = action->GetDeclarativeIcon(tab_id);
+    ext::ActionFacts facts;
+    facts.title = action->GetTitle(tab_id);
+    facts.badge = action->GetDisplayBadgeText(tab_id);
+    facts.badge_color = action->GetBadgeBackgroundColor(tab_id);
+    facts.badge_text_color = action->GetBadgeTextColor(tab_id);
+    facts.popup = action->GetPopupUrl(tab_id).spec();
+    facts.enabled = action->GetIsVisible(tab_id);
+    facts.icon = PngDataUrl(icon);
+    states.Set(id.GetString(), ext::ActionState(facts));
+  }
+  return states;
+}
+
+std::optional<std::string> LinuxExtensionSidePanelUrl(content::WebContents* contents, const std::string& id) {
+  if (!contents || !ext::ValidExtensionId(id)) return std::nullopt;
+  content::BrowserContext* context = contents->GetBrowserContext();
+  const extensions::Extension* extension = Enabled(context, id);
+  auto* service = extension ? extensions::SidePanelService::Get(context) : nullptr;
+  if (!service) return std::nullopt;
+  const auto options = service->GetOptions(*extension, extensions::ExtensionTabUtil::GetTabId(contents));
+  if (!options.path || !options.enabled.value_or(false)) return std::nullopt;
+  return extension->GetResourceURL(*options.path).spec();
+}
+
 std::string LinuxExecuteExtensionAction(content::WebContents* contents, const base::ListValue& values) {
   if (!contents || values.size() != 1 || !values[0].is_string() || !ext::ValidExtensionId(values[0].GetString()))
     return "";
   const extensions::Extension* extension = Enabled(contents->GetBrowserContext(), values[0].GetString());
   auto* runner = extensions::ExtensionActionRunner::GetForWebContents(contents);
-  if (!extension || !runner) return "none";
+  if (!extension || !runner ||
+      !extensions::ExtensionActionManager::Get(contents->GetBrowserContext())->GetExtensionAction(*extension)) return "none";
   switch (runner->RunAction(extension, true)) {
     case extensions::ExtensionAction::ShowAction::kShowPopup:
       return "popup";

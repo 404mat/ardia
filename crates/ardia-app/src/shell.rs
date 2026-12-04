@@ -187,12 +187,22 @@ impl Shell {
             crate::hidden_frames::nudges_hidden_windows(self.coordinator.config().background);
         for window in report.refresh {
             if let Some(handle) = self.coordinator.gpui_window(&window) {
-                let _ = handle.update(cx, |_, window, _| {
-                    window.refresh();
-                    if hidden {
-                        crate::hidden_frames::request_frame(window);
-                    }
-                });
+                if let Some(browser) = handle.downcast::<ardia_ui::BrowserWindowView>() {
+                    let _ = browser.update(cx, |view, window, cx| {
+                        view.sync_store(window, cx);
+                        window.refresh();
+                        if hidden {
+                            crate::hidden_frames::request_frame(window);
+                        }
+                    });
+                } else {
+                    let _ = handle.update(cx, |_, window, _| {
+                        window.refresh();
+                        if hidden {
+                            crate::hidden_frames::request_frame(window);
+                        }
+                    });
+                }
             }
         }
         self.sync_menu(cx);
@@ -266,6 +276,29 @@ impl Shell {
                 }
                 self.open_utility(UtilityWindowKind::Settings, cx);
             }
+            #[cfg(not(target_os = "macos"))]
+            ShellEffect::ChooseSyncFolder { id, prompt } => {
+                if self.coordinator.pending_sync_picker(id) {
+                    let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+                        files: false,
+                        directories: true,
+                        multiple: false,
+                        prompt: Some(prompt.into()),
+                    });
+                    let coordinator = self.coordinator.clone();
+                    self.coordinator
+                        .spawn_under(crate::counted::token(), async move {
+                            let folder = paths
+                                .await
+                                .ok()
+                                .and_then(Result::ok)
+                                .flatten()
+                                .and_then(|mut paths| (paths.len() == 1).then(|| paths.remove(0)))
+                                .and_then(|path| path.into_os_string().into_string().ok());
+                            coordinator.answer_sync_picker(id, folder);
+                        });
+                }
+            }
             ShellEffect::OpenPluginSettings(name) => {
                 ardia_ui::settings::request_plugin_page(&name, cx);
                 self.open_utility(UtilityWindowKind::Settings, cx);
@@ -295,45 +328,68 @@ impl Shell {
                         })
                         .ok()
                 }) {
-                    cx.spawn(async move |_| {
+                    self.coordinator.spawn(async move {
                         let _ = prompt.await;
-                    })
-                    .detach();
+                    });
                 }
             }
             ShellEffect::Confirm(request) => {
+                if request.import_run.is_some_and(|run| {
+                    !self
+                        .coordinator
+                        .import_progress()
+                        .is_some_and(|progress| progress.run == run && !progress.finished)
+                }) {
+                    self.coordinator.complete_confirmation(request.id, None);
+                    return;
+                }
+                if request.requires_visible && !self.coordinator.a_person_can_see_questions() {
+                    self.coordinator.complete_confirmation(request.id, None);
+                    return;
+                }
                 let coordinator = self.coordinator.clone();
                 let shown = match request.window.as_ref() {
                     Some(window) if window.as_str() == ardia_ui::host::SETTINGS_WINDOW_ID => {
                         self.utility.get(&UtilityWindowKind::Settings).copied()
                     }
+                    Some(window) if window.as_str().starts_with("import:") => self
+                        .utility
+                        .get(&UtilityWindowKind::Import)
+                        .copied()
+                        .filter(|handle| {
+                            window.as_str() == format!("import:{}", handle.window_id().as_u64())
+                        }),
                     Some(window) => self.coordinator.gpui_window(window),
                     None => cx.active_window(),
                 };
                 let prompt = shown.and_then(|handle| {
                     handle
                         .update(cx, |_, window, cx| {
-                            window.prompt(
+                            if request.requires_visible && !window.is_visible() {
+                                return None;
+                            }
+                            Some(window.prompt(
                                 gpui::PromptLevel::Warning,
                                 &request.title,
                                 Some(&request.message),
                                 &request.buttons(),
                                 cx,
-                            )
+                            ))
                         })
                         .ok()
+                        .flatten()
                 });
                 let id = request.id;
                 let carried = crate::counted::carried();
                 match prompt {
                     Some(prompt) => cx
                         .spawn(async move |_| {
-                            let chose = request.answered(prompt.await.ok());
+                            let chose = request.seen_answer(prompt.await.ok());
                             let _counting = carried.enter();
-                            coordinator.answer_confirm(id, chose)
+                            coordinator.complete_confirmation(id, chose)
                         })
                         .detach(),
-                    None => coordinator.answer_confirm(id, request.answered(None)),
+                    None => coordinator.complete_confirmation(id, None),
                 }
             }
             ShellEffect::ConfirmCloseWithDownloads {
@@ -641,10 +697,12 @@ impl Shell {
             log::debug!("{window}'s engine window closed before it could show");
             return;
         }
+        let background = self.coordinator.config().background
+            || (host.is_none() && !self.coordinator.should_focus_browser_window(&window));
         let target = OpenWindowTarget {
             window_id: window.clone(),
             host_window: external(host),
-            background: self.coordinator.config().background,
+            background,
         };
         let ui: Arc<dyn UiHost> = self.coordinator.clone();
         let opening = ardia_profile::window_opening(match kind {
@@ -659,7 +717,9 @@ impl Shell {
         let handle = match opened {
             Ok(handle) => handle,
             Err(problem) => {
-                log::info!("ardia-ui didn't open {window} ({problem}), so a placeholder stands in");
+                log::info!(
+                    "ardia-ui didn't open {window} ({problem:#}), so a placeholder stands in"
+                );
                 let title = match kind {
                     WindowKind::LittleArdia => "Little Ardia",
                     WindowKind::Incognito => "Ardia — Incognito",
@@ -674,7 +734,7 @@ impl Shell {
                 ) {
                     Ok(handle) => handle,
                     Err(problem) => {
-                        log::error!("{window} has no window on screen: {problem}");
+                        log::error!("{window} has no window on screen: {problem:#}");
                         return;
                     }
                 }
@@ -814,14 +874,16 @@ impl Shell {
                 handle
             }
             Err(problem) => {
-                log::info!("ardia-ui didn't open {kind:?} ({problem}), so a placeholder stands in");
+                log::info!(
+                    "ardia-ui didn't open {kind:?} ({problem:#}), so a placeholder stands in"
+                );
                 match open_placeholder(cx, &self.coordinator, None, utility_title(kind), None) {
                     Ok(handle) => {
                         let _ = handle.update(cx, |_, window, _| float_utility(window, kind));
                         handle
                     }
                     Err(problem) => {
-                        log::error!("{kind:?} has no window on screen: {problem}");
+                        log::error!("{kind:?} has no window on screen: {problem:#}");
                         return;
                     }
                 }
@@ -841,6 +903,9 @@ impl Shell {
 
     #[cfg(target_os = "macos")]
     fn sync_menu(&mut self, cx: &mut App) {
+        if self.coordinator.is_shutting_down() {
+            return;
+        }
         use crate::menu_bridge::native;
         let state = self.coordinator.store().snapshot();
         let mut context = native::menu_context(&state, &self.coordinator.recently_closed());
@@ -1072,6 +1137,7 @@ pub fn install(
         cx.on_app_quit(move |_| {
             let coordinator = coordinator.clone();
             async move {
+                crate::updater::stop_retries();
                 coordinator.begin_shutdown();
                 crate::webkit::page::close_main_pump();
                 let rollback = crate::boot::start_standalone_release_notes_rollback(&coordinator);
@@ -1101,10 +1167,18 @@ pub fn install(
     let mut shell = Shell::new(coordinator.clone(), mode);
     coordinator.show_windows_before_tabs();
     coordinator.start();
+    let opened_first = shell.run_pump(cx);
     cx.spawn(async move |cx| {
+        if opened_first {
+            cx.background_executor().timer(FIRST_FRAME_TURN).await;
+            #[cfg(target_os = "linux")]
+            cx.update(|_| coordinator.control_windows_initialized());
+        }
         loop {
             if cx.update(|cx| shell.run_pump(cx)) {
                 cx.background_executor().timer(FIRST_FRAME_TURN).await;
+                #[cfg(target_os = "linux")]
+                cx.update(|_| coordinator.control_windows_initialized());
                 continue;
             }
             if wakes.next().await.is_none() {
@@ -1305,8 +1379,10 @@ impl AppCoordinator {
 
     pub fn reopen(&self, cx: &mut gpui::App) {
         crate::link_activation::reopened();
-        let browser_shown = self.browser_window_shown(cx);
-        self.dock_clicked(browser_shown, floating_window_shown);
+        let browser_shown = self.browser_window_shown(cx, shown_on_this_space);
+        self.dock_clicked(browser_shown, || {
+            shown_windows().iter().any(floats_over_the_app)
+        });
     }
 
     pub fn dock_clicked(&self, browser_shown: bool, past_floating: impl FnOnce() -> bool) {
@@ -1315,10 +1391,14 @@ impl AppCoordinator {
         }
     }
 
-    fn browser_window_shown(&self, cx: &mut gpui::App) -> bool {
+    fn browser_window_shown(
+        &self,
+        cx: &mut gpui::App,
+        shown: impl Fn(&mut gpui::Window) -> bool,
+    ) -> bool {
         self.browser_window_handles().into_iter().any(|handle| {
             handle
-                .update(cx, |_, window, _| shown_on_this_space(window))
+                .update(cx, |_, window, _| shown(window))
                 .unwrap_or(false)
         })
     }
@@ -1383,7 +1463,7 @@ pub fn floats_over_the_app(window: &ShownWindow) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn floating_window_shown() -> bool {
+fn shown_windows() -> Vec<ShownWindow> {
     use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject, Bool};
     use objc2::{class, msg_send};
@@ -1391,37 +1471,37 @@ fn floating_window_shown() -> bool {
     let app: Option<Retained<AnyObject>> =
         unsafe { msg_send![class!(NSApplication), sharedApplication] };
     let Some(app) = app else {
-        return false;
+        return Vec::new();
     };
     let list: Option<Retained<AnyObject>> = unsafe { msg_send![&*app, windows] };
     let Some(list) = list else {
-        return false;
+        return Vec::new();
     };
     let count: usize = unsafe { msg_send![&*list, count] };
-    (0..count).any(|index| {
-        let window: Option<Retained<AnyObject>> =
-            unsafe { msg_send![&*list, objectAtIndex: index] };
-        let Some(window) = window else {
-            return false;
-        };
-        let class: &AnyClass = window.class();
-        let parent: *mut AnyObject = unsafe { msg_send![&*window, parentWindow] };
-        let flag = |value: Bool| value.as_bool();
-        floats_over_the_app(&ShownWindow {
-            visible: flag(unsafe { msg_send![&*window, isVisible] }),
-            miniaturized: flag(unsafe { msg_send![&*window, isMiniaturized] }),
-            on_active_space: flag(unsafe { msg_send![&*window, isOnActiveSpace] }),
-            panel: flag(unsafe { msg_send![&*window, isKindOfClass: class!(NSPanel)] }),
-            ours: class.name().to_bytes().starts_with(b"GPUI"),
-            child: !parent.is_null(),
-            level: unsafe { msg_send![&*window, level] },
+    (0..count)
+        .filter_map(|index| {
+            let window: Option<Retained<AnyObject>> =
+                unsafe { msg_send![&*list, objectAtIndex: index] };
+            let window = window?;
+            let class: &AnyClass = window.class();
+            let parent: *mut AnyObject = unsafe { msg_send![&*window, parentWindow] };
+            let flag = |value: Bool| value.as_bool();
+            Some(ShownWindow {
+                visible: flag(unsafe { msg_send![&*window, isVisible] }),
+                miniaturized: flag(unsafe { msg_send![&*window, isMiniaturized] }),
+                on_active_space: flag(unsafe { msg_send![&*window, isOnActiveSpace] }),
+                panel: flag(unsafe { msg_send![&*window, isKindOfClass: class!(NSPanel)] }),
+                ours: class.name().to_bytes().starts_with(b"GPUI"),
+                child: !parent.is_null(),
+                level: unsafe { msg_send![&*window, level] },
+            })
         })
-    })
+        .collect()
 }
 
 #[cfg(not(target_os = "macos"))]
-fn floating_window_shown() -> bool {
-    false
+fn shown_windows() -> Vec<ShownWindow> {
+    Vec::new()
 }
 
 #[cfg(target_os = "macos")]
@@ -1607,10 +1687,110 @@ mod tests {
 
     #[cfg(not(target_os = "macos"))]
     #[gpui::test]
-    fn import_clashes_prompt_in_live_settings_and_default_safely_when_closed(
+    fn seen_confirmations_keep_accept_cancel_and_unshown_separate(cx: &mut gpui::TestAppContext) {
+        use ardia_engine::{BrowserEngine, MockBrowserEngine};
+        use std::sync::Arc;
+
+        let _scope = crate::control_scope::ControlScope::isolated();
+        for background in [false, true] {
+            let store = Arc::new(ardia_state::BrowserStore::in_memory(
+                ardia_state::BrowserState::from_session(
+                    ardia_state::persistence::session::SessionData::fresh(Default::default()),
+                    1_795_000_000_000,
+                ),
+                ardia_state::ids::IdGen::with_launch("seen-confirmation"),
+            ));
+            let window = store
+                .dispatch(ardia_state::actions::Action::OpenWindow {
+                    kind: ardia_state::windows::WindowKind::Main,
+                    profile: None,
+                    url: None,
+                    frame: None,
+                })
+                .unwrap()
+                .window
+                .expect("the browser window");
+            let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
+            let app = crate::AppCoordinator::new(
+                store,
+                engine,
+                crate::CoordinatorConfig {
+                    background,
+                    ..Default::default()
+                },
+            );
+            let question = || ardia_ui::settings::delete_profile_question("Work");
+            if background {
+                let mut reply = app.ask_in_window_seen(&window, question());
+                assert_eq!(reply.try_recv().unwrap(), Some(None));
+                assert!(
+                    !app.take_effects().iter().any(|effect| matches!(
+                        effect,
+                        crate::coordinator::ShellEffect::Confirm(_)
+                    ))
+                );
+                continue;
+            }
+            let handle = cx.update(|cx| {
+                super::open_placeholder(cx, &app, Some(window.clone()), "Confirmation", None)
+                    .unwrap()
+            });
+            ardia_ui::UiHost::register_gpui_window(&*app, window.clone(), handle);
+            let mut shell = super::Shell::new(app.clone(), super::ShellMode::Standalone);
+            cx.update(|cx| cx.reset_prompt_builder());
+            for (button, expected) in [(question().confirm, true), ("Cancel".to_owned(), false)] {
+                let mut reply = app.ask_in_window_seen(&window, question());
+                assert_eq!(reply.try_recv().unwrap(), None);
+                cx.update(|cx| {
+                    shell.apply_effects(cx);
+                });
+                assert!(cx.has_pending_prompt());
+                cx.simulate_prompt_answer(&button);
+                cx.run_until_parked();
+                app.poll_parked();
+                assert_eq!(reply.try_recv().unwrap(), Some(Some(expected)));
+            }
+            cx.update(|cx| cx.set_prompt_builder(gpui::fallback_prompt_renderer));
+            let mut reply = app.ask_in_window_seen(&window, question());
+            cx.update(|cx| {
+                shell.apply_effects(cx);
+            });
+            cx.update(|cx| {
+                handle
+                    .update(cx, |_, window, cx| window.draw(cx).clear(cx))
+                    .unwrap();
+            });
+            cx.simulate_keystrokes(handle, "escape");
+            cx.run_until_parked();
+            app.poll_parked();
+            assert_eq!(reply.try_recv().unwrap(), Some(Some(false)));
+            cx.simulate_window_visibility_change(handle, gpui::WindowVisibility::Hidden);
+            let mut reply = app.ask_in_window_seen(&window, question());
+            cx.update(|cx| {
+                shell.apply_effects(cx);
+            });
+            app.poll_parked();
+            assert_eq!(reply.try_recv().unwrap(), Some(None));
+            cx.update(|cx| {
+                handle
+                    .update(cx, |_, window, _| window.remove_window())
+                    .unwrap()
+            });
+            let mut reply = app.ask_in_window_seen(&window, question());
+            cx.update(|cx| {
+                shell.apply_effects(cx);
+            });
+            app.poll_parked();
+            assert_eq!(reply.try_recv().unwrap(), Some(None));
+        }
+    }
+
+    #[gpui::test]
+    fn import_clashes_prompt_in_the_originating_utility_and_default_safely_when_closed(
         cx: &mut gpui::TestAppContext,
     ) {
         use ardia_engine::{BrowserEngine, MockBrowserEngine};
+        use ardia_state::WindowId;
         use std::sync::Arc;
         let _scope = crate::control_scope::ControlScope::isolated();
         let store = Arc::new(ardia_state::BrowserStore::in_memory(
@@ -1624,45 +1804,213 @@ mod tests {
         ));
         let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
         let app = crate::AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
-        app.start();
-        app.pump();
-        app.take_effects();
         let mut shell = super::Shell::new(app.clone(), super::ShellMode::Standalone);
-        cx.update(|cx| shell.open_utility(ardia_ui::UtilityWindowKind::Settings, cx));
-        let settings = shell.utility[&ardia_ui::UtilityWindowKind::Settings];
-        let mut reply = app.ask_import_as_new();
-        cx.update(|cx| {
-            shell.apply_effects(cx);
-        });
-        assert!(cx.has_pending_prompt());
-        cx.simulate_prompt_answer(crate::import_clash::CLASH_REPLACE);
-        cx.run_until_parked();
-        app.poll_parked();
-        assert_eq!(reply.try_recv().unwrap(), Some(false));
+        for kind in [
+            ardia_ui::UtilityWindowKind::Settings,
+            ardia_ui::UtilityWindowKind::Import,
+        ] {
+            let run = app.begin_import("Clash", Vec::new());
+            cx.update(|cx| cx.reset_prompt_builder());
+            let settings = cx.add_window(|_, _| gpui::Empty).into();
+            shell
+                .utility
+                .insert(ardia_ui::UtilityWindowKind::Settings, settings);
+            let handle = if kind == ardia_ui::UtilityWindowKind::Settings {
+                settings
+            } else {
+                let import = cx.add_window(|_, _| gpui::Empty).into();
+                shell.utility.insert(kind, import);
+                import
+            };
+            let origin = if kind == ardia_ui::UtilityWindowKind::Import {
+                WindowId::new(format!("import:{}", handle.window_id().as_u64()))
+            } else {
+                WindowId::new(ardia_ui::host::SETTINGS_WINDOW_ID)
+            };
+            let mut reply = app.ask_import_as_new(&origin, run);
+            cx.update(|cx| {
+                shell.apply_effects(cx);
+            });
+            assert!(cx.has_pending_prompt());
+            cx.simulate_prompt_answer(crate::import_clash::CLASH_REPLACE);
+            cx.run_until_parked();
+            app.poll_parked();
+            assert_eq!(reply.try_recv().unwrap(), Some(false));
 
-        cx.update(|cx| cx.set_prompt_builder(gpui::fallback_prompt_renderer));
-        let mut reply = app.ask_import_as_new();
-        cx.update(|cx| {
-            shell.apply_effects(cx);
-        });
-        cx.run_until_parked();
-        cx.simulate_keystrokes(settings, "escape");
-        cx.run_until_parked();
-        app.poll_parked();
-        assert_eq!(reply.try_recv().unwrap(), Some(true));
+            cx.update(|cx| cx.set_prompt_builder(gpui::fallback_prompt_renderer));
+            let mut reply = app.ask_import_as_new(&origin, run);
+            cx.update(|cx| {
+                shell.apply_effects(cx);
+            });
+            cx.update(|cx| {
+                handle
+                    .update(cx, |_, window, cx| window.draw(cx).clear(cx))
+                    .unwrap();
+            });
+            cx.simulate_keystrokes(handle, "escape");
+            cx.run_until_parked();
+            app.poll_parked();
+            assert_eq!(reply.try_recv().unwrap(), Some(true));
 
-        cx.update(|cx| {
-            settings
-                .update(cx, |_, window, _| window.remove_window())
-                .unwrap()
-        });
-        let mut reply = app.ask_import_as_new();
+            cx.update(|cx| {
+                handle
+                    .update(cx, |_, window, _| window.remove_window())
+                    .unwrap()
+            });
+            if kind == ardia_ui::UtilityWindowKind::Import {
+                let replacement = cx.add_window(|_, _| gpui::Empty).into();
+                shell.utility.insert(kind, replacement);
+            }
+            let mut reply = app.ask_import_as_new(&origin, run);
+            cx.update(|cx| {
+                shell.apply_effects(cx);
+            });
+            cx.run_until_parked();
+            app.poll_parked();
+            assert_eq!(reply.try_recv().unwrap(), Some(true));
+        }
+        let run = app.begin_import("Cancelled", Vec::new());
+        let mut reply =
+            app.ask_import_as_new(&WindowId::new(ardia_ui::host::SETTINGS_WINDOW_ID), run);
+        app.begin_import("Replacement", Vec::new());
         cx.update(|cx| {
             shell.apply_effects(cx);
         });
-        cx.run_until_parked();
         app.poll_parked();
+        assert!(!cx.has_pending_prompt());
         assert_eq!(reply.try_recv().unwrap(), Some(true));
+    }
+
+    #[test]
+    fn a_dock_click_with_only_a_minimized_main_window_brings_that_window_back() {
+        use std::sync::Arc;
+
+        use ardia_engine::{BrowserEngine, MockBrowserEngine};
+        use ardia_state::actions::Action;
+
+        let store = Arc::new(ardia_state::BrowserStore::in_memory(
+            ardia_state::BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(
+                    ardia_state::persistence::session::LoadOptions::default(),
+                ),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch("dock-minimized"),
+        ));
+        let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
+        let app =
+            crate::AppCoordinator::new(store.clone(), engine, crate::CoordinatorConfig::default());
+        app.dispatch_action(Action::OpenWindow {
+            kind: ardia_state::windows::WindowKind::Main,
+            profile: None,
+            url: None,
+            frame: None,
+        })
+        .unwrap();
+        let state = store.snapshot();
+        let main = state
+            .focus_order
+            .iter()
+            .find(|window| {
+                state
+                    .window(window.as_str())
+                    .is_some_and(|w| w.kind.has_tabs())
+            })
+            .cloned()
+            .expect("a main window");
+        app.take_effects();
+        app.dock_clicked(false, || false);
+        let effects = app.take_effects();
+        assert!(
+            effects.iter().any(|effect| matches!(
+                effect,
+                crate::ShellEffect::FocusWindow { window } if *window == main
+            )),
+            "{effects:?}"
+        );
+        app.dock_clicked(true, || false);
+        assert!(app.take_effects().is_empty());
+    }
+
+    #[gpui::test]
+    fn a_shown_settings_window_never_stands_in_for_a_minimized_or_closed_browser_window(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::sync::Arc;
+
+        use ardia_engine::{BrowserEngine, MockBrowserEngine};
+        use ardia_state::actions::Action;
+
+        struct Blank;
+        impl gpui::Render for Blank {
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                _: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                gpui::div()
+            }
+        }
+
+        let store = Arc::new(ardia_state::BrowserStore::in_memory(
+            ardia_state::BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(
+                    ardia_state::persistence::session::LoadOptions::default(),
+                ),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch("dock-settings"),
+        ));
+        let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
+        let app =
+            crate::AppCoordinator::new(store.clone(), engine, crate::CoordinatorConfig::default());
+        app.dispatch_action(Action::OpenWindow {
+            kind: ardia_state::windows::WindowKind::Main,
+            profile: None,
+            url: None,
+            frame: None,
+        })
+        .unwrap();
+        let state = store.snapshot();
+        let main = state
+            .focus_order
+            .iter()
+            .find(|window| {
+                state
+                    .window(window.as_str())
+                    .is_some_and(|w| w.kind.has_tabs())
+            })
+            .cloned()
+            .expect("a main window");
+        let browser: gpui::AnyWindowHandle = cx.add_window(|_, _| Blank).into();
+        let settings: gpui::AnyWindowHandle = cx.add_window(|_, _| Blank).into();
+        app.bridge.lock().gpui.insert(main.clone(), browser);
+        let only_settings = move |window: &mut gpui::Window| window.window_handle() == settings;
+        let only_browser = move |window: &mut gpui::Window| window.window_handle() == browser;
+
+        assert!(cx.update(|cx| app.browser_window_shown(cx, only_browser)));
+        assert!(!cx.update(|cx| app.browser_window_shown(cx, only_settings)));
+        app.take_effects();
+        cx.update(|cx| {
+            let shown = app.browser_window_shown(cx, only_settings);
+            app.dock_clicked(shown, || false);
+        });
+        let effects = app.take_effects();
+        assert!(
+            effects.iter().any(|effect| matches!(
+                effect,
+                crate::ShellEffect::FocusWindow { window } if *window == main
+            )),
+            "a minimized browser window comes back while Settings is up: {effects:?}"
+        );
+
+        cx.update(|cx| browser.update(cx, |_, window, _| window.remove_window()))
+            .unwrap();
+        cx.run_until_parked();
+        assert!(
+            !cx.update(|cx| app.browser_window_shown(cx, |_| true)),
+            "with the browser window closed, a shown Settings window is not a browser window"
+        );
     }
 
     #[cfg(target_os = "macos")]

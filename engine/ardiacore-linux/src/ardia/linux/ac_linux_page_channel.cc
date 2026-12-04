@@ -17,6 +17,9 @@
 #include "base/time/time.h"
 #include "chrome/common/chrome_isolated_world_ids.h"
 #include "content/public/browser/page.h"
+#include "content/public/browser/browser_context.h"
+#include "content/public/browser/permission_controller.h"
+#include "content/public/browser/permission_descriptor_util.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
@@ -24,6 +27,9 @@
 #include "mojo/public/cpp/bindings/associated_remote.h"
 #include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
+#include "third_party/blink/public/common/permissions/permission_utils.h"
+#include "third_party/blink/public/mojom/permissions/permission_status.mojom.h"
+#include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_registry.h"
 #include "third_party/blink/public/common/input/web_gesture_event.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
@@ -237,13 +243,14 @@ void LinuxPageChannel::Bind(content::RenderFrameHost* frame,
 void LinuxPageChannel::Attach(LinuxPageChannelHooks hooks) {
   hooks_ = std::move(hooks);
   ForgetDocument();
+  if (hooks_->raw) return;
   PushOptions();
   FollowLinuxAutoplay(&GetWebContents(), base::BindRepeating(&LinuxPageChannel::RefreshPageConfig,
                                                              weak_factory_.GetWeakPtr()));
 }
 
 void LinuxPageChannel::RefreshPageConfig() {
-  if (!hooks_) return;
+  if (!hooks_ || hooks_->raw) return;
   GetWebContents().ForEachRenderFrameHost([&](content::RenderFrameHost* frame) {
     if (frame->GetPage().IsPrimary()) Greet(*frame);
   });
@@ -299,6 +306,32 @@ base::ListValue LinuxPageChannel::SnapshotEvents() {
   return events;
 }
 
+std::string LinuxPageChannel::FrameId(content::RenderFrameHost* frame) {
+  const auto id = frame->GetGlobalId();
+  return base::NumberToString(id.child_id.GetUnsafeValue()) + ":" +
+         base::NumberToString(id.frame_routing_id);
+}
+
+bool LinuxPageChannel::HasFrame(const std::string& frame_id) {
+  bool found = false;
+  GetWebContents().ForEachRenderFrameHost([&](content::RenderFrameHost* frame) {
+    if (frame->IsActive() && frame->GetPage().IsPrimary() && FrameId(frame) == frame_id) found = true;
+  });
+  return found;
+}
+
+bool LinuxPageChannel::CallPage(const std::string& kind, const std::string& json,
+                                const std::string& frame_id) {
+  if (!LinuxPageMessageEnvelopeFits(kind, json)) return false;
+  content::RenderFrameHost* target = frame_id.empty() ? GetWebContents().GetPrimaryMainFrame() : nullptr;
+  if (!target) GetWebContents().ForEachRenderFrameHost([&](content::RenderFrameHost* frame) {
+    if (frame->GetPage().IsPrimary() && FrameId(frame) == frame_id) target = frame;
+  });
+  if (!target || !target->IsActive() || !target->IsRenderFrameLive() || !Scriptable(target)) return false;
+  Call(target, kind, json);
+  return true;
+}
+
 void LinuxPageChannel::Call(content::RenderFrameHost* frame, const std::string& kind, const std::string& json) {
   if (!frame || !frame->IsRenderFrameLive() || !frame->IsActive() || !Scriptable(frame)) return;
   mojo::AssociatedRemote<ardia::linux_page::mojom::PageAgent> agent;
@@ -307,6 +340,7 @@ void LinuxPageChannel::Call(content::RenderFrameHost* frame, const std::string& 
 }
 
 void LinuxPageChannel::Greet(content::RenderFrameHost& frame) {
+  if (hooks_ && hooks_->raw) return;
   const bool block_autoplay =
       LinuxAutoplayBlocked(frame.GetOutermostMainFrame()->GetLastCommittedURL(), frame.GetBrowserContext());
   const bool main = frame.IsInPrimaryMainFrame();
@@ -318,6 +352,7 @@ void LinuxPageChannel::Greet(content::RenderFrameHost& frame) {
 }
 
 void LinuxPageChannel::PushOptions() {
+  if (hooks_ && hooks_->raw) return;
   if (!hooks_) return;
   const std::string peek = Json(base::Value(Options().PeekConfig()));
   const std::string main_peek = Json(base::Value(Options().PeekConfig(PeeksOtherSites())));
@@ -330,8 +365,33 @@ void LinuxPageChannel::PushOptions() {
   });
 }
 
+bool LinuxPageChannel::PostRaw(content::RenderFrameHost& frame,
+                                const std::string& kind, const std::string& json) {
+  const size_t limit = kind == "nowPlaying" || kind == "notification"
+                          ? kLinuxNowPlayingBytesMax : kLinuxPageMessageBytesMax;
+  if (kind.empty() || kind.size() > kLinuxPageMessageKindMax || json.size() > limit ||
+      kind.find('\0') != std::string::npos || !frame.IsActive() ||
+      !frame.IsRenderFrameLive() || !frame.GetPage().IsPrimary() || !Scriptable(&frame)) return false;
+  if (kind == "notification" && (!frame.IsInPrimaryMainFrame() ||
+      frame.GetBrowserContext()->GetPermissionController()->GetPermissionStatusForCurrentDocument(
+          content::PermissionDescriptorUtil::CreatePermissionDescriptorForPermissionType(
+              blink::PermissionType::NOTIFICATIONS), &frame) != blink::mojom::PermissionStatus::GRANTED)) return false;
+  if (kind == "displayMedia" &&
+      (!frame.IsFeatureEnabled(network::mojom::PermissionsPolicyFeature::kDisplayCapture) ||
+       !frame.HasTransientUserActivation())) return false;
+  auto* budget = LinuxPageDocumentBudget::GetOrCreateForCurrentDocument(&frame);
+  auto& bucket = limit == kLinuxNowPlayingBytesMax ? budget->now_playing : budget->budget;
+  if (!bucket.Admit(Now(), kind.size() + json.size()) ||
+      !base::JSONReader::Read(json, base::JSON_PARSE_RFC, 32)) return false;
+  return hooks_->raw.Run(frame, kind, json);
+}
+
 void LinuxPageChannel::Post(const std::string& kind, const std::string& json) {
   content::RenderFrameHost& frame = receivers_.CurrentTargetFrame();
+  if (hooks_ && hooks_->raw) {
+    PostRaw(frame, kind, json);
+    return;
+  }
   if (!LinuxPageMessageEnvelopeFits(kind, json)) return;
   const auto type = LinuxPageMessageKindOf(kind);
   if (!type || (!hooks_ && *type != LinuxPageMessageKind::kNowPlaying)) return;

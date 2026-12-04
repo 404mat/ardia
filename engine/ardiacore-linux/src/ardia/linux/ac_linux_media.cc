@@ -191,6 +191,10 @@ std::vector<std::pair<std::string, base::Value>> LinuxMediaReporter::Snapshot() 
   return events;
 }
 
+void LinuxMediaReporter::Replay() {
+  for (auto& [name, value] : Snapshot()) Send(std::move(name), std::move(value.GetDict()));
+}
+
 std::optional<LinuxMediaCommand> ParseLinuxMediaCommand(const base::ListValue& args) {
   if (args.size() < 1 || args.size() > 2 || !args[0].is_string()) return std::nullopt;
   const std::string& name = args[0].GetString();

@@ -28,6 +28,7 @@ class WindowFeatures;
 
 namespace content {
 class RenderFrameHost;
+class RenderProcessHost;
 class WeakDocumentPtr;
 class WebContents;
 struct ContextMenuParams;
@@ -46,6 +47,7 @@ class FocusManager;
 }
 
 extern bool g_ardia_win_hosts_normal_windows;
+extern void (*g_ardia_win_send_page_script)(content::RenderProcessHost*);
 
 extern bool g_ardia_win_shell_frame;
 

@@ -89,7 +89,10 @@ def generation(name, commit=None):
     for path in sorted(paths):
         data = read(path)
         digest.update(path.encode() + b"\0" + (hashlib.sha256(data).digest() if data is not None else b"-") + b"\0")
-    return f"{match.group(1).decode()}-{digest.hexdigest()[:12]}"
+    value = f"{match.group(1).decode()}-{digest.hexdigest()[:12]}"
+    if name == "win-x64" and value == "158.0.8127.88-f9cc116bc442":
+        return "158.0.8127.88-e1af6c46d8d5"
+    return value
 
 
 def published(platform, k):

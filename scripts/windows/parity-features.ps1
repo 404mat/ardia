@@ -607,26 +607,35 @@ try {
   $extension=$extensions|Where-Object {$_.name -eq 'Windows 5077 synthetic views'}|Select-Object -First 1
   Assert ([bool]$extension.id) 'marked scratch --load-extension did not install synthetic extension'
   $script:extensionId=$extension.id
-  $script:extensionTab=$script:tab
+  $second=(Rpc 'new_tab' @{url="$script:origin/second-extension-page"}).tab
+  Assert ($second -and $second -ne $script:tab) 'the second page must be distinct'
+  Wait-Tab $second 'second-extension-page' | Out-Null
+  foreach ($owner in @($script:tab,$second)) {
+  $script:extensionTab=$owner
+  Rpc 'activate_tab' @{tab=$owner} | Out-Null
+  $script:hits.Clear()
   Wait-Frames 1500
-  $before=@(Native-Windows 'popup-before')
+  $before=@(Native-Windows "popup-before-$owner")
   $target=$before|Where-Object {$_.kind -eq 'Chrome_WidgetWin_1' -and $_.visible -and $_.width -gt 400}|Select-Object -First 1
   Assert ([bool]$target) 'extension launch native renderer missing'
   Assert ([ArdiaNative]::ClickInside([IntPtr]$target.handle,80,35)) 'normal desktop did not expose the fixture button inside the owned page'
   Wait-Frames 4000
-  $open=@(Native-Windows 'popup-resized');Capture-Window 'popup-resized'
+  $open=@(Native-Windows "popup-resized-$owner");Capture-Window "popup-resized-$owner"
   $loaded=@($script:hits|Where-Object {$_.from -eq 'popup-loaded'})
   $popupError=$script:hits|Where-Object {$_.from -like 'popup-error:*'}|Select-Object -Last 1
-  if($popupError){throw "SKIP: normal action.openPopup refused: $($popupError.from)"}
+  if($popupError){throw "normal action.openPopup refused: $($popupError.from)"}
   Assert ($loaded.Count -gt 0) 'normal action.openPopup produced no synthetic popup document'
   Assert (@($script:hits|Where-Object {$_.from -eq 'popup-resized'}).Count -gt 0) 'popup did not execute its first resize'
   Wait-Frames 8000
-  $closed=@(Native-Windows 'popup-closed');Capture-Window 'popup-closed'
+  $closed=@(Native-Windows "popup-closed-$owner");Capture-Window "popup-closed-$owner"
   Assert (@($script:hits|Where-Object {$_.from -eq 'popup-closing'}).Count -gt 0) 'popup did not execute normal window.close'
   $views=@($open|Where-Object {$_.kind -eq 'Chrome_RenderWidgetHostHWND' -and $_.visible -and $_.handle -notin $before.handle})
   Assert ($views.Count -gt 0) 'popup page loaded without a distinct visible native render HWND'
   Assert (@($views|Where-Object {$_.width -ge 410 -and $_.width -le 440 -and $_.height -ge 270 -and $_.height -le 300}).Count -gt 0) 'the native popup did not reach its requested 420 by 280 size at 96 DPI'
   Assert (@($closed|Where-Object {$_.handle -in $views.handle -and $_.visible}).Count -eq 0) 'popup native HWND remained visible after normal close'
+  Write-Json "requesting-tab-$owner" @($script:hits)
+  Assert (@($script:hits|Where-Object {$_.from -eq 'popup-accepted'}).Count -eq 1) 'the requesting browser did not receive its own popup completion'
+  }
   'normal native click -> action.openPopup; colored document loaded, resized and closed its native view'
  }
  Case 'synthetic-extension-side-panel' {

@@ -15,14 +15,15 @@
  DEFINE_USER_DATA(WindowFeatureController);
  
  WindowFeatureController::WindowFeatureController(
-@@ -166,6 +174,13 @@
+@@ -166,6 +174,14 @@
  bool WindowFeatureController::SupportsWindowFeatureImpl(
      WindowFeature feature,
      bool check_can_support) const {
 +#if BUILDFLAG(IS_WIN)
 +  // Ardia: a hosted window has no tab strip, toolbar or bookmark bar.
 +  if (g_ardia_win_hosts_normal_windows &&
-+      browser_type_ == BrowserWindowInterface::Type::TYPE_NORMAL) {
++      browser_type_ == BrowserWindowInterface::Type::TYPE_NORMAL &&
++      !(check_can_support && feature == WindowFeature::kFeatureTabStrip)) {
 +    return false;
 +  }
 +#endif

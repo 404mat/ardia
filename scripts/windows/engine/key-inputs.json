@@ -2,7 +2,11 @@
   "series": "engine/patches/series",
   "series_win": "scripts/windows/engine/series-win",
   "win_patches": "scripts/windows/engine/patches",
-  "series_tags": ["all", "mac", "win"],
+  "series_tags": [
+    "all",
+    "mac",
+    "win"
+  ],
   "trees": [
     "engine/chromium/src",
     "engine/ardiacore-desktop/src",
@@ -23,6 +27,7 @@
     "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_prompts.h",
     "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_prompts_internal.h",
     "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_prompt_policy.h",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_app_call.h",
     "engine/ardiacore-linux/src/ardia/linux/ac_linux_app_core.cc",
     "engine/ardiacore-linux/src/ardia/linux/ac_linux_app_core.h",
     "engine/ardiacore-linux/src/ardia/linux/public/ardia_engine_api.h",
@@ -50,7 +55,29 @@
     "engine/ardiacore-linux/src/ardia/linux/generate_bootstrap.py",
     "engine/ardiacore-linux/src/ardia/linux/ac_linux_close_hooks.cc",
     "engine/ardiacore-linux/src/ardia/linux/ac_linux_close_hooks.h",
-    "engine/ardiacore-linux/src/ardia/linux/ac_linux_content_hooks.h"
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_content_hooks.h",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_autoplay.h",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_hardware.h",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_link_gesture.cc",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_link_gesture.h",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_link_tabs.cc",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_link_tabs.h",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_channel.cc",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_channel.h",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_lease.h",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_messages.cc",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_messages.h",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_theme.h",
+    "engine/ardiacore-linux/src/ardia/linux/mojom/page.mojom",
+    "engine/ardiacore-linux/src/ardia/linux/renderer/ac_linux_page_agent.cc",
+    "engine/ardiacore-linux/src/ardia/linux/renderer/ac_linux_page_agent.h",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_media.cc",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_media.h",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_media.cc",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_media.h",
+    "engine/ardiacore-desktop/assets/capture_geometry.js",
+    "engine/ardiacore-desktop/tools/generate_capture_scripts.py",
+    "crates/ardia-app/assets/capture/target.js"
   ],
   "resource_lists": [
     "engine/patches/build/ardia_resources.txt",
@@ -61,5 +88,7 @@
     "scripts/windows/engine/check_inputs.py",
     "scripts/windows/engine/prebuilt.json"
   ],
-  "excluded_patterns": ["scripts/windows/engine/*_test.py"]
+  "excluded_patterns": [
+    "scripts/windows/engine/*_test.py"
+  ]
 }

@@ -176,6 +176,44 @@ void ParkX11PageWindow(uint32_t page_xid) {
 #endif
 }
 
+bool PrepareX11PageWindow(BrowserWindowInterface* browser) {
+#if BUILDFLAG(SUPPORTS_OZONE_X11)
+  x11::Connection* connection = ActiveX11Connection();
+  const uint32_t xid = X11WindowOf(browser);
+  if (!connection || xid == 0) {
+    return false;
+  }
+  static x11::Window holding = x11::Window::None;
+  if (holding == x11::Window::None) {
+    const auto candidate = connection->GenerateId<x11::Window>();
+    auto created = connection->CreateWindow({
+        .wid = candidate,
+        .parent = connection->default_root(),
+        .x = kParkedX11Coord,
+        .y = kParkedX11Coord,
+        .width = 1,
+        .height = 1,
+        .c_class = x11::WindowClass::InputOutput,
+        .override_redirect = x11::Bool32(true),
+    }).Sync();
+    if (created.error) {
+      return false;
+    }
+    holding = candidate;
+  }
+  const auto page = static_cast<x11::Window>(xid);
+  if (connection->UnmapWindow({page}).Sync().error ||
+      connection->ReparentWindow({page, holding, 0, 0}).Sync().error) {
+    return false;
+  }
+  browser->GetWindow()->ShowInactive();
+  ParkX11PageWindow(xid);
+  return true;
+#else
+  return false;
+#endif
+}
+
 bool ShowX11PageInParent(uint32_t page_xid,
                          uint32_t parent_xid,
                          int x,

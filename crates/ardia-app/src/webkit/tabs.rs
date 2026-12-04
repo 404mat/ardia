@@ -13,7 +13,7 @@ use ardia_state::engines::{
 use ardia_state::model::PageEngine;
 use ardia_state::settings::{EngineMode, SettingsPatch};
 use ardia_state::tabs::FindState;
-use ardia_state::windows::{Toast, ToastKind};
+use ardia_state::windows::ToastKind;
 use ardia_state::{Action, BrowserState, ProfileId, TabId, WindowId};
 use ardia_telemetry::Consent;
 use ardia_ui::host::HostTabView;
@@ -77,6 +77,8 @@ pub struct EngineOffer {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ConfirmRequest {
     pub id: u64,
+    pub import_run: Option<u64>,
+    pub requires_visible: bool,
     pub window: Option<WindowId>,
     pub title: String,
     pub message: String,
@@ -86,12 +88,16 @@ pub struct ConfirmRequest {
 }
 
 impl ConfirmRequest {
-    pub fn answered(&self, index: Option<usize>) -> bool {
+    pub fn seen_answer(&self, index: Option<usize>) -> Option<bool> {
         match index {
-            Some(0) => true,
-            Some(1) => false,
-            _ => self.unshown,
+            Some(0) => Some(true),
+            Some(1) => Some(false),
+            _ => None,
         }
+    }
+
+    pub fn answered(&self, index: Option<usize>) -> bool {
+        self.seen_answer(index).unwrap_or(self.unshown)
     }
 
     pub fn buttons(&self) -> [gpui::PromptButton; 2] {
@@ -156,6 +162,29 @@ fn queue_move(book: &mut WebKitBook, tab: &TabId, mv: SiteMove) {
     }
 }
 
+enum ConfirmationAnswer {
+    WithFallback {
+        answer: oneshot::Sender<bool>,
+        unshown: bool,
+    },
+    #[cfg(not(target_os = "macos"))]
+    Seen(oneshot::Sender<Option<bool>>),
+}
+
+impl ConfirmationAnswer {
+    fn complete(self, choice: Option<bool>) {
+        match self {
+            Self::WithFallback { answer, unshown } => {
+                let _ = answer.send(choice.unwrap_or(unshown));
+            }
+            #[cfg(not(target_os = "macos"))]
+            Self::Seen(answer) => {
+                let _ = answer.send(choice);
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct WebKitBook {
     pub offers: HashMap<TabId, EngineOffer>,
@@ -173,7 +202,7 @@ pub struct WebKitBook {
     reported_urls: HashMap<TabId, String>,
     mode_generation: u64,
     probing_video: HashSet<TabId>,
-    confirms: HashMap<u64, oneshot::Sender<bool>>,
+    confirms: HashMap<u64, ConfirmationAnswer>,
     next_confirm: u64,
     visited: HashMap<TabId, String>,
     applied_zoom: HashMap<TabId, f64>,
@@ -327,9 +356,46 @@ impl AppCoordinator {
             zoom: listed.zoom,
             muted: listed.muted,
             inspectable: true,
+            hidden_until_painted: super::retiring::hides_until_painted(
+                listed.live.peek,
+                super::retiring::retired_of(tab).is_some(),
+            ),
+            backdrop: Some(crate::reconcile::contents_background(
+                state,
+                &listed.window_id,
+                self.system_dark(),
+            )),
             generation,
             sink: self.webkit_sink(generation),
         })
+    }
+
+    pub(crate) fn backdrop_targets(
+        &self,
+        state: &BrowserState,
+        live: &[TabId],
+    ) -> Vec<(TabId, ardia_engine::Rgba)> {
+        let system_dark = self.system_dark();
+        let mut colors = HashMap::new();
+        let held = super::retiring::retired_webkit_tabs_of(self.retiring_owner);
+        let mut seen = HashSet::new();
+        live.iter()
+            .chain(held.iter())
+            .filter(|tab| seen.insert((*tab).clone()))
+            .filter_map(|tab| {
+                let listed = state.tab(tab.as_str())?;
+                let color = *colors.entry(listed.window_id.clone()).or_insert_with(|| {
+                    crate::reconcile::contents_background(state, &listed.window_id, system_dark)
+                });
+                Some((tab.clone(), color))
+            })
+            .collect()
+    }
+
+    fn recolor_backdrops(&self, state: &BrowserState, live: &[TabId]) {
+        for (tab, color) in self.backdrop_targets(state, live) {
+            page::recolor_backdrop(&tab, color);
+        }
     }
 
     pub(crate) fn materialize_webkit(&self, state: &BrowserState, tab: &TabId) -> bool {
@@ -429,6 +495,7 @@ impl AppCoordinator {
             .collect();
         self.webkit_reconsider_sight();
         self.settle_retiring();
+        self.recolor_backdrops(state, &live);
         self.sync_site_data_watch();
         let gone: Vec<TabId> = {
             let bridge = self.bridge.lock();
@@ -458,6 +525,10 @@ impl AppCoordinator {
             book.pending_moves.retain(|tab, _| open(tab));
             book.last_moved.retain(|tab, _| open(tab));
         }
+        page::keep_copied_history(|tab| {
+            state.tab(tab.as_str()).is_some()
+                && tab_engine(state, tab.as_str()) == PageEngine::Webkit
+        });
         self.end_closed_private_sessions(state);
         let shown = webkit_shown_tabs(state);
         for tab in live {
@@ -812,6 +883,7 @@ impl AppCoordinator {
                             ..PageUpdate::default()
                         },
                     });
+                    self.wake_lifecycle();
                 }
             }
             WebKitEvent::Fullscreen(on) => {
@@ -1291,7 +1363,9 @@ impl AppCoordinator {
                 if Instant::now() + OPENER_RETRY > until {
                     return OpenerState::Unknown;
                 }
-                let _ = pause(OPENER_RETRY).await;
+                if pause(OPENER_RETRY).await.is_err() {
+                    return OpenerState::Unknown;
+                }
             }
         }
         .boxed_local()
@@ -1675,17 +1749,16 @@ impl AppCoordinator {
             return;
         }
         telemetry::note_engine_mode_video_notice(false);
+        let mut toast = ardia_ui::popovers::toast::toast(
+            chromium_mode_toast(site),
+            ToastKind::Info,
+            Some(OPEN_SETTINGS),
+            ardia_state::store::now_ms(),
+        );
+        toast.icon = Some("play.rectangle".into());
         self.dispatch_quietly(Action::PushToast {
             window: listed.window_id.clone(),
-            toast: Toast {
-                id: 0,
-                kind: ToastKind::Info,
-                message: chromium_mode_toast(site),
-                action: Some(OPEN_SETTINGS.into()),
-                icon: Some("play.rectangle".into()),
-                created_at: ardia_state::Millis::default(),
-                expires_at: None,
-            },
+            toast,
         });
     }
 
@@ -1997,6 +2070,8 @@ impl AppCoordinator {
     ) -> oneshot::Receiver<bool> {
         self.ask_confirmation(ConfirmRequest {
             id: 0,
+            import_run: None,
+            requires_visible: false,
             window,
             title,
             message,
@@ -2006,8 +2081,28 @@ impl AppCoordinator {
         })
     }
 
-    pub(crate) fn ask_confirmation(&self, mut request: ConfirmRequest) -> oneshot::Receiver<bool> {
+    pub(crate) fn ask_confirmation(&self, request: ConfirmRequest) -> oneshot::Receiver<bool> {
         let (answer, reply) = oneshot::channel();
+        let unshown = request.unshown;
+        self.queue_confirmation(
+            request,
+            ConfirmationAnswer::WithFallback { answer, unshown },
+        );
+        reply
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn ask_confirmation_seen(
+        &self,
+        mut request: ConfirmRequest,
+    ) -> oneshot::Receiver<Option<bool>> {
+        let (answer, reply) = oneshot::channel();
+        request.requires_visible = true;
+        self.queue_confirmation(request, ConfirmationAnswer::Seen(answer));
+        reply
+    }
+
+    fn queue_confirmation(&self, mut request: ConfirmRequest, answer: ConfirmationAnswer) {
         request.id = {
             let mut bridge = self.bridge.lock();
             bridge.webkit.next_confirm += 1;
@@ -2016,12 +2111,15 @@ impl AppCoordinator {
             id
         };
         self.effect(ShellEffect::Confirm(request));
-        reply
     }
 
     pub fn answer_confirm(&self, id: u64, confirmed: bool) {
+        self.complete_confirmation(id, Some(confirmed));
+    }
+
+    pub(crate) fn complete_confirmation(&self, id: u64, choice: Option<bool>) {
         if let Some(answer) = self.bridge.lock().webkit.confirms.remove(&id) {
-            let _ = answer.send(confirmed);
+            answer.complete(choice);
         }
     }
 
