@@ -614,10 +614,10 @@ test("a child whose readable environment lacks the run marker is never adopted",
   assert.equal(alive(bystander.pid), true);
 });
 
-test("a composited launch starts a compositing manager on the same X server before the launcher, which keeps its arguments", (t) => {
+test("a composited launch runs the launcher through composited-start, which keeps its arguments", (t) => {
   const [command, args] = launchCommand({ launcher: "/opt/ardia/ardia", args: ["--no-onboarding"], xvfb: true, compositor: true });
   assert.equal(command, "xvfb-run");
-  assert.deepEqual(args.slice(3), ["bash", "-c", COMPOSITED_START, "bash", "/opt/ardia/ardia", "--no-onboarding"]);
+  assert.deepEqual(args.slice(3), ["bash", COMPOSITED_START, "/opt/ardia/ardia", "--no-onboarding"]);
   assert.deepEqual(launchCommand({ launcher: "/opt/ardia/ardia", args: ["--x"], xvfb: true, compositor: false })[1].slice(3), ["/opt/ardia/ardia", "--x"]);
   assert.deepEqual(launchCommand({ launcher: "/opt/ardia/ardia", args: ["--x"], xvfb: false, compositor: false }), ["/opt/ardia/ardia", ["--x"]]);
   const dir = makeTempDir(t);
@@ -625,19 +625,38 @@ test("a composited launch starts a compositing manager on the same X server befo
   writeFileSync(chrome, Buffer.from([0x7f, 0x45, 0x4c, 0x46]));
   const [gdbCommand, gdbArgs] = backtraceCommand({ debuggerPath: "gdb", launcher: chrome, args: [], xvfb: true, compositor: true });
   assert.equal(gdbCommand, "xvfb-run");
-  assert.deepEqual(gdbArgs.slice(3, 8), ["bash", "-c", COMPOSITED_START, "bash", "gdb"]);
+  assert.deepEqual(gdbArgs.slice(3, 6), ["bash", COMPOSITED_START, "gdb"]);
   assert.deepEqual(gdbArgs.slice(-2), ["--args", chrome]);
+});
 
+function compositedRun(t, compositorBody) {
+  const dir = makeTempDir(t);
   const bin = join(dir, "bin");
   mkdirSync(bin);
-  const started = join(dir, "compositor-started");
-  writeFileSync(join(bin, "xcompmgr"), `#!/bin/sh\necho "$@" > "${started}.partial" && mv "${started}.partial" "${started}"\n`, { mode: 0o755 });
+  const owned = join(dir, "owned");
+  writeFileSync(join(bin, "xcompmgr"), `#!/bin/sh\nprintf '%s\\n' "$*" > "${owned}.args"\n${compositorBody.replaceAll("OWNED", owned)}\n`, { mode: 0o755 });
+  writeFileSync(join(bin, "python3"), `#!/bin/sh\ntest -e "${owned}"\n`, { mode: 0o755 });
   const launcher = join(dir, "launcher");
   writeFileSync(launcher, "#!/bin/sh\nprintf '%s|' \"$@\"\n", { mode: 0o755 });
-  const [direct, directArgs] = launchCommand({ launcher, args: ["--a b", "--c"], xvfb: false, compositor: true });
-  const run = spawnSync(direct, directArgs, { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+  const [command, args] = launchCommand({ launcher, args: ["--a b", "-n"], xvfb: false, compositor: true });
+  const run = spawnSync(command, args, { encoding: "utf8", timeout: 20000, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, COMPOSITED_START_SECONDS: "3" } });
+  return { run, owned };
+}
+
+test("a composited launch waits for the compositing manager to own the selection, then runs the launcher with its arguments", (t) => {
+  const { run, owned } = compositedRun(t, "sleep 0.3\n: > OWNED\nsleep 5");
   assert.equal(run.status, 0, run.stderr);
-  assert.equal(run.stdout, "--a b|--c|");
-  for (let tries = 0; tries < 200 && !existsSync(started); tries += 1) spawnSync("sleep", ["0.01"]);
-  assert.equal(readFileSync(started, "utf8").trim(), "-n");
+  assert.equal(run.stdout, "--a b|-n|");
+  assert.equal(readFileSync(`${owned}.args`, "utf8").trim(), "-n");
+});
+
+test("a composited launch fails instead of running uncomposited when the compositor never comes up", (t) => {
+  const died = compositedRun(t, "exit 1");
+  assert.equal(died.run.status, 70);
+  assert.equal(died.run.stdout, "");
+  assert.match(died.run.stderr, /xcompmgr exited before a compositing manager took _NET_WM_CM_S0/);
+  const silent = compositedRun(t, "sleep 10");
+  assert.equal(silent.run.status, 70);
+  assert.equal(silent.run.stdout, "");
+  assert.match(silent.run.stderr, /no compositing manager took _NET_WM_CM_S0 within 3 s/);
 });

@@ -7,7 +7,7 @@ import http from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const USAGE = `usage: node scripts/linux/smoke-gpui.mjs (--app DIR | --package FILE) --out DIR [options]
 
@@ -33,8 +33,9 @@ Options:
   --layout-only          verify package extraction and layout only without launching Chromium
   --no-xvfb              run directly on the current DISPLAY instead of wrapping in xvfb-run
   --no-sandbox           pass --no-sandbox to Ardia
-  --compositor           start xcompmgr on the X server first, so Chromium sees a compositing desktop as it does
-                         on GNOME, KDE and XWayland (Hyprland, sway), and hosted pages take the frame-hint path
+  --compositor           start xcompmgr on the X server and wait until it owns _NET_WM_CM_S0 (composited-start),
+                         so Chromium sees a compositing desktop as on GNOME, KDE and XWayland (Hyprland, sway) and
+                         hosted pages take the frame-hint path; the launch fails if no compositor comes up
   -h, --help             show this help`;
 
 export const SOCKET_NAME = "ArdiaControl.sock";
@@ -338,10 +339,10 @@ function startSmokeServer() {
   });
 }
 
-export const COMPOSITED_START = 'xcompmgr -n & exec "$@"';
+export const COMPOSITED_START = fileURLToPath(new URL("./composited-start", import.meta.url));
 
 export function launchCommand({ launcher, args, xvfb, compositor }) {
-  const target = compositor ? ["bash", "-c", COMPOSITED_START, "bash", launcher, ...args] : [launcher, ...args];
+  const target = compositor ? ["bash", COMPOSITED_START, launcher, ...args] : [launcher, ...args];
   return xvfb ? ["xvfb-run", ["-a", "-s", "-screen 0 1280x1024x24", ...target]] : [target[0], target.slice(1)];
 }
 

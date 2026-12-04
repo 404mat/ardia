@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Usage: composited-start <command> [args...]
+#   Starts xcompmgr on $DISPLAY, waits until a compositing manager owns _NET_WM_CM_S0 (what Chromium's
+#   IsWindowCompositingSupported reads), then runs the command in its place. Exits 70 when no compositing manager
+#   takes the selection within COMPOSITED_START_SECONDS (default 10).
+set -u
+if [[ $# -eq 0 || "$1" == -h || "$1" == --help ]]; then
+  awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
+  [[ $# -eq 0 ]] && exit 64
+  exit 0
+fi
+
+composited() {
+  python3 -I -c '
+import ctypes, sys
+x = ctypes.CDLL("libX11.so.6")
+x.XOpenDisplay.restype = ctypes.c_void_p
+x.XOpenDisplay.argtypes = [ctypes.c_char_p]
+x.XInternAtom.restype = ctypes.c_ulong
+x.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+x.XGetSelectionOwner.restype = ctypes.c_ulong
+x.XGetSelectionOwner.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+display = x.XOpenDisplay(None)
+sys.exit(0 if display and x.XGetSelectionOwner(display, x.XInternAtom(display, b"_NET_WM_CM_S0", 0)) else 1)
+'
+}
+
+xcompmgr -n &
+compositor=$!
+deadline=$((SECONDS + ${COMPOSITED_START_SECONDS:-10}))
+while ((SECONDS < deadline)); do
+  if composited; then
+    exec "$@"
+  fi
+  if ! kill -0 "$compositor" 2>/dev/null; then
+    echo "composited-start: xcompmgr exited before a compositing manager took _NET_WM_CM_S0" >&2
+    exit 70
+  fi
+  sleep 0.1
+done
+echo "composited-start: no compositing manager took _NET_WM_CM_S0 within ${COMPOSITED_START_SECONDS:-10} s" >&2
+kill "$compositor" 2>/dev/null
+exit 70
