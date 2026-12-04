@@ -43,7 +43,6 @@ struct WaylandSurface { static WaylandSurface* FromNativeSurface(wl_surface*); }
 struct WaylandOutput { static WaylandOutput* FromNativeOutput(wl_output*); };
 void wl_display_create_queue() {}
 #define WAYLAND_VERSION "1.26.0"
-const char* ArdiaWaylandClientBuild() { return std::getenv("WRONG_BUILD") ? "1.25.0" : WAYLAND_VERSION; }
 constexpr int RTLD_NOW = 1;
 constexpr int RTLD_LOCAL = 2;
 void* dlopen(const char* name, int) {
@@ -51,8 +50,8 @@ void* dlopen(const char* name, int) {
   return std::getenv("MISSING") ? nullptr : reinterpret_cast<void*>(2);
 }
 void* dlsym(void*, const char* name) {
-  if (std::strcmp(name, "ArdiaWaylandClientBuild") == 0) {
-    return std::getenv("NO_MARKER") ? nullptr : reinterpret_cast<void*>(&ArdiaWaylandClientBuild);
+  if (std::strcmp(name, "ArdiaWaylandClientBuildVersion") == 0) {
+    return std::getenv("NO_MARKER") ? nullptr : const_cast<char*>(std::getenv("WRONG_BUILD") ? "1.25.0" : WAYLAND_VERSION);
   }
   assert(std::strcmp(name, "wl_display_create_queue") == 0);
   return std::getenv("DIFFERENT") ? reinterpret_cast<void*>(1)
