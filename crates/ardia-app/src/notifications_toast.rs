@@ -708,27 +708,52 @@ impl DesktopNotifications {
 mod tests {
     use super::*;
 
+    const APARTMENT_CHILD: &str = "ARDIA_APARTMENT_TEST_CHILD";
     const APARTMENT_TESTS: [&str; 2] = [
         "a_clean_start_menu_gets_an_ardia_app_id_without_replacing_other_shortcuts",
         "toast_xml_contains_safe_text_site_icon_and_silence",
     ];
+    const RUNS: usize = 20;
+
+    fn alone_in_the_apartment() -> bool {
+        std::env::var_os(APARTMENT_CHILD).is_some()
+    }
 
     #[test]
-    fn each_apartment_test_passes_as_the_only_thread_in_the_apartment() {
-        let module = module_path!().split_once("::").map_or("", |(_, rest)| rest);
-        for name in APARTMENT_TESTS {
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([&format!("{module}::{name}"), "--exact", "--test-threads=1"])
-                .output()
-                .unwrap();
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            assert!(
-                output.status.success() && stdout.contains("1 passed"),
-                "{name} alone exited with {:?}\n{stdout}\n{}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr)
-            );
+    fn each_apartment_test_passes_twenty_times_as_the_only_thread_in_its_apartment() {
+        if alone_in_the_apartment() {
+            return;
         }
+        let module = module_path!().split_once("::").map_or("", |(_, rest)| rest);
+        let children: Vec<_> = APARTMENT_TESTS
+            .iter()
+            .flat_map(|name| std::iter::repeat_n(*name, RUNS))
+            .map(|name| {
+                let child = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args([&format!("{module}::{name}"), "--exact", "--test-threads=1"])
+                    .env(APARTMENT_CHILD, "1")
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                (name, child)
+            })
+            .collect();
+        let failures: Vec<String> = children
+            .into_iter()
+            .filter_map(|(name, child)| {
+                let output = child.wait_with_output().unwrap();
+                let passed = output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed");
+                (!passed).then(|| format!("{name}: {:?}", output.status))
+            })
+            .collect();
+        assert!(
+            failures.is_empty(),
+            "{} of {} runs failed: {failures:?}",
+            failures.len(),
+            RUNS * APARTMENT_TESTS.len()
+        );
     }
 
     #[test]
@@ -768,6 +793,9 @@ mod tests {
 
     #[test]
     fn a_clean_start_menu_gets_an_ardia_app_id_without_replacing_other_shortcuts() {
+        if !alone_in_the_apartment() {
+            return;
+        }
         unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.unwrap();
         let folder = tempfile::tempdir().unwrap();
         let exe = std::env::current_exe().unwrap();
@@ -828,6 +856,9 @@ mod tests {
 
     #[test]
     fn toast_xml_contains_safe_text_site_icon_and_silence() {
+        if !alone_in_the_apartment() {
+            return;
+        }
         let setup = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
         setup.unwrap();
         let note = RichNotification {
