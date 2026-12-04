@@ -1756,7 +1756,6 @@ fn an_already_oversized_snapshot_on_disk_pauses_sync_without_being_read_or_delet
 #[test]
 fn a_snapshot_the_store_would_refuse_to_load_is_never_written() {
     use super::durable::MAX_LOADED_STATE;
-    assert!(MAX_LOADED_STATE < super::durable::MAX_WRITE);
     assert_eq!(super::writer::loaded_state_cap(&RealFs), MAX_LOADED_STATE);
     assert_eq!(
         super::writer::loaded_state_cap(&SmallReads { cap: SMALL_CAP }),

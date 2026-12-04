@@ -94,6 +94,7 @@ pub struct RealFs;
 pub const MAX_READ: u64 = 2_147_483_648;
 pub const MAX_WRITE: u64 = 1_073_741_824;
 pub const MAX_LOADED_STATE: u64 = 268_435_456;
+const _: () = assert!(MAX_LOADED_STATE < MAX_WRITE);
 
 pub fn too_large(problem: &io::Error) -> bool {
     problem.kind() == io::ErrorKind::FileTooLarge
