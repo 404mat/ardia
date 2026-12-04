@@ -790,7 +790,7 @@ def landed_in_base(directory, base, paths_to_blobs):
                 continue
             meta, _, path = entry.partition("\t")
             fields = meta.split()
-            if len(fields) == 3:
+            if len(fields) == 3 and fields[1] != "tree":
                 entries[path] = (fields[1], fields[2])
     for path, blob in paths_to_blobs.items():
         if set(blob) == {"0"}:
@@ -801,12 +801,36 @@ def landed_in_base(directory, base, paths_to_blobs):
     return True
 
 
-def same_own_changes(directory, recorded, recorded_base, pushed, pushed_base):
-    if recorded == pushed:
+def base_changes_preserved(directory, inputs, recorded_base, recorded_blobs, pushed_base, pushed_blobs):
+    if recorded_base == pushed_base or contains_base(directory, pushed_base, recorded_base):
         return True
+    common = EMPTY_TREE if EMPTY_TREE in (recorded_base, pushed_base) else (output_of(directory, "merge-base", recorded_base, pushed_base) or EMPTY_TREE)
+    try:
+        base_diff = own_changes(directory, recorded_base, inputs, common)
+    except RuntimeError:
+        return False
+    if not base_diff:
+        return True
+    try:
+        main_paths = set(changed_paths(own_changes(directory, pushed_base, inputs, common)))
+    except RuntimeError:
+        return False
+    for path in changed_paths(base_diff):
+        if path not in main_paths and path not in recorded_blobs and path not in pushed_blobs:
+            return False
+    return True
+
+
+def same_own_changes(directory, inputs, recorded, recorded_base, pushed, pushed_base):
+    if not recorded_base:
+        return recorded == pushed
     recorded_blobs = {change.split(" ", 2)[2]: change.split(" ", 2)[1] for change in recorded}
     pushed_blobs = {change.split(" ", 2)[2]: change.split(" ", 2)[1] for change in pushed}
-    if not recorded_base or not set(pushed_blobs).issubset(recorded_blobs):
+    if not base_changes_preserved(directory, inputs, recorded_base, recorded_blobs, pushed_base, pushed_blobs):
+        return False
+    if recorded == pushed:
+        return True
+    if not set(pushed_blobs).issubset(recorded_blobs):
         return False
     extra = {path: recorded_blobs[path] for path in recorded_blobs if path not in pushed_blobs}
     if extra and (pushed_base == recorded_base or not landed_in_base(directory, pushed_base, extra)):
@@ -1170,22 +1194,25 @@ def contains_base(top, commit, recorded_base):
     return recorded_base == EMPTY_TREE or is_ancestor(top, recorded_base, commit)
 
 
-def ci_run_base(top, inputs, commit, sha, recorded_base, recomputed_base):
+def ci_run_changes(top, inputs, commit, sha, recorded_base, recomputed_base):
     if not recorded_base:
-        return recomputed_base if recomputed_base and contains_base(top, commit, recomputed_base) else None
+        if not recomputed_base or not contains_base(top, commit, recomputed_base):
+            return None, None
+        return recomputed_base, own_changes(top, sha, inputs, recomputed_base)
     if not contains_base(top, sha, recorded_base):
-        return None
+        return None, None
     if recomputed_base and contains_base(top, recomputed_base, recorded_base):
-        return recomputed_base if contains_base(top, commit, recomputed_base) else None
+        if not contains_base(top, commit, recomputed_base):
+            return None, None
+        return recomputed_base, own_changes(top, sha, inputs, recomputed_base)
     if contains_base(top, commit, recorded_base):
-        return recorded_base
+        return recorded_base, own_changes(top, sha, inputs, recorded_base)
     if recomputed_base and contains_base(top, commit, recomputed_base) and contains_base(top, recorded_base, recomputed_base):
-        try:
-            if not own_changes(top, recorded_base, inputs, recomputed_base):
-                return recomputed_base
-        except RuntimeError:
-            return None
-    return None
+        combined = sorted(
+            set(own_changes(top, sha, inputs, recomputed_base)) | set(own_changes(top, sha, inputs, recorded_base))
+        )
+        return recomputed_base, combined
+    return None, None
 
 
 def records_cover(top, inputs, commit, measures, offline=False):
@@ -1196,7 +1223,7 @@ def records_cover(top, inputs, commit, measures, offline=False):
             if (
                 not untested(tested, changed_paths(pushed))
                 and contains_base(top, commit, recorded_base)
-                and same_own_changes(top, changes, recorded_base, pushed, base)
+                and same_own_changes(top, inputs, changes, recorded_base, pushed, base)
             ):
                 return True, False, None
     ci_runs, rate_limited, unreachable = ci_checked(top, offline)
@@ -1204,14 +1231,13 @@ def records_cover(top, inputs, commit, measures, offline=False):
         for base_of, base, pushed in measures:
             if untested(tested, changed_paths(pushed)):
                 continue
-            run_base = ci_run_base(top, inputs, commit, sha, recorded_base, base_of(sha))
-            if not run_base:
-                continue
             try:
-                changes = own_changes(top, sha, inputs, run_base)
+                run_base, changes = ci_run_changes(top, inputs, commit, sha, recorded_base, base_of(sha))
             except RuntimeError:
                 continue
-            if same_own_changes(top, changes, run_base, pushed, base):
+            if not run_base:
+                continue
+            if same_own_changes(top, inputs, changes, run_base, pushed, base):
                 return True, False, None
     return False, rate_limited, unreachable
 
@@ -1307,7 +1333,7 @@ def judge_commit(top, commit, inputs, branch=None):
             f"the last passing gpui-checks run was made on top of {marker[2][:10]}, which the pushed commit does not contain, "
             "so its Rust changes were checked against code this push lacks"
         )
-    if not same_own_changes(top, marker[1], marker[2], pushed, pushed_base):
+    if not same_own_changes(top, inputs, marker[1], marker[2], pushed, pushed_base):
         return touched, against, "the last passing gpui-checks run checked a different set of Rust changes than this push carries"
     missing_tests = untested(marker[0], touched)
     names = "every crate" if "all" in missing_tests else ", ".join(sorted(missing_tests))
