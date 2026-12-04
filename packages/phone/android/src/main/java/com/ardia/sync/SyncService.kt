@@ -67,17 +67,18 @@ interface SyncDevice {
 class SyncService(
     private val directory: File,
     private val keyStore: SyncKeyStore,
-    private val assets: AssetManager,
+    assets: AssetManager,
     private val folders: SyncFolderAccess = LocalFolderAccess(),
     private val now: () -> Long = System::currentTimeMillis,
     private val logins: LoginSink = LoginSink.none,
     private val countDriveOversized: (Int) -> Unit = {},
+    private val engines: SyncEngines = ScriptSyncEngines(assets),
 ) : SyncDevice {
     private val files = SyncFiles(directory)
     private var meta = files.loadMeta()
 
     @Volatile
-    private var engine: SyncEngine? = null
+    private var engine: RunningSync? = null
     private var visitsFetchedGeneration = -1
     private val visitGeneration = AtomicInteger(0)
     private var dueVisits: Set<String> = emptySet()
@@ -205,7 +206,7 @@ class SyncService(
         engine?.let { mirrorLogins(it, countEvents) }
     }
 
-    private fun mirrorLogins(current: SyncEngine, countEvents: Boolean = true) {
+    private fun mirrorLogins(current: RunningSync, countEvents: Boolean = true) {
         if (engine !== current || !isEnabled) return
         val connection = loginConnection?.takeIf { it.id == meta.deviceId } ?: return
         runCatching { logins.mirror(connection, snapshot.logins, snapshot.loginsTruncated, snapshot.profiles, viewIsCurrent, current::wrapPasswordKey, countEvents) }
@@ -536,14 +537,14 @@ class SyncService(
         null -> null
     }
 
-    private fun makeEngine(deviceId: String, entropy: ByteArray, storage: SyncStorage): SyncEngine? = try {
-        SyncEngine(directory, deviceId, entropy, storage, assets, meta.chainSeen, now, folderIdentity(meta.folder)).also { engine = it }
+    private fun makeEngine(deviceId: String, entropy: ByteArray, storage: SyncStorage): RunningSync? = try {
+        engines.open(directory, deviceId, entropy, storage, meta.chainSeen, now, folderIdentity(meta.folder)).also { engine = it }
     } catch (error: Exception) {
         phase = SyncPhase.Stalled(STALLED_MESSAGE)
         null
     }
 
-    private fun apply(outcome: CycleOutcome, current: SyncEngine, startedWith: LoginConnection?) {
+    private fun apply(outcome: CycleOutcome, current: RunningSync, startedWith: LoginConnection?) {
         if (engine !== current) return
         if (outcome.chainSeen && !meta.chainSeen) updateMeta { it.copy(chainSeen = true) }
         when (outcome.status) {
@@ -594,7 +595,7 @@ class SyncService(
         }
     }
 
-    private fun startOver(broken: SyncEngine, begun: Long): Boolean {
+    private fun startOver(broken: RunningSync, begun: Long): Boolean {
         if (stopRequested) return false
         val oldId = meta.deviceId
         val entropy = oldId?.let(keyStore::load)
@@ -629,7 +630,7 @@ class SyncService(
         return made
     }
 
-    private fun resetFromElsewhere(current: SyncEngine) {
+    private fun resetFromElsewhere(current: RunningSync) {
         endLoginConnection()
         updateMeta { it.copy(outOfSync = true) }
         current.setAside("reset")
@@ -646,7 +647,7 @@ class SyncService(
         val temporary = SyncKeys.newFileId()
         val ghost = try {
             SyncEngine.prepareFresh(directory, temporary, listOf(oldId))
-            SyncEngine(directory, temporary, entropy, grant.storage, assets, now = now, folderIdentity = folderIdentity(grant.location))
+            engines.open(directory, temporary, entropy, grant.storage, false, now, folderIdentity(grant.location))
         } catch (error: Exception) {
             return
         }
@@ -664,7 +665,7 @@ class SyncService(
         val entropy = keyStore.load(deviceId)
         val grant = meta.folder?.let(folders::resolve)
         if (entropy != null && grant != null) {
-            val retiring = runCatching { SyncEngine(directory, deviceId, entropy, grant.storage, assets, now = now, folderIdentity = folderIdentity(grant.location)) }.getOrNull()
+            val retiring = runCatching { engines.open(directory, deviceId, entropy, grant.storage, false, now, folderIdentity(grant.location)) }.getOrNull()
             if (retiring != null) {
                 try {
                     landed = retiring.stop(LocalBrowsing(meta.deviceName, null, null))
