@@ -44729,7 +44729,7 @@ index 0000000000000000000000000000000000000000..5c026ffb0373e952a7030e6d00ed8c76
 +    }
 +}
 diff --git a/third_party/gpui/gpui_macos/src/window.rs b/third_party/gpui/gpui_macos/src/window.rs
-index 2601fc55ee14367935a091d77833540d25156e4e..cadcac74109c865bad8a9fa2d20ce5556ac96639 100644
+index 2601fc55ee14367935a091d77833540d25156e4e..854bed0a3c0c159a8e22034ddab4a02497f57371 100644
 --- a/third_party/gpui/gpui_macos/src/window.rs
 +++ b/third_party/gpui/gpui_macos/src/window.rs
 @@ -1,31 +1,36 @@
@@ -46321,7 +46321,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..cadcac74109c865bad8a9fa2d20ce555
 +            backdrop.set_key(looks_key);
 +        }
 +        if let Some(effects) = &this.visual_effects {
-+            effects.set_key(looks_key);
++            effects.sync_backings(looks_key);
 +        }
 +    }
 +
@@ -46904,23 +46904,36 @@ index 2601fc55ee14367935a091d77833540d25156e4e..cadcac74109c865bad8a9fa2d20ce555
  fn get_scale_factor(native_window: *mut AnyObject) -> f32 {
      let factor = unsafe {
          let screen: *mut AnyObject = msg_send![native_window, screen];
-@@ -2655,6 +3607,45 @@ unsafe fn is_gpui_window(window: *mut AnyObject) -> bool {
+@@ -2655,23 +3607,62 @@ unsafe fn is_gpui_window(window: *mut AnyObject) -> bool {
      }
  }
  
+-unsafe fn get_window_state(object: &AnyObject) -> Rc<Mutex<MacWindowState>> {
 +unsafe fn window_state_of(window: *mut AnyObject) -> Option<Rc<Mutex<MacWindowState>>> {
 +    if window.is_null() {
 +        return None;
 +    }
-+    unsafe {
+     unsafe {
+-        let raw = *object
+-            .class()
+-            .instance_variable(WINDOW_STATE_IVAR)
+-            .expect("GPUI window state ivar")
+-            .load::<*mut c_void>(object);
+-        let rc1 = Rc::from_raw(raw as *mut Mutex<MacWindowState>);
+-        let rc2 = rc1.clone();
+-        mem::forget(rc1);
+-        rc2
 +        if is_gpui_window(window) {
 +            window_state_if_set(&*window)
 +        } else {
 +            hosted::window_state(window)
 +        }
-+    }
-+}
-+
+     }
+ }
+ 
+-/// Returns the window state, or `None` before it is set or after it is dropped.
+-///
+-/// AppKit can call methods it defines on a window, unlike the delegate methods
 +unsafe fn normal_window_state(window: *mut AnyObject) -> Option<Rc<Mutex<MacWindowState>>> {
 +    if window.is_null() {
 +        return None;
@@ -46947,9 +46960,26 @@ index 2601fc55ee14367935a091d77833540d25156e4e..cadcac74109c865bad8a9fa2d20ce555
 +    state.lock().renderer.stall_gpu_queue()
 +}
 +
- unsafe fn get_window_state(object: &AnyObject) -> Rc<Mutex<MacWindowState>> {
++unsafe fn get_window_state(object: &AnyObject) -> Rc<Mutex<MacWindowState>> {
++    unsafe {
++        let raw = *object
++            .class()
++            .instance_variable(WINDOW_STATE_IVAR)
++            .expect("GPUI window state ivar")
++            .load::<*mut c_void>(object);
++        let rc1 = Rc::from_raw(raw as *mut Mutex<MacWindowState>);
++        let rc2 = rc1.clone();
++        mem::forget(rc1);
++        rc2
++    }
++}
++
++/// Returns the window state, or `None` before it is set or after it is dropped.
++///
++/// AppKit can call methods it defines on a window, unlike the delegate methods
+ /// GPUI adds, while the window is still being initialized or deallocated.
+ unsafe fn window_state_if_set(object: &AnyObject) -> Option<Rc<Mutex<MacWindowState>>> {
      unsafe {
-         let raw = *object
 @@ -2820,7 +3811,12 @@ extern "C" fn handle_key_equivalent(
      if native_views::is_routing_key_equivalent(&unsafe { get_window_state(this) }) {
          return Bool::NO;
@@ -47104,17 +47134,15 @@ index 2601fc55ee14367935a091d77833540d25156e4e..cadcac74109c865bad8a9fa2d20ce555
  
      if let Some(mut event) = event {
          // AppKit unhides the cursor on the next mouse movement; mirror that here.
-@@ -3198,21 +4252,13 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
- 
+@@ -3199,20 +4253,12 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
              _ => {}
          }
--
+ 
 -        if let Some(mut callback) = lock.event_callback.take() {
 -            drop(lock);
 -            callback(event);
 -            window_state.lock().event_callback = Some(callback);
 -        }
-+
 +        gesture_present::dispatch_event(&window_state, lock, native_event, event);
      }
  }
@@ -47223,7 +47251,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..cadcac74109c865bad8a9fa2d20ce555
 +        backdrop.set_key(looks_key);
 +    }
 +    if let Some(effects) = &lock.visual_effects {
-+        effects.set_key(looks_key);
++        effects.sync_backings(looks_key);
 +    }
      drop(lock);
  
@@ -47759,7 +47787,8 @@ index 2601fc55ee14367935a091d77833540d25156e4e..cadcac74109c865bad8a9fa2d20ce555
 +    event: usize,
 +    asked_input_method: bool,
 +}
-+
+ 
+-    state.as_ref().lock().event_callback = event_callback;
 +#[derive(Debug, Default, PartialEq)]
 +enum DoCommandKeystroke {
 +    #[default]
@@ -47769,8 +47798,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..cadcac74109c865bad8a9fa2d20ce555
 +    LeftToCommands,
 +    Composing,
 +}
- 
--    state.as_ref().lock().event_callback = event_callback;
++
 +fn resolve_do_command(
 +    selector: &str,
 +    keystroke: DoCommandKeystroke,
@@ -47806,13 +47834,24 @@ index 2601fc55ee14367935a091d77833540d25156e4e..cadcac74109c865bad8a9fa2d20ce555
  }
  
  extern "C" fn view_did_change_effective_appearance(this: &AnyObject, _: Sel) {
-@@ -3837,9 +5309,20 @@ extern "C" fn view_did_change_effective_appearance(this: &AnyObject, _: Sel) {
+@@ -3837,9 +5309,31 @@ extern "C" fn view_did_change_effective_appearance(this: &AnyObject, _: Sel) {
              state.lock().appearance_changed_callback = Some(callback);
          }
  
 -        // AppKit can relayout the standard traffic light buttons as part of
 -        // applying a new appearance, so reapply GPUI's custom position.
 -        state.lock().move_traffic_light();
++        {
++            let lock = state.lock();
++            let looks_key = backdrop_looks_key_window(lock.native_window());
++            if let Some(backdrop) = &lock.backdrop {
++                backdrop.sync_backing(looks_key);
++            }
++            if let Some(effects) = &lock.visual_effects {
++                effects.sync_backings(looks_key);
++            }
++        }
++
 +        let (executor, closed) = {
 +            let lock = state.lock();
 +            (lock.foreground_executor.clone(), lock.closed.clone())
@@ -47830,7 +47869,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..cadcac74109c865bad8a9fa2d20ce555
      }
  }
  
-@@ -3888,7 +5371,13 @@ fn screen_point_to_gpui_point(this: &AnyObject, position: NSPoint) -> Point<Pixe
+@@ -3888,7 +5382,13 @@ fn screen_point_to_gpui_point(this: &AnyObject, position: NSPoint) -> Point<Pixe
  
  fn is_drag_from_this_window(this: &AnyObject, dragging_info: *mut AnyObject) -> bool {
      let source: *mut AnyObject = unsafe { msg_send![dragging_info, draggingSource] };
@@ -47844,7 +47883,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..cadcac74109c865bad8a9fa2d20ce555
  }
  
  extern "C" fn dragging_entered(
-@@ -3899,8 +5388,16 @@ extern "C" fn dragging_entered(
+@@ -3899,8 +5399,16 @@ extern "C" fn dragging_entered(
      let is_source_window = is_drag_from_this_window(this, dragging_info);
      let window_state = unsafe { get_window_state(this) };
      let position = drag_event_position(&window_state, dragging_info);
@@ -47863,7 +47902,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..cadcac74109c865bad8a9fa2d20ce555
          && send_file_drop_event(window_state, event)
      {
          if is_source_window {
-@@ -3945,70 +5442,38 @@ extern "C" fn perform_drag_operation(
+@@ -3945,70 +5453,38 @@ extern "C" fn perform_drag_operation(
      send_file_drop_event(window_state, FileDropEvent::Submit { position }).to_objc()
  }
  
@@ -47957,7 +47996,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..cadcac74109c865bad8a9fa2d20ce555
  }
  
  fn synthetic_drag_button_is_pressed(button: Option<MouseButton>, pressed: NSUInteger) -> bool {
-@@ -4060,7 +5525,7 @@ fn send_file_drop_event(
+@@ -4060,7 +5536,7 @@ fn send_file_drop_event(
      file_drop_event: FileDropEvent,
  ) -> bool {
      let external_files_dragged = match file_drop_event {
@@ -47966,7 +48005,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..cadcac74109c865bad8a9fa2d20ce555
          FileDropEvent::Exited | FileDropEvent::Ended => Some(false),
          _ => None,
      };
-@@ -4085,7 +5550,7 @@ fn drag_event_position(
+@@ -4085,7 +5561,7 @@ fn drag_event_position(
      dragging_info: *mut AnyObject,
  ) -> Point<Pixels> {
      let drag_location: NSPoint = unsafe { msg_send![dragging_info, draggingLocation] };
@@ -47975,7 +48014,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..cadcac74109c865bad8a9fa2d20ce555
  }
  
  fn with_input_handler<F, R>(window: &AnyObject, f: F) -> Option<R>
-@@ -4104,6 +5569,14 @@ where
+@@ -4104,6 +5580,14 @@ where
      }
  }
  
@@ -47990,7 +48029,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..cadcac74109c865bad8a9fa2d20ce555
  fn display_id_for_screen(screen: *mut AnyObject) -> Option<CGDirectDisplayID> {
      if screen.is_null() {
          return None;
-@@ -4293,6 +5766,168 @@ extern "C" fn toggle_tab_bar(this: &AnyObject, _sel: Sel, _id: *mut AnyObject) {
+@@ -4293,6 +5777,168 @@ extern "C" fn toggle_tab_bar(this: &AnyObject, _sel: Sel, _id: *mut AnyObject) {
  #[cfg(test)]
  mod tests {
      use super::*;
@@ -48161,10 +48200,10 @@ index 2601fc55ee14367935a091d77833540d25156e4e..cadcac74109c865bad8a9fa2d20ce555
      fn display_id_for_screen_handles_missing_metadata() {
 diff --git a/third_party/gpui/gpui_macos/src/window/backdrop.rs b/third_party/gpui/gpui_macos/src/window/backdrop.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..bfd6619bddacebd8ba1d6a18d887378e2afba8fb
+index 0000000000000000000000000000000000000000..6b5f0d5988ff569e310f9a657a817873fbc61b59
 --- /dev/null
 +++ b/third_party/gpui/gpui_macos/src/window/backdrop.rs
-@@ -0,0 +1,1186 @@
+@@ -0,0 +1,1299 @@
 +use super::liquid_glass::{
 +    appearance, new_layer, ns_color, set_layer_color, transparent_class, with_disabled_actions,
 +};
@@ -48178,16 +48217,16 @@ index 0000000000000000000000000000000000000000..bfd6619bddacebd8ba1d6a18d887378e
 +    runtime::{AnyClass, AnyObject, Bool},
 +};
 +use objc2_app_kit::{
-+    NSAppearanceCustomization, NSAutoresizingMaskOptions, NSColor, NSImage, NSView,
-+    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
-+    NSWindowOrderingMode,
++    NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
++    NSAutoresizingMaskOptions, NSColor, NSImage, NSView, NSVisualEffectBlendingMode,
++    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindowOrderingMode,
 +};
 +use objc2_core_graphics::{
 +    CGBitmapContextCreate, CGBitmapContextCreateImage, CGBitmapContextGetBytesPerRow,
 +    CGBitmapContextGetData, CGColor, CGColorSpace, CGImageAlphaInfo,
 +    kCGColorSpaceExtendedDisplayP3, kCGColorSpaceExtendedSRGB, kCGColorSpaceSRGB,
 +};
-+use objc2_foundation::{NSPoint, NSRect, NSSize};
++use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString};
 +use std::{
 +    cell::{Cell, RefCell},
 +    ops::Deref,
@@ -48216,6 +48255,21 @@ index 0000000000000000000000000000000000000000..bfd6619bddacebd8ba1d6a18d887378e
 +pub(super) fn shows_inactive_look(state: NSVisualEffectState, looks_key: bool) -> bool {
 +    state == NSVisualEffectState::Inactive
 +        || (state == NSVisualEffectState::FollowsWindowActiveState && !looks_key)
++}
++
++pub(super) fn renders_dark(view: &NSView) -> bool {
++    unsafe {
++        let appearance: Retained<AnyObject> = msg_send![view, effectiveAppearance];
++        let dark: &NSString = NSAppearanceNameDarkAqua;
++        let names = NSArray::from_slice(&[NSAppearanceNameAqua, dark]);
++        let best: Option<Retained<NSString>> =
++            msg_send![&*appearance, bestMatchFromAppearancesWithNames: &*names];
++        best.is_some_and(|best| *best == *dark)
++    }
++}
++
++pub(super) fn effect_backing(effect: &NSVisualEffectView) -> Option<Rgba> {
++    inactive_backing(effect.material().0, renders_dark(effect))
 +}
 +
 +fn backdrop_material(appearance: BackdropAppearance) -> isize {
@@ -48253,6 +48307,7 @@ index 0000000000000000000000000000000000000000..bfd6619bddacebd8ba1d6a18d887378e
 +pub(super) struct LayerStack {
 +    pub(super) view: Retained<NSView>,
 +    pub(super) backing: Retained<AnyObject>,
++    pub(super) content: Retained<AnyObject>,
 +    pub(super) base: Retained<AnyObject>,
 +    pub(super) gradient: Retained<AnyObject>,
 +    pub(super) overlay_gradient: Retained<AnyObject>,
@@ -48260,7 +48315,6 @@ index 0000000000000000000000000000000000000000..bfd6619bddacebd8ba1d6a18d887378e
 +    pub(super) grain: Retained<AnyObject>,
 +    grain_key: Option<(GrainTexture, u32, u64, bool)>,
 +    backing_fill: Cell<Option<Rgba>>,
-+    backing_state: Cell<NSVisualEffectState>,
 +}
 +
 +#[derive(Clone, Copy, Debug, PartialEq)]
@@ -48340,14 +48394,7 @@ index 0000000000000000000000000000000000000000..bfd6619bddacebd8ba1d6a18d887378e
 +                .get_or_insert_with(|| Overlay::new(host, blur, *spec));
 +            overlay.gradients = *gradients;
 +            overlay.apply(*spec, host.bounds().size, scale_factor, is_key);
-+            overlay.layers.set_backing(
-+                inactive_backing(
-+                    backdrop_material(spec.appearance),
-+                    spec.appearance == BackdropAppearance::Dark,
-+                ),
-+                blur.state(),
-+            );
-+            overlay.layers.show_backing(is_key);
++            overlay.layers.sync_backing(blur, is_key);
 +        });
 +    }
 +
@@ -48362,8 +48409,14 @@ index 0000000000000000000000000000000000000000..bfd6619bddacebd8ba1d6a18d887378e
 +
 +    pub(super) fn set_key(&self, is_key: bool) {
 +        if let Some(overlay) = &self.overlay {
-+            overlay.layers.view.setAlphaValue(overlay.opacity(is_key));
-+            overlay.layers.show_backing(is_key);
++            overlay.layers.set_content_opacity(overlay.opacity(is_key));
++            overlay.layers.sync_backing(&self.blur, is_key);
++        }
++    }
++
++    pub(super) fn sync_backing(&self, is_key: bool) {
++        if let Some(overlay) = &self.overlay {
++            overlay.layers.sync_backing(&self.blur, is_key);
 +        }
 +    }
 +
@@ -48375,11 +48428,6 @@ index 0000000000000000000000000000000000000000..bfd6619bddacebd8ba1d6a18d887378e
 +        };
 +        if self.blur.state() != state {
 +            self.blur.setState(state);
-+        }
-+        if let Some(overlay) = &self.overlay {
-+            overlay
-+                .layers
-+                .set_backing(overlay.layers.backing_fill.get(), state);
 +        }
 +    }
 +
@@ -48428,12 +48476,12 @@ index 0000000000000000000000000000000000000000..bfd6619bddacebd8ba1d6a18d887378e
 +        }
 +    }
 +
-+    fn opacity(&self, is_key: bool) -> f64 {
-+        f64::from(if is_key {
++    fn opacity(&self, is_key: bool) -> f32 {
++        if is_key {
 +            self.spec.active_opacity
 +        } else {
 +            self.spec.inactive_opacity
-+        })
++        }
 +    }
 +
 +    fn apply(&mut self, spec: BackdropLayerSpec, size: NSSize, scale_factor: f64, is_key: bool) {
@@ -48467,7 +48515,7 @@ index 0000000000000000000000000000000000000000..bfd6619bddacebd8ba1d6a18d887378e
 +            },
 +            scale_factor,
 +        );
-+        self.layers.view.setAlphaValue(self.opacity(is_key));
++        self.layers.set_content_opacity(self.opacity(is_key));
 +    }
 +}
 +
@@ -48485,6 +48533,7 @@ index 0000000000000000000000000000000000000000..bfd6619bddacebd8ba1d6a18d887378e
 +        unsafe {
 +            let _: () = msg_send![&*backing, setHidden: Bool::YES];
 +        }
++        let content = unsafe { new_layer() };
 +        let base = unsafe { new_layer() };
 +        let gradient: Retained<AnyObject> = unsafe { msg_send![class!(CAGradientLayer), layer] };
 +        let overlay_gradient: Retained<AnyObject> =
@@ -48497,7 +48546,13 @@ index 0000000000000000000000000000000000000000..bfd6619bddacebd8ba1d6a18d887378e
 +                let _: () = msg_send![&*gradient_group, addSublayer: &**sublayer];
 +            }
 +        }
-+        for sublayer in [&backing, &base, &gradient_group, &grain] {
++        for sublayer in [&base, &gradient_group, &grain] {
++            unsafe {
++                let _: () = msg_send![&**sublayer, setAutoresizingMask: SIZABLE_LAYER];
++                let _: () = msg_send![&*content, addSublayer: &**sublayer];
++            }
++        }
++        for sublayer in [&backing, &content] {
 +            unsafe {
 +                let _: () = msg_send![&**sublayer, setAutoresizingMask: SIZABLE_LAYER];
 +                if let Some(layer) = &layer {
@@ -48508,6 +48563,7 @@ index 0000000000000000000000000000000000000000..bfd6619bddacebd8ba1d6a18d887378e
 +        Self {
 +            view,
 +            backing,
++            content,
 +            base,
 +            gradient,
 +            overlay_gradient,
@@ -48515,28 +48571,27 @@ index 0000000000000000000000000000000000000000..bfd6619bddacebd8ba1d6a18d887378e
 +            grain,
 +            grain_key: None,
 +            backing_fill: Cell::new(None),
-+            backing_state: Cell::new(NSVisualEffectState::FollowsWindowActiveState),
 +        }
 +    }
 +
-+    pub(super) fn set_backing(&self, fill: Option<Rgba>, state: NSVisualEffectState) {
-+        if self.backing_fill.get() != fill {
-+            unsafe {
++    pub(super) fn sync_backing(&self, effect: &NSVisualEffectView, looks_key: bool) {
++        let fill = effect_backing(effect);
++        let shown = fill.is_some() && shows_inactive_look(effect.state(), looks_key);
++        with_disabled_actions(|| unsafe {
++            if self.backing_fill.get() != fill {
 +                set_layer_color(
 +                    &self.backing,
 +                    fill.map(|fill| ns_color(fill, false)).as_deref(),
 +                );
++                self.backing_fill.set(fill);
 +            }
-+            self.backing_fill.set(fill);
-+        }
-+        self.backing_state.set(state);
++            let _: () = msg_send![&*self.backing, setHidden: Bool::new(!shown)];
++        });
 +    }
 +
-+    pub(super) fn show_backing(&self, looks_key: bool) {
-+        let shown = self.backing_fill.get().is_some()
-+            && shows_inactive_look(self.backing_state.get(), looks_key);
++    pub(super) fn set_content_opacity(&self, opacity: f32) {
 +        with_disabled_actions(|| unsafe {
-+            let _: () = msg_send![&*self.backing, setHidden: Bool::new(!shown)];
++            let _: () = msg_send![&*self.content, setOpacity: opacity];
 +        });
 +    }
 +
@@ -48544,6 +48599,7 @@ index 0000000000000000000000000000000000000000..bfd6619bddacebd8ba1d6a18d887378e
 +        let bounds = NSRect::new(NSPoint::new(0., 0.), size);
 +        for sublayer in [
 +            &self.backing,
++            &self.content,
 +            &self.base,
 +            &self.gradient_group,
 +            &self.gradient,
@@ -48952,6 +49008,89 @@ index 0000000000000000000000000000000000000000..bfd6619bddacebd8ba1d6a18d887378e
 +        backdrop.remove();
 +    }
 +
++    fn backing_is_opaque_and_shown(backdrop: &Backdrop) -> bool {
++        let layers = &backdrop.overlay.as_ref().unwrap().layers;
++        unsafe {
++            let hidden: Bool = msg_send![&*layers.backing, isHidden];
++            let color: *const CGColor = msg_send![&*layers.backing, backgroundColor];
++            !hidden.as_bool() && !color.is_null() && CGColor::alpha(Some(&*color)) == 1.
++        }
++    }
++
++    #[test]
++    fn a_system_backdrop_takes_the_backing_its_window_appearance_needs() {
++        let frame = NSRect::new(NSPoint::new(0., 0.), NSSize::new(320., 180.));
++        let host: Retained<NSView> =
++            unsafe { msg_send![msg_send![class!(NSView), alloc], initWithFrame: frame] };
++        let system =
++            BackdropLayerSpec::treatment(BackdropAppearance::System, gpui::rgba(0x7f7f7f5c));
++        let mut backdrop = Backdrop::new(&host);
++        host.setAppearance(appearance(Some(BackdropAppearance::Dark)).as_deref());
++        backdrop.update(
++            &host,
++            Some(&system),
++            &BackdropGradients::default(),
++            2.,
++            false,
++        );
++        assert_eq!(backdrop.blur.material().0, DARK_MATERIAL);
++        assert!(
++            backing_is_opaque_and_shown(&backdrop),
++            "a system backdrop in a dark window shows the dark material's backing"
++        );
++        host.setAppearance(appearance(Some(BackdropAppearance::Light)).as_deref());
++        backdrop.sync_backing(false);
++        assert!(
++            !backing_is_opaque_and_shown(&backdrop),
++            "the same backdrop in a light window shows the opaque light material"
++        );
++        host.setAppearance(appearance(Some(BackdropAppearance::Dark)).as_deref());
++        backdrop.sync_backing(false);
++        assert!(backing_is_opaque_and_shown(&backdrop));
++        backdrop.remove();
++    }
++
++    #[test]
++    fn an_inactive_opacity_fades_the_theme_but_never_the_backing() {
++        let frame = NSRect::new(NSPoint::new(0., 0.), NSSize::new(320., 180.));
++        let host: Retained<NSView> =
++            unsafe { msg_send![msg_send![class!(NSView), alloc], initWithFrame: frame] };
++        let faded = BackdropLayerSpec {
++            inactive_opacity: 0.5,
++            ..BackdropLayerSpec::default()
++        };
++        let mut backdrop = Backdrop::new(&host);
++        backdrop.update(
++            &host,
++            Some(&faded),
++            &BackdropGradients::default(),
++            2.,
++            false,
++        );
++        let layers = &backdrop.overlay.as_ref().unwrap().layers;
++        unsafe {
++            let content: f32 = msg_send![&*layers.content, opacity];
++            assert_eq!(content, 0.5, "the theme layers fade while inactive");
++            let backing: f32 = msg_send![&*layers.backing, opacity];
++            assert_eq!(backing, 1.);
++            let parent: *mut AnyObject = msg_send![&*layers.backing, superlayer];
++            let root: Retained<AnyObject> = msg_send![&*layers.view, layer];
++            assert_eq!(parent, Retained::as_ptr(&root).cast_mut());
++        }
++        assert_eq!(
++            layers.view.alphaValue(),
++            1.,
++            "the stack's view stays opaque"
++        );
++        assert!(backing_is_opaque_and_shown(&backdrop));
++        backdrop.set_key(true);
++        let layers = &backdrop.overlay.as_ref().unwrap().layers;
++        let content: f32 = unsafe { msg_send![&*layers.content, opacity] };
++        assert_eq!(content, 1.);
++        assert!(!backing_is_opaque_and_shown(&backdrop));
++        backdrop.remove();
++    }
++
 +    #[test]
 +    fn theme_gradients_share_one_group_layer_and_its_opacity() {
 +        let frame = NSRect::new(NSPoint::new(0., 0.), NSSize::new(200., 100.));
@@ -48995,6 +49134,18 @@ index 0000000000000000000000000000000000000000..bfd6619bddacebd8ba1d6a18d887378e
 +                order,
 +                [
 +                    Retained::as_ptr(&overlay.layers.backing),
++                    Retained::as_ptr(&overlay.layers.content),
++                ]
++            );
++            let content: Retained<objc2_foundation::NSArray<AnyObject>> =
++                msg_send![&*overlay.layers.content, sublayers];
++            let content: Vec<*const AnyObject> = content
++                .iter()
++                .map(|layer| Retained::as_ptr(&layer))
++                .collect();
++            assert_eq!(
++                content,
++                [
 +                    Retained::as_ptr(&overlay.layers.base),
 +                    Retained::as_ptr(&overlay.layers.gradient_group),
 +                    Retained::as_ptr(&overlay.layers.grain),
@@ -49061,7 +49212,8 @@ index 0000000000000000000000000000000000000000..bfd6619bddacebd8ba1d6a18d887378e
 +
 +    fn describe_overlay(overlay: &Overlay) -> String {
 +        unsafe {
-+            let mut text = format!("alpha={}\n", overlay.layers.view.alphaValue());
++            let opacity: f32 = msg_send![&*overlay.layers.content, opacity];
++            let mut text = format!("alpha={opacity}\n");
 +            for layer in [
 +                &overlay.layers.base,
 +                &overlay.layers.gradient_group,
@@ -62435,12 +62587,12 @@ index 0000000000000000000000000000000000000000..f6896be858491963698ae4500d2755f0
 +}
 diff --git a/third_party/gpui/gpui_macos/src/window/visual_effect.rs b/third_party/gpui/gpui_macos/src/window/visual_effect.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..b5ea7586981a04044b2c8b669d8bbbaa6ef4be9f
+index 0000000000000000000000000000000000000000..c94bb381f06973b5aa207d30a6e24b26d2636e56
 --- /dev/null
 +++ b/third_party/gpui/gpui_macos/src/window/visual_effect.rs
-@@ -0,0 +1,1377 @@
+@@ -0,0 +1,1403 @@
 +use super::{
-+    backdrop::{LayerContent, LayerStack, inactive_backing},
++    backdrop::{LayerContent, LayerStack},
 +    composited_groups::{CompositedLayout, Container, PreparedGroup},
 +    liquid_glass::{
 +        Pool, PoolOps, appearance, holes_within, new_layer, pieces_around, pieces_path,
@@ -62982,10 +63134,13 @@ index 0000000000000000000000000000000000000000..b5ea7586981a04044b2c8b669d8bbbaa
 +        self.views.is_idle()
 +    }
 +
-+    pub(super) fn set_key(&self, looks_key: bool) {
++    pub(super) fn sync_backings(&self, looks_key: bool) {
 +        for view in self.views.views() {
-+            if let Some(stack) = view.layers.borrow().as_ref() {
-+                stack.show_backing(looks_key);
++            if let (Some(effect), Some(stack)) = (
++                view.view.downcast_ref::<NSVisualEffectView>(),
++                view.layers.borrow().as_ref(),
++            ) {
++                stack.sync_backing(effect, looks_key);
 +            }
 +        }
 +    }
@@ -63097,14 +63252,8 @@ index 0000000000000000000000000000000000000000..b5ea7586981a04044b2c8b669d8bbbaa
 +            view.downcast_ref::<NSVisualEffectView>(),
 +            effect_view.layers.borrow().as_ref(),
 +        ) {
-+            stack.set_backing(
-+                inactive_backing(
-+                    effect.material().0,
-+                    placement.appearance == BackdropAppearance::Dark,
-+                ),
-+                ns_state(placement.state),
-+            );
-+            stack.show_backing(
++            stack.sync_backing(
++                effect,
 +                view.window()
 +                    .is_some_and(|window| super::backdrop_looks_key_window(&window)),
 +            );
@@ -63490,6 +63639,12 @@ index 0000000000000000000000000000000000000000..b5ea7586981a04044b2c8b669d8bbbaa
 +                sublayers(&stack_layer),
 +                [
 +                    Retained::as_ptr(&stack.backing),
++                    Retained::as_ptr(&stack.content),
++                ]
++            );
++            assert_eq!(
++                sublayers(&stack.content),
++                [
 +                    Retained::as_ptr(&stack.base),
 +                    Retained::as_ptr(&stack.gradient_group),
 +                    Retained::as_ptr(&stack.grain),
@@ -63534,7 +63689,7 @@ index 0000000000000000000000000000000000000000..b5ea7586981a04044b2c8b669d8bbbaa
 +            let color = color_of(&stack.backing);
 +            assert!(!color.is_null());
 +            assert_eq!(unsafe { CGColor::alpha(Some(&*color)) }, 1.);
-+            stack.show_backing(true);
++            stack.sync_backing(harness.effect(), true);
 +        }
 +        assert!(!backing_shown(&harness), "a key window keeps its live blur");
 +
@@ -63559,10 +63714,33 @@ index 0000000000000000000000000000000000000000..b5ea7586981a04044b2c8b669d8bbbaa
 +            appearance: BackdropAppearance::Light,
 +            ..placement
 +        };
-+        harness.apply(light);
++        harness.apply(light.clone());
 +        assert!(
 +            !backing_shown(&harness),
 +            "the light material is opaque while inactive"
++        );
++
++        let system = EffectPlacement {
++            appearance: BackdropAppearance::System,
++            ..light
++        };
++        harness
++            .host
++            .setAppearance(appearance(Some(BackdropAppearance::Dark)).as_deref());
++        harness.apply(system);
++        assert!(
++            backing_shown(&harness),
++            "a system region in a dark window draws the dark material"
++        );
++        harness
++            .host
++            .setAppearance(appearance(Some(BackdropAppearance::Light)).as_deref());
++        if let Some(stack) = harness.view.layers.borrow().as_ref() {
++            stack.sync_backing(harness.effect(), false);
++        }
++        assert!(
++            !backing_shown(&harness),
++            "the same region follows its window to the light material"
 +        );
 +    }
 +

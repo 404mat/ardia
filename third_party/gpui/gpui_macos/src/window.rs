@@ -2859,7 +2859,7 @@ impl PlatformWindow for MacWindow {
             backdrop.set_key(looks_key);
         }
         if let Some(effects) = &this.visual_effects {
-            effects.set_key(looks_key);
+            effects.sync_backings(looks_key);
         }
     }
 
@@ -4517,7 +4517,7 @@ extern "C" fn window_did_change_key_status(this: &AnyObject, selector: Sel, _: *
         backdrop.set_key(looks_key);
     }
     if let Some(effects) = &lock.visual_effects {
-        effects.set_key(looks_key);
+        effects.sync_backings(looks_key);
     }
     drop(lock);
 
@@ -5307,6 +5307,17 @@ extern "C" fn view_did_change_effective_appearance(this: &AnyObject, _: Sel) {
         if let Some(mut callback) = appearance_changed_callback {
             callback();
             state.lock().appearance_changed_callback = Some(callback);
+        }
+
+        {
+            let lock = state.lock();
+            let looks_key = backdrop_looks_key_window(lock.native_window());
+            if let Some(backdrop) = &lock.backdrop {
+                backdrop.sync_backing(looks_key);
+            }
+            if let Some(effects) = &lock.visual_effects {
+                effects.sync_backings(looks_key);
+            }
         }
 
         let (executor, closed) = {

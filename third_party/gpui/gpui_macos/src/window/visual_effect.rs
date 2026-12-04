@@ -1,5 +1,5 @@
 use super::{
-    backdrop::{LayerContent, LayerStack, inactive_backing},
+    backdrop::{LayerContent, LayerStack},
     composited_groups::{CompositedLayout, Container, PreparedGroup},
     liquid_glass::{
         Pool, PoolOps, appearance, holes_within, new_layer, pieces_around, pieces_path,
@@ -541,10 +541,13 @@ impl EffectHost {
         self.views.is_idle()
     }
 
-    pub(super) fn set_key(&self, looks_key: bool) {
+    pub(super) fn sync_backings(&self, looks_key: bool) {
         for view in self.views.views() {
-            if let Some(stack) = view.layers.borrow().as_ref() {
-                stack.show_backing(looks_key);
+            if let (Some(effect), Some(stack)) = (
+                view.view.downcast_ref::<NSVisualEffectView>(),
+                view.layers.borrow().as_ref(),
+            ) {
+                stack.sync_backing(effect, looks_key);
             }
         }
     }
@@ -656,14 +659,8 @@ impl PoolOps<EffectView, EffectPlacement> for EffectOps<'_> {
             view.downcast_ref::<NSVisualEffectView>(),
             effect_view.layers.borrow().as_ref(),
         ) {
-            stack.set_backing(
-                inactive_backing(
-                    effect.material().0,
-                    placement.appearance == BackdropAppearance::Dark,
-                ),
-                ns_state(placement.state),
-            );
-            stack.show_backing(
+            stack.sync_backing(
+                effect,
                 view.window()
                     .is_some_and(|window| super::backdrop_looks_key_window(&window)),
             );
@@ -1049,6 +1046,12 @@ mod tests {
                 sublayers(&stack_layer),
                 [
                     Retained::as_ptr(&stack.backing),
+                    Retained::as_ptr(&stack.content),
+                ]
+            );
+            assert_eq!(
+                sublayers(&stack.content),
+                [
                     Retained::as_ptr(&stack.base),
                     Retained::as_ptr(&stack.gradient_group),
                     Retained::as_ptr(&stack.grain),
@@ -1093,7 +1096,7 @@ mod tests {
             let color = color_of(&stack.backing);
             assert!(!color.is_null());
             assert_eq!(unsafe { CGColor::alpha(Some(&*color)) }, 1.);
-            stack.show_backing(true);
+            stack.sync_backing(harness.effect(), true);
         }
         assert!(!backing_shown(&harness), "a key window keeps its live blur");
 
@@ -1118,10 +1121,33 @@ mod tests {
             appearance: BackdropAppearance::Light,
             ..placement
         };
-        harness.apply(light);
+        harness.apply(light.clone());
         assert!(
             !backing_shown(&harness),
             "the light material is opaque while inactive"
+        );
+
+        let system = EffectPlacement {
+            appearance: BackdropAppearance::System,
+            ..light
+        };
+        harness
+            .host
+            .setAppearance(appearance(Some(BackdropAppearance::Dark)).as_deref());
+        harness.apply(system);
+        assert!(
+            backing_shown(&harness),
+            "a system region in a dark window draws the dark material"
+        );
+        harness
+            .host
+            .setAppearance(appearance(Some(BackdropAppearance::Light)).as_deref());
+        if let Some(stack) = harness.view.layers.borrow().as_ref() {
+            stack.sync_backing(harness.effect(), false);
+        }
+        assert!(
+            !backing_shown(&harness),
+            "the same region follows its window to the light material"
         );
     }
 
