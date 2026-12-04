@@ -194,21 +194,53 @@ pub fn popup_blocked(disposition: Disposition, user_initiated: bool) -> bool {
     !user_initiated && matches!(disposition, Disposition::Popup | Disposition::Foreground)
 }
 
-pub fn page_message(text: &str) -> Option<Vec<String>> {
-    let value: serde_json::Value = serde_json::from_str(text).ok()?;
-    if value.get("kind")?.as_str()? != "icons" {
-        return None;
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageTheme {
+    pub color: String,
+    pub sampled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PageNote {
+    Icons(Vec<String>),
+    Theme(Option<PageTheme>),
+}
+
+fn page_theme(data: &serde_json::Value) -> Option<PageTheme> {
+    let color = data.get("color")?.as_str()?;
+    let sampled = match data.get("source")?.as_str()? {
+        "meta" => false,
+        "header" | "background" => true,
+        _ => return None,
+    };
+    let digits = color.strip_prefix('#')?;
+    let hex = digits.len() == 6
+        && digits
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b));
+    hex.then(|| PageTheme {
+        color: color.to_owned(),
+        sampled,
+    })
+}
+
+pub fn page_message(value: &serde_json::Value) -> Option<PageNote> {
+    match value.get("kind")?.as_str()? {
+        "theme" => Some(PageNote::Theme(value.get("data").and_then(page_theme))),
+        "icons" => {
+            let icons = value.get("data")?.get("icons")?.as_array()?;
+            Some(PageNote::Icons(
+                icons
+                    .iter()
+                    .filter_map(|icon| icon.as_str())
+                    .filter(|icon| icon.starts_with("https://") || icon.starts_with("http://"))
+                    .take(16)
+                    .map(str::to_owned)
+                    .collect(),
+            ))
+        }
+        _ => None,
     }
-    let icons = value.get("data")?.get("icons")?.as_array()?;
-    Some(
-        icons
-            .iter()
-            .filter_map(|icon| icon.as_str())
-            .filter(|icon| icon.starts_with("https://") || icon.starts_with("http://"))
-            .take(16)
-            .map(str::to_owned)
-            .collect(),
-    )
 }
 
 pub const PAGE_SCRIPT: &str = r#"(() => {
@@ -355,6 +387,9 @@ mod mac {
         committed_document: Cell<i32>,
         committed_origin: RefCell<Option<String>>,
         held_decisions: RefCell<Vec<HeldDecision>>,
+        reported_theme: RefCell<Option<String>>,
+        sampled_tint_counted: Cell<bool>,
+        error_document: Cell<bool>,
     }
 
     type DecisionHandler = RcBlock<dyn Fn(WKNavigationActionPolicy, NonNull<WKWebpagePreferences>)>;
@@ -406,6 +441,9 @@ mod mac {
                 committed_document: Cell::new(0),
                 committed_origin: RefCell::new(None),
                 held_decisions: RefCell::new(Vec::new()),
+                reported_theme: RefCell::new(None),
+                sampled_tint_counted: Cell::new(false),
+                error_document: Cell::new(false),
             }
         }
     }
@@ -745,6 +783,9 @@ mod mac {
                 self.ivars().queued.set(false);
                 if let Some(web) = self.web() {
                     let mut nav = snapshot(&web);
+                    if let Some(color) = self.ivars().reported_theme.borrow().clone() {
+                        nav.theme_color = Some(color);
+                    }
                     adjust_snapshot(self, &mut nav);
                     self.emit(WebKitEvent::Navigation(nav));
                 }
@@ -859,6 +900,19 @@ mod mac {
             if let (Some(tab), Some(sink)) = (tab, sink) {
                 sink(tab, event);
             }
+        }
+
+        fn note_theme(&self, theme: Option<PageTheme>) {
+            let theme = theme.filter(|_| !self.ivars().error_document.get());
+            if theme.as_ref().is_some_and(|theme| theme.sampled)
+                && !self.ivars().sampled_tint_counted.replace(true)
+            {
+                crate::webkit::telemetry::note_webkit_count("sampledTint");
+            }
+            self.ivars()
+                .reported_theme
+                .replace(theme.map(|theme| theme.color));
+            self.queue_navigation();
         }
 
         fn queue_navigation(&self) {
@@ -1004,6 +1058,11 @@ mod mac {
                 }
             }
             self.ivars().find.borrow_mut().active = 0;
+            self.ivars().reported_theme.replace(None);
+            self.ivars().sampled_tint_counted.set(false);
+            self.ivars()
+                .error_document
+                .set(known_safety(self, |s| s.showing_error).unwrap_or(false));
             let next = self.ivars().committed_document.get().saturating_add(1);
             self.ivars().committed_document.set(next);
             *self.ivars().committed_origin.borrow_mut() =
@@ -1894,13 +1953,9 @@ mod mac {
             return;
         }
         let body = unsafe { message.body() };
-        let Some(text) = body.downcast_ref::<NSString>().map(|s| s.to_string()) else {
-            return;
-        };
-        if text.len() > 64 << 10 {
-            return;
-        }
-        let Some(icons) = page_message(&text) else {
+        let Some(note) =
+            crate::webkit::services::message_json(&body).and_then(|value| page_message(&value))
+        else {
             return;
         };
         let pointer = Retained::as_ptr(&web);
@@ -1911,8 +1966,12 @@ mod mac {
                 .find(|p| std::ptr::eq(Retained::as_ptr(&p.web), pointer))
                 .map(|p| p.delegate.clone())
         });
-        if let Some(delegate) = delegate {
-            delegate.emit(WebKitEvent::Icons(icons));
+        let Some(delegate) = delegate else {
+            return;
+        };
+        match note {
+            PageNote::Icons(icons) => delegate.emit(WebKitEvent::Icons(icons)),
+            PageNote::Theme(theme) => delegate.note_theme(theme),
         }
     }
 
@@ -3241,8 +3300,8 @@ pub use stub::*;
 
 #[cfg(target_os = "macos")]
 pub use mac::{
-    capture_history, close_main_pump, flush_history, history_saved_by, open_blocked,
-    resolve_external, set_history_dir,
+    capture_history, close_main_pump, copy_history, flush_history, history_saved_by,
+    keep_copied_history, open_blocked, resolve_external, set_history_dir,
 };
 
 #[cfg(not(target_os = "macos"))]
@@ -3261,6 +3320,12 @@ pub fn flush_history() {}
 
 #[cfg(not(target_os = "macos"))]
 pub fn capture_history() {}
+
+#[cfg(not(target_os = "macos"))]
+pub fn copy_history(_: &TabId, _: &TabId, _: &str) {}
+
+#[cfg(not(target_os = "macos"))]
+pub fn keep_copied_history(_: impl Fn(&TabId) -> bool) {}
 
 #[cfg(not(target_os = "macos"))]
 pub fn close_main_pump() {}
@@ -3409,11 +3474,41 @@ mod tests {
             evaluate_body("post(\"result\", \"1\")")
                 .contains("setTimeout(() => resolve(null), 3000)")
         );
+        let note = |text: &str| page_message(&serde_json::from_str(text).unwrap());
         assert_eq!(
-            page_message(r#"{"kind":"icons","data":{"icons":["https://a/x.ico","javascript:1"]}}"#),
-            Some(vec!["https://a/x.ico".to_owned()])
+            note(r#"{"kind":"icons","data":{"icons":["https://a/x.ico","javascript:1"]}}"#),
+            Some(PageNote::Icons(vec!["https://a/x.ico".to_owned()]))
         );
-        assert_eq!(page_message(r#"{"kind":"other"}"#), None);
+        assert_eq!(note(r#"{"kind":"other"}"#), None);
+        assert_eq!(
+            note(r##"{"kind":"theme","data":{"color":"#1A2B3C","source":"header"}}"##),
+            Some(PageNote::Theme(Some(PageTheme {
+                color: "#1A2B3C".to_owned(),
+                sampled: true
+            })))
+        );
+        assert_eq!(
+            note(r##"{"kind":"theme","data":{"color":"#FFFFFF","source":"meta"}}"##),
+            Some(PageNote::Theme(Some(PageTheme {
+                color: "#FFFFFF".to_owned(),
+                sampled: false
+            })))
+        );
+        assert_eq!(
+            note(r##"{"kind":"theme","data":{"color":"#1E5A3C","source":"background"}}"##),
+            Some(PageNote::Theme(Some(PageTheme {
+                color: "#1E5A3C".to_owned(),
+                sampled: true
+            })))
+        );
+        for bad in [
+            r##"{"kind":"theme","data":{"color":"red","source":"header"}}"##,
+            r##"{"kind":"theme","data":{"color":"#1a2b3c","source":"header"}}"##,
+            r##"{"kind":"theme","data":{"color":"#1A2B3C","source":"page"}}"##,
+            r##"{"kind":"theme","data":{"color":null,"source":"meta"}}"##,
+        ] {
+            assert_eq!(note(bad), Some(PageNote::Theme(None)));
+        }
         assert!(count_script("a\"b").contains("\"a\\\"b\""));
     }
 

@@ -206,6 +206,8 @@ mod platform {
         queue: usize,
         on_change: OnChange,
         state: Mutex<State>,
+        #[cfg(test)]
+        refuse_restarts: std::sync::atomic::AtomicU32,
     }
 
     struct State {
@@ -349,6 +351,18 @@ mod platform {
             stop_stream(state);
             return true;
         }
+        #[cfg(test)]
+        if inner
+            .refuse_restarts
+            .try_update(
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+                |left| left.checked_sub(1),
+            )
+            .is_ok()
+        {
+            return false;
+        }
         let paths = stream_paths(roots);
         let carried = if state.stream != 0 {
             let latest = unsafe { FSEventStreamGetLatestEventId(state.stream as Stream) };
@@ -417,6 +431,8 @@ mod platform {
                     last_event: SINCE_NOW,
                     roots: Vec::new(),
                 }),
+                #[cfg(test)]
+                refuse_restarts: std::sync::atomic::AtomicU32::new(0),
             });
             FolderWatcher {
                 inner: Arc::into_raw(inner),
@@ -464,6 +480,33 @@ mod platform {
                     state.roots = next;
                 }
             });
+        }
+
+        pub fn rearm(&self) {
+            let asked_at = unsafe { FSEventsGetCurrentEventId() };
+            self.post(false, move |inner| {
+                let mut state = inner.state.lock();
+                if state.roots.is_empty() {
+                    return;
+                }
+                let next: Vec<Root> = state
+                    .roots
+                    .iter()
+                    .map(|r| Root::new(r.watched.clone()))
+                    .collect();
+                if restart(inner, &mut state, &next, asked_at) {
+                    state.roots = next;
+                } else {
+                    stop_stream(&mut state);
+                }
+            });
+        }
+
+        #[cfg(test)]
+        pub(crate) fn refuse_restarts(&self, count: u32) {
+            unsafe { &*self.inner }
+                .refuse_restarts
+                .store(count, std::sync::atomic::Ordering::Release);
         }
 
         pub fn stop(&self) {
@@ -554,6 +597,15 @@ mod platform {
         roots: Mutex<Vec<Root>>,
         state: Mutex<State>,
         deliveries: Mutex<Option<Deliveries>>,
+        delivery_alive: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    struct DeliveryAlive(Arc<std::sync::atomic::AtomicBool>);
+
+    impl Drop for DeliveryAlive {
+        fn drop(&mut self) {
+            self.0.store(false, std::sync::atomic::Ordering::Release);
+        }
     }
 
     pub struct FolderWatcher {
@@ -676,9 +728,11 @@ mod platform {
     impl FolderWatcher {
         pub fn new(on_change: OnChange) -> FolderWatcher {
             let (sender, receiver) = mpsc::channel();
+            let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
             let shared = Arc::new(Shared {
                 roots: Mutex::new(Vec::new()),
                 deliveries: Mutex::new(None),
+                delivery_alive: Arc::clone(&alive),
                 state: Mutex::new(State {
                     watcher: None,
                     streams: Vec::new(),
@@ -687,12 +741,17 @@ mod platform {
                 }),
             });
             let weak = Arc::downgrade(&shared);
+            let guard_alive = Arc::clone(&alive);
             let started = crate::counted::thread_under(
                 "ardia-folder-watch",
                 crate::counted::token(),
-                move || deliver_each(on_change, weak, receiver),
+                move || {
+                    let _alive = DeliveryAlive(guard_alive);
+                    deliver_each(on_change, weak, receiver);
+                },
             );
             if let Err(problem) = &started {
+                alive.store(false, std::sync::atomic::Ordering::Release);
                 log::warn!("[watch] folder changes can't be delivered: {problem}");
             }
             *shared.deliveries.lock() = started.ok().map(|()| sender);
@@ -791,6 +850,10 @@ mod platform {
             self.watch_paths(paths.into_iter().map(PathBuf::from).collect());
         }
 
+        pub fn rearm(&self) {
+            let _ = Self::refresh(&self.shared, true);
+        }
+
         pub(crate) fn watch_paths(&self, paths: Vec<PathBuf>) {
             let next = paths.into_iter().map(Root::new).collect();
             Self::set_roots(&self.shared, &mut self.shared.state.lock(), next, false);
@@ -826,7 +889,45 @@ mod platform {
         }
 
         pub fn watching(&self) -> bool {
-            self.shared.state.lock().root_streams != 0
+            let delivering = self.shared.deliveries.lock().is_some()
+                && self
+                    .shared
+                    .delivery_alive
+                    .load(std::sync::atomic::Ordering::Acquire);
+            let state = self.shared.state.lock();
+            delivering
+                && state.root_streams != 0
+                && state.root_streams >= stream_paths(&state.roots).len()
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn a_watcher_whose_delivery_thread_died_is_not_live() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("plugins");
+        std::fs::create_dir(&root).unwrap();
+        let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let watcher = FolderWatcher::new(Box::new({
+            let armed = Arc::clone(&armed);
+            move |_| {
+                if armed.load(std::sync::atomic::Ordering::Acquire) {
+                    panic!("a delivery that never returns");
+                }
+            }
+        }));
+        watcher.watch(vec![root.to_str().unwrap().to_owned()]);
+        assert!(watcher.watching());
+        armed.store(true, std::sync::atomic::Ordering::Release);
+        let event = notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
+        noticed(&watcher.shared, Ok(event));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while watcher.watching() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the dead delivery thread was still reported live"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
 

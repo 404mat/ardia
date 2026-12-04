@@ -15,6 +15,7 @@ class GpuiStopTests(unittest.TestCase):
     def test_reentrant_and_post_loop_stop_never_revisit_destroyed_native_windows(self):
         source = HOST.read_text()
         stop = method(source, '  void StopLibrary()')
+        stop += '\n' + method(source, '  void StopWatchingBrowsers()')
         fixture = r'''
 #include <cassert>
 #include <functional>
@@ -23,6 +24,7 @@ class GpuiStopTests(unittest.TestCase):
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 
 enum class AppPhase { kIdle, kStarting, kRunning, kStopping, kStopped };
 struct Lifecycle {
@@ -48,7 +50,11 @@ void* g_ardia_linux_before_shutdown = nullptr;
 void ac_engine_set_event_sink(void*, void*) {}
 void CallIntoApp(const std::function<void()>& function) { function(); }
 struct Capture { void Stop() {} };
+struct TabStripModelObserver { static void StopObservingAll(void*) {} };
+struct WeakFactory { void InvalidateWeakPtrs() {} };
 struct Host {
+  WeakFactory weak_factory_;
+  bool library_stopped_ = false;
   bool browsers_live = true;
   int native_visits = 0;
   int detached = 0;
