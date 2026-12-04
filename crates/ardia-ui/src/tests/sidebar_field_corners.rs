@@ -67,6 +67,8 @@ fn the_sidebar_address_field_takes_the_tab_corner_setting(cx: &mut TestAppContex
             (roundest - field).abs() < 0.01,
             "field corners at {chosen}: {painted:?}"
         );
-        assert_eq!(sidebar_field_row().field_button_radius, button, "{chosen}");
+        let row = sidebar_field_row();
+        assert_eq!(row.field_button_radius, button, "{chosen}");
+        assert_eq!(row.button_radius, button, "{chosen}");
     }
 }

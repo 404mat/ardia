@@ -1036,12 +1036,14 @@ fn trailing(
 }
 
 pub fn sidebar_field_row() -> toolbar::ToolbarRow {
+    let radius = crate::sidebar::row_look::concentric(
+        crate::sidebar::row_look::chrome_radius(),
+        crate::sidebar::FIELD_CONTROL_INSET,
+    );
     toolbar::ToolbarRow {
+        button_radius: radius,
         field_button: crate::sidebar::FIELD_CONTROL_BOX,
-        field_button_radius: crate::sidebar::row_look::concentric(
-            crate::sidebar::row_look::chrome_radius(),
-            crate::sidebar::FIELD_CONTROL_INSET,
-        ),
+        field_button_radius: radius,
         extension_button: crate::sidebar::FIELD_CONTROL_BOX,
         ..toolbar::REGULAR
     }
