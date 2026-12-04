@@ -3784,8 +3784,14 @@ pub fn forget_window(window: &WindowId) {
     crate::sidebar::strip_counts::forget(window);
 }
 
-pub fn over_peek_edge(x: f32, y: f32) -> bool {
-    x >= TRAFFIC_LIGHTS_WIDTH && (0.0..PEEK_HOVER_HEIGHT).contains(&y)
+pub fn over_peek_edge(x: f32, y: f32, window_width: f32) -> bool {
+    (TRAFFIC_LIGHTS_WIDTH..window_width).contains(&x) && (0.0..PEEK_HOVER_HEIGHT).contains(&y)
+}
+
+fn over_peek(position: gpui::Point<gpui::Pixels>, window_width: f32) -> bool {
+    let x = crate::scale::points(position.x);
+    let y = crate::scale::points(position.y);
+    over_peek_edge(x, y, window_width) || over_peek_panel(x, y, window_width)
 }
 
 pub fn over_peek_panel(x: f32, y: f32, window_width: f32) -> bool {
@@ -3826,6 +3832,7 @@ pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
     let panel_window = c.window.id.clone();
     let exit_window = c.window.id.clone();
     let pointer_window = c.window.id.clone();
+    let release_window = c.window.id.clone();
     let p = *c.p;
     div()
         .absolute()
@@ -3848,12 +3855,22 @@ pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
                         if phase != gpui::DispatchPhase::Capture {
                             return;
                         }
-                        let x = crate::scale::points(event.position.x);
-                        let y = crate::scale::points(event.position.y);
-                        let inside = over_peek_edge(x, y) || over_peek_panel(x, y, window_width);
+                        let inside = over_peek(event.position, window_width);
                         let dragging = event.pressed_button.is_some() || cx.has_active_drag();
                         let changed = with_peek(&pointer_window, |p| {
                             p.pointer_moved(inside, dragging, std::time::Instant::now())
+                        });
+                        if changed {
+                            w.refresh();
+                        }
+                    });
+                    window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, w, _| {
+                        if phase != gpui::DispatchPhase::Capture {
+                            return;
+                        }
+                        let inside = over_peek(event.position, window_width);
+                        let changed = with_peek(&release_window, |p| {
+                            p.pointer_moved(inside, false, std::time::Instant::now())
                         });
                         if changed {
                             w.refresh();

@@ -596,11 +596,56 @@ fn a_drag_inside_the_open_strip_keeps_it_open_until_the_drag_leaves_it(cx: &mut 
         peek.tick(std::time::Instant::now() + crate::sidebar::tab_strip::PEEK_CLOSE_DELAY * 2);
         assert!(peek.out, "the strip stays open under the returned drag");
     });
-    VisualTestContext::from_window(browser.handle.into(), cx).simulate_mouse_up(
-        point(px(400.0), px(300.0)),
-        MouseButton::Left,
-        Modifiers::none(),
-    );
+    cx.update_window(browser.handle.into(), |_, window, cx| {
+        window.dispatch_event(
+            gpui::MouseUpEvent {
+                position: point(px(400.0), px(300.0)),
+                button: MouseButton::Left,
+                modifiers: Modifiers::none(),
+                click_count: 1,
+            }
+            .to_platform_input(),
+            cx,
+        );
+    })
+    .expect("the window is open");
+    crate::sidebar::tab_strip::with_peek(&browser.window, |peek| {
+        assert!(
+            peek.leave_at.is_some(),
+            "releasing the drag outside the strip starts its close delay"
+        );
+    });
+}
+
+#[gpui::test]
+fn a_drag_out_of_the_window_past_the_top_right_edge_starts_closing_the_strip(
+    cx: &mut TestAppContext,
+) {
+    use gpui::{AppContext as _, InputEvent as _, Modifiers, MouseButton, point, px};
+
+    let browser = auto_hidden_top_strip_with_open_peek(cx);
+    let width = browser
+        .handle
+        .update(cx, |_, window, _| window.viewport_size().width)
+        .expect("open");
+    cx.update_window(browser.handle.into(), |_, window, cx| {
+        window.dispatch_event(
+            gpui::MouseMoveEvent {
+                position: point(width + px(20.0), px(2.0)),
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::none(),
+            }
+            .to_platform_input(),
+            cx,
+        );
+    })
+    .expect("the window is open");
+    crate::sidebar::tab_strip::with_peek(&browser.window, |peek| {
+        assert!(
+            peek.leave_at.is_some(),
+            "a drag past the window's top-right corner is off the top edge and starts the close delay"
+        );
+    });
 }
 
 #[gpui::test]
