@@ -24,6 +24,7 @@
 #include "ardia/core/ac_host_visibility.h"
 #include "ardia/core/ac_launch_switches.h"
 #include "ardia/linux/ac_linux_app_core.h"
+#include "ardia/linux/ac_linux_app_call.h"
 #include "ardia/linux/ac_linux_app_launch_policy.h"
 #include "ardia/linux/ac_linux_fd_watch.h"
 #include "ardia/linux/ac_linux_favicons.h"
@@ -628,7 +629,7 @@ class AppReply {
             base::BindOnce(
                 [](ArdiaEngineReply cb, uintptr_t ctx, std::string payload) {
                   if (TheLifecycle().CanDeliverReply(false)) {
-                    cb(reinterpret_cast<void*>(ctx), payload.c_str());
+                    CallIntoApp(cb, reinterpret_cast<void*>(ctx), payload.c_str());
                   }
                 },
                 callback, reinterpret_cast<uintptr_t>(context),
@@ -641,7 +642,7 @@ class AppReply {
     if (!TheLifecycle().CanDeliverReply(is_inline)) {
       return;
     }
-    callback(context, json.c_str());
+    CallIntoApp(callback, context, json.c_str());
   }
 
   void SendSecretJson(ardia::Secret payload) {
@@ -663,7 +664,7 @@ class AppReply {
             base::BindOnce(
                 [](ArdiaEngineReply cb, uintptr_t ctx, ardia::Secret secret) {
                   if (TheLifecycle().CanDeliverReply(false)) {
-                    cb(reinterpret_cast<void*>(ctx), secret.value().c_str());
+                    CallIntoApp(cb, reinterpret_cast<void*>(ctx), secret.value().c_str());
                   }
                 },
                 callback, reinterpret_cast<uintptr_t>(context),
@@ -676,7 +677,7 @@ class AppReply {
     if (!TheLifecycle().CanDeliverReply(is_inline)) {
       return;
     }
-    callback(context, payload.value().c_str());
+    CallIntoApp(callback, context, payload.value().c_str());
   }
 
   void SendValue(const base::ValueView value) {
@@ -994,7 +995,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return true;
     }
 
-    const uint32_t app_abi = abi_version_fn ? abi_version_fn() : 1u;
+    const uint32_t app_abi = abi_version_fn ? CallIntoApp(abi_version_fn) : 1u;
     const TableSelection selection =
         SelectEngineApiTable(app_abi, &V1Table(), &V2Table());
     if (!selection.table) {
@@ -1006,7 +1007,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     ac_engine_set_event_sink(&LinuxAppHost::OnEngineServiceEvent, nullptr);
     InstallCredentialPrompts();
 
-    const int32_t status = start_fn(selection.table);
+    const int32_t status = CallIntoApp(start_fn, selection.table);
     if (status != ARDIA_APP_START_OK) {
       TheLifecycle().FinishStart(false);
       fd_watches_.StopAll();
@@ -1017,7 +1018,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
       question_handler_context_ = nullptr;
       display_dispatch_ = nullptr;
       display_dispatch_context_ = nullptr;
-      const char* failure_text = failure_text_fn_ ? failure_text_fn_() : nullptr;
+      const char* failure_text = failure_text_fn_ ? CallIntoApp(failure_text_fn_) : nullptr;
       std::string reason =
           failure_text && *failure_text
               ? std::string(failure_text)
@@ -1045,7 +1046,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     fd_watches_.StopAll();
     if (capture_) capture_->Stop();
     if (call_stop && stop_fn_) {
-      stop_fn_();
+      CallIntoApp(stop_fn_);
     }
     TheLifecycle().FinishStop();
     ac_engine_set_event_sink(nullptr, nullptr);
@@ -1121,7 +1122,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
       base::OnceClosure closure = base::BindOnce(
           [](ArdiaEngineTask fn, uintptr_t ctx) {
             if (TheLifecycle().CanDeliverCallback()) {
-              fn(reinterpret_cast<void*>(ctx));
+              CallIntoApp(fn, reinterpret_cast<void*>(ctx));
             }
           },
           task, raw_ctx);
@@ -1203,7 +1204,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     }
     std::string topic_str(topic);
     std::string json = SerializeJson(payload);
-    event_sink_(event_sink_context_, topic_str.c_str(), json.c_str());
+    CallIntoApp(event_sink_, event_sink_context_, topic_str.c_str(), json.c_str());
   }
 
   void InstallCredentialPrompts() {
@@ -1301,7 +1302,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
               base::BindOnce(
                   [](ArdiaEngineReply cb, uintptr_t ctx) {
                     if (TheLifecycle().CanDeliverReply(false)) {
-                      cb(reinterpret_cast<void*>(ctx),
+                      CallIntoApp(cb, reinterpret_cast<void*>(ctx),
                          "{\"error\":\"wrong thread\"}");
                     }
                   },
@@ -1345,7 +1346,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
               base::BindOnce(
                   [](ArdiaEngineReply cb, uintptr_t ctx) {
                     if (TheLifecycle().CanDeliverReply(false)) {
-                      cb(reinterpret_cast<void*>(ctx),
+                      CallIntoApp(cb, reinterpret_cast<void*>(ctx),
                          "{\"error\":\"wrong thread\"}");
                     }
                   },
