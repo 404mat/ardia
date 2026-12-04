@@ -6,14 +6,14 @@ use crate::scale::px;
 use ardia_state::tabs::Tab;
 use ardia_state::{BrowserState, TabId, WindowId};
 use gpui::{
-    AnyElement, FontWeight, IntoElement, MouseButton, ParentElement, SharedString, Styled, canvas,
-    div, prelude::*,
+    AnyElement, FontWeight, IntoElement, MouseButton, ParentElement, SharedString, Styled, div,
+    prelude::*,
 };
 
 use crate::content::toolbar::ink_for;
 use crate::host::UiHost;
 use crate::window::chrome::Chrome;
-use crate::window::layout::ChromeLayout;
+use crate::window::layout::{ChromeLayout, Rect};
 
 pub const STRIP_HEIGHT: f32 = 20.0;
 
@@ -117,7 +117,6 @@ pub fn label_fade(p: f32) -> f32 {
 thread_local! {
     static SHOWN: RefCell<HashMap<WindowId, TabId>> = RefCell::new(HashMap::new());
     static MOTION: RefCell<HashMap<WindowId, HideMotion>> = RefCell::new(HashMap::new());
-    static STILL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 pub(crate) fn forget_window(window: &WindowId) {
@@ -169,74 +168,71 @@ fn wants_collapse(state: &BrowserState, host: &Arc<dyn UiHost>, window: &WindowI
     }) == ToolbarMode::Collapsed
 }
 
+pub struct ToolbarHeight {
+    pub collapsed: Option<f32>,
+    pub moving: bool,
+}
+
 pub fn toolbar_height(
     state: &BrowserState,
     host: &Arc<dyn UiHost>,
     window: &WindowId,
     layout: &ChromeLayout,
-) -> Option<f32> {
+    now: std::time::Instant,
+) -> ToolbarHeight {
     if layout.toolbar <= STRIP_HEIGHT {
-        return None;
+        return ToolbarHeight {
+            collapsed: None,
+            moving: false,
+        };
     }
     let collapse = wants_collapse(state, host, window);
-    let now = std::time::Instant::now();
-    let still = STILL.with(|s| s.get());
-    let p = with_motion(window, |m| {
+    let still = crate::sidebar::motion_clock::still();
+    let (p, moving) = with_motion(window, |m| {
         m.set(collapse, now, still);
         m.tick(now);
-        m.progress(now)
+        (m.progress(now), m.running(now))
     });
     let height = layout.toolbar + (STRIP_HEIGHT - layout.toolbar) * p;
-    (height < layout.toolbar - 0.25).then_some(height)
+    ToolbarHeight {
+        collapsed: (height < layout.toolbar - 0.25).then_some(height),
+        moving,
+    }
 }
 
 pub fn collapsed_bar(
     c: &Chrome,
     tab: &Arc<Tab>,
-    width: f32,
+    card: Rect,
+    height: f32,
     row_height: f32,
-    full: AnyElement,
+    full: impl FnOnce() -> AnyElement,
 ) -> AnyElement {
-    let now = std::time::Instant::now();
-    let (p, peek, running) =
-        with_motion(&c.window.id, |m| (m.progress(now), m.peek, m.running(now)));
+    let now = crate::sidebar::motion_clock::now();
+    let (p, peek) = with_motion(&c.window.id, |m| (m.progress(now), m.peek));
     let ink = ink_for(c, Some(tab));
     let host = Arc::clone(c.host);
     let reveal = tab.id.clone();
     let label = ardia_state::omnibox::url::breadcrumb_host(&tab.url);
-    let height = c.layout.toolbar;
     let enter = c.window.id.clone();
     let leave = c.window.id.clone();
     let click_window = c.window.id.clone();
-    let controls = if peek { 1.0 } else { controls_fade(p) };
     div()
         .id("toolbar-collapsed")
         .debug_selector(|| "toolbar-collapsed".into())
         .absolute()
-        .left_0()
-        .top_0()
-        .w(px(width))
-        .h(px(row_height))
-        .child(
-            canvas(
-                move |_, window, cx| {
-                    STILL.with(|s| s.set(cx.reduce_motion()));
-                    if running {
-                        window.request_animation_frame();
-                    }
-                },
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .size_0(),
-        )
+        .left(px(card.x))
+        .top(px(card.y))
+        .w(px(card.w))
+        .h(px(if peek { row_height } else { height }))
         .child(
             div()
                 .absolute()
                 .left_0()
                 .top_0()
-                .w(px(width))
+                .w_full()
                 .h(px(height))
+                .rounded_t(px(c.layout.frame.radius))
                 .when_some(ink.fill, |this, fill| this.bg(fill))
                 .child(
                     div()
@@ -248,13 +244,13 @@ pub fn collapsed_bar(
                         .bg(ink.divider),
                 ),
         )
-        .child(
+        .children((!peek).then(|| {
             div()
                 .id("toolbar-collapsed-label")
                 .absolute()
                 .left_0()
                 .top_0()
-                .w(px(width))
+                .w_full()
                 .h(px(STRIP_HEIGHT))
                 .px(px(ardia_theme::tokens::space::L))
                 .flex()
@@ -265,7 +261,7 @@ pub fn collapsed_bar(
                 .on_hover(move |hovered, window, _| {
                     with_motion(&enter, |m| {
                         if *hovered && m.collapsed {
-                            m.hover_since = Some(std::time::Instant::now());
+                            m.hover_since = Some(crate::sidebar::motion_clock::now());
                         } else {
                             m.hover_since = None;
                         }
@@ -290,8 +286,8 @@ pub fn collapsed_bar(
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(ink.secondary)
                         .child(SharedString::from(label)),
-                ),
-        )
+                )
+        }))
         .when(peek || p < 0.6, |this| {
             this.child(
                 div()
@@ -299,22 +295,27 @@ pub fn collapsed_bar(
                     .absolute()
                     .left_0()
                     .top_0()
-                    .w(px(width))
-                    .h(px(row_height))
-                    .opacity(controls)
-                    .when(peek, |this| {
-                        this.when_some(ink.fill, |this, fill| this.bg(fill))
-                    })
-                    .on_hover(move |hovered, window, _| {
-                        with_motion(&leave, |m| {
-                            if !m.peek {
-                                return;
-                            }
-                            m.leave_at = (!*hovered).then(std::time::Instant::now);
-                        });
-                        window.refresh();
-                    })
-                    .child(full),
+                    .w_full()
+                    .h_full()
+                    .when_else(
+                        peek,
+                        |this| {
+                            this.rounded_t(px(c.layout.frame.radius))
+                                .bg(ink.fill.unwrap_or_else(|| c.p.card.alpha(1.0)))
+                                .occlude()
+                                .on_hover(move |hovered, window, _| {
+                                    with_motion(&leave, |m| {
+                                        if m.peek {
+                                            m.leave_at =
+                                                (!*hovered).then(crate::sidebar::motion_clock::now);
+                                        }
+                                    });
+                                    window.refresh();
+                                })
+                        },
+                        |this| this.opacity(controls_fade(p)).overflow_hidden(),
+                    )
+                    .child(full()),
             )
         })
         .into_any_element()

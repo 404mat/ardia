@@ -198,24 +198,49 @@ impl BrowserWindowView {
             .unwrap_or_default()
     }
 
-    fn copy_url(&mut self, markdown: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn command_page(&self, command: Command) -> Option<Arc<Tab>> {
+        if command.acts_on_peek()
+            && let Some(peek) = self.state.shown_peek(self.window_id.as_str())
+            && let Some(page) = self.state.tab(peek.tab_id.as_str())
+        {
+            ardia_telemetry::counts::count("peek_page_commands");
+            return Some(page.clone());
+        }
+        self.active_tab()
+    }
+
+    fn copy_url(
+        &mut self,
+        markdown: bool,
+        page: Option<Arc<Tab>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let selected: Vec<Arc<Tab>> = self
             .selected_tabs()
             .iter()
             .filter_map(|id| self.state.tab(id.as_str()).cloned())
             .filter(|t| !t.url.is_empty())
             .collect();
-        if selected.len() > 1 {
+        let peek_shown = self.state.shown_peek(self.window_id.as_str()).is_some();
+        if selected.len() > 1 && !peek_shown {
             let refs: Vec<&Tab> = selected.iter().map(|t| t.as_ref()).collect();
             if let Some(text) = link_text(&refs, markdown) {
                 ardia_telemetry::counts::count("url_copies");
                 ardia_telemetry::counts::count("url_copies_of_selected_tabs");
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-                self.notify_toast(format!("Copied {} Links", refs.len()), window, cx);
+                self.push_toast(
+                    crate::popovers::toast::copied(
+                        format!("Copied {} Links", refs.len()),
+                        ardia_state::store::now_ms(),
+                    ),
+                    window,
+                    cx,
+                );
             }
             return;
         }
-        let Some(tab) = self.active_tab().filter(|t| !t.url.is_empty()) else {
+        let Some(tab) = page.filter(|t| !t.url.is_empty()) else {
             return;
         };
         let Some(text) = link_text(&[tab.as_ref()], markdown) else {
@@ -239,7 +264,11 @@ impl BrowserWindowView {
                 .host
                 .toast_copied_url(tab.id.clone(), message.to_owned())
             {
-                self.notify_toast(message, window, cx);
+                self.push_toast(
+                    crate::popovers::toast::copied(message, ardia_state::store::now_ms()),
+                    window,
+                    cx,
+                );
             }
         }
     }
@@ -396,6 +425,7 @@ impl BrowserWindowView {
         };
         let profile = crate::bookmarks_bar::bookmark_profile(&root.profile_id);
         let store = self.host.store();
+        let mut looks = Vec::new();
         {
             let mut stack: Vec<(
                 Arc<ardia_state::groups::TabGroup>,
@@ -414,6 +444,9 @@ impl BrowserWindowView {
                 let Some(folder) = made else {
                     break;
                 };
+                if let Some(look) = ardia_state::groups::FolderLook::of(&at) {
+                    looks.push((folder.clone(), look));
+                }
                 let children: Vec<_> = state
                     .groups
                     .values()
@@ -441,6 +474,9 @@ impl BrowserWindowView {
                     }
                 }
             }
+        }
+        if !looks.is_empty() {
+            self.dispatch(Action::RememberFolderLooks { looks }, window, cx);
         }
         self.dispatch(Action::CloseGroup { group }, window, cx);
     }
@@ -581,51 +617,11 @@ impl BrowserWindowView {
         }
     }
 
-    pub(crate) fn run_pressed_command(
-        &mut self,
-        id: &str,
-        shortcut_modifiers: Option<ardia_state::shortcuts::Modifiers>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.press_shown_tab_number(id, window, cx) {
-            self.run_command_with_modifiers(id, shortcut_modifiers, window, cx);
-        }
-    }
-
-    fn press_shown_tab_number(
-        &mut self,
-        id: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let index = match Command::parse_id(id) {
-            Some((Command::SelectTab, arg)) => tab_number_index(arg),
-            Some((Command::SelectLastTab, _)) => None,
-            _ => return false,
-        };
-        let Some(shown) = self.state.active_tab(self.window_id.as_str()).cloned() else {
-            return false;
-        };
-        if window.last_key_down_held() != Some(false) || shown.pin.is_none() {
-            return false;
-        }
-        if self.state.numbered_tab(&self.window_id, index).as_ref() != Some(&shown.id) {
-            return false;
-        }
-        let Some(msg) = crate::sidebar::pinned_grid::refresh_shown(&shown, true) else {
-            return false;
-        };
-        ardia_telemetry::counts::count("tab_resets_by_shortcut");
-        self.handle(msg, window, cx);
-        true
-    }
-
     pub(crate) fn run_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.run_command_with_modifiers(id, None, window, cx);
     }
 
-    fn run_command_with_modifiers(
+    pub(crate) fn run_command_with_modifiers(
         &mut self,
         id: &str,
         shortcut_modifiers: Option<ardia_state::shortcuts::Modifiers>,
@@ -712,6 +708,19 @@ impl BrowserWindowView {
         {
             for msg in crate::sidebar::sort_tabs::sort_messages(&self.state, &target, key) {
                 self.handle(msg, window, cx);
+            }
+            return;
+        }
+        if let Some(tab) = id.strip_prefix(crate::popovers::toast::NEW_TAB_ACTION) {
+            ardia_telemetry::counts::count("new_tab_notice_presses");
+            if self.state.tab(tab).is_some() {
+                self.dispatch(
+                    Action::ActivateTab {
+                        tab: TabId::new(tab),
+                    },
+                    window,
+                    cx,
+                );
             }
             return;
         }
@@ -814,7 +823,7 @@ impl BrowserWindowView {
             return;
         }
         let window_id = self.window_id.clone();
-        let active = self.active_tab();
+        let active = self.command_page(command);
         let tab = active.as_ref().map(|t| t.id.clone());
         let send = |this: &mut Self, msg: Msg, window: &mut Window, cx: &mut Context<Self>| {
             this.handle(msg, window, cx)
@@ -940,8 +949,8 @@ impl BrowserWindowView {
             Command::UndoClearTabs => {
                 self.dispatch(Action::UndoClear { window: window_id }, window, cx)
             }
-            Command::CopyUrl => self.copy_url(false, window, cx),
-            Command::CopyUrlAsMarkdown => self.copy_url(true, window, cx),
+            Command::CopyUrl => self.copy_url(false, active, window, cx),
+            Command::CopyUrlAsMarkdown => self.copy_url(true, active, window, cx),
             Command::FindInPage | Command::FindAndReplace if arg.is_some() => {
                 let find = if matches!(command, Command::FindInPage) {
                     FindMsg::Open
@@ -953,6 +962,12 @@ impl BrowserWindowView {
                 }
             }
             Command::FindInPage => send(self, Msg::Find(FindMsg::Open), window, cx),
+            Command::Capture => send(
+                self,
+                Msg::Capture(crate::window::capture::CaptureMsg::Toggle),
+                window,
+                cx,
+            ),
             Command::UseSelectionForFind => {
                 if let Some(tab) = arg.map(TabId::new).or(tab) {
                     self.use_selection_for_find(tab, window, cx);
@@ -997,8 +1012,16 @@ impl BrowserWindowView {
                         Command::ZoomOut => -1,
                         _ => 0,
                     };
-                    send(self, Msg::Zoom { tab, step }, window, cx);
-                    self.site_msg(crate::site::SiteMsg::ZoomChanged, window, cx);
+                    send(
+                        self,
+                        Msg::Zoom {
+                            tab: tab.clone(),
+                            step,
+                        },
+                        window,
+                        cx,
+                    );
+                    self.site_msg(crate::site::SiteMsg::ZoomChanged(tab), window, cx);
                 }
             }
             Command::DevTools
@@ -1016,19 +1039,8 @@ impl BrowserWindowView {
             }
             Command::ViewSource => {
                 if let Some(page) = active.as_ref().filter(|t| is_web_page(&t.url)) {
-                    self.dispatch(
-                        Action::NewTab {
-                            window: window_id,
-                            tab: NewTab {
-                                url: Some(format!("view-source:{}", page.url)),
-                                opener: Some(page.id.clone()),
-                                profile: Some(page.profile_id.clone()),
-                                ..NewTab::default()
-                            },
-                        },
-                        window,
-                        cx,
-                    );
+                    self.host
+                        .page_command(page.id.clone(), PageCommand::ViewSource);
                 }
             }
             Command::NextTab => self.dispatch(
@@ -1152,7 +1164,14 @@ impl BrowserWindowView {
             }
             Command::DuplicateTab => {
                 if let Some(tab) = tab {
-                    self.dispatch(Action::DuplicateTab { tab }, window, cx);
+                    self.dispatch(
+                        Action::DuplicateTab {
+                            tab,
+                            background: false,
+                        },
+                        window,
+                        cx,
+                    );
                 }
             }
             Command::BookmarkPage
@@ -1572,6 +1591,7 @@ impl BrowserWindowView {
             | Command::CaretBrowsing
             | Command::EmailPageLocation
             | Command::MinimizeAll
+            | Command::CaptureFullPage
             | Command::ArrangeInFront => self.host.run_app_command(window_id, id),
             Command::Undo
             | Command::Redo

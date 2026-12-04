@@ -150,6 +150,10 @@ impl AppCell {
         AppRef(borrow)
     }
 
+    pub(crate) fn is_borrowed(&self) -> bool {
+        self.app.try_borrow_mut().is_err()
+    }
+
     #[doc(hidden)]
     #[track_caller]
     pub fn borrow_mut(&self) -> AppRefMut<'_> {
@@ -2282,6 +2286,11 @@ impl App {
     /// By default, [`QuitMode::Default`] is used.
     pub fn set_quit_mode(&mut self, mode: QuitMode) {
         self.quit_mode = mode;
+    }
+
+    /// Returns when the application automatically quits.
+    pub fn quit_mode(&self) -> QuitMode {
+        self.quit_mode
     }
 
     /// Sets whether the application participates in the system's foreground UI.

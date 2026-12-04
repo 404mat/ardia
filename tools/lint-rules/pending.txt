@@ -63,6 +63,7 @@ process-wide-mutable-static crates/ardia-app/src/telemetry.rs the telemetry watc
 process-wide-mutable-static crates/ardia-app/src/telemetry_events.rs launch marks, hang, page-gone and main-work tallies of this process run, and a weak handle to the reporting coordinator
 process-wide-mutable-static crates/ardia-app/src/telemetry_snapshot.rs the latest state snapshot for the settings-snapshot event; candidate for Bridge
 process-wide-mutable-static crates/ardia-app/src/text_services.rs the macOS text-services command channel, one services provider per process
+process-wide-mutable-static crates/ardia-app/src/update_prewarm.rs the staged-update prewarm child process for this running app bundle, one updater per process
 process-wide-mutable-static crates/ardia-app/src/webkit/autofill.rs WebKit autofill book; per-coordinator, candidate for Bridge
 process-wide-mutable-static crates/ardia-app/src/webkit/certs.rs certificate transport writes for the process's WebKit network session
 process-wide-mutable-static crates/ardia-app/src/webkit/context_menu.rs WebKit context-menu search engine label and test dump path; per-coordinator, candidate for Bridge
@@ -83,3 +84,7 @@ process-wide-mutable-static crates/ardia-app/src/webkit/swap.rs WebKit engine sw
 process-wide-mutable-static crates/ardia-app/src/webkit/telemetry.rs WebKit telemetry tallies by consent period
 process-wide-mutable-static crates/ardia-app/src/webui_pages.rs the ardia:// page sampler; per-coordinator, candidate for Bridge
 process-wide-mutable-static crates/ardia-app/src/window_roles.rs ObjC accessibilitySubrole IMP swizzle table for NSWindow classes in the process; process-wide by nature
+smol-timer crates/ardia-app/src/os_secrets/secret_service.rs bounds Secret Service calls on their blocking D-Bus executor, outside GPUI
+process-wide-mutable-static crates/ardia-app/src/system_setup.rs caches the operating system default browser state for all onboarding windows
+process-wide-mutable-static crates/ardia-app/src/notifications_freedesktop.rs shares the current app responder across D-Bus notification callbacks
+smol-timer crates/ardia-app/src/notifications_freedesktop.rs bounds D-Bus request time on the notification worker, outside GPUI

@@ -493,11 +493,17 @@ impl Writer {
                     .or_else(|| head.sgens.get(name).cloned());
                 if let Some(sgen) = sgen {
                     if let Some(files) = step.outgoing {
-                        entries.push(Entry::Outgoing {
-                            scope: name.to_owned(),
-                            sgen: sgen.clone(),
-                            files,
+                        let already_saved = head.scopes.get(name).is_some_and(|known| {
+                            known.journal.as_deref() == Some(files.as_slice())
+                                && files.iter().all(|file| file.seq <= known.seq)
                         });
+                        if !already_saved {
+                            entries.push(Entry::Outgoing {
+                                scope: name.to_owned(),
+                                sgen: sgen.clone(),
+                                files,
+                            });
+                        }
                     }
                     for chunk in step.applying {
                         entries.push(Entry::Applying {
@@ -551,6 +557,11 @@ impl Writer {
             Err(CommitError::Unsynced(problem)) => {
                 let moved = store.head().id;
                 Err((moved, CommitError::Unsynced(problem)))
+            }
+            Err(problem) if store.head().id != self.at => {
+                self.at = store.head().id;
+                self.based_on = Based::of(store.head());
+                Err((self.at, problem))
             }
             other => other.map_err(|problem| (self.at, problem)),
         };

@@ -365,9 +365,13 @@ pub fn host_binary() -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
-        candidates.push(dir.join("ardia-plugin-host"));
-        candidates.push(dir.join("../Helpers/ardia-plugin-host"));
-        candidates.push(dir.join("../Helpers/ArdiaPluginHost"));
+        let bin = format!("ardia-plugin-host{}", std::env::consts::EXE_SUFFIX);
+        candidates.push(dir.join(&bin));
+        candidates.push(dir.join("..").join("Helpers").join(&bin));
+        candidates.push(dir.join(format!(
+            "../Helpers/ArdiaPluginHost{}",
+            std::env::consts::EXE_SUFFIX
+        )));
     }
     candidates.into_iter().find_map(|c| {
         let real = std::fs::canonicalize(&c).ok()?;
@@ -528,11 +532,8 @@ impl Running {
         unsafe {
             libc::kill(-pid, libc::SIGTERM);
         }
-        std::thread::spawn(move || {
-            std::thread::sleep(grace);
-            unsafe {
-                libc::kill(-pid, libc::SIGKILL);
-            }
+        crate::counted::schedule_under("plugin-terminate", grace, move || unsafe {
+            libc::kill(-pid, libc::SIGKILL);
         });
     }
 }
@@ -702,9 +703,8 @@ pub fn spawn(
             Ok(())
         });
     }
-    let mut child: Child = command
-        .spawn()
-        .map_err(|e| format!("it couldn't start ({e})"))?;
+    let mut child: Child =
+        crate::spawn::spawn(&mut command).map_err(|e| format!("it couldn't start ({e})"))?;
     drop(theirs);
     let pid = child.id();
     let running = Arc::new(Running {

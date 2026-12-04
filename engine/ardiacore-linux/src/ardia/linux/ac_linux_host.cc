@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "ardia/linux/ac_linux_app_activation.h"
+#include "ardia/linux/ac_linux_app_host.h"
 #include "ardia/desktop/ac_desktop_policy.h"
 #include "ardia/linux/ac_linux_contract.h"
 #include "ardia/desktop/ac_desktop_page_keys.h"
@@ -322,7 +323,7 @@ extern bool (*g_ardia_linux_off_the_record_navigation)(content::WebContents*, co
 extern void (*g_ardia_linux_devtools_opened_tab)(content::WebContents*, content::WebContents*, const GURL&);
 extern void (*g_ardia_linux_devtools_open_url)(Profile*, const GURL&);
 extern void (*g_ardia_linux_drag_ended)(BrowserWindowInterface*);
-extern void (*g_ardia_linux_unhandled_key)(content::WebContents*, const input::NativeWebKeyboardEvent&);
+extern bool (*g_ardia_linux_unhandled_key)(content::WebContents*, const input::NativeWebKeyboardEvent&);
 extern void (*g_ardia_linux_minimum_size)(const BrowserWindowInterface*, gfx::Size* minimum);
 extern bool (*g_ardia_linux_pins_window_size)(const BrowserWindowInterface*);
 extern const char* (*g_ardia_linux_window_class)(const BrowserWindowInterface*);
@@ -2532,9 +2533,9 @@ class HostMessageHandler : public content::WebUIMessageHandler,
         auto* binding = host_->BindingForKey(String(input, "tabId"));
         if (!binding || !binding->contents()) return Fail(id, "ERR_ENGINE", "The tab is not owned by this window");
         if (name == "tabs.devFocusPage") binding->contents()->Focus();
-        base::Value value = name == "tabs.devFocusPage" ? base::Value(true) :
+        base::Value answer = name == "tabs.devFocusPage" ? base::Value(true) :
             base::Value(name == "tabs.devBrowserId" ? TabId(binding->contents()) : host_->id());
-        return Resolve(id, std::move(value));
+        return Resolve(id, std::move(answer));
       }
       if (name == "autofill.showSuggestions") {
         auto* binding = host_->BindingForKey(String(input, "tabId"));
@@ -8940,6 +8941,17 @@ Presenter* FindPresenter(content::WebContents* source) {
 
 }
 
+void PrepareLinuxHost() {
+  CHECK(content::BrowserThread::CurrentlyOn(content::BrowserThread::UI));
+  ardiacore::InitializeLinuxLaunchConfig();
+  ardiacore::PrepareLinuxAppHost();
+}
+
+void StopLinuxHost() {
+  CHECK(content::BrowserThread::CurrentlyOn(content::BrowserThread::UI));
+  ardiacore::StopLinuxAppHost();
+}
+
 void StartLinuxHost() {
   CHECK(content::BrowserThread::CurrentlyOn(content::BrowserThread::UI));
   static bool started = false;
@@ -8977,9 +8989,39 @@ void StartLinuxHost() {
       }));
   ardiacore::InstallLinuxBackgroundFileDialogs();
   g_ardia_auto_picture_in_picture_off = true;
+  g_ardia_linux_unhandled_key = [](content::WebContents* contents, const input::NativeWebKeyboardEvent& event) {
+    if (ardiacore::LinuxAppHostActive()) {
+      return ardiacore::HandleLinuxAppUnhandledKey(contents, event);
+    }
+    const int modifiers = event.GetModifiers();
+    if (!ardia::desktop_keys::IsUnhandledEscape({
+            .raw_key_down = event.GetType() == blink::WebInputEvent::Type::kRawKeyDown,
+            .key_code = event.windows_key_code,
+            .control = (modifiers & blink::WebInputEvent::kControlKey) != 0,
+            .alt = (modifiers & blink::WebInputEvent::kAltKey) != 0,
+            .meta = (modifiers & blink::WebInputEvent::kMetaKey) != 0})) {
+      return false;
+    }
+    for (const auto& [id, host] : Hosts()) {
+      if (host->ReportUnhandledEscape(contents)) break;
+    }
+    return false;
+  };
+  ardia::LinuxOpenUrlsSink open_urls;
+  open_urls.has_window = base::BindRepeating([] {
+    return ardiacore::LinuxAppHostActive() ? ardiacore::LinuxAppHostTakesOpenUrls() : AnyWindowTakesOpenUrls();
+  });
+  open_urls.arrived = base::BindRepeating([] {
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        ardiacore::LinuxAppHostActive() ? base::BindOnce(&ardiacore::DeliverLinuxAppOpenUrls)
+                                        : base::BindOnce(&DeliverOpenUrls));
+  });
+  ardia::SetLinuxOpenUrlsSink(std::move(open_urls));
+  ardia::desktop::Platform().InstallReauth();
+  if (ardiacore::StartLinuxAppHost()) return;
   ardia::InstallCliVisibleTabs();
   ardia::InstallCliConsoleRing();
-  ardia::desktop::Platform().InstallReauth();
   ardia::desktop::Platform().InstallLocationProvider();
   g_ardia_linux_tab_shown = [](content::WebContents* contents) {
     for (const auto& [id, host] : Hosts()) {
@@ -9041,20 +9083,6 @@ void StartLinuxHost() {
     if (requested == RequestedWindows().end() || requested->second.browser.get() != browser || !requested->second.pinned) return false;
     requested->second.pin_read = true;
     return true;
-  };
-  g_ardia_linux_unhandled_key = [](content::WebContents* contents, const input::NativeWebKeyboardEvent& event) {
-    const int modifiers = event.GetModifiers();
-    if (!ardia::desktop_keys::IsUnhandledEscape({
-            .raw_key_down = event.GetType() == blink::WebInputEvent::Type::kRawKeyDown,
-            .key_code = event.windows_key_code,
-            .control = (modifiers & blink::WebInputEvent::kControlKey) != 0,
-            .alt = (modifiers & blink::WebInputEvent::kAltKey) != 0,
-            .meta = (modifiers & blink::WebInputEvent::kMetaKey) != 0})) {
-      return;
-    }
-    for (const auto& [id, host] : Hosts()) {
-      if (host->ReportUnhandledEscape(contents)) return;
-    }
   };
   g_ardia_linux_renderer_unresponsive = [](content::WebContents* contents,
                                            content::RenderWidgetHost* widget,
@@ -9295,12 +9323,6 @@ void StartLinuxHost() {
     }
   }));
   ardiacore::InitLinuxNotifications(base::BindRepeating(&ReportNotificationResponse));
-  ardia::LinuxOpenUrlsSink open_urls;
-  open_urls.has_window = base::BindRepeating(&AnyWindowTakesOpenUrls);
-  open_urls.arrived = base::BindRepeating([] {
-    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE, base::BindOnce(&DeliverOpenUrls));
-  });
-  ardia::SetLinuxOpenUrlsSink(std::move(open_urls));
   static base::NoDestructor<HostRegistry> registry;
   registry->Start();
 }

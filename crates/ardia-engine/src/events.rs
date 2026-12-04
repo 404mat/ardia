@@ -442,7 +442,9 @@ impl EngineEvent {
     pub fn settles_state(&self) -> bool {
         match self {
             EngineEvent::Service(service) => match service.topic_kind() {
-                ServiceTopic::CliControl => true,
+                ServiceTopic::CliControl
+                | ServiceTopic::ExtensionInstalled
+                | ServiceTopic::ExtensionInstallInvalidated => true,
                 ServiceTopic::CliDevTools => service.payload.get("closed").is_some(),
                 _ => false,
             },

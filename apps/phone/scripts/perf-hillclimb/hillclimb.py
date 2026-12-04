@@ -31,7 +31,7 @@ VIDEO_PAGE = f"http://localhost:{FIXTURE_PORT}/video.html"
 FORBIDDEN_SERIALS = {"g6vcdmxgydjbrga6"}
 ANDROID_SERIAL = os.environ.get("PERF_ANDROID_SERIAL", "c39d2814")
 ANDROID_PACKAGE = os.environ.get("PERF_ANDROID_PACKAGE", "com.ardia.browser.android.dev")
-ANDROID_ACTIVITY = "com.ardia.browser.android.MainActivity"
+ANDROID_ACTIVITY = "com.ardia.browser.android.BrowserActivity"
 APK_DIR = Path(os.environ.get("PERF_APK_DIR", str(Path.home() / "Developer/ardia-phone-apks")))
 IOS_BUNDLE = "com.ardia.browser.ios"
 IOS_APP_BINARY = re.compile(r"[.]app/Ardia( |$)")
@@ -1097,7 +1097,7 @@ class Android:
                 steps += [(i * 3400, "swipe", x, y, x, 1300, 260), (i * 3400 + 1700, "tap", "focused_card")]
             return [self.window(name, "main", lambda folder: self.touch(steps, folder))]
         if name == "mini-player":
-            return [{"part": "main", "skipped": "Android has no mini player at this commit; it is an iPhone feature (docs/phone.md, mini_player_* counts are iPhone only)"}]
+            return [{"part": "main", "skipped": "Android has no mini player at this commit; it is an iPhone feature (apps/phone/ARCHITECTURE.md, mini_player_* counts are iPhone only)"}]
         if name == "pinch-zoom":
             return [{"part": "main", "skipped": "two-finger input on the F4 is the agentos gesture runbook step (android-window pinch-zoom main)"}]
         raise SystemExit(f"unknown scenario {name}")

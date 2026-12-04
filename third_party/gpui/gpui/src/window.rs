@@ -8,16 +8,16 @@ use crate::subscription::SingleSubscriberSet;
 use crate::taffy::TaffyLayoutEngine;
 use crate::{
     Action, AnyDrag, AnyElement, AnyImageCache, AnyTooltip, AnyView, App, AppContext, Arena, Asset,
-    AsyncWindowContext, AtlasTile, AvailableSpace, BackdropLayerSpec, Background, BorderStyle,
-    Bounds, BoxShadow, Capslock, Context, Corners, CursorHideMode, CursorStyle, Decorations,
-    DevicePixels, DispatchActionListener, DispatchNodeId, DispatchTree, DisplayId, DrawPhases,
-    Edges, Effect, Entity, EntityId, EventEmitter, FileDropEvent, FontId, Global, GlobalElementId,
-    GlyphId, GpuSpecs, Hsla, InputHandler, InputLatencySample, InputPreference, IsZero, KeyBinding,
-    KeyContext, KeyDownEvent, KeyEvent, Keystroke, KeystrokeEvent, LayoutId, LineLayoutIndex,
-    Modifiers, ModifiersChangedEvent, MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent,
-    MouseUpEvent, PaintedPath, Path, PathHash, Pixels, PlatformAtlas, PlatformDisplay,
-    PlatformInput, PlatformInputHandler, PlatformWindow, Point, PolychromeSprite, Priority,
-    PromptButton, PromptLevel, Quad, Radians, Render, RenderGlyphParams, RenderImage,
+    AsyncApp, AsyncWindowContext, AtlasTile, AvailableSpace, BackdropLayerSpec, Background,
+    BorderStyle, Bounds, BoxShadow, Capslock, Context, Corners, CursorHideMode, CursorStyle,
+    Decorations, DevicePixels, DispatchActionListener, DispatchNodeId, DispatchTree, DisplayId,
+    DrawPhases, Edges, Effect, Entity, EntityId, EventEmitter, FileDropEvent, FontId, Global,
+    GlobalElementId, GlyphId, GpuSpecs, Hsla, InputHandler, InputLatencySample, InputPreference,
+    IsZero, KeyBinding, KeyContext, KeyDownEvent, KeyEvent, Keystroke, KeystrokeEvent, LayoutId,
+    LineLayoutIndex, Modifiers, ModifiersChangedEvent, MonochromeSprite, MouseButton, MouseEvent,
+    MouseMoveEvent, MouseUpEvent, PaintedPath, Path, PathHash, Pixels, PlatformAtlas,
+    PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PolychromeSprite,
+    Priority, PromptButton, PromptLevel, Quad, Radians, Render, RenderGlyphParams, RenderImage,
     RenderImageParams, RenderSvgParams, Replay, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR,
     SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, Shadow, SharedString, Size,
     SpriteAnimation, SpriteAnimationId, StrikethroughStyle, Style, SubpixelSprite, Subscription,
@@ -2629,23 +2629,17 @@ impl Window {
                     .log_err();
             }
         }));
+        let queued_bounds_change = Rc::new(Cell::new(false));
         platform_window.on_resize(Box::new({
             let mut cx = cx.to_async();
+            let queued_bounds_change = queued_bounds_change.clone();
             move |_, _| {
-                handle
-                    .update(&mut cx, |_, window, cx| window.bounds_changed(cx))
-                    .with_context(|| format!("handling resize for window {:?}", handle.window_id()))
-                    .log_err();
+                Window::deliver_bounds_change(handle, &mut cx, &queued_bounds_change, "resize")
             }
         }));
         platform_window.on_moved(Box::new({
             let mut cx = cx.to_async();
-            move || {
-                handle
-                    .update(&mut cx, |_, window, cx| window.bounds_changed(cx))
-                    .with_context(|| format!("handling move for window {:?}", handle.window_id()))
-                    .log_err();
-            }
+            move || Window::deliver_bounds_change(handle, &mut cx, &queued_bounds_change, "move")
         }));
         platform_window.on_display_changed(Box::new({
             let cx = cx.to_async();
@@ -3694,6 +3688,12 @@ impl Window {
         self.platform_window.draw_with_next_commit();
     }
 
+    #[allow(missing_docs)]
+    pub fn wake_native_view_behind(&self, view: &NativeView, behind: &NativeView) -> bool {
+        self.platform_window
+            .wake_native_view_behind(view.id(), behind.id())
+    }
+
     /// Schedule a frame to be drawn on the next animation frame.
     ///
     /// This is useful for elements that need to animate continuously, such as a video player or an animated GIF.
@@ -3806,6 +3806,38 @@ impl Window {
         self.bounds_observers
             .clone()
             .retain(|callback| callback(self, cx));
+    }
+
+    fn deliver_bounds_change(
+        handle: AnyWindowHandle,
+        cx: &mut AsyncApp,
+        queued: &Rc<Cell<bool>>,
+        event: &'static str,
+    ) {
+        if cx.app_is_borrowed() {
+            if !queued.replace(true) {
+                let executor = cx.foreground_executor().clone();
+                let mut cx = cx.clone();
+                let queued = queued.clone();
+                executor
+                    .spawn(async move {
+                        if queued.replace(false) {
+                            Window::apply_bounds_change(handle, &mut cx, "queued bounds change");
+                        }
+                    })
+                    .detach();
+            }
+            return;
+        }
+        queued.set(false);
+        Window::apply_bounds_change(handle, cx, event);
+    }
+
+    fn apply_bounds_change(handle: AnyWindowHandle, cx: &mut AsyncApp, event: &'static str) {
+        handle
+            .update(cx, |_, window, cx| window.bounds_changed(cx))
+            .with_context(|| format!("handling {event} for window {:?}", handle.window_id()))
+            .log_err();
     }
 
     fn display_changed(handle: AnyWindowHandle, cx: &mut App) {
@@ -4139,6 +4171,11 @@ impl Window {
     #[allow(missing_docs)]
     pub fn set_traffic_light_origin(&self, origin: Point<Pixels>) {
         self.platform_window.set_traffic_light_origin(origin);
+    }
+
+    #[allow(missing_docs)]
+    pub fn set_deep_color(&self, deep_color: bool) {
+        self.platform_window.set_deep_color(deep_color);
     }
 
     /// Mark the window as dirty at the platform level.
@@ -4744,8 +4781,10 @@ impl Window {
                 || self.scene_animation_interval.get().is_some(),
             self.scene_animation_interval.get().is_some(),
         );
-        self.needs_present
-            .set(!submitted && self.platform_window.awaits_presentation());
+        self.needs_present.set(
+            (!submitted && self.platform_window.awaits_presentation())
+                || (submitted && self.platform_window.presented_stale_format()),
+        );
         profiling::finish_frame!();
         submitted
     }
@@ -5674,6 +5713,12 @@ impl Window {
     #[allow(missing_docs)]
     pub fn pending_asset_loads(&self) -> u64 {
         self.pending_asset_loads
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    #[allow(missing_docs)]
+    pub fn debug_bounds(&self, selector: &str) -> Option<Bounds<Pixels>> {
+        self.rendered_frame.debug_bounds.get(selector).copied()
     }
 
     #[allow(missing_docs)]
@@ -8234,6 +8279,7 @@ impl Window {
                         key: key.to_string(),
                         key_char: None,
                         modifiers: Modifiers::default(),
+                        shift_consumed: false,
                     });
                 }
             }
@@ -8838,6 +8884,15 @@ impl Window {
         self.platform_window.activate();
     }
 
+    #[allow(missing_docs)]
+    pub fn activate_window_with_token(&self, token: Option<&str>) {
+        if let Some(token) = token {
+            self.platform_window.activate_with_token(token);
+        } else {
+            self.activate_window();
+        }
+    }
+
     /// Requests that the operating system draw attention to this window.
     pub fn request_attention(&self) {
         self.platform_window.request_attention();
@@ -8936,6 +8991,25 @@ impl Window {
     /// [`App::set_prompt_builder`]), not for platform-native prompt dialogs.
     pub fn has_active_prompt(&self) -> bool {
         self.prompt.is_some()
+    }
+
+    #[allow(missing_docs)]
+    pub fn active_prompt_id(&self) -> Option<EntityId> {
+        self.prompt
+            .as_ref()
+            .map(|prompt| prompt.view.any_view().entity_id())
+    }
+
+    #[allow(missing_docs)]
+    pub fn dismiss_prompt(&mut self, id: EntityId, cx: &mut App) {
+        if self.active_prompt_id() == Some(id)
+            && let Some(prompt) = self.prompt.take()
+        {
+            if let Some(previous) = prompt.previous_focus {
+                self.focus(&previous, cx);
+            }
+            self.refresh();
+        }
     }
 
     /// Returns the current context stack.
@@ -10177,6 +10251,45 @@ mod tests {
         UnderlineStyle, Window, WindowAppearance, WindowOptions, canvas, div, hsla, point, px,
         size,
     };
+
+    #[gpui::test]
+    fn fallback_prompts_dismiss_by_identity_and_escape_selects_cancel(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_prompt_builder(crate::fallback_prompt_renderer));
+        let handle = cx.add_window(|_, _| Empty);
+        let mut answer = cx
+            .update_window(handle.into(), |_, window, cx| {
+                let buttons = [
+                    crate::PromptButton::new("Allow"),
+                    crate::PromptButton::cancel("Cancel"),
+                ];
+                let _old = window.prompt(crate::PromptLevel::Warning, "old", None, &buttons, cx);
+                let old_id = window.active_prompt_id().unwrap();
+                let answer = window.prompt(crate::PromptLevel::Warning, "new", None, &buttons, cx);
+                let new_id = window.active_prompt_id().unwrap();
+                window.dismiss_prompt(old_id, cx);
+                assert_eq!(window.active_prompt_id(), Some(new_id));
+                window.draw(cx).clear(cx);
+                answer
+            })
+            .unwrap();
+
+        cx.simulate_keystrokes(handle.into(), "escape");
+        assert_eq!(answer.try_recv().unwrap(), Some(1));
+        cx.update_window(handle.into(), |_, window, cx| {
+            assert!(!window.has_active_prompt());
+            let _answer = window.prompt(
+                crate::PromptLevel::Warning,
+                "dismiss",
+                None,
+                &[crate::PromptButton::cancel("Cancel")],
+                cx,
+            );
+            let id = window.active_prompt_id().unwrap();
+            window.dismiss_prompt(id, cx);
+            assert!(!window.has_active_prompt());
+        })
+        .unwrap();
+    }
 
     #[gpui::test]
     async fn test_focus_handle_release(cx: &mut TestAppContext) {
@@ -11519,6 +11632,45 @@ mod tests {
         cx.run_until_parked();
 
         assert_eq!(observed_appearance.get(), Some(WindowAppearance::Dark));
+    }
+
+    #[gpui::test]
+    fn resize_inside_app_update_reaches_the_window_once_after_it(cx: &mut TestAppContext) {
+        let window = cx.add_window(|_, _| EmptyView);
+        let bounds_changes = Rc::new(Cell::new(0));
+        let _subscription = window
+            .update(cx, {
+                let bounds_changes = bounds_changes.clone();
+                move |_, window, cx| {
+                    cx.observe_window_bounds(window, move |_, _, _| {
+                        bounds_changes.set(bounds_changes.get() + 1);
+                    })
+                }
+            })
+            .unwrap();
+        let mut test_window = cx.test_window(window.into());
+        let viewport = |cx: &mut TestAppContext| {
+            window
+                .update(cx, |_, window, _| window.viewport_size())
+                .unwrap()
+        };
+
+        cx.update(|_| {
+            test_window.simulate_resize(size(px(1000.), px(700.)));
+            test_window.simulate_scale_factor_change(1.);
+            test_window.simulate_resize(size(px(800.), px(600.)));
+            assert_eq!(bounds_changes.get(), 0);
+        });
+        cx.run_until_parked();
+
+        assert_eq!(bounds_changes.get(), 1);
+        assert_eq!(viewport(cx), size(px(800.), px(600.)));
+
+        test_window.simulate_resize(size(px(1200.), px(900.)));
+        assert_eq!(bounds_changes.get(), 2);
+        assert_eq!(viewport(cx), size(px(1200.), px(900.)));
+        cx.run_until_parked();
+        assert_eq!(bounds_changes.get(), 2);
     }
 
     #[gpui::test]

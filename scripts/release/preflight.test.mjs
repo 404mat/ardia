@@ -48,10 +48,8 @@ function fixture({ version = "1.2.3", builds = [42], versions, minMacos = "15.0"
     join(dir, PLIST),
     `<plist version="1.0">\n<dict>\n\t<key>CFBundleShortVersionString</key>\n\t<string>${plistVersion}</string>\n\t<key>CFBundleVersion</key>\n\t<string>${plistBuild}</string>\n</dict>\n</plist>\n`,
   );
-  mkdirSync(join(dir, "docs/release-notes"), { recursive: true });
-  if (notes !== null) writeFileSync(join(dir, `docs/release-notes/${version}.md`), notes);
-  mkdirSync(join(dir, "scripts/linux/arch"), { recursive: true });
-  for (const name of ["update-pkgbuild.sh", "PKGBUILD", ".SRCINFO"]) copyFileSync(join(root, "scripts/linux/arch", name), join(dir, "scripts/linux/arch", name));
+  mkdirSync(join(dir, "apps/site/src/content/release-notes"), { recursive: true });
+  if (notes !== null) writeFileSync(join(dir, `apps/site/src/content/release-notes/${version}.md`), notes);
   return dir;
 }
 
@@ -108,14 +106,6 @@ test("a clean release passes with one fetch of the feed, and the feed is handed 
   assert.equal(result.releaseBuild, 42);
   assert.deepEqual(result.calls, [FEED_URL]);
   assert.equal(readFileSync(feedOut, "utf8"), LIVE);
-  assert.ok(result.passes.some((m) => m.includes("pkgver 1.2.3")));
-});
-
-test("a nightly gets the pacman pkgver that sorts before its stable", async () => {
-  const root = fixture({ version: "1.2.4-nightly.1" });
-  const result = await run({ version: "1.2.4-nightly.1", root });
-  assert.deepEqual(result.fails, []);
-  assert.ok(result.passes.some((m) => m.includes("pkgver 1.2.4nightly.1, from v1.2.4-nightly.1's tarball")));
 });
 
 test("a build number at or below the feed's newest fails in every mode, a nightly's build included", async () => {
@@ -142,7 +132,7 @@ test("ARDIA_VERSION must be the version, except for a local candidate, which tak
   for (const mode of ["release", "dry-run"]) {
     const result = await run({ version: "1.2.3", root, mode });
     assert.match(result.fails.join("\n"), /ARDIA_VERSION is 1.2.2: commit the bump to 1.2.3/, mode);
-    assert.match(result.fails.join("\n"), /no docs\/release-notes\/1.2.3.md/, mode);
+    assert.match(result.fails.join("\n"), /no apps\/site\/src\/content\/release-notes\/1\.2\.3\.md/, mode);
   }
   const candidate = await run({ version: "1.2.3", root, mode: "candidate" });
   assert.deepEqual(candidate.fails, []);
@@ -162,14 +152,6 @@ test("an Info.plist with a hard-coded version fails", async () => {
   const result = await run({ version: "1.2.3", root: fixture({ plistVersion: "1.2.3", plistBuild: "42" }), mode: "dry-run" });
   assert.match(result.fails.join("\n"), /CFBundleShortVersionString 1.2.3, not @VERSION@/);
   assert.match(result.fails.join("\n"), /CFBundleVersion 42, not @BUILD@/);
-});
-
-test("a .SRCINFO that drifted from its PKGBUILD fails", async () => {
-  const root = fixture();
-  const srcinfo = join(root, "scripts/linux/arch/.SRCINFO");
-  writeFileSync(srcinfo, readFileSync(srcinfo, "utf8").replace(/\tpkgrel = \d+/, "\tpkgrel = 9"));
-  const result = await run({ version: "1.2.3", root, mode: "dry-run" });
-  assert.match(result.fails.join("\n"), /Arch package: .*\.SRCINFO doesn't match its PKGBUILD/);
 });
 
 test("an already released nightly that is still the newest build only warns in a dry run, and stops a real release", async () => {
@@ -330,7 +312,7 @@ function preflightStep() {
   return body.split("\n").map((line) => line.slice(10)).join("\n");
 }
 
-function runPreflightStep({ dryRun, published, alreadyReleased, version = "1.2.3-nightly.2", latest = "v1.2.2", outage = "", fullGpui = true, checkRuns = "1\tcompleted\tsuccess\tGPUI crates" }) {
+function runPreflightStep({ dryRun, published, alreadyReleased, version = "1.2.3-nightly.2", latest = "v1.2.2", outage = "", fullGpui = true, releaseRuns = "", runId = "", checkRuns = "1\tcompleted\tsuccess\tGPUI crates" }) {
   const dir = mkdtempSync(join(tmpdir(), "ac-preflight-step-"));
   const bin = join(dir, "bin");
   mkdirSync(bin);
@@ -341,12 +323,12 @@ function runPreflightStep({ dryRun, published, alreadyReleased, version = "1.2.3
   stub(join(dir, "engine/engine-key.sh"), "echo 0123456789abcdef0123");
   const checkRunsFile = join(dir, "check-runs.tsv");
   writeFileSync(checkRunsFile, `${checkRuns}\n`);
-  stub(join(bin, "gh"), `case "$*" in *workflows/gpui.yml/runs*event=push*) echo ${fullGpui ? 1 : 0}; exit 0 ;; *workflows/gpui.yml/runs*) echo 1; exit 0 ;; *check-runs*) cat "${checkRunsFile}"; exit 0 ;; esac\ncase "$*" in ${outage || "never-matches"}) echo "HTTP 503: Service Unavailable (https://api.github.com/repos/ardia-browser/ardia/releases)" >&2; exit 1 ;; esac\ncase "$*" in *--json*) echo "${latest}"; exit 0 ;; esac\n${published ? "exit 0" : 'echo "release not found" >&2; exit 1'}`);
+  stub(join(bin, "gh"), `case "$*" in *workflows/gpui.yml/runs*event=push*) echo ${fullGpui ? 1 : 0}; exit 0 ;; *workflows/gpui.yml/runs*) echo 1; exit 0 ;; *workflows/release.yml/runs*) echo "${releaseRuns}"; exit 0 ;; *check-runs*) cat "${checkRunsFile}"; exit 0 ;; esac\ncase "$*" in ${outage || "never-matches"}) echo "HTTP 503: Service Unavailable (https://api.github.com/repos/ardia-browser/ardia/releases)" >&2; exit 1 ;; esac\ncase "$*" in *--json*) echo "${latest}"; exit 0 ;; esac\n${published ? "exit 0" : 'echo "release not found" >&2; exit 1'}`);
   stub(join(bin, "node"), `out=""; while [ $# -gt 0 ]; do [ "$1" = --values-out ] && out="$2"; shift; done; printf 'release_build=41\\nalready_released=${alreadyReleased}\\n' > "$out"`);
   const result = spawnSync("bash", ["-c", preflightStep()], {
     cwd: dir,
     encoding: "utf8",
-    env: { ...withoutReleaseInputs(process.env), PATH: `${bin}:${process.env.PATH}`, VERSION: version, DRY_RUN: String(dryRun), IPHONE: "false", RUNNER_TEMP: dir, GITHUB_OUTPUT: join(dir, "out"), GITHUB_STEP_SUMMARY: join(dir, "summary"), GITHUB_REPOSITORY: "ardia-browser/ardia", GITHUB_SHA: "0".repeat(40) },
+    env: { ...withoutReleaseInputs(process.env), PATH: `${bin}:${process.env.PATH}`, VERSION: version, DRY_RUN: String(dryRun), IPHONE: "false", RUNNER_TEMP: dir, GITHUB_OUTPUT: join(dir, "out"), GITHUB_STEP_SUMMARY: join(dir, "summary"), GITHUB_REPOSITORY: "ardia-browser/ardia", GITHUB_SHA: "0".repeat(40), ...(runId ? { GITHUB_RUN_ID: runId } : {}) },
   });
   return { status: result.status, output: result.stdout + result.stderr };
 }
@@ -446,4 +428,38 @@ test("release preflight evaluates only the latest check run per name and ignores
   });
   assert.notEqual(newerRunning.status, 0);
   assert.match(newerRunning.output, /still has checks running: in_progress null GPUI crates/);
+});
+
+test("release preflight ignores release.yml runs on gpui_ref without masking other workflows' checks", () => {
+  const selfAndPrior = runPreflightStep({
+    dryRun: false,
+    published: false,
+    alreadyReleased: "none",
+    releaseRuns: "9001",
+    runId: "9002",
+    checkRuns: [
+      "100\tcompleted\tsuccess\tGPUI crates\thttps://github.com/ardia-browser/ardia/actions/runs/8000/job/1",
+      "101\tcompleted\tsuccess\tchecks\thttps://github.com/ardia-browser/ardia/actions/runs/8001/job/2",
+      "200\tcompleted\tfailure\tpreflight\thttps://github.com/ardia-browser/ardia/actions/runs/9001/job/3",
+      "201\tin_progress\tnull\tpreflight\thttps://github.com/ardia-browser/ardia/actions/runs/9002/job/4",
+      "202\tin_progress\tnull\tCommand\thttps://github.com/ardia-browser/ardia/actions/runs/9003/job/5",
+      "203\tcompleted\tfailure\tCommand\thttps://github.com/ardia-browser/ardia/actions/runs/9004/job/6",
+    ].join("\n"),
+  });
+  assert.equal(selfAndPrior.status, 0, selfAndPrior.output);
+
+  const otherChecksFailed = runPreflightStep({
+    dryRun: false,
+    published: false,
+    alreadyReleased: "none",
+    releaseRuns: "9001",
+    runId: "9002",
+    checkRuns: [
+      "100\tcompleted\tsuccess\tGPUI crates\thttps://github.com/ardia-browser/ardia/actions/runs/8000/job/1",
+      "101\tcompleted\tfailure\tchecks\thttps://github.com/ardia-browser/ardia/actions/runs/8001/job/2",
+      "201\tin_progress\tnull\tpreflight\thttps://github.com/ardia-browser/ardia/actions/runs/9002/job/4",
+    ].join("\n"),
+  });
+  assert.notEqual(otherChecksFailed.status, 0);
+  assert.match(otherChecksFailed.output, /has failed checks: completed failure checks/);
 });

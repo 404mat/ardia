@@ -9,6 +9,7 @@ use super::*;
 struct FakeEnv {
     notified: Mutex<usize>,
     opened: Mutex<Vec<(WindowId, String)>>,
+    opened_after: Mutex<Vec<(WindowId, String, Option<TabId>)>>,
     toasts: Mutex<Vec<String>>,
     urls: Mutex<HashMap<TabId, String>>,
     browser: Mutex<Option<Arc<ardia_state::BrowserState>>>,
@@ -16,6 +17,15 @@ struct FakeEnv {
     navigate_while_reading: Mutex<Option<String>>,
     documents: Mutex<HashMap<TabId, i32>>,
     commit_while_reading: Mutex<Option<i32>>,
+    engine_thread: Mutex<Option<std::thread::ThreadId>>,
+    evaluations: Mutex<usize>,
+    on_document_reads: Mutex<std::collections::VecDeque<DocumentReadHook>>,
+}
+
+type DocumentReadHook = Option<Box<dyn FnOnce() + Send>>;
+
+thread_local! {
+    static RUNNING_ON_MAIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 impl FakeEnv {
@@ -45,6 +55,20 @@ impl PluginEnv for FakeEnv {
     fn open_url(&self, window: &WindowId, url: &str, _: bool) -> Option<TabId> {
         self.opened.lock().push((window.clone(), url.to_owned()));
         Some(TabId::new("new-tab"))
+    }
+    fn open_url_after(
+        &self,
+        window: &WindowId,
+        url: &str,
+        activate: bool,
+        after: Option<&TabId>,
+    ) -> Option<TabId> {
+        let mut opened_after = self.opened_after.lock();
+        let id = TabId::new(format!("new-tab-{}", opened_after.len() + 1));
+        opened_after.push((window.clone(), url.to_owned(), after.cloned()));
+        drop(opened_after);
+        let _ = self.open_url(window, url, activate);
+        Some(id)
     }
     fn toast(&self, _: &WindowId, title: &str, _: Option<&str>) {
         self.toasts.lock().push(title.to_owned());
@@ -85,6 +109,7 @@ impl PluginEnv for FakeEnv {
         done(Ok(json!({ "ran": method })));
     }
     fn evaluate(&self, tab: &TabId, _: &str, done: Box<dyn FnOnce(Option<Value>) + Send>) {
+        *self.evaluations.lock() += 1;
         if let Some(url) = self.navigate_while_reading.lock().take() {
             self.navigate(&url);
         }
@@ -94,10 +119,21 @@ impl PluginEnv for FakeEnv {
         done(self.page_text.lock().clone());
     }
     fn document_of(&self, tab: &TabId) -> Option<i32> {
-        self.documents.lock().get(tab).copied()
+        let hook = self.on_document_reads.lock().pop_front().flatten();
+        if let Some(hook) = hook {
+            hook();
+        }
+        let engine_thread = *self.engine_thread.lock();
+        let reachable = RUNNING_ON_MAIN.get()
+            || engine_thread.is_none_or(|main| main == std::thread::current().id());
+        reachable
+            .then(|| self.documents.lock().get(tab).copied())
+            .flatten()
     }
     fn on_main(&self, job: Box<dyn FnOnce() + Send>) {
+        let was = RUNNING_ON_MAIN.replace(true);
         job();
+        RUNNING_ON_MAIN.set(was);
     }
 }
 
@@ -987,21 +1023,52 @@ fn a_page_read_grant_follows_the_engines_document_and_ends_when_the_plugin_is_tu
         .join("PluginData/reader/home/got.txt");
     let lines = || std::fs::read_to_string(&got).unwrap_or_default();
 
+    let replied = |id: &str, says: &str| {
+        lines()
+            .lines()
+            .any(|line| line.contains(&format!(r#""id":{id},"#)) && line.contains(says))
+    };
+
+    *env.engine_thread.lock() = Some(std::thread::current().id());
+    service.note_gesture("reader", &window);
+    let from_the_reader_thread = std::thread::scope(|s| {
+        s.spawn(|| service.read_active_page("reader", run, &manifest, &json!(5)))
+            .join()
+            .unwrap()
+    });
+    assert!(
+        from_the_reader_thread.is_none(),
+        "{from_the_reader_thread:?}"
+    );
+    wait_for(|| lines().contains(r#""id":5"#));
+    assert!(replied("5", r#""text":"words""#), "{}", lines());
+
     service.note_gesture("reader", &window);
     env.documents.lock().insert(tab, 2);
-    let refused = read(1).expect("refused at once");
-    assert_eq!(refused["error"]["code"], "refused", "{refused}");
+    let evaluated = *env.evaluations.lock();
+    assert!(read(1).is_none());
+    wait_for(|| lines().contains(r#""id":1"#));
+    assert!(
+        replied("1", "The page changed since you used the plugin."),
+        "{}",
+        lines()
+    );
+    assert_eq!(
+        *env.evaluations.lock(),
+        evaluated,
+        "the page script never starts on a document the plugin wasn't used on"
+    );
 
     service.note_gesture("reader", &window);
     *env.commit_while_reading.lock() = Some(3);
     assert!(read(2).is_none());
     wait_for(|| lines().contains(r#""id":2"#));
     assert!(
-        lines().contains("The page changed since you used the plugin."),
+        replied("2", "The page changed since you used the plugin."),
         "{}",
         lines()
     );
-    assert!(!lines().contains("words"), "{}", lines());
+    assert!(!replied("2", "words"), "{}", lines());
 
     service.note_gesture("reader", &window);
     assert!(service.turn_plugin_off("reader"));
@@ -1012,6 +1079,61 @@ fn a_page_read_grant_follows_the_engines_document_and_ends_when_the_plugin_is_tu
         .read_active_page("reader", run, &manifest, &json!(4))
         .expect("refused at once");
     assert_eq!(after["error"]["code"], "refused", "{after}");
+
+    service.stop_all();
+}
+
+#[test]
+fn a_page_read_answers_with_the_text_only_while_the_plugin_is_still_approved() {
+    let dir = tempfile::tempdir().unwrap();
+    write_plugin(
+        dir.path(),
+        "reader",
+        r#"{"manifest":2,"name":"reader","title":"Reader","permissions":{"activePage":true},"sidecar":{"run":["/bin/sh","h.sh"]}}"#,
+        &[(
+            "h.sh",
+            "while read -r l <&3; do echo \"$l\" >> \"$HOME/got.txt\"; done\n",
+        )],
+    );
+    let (browser, window) = one_window_browser();
+    let tab = browser.active_tab(window.as_str()).unwrap().id.clone();
+    let (service, env) = service(dir.path());
+    *env.browser.lock() = Some(Arc::new(browser));
+    *env.page_text.lock() = Some(json!({ "text": "words", "selection": "", "lang": "en" }));
+    env.documents.lock().insert(tab, 1);
+    service.start();
+    approve(&service, "reader");
+    let run = running(&service, "reader");
+    let manifest = service.state.lock().active("reader").cloned().unwrap();
+    let got = service
+        .folders()
+        .data_dir
+        .join("PluginData/reader/home/got.txt");
+    let lines = || std::fs::read_to_string(&got).unwrap_or_default();
+
+    service.note_gesture("reader", &window);
+    let withdrawing = service.clone();
+    env.on_document_reads.lock().extend([
+        None,
+        Some(Box::new(move || {
+            if let Some(listing) = withdrawing.state.lock().listings.get_mut("reader") {
+                listing.hash = Some("withdrawn".into());
+            }
+        }) as Box<dyn FnOnce() + Send>),
+    ]);
+    assert!(
+        service
+            .read_active_page("reader", run, &manifest, &json!(7))
+            .is_none()
+    );
+    wait_for(|| lines().contains(r#""id":7"#));
+    assert!(
+        lines().contains("The plugin stopped while the page was being read."),
+        "{}",
+        lines()
+    );
+    assert!(!lines().contains("words"), "{}", lines());
+
     service.stop_all();
 }
 
@@ -2003,6 +2125,78 @@ mod official_installs {
     }
 
     #[test]
+    fn an_official_theme_rewritten_with_its_size_and_time_kept_is_refused_and_counted() {
+        use crate::plugins::official::tests::{Entry, file, gz, manifest, tar};
+        use std::os::unix::fs::PermissionsExt;
+        let _started = crate::telemetry::test_client::start(true);
+        let dir = tempfile::tempdir().unwrap();
+        let text = manifest(
+            "kit",
+            "1.0.0",
+            r#","contributes":{"themes":[{"id":"t","title":"T","file":"themes/t.json"}]}"#,
+        );
+        let folder = |path| Entry {
+            path,
+            body: b"",
+            mode: 0o755,
+            kind: b'5',
+        };
+        let archive = gz(&tar(&[
+            folder("kit/"),
+            file("kit/plugin.json", text.as_bytes()),
+            folder("kit/themes/"),
+            file("kit/themes/t.json", br##"{"dark":{"accent":"#010203"}}"##),
+        ]));
+        let (service, _env) = official_service(dir.path(), &archive);
+        let rx = service.install_official("kit");
+        let request = asked(&service);
+        assert!(PluginHost::answer_consent(
+            service.as_ref(),
+            ConsentOwner::Settings,
+            request.id,
+            true
+        ));
+        assert_eq!(reply(rx), Ok(()));
+        wait_for(|| service.theme_mark("kit", "t").is_some());
+        assert!(
+            service
+                .theme_text("kit", "t")
+                .unwrap()
+                .1
+                .contains("#010203")
+        );
+        let sha = crate::plugins::official::tests::sha(&archive);
+        let copy = service.official_store().copy_path("kit", &sha);
+        let theme = copy.join("themes/t.json");
+        let before = std::fs::metadata(&theme).unwrap();
+        let writable = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(copy.join("themes"), writable.clone()).unwrap();
+        std::fs::set_permissions(&theme, writable).unwrap();
+        std::fs::write(&theme, br##"{"dark":{"accent":"#FFFFFF"}}"##).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&theme)
+            .unwrap()
+            .set_times(
+                std::fs::FileTimes::new()
+                    .set_accessed(before.accessed().unwrap())
+                    .set_modified(before.modified().unwrap()),
+            )
+            .unwrap();
+        assert!(crate::plugins::official::seal(&copy));
+        let consent = ardia_telemetry::consent_now();
+        let _ = ardia_telemetry::counts::take(consent.as_ref());
+        assert_eq!(
+            service.theme_text("kit", "t"),
+            Err("kit/themes/t.json doesn't match the download this Ardia trusts".to_owned())
+        );
+        assert_eq!(
+            ardia_telemetry::counts::take(consent.as_ref()).get("plugin_theme_files_mismatched"),
+            Some(&json!(1))
+        );
+    }
+
+    #[test]
     fn installing_fetches_asks_then_activates_on_approval() {
         let dir = tempfile::tempdir().unwrap();
         let archive = good_archive("kit");
@@ -2497,9 +2691,7 @@ mod official_updates_flow {
             true
         ));
         drop(rx);
-        wait_for(|| {
-            service.official_store().active_sha("kit").as_deref() == Some(next_sha.as_str())
-        });
+        wait_for_switch(&service, &next_sha);
         assert_eq!(service.official_plugins()[0].update, None);
         assert!(
             read_records(&service.folders().data_dir)["kit"]
@@ -2507,6 +2699,18 @@ mod official_updates_flow {
                 .is_none()
         );
         service.stop_all();
+    }
+
+    fn wait_for_switch(service: &PluginService, sha: &str) {
+        let expected = crate::plugins::official::folder_id(sha);
+        wait_for(|| {
+            let state = service.state.lock();
+            state
+                .listings
+                .get("kit")
+                .is_some_and(|listing| listing.folder_id == expected)
+                && state.active("kit").is_some()
+        });
     }
 
     fn approve_as_bundled(service: &PluginService, text: &str) -> String {
@@ -2542,9 +2746,7 @@ mod official_updates_flow {
         );
         migrations();
         service.start();
-        wait_for(|| {
-            service.official_store().active_sha("kit").as_deref() == Some(next_sha.as_str())
-        });
+        wait_for_switch(&service, &next_sha);
         assert!(
             PluginHost::consent(service.as_ref()).is_none(),
             "no review asked"
@@ -2590,6 +2792,366 @@ mod official_updates_flow {
         );
         assert_eq!(migrations(), 0);
         again.stop_all();
+    }
+
+    #[test]
+    fn an_already_activated_pinned_update_syncs_its_approved_hash_from_the_trusted_baseline() {
+        let dir = tempfile::tempdir().unwrap();
+        let next = archive("1.1.0", "");
+        let (service, next_sha) = installed_then_pinned(dir.path(), &next);
+        let old_approved = read_records(&service.folders().data_dir)["kit"]
+            .approved
+            .clone()
+            .expect("old approval");
+        let entry = service.folders().pin[0].clone();
+        let source = service.folders().data_dir.join("source");
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        crate::plugins::official::fetch(
+            &entry,
+            &service.folders().pin,
+            &service.official_store(),
+            Some(&source),
+            &crate::plugins::official::HttpDownload,
+            &cancel,
+            &mut |_, _| {},
+        )
+        .expect("fetch next");
+        assert!(service.official_store().activate("kit", &next_sha));
+        service.start();
+        wait_for(|| service.settings_detail("kit").is_some_and(|d| d.active));
+        let expected = crate::plugins::records::approval_hash(
+            &manifest("kit", "1.1.0", ""),
+            &crate::plugins::official::folder_id(&next_sha),
+        );
+        let record = read_records(&service.folders().data_dir)["kit"].clone();
+        assert_eq!(record.approved.as_deref(), Some(expected.as_str()));
+        assert_eq!(record.previous.as_deref(), Some(old_approved.as_str()));
+        assert_eq!(
+            record.updated.as_ref().and_then(|u| u.to.as_deref()),
+            Some("1.1.0")
+        );
+        service.stop_all();
+    }
+
+    #[test]
+    fn an_already_activated_update_that_adds_permissions_stays_unapproved() {
+        let dir = tempfile::tempdir().unwrap();
+        let next = archive("1.1.0", r#","permissions":{"storage":true}"#);
+        let (service, next_sha) = installed_then_pinned(dir.path(), &next);
+        let old_approved = read_records(&service.folders().data_dir)["kit"]
+            .approved
+            .clone()
+            .expect("old approval");
+        let entry = service.folders().pin[0].clone();
+        let source = service.folders().data_dir.join("source");
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        crate::plugins::official::fetch(
+            &entry,
+            &service.folders().pin,
+            &service.official_store(),
+            Some(&source),
+            &crate::plugins::official::HttpDownload,
+            &cancel,
+            &mut |_, _| {},
+        )
+        .expect("fetch next");
+        assert!(service.official_store().activate("kit", &next_sha));
+        service.start();
+        let held_folder = crate::plugins::official::folder_id(&next_sha);
+        wait_for(|| {
+            service.settings_detail("kit").is_some_and(|d| d.active)
+                && service
+                    .state
+                    .lock()
+                    .candidates
+                    .get("kit")
+                    .is_some_and(|c| c.folder_id == held_folder)
+        });
+        assert_ne!(
+            service.official_store().active_sha("kit").as_deref(),
+            Some(next_sha.as_str()),
+            "the approved copy runs while the held one waits for review"
+        );
+        assert_eq!(
+            read_records(&service.folders().data_dir)["kit"].approved,
+            Some(old_approved)
+        );
+        service.stop_all();
+    }
+
+    #[test]
+    fn an_approval_decided_on_superseded_evidence_is_not_committed() {
+        use super::super::official_updates::{Basis, Source};
+        let dir = tempfile::tempdir().unwrap();
+        let next = archive("1.1.0", r#","permissions":{"storage":true}"#);
+        let (service, next_sha) = installed_then_pinned(dir.path(), &next);
+        let old_approved = read_records(&service.folders().data_dir)["kit"]
+            .approved
+            .clone()
+            .expect("old approval");
+        let entry = service.folders().pin[0].clone();
+        let source = service.folders().data_dir.join("source");
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        crate::plugins::official::fetch(
+            &entry,
+            &service.folders().pin,
+            &service.official_store(),
+            Some(&source),
+            &crate::plugins::official::HttpDownload,
+            &cancel,
+            &mut |_, _| {},
+        )
+        .expect("fetch next");
+        assert!(service.official_store().activate("kit", &next_sha));
+        let listing = service
+            .folders()
+            .list()
+            .into_iter()
+            .find(|l| l.name == "kit")
+            .unwrap();
+        assert!(listing.hash.is_some() && listing.hash.as_deref() != Some(old_approved.as_str()));
+        {
+            let mut state = service.state.lock();
+            state.records = read_records(&service.folders().data_dir);
+            state.listings.insert("kit".into(), listing.clone());
+        }
+        let updated = || crate::plugins::records::AutoUpdate {
+            from: Some("1.0.0".into()),
+            to: Some("1.1.0".into()),
+            added: Vec::new(),
+            runtime: false,
+        };
+        let approved_now = || {
+            read_records(&service.folders().data_dir)["kit"]
+                .approved
+                .clone()
+        };
+
+        let superseded =
+            Basis::of("an-approval-replaced-meanwhile", Source::Listing, &listing).unwrap();
+        assert!(!service.approve_update("kit", &listing, updated(), &superseded));
+        assert_eq!(approved_now(), Some(old_approved.clone()));
+
+        let mut rescanned = listing.clone();
+        rescanned.hash = Some("a-copy-seen-before-a-rescan".into());
+        let stale_copy = Basis::of(&old_approved, Source::Listing, &rescanned).unwrap();
+        assert!(!service.approve_update("kit", &rescanned, updated(), &stale_copy));
+        assert_eq!(approved_now(), Some(old_approved.clone()));
+
+        let basis = Basis::of(&old_approved, Source::Listing, &listing).unwrap();
+        service.state.lock().records.get_mut("kit").unwrap().enabled = false;
+        assert!(!service.approve_update("kit", &listing, updated(), &basis));
+        service.state.lock().records.get_mut("kit").unwrap().enabled = true;
+        assert_eq!(approved_now(), Some(old_approved.clone()));
+
+        assert!(!service.approve_update(
+            "kit",
+            &listing,
+            updated(),
+            &Basis::of(&old_approved, Source::Candidate, &listing).unwrap()
+        ));
+
+        let mut candidate = listing.clone();
+        candidate.folder_id = "a-candidate-copy".into();
+        service
+            .state
+            .lock()
+            .candidates
+            .insert("kit".into(), candidate.clone());
+        let decided = Basis::of(&old_approved, Source::Candidate, &candidate)
+            .unwrap()
+            .with_listed(Some(&listing));
+        service.state.lock().listings.get_mut("kit").unwrap().hash =
+            Some("a-baseline-replaced-meanwhile".into());
+        assert!(!service.approve_update("kit", &candidate, updated(), &decided));
+        service.state.lock().listings.get_mut("kit").unwrap().hash = listing.hash.clone();
+        service.state.lock().candidates.remove("kit");
+        assert_eq!(approved_now(), Some(old_approved));
+
+        service.state.lock().stopped = true;
+        assert!(!service.approve_update("kit", &listing, updated(), &basis));
+        service.state.lock().stopped = false;
+
+        assert!(service.approve_update("kit", &listing, updated(), &basis));
+        assert_eq!(approved_now(), listing.hash);
+        service.stop_all();
+    }
+
+    #[test]
+    fn a_drift_approval_that_fails_to_save_is_retried_with_fresh_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let next = archive("1.1.0", "");
+        let (service, next_sha) = installed_then_pinned(dir.path(), &next);
+        let entry = service.folders().pin[0].clone();
+        let source = service.folders().data_dir.join("source");
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        crate::plugins::official::fetch(
+            &entry,
+            &service.folders().pin,
+            &service.official_store(),
+            Some(&source),
+            &crate::plugins::official::HttpDownload,
+            &cancel,
+            &mut |_, _| {},
+        )
+        .expect("fetch next");
+        assert!(service.official_store().activate("kit", &next_sha));
+        let blocker = crate::plugins::records::records_path(&service.folders().data_dir)
+            .with_extension("json.saving");
+        std::fs::create_dir_all(&blocker).unwrap();
+        service.start();
+        wait_for(|| {
+            service
+                .state
+                .lock()
+                .update_retries
+                .unsaved
+                .get("kit")
+                .is_some_and(|(_, attempts)| *attempts >= 1)
+        });
+        let old_approved = read_records(&service.folders().data_dir)["kit"]
+            .approved
+            .clone();
+        service.state.lock().records.get_mut("kit").unwrap().enabled = false;
+        std::fs::remove_dir_all(&blocker).unwrap();
+        service.reconcile_official();
+        assert_eq!(
+            read_records(&service.folders().data_dir)["kit"].approved,
+            old_approved,
+            "the retry reads the plugin as disabled now and saves nothing"
+        );
+        service.state.lock().records.get_mut("kit").unwrap().enabled = true;
+        service.reconcile_official();
+        let expected = crate::plugins::records::approval_hash(
+            &manifest("kit", "1.1.0", ""),
+            &crate::plugins::official::folder_id(&next_sha),
+        );
+        wait_for(|| {
+            read_records(&service.folders().data_dir)["kit"]
+                .approved
+                .as_deref()
+                == Some(expected.as_str())
+        });
+        assert!(
+            !service
+                .state
+                .lock()
+                .update_retries
+                .unsaved
+                .contains_key("kit")
+        );
+        service.stop_all();
+    }
+
+    #[test]
+    fn a_reconcile_asked_for_during_a_pass_runs_once_more() {
+        use super::super::official_updates::RECONCILE_CHECKPOINT;
+        let dir = tempfile::tempdir().unwrap();
+        let next = archive("1.1.0", "");
+        let (service, _next_sha) = installed_then_pinned(dir.path(), &next);
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        {
+            let asked = Arc::clone(&asked);
+            let weak = Arc::downgrade(&service);
+            RECONCILE_CHECKPOINT.with(|checkpoint| {
+                *checkpoint.borrow_mut() = Some(Box::new(move || {
+                    if asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0
+                        && let Some(service) = weak.upgrade()
+                    {
+                        service.reconcile_official();
+                    }
+                }));
+            });
+        }
+        let before = service.state.lock().update_retries.passes;
+        service.reconcile_official();
+        RECONCILE_CHECKPOINT.with(|checkpoint| checkpoint.borrow_mut().take());
+        let retries = service.state.lock().update_retries.clone();
+        assert_eq!(
+            retries.passes - before,
+            2,
+            "the queued request runs in the same call"
+        );
+        assert!(!retries.reconciling && !retries.reconcile_again);
+    }
+
+    #[test]
+    fn a_new_approval_decision_gets_its_own_save_budget() {
+        use super::super::official_updates::{Basis, Source};
+        let dir = tempfile::tempdir().unwrap();
+        let next = archive("1.1.0", "");
+        let (service, _next_sha) = installed_then_pinned(dir.path(), &next);
+        service.state.lock().records = read_records(&service.folders().data_dir);
+        let listing = service
+            .folders()
+            .list()
+            .into_iter()
+            .find(|l| l.name == "kit")
+            .unwrap();
+        let blocker = crate::plugins::records::records_path(&service.folders().data_dir)
+            .with_extension("json.saving");
+        std::fs::create_dir_all(&blocker).unwrap();
+        let approved = read_records(&service.folders().data_dir)["kit"]
+            .approved
+            .clone()
+            .unwrap();
+        let updated = || crate::plugins::records::AutoUpdate {
+            from: Some("1.0.0".into()),
+            to: Some("1.1.0".into()),
+            added: Vec::new(),
+            runtime: false,
+        };
+        let mut first = listing.clone();
+        first.hash = Some("first-decision".into());
+        service
+            .state
+            .lock()
+            .listings
+            .insert("kit".into(), first.clone());
+        let decided = Basis::of(&approved, Source::Listing, &first).unwrap();
+        for _ in 0..6 {
+            assert!(!service.approve_update("kit", &first, updated(), &decided));
+        }
+        assert_eq!(
+            service.state.lock().update_retries.unsaved["kit"].1,
+            4,
+            "one decision stops at the cap"
+        );
+        let mut second = listing;
+        second.hash = Some("second-decision".into());
+        service
+            .state
+            .lock()
+            .listings
+            .insert("kit".into(), second.clone());
+        let fresh = Basis::of(&approved, Source::Listing, &second).unwrap();
+        assert!(!service.approve_update("kit", &second, updated(), &fresh));
+        assert_eq!(service.state.lock().update_retries.unsaved["kit"].1, 1);
+        std::fs::remove_dir_all(&blocker).unwrap();
+        service.stop_all();
+    }
+
+    #[test]
+    fn a_bundled_approval_of_an_older_trusted_copy_migrates_and_updates_to_pinned() {
+        let _started = crate::telemetry::test_client::start_shared(true);
+        let dir = tempfile::tempdir().unwrap();
+        let next = archive("1.1.0", "");
+        let (service, next_sha) = installed_then_pinned(dir.path(), &next);
+        approve_as_bundled(&service, &manifest("kit", "1.0.0", ""));
+        service.start();
+        wait_for_switch(&service, &next_sha);
+        let expected = crate::plugins::records::approval_hash(
+            &manifest("kit", "1.1.0", ""),
+            &crate::plugins::official::folder_id(&next_sha),
+        );
+        assert_eq!(
+            read_records(&service.folders().data_dir)["kit"]
+                .approved
+                .as_deref(),
+            Some(expected.as_str())
+        );
+        assert!(service.settings_detail("kit").unwrap().active);
+        service.stop_all();
     }
 }
 
@@ -3286,6 +3848,7 @@ fn a_plugin_page_tab_keeps_its_address_and_never_reaches_the_engine() {
 
 #[test]
 fn config_json_themes_from_files_and_plugins_become_the_base_palette() {
+    let _base_theme_lock = crate::config_theme::isolated_base_theme();
     use ardia_theme::theme_file::base_roles;
     use ardia_theme::{RgbaColor, tokens};
     let dir = tempfile::tempdir().unwrap();
@@ -3538,4 +4101,52 @@ fn turning_a_plugin_on_and_off_never_waits_on_a_config_json_that_is_not_a_file()
     );
     std::fs::write(&config, r#"{"settings":{"readerFont":"serif"}}"#).unwrap();
     assert!(crate::plugins::defaults::file_keys(config.parent().unwrap()).contains("readerFont"));
+}
+
+#[test]
+fn plugin_open_chains_after_anchor_across_multiple_urls() {
+    let dir = tempfile::tempdir().unwrap();
+    write_plugin(
+        dir.path(),
+        "opener",
+        r#"{"manifest":2,"name":"opener","title":"Opener","permissions":{"commands":true}}"#,
+        &[],
+    );
+    let (service, env) = service(dir.path());
+    service.start();
+    let manifest = {
+        let state = service.state.lock();
+        state.listings["opener"]
+            .read
+            .manifest
+            .clone()
+            .expect("manifest")
+    };
+    let params: Map<String, Value> = serde_json::from_value(json!({
+        "urls": [
+            "https://one.example/",
+            "https://two.example/",
+            "https://three.example/"
+        ]
+    }))
+    .unwrap();
+    let reply = service.open_tabs("opener", &manifest, &params);
+    assert_eq!(reply.pointer("/result/ok"), Some(&Value::Bool(true)));
+    let recorded = env.opened_after.lock().clone();
+    assert_eq!(
+        recorded,
+        vec![
+            (WindowId::new("w1"), "https://one.example/".into(), None),
+            (
+                WindowId::new("w1"),
+                "https://two.example/".into(),
+                Some(TabId::new("new-tab-1")),
+            ),
+            (
+                WindowId::new("w1"),
+                "https://three.example/".into(),
+                Some(TabId::new("new-tab-2")),
+            ),
+        ]
+    );
 }

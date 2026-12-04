@@ -7,6 +7,7 @@
 #import "ArdiaCore.h"
 #import "bridge.h"
 #import "pip/ACPiPHost.h"
+#import "capture/ACCapture.h"
 
 @interface ACPageCover : NSView
 @property(nonatomic, readonly) uint64_t serial;
@@ -262,6 +263,7 @@ bool gScrollObserverWanted = false;
 std::atomic<bool> gGuardInstalled{false};
 
 NSString *const kBadArgument = @"ArdiaBadArgument";
+NSString *const kUnknownProfile = @"ArdiaUnknownProfile";
 
 [[noreturn]] void Bad(NSString *what) {
   @throw [NSException exceptionWithName:kBadArgument reason:what userInfo:nil];
@@ -997,6 +999,7 @@ bool SameHooks(const ArdiaHostedWindowHooks &a, const ArdiaHostedWindowHooks &b)
 - (instancetype)initWithRequest:(uint64_t)request;
 - (void)finish:(nullable NSDictionary *)payload;
 - (void)finishBytes:(nullable NSData *)bytes;
+- (void)finish:(nullable NSDictionary *)payload bytes:(nullable NSData *)bytes;
 - (void)fail:(NSString *)message;
 @end
 
@@ -1024,6 +1027,10 @@ bool SameHooks(const ArdiaHostedWindowHooks &a, const ArdiaHostedWindowHooks &b)
 
 - (void)finishBytes:(NSData *)bytes {
   if ([self claim]) Complete(_request, ARDIA_COMPLETION_OK, @{@"bytes" : @(bytes != nil)}, bytes);
+}
+
+- (void)finish:(NSDictionary *)payload bytes:(NSData *)bytes {
+  if ([self claim]) Complete(_request, ARDIA_COMPLETION_OK, payload ?: @{}, bytes);
 }
 
 - (void)fail:(NSString *)message {
@@ -1214,6 +1221,7 @@ void StyleBrowserWindow(NSWindow *window) {
   window.title = @"Ardia";
   window.contentMinSize = NSMakeSize(500, 460);
   window.releasedWhenClosed = NO;
+  window.restorable = NO;
   window.tabbingMode = NSWindowTabbingModeDisallowed;
 }
 
@@ -1248,8 +1256,14 @@ ArdiaCoreTab *NeedTab(NSDictionary *args, NSString *key) {
 }
 
 ArdiaCoreProfile *NeedProfile(NSDictionary *args, NSString *key) {
-  ArdiaCoreProfile *profile = ProfileFor(Ident(args, key));
-  if (!profile) Bad([NSString stringWithFormat:@"%@ is not a loaded profile", key]);
+  const uint64_t ident = Ident(args, key);
+  if (!ident) Bad([NSString stringWithFormat:@"%@ must be a profile id", key]);
+  ArdiaCoreProfile *profile = ProfileFor(ident);
+  if (!profile) {
+    @throw [NSException exceptionWithName:kUnknownProfile
+                                   reason:[NSString stringWithFormat:@"%@ is not a loaded profile", key]
+                                 userInfo:nil];
+  }
   return profile;
 }
 
@@ -1508,6 +1522,19 @@ bool Listening() {
 }
 
 - (BOOL)window:(ArdiaCoreWindow *)window handleKeyEvent:(NSEvent *)event {
+  const NSEventModifierFlags chord = event.modifierFlags &
+      (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption);
+  if (chord == NSEventModifierFlagCommand) {
+    NSString *key = event.charactersIgnoringModifiers;
+    if (key.length == 1) {
+      const unichar character = [key characterAtIndex:0];
+      if (character == NSLeftArrowFunctionKey || character == NSRightArrowFunctionKey) {
+        NSResponder *responder = window.window.firstResponder;
+        if ([responder isKindOfClass:NSText.class] ||
+            [PageViewClass() isEditingText:(NSView *)responder]) return YES;
+      }
+    }
+  }
   return Decide(WithKeyEvent(@{@"question" : @"handleKey", @"window" : @(WindowIdent(window))}, event), false);
 }
 
@@ -1570,6 +1597,7 @@ static void EmitTitle(ArdiaCoreTab *tab, NSString *event) {
 }
 
 - (void)tabWillClose:(ArdiaCoreTab *)tab {
+  ACCaptureTabMoved(TabIdent(tab));
   Emit(@{@"event" : @"willClose", @"tab" : @(TabIdent(tab))});
 }
 
@@ -1594,6 +1622,7 @@ static void EmitTitle(ArdiaCoreTab *tab, NSString *event) {
 }
 
 - (void)tabDidCommitDocument:(ArdiaCoreTab *)tab {
+  ACCaptureTabMoved(TabIdent(tab));
   Emit(@{@"event" : @"committed", @"tab" : @(TabIdent(tab))});
 }
 
@@ -1893,6 +1922,7 @@ NSMutableSet<ABPopupWindow *> *PopupWindows() {
   _coreWindow.delegate = self;
   window.styleMask |= NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
   window.releasedWhenClosed = NO;
+  window.restorable = NO;
   window.tabbingMode = NSWindowTabbingModeDisallowed;
   window.minSize = NSMakeSize(200, 150);
   [window setContentSize:size];
@@ -2056,6 +2086,10 @@ ArdiaBridgeStatus Guarded(Body body) {
     @try {
       return body();
     } @catch (NSException *exception) {
+      if ([exception.name isEqualToString:kUnknownProfile]) {
+        NSLog(@"[ardia-engine] unknown profile: %@", exception.reason);
+        return ARDIA_BRIDGE_UNKNOWN_PROFILE;
+      }
       if ([exception.name isEqualToString:kBadArgument]) {
         NSLog(@"[ardia-engine] bad argument: %@", exception.reason);
         return ARDIA_BRIDGE_BAD_ARGUMENT;
@@ -2197,6 +2231,10 @@ NSDictionary<NSString *, EngineOp> *EngineOps() {
       },
       @"setAutoPictureInPicture" : ^id(ArdiaCoreEngine *, NSDictionary *a) {
         [E setAutoPictureInPicture:Flag(a, @"enabled")];
+        return nil;
+      },
+      @"setPictureInPictureClosePausesVideo" : ^id(ArdiaCoreEngine *, NSDictionary *a) {
+        [E setPictureInPictureClosePausesVideo:Flag(a, @"pauses")];
         return nil;
       },
       @"setVideoUpscaling" : ^id(ArdiaCoreEngine *, NSDictionary *a) {
@@ -2986,6 +3024,11 @@ extern "C" ArdiaBridgeStatus ardia_bridge_tab_async(uint64_t tabId, const char *
       [ACPageCover coverTab:tab
                keepingShape:Flag(args, @"keepShape")
                        then:^(uint64_t cover) { [done finish:@{@"covered" : @(cover != 0), @"cover" : @(cover)}]; }];
+    } else if ([op isEqualToString:@"captureFrame"]) {
+      ACCaptureTakeFrame(tab, ^(NSDictionary *payload, NSData *bytes, NSString *error) {
+        if (error) [done fail:error];
+        else [done finish:payload bytes:bytes];
+      });
     } else if ([op isEqualToString:@"askBeforeLeaving"]) {
       [tab askBeforeLeaving:^(BOOL leave) { [done finish:@{@"leave" : @(leave)}]; }];
     } else if ([op isEqualToString:@"enterPip"]) {
@@ -3011,6 +3054,62 @@ extern "C" ArdiaBridgeStatus ardia_bridge_tab_async(uint64_t tabId, const char *
     } else {
       Bad(@"unknown tab request");
     }
+    return ARDIA_BRIDGE_OK;
+  });
+}
+
+extern "C" ArdiaBridgeStatus ardia_bridge_capture_copy(uint64_t frame, const char *json, uint64_t request) {
+  return Guarded([&]() -> ArdiaBridgeStatus {
+    NSDictionary *args = Parse(json);
+    const CGRect pixels = CGRectMake(Num(args, @"x"), Num(args, @"y"), Num(args, @"width"), Num(args, @"height"));
+    const CGSize points = CGSizeMake(Num(args, @"pointsWidth"), Num(args, @"pointsHeight"));
+    ABCompletion *done = [[ABCompletion alloc] initWithRequest:request];
+    ACCaptureCopyArea(frame, pixels, points, ^(NSDictionary *payload, NSData *bytes, NSString *error) {
+      if (error) [done fail:error];
+      else [done finish:payload bytes:bytes];
+    });
+    return ARDIA_BRIDGE_OK;
+  });
+}
+
+extern "C" ArdiaBridgeStatus ardia_bridge_capture_copy_image(const uint8_t *bytes, size_t length, double points_width, double points_height, uint64_t job, uint64_t request) {
+  return Guarded([&]() -> ArdiaBridgeStatus {
+    if (!bytes || length == 0 || !std::isfinite(points_width) || !std::isfinite(points_height)) return ARDIA_BRIDGE_BAD_ARGUMENT;
+    NSData *encoded = [NSData dataWithBytes:bytes length:length];
+    ABCompletion *done = [[ABCompletion alloc] initWithRequest:request];
+    ACCaptureCopyImage(encoded, CGSizeMake(points_width, points_height), job, ^(NSDictionary *payload, NSData *png, NSString *error) {
+      if (error) [done fail:error];
+      else [done finish:payload bytes:png];
+    });
+    return ARDIA_BRIDGE_OK;
+  });
+}
+
+extern "C" ArdiaBridgeStatus ardia_bridge_capture_begin_copy(uint64_t tabId, uint64_t job) {
+  return Guarded([&]() -> ArdiaBridgeStatus {
+    if (!gStarted) return ARDIA_BRIDGE_NOT_STARTED;
+    if (!TabFor(tabId) || job == 0) return ARDIA_BRIDGE_UNKNOWN_TAB;
+    ACCaptureBeginCopy(tabId, job);
+    return ARDIA_BRIDGE_OK;
+  });
+}
+
+extern "C" ArdiaBridgeStatus ardia_bridge_capture_cancel_copy(uint64_t job) {
+  return Guarded([&]() -> ArdiaBridgeStatus {
+    ACCaptureCancelCopy(job);
+    return ARDIA_BRIDGE_OK;
+  });
+}
+
+extern "C" ArdiaBridgeStatus ardia_bridge_capture_copy_is_live(uint64_t job) {
+  return Guarded([&]() -> ArdiaBridgeStatus {
+    return ACCaptureCopyIsLive(job) ? ARDIA_BRIDGE_OK : ARDIA_BRIDGE_FAILED;
+  });
+}
+
+extern "C" ArdiaBridgeStatus ardia_bridge_capture_release(uint64_t frame) {
+  return Guarded([&]() -> ArdiaBridgeStatus {
+    ACCaptureRelease(frame);
     return ARDIA_BRIDGE_OK;
   });
 }
@@ -3090,7 +3189,7 @@ extern "C" ArdiaBridgeStatus ardia_bridge_page_frame(void *view, uint64_t *out_m
     if (![target isKindOfClass:NSView.class]) return ARDIA_BRIDGE_BAD_ARGUMENT;
     NSView *widget = RenderViewIn(pageView, target);
     if (!widget) return ARDIA_BRIDGE_OK;
-    *out_widget_hidden = widget.hidden;
+    *out_widget_hidden = widget.hiddenOrHasHiddenAncestor;
     uint64_t mark = 1469598103934665603ULL;
     auto mix = [&mark](const void *pointer) { mark = (mark ^ static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pointer))) * 1099511628211ULL; };
     for (CALayer *tree in widget.layer.sublayers)
@@ -3500,6 +3599,13 @@ void ApplyShortcut(NSMenuItem *item, NSDictionary *spec) {
     if (Flag(spec, @"alternate") && modifiers) item.keyEquivalentModifierMask = modifiers;
     return;
   }
+  if (modifiers & NSEventModifierFlagShift && key.length == 1) {
+    const unichar character = [key characterAtIndex:0];
+    if (character >= 'a' && character <= 'z') {
+      key = key.uppercaseString;
+      modifiers &= ~NSEventModifierFlagShift;
+    }
+  }
   item.keyEquivalent = key;
   item.keyEquivalentModifierMask = modifiers;
 }
@@ -3766,6 +3872,11 @@ NSDictionary *AlertAnswer(NSAlert *alert, NSModalResponse response, NSTextField 
   };
 }
 
+NSMutableDictionary<NSNumber *, NSAlert *> *ShownAlerts() {
+  static NSMutableDictionary<NSNumber *, NSAlert *> *alerts = [NSMutableDictionary new];
+  return alerts;
+}
+
 NSWindow *SheetParent(void *window) {
   NSWindow *parent = (__bridge NSWindow *)window;
   return parent && parent.isVisible && !parent.isMiniaturized ? parent : nil;
@@ -3785,15 +3896,36 @@ extern "C" ArdiaBridgeStatus ardia_bridge_alert(const char *json, void *window, 
       return ARDIA_BRIDGE_OK;
     }
     if (field) alert.window.initialFirstResponder = field;
+    NSNumber *key = @(request);
     if (NSWindow *parent = SheetParent(window)) {
-      [alert beginSheetModalForWindow:parent completionHandler:^(NSModalResponse response) { [done finish:AlertAnswer(alert, response, field)]; }];
+      ShownAlerts()[key] = alert;
+      [alert beginSheetModalForWindow:parent completionHandler:^(NSModalResponse response) {
+        [ShownAlerts() removeObjectForKey:key];
+        [done finish:AlertAnswer(alert, response, field)];
+      }];
       return ARDIA_BRIDGE_OK;
     }
     dispatch_async(dispatch_get_main_queue(), ^{
-      [done finish:AlertAnswer(alert, [alert runModal], field)];
+      ShownAlerts()[key] = alert;
+      const NSModalResponse response = [alert runModal];
+      [ShownAlerts() removeObjectForKey:key];
+      [done finish:AlertAnswer(alert, response, field)];
     });
     return ARDIA_BRIDGE_OK;
   });
+}
+
+extern "C" ArdiaBridgeStatus ardia_bridge_alert_take_away(uint64_t request) {
+  if (!NSThread.isMainThread) return ARDIA_BRIDGE_WRONG_THREAD;
+  NSAlert *alert = ShownAlerts()[@(request)];
+  if (!alert) return ARDIA_BRIDGE_BAD_ARGUMENT;
+  if (NSWindow *parent = alert.window.sheetParent) {
+    [parent endSheet:alert.window returnCode:NSModalResponseCancel];
+    return ARDIA_BRIDGE_OK;
+  }
+  if (NSApp.modalWindow != alert.window) return ARDIA_BRIDGE_BAD_ARGUMENT;
+  [NSApp stopModalWithCode:NSModalResponseCancel];
+  return ARDIA_BRIDGE_OK;
 }
 
 extern "C" ArdiaBridgeStatus ardia_bridge_alert_describe(const char *json, char **out_json) {

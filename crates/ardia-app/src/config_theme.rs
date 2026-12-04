@@ -116,6 +116,7 @@ pub fn read_regular(path: &Path) -> Read {
 struct Shown {
     name: Option<ThemeName>,
     plugin_mark: Option<String>,
+    plugin_pending: bool,
     last_good: HashMap<String, ThemeRoles>,
     problems: Vec<String>,
 }
@@ -259,38 +260,41 @@ impl ConfigTheme {
         name: &ThemeName,
         last_good: &mut HashMap<String, ThemeRoles>,
         problems: &mut Vec<String>,
-    ) -> (Option<ThemeRoles>, Option<String>) {
+    ) -> (Option<ThemeRoles>, Option<String>, bool) {
         let key = name.key();
         let (file, text, mark) = match name {
-            ThemeName::Own => return (None, None),
+            ThemeName::Own => return (None, None, false),
             ThemeName::File(theme) => {
                 let file = format!("themes/{theme}.json");
                 match read_regular(&self.config_dir.join(&file)) {
                     Read::Missing => {
                         problems.push(format!("{CONFIG_FILE}: theme {theme} has no file {file}"));
-                        return (None, None);
+                        return (None, None, false);
                     }
                     Read::Problem(why) => {
                         problems.push(format!("{file}: {why}"));
-                        return (last_good.get(&key).cloned(), None);
+                        return (last_good.get(&key).cloned(), None, false);
                     }
                     Read::Text(text) => (file, text, None),
                 }
             }
             ThemeName::Plugin { plugin, id } => {
                 let service = (self.plugins)();
+                if service.as_ref().is_some_and(|s| s.is_discovering()) {
+                    return (None, None, true);
+                }
                 let mark = service.as_ref().and_then(|s| s.theme_mark(plugin, id));
                 let Some(service) = service.filter(|_| mark.is_some()) else {
                     problems.push(format!(
                         "{CONFIG_FILE}: theme {key} needs the {plugin} plugin turned on with a theme {id}"
                     ));
-                    return (None, None);
+                    return (None, None, false);
                 };
                 match service.theme_text(plugin, id) {
                     Ok((file, text)) => (file, text, mark),
                     Err(reason) => {
                         problems.push(format!("{CONFIG_FILE}: theme {key}: {reason}"));
-                        return (last_good.get(&key).cloned(), mark);
+                        return (last_good.get(&key).cloned(), mark, false);
                     }
                 }
             }
@@ -300,9 +304,9 @@ impl ConfigTheme {
         match parsed.roles {
             Some(roles) => {
                 last_good.insert(key, roles.clone());
-                (Some(roles), mark)
+                (Some(roles), mark, false)
             }
-            None => (last_good.get(&key).cloned(), mark),
+            None => (last_good.get(&key).cloned(), mark, false),
         }
     }
 
@@ -337,12 +341,13 @@ impl ConfigTheme {
             shown.name = Some(name.clone());
             (name, std::mem::take(&mut shown.last_good))
         };
-        let (roles, mark) = self.roles_of(&name, &mut last_good, &mut problems);
+        let (roles, mark, plugin_pending) = self.roles_of(&name, &mut last_good, &mut problems);
         self.follow_links(&name);
         let key = name.key();
         let mut shown = self.shown.lock();
         shown.last_good = last_good;
         shown.plugin_mark = mark;
+        shown.plugin_pending = plugin_pending;
         if shown.problems != problems {
             for problem in &problems {
                 log::warn!("[config] {problem}");
@@ -354,24 +359,35 @@ impl ConfigTheme {
             return false;
         }
         self.tell_problems(&problems);
-        let look = roles.as_ref().and_then(|r| r.look.clone());
-        let width_before = ardia_theme::theme_look::active_look().and_then(|l| l.sidebar_width);
-        let restyled = theme_file::set_base_theme(roles);
-        let relooked = ardia_theme::theme_look::set_active_look(look.clone());
-        if relooked {
-            gpui::set_font_weight_map(font_weights(look.as_ref()));
-            ardia_ui::primitives::symbol_glyphs::set_symbol_names(
-                look.as_ref()
-                    .map(|l| l.icons.clone().into_iter().collect())
-                    .unwrap_or_default(),
-            );
-            if let Some(width) = look.as_ref().and_then(|l| l.sidebar_width)
-                && Some(width) != width_before
-            {
-                self.tell_sidebar_width(width);
-            }
+        if plugin_pending {
+            return false;
         }
-        let changed = restyled || relooked;
+        let look = roles.as_ref().and_then(|r| r.look.clone());
+        let (changed, next_sidebar_width) = {
+            #[cfg(test)]
+            let _base_theme_lock = lock_base_theme();
+            let width_before = ardia_theme::theme_look::active_look().and_then(|l| l.sidebar_width);
+            let restyled = theme_file::set_base_theme(roles);
+            let relooked = ardia_theme::theme_look::set_active_look(look.clone());
+            let mut next_sidebar_width = None;
+            if relooked {
+                gpui::set_font_weight_map(font_weights(look.as_ref()));
+                ardia_ui::primitives::symbol_glyphs::set_symbol_names(
+                    look.as_ref()
+                        .map(|l| l.icons.clone().into_iter().collect())
+                        .unwrap_or_default(),
+                );
+                if let Some(width) = look.as_ref().and_then(|l| l.sidebar_width)
+                    && Some(width) != width_before
+                {
+                    next_sidebar_width = Some(width);
+                }
+            }
+            (restyled || relooked, next_sidebar_width)
+        };
+        if let Some(width) = next_sidebar_width {
+            self.tell_sidebar_width(width);
+        }
         if changed {
             log::info!(
                 "[config] theme {} applied",
@@ -389,17 +405,20 @@ impl ConfigTheme {
 
     pub fn plugins_changed(&self) -> bool {
         let _one_at_a_time = self.reconciling.lock();
-        let (plugin, id, mark) = {
+        let (plugin, id, mark, pending) = {
             let shown = self.shown.lock();
             match &shown.name {
-                Some(ThemeName::Plugin { plugin, id }) => {
-                    (plugin.clone(), id.clone(), shown.plugin_mark.clone())
-                }
+                Some(ThemeName::Plugin { plugin, id }) => (
+                    plugin.clone(),
+                    id.clone(),
+                    shown.plugin_mark.clone(),
+                    shown.plugin_pending,
+                ),
                 _ => return false,
             }
         };
         let now = (self.plugins)().and_then(|s| s.theme_mark(&plugin, &id));
-        now != mark && self.reconcile_held()
+        (pending || now != mark) && self.reconcile_held()
     }
 
     pub(crate) fn watch_paths(&self, name: &ThemeName) -> Vec<String> {
@@ -635,6 +654,39 @@ pub fn stop() {
 }
 
 #[cfg(test)]
+pub(crate) fn lock_base_theme() -> parking_lot::ReentrantMutexGuard<'static, ()> {
+    static LOCK: parking_lot::ReentrantMutex<()> = parking_lot::ReentrantMutex::new(());
+    LOCK.lock()
+}
+
+#[cfg(test)]
+fn reset_base_theme_globals() {
+    theme_file::set_base_theme(None);
+    ardia_theme::theme_look::set_active_look(None);
+    gpui::set_font_weight_map([None; 4]);
+    ardia_ui::primitives::symbol_glyphs::set_symbol_names(Default::default());
+}
+
+#[cfg(test)]
+pub(crate) struct BaseThemeGuard {
+    _lock: parking_lot::ReentrantMutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl Drop for BaseThemeGuard {
+    fn drop(&mut self) {
+        reset_base_theme_globals();
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn isolated_base_theme() -> BaseThemeGuard {
+    let lock = lock_base_theme();
+    reset_base_theme_globals();
+    BaseThemeGuard { _lock: lock }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
@@ -674,5 +726,32 @@ mod tests {
         ] {
             assert!(theme_name(Some(&bad)).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn plugin_theme_waits_for_discovery_without_false_problem() {
+        let _isolated = isolated_base_theme();
+        let dir = tempfile::tempdir().unwrap();
+        let data = std::fs::canonicalize(dir.path()).unwrap();
+        let config_dir = data.join("config");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::write(
+            config_dir.join(CONFIG_FILE),
+            r#"{"theme":"plugin:demo/dusk"}"#,
+        )
+        .unwrap();
+        let service = crate::plugins::PluginService::new(
+            crate::plugins::PluginFolders::new(data, config_dir.clone()),
+            Arc::new(crate::plugins::CoordinatorEnv::new(Weak::new())),
+        );
+        service.begin_async_start();
+        let shared = Arc::clone(&service);
+        let theme = ConfigTheme::new(config_dir, move || Some(Arc::clone(&shared)), || {});
+        assert!(!theme.reconcile());
+        assert!(theme.problems().is_empty());
+
+        service.finish_discovery();
+        assert!(!theme.plugins_changed());
+        assert_eq!(theme.problems().len(), 1);
     }
 }

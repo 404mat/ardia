@@ -60,6 +60,10 @@ pub trait UiHost: Send + Sync + 'static {
     fn show_cast(&self, tab_id: TabId);
     fn share_tab(&self, tab_id: TabId);
     fn tab_native_views(&self, tab_id: TabId) -> Option<HostTabView>;
+    fn tracks_page_slots(&self) -> bool {
+        false
+    }
+    fn page_slots(&self, _window: WindowId, _frames: Vec<(TabId, ardia_engine::Rect)>) {}
     fn devtools_layout(
         &self,
         _tab_id: TabId,
@@ -106,6 +110,7 @@ pub trait UiHost: Send + Sync + 'static {
     fn register_gpui_window(&self, window_id: WindowId, handle: AnyWindowHandle);
     fn unregister_gpui_window(&self, window_id: WindowId);
     fn raise_window(&self, _window_id: WindowId) {}
+    fn settings_pane_shown(&self, _pane: Option<&'static str>) {}
 
     fn replace_in_page(&self, _tab_id: TabId, _query: String, _replacement: String, _all: bool) {}
 
@@ -213,12 +218,6 @@ pub trait UiHost: Send + Sync + 'static {
 
     fn hover_player_waits_for_playback(&self, _tab_id: &TabId) -> bool {
         false
-    }
-
-    fn wake_tab_on_hover(&self, _tab_id: &TabId, _consent: Option<ardia_telemetry::Consent>) {}
-
-    fn live_pointer(&self, _window: &mut gpui::Window) -> Option<gpui::Point<gpui::Pixels>> {
-        None
     }
 
     fn shows_mini_player(&self, _tab_id: &TabId) -> bool {
@@ -365,9 +364,17 @@ pub trait UiHost: Send + Sync + 'static {
         &self,
         icon: &crate::primitives::favicon::Favicon,
         look: PinnedBackdrop,
-    ) -> Option<Arc<Image>> {
+    ) -> Option<Arc<gpui::RenderImage>> {
         let _ = (icon, look);
         None
+    }
+
+    fn has_retired_backdrops(&self) -> bool {
+        false
+    }
+
+    fn take_retired_backdrops(&self) -> Vec<Arc<gpui::RenderImage>> {
+        Vec::new()
     }
 
     fn favicon_inker(&self, url: &str) -> Option<crate::primitives::favicon::FaviconInker> {
@@ -769,6 +776,54 @@ pub trait UiHost: Send + Sync + 'static {
 
     fn remember_tab_picture(&self, _tab_id: &TabId) {}
 
+    fn has_retired_tab_pictures(&self) -> bool {
+        false
+    }
+
+    fn take_retired_tab_pictures(&self) -> Vec<Arc<gpui::RenderImage>> {
+        Vec::new()
+    }
+
+    fn tab_switch_ticket(&self, _window_id: &WindowId, _tab_id: &TabId) -> u64 {
+        0
+    }
+
+    fn finish_tab_switch(&self, _window_id: &WindowId, _tab_id: &TabId, _ticket: u64) {}
+
+    fn capture_shown(&self, _window_id: &WindowId) -> Option<crate::window::capture::CaptureShown> {
+        None
+    }
+
+    fn start_capture(&self, _window_id: &WindowId, _tab_id: &TabId) -> bool {
+        false
+    }
+
+    fn end_capture(&self, _window_id: &WindowId) {}
+
+    fn capture_area(
+        &self,
+        _window_id: &WindowId,
+        _frame: u64,
+        _area: crate::window::capture::CaptureRect,
+    ) -> bool {
+        false
+    }
+
+    fn capture_scrolled(&self, _window_id: &WindowId) {}
+
+    fn refresh_capture(&self, _window_id: &WindowId) {}
+
+    fn capture_lookup(&self, _window_id: &WindowId, _ask: u64, _point: (f32, f32)) {}
+
+    fn capture_block(
+        &self,
+        _window_id: &WindowId,
+        _frame: u64,
+        _block: crate::window::capture::CaptureRect,
+    ) -> bool {
+        false
+    }
+
     fn switcher_keys_held(&self, _binding: ardia_state::shortcuts::Modifiers) -> bool {
         true
     }
@@ -780,14 +835,6 @@ pub trait UiHost: Send + Sync + 'static {
     fn page_overlay(&self, tab_id: &TabId) -> crate::window::page_overlays::PageOverlay {
         let _ = tab_id;
         crate::window::page_overlays::PageOverlay::default()
-    }
-
-    fn new_tab_notice(
-        &self,
-        window_id: &WindowId,
-    ) -> Option<crate::window::page_overlays::NewTabNotice> {
-        let _ = window_id;
-        None
     }
 
     fn navigation_steps(
@@ -1412,6 +1459,7 @@ pub enum PageCommand {
     Print,
     PrintWithSystemDialog,
     SavePage,
+    ViewSource,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1427,6 +1475,20 @@ pub enum UtilityWindowKind {
     Import,
     Onboarding,
     Intro,
+}
+
+impl UtilityWindowKind {
+    pub fn from_app_url(url: &str) -> Option<Self> {
+        let page = url
+            .strip_prefix("ardia://")?
+            .split(['/', '?', '#'])
+            .next()?;
+        match page {
+            "import" => Some(Self::Import),
+            "onboarding" | "welcome" => Some(Self::Onboarding),
+            _ => None,
+        }
+    }
 }
 
 pub fn bind_global_keybindings(cx: &mut App) {

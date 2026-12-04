@@ -13,8 +13,8 @@ use ardia_state::engines::{
 use ardia_state::model::PageEngine;
 use ardia_state::settings::{EngineMode, SettingsPatch};
 use ardia_state::tabs::FindState;
-use ardia_state::windows::{Toast, ToastKind};
-use ardia_state::{Action, BrowserState, TabId, WindowId};
+use ardia_state::windows::ToastKind;
+use ardia_state::{Action, BrowserState, ProfileId, TabId, WindowId};
 use ardia_telemetry::Consent;
 use ardia_ui::host::HostTabView;
 use futures::FutureExt as _;
@@ -22,6 +22,7 @@ use futures::channel::oneshot;
 use futures::future::LocalBoxFuture;
 
 use super::page::{self, PageSpec};
+use super::site_sync::WebKitStoreBinding;
 use super::telemetry::{self, SiteMoveOutcome};
 use super::{WebKitEvent, WebKitSink};
 use crate::control_tabs::held_by_cli;
@@ -57,17 +58,7 @@ fn opener_answer(answer: Option<&serde_json::Value>) -> OpenerState {
 }
 
 fn pause(delay: Duration) -> oneshot::Receiver<()> {
-    let (done, wait) = oneshot::channel();
-    let spawned = std::thread::Builder::new()
-        .name("ardia-opener-check".into())
-        .spawn(move || {
-            std::thread::sleep(delay);
-            let _ = done.send(());
-        });
-    if let Err(problem) = spawned {
-        log::debug!("an opener check pause didn't start: {problem}");
-    }
-    wait
+    crate::counted::sleep_under("opener-check", delay)
 }
 
 type StillWanted = Rc<dyn Fn(&AppCoordinator) -> bool>;
@@ -167,9 +158,21 @@ pub struct WebKitBook {
     pub engine_back: HashMap<TabId, (PageEngine, String)>,
     real_can_go_back: HashMap<TabId, bool>,
     webkit_sites: HashMap<TabId, String>,
+    pub(crate) profile_binding_epochs: HashMap<ProfileId, u64>,
     pub(crate) committed_sites: super::site_sync::WebKitVisits,
     policies_loaded: bool,
     private_sessions: HashSet<String>,
+}
+
+struct ModeCarryPage {
+    tab: TabId,
+    identity: PageIdentity,
+    profile_generation: u64,
+}
+
+struct ModeCarry {
+    binding: WebKitStoreBinding,
+    pages: Vec<ModeCarryPage>,
 }
 
 fn mode_moves(state: &BrowserState, mode: EngineMode) -> Vec<(TabId, PageEngine, String)> {
@@ -430,6 +433,10 @@ impl AppCoordinator {
             book.pending_moves.retain(|tab, _| open(tab));
             book.last_moved.retain(|tab, _| open(tab));
         }
+        page::keep_copied_history(|tab| {
+            state.tab(tab.as_str()).is_some()
+                && tab_engine(state, tab.as_str()) == PageEngine::Webkit
+        });
         self.end_closed_private_sessions(state);
         let shown = webkit_shown_tabs(state);
         for tab in live {
@@ -663,7 +670,10 @@ impl AppCoordinator {
                 };
                 let moved = !nav.url.is_empty() && nav.url != listed.url;
                 let blank = nav.url == "about:blank" && listed.url.is_empty();
-                if moved && !blank {
+                let restored = listed.page.kind == ardia_state::model::PageKind::Idle
+                    && !nav.committed_url.is_empty()
+                    && nav.url == nav.committed_url;
+                if (moved || restored) && !blank {
                     update.url = Some(nav.url.clone());
                 }
                 if nav.title.is_empty() || blank {
@@ -712,6 +722,15 @@ impl AppCoordinator {
                 url,
                 finished_pending,
             } => {
+                if crate::media::can_resume_discarded_page(&listed) {
+                    self.dispatch_quietly(Action::UpdatePage {
+                        tab: tab.clone(),
+                        update: PageUpdate {
+                            discarded: Some(false),
+                            ..PageUpdate::default()
+                        },
+                    });
+                }
                 if !listed.is_incognito() {
                     self.note_webkit_commit(&tab, &state.engine_profile(&listed.profile_id), &url);
                 }
@@ -764,13 +783,16 @@ impl AppCoordinator {
             }
             WebKitEvent::Page(event) => self.on_webkit_page_event(&tab, &listed, event),
             WebKitEvent::Media { audible } => {
-                self.dispatch_quietly(Action::UpdatePage {
-                    tab,
-                    update: PageUpdate {
-                        audible: Some(audible),
-                        ..PageUpdate::default()
-                    },
-                });
+                if self.media_tab_is_live(&tab) {
+                    self.dispatch_quietly(Action::UpdatePage {
+                        tab,
+                        update: PageUpdate {
+                            audible: Some(audible),
+                            ..PageUpdate::default()
+                        },
+                    });
+                    self.wake_lifecycle();
+                }
             }
             WebKitEvent::Fullscreen(on) => {
                 if on {
@@ -814,14 +836,14 @@ impl AppCoordinator {
                 background,
             } => self.adopt_webkit_popup(&listed, &held, url, background),
             WebKitEvent::WindowClose => {
-                self.dispatch_quietly(Action::CloseTabs {
+                let _ = self.dispatch_action(Action::CloseTabs {
                     tabs: vec![tab],
                     last_closes_window: false,
                 });
-                self.mark_dirty();
             }
             WebKitEvent::Crashed => {
                 self.finish_webkit_load(&tab);
+                self.webkit_media_closed(&tab);
                 self.dispatch_quietly(Action::UpdatePage {
                     tab,
                     update: PageUpdate {
@@ -1249,7 +1271,9 @@ impl AppCoordinator {
                 if Instant::now() + OPENER_RETRY > until {
                     return OpenerState::Unknown;
                 }
-                let _ = pause(OPENER_RETRY).await;
+                if pause(OPENER_RETRY).await.is_err() {
+                    return OpenerState::Unknown;
+                }
             }
         }
         .boxed_local()
@@ -1633,17 +1657,16 @@ impl AppCoordinator {
             return;
         }
         telemetry::note_engine_mode_video_notice(false);
+        let mut toast = ardia_ui::popovers::toast::toast(
+            chromium_mode_toast(site),
+            ToastKind::Info,
+            Some(OPEN_SETTINGS),
+            ardia_state::store::now_ms(),
+        );
+        toast.icon = Some("play.rectangle".into());
         self.dispatch_quietly(Action::PushToast {
             window: listed.window_id.clone(),
-            toast: Toast {
-                id: 0,
-                kind: ToastKind::Info,
-                message: chromium_mode_toast(site),
-                action: Some(OPEN_SETTINGS.into()),
-                icon: Some("play.rectangle".into()),
-                created_at: ardia_state::Millis::default(),
-                expires_at: None,
-            },
+            toast,
         });
     }
 
@@ -1945,7 +1968,7 @@ impl AppCoordinator {
         self.ask_confirm_with(window, title, message, confirm, "Stay on Page")
     }
 
-    fn ask_confirm_with(
+    pub(crate) fn ask_confirm_with(
         &self,
         window: Option<WindowId>,
         title: String,
@@ -1982,6 +2005,70 @@ impl AppCoordinator {
         self.bridge.lock().webkit.mode_pending
     }
 
+    fn mode_carries(
+        &self,
+        state: &BrowserState,
+        moving: &[(TabId, PageEngine, String)],
+        identities: &HashMap<TabId, PageIdentity>,
+    ) -> HashMap<(ProfileId, String, PageEngine), ModeCarry> {
+        let mut groups = HashMap::new();
+        for (id, to, url) in moving {
+            let tab = &state.tabs[id];
+            let Some(origin) = site_of(url).filter(|_| !tab.is_incognito()) else {
+                continue;
+            };
+            groups
+                .entry((tab.profile_id.clone(), origin, *to))
+                .or_insert_with(|| ModeCarry {
+                    binding: WebKitStoreBinding::new(
+                        self,
+                        state.engine_profile(&tab.profile_id),
+                        Some(tab.profile_id.clone()),
+                    ),
+                    pages: Vec::new(),
+                })
+                .pages
+                .push(ModeCarryPage {
+                    tab: id.clone(),
+                    identity: identities[id],
+                    profile_generation: tab.profile_generation,
+                });
+        }
+        groups
+    }
+
+    async fn carry_mode_pages(
+        self: &Arc<Self>,
+        state: &BrowserState,
+        moving: &[(TabId, PageEngine, String)],
+        checked: &HashMap<TabId, PageIdentity>,
+    ) {
+        let carries = self.mode_carries(state, moving, checked).into_iter().map(
+            |((profile, origin, to), group)| {
+                let weak = self.weak();
+                let pages = group.pages;
+                let expected_origin = origin.clone();
+                let still = Rc::new(move || {
+                    weak.upgrade().is_some_and(|app| {
+                        let state = app.store().snapshot();
+                        pages.iter().any(|page| {
+                            state.tabs.get(&page.tab).is_some_and(|tab| {
+                                tab.profile_id == profile
+                                    && tab.profile_generation == page.profile_generation
+                                    && site_of(engines::current_url(tab)).as_ref()
+                                        == Some(&expected_origin)
+                                    && (app.document_of(&page.tab), tab.page.navigation_seq())
+                                        == page.identity
+                            })
+                        })
+                    })
+                });
+                self.carry_sign_in_for_origin(group.binding, origin, to, still)
+            },
+        );
+        futures::future::join_all(carries).await;
+    }
+
     pub fn change_engine_mode(&self, mode: EngineMode) {
         let before = self.store().snapshot();
         if self.bridge.lock().webkit.mode_pending.is_some() || before.settings.engine_mode == mode {
@@ -1994,6 +2081,10 @@ impl AppCoordinator {
         self.mark_dirty();
         let moving = mode_moves(&before, mode);
         let asks = before.settings.engine_switch_asks_about_unsaved_work;
+        let first_checked: HashMap<TabId, PageIdentity> = moving
+            .iter()
+            .map(|(tab, _, _)| (tab.clone(), self.page_identity(tab)))
+            .collect();
         let checks: Vec<_> = if asks {
             moving
                 .iter()
@@ -2002,10 +2093,6 @@ impl AppCoordinator {
         } else {
             Vec::new()
         };
-        let first_checked: HashMap<TabId, PageIdentity> = moving
-            .iter()
-            .map(|(tab, _, _)| (tab.clone(), self.page_identity(tab)))
-            .collect();
         let window = self.command_window(&before);
         let consent = ardia_telemetry::counts::consent_in_scope();
         let started_in = before.settings.engine_mode;
@@ -2026,30 +2113,6 @@ impl AppCoordinator {
                     return;
                 }
             }
-            if me.carries_site_data() {
-                let mut carried = HashSet::new();
-                let carries: Vec<_> = moving
-                    .iter()
-                    .filter(|(tab, to, url)| {
-                        let state = me.store().snapshot();
-                        let profile = state
-                            .tab(tab.as_str())
-                            .map(|t| t.profile_id.to_string())
-                            .unwrap_or_default();
-                        carried.insert(format!("{profile}|{:?}|{to:?}", site_of(url)))
-                    })
-                    .map(|(tab, to, url)| me.carry_sign_in(tab, url, *to, None))
-                    .collect();
-                futures::future::join_all(carries).await;
-                if mode != EngineMode::Automatic {
-                    let to = if mode == EngineMode::Webkit {
-                        PageEngine::Webkit
-                    } else {
-                        PageEngine::Chromium
-                    };
-                    me.carry_recent_sites(to).await;
-                }
-            }
             let mut checked = first_checked;
             let still_this_switch = |me: &AppCoordinator| {
                 me.store().snapshot().settings.engine_mode == started_in
@@ -2057,6 +2120,7 @@ impl AppCoordinator {
             };
             let mut holds = HashMap::new();
             let mut rounds = 0;
+            let mut carry_recent = mode != EngineMode::Automatic;
             loop {
                 loop {
                     if !still_this_switch(&me) || rounds >= MODE_SWITCH_ROUNDS {
@@ -2094,7 +2158,39 @@ impl AppCoordinator {
                         }
                     }
                 }
-                let reads: Vec<_> = mode_moves(&me.store().snapshot(), mode)
+                let current = me.store().snapshot();
+                let moving = mode_moves(&current, mode);
+                if me.carries_site_data() {
+                    me.carry_mode_pages(&current, &moving, &checked).await;
+                    if std::mem::take(&mut carry_recent) {
+                        let to = if mode == EngineMode::Webkit {
+                            PageEngine::Webkit
+                        } else {
+                            PageEngine::Chromium
+                        };
+                        me.carry_recent_sites(to).await;
+                    }
+                }
+                if !still_this_switch(&me) {
+                    me.stand_down_mode_switch(holds, None);
+                    return;
+                }
+                let after_carry = me.store().snapshot();
+                let ready = mode_moves(&after_carry, mode);
+                let targets: HashMap<_, _> = moving
+                    .iter()
+                    .map(|(tab, to, url)| (tab, (*to, site_of(url))))
+                    .collect();
+                if ready.iter().any(|(tab, to, url)| {
+                    targets.get(tab) != Some(&(*to, site_of(url)))
+                        || checked.get(tab) != Some(&me.page_identity(tab))
+                        || current.tabs[tab].profile_generation
+                            != after_carry.tabs[tab].profile_generation
+                }) {
+                    rounds += 1;
+                    continue;
+                }
+                let reads: Vec<_> = ready
                     .into_iter()
                     .map(|(tab, to, url)| {
                         let hold = me.hold_page_for_swap(&tab, to, &url, true);

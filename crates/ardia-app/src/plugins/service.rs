@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
@@ -42,11 +43,29 @@ const STORAGE_KEYS: usize = 1000;
 const MAX_OPEN_URLS: usize = 10;
 pub const PANEL_PARAM: &str = "ardiaPanel";
 
+pub(crate) struct DiscoveryRelease<'a>(pub(crate) &'a PluginService);
+
+impl Drop for DiscoveryRelease<'_> {
+    fn drop(&mut self) {
+        self.0.finish_discovery();
+    }
+}
+
 pub trait PluginEnv: Send + Sync {
     fn notify(&self);
     fn window_eligible(&self, window: &WindowId) -> bool;
     fn focused_window(&self) -> Option<WindowId>;
     fn open_url(&self, window: &WindowId, url: &str, activate: bool) -> Option<TabId>;
+    fn open_url_after(
+        &self,
+        window: &WindowId,
+        url: &str,
+        activate: bool,
+        after: Option<&TabId>,
+    ) -> Option<TabId> {
+        let _ = after;
+        self.open_url(window, url, activate)
+    }
     fn toast(&self, window: &WindowId, title: &str, message: Option<&str>);
     fn toast_with_icon(
         &self,
@@ -70,6 +89,7 @@ pub trait PluginEnv: Send + Sync {
         false
     }
     fn restore_control_at_launch(&self) {}
+    fn ensure_control_socket(&self) {}
     fn open_plugin_settings(&self, name: &str);
     fn confirm(
         &self,
@@ -106,6 +126,9 @@ pub trait PluginEnv: Send + Sync {
     }
     fn events_closed(&self, connection: u64) {
         let _ = connection;
+    }
+    fn discovery_finished(&self) {
+        self.notify();
     }
 }
 
@@ -211,6 +234,21 @@ struct Call {
 }
 
 #[derive(Default)]
+struct Popovers {
+    next_generation: u64,
+    by_window: HashMap<WindowId, (u64, PluginPopover)>,
+}
+
+impl Popovers {
+    fn insert(&mut self, window: WindowId, popover: PluginPopover) -> u64 {
+        self.next_generation = self.next_generation.wrapping_add(1);
+        let token = self.next_generation;
+        self.by_window.insert(window, (token, popover));
+        token
+    }
+}
+
+#[derive(Default)]
 struct State {
     listings: BTreeMap<String, Listing>,
     records: BTreeMap<String, PluginRecord>,
@@ -220,7 +258,6 @@ struct State {
     toolbar_state: HashMap<(String, String), ToolbarUpdate>,
     side_panels: HashMap<WindowId, SidePanel>,
     retained: HashMap<WindowId, Vec<SidePanel>>,
-    popovers: HashMap<WindowId, PluginPopover>,
     command_views: HashMap<WindowId, CommandView>,
     quick_pick: Option<(QuickPickRequest, Prompt)>,
     input_box: Option<(InputBoxRequest, Prompt)>,
@@ -248,6 +285,7 @@ struct State {
     next_generation: u64,
     next_consent: u64,
     stopped: bool,
+    discovery_waiters: Vec<futures::channel::oneshot::Sender<()>>,
     isolated: bool,
     candidates: BTreeMap<String, Listing>,
     unsaved: Option<String>,
@@ -281,7 +319,9 @@ pub struct PluginService {
     folders: PluginFolders,
     env: Arc<dyn PluginEnv>,
     secrets: PluginSecrets,
+    discovering: AtomicBool,
     state: Mutex<State>,
+    popovers: Mutex<Popovers>,
     storage_ops: Mutex<()>,
     scanning: Mutex<()>,
 }
@@ -291,6 +331,15 @@ const MESSAGE_LIMIT: usize = 200;
 
 fn clipped(text: &str) -> String {
     text.chars().take(MESSAGE_LIMIT).collect()
+}
+
+fn reply_line(id: &Value, body: Value) -> String {
+    let mut line = Map::new();
+    line.insert("id".into(), id.clone());
+    if let Value::Object(fields) = body {
+        line.extend(fields);
+    }
+    Value::Object(line).to_string()
 }
 
 fn failure(code: &str, message: impl Into<String>) -> Value {
@@ -431,7 +480,9 @@ impl PluginService {
             folders,
             env,
             secrets,
+            discovering: AtomicBool::new(false),
             state: Mutex::new(State::default()),
+            popovers: Mutex::new(Popovers::default()),
             storage_ops: Mutex::new(()),
             scanning: Mutex::new(()),
         });
@@ -464,11 +515,68 @@ impl PluginService {
         self.state.lock().refuses_removal = refuses;
     }
 
+    pub fn begin_async_start(&self) {
+        let state = self.state.lock();
+        if !state.stopped {
+            self.discovering.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn is_discovering(&self) -> bool {
+        self.discovering.load(Ordering::Acquire)
+    }
+
+    pub fn when_discovered(&self) -> Option<futures::channel::oneshot::Receiver<()>> {
+        if !self.is_discovering() {
+            return None;
+        }
+        let mut state = self.state.lock();
+        if !self.discovering.load(Ordering::Acquire) {
+            return None;
+        }
+        let (tx, rx) = futures::channel::oneshot::channel();
+        state.discovery_waiters.push(tx);
+        Some(rx)
+    }
+
+    pub(crate) fn finish_discovery(&self) {
+        let (waiters, stopped, changed) = {
+            let mut state = self.state.lock();
+            let changed = self.discovering.swap(false, Ordering::AcqRel);
+            (
+                std::mem::take(&mut state.discovery_waiters),
+                state.stopped,
+                changed,
+            )
+        };
+        for waiter in waiters {
+            let _ = waiter.send(());
+        }
+        if changed && !stopped {
+            self.env.discovery_finished();
+        }
+    }
+
     pub fn start(&self) {
+        self.start_inner(false);
+    }
+
+    pub fn start_if_running(&self) -> bool {
+        self.start_inner(true)
+    }
+
+    fn start_inner(&self, respect_stopped: bool) -> bool {
+        let _release = DiscoveryRelease(self);
+        if respect_stopped && self.state.lock().stopped {
+            return false;
+        }
         let listings = self.folders.list();
         let records = read_records(&self.folders.data_dir);
         let eager: Vec<String> = {
             let mut state = self.state.lock();
+            if respect_stopped && state.stopped {
+                return false;
+            }
             state.listings = listings.into_iter().map(|l| (l.name.clone(), l)).collect();
             state.records = records;
             state.stopped = false;
@@ -479,11 +587,25 @@ impl PluginService {
                 .collect()
         };
         for name in eager {
+            if respect_stopped && self.state.lock().stopped {
+                return false;
+            }
             self.supervise(&name);
         }
+        self.finish_discovery();
+        if respect_stopped && self.state.lock().stopped {
+            return false;
+        }
         self.reconcile_programs();
+        if respect_stopped && self.state.lock().stopped {
+            return false;
+        }
         self.reconcile_official();
+        if respect_stopped && self.state.lock().stopped {
+            return false;
+        }
         self.env.notify();
+        true
     }
 
     pub fn rescan(&self) {
@@ -547,12 +669,22 @@ impl PluginService {
     }
 
     pub fn stop_all(&self) {
-        self.stop_watching_folders();
-        let names: Vec<String> = {
+        let (watcher, names, waiters) = {
             let mut state = self.state.lock();
             state.stopped = true;
-            state.supervised.keys().cloned().collect()
+            self.discovering.store(false, Ordering::Release);
+            (
+                state.folder_watch.take(),
+                state.supervised.keys().cloned().collect::<Vec<_>>(),
+                std::mem::take(&mut state.discovery_waiters),
+            )
         };
+        if let Some(watcher) = watcher {
+            watcher.stop();
+        }
+        for waiter in waiters {
+            let _ = waiter.send(());
+        }
         for name in names {
             self.stop_process(&name);
         }
@@ -1000,12 +1132,24 @@ impl PluginService {
     }
 
     fn reply(&self, name: &str, run: u64, id: &Value, body: Value) {
-        let mut line = Map::new();
-        line.insert("id".into(), id.clone());
-        if let Value::Object(fields) = body {
-            line.extend(fields);
+        self.send_to(name, run, &reply_line(id, body));
+    }
+
+    fn reply_while_page_read_granted(&self, name: &str, run: u64, id: &Value, body: Value) {
+        let line = reply_line(id, body);
+        let refused = reply_line(
+            id,
+            failure(
+                "refused",
+                "The plugin stopped while the page was being read.",
+            ),
+        );
+        let state = self.state.lock();
+        let granted = hooks::live_run(&state, name, run)
+            && hooks::active_for_run(&state, name, run).is_some_and(|m| m.permissions.active_page);
+        if let Some(running) = state.running_of(name, run) {
+            running.send(if granted { &line } else { &refused });
         }
-        self.send_to(name, run, &Value::Object(line).to_string());
     }
 
     fn accepts(&self, name: &str, run: u64) -> bool {
@@ -1162,9 +1306,6 @@ impl PluginService {
         }) else {
             return Err(changed());
         };
-        if self.env.document_of(&page.id) != read.document {
-            return Err(changed());
-        }
         if !(page.url.starts_with("http://") || page.url.starts_with("https://")) {
             return Err(failure(
                 "refused",
@@ -1478,15 +1619,13 @@ impl PluginService {
                 state.command_views.remove(&w);
                 closed += 1;
             }
-            let windows: Vec<WindowId> = state
-                .popovers
-                .iter()
-                .filter(|(_, p)| p.plugin == name && matches_view(&p.view))
-                .map(|(w, _)| w.clone())
-                .collect();
-            for w in windows {
-                state.popovers.remove(&w);
-                closed += 1;
+            {
+                let mut popovers = self.popovers.lock();
+                let before = popovers.by_window.len();
+                popovers
+                    .by_window
+                    .retain(|_, (_, p)| !(p.plugin == name && matches_view(&p.view)));
+                closed += before - popovers.by_window.len();
             }
             let panel_ids: Vec<(WindowId, String)> = state
                 .side_panels
@@ -1860,12 +1999,17 @@ impl PluginService {
             return failure("no_window", "No window to open the tabs in.");
         };
         let activate = params.get("activate") == Some(&Value::Bool(true));
-        let tabs: Vec<Value> = checked
-            .iter()
-            .enumerate()
-            .filter_map(|(i, url)| self.env.open_url(&window, url, activate && i == 0))
-            .map(|t| Value::String(t.to_string()))
-            .collect();
+        let mut tabs = Vec::with_capacity(checked.len());
+        let mut after = None;
+        for (i, url) in checked.iter().enumerate() {
+            if let Some(tab) =
+                self.env
+                    .open_url_after(&window, url, activate && i == 0, after.as_ref())
+            {
+                after = Some(tab.clone());
+                tabs.push(Value::String(tab.to_string()));
+            }
+        }
         let _ = name;
         ok(json!({ "ok": true, "tabs": tabs }))
     }
@@ -2822,42 +2966,21 @@ impl PluginService {
         let me = self.me.clone();
         let consent = ardia_telemetry::counts::consent_in_scope();
         let (plugin, reply_id, tab_id) = (name.to_owned(), id.clone(), page.id.clone());
-        self.env.evaluate(
-            &page.id,
-            PAGE_READ_SCRIPT,
-            Box::new(move |read| {
-                let Some(service) = me.upgrade() else {
-                    return;
-                };
-                service.forget_outlived_page_reads();
-                let still = service
-                    .state
-                    .lock()
-                    .active(&plugin)
-                    .is_some_and(|m| m.permissions.active_page);
-                let after = if !service.accepts(&plugin, run) || !still {
-                    Err(failure(
-                        "refused",
-                        "The plugin stopped while the page was being read.",
-                    ))
-                } else {
-                    service.readable_page(&plugin, &gesture).and_then(|after| {
-                        if after.id == tab_id {
-                            Ok(())
-                        } else {
-                            Err(failure(
-                                "refused",
-                                "The page changed since you used the plugin.",
-                            ))
-                        }
-                    })
-                };
-                let body = match (after, read.filter(|r| r.get("text").is_some_and(Value::is_string))) {
-                    (Err(body), _) => body,
-                    (Ok(()), None) => failure("failed", "The page didn't answer."),
-                    (Ok(()), Some(read)) => {
-                        ardia_telemetry::counts::add_for(consent.as_ref(), "plugin_page_reads", 1);
-                        ok(json!({
+        let (checking, gestured, reading) = (name.to_owned(), gesture.clone(), page.id.clone());
+        let answer: Box<dyn FnOnce(Option<Value>) + Send> = Box::new(move |read| {
+            let Some(service) = me.upgrade() else {
+                return;
+            };
+            let after = service.page_read_still_granted(&plugin, run, &gesture, &tab_id);
+            let body = match (
+                after,
+                read.filter(|r| r.get("text").is_some_and(Value::is_string)),
+            ) {
+                (Err(body), _) => body,
+                (Ok(()), None) => failure("failed", "The page didn't answer."),
+                (Ok(()), Some(read)) => {
+                    ardia_telemetry::counts::add_for(consent.as_ref(), "plugin_page_reads", 1);
+                    ok(json!({
                         "tabId": tab_id.to_string(),
                         "url": url,
                         "title": title,
@@ -2865,12 +2988,52 @@ impl PluginService {
                         "selection": read.get("selection").filter(|s| s.is_string()).cloned().unwrap_or(json!("")),
                         "lang": read.get("lang").and_then(Value::as_str).map(|l| l.chars().take(35).collect::<String>()).unwrap_or_default(),
                     }))
-                    }
-                };
-                service.reply(&plugin, run, &reply_id, body);
-            }),
-        );
+                }
+            };
+            service.reply_while_page_read_granted(&plugin, run, &reply_id, body);
+        });
+        let me = self.me.clone();
+        self.env.on_main(Box::new(move || {
+            let Some(service) = me.upgrade() else {
+                return;
+            };
+            match service.page_read_still_granted(&checking, run, &gestured, &reading) {
+                Ok(()) => service.env.evaluate(&reading, PAGE_READ_SCRIPT, answer),
+                Err(_) => answer(None),
+            }
+        }));
         None
+    }
+
+    fn page_read_still_granted(
+        &self,
+        plugin: &str,
+        run: u64,
+        gesture: &PageRead,
+        tab: &TabId,
+    ) -> Result<(), Value> {
+        self.forget_outlived_page_reads();
+        let still = {
+            let state = self.state.lock();
+            hooks::live_run(&state, plugin, run)
+                && hooks::active_for_run(&state, plugin, run)
+                    .is_some_and(|m| m.permissions.active_page)
+        };
+        if !still {
+            return Err(failure(
+                "refused",
+                "The plugin stopped while the page was being read.",
+            ));
+        }
+        let page = self.readable_page(plugin, gesture)?;
+        if page.id == *tab && self.env.document_of(tab) == gesture.document {
+            Ok(())
+        } else {
+            Err(failure(
+                "refused",
+                "The page changed since you used the plugin.",
+            ))
+        }
     }
 
     fn page_post(&self, name: &str, m: &PluginManifest, params: &Map<String, Value>) -> Value {
@@ -3431,7 +3594,10 @@ impl PluginService {
                 .retained
                 .values_mut()
                 .for_each(|r| r.retain(|p| p.plugin != name));
-            state.popovers.retain(|_, p| p.plugin != name);
+            self.popovers
+                .lock()
+                .by_window
+                .retain(|_, (_, p)| p.plugin != name);
             state.command_views.retain(|_, v| v.plugin != name);
             patch
         };
@@ -3583,6 +3749,62 @@ pub fn sanitized_rows(result: &Value) -> Vec<ardia_state::omnibox::providers::Pr
         });
     }
     rows
+}
+
+impl PluginService {
+    pub(crate) fn popover_token(&self, window: &WindowId) -> Option<u64> {
+        self.popovers
+            .lock()
+            .by_window
+            .get(window)
+            .map(|(token, _)| *token)
+    }
+
+    pub(crate) fn close_popover_in(&self, window: &WindowId) -> bool {
+        let removed = self.popovers.lock().by_window.remove(window).is_some();
+        if removed {
+            self.env.notify();
+        }
+        removed
+    }
+
+    pub(crate) fn close_popover_if(&self, window: &WindowId, expected: u64) -> bool {
+        let removed = {
+            let mut popovers = self.popovers.lock();
+            if popovers
+                .by_window
+                .get(window)
+                .is_some_and(|(token, _)| *token == expected)
+            {
+                popovers.by_window.remove(window).is_some()
+            } else {
+                false
+            }
+        };
+        if removed {
+            self.env.notify();
+        }
+        removed
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_test_popover(&self, window: WindowId) -> u64 {
+        self.popovers.lock().insert(
+            window,
+            PluginPopover {
+                plugin: "test-plugin".into(),
+                item: "test-item".into(),
+                view: "panel".into(),
+                anchor: ardia_ui::plugins::model::Anchor::default(),
+            },
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_state_locked<R>(&self, f: impl FnOnce() -> R) -> R {
+        let _guard = self.state.lock();
+        f()
+    }
 }
 
 impl PluginHost for PluginService {
@@ -3787,13 +4009,15 @@ impl PluginHost for PluginService {
     }
 
     fn popover(&self, window: &WindowId) -> Option<PluginPopover> {
-        self.state.lock().popovers.get(window).cloned()
+        self.popovers
+            .lock()
+            .by_window
+            .get(window)
+            .map(|(_, popover)| popover.clone())
     }
 
     fn close_popover(&self, window: &WindowId) {
-        if self.state.lock().popovers.remove(window).is_some() {
-            self.env.notify();
-        }
+        let _ = self.close_popover_in(window);
     }
 
     fn toolbar_items(&self) -> Vec<ToolbarEntry> {
@@ -3842,15 +4066,17 @@ impl PluginHost for PluginService {
             return;
         }
         {
-            let mut state = self.state.lock();
-            let open = state
-                .popovers
+            let state = self.state.lock();
+            let still_active = state.active(plugin).is_some();
+            let mut popovers = self.popovers.lock();
+            let open = popovers
+                .by_window
                 .get(window)
-                .is_some_and(|p| p.plugin == plugin && p.item == item);
+                .is_some_and(|(_, p)| p.plugin == plugin && p.item == item);
             if open {
-                state.popovers.remove(window);
-            } else if let Some(view) = spec.view {
-                state.popovers.insert(
+                popovers.by_window.remove(window);
+            } else if still_active && let Some(view) = spec.view {
+                popovers.insert(
                     window.clone(),
                     PluginPopover {
                         plugin: plugin.to_owned(),
@@ -3969,6 +4195,7 @@ impl PluginHost for PluginService {
         }
         self.state.lock().consent = None;
         self.env.notify();
+        self.retry_later(std::time::Duration::ZERO);
         self.close_install_consent(
             &asked.name,
             if confirm {

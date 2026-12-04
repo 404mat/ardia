@@ -140,6 +140,17 @@ impl PluginService {
     }
 
     fn retry_control_at_launch(&self) {
+        let has_control = {
+            let state = self.state.lock();
+            state
+                .listings
+                .keys()
+                .filter_map(|name| state.active(name))
+                .any(|manifest| manifest.permissions.control)
+        };
+        if has_control && self.env.control_on() {
+            self.env.ensure_control_socket();
+        }
         if !self.state.lock().can_retry_control() {
             return;
         }

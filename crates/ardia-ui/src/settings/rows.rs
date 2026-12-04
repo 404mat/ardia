@@ -121,6 +121,7 @@ impl Pane {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Act {
     Url(&'static str),
+    ProfileUrl(&'static str),
     Utility(UtilityWindowKind),
     Command(&'static str),
     DeleteProfile,
@@ -747,7 +748,7 @@ pub const ROWS: &[Row] = &[
     row("profiles.extensions", Profiles, "Extensions", "Installed extensions", Control::Custom(C::InstalledExtensions))
         .says("From the Chrome Web Store. Each profile has its own.")
         .keys("add ons plugins installed extensions install extension url add from a link developer mode load unpacked extension"),
-    row("profiles.webStore", Profiles, "Extensions", "Get extensions", Button("Open Web Store", Act::Url("https://chromewebstore.google.com")))
+    row("profiles.webStore", Profiles, "Extensions", "Get extensions", Button("Open Web Store", Act::ProfileUrl("https://chromewebstore.google.com")))
         .says("Add to Ardia installs into this profile.")
         .keys("install extension chrome web store"),
     row("profiles.exportBookmarks", Profiles, "Data", "Export bookmarks", Control::Custom(C::ExportBookmarks))
@@ -832,6 +833,9 @@ pub const ROWS: &[Row] = &[
     row("tabs.autoPictureInPicture", Tabs, "Tabs and Top Apps", "Automatic Picture in Picture", Toggle("autoPictureInPicture"))
         .says("Videos and calls pop out when you switch tabs or leave the window.")
         .keys("pip video floating mini player"),
+    row("tabs.pipClosePausesVideo", Tabs, "Tabs and Top Apps", "Close button pauses Picture in Picture video", Toggle("pipClosePausesVideo"))
+        .says("The close button on a floating video also pauses it. Back to Tab keeps it playing.")
+        .keys("pip picture in picture close button x stop pause playing background mini player arc"),
     row("tabs.playingNowAcrossProfiles", Tabs, "Tabs and Top Apps", "Keep Playing now across profiles", Toggle("playingNowAcrossProfiles"))
         .explains("Media playing in one profile shows in every profile's sidebar.")
         .keys("playing now now playing media card media controls sidebar player music spotify youtube spaces every profile"),
@@ -1062,6 +1066,9 @@ pub const ROWS: &[Row] = &[
     row("shortcuts.optShiftClickOpensInGroup", Shortcuts, "Clicks", "⌥⇧-click opens tab in group", Toggle("optShiftClickOpensInGroup"))
         .explains("Opens the tab in a group with the current tab.")
         .keys("option shift click split"),
+    row("shortcuts.mouseGestures", Shortcuts, "Clicks", "Mouse gestures", Toggle("mouseGestures"))
+        .explains("Hold the right button and draw on a page: ← Back, → Forward, ↑↓ Reload, ↓→ Close Tab, ←↑ Reopen Closed Tab, →↑ New Tab, ↑← and ↑→ switch tabs. A right-click without drawing still opens the menu.")
+        .keys("mouse gesture gestures right click drag right drag draw edge vivaldi opera"),
     row("advanced.showFullUrl", Advanced, "Browsing", "Show full URL in the address bar", Toggle("showFullUrl"))
         .says("Instead of the site alone.")
         .keys("address url https"),
@@ -1177,16 +1184,12 @@ pub fn custom_new_tab_url(typed: &str) -> Option<String> {
 }
 
 pub fn keys_for(text: &str, platform: ardia_state::shortcuts::Platform) -> String {
-    use ardia_state::shortcuts::Platform;
     if platform.is_mac() {
         return text.to_owned();
     }
-    let text = text.replace("⌃Tab", "Ctrl+Tab");
-    let text = if platform == Platform::Linux {
-        text.replace("Quitting with ⌘Q", "Quitting with Ctrl+Shift+Q")
-    } else {
-        text
-    };
+    let text = text
+        .replace("⌃Tab", "Ctrl+Tab")
+        .replace("Quitting with ⌘Q", "Quitting with Ctrl+Shift+Q");
     ardia_state::shortcuts::key_text(&text, platform).into_owned()
 }
 
@@ -1541,6 +1544,36 @@ mod tests {
     }
 
     #[test]
+    fn mouse_gestures_sit_with_the_clicks_and_turn_up_in_search() {
+        let row = find("shortcuts.mouseGestures").expect("row");
+        assert_eq!(row.pane, Pane::Shortcuts);
+        assert_eq!(row.section, "Clicks");
+        assert_eq!(row.title, "Mouse gestures");
+        assert_eq!(row.control, Control::Toggle("mouseGestures"));
+        assert!(row.explained);
+        assert_eq!(
+            row.description,
+            "Hold the right button and draw on a page: ← Back, → Forward, ↑↓ Reload, ↓→ Close Tab, ←↑ Reopen Closed Tab, →↑ New Tab, ↑← and ↑→ switch tabs. A right-click without drawing still opens the menu."
+        );
+        let settings = Settings::default();
+        assert!(row.shown(&settings));
+        for query in ["mouse gestures", "mouse gesture", "right drag", "edge"] {
+            assert!(
+                search(query, &settings)
+                    .iter()
+                    .any(|row| row.id == "shortcuts.mouseGestures"),
+                "{query}"
+            );
+        }
+        assert_eq!(
+            search("mouse gestures", &settings)
+                .first()
+                .map(|row| row.id),
+            Some("shortcuts.mouseGestures")
+        );
+    }
+
+    #[test]
     fn search_ranks_titles_first_and_hides_unavailable_rows() {
         let settings = Settings::default();
         let hits = search("frame", &settings);
@@ -1572,7 +1605,10 @@ mod tests {
             .map(|(_, label)| *label)
             .expect("the quit row");
         assert_eq!(keys_for(quit, Platform::Mac), "Quitting with ⌘Q");
-        assert_eq!(keys_for(quit, Platform::Windows), "Quitting with Ctrl+Q");
+        assert_eq!(
+            keys_for(quit, Platform::Windows),
+            "Quitting with Ctrl+Shift+Q"
+        );
         assert_eq!(
             keys_for(quit, Platform::Linux),
             "Quitting with Ctrl+Shift+Q"

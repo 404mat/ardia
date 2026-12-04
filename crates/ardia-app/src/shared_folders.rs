@@ -1407,6 +1407,13 @@ pub struct SharedFolders {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Binding {
+    AlreadyBound,
+    Bound,
+    NotSaved,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Removal {
     Detached,
     Waiting,
@@ -1617,12 +1624,12 @@ impl SharedFolders {
             between();
         }
         let saved = save_folders(&self.data_dir, &folders, Some(&self.store));
+        self.save_failed
+            .store(saved.is_err(), std::sync::atomic::Ordering::Release);
         drop(saving);
         if let Err(problem) = &saved {
             log::warn!("the shared folders list wasn't saved: {problem}");
         }
-        self.save_failed
-            .store(saved.is_err(), std::sync::atomic::Ordering::Release);
         self.rewatch();
         saved.is_ok()
     }
@@ -1685,16 +1692,21 @@ impl SharedFolders {
             },
         );
         let saved = self.save();
+        drop(self.plan.lock());
+        self.wake.notify_all();
         self.notify();
         saved
     }
 
-    pub fn bind_if_unbound(&self, profile: &ProfileId, key: &str, made: &Resolved) -> bool {
+    pub fn bind_if_unbound(&self, profile: &ProfileId, key: &str, made: &Resolved) -> Binding {
         if self.bound(profile, key).is_some() {
-            return false;
+            return Binding::AlreadyBound;
         }
-        self.bind(profile, key, &made.path, Some(made.identity));
-        true
+        if self.bind(profile, key, &made.path, Some(made.identity)) {
+            Binding::Bound
+        } else {
+            Binding::NotSaved
+        }
     }
 
     pub fn unbind(&self, profile: &ProfileId, key: &str) -> bool {
@@ -1993,22 +2005,36 @@ fn run_rounds(me: &Weak<SharedFolders>) {
     loop {
         let Some(folders) = me.upgrade() else { return };
         let (due, check_local, poll) = {
+            let folders_guard = folders.folders.lock();
+            let has_folders = !folders_guard.is_empty();
             let mut plan = folders.plan.lock();
+            drop(folders_guard);
             if plan.stop {
                 return;
             }
+            if !has_folders && plan.due.is_empty() && plan.check_local_at.is_none() {
+                plan.next_poll = None;
+                folders.wake.wait(&mut plan);
+                continue;
+            }
             let now = Instant::now();
-            let next_poll = *plan.next_poll.get_or_insert(now + POLL);
+            let next_poll = has_folders.then(|| *plan.next_poll.get_or_insert(now + POLL));
             let soonest = plan
                 .due
                 .values()
                 .copied()
                 .chain(plan.check_local_at)
-                .chain(std::iter::once(next_poll))
-                .min()
-                .unwrap_or(next_poll);
-            if soonest > now {
-                folders.wake.wait_until(&mut plan, soonest);
+                .chain(next_poll)
+                .min();
+            match soonest {
+                Some(at) if at > now => {
+                    folders.wake.wait_until(&mut plan, at);
+                }
+                None => {
+                    folders.wake.wait(&mut plan);
+                    continue;
+                }
+                Some(_) => {}
             }
             if plan.stop {
                 return;
@@ -2027,7 +2053,7 @@ fn run_rounds(me: &Weak<SharedFolders>) {
             if check {
                 plan.check_local_at = None;
             }
-            let poll = plan.next_poll.is_some_and(|at| at <= now);
+            let poll = has_folders && plan.next_poll.is_some_and(|at| at <= now);
             if poll {
                 plan.next_poll = Some(now + POLL);
             }
@@ -2497,11 +2523,18 @@ pub fn share_folder(
                 return SyncAnswer::Failed(problem.text());
             }
         };
-        if !folders.bind_if_unbound(&g.profile_id, &key, &made) {
-            discard(&made);
+        match folders.bind_if_unbound(&g.profile_id, &key, &made) {
+            Binding::Bound => {}
+            Binding::AlreadyBound => {
+                discard(&made);
+            }
+            Binding::NotSaved => return SyncAnswer::Failed(SAVE_FAILED.to_owned()),
         }
     }
     folders.round(&g.profile_id, &key);
+    if folders.save_failed() {
+        return SyncAnswer::Failed(SAVE_FAILED.to_owned());
+    }
     let Some(folder) = folders.bound(&g.profile_id, &key) else {
         return SyncAnswer::Flag(false);
     };
@@ -2867,6 +2900,24 @@ mod round_tests {
         assert!(stopped.finished && !stopped.succeeded);
     }
 
+    #[test]
+    fn a_share_whose_bind_fails_to_save_reports_not_saved() {
+        let data = tempfile::tempdir().unwrap();
+        let shared = tempfile::tempdir().unwrap();
+        let (store, window) = mac("w");
+        let group = shared_group(&store, &window, &[]);
+        let folders = SharedFolders::new(data.path(), true, store.clone(), Weak::new());
+        let made = create(&shared.path().to_string_lossy(), None, "Team Links").unwrap();
+        let profile = ProfileId::new("default");
+        let key = store.snapshot().groups[&group].pin_key().to_owned();
+        std::fs::create_dir_all(data.path().join(DOC).join("in-the-way")).unwrap();
+        assert_eq!(
+            folders.bind_if_unbound(&profile, &key, &made),
+            Binding::NotSaved,
+            "Share Folder reported a binding that was never saved"
+        );
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn a_file_another_mac_writes_schedules_a_round_without_polling() {
@@ -2928,6 +2979,7 @@ mod round_tests {
             group: group.clone(),
             profile: to,
             background: false,
+            place: None,
         };
         assert_eq!(
             removed_group(&move_to(work.clone()), &store.snapshot()),
