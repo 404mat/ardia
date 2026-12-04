@@ -630,6 +630,7 @@ pub fn read_entry(relative: &str) -> Result<String, String> {
 pub mod stderr_io {
     use std::ffi::c_void;
     use std::ptr::{null, null_mut};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::OnceLock;
     use windows_sys::Win32::Foundation::{
         CloseHandle, DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE, INVALID_HANDLE_VALUE,
@@ -670,6 +671,7 @@ pub mod stderr_io {
     }
 
     static LAST_WORDS: OnceLock<LastWords> = OnceLock::new();
+    static LAST_WORDS_CLAIMED: AtomicBool = AtomicBool::new(false);
     const LAST_WORDS_WAIT_MS: u32 = 200;
 
     pub fn last_words(message: &'static str) {
@@ -681,6 +683,9 @@ pub mod stderr_io {
     }
 
     pub(crate) fn last_words_on(handle: HANDLE, message: &'static str) {
+        if LAST_WORDS_CLAIMED.swap(true, Ordering::AcqRel) {
+            return;
+        }
         let process = unsafe { GetCurrentProcess() };
         let mut owned: HANDLE = null_mut();
         if unsafe {
@@ -840,7 +845,7 @@ mod tests {
         use std::io::Write;
         use std::os::windows::io::AsRawHandle;
         let (reader, mut writer) = std::io::pipe().unwrap();
-        let handle = writer.as_raw_handle() as usize;
+        let speaker = writer.try_clone().unwrap();
         let (writing, stuck) = std::sync::mpsc::channel();
         let flooding = std::thread::spawn(move || {
             let _ = writing.send(());
@@ -851,7 +856,8 @@ mod tests {
         let (spoke, returned) = std::sync::mpsc::channel();
         let speaking = std::thread::spawn(move || {
             let started = std::time::Instant::now();
-            stderr_io::last_words_on(handle as win::HANDLE, "over its limit");
+            stderr_io::last_words_on(speaker.as_raw_handle() as win::HANDLE, "over its limit");
+            drop(speaker);
             let _ = spoke.send(started.elapsed());
         });
         let took = returned.recv_timeout(Duration::from_secs(2));
