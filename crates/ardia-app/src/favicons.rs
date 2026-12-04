@@ -115,47 +115,11 @@ pub fn sniff(bytes: &[u8]) -> Option<ImageFormat> {
     }
 }
 
-fn locked_down_svg_options() -> resvg::usvg::Options<'static> {
-    resvg::usvg::Options {
-        image_href_resolver: resvg::usvg::ImageHrefResolver {
-            resolve_data: Box::new(|_, _, _| None),
-            resolve_string: Box::new(|_, _| None),
-        },
-        ..resvg::usvg::Options::default()
-    }
-}
-
 pub(crate) fn svg_raster(bytes: &[u8], side: u32) -> Option<image::RgbaImage> {
     if bytes.is_empty() || bytes.len() > MAX_ICON_BYTES {
         return None;
     }
-    let tree = resvg::usvg::Tree::from_data(bytes, &locked_down_svg_options()).ok()?;
-    let size = tree.size();
-    let (width, height) = (size.width(), size.height());
-    if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
-        return None;
-    }
-    let scale = (side as f32 / width).min(side as f32 / height);
-    let fit = |extent: f32| ((extent * scale).ceil() as u32).clamp(1, side);
-    let (out_width, out_height) = (fit(width), fit(height));
-    let mut pixmap = resvg::tiny_skia::Pixmap::new(out_width, out_height)?;
-    resvg::render(
-        &tree,
-        resvg::tiny_skia::Transform::from_scale(scale, scale),
-        &mut pixmap.as_mut(),
-    );
-    let rgba: Vec<u8> = pixmap
-        .pixels()
-        .iter()
-        .flat_map(|pixel| {
-            let color = pixel.demultiply();
-            [color.red(), color.green(), color.blue(), color.alpha()]
-        })
-        .collect();
-    if rgba.iter().skip(3).step_by(4).all(|alpha| *alpha == 0) {
-        return None;
-    }
-    image::RgbaImage::from_raw(out_width, out_height, rgba)
+    ardia_ui::primitives::favicon::svg_raster(bytes, side)
 }
 
 pub fn svg_theme(bytes: &[u8]) -> Option<IconTheme> {

@@ -330,6 +330,33 @@ pub fn read_head_doc(fs: &dyn Durable, data_dir: &Path) -> Result<Option<SyncDoc
     ))
 }
 
+fn step_header(
+    txn: &Txn,
+    generation: u64,
+    n: u64,
+    prev: String,
+    acks: Vec<EffectId>,
+) -> FrameHeader {
+    FrameHeader {
+        v: FORMAT,
+        kind: "frame".into(),
+        generation,
+        n,
+        prev,
+        doc: txn.doc.as_ref().map(codec::doc_value),
+        effects: txn
+            .effects
+            .iter()
+            .enumerate()
+            .map(|(i, effect)| Listed {
+                id: format!("g{generation}.f{n}.{i}"),
+                effect: effect.clone(),
+            })
+            .collect(),
+        acks,
+    }
+}
+
 fn refused_open(consent: Option<&Consent>, problem: OpenError) -> OpenError {
     match &problem {
         OpenError::Damaged(_) => counts::add_for(consent, DAMAGED, 1),
@@ -731,25 +758,13 @@ impl SyncStore {
         }
         let n = self.head.id.n + 1;
         let generation = self.head.id.generation;
-        let effects: Vec<Listed> = txn
-            .effects
-            .iter()
-            .enumerate()
-            .map(|(i, effect)| Listed {
-                id: format!("g{generation}.f{n}.{i}"),
-                effect: effect.clone(),
-            })
-            .collect();
-        let header = FrameHeader {
-            v: FORMAT,
-            kind: "frame".into(),
+        let header = step_header(
+            &txn,
             generation,
             n,
-            prev: self.last_hash.clone(),
-            doc: txn.doc.as_ref().map(codec::doc_value),
-            effects,
-            acks: self.acks_queued.clone(),
-        };
+            self.last_hash.clone(),
+            self.acks_queued.clone(),
+        );
         let clock = if self.head.locked {
             None
         } else {
@@ -768,8 +783,10 @@ impl SyncStore {
         let over = loaded.is_some_and(|len| len > cap);
         let fits_after_compaction = || {
             let (_, compacted) = self.measured_compaction();
+            let next = step_header(&txn, generation + 1, 1, hash_hex(b""), Vec::new());
+            let step = encoded_len(&next, body.as_ref());
             compacted
-                .zip(measured)
+                .zip(step)
                 .is_some_and(|(snapshot, step)| snapshot.saturating_add(step) <= cap)
         };
         if over && self.head.id.n > 0 && fits_after_compaction() {

@@ -2034,6 +2034,78 @@ fn a_chain_near_the_cap_compacts_and_the_step_lands() {
     assert!(again.head().same_contents(&landed));
 }
 
+fn acked_chain_at(dir: &Path) -> (Arc<SmallReads>, SyncStore) {
+    let (fs, mut store) = small_reads_with(dir, ROOMY_CAP);
+    for step in 0..4 {
+        commit_scope(&mut store, "a", &bulky_scope(&format!("a{step}"), 1)).unwrap();
+    }
+    let base = store.head().id;
+    store
+        .commit(
+            base,
+            Txn {
+                setup: Some("su-1".into()),
+                effects: (0..200)
+                    .map(|i| Effect::StoreMark {
+                        mark: format!("m{i}"),
+                    })
+                    .collect(),
+                ..Txn::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(store.run_effects(&Log::default(), false), 200);
+    (fs, store)
+}
+
+#[test]
+fn a_step_that_fits_only_once_its_queued_acks_fold_into_the_snapshot_compacts_and_lands() {
+    let _started = crate::telemetry::test_client::start_isolated(true);
+    let probe = tempfile::tempdir().unwrap();
+    let (_probe_fs, mut probed) = acked_chain_at(probe.path());
+    let base = probed.head().id;
+    let compacted = probed.compact(base).unwrap();
+    commit_scope(&mut probed, "b", &bulky_scope("b", 1)).unwrap();
+    let exact = head_generation_bytes(probe.path(), compacted.generation);
+    let at = tempfile::tempdir().unwrap();
+    let (fs, mut store) = acked_chain_at(at.path());
+    let before = store.head().id;
+    let chain = head_generation_bytes(at.path(), before.generation);
+    assert!(
+        chain > exact,
+        "{chain} saved against {exact} after compaction"
+    );
+    fs.lower_to(exact);
+    commit_scope(&mut store, "b", &bulky_scope("b", 1))
+        .unwrap_or_else(|problem| panic!("refused at the exact fit {exact}: {problem:?}"));
+    let landed = store.head().clone();
+    assert_eq!(landed.id.generation, before.generation + 1);
+    assert_eq!(landed.id.n, 1);
+    assert_eq!(
+        head_generation_bytes(at.path(), landed.id.generation),
+        exact
+    );
+    let tight = tempfile::tempdir().unwrap();
+    let (tight_fs, mut refused) = acked_chain_at(tight.path());
+    let kept = refused.head().id;
+    tight_fs.lower_to(exact - 1);
+    assert!(commit_scope(&mut refused, "b", &bulky_scope("b", 1)).is_err());
+    assert_eq!(
+        refused.head().id,
+        kept,
+        "nothing was rewritten for a step that can't fit"
+    );
+    assert!(
+        !store_root(tight.path())
+            .join(gen_dir(kept.generation + 1))
+            .exists()
+    );
+    drop(store);
+    let mut again = SyncStore::open(at.path(), fs).unwrap();
+    again.unlock(keys()).unwrap();
+    assert!(again.head().same_contents(&landed));
+}
+
 #[test]
 fn a_snapshot_the_store_would_refuse_to_load_is_never_written() {
     use super::durable::MAX_LOADED_STATE;
