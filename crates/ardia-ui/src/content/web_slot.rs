@@ -109,6 +109,23 @@ pub fn docked_corners(
     }
 }
 
+pub const DOCKED_DEVTOOLS_SHARE: f32 = 0.38;
+
+pub fn page_area(
+    size: (f32, f32),
+    layout: Option<ardia_engine::DevToolsLayout>,
+) -> (f32, f32, f32, f32) {
+    match layout.filter(|layout| layout.devtools.width > 0.0 && layout.devtools.height > 0.0) {
+        Some(layout) => (
+            layout.page.x as f32,
+            layout.page.y as f32,
+            layout.page.width as f32,
+            layout.page.height as f32,
+        ),
+        None => (0.0, 0.0, size.0 * (1.0 - DOCKED_DEVTOOLS_SHARE), size.1),
+    }
+}
+
 pub fn web_slot(
     c: &Chrome,
     tab: &Tab,
@@ -178,7 +195,7 @@ pub fn web_slot(
             this.child(
                 div()
                     .flex_none()
-                    .w(relative(0.38))
+                    .w(relative(DOCKED_DEVTOOLS_SHARE))
                     .h_full()
                     .border_l(px(1.))
                     .border_color(c.p.divider)
