@@ -1492,7 +1492,11 @@ pub(crate) fn aim_edge(
     let pointer_x = f32::from(pointer.x);
     let start = with_drag(c_window, |s| {
         let edge = edge_at(zone, pointer_x, s.edge).filter(|_| {
-            s.dragging.is_some() && s.lifted && s.over_profile.is_none() && !drags_split(s)
+            s.dragging.is_some()
+                && s.lifted
+                && !s.over_tiles
+                && s.over_profile.is_none()
+                && !drags_split(s)
         });
         if edge.is_none() {
             s.edge_spent = false;

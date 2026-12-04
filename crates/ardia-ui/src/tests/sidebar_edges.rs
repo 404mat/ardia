@@ -490,6 +490,11 @@ fn a_drag_paged_onto_top_apps_under_a_resting_pointer_pins_a_tile_there(cx: &mut
         visual.simulate_mouse_move(resting, MouseButton::Left, Modifiers::none());
         visual.run_until_parked();
     }
+    assert_eq!(
+        crate::sidebar::drag::with_drag(browser.window.as_str(), |s| s.edge),
+        None,
+        "a pointer resting on a tile near the sidebar's edge aims at the tile, not the edge"
+    );
     page_to(&browser, &work);
     wait_out_paging(&browser, cx);
     let window = browser.window.as_str().to_owned();
@@ -509,6 +514,53 @@ fn a_drag_paged_onto_top_apps_under_a_resting_pointer_pins_a_tile_there(cx: &mut
         "{:?}",
         tab.pin
     );
+}
+
+#[gpui::test]
+fn a_row_held_over_the_list_at_the_sidebars_edge_pages_to_the_next_profile(
+    cx: &mut TestAppContext,
+) {
+    let browser = Browser::open(cx);
+    let home_tile = browser.new_tab(cx, "https://home-tile.test/");
+    set_pin(&browser, cx, &home_tile, TabPin::TILE);
+    let d = browser.new_tab(cx, "https://d.test/");
+    let e = browser.new_tab(cx, "https://e.test/");
+    let home = home_profile(&browser);
+    let work = work_profile(&browser, cx);
+    switch_to(&browser, cx, &work);
+    browser.new_tab(cx, "https://w-list.test/");
+    switch_to(&browser, cx, &home);
+    browser.redraw(cx);
+    wait_out_paging(&browser, cx);
+    let from = browser
+        .bounds(cx, selector("tab-row", d.as_str()))
+        .expect("row d");
+    let over = browser
+        .bounds(cx, selector("tab-row", e.as_str()))
+        .expect("row e");
+    let at_edge = point(over.right() - px(3.), over.center().y);
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_down(from.center(), MouseButton::Left, Modifiers::none());
+    visual.simulate_mouse_move(
+        from.center() + point(px(0.), px(12.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    visual.run_until_parked();
+    for _ in 0..3 {
+        visual.simulate_mouse_move(at_edge, MouseButton::Left, Modifiers::none());
+        visual.run_until_parked();
+    }
+    assert_eq!(
+        crate::sidebar::drag::with_drag(browser.window.as_str(), |s| s.edge),
+        Some(crate::sidebar::drag::Edge::Right),
+        "a row's own edge sits inside the sidebar's edge band, so the edge arms over it"
+    );
+    next_frames(&browser, cx, crate::sidebar::drag::EDGE_HOLD_MS + 200);
+    assert_eq!(home_profile(&browser), work);
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_up(at_edge, MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
 }
 
 #[gpui::test]
