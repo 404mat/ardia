@@ -41,6 +41,7 @@ On Android, missing on iPhone:
 
 | Feature | iPhone today |
 |---|---|
+| Sync through Google Drive (#6549) | iCloud Drive sync |
 | Add to Home Screen for the current page | not in the page's Share sheet yet (#5784, proposed in #5800) |
 
 Waiting on the owner (the other phone may have no way to match):
