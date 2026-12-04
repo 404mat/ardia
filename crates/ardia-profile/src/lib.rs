@@ -1244,34 +1244,42 @@ pub(crate) mod tests {
         let _guard = lock();
         reset_telemetry_for_tests();
         record::reset_for_tests();
-        let perf_events = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let counter = Arc::clone(&perf_events);
+        let first_perf: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
+        let seen = Arc::clone(&first_perf);
         set_telemetry(
             Arc::new(|| Some("epoch-1".into())),
             Arc::new(move |name, _, _| {
-                if name == report::PERF_EVENT {
-                    counter.fetch_add(1, Ordering::AcqRel);
+                if name == report::PERF_EVENT
+                    && let Ok(mut first) = seen.lock()
+                {
+                    first.get_or_insert_with(Instant::now);
                 }
             }),
         );
         let started = Instant::now();
-        let interval = Duration::from_millis(80);
+        let interval = Duration::from_secs(1);
         let handle = std::thread::spawn(move || {
             run_report_loop(Mode::On, started, interval);
         });
-        std::thread::sleep(Duration::from_millis(40));
+        std::thread::sleep(Duration::from_millis(800));
         wake_reporter();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline && perf_events.load(Ordering::Acquire) == 0 {
+        let deadline = started + Duration::from_secs(5);
+        while Instant::now() < deadline && first_perf.lock().is_ok_and(|first| first.is_none()) {
             std::thread::sleep(Duration::from_millis(10));
         }
         STOPPING.store(true, Ordering::Release);
         wake_reporter();
         handle.join().expect("report loop exits");
         reset_telemetry_for_tests();
+        let first = first_perf
+            .lock()
+            .ok()
+            .and_then(|first| *first)
+            .expect("a perf summary was sent");
         assert!(
-            perf_events.load(Ordering::Acquire) >= 1,
-            "mid-interval wakeup must not reset the telemetry deadline or starve PERF_EVENT"
+            first.saturating_duration_since(started) < Duration::from_millis(1_600),
+            "a wake 0.8 s into a 1 s interval pushed the summary to {:?}; it must stay on the baseline deadline",
+            first.saturating_duration_since(started)
         );
     }
 
