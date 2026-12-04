@@ -15,12 +15,13 @@ import time
 p=argparse.ArgumentParser()
 p.add_argument('--app',required=True)
 p.add_argument('--out',required=True)
+p.add_argument('--settings-only-shutdown',action='store_true')
 a=p.parse_args()
 out=Path(a.out).resolve();out.mkdir(parents=True,exist_ok=True)
 data=out/'data';data.mkdir()
 root=Path(__file__).resolve().parents[2]
 windows=os.name=='nt'
-rows=[];calls=[];seq=0;connection=None;proc=None
+rows=[];calls=[];seq=0;connection=None;proc=None;quit_requested=False
 class Blocked(Exception):pass
 
 def save(name,value):
@@ -146,6 +147,17 @@ def select_profiles():
  for node in ui():
   if 'Import' in node.get('window','') and 'check' in node.get('role','').lower() and node.get('checked') is False:
    ui('act',node['id']);time.sleep(.2)
+def settings_only_shutdown():
+ global quit_requested
+ rpc('settings.set',{'values':{'shortcuts':{'openSettings':'f6'}}});key('f6');time.sleep(.5);shot('settings-before-browser-close')
+ if not any('Settings' in n.get('window','') for n in ui()):raise Blocked('ordinary Settings window was not observable')
+ rpc('windows.close',{'window':main});shot('settings-only-after-browser-close')
+ rpc('quit');quit_requested=True
+ proc.wait(timeout=15)
+ text=(out/'stderr.log').read_text(errors='replace')
+ assert proc.returncode==0,'Settings-only shutdown returned '+str(proc.returncode)
+ assert 'panicked at' not in text,'Settings-only shutdown logged a Rust panic'
+ return {'exitCode':proc.returncode,'remainingWindowsBeforeQuit':'Settings only'}
 def import_browser(browser):
  key('f8');time.sleep(1);shot('05-'+browser+'-import-choose')
  try:act('Firefox' if browser=='firefox' else 'Zen')
@@ -205,7 +217,7 @@ for browser,source in [('firefox','Firefox'),('zen','zen')]:
 for k in ['APPDATA' if windows else 'XDG_CONFIG_HOME']:env[k]=str(out/'sources')
 seed={'version':2,'profiles':{'default':{'id':'default','name':'Personal','color':'#007AFF','createdAt':1}},'profileOrder':['default'],'windows':[{'id':'app-features-w1','profileId':'default','incognito':False,'sidebarOpen':True,'frame':[80,80,1080,720],'createdAt':1,'tabIds':[],'activeTabIds':{}}],'windowOrder':['app-features-w1'],'focusedWindowId':'app-features-w1','tabs':[],'groups':[],'splits':[],'closedTabs':[],'closedWindows':[],'closedGroups':[],'cleanedTabs':[],'settings':{'defaultProfileId':'default','onboardingCompleted':True,'cliControl':True,'restoreSession':True,'warnBeforeQuitting':False,'warnBeforeClosingWindow':False,'warnBeforeClosingLastTab':False}}
 (data/'session.json').write_text(json.dumps(seed))
-env.update(ARDIA_BACKGROUND='1',ARDIA_DATA_DIR=str(data),ARDIA_TEST_INPUT='1',ARDIA_LOG='info,ardia_app=debug')
+env.update(ARDIA_BACKGROUND='1',ARDIA_DATA_DIR=str(data),ARDIA_TEST_INPUT='1',ARDIA_LOG='info,ardia_app=debug',RUST_BACKTRACE='1')
 exe=Path(a.app)/('Ardia.exe' if windows else 'chrome')
 stdout=open(out/'stdout.log','w');stderr=open(out/'stderr.log','w')
 try:
@@ -226,18 +238,21 @@ try:
  try:act('Not now')
  except Blocked:pass
  rpc('new_tab',{'window':main,'url':'about:blank'})
- case('ordinary-shortcuts-list-and-rebind',shortcuts)
- case('synthetic-firefox-import',lambda:import_browser('firefox'))
- case('synthetic-zen-import',lambda:import_browser('zen'))
- case('import-clash-safe-dismissal',clash)
- case('close-confirmation-Escape-keeps-window',close_dismissal)
+ if a.settings_only_shutdown:case('settings-only-shutdown',settings_only_shutdown)
+ else:
+  case('ordinary-shortcuts-list-and-rebind',shortcuts)
+  case('synthetic-firefox-import',lambda:import_browser('firefox'))
+  case('synthetic-zen-import',lambda:import_browser('zen'))
+  case('import-clash-safe-dismissal',clash)
+  case('close-confirmation-Escape-keeps-window',close_dismissal)
 except Exception as e:
  for name in ['ordinary-shortcuts-list-and-rebind','close-confirmation-Escape-keeps-window','synthetic-firefox-import','synthetic-zen-import','import-clash-safe-dismissal']:
   if not any(r['name']==name for r in rows):rows.append({'name':name,'status':'BLOCKED','detail':'startup/control: '+repr(e)})
  shot('startup-blocker')
 finally:
  if connection:
-  try:rpc('quit')
+  try:
+   if not quit_requested:rpc('quit')
   except Exception:pass
   try:connection.close()
   except Exception:pass
