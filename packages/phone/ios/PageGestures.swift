@@ -282,6 +282,7 @@ final class PageGestures: NSObject, UIGestureRecognizerDelegate {
       container.bringSubviewToFront(state.target)
       state.target.transform = .identity
       state.target.layer.shadowOpacity = 0
+      self.fadingTarget = state.target
       if state.direction == .back ? !page.canGoBack : !page.canGoForward {
         self.onSwipedPastHistory?(state.direction)
       } else if state.direction == .back {
@@ -289,7 +290,6 @@ final class PageGestures: NSObject, UIGestureRecognizerDelegate {
       } else {
         page.goForward()
       }
-      self.fadingTarget = state.target
       UIView.animate(withDuration: 0.2, delay: 0.25, options: [.curveEaseOut, .allowUserInteraction]) {
         state.target.alpha = 0
       } completion: { [weak self] _ in
