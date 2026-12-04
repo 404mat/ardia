@@ -1,0 +1,29 @@
+--- a/chrome/browser/extensions/api/extension_action/extension_action_api.cc
++++ b/chrome/browser/extensions/api/extension_action/extension_action_api.cc
+@@ -62,6 +62,11 @@
+ using content::WebContents;
+ using extensions::browser_window_util::GetLastActiveBrowserWithProfile;
+ 
++#if BUILDFLAG(IS_WIN)
++std::optional<bool> (*g_ardia_win_active_extension_browser)(
++    BrowserWindowInterface*) = nullptr;
++#endif
++
+ std::optional<bool> (*g_ardia_open_action_popup)(
+     BrowserWindowInterface& browser,
+     const extensions::Extension& extension,
+@@ -119,6 +124,14 @@
+   BrowserWindowInterface* browser = GetLastActiveBrowserWithProfile(
+       profile,
+       /*include_incognito_or_parent=*/check_incognito_profile);
++#if BUILDFLAG(IS_WIN)
++  if (browser && g_ardia_win_active_extension_browser) {
++    if (std::optional<bool> active =
++            g_ardia_win_active_extension_browser(browser)) {
++      return *active ? browser : nullptr;
++    }
++  }
++#endif
+   return browser && browser->GetWindow()->IsActive() ? browser : nullptr;
+ }
+ 

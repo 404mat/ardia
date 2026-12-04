@@ -76,3 +76,5 @@ chromium chromium-win-companion-fullscreen.patch
 chromium chromium-win-gpui-page-script.patch
 
 chromium chromium-win-gpui-docked-devtools.patch
+
+chromium chromium-win-active-extension-window.patch
