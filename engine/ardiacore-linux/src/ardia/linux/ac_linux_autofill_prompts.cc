@@ -15,6 +15,9 @@
 #include "base/supports_user_data.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
+#include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/weak_document_ptr.h"
+#include "content/public/browser/web_contents_observer.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/ui/autofill/address_bubbles_controller.h"
 #include "chrome/browser/ui/autofill/autofill_bubble_base.h"
@@ -68,15 +71,25 @@ struct PromptSlot : public base::SupportsUserData::Data {
 };
 const char kSlotKey[] = "ardia_linux_autofill_prompt";
 
-class Prompt : public autofill::AutofillBubbleBase {
+class Prompt : public autofill::AutofillBubbleBase,
+               public content::WebContentsObserver {
  public:
-  explicit Prompt(content::WebContents* contents) : contents_(contents->GetWeakPtr()), id_(++g_last_prompt_id) {}
+  explicit Prompt(content::WebContents* contents)
+      : content::WebContentsObserver(contents), contents_(contents->GetWeakPtr()),
+        document_(contents->GetPrimaryMainFrame()->GetWeakDocumentPtr()), id_(++g_last_prompt_id) {}
   Prompt(const Prompt&) = delete;
   Prompt& operator=(const Prompt&) = delete;
   ~Prompt() override = default;
 
   int prompt_id() const { return id_; }
   bool closed() const { return closed_; }
+  bool Current() const {
+    if (closed_ || !contents_) return false;
+    auto* frame = document_.AsRenderFrameHostIfValid();
+    if (!frame || frame != contents_->GetPrimaryMainFrame()) return false;
+    auto* slot = static_cast<PromptSlot*>(contents_->GetUserData(kSlotKey));
+    return slot && slot->prompt.get() == this;
+  }
   base::WeakPtr<Prompt> GetWeakPtr() { return weak_factory_.GetWeakPtr(); }
 
   virtual base::DictValue Describe() const = 0;
@@ -90,20 +103,27 @@ class Prompt : public autofill::AutofillBubbleBase {
   }
 
   autofill::AutofillBubbleBase* Show() {
+    auto* previous = static_cast<PromptSlot*>(contents_->GetUserData(kSlotKey));
+    if (previous && previous->prompt && previous->prompt.get() != this) previous->prompt->Hide();
+    auto* frame = document_.AsRenderFrameHostIfValid();
+    if (!contents_ || !frame || frame != contents_->GetPrimaryMainFrame()) {
+      Hide();
+      return this;
+    }
     auto slot = std::make_unique<PromptSlot>();
     slot->prompt = GetWeakPtr();
     contents_->SetUserData(kSlotKey, std::move(slot));
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, base::BindOnce(
                        [](base::WeakPtr<Prompt> prompt) {
-                         if (prompt && !prompt->closed()) prompt->Notify(prompt->Payload());
+                         if (prompt && prompt->Current()) prompt->Notify(prompt->Payload());
                        },
                        GetWeakPtr()));
     return this;
   }
 
   void Answer(AutofillAnswer answer) {
-    if (closed_) return;
+    if (!Current()) return;
     if (answer == AutofillAnswer::kAccept) {
       Accept();
     } else if (answer == AutofillAnswer::kDecline) {
@@ -113,6 +133,10 @@ class Prompt : public autofill::AutofillBubbleBase {
   }
 
   void Hide() override { Close(ClosedBy::kChrome, AutofillAnswer::kDismiss); }
+  void DidFinishNavigation(content::NavigationHandle* handle) override {
+    if (handle->IsInPrimaryMainFrame() && handle->HasCommitted() && !handle->IsSameDocument()) Hide();
+  }
+  void WebContentsDestroyed() override { Hide(); }
   bool IsMouseHovered() const override { return false; }
 
  protected:
@@ -140,6 +164,7 @@ class Prompt : public autofill::AutofillBubbleBase {
   }
 
   base::WeakPtr<content::WebContents> contents_;
+  const content::WeakDocumentPtr document_;
   const int id_;
   bool closed_ = false;
   base::WeakPtrFactory<Prompt> weak_factory_{this};
@@ -309,7 +334,7 @@ class SkippedBubble : public autofill::AutofillBubbleBase {
 Prompt* PendingPrompt(content::WebContents* contents) {
   auto* slot = contents ? static_cast<PromptSlot*>(contents->GetUserData(kSlotKey)) : nullptr;
   Prompt* prompt = slot ? slot->prompt.get() : nullptr;
-  return prompt && !prompt->closed() ? prompt : nullptr;
+  return prompt && prompt->Current() ? prompt : nullptr;
 }
 
 autofill::AutofillBubbleBase* ShowSaveCard(content::WebContents* contents,
@@ -457,7 +482,8 @@ std::string ResolveAutofillPrompt(content::WebContents* contents, const base::Li
   const auto answer = ParseAutofillAnswer(args[1].GetString());
   if (!answer) return "resolveAutofillPrompt requires accept, decline or dismiss";
   Prompt* prompt = PendingPrompt(contents);
-  if (prompt && prompt->prompt_id() == args[0].GetInt()) prompt->Answer(*answer);
+  if (!prompt || prompt->prompt_id() != args[0].GetInt()) return "The autofill prompt is no longer current";
+  prompt->Answer(*answer);
   return std::string();
 }
 

@@ -76,6 +76,8 @@
 #include "chrome/browser/profiles/delete_profile_helper.h"
 #include "chrome/browser/profiles/profile_metrics.h"
 #include "chrome/browser/profiles/profile_destroyer.h"
+#include "chrome/browser/profiles/profile_manager_observer.h"
+#include "chrome/browser/profiles/nuke_profile_directory_utils.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/resource_coordinator/lifecycle_unit_state.mojom.h"
 #include "chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h"
@@ -143,6 +145,7 @@
 #include "ui/events/keycodes/keyboard_codes.h"
 #include "ui/gfx/geometry/rect.h"
 #include "url/gurl.h"
+#include "url/origin.h"
 
 class BrowserFrameView;
 class BrowserView;
@@ -677,6 +680,58 @@ class AppReply {
   ArdiaEngineReply callback_ = nullptr;
   void* context_ = nullptr;
   std::shared_ptr<bool> inline_flag_;
+};
+
+class ProfileDeletion : public ProfileManagerObserver {
+ public:
+  static void Start(Profile* profile, AppReply reply) {
+    auto* request = new ProfileDeletion(profile->GetPath(), std::move(reply));
+    request->Begin(profile);
+  }
+  void OnProfileMarkedForPermanentDeletion(Profile* profile) override {
+    if (profile && profile->GetPath() == path_) ScheduleFinish(IsProfileDirectoryMarkedForDeletion(path_));
+  }
+  void OnProfileManagerDestroying() override { ScheduleFinish(false); }
+ private:
+  ProfileDeletion(base::FilePath path, AppReply reply)
+      : path_(std::move(path)), reply_(std::move(reply)) {}
+  void Begin(Profile* profile) {
+    if (IsProfileDirectoryMarkedForDeletion(path_)) {
+      ScheduleFinish(true);
+      return;
+    }
+    ProfileManager* manager = g_browser_process->profile_manager();
+    observation_.Observe(manager);
+    timeout_.Start(FROM_HERE, base::Seconds(30),
+                   base::BindOnce(&ProfileDeletion::Finish, base::Unretained(this), false));
+    base::WeakPtr<Profile> weak = profile->GetWeakPtr();
+    const base::FilePath path = path_;
+    manager->GetDeleteProfileHelper().MaybeScheduleProfileForDeletion(
+        path, base::DoNothing(), ProfileMetrics::DELETE_PROFILE_SETTINGS);
+    if (weak) manager->ClearFirstBrowserWindowKeepAlive(weak.get());
+  }
+  void ScheduleFinish(bool deleted) {
+    if (finishing_) return;
+    finishing_ = true;
+    timeout_.Stop();
+    observation_.Reset();
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(&ProfileDeletion::Finish, weak_factory_.GetWeakPtr(), deleted));
+  }
+  void Finish(bool deleted) {
+    timeout_.Stop();
+    observation_.Reset();
+    base::DictValue result;
+    result.Set("deleted", deleted);
+    reply_.SendDict(std::move(result));
+    delete this;
+  }
+  const base::FilePath path_;
+  AppReply reply_;
+  base::OneShotTimer timeout_;
+  bool finishing_ = false;
+  base::ScopedObservation<ProfileManager, ProfileManagerObserver> observation_{this};
+  base::WeakPtrFactory<ProfileDeletion> weak_factory_{this};
 };
 
 class AppTabObserver
@@ -2829,21 +2884,24 @@ class LinuxAppHost : public BrowserCollectionObserver,
     }
     if (op == "delete") {
       ProfileManager* manager = g_browser_process->profile_manager();
+      bool live_contents = false;
+      GlobalBrowserCollection::GetInstance()->ForEach(
+          [&](BrowserWindowInterface* browser) {
+            if (browser->GetProfile() == profile && browser->GetTabStripModel()->count() > 0) {
+              live_contents = true;
+            }
+            return true;
+          });
       const bool allowed = profile->IsRegularProfile() &&
-          profile->GetPath() != manager->user_data_dir().Append(
-                                    ProfileManager::GetInitialProfileDir());
-      if (allowed) {
-        base::WeakPtr<Profile> weak = profile->GetWeakPtr();
-        manager->GetDeleteProfileHelper().MaybeScheduleProfileForDeletion(
-            profile->GetPath(), base::DoNothing(),
-            ProfileMetrics::DELETE_PROFILE_SETTINGS);
-        if (weak) {
-          manager->ClearFirstBrowserWindowKeepAlive(weak.get());
-        }
+          !profile->HasAnyOffTheRecordProfile() && !live_contents &&
+          profile->GetPath() != manager->user_data_dir().Append(ProfileManager::GetInitialProfileDir());
+      if (!allowed) {
+        base::DictValue result;
+        result.Set("deleted", false);
+        reply.SendDict(std::move(result));
+      } else {
+        ProfileDeletion::Start(profile, std::move(reply));
       }
-      base::DictValue result;
-      result.Set("deleted", allowed);
-      reply.SendDict(std::move(result));
       return;
     }
     reply.SendError("unsupported");
@@ -2853,6 +2911,10 @@ class LinuxAppHost : public BrowserCollectionObserver,
     const std::string op = StringArg(args, "op");
     const std::string profile = StringArg(args, "profile");
     if (op == "load") {
+      if (profile.find('@') != std::string::npos) {
+        reply.SendError("regular profile names cannot contain the private marker");
+        return;
+      }
       ResolveDesktopProfile(
           profile, false,
           base::BindOnce(
@@ -2882,9 +2944,24 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return;
     }
     if (op == "offTheRecord") {
-      base::DictValue result;
-      result.Set("profile", "@" + profile);
-      reply.SendDict(std::move(result));
+      if (profile.find('@') != std::string::npos) {
+        reply.SendError("a private profile cannot own another private profile");
+        return;
+      }
+      const std::string name = "@" + profile;
+      ResolveDesktopProfile(
+          name, true,
+          base::BindOnce(
+              [](std::string name, AppReply reply, Profile* loaded) {
+                if (!loaded || loaded->ShutdownStarted() || !loaded->IsOffTheRecord()) {
+                  reply.SendError("private profile not loaded");
+                  return;
+                }
+                base::DictValue result;
+                result.Set("profile", name);
+                reply.SendDict(std::move(result));
+              },
+              name, std::move(reply)));
       return;
     }
     reply.SendError("unsupported");
@@ -3359,6 +3436,9 @@ void AppTabObserver::SendNavigation() {
   data.Set("isLoading", contents->ShouldShowLoadingUI());
   data.Set("committedUrl", contents->GetLastCommittedURL().spec());
   data.Set("documentCount", document_count_);
+  auto* frame = contents->GetPrimaryMainFrame();
+  const auto origin = frame ? frame->GetLastCommittedOrigin() : url::Origin();
+  data.Set("committedOrigin", origin.opaque() ? base::Value() : base::Value(origin.Serialize()));
   if (http_status_) {
     data.Set("httpStatus", http_status_);
   }

@@ -196,12 +196,12 @@ std::string ResolvePasswordPrompt(content::WebContents* contents, const base::Li
   }
   base::WeakPtr<PasswordsModelDelegate> model = ModelFor(contents);
   OpenPrompt* open = OpenPrompt::FromWebContents(contents);
-  if (!model || !open || offer.empty() || offer != open->id) return std::string();
+  if (!model || !open || offer.empty() || offer != open->id) return "The password prompt is no longer current";
   content::RenderFrameHost* shown = open->document.AsRenderFrameHostIfValid();
-  if (!shown || shown != contents->GetPrimaryMainFrame()) return std::string();
+  if (!shown || shown != contents->GetPrimaryMainFrame()) return "The password prompt document changed";
   std::optional<base::DictValue> current = Describe(contents);
-  if (!current || OfferOf(*current) != open->offer) return std::string();
-  if (!PasswordAnswerFits(*answer, StateOf(model->GetState()))) return std::string();
+  if (!current || OfferOf(*current) != open->offer) return "The password prompt changed";
+  if (!PasswordAnswerFits(*answer, StateOf(model->GetState()))) return "The password prompt action no longer applies";
   CloseOpenPrompt(contents);
   switch (*answer) {
     case PasswordAnswer::kSave:

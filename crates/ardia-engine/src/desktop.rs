@@ -2318,7 +2318,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         let bad = directory_name.is_empty()
             || directory_name == "."
             || directory_name == ".."
-            || directory_name.contains(['/', '\\', '\0']);
+            || directory_name.contains(['/', '\\', '\0', '@']);
         if bad {
             return Reply::err(EngineError::bad_argument(
                 "a profile is a folder name inside the data folder",
@@ -5969,7 +5969,15 @@ mod tests {
     #[test]
     fn load_profile_rejects_invalid_folder_names() {
         let (engine, _host, _window, _profile) = desktop();
-        for invalid in ["", ".", "..", "Profile team/a", r"Profile team\a", "a\0b"] {
+        for invalid in [
+            "",
+            ".",
+            "..",
+            "Profile team/a",
+            r"Profile team\a",
+            "a\0b",
+            "Profile team@other",
+        ] {
             assert!(
                 matches!(
                     block_on(engine.load_profile(invalid)),

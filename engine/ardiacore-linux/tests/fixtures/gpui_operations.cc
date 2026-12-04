@@ -39,22 +39,27 @@ struct Time { static Time Now() { return {}; } };
 struct TimeTicks { static TimeTicks Now() { return {}; } };
 }
 
-struct Profile { bool ShutdownStarted() const { return false; } };
+struct Profile {
+  bool off_the_record = false;
+  bool ShutdownStarted() const { return false; }
+  bool IsOffTheRecord() const { return off_the_record; }
+};
 Profile regular;
 Profile other;
-Profile private_profile;
+Profile private_profile{true};
+bool private_loaded = true;
 bool new_loaded = false;
 std::vector<base::OnceCallback<void(Profile*)>> loads;
 void ResolveDesktopProfile(std::string_view name, bool create_private,
                            base::OnceCallback<void(Profile*)> done) {
-  assert(name == "New" && !create_private);
+  assert((name == "New" && !create_private) || (name == "@Work" && create_private));
   loads.push_back(std::move(done));
 }
 Profile* LoadedDesktopProfile(std::string_view name) {
   if (name == "New" && new_loaded) return &other;
   if (name == "Work") return &regular;
   if (name == "Other") return &other;
-  if (name == "@Work") return &private_profile;
+  if (name == "@Work" && private_loaded) return &private_profile;
   return nullptr;
 }
 
@@ -216,6 +221,19 @@ int main() {
   assert(load_result->is_dict() && *load_result->GetDict().FindString("profile") == "New");
   assert(invoke("restoreTab", "first", "", "New", "valid")->is_dict());
   assert(host.FindTab("first")->profile == &other);
+  private_loaded = false;
+  auto otr_result = std::make_shared<base::Value>();
+  base::DictValue otr;
+  otr.Set("op", "offTheRecord");
+  otr.Set("profile", "Work");
+  host.DispatchProfileOp(otr, AppReply{otr_result});
+  assert(otr_result->is_none() && loads.size() == 2);
+  assert(invoke("restoreTab", "private-reopened", "", "@Work", "valid")->is_string());
+  private_loaded = true;
+  loads.back().Run(&private_profile);
+  assert(otr_result->is_dict() && *otr_result->GetDict().FindString("profile") == "@Work");
+  assert(invoke("restoreTab", "private-reopened", "", "@Work", "valid")->is_dict());
+  assert(host.FindTab("private-reopened")->profile == &private_profile);
   source.clone_fails = true;
   assert(invoke("duplicateTab", "failed", "source", "Work")->is_none());
   assert(!host.FindTab("failed") && host.browsers.back()->closed);
