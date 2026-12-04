@@ -207,6 +207,7 @@ using linux_app::IsRunningOnX11;
 using linux_app::LinuxDisplayInfo;
 using linux_app::LinuxFdWatchRegistry;
 using linux_app::ParkX11PageWindow;
+using linux_app::PrepareX11PageWindow;
 using linux_app::ParseDecimalUint64;
 using linux_app::QuestionExchange;
 using linux_app::ReparentX11WindowToRoot;
@@ -2487,7 +2488,15 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return nullptr;
     }
     browser->GetTabStripModel()->AddObserver(this);
-    ParkBrowser(browser);
+    if (IsRunningOnX11() && !PrepareX11PageWindow(browser)) {
+      browser->GetTabStripModel()->RemoveObserver(this);
+      hosted_.erase(browser);
+      browser->GetWindow()->Close();
+      return nullptr;
+    }
+    if (!IsRunningOnX11()) {
+      ParkBrowser(browser);
+    }
     return browser;
   }
 
