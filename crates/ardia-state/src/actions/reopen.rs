@@ -637,9 +637,11 @@ impl Tx<'_> {
                         .and_then(|i| made.get(i).cloned())
                 })
                 .collect();
-            let Some(panes) =
-                panes.filter(|p| p.len() >= 2 && p.iter().all(|t| !taken.contains(t)))
-            else {
+            let Some(panes) = panes.filter(|p| {
+                p.len() >= 2
+                    && p.iter().collect::<HashSet<_>>().len() == p.len()
+                    && p.iter().all(|t| !taken.contains(t))
+            }) else {
                 continue;
             };
             if panes
