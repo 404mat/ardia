@@ -215,13 +215,15 @@ HWND Host::ParentFor(content::WebContents* contents) const {
 }
 
 Profile* Host::LoadedProfile(const std::string& name) const {
-  if (ParseProfileName(name).off_the_record) {
+  const auto parsed = ParseProfileName(name);
+  const auto path = ProfilePath(parsed);
+  if (ProfilePathUnavailable(path)) return nullptr;
+  if (parsed.off_the_record) {
     auto found = private_profiles_.find(name);
     return found != private_profiles_.end() && found->second && !found->second->ShutdownStarted()
         ? found->second.get() : nullptr;
   }
-  const auto path = ProfilePath(ParseProfileName(name));
-  return ProfilePathUnavailable(path) ? nullptr : g_browser_process->profile_manager()->GetProfileByPath(path);
+  return g_browser_process->profile_manager()->GetProfileByPath(path);
 }
 
 void Host::CallOp(const std::string& verb, base::DictValue args,
