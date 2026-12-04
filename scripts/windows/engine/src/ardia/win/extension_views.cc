@@ -168,8 +168,10 @@ class Surface : public extensions::ExtensionView,
     ::SetLastError(ERROR_SUCCESS);
     HWND previous = ::SetParent(window, parent_);
     if (!previous && ::GetLastError() != ERROR_SUCCESS) return false;
-    return ::SetWindowPos(window, nullptr, 0, 0, 1, 1,
-        SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED) != FALSE;
+    if (!::SetWindowPos(window, nullptr, 0, 0, 1, 1,
+        SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED)) return false;
+    widget_->ShowInactive();
+    return ::IsWindow(window) && ::GetParent(window) == parent_;
   }
 
   void Start() { host_->CreateRendererSoon(); }
