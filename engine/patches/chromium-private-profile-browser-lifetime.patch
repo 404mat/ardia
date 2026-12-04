@@ -1,0 +1,81 @@
+--- a/chrome/browser/ui/browser_manager_service.cc
++++ b/chrome/browser/ui/browser_manager_service.cc
+@@ -5,6 +5,10 @@
+ #include "chrome/browser/ui/browser_manager_service.h"
+
+ #include <algorithm>
++#include <memory>
++
++#include "base/memory/weak_ptr.h"
++#include "base/supports_user_data.h"
+
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/lifetime/application_lifetime_desktop.h"
+@@ -21,6 +25,20 @@
+ #include "components/keep_alive_registry/keep_alive_types.h"
+ #include "printing/buildflags/buildflags.h"
+
++namespace {
++
++const int kBrowserOwnedPrivateProfileLifetime = 0;
++
++}
++
++namespace ardia {
++
++bool UsesBrowserOwnedPrivateProfileLifetime(const Profile* profile) {
++  return profile->GetUserData(&kBrowserOwnedPrivateProfileLifetime) != nullptr;
++}
++
++}
++
+ BrowserManagerService::BrowserManagerService(Profile* profile)
+     : ProfileBrowserCollection(profile) {
+   AddObserver(GlobalBrowserCollection::GetInstance()->GetPlatformDelegate());
+@@ -81,6 +99,12 @@
+ void BrowserManagerService::AddBrowser(
+     std::unique_ptr<BrowserWindowInterface> browser) {
+   CHECK(browsers_and_subscriptions_for_testing_.empty());
++  if (profile_->IsPrimaryOTRProfileWithRegularParent() &&
++      !profile_->IsSystemProfile() &&
++      !ardia::UsesBrowserOwnedPrivateProfileLifetime(&profile_.get())) {
++    profile_->SetUserData(&kBrowserOwnedPrivateProfileLifetime,
++                          std::make_unique<base::SupportsUserData::Data>());
++  }
+   BrowserWindowInterface* const browser_ptr = browser.get();
+   // Prefer push_back, see totw/112.
+   // NOLINTNEXTLINE(modernize-use-emplace)
+@@ -142,10 +166,12 @@
+   //
+   // TODO(crbug.com/40159237): Use ScopedProfileKeepAlive for Incognito too,
+   // instead of separate logic for Incognito and regular profiles.
+-  target_browser_and_subscriptions->browser.reset();
+-  if (browsers_and_subscriptions_.empty() &&
+-      profile_->IsPrimaryOTRProfileWithRegularParent() &&
+-      !profile_->IsSystemProfile()) {
++  const bool last_browser = browsers_and_subscriptions_.empty();
++  base::WeakPtr<Profile> profile = profile_->GetWeakPtr();
++  target_browser_and_subscriptions.reset();
++  if (last_browser && profile && !profile->ShutdownStarted() &&
++      profile->IsPrimaryOTRProfileWithRegularParent() &&
++      !profile->IsSystemProfile()) {
+ #if BUILDFLAG(ENABLE_PRINT_PREVIEW)
+     // The Printing Background Manager holds onto preview dialog WebContents
+     // whose corresponding print jobs have not yet fully spooled. Make sure
+@@ -153,12 +179,14 @@
+     // profile so that their RenderFrameHosts can exit in time - see
+     // crbug.com/41235373
+     g_browser_process->background_printing_manager()
+-        ->DeletePreviewContentsForBrowserContext(&profile_.get());
++        ->DeletePreviewContentsForBrowserContext(profile.get());
+ #endif
+     // The incognito or isolated mode profile is no longer needed, this
+     // indirectly frees its cache and cookies once it gets destroyed at the
+     // appropriate time.
+-    ProfileDestroyer::DestroyOTRProfileWhenAppropriate(&profile_.get());
++    if (profile && !profile->ShutdownStarted()) {
++      ProfileDestroyer::DestroyOTRProfileWhenAppropriate(profile.get());
++    }
+   }
+
+   // If we're exiting, send out the APP_TERMINATING notification to allow other

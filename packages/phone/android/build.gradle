@@ -87,6 +87,34 @@ abstract class CompileSyncBundle extends DefaultTask {
   }
 }
 
+abstract class StagePhonon extends DefaultTask {
+  @InputDirectory @PathSensitive(PathSensitivity.RELATIVE) abstract DirectoryProperty getBuilt()
+  @Input abstract ListProperty<String> getArchitectures()
+  @OutputDirectory abstract DirectoryProperty getJniDir()
+  @OutputDirectory abstract DirectoryProperty getAssetsDir()
+
+  @TaskAction
+  void stage() {
+    def built = built.get().asFile
+    def jni = jniDir.get().asFile
+    def assets = assetsDir.get().asFile
+    jni.deleteDir()
+    assets.deleteDir()
+    architectures.get().each { abi ->
+      def library = new File(built, "jniLibs/${abi}/libptts_ffi.so")
+      if (!library.isFile()) throw new GradleException("${built} has no Phonon library for ${abi}: run apps/phone/scripts/build-phonon-android --abi ${architectures.get().join(',')}")
+      new File(jni, abi).mkdirs()
+      java.nio.file.Files.copy(library.toPath(), new File(jni, "${abi}/libptts_ffi.so").toPath())
+    }
+    def notices = new File(built, 'assets/phonon/THIRD_PARTY_NOTICES.txt')
+    if (!notices.isFile()) throw new GradleException("${built} has no Phonon third-party notices")
+    new File(assets, 'phonon').mkdirs()
+    java.nio.file.Files.copy(notices.toPath(), new File(assets, 'phonon/THIRD_PARTY_NOTICES.txt').toPath())
+  }
+}
+
+def phononBuilt = findProperty('ardiaPhononDir')
+
 def hermescPath = System.getProperty('os.name').toLowerCase().contains('mac') ? 'osx-bin/hermesc' : (System.getProperty('os.name').toLowerCase().contains('win') ? 'win64-bin/hermesc.exe' : 'linux64-bin/hermesc')
 def hermesCompiler = new File(["node", "--print", "require.resolve('hermes-compiler/package.json', { paths: [require.resolve('react-native/package.json')] })"].execute(null, rootDir).text.trim()).parentFile
 def hermesCompilerVersion = new groovy.json.JsonSlurper().parse(new File(hermesCompiler, 'package.json')).version
@@ -107,6 +135,17 @@ androidComponents {
       lab.set(findProperty('ardiaLab') == 'true')
     }
     variant.sources.assets?.addGeneratedSourceDirectory(task, { CompileSyncBundle compile -> compile.outputDir })
+    variant.sources.assets?.addStaticSourceDirectory(file("${repository}/packages/phone/ios/ArdiaKit/Sources/ArdiaShared/Scripts/PageMedia").absolutePath)
+    if (phononBuilt) {
+      def phonon = tasks.register("stage${variant.name.capitalize()}Phonon", StagePhonon) {
+        built.set(file(phononBuilt))
+        it.architectures.set(architectures)
+        jniDir.set(layout.buildDirectory.dir("phonon/${variant.name}/jniLibs"))
+        assetsDir.set(layout.buildDirectory.dir("phonon/${variant.name}/assets"))
+      }
+      variant.sources.jniLibs?.addGeneratedSourceDirectory(phonon, { StagePhonon stage -> stage.jniDir })
+      variant.sources.assets?.addGeneratedSourceDirectory(phonon, { StagePhonon stage -> stage.assetsDir })
+    }
     variant.packaging.jniLibs.excludes.addAll([
       "**/libc++_shared.so",
       "**/libfbjni.so",
@@ -133,7 +172,7 @@ android {
       cmake {
         arguments "-DANDROID_STL=c++_shared", "-DARDIA_SCRIPT_SHIM=${projectDir}/src/main/cpp/ardia_hermes.cpp", "-DARDIA_SCRIPT_LOGS=${findProperty('ardiaLab') == 'true' ? 'ON' : 'OFF'}"
         abiFilters(*architectures)
-        targets "ardiahermes"
+        targets "ardiahermes", "ardiatalk"
       }
     }
     buildConfigField "boolean", "ARDIA_LAB", (findProperty('ardiaLab') == 'true').toString()
@@ -168,6 +207,11 @@ android {
       test.systemProperty("ardia.phoneSchema", phoneSchema.absolutePath)
       test.inputs.file(phoneSchema).withPropertyName("phoneSchema").withPathSensitivity(PathSensitivity.RELATIVE)
       test.inputs.dir(file("../ios/ArdiaKit/Sources/ArdiaBrowser/Web")).withPropertyName("iphonePageScripts").withPathSensitivity(PathSensitivity.RELATIVE)
+      test.inputs.file(file("${repository}/scripts/security/hostile-inputs.mjs")).withPropertyName("hostileInputs").withPathSensitivity(PathSensitivity.RELATIVE)
+      test.inputs.file(file("${repository}/apps/phone/ios/TalkToMe/voices.tsv")).withPropertyName("talkVoices").withPathSensitivity(PathSensitivity.RELATIVE)
+      test.inputs.file(file("../research-addresses.json")).withPropertyName("researchAddresses").withPathSensitivity(PathSensitivity.RELATIVE)
+      test.inputs.file(file("../ios/ArdiaKit/Sources/ArdiaBrowser/Blocking/BlockingScripts.swift")).withPropertyName("iphoneBlockingScripts").withPathSensitivity(PathSensitivity.RELATIVE)
+      test.inputs.files(file("${repository}/apps/phone/src/components/ui/tokens.ts"), file("${repository}/apps/phone/src/lib/readableInk.ts")).withPropertyName("phoneInkSources").withPathSensitivity(PathSensitivity.RELATIVE)
       findProperty('ardiaBlockingLists')?.with { lists ->
         test.systemProperty("ardia.blockingLists", lists)
         test.inputs.files(lists).withPropertyName("blockingLists").withPathSensitivity(PathSensitivity.RELATIVE)
@@ -189,6 +233,8 @@ dependencies {
   implementation "androidx.activity:activity:1.13.0"
   implementation "androidx.core:core:1.16.0"
   implementation "androidx.webkit:webkit:1.18.0"
+  implementation "androidx.media3:media3-session:1.9.1"
+  implementation "androidx.media3:media3-common:1.9.1"
   implementation "androidx.work:work-runtime-ktx:2.10.5"
   implementation "com.squareup.okhttp3:okhttp:4.12.0"
   implementation "androidx.browser:browser:1.10.0"

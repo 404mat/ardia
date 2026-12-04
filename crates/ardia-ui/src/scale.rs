@@ -53,6 +53,13 @@ pub fn px(points: f32) -> Pixels {
     gpui::px(points * current())
 }
 
+pub fn snap_to_device(points: f32, device: f32) -> f32 {
+    if !(device.is_finite() && device > 0.0) {
+        return points;
+    }
+    ((points * device).abs() - 0.5).ceil().copysign(points) / device
+}
+
 pub fn points(real: Pixels) -> f32 {
     f32::from(real) / current()
 }

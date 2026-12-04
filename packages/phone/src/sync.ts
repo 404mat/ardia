@@ -112,7 +112,7 @@ type SyncNative = {
   connectWithFolder?(phrase: string, folder: string): Promise<ConnectResult>;
   forgetFolder?(folder: string): Promise<void>;
   changeFolder(): Promise<ConnectResult>;
-  stopSyncing(): Promise<void>;
+  stopSyncing(): Promise<boolean | void>;
   acknowledgeReset(): Promise<void>;
   syncNow(): Promise<void>;
   isCycleRunning?(): Promise<boolean>;

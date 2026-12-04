@@ -122,7 +122,8 @@ fn interactive(
 ) -> (Stateful<Div>, Interaction) {
     let state = press_state(&id, window, cx);
     let interaction = resolve_interaction(&state, shown, instant, window, cx);
-    let element = track_press(div().id(id), &state, press_scale, cx);
+    let element = track_press(div().id(id), &state, press_scale, cx)
+        .child(crate::primitives::hover_fill::bounds_probe(&state));
     (element, interaction)
 }
 
@@ -172,6 +173,7 @@ pub struct IconButton {
     symbol_name: Option<SharedString>,
     weight: SymbolWeight,
     centres_ink: bool,
+    selector: Option<&'static str>,
 }
 
 impl IconButton {
@@ -198,7 +200,13 @@ impl IconButton {
             symbol_name: None,
             weight: SymbolWeight::Regular,
             centres_ink: false,
+            selector: None,
         }
+    }
+
+    pub fn selector(mut self, name: &'static str) -> Self {
+        self.selector = Some(name);
+        self
     }
 
     pub fn symbol(
@@ -338,7 +346,11 @@ impl RenderOnce for IconButton {
             .label
             .or_else(|| self.tip.as_ref().map(|(text, _)| text.clone()));
         let handler = self.on_click.filter(|_| enabled);
+        let selector = self.selector;
         block_disabled_mouse(clicks(element, handler, label), enabled)
+            .when_some(selector, |this, name| {
+                this.debug_selector(move || name.into())
+            })
             .aria_disabled(!enabled)
             .relative()
             .flex_none()
@@ -1030,6 +1042,7 @@ impl RenderOnce for CloseButton {
                         gpui::VisualEffectMaterial::HudWindow,
                         corner,
                         0.0,
+                        p.surface_dark,
                     ))
                     .child(fill_layer(fill, corner))
                     .child(div().relative().child(scaled_glyph(

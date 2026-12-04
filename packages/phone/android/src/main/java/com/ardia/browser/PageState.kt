@@ -38,6 +38,7 @@ data class PageState(
     val isScrolledToTop: Boolean = true,
     val blockedRequests: Int = 0,
     val isLive: Boolean = false,
+    val loadCompletions: Long = 0,
 ) {
     val host: String? get() = url?.let(BrowserUrl::host)
 }
@@ -47,6 +48,19 @@ data class FindResult(val query: String, val activeIndex: Int, val total: Int, v
 }
 
 class FullscreenVideo internal constructor(val view: View, private val onExit: () -> Unit) {
+    private var watcher: ((Boolean) -> Unit)? = null
+
+    var held = false
+        internal set(value) {
+            field = value
+            watcher?.invoke(value)
+        }
+
+    fun watchHeld(watch: ((Boolean) -> Unit)?) {
+        watcher = watch
+        watch?.invoke(held)
+    }
+
     fun exit() = onExit()
 }
 

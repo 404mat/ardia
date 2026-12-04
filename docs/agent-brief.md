@@ -78,7 +78,7 @@ variables) is in `docs/conventions.md`, enforced by `apps/browser/src/convention
   (`engine/ardiacore/src`), never straight into the tree (`docs/engine-build.md` › "Our own code in the tree").
   `engine/patches/series` is the apply order of our patches to Chromium; `engine/patches/series.py check` proves the
   series reproduces the tree. Hooks in Chrome's code are `g_ardia_*` pointers ArdiaCore sets (`ac_seams.mm`). CEF
-  left the tree on 2026-10-09: the few of its patches we keep are `chromium-cef-carryover.patch`, and the seams of its
+  left the tree on 2026-10-09: the remaining fixes are listed in `docs/engine-build.md`, and the seams of its
   that ArdiaCore used are our hooks H1–H6 in `engine/ardiacore/apply.sh` (`docs/engine-build.md` › "Our hooks in Chrome's
   code"). Whether a Browser is ArdiaCore's is `WindowHost::ForBrowser`.
 
@@ -216,7 +216,7 @@ git history.
   with origin/main, the guard runs its check on the pushed commit (a scratch copy when the working tree differs) and
   refuses with the command that regenerates it. The checks need `node_modules`: `scripts/agent/worktree-setup <dir>`.
   A new generator whose output is checked in gets a row there. `scripts/telemetry/old-app-fields.mjs` stays out (a
-  10 s TypeScript pass over all of `apps/browser/src`); `scripts/gpui-checks.sh schema` and CI cover it.
+  10 s TypeScript pass over all of `apps/browser/src`); check it separately when its inputs change.
 - **A push that breaks the house conventions is refused.** The guard runs
   `node apps/browser/src/conventions.test.mjs --report --commit <pushed> --only <the files it changes>` (under a
   second; a push that changes the checker, `conventions-baseline.json`, the generated manifest or a `LICENSE`/`COPYING`

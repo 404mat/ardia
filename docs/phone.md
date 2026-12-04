@@ -299,6 +299,211 @@ says what happened, and no tab or removed visit is lost or shows up twice.
   with the Compose app's CameraX and ZXing code and hands the text to `sync.connect`; expo-camera and its ML Kit are
   gone (00b9064e9). It asks for the camera again once a one-time grant has expired (d8460729e).
 
+## Passwords on Android
+
+The desktop's saved passwords fill in Ardia's own tabs on Android, private tabs included, after the fingerprint, face
+or screen lock (#5701). The owner decided the scope on 2026-12-01: **Android fills only inside Ardia.** Ardia is not a
+system autofill service or Credential Manager provider and never appears in the system picker, because Android has
+one autofill slot and an Ardia service that answers only Ardia would take the user's Google or Bitwarden autofill away
+from every other app. The user's own autofill service keeps working in Ardia's pages; nothing sets
+`importantForAutofill` to no on the WebView.
+
+- **The switch.** Settings › Passwords › Fill Passwords from Your Desktop, off by default (`LoginStore.switchedOn`,
+  the `ardia-logins` preferences). Shown only where sync is offered and on. It needs a WebView with isolated JavaScript
+  worlds (`JS_INJECTION_IN_FRAME_AND_WORLD`); without one the row says the feature isn't supported and nothing is
+  kept. Turning it on needs a screen lock the device check can prove (Android 11+: `BIOMETRIC_STRONG |
+  DEVICE_CREDENTIAL`; Android 10: a strong biometric); without one the switch stays off and the row asks for one.
+  `ArdiaLogins.setEnabled(on)` is Android's; `openProviderSettings` does nothing there. The switch is the saved
+  preference and nothing else (`LoginSwitch`): whether this phone can fill at all is its own input. Both `commit()`
+  results are checked. An off that can't be saved still reads off in this process (`offNotSaved`), revokes, tells JS,
+  and is saved again on every state read and on returning to the foreground; an on that can't be saved stays off and
+  says so. When cleanup can't delete the files or the key pair (`leftOnPhone`), Settings › Passwords shows "Passwords
+  Are Still on This Phone" with a Remove Passwords row that retries the cleanup (`ArdiaLogins.removeFromPhone`), and
+  after Stop Syncing, when the Passwords page is gone, the Sync page shows the same notice and row. Remove Passwords
+  also turns the switch off (the notice says so), so a successful cleanup isn't followed by the passwords being fetched
+  again. When the device check can't be asked right now (`BIOMETRIC_ERROR_HW_UNAVAILABLE`), the row says to try again
+  later (`lockUnavailable`) instead of asking for a screen lock the phone already has.
+- **What the phone keeps.** Nothing is decrypted or copied ahead of time. The phone keeps the sealed records the
+  current view lists, plus one way to open them, in one directory of credential-encrypted storage
+  (`noBackupFilesDir/Logins`, `LoginFiles`):
+  - `index`: the eligible logins (record id, owner, profile name, origin, username and the sealed value as the
+    desktop wrote it) with the activation and connection they belong to. It holds no password in the clear, and the
+    sync replica on the phone already stores the same seals. Rows are charged as the companion charges them
+    (`logins.ts`): origin, username and seal by their JSON-escaped bytes (quote, backslash and slash 2; control
+    characters, U+2028/2029 and lone surrogates 6), at most 5,000 rows and 4 MiB, a username of at most 512 escaped
+    bytes, a Base64 seal of at most 8,192 characters, an owner of at most 128 escaped bytes, a profile name of at
+    most 384 escaped bytes. The file is read back capped at the companion's `MOST_INDEX_BYTES` (4 MiB + 5,000 × 640 +
+    1,024), so any list the companion emits fits, and each row is checked again as on write. A row is eligible exactly
+    when the companion would emit it: any owner the desktop writes (a short sync id), any username of at most 512 escaped bytes (hidden characters
+    included; the picker shows them as U+FFFD), so no row the companion budgeted is dropped
+    (`LoginIndexTest.aMixedListIsEligibleExactlyAsTheCompanionEmitsIt` runs one list through the companion's own
+    `viewLogins` and then through Kotlin). Lone surrogates are written as `\u` escapes, which cost the 6 bytes they are
+    charged. Record ids, row digests and the key binding hash each string's UTF-16 code units, so two usernames that
+    differ only by a lone surrogate stay two rows (`LoginIndexTest.usernamesThatDifferOnlyByALoneSurrogateStayTwoRows`)
+    (`LoginStoreTest.theWorstCaseListTheCompanionCanEmitFitsTheIndexAndReadsBack`). Files are opened without
+    following links, must be regular files, and their size is taken from the open channel.
+  - `key`: the sync core's `password-key` (the HKDF-derived key `SyncKeys` opens seals with), wrapped with RSA-OAEP
+    (SHA-256, MGF1 with SHA-1, stated on both sides as `SyncKeys.KEY_WRAP_PARAMETERS`) by the public half of a Keystore
+    key pair. The wrapped plaintext is the 32-byte key followed by a 32-byte binding (a hash of the activation and the
+    connection id), and a fill refuses anything that isn't exactly that. `SyncKeys.wrapPasswordKey` is the only place
+    that sees the raw key on the way in; callers get the wrapped bytes.
+  - `state`: the activation (a random id), the connection (id and transition) and the digest of the index content. It
+    is written last. Missing, unreadable or malformed means no offers and no fills. A good `state` is trusted only
+    after the set it commits checks out, once per process: `index` parses, belongs to this activation and connection
+    and matches the digest, and `key` is well formed (a 256-byte wrap) and belongs to the same activation and
+    connection. A damaged set is revoked, and the next view activates again
+    (`LoginStoreTest.aDamagedIndexOrKeyFileUnderAGoodStateIsRevokedAndTheSameViewActivatesAgain`).
+
+  The Keystore key pair (`KeystoreLoginKeys`, alias `Ardia Logins Key/<activation>`, RSA-2048) needs the user for
+  every use of its private key: Android 11+ `BIOMETRIC_STRONG | DEVICE_CREDENTIAL` through a `BiometricPrompt`
+  `CryptoObject`, Android 10 a strong biometric. A new fingerprint does not invalidate it on 11+ (the screen lock stays
+  a way in); removing the screen lock does, and that is a revoke. On Android 15+ it also needs the device unlocked
+  (`setUnlockedDeviceRequired`); on 12–14 that is left off, because before Android 15's Keystore rework such keys stay
+  sealed after an unlock that doesn't release the keyguard's keys (a class 2 face unlock, Smart Lock), so a fill could
+  fail right after a valid device check.
+- **No refresh path.** Any change in the eligible set is a new activation: revoke, then a new activation id, a new
+  key pair, wrap the key, write `key`, then `index`, then `state`. A view whose digest equals the one in `state`
+  changes nothing. A crash before `state` is written leaves nothing fillable, and the next pass starts over. A failed
+  activation means no passwords until the next successful pass, never the previous list.
+- **Who decides.** One owner, `LoginStore`, makes every decision under one in-process lock, by one rule table
+  (`LoginRules.decide`, tested row by row in `LoginStoreTest.theRuleTableDecidesEveryInput`), the same shape as the
+  iPhone's:
+  - switch: `on` or `off`, the saved preference only;
+  - capability: `ready` (sync offered and a WebView with isolated worlds), `notReady`, or `unknown` when a probe
+    throws (a WebView feature probe that throws is `unknown`, never `notReady`);
+  - lock and key: `ready`, `notReady` or `unknown` (a screen lock the device check can prove, and this activation's
+    key pair present and not invalidated; a read that throws, and `BIOMETRIC_ERROR_HW_UNAVAILABLE`, are `unknown`;
+    `DeviceConditions` maps the platform's answers and is tested as built, not with injected readiness);
+  - connection: unconfirmed at launch until the sync service names one, then the current sync connection's id (the
+    device id) with a transition (`LoginConnection`), or none while sync is off, stopping, resetting or switching;
+  - view: `unread` (no current view from this connection yet, including the startup cache) or `current`;
+  - the store: `none` (no `state`, or a malformed one), `unreadable`, `damaged` (its committed set doesn't check
+    out), or bound to the connection id in `state`.
+
+  | Connection | Store | Switch | Capability | Lock and key | View | Decision |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | unconfirmed | any | any | any | any | any | hold: offer nothing, delete nothing |
+  | none | any | any | any | any | any | revoke |
+  | set | bound to another connection, or damaged | any | any | any | any | revoke |
+  | set | any | off | any | any | any | revoke |
+  | set | any | on | notReady | any | any | revoke |
+  | set | any | on | any | notReady | any | revoke |
+  | set | any | on | unknown | ready or unknown | any | hold: change nothing |
+  | set | unreadable | on | ready | any but notReady | any | hold: change nothing |
+  | set | any | on | ready | unknown | any | hold: change nothing |
+  | set | none, with leftovers (files or key pairs) | on | ready | ready | any | revoke |
+  | set | none, or bound to it | on | ready | ready | unread | hold |
+  | set | bound to it, same digest | on | ready | ready | current | hold |
+  | set | none, or bound to it with another digest | on | ready | ready | current | activate |
+
+  After a revoke the same pass decides again, so a new connection with a current view activates at once. The
+  observation itself revokes: a pass, a foreground check or a report that finds the switch off or the lock gone
+  revokes there, it doesn't wait for another sample. A transient read error never deletes. Going to hold with nothing
+  published tells JS once, so Settings never keeps an old count.
+
+  **Transitions.** Every change of where sync reads from goes through the store's transition counter, under the
+  store's lock. Ending a connection (`endConnection`) bumps it and revokes in one step; naming a connection
+  (`session`) is accepted only if it carries the current transition. Stop Syncing asks the sync service to stop and
+  then ends the connection at once, off the main thread, before it waits for the sync thread; it runs beside the
+  sync queue on purpose, so a long cycle can't delay the revoke, and it is safe there because every later publish is
+  checked against the counter in the same locked step. Connect, Change Folder and Start Over read the counter before
+  they read the stop flag, and end the connection only if the counter hasn't moved (`endConnection(after = seen)`);
+  otherwise they stop and change nothing. App start names its connection with the counter it read first. So a task
+  that began before a Stop can neither revoke a newer session nor publish its own
+  (`LoginStoreTest.aSessionNamedBeforeAStopIsRefusedEvenWithTheSameId`,
+  `SyncServiceLoginsTest.aStopThatLandsAfterConnectReadTheStopFlagRefusesConnectsRevokeAndItsSession`). Connect and
+  Change Folder check the phrase and the folder before anything ends: a folder without this sync, or with another
+  one, leaves the working logins offered (`SyncServiceLoginsTest.aFolderThatIsntThisSyncLeavesTheWorkingLoginsOffered`).
+  Inside the transition, Change Folder reads the new folder again before anything is saved or released, keeps the old
+  storage and grant until that read succeeds, and puts the old storage back if saving fails
+  (`SyncServiceLoginsTest.aChainThatDisappearsBetweenTheCheckAndTheMoveLeavesTheOldFolderInPlace`). Once asked, Stop
+  Syncing runs to the end even if its caller is cancelled, so the stop flag it sets is always cleared
+  (`SyncLoginsTest.aStopWhoseCallerIsCancelledWhileItRevokesStillRunsToTheEnd`). If Change Folder fails after its
+  revoke, the old engine keeps its storage, forgets the view it last sent
+  (`companionForgetView`) and gets a new connection, so its next cycle re-emits and re-activates
+  (`SyncService.afterFolderChange`). Checked in `SyncService`: `start`, `connect`, `changeFolder`, `acknowledgeReset`,
+  `stopSyncing`, `startOver` and `resetFromElsewhere`. Every
+  pass captures the generation before it reads the view and is dropped if a revoke moved it meanwhile; the switch,
+  lock and key are read under the lock, never before. A sync cycle carries the login connection it started under,
+  and only a cycle of the current connection that delivered a view ends the wait for one. The companion sends a view
+  only when it differs from the last it sent, so Change Folder (same engine, new storage) makes it forget the last one
+  (`companionForgetView`) before the first cycle on the new storage, and that cycle always sends a view; a new engine
+  (connect, Start Over, app start) starts with empty memory. Every sync
+  transition and every cycle run one at a time on the sync thread, so no cycle is in flight across a transition.
+- **Revoke** runs under the lock: forget what is offered, delete every `Ardia Logins Key/…` alias (after which the
+  wrapped key is useless whatever the files say), delete `state`, `key`, `index` and anything else in the directory,
+  fsync the directory; that also removes a stranded `.partial`, and every activation starts with a revoke. Every
+  step's result is checked; an error is not taken for "missing". A revoke that can't finish returns failure, is
+  counted (`passwords_store_failed`) and Settings shows "Passwords Are Still on This Phone" with its retry until one
+  succeeds; it is also retried at app start, on returning to the foreground and on every pass. Revoke waits for the
+  lock, however long, and never times out: there is one process, so it returns only after a fill or an activation in
+  flight has finished or been refused, and nothing fills or publishes after it returns
+  (`aRevokeWaitsForAFillInFlightHowEverLongAndTheFillIsRefusedAfterIt`, `anActivationInFlightCantPublishAfterRevokeReturns`).
+  It is never called on the main thread. What holds the lock is short and waits on nothing: a fill's final step (read,
+  unwrap, open, post to the WebView) and an activation (key pair, wrap, three writes). Counts are queued with the
+  consent window of the moment they happened and sent after the lock is released, never inside it. A revoke that finds no
+  alias and no file changes nothing and tells JS nothing, unless it ends an offer or a failure: Settings reads the
+  state on every change and that read reconciles, so a revoke that always announced itself fed itself (found on the
+  emulator after Stop Syncing: a thousand revokes in ten seconds). A revoke that fails again after a failure likewise
+  tells JS nothing new and isn't counted again; only the change from done to failed, or failed to done, is announced
+  (found the same way when cleanup was forced to fail: 3,794 failed retries in 40 seconds).
+- **Filling.** On tap, `BiometricPrompt` authorizes this activation's private key (outside the lock). Then, under the
+  lock and inside one synchronous function that owns the key bytes from unwrap to wipe (`LoginStore.dispatch`): reread
+  `state`, require the activation the offer was made in, require the picked row still in that activation's index,
+  read `key`, unwrap and check the binding, open that one sealed record with the password key, check its origin and
+  username, recheck the page, hand it to the isolated world, wipe the password and the key. A pick is valid only for
+  the activation it was made in, and only with a key authorized for that activation. A key file that is gone or
+  malformed, a wrap that won't unwrap or is bound elsewhere, or a seal that won't open is counted then
+  (`passwords_open_failed`), tells the user the fill didn't work, and marks the activation bad: it is revoked and the
+  same view activates again. The backoff is per activation: an activation that came from a rebuild and never filled
+  isn't rebuilt again for 10 minutes, so a phone that keeps failing doesn't loop, while an activation that filled
+  gets its own rebuild. A state file that is gone or malformed at fill time takes the same path; one that can't be
+  read right now changes nothing. A row whose seal isn't a well-formed password envelope (version byte, nonce, tag)
+  stays in the index, as the companion budgets it, but is never offered. A key that needs the user again changes
+  nothing, including when the platform wraps that error (an auth-per-use RSA key fails at `doFinal` with
+  `IllegalBlockSizeException`, caused by a Keystore error that requires user authentication).
+- **Plainly:** a password already handed to the page cannot be recalled. During a fill the app briefly holds a key
+  that can open any synced password; it lives inside one function and is wiped. Android's sync already derives that
+  key in the app process, so this adds only the fill path.
+- **Filling.** The fill script (`PageLoginScript`) and its `ardiaLogins` bridge live in an isolated JavaScript world,
+  so the page's scripts can't see the bridge, replace the prototypes it uses or read its messages. It runs only in the
+  main frame of an https page; native also drops a report whose `isMainFrame` is false. A focused login field is
+  reported as `loginField:{"t":<the document's random token>,"f":<a fresh field id>,"p":<password field>}`. The field
+  id is minted in the isolated world for each report and bound there, weakly, to that password field, its username
+  field and form; a later report never rebinds an id. The offer, the prompt, the picker and the fill message all carry
+  it, and the world fills only the elements bound to it. Native checks the main frame, the committed origin and that
+  the page is shown and in front before a report is charged to the rate budget; a report from a hidden or background
+  page, or any report while a fill is in progress, is ignored, and with the switch off a report starts no
+  reconciliation. Native takes the origin itself: the tab's
+  committed URL parsed with the storage rule (`PageOrigin.ofUrl`). When the published index holds logins for exactly that
+  origin, the page view shows a native **Fill password** chip (a button, 48 dp) with no username. Navigation start,
+  redirect, commit and error, a tab switch, detaching the view and leaving the app clear the chip and cancel a running
+  device check. On tap: `BiometricPrompt` (its subtitle is the serialized origin, port included), then a picker
+  (username · profile) in the app's dialog style when there are several; the page identity, its visibility and the
+  committed origin are checked again before the picker and before the hand-off. The offer carries the activation it
+  was made in; if the list changed before the tap, the chip is offered again with the current list instead of
+  prompting. The authorized key is dropped when the picker is dismissed and when the activation changes, which also
+  cancels a fill in progress. In the isolated world the values are written only if the bound fields are still
+  connected, in the same document and form, still a current-password field (and a username field), visible and still
+  focused, and the username field must be a text, email or tel input; both values are set first and only then are
+  `input` and `change` dispatched, so no page handler runs between the check and the last write. Every write runs in
+  a `try` whose `finally` clears the fill flag and always answers, so a write that throws (a username swapped to a
+  file input) refuses and the script keeps listening. A report while the switch is off spends no rate budget; the
+  dedupe key includes the field id; the offer counts what the picker will show (at most 50); a late activation
+  notice can't clear a newer offer; and after the lock recovers, a focus report reconciles and re-offers. The world answers `loginFilled` or `loginFillRefused`; only `loginFilled`
+  counts as a fill. `PageLoginsWorldTest` proves this in a real WebView against hostile pages, on the real fill path
+  (the prompt and picker stubbed): a second password field focused by the page during the prompt or the picker gets
+  nothing, and a page that retypes or rerenders the form on the username's `input` event sees both values already
+  written. There is no save or update prompt; the phone never writes a `pws:` record.
+- **Permission.** The device check needs `USE_BIOMETRIC` (declared in `packages/phone`'s manifest,
+  `LoginsManifestTest`); without it `BiometricManager.canAuthenticate` throws, so the check fails closed.
+- **Telemetry.** `passwords_mirrored_bucket` (the index length, bucketed) and `autofill_provider_enabled` (the
+  switch) on `app_launched`, only while sync is on; daily counts `autofill_fills_suggestion` (one login, filled from
+  the chip), `autofill_fills_list` (picked from several), `autofill_auth_cancelled` (the user cancelled),
+  `autofill_auth_failed` (the platform refused or failed), `passwords_open_failed` (counted at fill time),
+  `passwords_store_failed` (an activation or a revoke that couldn't finish). Never a site, username or per-site count.
+- **Limits.** The page's own scripts on that origin can read the filled fields after the fill, as with any fill.
+
 ## System entry points on Android
 
 The Expo app has the Compose app's entry points, beside the iPhone's:
@@ -317,7 +522,12 @@ The Expo app has the Compose app's entry points, beside the iPhone's:
 | Handoff of the current page | none: Android has no counterpart |
 
 Where it can be shared, it is the app's own code:
-- **Links.** `MainActivity` hands every intent to `PhoneSystemLinks` (`@ardia/phone-native`), which maps it to
+- **Launcher entry.** The real activity is `BrowserActivity`. `.MainActivity` is an `activity-alias` of it, the
+  default app icon's launcher entry, keeping the old name so home-screen icons and pinned shortcuts survive the
+  update; each other icon is a disabled alias, `.icon.<Name>` ("App Icon"). Aliases carry only the launcher filter
+  and the static shortcuts, and everything else starts `BrowserActivity`. The `am start -n …/MainActivity` commands
+  in this file fail on a phone whose user picked another icon: start `…/BrowserActivity` there.
+- **Links.** `BrowserActivity` hands every intent to `PhoneSystemLinks` (`@ardia/phone-native`), which maps it to
   a `SystemLink` with the Compose app's `SystemLink` parser and queues it until the app listens
   (`system.initialLink()`, `system.addLinkListener`). http and https `VIEW` (default browser) is `open`, source
   `web`; `ardia://` from widgets and the tile is its kind, source `system`, and from launcher shortcuts, source
@@ -2170,6 +2380,19 @@ phone. The owner chose Phonon over Apple's voices and Kokoro, and the model must
   Each answer block is one `tts.stream(_:)` call, consumed in order; `pause()` and `resume()` pause the player node,
   cancelling the consuming task stops generation, `stop()` clears what was scheduled, and when the engine stops on a
   route change it restarts at the block being heard.
+- **Third-party notices.** PhononCore is built by upstream's `ios/build-xcframework.sh` from `ptts-ffi` with its
+  default features. The notices cover every crate `cargo tree -p ptts-ffi --target aarch64-apple-ios -e normal` (and
+  `-sim`) lists, 141 at 0.7.1: Android's 118 plus the Core ML side (`ptts-coreml`, `objc2`, `prost` and the rest). That
+  covers the Cargo dependencies, including proc-macros and crates inlined away. The generator also verifies the
+  release checksum in xn-ptts's `Package.swift` and matches object members in both iPhone `libptts_ffi.a` slices
+  against Rust 1.100.0's target libraries, so the Rust standard library and its dependencies get their own notices
+  at their actual versions. `apps/phone/scripts/phonon-notices-ios` writes the licences
+  and licence texts (each distinct text once) with `phonon-notices.py --json` into
+  `apps/phone/src/state/settings/phononNotices.json`, which only the iPhone's bundle carries
+  (`phononNotices.ios.ts`; Android's is the APK asset below). Settings › About Ardia › Open Source Licenses › Talk to
+  Me's Engine shows them, the page Android fills from its APK asset. Watch `usage_counts.talk_to_me_notices_opened`
+  on both phones. Rerun the generator whenever the pin moves. `credits.test.ts` fails until the file names the
+  revision `Package.resolved` pins.
 - **Distribution: our own download from GitHub, on demand.** The voice is one LZFSE Apple Archive,
   `phonon-31m-en.aar` in the `phonon-31m-en-v0.7.1` release of `ardia-browser/ardia-voices` (132,936,282 bytes, SHA-256
   `f72408f2…6579`). It unpacks to `TalkToMe/`: the three Core ML models compiled to `.mlmodelc`, `host.safetensors`,
@@ -2230,6 +2453,185 @@ phone. The owner chose Phonon over Apple's voices and Kokoro, and the model must
 - **Left for a person.** The download over a phone's cellular connection, the real proximity sensor and the
   earpiece route, the microphone prompt, the sound with the silent switch on, ducking under music, a call
   interrupting it, and the Neural Engine's speed.
+
+#### Talk to Me on Android (#5792)
+
+The same feature as iPhone: turn it on in Settings › Browse for Me, the voice downloads, pick a voice and a speed,
+and a finished English answer is read by the listen bar's speaker button or by raising the phone to the ear. It is
+the same Phonon 31M, on the CPU, through xn-ptts' C library `libptts_ffi.so`. The answer text and the raise-to-ear
+rules are the ported `SpokenAnswer` and `EarListening` (#5852).
+
+- **Distribution: our own download from GitHub, on demand.** The voice is one ZIP, `phonon-31m-en-android.zip` in
+  the same `phonon-31m-en-v0.7.1` release of `ardia-browser/ardia-voices` as iPhone's archive (55,915,832 bytes,
+  SHA-256 `2e2500eb…d8c3`), pinned with its address in `TalkVoicePack.kt`. It holds exactly the nine files
+  `TalkVoiceFolder` pins (below), deflated, 66.3 MB unpacked; Android reads it with `java.util.zip`, so no new
+  dependency. `apps/phone/scripts/build-voice-android` makes it: it fetches `config.json`, `tokenizer.json` and
+  `model.q8.gguf` from `gradium/phonon-31m-en` at commit `8f7a37c94a4c` and the six voices from xn-ptts' Core ML
+  release zip (or takes them from `--from DIR`), checks every file against its pin read from `TalkVoiceFolder.kt`,
+  writes the entries in pinned order with fixed dates and attributes (the same files give the same bytes) and prints
+  the name, size and SHA-256 (`scripts/ci/voice-pack-android.test.mjs`). Model files are never committed.
+  `TalkVoiceDownload` checks room for the pack, the unpacked voice and 32 MB first, follows at most five redirects by
+  hand (each https with a host and no login, the `Location` and the resolved address each at most 4,096 characters;
+  plain http only when the pinned address itself is a lab address on http), reads only a 200, refuses a Content-Length other than the pin, reads at most one byte past the pinned size
+  into `filesDir/talk-to-me-download/` while hashing it, and fails on anything but exactly the pinned size and
+  SHA-256. Only then is the ZIP opened: its central directory must list exactly the pinned entries, each once, by
+  exact name, at its pinned size, stored or deflated (an entry's link or permission metadata isn't read: each is
+  written as an ordinary file), and `TalkVoiceFolder.install` copies each into the store in 1 MiB reads, refusing
+  it once a read passes its pinned size, and hashes it against its pin. Any failure leaves no archive and no staged voice, and Cancel stops the transfer and
+  the copy (`TalkVoiceDownloadTest`, which also runs the shared hostile strings as entry names). Nothing downloads
+  before the switch. The voice counts as in only when the staged copy's marker matches the pinned set, so pinning a
+  new voice treats the old copy as absent and deletes it (`TalkVoiceFolder.reclaim`). Remove and a new pin delete a
+  copy's marker first, under the store's lock that also decides whether a load holds it, so it stops counting as in
+  at once and stays out after the app dies; the files go then if nothing reads them, else when the last load lets go,
+  and every check deletes any copy that has no marker and no load, which covers a process that died in between.
+  Downloading the same voice again before then makes a fresh copy beside it. An archive a killed download left
+  behind is reclaimed on the next check and on Remove. With the switch on and no voice (turned on while the check runs, or at
+  startup after a pin change or a killed download) the download starts once the check finds the voice missing, as
+  iPhone's `refresh()` does. Disk work runs on a worker, never the main thread (`TalkToMeVoice`,
+  `TalkToMeVoiceTest`).
+- **Settings › Browse for Me › Talk to Me** (`components/settings/TalkToMeSettings.tsx`, through
+  `ArdiaPhoneBrowseForMe`'s Talk to Me functions and its `talkToMeState` event). The same rows and order as iPhone:
+  the switch (off by default) starts the download and shows Download Voice with its size, the progress with Cancel
+  Download, or the failure in red with Try Again ("Check your connection" for a network error, "Try again in a
+  moment" for anything else, a wrong size, hash or archive and too little room included); a failure stays until Try
+  Again or the switch. With the voice in: Speed (0.8× to 1.5×), the six voices with their accents (a tap chooses
+  one and plays a short sample out loud), the voice's size and Remove Voice Download (confirmed; it turns Talk to
+  Me off). The footer is iPhone's with "phone" for "iPhone". Settings are in the `talk_to_me` SharedPreferences
+  under iPhone's names (`ArdiaTalkToMeOn`, `ArdiaTalkToMeVoice`, `ArdiaTalkToMeSpeed`), the speed as text so 0.8
+  reads back as 0.8. Phonon is the only voice.
+- **Nothing reads on its own.** Reading starts only from the speaker button or from raising the phone to the ear.
+- **The listen bar and hold to your ear** (`ListenBar.kt` on the answer page, `TalkToMe.kt` the rules,
+  `TalkToMeHost.kt` the Android side). While the answer page is open, Talk to Me is on and the voice is in, the
+  proximity sensor is on, with a `PROXIMITY_SCREEN_OFF_WAKE_LOCK` so the screen turns off while near (hence
+  `WAKE_LOCK`). Once the answer is done and English, a bar sits at the bottom of the page: an ear, iPhone's six
+  lines with "phone" for "iPhone", the speaker button (Play Out Loud, then Pause, a spinner while the voice loads)
+  and a fill showing how far it has read. Raising, lowering and the button follow `EarListening`: the earpiece at
+  the ear, out loud from the button, raising moves out-loud reading to the earpiece, lowering pauses, raising
+  resumes, after the end it starts over, and holding it up before the answer is done starts it when it is. Moving
+  between the two replaces the `AudioTrack` and restarts at the block being heard (`TalkSpeaker.route`). The
+  earpiece is a `USAGE_VOICE_COMMUNICATION` track with the audio mode `MODE_IN_COMMUNICATION` and, from Android 12,
+  the built-in earpiece as the communication device (`setCommunicationDevice`); on Android 10 and 11 the speakerphone
+  is turned off instead. That is the platform's way to reach the receiver on every version from API 29 to 36, and a
+  phone without an earpiece (a tablet) refuses the route, so raising it pauses rather than playing out loud. Out
+  loud is a `USAGE_MEDIA` speech track holding `AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK`, so other audio ducks; the
+  earpiece holds `AUDIOFOCUS_GAIN_TRANSIENT`. Losing focus in any way, a loss that would only duck it (a navigation
+  prompt) included, or `ACTION_AUDIO_BECOMING_NOISY` (headphones unplugged) pauses it, and getting focus back never
+  resumes it. A route that fails gives back everything it took: the focus, the call mode, the communication device
+  and the unplug watch (`TalkAudioRoute`, `TalkAudioRouteTest`). Ardia leaving the foreground (its last activity
+  stopping, counted app-wide by `TalkForeground` from `Application.onCreate` through `AppForeground`, so activities
+  that started before Talk to Me first ran still count) pauses a reading, stops a voice sample and turns the sensor off; a
+  new search, opening a source, Search the Web or closing the page stop it and turn the sensor off. The language comes from
+  the platform's `TextClassifier.detectLanguage` (part of Android since API 29, on the phone, with no Google Play
+  services and no download), taking its top locale at a confidence of 0.5 or more; an answer under 40 letters, or
+  one the classifier gives no answer for (a phone whose text classifier is off returns none), counts as English
+  when every letter is Latin, as iPhone's rule does. `TalkToMeTest` drives these rules on the JVM with the storage,
+  speaker, audio route, sensor and language as seams.
+- **Telemetry.** iPhone's five counts in `usage_counts` (`talk_to_me_answers_read`, `talk_to_me_ear_listens`,
+  `talk_to_me_voice_downloads`, `talk_to_me_download_failed`, `talk_to_me_failed`): the native side sends
+  `{ name: "talkToMe", count }` on `onBrowseForMe` and `noteBrowseForMe` counts it outside Incognito. An answer is
+  counted once, at its first audio, also when its track is replaced; a sample never is.
+- **Credits.** Open Source Licenses list ptts and Phonon 31M, and its Talk to Me's Engine row shows the notices the
+  engine build writes into the APK (below).
+
+- **The library is built from source**, at the revision `Package.resolved` pins, by
+  `apps/phone/scripts/build-phonon-android` (Rust 1.99.1, NDK 27.1.12297006, API 29, upstream's `android/build.sh`
+  flags without cargo-ndk): the generic arm64 build only, which runs on every arm64 phone and gives the same audio
+  as the dotprod and fp16 build (the spike measured both; see #5792), plus x86_64 when a build asks for that ABI.
+  It refuses a library that isn't 16 KB aligned or that needs more than libc, libdl and libm, and a revision whose
+  `ptts.h` differs from the one the shim declares. The result is cached in `~/.cache/ardia-phonon/<revision>-<hash of
+  the three scripts>` with each file's SHA-256 in `hashes.sha256`; every later run checks those hashes and the ELF
+  rules (`apps/phone/scripts/phonon-check.py`: the ABI's machine, 16 KB LOAD alignment, no needed library beyond libc,
+  libdl and libm) and rebuilds an entry that fails, so a corrupt cache never reaches an APK, and `build-apk` and
+  `check-release-apk` run the same checks on the APK. corex's first build took about 3 minutes for both ABIs. Two
+  builds give the same bytes.
+- **Where it runs.** `build-apk` calls it and hands Gradle `-PardiaPhononDir`; `packages/phone/android/build.gradle`
+  (`StagePhonon`) stages only the build's ABIs into `jniLibs` and the notices into `assets/phonon/`. A `--store`
+  build refuses to go without it, a lab build without it says so in its stamp (`talk to me engine:`), and
+  `ARDIA_PHONON=skip` leaves it out. On CI `.github/actions/phonon-android` builds or restores it before the Android
+  workflows' builds: only main's own runs save the cache main and release builds restore, other runs restore it
+  read-only and save under a key scoped to their ref (`scripts/ci/phonon-trust.test.mjs`).
+- **Third-party notices.** `apps/phone/scripts/phonon-notices.py` combines the Cargo tree with the runtime crates
+  found in the companion static library produced alongside each ABI's shared library. It writes
+  `assets/phonon/THIRD_PARTY_NOTICES.txt` with each distinct text
+  once: its LICENSE, COPYING, COPYRIGHT and NOTICE files, nested ones included, or, for a crate packaged without any,
+  its repository's at the commit `.cargo_vcs_info.json` names, plus the standard text of each licence and exception its
+  expression names from SPDX's licence list (pinned tag), since some crates' files hold only a copyright line or, like objc2's,
+  only explain their licensing. It fails on a licence outside its list or a crate with no licence file anywhere. `check-release-apk` checks the library, the shim and the notices are
+  in the APK, and that every native library is 16 KB aligned in its ELF segments and in the zip.
+- **The shim, `ardia_talk.cpp` (`libardiatalk.so`), not JNA.** It opens `libptts_ffi.so` with `dlopen`, so a build
+  without the library still builds and `Phonon.problem` says why the engine is missing. `Phonon.kt` holds the
+  handle: every call goes through one lock, text, paths and names cross as UTF-8 with NUL replaced, and the shim
+  refuses overlapping calls, a call from inside the audio callback, a callback on another thread and a NUL. A
+  Kotlin exception thrown in the callback stops generation and is rethrown from `speak`. `close()` during `speak`
+  stops it at the next piece of audio and frees afterwards; from inside the callback it frees when `speak` returns.
+- **`TalkSpeaker.kt`** is `TalkSpeaker.swift`'s counterpart with the same names: `load`, `play(blocks, from)`,
+  `pause`, `resume`, `stop`, `setVoice`, `rate` (0.5 to 2), `record`, and the callbacks. One worker thread runs
+  Phonon, a block at a time, two Rayon threads (`RAYON_NUM_THREADS`, set once before the first load); each play has
+  its own float `AudioTrack` (24 kHz mono, speech; media out loud, voice communication at the ear) whose `PlaybackParams` set the speed with pitch kept. It
+  starts after 100 ms of audio is queued, so 1.5× keeps ahead (below Android 12, which can't lower the start
+  threshold, a short answer is followed by silence up to the track's buffer size so playback always begins), writes without blocking so pause and stop never wait
+  on the track, and follows the block being heard from the playback head. A track whose write reports a dead
+  object (the final padding included) or that stops consuming queued audio for 3 s of unpaused time is replaced,
+  restarting at the block its playback head last reached; the third time in one answer it gives up with `onFailure`. Any other write error ends the answer
+  with `onFailure` at once, without a retry. A voice change is queued with its own callback and
+  applied before the next block, or once generation ends when it comes during the last one; a later change cancels
+  an earlier one still waiting. A track that can't be made or a recording that can't be opened is reported, never
+  thrown, and a recording that failed while writing is reported through `onRecordingFailed` when the next one
+  replaces it. Its seams (engine, track, worker and main scheduling, clock) are injected, and `TalkSpeakerTest` drives
+  these interleavings on the JVM. After loading it speaks a short warm-up line nobody hears, which removes the slow
+  first sentence.
+- **Measured** on the Pixel 9 emulator (arm64, 4 cores, on an Apple M6 Mac, much faster than most phones), lab R8
+  build, 2026-12-01: the voice folder checks in 64 to 376 ms (SHA-256 of 66 MB); loading takes 0.1 to 0.3 s, or 0.8
+  to 1.9 s with the warm-up; first audio comes 57 to 199 ms after `play` with the warm-up and 533 to 720 ms without.
+  A four-block, 63-word answer (19.4 s of audio) finishes 19.6 to 20.7 s after `play` at 1×, and 13.2 s at 1.5×.
+  `stop` frees the worker 2 ms later, since generation waits on the track. The app's PSS goes from 188 MB to 346 to
+  374 MB while it speaks. The APK grows by the 7.69 MB library and the 19 KB shim, stored, and 18 KB of compressed
+  notices.
+- **The voice is loaded from a private copy** (`TalkVoiceFolder`). The pinned files are `config.json`,
+  `tokenizer.json` and `model.q8.gguf` from `gradium/phonon-31m-en` at the commit xn-ptts pins, and iPhone's six voice
+  files from `voices.tsv`, which the CPU engine reads as they are (`TalkVoiceFolderTest` keeps the two lists equal).
+  `install` copies each into `filesDir/talk-to-me/incoming-<uuid>/`, hashing the bytes it writes, refuses any file
+  that differs from its pin, and moves a complete copy into `voice-<key>-<uuid>` (the key hashes the pinned list)
+  with a `voice.sha256` marker; Phonon loads only that copy, and a later load reuses it without reading the source. One
+  rule owns the store, and the download reuses it: every install holds the store's lock (in-process and a file
+  lock), checks for a staged copy again inside it, reclaims `incoming-*` folders an interrupted copy left behind,
+  refuses to start without room for the files and 16 MB, then copies, hashes and publishes with one rename. A load
+  reads through a lease (`use` or `install` returns one), and no cleanup removes a `voice-*` folder while a lease on
+  it is open, so a newer install never deletes a copy that is still being loaded. The marker is the only thing that
+  says a copy is in: nothing about a removed copy is kept in memory except the count of open leases. The lab
+  folder must sit in the app's own storage with exactly the pinned layout (`installFrom`), and the download hands
+  `install` its archive's entries the same way. Those are its rows in `boundaries.json` (`phone-talk:voiceFolder`,
+  `phone-talk:voiceDownload`, `phone-talk:voicePack`).
+- **Testing** (lab and debug builds). `ArdiaTalkToMeModels <folder>` loads a voice folder pushed to the app's
+  external files folder, and reads `ArdiaTalkToMeSay` (blocks split by ` | `, else a sample line) aloud;
+  `ArdiaTalkToMeRecord <name.wav>` records the PCM Phonon generated, as it was generated: it is written before the
+  `AudioTrack` takes it, so a failed track write can leave samples that never played, and it leaves out the track's
+  final padding. It is not proof of what played. `<name.wav>.txt` lists each block. The name is a plain file name
+  (letters, digits, `.`, `_` and `-`, ending in `.wav`), and both files go only into the lab's own folder,
+  `talk-lab` in the app's external files folder (`/sdcard/Android/data/<package>/files/talk-lab/`). A link, a folder
+  or a pair that is one file under two names is refused and nothing is written, so no launch can point the recorder
+  at another of the app's files; an earlier recording of the same name is replaced. The list is written only for a
+  session whose recording opened;
+  `ArdiaTalkToMeVoice`, `ArdiaTalkToMeSpeed`, `ArdiaTalkToMeWarmUp false` and `ArdiaTalkToMeStopAfter <s>`, and `ArdiaTalkToMeSwitchVoice <name>` with `ArdiaTalkToMeSwitchAfter <s>`, and `ArdiaTalkToMePauseAfter <s>` with `ArdiaTalkToMePauseFor <s>` set the
+  rest. The log has `TALKTOME` lines: loaded, first audio (when the track first accepts audio), utterance,
+  progress, finished, stopped. `TalkLabSessions` owns the lab's lifecycle, one session at a time: a newer launch
+  ends the older one, and a session's one end (finished, failed, stopped or replaced) finishes its recording and
+  block list and closes its speaker; a voice that finishes loading after a newer launch is closed without playing.
+  `TalkLabSessionsTest` covers it. Each playback writes to the recording under its own generation: starting a new
+  one (a new answer, a move between the ear and out loud, a replaced track) retires the old generation and cuts the
+  recording back to the block being replayed in one step under the recorder's lock, so audio the old worker writes
+  afterwards is dropped and the WAV holds each block once. The recording's checks are by name when the launch arrives; the files are opened by path when
+  the voice has loaded. A phone with no external files folder gets no recording, and the log says so. For the
+  feature itself, lab and debug builds take `ArdiaTalkToMeVoiceUrl <url>` (the download from another address, such
+  as a server on the Mac through `adb reverse`), `ArdiaTalkToMeOn true`, `ArdiaProximity "4:near,12:far"`
+  (proximity changes at those seconds after the answer page opens; the emulator console's `sensor set proximity`
+  works too) and `ArdiaTalkToMeRecord <name.wav>` without `ArdiaTalkToMeModels` (the answer's audio into the
+  same `talk-lab` folder). The log adds `TALKTOME first audio after … (earpiece|speaker|sample)`, `TALKTOME voice
+  installed after …`, `TALKTOME download failed: …` and `TALKTOME audio route …` lines.
+- **Left for a person.** The download over a phone's cellular connection, the real proximity sensor turning the
+  screen off, the earpiece route and its loudness, a call interrupting it, ducking under music, and the speed of a
+  mid-range phone's CPU; the emulator proves the rest with the lab recording, the `TALKTOME` lines and the route
+  `dumpsys audio` reports.
 
 ## Pinch to Summarize
 
@@ -2445,7 +2847,38 @@ every look (#4721, from the owner's approved mockup):
     never shown, and every notification of a private download goes when its private session ends.
   Permission: Android 13's notification permission is asked once per install, when the first download starts, the way
   the app update asks when its download starts; denied or turned off, downloads work exactly as before with no
-  notifications. iPhone has no equivalent and posts no download notifications.
+  notifications.
+- **Download notifications (iPhone).** iPhone has no progress bar in a notification, so a running download is a Live
+  Activity and its outcome a notification (`DownloadNotifications.swift` from `PhonePages`, the wording and attributes in
+  ArdiaBrowser's `DownloadNotices.swift`, the views in the widget extension's `DownloadActivityWidget.swift`):
+  - running: a Live Activity per download on the Lock Screen and in the Dynamic Island (a download glyph and a ring),
+    with the file name, the site (none for blob and data links), a bar and "3.1 MB of 7.4 MB" (the size alone when it's
+    unknown), updated at most once a second, on each percent and at least every 10 s, and Cancel, a
+    `LiveActivityIntent` that runs in the app and cancels as the Downloads row does. Tapping it opens Ardia. Each update
+    marks it stale 30 s ahead, so if iOS ever stops Ardia it says "Open Ardia to see its progress" instead of a frozen
+    bar. A background task keeps Ardia running while downloads do, taken again when Ardia comes back;
+  - finished: the Live Activity ends and a quiet notification ("Download complete", the file name and size) takes its
+    place. The file is tagged with its download id and its own inode (an extended attribute) and the notification
+    carries only that id, so a tap opens that very file in Ardia's Quick Look preview, at its place in Downloads, and
+    opens Downloads instead when it was deleted, replaced or is only a copy (a copy keeps the tag but not the inode). The tap goes through the same queue as Ardia's other links (`downloadFile` → `previewFile` →
+    `openNotified`), so one that launches Ardia waits until the app is ready and closes the search panel it opens with;
+  - failed: "Couldn’t download <file>" with the Downloads list's reason (checked word for word by
+    `downloadText.test.ts`) and Retry where the list offers it. Retry opens Ardia and runs the list's own retry
+    (`downloads.retryRequested`), which clears the failure only once the page has taken the download again; when it
+    can't (the tab or its page is gone), Downloads opens instead. The retry is kept in memory, as on Android, so failed
+    notifications with Retry are removed when Ardia launches again;
+  - cancelled: the Live Activity ends at once and nothing is posted;
+  - Incognito: no file name, site or size leaves the app. The Live Activity says only "Incognito download" with a bar
+    ("Downloading…" when the size is unknown) and ends with the download or the private session. A private download
+    posts no notification: iOS has no redacted version of a notification for the Lock Screen, as Android's public
+    version is, so its outcome stays inside Ardia (the address bar and Downloads).
+  Notifications are quiet (`.passive`, and only listed while Ardia is open). The permission is asked once, when the
+  first download starts, as on Android. Live Activities need no permission and can be turned off in Settings › Ardia.
+  With notifications off (or still being asked about), a finished or failed Live Activity stays on the Lock Screen with
+  its outcome and the file name instead of ending at once, until the next download starts; with both off, downloads
+  and the in-app controls work as before. Live Activities left over from a launch that ended are ended at the next
+  launch. The system's `BGContinuedProcessingTask`, which would keep a download going in the background with its own
+  progress and Cancel, isn't used: it can't run in the Simulator, so nothing here could prove it.
 - **Downloads alone.** Opened from the download slot (ring, check or warning), the Library shows only Downloads
   (`openLibrary("downloads", { alone: true })`): titled Downloads, with no History / Bookmarks / Downloads switcher
   (the drawn segments, Material You's tabs, iPhone's segmented toolbar picker) and no way to switch from there (the
@@ -2596,6 +3029,47 @@ the whole page as a PDF, opened at the part that was on screen (#4706).
   Settings sheet answered nil. The simulator can't open the screenshot editor through `agent-device` (no hardware
   buttons, no AssistiveTouch), so the Full Page tab itself is seen only on a real iPhone.
 
+## App Icon
+
+Settings › Appearance › App Icon offers the Mac's fourteen icons (#5723) under the Mac's ids, so `setting_app_icon`
+reads the same on every platform: a Paint | Minimal switch, and under it that style's seven (Default, Midnight,
+Daylight, Plum, Ocean, Mono, Noir; the minimal ones are `<id>-flat`). The row and the page appear only where the
+native side offers more than the default.
+
+- **One list, checked.** The Mac's `VARIANTS` (`crates/ardia-app/src/app_icon_choice.rs`) is the source, and
+  `apps/phone/scripts/appIconSet.test.mjs` fails when the phone's catalog, the iPhone's alternates and build setting,
+  Android's aliases and adaptive icons, or the Settings pictures list anything else.
+- **The artwork is generated** from the Mac's renders by `python3 docs/brand/ardia/phone_app_icons.py`, which prints
+  how closely each icon matches (`docs/brand/ardia/README.md`).
+- **The system holds the icon in use.** `ArdiaPhoneAppIcon` (`choices`, `current`, `choose`) reads it from the
+  system; the app stores only Android's wanted id. Settings moves the ring on the press and puts it back, with the
+  "Couldn’t Change the App Icon" toast, when `choose` is refused.
+- **iPhone.** Alternate app icons (`setAlternateIconName`): thirteen `AppIcon-<id>.appiconset` in
+  `apps/phone/ios/App/Assets.xcassets`, named in the app target's `ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES`;
+  the primary stays the Icon Composer `AppIcon.icon`. An alternate is one picture, so unlike the default it doesn't
+  follow the Home Screen's dark and tinted looks.
+- **Android.** One launcher `activity-alias` per icon ("System entry points on Android"), each an adaptive icon: a
+  gradient plate, the hills and sun as a 432 px WebP, and a themed-icon layer the painted icons share and the minimal
+  ones share. Android's Default stays the launcher vector it was.
+  - **The switch waits until the app is left.** Android removes every task whose launch intent names a component
+    that gets disabled (`RecentTasks.cleanupDisabledPackageTasksLocked`), `DONT_KILL_APP` or not, and a task opened
+    from the launcher names the alias: switching on the tap closed Ardia on the POCO F4. So `choose` saves the id
+    (`ardia-app-icon` preferences), `current` answers it, and `BrowserActivity.onStop` applies it off the main
+    thread while the app is still away. Ardia is then missing from Recents until it is next opened; the page's
+    footer says the icon changes when you leave. Coming back in the moment between the last check and the switch
+    would still close the app; nothing the app can call closes that gap. Telemetry reads `inUse`, the enabled
+    alias, never the wanted id.
+  - **A refused switch** has no screen for a toast, so it counts `app_icon_changes_failed` (`PendingCounts`), once
+    per choice, and is tried again each time the app is left.
+  - **It repairs itself** (`AppIconChoices.repair`). Before Android 13 enabling and disabling are two writes, so a
+    switch cut short leaves two launcher entries, and the next leave turns off all but the chosen one. An app with
+    no enabled alias gets the default back as soon as `BrowserActivity` opens another way (a link, a widget, a
+    tile). Don't remove a shipped alias without a release that moves its users first.
+  - **Recents** takes its icon from the activity, not the alias, so `BrowserActivity` sets a task description with
+    the chosen icon when it opens and after a switch. POCO Launcher's Recents ignores it.
+  - POCO Launcher kept the icon in its place across the update and across changes; another launcher may drop it
+    from the home screen, and the footer says so.
+
 ## Telemetry
 
 Off until the user chooses, in Settings (Share anonymous usage stats, with What's Sent) or on onboarding's last step. The consent model is the Mac's: nothing is sent, queued or counted while sharing is off, turning it off drops the queue, the day's counts and any request in flight at once, and an install ID is made only the first time sharing is turned on. Unlike the Mac, the phone sends no `daily_active` ping while sharing is off.
@@ -2607,14 +3081,14 @@ Events (service `ardia-phone`, `$lib` `ardia-phone-telemetry`, tags `app: phone`
 | Event | Fields | When |
 | --- | --- | --- |
 | `sharing_turned_on` | `source` (settings, onboarding) | turning sharing on |
-| `app_launched` | `legacy_import` (imported, started_fresh, none), `legacy_import_failures` (failed tries before the app opened), `look_mode` (full, no_blur, no_motion, neither: the look this launch shows, after the look's budget and the system's Reduce Motion and Reduce Transparency), `interface_style` (glass, classic), `mac_interface_style` (glass, classic, none: the synced Mac's style, none without sync; #4986) and `color_scheme` (match_mac, system, light, dark): the redesign's Appearance choices, and `material_colors` (wallpaper, profile, fallback, not_material): where Android's Material design took its colours, from the wallpaper, from a picked profile colour, or from Ardia's own palette on phones that give none; not_material on iPhone and in the original design, `material_inks_fixed` (with `material_colors` wallpaper: how many text roles of the wallpaper palette, light and dark together, failed 4.5:1 against their fill and were pushed toward black or white; 0 otherwise), and `color_choice` (match_mac, preset, custom): the colour row's choice, and `glass_render` (lens, frost, solid, classic, native, none): the best glass this phone can draw this launch, not what each surface drew (a surface can still draw less: on Android 12, which reports `frost`, the page bar keeps the solid page mode, and `glass_unsourced` counts glass left with nothing to blur): the Liquid Glass lens and rim (Android 13+, any iPhone with Metal), plain frost (Android 12 or `ArdiaFlatGlass`) or without blur (below Android 12, over the look budget or with the look off), and otherwise Classic (Classic or Reduce Transparency), Apple's own glass (`native`, iPhone builds before #3950), or none in Material You, and `page_border` (flag) and `page_corner_radius` (0 to 24): the saved Settings › Appearance › Page values (set on a full-screen iPad), sent on every layout, the defaults true and 16 when nothing was saved, `glass_clarity` ("0" to "1" in tenths): the saved Settings › Appearance › Glass Clarity, "0.5" when nothing was saved, and `auto_pip`, `background_play`, `mini_player`, `mini_player_every_space` (flags) and `media_skip_seconds` (10, 15, 30): the Settings › Picture in Picture values, the defaults true, true, true, false and 15 when nothing was saved, sent only where the engine reports media (iPhone; the schema marks them `onlyWhereOffered`) | each launch with sharing on |
+| `app_launched` | `legacy_import` (imported, started_fresh, none), `legacy_import_failures` (failed tries before the app opened), `look_mode` (full, no_blur, no_motion, neither: the look this launch shows, after the look's budget and the system's Reduce Motion and Reduce Transparency), `interface_style` (glass, classic), `mac_interface_style` (glass, classic, none: the synced Mac's style, none without sync; #4986) and `color_scheme` (match_mac, system, light, dark): the redesign's Appearance choices, and `material_colors` (wallpaper, profile, fallback, not_material): where Android's Material design took its colours, from the wallpaper, from a picked profile colour, or from Ardia's own palette on phones that give none; not_material on iPhone and in the original design, `material_inks_fixed` (with `material_colors` wallpaper: how many text roles of the wallpaper palette, light and dark together, failed 4.5:1 against their fill and were pushed toward black or white; 0 otherwise), and `color_choice` (match_mac, preset, custom): the colour row's choice, and `glass_render` (lens, frost, solid, classic, native, none): the best glass this phone can draw this launch, not what each surface drew (a surface can still draw less: on Android 12, which reports `frost`, the page bar keeps the solid page mode, and `glass_unsourced` counts glass left with nothing to blur): the Liquid Glass lens and rim (Android 13+, any iPhone with Metal), plain frost (Android 12 or `ArdiaFlatGlass`) or without blur (below Android 12, over the look budget or with the look off), and otherwise Classic (Classic or Reduce Transparency), Apple's own glass (`native`, iPhone builds before #3950), or none in Material You, and `page_border` (flag) and `page_corner_radius` (0 to 24): the saved Settings › Appearance › Page values (set on a full-screen iPad), sent on every layout, the defaults true and 16 when nothing was saved, `glass_clarity` ("0" to "1" in tenths): the saved Settings › Appearance › Glass Clarity, "0.5" when nothing was saved, and `auto_pip`, `background_play`, `mini_player`, `mini_player_every_space` (flags) and `media_skip_seconds` (10, 15, 30): the Settings › Picture in Picture values, the defaults true, true, true, false and 15 when nothing was saved, sent only where the engine reports media (both phones since #5790, `auto_pip` on Android since #5791; the schema marks them `onlyWhereOffered`), `setting_app_icon` (the app icon in use, the Mac's fourteen ids; only where the phone offers a choice), `passwords_mirrored_bucket` (none, up to 10, up to 100, up to 1,000, or more) and `autofill_provider_enabled` (the app-owned filling switch, not a system AutoFill provider), both only while sync is on and password filling is supported | each launch with sharing on |
 | `perf_launch` | `launch_ms`, `js_ms` | each launch, once the module gives the process start (`ArdiaPhoneSystem.processStartedAt()`, epoch ms) |
 | `perf_backdrop` | `backdrop_ms` | each launch on iPhone, once the native launch backdrop has shown (`system.launchBackdropShownAt()`, epoch ms on the process start's clock) |
 | `perf_launch_tray` | `tray_ms` | each launch with Auto-Open Keyboard on, once the launch tray is up (process start on `ArdiaPhoneSystem.processStartedAt()`'s clock) |
 | `perf_launch_page` | `page_ms`, `page_cover` | once per process, at the first page cover to hide within 15 s of process start: a launch onto a page (process start on `ArdiaPhoneSystem.processStartedAt()`'s clock; `page_cover` is `drawn` when the page drew, `cap` when its loading card gave up waiting); not in demo sessions |
 | `perf_search_open` | `open_ms` | the first search panel each launch, from the press to the panel presented (iPhone's staged panel); never in Incognito |
 | `perf_search_suggest` | `local_ms`, `remote_ms` | the first typed search each launch whose engine answered, from its first letter to the local rows and to the engine's rows; never in Incognito |
-| `usage_counts` | `tabs_opened`, `searches`, `pins_to_mac`, `tabs_sent`, `page_processes_gone` (a page's WebKit content process or Android renderer ended), `page_processes_recovered` (of those, a page loaded again cleanly afterwards, whether it reloaded by itself or the person pressed Reload, Back or Forward) and `page_process_recoveries_failed` (one whose process ended again during that reload or within 60 s of it, so This Webpage Stopped Working showed instead of another automatic reload), `links_given_up` (a link whose handling passed its 8 s deadline), `pages_reloaded_online` (a failed page reloaded when the phone came back online), `find_opened_system` and `find_opened_bar` (Find on Page opened in WebKit's own panel, or in the app's find bar), `spaces_swiped` (a swipe in Spaces or on the start page that changed the profile), `tray_hidden_rows_opened` (a tray row opened while it peeked or sat under the keyboard), `searches_forgotten` (a past search deleted from the search suggestions with a row's long-press Delete, after its confirmation), `deck_pictures_at_press` (a Tabs tap or bar swipe that had to copy the page at the press), `deck_opens_while_landing`, `tab_writes_stalled`, `page_covers_capped`, `search_opens_cold` (a card tapped while the deck was still landing), `deck_pictures_late` (a deck that took over while the leaving tab's card had a picture that hadn't painted; a tab with no picture isn't counted, and nothing waits for it), `search_tabs_opened` (the deck's Search Tabs field focused, in the redesign), `spaces_picked` (a space picked from the deck's switcher menu, or by a VoiceOver adjustment of the start page's dots, that changed the profile, in the redesign), `tabs_moved_to_space` (a tab moved to another space with the deck card menu's Move to Space, in the redesign), `pages_printed` (a page printed from the page menu's Print, counted when the print sheet opened, in the redesign; on iPhone, where Print lives in the page's Share sheet as in Safari, counted when a print from that sheet finished), `pages_translated` (a page sent to Google Translate from the page menu's Translate, never from an Incognito tab), `full_page_pdf_provided` (iPhone: the page given to a screenshot's Full Page tab as a PDF), `scroll_capture_started`, `scroll_capture_ended_complete`, `scroll_capture_ended_cancelled` and `scroll_capture_failed` (Android: a system screenshot's Capture more that began scrolling the page, and how that session ended: every requested part drawn, a part cancelled by the system, or the page changed, didn't answer or didn't draw; never for a private tab, which gets no Capture more), `pinned_tabs_refound` (a pinned site's tile or row switched to the tab it had opened after that tab had left the pinned address, where it used to open a second copy), `site_permissions_revoked` (a site's camera, microphone or location access revoked from Site Settings, by swipe or by its dialog, on iPhone's Expo UI Settings), `tray_back_swiped` (a search tray closed with Android's predictive back swipe), `card_opens_waited` (a card opened from the deck whose page didn't lay out within 250 ms, so the open was held until that cap), `native_menus_opened` (a menu opened as the system's own: a deck card's long press, the deck's ···, the space switchers, the + menus, Reader's Text Appearance, the page menu's Send to Device, the tabs button's recent tabs, on iPhone), `drawn_menus_opened` (a menu or confirmation card the app draws itself opened: every menu and confirmation card on Android, and on iPhone the few that have no system counterpart, such as a page link's long press; neither menu count is taken on the deck's Incognito side, on an Incognito page or for an Incognito card), `drawn_menu_actions_chosen` (a final choice in a drawn menu on Android, not a submenu step or a dismissal; never counted while browsing privately), `library_opened` (History, Bookmarks or Downloads opened, from anywhere; the deck menu's share is in the `deck_menu_*_opened` counts), `deck_grid_shown` (Grid picked for the deck in Settings › Appearance › Tabs, on iPhone), `landscape_shown` (a launch in which the phone was turned to landscape at least once, counted once a launch), `duo_layout_shown` (a launch on a Duo in any pose, or that used the wide or split layout at least once, counted once a launch, on iPhone), `list_sheets_late` (an Archive or History sheet whose rows were drawn more than 400 ms after it was asked for, on iPhone), `settings_opened_cold` (a Settings open on Android outside Material You that had to mount Settings because it wasn't yet waiting mounted off screen, never while browsing privately), `list_pages_added` (Archive or History adding its next 200 rows as you scroll, on iPhone), `search_reveals_late` (a search panel opened whose content had not laid out within 250 ms, so the stage revealed it on its deadline, on iPhone), `address_field_scrolled` (a long address in the search field scrolled sideways with a swipe, on iPhone), `deck_bar_swipes` (the deck opened by swiping up on the browsing bar, the second way in beside the tabs button), `tabs_swiped_closed` and `tabs_swiped_reopened` (a back swipe on a page with no history that closed its tab, and a forward swipe with no forward history that reopened the last closed tab), `tabs_returned_to_app` (Back on a page with no history in the tab another app's link had just opened, which closed that tab and asked Android to put Ardia in the background, on Android), `page_menu_tapped_away` (the page menu closed by a tap on the page above it, on iPhone), `new_tab_search_opened` (search opened on a new tab in the iPhone's full-height search panel), `new_tab_pins_opened` (a space's pinned site opened from the tiles above the new-tab search panel, or from a pinned folder's menu there; never counted in Incognito), `deck_incognito_switches` (a tap on the deck bar's Incognito switch that went from the normal tabs to the Incognito tabs, on iPhone), `deck_bar_swipes_returned` (a swipe up on the browsing bar let go before its commit point, so the page grew back), `tabs_bar_swiped` (a sideways swipe on the browsing bar that switched tabs), `tab_swipe_hints_shown` (the one-time hint for that swipe shown, on Android), `deck_pulls_hitched` (a swipe up or a tabs tap during whose shrink into the deck two UI-thread frames were more than 50 ms apart), `browse_for_me_opened` (Browse for Me opened from the tray, voice search or a launch argument), `browse_answers_chatgpt`, `browse_answers_on_device`, `browse_answers_excerpts` and `browse_answers_failed` (a Browse for Me answer by who wrote it, or a page that found or read nothing), `browse_chatgpt_fallbacks` (a ChatGPT answer that failed, so Apple Intelligence, Gemini Nano or the excerpts wrote it instead), `browse_pages_refused` (a Browse for Me search in which a result, a redirect or a page's request pointed at a private-network, loopback or local address and was refused), `talk_to_me_answers_read`, `talk_to_me_ear_listens`, `talk_to_me_voice_downloads`, `talk_to_me_download_failed` and `talk_to_me_failed` (Talk to Me reading a Browse for Me answer aloud once per answer, and of those the ones started by raising the phone to the ear, its voice download finishing or failing, and its models or speech failing, on iPhone), `page_summaries_pinched` and `page_summaries_from_menu` (a page summary opened by pinching in or from the page menu's Summarize Page), `page_summaries_chatgpt`, `page_summaries_on_device`, `page_summaries_excerpts` and `page_summaries_failed` (a page summary by who wrote it, or a page it couldn't read or summarize; ChatGPT on Android only), `page_summaries_chatgpt_fallbacks` (a ChatGPT summary that failed, so Gemini Nano wrote it instead, on Android), `gemini_nano_downloading`, `gemini_nano_not_offered`, `gemini_nano_needs_update` and `gemini_nano_errors`, `gemini_nano_download_failed` and `gemini_nano_write_failed` (a Browse for Me answer or page summary that couldn't use Gemini Nano, by why: still downloading, not offered to apps on this phone, needing an AICore or system update, busy, out of space or failed to start, its download stopped, or it was available but couldn't write, on Android; the settled events carry it as `geminiNanoMissing`), `gemini_nano_download_rewrites` (a search answer rewritten with the Rewrite with Gemini Nano button after its download finished, on Android; the settled event carries `rewroteAfterGeminiNanoDownload`), `paste_and_go_links`, `paste_and_go_texts` and `paste_and_go_unread` (a Paste and Go tap with a link, with text, or that read nothing because the paste prompt was refused or the clipboard emptied; never counted while browsing privately), `search_tile_taps`, `voice_tile_taps` and `incognito_tile_taps` (Ardia opened from its Quick Settings tiles, on Android, counted on the phone and sent with the next day's counts), `start_logo_taps`, `find_closed_bar` (the app's find bar closed, once per find), `material_you_turned_on` and `material_you_turned_off` (the Material You switch in Settings › Appearance flipped, on Android), `custom_theme_chosen` (Custom picked in Settings › Appearance when it wasn't the choice) and `theme_edits` (a change saved on the Theme page, one per release of a slider, the pad or the dial, or one per tap), and, with Material You on: `card_close_tapped` (a deck card closed with its ×), `material_back_swiped` (a back swipe out of a Material sheet, dialog or the library), `archive_bar_opened` (Archive opened from the bottom bar), `site_settings_sheet_opened` and `site_settings_sheet_expanded` (the address bar's page menu opened, and pulled to full screen), `search_sheet_expanded` (the search sheet pulled to full screen), `archive_card_reoffers` (the deck's Archive card offered again on a return from the Incognito tabs), `web_videos_floated` and `web_videos_kept_playing` (Ardia left for the background while a web video was in Picture in Picture or full screen, and of those the ones where WebKit still reported a page playing media 5 seconds later, with Ardia still in the background, on iPhone; neither is counted while any Incognito tab is open, since the video's own tab isn't known); `app_update_checks`, `app_update_offers_shown` and `app_update_offers_opened` (Android release builds checking GitHub for a newer APK, the first time a version puts its dot on the Settings gear, a Download tap in Settings › About, `app_update_handoffs_failed`, a Download nothing on the phone could take, `app_update_installs_started`, `_cancelled`, `_failed` and `_completed`, the install session of a download that matched its checksum and how it ended, and `app_update_checksums_refused`, a download deleted because it didn't); `page_menu_site_settings_opened` (Site Settings opened from the page menu), `site_settings_zoom_changed`, `site_settings_night_shade_changed` and `site_settings_desktop_site_changed` (that site's Page Zoom, Night Shade or Desktop Site changed there), and `deck_menu_history_opened`, `deck_menu_bookmarks_opened` and `deck_menu_downloads_opened` (opened from the tab deck's ⋯ menu, not while the deck shows Incognito tabs); `deck_spaces_button_taps` (the deck's bottom-left Spaces button, not while the deck shows Incognito tabs); `bar_load_washes` (a page load that lasted past the 120 ms reveal delay and showed its progress as the wash in the bottom bar's address capsule, host pill or Material You address field), `downloads_cancelled` (Cancel on a running download in Downloads), `download_indicator_opened` (the address bar's download ring or check tapped), `download_warning_opened` (the warning a failed download leaves in the address bar tapped; never for an Incognito failure), `download_notifications_opened` and `download_notification_cancels` (Android only: a finished download opened from its notification, Cancel from a running download's notification, counted natively) and `downloads_retried` (Retry on a failed download in Downloads or in its Android notification); none of these counts from a private tab, and none says which file or site; `downloads_saved`, `downloads_failed` and `downloads_refused` (a page's download that reached Downloads, one that stopped partway for any reason but the end of a private session, and one refused before it started because of the kind of link, like the `blob:` and `data:` links Android refused before #4512); on iPhone, `mini_player_shown` (the mini player appeared, once per playing session of a page), `mini_player_returned`, `mini_player_closed` and `mini_player_controls_used` (a tap on it that went to its tab, its close, and its play, pause, skip, track and Picture in Picture buttons), `media_kept_playing_background` (Ardia left while media played, not floated, counted as private when any Incognito tab is open, as are `web_videos_floated` and `web_videos_kept_playing`, and WebKit still reported a page playing 5 s later with Ardia in the background), `media_resumes_refused` (a page refused the play that keeps it going after WebKit's pause on leaving), `media_paused_on_leaving` (Ardia left with Keep playing in the background off, so a playing page was paused; one per page), `media_departure_answers_late` (of those departures, a page that didn't answer its pause within 500 ms, while Ardia was still away; one per page), `media_departures_undone` (a page's pause that provably ran after Ardia was back, so the page played those elements again and reported it; one per page and departure), `media_departure_undo_refused` (the same, when the page refused at least one of those plays), `auto_pip_started` and `auto_pip_refused` (Automatic Picture in Picture asked a video to float on leaving, and whether it was floating 1.5 s later), `pip_returned_to_tab` (Picture in Picture ended inside the app, by its return button or its X, playing or paused, or ended within 1.5 s of Ardia coming to the front, and brought its tab back), `page_blanks_recovered` (a page that drew before came back blank, after the mini player or Picture in Picture for example, and was hosted again; counted natively, never for an Incognito tab); `glass_clarity_changed` (the Glass Clarity slider moved to a new value, once when it lets go); `scriptlet_pages` (a page committed in a normal tab on a site the filter lists' scriptlet table names, on iPhone: uBO's `##+js()` fixes, such as the one that stops allrecipes.com and the other People Inc sites putting their ads back; counted from the table at commit, not from the script running), `tab_neighbours_warmed` (a normal tab beside the shown one loaded ahead so a swipe lands on its page), `tab_switches_warm` (a warmed tab then shown); and with them the flag `passkey_entitled` (pages can use passkeys: on Android, the page WebView's browser-mode WebAuthn is on; left out until the phone knows) | at most once a day, for the last UTC day the app was used before today, when anything was counted; private tabs are never counted |
+| `usage_counts` | `tabs_opened`, `searches`, `pins_to_mac`, `tabs_sent`, `page_processes_gone` (a page's WebKit content process or Android renderer ended), `page_processes_recovered` (of those, a page loaded again cleanly afterwards, whether it reloaded by itself or the person pressed Reload, Back or Forward) and `page_process_recoveries_failed` (one whose process ended again during that reload or within 60 s of it, so This Webpage Stopped Working showed instead of another automatic reload), `links_given_up` (a link whose handling passed its 8 s deadline), `pages_reloaded_online` (a failed page reloaded when the phone came back online), `pull_refresh_timeouts` (Android: a pull to refresh that waited the full 8 s fallback timeout without observing a load completion; never for private tabs), `find_opened_system` and `find_opened_bar` (Find on Page opened in WebKit's own panel, or in the app's find bar), `spaces_swiped` (a swipe in Spaces or on the start page that changed the profile), `tray_hidden_rows_opened` (a tray row opened while it peeked or sat under the keyboard), `searches_forgotten` (a past search deleted from the search suggestions with a row's long-press Delete, after its confirmation), `deck_pictures_at_press` (a Tabs tap or bar swipe that had to copy the page at the press), `deck_opens_while_landing`, `tab_writes_stalled`, `page_covers_capped`, `search_opens_cold` (a card tapped while the deck was still landing), `deck_pictures_late` (a deck that took over while the leaving tab's card had a picture that hadn't painted; a tab with no picture isn't counted, and nothing waits for it), `search_tabs_opened` (the deck's Search Tabs field focused, in the redesign), `spaces_picked` (a space picked from the deck's switcher menu, or by a VoiceOver adjustment of the start page's dots, that changed the profile, in the redesign), `tabs_moved_to_space` (a tab moved to another space with the deck card menu's Move to Space, in the redesign), `pages_printed` (a page printed from the page menu's Print, counted when the print sheet opened, in the redesign; on iPhone, where Print lives in the page's Share sheet as in Safari, counted when a print from that sheet finished), `pages_translated` (a page sent to Google Translate from the page menu's Translate, never from an Incognito tab), `full_page_pdf_provided` (iPhone: the page given to a screenshot's Full Page tab as a PDF), `scroll_capture_started`, `scroll_capture_ended_complete`, `scroll_capture_ended_cancelled` and `scroll_capture_failed` (Android: a system screenshot's Capture more that began scrolling the page, and how that session ended: every requested part drawn, a part cancelled by the system, or the page changed, didn't answer or didn't draw; never for a private tab, which gets no Capture more), `pinned_tabs_refound` (a pinned site's tile or row switched to the tab it had opened after that tab had left the pinned address, where it used to open a second copy), `site_permissions_revoked` (a site's camera, microphone or location access revoked from Site Settings, by swipe or by its dialog, on iPhone's Expo UI Settings), `tray_back_swiped` (a search tray closed with Android's predictive back swipe), `card_opens_waited` (a card opened from the deck whose page didn't lay out within 250 ms, so the open was held until that cap), `native_menus_opened` (a menu opened as the system's own: a deck card's long press, the deck's ···, the space switchers, the + menus, Reader's Text Appearance, the page menu's Send to Device, the tabs button's recent tabs, on iPhone), `drawn_menus_opened` (a menu or confirmation card the app draws itself opened: every menu and confirmation card on Android, and on iPhone the few that have no system counterpart, such as a page link's long press; neither menu count is taken on the deck's Incognito side, on an Incognito page or for an Incognito card), `drawn_menu_actions_chosen` (a final choice in a drawn menu on Android, not a submenu step or a dismissal; never counted while browsing privately), `library_opened` (History, Bookmarks or Downloads opened, from anywhere; the deck menu's share is in the `deck_menu_*_opened` counts), `deck_grid_shown` (Grid picked for the deck in Settings › Appearance › Tabs, on iPhone), `landscape_shown` (a launch in which the phone was turned to landscape at least once, counted once a launch), `duo_layout_shown` (a launch on a Duo in any pose, or that used the wide or split layout at least once, counted once a launch, on iPhone), `list_sheets_late` (an Archive or History sheet whose rows were drawn more than 400 ms after it was asked for, on iPhone), `settings_opened_cold` (a Settings open on Android outside Material You that had to mount Settings because it wasn't yet waiting mounted off screen, never while browsing privately), `list_pages_added` (Archive or History adding its next 200 rows as you scroll, on iPhone), `search_reveals_late` (a search panel opened whose content had not laid out within 250 ms, so the stage revealed it on its deadline, on iPhone), `address_field_scrolled` (a long address in the search field scrolled sideways with a swipe, on iPhone), `deck_bar_swipes` (the deck opened by swiping up on the browsing bar, the second way in beside the tabs button), `tabs_swiped_closed` and `tabs_swiped_reopened` (a back swipe on a page with no history that closed its tab, and a forward swipe with no forward history that reopened the last closed tab), `tabs_returned_to_app` (Back on a page with no history in the tab another app's link had just opened, which closed that tab and asked Android to put Ardia in the background, on Android), `page_menu_tapped_away` (the page menu closed by a tap on the page above it, on iPhone), `new_tab_search_opened` (search opened on a new tab in the iPhone's full-height search panel), `new_tab_pins_opened` (a space's pinned site opened from the tiles above the new-tab search panel, or from a pinned folder's menu there; never counted in Incognito), `deck_incognito_switches` (a tap on the deck bar's Incognito switch that went from the normal tabs to the Incognito tabs, on iPhone), `deck_bar_swipes_returned` (a swipe up on the browsing bar let go before its commit point, so the page grew back), `tabs_bar_swiped` (a sideways swipe on the browsing bar that switched tabs), `tab_swipe_hints_shown` (the one-time hint for that swipe shown, on Android), `deck_pulls_hitched` (a swipe up or a tabs tap during whose shrink into the deck two UI-thread frames were more than 50 ms apart), `browse_for_me_opened` (Browse for Me opened from the tray, voice search or a launch argument), `browse_answers_chatgpt`, `browse_answers_on_device`, `browse_answers_excerpts` and `browse_answers_failed` (a Browse for Me answer by who wrote it, or a page that found or read nothing), `browse_chatgpt_fallbacks` (a ChatGPT answer that failed, so Apple Intelligence, Gemini Nano or the excerpts wrote it instead), `browse_pages_refused` (a Browse for Me search in which a result, a redirect or a page's request pointed at a private-network, loopback or local address and was refused), `talk_to_me_answers_read`, `talk_to_me_ear_listens`, `talk_to_me_voice_downloads`, `talk_to_me_download_failed` and `talk_to_me_failed` (Talk to Me reading a Browse for Me answer aloud once per answer, and of those the ones started by raising the phone to the ear, its voice download finishing or failing, and its models or speech failing, on iPhone), `page_summaries_pinched` and `page_summaries_from_menu` (a page summary opened by pinching in or from the page menu's Summarize Page), `page_summaries_chatgpt`, `page_summaries_on_device`, `page_summaries_excerpts` and `page_summaries_failed` (a page summary by who wrote it, or a page it couldn't read or summarize; ChatGPT on Android only), `page_summaries_chatgpt_fallbacks` (a ChatGPT summary that failed, so Gemini Nano wrote it instead, on Android), `gemini_nano_downloading`, `gemini_nano_not_offered`, `gemini_nano_needs_update` and `gemini_nano_errors`, `gemini_nano_download_failed` and `gemini_nano_write_failed` (a Browse for Me answer or page summary that couldn't use Gemini Nano, by why: still downloading, not offered to apps on this phone, needing an AICore or system update, busy, out of space or failed to start, its download stopped, or it was available but couldn't write, on Android; the settled events carry it as `geminiNanoMissing`), `gemini_nano_download_rewrites` (a search answer rewritten with the Rewrite with Gemini Nano button after its download finished, on Android; the settled event carries `rewroteAfterGeminiNanoDownload`), `paste_and_go_links`, `paste_and_go_texts` and `paste_and_go_unread` (a Paste and Go tap with a link, with text, or that read nothing because the paste prompt was refused or the clipboard emptied; never counted while browsing privately), `search_tile_taps`, `voice_tile_taps` and `incognito_tile_taps` (Ardia opened from its Quick Settings tiles, on Android, counted on the phone and sent with the next day's counts), `start_logo_taps`, `find_closed_bar` (the app's find bar closed, once per find), `material_you_turned_on` and `material_you_turned_off` (the Material You switch in Settings › Appearance flipped, on Android), `bar_matches_page_turned_on` and `bar_matches_page_turned_off` (the Match Bar to Page switch in Settings › Appearance flipped, on both phones), `custom_theme_chosen` (Custom picked in Settings › Appearance when it wasn't the choice) and `theme_edits` (a change saved on the Theme page, one per release of a slider, the pad or the dial, or one per tap), and, with Material You on: `card_close_tapped` (a deck card closed with its ×), `material_back_swiped` (a back swipe out of a Material sheet, dialog or the library), `archive_bar_opened` (Archive opened from the bottom bar), `site_settings_sheet_opened` and `site_settings_sheet_expanded` (the address bar's page menu opened, and pulled to full screen), `search_sheet_expanded` (the search sheet pulled to full screen), `archive_card_reoffers` (the deck's Archive card offered again on a return from the Incognito tabs), `web_videos_floated` and `web_videos_kept_playing` (Ardia left for the background while a web video was in Picture in Picture or full screen, and of those the ones where WebKit still reported a page playing media 5 seconds later, with Ardia still in the background, on iPhone; neither is counted while any Incognito tab is open, since the video's own tab isn't known; on Android since #5791, `web_videos_floated` is each time a web video went into Picture in Picture, never from an Incognito tab); `app_update_checks`, `app_update_offers_shown` and `app_update_offers_opened` (Android release builds checking GitHub for a newer APK, the first time a version puts its dot on the Settings gear, a Download tap in Settings › About, `app_update_handoffs_failed`, a Download nothing on the phone could take, `app_update_installs_started`, `_cancelled`, `_failed` and `_completed`, the install session of a download that matched its checksum and how it ended, and `app_update_checksums_refused`, a download deleted because it didn't); `page_menu_site_settings_opened` (Site Settings opened from the page menu), `site_settings_zoom_changed`, `site_settings_night_shade_changed` and `site_settings_desktop_site_changed` (that site's Page Zoom, Night Shade or Desktop Site changed there), and `deck_menu_history_opened`, `deck_menu_bookmarks_opened` and `deck_menu_downloads_opened` (opened from the tab deck's ⋯ menu, not while the deck shows Incognito tabs); `deck_spaces_button_taps` (the deck's bottom-left Spaces button, not while the deck shows Incognito tabs); `bar_load_washes` (a page load that lasted past the 120 ms reveal delay and showed its progress as the wash in the bottom bar's address capsule, host pill or Material You address field), `downloads_cancelled` (Cancel on a running download in Downloads), `download_indicator_opened` (the address bar's download ring or check tapped), `download_warning_opened` (the warning a failed download leaves in the address bar tapped; never for an Incognito failure), `download_notifications_opened` and `download_notification_cancels` (a finished download opened from its notification, Cancel from a running download's Android notification or iPhone Live Activity, counted natively) and `downloads_retried` (Retry on a failed download in Downloads or in its notification); none of these counts from a private tab, and none says which file or site; `downloads_saved`, `downloads_failed` and `downloads_refused` (a page's download that reached Downloads, one that stopped partway for any reason but the end of a private session, and one refused before it started because of the kind of link, like the `blob:` and `data:` links Android refused before #4512); on both phones, `mini_player_shown` (the mini player appeared, once per playing session of a page), `mini_player_returned`, `mini_player_closed` and `mini_player_controls_used` (a tap on it that went to its tab, its close, and its play, pause, skip, track and Picture in Picture buttons); on both phones (Android since #5790), `media_kept_playing_background` (Ardia left while media played; on iPhone, not floated, counted as private when any Incognito tab is open, as are `web_videos_floated` and `web_videos_kept_playing`, and WebKit still reported a page playing 5 s later with Ardia in the background; on Android, 5 s after leaving the media service was still in the foreground and the sound hold Heard, a page reporting sound with Android listing a player, and never counted while any Incognito tab is live), `media_resumes_refused` (a page refused the play that keeps it going after WebKit's pause on leaving), `media_paused_on_leaving` (Ardia left with Keep playing in the background off, so a playing page was paused; one per page), `media_departure_answers_late` (of those departures, a page that didn't answer its pause within 500 ms, while Ardia was still away; one per page), `media_departures_undone` (a page's pause that provably ran after Ardia was back, so the page played those elements again and reported it; one per page and departure), `media_departure_undo_refused` (the same, when the page refused at least one of those plays); on iPhone, `auto_pip_started` and `auto_pip_refused` (Automatic Picture in Picture asked a video to float on leaving, and whether it was floating 1.5 s later), `pip_returned_to_tab` (Picture in Picture ended inside the app, by its return button or its X, playing or paused, or ended within 1.5 s of Ardia coming to the front, and brought its tab back); on Android since #5791, `auto_pip_started` (a full-screen video floated by itself as Ardia was left), `auto_pip_refused` (Android didn't float one it was offered) and `pip_returned_to_tab` (the window expanded back to its tab), never from an Incognito tab; `page_blanks_recovered` (a page that drew before came back blank, after the mini player or Picture in Picture for example, and was hosted again; counted natively, never for an Incognito tab); `glass_clarity_changed` (the Glass Clarity slider moved to a new value, once when it lets go); `scriptlet_pages` (a page committed in a normal tab on a site the filter lists' scriptlet table names, on iPhone: uBO's `##+js()` fixes, such as the one that stops allrecipes.com and the other People Inc sites putting their ads back; counted from the table at commit, not from the script running), `tab_neighbours_warmed` (a normal tab beside the shown one loaded ahead so a swipe lands on its page), `tab_switches_warm` (a warmed tab then shown); and with them the flag `passkey_entitled` (pages can use passkeys: on Android, the page WebView's browser-mode WebAuthn is on; left out until the phone knows), `app_icons_changed` and `app_icon_changes_failed` (App Icon choices in Settings the phone accepted, which on Android is before the switch itself, and changes the phone refused; never which icon) | at most once a day, for the last UTC day the app was used before today, when anything was counted; private tabs are never counted |
 
 On the dashboard they are kept out of every Mac section by source and lib (`PHONE_APP_SOURCE` in `apps/dashboard/src/server/sql.ts`).
 
@@ -2647,7 +3121,7 @@ Every count and timing the phone can send, for the owner to read as one set and 
 | `drawn_menus_opened` | Android's drawn menus (the owner, 2026-11-19) | Whether people open menus on Android, where every menu and confirmation is drawn; split by `platform`. Read it against `tabs_opened`: a drop after a release means a drawn menu stopped opening |
 | `library_opened` | the Library sheet on both phones | Watch History, Bookmarks and Downloads opens by platform; since #4529 they open from the tab deck's ⋯ menu (`deck_menu_history_opened`, `deck_menu_bookmarks_opened`, `deck_menu_downloads_opened`). A drop to zero can indicate the rows or sheet stopped opening |
 | `downloads_retried`, `downloads_cancelled`, `download_indicator_opened`, `download_warning_opened` | the address-bar download slot and the Downloads list (#4721 moved progress into the address bar; the owner then chose "only the bar, nothing pops up", so the download cards and their `download_cards_updated` and `download_cards_grouped` counts are gone) | `downloads_retried` against `downloads_failed` shows whether Retry in Downloads (or in an Android notification) earns its place; a high share on one platform points at a flaky download path. `download_indicator_opened` (the ring or the check tapped) shows whether people find Downloads from the bar, and `download_warning_opened` (the warning a failure leaves, tapped) whether a failure gets looked at; read it against `downloads_failed`, and zero across testers while failures are counted means the warning stopped showing. `downloads_cancelled` (Cancel in the Downloads list) shows whether people stop downloads there. None counts a private download or anything while browsing privately |
-| `download_notifications_opened`, `download_notification_cancels` | Android download notifications (the owner: "can we make the android notif better here") | Counted natively into the pending counts, never for a private download. Read `download_notifications_opened` against `downloads_saved`: zero across Android testers after a release means the notifications stopped posting (a permission or channel change) or their tap stopped opening files. `download_notification_cancels` shows whether people stop downloads from the shade rather than the Downloads list |
+| `download_notifications_opened`, `download_notification_cancels` | Android download notifications (the owner: "can we make the android notif better here"), then iPhone's Live Activity and notifications (#6273) | Counted natively into the pending counts, never for a private download. Read `download_notifications_opened` against `downloads_saved` per platform: zero across testers on one phone after a release means its notifications stopped posting (a permission or channel change) or their tap stopped opening files. `download_notification_cancels` shows whether people stop downloads from the shade or the Live Activity rather than the Downloads list |
 | `deck_grid_shown` | the deck's grid on iPhone, picked in Settings › Appearance › Tabs since the owner's tabs pass | Whether people use main's grid view now that it lives in Settings; zero across testers after a release means the Tabs rows stopped switching |
 | `deck_bar_swipes` | the owner's tabs pass (the swipe up on the bar, beside the tabs button) | Whether people use the swipe as well as the button; zero across testers after a release means the swipe stopped opening the deck |
 | `deck_bar_swipes_returned` | the swipe that follows the finger (#2607; on Android too since the deck parity of 2026-11-19) | How often a swipe up is let go early. Read it against `deck_bar_swipes`: a share above about a third after a release means the commit point sits too far, or the swipe is caught by people who only meant to touch the bar |
@@ -2659,6 +3133,7 @@ Every count and timing the phone can send, for the owner to read as one set and 
 | `card_opens_waited` | the card open's hand-over | Whether the page was in place within 250 ms of being made (the cap starts when the page is made: as the card's growth lands in the redesigned deck, 34 ms into the growth for the older opening card): laid out and, on iPhone, with its web view hosted in the native page view (it never waits for its cover's picture, and an open whose page is in place in time isn't counted); a share of card opens that grows after a release means pages are again slow to lay out or to mount natively and the open is held at full size |
 | `deck_pictures_at_press` | a Tabs tap or bar swipe, as the pull starts (iPhone; an Android pull never copies) | Whether the page's picture had to be copied at the press because it wasn't current; that copy holds the first frame about 33 ms. The quiet-page copy keeps it current, so this should stay a small share of `deck_bar_swipes` plus Tabs taps, and a share that grows after a release means the quiet-page copy stopped running |
 | `deck_opens_while_landing` | a card tap while the deck is still landing | How often people tap a card before the deck has settled; each one hurried the landing and opened the card as it landed. Zero over a release with many deck opens would mean the landing tap stopped reaching the deck |
+| `bar_taps_unanswered` | a tap on the page's bar that is still held for a tab lifted from the deck, 4 s or more after the first held tap (once per lift, never in Incognito) | Whether the bar ever stops answering; zero is the goal. A lift normally lands within a frame or two, so any count means a lift was left behind and the bar ignored taps until the app restarted, as in #6018 |
 | `tab_writes_stalled` | the ordered tab write queue, when it stops retrying and shows its toast (once per stall, never in Incognito) | Whether tab changes fail to reach SQLite in the field; zero is the goal, and any count after a release means a busy or failing database is holding back saves until the app is next foregrounded or changed |
 | `page_covers_capped` | an iPhone bar swipe's arrival that ended on the native cap or the 400 ms JS timeout instead of a matching hand-over the page reported drawn (never for private tabs) | How often the arriving card had to give way to the page cover's picture before the destination drew; read it against `tabs_bar_swiped`, and a share that grows after a release means the paint probe or the cover id stopped matching |
 | `search_opens_cold` | a search panel opening with an empty field and no remembered rows for its scope, so its suggestions arrive after the press (never in Incognito) | Whether search usually opens warm; read it against `searches`, and a share that grows after a release means the idle rows stopped being prepared ahead of the press |
@@ -2699,11 +3174,13 @@ Every count and timing the phone can send, for the owner to read as one set and 
 | `settings_panes_opened` | iPhone Settings laid out as the Mac's panes (2026-11-23) | General, Tabs, Search or Experimental opened from the Settings root (Appearance and Site settings are older pages and aren't counted). Should track Settings visits; near zero while people still change settings means the pane list hides them |
 | `downloads_saved`, `downloads_failed`, `downloads_refused`, `app_launched.material_inks_fixed` | page-made (`blob:`, `data:`) downloads on Android, the failure toast's reason, and readable Material toasts on any wallpaper palette (#4512) | `downloads_refused` should fall to near zero on Android once the fix ships, with `downloads_saved` rising against it. A `downloads_failed` share that climbs after a release means a download path broke. `material_inks_fixed` above zero on wallpaper launches counts phones whose palette hands Ardia text too close to its fill; read it by OS version to see which ROMs do |
 | `material_you_turned_on`, `material_you_turned_off` | the Material You switch in Android Settings (the owner, 2026-11-20) | How many testers try Material You and how many go back. Read `off` against `on`: a share near one means it is tried and dropped. `app_launched.material_colors` says how many launches run with it on |
+| `bar_matches_page_turned_on`, `bar_matches_page_turned_off` | a flip of the Match Bar to Page switch in Settings › Appearance, offered in the redesign's Glass and Classic styles (#6020) | How often the switch is flipped each way. These are flips, not people and not the setting's current state: one person can flip it many times, someone who leaves it off adds nothing more, and a flip made while sharing is off is never counted. Read them only as how often the switch is used in each direction over the period. |
 | `passkey_entitled` (in `usage_counts`) | Passkeys in pages on Android (#5699) | Share of Android daily sends with it true is the share of phones whose Android System WebView offers browser-mode WebAuthn; it should be most of them and only rise as WebView updates. A drop after an Ardia release means `createWebView` stopped setting it or the WebView refused the setting. It says nothing about whether a provider accepted Ardia: Google Password Manager refuses until Ardia is on its privileged list |
 | `app_update_checks`, `app_update_offers_shown`, `app_update_offers_opened`, `app_update_handoffs_failed`, `app_update_installs_started`, `app_update_installs_cancelled`, `app_update_installs_failed`, `app_update_installs_completed`, `app_update_checksums_refused` | Android checks for a newer APK (#4378) | Release builds only. Checks should be about one per active install per 6 hours plus Check for updates taps; zero after a release means the check broke (GitHub's API answer changed shape, or the launch hook stopped running). Shown is the first time a version's dot appears on the Settings gear, once per version, so it rises the day an Android release is published and falls back; opened against shown is how many people take the update. Shown at zero while a published release is newer than most installs means the tag lookup or the asset check refuses it. `app_update_handoffs_failed` is a Download that found neither the DownloadManager nor another browser; it should stay near zero. `app_update_installs_started` is a committed install session for a checked download and should follow opened; `app_update_installs_cancelled` is the confirmation screen dismissed, `app_update_installs_failed` an install Android refused (rising after a release means a signing or packaging problem), and `app_update_installs_completed` is counted on the first launch of the new version; `app_update_checksums_refused` should stay at zero, and any count means downloads are being changed in transit or a release's checksum asset is wrong |
 | `app_launched.glass_render` | Liquid Glass on Android (the owner, 2026-11-23) | The best glass each Android launch can draw, a capability, not what each surface drew: `lens` (Android 13+), `frost` (Android 12 or `ArdiaFlatGlass`), `solid` (below 12, over the look budget or the look off), and on iPhone `clear` when the lens's shader failed (#3950). A growing `solid` share among Android 13+ phones means the look budget is turning the glass down; `classic` counts Classic and Reduce Transparency, `native` iPhone and `none` Material You |
 | `app_launched.glass_clarity`, `glass_clarity_changed` | Glass Clarity in Appearance (#4946) | `glass_clarity` is the saved slider in tenths ("0" Frosted to "1" Clear) on every launch, so count launches, not people; "0.5" is the default and the look from before the slider. The share of launches away from "0.5" says whether anyone uses it, and which side they lean to says whether the standard is too frosted or too clear. `glass_clarity_changed` counts a slider move that ended on a new value, once per drag. Changes with no launch away from "0.5" later mean the value isn't kept |
 | `app_launched.page_border`, `app_launched.page_corner_radius` | Page Border and Corner Radius on the full-screen iPad (2026-11-27) | The fields report the saved preference on every launch and every layout, so count launches, not people: the share of launches with `page_border` saved as false, and the spread of `page_corner_radius` across launches, show whether anyone changes them (they can only be changed on a full-screen iPad), not whether that launch showed a borderless page. `duo_layout_shown` is a daily count that also includes the Duo, so it can't single out iPad launches; the app is iPhone-only since #4383, so expect the defaults everywhere until iPad support returns. A radius outside 0 to 24 means the clamp broke |
+| `app_launched.setting_app_icon`, `usage_counts.app_icons_changed`, `usage_counts.app_icon_changes_failed` | App Icon in Appearance (#5723) | `setting_app_icon` is the icon in use at each launch, with the Mac's ids (`default` … `noir`, `default-flat` … `noir-flat`), sent only where the phone offers a choice, so count launches, not people: the spread says which icons are worth keeping, and the share ending in `-flat` how many prefer Minimal. on iPhone `app_icons_changed` counts changes the system applied, so `app_icon_changes_failed` over it is a failure-to-success ratio (one of each reads 1, and half were refused). Android counts the choice when it is saved and the refusal when the app is left, so one choice can count in both and the same quotient is a share of choices; anything above a trace on one platform means that platform's switch is broken |
 | `card_close_tapped` | the × on a card in Android's Material deck | Whether people close tabs with the card's own button rather than a flick; zero across Android testers after a release means the × stopped closing cards, or its tap zone opens the card instead |
 | `material_back_swiped` | a predictive back swipe on Android's Material sheets, dialogs, menus and library | Whether people swipe back out of Material surfaces; zero across Android testers after a release means the swipe stopped reaching them, or Back goes to the wrong surface |
 | `glass_shaders_failed` | Liquid Glass on Android (CodeRabbit on #3759: a lens refused mid-session still reported `lens` at launch) | Counted natively and drained with the pending counts: each time Android refused to build the lens or rim shader, so that glass drew plain frost until the app next came back to the foreground and tried again. `app_launched.glass_render` can't see this, since it's read before any glass draws. Any count on Android 13+ phones means a GPU or driver rejects the AGSL; compare it with the `lens` launches. Since #3950 the iPhone counts its Metal shader failing to compile the same way |
@@ -2716,16 +3193,18 @@ Every count and timing the phone can send, for the owner to read as one set and 
 | `glass_doze_misses` | The iPhone glass rests on a still screen (#5243) | Counted natively and drained with the pending counts: each time an iPhone glass that had stopped its display link found, on its 4 Hz check, that something under or around it had changed with no event to wake it, so its lens followed up to a quarter second late. Never counted while any of those glasses is private. It should stay near zero: a rising count means a way the screen changes that the resting glass isn't told about |
 | `drawn_menu_actions_chosen` | Android menu tap fix (#3463) | Watch Android selections against `drawn_menus_opened`. Steady opens and fewer selections can flag lost taps. Opens also include confirmations, so this is a trend, not a tap success rate |
 | `web_videos_floated`, `web_videos_kept_playing` | iPhone Picture in Picture fix (the app's `audio` background mode; a customer's PiP showed Ardia's squashed UI instead of the video) | Read `kept_playing` against `floated` on iPhone. `kept_playing` needs a live page to report playing media (`requestMediaPlaybackState`) 5 s after Ardia left, so a return within 5 s or a pause from the PiP window counts in `floated` only, and the two never match exactly. Without the `audio` mode the simulator showed the video paused at the home screen; with it the ratio should rise clearly. A ratio that falls back toward zero means web video stops in the background again: check `UIBackgroundModes` and WebKit's presentation window |
-| `media_kept_playing_background`, `media_resumes_refused`, `media_paused_on_leaving`, `media_departure_answers_late`, `media_departures_undone`, `media_departure_undo_refused` | iPhone background play (#4751: WebKit paused a playing inline video 0.6 s after Home, and YouTube paused on `visibilitychange`) | Read `media_kept_playing_background` per active iPhone: it was zero by construction before #4751, so a value that falls back toward zero means web media stops in the background again (check the page media script's leave command and WebKit's pause). `media_resumes_refused` should stay near zero; a jump after an iOS update means WebKit started refusing a page's `play()` in the background. `media_paused_on_leaving` is the setting turned off in use: zero with `app_launched.background_play` false on some phones means the pause on leaving no longer runs. `media_departure_answers_late` should stay a small share of it; a rise means pages are too busy to answer within 500 ms when Ardia leaves (#4751 round 6), and since the others no longer wait, it costs only that page's count. `media_departures_undone` counts quick returns that caught a busy page's pause after the return; a jump with no change in how often people leave means pages answer slower, so check the departure's answers. `media_departure_undo_refused` should stay a small share of it: a rise means WebKit refuses the replay, so check the page's play policy |
-| `auto_pip_started`, `auto_pip_refused`, `pip_returned_to_tab` | Picture in Picture on iPhone (#4751, #4836) | `auto_pip_started` and `auto_pip_refused` stopped with #4836: Ardia no longer asks an inline video to float on leaving, since iOS never showed that window. `pip_returned_to_tab` against `web_videos_floated` shows how often people come back through the return button; zero with steady floats means the return no longer reaches the tab |
-| `mini_player_shown`, `mini_player_returned`, `mini_player_closed`, `mini_player_controls_used`, `app_launched.mini_player` | the iPhone mini player (#4751) | `shown` counts playing sessions, not appearances, and since #4954 never one whose card only came up over its own tab (the deck opened from it), so a drop in shown with steady returned is that fix, not lost use. Returned plus closed against shown says whether people use it; a closed share near one says it is in the way, a controls count near zero with steady shows says the buttons don't work. `app_launched.mini_player` false is the share who turned it off |
+| `media_kept_playing_background`, `media_resumes_refused`, `media_paused_on_leaving`, `media_departure_answers_late`, `media_departures_undone`, `media_departure_undo_refused` | background play, iPhone (#4751: WebKit paused a playing inline video 0.6 s after Home, and YouTube paused on `visibilitychange`) and Android (#5790: the setting, the media session service and the held video) | Read `media_kept_playing_background` per active phone, each platform on its own; on Android a fall toward zero means the service no longer starts or the held video is paused again. On iPhone: it was zero by construction before #4751, so a value that falls back toward zero means web media stops in the background again (check the page media script's leave command and WebKit's pause). `media_resumes_refused` should stay near zero; a jump after an iOS update means WebKit started refusing a page's `play()` in the background. `media_paused_on_leaving` is the setting turned off in use: zero with `app_launched.background_play` false on some phones means the pause on leaving no longer runs. `media_departure_answers_late` should stay a small share of it; a rise means pages are too busy to answer within 500 ms when Ardia leaves (#4751 round 6), and since the others no longer wait, it costs only that page's count. `media_departures_undone` counts quick returns that caught a busy page's pause after the return; a jump with no change in how often people leave means pages answer slower, so check the departure's answers. `media_departure_undo_refused` should stay a small share of it: a rise means WebKit refuses the replay, so check the page's play policy |
+| `auto_pip_started`, `auto_pip_refused`, `pip_returned_to_tab` | Picture in Picture on iPhone (#4751, #4836) and Android (#5791) | `auto_pip_started` and `auto_pip_refused` stopped with #4836: Ardia no longer asks an inline video to float on leaving, since iOS never showed that window. `pip_returned_to_tab` against `web_videos_floated` shows how often people come back through the return button; zero with steady floats means the return no longer reaches the tab. On Android, read `auto_pip_refused` against `auto_pip_started`: a refused share that rises means Android stopped honoring `setAutoEnterEnabled` (12 and later) or `enterPictureInPictureMode` from `onUserLeaveHint` (below 12) |
+| `mini_player_shown`, `mini_player_returned`, `mini_player_closed`, `mini_player_controls_used`, `app_launched.mini_player` | the mini player (iPhone #4751, Android #5789; `app_launched` carries the media settings on both phones since #5790) | `shown` counts playing sessions, not appearances, and since #4954 never one whose card only came up over its own tab (the deck opened from it), so a drop in shown with steady returned is that fix, not lost use. Returned plus closed against shown says whether people use it; a closed share near one says it is in the way, a controls count near zero with steady shows says the buttons don't work. `app_launched.mini_player` false is the share who turned it off |
 | `glass_unsourced` | Glass everywhere on Android (#3949: Reader's buttons sat inside their own source and drew the flat fill, unseen) | Counted natively and drained with the pending counts: a native Glass that, for a second after it settled, had no frost source or sat inside the one it names, so it drew the flat fill instead of glass. Counted once per glass. It should stay near zero; a rise after a release means a screen's glass lost its backdrop: look for `path=fallback (no source)` or `(inside its own source)` in the lab's `PAGELAB look frost` lines |
 | `blocker_engines_installed` | the Android content blocker (#4683: compact `NetworkRule`, about 11 MB less heap with the default lists) | Counted natively and drained with the pending counts: one each time the blocker builds and installs a rule engine, at launch and after a list or setting changes. It follows the blocker being on; a drop against `app_launched` on Android with the blocker on means engines stopped building |
+| `blocker_regex_rules_over_budget` | the Android content blocker (#6236: Android 11 crashed at every cold start on a regex rule nested too deeply for a worker's stack) | Counted natively and drained with the pending counts: each time the blocker installs a rule engine it adds the number of distinct list regex rules that engine left out because RE2J's own parse of them, measured before anything is simplified or compiled, would nest past `ListRegex.MAX_TREE_DEPTH` (1,536 levels) or make the compiler visit more than `ListRegex.MAX_EXPANSION` (16,384) nodes, or because parsing, measuring or compiling one still overflowed the blocking worker's 32 MB stack (so the count can rise with neither limit passed). A rule is counted once per engine however many lines or lists repeat it. Divided by `blocker_engines_installed` it is the rules a typical engine leaves out; no rule in any catalog list (2026-12-03) is left out, so it should stay at 0, and a rise means a list added a rule over a budget or one that overflowed the worker stack |
 | `glass_plates_pulled` | Readable glass on Android (#4631: the dark toast was white on near-white glass over a white page) | Counted natively and drained with the pending counts: each time an Android glass or frost (page bar, host pill, toast, deck bars, sheets) starts needing the readable bound, so its plate was darkened (dark shade) or lightened (light shade) to keep `chromeInk` at 5:1. Counted when the plate starts needing it, not on every frame. Exact on the flat, held and deck-tinted paths and the Android 12 veil; on the Android 13+ shader path the GPU clamps every pixel and the count is estimated from the page's sampled tone under the glass. Expect a steady share from dark-mode users on white pages; zero across Android testers after a release means the bound stopped running, and a jump means a tint or style change made the glass brighter (dark) or darker (light) than its ink allows |
 | `night_shade_verdicts_reused`, `night_shade_verdicts_learned`, `night_shade_verdicts_corrected` | Night Shade's cached verdicts on Android (a tester's report: yahoo.com loaded white until half way) | Counted natively and drained with the pending counts, never for private tabs. `reused` is a page load, with Night Shade not off, whose site's verdict was already known, so the shade was decided before the first paint; `learned` is a site measured for the first time, whose first load can still shade late; `corrected` is a site whose verdict changed, so that load showed the old one until `DOMContentLoaded`. Read `reused` against `learned` for the hit rate, which should climb as testers revisit sites; a `corrected` share that grows means the measurement disagrees with itself between loads |
 | `bar_load_washes` | the load wash in the bottom bar (#4633), which replaced the top progress line in the redesigned and Material You designs | How many loads are slow enough to show progress at all; never counted for Incognito tabs, a tab switch onto a loading page or the original design. Read it against `tabs_opened` and `searches`: a share that drops to zero after a release means the wash stopped reaching the capsule (the frame driver never starts), and one that jumps means loads got slower or the 120 ms reveal delay stopped holding back cached pages |
 | `scriptlet_pages` | Scriptlets from the filter lists (#4653 iPhone, #5722 Android, counted at Android's page start) | How many pages were opened on a site the scriptlet table names; never counted for Incognito tabs or a site with its blockers turned off. iPhone counts at commit (`WebTab.didCommit`). Android counts when the page starts (`onPageStarted`) and only when the script was registered, so it also counts navigations that then fail. Either way it is a host match, not proof the script ran, so a nonzero count can't confirm the fix reached the page: that rests on `ScriptletTests` and the device checks. Read it as a share of `tabs_opened` across everyone: a share that falls to zero after a release or a list update while `tabs_opened` holds suggests the lists' `##+js()` filters stopped reaching the table (parsing, the trusted-list rule, or the saved table), and ads would be back on allrecipes.com and the other People Inc sites; check that with `ScriptletTests` and a device before believing it. Zero for one person or one day only means nobody opened those sites |
 | `tab_neighbours_warmed`, `tab_switches_warm` | Tab switching without a placeholder (the phone perf hillclimb: the iPhone showed a placeholder for 2.3 to 2.6 s and Android slid into an empty face, because a neighbour tab that had never been shown loaded only once it arrived) | `warmed` counts each normal tab beside the shown one (one step left or right in swipe order) opened and loaded in the background once the shown page stops loading; a warmed tab that is no longer a neighbour is closed again, so at most two pages are kept ahead. Its history visit waits until it is shown. `warm` counts each time a warmed tab is then shown, by a swipe or any other way (a deck card, VoiceOver's Next Tab). Read `warm` against `warmed`: the share of loads ahead that were used. A fall in `warm` per phone while `tabs_bar_swiped` holds means warming stopped reaching the tabs people move to. Never counted for Incognito tabs |
+| `pull_refresh_timeouts` | Android pull-to-refresh completion tracking (#5960) | Counted natively and drained with the pending counts, never for private tabs: how often a pull to refresh waited the full eight-second fallback timeout without observing a load completion. It should stay near zero; a rise after a release is a signal to investigate slow reloads past eight seconds or unobserved load completions hanging the spinner |
 
 ## What is left before the Expo app replaces both native apps
 
@@ -2795,7 +3274,10 @@ everywhere. Every motion value that was picked by platform now takes the iPhone'
 - the voice screen's waveform bars ease to each new height over 100 ms, as on iPhone (Android jumped);
 - natively (`PageGestures.kt`, `PageSettle`): a history swipe settles on a critically damped curve that lands in about
   220 ms, as UIKit's 0.22 s spring does (an ease-in-out 220 ms timing before), and pull to refresh settles on a
-  critically damped 0.3 s spring (Compose's 0.3 s at 0.86, which overshot).
+  critically damped 0.3 s spring (Compose's 0.3 s at 0.86, which overshot). On Android, the Material Refresh icon
+  turns as you pull and gives way to a spinner while the page reloads. Completed loads stay recorded in page
+  state, so even a reload that finishes during the pull animation dismisses the spinner. Watch
+  `usage_counts.pull_refresh_timeouts` for pulls that reach the eight-second timeout.
 
 Kept per platform on purpose: Remove animations snaps on Android (`reducedMotionMs`); Android opens a card in the
 column layout through the deck card in Reanimated (`cardOpen`), because iPhone's opening card is a Core Animation
@@ -3345,7 +3827,7 @@ the Compose app has no orientation lock.
   turns with auto-rotate on and stays put under the user's rotation lock. Upside-down portrait comes only where the
   system offers it, which phones usually don't for apps.
   - Its `configChanges` take orientation, screen size, smallest width and layout, so a rotation recreates nothing.
-  - The Expo app's `MainActivity` is locked to `portrait` in `apps/phone/android/app/src/main/AndroidManifest.xml`;
+  - The Expo app's `BrowserActivity` is locked to `portrait` in `apps/phone/android/app/src/main/AndroidManifest.xml`;
     the lock goes. Its `configChanges` already cover rotation.
 - **Fullscreen video.** Compose hides the system bars (transient by swipe), asks for no orientation, and the video
   turns only as the whole app does. It ends on Back (the first thing Back closes) or when the page leaves
@@ -3381,7 +3863,7 @@ the Compose app has no orientation lock.
 | Piece | Change | Owner |
 | --- | --- | --- |
 | `apps/phone/ios/Ardia/Info.plist` | The three orientations (done, 76f5df8c8) | iPhone |
-| `apps/phone/android/app/src/main/AndroidManifest.xml` | Drop `screenOrientation="portrait"` from `MainActivity` | Android |
+| `apps/phone/android/app/src/main/AndroidManifest.xml` | Drop `screenOrientation="portrait"` from `BrowserActivity` | Android |
 | `FullscreenHost` (`packages/phone/android`) | Ask for no orientation once the lock is gone; never end fullscreen on rotation | Android |
 | `PageView` (`packages/phone/ios`) | Done: `obscuresSafeTop` takes the obscured top from the view's own safe top, re-applied on every safe-area change, as main's `applyInsets`; `topClearance` (63 in `wide`) sets the scroll view's top content and indicator insets and adds to the obscured top | iPhone |
 | Simulation | Done: `<ScreenLayoutProbe onLayoutChange>` (mounted full screen) reports `layout`, `fold {top, bottom}` (screen points, safe top added), `canvas`, `forced` and the raw space (the hinge included), once per settled change; tested in `ScreenLayoutTests`. In test builds `-ArdiaDuoCanvas wide\|split` (main's `open` and `half` too) forces a layout on a 669×951 canvas with the fold at 465.5 to 485.5; reports log as `ARDIA_SCREEN` | iPhone |
@@ -3825,7 +4307,7 @@ release APK in about 2.
 
 `apps/phone/android/app/src/main/baseline-prof.txt` holds the startup ART Baseline Profile that AGP compiles into
 `assets/dexopt/baseline.prof` for release builds (mapped through R8 automatically). Re-run the generator after React
-Native, Expo, or Reanimated upgrades, or after large changes to Android startup paths (such as `MainActivity`,
+Native, Expo, or Reanimated upgrades, or after large changes to Android startup paths (such as `BrowserActivity`,
 `MainApplication`, `ContentBlocker`, or Expo native modules), so renamed methods do not go stale:
 
 ```
@@ -4561,7 +5043,27 @@ titles and phrases that post links instead.
   playing, audio included: `WebMedia` sends every frame it knows (reporting or announced) the script's `depart`
   command, which pauses every element it has seen play plus every `audio` and `video` in the document, reported or
   not (a second stream, a short looping sound), and answers how many it paused; `media_paused_on_leaving` counts a
-  page only when that answer is above zero. Spared: a video already floating, a full-screen one AVKit floats, and the
+  page only when that answer is above zero. On Android only (the transport's `claimsHiddenPauses`; iPhone runs none
+  of it, and whether WebKit resumes its own hidden pause is #6339), it also claims every element the engine left paused:
+  one whose latest pause nobody asked for (not this script, the page's `pause()`, a Media Session handler or Ardia) and
+  that hasn't played since, however long ago, and one it last saw playing that is now paused with no pause event yet
+  (the engine's event is held while the page is hidden). Android's Chromium pauses a hidden video with sound itself and
+  resumes that pause when the page is shown again; on a POCO F4 (WebView 157) that pause landed before `depart`, which
+  then found nothing playing, and the video started again on return. A claim absorbs that element's first play that nobody asked for,
+  whenever its event is processed (it is paused again where it was), and is then spent: the engine resumes its own
+  pause once per hide and show, and a second unasked play, such as a hardware play key or the engine's default
+  media-session play, plays. Nothing reads a clock and no timer runs. A claim is released by a trusted `pointerdown`,
+  `keydown` or `click` anywhere in that document (a TalkBack activation arrives as a click; typing in any field releases
+  every claim there too), the page's own `play()` (so a page that restarts itself on `visibilitychange` is not held
+  back, as on iPhone), Ardia's play command, `emptied` (a new source or `load()`), the element leaving the document (a
+  `MutationObserver`, even if it is put back before playing), a navigation, or Keep playing turning on. A new departure
+  keeps every claim not yet released or spent and claims what else applies. At the edges: an element the engine never
+  resumes (the person paused it through its own controls long ago) costs one swallowed hardware-key play, and nothing
+  else; a muted looping video the page restarts outside `play()` (as `autoplay` does) is held once, which main doesn't
+  do. The claims, the unasked-pause marks and the players outside the document are kept in `WeakMap`s and `WeakRef`s,
+  so nothing is kept alive by them, and nothing waits for `returned`. A claimed element doesn't count in the
+  departure's answer, so a page whose media only the engine paused answers 0 and isn't counted in
+  `media_paused_on_leaving`. Spared: a video already floating, a full-screen one AVKit floats, and the
   Automatic Picture in Picture pick, but only once its request answered yes; refused or thrown, it is paused with the
   rest. A full-screen video is spared only for the same grace: at 1.5 s, while still away, a follow-up with no
   exemptions pauses anything that didn't really float, since the script spares only what is in Picture in Picture by
@@ -4710,8 +5212,214 @@ titles and phrases that post links instead.
   limit and through memory pressure; the two most recently paused ones for 10 minutes, and memory pressure discards
   those. The simulator has no
   Picture in Picture, so its button doesn't show there; `-ArdiaShowPictureInPictureButton YES` lays it out in lab
-  builds. Android shows neither the mini player nor the settings page:
-  `pages.reportsMedia()` is false there.
+  builds.
+- **The mini player on Android** (#5789). The same mini player, from the same page media script: its plain JavaScript
+  is `ArdiaShared/Scripts/PageMedia/ardia-page-media.js`, which the Swift package copies as a resource and
+  `packages/phone/android/build.gradle` adds as an asset. The media logic is the same on both; the transport wrapper
+  each phone puts around it differs (`PageMediaScript.transport` in Swift and in Kotlin: how it posts, and how a command
+  reaches it), and only Android sends the `report` command, which asks a frame to report its state again. Android injects it in every frame at document start; a frame
+  posts `ardiaMedia:<json>` over the `ardiaPage` listener, `PageMediaMessage` validates it, `PageMediaFrames` keeps
+  the page's frames and picks the one shown as `WebMedia` does, and a command goes back only to that frame's own
+  `JavaScriptReplyProxy`, so a cross-origin iframe player is controlled where it plays. Each frame holds one current
+  token and can't speak for another frame's. Each message is applied on arrival, never held back, within a per-page
+  budget (`PageMediaBudget`): each of the 8 frames holding media may send 20 in any second, all frames holding none
+  share another 20, a frame's first media report has 10 of its own that a hello can't use (told apart before parsing
+  by the script's fixed `{"type":"media","token":"…"` head, reading at most 17 characters for the token), and a frame
+  asked to report again answers on a single-use ticket, 2 a second; a message over budget is dropped before it is
+  parsed, so a page costs at most 192 parses a second. A media frame that lost a message is asked to report again
+  (`report`) once its budget frees, so those asks follow each frame's own 20 a second (at most 160 per page). Up to 16
+  frames whose first report was refused are asked again by the token the peek read, at most 2 asks a second per
+  page. Only the `pages.media` event is coalesced (`PageMediaEvents`): at most ten a second
+  per page, the latest payload, with a trailing send so the last state always arrives. When a page's WebView is torn
+  down (`PageMediaPublisher.ended`), its clear is sent at once, its pending event and timers are cancelled, and
+  messages from that WebView carry an old generation and are dropped, so a page replaced under the same id is never
+  cleared by its predecessor. The timers run behind an injected scheduler, so the tests drive them. `mediaCommand` takes play,
+  pause, skip, previous and next; Picture in Picture is the native window described below (#5791). The script runs with the
+  Keep playing in the background setting (`PageMediaSettingsStore`, saved by `setMediaSettings`; frames that report
+  another value are told with `keepPlaying`, as on iPhone). What a page says keeps it live only within bounds (`PageMediaKeeper`, `LivePageRoster`): the newest two
+  playing pages stay past the six live pages for a minute that only another report renews (native asks for one every
+  20 s), the two most recently paused for 10 minutes, and memory pressure keeps only the newest playing one; the
+  engine trims again and schedules the next check whenever that changes, so a lapsed page leaves without a tab change.
+  - **What a tab you left does** (measured on the Pixel 9 emulator, System WebView 124, 2026-12-01). Its WebView
+    leaves the window and Chromium hides it: `<audio>` plays on, but a playing video with sound is paused 2 ms after
+    the `visibilitychange`, and a `play()` while hidden is paused again 3 ms later; shown again, Chromium resumes the
+    video it paused. So a page whose media is a playing video is parked once its WebView leaves the window, in an
+    invisible holder behind the app's content (`PageMediaParking`: alpha 0, no touches, no focus, hidden from
+    TalkBack, at the page's size), where it stays visible to Chromium and plays; it is released when the media pauses
+    or ends or its claim lapses, a play from the mini player parks it for at most 3 s unless a playing report confirms
+    it, and a page view coming back takes its WebView back. Moving the WebView (into the holder or back) hides it for a
+    few milliseconds, and Chromium pauses and resumes the video. Native decides the session from its own state, not from the
+    page's messages: when the move begins it notes which frame was playing and since when, and a playing report from that
+    frame within 600 ms keeps that session whatever was reported in between, so a closed mini player stays closed and
+    `mini_player_shown` isn't counted again. A pause still standing when the 600 ms end ends the session. A real pause
+    and play inside those 600 ms also counts as the same session; that is accepted. Nothing is held back:
+    every accepted message is applied at once, so a timed step (the move window's end, a claim's lapse, the keeper's
+    settle, a trim) judges each frame by its last accepted message. A frame over its budget can be behind until it is
+    asked to report again or its claim lapses. The settler reads the clock once for its own checks; the roster reads it again
+    when it asks which pages are kept, which can only see the same state or later. Every
+    other background page stays detached and hidden as before.
+  - **Leaving Ardia** (#5790, measured on the Pixel 9 emulator, Android 35, System WebView 124, silent media, the
+    media clock against wall time). Before #5790, leaving didn't pause audio as #5571 meant: `WebView.onPause` leaves
+    `<audio>` playing (Home, 60 s: 66 s of media in 66 s), until Android freezes the cached app a few seconds after it
+    falls behind other apps (21 s of media in 135 s, then silence), so what stopped it was luck. Now:
+    - **Keep playing on.** On leaving, the frame that plays is sent `leave`, and the script's visibility hold keeps
+      sites from pausing themselves when hidden. Audio needs nothing more from Chromium. A video with sound does:
+      Chromium pauses it about 10 ms after the page is hidden and pauses every `play()` the page makes while hidden
+      again 2 ms later (the iPhone restart, tried with the page's own `play()` at 0 to 1500 ms: the media clock stayed
+      at 13.46 s for 60 s). So the WebView that holds the newest playing video (`PageMediaWebView`) keeps telling
+      Chromium its window is visible while Ardia is away (`PageMediaWindow`, `PageMediaKeeper.visibleHold`): only with
+      Keep playing on, only for a playing video, kept for the 30 s sound grace after a pause and 1 s after the video ends or goes
+      (the script's report carries the element's own `ended`, so a pause at 89.8 s of 90 s, or after seeking to the
+      end, is still a pause; iPhone's parser reads fields by name and ignores it), and dropped at once when the setting
+      goes off; that view also skips the #5571
+      `onPause`, and while it is held the process-wide WebView timers keep running so a stream can buffer. Held, the video played
+      through Home (61 s of media in 61 s), YouTube with its sound on too (31 s in 31 s), and for 10 minutes with
+      three apps in front and the screen locked (593 s in 600 s); nothing drew (`gfxinfo` frames unchanged) and it
+      cost 2.7% of one core over 2 minutes against 0.8% for audio alone.
+      In full screen WebView draws the page through the custom view `onShowCustomView` hands the app, which
+      `FullscreenHost` puts in a frame of its own; that frame passes VISIBLE down to it for as long as the page is held
+      (`HeldFrame`, the same `PageMediaWindow` and the same lifetime), so a full-screen video keeps playing through Home
+      too and is still in full screen on return (60 s of media in 60 s on WebView 157, nothing drawn, 2.1% of one
+      core). Without it, Chromium paused a full-screen video on Home, re-paused every play, and played it again on
+      return. A Pause from the controls of a video the engine already paused claims it on Android, so that resume on
+      return is absorbed and the Pause sticks. A Pause of a video still playing claims nothing: the controls' Pause sends
+      the record's `pause` first and `sound:pause` after it (`PageMediaSessionHub.pauseEverywhere`), so the record's
+      pause finds that video playing. Nothing draws while the page is held, so a video the controls paused while Ardia
+      was away showed the frame from when Ardia left (#6395). The record's `pause` while away (between `leave` and
+      `returned`) marks the video it paused, the latest one only; its `play`, `playing` or `emptied`, its removal and
+      `pagehide` drop the mark. Six animation frames after `returned`, if no `leave` came in between, the page script
+      seeks the marked video 1 ms past where it is (1 ms before at the end of what can be sought) and drops the mark;
+      after a `leave` the mark waits for the next return. A seek to the exact paused time draws nothing, since Chromium
+      skips it, and so does any seek issued as the app resumes (`returned` arrives about 20 ms after it); one issued a
+      few frames later draws, inline and in full screen. It seeks only a video that is then paused, not ended,
+      unclaimed, in the document, with a finite duration, and whose position and target are in one seekable range short
+      of the end, so live streams are left alone and it never ends the video. Android only; the page sees `seeking`,
+      `timeupdate` and `seeked`, and no play.
+    - **Keep playing off.** Every known frame is sent `depart`, as on iPhone (`PageMediaAway`): the page pauses its
+      media and answers with how many it paused (Android's transport posts an `answer`, since a WebMessage reply
+      carries no return value), `media_paused_on_leaving` counts one per page and `media_departure_answers_late` a
+      page silent for 500 ms; coming back sends `returned` with the departure's generation to any frame that never
+      answered, so a pause that landed after the return is undone (`media_departures_undone`,
+      `media_departure_undo_refused`). No service runs. Native counts only what it asked for: an `answer` to a
+      `depart` it sent (by answer id, frame and token), a `left` that echoes the departure number its `leave` carried
+      from the frame it was sent to, and an `undone` for the generation it asked that frame to undo; each once per
+      departure.
+    - **The service** (one design with #5889, which fixed #5727). Two inputs with separate jobs:
+      - **What sounds.** #5889's per-frame sound report (`PageSound`, its own document-start script): a frame is
+        sounding while one of its players is unpaused, not ended, without an error, unmuted and above zero volume,
+        including players outside the document and in attached shadow trees. A sounding frame repeats `sound:1` every
+        5 s, says `sound:0` on pagehide, and is forgotten after 90 s of real time without one; at most 64 frames a
+        page, reset on navigation and teardown, and messages that aren't strings are never read. `SoundHold` turns
+        that into the one fact the service, the timers and the count read: Heard while a page reports sound and
+        Android's `activePlaybackConfigurations` lists a player, then Lingering for a 30 s grace that nothing a page
+        sends can stretch, then Down. So a page's claim alone (a silent video-only stream, a stalled player, a page
+        posting `sound:1` over nothing) starts nothing.
+      - **What the controls show.** The page media records (`PageMediaNowPlaying`, the mini player's own) give the
+        title, artwork, position, rate and track buttons, each with the playback id the script gives an element (renewed
+        when its source empties). While Heard the controls show a playing record whose page sounds, and when none has
+        one (a detached `new Audio()`, a frame the media script doesn't pick) the sounding page by its tab title and
+        host as a bare item, playing, so media3 keeps the foreground. Through the grace the playlist stays non-empty:
+        the item that was sounding, shown paused where its playback stopped (its own paused or ended report once that arrives,
+        until then its last report carried forward at its rate from when Ardia received it to the moment the sound
+        stopped, on the clock that counts through sleep, never past the duration nor by more than 60 s in all; a new sound
+        on the page ends that tail unless a report of the same playback arrives after it began),
+        so media3 keeps the notification and the foreground for the 30 s;
+        Down empties it and the service stops.
+      - **No Play after a pause.** The controls offer Pause and Stop, and skip, next and previous for an identified
+        playing record; nothing from them starts playback. Play from the system media controls after a pause is
+        #6269. Every record carries its frame's token and the script's playback id, and skip, the track buttons and
+        the record's own Pause name both, so they reach that frame's playback or do nothing (two frames may number
+        their playbacks the same). A bare item offers Pause and Stop only. A page start retires every frame token the page knew
+        (the newest 64), so a late message carrying one is refused. That is best effort, not a document identity: a
+        previous document's late message still gets through with a token native never saw, with one its frame dropped
+        (gone, replaced or evicted) before the navigation, or once 64 newer tokens pushed its out. Such a record then
+        stays shown for that tab while it is live, until another report or event replaces it or the tab is discarded:
+        the keeper's hold on it lapses, but neither the frames nor the mini player's shelf expire a displayed record. The
+        fix, identity from the reply proxy a message arrives on, is #6336. A page restored from the back/forward cache keeps its retired token and isn't
+        heard; WebView 124 and 157 reloaded such pages instead. A page start also clears the page's sound report and
+        drops whatever the controls show for that page: a page that unloads while playing ends its record a moment
+        before its sound goes quiet, and in that gap the controls fall back to a bare item with the tab's old title,
+        which the grace would otherwise keep for 30 s.
+      - **The service itself.** A media3 `MediaSessionService` (`PageMediaSessionService`, `androidx.media3:media3-session`
+        1.9.1) with a `SimpleBasePlayer` (`PageMediaPlayer`) is the only foreground service (#5889's
+        `PageSoundService` is gone). It runs only with Keep playing on, starts only while Ardia is in front and the
+        hold is Heard (never from the background), and stops when the hold is Down or the setting goes off
+        (`PageMediaBackground`). The rule keeps no belief about the service: it reads two facts the service owns,
+        whether an instance exists (set in `onCreate`, cleared in `onDestroy`) and whether it is in the foreground
+        (media3's `isPlaybackOngoing()`), and is woken on creation, destruction, a refused foreground and every
+        notification update. From those it asks to start, to promote an existing instance Android left in the
+        background (media3's `triggerNotificationUpdate()`, which runs `startForeground` again), or to stop whenever
+        an instance exists and nothing is wanted; a start or promotion is checked again 2 s later while Ardia is in
+        front. The service is started with `startService` from the front, so it has no promotion deadline, and media3
+        calls `startForegroundService` and `startForeground` together. A service swiped from Recents (media3 pauses
+        and stops) is started again the next time Ardia is in front with sound. The player offers `COMMAND_RELEASE`
+        in every state, since media3's `release()` does nothing without it; the service logs the hub's watcher count
+        on each start.
+      - **One Pause.** The controls' Pause and media3's `onTaskRemoved` (it pauses the player) send `sound:pause` to
+        every frame that said it sounds, which pauses every audible player, those outside the document and in shadow
+        trees included, and pause the shown record, which goes first. The same message closes the page media script's 4 s leave window
+        in that frame (Android's transport hands it to the script), so exactly the frames that get the pause drop the
+        recovery that could undo it. Leaving with Keep playing off sends `depart` and then `sound:pause`; no leave
+        window opens with the setting off, which a test shows.
+      - **Timers.** One rule, `WebViewLifecyclePause`: with Keep playing on, page timers keep running while Android lists
+        a player and through the 30 s grace; with it on or off, while a held video's view is live and while anything
+        else holds them. A page that starts a navigation ends its media records at once, so a held video's window is
+        released without waiting for its claim to lapse.
+      - **Count.** `media_kept_playing_background` once, 5 s after leaving, only when the service is in the
+        foreground and the hold is Heard, and never while any private tab is live (the device's player list can't
+        say whose a player is), with the consent window read when it happens (`PendingCounts.counter`).
+    - **Picture in Picture** (#5791). Android floats an activity, not an element, so a web video floats from the
+      full-screen view Ardia hosts (`FullscreenHost`, from `onShowCustomView`): a video the person took full screen with
+      the site's own control. The window shows that view. Picture in Picture is offered where the phone has
+      `FEATURE_PICTURE_IN_PICTURE` and the `OPSTR_PICTURE_IN_PICTURE` app op allows Ardia (`pictureInPictureSupported()`),
+      and `canPictureInPicture` is true only for the page whose video is full screen. Ardia doesn't take a video full
+      screen by itself: Chromium grants full screen only on the page's own user activation, and handing a page an
+      activation from native (a synthetic key, the first design) gave that activation to page code and missed a WebView
+      in a background tab. So the mini player, which shows media on other tabs, never offers the button on Android.
+      - **Automatic entry.** With Automatic Picture in Picture on (Settings › Picture in Picture, Android only, on), a
+        video playing full screen floats when Ardia is left: from Android 12 by `setAutoEnterEnabled`, true only while
+        such a video plays and the setting is on (a setting change is applied at once), and below 12 from
+        `onUserLeaveHint`. With it off, or with Picture in Picture turned off for Ardia in Android's settings, leaving
+        pauses or keeps playing as Keep playing says.
+      - **The window.** Its aspect is the video's, held inside Android's 1:2.39 to 2.39:1, with the video's place in the
+        full-screen view as the source rect hint, refreshed when that view lays out. Its buttons are Ardia's own
+        (`RemoteAction`s, so they're there with Keep playing off too): back and forward by the skip length, and Play or
+        Pause as the video is. The page floats only while its published media record (the one the mini player and the
+        media session show) is a video that holds full screen (`isFullscreen`, which now also reads element full
+        screen, and the video's `aspect`) and Ardia hosts that page's full-screen view; anything else, such as a newer
+        video in the tab picked instead or a muted video with no record, doesn't float. The window's buttons and the
+        close's pause name the frame and playback the record had when the window opened, as the session's commands do,
+        so they reach that video or nothing (Play now checks the playback too), and its own Pause ends the leave
+        window's recovery. Expanding the window leaves full screen on the tab already shown, still playing (it doesn't
+        reopen the tab: the floating page is always the shown one). Closing it pauses the video and leaves the page in full screen, so coming back to Ardia
+        shows the paused video where it stopped and Back leaves full screen as usual. Chrome leaves full screen when
+        you return instead, but a WebView told to leave full screen at the close (Android stops the activity before it
+        reports one), at `onResume` (the window is still the floating window's size) or on the first frame after the
+        full-screen view grows (the page view can still be small) kept the page in full screen at 595×335 and drew
+        nothing (POCO F4), and only a later hide and show applied it. When Android destroys the activity while a page
+        is in full screen, floating or not, the next activity hosts that page's full-screen view again on `onResume`
+        (`FullscreenHost.leaveBehind`), unless the page left full screen or closed first, or another page is in full
+        screen by then (the left-behind one is told to leave). A window Android pins after the page already left full
+        screen closes at once. A page whose wrapper around an iframe went full screen doesn't float (no document holds the
+        video).
+      - **The other pages.** Entering counts as leaving Ardia for every other page (`PageMediaBackground.left(sparing)`),
+        so with Keep playing off they get `depart` and the sound pause; the floating page's `depart` spares the media
+        inside its full-screen element (bit 4, sent only by Android, so iPhone's departure is unchanged).
+      - **Counts:** iPhone's names: `web_videos_floated` each time a video floats, `auto_pip_started` when it floated by
+        itself, `auto_pip_refused` when Android didn't float one it was offered as the person left Ardia (below 12,
+        `enterPictureInPictureMode` said no; from 12, Ardia stopped after `onUserLeaveHint` without floating; a screen
+        lock is not counted), `pip_returned_to_tab`, and the `auto_pip` launch field.
+    - **Not built:** playback resumption after Ardia's process dies (no media button receiver and no
+      `onPlaybackResumption`), so a Bluetooth play after that does nothing.
+    - **Not shown on the emulator:** OEM battery managers, streaming during deep Doze, unplugging headphones,
+      Bluetooth and lock-screen buttons, and why a hidden page's audio ran at 0.84 to 0.86× wall time with the screen
+      off and Ardia away (with or without the service; about 1.0× with Ardia in front, and 0.99× for the held
+      video), which needs a real phone.
+  - The System WebView has no Media Session API, so the mini player shows the tab's title and host, and no track
+    buttons. Its buttons draw Material Symbols Rounded (`materialMiniPlayerGlyph`); Material has no 15 s skip glyph,
+    so 15 s uses the numberless `replay` and `forward_media`. Android's glass doesn't carry its content, so the card's
+    glass and content fade together as one view in JavaScript (`FadesTogether` in `LookViews.tsx`), the native plate
+    switching off once the fade lands.
 - **Settings › Picture in Picture:** Keep playing in the background (on), Mini player (on), Show in every space (off;
   shown with spaces, the Mac's Keep Playing now across profiles) and Skip length (10, 15 or 30 s, 15), each with one
   short footer line and no section headers (the owner's "too much text keep it simple", #4845). A demo session (`-ArdiaDemo`) keeps its database in memory, so
@@ -5320,6 +6028,27 @@ app ships with the default browser on, and one build setting turns all of it on 
 `apps/phone/src/dev/defaultBrowserSwitch.test.ts` keeps this true: every configuration says `YES`, the entitlement and
 the Info.plist key come from that one setting, and the two entitlement files differ only by the web-browser key.
 
+#### Passkeys in iPhone web pages (#5698)
+
+Ardia uses `WKWebView` for regular and private tabs. Apple documents that WebKit automatically handles website
+WebAuthentication requests and asks the user for credentials in a browser that uses `WKWebView`:
+[Passkey use in web browsers](https://developer.apple.com/documentation/authenticationservices/passkey-use-in-web-browsers).
+Ardia does not implement a separate website passkey ceremony. Passkeys remain in the system Keychain or the user's
+chosen credential provider; Ardia sync does not carry them.
+
+The iPhone app's existing `com.apple.developer.web-browser` entitlement is the iOS default-browser capability.
+`com.apple.developer.web-browser.public-key-credential` is documented for macOS 13.3 and Mac Catalyst 16.3, with a
+[Mac browser request form](https://developer.apple.com/contact/request/macos-browsers-passkeys/). Do not require that
+Mac capability in the iPhone provisioning profile or use its absence as an iPhone passkey status signal. See Apple's
+[entitlement availability](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.web-browser.public-key-credential).
+
+Verify the app's effective iOS signature and provisioning profile with the normal release checks. For website behavior,
+use a test account in Ardia: register a passkey, authenticate with it, repeat in a private tab, then cancel a request and
+check that the site can authenticate on the next attempt. Record the system sheet and the site's accepted result.
+Simulator evidence covers that simulator's behavior; it does not establish how a physical iPhone enforces signing.
+The older iOS 27.0 simulator control at `2743a6038` already registered without the Mac entitlement.
+That result is evidence against treating the added Mac key as the cause of simulator success.
+
 #### Settings on Expo UI: main's SwiftUI screens, the checklist
 
 The Expo UI Settings is compared against main's SwiftUI Settings (`apps/ios/App/Settings/`, read at 654d6396f),
@@ -5402,6 +6131,15 @@ Appearance (`AppearancePage.swift`, `ColorChoiceRows.swift`):
   through `ChromeSurface`, `LookGlass` and a glass `LookFrost`: the floating bar, host pill, page menu, Find bar,
   mini player and deck chrome. The search tray and the other `Frost` views don't take it. A drag shows each step at
   once and saves and counts it when it lets go. Demo launches take `-ArdiaGlassClarity <0…1>`.
+- "Match Bar to Page" (ours, #6020): a switch in its own section after Glass, on by default, footer "When off, the bar
+  stays light or dark with the app." Shown on both phones (iPhone's `ExpoAppearancePage`, Android's `AppearancePage`)
+  whenever the design is the redesign (`barMatchOffered`), under the Glass and the Classic interface style alike, since
+  both bars take the page's tone; never in the original design or Material You, whose bars follow their own rules. `barMatchesPage` (`settings.barMatchesPage`, default true) is the `matchesPage` input of
+  `barIsDark` in `lib/pageTone.ts`: off, the bar's `dark` is the app theme's on every page, ignoring the lens's
+  `barDark` and the page colour, so the bar's ink, its glass, the toasts and mini player that read `usePageBarDark`,
+  the deck's ghost bar and Android's navigation bar icons all follow the app. Incognito's dark Android glass bar stays
+  dark. The wide layout's top toolbar (`toolbarIsDark`) follows the same switch. Flips count
+  `bar_matches_page_turned_on` / `bar_matches_page_turned_off`.
 - "Light or dark" section: `CheckmarkRow`s Match My Mac, System, Light, Dark. Footer: "Match My Mac follows your Mac.
   System follows this device."
 
@@ -6124,9 +6862,102 @@ active and resigns. Keys, the phrase's entropy and sealed bytes stay in Swift; o
   `e -l objc -- (void)[[BGTaskScheduler sharedScheduler] _simulateLaunchForTaskWithIdentifier:@"com.ardia.browser.ios.sync"]`,
   continue, and look for the Mac's latest send in `Application Support/PhoneSync/inbox.json`.
 
-**What ArdiaSync does** (it was `docs/ios.md`'s, and holds for the Expo app, which runs the same service). The iPhone
-is a device in the Mac's chain: its own device id, its own logs, the same file format. A Mac that has never heard of
-the iPhone reads its files.
+#### Passwords on iPhone
+
+The iPhone fills synced Mac passwords only inside Ardia (#5700). Turn on **Fill Passwords from Your Mac** in
+Settings › Passwords, focus a username or current-password field, and choose **Fill Password** in the page menu.
+Ardia lists the logins for that exact HTTPS origin and asks for Face ID or the passcode before opening the chosen
+password. Normal and Incognito tabs use the same native path with their existing separate WebView data stores.
+There is no credential-provider extension or system AutoFill setting to enable, and the phone never writes a
+password back to sync. There is no save or update flow.
+
+- **Storage.** The existing sealed mirror and sync lifecycle remain. `LoginFiles.shared` uses the app's private
+  `Application Support/Ardia/InAppLogins` directory for `index`, `off`, `enabled` and `vault.lock`.
+  `enabled` is an atomic local preference, off unless explicitly enabled. It is not synced. The index has complete
+  file protection, is excluded from backup, and is replaced by writing a temporary file, syncing it and renaming it.
+  Stranded temporary files are removed during activation and revoke. Reads use `O_NOFOLLOW`, require a regular file
+  within the byte bound and verify the index's digest, activation, connection and AES-GCM seal.
+- **Keychain.** The default app Keychain holds only this vault's `state` and `key` accounts under the dedicated service
+  `com.ardia.browser.ios.in-app-logins`. Both are nonsynchronizing and
+  `kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly`. The key also requires `SecAccessControl(.userPresence)`.
+  State binds the activation, connection, serial, canonical content digest, index-file digest and `indexKey`.
+  The index is sealed under `indexKey`; its password values remain sealed under the sync core's `password_key`,
+  derived natively by `PasswordKey.derive`. Neither is a plaintext password cache. Revoke attempts the exact state
+  and key deletions, never a group-wide deletion that could remove unrelated account or sync credentials.
+- **Production cutover.** The retired extension design had no supported signed release. This app-private service and
+  directory are a fresh production store, not a claim that old shared-group test data was deleted. Reset scratch
+  installs from that design before verification. The credential-provider target, entitlement, shared login Keychain
+  group and provider archive checker are removed. The existing App Group stays for Share, Open and Widgets. The
+  main app carries `NSFaceIDUsageDescription`; default-browser and passkey signing are separate features.
+- **Publication and removal.** `LoginsDriver` supplies the app-owned enable state to `LoginsPublisher`'s existing rule
+  table. No connection or an off setting revokes; a malformed or mismatched state revokes; a transient unreadable
+  state or a folder not yet read holds. A current view activates only without an old state. Any eligible-set change
+  revokes before creating a new activation, so a pick from the old view becomes stale. An unchanged view does nothing.
+  Activation adds the key, writes the index and adds state last under `VaultLock`; failure revokes before releasing.
+  Turning filling off or choosing Remove Passwords first disables the live session, then revokes, so refresh cannot
+  immediately republish it. Failed preference writes keep filling off in the running process, report the existing
+  save/off failure flag and retry saving off. Failed removal keeps the "Passwords Are Still on This iPhone" notice
+  with its retry in Sync settings. Revoke retries until cleanup settles.
+- **Sync transitions.** Stop Syncing, reset and connection replacement drop the live logins connection before awaiting
+  revoke. Change Folder only publishes after a cycle of the new connection has read its folder. The in-memory view
+  and the companion's last emitted view are cleared at a connection change. Transitions run serially in
+  `SyncService`; cycles pause during a transition. A transition whose 120-second deadline expires loses its
+  task-local `SyncLease`, its engine is disowned and detached by identity, and saved metadata is reopened once the
+  queue settles. Local writes and removals reject a revoked lease even if a suspended body later returns. Demo mode
+  revokes. These guards are independent of the password picker.
+- **Page binding.** `PageViewPasswords` captures the initiating host, its window scene, the shown-tab generation,
+  navigation generation, committed document, live WebView, exact canonical origin and `PhoneLoginSession`.
+  It requires an attached, visible, unparked page at rest, a committed secure network document, protected data,
+  no provisional load or failure, and the same live driver, connection and setting. Synthetic `loadHtml` documents
+  with an HTTPS base are ineligible. Switching away and back, navigation, host replacement, backgrounding or a
+  session change invalidates an attempt before dispatch.
+- **Field binding.** `PagePasswordFields` installs a fixed script only in the main frame of its dedicated
+  `WKContentWorld`, `ArdiaPasswordFields`. Structured `callAsyncJavaScript` arguments carry a one-shot nonce and,
+  only at commit, the selected credentials. Preflight captures the document, selected field, one unambiguous editable
+  username/password pair and their form owner and destination. Commit consumes that binding, checks HTTPS and exact
+  `location.origin` and effective origin, and requires the same connected, visible, editable nodes, form, destination
+  and unchanged values. New-password and one-time-code fields, hidden or replaced fields, cross-origin frames,
+  ambiguous forms and downgraded or cross-origin form destinations are refused. Documents with more than 2,000
+  inputs or form-destination overrides are refused. `pagehide` clears the binding.
+  The script writes through the native input setter, sends input/change events and never submits the form.
+- **Authentication and handoff.** A native picker uses `LoginPicker.rows` for the exact origin, including its
+  nondefault port, with at most 500 rows and a search capped at 200 characters. One attempt-scoped `LAContext`
+  evaluates `.deviceOwnerAuthentication`; the same authenticated
+  context reads the key with additional interaction disabled. `LoginsFill.complete` reopens the shelf and checks
+  the pick's activation, key tag and row under the vault lock. The main-actor fill uses a no-wait lock acquisition,
+  rechecks its native target and live session in the synchronous delivery closure, and directly dispatches the fixed
+  WebKit commit script. It releases the lock before awaiting the renderer. Duplicate attempts and automatic resend
+  after a timeout or missing acknowledgement are refused. The context is invalidated on every exit.
+- **Dispatch boundary.** Revocation, navigation or cancellation observed before dispatch prevents handoff. A WebKit
+  call already dispatched cannot be recalled if a revoke or tab switch arrives before its callback. Its isolated-world
+  binding confines mutation to the original document and fields; the callback is not an undo operation. A successful
+  dispatch is not counted as a fill: the renderer must confirm the expected values were written. After a fill, the
+  authorized page can read its own fields as it can when the person types them. Password strings and copies made by
+  WebKit cannot be wiped; the native opener wipes its decoded buffers and key bytes. No password or username passes
+  through React Native's logins API, which takes a page ID and returns a boolean or status flags and a count.
+- **Bounds.** The companion and native mirror share limits: 5,000 logins, a 4 MiB aggregate budget, at most 256
+  contributing owners, usernames of at most 512 JSON-escaped UTF-8 bytes and Base64 seals of at most 8 KiB. Profile
+  names fit 192 UTF-8 and 384 escaped bytes. Each row adds at most 640 bytes and the file adds 1,024 header/framing
+  bytes, for a maximum index of `4 MiB + 5,000 × 640 + 1,024`. `LoginRecords` and `SyncLoginsParityTests` keep these
+  bounds aligned with the shipped companion. Only canonical HTTPS origins pass both sides' guards; an HTTP login,
+  subdomain or different nondefault port never matches another saved origin. Malformed, passwordless and over-budget
+  rows are not offered.
+- **Counts.** The app uses consent-gated `PendingCounts`, sampled for the operation's sharing window. A confirmed
+  native-picker fill increments `autofill_fills_list`; cancelled or failed authentication and failed password opening
+  use `autofill_auth_cancelled`, `autofill_auth_failed` and `passwords_open_failed`. No per-page password operation is
+  counted in Incognito. Mirror write/removal failures use `passwords_store_failed`. With sync on, each launch sends
+  `passwords_mirrored_bucket` and the legacy field `autofill_provider_enabled`, which now means the local in-Ardia
+  filling setting on both phones, not an OS provider. Counts contain no URLs, site names, usernames or passwords.
+  `autofill_fills_suggestion` remains an existing field for the Android direct-fill path; iPhone uses its native list.
+- **Verification.** Run the password and sync-logins suites through `scripts/agent/run` on a Mac, including the
+  opener vectors, hostile origins and bounds, state/key/activation checks, revoke and connection transitions.
+  Verify scoped Keychain deletion in the running app as well. Run the phone's node tests and typecheck as its CI does.
+  A simulator proof must also exercise the
+  page-menu action with system AutoFill providers off, normal and Incognito server-accepted logins, cancellation,
+  changed documents/fields, wrong origins and form destinations, and revoke before dispatch. See
+  `docs/testing.md` › iPhone password filling. Simulator Keychain ACL behavior and simulated Face ID do not establish
+  signed-install or hardware enforcement; report those separately.
+
 - **Folder.** iCloud Drive › Ardia Sync, the Mac's default. iOS gives an app no path into iCloud Drive without a
   container entitlement, and the Mac writes there without one, so the iPhone asks for the folder once with the system
   folder picker and keeps a security-scoped bookmark. Picking iCloud Drive itself works too: the app looks for Ardia
@@ -6148,7 +6979,8 @@ the iPhone reads its files.
   kind of record today's Macs write and a kind no build knows yet.
 - **What it reads.** Device names, profiles (`prof:`, `pth:`), the search engine settings (`set:searchEngine`,
   `set:customSearchUrl`, `set:customSearchEngines`), the look (`set:interfaceStyle`, `set:appearance`), and per
-  profile the other devices' tabs, pinned tabs and groups, bookmarks and history.
+  profile the other devices' tabs, pinned tabs and groups, bookmarks and history, and the Mac's saved logins (`pws:`),
+  still sealed: only native code opens them for filling inside Ardia (Passwords on iPhone, above).
 - **Devices.** Settings › Sync lists the other devices by name, with no time: a device writes only when its own data
   changes, so the newest file from an idle Mac can be hours old. The list is ordered by each device's newest change.
 - **Cycle.** On launch, on returning to the foreground, every 15 s in the foreground, 3 s after a local change, on

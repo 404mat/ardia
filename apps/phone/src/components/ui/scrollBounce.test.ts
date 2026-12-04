@@ -66,10 +66,12 @@ test("SwiftUI Settings pages never bounce; Library, Archive, Licenses and Truste
   assert.deepEqual([...new Set(long)].sort(), LONG_SWIFT_UI_LISTS);
   assert.deepEqual([...new Set(off)].sort(), [
     "settings/ExpoAboutPages.tsx",
+    "settings/ExpoAppIconPage.tsx",
     "settings/ExpoAppearancePage.tsx",
     "settings/ExpoBlockingPages.tsx",
     "settings/ExpoClearDataPage.tsx",
     "settings/ExpoInfoPages.tsx",
+    "settings/ExpoPasswordsPage.tsx",
     "settings/ExpoPhrasePage.tsx",
     "settings/ExpoSearchEnginePage.tsx",
     "settings/ExpoSettingsPanes.tsx",
