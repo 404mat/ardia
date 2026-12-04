@@ -60,6 +60,13 @@ source_set("platform") {
   deps = [ "//base" ]
 }
 
+source_set("input_hooks") {
+  sources = [
+    "ac_desktop_input_hooks.h",
+  ]
+  public_deps = [ "//content/public/browser" ]
+}
+
 source_set("page_capture") {
   sources = [
     "ac_desktop_page_capture.cc",

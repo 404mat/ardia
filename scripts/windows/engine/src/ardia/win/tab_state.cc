@@ -7,7 +7,9 @@
 #include "ardia/win/api.h"
 #include "ardia/win/autoplay.h"
 #include "ardia/win/host.h"
+#include "ardia/win/input.h"
 #include "ardia/win/page_links.h"
+#include "ardia/win/page_script.h"
 #include "ardia/win/tab_events.h"
 #include "base/functional/bind.h"
 #include "base/process/kill.h"
@@ -33,6 +35,7 @@
 #include "net/base/net_errors.h"
 #include "net/http/http_response_headers.h"
 #include "third_party/skia/include/core/SkColor.h"
+#include "url/origin.h"
 
 namespace ardia_win {
 
@@ -55,7 +58,11 @@ TabState* TabState::Bind(content::WebContents* contents, std::string key) {
       state->favicon_observation_.Observe(driver);
     }
   }
-  PageLinks::Watch(contents);
+  if (EngineUsesV2()) {
+    AttachPageScript(contents);
+  } else {
+    PageLinks::Watch(contents);
+  }
   WatchAutoplay(contents);
   state->WatchKeys();
   return state;
@@ -163,6 +170,7 @@ void TabState::SendMedia() {
 void TabState::DidStartNavigation(content::NavigationHandle* handle) {
   if (handle->IsInPrimaryMainFrame()) {
     if (!handle->IsSameDocument()) {
+      ResetPageInput(web_contents());
       CancelLeave();
     }
     left_by_download_ = false;
@@ -181,6 +189,7 @@ void TabState::DidFinishNavigation(content::NavigationHandle* handle) {
     return;
   }
   if (handle->HasCommitted() && !handle->IsSameDocument()) {
+    ResetPageInput(web_contents());
     ++document_generation_;
     ++leave_generation_;
     if (leave_reply_) {
@@ -268,6 +277,7 @@ void TabState::OnWebContentsFocused(
 
 void TabState::PrimaryMainFrameRenderProcessGone(
     base::TerminationStatus status) {
+  ResetPageInput(web_contents());
   CancelLeave();
   if (status == base::TERMINATION_STATUS_NORMAL_TERMINATION ||
       status == base::TERMINATION_STATUS_STILL_RUNNING) {
@@ -469,6 +479,7 @@ void TabState::BeforeUnloadFired(bool proceed) {
 }
 
 void TabState::WebContentsDestroyed() {
+  ResetPageInput(web_contents());
   if (leave_reply_) {
     std::move(leave_reply_).Run(false);
   }

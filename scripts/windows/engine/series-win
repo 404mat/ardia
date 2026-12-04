@@ -36,6 +36,7 @@ take chromium-linux-private-links.patch
 take chromium-linux-devtools-open-tab.patch
 take chromium-linux-background-windows.patch
 take chromium-linux-companion-browsers.patch
+take chromium-desktop-page-input.patch
 take chromium-linux-page-agent.patch
 take chromium-linux-page-prompts.patch
 take chromium-linux-navigation-hold-hook.patch
@@ -70,3 +71,5 @@ chromium chromium-win-hosted-theme-change.patch
 chromium chromium-win-renderer-efficiency.patch
 chromium chromium-win-app-user-model-id.patch
 chromium chromium-win-companion-fullscreen.patch
+
+chromium chromium-win-gpui-page-script.patch

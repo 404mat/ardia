@@ -50,7 +50,22 @@
     "engine/ardiacore-linux/src/ardia/linux/generate_bootstrap.py",
     "engine/ardiacore-linux/src/ardia/linux/ac_linux_close_hooks.cc",
     "engine/ardiacore-linux/src/ardia/linux/ac_linux_close_hooks.h",
-    "engine/ardiacore-linux/src/ardia/linux/ac_linux_content_hooks.h"
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_content_hooks.h",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_autoplay.h",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_hardware.h",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_link_gesture.cc",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_link_gesture.h",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_link_tabs.cc",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_link_tabs.h",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_channel.cc",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_channel.h",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_lease.h",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_messages.cc",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_messages.h",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_theme.h",
+    "engine/ardiacore-linux/src/ardia/linux/mojom/page.mojom",
+    "engine/ardiacore-linux/src/ardia/linux/renderer/ac_linux_page_agent.cc",
+    "engine/ardiacore-linux/src/ardia/linux/renderer/ac_linux_page_agent.h"
   ],
   "resource_lists": [
     "engine/patches/build/ardia_resources.txt",

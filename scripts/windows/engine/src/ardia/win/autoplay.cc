@@ -4,6 +4,7 @@
 #include <set>
 #include <string>
 #include <vector>
+#include <utility>
 
 #include "ardia/win/tab_state.h"
 #include "base/functional/bind.h"
@@ -56,19 +57,8 @@ HostContentSettingsMap* SettingsFor(content::WebContents* contents) {
 }
 
 bool BlockedAt(content::WebContents* contents, const url::Origin& top_level) {
-  const GURL url = top_level.GetTupleOrPrecursorTupleIfOpaque().GetURL();
-  if (!url.SchemeIsHTTPOrHTTPS()) {
-    return false;
-  }
-  HostContentSettingsMap* settings = SettingsFor(contents);
-  if (!settings) {
-    return false;
-  }
-  content_settings::SettingInfo info;
-  const ContentSetting value = settings->GetContentSetting(
-      url, url, ContentSettingsType::AUTOPLAY, &info);
-  return value == CONTENT_SETTING_BLOCK ||
-         (g_block_everywhere && info.primary_pattern.MatchesAllHosts());
+  return contents && AutoplayBlocked(top_level.GetTupleOrPrecursorTupleIfOpaque().GetURL(),
+                                     contents->GetBrowserContext());
 }
 
 mojo::AssociatedRemote<blink::mojom::AutoplayConfigurationClient> ClientOf(
@@ -142,6 +132,8 @@ class AutoplayFollower : public content::WebContentsObserver,
     return *live;
   }
 
+  void SetConfigChanged(base::RepeatingClosure changed) { config_changed_ = std::move(changed); }
+
   void TellEveryFrame() {
     content::WebContents* contents = web_contents();
     if (!contents) {
@@ -166,6 +158,7 @@ class AutoplayFollower : public content::WebContentsObserver,
                      outer ? outer->GetOutermostMainFrame()->GetLastCommittedOrigin()
                            : handle->GetOriginToCommit().value_or(url::Origin())));
     }
+    if (config_changed_) config_changed_.Run();
   }
 
   void Refused(content::RenderFrameHost* frame) {
@@ -254,6 +247,7 @@ class AutoplayFollower : public content::WebContentsObserver,
     settings_ = nullptr;
   }
 
+  base::RepeatingClosure config_changed_;
   raw_ptr<HostContentSettingsMap> settings_;
   std::set<raw_ptr<content::NavigationHandle>> committing_;
   int unsent_ = 0;
@@ -282,27 +276,33 @@ void InstallAutoplayPolicy() {
   g_ardia_win_autoplay_refused = &NoteRefused;
 }
 
-void WatchAutoplay(content::WebContents* contents) {
-  if (contents && !AutoplayFollower::FromWebContents(contents)) {
-    AutoplayFollower::CreateForWebContents(contents);
+void WatchAutoplay(content::WebContents* contents, base::RepeatingClosure changed) {
+  if (!contents) return;
+  if (!AutoplayFollower::FromWebContents(contents)) AutoplayFollower::CreateForWebContents(contents);
+  if (changed) AutoplayFollower::FromWebContents(contents)->SetConfigChanged(std::move(changed));
+}
+
+bool AutoplayBlocked(const GURL& url, content::BrowserContext* context) {
+  if (!context || !url.SchemeIsHTTPOrHTTPS()) return false;
+  auto* settings = HostContentSettingsMapFactory::GetForProfile(Profile::FromBrowserContext(context));
+  if (!settings) return false;
+  content_settings::SettingInfo info;
+  const ContentSetting value = settings->GetContentSetting(url, url, ContentSettingsType::AUTOPLAY, &info);
+  return value == CONTENT_SETTING_BLOCK || (g_block_everywhere && info.primary_pattern.MatchesAllHosts());
+}
+
+bool SetBlockAutoplay(bool enabled) {
+  if (enabled == g_block_everywhere) return false;
+  g_block_everywhere = enabled;
+  for (AutoplayFollower* follower : std::set<AutoplayFollower*>(AutoplayFollower::Live())) {
+    if (AutoplayFollower::Live().contains(follower)) follower->TellEveryFrame();
   }
+  return true;
 }
 
 base::DictValue SetBlockAutoplayEverywhere(const base::DictValue& args) {
-  const bool enabled = args.FindBool("enabled").value_or(false);
-  if (enabled != g_block_everywhere) {
-    g_block_everywhere = enabled;
-    for (AutoplayFollower* follower :
-         std::set<AutoplayFollower*>(AutoplayFollower::Live())) {
-      if (AutoplayFollower::Live().contains(follower)) {
-        follower->TellEveryFrame();
-      }
-    }
-  }
-  base::DictValue result;
-  result.Set("ok", true);
-  result.Set("everywhere", g_block_everywhere);
-  return result;
+  SetBlockAutoplay(args.FindBool("enabled").value_or(false));
+  return base::DictValue().Set("ok", true).Set("everywhere", g_block_everywhere);
 }
 
 void RunMediaCommand(content::WebContents* contents, const std::string& script) {

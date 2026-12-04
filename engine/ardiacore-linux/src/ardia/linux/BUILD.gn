@@ -44,6 +44,7 @@ source_set("page_agent") {
     ":page_messages",
     ":page_mojom",
     ":page_script",
+    "//ardia/desktop:renderer_page_config",
     "//base",
     "//chrome/common",
     "//content/public/renderer",
@@ -107,6 +108,7 @@ source_set("page_messages") {
 
 source_set("linux") {
   sources = [
+    "ac_linux_app_call.h",
     "ac_linux_app_core.cc",
     "ac_linux_app_core.h",
     "ac_linux_app_host.cc",
@@ -371,6 +373,8 @@ source_set("linux") {
     "//ardia/core:launch_switches",
     "//ardia/core_rs:ardia_core",
     "//ardia/desktop",
+    "//ardia/desktop:page_capture",
+    "//ardia/desktop:page_config",
     "//base",
     "//base:i18n",
     "//chrome/browser",

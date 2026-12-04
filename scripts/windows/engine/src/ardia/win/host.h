@@ -60,6 +60,8 @@ class Host : public TabStripModelObserver,
   bool OpensLivePage(const content::WebContents* contents) const;
   HWND VisibleParent() const;
   HWND ParentFor(content::WebContents* contents) const;
+  uint64_t PageViewFor(content::WebContents* contents) const;
+  content::WebContents* PageForView(uint64_t view) const;
   content::WebContents* CaptureTab(std::string_view key) const;
   Profile* LoadedProfile(const std::string& name) const;
   void TabDestroyed(TabState* state);

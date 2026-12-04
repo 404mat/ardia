@@ -1,6 +1,8 @@
 name: Engine CI
 run-name: Compile the Windows x64 desktop engine from its warm tree for 5077
-on: workflow_dispatch
+on:
+  push:
+    branches: [agent-check/parity-5077-win-compile]
 permissions:
   contents: read
 jobs:
@@ -22,7 +24,7 @@ jobs:
           commit: "false"
       - name: Check the seed generation and the relocated icon
         run: |
-          test "$(python3 -I scripts/engine/ci/plan.py --generation-only --only win-x64)" = "value=158.0.8127.88-f9cc116bc442"
+          test "$(python3 -I scripts/engine/ci/plan.py --generation-only --only win-x64)" = "value=158.0.8127.88-e1af6c46d8d5"
           scripts/engine/ci/tree.sh warm --platform win-x64 --root "$TREE_ROOT" --generation 158.0.8127.88-e1af6c46d8d5
           cmp scripts/windows/engine/inputs/Ardia.ico "$TREE_ROOT/chromium_git/chromium/src/chrome/app/theme/chromium/win/chromium.ico"
       - name: Compile against the Windows x64 tree
