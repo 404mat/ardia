@@ -139,7 +139,7 @@ fn a_split_on_screen_inside_the_folder_counts_as_one_tab_on_screen() {
     f.press();
     let mut open = f.open_members();
     open.sort();
-    let mut pair = vec![left.clone(), right.clone()];
+    let mut pair = vec![left, right];
     pair.sort();
     assert_eq!(open, pair);
     assert!(f.collapsed());
@@ -198,5 +198,10 @@ fn the_second_press_on_a_split_with_a_top_app_unloads_as_the_rows_own_minus_does
         );
         assert_eq!(folder.w.active(&folder.win), row.w.active(&row.win));
         check_invariants(&folder.w.state);
+        folder.press();
+        assert!(
+            folder.open_members().is_empty(),
+            "keepTopAppsRunning {keep_top_apps}"
+        );
     }
 }
