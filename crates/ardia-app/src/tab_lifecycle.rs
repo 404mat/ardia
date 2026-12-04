@@ -23,6 +23,7 @@ pub const RECENT_TABS_AFTER: Duration = Duration::from_secs(3);
 pub const RECENT_TABS_STEP: Duration = Duration::from_secs(2);
 pub const LIFECYCLE_TICK: Duration = Duration::from_secs(5);
 pub const LIFECYCLE_MIN_GAP: Duration = Duration::from_millis(500);
+pub const MEMORY_SAVER_LOOKUP_ATTEMPTS: u32 = 5;
 const RECENT_TABS_WITHIN_MS: Millis = 24 * 60 * MINUTE_MS;
 const MINUTE_MS: Millis = 60_000;
 const RECENTLY_SEEN_MS: Millis = 10 * MINUTE_MS;
@@ -570,6 +571,7 @@ pub struct LifecycleBook {
     tick_queued: bool,
     memory_saver_sent: Option<Value>,
     memory_saver_retry_at: Option<Millis>,
+    memory_saver_lookup_misses: u32,
     pub(crate) battery_saver: Option<bool>,
     battery_saver_when: Option<BatterySaverWhen>,
     low_battery_held: bool,
@@ -807,6 +809,11 @@ fn delay_then(
             },
         );
     }
+}
+
+fn memory_saver_lookup_retry(misses: u32) -> Option<Millis> {
+    (misses <= MEMORY_SAVER_LOOKUP_ATTEMPTS)
+        .then(|| (LIFECYCLE_TICK.as_millis() as Millis) << misses.saturating_sub(1).min(16))
 }
 
 struct LifecycleTicker {
@@ -1087,6 +1094,11 @@ impl AppCoordinator {
         self.mark_dirty();
     }
 
+    pub(crate) fn push_memory_saver_for_bound_profile(&self) {
+        self.bridge.lock().lifecycle.memory_saver_lookup_misses = 0;
+        self.push_memory_saver();
+    }
+
     pub(crate) fn push_memory_saver(&self) {
         let Some(engine) = self.engine().filter(|engine| engine.is_started()) else {
             self.bridge.lock().lifecycle.memory_saver_retry_at = None;
@@ -1108,14 +1120,29 @@ impl AppCoordinator {
             .peekable();
         let any_bound = bound.peek().is_some();
         let Some(folder) = bound.find_map(|profile| self.service_profile_dir(profile)) else {
-            self.bridge.lock().lifecycle.memory_saver_retry_at = any_bound
-                .then(|| ardia_state::store::now_ms() + LIFECYCLE_TICK.as_millis() as Millis);
+            let retry_at = {
+                let mut bridge = self.bridge.lock();
+                let book = &mut bridge.lifecycle;
+                book.memory_saver_retry_at = if any_bound {
+                    book.memory_saver_lookup_misses += 1;
+                    memory_saver_lookup_retry(book.memory_saver_lookup_misses)
+                        .map(|wait| ardia_state::store::now_ms() + wait)
+                } else {
+                    book.memory_saver_lookup_misses = 0;
+                    None
+                };
+                book.memory_saver_retry_at
+            };
+            if retry_at.is_some() {
+                self.wake_lifecycle();
+            }
             return;
         };
         {
             let mut bridge = self.bridge.lock();
             bridge.lifecycle.memory_saver_sent = Some(request.clone());
             bridge.lifecycle.memory_saver_retry_at = None;
+            bridge.lifecycle.memory_saver_lookup_misses = 0;
         }
         let reply = engine.call_service("ac_memory_saver", &folder, &request.to_string());
         let me = self.weak();
@@ -1520,6 +1547,8 @@ impl AppCoordinator {
         now: Millis,
     ) {
         let state = self.store().snapshot();
+        let wake = Arc::clone(&self.bridge.lock().lifecycle.wake_signal);
+        self.note_seen_since_wake(wake.take_seen(), &state, now);
         let playing: HashSet<TabId> = {
             let bridge = self.bridge.lock();
             state
@@ -4052,6 +4081,94 @@ pub(crate) mod tests {
                 .copied(),
             Some(now),
             "a short burst of audio between worker wakes must still keep the tab from sleeping"
+        );
+    }
+
+    #[test]
+    fn a_main_thread_tick_folds_in_what_the_store_showed_since_the_last_wake() {
+        let world = World::new(1);
+        let wake = std::sync::Arc::clone(&world.app.bridge.lock().lifecycle.wake_signal);
+        let _store_watch = world
+            .app
+            .subscribe_lifecycle_store(std::sync::Arc::clone(&wake));
+        for audible in [true, false] {
+            world.app.dispatch_quietly(Action::UpdatePage {
+                tab: world.front.clone(),
+                update: PageUpdate {
+                    audible: Some(audible),
+                    ..PageUpdate::default()
+                },
+            });
+        }
+        let now = ardia_state::store::now_ms();
+        world
+            .app
+            .lifecycle_tick_at(crate::system_state::current(), None, now);
+        assert_eq!(
+            world
+                .app
+                .bridge
+                .lock()
+                .lifecycle
+                .last_audible_at
+                .get(&world.front)
+                .copied(),
+            Some(now),
+            "a tick queued before the burst still sees it, without waiting for the worker"
+        );
+        assert!(wake.take_seen().heard.is_empty());
+    }
+
+    #[test]
+    fn memory_saver_folder_lookups_back_off_wake_the_worker_and_stop() {
+        let world = World::new(1);
+        let state = world.app.store().snapshot();
+        let profile = state
+            .tab(world.front.as_str())
+            .expect("front")
+            .profile_id
+            .clone();
+        let engine_profile = world.app.engine_profile(&profile).expect("bound profile");
+        world.engine.fail_profile_info(
+            engine_profile,
+            Some(ardia_engine::EngineError::bad_argument(
+                "folder lookup failed",
+            )),
+        );
+        world.app.bridge.lock().profile_paths.clear();
+        let wake = std::sync::Arc::clone(&world.app.bridge.lock().lifecycle.wake_signal);
+        let mut waits = Vec::new();
+        for _ in 0..MEMORY_SAVER_LOOKUP_ATTEMPTS + 2 {
+            world.app.bridge.lock().lifecycle.memory_saver_sent = None;
+            let before = ardia_state::store::now_ms();
+            wake.wait(Some(Duration::ZERO));
+            world.app.push_memory_saver();
+            let retry_at = world.app.bridge.lock().lifecycle.memory_saver_retry_at;
+            if retry_at.is_some() {
+                assert!(
+                    wake.wait(Some(Duration::ZERO)),
+                    "arming the retry must wake a parked worker"
+                );
+            }
+            waits.push(retry_at.map(|at| at - before));
+        }
+        let armed: Vec<Millis> = waits.iter().flatten().copied().collect();
+        assert_eq!(armed.len(), MEMORY_SAVER_LOOKUP_ATTEMPTS as usize);
+        assert!(
+            armed.windows(2).all(|pair| pair[1] > pair[0]),
+            "each retry waits longer than the last ({armed:?})"
+        );
+        assert_eq!(
+            waits.last().copied().flatten(),
+            None,
+            "after the cap it stops retrying"
+        );
+
+        world.engine.fail_profile_info(engine_profile, None);
+        world.app.push_memory_saver_for_bound_profile();
+        assert_eq!(
+            world.app.bridge.lock().lifecycle.memory_saver_lookup_misses,
+            0
         );
     }
 
