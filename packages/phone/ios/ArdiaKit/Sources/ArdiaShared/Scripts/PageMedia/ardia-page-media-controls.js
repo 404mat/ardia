@@ -8,6 +8,7 @@
   const wallNow = Date.now.bind(Date);
   let sequence = 0;
   let pause = null;
+  let revokedPause = 0;
   let run = null;
   let observer = null;
   let rollback = null;
@@ -25,6 +26,7 @@
   }) || null;
   const snapshot = (element) => {
     const body = { type: "media", token, state: "none", plays, keepsPlaying };
+    if (revokedPause) body.revokedPause = revokedPause;
     if (element) {
       const meta = metadata();
       const duration = Number(read(elementDuration, element, 0));
@@ -57,6 +59,7 @@
     const record = pause;
     if (!record) return;
     pause = null;
+    revokedPause = record.request;
     clearTimeout(record.timer);
     gone(record);
     stopObserving();
@@ -150,6 +153,7 @@
       const target = playbackOf(element);
       intentionalPause(element);
       if (!isPaused(element) || isEnded(element) || playbackOf(element) !== target || !attached(element)) return false;
+      revokedPause = 0;
       pause = { element, target, request, source: element.currentSrc, until: wallNow() + 600000, hereUntil: hereNow() + 600000, timer: null };
       const record = pause;
       record.timer = setTimeout(() => { if (pause === record) clearPause(); }, 600000);
@@ -258,5 +262,5 @@
     const pending = run && run.element === element ? run : cancelled.get(element);
     return !!pending && pending.target === generationOf(stamp) && pending.playback === playbackOf(element);
   };
-  return { documentGone: () => { reset(); if (rollback) command(null, "cancelSystem", rollback.target, rollback.request); floating = null; closingFloat = null; }, floatingCommand, intentionalPause, canTakeOver, snapshot, attached, resolve, reset, command, changed, interrupted, clearPause, cancel, valid, playbackOf, settleHold, emptied: (element) => playbackIds.delete(element), interacted: (element) => { if (element instanceof Media) interrupted(element, true); }, otherPlayback: (element, stamp) => generationOf(stamp) > 0 && generationOf(stamp) !== playbackOf(element), get pause() { return pause; }, handles: (name) => ["confirmSystem", "cancelSystem", "systemPause", "systemPlay"].includes(name) };
+  return { documentGone: () => { reset(); if (rollback) command(null, "cancelSystem", rollback.target, rollback.request); floating = null; closingFloat = null; }, floatingCommand, intentionalPause, canTakeOver, snapshot, attached, resolve, reset, command, changed, interrupted, clearPause, cancel, valid, playbackOf, settleHold, emptied: (element) => playbackIds.delete(element), interacted: (element) => { if (cancelled.delete(element)) freshPlayback(element); }, otherPlayback: (element, stamp) => generationOf(stamp) > 0 && generationOf(stamp) !== playbackOf(element), get pause() { return pause; }, handles: (name) => ["confirmSystem", "cancelSystem", "systemPause", "systemPlay"].includes(name) };
 })()

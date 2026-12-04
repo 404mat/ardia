@@ -101,7 +101,11 @@
   const RETURN_SETTLE_FRAMES = 6, repaintTarget = (one) => { const at = Number(read(elementTime, one, NaN)), duration = Number(read(elementDuration, one, NaN)), ranges = one.seekable; if (!isFinite(at) || !isFinite(duration)) return NaN; for (let index = 0; index < ranges.length; index += 1) { const start = ranges.start(index), end = Math.min(ranges.end(index), duration); if (start <= at && at <= end) return at + 0.001 < end ? at + 0.001 : at - 0.001 >= start ? at - 0.001 : NaN; } return NaN; };
   const repaint = (turn, frames) => { if (frames > 0 && typeof requestAnimationFrame === "function") return requestAnimationFrame(() => repaint(turn, frames - 1)); if (engine.turn !== turn) return; const one = engine.mark && engine.mark.deref(); engine.mark = null; try { const to = one && one.isConnected && !claimed(one) && isPaused(one) && !isEnded(one) ? repaintTarget(one) : NaN; if (isFinite(to)) elementTime.set.call(one, to); } catch (_) {} };
   const played = !engine && typeof WeakRef === "function" ? { refs: new Set(), of: new WeakMap() } : null, notePlayed = (element, kind, event) => { if (!played) return; let mark = played.of.get(element); if (kind === "emptied") { if (mark) played.refs.delete(mark.ref); played.of.delete(element); return; } if (!mark && (isPlaying(element) || kind === "play" || kind === "playing")) { played.refs.forEach((ref) => { if (!ref.deref()) played.refs.delete(ref); }); mark = { ref: new WeakRef(element), pausedAt: -Infinity }; played.of.set(element, mark); played.refs.add(mark.ref); } const at = Number(event && event.timeStamp); if (mark && kind === "pause") mark.pausedAt = isFinite(at) && at > 0 ? at : hereNow(); };
-  if (engine) ["pointerdown", "keydown", "click"].forEach((name) => window.addEventListener(name, (event) => { if (event.isTrusted) { releaseClaims(); controls.interacted(event.target); } }, true));
+  if (engine) ["pointerdown", "keydown", "click"].forEach((name) => window.addEventListener(name, (event) => {
+    if (!event.isTrusted) return;
+    releaseClaims();
+    if ((name === "click" && event.button === 0) || (name === "keydown" && [" ", "Enter", "MediaPlayPause"].includes(event.key))) controls.interacted(event.target);
+  }, true));
   let autoFloat = null;
   let nativeLead = -Infinity;
   const PROOF_MARGIN_MS = 5;
@@ -434,7 +438,7 @@
     if (from !== token) return false;
     if (name === "floating") return controls.floatingCommand(elementId, scope, action, seconds);
     noteNativeClock(clock);
-    const element = ["play", "pause", "skip", "previous", "next"].includes(name) && generationOf(stamp) > 0 ? controls.resolve(stamp, name === "play") : pick();
+    const element = ["play", "pause", "skip"].includes(name) && generationOf(stamp) > 0 ? controls.resolve(stamp, name === "play") : pick();
     if (controls.handles(name)) return controls.command(element, name, stamp, request, deadline);
     switch (name) {
       case "leave": {

@@ -78,6 +78,7 @@ internal class PageMediaControl<R : Any>(
                 latest[owner] = maxOf(latest[owner] ?: 0, report.playback)
                 if (report.systemPlay > 0) retire(frame)
                 val active = state
+                if ((active is Offer || active is Asked && !active.play) && active.request == message.revokedPause && active.frame.reply == reply && active.frame.report.token == report.token) clear(sendCancellation = false)
                 if (active is Warm && ((same(active.frame, frame) && report.state != PageMediaState.Playing) || (active.frame.reply == reply && active.frame.report.token == report.token && report.state == PageMediaState.None))) clear()
                 if (report.state == PageMediaState.Playing && report.systemPlay == 0 && newer && !suppressed(frame)) {
                     clear()

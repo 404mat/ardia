@@ -240,7 +240,7 @@ function page({ keepsPlaying = true, android = false, sound = false } = {}) {
   const leave = () => {
     window.dispatchEvent(new Event("pagehide"));
   };
-  return { restore: () => window.dispatchEvent(new Event("pageshow", { persisted: true })), Media, Video, Event, flush, sent, posted, deliver, deliverRaw, command, now: () => clock, wait, mediaSession, show, hide, leave, tap: (name = "pointerdown", isTrusted = true) => window.dispatchEvent(new Event(name, { isTrusted })), remove: (element, removedNode = element) => { element.isConnected = false; mutationObservers.forEach((one) => one.callback([{ removedNodes: [removedNode] }])); }, observers: () => mutationObservers.length, pendingTimers: () => timers.length };
+  return { restore: () => window.dispatchEvent(new Event("pageshow", { persisted: true })), Media, Video, Event, flush, sent, posted, deliver, deliverRaw, command, now: () => clock, wait, mediaSession, show, hide, leave, tap: (name = "pointerdown", isTrusted = true, target) => window.dispatchEvent(new Event(name, { isTrusted, target })), remove: (element, removedNode = element) => { element.isConnected = false; mutationObservers.forEach((one) => one.callback([{ removedNodes: [removedNode] }])); }, observers: () => mutationObservers.length, pendingTimers: () => timers.length };
 }
 
 async function retained(refs) {
@@ -1830,10 +1830,12 @@ test("a late system Play answer cannot pause a newer independent play session", 
 
 test("a command queued beyond its deadline and a command naming another frame or playback do nothing", () => {
   const one = systemPlayback();
-  for (const overrides of [{ deadline: -1 }, { token: "anotherframe" }, { stamp: one.report().playback + 1 }]) {
-    one.order("systemPause", 2, overrides);
+  const invalid = [{ deadline: -1 }, { token: "anotherframe" }, { stamp: one.report().playback + 1 }];
+  for (const [index, overrides] of invalid.entries()) {
+    const request = index + 1;
+    one.order("systemPause", request, overrides);
     assert.equal(one.media.paused, false);
-    assert.equal(one.sent.filter((body) => body.type === "controlAnswer" && body.request === 2).at(-1).accepted, false);
+    assert.deepEqual(one.sent.filter((body) => body.type === "controlAnswer" && body.request === request).map((body) => body.accepted), [false]);
   }
 });
 
@@ -2220,4 +2222,30 @@ test("a new play attempt on another element revokes the old page Pause offer eve
     assert.equal(one.sent.filter((body) => body.type === "controlAnswer" && body.request === 2).at(-1).accepted, false);
     assert.equal(other.paused, refuses);
   }
+});
+
+test("a trusted press preserves a system pause until the element actually changes playback", () => {
+  const one = systemPlayback();
+  one.pause();
+  one.tap("pointerdown", true, one.media);
+  one.flush();
+  assert.equal(one.report().systemPause, 1);
+  one.media.currentTime = 5;
+  one.flush();
+  assert.equal(one.report().systemPause, undefined);
+  assert.equal(one.report().revokedPause, 1);
+});
+
+test("track controls reach the session handler only for the currently selected playback", () => {
+  const one = systemPlayback();
+  const old = one.report().playback;
+  const seen = [];
+  for (const action of ["nexttrack", "previoustrack"]) one.mediaSession.setActionHandler(action, () => seen.push(action));
+  const replacement = new one.Media();
+  replacement.play();
+  one.flush();
+  for (const name of ["next", "previous"]) one.order(name, 1, { stamp: old });
+  assert.deepEqual(seen, []);
+  for (const name of ["next", "previous"]) one.order(name, 2);
+  assert.deepEqual(seen, ["nexttrack", "previoustrack"]);
 });

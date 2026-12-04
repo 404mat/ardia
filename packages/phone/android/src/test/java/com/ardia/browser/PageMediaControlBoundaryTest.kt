@@ -61,4 +61,25 @@ class PageMediaControlBoundaryTest {
             assertTrue(report.rate.isFinite() && report.rate in 0.0..PageMediaMessage.FASTEST_RATE)
         }
     }
+
+    @Test
+    fun ordinaryReportsRecoverADroppedRevocationOnlyForTheOwnedRequest() {
+        val values = SharedHostileInputs.jsonValues() + SharedHostileInputs.strings().map { (id, value) -> id to JSONObject.quote(value) } + listOf("exact request" to "1", "other request" to "2")
+        for ((id, raw) in values) {
+            val intake = PageMediaIntake<String>()
+            val control = PageMediaControl<String>({ 10 }, { 10.0 }, { _, _ -> true })
+            fun hear(sender: String, body: String): PageMediaIntake.Heard<String>? {
+                val result = intake.offer(sender, PageMediaScript.PREFIX + body, 10, 10.0)
+                result?.message?.let { control.heard(sender, it) }
+                return result
+            }
+            val initial = hear("player", """{"type":"media","token":"frame123","state":"playing","playback":1}""")
+            assertTrue(control.start(initial?.frame, false) { })
+            hear("player", """{"type":"controlAnswer","token":"frame123","request":1,"playback":1,"accepted":true,"receipt":{"state":"paused","playback":1,"systemPause":1}}""")
+            hear("decoy", """{"type":"media","token":"decoy123","state":"paused","playback":9,"revokedPause":1}""")
+            assertTrue(control.resumeUntil != null)
+            hear("player", """{"type":"media","token":"frame123","state":"paused","playback":9,"revokedPause":$raw}""")
+            assertEquals(id, raw.toDoubleOrNull() == 1.0, control.resumeUntil == null)
+        }
+    }
 }

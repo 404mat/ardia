@@ -40,7 +40,7 @@ enum class PageMediaLeaveOutcome(val wire: String) {
 sealed interface PageMediaMessage {
     val token: String
 
-    data class Report(val report: PageMediaReport, val keepsPlaying: Boolean? = null) : PageMediaMessage {
+    data class Report(val report: PageMediaReport, val keepsPlaying: Boolean? = null, val revokedPause: Int = 0) : PageMediaMessage {
         override val token: String get() = report.token
     }
 
@@ -91,7 +91,7 @@ sealed interface PageMediaMessage {
             return when (fields.opt("type")) {
                 "hello" -> Hello(token, setting(fields.opt("keepsPlaying")))
                 "gone" -> Gone(token)
-                "media" -> report(token, fields)?.let { Report(it, setting(fields.opt("keepsPlaying"))) }
+                "media" -> report(token, fields)?.let { Report(it, setting(fields.opt("keepsPlaying")), exactCount(fields.opt("revokedPause"))) }
                 "left" -> PageMediaLeaveOutcome.entries.firstOrNull { it.wire == fields.opt("outcome") }?.let { Left(token, it, exactCount(fields.opt("departure"))) }
                 "undone" -> undone(token, fields)
                 "answer" -> answer(token, fields)
