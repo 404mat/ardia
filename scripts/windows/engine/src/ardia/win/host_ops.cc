@@ -436,10 +436,10 @@ void Host::CallOp(const std::string& verb, base::DictValue args,
     auto* runner = extensions::ExtensionActionRunner::GetForWebContents(contents);
     std::string action = "none";
     auto* context = contents->GetBrowserContext();
-    auto* action = extension ? extensions::ExtensionActionManager::Get(context)->GetExtensionAction(*extension) : nullptr;
+    auto* extension_action = extension ? extensions::ExtensionActionManager::Get(context)->GetExtensionAction(*extension) : nullptr;
     auto* panels = extensions::SidePanelService::Get(context);
     const bool has_panel = extension && panels && panels->HasSidePanelActionForTab(*extension, TabState::IdOf(contents));
-    if (extension && runner && (action || has_panel || runner->GetBlockedActions(extension->id()))) {
+    if (extension && runner && (extension_action || has_panel || runner->GetBlockedActions(extension->id()))) {
       switch (runner->RunAction(extension, true)) {
         case extensions::ExtensionAction::ShowAction::kShowPopup: action = "popup"; break;
         case extensions::ExtensionAction::ShowAction::kToggleSidePanel: action = "sidePanel"; break;
