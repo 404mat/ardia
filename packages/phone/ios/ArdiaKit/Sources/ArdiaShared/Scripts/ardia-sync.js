@@ -21,6 +21,17 @@ __define("packages/sync/src/companion/index.ts", function (exports, __require) {
   __exportAll(exports, __require("packages/sync/src/companion/state.ts"));
   __exportAll(exports, __require("packages/sync/src/companion/cycle.ts"));
   __export(exports, "buildView", () => __require("packages/sync/src/companion/view.ts")["buildView"]);
+  __export(exports, "escapedBytes", () => __require("packages/sync/src/companion/logins.ts")["escapedBytes"]);
+  __export(exports, "fillableOrigin", () => __require("packages/sync/src/companion/logins.ts")["fillableOrigin"]);
+  __export(exports, "INDEX_HEADER_BYTES", () => __require("packages/sync/src/companion/logins.ts")["INDEX_HEADER_BYTES"]);
+  __export(exports, "LONGEST_PROFILE_ESCAPED_BYTES", () => __require("packages/sync/src/companion/logins.ts")["LONGEST_PROFILE_ESCAPED_BYTES"]);
+  __export(exports, "LONGEST_SEALED", () => __require("packages/sync/src/companion/logins.ts")["LONGEST_SEALED"]);
+  __export(exports, "LONGEST_USERNAME", () => __require("packages/sync/src/companion/logins.ts")["LONGEST_USERNAME"]);
+  __export(exports, "MOST_INDEX_BYTES", () => __require("packages/sync/src/companion/logins.ts")["MOST_INDEX_BYTES"]);
+  __export(exports, "MOST_LOGIN_BYTES", () => __require("packages/sync/src/companion/logins.ts")["MOST_LOGIN_BYTES"]);
+  __export(exports, "MOST_LOGINS", () => __require("packages/sync/src/companion/logins.ts")["MOST_LOGINS"]);
+  __export(exports, "ROW_OVERHEAD", () => __require("packages/sync/src/companion/logins.ts")["ROW_OVERHEAD"]);
+
 
 
 
@@ -1341,11 +1352,15 @@ __define("packages/sync/src/companion/state.ts", function (exports, __require) {
   __export(exports, "loaded", () => loaded);
   __export(exports, "companionLoad", () => companionLoad);
   __export(exports, "companionUnload", () => companionUnload);
+  __export(exports, "companionForgetView", () => companionForgetView);
+  __export(exports, "companionChangeFolder", () => companionChangeFolder);
   __export(exports, "companionStateUnsaved", () => companionStateUnsaved);
   __export(exports, "save", () => save);
   __export(exports, "viewIsNew", () => viewIsNew);
 const { Clock } = __require("packages/sync/src/hlc.ts");
+const { canonical } = __require("packages/sync/src/canon.ts");
 const { restoreJournal } = __require("packages/sync/src/scope.ts");
+const { dropBase, putBase, putRecord } = __require("packages/sync/src/scopeKeys.ts");
 const { emptyScope } = __require("packages/sync/src/scopeState.ts");
                                                                   
 
@@ -1361,6 +1376,7 @@ const { emptyScope } = __require("packages/sync/src/scopeState.ts");
                               
        
                  
+                  
                        
                                      
                        
@@ -1393,7 +1409,7 @@ function loaded()                 {
 
 const freshState = (device        )                 => ({ v: 1, device, clock: null, scopes: {}, sends: [], acks: [], bookmarks: [], floors: {}, pulled: {} });
 
-function companionLoad(input                                                                                                                                   ) {
+function companionLoad(input                                                                                                                                                    ) {
   if (!input.state && !input.fresh) throw new Error("no saved state for this device");
   if (input.state && (input.state.v !== 1 || input.state.device !== input.device || !input.state.scopes || typeof input.state.scopes !== "object")) {
     throw new Error("the saved state belongs to another device or version");
@@ -1424,7 +1440,14 @@ function companionLoad(input                                                    
   savedJSON = "";
   savedPrint = "";
   viewJSON = "";
-  return { device: state.device, scopes: Object.keys(state.scopes).length };
+  if (input.folder !== undefined && state.folder !== input.folder) {
+    try {
+      if (!companionChangeFolder({ folder: input.folder }).saved) return { device: state.device, scopes: Object.keys(state.scopes).length, saved: false };
+    } catch {
+      return { device: state.device, scopes: Object.keys(state.scopes).length, saved: false };
+    }
+  }
+  return { device: state.device, scopes: Object.keys(state.scopes).length, saved: true };
 }
 
 function companionUnload() {
@@ -1433,6 +1456,56 @@ function companionUnload() {
   savedPrint = "";
   viewJSON = "";
   return true;
+}
+
+function companionForgetView() {
+  viewJSON = "";
+  return true;
+}
+
+function companionChangeFolder(input                      ) {
+  const c = loaded();
+  const clock = new Clock(c.device, c.clock);
+  const scopes = Object.fromEntries(Object.entries(c.scopes).map(([name, previous]) => {
+    const state = emptyScope();
+    restoreJournal(state, (previous.journal ?? []).filter((batch) => batch.device === c.device), clock);
+    state.seq = Math.max(state.seq, previous.seq);
+    state.outbox = previous.outbox;
+    for (const op of state.outbox) {
+      clock.observe(op.h);
+      putRecord(state, op.k, { h: op.h, v: op.v, o: [c.device, state.seq + 1] });
+      if (op.v === null) dropBase(state, op.k);
+      else putBase(state, op.k, canonical(op.v));
+    }
+    return [name, state];
+  }));
+  const previousJSON = savedJSON;
+  const previousPrint = savedPrint;
+  const previousView = viewJSON;
+  companion = {
+    ...c,
+    scopes,
+    clock: clock.last,
+    ...(input?.folder !== undefined ? { folder: input.folder } : {}),
+    floors: {},
+    pulled: {},
+    visited: {},
+    due: {},
+    removals: {},
+  };
+  viewJSON = "";
+  let saved = false;
+  try {
+    saved = save(true);
+    return { saved };
+  } finally {
+    if (!saved) {
+      companion = c;
+      savedJSON = previousJSON;
+      savedPrint = previousPrint;
+      viewJSON = previousView;
+    }
+  }
 }
 
 function companionStateUnsaved() {
@@ -1448,7 +1521,7 @@ function fingerprint(c                )         {
       const s = c.scopes[name] ;
       return [name, s.seq, s.journal?.length ?? 0, s.outbox.length, Object.keys(s.files).length, s.pending, Object.keys(s.damaged).length, s.unapplied.length, s.joined, JSON.stringify(s.vv), JSON.stringify(s.extra), JSON.stringify(s.seen)].join("|");
     });
-  return JSON.stringify([c.clock, scopes, c.sends, c.acks, c.bookmarks, c.floors, c.pulled, c.visited, c.due, c.removals, c.ghosts, c.sent]);
+  return JSON.stringify([c.folder, c.clock, scopes, c.sends, c.acks, c.bookmarks, c.floors, c.pulled, c.visited, c.due, c.removals, c.ghosts, c.sent]);
 }
 
 function save(force = false)          {
@@ -1573,12 +1646,17 @@ async function runCompanionCycle(input            )                       {
   let pending = 0;
   const run = async (scope        , adapters           , profile         ) => {
     const state = (c.scopes[scope] ??= emptyScope());
-    const result = await syncScope({ scope, state, transport, adapters, clock, device, now, options: scopeOptions(scope, profile) });
+    const passes = retiring && !state.joined ? 2 : 1;
+    let remaining = 0;
+    for (let pass = 0; pass < passes; pass++) {
+      const result = await syncScope({ scope, state, transport, adapters, clock, device, now, options: scopeOptions(scope, profile) });
+      published += result.published;
+      changed += result.changed;
+      remaining = result.pending;
+    }
+    pending += remaining;
     state.unapplied = state.unapplied.filter((k) => adapters.some((a) => k.startsWith(a.prefix)));
     c.pulled[scope] = true;
-    published += result.published;
-    changed += result.changed;
-    pending += result.pending;
     return state;
   };
 
@@ -2142,6 +2220,7 @@ const { visible } = __require("packages/sync/src/scope.ts");
 const { fromLegacy } = __require("packages/sync/src/companion/legacy.ts");
 const { folderChildren } = __require("packages/sync/src/folders.ts");
 const { lastVisitOf } = __require("packages/sync/src/companion/adapters.ts");
+const { viewLogins } = __require("packages/sync/src/companion/logins.ts");
 const { themeOf } = __require("packages/sync/src/companion/theme.ts");
 
                                             
@@ -2172,10 +2251,11 @@ const MAX_BOOKMARK_DEPTH = 100;
                                                                      
                             
                          
+                      
   
                                                                                                                                               
                                                                                                              
-                                                                                                                        
+                                                                                                                                                                            
 
 const str = (v         , fallback = "") => (typeof v === "string" ? v : fallback);
 const optStr = (v         ) => (typeof v === "string" && v ? v : null);
@@ -2470,7 +2550,7 @@ function spaceOrder(app            , me        )           {
 
 function buildView(scopes                            , me        )       {
   const app = scopes.app;
-  if (!app) return { devices: [], profiles: [], search: null, look: null };
+  if (!app) return { devices: [], profiles: [], logins: [], loginsTruncated: false, search: null, look: null };
   const lastSeen = new Map                ();
   for (const scope of Object.values(scopes)) {
     for (const [device, at] of Object.entries(scope.seen)) lastSeen.set(device, Math.max(at, lastSeen.get(device) ?? 0));
@@ -2506,12 +2586,14 @@ function buildView(scopes                            , me        )       {
       pinned: pinnedArea(own),
       bookmarks: bookmarkTree(data),
       history: historyList(data),
+      loginsOwner: dataOwner(app, syncId),
     };
   });
   const rank = new Map(spaceOrder(app, me).map((id, i) => [id, i]));
   const placed = (p             ) => rank.get(p.syncId) ?? rank.size;
   profileList.sort((a, z) => placed(a) - placed(z) || Number(z.isDefault) - Number(a.isDefault) || a.name.localeCompare(z.name) || (a.syncId < z.syncId ? -1 : 1));
-  return { devices: deviceList, profiles: profileList, search: searchOf(app), look: lookOf(app) };
+  const logins = viewLogins(profileList.map((p) => p.loginsOwner), scopes);
+  return { devices: deviceList, profiles: profileList, logins: logins.owners, loginsTruncated: logins.truncated, search: searchOf(app), look: lookOf(app) };
 }
 
 });
@@ -2542,6 +2624,105 @@ function folderChildren(parentOf                     , keys          , fallback 
     else children.set(parentOf.get(key) , [key]);
   }
   return children;
+}
+
+});
+__define("packages/sync/src/companion/logins.ts", function (exports, __require) {
+  __export(exports, "LONGEST_SEALED", () => LONGEST_SEALED);
+  __export(exports, "LONGEST_USERNAME", () => LONGEST_USERNAME);
+  __export(exports, "LONGEST_PROFILE_ESCAPED_BYTES", () => LONGEST_PROFILE_ESCAPED_BYTES);
+  __export(exports, "MOST_LOGINS", () => MOST_LOGINS);
+  __export(exports, "MOST_LOGIN_BYTES", () => MOST_LOGIN_BYTES);
+  __export(exports, "ROW_OVERHEAD", () => ROW_OVERHEAD);
+  __export(exports, "INDEX_HEADER_BYTES", () => INDEX_HEADER_BYTES);
+  __export(exports, "MOST_INDEX_BYTES", () => MOST_INDEX_BYTES);
+  __export(exports, "escapedBytes", () => escapedBytes);
+  __export(exports, "fillableOrigin", () => fillableOrigin);
+  __export(exports, "viewLogins", () => viewLogins);
+const { visible } = __require("packages/sync/src/scope.ts");
+                                                   
+
+                                                                             
+                                                                    
+                                                                          
+
+const LONGEST_SEALED = 8192;
+const LONGEST_USERNAME = 512;
+const LONGEST_PROFILE_ESCAPED_BYTES = 384;
+const MOST_LOGINS = 5000;
+const MOST_LOGIN_BYTES = 4 * 1024 * 1024;
+const ROW_OVERHEAD = 640;
+const INDEX_HEADER_BYTES = 1024;
+const MOST_INDEX_BYTES = MOST_LOGIN_BYTES + MOST_LOGINS * ROW_OVERHEAD + INDEX_HEADER_BYTES;
+
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+
+function escapedBytes(text        )         {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i++) {
+    const unit = text.charCodeAt(i);
+    if (unit === 0x22 || unit === 0x5c || unit === 0x2f) bytes += 2;
+    else if (unit < 0x20 || unit === 0x2028 || unit === 0x2029) bytes += 6;
+    else if (unit < 0x80) bytes += 1;
+    else if (unit < 0x800) bytes += 2;
+    else if (unit >= 0xd800 && unit <= 0xdbff && i + 1 < text.length && (text.charCodeAt(i + 1) & 0xfc00) === 0xdc00) {
+      bytes += 4;
+      i += 1;
+    } else if (unit >= 0xd800 && unit <= 0xdfff) bytes += 6;
+    else bytes += 3;
+  }
+  return bytes;
+}
+
+const isSeal = (s        ) => s.length >= 4 && s.length <= LONGEST_SEALED && s.length % 4 === 0 && BASE64.test(s);
+
+const HOST_LABEL = /^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$/;
+const DOTTED_QUAD = /^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/;
+const HTTPS_ORIGIN = /^https:\/\/([^/:@\s]{1,253})(?::([1-9]\d{0,4}))?$/;
+
+function fillableOrigin(origin        )          {
+  const match = HTTPS_ORIGIN.exec(origin);
+  if (!match) return false;
+  const [, host, port] = match                                                   ;
+  if (port !== undefined && (Number(port) > 65535 || port === "443")) return false;
+  const labels = (host.endsWith(".") ? host.slice(0, -1) : host).split(".");
+  if (!labels.every((label) => HOST_LABEL.test(label))) return false;
+  if (/^\d+$/.test(labels[labels.length - 1] ) || /^0x[0-9a-f]*$/.test(labels[labels.length - 1] )) return DOTTED_QUAD.test(host) && labels.every((label) => Number(label) <= 255);
+  return true;
+}
+
+const byKey = (a           , z           ) => (a.origin < z.origin ? -1 : a.origin > z.origin ? 1 : a.username < z.username ? -1 : a.username > z.username ? 1 : 0);
+
+function ownerLogins(scope                        )              {
+  const sealed              = [];
+  for (const [k, v] of scope ? visible(scope, "pws:") : []) {
+    const { o, u, s } = (v && typeof v === "object" ? v : {})                                             ;
+    if (typeof o !== "string" || typeof u !== "string" || typeof s !== "string" || !isSeal(s)) continue;
+    if (k !== `pws:${o}\n${u}` || !fillableOrigin(o) || escapedBytes(u) > LONGEST_USERNAME) continue;
+    sealed.push({ origin: o, username: u, sealed: s });
+  }
+  return sealed.sort(byKey);
+}
+
+function viewLogins(owners          , scopes                            )             {
+  let count = 0;
+  let bytes = 0;
+  let truncated = false;
+  const listed = [...new Set(owners)].sort().map((owner) => {
+    const logins              = [];
+    for (const login of ownerLogins(scopes[`p:${owner}`])) {
+      const charge = escapedBytes(login.origin) + escapedBytes(login.username) + escapedBytes(login.sealed);
+      if (count >= MOST_LOGINS || bytes + charge > MOST_LOGIN_BYTES) {
+        truncated = true;
+        continue;
+      }
+      count += 1;
+      bytes += charge;
+      logins.push(login);
+    }
+    return { owner, logins };
+  });
+  return { owners: listed, truncated };
 }
 
 });
