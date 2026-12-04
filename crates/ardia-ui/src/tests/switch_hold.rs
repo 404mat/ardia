@@ -265,7 +265,7 @@ fn sync_store_applies_external_tab_switch_before_the_window_draws(cx: &mut TestA
 #[gpui::test]
 fn window_title_waits_for_switch_hold_to_settle(cx: &mut TestAppContext) {
     let (browser, first, second) = two_pages(cx);
-    browser.act(cx, Action::ActivateTab { tab: first.clone() });
+    browser.act(cx, Action::ActivateTab { tab: first });
     browser.redraw(cx);
     let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
     let before_title = visual.window_title();
