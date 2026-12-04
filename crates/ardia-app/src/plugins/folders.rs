@@ -522,12 +522,10 @@ fn official_copy_listing(
         true,
         legacy,
     );
-    if !legacy {
-        found.legacy_hash = found
-            .text
-            .as_deref()
-            .map(|text| approval_hash(text, BUNDLED_FOLDER_ID));
-    }
+    found.legacy_hash = found
+        .text
+        .as_deref()
+        .map(|text| approval_hash(text, BUNDLED_FOLDER_ID));
     if found.read.manifest.as_ref().is_some_and(|m| !m.official) {
         found.read = ManifestRead {
             manifest: None,
@@ -595,6 +593,34 @@ impl PluginFolders {
         let folder = self.official_root().join(&entry.name).join(sha);
         let opened = Folder::open(&folder).ok();
         official_copy_listing(&entry.name, folder, opened.as_ref(), sha, false)
+    }
+
+    pub fn trusted_baseline(
+        &self,
+        entry: &PinEntry,
+        approved: &str,
+        exclude_sha: Option<&str>,
+    ) -> Option<Listing> {
+        let store = super::official::Store::new(self.official_root());
+        entry
+            .trusted
+            .iter()
+            .chain(std::iter::once(&entry.sha256))
+            .filter(|sha| is_sha(sha) && exclude_sha != Some(sha.as_str()))
+            .find_map(|sha| {
+                let copy = store.verified_copy(&entry.name, sha, false).ok()?;
+                let found = official_copy_listing(
+                    &entry.name,
+                    copy.path,
+                    Some(&copy.folder),
+                    sha,
+                    sha != &entry.sha256,
+                );
+                let matches = found.hash.as_deref() == Some(approved)
+                    || found.legacy_hash.as_deref() == Some(approved);
+                (matches && found.read.manifest.is_some() && found.read.problems.is_empty())
+                    .then_some(found)
+            })
     }
 
     pub fn list(&self) -> Vec<Listing> {
@@ -689,6 +715,33 @@ impl PluginFolders {
         };
         Self::approved_in(listing, &opened, approved)?;
         Ok(listing.folder.clone())
+    }
+
+    pub fn approved_official_file(
+        &self,
+        listing: &Listing,
+        approved: &str,
+        relative: &str,
+        limit: usize,
+    ) -> Result<super::official::PinnedRead, String> {
+        let consent = ardia_telemetry::counts::consent_in_scope();
+        let sha =
+            super::official::sha_of_folder_id(&listing.folder_id).ok_or("its folder is gone")?;
+        let copy = super::official::Store::new(self.official_root())
+            .pinned_copy(&listing.name, sha)
+            .map_err(|problem| match problem {
+                super::official::CopyProblem::Gone => "its folder is gone",
+                _ => "it changed since you approved it",
+            })?;
+        if copy.path != listing.folder {
+            return Err("its folder was replaced".into());
+        }
+        Self::approved_in(listing, &copy.folder, approved)?;
+        let read = copy.pinned.read(&copy.folder, relative, limit);
+        if read == super::official::PinnedRead::Mismatched {
+            ardia_telemetry::counts::add_for(consent.as_ref(), "plugin_theme_files_mismatched", 1);
+        }
+        Ok(read)
     }
 
     pub fn launch_folder(
