@@ -348,6 +348,10 @@ class ACPageObserver : public content::RenderFrameObserver,
       EnterPictureInPictureForUserCallback callback,
       std::optional<base::Value> result,
       base::TimeTicks) {
+    if (search != picture_in_picture_search_) {
+      std::move(callback).Run(std::nullopt);
+      return;
+    }
     if (result && result->is_bool() && !result->GetBool()) {
       TryPictureInPictureCandidate(document, search, candidate + 1,
                                    std::move(callback));
