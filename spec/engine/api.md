@@ -172,11 +172,120 @@ typedef struct ArdiaEngineWindowSurface { uint32_t size; uint32_t kind; uint64_t
   on the app side may block on the connection either: no `wl_display_roundtrip`, `wl_display_dispatch` or
   `registry_queue_init`, which all read. The app bootstraps asynchronously. It creates its registry on its own queue,
   sends a `wl_display.sync`, and carries on from the `done` callback, which arrives through the dispatch hook. GPUI's
-  Wayland client (`third_party/gpui/gpui_linux/src/linux/wayland/client.rs`) does a blocking bootstrap today, so the
-  attached mode needs that changed. An attach whose `nativeDisplay` is not the engine's returns
-  `ARDIA_ENGINE_ERROR_BAD_ARGUMENT`.
+  Wayland client (`third_party/gpui/gpui_linux/src/linux/wayland/client.rs`) keeps its blocking bootstrap only for
+  standalone connections. The experimental shared-display path now
+  waits for two asynchronous sync callbacks, first for the registry and then for bound outputs and
+  seat state. It dispatches only pending events and leaves the display fd to Chromium. The engine
+  invokes the dispatch hook after its normal UI-thread queue dispatch and after an Ozone roundtrip,
+  including when a read carried events only for GPUI.
+
+  Chromium and GPUI must use the same libwayland implementation. Chromium normally bundles a hidden
+  copy, while `wayland-backend` opens `libwayland-client.so.0`. For a coordinated experimental build,
+  set `ardia_use_shared_wayland_client=true` and keep `use_system_libwayland=false`. The default for
+  the new flag is false, so existing builds retain the static implementation.
+
+  The shared target compiles Chromium's DEPS-pinned Wayland client, connection, OS and utility sources
+  once, with public core protocol descriptors from the same pinned scanner and XML. It exports the
+  upstream client ABI as `libwayland-client.so.0`; the Wayland server remains bundled and static.
+  This avoids the newer system development packages required by `use_system_libwayland=true`.
+  A header-only dependency keeps hidden static utility and protocol objects out of the shared client.
+
+  Chromium links this SONAME with its normal `$ORIGIN` library path. Linux engine archives and app
+  packages copy it beside `chrome`; Rust's existing loader opens the already-loaded SONAME. No
+  `LD_LIBRARY_PATH`, preload, system installation or arbitrary library replacement is needed. The
+  optional runtime file keeps older engine archives usable and includes the new library in symbol
+  processing when present.
+
+  Only the shared-client GN build defines `ARDIA_USE_SHARED_WAYLAND_CLIENT` privately on
+  `//ui/ozone/platform/wayland:wayland`. The public Wayland header config carries no marker gate,
+  which keeps this define out of unrelated compile commands. A static build always keeps
+  `nativeDisplay` null. Ozone binds the constant data symbol
+  `ArdiaWaylandClientBuildVersion` at link time and requires its address to equal the marker
+  found through the loaded SONAME handle, with the compiled `WAYLAND_VERSION` also agreeing.
+  The handle's `wl_display_create_queue` symbol must equal the `RTLD_DEFAULT` symbol used by
+  the engine's ELF binding. This rejects marker or queue preemption and another library instance
+  with the same SONAME. Chromium's Linux PIC build avoids a copy relocation for the data anchor.
+  The relocated ELF fixture checks that property and rejects duplicate markers and preempted symbols.
+
+  Read the version marker as data: calling a `dlsym` accessor traps in Chromium's `cfi-icall`
+  checks before GPUI starts. Do not compare a callable symbol with `&wl_display_create_queue`:
+  CFI can turn that expression into a local jump-table veneer whose address differs from the
+  shared implementation. No CFI setting changes are needed for the data and loader lookups.
+  Never pass a private display object to another library implementation. The shared build and
+  real compositor path require coordinated engine validation before the experimental flag can
+  become a default.
+
+  Registering a shared display dispatch starts Ozone's existing event reader before a native
+  window exists. Waiting for its first window dispatcher would deadlock GPUI's asynchronous
+  registry bootstrap, which must finish before GPUI can create that window. Clearing the shared
+  callback leaves the reader running under Ozone's existing lifetime.
+
+  Shared-connection events can name another toolkit's surfaces or output bindings. Ozone tags its
+  own proxies and checks that tag before reading C++ user data. GPUI ignores objects absent from its
+  own window and output maps. A `SharedWaylandDisplay` may only be constructed from a live display
+  using GPUI's libwayland implementation, with the host retaining it until the platform is dropped.
+  Drop the platform and unregister its dispatch hook before the engine releases the display.
+
+  The current external Rust app dispatcher is incompatible with Chromium's closed-world
+  `cfi-icall` client library. Run [47444864628](https://github.com/ardia-browser/ardia/actions/runs/47444864628)
+  paired engine `47443743610` (`451a38edf687b47b1cfc08263d1c599e94f97e5f`, artifact `15898053673`)
+  with app `47342684039` (`f4542b0a2432472ae9875ec58f3886d7a940e7f5`, artifact `15846741859`).
+  Its first GPUI registry event trapped at `wl_closure_dispatch+4` in `libwayland-client.so.0`.
+  `wl_proxy_add_dispatcher` installs a typed Wayland callback, but does not register the external
+  Rust code as a validated target in that library's CFI domain. Ozone therefore keeps
+  `nativeDisplay` null when `HAS_FEATURE(cfi_icall_sanitizer)` is true, even for an opt-in shared
+  build. The sanitizer and callback validation remain enabled. A gated build is not native parity.
+
+  A supported design needs the same pinned Wayland client for both toolkits and callback bodies
+  with validated, compatible CFI type metadata in the caller's domain or a supported cross-DSO
+  model. Chromium 158 pins Clang `llvmorg-24-init-14453-ge063be79-1`; the supplied app uses Rust
+  `1.100.0`, `wayland-backend 0.3.17`, and `wayland-client 0.31.15` in a separate `cdylib`, with no
+  compatible CFI registration established. A matching Rust/LLVM/linker configuration and positive
+  typed-registration tests plus wrong-signature and unregistered-callback rejection tests must
+  precede enabling this configuration. No such packaged configuration has been verified.
+
+  Build dependencies remain the pinned Wayland scanner, headers and client, Chromium's configured
+  libffi, and the GPUI Linux dependencies in `scripts/ci/gpui-linux-dev-packages.sh`. Runtime needs
+  the matching client SONAME, xkbcommon, fontconfig/freetype, Vulkan or a supported software driver,
+  and the session D-Bus services. The private proof uses Sway/wlroots, `grim`, `wayland-utils`, and
+  `python3-pil`. Upgrading system Wayland packages alone does not provide the missing CFI metadata.
+
+  The normal packaged launcher uses `--ozone-platform=x11` with the app library present unless
+  the caller explicitly selects another platform. On a Wayland desktop this needs XWayland and
+  a valid `DISPLAY`. An explicit native override does not switch backends inside a running process:
+  the old experimental app reports `the engine cannot dispatch a shared Wayland display` and opens
+  no GPUI window when the engine refuses. Remove the native override and experimental environment
+  flags, or relaunch with `--ozone-platform=x11`. No XWayland or usable `DISPLAY` means the attached
+  app cannot start. The X11 adapter, launcher defaults and v1 table are unchanged by this guard.
+
+  Native Wayland startup remains experimental under both `ARDIA_TEST_WAYLAND_HOST=1` and
+  `ARDIA_TEST_INPUT=1`. The native page attachment, clipping, scene ordering, keyboard and IME
+  routing still need integrated compositor proof. These transport changes do not advertise page
+  hosting support. X11 and the v1 table keep their existing behavior. An attach whose `nativeDisplay`
+  is not the engine's returns `ARDIA_ENGINE_ERROR_BAD_ARGUMENT`.
 - **Windows:** v1 engines take the `HWND` straight from `hostCall`'s `windowHandle`; `attachWindow` is optional there,
   but a v2 engine uses it to unhook its parent subclass before the window dies.
+
+The experimental `view.wayland` host verb accepts `op`, decimal-string `view` and `lease`,
+with the registered parent surface in `hostCall`'s `windowHandle`. `nativeView` returns the owned
+Ozone widget token on Wayland, not a `wl_surface *`. `attach` claims that token for one lease;
+`place` takes integer logical `x`, `y`, `width`, `height`, a finite `scale` in `(0, 16]`, and a
+same-parent decimal `above` token, or `"0"` for the parent. `hide` unmaps the page while retaining
+the lease; `detach` releases only the matching lease. Every reply is inline, and success is
+`{"ok":true}`. A late or duplicate reply cannot dereference a Rust stack context.
+
+The engine resolves tokens only against its live owned browsers, refuses retiring profiles and
+unregistered or mismatched parents, and validates sibling ownership before issuing any Wayland
+request. A page is claimed while its Ozone root surface is still roleless. It then gets only a
+`wl_subsurface` role, never an `xdg_toplevel`. Ozone owns and destroys the subsurface before the
+GPUI parent can disappear. The GPUI attachment holds a lease rather than a raw Chromium pointer,
+so page-first and parent-first teardown both fail safely.
+
+The first native-view adapter accepts only whole rectangular pages with no transform or fade.
+A crop, rounded hole or overlapping GPU paint hides that page. This is a test path for isolated
+synthetic windows. Correct clipped and rounded composition, shell overlays, keyboard shortcuts,
+IME, popups, fractional-scale transitions and a visible attached tab still require integrated
+implementation and proof before production native Wayland can be enabled.
 
 `windowHandle` is also the value every `hostCall` passes for that window, so one number names a window across the
 whole API.

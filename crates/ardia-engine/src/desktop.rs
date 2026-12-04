@@ -32,8 +32,8 @@ pub use crate::engine_api::{
 };
 use crate::engine_api::{
     ARDIA_ENGINE_ERROR_BAD_ARGUMENT, ARDIA_ENGINE_ERROR_STOPPING, ARDIA_ENGINE_ERROR_UNSUPPORTED,
-    ARDIA_ENGINE_ERROR_WRONG_THREAD, ARDIA_ENGINE_OK, ARDIA_ENGINE_SURFACE_WIN32,
-    ARDIA_ENGINE_SURFACE_X11, ArdiaEngineWindowSurface,
+    ARDIA_ENGINE_ERROR_WRONG_THREAD, ARDIA_ENGINE_OK, ARDIA_ENGINE_SURFACE_WAYLAND,
+    ARDIA_ENGINE_SURFACE_WIN32, ARDIA_ENGINE_SURFACE_X11, ArdiaEngineWindowSurface,
 };
 
 #[path = "desktop_capture.rs"]
@@ -642,7 +642,21 @@ impl DesktopTransport for ApiTransport {
             EngineBackend::Linux => ARDIA_ENGINE_SURFACE_X11,
             _ => ARDIA_ENGINE_SURFACE_WIN32,
         };
-        let surface = ArdiaEngineWindowSurface::new(kind, window_handle);
+        let mut surface = ArdiaEngineWindowSurface::new(kind, window_handle);
+        if self.backend == EngineBackend::Linux
+            && let Some(display) = self.api.display
+        {
+            let display = unsafe { display() };
+            if !display.is_null()
+                && unsafe { (*display).size }
+                    >= std::mem::size_of::<crate::engine_api::ArdiaEngineDisplay>() as u32
+                && unsafe { (*display).kind } == ARDIA_ENGINE_SURFACE_WAYLAND
+            {
+                surface.kind = ARDIA_ENGINE_SURFACE_WAYLAND;
+                surface.native_display = unsafe { (*display).native_display };
+                surface.native_surface = window_handle as usize as *mut std::ffi::c_void;
+            }
+        }
         let status = catch_unwind(AssertUnwindSafe(|| unsafe { attach(&surface) }))
             .map_err(|_| EngineError::failed("the engine failed while attaching the window"))?;
         surface_status(status)

@@ -59,14 +59,14 @@ def fake_runtime(directory, junk=True, elf=False):
             (directory / name / 'en-US.pak.info').write_bytes(b'info')
         else:
             (directory / name).write_bytes(b'runtime')
-    for name in ('libEGL.so', 'libGLESv2.so', 'snapshot_blob.bin', 'vk_swiftshader_icd.json', 'libvulkan.so.1'):
+    for name in ('libEGL.so', 'libGLESv2.so', 'snapshot_blob.bin', 'vk_swiftshader_icd.json', 'libvulkan.so.1', 'libwayland-client.so.0'):
         (directory / name).write_bytes(b'optional')
     if elf:
         shutil.copyfile(ELF, directory / 'chrome')
         shutil.copyfile(ELF, directory / 'libEGL.so')
     (directory / 'chrome').chmod(0o755)
     if junk:
-        for name in ('libEGL.so.TOC', 'libVkICD_mock_icd.so', 'libVkLayer_khronos_validation.so', 'chrome.debug', 'args.gn', 'build.ninja'):
+        for name in ('libEGL.so.TOC', 'libwayland-client.so.0.TOC', 'libVkICD_mock_icd.so', 'libVkLayer_khronos_validation.so', 'chrome.debug', 'args.gn', 'build.ninja'):
             (directory / name).write_bytes(b'junk')
         (directory / 'obj').mkdir(exist_ok=True)
     return directory
@@ -281,9 +281,9 @@ class RuntimeSelectionTests(unittest.TestCase):
             out = fake_runtime(pathlib.Path(scratch) / 'out')
             names = runtime.select(out)
             self.assertEqual(names[:len(runtime.REQUIRED)], list(runtime.REQUIRED))
-            for name in ('libEGL.so', 'libGLESv2.so', 'snapshot_blob.bin', 'vk_swiftshader_icd.json', 'libvulkan.so.1'):
+            for name in ('libEGL.so', 'libGLESv2.so', 'snapshot_blob.bin', 'vk_swiftshader_icd.json', 'libvulkan.so.1', 'libwayland-client.so.0'):
                 self.assertIn(name, names)
-            for name in ('libEGL.so.TOC', 'libVkICD_mock_icd.so', 'libVkLayer_khronos_validation.so', 'chrome.debug', 'args.gn', 'obj', 'chrome_sandbox', 'manifest.json'):
+            for name in ('libEGL.so.TOC', 'libwayland-client.so.0.TOC', 'libVkICD_mock_icd.so', 'libVkLayer_khronos_validation.so', 'chrome.debug', 'args.gn', 'obj', 'chrome_sandbox', 'manifest.json'):
                 self.assertNotIn(name, names)
             copied = pathlib.Path(scratch) / 'copy'
             runtime.copy(out, copied)
@@ -294,6 +294,8 @@ class RuntimeSelectionTests(unittest.TestCase):
             self.assertIn('chrome_sandbox', runtime.select(out))
             self.assertIn('manifest.json', runtime.select(out))
             self.assertNotIn(out / 'chrome_sandbox', runtime.strippable(out))
+            (out / 'libwayland-client.so.0').unlink()
+            self.assertNotIn('libwayland-client.so.0', runtime.select(out))
 
     def test_missing_required_file_fails(self):
         with tempfile.TemporaryDirectory() as scratch:
