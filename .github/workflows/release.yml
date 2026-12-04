@@ -488,12 +488,23 @@ jobs:
           merge-multiple: true
           path: dist/${{ inputs.version }}/windows
       - name: Windows assets
-        if: needs.windows.result != 'success'
         env:
+          WINDOWS_REQUESTED: ${{ inputs.windows }}
           WINDOWS_RESULT: ${{ needs.windows.result }}
         run: |
-          echo "::warning::the Windows job ended $WINDOWS_RESULT, so v$VERSION ships without the Windows installers"
-          echo "- Windows: skipped (the windows job ended $WINDOWS_RESULT)" >> "$GITHUB_STEP_SUMMARY"
+          windows="dist/$VERSION/windows"
+          if [ "$WINDOWS_REQUESTED" != "true" ]; then
+            echo "- Windows: not requested (dispatch with windows=true to ship the installers)" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$WINDOWS_RESULT" != "success" ]; then
+            echo "::warning::the Windows job ended $WINDOWS_RESULT, so v$VERSION ships without the Windows installers"
+            echo "- Windows: skipped (the windows job ended $WINDOWS_RESULT)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            for file in "Ardia-$VERSION-windows-x64-setup.exe" "Ardia-$VERSION-windows-arm64-setup.exe" "Ardia-$VERSION-windows-source.tar.xz"; do
+              [ -f "$windows/$file" ] && [ -f "$windows/$file.sha256" ] || { echo "::error::$windows has no $file or its .sha256, so v$VERSION can't ship the Windows installers beside their engine's source"; exit 1; }
+            done
+            [ -f "$windows/Ardia.build.json" ] || { echo "::error::$windows has no Ardia.build.json"; exit 1; }
+            echo "- Windows: x64 and arm64 installers with the engine's source" >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: The app's symbols
         run: |
           for file in "dist/$VERSION/Ardia-$VERSION-symbols.tar.xz" "dist/$VERSION/Ardia-$VERSION-uuids.txt"; do

@@ -121,13 +121,15 @@ phones a build that isn't a release says Dev.
 - **CLI.** It has its own version and releases in ardia-browser/plugins (`cli-v<version>`). Each Ardia release, nightly
   or stable, bundles the version pinned in `apps/browser/official-plugins.json` and signs it with the app
   (`docs/cli.md`); a new command reaches users when the pin moves and the next Ardia release ships.
-- **Windows.** Every release, nightly or stable, builds it in the Release workflow's `windows` job, attaches
+- **Windows.** A release dispatched with `windows=true` (off by default while the GPUI Windows app is new) builds it in
+  the Release workflow's `windows` job, attaches
   `Ardia-<version>-windows-<cpu>-setup.exe` for x64 and arm64 with the engine's source
   `Ardia-<version>-windows-source.tar.xz` (`scripts/windows/engine-source.sh`), and refreshes the one feed its updater reads, on the
   `windows-alpha` prerelease (`docs/windows.md` › Releases). So an installed Windows app takes nightlies and stables
   alike; a feed per channel (the stable one on the latest stable release, the nightly one on the `nightly`
   prerelease, as the Mac's DMG links do) and the same Settings switch are still to come. A failed `windows` job ships
-  the release without Windows; never re-run the release's failed jobs for it.
+  the release without Windows; never re-run the release's failed jobs for it. A `windows` job that passed but left an
+  installer, the engine's source or a `.sha256` behind stops `publish` before it tags.
 
 ## Source and licenses
 

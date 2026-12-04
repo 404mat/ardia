@@ -480,7 +480,7 @@ pub fn parse(
     let env_data_dir = env(DATA_DIR_ENV)
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from);
-    let data_dir_from_env = env_data_dir.is_some();
+    let data_dir_from_env = data_dir.is_none() && env_data_dir.is_some();
     let named = data_dir.or(env_data_dir);
     let home = env("HOME")
         .or_else(|| {
@@ -1147,6 +1147,21 @@ mod tests {
         assert_eq!(
             explicit_flag.chromium_data_dir_for(true),
             explicit_flag.data_dir.join("User Data")
+        );
+
+        let flag_over_env = config(
+            &["--data-dir", explicit_installed_path.as_str()],
+            &[
+                ("HOME", "/Users/x"),
+                ("LOCALAPPDATA", r"C:\Local"),
+                ("ARDIA_DATA_DIR", "/tmp/elsewhere"),
+            ],
+        );
+        assert!(!flag_over_env.scratch);
+        assert!(!flag_over_env.data_dir_from_env);
+        assert_eq!(
+            flag_over_env.chromium_data_dir_for(true),
+            flag_over_env.data_dir.join("User Data")
         );
 
         let scratch = config(&[], &[("HOME", "/Users/x"), ("ARDIA_DATA_DIR", "/tmp/s")]);

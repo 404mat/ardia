@@ -141,6 +141,8 @@ end;
 const
   LoginItemsKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
   LoginApprovalsKey = 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run';
+  PendingOwnKey = 'Software\Ardia';
+  PendingOwnValue = 'PendingOwnFiles';
 
 function LaunchesThisArdia(Command: String): Boolean;
 var
@@ -200,6 +202,12 @@ begin
     Log('Login item {#LoginItemName}: its approval could not be carried over, so {#RetiredLoginItemName} stays');
 end;
 
+procedure ForgetLoginItem(Name: String);
+begin
+  RegDeleteValue(HKCU, LoginItemsKey, Name);
+  RegDeleteValue(HKCU, LoginApprovalsKey, Name);
+end;
+
 procedure MoveLoginItem(DestExisted: Boolean);
 begin
   if not CarryLoginItemApproval(DestExisted) then
@@ -209,6 +217,7 @@ begin
   end;
   if not WriteLoginItem('{#LoginItemName}') then
   begin
+    if not DestExisted then ForgetLoginItem('{#LoginItemName}');
     WriteLoginItem('{#RetiredLoginItemName}');
     Exit;
   end;
@@ -216,6 +225,11 @@ begin
   begin
     RegDeleteValue(HKCU, LoginApprovalsKey, '{#RetiredLoginItemName}');
     Log('Login item {#RetiredLoginItemName}: moved to {#LoginItemName}');
+  end
+  else if not DestExisted then
+  begin
+    ForgetLoginItem('{#LoginItemName}');
+    Log('Login item {#RetiredLoginItemName}: could not be removed, so {#LoginItemName} was taken back and {#RetiredLoginItemName} stays');
   end;
 end;
 
@@ -375,10 +389,52 @@ end;
 procedure KeepOwnership(Path: String; Failed: TStringList);
 var
   I: Integer;
+  Saved: Boolean;
+  Pending: String;
 begin
   if Failed.Count = 0 then Exit;
+  Saved := True;
   for I := 0 to Failed.Count - 1 do
-    SaveStringToFile(Path, Failed[I] + #13#10, True);
+    if not SaveStringToFile(Path, Failed[I] + #13#10, True) then
+      Saved := False;
+  if Saved then Exit;
+  Pending := Failed[0];
+  for I := 1 to Failed.Count - 1 do
+    Pending := Pending + #0 + Failed[I];
+  if RegWriteMultiStringValue(HKCU, PendingOwnKey, PendingOwnValue, Pending) then
+    Log('Own files: ' + Path + ' could not record the files left behind, so the next install retries them from ' + PendingOwnKey)
+  else
+    Log('Own files: neither ' + Path + ' nor ' + PendingOwnKey + ' could record the files left behind');
+end;
+
+procedure AddPendingOwnFiles;
+var
+  Pending, Entry: String;
+  Split, Count: Integer;
+begin
+  if not RegQueryMultiStringValue(HKCU, PendingOwnKey, PendingOwnValue, Pending) then Exit;
+  Count := GetArrayLength(PreviousOwn);
+  while Pending <> '' do
+  begin
+    Split := Pos(#0, Pending);
+    if Split = 0 then
+    begin
+      Entry := Pending;
+      Pending := '';
+    end
+    else
+    begin
+      Entry := Copy(Pending, 1, Split - 1);
+      Pending := Copy(Pending, Split + 1, Length(Pending));
+    end;
+    if Trim(Entry) <> '' then
+    begin
+      SetArrayLength(PreviousOwn, Count + 1);
+      PreviousOwn[Count] := Trim(Entry);
+      Count := Count + 1;
+      PreviousOwnFound := True;
+    end;
+  end;
 end;
 
 procedure ReadKeptFiles(Kept: TStringList);
@@ -467,6 +523,7 @@ begin
         RemoveOwnedFile(Folder, Entry, Removed, Failed);
     end;
     RemoveEmptyFolders(Folder, Removed);
+    RegDeleteValue(HKCU, PendingOwnKey, PendingOwnValue);
     KeepOwnership(Folder + '\' + Manifest, Failed);
   finally
     Kept.Free;
@@ -481,6 +538,8 @@ var
 begin
   Folder := ExpandConstant('{app}');
   PreviousOwnFound := ReadManifest(Folder, 'ardia-{#Shell}-files.txt', PreviousOwn);
+  if not PreviousOwnFound then SetArrayLength(PreviousOwn, 0);
+  AddPendingOwnFiles;
 end;
 
 procedure RemoveFilesNoLongerShipped;
@@ -514,4 +573,17 @@ begin
 #endif
   if CurStep = ssPostInstall then
     UpdateLoginItems;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    if LoginItemLaunchesThisArdia('{#LoginItemName}') then
+      ForgetLoginItem('{#LoginItemName}');
+    if LoginItemLaunchesThisArdia('{#RetiredLoginItemName}') then
+      ForgetLoginItem('{#RetiredLoginItemName}');
+    RegDeleteValue(HKCU, PendingOwnKey, PendingOwnValue);
+    RegDeleteKeyIfEmpty(HKCU, PendingOwnKey);
+  end;
 end;

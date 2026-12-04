@@ -16,17 +16,32 @@ $compiler = @{
 $allowed = @{ x64 = "x64compatible"; arm64 = "arm64" }
 $repository = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 
+$oldestCompiler = [version]"6.3.0"
+
+function Get-CompilerVersion([string]$path) {
+  $text = (Get-Item -LiteralPath $path).VersionInfo.FileVersion
+  if ($text -match '^\s*(\d+)\.(\d+)(?:\.(\d+))?') {
+    $patch = if ($Matches[3]) { [int]$Matches[3] } else { 0 }
+    return [version]::new([int]$Matches[1], [int]$Matches[2], $patch)
+  }
+  return $null
+}
+
 function Find-Compiler([string]$installed) {
+  $candidates = @()
   $onPath = Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -First 1
-  if ($onPath) { return $onPath.Source }
+  if ($onPath) { $candidates += $onPath.Source }
   $folders = @($installed)
   foreach ($programs in ${env:ProgramFiles(x86)}, $env:ProgramFiles) {
     if ($programs) { $folders += (Join-Path $programs "Inno Setup 6") }
   }
   if ($env:LOCALAPPDATA) { $folders += (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6") }
-  foreach ($folder in $folders) {
-    $candidate = Join-Path $folder "ISCC.exe"
-    if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+  foreach ($folder in $folders) { $candidates += (Join-Path $folder "ISCC.exe") }
+  foreach ($candidate in $candidates) {
+    if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }
+    $found = Get-CompilerVersion $candidate
+    if ($found -and $found -ge $oldestCompiler) { return $candidate }
+    Write-Host "make-installer: skipping $candidate (version '$found'), which predates Inno Setup $oldestCompiler and its x64compatible"
   }
   return $null
 }

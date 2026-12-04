@@ -104,7 +104,7 @@ try {
   $linkId = (New-Object -ComObject Shell.Application).NameSpace((Split-Path -Parent $shortcut)).ParseName((Split-Path -Leaf $shortcut)).ExtendedProperty("System.AppUserModel.ID")
   if ($linkId -ne $appUserModelId) { throw "the Start Menu shortcut's AppUserModelID is '$linkId', not $appUserModelId" }
   $installedLauncher = Join-Path $folder "Ardia.exe"
-  if (-not $link.TargetPath -or -not (Test-Path -LiteralPath $link.TargetPath -PathType Leaf) -or (Get-FileHash -LiteralPath $link.TargetPath).Hash -ne (Get-FileHash -LiteralPath $installedLauncher).Hash) { throw "the Start Menu shortcut opens '$($link.TargetPath)', not the installed Ardia.exe" }
+  if (-not $link.TargetPath -or -not (Test-Path -LiteralPath $link.TargetPath -PathType Leaf) -or -not [string]::Equals([System.IO.Path]::GetFullPath($link.TargetPath), [System.IO.Path]::GetFullPath($installedLauncher), [StringComparison]::OrdinalIgnoreCase) -or (Get-FileHash -LiteralPath $link.TargetPath).Hash -ne (Get-FileHash -LiteralPath $installedLauncher).Hash) { throw "the Start Menu shortcut opens '$($link.TargetPath)', not the installed $installedLauncher" }
   if ($link.Arguments -ne "") { throw "the Start Menu shortcut passes '$($link.Arguments)', expected empty arguments for GPUI" }
   & (Join-Path $PSScriptRoot "launcher-identity.ps1") -Icon $displayIcon -To $installedLauncher -Check
   if ($LASTEXITCODE -ne 0) { throw "the installed Ardia.exe does not carry Ardia's icon and name" }
@@ -154,6 +154,9 @@ try {
   if (Test-Path -LiteralPath $folder) { throw "the uninstaller left $(@(Get-ChildItem -LiteralPath $folder -Recurse -File).Count) files in $folder" }
   if (Test-Path -LiteralPath $entry) { throw "the uninstaller left its uninstall entry" }
   if (Test-Path -LiteralPath $shortcut) { throw "the uninstaller left the Start Menu shortcut" }
+  if ($null -ne (Read-RegistryValue $loginItems $loginSeed.Item)) { throw "the uninstaller left the $($loginSeed.Item) login item" }
+  if ($null -ne (Read-RegistryValue $loginApprovals $loginSeed.Item)) { throw "the uninstaller left StartupApproved\Run\$($loginSeed.Item)" }
+  if ((Read-RegistryValue $loginItems $unrelatedLoginItem).Data -ne $loginSeed.UnrelatedCommand) { throw "the uninstaller changed an unrelated login item" }
   $after = Browser-Leftovers
   if ($after.Count) { throw "the uninstaller left Ardia's browser registration: $($after -join ', ')" }
   $installedByCheck = $false

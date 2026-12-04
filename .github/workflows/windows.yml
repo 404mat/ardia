@@ -3,11 +3,17 @@ name: Windows
 on:
   pull_request:
     paths: &windows
-      - "crates/ardia-app/**"
-      - "crates/ardia-app-host/**"
-      - "crates/ardia-engine/**"
-      - "crates/ardia-ui/**"
+      - "crates/**"
+      - "third_party/gpui/gpui/**"
+      - "third_party/gpui/gpui_platform/**"
       - "third_party/gpui/gpui_windows/**"
+      - "third_party/bangs/**"
+      - "third_party/liquid-dom/**"
+      - "third_party/liquid-glass/**"
+      - "third_party/phosphor-icons/**"
+      - "packages/core-rs/crates/ardia-sync-core/**"
+      - "packages/core-rs/crates/ardia-import-core/**"
+      - "packages/core-rs/crates/ardia-shell-migration/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
@@ -99,7 +105,7 @@ jobs:
           RELEASE_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          project=$(sed -n 's/^ARDIA_VERSION=//p' version.env | head -1 | tr -d '\r')
+          project=$(sed -n 's/^ARDIA_VERSION=//p' version.env | awk 'NR == 1' | tr -d '\r')
           version="${RELEASE_VERSION:-$project}"
           [[ "$version" =~ ^[0-9][0-9A-Za-z.+-]{0,63}$ ]] || { echo "::error::'$version' isn't a version the updater reads"; exit 1; }
           build=$(git rev-list --count HEAD)
@@ -284,9 +290,13 @@ jobs:
         timeout-minutes: 10
         shell: pwsh
         run: |
-          scripts/windows/smoke-gpui.ps1 -App "${{ runner.temp }}/ArdiaGPUI" -Out "${{ runner.temp }}/smoke-gpui" -ExpectedVersion $env:VERSION
-          $code = $LASTEXITCODE
-          if (Test-Path "${{ runner.temp }}/smoke-gpui/smoke-gpui.md") { Get-Content "${{ runner.temp }}/smoke-gpui/smoke-gpui.md" >> $env:GITHUB_STEP_SUMMARY }
+          $code = 1
+          try {
+            scripts/windows/smoke-gpui.ps1 -App "${{ runner.temp }}/ArdiaGPUI" -Out "${{ runner.temp }}/smoke-gpui" -ExpectedVersion $env:VERSION
+            $code = $LASTEXITCODE
+          } finally {
+            if (Test-Path "${{ runner.temp }}/smoke-gpui/smoke-gpui.md") { Get-Content "${{ runner.temp }}/smoke-gpui/smoke-gpui.md" >> $env:GITHUB_STEP_SUMMARY }
+          }
           exit $code
       - name: Make the GPUI installer
         id: installer
@@ -294,12 +304,13 @@ jobs:
         shell: pwsh
         run: scripts/windows/make-installer.ps1 -Source "${{ runner.temp }}/ArdiaGPUI" -Out "${{ runner.temp }}/installer-gpui" -Cpu $env:SLUG -Version $env:VERSION
       - name: Install and uninstall the GPUI build
+        id: installer-check
         if: ${{ !cancelled() && steps.installer.outcome == 'success' }}
         shell: pwsh
         run: scripts/windows/installer-check.ps1 -Setup "${{ runner.temp }}/installer-gpui/Ardia-Setup-$env:SLUG.exe"
       - name: Name release files
         id: release-files
-        if: ${{ !cancelled() && steps.installer.outcome == 'success' }}
+        if: ${{ success() && steps.installer-check.outcome == 'success' }}
         shell: pwsh
         run: scripts/windows/release-files.ps1 -Installer "${{ runner.temp }}/installer-gpui" -Identity "${{ runner.temp }}/ArdiaGPUI/Ardia.build.json" -Cpu $env:SLUG -Out "${{ runner.temp }}/release"
       - if: ${{ success() && steps.app-cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call' || github.event.pull_request.head.repo.full_name == github.repository) }}
@@ -316,7 +327,7 @@ jobs:
         with:
           path: packages/core-rs/target
           key: gpui-win-verify-v1-${{ env.SLUG }}-${{ hashFiles('packages/core-rs/rust-toolchain.toml', 'packages/core-rs/Cargo.lock') }}
-      - if: ${{ !cancelled() && steps.installer.outcome == 'success' }}
+      - if: ${{ success() && steps.installer-check.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: Ardia-Setup-${{ env.SLUG }}

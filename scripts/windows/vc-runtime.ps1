@@ -26,6 +26,11 @@ function Add-VcRuntime([string]$root, [string]$cpu, [string]$folder) {
   $redist = $null
   $added = @()
   $dropped = @()
+  foreach ($file in @(Get-PeFiles $root)) {
+    if ((Test-VcRuntimeName ([System.IO.Path]::GetFileName($file.Path))) -and $file.Image.Cpu -ne $cpu) {
+      throw "$($file.Relative) is a $($file.Image.Cpu) DLL in a $cpu app, which can't load it"
+    }
+  }
   for ($round = 0; $round -lt 8; $round++) {
     $files = @(Get-PeFiles $root)
     $unmet = @(Find-UnmetDependencies $root @() $files | Where-Object { $_.VcRuntime })

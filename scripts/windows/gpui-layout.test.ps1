@@ -27,7 +27,7 @@ try {
   [System.IO.File]::WriteAllText((Join-Path $good "Resources\Extensions\ublock\manifest.json"), "{}")
   [System.IO.File]::WriteAllText((Join-Path $good "Resources\Extensions\ublock.fingerprint"), "abc`n")
 
-  Check "valid GPUI layout reports no problems" 0 @(Get-GpuiLayoutProblems $good).Count
+  Check "valid GPUI layout reports no problems" 0 (Get-GpuiLayoutProblems $good).Count
 
   $manifest = Join-Path $scratch "ardia-gpui-files.txt"
   Write-GpuiManifest $good $manifest
@@ -36,16 +36,31 @@ try {
   Check "manifest includes bundled uBlock manifest" $true ($entries -contains "Resources\Extensions\ublock\manifest.json")
 
   [System.IO.File]::WriteAllText((Join-Path $good "Ardia.test-build"), "")
-  Check "test-build marker fails shippable layout check" 1 @(Get-GpuiLayoutProblems $good).Count
-  Check "test-build marker allowed with -AllowTestBuild" 0 @(Get-GpuiLayoutProblems $good -AllowTestBuild).Count
+  Check "test-build marker fails shippable layout check" 1 (Get-GpuiLayoutProblems $good).Count
+  Check "test-build marker allowed with -AllowTestBuild" 0 (Get-GpuiLayoutProblems $good -AllowTestBuild).Count
   Remove-Item -LiteralPath (Join-Path $good "Ardia.test-build") -Force
 
   New-Item -ItemType Directory -Force -Path (Join-Path $good "ardia-ui") | Out-Null
-  Check "retired ardia-ui folder fails layout check" 1 @(Get-GpuiLayoutProblems $good).Count
+  Check "retired ardia-ui folder fails layout check" 1 (Get-GpuiLayoutProblems $good).Count
   Remove-Item -LiteralPath (Join-Path $good "ardia-ui") -Recurse -Force
 
+  [System.IO.File]::WriteAllText((Join-Path $good "hermes.dll"), "stub")
+  Check "retired hermes.dll fails layout check" 1 (Get-GpuiLayoutProblems $good).Count
+  Remove-Item -LiteralPath (Join-Path $good "hermes.dll") -Force
+
+  New-Item -ItemType Directory -Force -Path (Join-Path $good "fr-FR") | Out-Null
+  [System.IO.File]::WriteAllText((Join-Path $good "fr-FR\Microsoft.ui.xaml.dll.mui"), "stub")
+  Check "retired wildcard entry fails layout check" 1 (Get-GpuiLayoutProblems $good).Count
+  Remove-Item -LiteralPath (Join-Path $good "fr-FR") -Recurse -Force
+
+  [System.IO.File]::WriteAllText((Join-Path $good "ardia-webui-migrate.exe"), "stub")
+  [System.IO.File]::WriteAllText((Join-Path $good "Ardia.test-build"), "")
+  Check "every problem is counted" 2 (Get-GpuiLayoutProblems $good).Count
+  Remove-Item -LiteralPath (Join-Path $good "ardia-webui-migrate.exe") -Force
+  Remove-Item -LiteralPath (Join-Path $good "Ardia.test-build") -Force
+
   Remove-Item -LiteralPath (Join-Path $good "ArdiaApp.dll") -Force
-  Check "missing ArdiaApp.dll fails layout check" 1 @(Get-GpuiLayoutProblems $good).Count
+  Check "missing ArdiaApp.dll fails layout check" 1 (Get-GpuiLayoutProblems $good).Count
 
   $missingExe = Join-Path $scratch "no-exe"
   New-Item -ItemType Directory -Force -Path $missingExe | Out-Null

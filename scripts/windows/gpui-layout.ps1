@@ -144,7 +144,7 @@ function Find-GpuiOwnedFiles([string]$root) {
 }
 
 function Write-GpuiManifest([string]$root, [string]$path) {
-  $lines = @(Find-GpuiOwnedFiles $root)
+  $lines = Find-GpuiOwnedFiles $root
   [System.IO.File]::WriteAllText($path, (($lines -join "`r`n") + $(if ($lines.Count) { "`r`n" } else { "" })), (New-Object System.Text.UTF8Encoding $false))
 }
 
@@ -194,8 +194,10 @@ function Get-GpuiLayoutProblems([string]$root, [switch]$AllowTestBuild) {
   if (Test-Path -LiteralPath (Join-Path $root $GpuiLayout.LegacyUiFolder)) {
     $problems += "it still holds the retired $($GpuiLayout.LegacyUiFolder) folder"
   }
-  if (Test-Path -LiteralPath (Join-Path $root $GpuiLayout.LegacyMigrator)) {
-    $problems += "it still holds the retired $($GpuiLayout.LegacyMigrator)"
+  foreach ($retired in $RetiredLegacyFiles) {
+    $candidate = Join-Path $root $retired
+    $present = if ($retired.Contains('*')) { Test-Path -Path $candidate } else { Test-Path -LiteralPath $candidate }
+    if ($present) { $problems += "it still holds the retired $retired" }
   }
   if (-not $AllowTestBuild) {
     foreach ($marker in (Find-TestMarkers $root)) {

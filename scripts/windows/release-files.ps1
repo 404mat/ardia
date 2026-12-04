@@ -14,7 +14,7 @@ $stamped = Get-Content -LiteralPath $Identity -Raw | ConvertFrom-Json
 if (-not ($stamped.version -match '^[0-9A-Za-z][0-9A-Za-z.+-]{0,63}$') -or -not ($stamped.build -gt 0)) { throw "'$Identity' names no version and build" }
 
 Copy-Item -LiteralPath $Identity -Destination (Join-Path $Installer "Ardia.build.json") -Force
-New-Item -ItemType Directory -Force -Path $Out | Out-Null
+$Out = (New-Item -ItemType Directory -Force -Path $Out).FullName
 $name = "Ardia-$($stamped.version)-windows-$Cpu-setup.exe"
 $target = Join-Path $Out $name
 Copy-Item -LiteralPath $setup -Destination $target -Force

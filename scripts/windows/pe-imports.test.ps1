@@ -160,6 +160,14 @@ try {
   Write-Pe (Join-Path $app "Ardia.exe") (New-PeBytes -Imports "KERNEL32.dll", "vcruntime140_1_app.dll")
   Check-Throws "a redist DLL for another CPU is refused" "is not a x64 DLL" { Add-VcRuntime $app "x64" $arm }
   Check-Throws "a redist folder without vcruntime140.dll is refused" "has no vcruntime140.dll" { Add-VcRuntime $app "x64" (Join-Path $redist "Microsoft.VC145.MFC") }
+
+  Write-Pe (Join-Path $app "Ardia.exe") (New-PeBytes -Imports "KERNEL32.dll", "VCRUNTIME140.dll")
+  Remove-Item -LiteralPath (Join-Path $app "vcruntime140_1_app.dll")
+  Write-Pe (Join-Path $app "vcruntime140.dll") (New-PeBytes -Cpu arm64)
+  Check-Throws "a runtime DLL already in the app for another CPU is refused" "vcruntime140\.dll is a arm64 DLL in a x64 app" { Add-VcRuntime $app "x64" $redist }
+  Write-Pe (Join-Path $app "vcruntime140.dll") (New-PeBytes -Imports "KERNEL32.dll")
+  Add-VcRuntime $app "x64" (Join-Path $scratch "no-redist-needed")
+  Check "a runtime DLL already in the app for its CPU needs no redist" 0 @(Find-UnmetDependencies $app @("kernel32.dll") | Where-Object { $_.VcRuntime }).Count
 } finally {
   Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
 }

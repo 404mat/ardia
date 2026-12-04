@@ -551,9 +551,11 @@ async function rerunSkippedBuilds(session, pr, { waitForCompletion = false } = {
       filter: "latest",
       per_page: 100,
     });
+    const buildJobs = jobs.filter((job) => !NOT_BUILD_JOBS.includes(job.name));
     const gateSkippedTheBuild =
       jobs.some((job) => job.name === GATE_JOB && job.conclusion === "success") &&
-      jobs.some((job) => !NOT_BUILD_JOBS.includes(job.name) && job.conclusion === "skipped");
+      buildJobs.length > 0 &&
+      buildJobs.every((job) => job.conclusion === "skipped");
     if (!gateSkippedTheBuild) continue;
     try {
       await write(session, () => github.rest.actions.reRunWorkflow({ ...repo, run_id: newest.id }));
