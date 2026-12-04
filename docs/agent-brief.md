@@ -342,6 +342,8 @@ Drive and capture a hidden instance of the GPUI app (`scripts/build-gpui-macos.s
   (old chrome over moved pages). Launch with `ARDIA_FRAME_TAP=<scratch dir>` beside `ARDIA_BACKGROUND=1` (the tap is
   ignored without it) and the window keeps drawing while covered; `screencapture -l` against it then shows the
   current frame. A locked screen still blocks the capture: say what needs a visual check.
+  The tap's MP4 contains only GPUI's layer, so webpage content and native glass can be missing or black. Use a
+  WindowServer capture of the complete window for shareable recordings, and inspect a decoded frame before sharing.
 - **Seed state before launch.** Write the data dir's `session.json` (settings, windows, tabs) before the app starts,
   as `scripts/agent/config_matrix/live.py`'s `seed` does. A background instance refuses `eval_command` (use the
   dedicated socket methods: `apply`, `tabs.*`, `peek.*`, `settings.set`, …), and a shortcut sent through the input
