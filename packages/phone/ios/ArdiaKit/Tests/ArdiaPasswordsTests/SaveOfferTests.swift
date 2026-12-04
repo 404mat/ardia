@@ -66,6 +66,11 @@ import Testing
     #expect(kept.isWiped && kept.passwordText() == nil)
     let gone = SubmissionReport.parse(["kind": "gone", "armed": Self.armed, "field": Self.token])
     if case .gone(let armed, let field)? = gone { #expect(armed == Self.armed && field == Self.token) } else { Issue.record("a gone report did not parse") }
+    for shown in [true, false] {
+      if case .form(let armed, let seen)? = SubmissionReport.parse(["kind": "form", "armed": Self.armed, "shown": shown]) { #expect(armed == Self.armed && seen == shown) } else { Issue.record("a form report did not parse") }
+    }
+    #expect(SubmissionReport.parse(["kind": "form", "armed": Self.armed, "shown": 1]) == nil && SubmissionReport.parse(["kind": "form", "armed": Self.armed, "shown": "true"]) == nil)
+    #expect(SubmissionReport.parse(["kind": "form", "armed": Self.armed, "shown": false, "field": Self.token]) == nil && SubmissionReport.parse(["kind": "form", "shown": false]) == nil)
     #expect(SubmissionReport.parse(nil) == nil && SubmissionReport.parse("submit") == nil && SubmissionReport.parse([Self.token]) == nil)
     var unarmed = Self.submit("ann", "pw")
     unarmed["armed"] = nil

@@ -6940,8 +6940,9 @@ save a new password or update a changed one, and the saved login syncs to the Ma
   isn't Incognito, the document isn't synthetic, filling is on with a live sync session, **Offer to Save Passwords** is
   on (default on; a local `save-offers` file beside `enabled` holds only "off") and the canonical origin isn't on the
   never list; otherwise it disarms the world and drops any pending submission. Armed, the world listens in the main
-  frame and capture phase for trusted form `submit`, Enter in a password field and clicks on a submit control that has
-  a form. It reads the form's controls (or, for a formless field, the document's inputs with no form), requires exactly
+  frame and capture phase for trusted form `submit`, Enter in a password field, clicks on a submit control of a form,
+  and, for a formless field, clicks on a button-like control (a button, an input of type submit, button or image, or
+  `role=button`) outside any form. It reads the form's controls (or, for a formless field, the document's inputs with no form), requires exactly
   one visible password field (connected, enabled, with client rects, computed visibility not hidden or collapse) that
   isn't a one-time code, and takes the last visible text, email or tel field before it as the username, possibly
   empty. Values come from the value getter captured at document start; passwords over 4,096 UTF-8 bytes, usernames over
@@ -6955,8 +6956,11 @@ save a new password or update a changed one, and the saved login syncs to the Ma
   in a `LoginSubmission` whose bytes are zeroed when decided, replaced or refused, after 60 s, on tab close, on disarm
   and when protected data goes away. The tab's own profile is read from the phone's `tabs` table by page id (the
   selected profile only for an unassigned tab; a tab with no row isn't offered), and its logins owner from the sync
-  view. The tab's next committed document within 60 s, or a `gone` report on the same document, prompts while that tab
-  is shown, unparked and the scene is active. Native seals the password with the sync keys (`SyncService.sealLogin`,
+  view. A `gone` report on the same document prompts at once. A new committed document within 60 s prompts only once it
+  settles: a document on another origin counts as no form and prompts at once; on the same origin, the world reports
+  `{kind:"form",armed,shown}` once the document has loaded, and a visible password field there means the sign-in
+  failed, so the submission is dropped and nothing prompts; with no report 2 s after that document finishes loading,
+  it prompts. Prompts appear only while that tab is shown, unparked and the scene is active. Native seals the password with the sync keys (`SyncService.sealLogin`,
   bound to that engine and logins connection; the seal is deterministic), wipes the plain copy and compares the seal,
   byte for byte, with the encrypted mirror's rows for that owner and exact origin: the same username and seal prompts
   nothing, the same username with another seal asks **Update Password?**, anything else (or an unreadable mirror) asks

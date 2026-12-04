@@ -232,14 +232,34 @@ public enum PagePasswordFields {
     }, true);
     document.addEventListener("click", event => {
       if (!event.isTrusted || !(event.target instanceof Element)) return;
-      const control = event.target.closest("button, input");
-      const submits = control instanceof HTMLButtonElement ? control.type === "submit" : control instanceof HTMLInputElement && control.type === "submit";
-      if (submits && !control.disabled && control.form !== null) submitted(control.form);
+      const control = event.target.closest("button, input, [role=button]");
+      if (control === null) return;
+      const native = control instanceof HTMLButtonElement || control instanceof HTMLInputElement;
+      if (native && control.disabled) return;
+      const form = native ? control.form : null;
+      if (form !== null) {
+        const submits = control instanceof HTMLButtonElement ? control.type === "submit" : control.type === "submit" || control.type === "image";
+        if (submits) submitted(form);
+        return;
+      }
+      const buttonLike = control instanceof HTMLButtonElement || control instanceof HTMLInputElement && ["submit", "button", "image"].includes(control.type) || control.getAttribute("role") === "button";
+      if (buttonLike) submitted(null);
     }, true);
+    let formReported = null;
+    const reportForm = () => {
+      const token = armed;
+      if (token === null || formReported === token || document.readyState !== "complete") return;
+      formReported = token;
+      const inputs = document.querySelectorAll("input");
+      const shown = inputs.length > 2000 || Array.from(inputs).some(input => input.type === "password" && visible(input));
+      report({ kind: "form", armed: token, shown });
+    };
+    window.addEventListener("load", () => setTimeout(reportForm, 0), true);
     const disarm = () => { armed = null; reported = null; watching = null; };
     const arm = (origin, token) => {
       if (!safeOrigin(origin) || typeof token !== "string" || !/^[0-9a-f]{32}$/.test(token)) return false;
       armed = token;
+      setTimeout(reportForm, 0);
       return true;
     };
     window.addEventListener("pagehide", disarm, true);

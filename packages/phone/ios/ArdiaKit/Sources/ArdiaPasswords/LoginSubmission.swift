@@ -29,6 +29,7 @@ public final class LoginSubmission {
 public enum SubmissionReport {
   case submitted(armed: String, LoginSubmission)
   case gone(armed: String, field: String)
+  case form(armed: String, shown: Bool)
 
   public static let longestPassword = 4096
   public static let longestUsername = 512
@@ -39,9 +40,12 @@ public enum SubmissionReport {
   }
 
   public static func parse(_ body: Any?) -> SubmissionReport? {
-    guard let fields = body as? [String: Any], let kind = fields["kind"] as? String, let armed = armed(body),
-          let field = fields["field"] as? String, isToken(field)
-    else { return nil }
+    guard let fields = body as? [String: Any], let kind = fields["kind"] as? String, let armed = armed(body) else { return nil }
+    if kind == "form" {
+      guard fields.count == 3, let shown = fields["shown"] as? NSNumber, CFGetTypeID(shown) == CFBooleanGetTypeID() else { return nil }
+      return .form(armed: armed, shown: shown.boolValue)
+    }
+    guard let field = fields["field"] as? String, isToken(field) else { return nil }
     switch kind {
     case "gone":
       return fields.count == 3 ? .gone(armed: armed, field: field) : nil

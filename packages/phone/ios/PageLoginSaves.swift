@@ -8,6 +8,7 @@ import WebKit
 final class PageLoginSaves {
   static let shared = PageLoginSaves()
   static let keep: TimeInterval = 60
+  static let settle: Duration = .seconds(2)
 
   private struct Arm {
     let document: Int
@@ -25,6 +26,7 @@ final class PageLoginSaves {
     let document: Int
     let at: TimeInterval
     let sampledWindow: Int?
+    var settling: Int?
   }
 
   private final class Offer {
@@ -59,6 +61,7 @@ final class PageLoginSaves {
   private var pending: [UUID: Pending] = [:]
   private var budgets: [UUID: SaveOffer.Budget] = [:]
   private var expiries: [UUID: Task<Void, Never>] = [:]
+  private var settles: [UUID: Task<Void, Never>] = [:]
   private var offering: Offer?
   private var observers: [NSObjectProtocol] = []
 
@@ -122,11 +125,25 @@ final class PageLoginSaves {
       documents[tabID] = (page.committedDocuments, page.webView?.url?.absoluteString)
       budgets[tabID] = nil
       arms[tabID] = nil
-      if let entry = pending[tabID], page.committedDocuments > entry.document { offer(tabID) }
+      if let entry = pending[tabID], page.committedDocuments > entry.document {
+        settles.removeValue(forKey: tabID)?.cancel()
+        if documents[tabID]?.url.flatMap(RequestedOrigin.canonical) == entry.origin {
+          pending[tabID]?.settling = page.committedDocuments
+        } else {
+          offer(tabID)
+        }
+      }
       rearm(page)
     case .finished:
       guard let page = PhonePages.shared.engine.existingWebTab(tabID) else { return }
       rearm(page, resend: true)
+      guard let document = pending[tabID]?.settling, document == page.committedDocuments else { return }
+      settles.removeValue(forKey: tabID)?.cancel()
+      settles[tabID] = Task {
+        try? await Task.sleep(for: Self.settle)
+        guard !Task.isCancelled, PageLoginSaves.shared.pending[tabID]?.settling == document else { return }
+        PageLoginSaves.shared.offer(tabID)
+      }
     }
   }
 
@@ -163,8 +180,12 @@ final class PageLoginSaves {
     case .submitted(_, let submission)?:
       if !hold(submission, page: page, pageID: pageID, webView: webView, origin: origin) { submission.wipe() }
     case .gone(_, let field)?:
-      guard let entry = pending[page.id], entry.submission.field == field, entry.document == page.committedDocuments, entry.origin == origin else { return }
+      guard let entry = pending[page.id], entry.settling == nil, entry.submission.field == field, entry.document == page.committedDocuments, entry.origin == origin else { return }
       offer(page.id)
+    case .form(_, let shown)?:
+      guard let entry = pending[page.id], entry.settling == page.committedDocuments, entry.origin == origin else { return }
+      settles.removeValue(forKey: page.id)?.cancel()
+      if shown { drop(page.id) } else { offer(page.id) }
     case nil:
       return
     }
@@ -192,6 +213,7 @@ final class PageLoginSaves {
 
   private func offer(_ tabID: UUID) {
     expiries.removeValue(forKey: tabID)?.cancel()
+    settles.removeValue(forKey: tabID)?.cancel()
     guard let entry = pending.removeValue(forKey: tabID) else { return }
     guard offering == nil, now() - entry.at < Self.keep, let webView = entry.webView, let page = PhonePages.shared.engine.existingWebTab(tabID), page.webView === webView,
           let pageID = PhonePages.shared.pageID(of: tabID), PhoneLogins.shared.isCurrent(entry.session), PhoneLogins.shared.offersToSave,
@@ -299,6 +321,7 @@ final class PageLoginSaves {
 
   private func drop(_ tabID: UUID) {
     expiries.removeValue(forKey: tabID)?.cancel()
+    settles.removeValue(forKey: tabID)?.cancel()
     pending.removeValue(forKey: tabID)?.submission.wipe()
   }
 
