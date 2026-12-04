@@ -4264,7 +4264,9 @@ void AppTabObserver::OnRecentlyAudibleChanged(bool) {
 }
 
 void AppTabObserver::SendBlockedPopup(int32_t popup_id, base::DictValue popup) {
-  if (!popups_ || !popups_->GetBlockedPopupRequests().contains(popup_id)) {
+  auto* contents = web_contents();
+  auto* helper = contents ? blocked_content::PopupBlockerTabHelper::FromWebContents(contents) : nullptr;
+  if (!helper || !helper->GetBlockedPopupRequests().contains(popup_id)) {
     return;
   }
   Send("popupBlocked", std::move(popup));
