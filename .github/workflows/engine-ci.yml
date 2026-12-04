@@ -1,6 +1,8 @@
 name: Engine CI
 run-name: Launch the Windows x64 GPUI desktop build for 5077
-on: workflow_dispatch
+on:
+  push:
+    branches: [agent-check/parity-5077-win-smoke]
 permissions:
   contents: read
   actions: read
@@ -41,6 +43,8 @@ jobs:
           Copy-Item "$caseDir/app/ardia_app_host.dll" "$folder/ArdiaApp.dll"
           New-Item -ItemType File -Path "$folder/Ardia.test-build" | Out-Null
           $env:ARDIA_DATA_DIR = Join-Path $caseDir isolated-profile
+          $env:ARDIA_LOG = "info,ardia_app=debug,ardia_app_host=debug,gpui=debug,gpui_windows=debug"
+          $env:RUST_BACKTRACE = "1"
           $env:ARDIA_BACKGROUND = "1"
           New-Item -ItemType Directory -Path "$env:ARDIA_DATA_DIR/Chromium" -Force | Out-Null
           python .github/workflows/windows-launch-5077.py $chrome[0].FullName

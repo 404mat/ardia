@@ -35,16 +35,37 @@ def owned_windows(pid):
     return windows
 
 
+class StationFlags(ctypes.Structure):
+    _fields_ = [("inherit", wintypes.BOOL), ("reserved", wintypes.BOOL), ("flags", wintypes.DWORD)]
+
+
+def report_desktop(pid):
+    user32.GetProcessWindowStation.restype = wintypes.HANDLE
+    user32.GetUserObjectInformationW.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    flags = StationFlags()
+    needed = wintypes.DWORD()
+    if not user32.GetUserObjectInformationW(user32.GetProcessWindowStation(), 1, ctypes.byref(flags), ctypes.sizeof(flags), ctypes.byref(needed)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    for process_id in (os.getpid(), pid):
+        session = wintypes.DWORD()
+        if not kernel32.ProcessIdToSessionId(process_id, ctypes.byref(session)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        print(f"pid={process_id} session={session.value}", flush=True)
+    print(f"launcher station flags={flags.flags} visible={bool(flags.flags & 1)}", flush=True)
+
+
 def main():
     executable = Path(sys.argv[1]).resolve()
     profile = Path(os.environ["ARDIA_DATA_DIR"])
     with (profile / "process.log").open("w") as output:
         process = subprocess.Popen(
-            [str(executable), "--ardia-shell=rnw", "--no-first-run", "--no-default-browser-check", "--disable-sync", "--mute-audio"],
+            [str(executable), "--ardia-shell=rnw", "--no-first-run", "--no-default-browser-check", "--disable-sync", "--mute-audio", "--enable-logging=stderr"],
             cwd=executable.parent, stdout=output, stderr=subprocess.STDOUT,
         )
         seen = set()
         try:
+            report_desktop(process.pid)
             deadline = time.monotonic() + 75
             while time.monotonic() < deadline:
                 if process.poll() is not None:
@@ -62,9 +83,12 @@ def main():
             print("Observed window classes:", sorted(seen))
             if process.poll() is None:
                 subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], check=False)
-            launch_log = profile / "Logs" / "launch.log"
-            if launch_log.is_file():
-                print(launch_log.read_text(encoding="utf-8", errors="replace")[-6000:])
+            output.flush()
+            for path in (profile / "Logs" / "launch.log", profile / "process.log"):
+                if path.is_file():
+                    with path.open("rb") as trace:
+                        trace.seek(max(0, path.stat().st_size - 20000))
+                        print(path.name, trace.read().decode("utf-8", errors="replace"), flush=True)
 
 
 if __name__ == "__main__":
