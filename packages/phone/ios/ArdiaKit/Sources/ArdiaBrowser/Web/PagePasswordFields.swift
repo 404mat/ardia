@@ -33,6 +33,14 @@ public enum PagePasswordFields {
     }
   }
 
+  public static func arm(in webView: WKWebView, origin: String, token: String) {
+    webView.callAsyncJavaScript(armScript, arguments: ["origin": origin, "token": token], in: nil, in: world, completionHandler: nil)
+  }
+
+  public static func disarm(in webView: WKWebView) {
+    webView.callAsyncJavaScript(disarmScript, arguments: [:], in: nil, in: world, completionHandler: nil)
+  }
+
   public static func clear(in webView: WKWebView, nonce: String) {
     webView.callAsyncJavaScript(clearScript, arguments: ["nonce": nonce], in: nil, in: world, completionHandler: nil)
   }
@@ -43,6 +51,15 @@ public enum PagePasswordFields {
 
   public static let commitScript = #"""
   return globalThis.__ardiaPasswordFields?.commit(origin, nonce, username, password) === true;
+  """#
+
+  public static let armScript = #"""
+  return globalThis.__ardiaPasswordFields?.arm(origin, token) === true;
+  """#
+
+  public static let disarmScript = #"""
+  globalThis.__ardiaPasswordFields?.disarm();
+  return true;
   """#
 
   public static let clearScript = #"""
@@ -57,8 +74,9 @@ public enum PagePasswordFields {
     let focused = null;
     let pending = null;
     const autocomplete = node => node.autocomplete.toLowerCase().split(/\s+/);
-    const shown = node => {
-      if (!(node instanceof HTMLInputElement) || node.ownerDocument !== document || !node.isConnected || node.getRootNode() !== document) return false;
+    const editable = node => {
+      if (!(node instanceof HTMLInputElement) || node.ownerDocument !== document || !node.isConnected || node.getRootNode() !== document || node.disabled || node.readOnly || node.matches(":disabled")) return false;
+      if (autocomplete(node).some(token => token === "new-password" || token === "one-time-code")) return false;
       const rect = node.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0 || node.getClientRects().length === 0) return false;
       for (let parent = node; parent instanceof Element; parent = parent.parentElement) {
@@ -66,11 +84,6 @@ public enum PagePasswordFields {
         if (parent.hidden || parent.inert || parent.getAttribute("aria-hidden") === "true" || style.display === "none" || style.visibility !== "visible" || Number(style.opacity) === 0) return false;
       }
       return true;
-    };
-    const editable = node => {
-      if (!(node instanceof HTMLInputElement) || node.disabled || node.readOnly || node.matches(":disabled")) return false;
-      if (autocomplete(node).some(token => token === "new-password" || token === "one-time-code")) return false;
-      return shown(node);
     };
     const usernameInput = node => editable(node) && (node.type === "text" || node.type === "email" || node.type === "tel");
     const passwordInput = node => editable(node) && node.type === "password";
@@ -150,58 +163,86 @@ public enum PagePasswordFields {
       return saved.username.isConnected && saved.password.isConnected && value.get.call(saved.username) === username && value.get.call(saved.password) === password;
     };
     const clear = nonce => { if (pending?.nonce === nonce) pending = null; };
-    const notCode = node => !autocomplete(node).includes("one-time-code");
-    const secret = node => node instanceof HTMLInputElement && node.type === "password" && notCode(node) && shown(node);
-    const named = node => node instanceof HTMLInputElement && (node.type === "text" || node.type === "email" || node.type === "tel") && notCode(node) && shown(node);
-    const report = message => {
-      try { globalThis.webkit?.messageHandlers?.ardiaLoginReport?.postMessage(message); } catch {}
-    };
+    const connected = Object.getOwnPropertyDescriptor(Node.prototype, "isConnected").get;
+    const ownerDocument = Object.getOwnPropertyDescriptor(Node.prototype, "ownerDocument").get;
+    const formControls = Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, "elements").get;
+    const encoder = new TextEncoder();
+    const postReport = globalThis.webkit?.messageHandlers?.ardiaLoginReport;
+    let armed = null;
     let reported = null;
     let watching = null;
+    const visible = node => node instanceof HTMLInputElement && connected.call(node) && ownerDocument.call(node) === document && !node.disabled && node.getClientRects().length > 0 && !["hidden", "collapse"].includes(getComputedStyle(node).visibility);
+    const notCode = node => !autocomplete(node).includes("one-time-code");
+    const named = node => (node.type === "text" || node.type === "email" || node.type === "tel") && notCode(node) && visible(node);
+    const escapedBytes = text => {
+      let bytes = 0;
+      for (const character of text) {
+        const point = character.codePointAt(0);
+        bytes += point === 0x22 || point === 0x5c || point === 0x2f ? 2 : point < 0x20 || point === 0x2028 || point === 0x2029 ? 6 : point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4;
+      }
+      return bytes;
+    };
+    const report = message => {
+      try { postReport?.postMessage(message); } catch {}
+    };
+    const controlsOf = form => {
+      if (form === null) {
+        const inputs = document.querySelectorAll("input");
+        return inputs.length > 2000 ? null : Array.from(inputs).filter(input => input.form === null);
+      }
+      if (!(form instanceof HTMLFormElement) || ownerDocument.call(form) !== document || !connected.call(form)) return null;
+      const controls = formControls.call(form);
+      return controls.length > 2000 ? null : Array.from(controls).filter(control => control instanceof HTMLInputElement);
+    };
     const submitted = form => {
-      if (location.protocol !== "https:") return;
-      if (form !== null && !(form instanceof HTMLFormElement && form.ownerDocument === document && form.isConnected)) return;
-      const inputs = document.querySelectorAll("input");
-      if (inputs.length > 2000) return;
-      const scoped = Array.from(inputs).filter(input => input.form === form);
-      const passwords = scoped.filter(secret);
-      if (passwords.length !== 1) return;
+      const token = armed;
+      if (token === null || location.protocol !== "https:") return;
+      const scoped = controlsOf(form);
+      if (scoped === null) return;
+      const passwords = scoped.filter(input => input.type === "password" && visible(input));
+      if (passwords.length !== 1 || !notCode(passwords[0])) return;
       const field = passwords[0];
       const names = scoped.slice(0, scoped.indexOf(field)).filter(named);
       const password = value.get.call(field);
       const username = names.length > 0 ? value.get.call(names[names.length - 1]) : "";
-      if (typeof password !== "string" || typeof username !== "string" || password.length === 0 || password.length > 4096 || username.length > 512) return;
-      if (!password.isWellFormed() || !username.isWellFormed()) return;
+      if (typeof password !== "string" || typeof username !== "string" || password.length === 0 || !password.isWellFormed() || !username.isWellFormed()) return;
+      if (encoder.encode(password).length > 4096 || escapedBytes(username) > 512) return;
       const now = performance.now();
       if (reported && reported.username === username && reported.password === password && now - reported.at < 2000) return;
       const sent = { username, password, at: now };
       reported = sent;
       setTimeout(() => { if (reported === sent) reported = null; }, 2000);
-      const token = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
-      const watch = { token, field };
+      const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
+      const watch = { id, field, token };
       watching = watch;
-      report({ kind: "submit", field: token, username, password });
+      report({ kind: "submit", armed: token, field: id, username, password });
       for (const delay of [1000, 2500, 5000]) setTimeout(() => {
-        if (watching !== watch || watch.field.isConnected && shown(watch.field)) return;
+        if (watching !== watch || armed !== token || visible(watch.field)) return;
         watching = null;
-        report({ kind: "gone", field: token });
+        report({ kind: "gone", armed: token, field: id });
       }, delay);
     };
     document.addEventListener("submit", event => {
       if (event.isTrusted && event.target instanceof HTMLFormElement) submitted(event.target);
     }, true);
     document.addEventListener("keydown", event => {
-      if (!event.isTrusted || event.key !== "Enter" || event.isComposing || !secret(event.target)) return;
+      if (!event.isTrusted || event.key !== "Enter" || event.isComposing || !(event.target instanceof HTMLInputElement) || event.target.type !== "password" || !visible(event.target)) return;
       submitted(event.target.form);
     }, true);
     document.addEventListener("click", event => {
       if (!event.isTrusted || !(event.target instanceof Element)) return;
       const control = event.target.closest("button, input");
       const submits = control instanceof HTMLButtonElement ? control.type === "submit" : control instanceof HTMLInputElement && control.type === "submit";
-      if (submits && !control.disabled) submitted(control.form);
+      if (submits && !control.disabled && control.form !== null) submitted(control.form);
     }, true);
-    window.addEventListener("pagehide", () => { reported = null; watching = null; }, true);
-    Object.defineProperty(globalThis, "__ardiaPasswordFields", { value: Object.freeze({ prepare, commit, clear }), writable: false, configurable: false });
+    const disarm = () => { armed = null; reported = null; watching = null; };
+    const arm = (origin, token) => {
+      if (!safeOrigin(origin) || typeof token !== "string" || !/^[0-9a-f]{32}$/.test(token)) return false;
+      armed = token;
+      return true;
+    };
+    window.addEventListener("pagehide", disarm, true);
+    Object.defineProperty(globalThis, "__ardiaPasswordFields", { value: Object.freeze({ prepare, commit, clear, arm, disarm }), writable: false, configurable: false });
   })();
   """#
 }

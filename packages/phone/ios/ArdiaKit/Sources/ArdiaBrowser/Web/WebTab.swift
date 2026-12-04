@@ -548,6 +548,7 @@ public final class WebTab: DiscardablePage, Identifiable {
     passwordDocumentFailed = false
     navigationGeneration += 1
     failure = nil
+    engine?.onDocumentEvent?(id, .started)
   }
 
   func noteCapture(_ permissions: Set<SitePermission>, origin: String) {
@@ -575,7 +576,7 @@ public final class WebTab: DiscardablePage, Identifiable {
     processRecovery.pageCommitted(host: PageHost.key(webView?.url))
     hasCommittedLoad = true
     committedDocuments += 1
-    engine?.onDocumentCommit?(id)
+    engine?.onDocumentEvent?(id, .committed)
     engine?.blocker.countScriptletPage(toHost: webView?.url.flatMap { BrowserURL.host(of: $0.absoluteString) }, isPrivate: isPrivate)
     capturingOrigins = [:]
     blockedResources.reset()
@@ -609,6 +610,7 @@ public final class WebTab: DiscardablePage, Identifiable {
   }
 
   fileprivate func didFinish() {
+    engine?.onDocumentEvent?(id, .finished)
     if let outcome = processRecovery.loadFinished(at: ProcessInfo.processInfo.systemUptime) { engine?.onPageProcess?(id, outcome, isPrivate) }
     if refreshesVisibleContentAfterLoad {
       refreshesVisibleContentAfterLoad = false

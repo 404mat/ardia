@@ -839,15 +839,29 @@ public final class SyncService {
     return .pinned
   }
 
-  public func sealLogin(_ password: String, origin: String, username: String) async -> String? {
-    guard !isDemo, let engine else { return nil }
-    return try? await engine.sealPassword(password, origin: origin, username: username)
+  public struct LoginSeal: Sendable, Equatable {
+    public let sealed: String
+    let engine: ObjectIdentifier
+    let connection: LoginsConnection
   }
 
-  public func saveLogin(origin: String, username: String, sealed: String, profileSyncId: String? = nil) async -> Bool {
-    guard !isDemo, let engine, let profile = profileSyncId ?? selectedProfile?.syncId else { return false }
+  public func loginsOwner(ofProfile syncId: String) -> String? {
+    snapshot.profiles.first { $0.syncId == syncId }.map { $0.loginsOwner ?? $0.syncId }
+  }
+
+  public func sealLogin(_ password: String, origin: String, username: String) async -> LoginSeal? {
+    guard !isDemo, let engine, loginsConnection.id != nil else { return nil }
+    let connection = loginsConnection
+    guard let sealed = try? await engine.sealPassword(password, origin: origin, username: username),
+          self.engine === engine, loginsConnection == connection
+    else { return nil }
+    return LoginSeal(sealed: sealed, engine: ObjectIdentifier(engine), connection: connection)
+  }
+
+  public func saveLogin(_ seal: LoginSeal, origin: String, username: String, profileSyncId: String) async -> Bool {
+    guard !isDemo, let engine, ObjectIdentifier(engine) == seal.engine, loginsConnection == seal.connection else { return false }
     do {
-      try await engine.saveLogin(origin: origin, username: username, sealed: sealed, profileSyncId: profile)
+      try await engine.saveLogin(origin: origin, username: username, sealed: seal.sealed, profileSyncId: profileSyncId)
     } catch {
       return false
     }

@@ -53,6 +53,8 @@ final class PhoneLogins {
   private var saveFailed = false
   private var offers = true
   private var neverSavedCount = 0
+  private var offersOffThisSession = false
+  private var neverThisSession: [String] = []
   private(set) var state: State
   private var tickets = 0
   private var publishedTicket = 0
@@ -230,53 +232,74 @@ final class PhoneLogins {
   }
 
   func neverSaved() -> [String] {
-    files?.neverSaved ?? []
+    var list = files?.neverSaved ?? []
+    for origin in neverThisSession where !list.contains(origin) { list.append(origin) }
+    return list
   }
 
   func setOffersToSave(_ on: Bool) async -> State {
-    try? files?.setOffersToSave(on)
-    return await currentState()
+    let saved = (try? files?.setOffersToSave(on)) != nil
+    offersOffThisSession = !saved && !on
+    PageLoginSaves.shared.eligibilityChanged()
+    var result = await currentState()
+    if !saved { result.saveFailed = true }
+    return result
   }
 
   func clearNeverSaved() async -> State {
-    try? files?.setNeverSaved([])
-    return await currentState()
+    let saved = (try? files?.setNeverSaved([])) != nil
+    neverThisSession = []
+    PageLoginSaves.shared.eligibilityChanged()
+    var result = await currentState()
+    if !saved { result.saveFailed = true }
+    return result
   }
 
-  func neverSave(_ origin: String) async {
-    guard let files else { return }
-    try? files.setNeverSaved(SaveOffer.neverSaving(origin, in: files.neverSaved))
+  func neverSave(_ origin: String) async -> Bool {
+    let written: Bool
+    if let files {
+      written = (try? files.setNeverSaved(SaveOffer.neverSaving(origin, in: files.neverSaved))) != nil
+    } else {
+      written = false
+    }
+    if !written, !neverThisSession.contains(origin) { neverThisSession.append(origin) }
+    PageLoginSaves.shared.eligibilityChanged()
     _ = await currentState()
+    return written
   }
 
   var savesLogins: Bool { session() != nil }
 
-  func entries(origin: String) async -> [IndexEntry]? {
-    guard let asked = session(), let store, let files else { return nil }
+  func entries(for asked: PhoneLoginSession, owner: String, origin: String) async -> [IndexEntry]? {
+    guard isCurrent(asked), let store, let files else { return nil }
     let found = await Task.detached(priority: .userInitiated) { () -> [IndexEntry]? in
       guard let shelf = LoginsFill.shelf(store: store, files: files), shelf.state.connection == asked.connection.id, shelf.state.content == asked.content else { return nil }
-      return shelf.index.entries.filter { $0.origin == origin }
+      return shelf.index.entries.filter { Array($0.owner.utf8) == Array(owner.utf8) && Array($0.origin.utf8) == Array(origin.utf8) }
     }.value
     return isCurrent(asked) ? found : nil
   }
 
-  func seal(_ submission: LoginSubmission, origin: String, username: String) async -> String? {
-    let password = submission.passwordText()
-    submission.wipe()
-    guard savesLogins, let service = driver?.service, let password else { return nil }
-    let sealed = await service.sealLogin(password, origin: origin, username: username)
-    return savesLogins ? sealed : nil
+  func loginsOwner(ofProfile syncId: String) -> String? {
+    driver?.service.loginsOwner(ofProfile: syncId)
   }
 
-  func save(origin: String, username: String, sealed: String, profileSyncId: String?) async -> Bool {
-    guard savesLogins, let service = driver?.service else { return false }
-    return await service.saveLogin(origin: origin, username: username, sealed: sealed, profileSyncId: profileSyncId)
+  func seal(_ submission: LoginSubmission, origin: String, username: String, session asked: PhoneLoginSession) async -> SyncService.LoginSeal? {
+    let password = submission.passwordText()
+    submission.wipe()
+    guard isCurrent(asked), let service = driver?.service, let password else { return nil }
+    let sealed = await service.sealLogin(password, origin: origin, username: username)
+    return isCurrent(asked) ? sealed : nil
+  }
+
+  func save(_ seal: SyncService.LoginSeal, origin: String, username: String, profileSyncId: String, session asked: PhoneLoginSession) async -> Bool {
+    guard isCurrent(asked), let service = driver?.service else { return false }
+    return await service.saveLogin(seal, origin: origin, username: username, profileSyncId: profileSyncId)
   }
 
   private func readSavePreferences() {
-    guard let files, UIApplication.shared.isProtectedDataAvailable else { return }
-    offers = files.offersToSave
-    neverSavedCount = files.neverSaved.count
+    guard UIApplication.shared.isProtectedDataAvailable, let files else { return }
+    offers = files.offersToSave && !offersOffThisSession
+    neverSavedCount = neverSaved().count
   }
 
   func takeExtensionCounts() {
