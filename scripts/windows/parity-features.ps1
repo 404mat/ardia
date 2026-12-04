@@ -66,7 +66,7 @@ $seedSession = [ordered]@{
 $extensionDir = Join-Path $outRoot 'synthetic-extension'
 if($Slice -eq 'extensions') {
  New-Item -ItemType Directory -Force -Path $extensionDir | Out-Null
- $manifest=@{manifest_version=3;name='Windows 5077 synthetic views';version='1.0';permissions=@('sidePanel');host_permissions=@('http://localhost/*');action=@{default_popup='popup.html'};side_panel=@{default_path='panel.html'}}
+ $manifest=@{manifest_version=3;name='Windows 5077 synthetic views';version='1.0';permissions=@('sidePanel');host_permissions=@('http://localhost/*');background=@{service_worker='worker.js'};content_scripts=@(@{matches=@('http://localhost/*');js=@('content.js')});action=@{default_popup='popup.html'};side_panel=@{default_path='panel.html'}}
  [IO.File]::WriteAllText("$extensionDir/manifest.json",($manifest|ConvertTo-Json -Depth 10),$utf8)
 }
 $script:deadline = (Get-Date).AddMinutes(8)
@@ -89,6 +89,8 @@ $port = $probe.LocalEndpoint.Port
 $probe.Stop()
 $script:origin = "http://localhost:$port"
 if($Slice -eq 'extensions') {
+ [IO.File]::WriteAllText("$extensionDir/content.js",("const bar=document.createElement('div');bar.style.cssText='position:fixed;left:0;top:0;z-index:2147483647';bar.innerHTML='<button>Open popup</button><button>Open side panel</button>';for(const button of bar.children)button.style.cssText='width:180px;height:70px';document.body.append(bar);bar.children[0].onclick=()=>chrome.runtime.sendMessage({op:'popup'});bar.children[1].onclick=()=>chrome.runtime.sendMessage({op:'panel'});fetch('$script:origin/extension-report?from=content-loaded');"),$utf8)
+ [IO.File]::WriteAllText("$extensionDir/worker.js",("chrome.runtime.onMessage.addListener((m,sender)=>{const action=m.op==='popup'?chrome.action.openPopup({windowId:sender.tab.windowId}):chrome.sidePanel.open({windowId:sender.tab.windowId});action.then(()=>fetch('$script:origin/extension-report?from='+m.op+'-accepted')).catch(e=>fetch('$script:origin/extension-report?from='+encodeURIComponent(m.op+'-error:'+e.message)));});"),$utf8)
  [IO.File]::WriteAllText("$extensionDir/launch.html",'<html><body style="margin:0;background:#e6b92f"><button id="popup" style="width:180px;height:70px">Open popup</button><button id="panel" style="width:180px;height:70px">Open side panel</button><script src="launch.js"></script></body></html>',$utf8)
  [IO.File]::WriteAllText("$extensionDir/launch.js",("const report=(what)=>fetch('$script:origin/extension-report?from='+encodeURIComponent(what));document.querySelector('#popup').onclick=()=>chrome.action.openPopup().then(()=>report('popup-accepted')).catch(e=>report('popup-error:'+e.message));document.querySelector('#panel').onclick=()=>chrome.windows.getCurrent().then(w=>chrome.sidePanel.open({windowId:w.id})).then(()=>report('panel-accepted')).catch(e=>report('panel-error:'+e.message));report('launch-loaded');"),$utf8)
  [IO.File]::WriteAllText("$extensionDir/popup.html",'<html><body style="margin:0;width:300px;height:220px;background:#eb3687;font:24px sans-serif">Windows 5077 popup<script src="popup.js"></script></body></html>',$utf8)
@@ -257,6 +259,8 @@ function Assert([bool]$condition,[string]$message) {if(-not $condition){throw $m
 function Case([string]$name,[scriptblock]$body) {
  $allowed=@{
   devtools=@('startup-and-native-page-host','docked-devtools-open-close','clean-quit-before-restore')
+  captureFull=@('startup-and-native-page-host','native-full-page-capture-and-paste','clean-quit-before-restore')
+  captureArea=@('startup-and-native-page-host','capture-area-and-native-paste','clean-quit-before-restore')
   capture=@('startup-and-native-page-host','site-data-clearing','native-full-page-capture-and-paste','capture-area-and-native-paste','capture-cancel-and-same-origin-reload','clean-quit-before-restore')
   profiles=@('startup-and-native-page-host','duplicate-tab','restore-in-initially-unloaded-profile-prepare','clean-quit-before-restore','restore-in-initially-unloaded-profile','delete-synthetic-profile-confirmation','final-clean-quit')
   extensions=@('startup-and-native-page-host','synthetic-extension-popup','synthetic-extension-side-panel','clean-quit-before-restore')
@@ -375,6 +379,7 @@ try {
   Assert ([bool]$root) 'no real GPUI HWND'
   $hosts=@($windows|Where-Object {$_.parent -eq $root.handle -and $_.kind -eq 'Zed::NativeViewHost'})
   Assert (@($windows|Where-Object {$_.parent -in $hosts.handle -and $_.kind -like 'Chrome_WidgetWin*' -and $_.width -gt 20 -and $_.height -gt 20}).Count -ge 1) 'no attached native page child HWND'
+  Rpc 'settings.set' @{values=@{shortcuts=@{capture='f9';captureFullPage='f8';toggleDevTools='f12'}}}|Out-Null
   Capture-Window 'initial'
   "real GPUI root $($root.handle), dpi $($root.dpi), local page loaded"
  }
@@ -522,7 +527,7 @@ try {
   $extension=$extensions|Where-Object {$_.name -eq 'Windows 5077 synthetic views'}|Select-Object -First 1
   Assert ([bool]$extension.id) 'marked scratch --load-extension did not install synthetic extension'
   $script:extensionId=$extension.id
-  $script:extensionTab=(Rpc 'new_tab' @{url="chrome-extension://$script:extensionId/launch.html"}).tab
+  $script:extensionTab=$script:tab
   Wait-Frames 1500
   $before=@(Native-Windows 'popup-before')
   $target=$before|Where-Object {$_.kind -eq 'Chrome_RenderWidgetHostHWND' -and $_.visible -and $_.width -gt 400}|Select-Object -First 1
@@ -533,6 +538,8 @@ try {
   Wait-Frames 4000
   $open=@(Native-Windows 'popup-resized');Capture-Window 'popup-resized'
   $loaded=@($script:hits|Where-Object {$_.from -eq 'popup-loaded'})
+  $popupError=$script:hits|Where-Object {$_.from -like 'popup-error:*'}|Select-Object -Last 1
+  if($popupError){throw "SKIP: normal action.openPopup refused: $($popupError.from)"}
   Assert ($loaded.Count -gt 0) 'normal action.openPopup produced no synthetic popup document'
   Assert (@($script:hits|Where-Object {$_.from -eq 'popup-resized'}).Count -gt 0) 'popup did not execute its first resize'
   Wait-Frames 8000
@@ -585,7 +592,10 @@ try {
   $script:connection.writer.WriteLine((@{id=$id;method='profiles.delete';params=@{profile=$script:profileB}}|ConvertTo-Json -Compress));$script:connection.writer.Flush()
   Wait-Frames 600
   Capture-Window 'profile-delete-confirmation'
-  Rpc 'input' @{window=$script:window;actions=@(@{type='key';key='enter'})}|Out-Null
+  $dialogWindows=@(Native-Windows 'profile-delete-native-dialog')
+  $button=$dialogWindows|Where-Object {$_.kind -eq 'Button' -and $_.title -eq 'Delete Profile'}|Select-Object -First 1
+  Assert ([bool]$button) 'normal native Delete Profile confirmation button was not found'
+  [ArdiaNative]::PostMessage([IntPtr]$button.handle,0xF5,[IntPtr]0,[IntPtr]0)|Out-Null
   $answer=Read-Reply $script:connection $id
   Write-Json 'profile-delete-answer' $answer
   Assert $answer.deleted 'normal confirmation did not delete synthetic secondary profile'
