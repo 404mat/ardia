@@ -48,9 +48,11 @@ const char* ARDIA_CALL ArdiaAppStartFailureText(void) {
 
 APP_POINTER_TYPES = r'(?:ArdiaEngine(?:Reply|EventSink|Task|FdReady|Ask)|ArdiaApp\w+Function)'
 APP_ENTRY_POINTS = {'abi_version_fn', 'start_fn', 'stop_fn_', 'failure_text_fn_', 'event_sink_'}
-NON_TYPE_KEYWORDS = {'return', 'else', 'co_return', 'co_await', 'co_yield', 'throw', 'case', 'delete', 'new', 'do',
-                     'not', 'and', 'or', 'sizeof'}
+NON_TYPE_KEYWORDS = {'return', 'else', 'co_return', 'co_await', 'co_yield', 'throw', 'case', 'default', 'delete', 'new',
+                     'do', 'not', 'and', 'or', 'sizeof', 'noexcept', 'decltype', 'if', 'while', 'for', 'switch', 'goto'}
 CONSTRUCTOR_PREFIX = re.compile(r'(?:^|[;{}]|(?<!:):|template\s*<[^;{}]*>|\b(?:explicit|constexpr|inline))\s*$')
+DECLARATION_SCOPE = re.compile(r'(?:\b(?:struct|class|union|namespace)\b[^;{}()]*|extern\s*"C"\s*)$')
+TYPE_TOKEN = r'(?:[\w:]+(?:<[\w:<>,\s*&]*>)?)'
 
 
 def matching_open(source, close):
@@ -71,10 +73,50 @@ def skip_space_back(source, index):
     return index
 
 
+def statement_start(source, position):
+    index = position - 1
+    while index >= 0:
+        char = source[index]
+        if char in ')]':
+            index = matching_open(source, index)
+            if index < 0:
+                return 0
+        elif char in '([{};':
+            return index + 1
+        elif char == ':' and source[index - 1:index] == ':':
+            index -= 1
+        elif char == ':' and source[index + 1:index + 2] != ':':
+            return index + 1
+        index -= 1
+    return 0
+
+
+def in_declaration_scope(source, position):
+    index = position - 1
+    while index >= 0:
+        char = source[index]
+        if char in ')]}':
+            index = matching_open(source, index)
+            if index < 0:
+                return True
+        elif char == '{':
+            return DECLARATION_SCOPE.search(source[:index].rstrip()) is not None
+        index -= 1
+    return True
+
+
 def constructor_initializer_colon(source, colon):
     if source[colon - 1:colon] == ':' or source[colon + 1:colon + 2] == ':':
         return False
+    label = source[statement_start(source, colon):colon]
+    if '?' in label or re.match(r'\s*(?:case|default)\b', label):
+        return False
     close = skip_space_back(source, colon - 1)
+    if source[close:close + 1] == ')':
+        specifier_open = matching_open(source, close)
+        noexcept = re.search(r'\bnoexcept\s*$', source[:max(specifier_open, 0)])
+        if specifier_open >= 0 and noexcept:
+            close = skip_space_back(source, noexcept.start() - 1)
     noexcept = re.search(r'\bnoexcept\s*$', source[:close + 1])
     if noexcept:
         close = skip_space_back(source, noexcept.start() - 1)
@@ -85,7 +127,9 @@ def constructor_initializer_colon(source, colon):
         return False
     head = source[:open_paren].rstrip()
     name = re.search(r'~?[\w:<>]*\w$', head)
-    return name is not None and CONSTRUCTOR_PREFIX.search(head[:name.start()].rstrip()) is not None
+    if name is None or name.group().lstrip('~').split('::')[-1] in NON_TYPE_KEYWORDS:
+        return False
+    return CONSTRUCTOR_PREFIX.search(head[:name.start()].rstrip()) is not None
 
 
 def is_member_initializer_name(source, position):
@@ -109,11 +153,14 @@ def is_member_initializer_name(source, position):
 
 
 def is_declaration(source, position):
-    before = source[source.rfind('\n', 0, position) + 1:position]
-    declared_type = re.search(r'(\w+|>)(?:\*|&){0,2}\s+$', before)
-    if not declared_type or re.search(r'\s(?:\*|&){1,2}\s+$', before):
+    prefix = source[statement_start(source, position):position].strip()
+    first_word = re.match(r'\w+', prefix)
+    if not first_word or first_word.group() in NON_TYPE_KEYWORDS:
         return False
-    return declared_type.group(1) not in NON_TYPE_KEYWORDS
+    if in_declaration_scope(source, position):
+        declarator = TYPE_TOKEN + r'(?:\s*(?:\*|&&|&)\s*|\s+)'
+        return re.fullmatch(r'(?:' + TYPE_TOKEN + r'\s+)*' + declarator, prefix + ' ') is not None
+    return re.fullmatch(r'(?:' + TYPE_TOKEN + r'\s+)+', prefix + ' ') is not None
 
 
 def direct_app_calls(source):
@@ -250,6 +297,25 @@ struct Host {
 };
 """
         self.assertEqual(direct_app_calls(source), [7, 10, 11, 12, 13])
+
+    def test_the_cfi_guard_reads_case_labels_logical_and_noexcept_and_spaced_declarators_by_scope(self):
+        source = """
+struct Host {
+  ArdiaAppStopFunction stop_fn_ = nullptr;
+  ArdiaAppAbiVersionFunction abi_version_fn = nullptr;
+  void Switch(int code) { switch (code) { case (Code()): stop_fn_(); } }
+  void Ok(bool ok) { ok&& abi_version_fn(); }
+  Host() noexcept(true) : stop_fn_(nullptr) {}
+  unsigned & abi_version_fn();
+  void Bitwise(unsigned ok) { ok& abi_version_fn(); ok * abi_version_fn(); }
+  void Default(int code) { switch (code) { default: stop_fn_(); } }
+  Host(int) noexcept(noexcept(Make())) : stop_fn_(nullptr) {}
+  const Foo<int, Bar>* abi_version_fn(int);
+  bool flag = ok && abi_version_fn();
+};
+int&& abi_version_fn();
+"""
+        self.assertEqual(direct_app_calls(source), [5, 6, 9, 10, 13])
 
     def test_app_host_wires_v2_api_never_dlcloses_and_hooks_lifecycle(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()
