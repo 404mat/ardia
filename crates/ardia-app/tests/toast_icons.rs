@@ -241,7 +241,7 @@ fn close(a: image::Rgba<u8>, b: image::Rgba<u8>) -> bool {
 fn front_square(resting: &RgbaImage, empty: &RgbaImage) -> (u32, u32, u32, u32) {
     let ink: Vec<(u32, u32)> = resting
         .enumerate_pixels()
-        .filter(|(x, y, pixel)| inked(**pixel, *empty.get_pixel(*x, *y)))
+        .filter(|(x, y, pixel)| !close(**pixel, *empty.get_pixel(*x, *y)))
         .map(|(x, y, _)| (x, y))
         .collect();
     let left = ink.iter().map(|p| p.0).min().expect("ink");
