@@ -88,7 +88,7 @@ NetLog counts Chromium URL-request response bytes, which cannot be assigned one-
 
 ### Pinned startup baseline
 
-The M6 Mini ran GPUI 0.3.0 from main commit `17112c6a77b78e659257f83b093eb24b43a36239` with engine `3745e112235d`, macOS 27.0.1 (`26A434`) and `en1`. The scratch executable matched the CI build after removing signatures from copies. [Source build](https://github.com/ardia-browser/ardia/actions/runs/47222218871)
+The M6 Mini ran GPUI 0.3.0 from main commit `17112c6a77b78e659257f83b093eb24b43a36239` with engine `3745e112235d`, macOS 27.2.1 (`26B131`) and `en1`. The scratch executable matched the CI build after removing signatures from copies. [Source build](https://github.com/ardia-browser/ardia/actions/runs/47222218871)
 
 | Pinned 30-second launch | Runs | Sent IP bytes, median (range) | Received IP bytes, median (range) |
 | --- | ---: | ---: | ---: |
