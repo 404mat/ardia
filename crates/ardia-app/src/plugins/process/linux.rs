@@ -226,8 +226,9 @@ pub(super) fn launch(launch: &Launch) -> Result<Spawned, String> {
     }
     let mut in_a_store = false;
     for store in &config.plugin_parents {
-        in_a_store |= jail::roots::strictly_contains(store.as_raw_fd(), plugin_dir.as_raw_fd())
-            .map_err(setup)?;
+        in_a_store |=
+            jail::roots::strictly_within_one_mount(store.as_raw_fd(), plugin_dir.as_raw_fd())
+                .map_err(setup)?;
     }
     let linked = match &listing_root {
         Some(config) if !in_a_store => listed_plugin(config, &launch.name).map_err(setup)?,

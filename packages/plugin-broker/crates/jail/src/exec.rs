@@ -936,6 +936,8 @@ mod tests {
         let entry = |options: &[&str]| roots::MountEntry {
             id: 1,
             parent: 0,
+            device: b"0:1".to_vec(),
+            root: "/".into(),
             point: "/run/ardia/program".into(),
             options: options.iter().map(|o| o.as_bytes().to_vec()).collect(),
             tags: Vec::new(),
@@ -992,6 +994,8 @@ mod tests {
         let entry = |options: &[&str]| roots::MountEntry {
             id: 1,
             parent: 0,
+            device: b"0:1".to_vec(),
+            root: "/".into(),
             point: "/run/ardia/program".into(),
             options: options.iter().map(|o| o.as_bytes().to_vec()).collect(),
             tags: Vec::new(),

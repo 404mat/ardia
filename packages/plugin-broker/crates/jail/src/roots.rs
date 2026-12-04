@@ -49,6 +49,51 @@ pub fn strictly_contains(outer: RawFd, inner: RawFd) -> io::Result<bool> {
     Ok(sys::identity(outer)? != sys::identity(inner)? && contains(outer, inner)?)
 }
 
+pub fn strictly_within_one_mount(outer: RawFd, inner: RawFd) -> io::Result<bool> {
+    let top = place(outer)?;
+    let mut here = place(inner)?;
+    if here.0 == top.0 {
+        return Ok(false);
+    }
+    let mut current: Option<OwnedFd> = None;
+    for _ in 0..4096 {
+        if here.1 != top.1 {
+            return Ok(false);
+        }
+        let up = parent(current.as_ref().map_or(inner, |fd| fd.as_raw_fd()))?;
+        let next = place(up.as_raw_fd())?;
+        if next == top {
+            return Ok(true);
+        }
+        if next == here {
+            return Ok(false);
+        }
+        here = next;
+        current = Some(up);
+    }
+    Err(sys::invalid("a folder is nested too deeply"))
+}
+
+fn source(fd: RawFd, entries: &[MountEntry]) -> io::Result<(Vec<u8>, PathBuf)> {
+    let id = sys::mount_id(fd)?;
+    let entry = entries
+        .iter()
+        .find(|entry| entry.id == id)
+        .ok_or_else(|| sys::invalid("a folder's mount isn't in /proc/self/mountinfo"))?;
+    let path = sys::fd_path(fd)?;
+    let within = path
+        .strip_prefix(&entry.point)
+        .map_err(|_| sys::invalid("a folder isn't below its own mount point"))?;
+    Ok((entry.device.clone(), entry.root.join(within)))
+}
+
+pub fn shares_source(outer: RawFd, inner: RawFd) -> io::Result<bool> {
+    let entries = read_mountinfo()?;
+    let (outer_device, outer_root) = source(outer, &entries)?;
+    let (inner_device, inner_root) = source(inner, &entries)?;
+    Ok(outer_device == inner_device && inner_root.starts_with(&outer_root))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refusal(pub String);
 
@@ -97,13 +142,15 @@ pub fn check(granted: &Granted<'_>) -> Result<ProgramPlacement, Refusal> {
     }
     let mut inside_a_parent = false;
     for parent_fd in granted.plugin_parents {
-        if strictly_contains(parent_fd.as_raw_fd(), granted.plugin).map_err(io_refusal)? {
+        if strictly_within_one_mount(parent_fd.as_raw_fd(), granted.plugin).map_err(io_refusal)? {
             inside_a_parent = true;
         }
     }
     if !inside_a_parent {
         for private in granted.private_roots {
-            if contains(private.as_raw_fd(), granted.plugin).map_err(io_refusal)? {
+            if contains(private.as_raw_fd(), granted.plugin).map_err(io_refusal)?
+                || shares_source(private.as_raw_fd(), granted.plugin).map_err(io_refusal)?
+            {
                 return Err(Refusal(
                     "the plugin folder is inside Ardia's data or settings, outside its plugin folders"
                         .into(),
@@ -191,6 +238,8 @@ fn unescape_mount_path(bytes: &[u8]) -> PathBuf {
 pub struct MountEntry {
     pub id: u64,
     pub parent: u64,
+    pub device: Vec<u8>,
+    pub root: PathBuf,
     pub point: PathBuf,
     pub options: Vec<Vec<u8>>,
     pub tags: Vec<Vec<u8>>,
@@ -230,6 +279,8 @@ pub fn parse_mountinfo(data: &[u8]) -> io::Result<Vec<MountEntry>> {
         entries.push(MountEntry {
             id: number(fields[0])?,
             parent: number(fields[1])?,
+            device: fields[2].to_vec(),
+            root: unescape_mount_path(fields[3]),
             point: unescape_mount_path(fields[4]),
             options: fields[5]
                 .split(|b| *b == b',')
@@ -302,6 +353,8 @@ mod tests {
         assert_eq!(entries.len(), 3);
         assert!(entries[0].read_only() && entries[0].propagates());
         assert_eq!(entries[1].parent, 22);
+        assert_eq!(entries[0].device, b"0:21".to_vec());
+        assert_eq!(entries[0].root, PathBuf::from("/"));
         assert_eq!(entries[1].point.as_os_str().as_bytes(), b"/odd\xffname");
         assert!(!entries[2].read_only() && !entries[2].propagates());
         assert!(parse_mountinfo(b"bad line\n").is_err());
@@ -370,6 +423,134 @@ mod tests {
     fn a_folder_bound_onto_its_own_child_cannot_end_the_walk_early() {
         run_inside_a_namespace(
             "roots::tests::inside_a_namespace_a_self_bound_folder_keeps_its_ancestors",
+        );
+    }
+
+    #[test]
+    fn a_private_subtree_bound_below_a_store_gets_no_exemption() {
+        run_inside_a_namespace(
+            "roots::tests::inside_a_namespace_a_private_subtree_bound_below_a_store_is_refused",
+        );
+    }
+
+    #[test]
+    fn a_private_subtree_bound_as_a_linked_folder_is_refused() {
+        run_inside_a_namespace(
+            "roots::tests::inside_a_namespace_a_private_subtree_bound_as_a_linked_folder_is_refused",
+        );
+    }
+
+    struct BoundLayout {
+        base: PathBuf,
+        parents: Vec<OwnedFd>,
+        private: Vec<OwnedFd>,
+        forbidden: Vec<OwnedFd>,
+        data: OwnedFd,
+    }
+
+    fn bound_layout(name: &str) -> BoundLayout {
+        let base = scratch(name);
+        let forbidden = vec![dir(&base.join("home"))];
+        let private = vec![
+            dir(&base.join("home/.config/ardia")),
+            dir(&base.join("home/.local/share/ardia")),
+        ];
+        let parents = vec![dir(&base.join("home/.config/ardia/plugins"))];
+        dir(&base.join("home/.local/share/ardia/Profiles/Default/secret"));
+        let data = dir(&base.join("home/.local/share/ardia/PluginData/notes"));
+        BoundLayout {
+            base,
+            parents,
+            private,
+            forbidden,
+            data,
+        }
+    }
+
+    fn bind(source: &Path, target: &Path) {
+        let source = std::ffi::CString::new(source.as_os_str().as_bytes()).unwrap();
+        let target = std::ffi::CString::new(target.as_os_str().as_bytes()).unwrap();
+        let bound = unsafe {
+            libc::mount(
+                source.as_ptr(),
+                target.as_ptr(),
+                std::ptr::null(),
+                libc::MS_BIND,
+                std::ptr::null(),
+            )
+        };
+        assert_eq!(bound, 0, "{}", io::Error::last_os_error());
+    }
+
+    fn checked(
+        layout: &BoundLayout,
+        plugin: &OwnedFd,
+        linked: &[OwnedFd],
+    ) -> Result<ProgramPlacement, Refusal> {
+        check(&Granted {
+            plugin: plugin.as_raw_fd(),
+            data: Some(layout.data.as_raw_fd()),
+            program: None,
+            plugin_parents: &layout.parents,
+            linked_plugins: linked,
+            private_roots: &layout.private,
+            forbidden: &layout.forbidden,
+        })
+    }
+
+    #[test]
+    fn inside_a_namespace_a_private_subtree_bound_below_a_store_is_refused() {
+        if std::env::var_os(BIND_INNER).is_none() {
+            return;
+        }
+        let layout = bound_layout("bound-store");
+        let ordinary = dir(&layout.base.join("home/.config/ardia/plugins/good"));
+        assert_eq!(checked(&layout, &ordinary, &[]), Ok(ProgramPlacement::None));
+        let evil = layout.base.join("home/.config/ardia/plugins/evil");
+        fs::create_dir_all(&evil).unwrap();
+        bind(
+            &layout
+                .base
+                .join("home/.local/share/ardia/Profiles/Default/secret"),
+            &evil,
+        );
+        let plugin = sys::open_dir(&evil).unwrap();
+        let refused = checked(&layout, &plugin, &[]).unwrap_err();
+        assert!(
+            refused.0.contains("Ardia's data or settings"),
+            "{}",
+            refused.0
+        );
+    }
+
+    #[test]
+    fn inside_a_namespace_a_private_subtree_bound_as_a_linked_folder_is_refused() {
+        if std::env::var_os(BIND_INNER).is_none() {
+            return;
+        }
+        let layout = bound_layout("bound-link");
+        let dotfiles = dir(&layout.base.join("dotfiles/ardia-plugins/notes"));
+        let linked_dotfiles =
+            vec![sys::open_dir(&layout.base.join("dotfiles/ardia-plugins/notes")).unwrap()];
+        assert_eq!(
+            checked(&layout, &dotfiles, &linked_dotfiles),
+            Ok(ProgramPlacement::None)
+        );
+        let alias = layout.base.join("dotfiles/ardia-plugins/alias");
+        fs::create_dir_all(&alias).unwrap();
+        bind(
+            &layout
+                .base
+                .join("home/.local/share/ardia/Profiles/Default/secret"),
+            &alias,
+        );
+        let plugin = sys::open_dir(&alias).unwrap();
+        let linked_alias = vec![sys::open_dir(&alias).unwrap()];
+        let refused = checked(&layout, &plugin, &linked_alias).unwrap_err();
+        assert!(
+            refused.0.contains("Ardia's data or settings"),
+            "{}",
+            refused.0
         );
     }
 
