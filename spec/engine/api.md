@@ -196,8 +196,10 @@ typedef struct ArdiaEngineWindowSurface { uint32_t size; uint32_t kind; uint64_t
   optional runtime file keeps older engine archives usable and includes the new library in symbol
   processing when present.
 
-  Only the shared-client GN build defines `ARDIA_USE_SHARED_WAYLAND_CLIENT`; a static build
-  always keeps `nativeDisplay` null. Ozone binds the constant data symbol
+  Only the shared-client GN build defines `ARDIA_USE_SHARED_WAYLAND_CLIENT` privately on
+  `//ui/ozone/platform/wayland:wayland`. The public Wayland header config carries no marker gate,
+  which keeps this define out of unrelated compile commands. A static build always keeps
+  `nativeDisplay` null. Ozone binds the constant data symbol
   `ArdiaWaylandClientBuildVersion` at link time and requires its address to equal the marker
   found through the loaded SONAME handle, with the compiled `WAYLAND_VERSION` also agreeing.
   The handle's `wl_display_create_queue` symbol must equal the `RTLD_DEFAULT` symbol used by

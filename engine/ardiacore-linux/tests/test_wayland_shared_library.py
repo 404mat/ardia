@@ -40,6 +40,12 @@ class WaylandSharedLibrary(unittest.TestCase):
         self.assertIn('output_extension = "so.0"', client)
         self.assertIn('"//build/config/gcc:rpath_for_built_shared_libraries"', client)
         self.assertIn('"--public-code"', build)
+        self.assertNotIn('ARDIA_USE_SHARED_WAYLAND_CLIENT', build)
+        ozone = added_file('ui/ozone/platform/wayland/BUILD.gn')
+        self.assertIn('import("//third_party/wayland/features.gni")', ozone)
+        self.assertIn('if (ardia_use_shared_wayland_client)', ozone)
+        self.assertIn('defines += [ "ARDIA_USE_SHARED_WAYLAND_CLIENT" ]', ozone)
+        self.assertNotIn('public_configs', ozone)
         self.assertIn('public_deps = [ ":ardia_wayland_client" ]', build)
         self.assertIn('ardia_use_shared_wayland_client = false',
                       added_file('third_party/wayland/features.gni'))

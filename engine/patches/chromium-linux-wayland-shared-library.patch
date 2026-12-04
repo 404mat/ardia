@@ -83,17 +83,7 @@
 
  if (!use_system_libwayland) {
    wayland_protocol("wayland_protocol_c") {
-@@ -53,6 +55,9 @@
-   }
-
-   config("wayland_config") {
-+    if (ardia_use_shared_wayland_client) {
-+      defines = [ "ARDIA_USE_SHARED_WAYLAND_CLIENT" ]
-+    }
-     include_dirs = [
-       "include",
-       "$target_gen_dir/include/src",
-@@ -90,6 +95,7 @@
+@@ -90,6 +92,7 @@
    wayland_protocol("wayland_client_protocol") {
      sources = [ "src/protocol/wayland.xml" ]
      generator_type = "protocol-client"
@@ -101,7 +91,7 @@
    }
 
    source_set("wayland_util") {
-@@ -196,27 +202,99 @@
+@@ -196,27 +199,99 @@
      public_configs = [ ":wayland_config" ]
    }
 
@@ -222,3 +212,23 @@
    }
 
    # TODO(crbug.com/362674381) Convert to testonly.
+--- a/ui/ozone/platform/wayland/BUILD.gn
++++ b/ui/ozone/platform/wayland/BUILD.gn
+@@ -6,6 +6,7 @@
+
+ import("//build/config/linux/pkg_config.gni")
+ import("//gpu/vulkan/features.gni")
++import("//third_party/wayland/features.gni")
+ import("//testing/libfuzzer/fuzzer_test.gni")
+ import("//ui/ozone/platform/wayland/wayland.gni")
+
+@@ -236,6 +237,9 @@
+   }
+
+   defines = [ "OZONE_IMPLEMENTATION" ]
++  if (ardia_use_shared_wayland_client) {
++    defines += [ "ARDIA_USE_SHARED_WAYLAND_CLIENT" ]
++  }
+
+   deps = [
+     ":common",
