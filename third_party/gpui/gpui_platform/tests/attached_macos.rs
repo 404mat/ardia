@@ -360,6 +360,15 @@ mod macos {
                 "attached_macos: the frame tap (deep color {deep_color}) logged {logged} frames in {:?}",
                 filming.elapsed()
             );
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let ticks_at_close = ticks.get();
+            let _: () = unsafe { msg_send![ns_window, close] };
+            run_main_queue(0.3);
+            assert_eq!(
+                ticks.get(),
+                ticks_at_close,
+                "no display link tick, queued before the close or after it, runs a frame callback once the window closes"
+            );
         } else {
             assert_eq!(ticked, 0, "a hidden window runs no display link: {state}");
         }
@@ -476,6 +485,7 @@ mod macos {
             style: LiquidGlassStyle::Regular,
             group_id,
             alpha: 1.,
+            triangle: None,
         }
     }
 
@@ -810,6 +820,7 @@ mod macos {
                 display_p3: true,
             })),
             alpha,
+            triangle: None,
         }
     }
 

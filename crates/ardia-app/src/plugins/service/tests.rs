@@ -9,6 +9,7 @@ use super::*;
 struct FakeEnv {
     notified: Mutex<usize>,
     opened: Mutex<Vec<(WindowId, String)>>,
+    opened_after: Mutex<Vec<(WindowId, String, Option<TabId>)>>,
     toasts: Mutex<Vec<String>>,
     urls: Mutex<HashMap<TabId, String>>,
     browser: Mutex<Option<Arc<ardia_state::BrowserState>>>,
@@ -45,6 +46,20 @@ impl PluginEnv for FakeEnv {
     fn open_url(&self, window: &WindowId, url: &str, _: bool) -> Option<TabId> {
         self.opened.lock().push((window.clone(), url.to_owned()));
         Some(TabId::new("new-tab"))
+    }
+    fn open_url_after(
+        &self,
+        window: &WindowId,
+        url: &str,
+        activate: bool,
+        after: Option<&TabId>,
+    ) -> Option<TabId> {
+        let mut opened_after = self.opened_after.lock();
+        let id = TabId::new(format!("new-tab-{}", opened_after.len() + 1));
+        opened_after.push((window.clone(), url.to_owned(), after.cloned()));
+        drop(opened_after);
+        let _ = self.open_url(window, url, activate);
+        Some(id)
     }
     fn toast(&self, _: &WindowId, title: &str, _: Option<&str>) {
         self.toasts.lock().push(title.to_owned());
@@ -3547,4 +3562,52 @@ fn turning_a_plugin_on_and_off_never_waits_on_a_config_json_that_is_not_a_file()
     );
     std::fs::write(&config, r#"{"settings":{"readerFont":"serif"}}"#).unwrap();
     assert!(crate::plugins::defaults::file_keys(config.parent().unwrap()).contains("readerFont"));
+}
+
+#[test]
+fn plugin_open_chains_after_anchor_across_multiple_urls() {
+    let dir = tempfile::tempdir().unwrap();
+    write_plugin(
+        dir.path(),
+        "opener",
+        r#"{"manifest":2,"name":"opener","title":"Opener","permissions":{"commands":true}}"#,
+        &[],
+    );
+    let (service, env) = service(dir.path());
+    service.start();
+    let manifest = {
+        let state = service.state.lock();
+        state.listings["opener"]
+            .read
+            .manifest
+            .clone()
+            .expect("manifest")
+    };
+    let params: Map<String, Value> = serde_json::from_value(json!({
+        "urls": [
+            "https://one.example/",
+            "https://two.example/",
+            "https://three.example/"
+        ]
+    }))
+    .unwrap();
+    let reply = service.open_tabs("opener", &manifest, &params);
+    assert_eq!(reply.pointer("/result/ok"), Some(&Value::Bool(true)));
+    let recorded = env.opened_after.lock().clone();
+    assert_eq!(
+        recorded,
+        vec![
+            (WindowId::new("w1"), "https://one.example/".into(), None),
+            (
+                WindowId::new("w1"),
+                "https://two.example/".into(),
+                Some(TabId::new("new-tab-1")),
+            ),
+            (
+                WindowId::new("w1"),
+                "https://three.example/".into(),
+                Some(TabId::new("new-tab-2")),
+            ),
+        ]
+    );
 }
