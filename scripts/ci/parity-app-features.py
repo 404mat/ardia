@@ -110,7 +110,10 @@ def act(name,window=None):
  n=find(name,window);ui('act',n['id']);time.sleep(.5)
 
 def shortcuts():
- rpc('run',{'command':'openSettings','arg':'shortcuts'});time.sleep(1);shot('01-settings-shortcuts')
+ rpc('settings.set',{'values':{'shortcuts':{'openSettings':'f6','importBrowserData':'f8','closeWindow':'f10'}}});key('f6');time.sleep(.7);shot('00-settings-general')
+ try:act('Shortcuts','Settings')
+ except Blocked:act('Keyboard Shortcuts','Settings')
+ shot('01-settings-shortcuts')
  nodes=ui();names=[n['name'] for n in nodes]
  matches=[n for n in nodes if n['name'].replace(' ','').lower() in ['shortcutctrl+t','shortcutcontrol+t']]
  if not matches:raise Blocked('shortcut list screenshot captured; New Tab keycap absent from ordinary accessibility tree')
@@ -122,14 +125,14 @@ def shortcuts():
  return {'list':names,'persisted':s,'tabsBefore':len(before),'tabsAfter':len(after)}
 def close_dismissal():
  rpc('settings.set',{'values':{'warnBeforeClosingWindow':True}})
- before=rpc('windows');rpc('run',{'command':'closeWindow'});time.sleep(.5);shot('03-close-warning')
+ before=rpc('windows');key('f10');time.sleep(.5);shot('03-close-warning')
  nodes=ui()
  if not any(n['name'].lower() in ['cancel','keep window','keep browsing'] for n in nodes):raise Blocked('close command sent; no observable ordinary confirmation to dismiss')
  key('escape');time.sleep(.5);after=rpc('windows');shot('04-close-dismissed')
  assert main in json.dumps(after),'Escape removed the browser window'
  return {'before':before,'after':after}
 def import_browser(browser):
- rpc('run',{'command':'importBrowserData'});time.sleep(1);shot('05-'+browser+'-import-choose')
+ key('f8');time.sleep(1);shot('05-'+browser+'-import-choose')
  act('Firefox' if browser=='firefox' else 'Zen')
  for label in ['History','Bookmarks','Favorites','Pinned Tabs']:
   try:
@@ -153,7 +156,7 @@ def import_browser(browser):
  act('Done')
  return {'history':history,'completion':'ordinary import Done observed','favicons':'checked independently after quit'}
 def clash():
- rpc('run',{'command':'importBrowserData'});time.sleep(.7);act('Firefox');act('Continue');time.sleep(.8)
+ key('f8');time.sleep(.7);act('Firefox');act('Continue');time.sleep(.8)
  try:find('Replace')
  except Blocked:raise Blocked('fixture import did not produce an ordinary clash prompt; safe dismissal remains unverified')
  before=rpc('profiles.list');key('escape','settings');time.sleep(1);after=rpc('profiles.list');shot('08-import-clash-escape')
@@ -179,7 +182,12 @@ try:
   try:connection=connect();return True
   except Exception:return False
  until(ready,120)
- rpc('hello',{'protocol':4});status=rpc('status');save('startup-status',status);main=status.get('focusedWindow')
+ def hello_ready():
+  try:return rpc('hello',{'protocol':4})
+  except Blocked as e:
+   if "didn't answer in time" in str(e):return False
+   raise
+ until(hello_ready,60);status=rpc('status');save('startup-status',status);main=status.get('focusedWindow')
  if not main:raise Blocked('no restored ordinary browser window')
  ui();time.sleep(.3)
  try:act('Not now')
