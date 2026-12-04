@@ -70,14 +70,6 @@ export const createTabsSlice: StateCreator<BrowserState, [], [], TabsSlice> = (s
   closedTabs: [],
 
   newTab(windowId, options) {
-    if (options?.newTabCommand && !options.url && !options.adoptId && !options.gated && !options.closeReturnTo) {
-      const state = get();
-      const win = state.windows[windowId];
-      const profileId = win?.kind !== "private" && options.profileId && state.profiles[options.profileId] ? options.profileId : win?.profileId;
-      const activeId = profileId && win?.activeTabIds[profileId];
-      const active = activeId ? state.tabs[activeId] : undefined;
-      if (active?.pin?.as === "tile" && active.url) options = { ...options, closeReturnTo: active.id };
-    }
     const home = options?.newTabCommand && !options.url && !options.adoptId && !options.gated ? newTabPageChoice(get(), windowId, options.profileId) : undefined;
     if (home?.url) return get().newTab(windowId, { ...options, url: home.url });
     const small = get().windows[windowId];

@@ -27,7 +27,6 @@ export type NewTabOptions = {
   background?: boolean;
   adoptId?: AdoptId;
   openerId?: string;
-  closeReturnTo?: string;
   profileId?: string;
   pinned?: boolean;
   snapshot?: Partial<TabSnapshot>;
@@ -118,6 +117,14 @@ function withoutTopApps(s: BrowserState, ids: string[]): string[] {
   return others.length ? others : ids;
 }
 
+function withoutReturnsTo(s: BrowserState, closing: string[]): BrowserState {
+  const returning = Object.values(s.tabs).filter((t) => t.closeReturnTo && closing.includes(t.closeReturnTo));
+  if (!returning.length) return s;
+  let tabs = s.tabs;
+  for (const { closeReturnTo: _, ...t } of returning) tabs = withEntry(tabs, t.id, t);
+  return { ...s, tabs };
+}
+
 export function closingTabs(s: BrowserState, ids: string[], { lastClosesWindow = false, keepTopApps = s.settings.keepTopAppsRunning, unrecorded = false, userClose }: CloseOptions = {}): [BrowserState, string[]] {
   let next = s;
   for (const id of ids) {
@@ -125,6 +132,7 @@ export function closingTabs(s: BrowserState, ids: string[], { lastClosesWindow =
     if (source) next = withoutPeek(next, source);
   }
   const asked = ids.filter((id) => next.tabs[id]);
+  next = withoutReturnsTo(next, asked);
   next = unloadPinnedTabs(next, asked, keepTopApps, userClose);
   const gone = asked.filter((id) => !inPinnedContainer(next, id));
   const goneIds = new Set(gone);
@@ -139,7 +147,7 @@ export function closingTabs(s: BrowserState, ids: string[], { lastClosesWindow =
     else closedWindows.add(w.id);
   }
   const removed = gone.filter((id) => !closedWindows.has(next.tabs[id]!.windowId));
-  return [removeTabs(next, removed, !unrecorded, userClose), [...closedWindows]];
+  return [withoutReturnsTo(removeTabs(next, removed, !unrecorded, userClose), asked), [...closedWindows]];
 }
 
 function pinnedInsertionIndex(s: BrowserState, w: BrowserWindow): number {
@@ -364,7 +372,8 @@ export function withNewTab(s: BrowserState, windowId: string, o: NewTabOptions =
   if (o.openerId && !o.background) s = forgetOpeners(s, windowId, profileId);
   const url = o.url ? resolveTyped(s.settings, o.url) : "";
   const tab = makeTab(windowId, profileId, url, { ...o.snapshot, pin: o.pinned === false ? null : (o.snapshot?.pin ?? (o.pinned ? TILE_PIN : null)) });
-  tab.closeReturnTo = o.closeReturnTo;
+  const shown = w.activeTabIds[profileId];
+  if (!o.background && !tab.pin && shown && isTopApp(s.tabs[shown])) tab.closeReturnTo = shown;
   if (tab.page.kind === "loaded" && !o.snapshot) tab.page = loadedPage(navigationTo(url, !o.replaced));
   tab.openerId = o.openerId ?? null;
   if (o.openerId) tab.linkOpenerId = o.openerId;

@@ -101,24 +101,20 @@ export function switchKeepsOpeners(s: BrowserState, from: string, to: string): b
   return a === b || b === from || a === to;
 }
 
+function topAppLeftFor(s: BrowserState, closed: string, order: string[], removed: ReadonlySet<string>): string | undefined {
+  const closedTab = s.tabs[closed];
+  const topApp = closedTab?.closeReturnTo ? s.tabs[closedTab.closeReturnTo] : undefined;
+  if (s.settings.afterClosingTab !== "previouslyActive" || !topApp || removed.has(topApp.id) || !order.includes(topApp.id)) return undefined;
+  if (topApp.pin?.as !== "tile" || isAsleep(topApp) || topApp.windowId !== closedTab!.windowId || topApp.profileId !== closedTab!.profileId) return undefined;
+  const shownLast = order.every((id) => id === topApp.id || id === closed || removed.has(id) || s.tabs[id]!.unseen || s.tabs[id]!.lastActiveAt <= topApp.lastActiveAt);
+  return shownLast ? topApp.id : undefined;
+}
+
 export function closeSuccessor(s: BrowserState, closed: string, order: string[], left: string[], removed: ReadonlySet<string> = new Set()): string | undefined {
+  const topApp = topAppLeftFor(s, closed, order, removed);
+  if (topApp) return topApp;
   const at = order.indexOf(closed);
   const nearest = [...left.filter((id) => order.indexOf(id) > at), ...left.filter((id) => order.indexOf(id) < at).reverse()];
-  const closedTab = s.tabs[closed];
-  const returnTo = closedTab?.closeReturnTo;
-  const target = returnTo && !removed.has(returnTo) && order.includes(returnTo) ? s.tabs[returnTo] : undefined;
-  const latestSeenAt = order
-    .filter((id) => id !== closed && !removed.has(id) && !s.tabs[id]?.unseen)
-    .reduce((latest, id) => Math.max(latest, s.tabs[id]!.lastActiveAt), Number.NEGATIVE_INFINITY);
-  if (
-    s.settings.afterClosingTab === "previouslyActive" &&
-    target?.pin?.as === "tile" &&
-    target.url &&
-    !target.unseen &&
-    target.windowId === closedTab?.windowId &&
-    target.profileId === closedTab?.profileId &&
-    target.lastActiveAt >= latestSeenAt
-  ) return target.id;
   const awake = nearest.filter((id) => !sleepsNow(s, id));
   const open = nearest.filter((id) => !isAsleep(s.tabs[id]));
   const pool = awake.length ? awake : open.length ? open : nearest;

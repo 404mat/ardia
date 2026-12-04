@@ -70,26 +70,9 @@ impl Tx<'_> {
             }
         }
         if self.s.settings.after_closing_tab == AfterClosingTab::PreviouslyActive
-            && let Some(return_to) = self
-                .s
-                .tabs
-                .get(closed)
-                .and_then(|tab| tab.close_return_to.as_ref())
-            && !gone.contains(return_to)
-            && let Some(target) = self.s.tabs.get(return_to)
-            && target.window_id.as_str() == w.id.as_str()
-            && &target.profile_id == profile
-            && crate::pin_share::is_top_app(target)
-            && !target.url.is_empty()
-            && !target.unseen
-            && w.tab_ids
-                .iter()
-                .filter(|id| *id != return_to && !gone.contains(*id))
-                .filter_map(|id| self.s.tabs.get(id))
-                .filter(|tab| &tab.profile_id == profile && !tab.unseen)
-                .all(|tab| target.last_active_at >= tab.last_active_at)
+            && let Some(top_app) = self.top_app_left_for(w, profile, closed, gone)
         {
-            return Some(return_to.clone());
+            return Some(top_app);
         }
         let order: Vec<&TabId> = w
             .tab_ids
@@ -182,6 +165,53 @@ impl Tx<'_> {
                         .max_by_key(|t| self.s.tabs[*t].last_active_at)
                         .cloned()
                 }
+            }
+        }
+    }
+
+    fn top_app_left_for(
+        &self,
+        w: &BrowserWindow,
+        profile: &ProfileId,
+        closed: &TabId,
+        gone: &HashSet<TabId>,
+    ) -> Option<TabId> {
+        let top_app_id = self.s.tabs.get(closed)?.close_return_to.as_ref()?;
+        let top_app = self.s.tabs.get(top_app_id)?;
+        let still_there = !gone.contains(top_app_id)
+            && top_app.window_id == w.id
+            && &top_app.profile_id == profile
+            && crate::pin_share::is_top_app(top_app)
+            && !top_app.is_unloaded();
+        let shown_last = || {
+            w.tab_ids
+                .iter()
+                .filter(|id| *id != top_app_id && !gone.contains(*id))
+                .filter_map(|id| self.s.tabs.get(id))
+                .filter(|tab| &tab.profile_id == profile && !tab.unseen)
+                .all(|tab| tab.last_active_at <= top_app.last_active_at)
+        };
+        (still_there && shown_last()).then(|| top_app_id.clone())
+    }
+
+    fn forget_returns_to(&mut self, top_apps: &[TabId]) {
+        if top_apps.is_empty() {
+            return;
+        }
+        let returning: Vec<TabId> = self
+            .s
+            .tabs
+            .values()
+            .filter(|t| {
+                t.close_return_to
+                    .as_ref()
+                    .is_some_and(|to| top_apps.contains(to))
+            })
+            .map(|t| t.id.clone())
+            .collect();
+        for id in returning {
+            if let Some(t) = self.tab_mut(&id) {
+                t.close_return_to = None;
             }
         }
     }
@@ -665,6 +695,7 @@ impl Tx<'_> {
             .filter(|id| self.s.tabs.contains_key(*id))
             .cloned()
             .partition(|id| record && self.s.in_pinned_container(id.as_str()));
+        self.forget_returns_to(&pinned);
         self.close_pinned(&pinned);
         let gone: HashSet<&TabId> = regular.iter().collect();
         let keep = self.keep_top_apps();
@@ -739,6 +770,7 @@ impl Tx<'_> {
             }
         }
         self.remove_tabs(&regular, record);
+        self.forget_returns_to(&pinned);
         if switched > 0 {
             self.out
                 .counts

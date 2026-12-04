@@ -25,14 +25,15 @@ impl Tx<'_> {
             self.forget_openers(window, &profile);
         }
         let shown_before = w.active_tab_ids.get(&profile).cloned();
-        let close_return_to = spec.close_return_to.filter(|id| {
-            shown_before.as_ref() == Some(id)
-                && self.s.tabs.get(id).is_some_and(|tab| {
-                    tab.profile_id == profile
-                        && crate::pin_share::is_top_app(tab)
-                        && !tab.url.is_empty()
-                })
-        });
+        let shown_top_app = shown_before
+            .clone()
+            .filter(|_| !spec.background)
+            .filter(|id| {
+                self.s
+                    .tabs
+                    .get(id)
+                    .is_some_and(|t| crate::pin_share::is_top_app(t))
+            });
         let link_opener = spec.opener.clone().filter(|_| !spec.background);
         let id = self.ids.tab();
         let opener = spec
@@ -65,7 +66,7 @@ impl Tx<'_> {
         }
         tab.opener_id = spec.opener.clone();
         tab.link_opener_id = spec.opener;
-        tab.close_return_to = close_return_to;
+        tab.close_return_to = shown_top_app.filter(|_| tab.pin.is_none());
         tab.unseen = spec.background;
         let index =
             spec.index.unwrap_or_else(|| {
