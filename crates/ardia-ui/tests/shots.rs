@@ -232,6 +232,70 @@ mod mac {
         shot.save("bookmarks-bar-light-site-dark-window", 0, 110);
     }
 
+    fn shoot_new_tab_close_returning_to_a_top_app() {
+        let mut top_app = None;
+        let mut shot = Shot::open(|host, window| {
+            host.dispatch(Action::UpdateSettings {
+                patch: SettingsPatch::new().set("afterClosingTab", "previouslyActive"),
+                from_sync: false,
+            });
+            let id = host
+                .store()
+                .dispatch(Action::NewTab {
+                    window: window.clone(),
+                    tab: NewTab {
+                        url: Some("https://top-app.example/".into()),
+                        ..NewTab::default()
+                    },
+                })
+                .expect("the Top App opens")
+                .tab
+                .expect("the Top App tab");
+            host.dispatch(Action::SetPin {
+                tab: id.clone(),
+                pin: Some(ardia_state::model::TabPin::TILE),
+            });
+            host.dispatch(Action::NewTab {
+                window: window.clone(),
+                tab: NewTab {
+                    url: Some("https://regular.example/".into()),
+                    ..NewTab::default()
+                },
+            });
+            host.dispatch(Action::ActivateTab { tab: id.clone() });
+            top_app = Some(id);
+        });
+        let top_app = top_app.expect("the Top App tab");
+        let new_tab = shot
+            .host
+            .store()
+            .dispatch(Action::NewTab {
+                window: shot.window.clone(),
+                tab: NewTab {
+                    close_return_to: Some(top_app.clone()),
+                    ..NewTab::default()
+                },
+            })
+            .expect("the new tab opens")
+            .tab
+            .expect("the new tab");
+        shot.settle();
+        shot.save("new-tab-close-top-app-before", 0, 120);
+        shot.act(Action::CloseTabs {
+            tabs: vec![new_tab],
+            last_closes_window: false,
+        });
+        assert_eq!(
+            shot.host
+                .store()
+                .snapshot()
+                .active_tab(shot.window.as_str())
+                .map(|tab| tab.id.clone()),
+            Some(top_app)
+        );
+        shot.save("new-tab-close-top-app-after", 0, 120);
+    }
+
     fn titled_tabs(host: &MockUiHost, window: &WindowId, count: usize) -> Vec<TabId> {
         host.dispatch(Action::UpdateSettings {
             patch: SettingsPatch::new()
@@ -812,6 +876,10 @@ mod mac {
                 shoot_the_selected_row_resting_and_lifted_in_dark_green,
             ),
         ];
+        if std::env::var("ARDIA_SHOT_ONLY").as_deref() == Ok("new-tab-close-top-app") {
+            shoot_new_tab_close_returning_to_a_top_app();
+            return;
+        }
         if let Ok(only) = std::env::var("ARDIA_SHOT_ONLY") {
             for (name, film) in films {
                 if only.split(',').any(|o| o == name) {

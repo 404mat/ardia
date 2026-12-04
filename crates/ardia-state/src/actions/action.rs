@@ -48,6 +48,7 @@ pub struct NewTab {
     pub url: Option<String>,
     pub profile: Option<ProfileId>,
     pub opener: Option<TabId>,
+    pub close_return_to: Option<TabId>,
     pub background: bool,
     pub index: Option<usize>,
     pub after: Option<TabId>,

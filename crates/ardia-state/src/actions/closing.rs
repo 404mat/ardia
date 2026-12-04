@@ -69,6 +69,28 @@ impl Tx<'_> {
                 return other;
             }
         }
+        if self.s.settings.after_closing_tab == AfterClosingTab::PreviouslyActive
+            && let Some(return_to) = self
+                .s
+                .tabs
+                .get(closed)
+                .and_then(|tab| tab.close_return_to.as_ref())
+            && !gone.contains(return_to)
+            && let Some(target) = self.s.tabs.get(return_to)
+            && target.window_id.as_str() == w.id.as_str()
+            && &target.profile_id == profile
+            && crate::pin_share::is_top_app(target)
+            && !target.url.is_empty()
+            && !target.unseen
+            && w.tab_ids
+                .iter()
+                .filter(|id| *id != return_to && !gone.contains(*id))
+                .filter_map(|id| self.s.tabs.get(id))
+                .filter(|tab| &tab.profile_id == profile && !tab.unseen)
+                .all(|tab| target.last_active_at >= tab.last_active_at)
+        {
+            return Some(return_to.clone());
+        }
         let order: Vec<&TabId> = w
             .tab_ids
             .iter()

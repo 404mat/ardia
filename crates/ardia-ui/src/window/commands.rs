@@ -128,6 +128,10 @@ impl BrowserWindowView {
             self.toggle_new_tab_bar(None, window, cx);
             return;
         }
+        let close_return_to = self
+            .active_tab()
+            .filter(|tab| tab.pin.as_ref().is_some_and(TabPin::is_tile) && !tab.url.is_empty())
+            .map(|tab| tab.id.clone());
         let home = self.host.new_tab_home(&self.window_id);
         if let Some(url) = home.url {
             self.dispatch(
@@ -135,6 +139,7 @@ impl BrowserWindowView {
                     window: self.window_id.clone(),
                     tab: NewTab {
                         url: Some(url),
+                        close_return_to,
                         ..NewTab::default()
                     },
                 },
@@ -147,7 +152,10 @@ impl BrowserWindowView {
         self.dispatch(
             Action::NewTab {
                 window: self.window_id.clone(),
-                tab: NewTab::default(),
+                tab: NewTab {
+                    close_return_to,
+                    ..NewTab::default()
+                },
             },
             window,
             cx,
