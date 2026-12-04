@@ -399,6 +399,32 @@ fn settings_answer_like_the_old_socket() {
 }
 
 #[test]
+fn setting_the_current_tab_layout_moves_a_window_with_its_own_layout() {
+    use ardia_state::model::TabLayout;
+    let mut rig = Rig::new();
+    let window = rig.window();
+    rig.app
+        .dispatch_action(Action::SetTabLayout {
+            window: Some(window.clone()),
+            layout: TabLayout::Top,
+        })
+        .expect("own layout");
+    let set = rig.result(
+        "settings.set",
+        json!({ "values": { "tabLayout": "sidebar" } }),
+    );
+    assert_eq!(set["changed"], json!(["tabLayout"]));
+    let state = rig.app.store().snapshot();
+    assert_eq!(state.windows[&window].tab_layout, None);
+    assert_eq!(state.tab_layout(window.as_str()), TabLayout::Sidebar);
+    let again = rig.result(
+        "settings.set",
+        json!({ "values": { "tabLayout": "sidebar" } }),
+    );
+    assert_eq!(again["changed"], json!([]));
+}
+
+#[test]
 fn search_engines_answer_like_the_old_socket() {
     let mut rig = Rig::new();
     let engines = rig.result("search.engines", json!({}));

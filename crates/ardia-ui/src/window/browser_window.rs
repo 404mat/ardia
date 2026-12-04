@@ -50,9 +50,7 @@ use crate::window::layout::{ChromeLayout, LayoutInput, Rect, chrome_layout};
 use crate::window::motion::{Curve, DOCK_SLIDE_MS, DockMove, Motion, dock_move};
 use crate::window::native_views::NativeViews;
 use crate::window::page_full_screen::entry_kind;
-use crate::window::page_overlays::{
-    OverlayInput, PaneOverlayMsg, PaneOverlays, shown_notice, shows_empty_card,
-};
+use crate::window::page_overlays::{OverlayInput, PaneOverlayMsg, PaneOverlays, shows_empty_card};
 use crate::window::panes::{CardSpec, ChromeSource, PaneSlot, SidebarSpec};
 use crate::window::profile_pager::{PagerOutcome, ProfilePager, neighbour_backdrop};
 use crate::window::retiring_page::{RETIRING_SUFFIX, retiring_slot, retiring_swap, shows_retiring};
@@ -136,6 +134,9 @@ pub struct BrowserWindowView {
     webkit_focus_restore: Option<Option<ardia_telemetry::consent::Consent>>,
     title: String,
     toast_timers: HashMap<u64, Task<()>>,
+    toast_armed: HashMap<u64, i64>,
+    toast_seen: std::collections::HashSet<u64>,
+    toast_stack: crate::popovers::toast::ToastStack,
     toast_focus: [FocusHandle; 2],
     removed: bool,
     sidebar_field: bool,
@@ -411,6 +412,9 @@ impl BrowserWindowView {
             webkit_focus_restore: None,
             title: String::new(),
             toast_timers: HashMap::new(),
+            toast_armed: HashMap::new(),
+            toast_seen: std::collections::HashSet::new(),
+            toast_stack: crate::popovers::toast::ToastStack::default(),
             toast_focus,
             removed: false,
             sidebar_field: false,
@@ -998,11 +1002,11 @@ impl BrowserWindowView {
     }
 
     fn shown_two_button_toast(&self) -> Option<u64> {
-        self.state
-            .window(self.window_id.as_str())
-            .and_then(|w| w.chrome.toasts.back())
-            .filter(|toast| crate::popovers::toast::holds_on_hover(toast))
-            .map(|toast| toast.id)
+        let browser = self.state.window(self.window_id.as_str())?;
+        crate::popovers::toast::focus_owner(
+            crate::popovers::toast::shown_toasts(&self.state, browser),
+            &self.ui.toast_hold,
+        )
     }
 
     fn toast_focus_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1061,17 +1065,19 @@ impl BrowserWindowView {
         toasts: &std::collections::VecDeque<ardia_state::windows::Toast>,
         cx: &mut Context<Self>,
     ) {
-        let shown = toasts.back().map(|toast| toast.id);
-        let replaced: Vec<u64> = toasts
-            .iter()
-            .map(|toast| toast.id)
-            .filter(|id| Some(*id) != shown)
-            .collect();
-        if !replaced.is_empty() {
+        crate::popovers::toast::forget_withdrawn(&self.state);
+        let (live, withdrawn): (
+            Vec<&ardia_state::windows::Toast>,
+            Vec<&ardia_state::windows::Toast>,
+        ) = toasts.iter().partition(|toast| {
+            crate::popovers::toast::still_shown(&self.state, &self.window_id, toast)
+        });
+        if !withdrawn.is_empty() {
             let host = std::sync::Arc::clone(&self.host);
             let window = self.window_id.clone();
+            let ids: Vec<u64> = withdrawn.iter().map(|toast| toast.id).collect();
             cx.defer(move |_| {
-                for id in replaced {
+                for id in ids {
                     host.dispatch(Action::DismissToast {
                         window: window.clone(),
                         id,
@@ -1079,30 +1085,129 @@ impl BrowserWindowView {
                 }
             });
         }
-        self.toast_timers.retain(|id, _| Some(*id) == shown);
-        let now = ardia_state::store::now_ms();
-        self.ui.toast_hold.forget(|id| Some(id) == shown);
+        let alive = |id: u64| live.iter().any(|toast| toast.id == id);
+        let live_ids: Vec<u64> = live.iter().map(|toast| toast.id).collect();
+        for _ in 0..crate::popovers::toast::note_stacked_arrivals(&live_ids, &mut self.toast_seen) {
+            ardia_telemetry::counts::count("toasts_stacked");
+        }
+        self.toast_seen.retain(|id| alive(*id));
+        self.toast_timers.retain(|id, _| alive(*id));
+        self.toast_armed.retain(|id, _| alive(*id));
+        let now = crate::sidebar::motion_clock::now_ms();
+        self.ui.toast_hold.forget(alive);
         let hold = self.ui.toast_hold;
-        if let Some(toast) = toasts.back() {
+        for toast in live {
+            let toast = &self.toast_stack.as_shown(toast);
             let Some(expires) = hold.deadline(toast) else {
                 self.toast_timers.remove(&toast.id);
-                return;
+                self.toast_armed.remove(&toast.id);
+                self.toast_stack.stop_leaving(toast.id);
+                continue;
             };
-            if self.toast_timers.contains_key(&toast.id) {
-                return;
+            if self
+                .toast_armed
+                .get(&toast.id)
+                .is_some_and(|armed| *armed != expires)
+            {
+                self.toast_timers.remove(&toast.id);
+                self.toast_stack.stop_leaving(toast.id);
             }
-            let wait = Duration::from_millis(expires.saturating_sub(now).max(0) as u64)
-                + crate::primitives::sheets::TOAST_FADE_OUT.0;
+            if self.toast_timers.contains_key(&toast.id) {
+                continue;
+            }
+            let to_deadline = Duration::from_millis(expires.saturating_sub(now).max(0) as u64);
             let id = toast.id;
             let window = self.window_id.clone();
             let task = cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(wait).await;
-                let _ = this.update(cx, |view, _| {
-                    view.host.dispatch(Action::DismissToast { window, id });
-                });
+                cx.background_executor().timer(to_deadline).await;
+                let _ = this.update(cx, |view, cx| view.toast_deadline_reached(window, id, cx));
             });
             self.toast_timers.insert(toast.id, task);
+            self.toast_armed.insert(toast.id, expires);
         }
+    }
+
+    fn toast_deadline_reached(&mut self, window: WindowId, id: u64, cx: &mut Context<Self>) {
+        self.toast_timers.remove(&id);
+        let Some(toasts) = self
+            .state
+            .window(window.as_str())
+            .map(|w| w.chrome.toasts.clone())
+        else {
+            return;
+        };
+        let Some(toast) = toasts.iter().find(|toast| toast.id == id) else {
+            return;
+        };
+        let armed = self.toast_armed.remove(&id);
+        let deadline = self
+            .ui
+            .toast_hold
+            .deadline(&self.toast_stack.as_shown(toast));
+        let now = crate::sidebar::motion_clock::now_ms();
+        let deadline = match deadline {
+            Some(deadline) if deadline <= now || armed.is_some_and(|armed| deadline <= armed) => {
+                deadline
+            }
+            _ => {
+                self.toast_stack.stop_leaving(id);
+                self.schedule_toasts(&toasts, cx);
+                cx.notify();
+                return;
+            }
+        };
+        if cx.reduce_motion() || !self.toast_stack.painted(toast) {
+            self.toast_stack.stop_leaving(id);
+            self.host.dispatch(Action::DismissToast { window, id });
+            cx.notify();
+            return;
+        }
+        self.toast_stack.start_leaving(toast, deadline, now);
+        self.toast_armed.insert(id, deadline);
+        let leave = Duration::from_millis(crate::popovers::toast_motion::LEAVE_MS as u64);
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(leave).await;
+            let _ = this.update(cx, |view, cx| view.toast_left(window, id, cx));
+        });
+        self.toast_timers.insert(id, task);
+        cx.notify();
+    }
+
+    fn toast_left(&mut self, window: WindowId, id: u64, cx: &mut Context<Self>) {
+        self.toast_timers.remove(&id);
+        let Some(toasts) = self
+            .state
+            .window(window.as_str())
+            .map(|w| w.chrome.toasts.clone())
+        else {
+            return;
+        };
+        let Some(toast) = toasts.iter().find(|toast| toast.id == id) else {
+            return;
+        };
+        if self.toast_stack.leave_still_due(toast, &self.ui.toast_hold) {
+            self.host.dispatch(Action::DismissToast { window, id });
+        } else {
+            self.toast_stack.stop_leaving(id);
+            self.toast_armed.remove(&id);
+            self.schedule_toasts(&toasts, cx);
+        }
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn toast_leaving_since(&self, id: u64) -> Option<i64> {
+        self.toast_stack.leaving_since(id)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn toast_timers_armed(&self) -> usize {
+        self.toast_timers.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn forget_toast_paint(&mut self) {
+        self.toast_stack = crate::popovers::toast::ToastStack::default();
     }
 
     pub(crate) fn handle(&mut self, msg: Msg, window: &mut Window, cx: &mut Context<Self>) {
@@ -1179,6 +1284,9 @@ impl BrowserWindowView {
                 cx,
             ),
             Msg::ToastHeld { id, by, held } => {
+                if held {
+                    self.toast_stack.stop_leaving(id);
+                }
                 let mut hold = self.ui.toast_hold;
                 hold.press(id, by, held, ardia_state::store::now_ms());
                 if hold != self.ui.toast_hold {
@@ -1571,21 +1679,16 @@ impl BrowserWindowView {
         );
     }
 
-    pub(crate) fn notify_toast(
+    pub(crate) fn push_toast(
         &mut self,
-        message: impl Into<String>,
+        toast: ardia_state::windows::Toast,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.dispatch(
             Action::PushToast {
                 window: self.window_id.clone(),
-                toast: crate::popovers::toast::toast(
-                    message,
-                    ardia_state::windows::ToastKind::Info,
-                    None,
-                    ardia_state::store::now_ms(),
-                ),
+                toast,
             },
             window,
             cx,
@@ -3969,6 +4072,10 @@ impl BrowserWindowView {
         if layout.layout != EffectiveLayout::TopStrip {
             crate::sidebar::strip_modes::forget(&self.window_id);
         }
+        let strip_peek = layout.shows_strip_peek(page_full);
+        if !strip_peek {
+            crate::sidebar::tab_strip::reset_peek(&self.window_id);
+        }
         let developer_bar =
             crate::content::developer_bar::shows(&state, &self.window_id, &layout, page_full);
         let plugin_page_bar =
@@ -4077,12 +4184,6 @@ impl BrowserWindowView {
                     }),
                     reduce_motion: self.reduce_motion(cx),
                 },
-                notice: shown_notice(
-                    &state,
-                    self.window_id.as_str(),
-                    active_id.as_ref(),
-                    self.host.new_tab_notice(&self.window_id),
-                ),
                 control: self.host.program_control(),
             },
             now,
@@ -4101,6 +4202,39 @@ impl BrowserWindowView {
             self.handle(msg, window, cx);
         }
         let swipe_motion = self.swipe.animating(now);
+        let still = self.reduce_motion(cx);
+        let shown_toasts: Vec<&ardia_state::windows::Toast> =
+            crate::popovers::toast::shown_toasts(&state, &browser).collect();
+        let toast_ids: Vec<u64> = shown_toasts.iter().map(|toast| toast.id).collect();
+        let toasts_sliding = self.toast_stack.sync(&toast_ids, still, now);
+        let toasts_now = crate::sidebar::motion_clock::now_ms();
+        let first_painted = self
+            .toast_stack
+            .note_painted(&shown_toasts, toasts_now, still);
+        if !first_painted.is_empty() {
+            for id in &first_painted {
+                self.toast_timers.remove(id);
+            }
+            self.schedule_toasts(&browser.chrome.toasts, cx);
+        }
+        let toast_motion =
+            self.toast_stack
+                .moving(&shown_toasts, toasts_now, still, toasts_sliding);
+        let finished_leaving =
+            self.toast_stack
+                .finished_leaving(&shown_toasts, &self.ui.toast_hold, toasts_now);
+        if !finished_leaving.is_empty() {
+            let host = Arc::clone(&self.host);
+            let window = self.window_id.clone();
+            cx.defer(move |_| {
+                for id in finished_leaving {
+                    host.dispatch(Action::DismissToast {
+                        window: window.clone(),
+                        id,
+                    });
+                }
+            });
+        }
         let swipe_closes = crate::window::swipe_overlay::back_closes(
             &state,
             self.host.as_ref(),
@@ -4115,6 +4249,7 @@ impl BrowserWindowView {
         if fading
             || sliding
             || overlay_motion
+            || toast_motion
             || swipe_motion
             || panel_motion.moving
             || share_moving
@@ -4487,10 +4622,6 @@ impl BrowserWindowView {
             .when_some(layout.strip, |this, rect| {
                 this.child(tab_strip::tab_strip(&chrome.ink(), rect))
             })
-            .when(
-                layout.layout == EffectiveLayout::TopStrip && layout.strip.is_none() && !page_full,
-                |this| this.child(tab_strip::strip_peek(&chrome.ink(), layout.width)),
-            )
             .children(docked_resize.map(&resize_handle))
             .child(card_view)
             .child(crate::window::swipe_tracker::swipe_area(
@@ -4628,6 +4759,9 @@ impl BrowserWindowView {
                 ))
             })
             .children(floating_resize.map(&resize_handle))
+            .when(strip_peek, |this| {
+                this.child(tab_strip::strip_peek(&chrome.ink(), layout.width))
+            })
             .when(downloads_open || downloads_appear > 0.0, |this| {
                 this.child(
                     deferred(downloads(&chrome, downloads_appear, downloads_press_away))
@@ -4736,7 +4870,7 @@ impl BrowserWindowView {
             .when_some(menu, |this, (target, at)| {
                 this.child(context_menu_cached(&chrome, &state, &target, at))
             })
-            .when_some(toasts(&chrome, page), |this, toasts| {
+            .when_some(toasts(&chrome, page, &self.toast_stack), |this, toasts| {
                 this.child(deferred(toasts).with_priority(2))
             })
             .when_some(

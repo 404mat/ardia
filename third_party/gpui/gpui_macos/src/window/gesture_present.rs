@@ -176,6 +176,9 @@ fn draw(window_state: &Rc<Mutex<MacWindowState>>, metal_frames: &MetalFrames) {
     frame_drawable::flush_transaction();
     let mut lock = window_state.lock();
     lock.in_frame_callback = false;
+    if lock.deferred_presents.is_empty() {
+        lock.flush_pending_traffic_light();
+    }
     lock.request_frame_callback = Some(callback);
     let deferred = lock.last_present_deferred;
     let discarded = std::mem::take(&mut lock.frame_drawable_discarded);
