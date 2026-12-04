@@ -2765,7 +2765,8 @@ impl BrowserWindowView {
         cx: &mut Context<Self>,
     ) {
         if !self.switcher_took_page_focus
-            && (self.natives.holds_focus(window, cx) || self.pending_page_focus.is_some())
+            && (self.natives.holds_focus(window, cx)
+                || (self.pending_page_focus.is_some() && self.focus.is_focused(window)))
         {
             self.switcher_took_page_focus = true;
             window.focus(&self.focus, cx);
