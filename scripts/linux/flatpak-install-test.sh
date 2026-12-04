@@ -188,7 +188,7 @@ except Exception as error:
     report("failed", repr(error))
     sys.exit(1)
 PY
-flatpak run --env=ARDIA_BACKGROUND=1 --env=ARDIA_DATA_DIR="$data" --command=sh "$app" -c "ardia --ozone-platform=x11 --use-angle=swiftshader >\"\$0/run.log\" 2>&1 & python3 \"\$0/control.py\" \"\$0\" \"\$1\" >\"\$0/control.log\" 2>&1; wait" "$box" "$socket" >/tmp/run.log 2>&1 &
+flatpak run --env=ARDIA_BACKGROUND=1 --env=ARDIA_DATA_DIR="$data" --command=sh "$app" -c "ardia --ozone-platform=x11 --use-angle=swiftshader >\"\$0/run.log\" 2>&1 & ardia=\$!; python3 \"\$0/control.py\" \"\$0\" \"\$1\" >\"\$0/control.log\" 2>&1; wait \$ardia; echo \$? >\"\$0/exited\"" "$box" "$socket" >/tmp/run.log 2>&1 &
 for _ in $(seq 1 120); do { [ -e "$box/loaded" ] || [ -e "$box/failed" ]; } && break; sleep 1; done
 [ -e "$box/loaded" ] || { cat "$box/failed" "$box/control.log" 2>/dev/null || true; tail -40 "$box/run.log" /tmp/run.log 2>/dev/null || true; fail "Ardia did not load a page over its control socket on Xvfb in the Flatpak"; }
 loaded=$(cat "$box/loaded")
@@ -202,7 +202,9 @@ touch "$box/quit"
 for _ in $(seq 1 30); do flatpak ps --columns=application | grep "$app" >/dev/null || break; sleep 1; done
 [ -e "$box/quitting" ] || { cat "$box/failed" "$box/control.log" 2>/dev/null || true; fail "Ardia did not take a quit over its control socket"; }
 ! flatpak ps --columns=application | grep "$app" >/dev/null || { tail -40 "$box/run.log" || true; fail "Ardia was still running 30 seconds after quit"; }
-echo "ok   quits over its control socket"
+exited=$(cat "$box/exited" 2>/dev/null || echo unknown)
+[ "$exited" = 0 ] || { tail -40 "$box/run.log" || true; fail "Ardia exited with $exited after quit"; }
+echo "ok   quits over its control socket and exits 0"
 flatpak kill "$app" 2>/dev/null || true
 for _ in $(seq 1 20); do flatpak ps --columns=application | grep "$app" >/dev/null || break; sleep 1; done
 test -d "$HOME/.var/app/$app" || fail "no data folder under ~/.var/app/$app after a run"
