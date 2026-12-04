@@ -555,18 +555,25 @@ mod group {
                 .to_str()
                 .is_some_and(|name| !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()));
             numeric
-                && std::fs::read_to_string(entry.path().join("stat"))
-                    .ok()
-                    .and_then(|stat| {
-                        let (_, rest) = stat.rsplit_once(')')?;
-                        let mut fields = rest.split_whitespace();
-                        let state = fields.next()?;
-                        fields.next()?;
-                        let member_of: i32 = fields.next()?.parse().ok()?;
-                        Some(member_of == group && !state.starts_with('Z'))
-                    })
-                    .unwrap_or(false)
+                && std::fs::read(entry.path().join("stat"))
+                    .is_ok_and(|stat| live_member_of(&stat, group))
         })
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    pub fn live_member_of(stat: &[u8], group: i32) -> bool {
+        let Some(name_end) = stat.iter().rposition(|byte| *byte == b')') else {
+            return false;
+        };
+        let Ok(fields) = std::str::from_utf8(&stat[name_end + 1..]) else {
+            return false;
+        };
+        let mut fields = fields.split_ascii_whitespace();
+        let (Some(state), Some(_), Some(member_of)) = (fields.next(), fields.next(), fields.next())
+        else {
+            return false;
+        };
+        member_of.parse::<i32>() == Ok(group) && !state.starts_with('Z')
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -3181,18 +3188,32 @@ sleep 0.2
         assert!(wait_until(|| read_pid(&leader_file).is_some()));
         let leader = read_pid(&leader_file).unwrap();
         assert_eq!(wait_child(&attempt, EVENTUALLY), STATUS_LEADER_EXITED);
+        let (leader_started, leader_is_zombie) =
+            process_state(leader).expect("the exited leader is still listed");
         assert!(
-            matches!(process_state(leader), Some((_, true))),
+            leader_is_zombie,
             "the exited leader must stay unreaped so its process group id can't be reused"
         );
         assert_eq!(attempt.inner.lock().leader, Some(leader));
         assert!(attempt.end_group(EVENTUALLY));
         assert_eq!(attempt.leader_status(), Some(3));
-        assert_eq!(
-            process_state(leader),
-            None,
+        assert!(
+            process_state(leader).is_none_or(|(started, _)| started != leader_started),
             "teardown reaps the leader last"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_group_member_with_a_non_utf8_name_is_still_seen() {
+        let mut live = b"4242 (pre\xffwarm) worker".to_vec();
+        live.extend_from_slice(b") S 1 777 777 0 -1");
+        assert!(group::live_member_of(&live, 777));
+        assert!(!group::live_member_of(&live, 778));
+        let mut zombie = b"4243 (\xfe\xfd)".to_vec();
+        zombie.extend_from_slice(b" Z 1 777 777 0 -1");
+        assert!(!group::live_member_of(&zombie, 777));
+        assert!(!group::live_member_of(b"4244 truncated", 777));
     }
 
     #[cfg(unix)]
