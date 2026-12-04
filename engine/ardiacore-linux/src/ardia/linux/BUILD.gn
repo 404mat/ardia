@@ -371,6 +371,7 @@ source_set("linux") {
     "//ardia/core:launch_switches",
     "//ardia/core_rs:ardia_core",
     "//ardia/desktop",
+    "//ardia/desktop:page_capture",
     "//base",
     "//base:i18n",
     "//chrome/browser",

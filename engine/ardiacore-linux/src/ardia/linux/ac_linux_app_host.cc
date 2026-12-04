@@ -19,20 +19,26 @@
 #include <vector>
 
 #include "ardia/core/ac_hooks.h"
+#include "ardia/desktop/ac_desktop_page_capture.h"
 #include "ardia/core/ac_host_visibility.h"
 #include "ardia/core/ac_launch_switches.h"
 #include "ardia/linux/ac_linux_app_core.h"
 #include "ardia/linux/ac_linux_app_launch_policy.h"
 #include "ardia/linux/ac_linux_fd_watch.h"
+#include "ardia/linux/ac_linux_favicons.h"
+#include "ardia/linux/ac_linux_extension_service.h"
 #include "ardia/linux/ac_linux_hosted_frame_view.h"
 #include "ardia/linux/ac_linux_launch_config.h"
 #include "ardia/linux/ac_linux_launch_urls.h"
+#include "ardia/linux/ac_linux_page_prompts.h"
 #include "ardia/linux/ac_linux_tab_sleep.h"
 #include "ardia/linux/ac_linux_x11_host.h"
 #include "ardia/linux/public/ardia_engine_api.h"
 #include "base/auto_reset.h"
+#include "base/base64.h"
 #include "base/callback_list.h"
 #include "base/command_line.h"
+#include "base/compiler_specific.h"
 #include "base/containers/span.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
@@ -57,6 +63,7 @@
 #include "base/values.h"
 #include "chrome/browser/ardia/ac_engine.h"
 #include "chrome/browser/ardia/ac_sensitive_args.h"
+#include "chrome/browser/ardia/ac_tab_restore_internal.h"
 #include "chrome/browser/ardia/public/ac_engine.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/devtools/chrome_devtools_manager_delegate.h"
@@ -66,11 +73,14 @@
 #include "chrome/browser/lifetime/application_lifetime_desktop.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/delete_profile_helper.h"
+#include "chrome/browser/profiles/profile_metrics.h"
 #include "chrome/browser/profiles/profile_destroyer.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/resource_coordinator/lifecycle_unit_state.mojom.h"
 #include "chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h"
 #include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_tabrestore.h"
 #include "chrome/browser/ui/browser_window/public/browser_collection_observer.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/create_browser_window.h"
@@ -99,6 +109,7 @@
 #include "components/prefs/pref_service.h"
 #include "components/performance_manager/public/decorators/page_live_state_decorator.h"
 #include "components/sessions/content/session_tab_helper.h"
+#include "components/sessions/core/serialized_user_agent_override.h"
 #include "components/tabs/public/tab_interface.h"
 #include "components/version_info/version_info.h"
 #include "components/zoom/page_zoom.h"
@@ -124,6 +135,8 @@
 #include "third_party/blink/public/common/page/page_zoom.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/base/base_window.h"
+#include "ui/base/clipboard/clipboard.h"
+#include "ui/base/clipboard/scoped_clipboard_writer.h"
 #include "ui/base/mojom/window_show_state.mojom.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/base/window_open_disposition.h"
@@ -478,6 +491,20 @@ base::FilePath DesktopProfilePath(ProfileManager* manager,
              : manager->user_data_dir().AppendASCII(parsed.directory);
 }
 
+Profile* LoadedDesktopProfile(std::string_view name) {
+  ProfileManager* manager =
+      g_browser_process ? g_browser_process->profile_manager() : nullptr;
+  const auto parsed = ParseDesktopProfile(name);
+  if (!manager || !parsed) {
+    return nullptr;
+  }
+  Profile* profile = manager->GetProfileByPath(DesktopProfilePath(manager, *parsed));
+  if (profile && parsed->off_the_record) {
+    profile = profile->GetPrimaryOTRProfile(false);
+  }
+  return profile && !profile->ShutdownStarted() ? profile : nullptr;
+}
+
 void ResolveDesktopProfile(std::string_view name,
                            bool create_otr_if_needed,
                            base::OnceCallback<void(Profile*)> done) {
@@ -723,6 +750,7 @@ class AppTabObserver
   bool discarded_ = false;
   bool fullscreen_ = false;
   int http_status_ = 0;
+  int document_count_ = 0;
   int64_t opening_navigation_id_ = 0;
   int opening_entry_id_ = 0;
   double pinch_scale_ = 1.0;
@@ -819,6 +847,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
 
     TheLifecycle().BeginStart(std::this_thread::get_id());
     ac_engine_set_event_sink(&LinuxAppHost::OnEngineServiceEvent, nullptr);
+    InstallCredentialPrompts();
 
     const int32_t status = start_fn(selection.table);
     if (status != ARDIA_APP_START_OK) {
@@ -857,6 +886,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     quit_committed_ = true;
     const bool call_stop = TheLifecycle().BeginStop();
     fd_watches_.StopAll();
+    if (capture_) capture_->Stop();
     if (call_stop && stop_fn_) {
       stop_fn_();
     }
@@ -1017,6 +1047,59 @@ class LinuxAppHost : public BrowserCollectionObserver,
     std::string topic_str(topic);
     std::string json = SerializeJson(payload);
     event_sink_(event_sink_context_, topic_str.c_str(), json.c_str());
+  }
+
+  void InstallCredentialPrompts() {
+    LinuxPagePromptsDelegate delegate;
+    delegate.tab_for = base::BindRepeating(
+        [](LinuxAppHost* host, content::WebContents* contents) {
+          LinuxPromptTab result;
+          AppTabObserver* observer =
+              contents ? AppTabObserver::FromWebContents(contents) : nullptr;
+          if (!observer || observer->key().empty() ||
+              host->FindTab(observer->key()) != contents) {
+            return result;
+          }
+          Browser* browser = host->BrowserOf(contents);
+          auto found = host->hosted_.find(browser);
+          if (found == host->hosted_.end() ||
+              !host->attached_windows_.Contains(found->second.parent)) {
+            return result;
+          }
+          result.window = AppTabObserver::TabIdOf(contents);
+          result.key = observer->key();
+          result.shown = found->second.shown == observer->key() ? 1 : 0;
+          return result;
+        },
+        base::Unretained(this));
+    delegate.page_event = base::BindRepeating(
+        [](LinuxAppHost* host, content::WebContents* contents,
+           std::string_view name, base::Value data) {
+          if ((name != "passwordPrompt" && name != "autofillPrompt") ||
+              !data.is_dict()) {
+            return false;
+          }
+          AppTabObserver* observer =
+              contents ? AppTabObserver::FromWebContents(contents) : nullptr;
+          if (!observer || observer->key().empty() ||
+              host->FindTab(observer->key()) != contents) {
+            return false;
+          }
+          auto found = host->hosted_.find(host->BrowserOf(contents));
+          if (found == host->hosted_.end() ||
+              !host->attached_windows_.Contains(found->second.parent)) {
+            return false;
+          }
+          base::DictValue event;
+          event.Set("event", name);
+          event.Set("key", observer->key());
+          event.Set("windowHandle", FormatDecimalUint64(found->second.parent));
+          event.Set("prompt", std::move(data));
+          host->Emit("bridge", std::move(event));
+          return true;
+        },
+        base::Unretained(this));
+    StartLinuxCredentialPrompts(std::move(delegate));
   }
 
   std::optional<std::string> AskQuestion(const base::DictValue& question) {
@@ -1308,6 +1391,110 @@ class LinuxAppHost : public BrowserCollectionObserver,
     TheHost().Emit("engine", std::move(event));
   }
 
+  ardia::desktop_capture::Service& CaptureService() {
+    if (!capture_) {
+      capture_ = std::make_unique<ardia::desktop_capture::Service>(
+          base::BindRepeating(
+              [](LinuxAppHost* host, std::string_view key) {
+                return host->FindTab(std::string(key));
+              }, base::Unretained(this)),
+          base::BindRepeating([](const SkBitmap& bitmap, const gfx::SizeF&) {
+            ui::Clipboard* clipboard = ui::Clipboard::GetForCurrentThread();
+            if (!clipboard) return false;
+            const auto before = clipboard->GetSequenceNumber(ui::ClipboardBuffer::kCopyPaste);
+            {
+              ui::ScopedClipboardWriter writer(ui::ClipboardBuffer::kCopyPaste);
+              writer.WriteImage(bitmap);
+            }
+            return before != clipboard->GetSequenceNumber(ui::ClipboardBuffer::kCopyPaste);
+          }));
+    }
+    return *capture_;
+  }
+
+  static int32_t CaptureAdmission(ArdiaCaptureReply reply) {
+    if (!TheLifecycle().OnUiThread()) return ARDIA_ENGINE_ERROR_WRONG_THREAD;
+    if (!TheLifecycle().CanDeliverCallback()) return ARDIA_ENGINE_ERROR_STOPPING;
+    return reply ? ARDIA_ENGINE_OK : ARDIA_ENGINE_ERROR_BAD_ARGUMENT;
+  }
+
+  NO_SANITIZE("cfi-icall")
+  static void CaptureReply(ArdiaCaptureReply reply, void* context,
+                           ardia::desktop_capture::Status status,
+                           ardia::desktop_capture::Image image) {
+    using ardia::desktop_capture::Status;
+    if (status != Status::kOk) {
+      reply(context, status == Status::kCancelled ? ARDIA_CAPTURE_CANCELLED
+                                                 : ARDIA_CAPTURE_FAILED, nullptr);
+      return;
+    }
+    const bool png = !image.png.empty();
+    ArdiaCaptureImage result = {};
+    result.size = sizeof(result);
+    result.format = png ? ARDIA_CAPTURE_PNG : ARDIA_CAPTURE_BGRA;
+    result.frame = png ? 0 : image.frame;
+    result.width = image.bitmap.width();
+    result.height = image.bitmap.height();
+    result.stride = png ? 0 : image.bitmap.rowBytes();
+    result.pointsWidth = image.points.width();
+    result.pointsHeight = image.points.height();
+    result.bytes = png ? image.png.data()
+                       : static_cast<const uint8_t*>(image.bitmap.getPixels());
+    result.byteLength = png ? image.png.size() : image.bitmap.computeByteSize();
+    reply(context, ARDIA_ENGINE_OK, &result);
+  }
+
+  static int32_t ARDIA_CALL ApiTakeFrame(const char* key, ArdiaCaptureReply reply, void* context) {
+    const int32_t admission = CaptureAdmission(reply);
+    if (admission != ARDIA_ENGINE_OK) return admission;
+    if (!key || !*key) return ARDIA_ENGINE_ERROR_BAD_ARGUMENT;
+    return TheHost().CaptureService().TakeFrame(
+               key, base::BindOnce(&CaptureReply, reply, context))
+               ? ARDIA_ENGINE_OK : ARDIA_ENGINE_ERROR_BAD_ARGUMENT;
+  }
+
+  static int32_t ARDIA_CALL ApiCopyArea(uint64_t frame, const ArdiaCaptureRect* area,
+                                       ArdiaCaptureReply reply, void* context) {
+    const int32_t admission = CaptureAdmission(reply);
+    if (admission != ARDIA_ENGINE_OK) return admission;
+    if (!area) return ARDIA_ENGINE_ERROR_BAD_ARGUMENT;
+    return TheHost().CaptureService().CopyArea(
+               frame, gfx::RectF(area->x, area->y, area->width, area->height),
+               gfx::SizeF(area->pointsWidth, area->pointsHeight),
+               base::BindOnce(&CaptureReply, reply, context))
+               ? ARDIA_ENGINE_OK : ARDIA_ENGINE_ERROR_BAD_ARGUMENT;
+  }
+
+  static void ARDIA_CALL ApiReleaseFrame(uint64_t frame) {
+    if (TheLifecycle().OnUiThread() && TheHost().capture_) {
+      TheHost().capture_->ReleaseFrame(frame);
+    }
+  }
+
+  static int32_t ARDIA_CALL ApiCopyFullPage(const char* key, uint64_t attempt,
+                                           ArdiaCaptureReply reply, void* context) {
+    const int32_t admission = CaptureAdmission(reply);
+    if (admission != ARDIA_ENGINE_OK) return admission;
+    if (!key || !*key) return ARDIA_ENGINE_ERROR_BAD_ARGUMENT;
+    return TheHost().CaptureService().CopyFullPage(
+               key, attempt, base::BindOnce(&CaptureReply, reply, context))
+               ? ARDIA_ENGINE_OK : ARDIA_ENGINE_ERROR_BAD_ARGUMENT;
+  }
+
+  static void ARDIA_CALL ApiCancelFullPage(uint64_t attempt) {
+    if (TheLifecycle().OnUiThread() && TheHost().capture_) {
+      TheHost().capture_->CancelFullPage(attempt);
+    }
+  }
+
+  static const ArdiaCaptureApi& CaptureTable() {
+    static const ArdiaCaptureApi table = {
+        sizeof(ArdiaCaptureApi), 0, &ApiTakeFrame, &ApiCopyArea,
+        &ApiReleaseFrame, &ApiCopyFullPage, &ApiCancelFullPage,
+    };
+    return table;
+  }
+
   static const ArdiaEngineApi& V1Table() {
     static const ArdiaEngineApi kV1 = {
         1u,
@@ -1316,6 +1503,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
         &ApiHostCall,
         &ApiEngineCall,
         &ApiTestGateRefusal,
+        nullptr,
         nullptr,
         nullptr,
         nullptr,
@@ -1344,6 +1532,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
         &ApiDetachWindow,
         &ApiSetQuestionHandler,
         &ApiSetDisplayDispatch,
+        &CaptureTable(),
     };
     return kV2;
   }
@@ -2287,6 +2476,70 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return;
     }
     const std::string op = StringArg(args, "op");
+    if (op == "executeExtensionAction") {
+      base::ListValue values;
+      values.Append(StringArg(args, "extensionId"));
+      reply.SendValue(base::Value(ardia::LinuxExecuteExtensionAction(contents, values)));
+      return;
+    }
+    if (op == "actionStates") {
+      const base::ListValue* ids = args.FindList("ids");
+      if (!ids || ids->size() > 256) {
+        reply.SendError("invalid extension ids");
+      } else {
+        reply.SendDict(ardia::LinuxExtensionActionStates(contents, *ids));
+      }
+      return;
+    }
+    if (op == "sidePanelUrl") {
+      const auto url = ardia::LinuxExtensionSidePanelUrl(contents, StringArg(args, "extensionId"));
+      reply.SendValue(url ? base::Value(*url) : base::Value());
+      return;
+    }
+    if (op == "passwordPrompt" || op == "autofillPrompt") {
+      for (auto& [name, value] : LinuxPagePromptSnapshot(contents)) {
+        if (name == op) {
+          reply.SendValue(value);
+          return;
+        }
+      }
+      reply.SendValue(base::Value());
+      return;
+    }
+    if (op == "resolvePasswordPrompt" || op == "resolveAutofillPrompt") {
+      base::ListValue values;
+      if (op == "resolvePasswordPrompt") {
+        values.Append(StringArg(args, "action"));
+        base::DictValue edits;
+        if (const std::string* username = args.FindString("username")) {
+          edits.Set("username", *username);
+        }
+        for (auto& [name, value] : LinuxPagePromptSnapshot(contents)) {
+          if (name == "passwordPrompt" && value.is_dict()) {
+            if (const std::string* offer = value.GetDict().FindString("offer")) {
+              edits.Set("offer", *offer);
+            }
+          }
+        }
+        values.Append(std::move(edits));
+      } else {
+        int prompt_id = 0;
+        if (!base::StringToInt(StringArg(args, "promptId"), &prompt_id) ||
+            prompt_id <= 0) {
+          reply.SendError("invalid autofill prompt id");
+          return;
+        }
+        values.Append(prompt_id);
+        values.Append(StringArg(args, "action"));
+      }
+      const std::string error = LinuxPagePromptCommand(contents, op, values);
+      if (!error.empty()) {
+        reply.SendError(error);
+      } else {
+        reply.SendDict(OkDict());
+      }
+      return;
+    }
     if (op == "nativeView") {
       const std::optional<int> which =
           args.contains("which") ? OptionalIntArg(args, "which") : std::optional<int>(0);
@@ -2497,6 +2750,105 @@ class LinuxAppHost : public BrowserCollectionObserver,
     }
   }
 
+  static void BrowsingDataCleared(void* context, const char* json) {
+    std::unique_ptr<AppReply> reply(static_cast<AppReply*>(context));
+    const auto result = json ? base::JSONReader::Read(json, base::JSON_PARSE_RFC)
+                             : std::nullopt;
+    if (!result || !result->is_dict() ||
+        !result->GetDict().FindBool("ok").value_or(false)) {
+      reply->SendError("browsing data could not be cleared completely");
+      return;
+    }
+    reply->SendDict(OkDict());
+  }
+
+  void RunProfileOperation(base::DictValue args, AppReply reply, Profile* profile) {
+    if (!profile || profile->ShutdownStarted()) {
+      reply.SendError("profile not loaded");
+      return;
+    }
+    const std::string op = StringArg(args, "op");
+    if (op == "clearBrowsingData") {
+      const base::ListValue* types = args.FindList("types");
+      if (!types || types->empty()) {
+        reply.SendDict(OkDict());
+        return;
+      }
+      if (profile->IsOffTheRecord()) {
+        reply.SendError("private browsing data is cleared with its session");
+        return;
+      }
+      base::DictValue input;
+      input.Set("types", types->Clone());
+      if (const base::Value* since = args.Find("sinceMs");
+          since && !since->is_none()) {
+        if (!since->is_double() && !since->is_int()) {
+          reply.SendError("invalid browsing data time");
+          return;
+        }
+        const double milliseconds = since->GetDouble();
+        if (!std::isfinite(milliseconds)) {
+          reply.SendError("invalid browsing data time");
+          return;
+        }
+        input.Set("since", milliseconds);
+      }
+      const std::string json = SerializeJson(input);
+      ac_engine_call("ac_browsing_data_clear", profile->GetPath().value().c_str(),
+                     json.c_str(), &BrowsingDataCleared,
+                     new AppReply(std::move(reply)));
+      return;
+    }
+    if (op == "fetchIcon") {
+      const auto limit = OptionalIntArg(args, "maxBytes");
+      if (!limit || *limit <= 0) {
+        reply.SendError("invalid icon size limit");
+        return;
+      }
+      FetchLinuxFavicon(
+          profile, GURL(StringArg(args, "url")),
+          base::BindOnce(
+              [](int limit, AppReply reply, base::Value image) {
+                base::DictValue result;
+                result.Set("bytes", false);
+                const std::string* uri =
+                    image.is_dict() ? image.GetDict().FindString("uri") : nullptr;
+                constexpr std::string_view prefix = "data:image/png;base64,";
+                if (uri && uri->starts_with(prefix)) {
+                  const std::string data = uri->substr(prefix.size());
+                  const auto bytes = base::Base64Decode(data);
+                  if (bytes && bytes->size() <= static_cast<size_t>(limit)) {
+                    result.Set("bytes", true);
+                    result.Set("data", data);
+                  }
+                }
+                reply.SendDict(std::move(result));
+              },
+              *limit, std::move(reply)));
+      return;
+    }
+    if (op == "delete") {
+      ProfileManager* manager = g_browser_process->profile_manager();
+      const bool allowed = profile->IsRegularProfile() &&
+          profile->GetPath() != manager->user_data_dir().Append(
+                                    ProfileManager::GetInitialProfileDir());
+      if (allowed) {
+        base::WeakPtr<Profile> weak = profile->GetWeakPtr();
+        manager->GetDeleteProfileHelper().MaybeScheduleProfileForDeletion(
+            profile->GetPath(), base::DoNothing(),
+            ProfileMetrics::DELETE_PROFILE_SETTINGS);
+        if (weak) {
+          manager->ClearFirstBrowserWindowKeepAlive(weak.get());
+        }
+      }
+      base::DictValue result;
+      result.Set("deleted", allowed);
+      reply.SendDict(std::move(result));
+      return;
+    }
+    reply.SendError("unsupported");
+  }
+
   void DispatchProfileOp(const base::DictValue& args, AppReply reply) {
     const std::string op = StringArg(args, "op");
     const std::string profile = StringArg(args, "profile");
@@ -2516,6 +2868,14 @@ class LinuxAppHost : public BrowserCollectionObserver,
               profile, std::move(reply)));
       return;
     }
+    if (op == "clearBrowsingData" || op == "fetchIcon" || op == "delete") {
+      ResolveDesktopProfile(
+          profile, false,
+          base::BindOnce(&LinuxAppHost::RunProfileOperation,
+                         weak_factory_.GetWeakPtr(), args.Clone(),
+                         std::move(reply)));
+      return;
+    }
     if (op == "release") {
       ReleaseProfile(profile);
       reply.SendDict(OkDict());
@@ -2530,10 +2890,76 @@ class LinuxAppHost : public BrowserCollectionObserver,
     reply.SendError("unsupported");
   }
 
+  void OpenCopiedTab(const base::DictValue& args,
+                     uint64_t parent,
+                     AppReply reply) {
+    const std::string key = StringArg(args, "key");
+    Profile* profile = LoadedDesktopProfile(StringArg(args, "profile"));
+    if (!profile || key.empty() || FindTab(key) ||
+        !attached_windows_.Contains(parent)) {
+      reply.SendError("the tab or window is unavailable");
+      return;
+    }
+    const bool duplicate = StringArg(args, "op") == "duplicateTab";
+    content::WebContents* source =
+        duplicate ? FindTab(StringArg(args, "source")) : nullptr;
+    auto saved = duplicate ? std::nullopt
+                           : ardia::tab_restore_internal::UnpackNavigations(
+                                 StringArg(args, "state"));
+    if (duplicate && (!source || source->GetBrowserContext() != profile)) {
+      reply.SendError("the source belongs to another profile");
+      return;
+    }
+    if (!duplicate && !saved) {
+      reply.SendValue(base::Value());
+      return;
+    }
+    Browser* browser = NewPage(parent, profile);
+    if (!browser) {
+      reply.SendError("no browser for this profile");
+      return;
+    }
+    content::WebContents* contents = nullptr;
+    {
+      base::AutoReset<bool> creating(&creating_tab_, true);
+      TabStripModel* model = browser->GetTabStripModel();
+      if (duplicate) {
+        std::unique_ptr<content::WebContents> copy = source->Clone();
+        contents = copy.get();
+        if (contents) {
+          model->InsertWebContentsAt(model->count(), std::move(copy),
+                                    AddTabTypes::ADD_NONE);
+        }
+      } else {
+        contents = chrome::AddRestoredTab(
+            browser, saved->entries, model->count(), saved->selected,
+            std::string(), std::nullopt, false, false, base::TimeTicks::Now(),
+            base::Time::Now(), nullptr, sessions::SerializedUserAgentOverride(),
+            {}, false, std::nullopt);
+      }
+    }
+    if (!contents) {
+      hosted_.erase(browser);
+      browser->GetWindow()->Close();
+      reply.SendValue(base::Value());
+      return;
+    }
+    hosted_[browser].owner_key = key;
+    tabs_[key] = contents;
+    AppTabObserver::Bind(contents, key)->NoteNavigation();
+    base::DictValue result;
+    result.Set("tab", AppTabObserver::TabIdOf(contents));
+    reply.SendDict(std::move(result));
+  }
+
   void DispatchWindowOp(const base::DictValue& args,
                         uint64_t window_handle,
                         AppReply reply) {
     const std::string op = StringArg(args, "op");
+    if (op == "duplicateTab" || op == "restoreTab") {
+      OpenCopiedTab(args, window_handle, std::move(reply));
+      return;
+    }
     if (op == "close") {
       DetachWindow(window_handle);
       reply.SendDict(OkDict());
@@ -2822,6 +3248,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
   std::unique_ptr<ScopedKeepAlive> keep_alive_;
   scoped_refptr<base::SingleThreadTaskRunner> ui_task_runner_;
   LinuxDisplayInfo display_info_;
+  std::unique_ptr<ardia::desktop_capture::Service> capture_;
   LinuxFdWatchRegistry fd_watches_;
   AttachedWindows attached_windows_;
   std::map<Browser*, HostedBrowser> hosted_;
@@ -2840,10 +3267,17 @@ LinuxAppHost& TheHost() {
   return *host;
 }
 
+int NextCommittedDocument() {
+  static int count = 0;
+  if (count < std::numeric_limits<int>::max()) ++count;
+  return count;
+}
+
 AppTabObserver::AppTabObserver(content::WebContents* contents)
     : content::WebContentsObserver(contents),
       content::WebContentsUserData<AppTabObserver>(*contents),
-      discarded_(contents->WasDiscarded()) {}
+      discarded_(contents->WasDiscarded()),
+      document_count_(contents->GetLastCommittedURL().is_empty() ? 0 : NextCommittedDocument()) {}
 
 AppTabObserver::~AppTabObserver() = default;
 
@@ -2924,6 +3358,7 @@ void AppTabObserver::SendNavigation() {
   data.Set("canGoForward", controller.CanGoForward());
   data.Set("isLoading", contents->ShouldShowLoadingUI());
   data.Set("committedUrl", contents->GetLastCommittedURL().spec());
+  data.Set("documentCount", document_count_);
   if (http_status_) {
     data.Set("httpStatus", http_status_);
   }
@@ -3041,6 +3476,7 @@ void AppTabObserver::DidFinishNavigation(content::NavigationHandle* handle) {
     Send("downloadNavigation", std::move(data));
   }
   if (handle->HasCommitted() && !handle->IsSameDocument()) {
+    document_count_ = NextCommittedDocument();
     const net::HttpResponseHeaders* headers = handle->GetResponseHeaders();
     http_status_ = headers ? headers->response_code() : 0;
   }
