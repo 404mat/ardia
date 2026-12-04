@@ -9,6 +9,7 @@ case "$mode" in
   ''|--check) ;;
   *) echo "usage: $0 [--check|--paths]" >&2; exit 64 ;;
 esac
+python3 "$here/tools/generate_capture_scripts.py" --check
 if [[ "$mode" == --check ]]; then
   diff -r "$here/src/ardia/desktop" "$src/ardia/desktop" >/dev/null || { echo "drift: ardia/desktop" >&2; exit 1; }
 else

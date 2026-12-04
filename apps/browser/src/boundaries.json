@@ -54,8 +54,20 @@
    "guard": "Forwarded wheels resolve only an owned active attached tab and reuse Chromium native dispatch. Coordinates and deltas are finite and bounded, time is finite and nonnegative, precision is boolean and phases use an allowlist. Native history reservation applies only to registered live Aura views; a synchronous question missing a valid handled answer leaves Chromium delivery intact. Forwarded overlay wheels bypass the question. Navigation and shutdown release reservations.",
    "checks": [
     "engine/ardiacore-linux/src/ardia/linux/ac_linux_app_host.cc#std::optional<PageWheel> ParsePageWheel",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_app_host.cc#std::optional<CaptureBlockQuery> ParseCaptureBlockQuery",
     "engine/ardiacore-linux/src/ardia/linux/ac_linux_app_host.cc#content::WebContents* PageOfWidget",
     "engine/ardiacore-linux/tests/test_gpui_wheel.py#def test_native_wheel_units_phases_and_untrusted_numeric_bounds"
+   ],
+   "detected": false
+  },
+  {
+   "id": "desktop-capture-block-lookup",
+   "source": "page",
+   "guard": "The shared Linux and Windows service accepts only a native frame lease, its original tab key, finite page-local coordinates, the original bitmap-to-points backing ratio, and a timeout of at most one second. Only the fixed target.js query runs in the Chrome internal isolated world. The service pins the original weak primary document and checks the native view size and scale, lease presence, and bounded viewport, zoom, element and scroll geometry around the original screenshot, around the query and on completion. Same-origin frame and open shadow traversal stops after 4096 elements or four levels; cross-origin documents are never inspected. Replies contain at most twelve finite positive in-bounds rectangles and a valid best index. Released, stale, navigated, closed or stopped requests cancel without returning candidates; unavailable or oversized geometry fails closed while binary image capture remains usable.",
+   "checks": [
+    "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_page_capture.cc#bool CaptureBlocks",
+    "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_page_capture.cc#void BlocksGeometryReady",
+    "engine/ardiacore-desktop/tests/capture_blocks.test.mjs#the shipped fixed block query rejects stale capture geometry and bounds inspection"
    ],
    "detected": false
   },

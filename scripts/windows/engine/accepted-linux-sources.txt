@@ -22,11 +22,15 @@ ac_linux_link_gesture.cc
 ac_linux_link_gesture.h
 ac_linux_link_tabs.cc
 ac_linux_link_tabs.h
+ac_linux_media.cc
+ac_linux_media.h
 ac_linux_page_channel.cc
 ac_linux_page_channel.h
 ac_linux_page_evaluation.cc
 ac_linux_page_evaluation.h
 ac_linux_page_lease.h
+ac_linux_page_media.cc
+ac_linux_page_media.h
 ac_linux_page_operations.h
 ac_linux_page_prompt_policy.h
 ac_linux_page_prompts.h

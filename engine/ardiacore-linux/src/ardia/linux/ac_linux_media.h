@@ -101,6 +101,7 @@ class LinuxMediaReporter {
   bool SetPictureInPicture(LinuxPictureInPicture state, std::optional<bool> left_tab = std::nullopt);
   const LinuxMediaState& state() const { return state_; }
   std::vector<std::pair<std::string, base::Value>> Snapshot() const;
+  void Replay();
   void Stop() { emit_.Reset(); }
 
  private:

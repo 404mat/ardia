@@ -71,6 +71,7 @@ source_set("page_capture") {
   sources = [
     "ac_desktop_page_capture.cc",
     "ac_desktop_page_capture.h",
+    "generated/ac_desktop_capture_scripts.h",
   ]
   public_deps = [
     "//base",
@@ -79,6 +80,7 @@ source_set("page_capture") {
   ]
   deps = [
     ":policies",
+    "//chrome/common",
     "//components/viz/common",
     "//content/public/browser",
     "//ui/gfx/codec",

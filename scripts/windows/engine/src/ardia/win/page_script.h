@@ -9,6 +9,7 @@ class WebContents;
 
 namespace ardia_win {
 
+bool PageScriptAdapterAvailable();
 void StartPageScripts();
 void StopPageScripts();
 void AttachPageScript(content::WebContents* contents);
