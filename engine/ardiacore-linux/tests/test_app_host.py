@@ -313,6 +313,15 @@ Log("stop_fn_(now)", 'x', 1'000);
         self.assertIn('if (auto* popups = LivePopups()) {', host)
         self.assertNotIn('popups_->', host)
 
+    def test_the_app_library_stops_once_and_keeps_no_browser_it_stopped_watching(self):
+        host = (LINUX / 'ac_linux_app_host.cc').read_text()
+        self.assertIn('if (std::exchange(library_stopped_, true)) {', host)
+        self.assertEqual(host.count('browser_observation_.Reset();'), 1)
+        helper = host[host.index('  void StopWatchingBrowsers() {'):]
+        helper = helper[:helper.index('\n  }\n')]
+        for cleared in ('hosted_.clear();', 'foreign_.clear();', 'popup_browsers_.clear();', 'browser_observation_.Reset();'):
+            self.assertIn(cleared, helper)
+
     def test_app_host_wires_v2_api_never_dlcloses_and_hooks_lifecycle(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()
         self.assertIn('dlopen(library_path.value().c_str(), RTLD_NOW | RTLD_LOCAL)', host)
