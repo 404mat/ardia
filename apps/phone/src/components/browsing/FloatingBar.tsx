@@ -6,7 +6,7 @@ import Animated, { runOnJS, useAnimatedProps, useAnimatedStyle, useSharedValue, 
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { tabSwitchCuts } from "../../state/browse/tabSwitch";
 import { pageBarPreviewShown } from "../../state/browse/deckPull";
-import { canCutDeckFromTap, cutDeckFromTabsTap, tabsPressedOnPhone, useBrowse } from "../../state/browse/store";
+import { canCutDeckFromTap, cutDeckFromTabsTap, tabsPressedOnPhone, useBrowse, warmDeckPicture } from "../../state/browse/store";
 import { deckTurn } from "../../state/browse/deckTurn";
 import { focusForScreenReader } from "../ui/coverFocus";
 import { IDLE_PLUS_TOUCH, isTouchRelease, NO_EARLY_REVEAL, plusTouchDown, plusTouchUp, pressWithReveal, revealStandbyOnPress, useStandbyLayout, type EarlyReveal, type PlusTouch } from "../../state/search/standbyReveal";
@@ -431,6 +431,7 @@ export function FloatingTabsButton({ tab, order, roles, dark, testID, glass, gly
       .enabled(tabSwitchCuts())
       .onBegin(() => {
         deckPull.warm.value = true;
+        runOnJS(warmDeckPicture)(tabId);
       })
       .onFinalize(() => {
         deckPull.warm.value = false;

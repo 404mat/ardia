@@ -684,11 +684,9 @@ export function tabsPressedOnPhone(phone: number, press: () => void) {
   press();
 }
 
-const CUT_DECK_DIRECTLY_FROM_TAP = Platform.OS !== "android";
-
 export function canCutDeckFromTap(id: string): boolean {
   "worklet";
-  return CUT_DECK_DIRECTLY_FROM_TAP && deckPull.target.value?.id === id && deckPull.stage.value === PULL_STAGE.idle && deckReadyFor(id);
+  return deckPull.target.value?.id === id && deckPull.stage.value === PULL_STAGE.idle && deckReadyFor(id);
 }
 
 export function cutDeckFromTabsTap(id: string) {
@@ -698,6 +696,11 @@ export function cutDeckFromTabsTap(id: string) {
 }
 
 const ANDROID_DECK_CAPTURE_CAP_MS = 120;
+
+export function warmDeckPicture(id: string) {
+  if (!CAPTURES_AT_PRESS_IN || useBrowse.getState().surface !== "browsing" || currentTabs().selectedId !== id || pageCovered()) return;
+  latchDeckCapture(id, false, null, false);
+}
 let pendingDeckOpen: { id: string; seq: number } | null = null;
 
 export async function showDeck() {
@@ -838,6 +841,7 @@ function pullBusyWith(id: string) {
 }
 
 const CAPTURES_AFTER_MOTION = Platform.OS === "android";
+const CAPTURES_AT_PRESS_IN = Platform.OS === "android";
 const PULL_COPIES_PAGE = Platform.OS !== "android";
 const CAPTURE_HOLDS_PAGE_MS = 400;
 
