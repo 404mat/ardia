@@ -345,8 +345,19 @@ The Expo app has the Compose app's entry points, beside the iPhone's:
 | Share extension | a share target (`ShareActivity`): Open in Ardia, Search in Ardia, and Send to Your Mac where sync is offered |
 | Open in Ardia action | the same share target, and Search in Ardia in the text selection menu (`PROCESS_TEXT`) |
 | App Intents and Siri phrases | `WEB_SEARCH` intents; no assistant phrases |
-| Spotlight for open and archived tabs | none |
+| Spotlight for open and archived tabs | Pixel system search offers no supported way for a sideloaded app to publish its tabs on Android 15 or 16 (#5712) |
 | Handoff of the current page | none: Android has no counterpart |
+
+**Open and archived tabs in system search.** AppSearch's `setSchemaTypeDisplayedBySystem` and
+`setPubliclyVisibleSchema` control read access. The launcher still has to read the schema and show its results.
+The global AppSearch read permission is `internal|role`. Chrome relies on a `builtin:WebPage` consumer that
+Google documents only for selected Samsung tablets. On Android 16, Pixel's home-screen bar sends web searches
+to the Google app. Dynamic shortcuts are capped and offer no tab title search.
+[AppSearch schema visibility](https://developer.android.com/reference/android/app/appsearch/SetSchemaRequest.Builder) ·
+[AOSP search permissions](https://github.com/aosp-mirror/platform_frameworks_base/blob/android16-release/core/res/AndroidManifest.xml#L8472-L8485) ·
+[Chrome tab search](https://support.google.com/chrome/answer/16191646?hl=en) ·
+[Pixel search](https://support.google.com/pixelphone/answer/15629302?hl=en) ·
+[Shortcut limits](https://developer.android.com/reference/android/content/pm/ShortcutManager#getMaxShortcutCountPerActivity())
 
 Where it can be shared, it is the app's own code:
 - **Launcher entry.** The real activity is `BrowserActivity`. `.MainActivity` is an `activity-alias` of it, the

@@ -32,7 +32,6 @@ On iPhone, missing on Android:
 |---|---|
 | Sync with the Mac: synced tabs, Spaces, Send to Your Mac, the Mac's tabs widget (#5710) | built, but off in release builds (`SyncOffer.kt`, lab builds only) |
 | Play from the system media controls after a pause (#6269) | Pause, Stop, skip, next and previous while something plays; the controls leave 30 s after the sound stops. Play waits on page-media document identity (#6336). |
-| Open and archived tabs in system search (#5712) | absent |
 
 On Android, missing on iPhone: none.
 
@@ -60,3 +59,5 @@ These are decided and are not gaps:
   listed in [the phone docs](../../docs/phone.md#the-page-view).
 - Incognito on Android requires System WebView profile support (`MULTI_PROFILE`, added in WebView 119).
   On older WebViews, Ardia asks for a WebView update.
+- iPhone puts open and archived tabs in Spotlight (#5712). A sideloaded app has no supported way to put those
+  tabs in Pixel system search on Android 15 or 16. See [System entry points on Android](../../docs/phone.md#system-entry-points-on-android).
