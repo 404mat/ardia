@@ -428,15 +428,19 @@ mod group {
     }
 
     #[cfg(target_os = "macos")]
-    const SPAWN_FLAGS: libc::c_int = libc::POSIX_SPAWN_SETPGROUP
+    const SPAWN_FLAGS: libc::c_short = (libc::POSIX_SPAWN_SETPGROUP
         | libc::POSIX_SPAWN_SETSIGMASK
         | libc::POSIX_SPAWN_SETSIGDEF
         | libc::POSIX_SPAWN_START_SUSPENDED
-        | libc::POSIX_SPAWN_CLOEXEC_DEFAULT;
+        | libc::POSIX_SPAWN_CLOEXEC_DEFAULT)
+        as libc::c_short;
 
     #[cfg(not(target_os = "macos"))]
-    const SPAWN_FLAGS: libc::c_int =
-        libc::POSIX_SPAWN_SETPGROUP | libc::POSIX_SPAWN_SETSIGMASK | libc::POSIX_SPAWN_SETSIGDEF;
+    const SPAWN_FLAGS: libc::c_short = (libc::POSIX_SPAWN_SETPGROUP
+        | libc::POSIX_SPAWN_SETSIGMASK
+        | libc::POSIX_SPAWN_SETSIGDEF) as libc::c_short;
+
+    pub const LEADER_PINS_GROUP: bool = cfg!(target_os = "macos");
 
     pub fn spawn_held(executable: &Path, env: &[(OsString, OsString)]) -> std::io::Result<i32> {
         let program = c_string(executable.as_os_str().as_bytes())?;
@@ -468,7 +472,7 @@ mod group {
             checked(libc::posix_spawnattr_setpgroup(&mut attributes.0, 0))?;
             checked(libc::posix_spawnattr_setflags(
                 &mut attributes.0,
-                SPAWN_FLAGS as libc::c_short,
+                SPAWN_FLAGS,
             ))?;
             let mut actions = FileActions(std::mem::zeroed());
             checked(libc::posix_spawn_file_actions_init(&mut actions.0))?;
@@ -508,10 +512,61 @@ mod group {
         }
     }
 
-    pub fn alive(group: i32) -> bool {
+    #[cfg(target_os = "macos")]
+    pub fn others_alive(group: i32) -> bool {
+        unsafe { libc::killpg(group, 0) == 0 }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn others_alive(group: i32) -> bool {
         unsafe {
             libc::killpg(group, 0) == 0
                 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn exited(pid: i32) -> std::io::Result<Option<i64>> {
+        loop {
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let waited = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    pid as libc::id_t,
+                    &mut info,
+                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                )
+            };
+            if waited == 0 {
+                if info.si_pid != pid {
+                    return Ok(None);
+                }
+                return Ok(Some(match info.si_code {
+                    libc::CLD_EXITED | libc::CLD_KILLED | libc::CLD_DUMPED => {
+                        i64::from(info.si_status)
+                    }
+                    _ => super::STATUS_SPAWN_FAILED,
+                }));
+            }
+            let problem = std::io::Error::last_os_error();
+            if problem.kind() != std::io::ErrorKind::Interrupted {
+                return Err(problem);
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn exited(pid: i32) -> std::io::Result<Option<i64>> {
+        try_reap(pid)
+    }
+
+    pub fn reap_by(pid: i32, deadline: std::time::Instant) -> bool {
+        loop {
+            match try_reap(pid) {
+                Ok(Some(_)) | Err(_) => return true,
+                Ok(None) if std::time::Instant::now() >= deadline => return false,
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(2)),
+            }
         }
     }
 
@@ -565,15 +620,21 @@ mod group {
 
     pub fn kill(_group: i32) {}
 
-    pub fn alive(_group: i32) -> bool {
+    pub const LEADER_PINS_GROUP: bool = false;
+
+    pub fn others_alive(_group: i32) -> bool {
         false
     }
 
-    pub fn try_reap(_pid: i32) -> std::io::Result<Option<i64>> {
+    pub fn exited(_pid: i32) -> std::io::Result<Option<i64>> {
         Ok(Some(super::STATUS_SPAWN_FAILED))
     }
 
     pub fn reap(_pid: i32) {}
+
+    pub fn reap_by(_pid: i32, _deadline: std::time::Instant) -> bool {
+        true
+    }
 }
 
 struct AttemptInner {
@@ -657,14 +718,16 @@ impl Attempt {
             let mut inner = self.inner.lock();
             (inner.leader.take(), inner.group.take())
         };
+        let deadline = Instant::now() + within;
         let mut gone = true;
         if let Some(group) = group {
             group::kill(group);
-            if let Some(leader) = leader {
+            if !group::LEADER_PINS_GROUP
+                && let Some(leader) = leader
+            {
                 group::reap(leader);
             }
-            let deadline = Instant::now() + within;
-            while group::alive(group) {
+            while group::others_alive(group) {
                 if Instant::now() >= deadline {
                     log::warn!(
                         "[updater] the update prewarm's processes outlived {} ms of teardown",
@@ -673,8 +736,16 @@ impl Attempt {
                     gone = false;
                     break;
                 }
-                group::kill(group);
+                if leader.is_some() || !group::LEADER_PINS_GROUP {
+                    group::kill(group);
+                }
                 std::thread::sleep(Duration::from_millis(5));
+            }
+            if group::LEADER_PINS_GROUP
+                && let Some(leader) = leader
+                && !group::reap_by(leader, deadline.max(Instant::now() + GROUP_TEARDOWN))
+            {
+                gone = false;
             }
         }
         let mut inner = self.inner.lock();
@@ -722,9 +793,11 @@ fn wait_child(worker: &Attempt, timeout: Duration) -> i64 {
         let Some(leader) = inner.leader else {
             return STATUS_STOPPED;
         };
-        match group::try_reap(leader) {
+        match group::exited(leader) {
             Ok(Some(code)) => {
-                inner.leader = None;
+                if !group::LEADER_PINS_GROUP {
+                    inner.leader = None;
+                }
                 return code;
             }
             Ok(None) => {
@@ -753,30 +826,39 @@ struct State {
     after_run: Vec<Arc<PendingSlot>>,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct PrewarmEnv {
+    pub disabled: bool,
+    pub caches: Option<PathBuf>,
+    pub child_env: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+}
+
 pub struct Prewarmer {
     state: Mutex<State>,
+    env: std::sync::OnceLock<PrewarmEnv>,
 }
 
 static PREWARMER: Prewarmer = Prewarmer::new();
 
-fn disabled() -> bool {
-    std::env::var(DISABLE_ENV).is_ok_and(|val| val == "1")
+pub fn configure(env: PrewarmEnv) {
+    if PREWARMER.env.set(env).is_err() {
+        log::debug!("[updater] the prewarm environment was already captured");
+    }
 }
 
 pub fn start(version: &str) {
-    PREWARMER.start(version);
+    PREWARMER.find_in_background(version, true);
 }
 
 pub fn warm(version: &str) {
-    PREWARMER.warm(version);
+    PREWARMER.find_in_background(version, false);
 }
 
 pub fn before_install(
     version: &str,
     install: impl FnOnce(InstallOutcome) + Send + 'static,
 ) -> InstallHold {
-    PREWARMER.warm(version);
-    PREWARMER.park_install(version, INSTALL_HOLD, install)
+    PREWARMER.install_after_warm(version, INSTALL_HOLD, PROCEED_AFTER_TEARDOWN, install)
 }
 
 pub fn reject() {
@@ -798,33 +880,124 @@ impl Prewarmer {
                 attempt: None,
                 after_run: Vec::new(),
             }),
+            env: std::sync::OnceLock::new(),
         }
     }
 
-    fn start(&'static self, version: &str) {
-        if version.is_empty() || disabled() {
-            return;
-        }
-        let Some(staged) = platform::staged_app(version) else {
-            return;
-        };
-        let copy = StagedCopy::of(version, &staged);
-        let fresh = self.state.lock().started.insert(copy.clone());
-        if !fresh {
-            return;
-        }
-        self.warm_staged(staged, copy, Verifier::this_app(), TIMEOUT, true);
+    fn usable_env(&self) -> Option<&PrewarmEnv> {
+        self.env.get().filter(|env| !env.disabled)
     }
 
-    fn warm(&'static self, version: &str) {
-        if version.is_empty() || disabled() {
+    fn staged_copy(&self, version: &str) -> Option<StagedApp> {
+        let caches = self.usable_env()?.caches.as_deref()?;
+        platform::staged_app(version, caches)
+    }
+
+    fn find_in_background(&'static self, version: &str, once_per_copy: bool) {
+        if version.is_empty() || self.usable_env().is_none() {
             return;
         }
-        let Some(staged) = platform::staged_app(version) else {
+        let version = version.to_owned();
+        let found = crate::counted::thread_under(
+            "update-prewarm-find",
+            crate::counted::token(),
+            move || {
+                self.warm_now(&version, once_per_copy);
+            },
+        );
+        if let Err(problem) = found {
+            log::warn!("[updater] couldn't look for the staged update: {problem}");
+        }
+    }
+
+    fn warm_now(&'static self, version: &str, once_per_copy: bool) {
+        let Some(staged) = self.staged_copy(version) else {
             return;
         };
         let copy = StagedCopy::of(version, &staged);
-        self.warm_staged(staged, copy, Verifier::this_app(), TIMEOUT, true);
+        if once_per_copy && !self.state.lock().started.insert(copy.clone()) {
+            return;
+        }
+        self.warm_staged(
+            staged,
+            copy,
+            Verifier::this_app(),
+            TIMEOUT,
+            Some(PathBuf::from(LAUNCH_SERVICES_TOOL)),
+        );
+    }
+
+    fn install_after_warm(
+        &'static self,
+        version: &str,
+        hold: Duration,
+        teardown_grace: Duration,
+        install: impl FnOnce(InstallOutcome) + Send + 'static,
+    ) -> InstallHold {
+        if version.is_empty() || self.usable_env().is_none() {
+            install(InstallOutcome::Proceed);
+            return InstallHold::default();
+        }
+        let slot = Arc::new(PendingSlot::new(Box::new(install)));
+        let timeout_slot = Arc::clone(&slot);
+        let held_version = version.to_owned();
+        schedule_later(crate::counted::token(), hold, move || {
+            if timeout_slot.is_waiting() && self.abandon_version(&held_version) {
+                schedule_later(crate::counted::token(), teardown_grace, move || {
+                    timeout_slot.fire(InstallOutcome::Proceed);
+                });
+                return;
+            }
+            timeout_slot.fire(InstallOutcome::Proceed);
+        });
+        let found_slot = Arc::clone(&slot);
+        let wanted = version.to_owned();
+        let found = crate::counted::thread_under(
+            "update-prewarm-find",
+            crate::counted::token(),
+            move || {
+                self.warm_now(&wanted, false);
+                self.wait_for_run_or_proceed(&wanted, found_slot);
+            },
+        );
+        let hold = InstallHold(Some(Arc::clone(&slot)));
+        if let Err(problem) = found {
+            log::warn!(
+                "[updater] couldn't look for the staged update before installing: {problem}"
+            );
+            schedule_later(crate::counted::token(), Duration::ZERO, move || {
+                slot.fire(InstallOutcome::Proceed);
+            });
+        }
+        hold
+    }
+
+    fn wait_for_run_or_proceed(&'static self, version: &str, slot: Arc<PendingSlot>) {
+        {
+            let mut state = self.state.lock();
+            if state
+                .running
+                .as_ref()
+                .is_some_and(|copy| copy.version == version)
+            {
+                state.after_run.push(slot);
+                return;
+            }
+        }
+        schedule_later(crate::counted::token(), Duration::ZERO, move || {
+            slot.fire(InstallOutcome::Proceed);
+        });
+    }
+
+    fn abandon_version(&self, version: &str) -> bool {
+        let generation = {
+            let state = self.state.lock();
+            match &state.running {
+                Some(copy) if copy.version == version => state.generation,
+                _ => return false,
+            }
+        };
+        self.abandon(generation)
     }
 
     fn warm_staged(
@@ -833,7 +1006,7 @@ impl Prewarmer {
         copy: StagedCopy,
         verifier: Verifier,
         timeout: Duration,
-        unregister: bool,
+        unregister_with: Option<PathBuf>,
     ) -> bool {
         {
             let state = self.state.lock();
@@ -842,7 +1015,7 @@ impl Prewarmer {
             }
         }
         self.reject();
-        self.launch(staged, copy, verifier, timeout, unregister);
+        self.launch(staged, copy, verifier, timeout, unregister_with);
         true
     }
 
@@ -955,7 +1128,7 @@ impl Prewarmer {
         }
     }
 
-    fn finish(&self, generation: u64) {
+    fn finish(&self, generation: u64, release_installs: bool) {
         let waiting = {
             let mut state = self.state.lock();
             if state.generation != generation {
@@ -963,16 +1136,20 @@ impl Prewarmer {
             }
             state.running = None;
             state.attempt = None;
-            std::mem::take(&mut state.after_run)
+            if release_installs {
+                std::mem::take(&mut state.after_run)
+            } else {
+                Vec::new()
+            }
         };
         for slot in waiting {
             slot.fire(InstallOutcome::Proceed);
         }
     }
 
-    fn finish_on_main(&'static self, generation: u64) {
+    fn finish_on_main(&'static self, generation: u64, release_installs: bool) {
         schedule_later(crate::counted::token(), Duration::ZERO, move || {
-            self.finish(generation)
+            self.finish(generation, release_installs)
         });
     }
 
@@ -982,7 +1159,7 @@ impl Prewarmer {
         copy: StagedCopy,
         verifier: Verifier,
         timeout: Duration,
-        unregister: bool,
+        unregister_with: Option<PathBuf>,
     ) {
         let tried = Attempt::new(copy.version.clone());
         let generation = {
@@ -992,7 +1169,11 @@ impl Prewarmer {
             state.running = Some(copy.clone());
             state.generation
         };
-        let env = sanitized_env(std::env::vars_os());
+        let env = self
+            .env
+            .get()
+            .map(|env| env.child_env.clone())
+            .unwrap_or_default();
         let token = crate::counted::token();
         let worker = Arc::clone(&tried);
         let spawned = crate::counted::thread_under("update-prewarm", token, move || {
@@ -1005,19 +1186,15 @@ impl Prewarmer {
                     state.completed = Some(copy);
                 }
             }
-            self.finish_on_main(generation);
-            if unregister && status != STATUS_REJECTED {
-                unregister_bundle(
-                    &staged.bundle,
-                    Path::new(LAUNCH_SERVICES_TOOL),
-                    UNREGISTER_DEADLINE,
-                );
+            if let Some(tool) = unregister_with.filter(|_| status != STATUS_REJECTED) {
+                unregister_bundle(&staged.bundle, &tool, UNREGISTER_DEADLINE);
             }
+            self.finish_on_main(generation, ended);
         });
         if let Err(problem) = spawned {
             tried.record(STATUS_SPAWN_FAILED);
             log::warn!("[updater] couldn't start update prewarm thread: {problem}");
-            self.finish_on_main(generation);
+            self.finish_on_main(generation, true);
         }
     }
 
@@ -1393,11 +1570,9 @@ mod platform {
         })
     }
 
-    pub fn staged_app(version: &str) -> Option<StagedApp> {
+    pub fn staged_app(version: &str, caches: &Path) -> Option<StagedApp> {
         let bundle_id = main_bundle_string("CFBundleIdentifier")?;
-        let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
-        let caches = PathBuf::from(home).join("Library/Caches");
-        staged_app_in(version, &bundle_id, &caches)
+        staged_app_in(version, &bundle_id, caches)
     }
 
     pub fn save_last_run(version: &str, status: i64, ms: i64) {
@@ -1497,7 +1672,7 @@ mod platform {
         })
     }
 
-    pub fn staged_app(_version: &str) -> Option<StagedApp> {
+    pub fn staged_app(_version: &str, _caches: &Path) -> Option<StagedApp> {
         None
     }
 
@@ -1668,7 +1843,16 @@ mod tests {
     }
 
     fn fresh_prewarmer() -> &'static Prewarmer {
-        Box::leak(Box::new(Prewarmer::new()))
+        let prewarmer: &'static Prewarmer = Box::leak(Box::new(Prewarmer::new()));
+        prewarmer
+            .env
+            .set(PrewarmEnv {
+                disabled: false,
+                caches: None,
+                child_env: sanitized_env(std::env::vars_os()),
+            })
+            .expect("fresh prewarmer");
+        prewarmer
     }
 
     #[cfg(unix)]
@@ -1842,13 +2026,13 @@ mod tests {
             copy.clone(),
             trusting(),
             Duration::from_secs(5),
-            false
+            None
         ));
         assert!(wait_until(|| {
             let s = prewarmer.state.lock();
             s.running.is_none() && s.completed.as_ref() == Some(&copy)
         }));
-        assert!(!prewarmer.warm_staged(staged, copy, trusting(), Duration::from_secs(5), false));
+        assert!(!prewarmer.warm_staged(staged, copy, trusting(), Duration::from_secs(5), None));
 
         let (tx, rx) = std::sync::mpsc::channel();
         let _hold = prewarmer.park_install("146", Duration::from_secs(5), move |outcome| {
@@ -1866,7 +2050,7 @@ mod tests {
             replaced_copy.clone(),
             trusting(),
             Duration::from_secs(5),
-            false
+            None
         ));
         assert!(wait_until(|| prewarmer.state.lock().running.is_none()));
         assert_eq!(prewarmer.state.lock().completed, None);
@@ -1875,7 +2059,7 @@ mod tests {
             replaced_copy,
             trusting(),
             Duration::from_secs(5),
-            false
+            None
         ));
         assert!(wait_until(|| prewarmer.state.lock().running.is_none()));
         prewarmer.stop();
@@ -1887,7 +2071,7 @@ mod tests {
         let prewarmer = fresh_prewarmer();
         let (_dir, root) = canonical_tempdir();
         let (staged, copy) = staged_with_script(&root, "Ardia.app", "#!/bin/sh\nexec sleep 10\n");
-        assert!(prewarmer.warm_staged(staged, copy, trusting(), Duration::from_secs(10), false));
+        assert!(prewarmer.warm_staged(staged, copy, trusting(), Duration::from_secs(10), None));
         let (tx, rx) = std::sync::mpsc::channel();
         let _hold = prewarmer.park_install("146", Duration::from_millis(60), move |outcome| {
             let _ = tx.send(outcome);
@@ -1907,7 +2091,7 @@ mod tests {
         let prewarmer = fresh_prewarmer();
         let (_dir, root) = canonical_tempdir();
         let (staged, copy) = staged_with_script(&root, "Ardia.app", "#!/bin/sh\nexec sleep 10\n");
-        assert!(prewarmer.warm_staged(staged, copy, trusting(), Duration::from_secs(10), false));
+        assert!(prewarmer.warm_staged(staged, copy, trusting(), Duration::from_secs(10), None));
         let (tx, rx) = std::sync::mpsc::channel();
         let hold = prewarmer.park_install("146", Duration::from_millis(50), move |outcome| {
             let _ = tx.send(outcome);
@@ -1916,6 +2100,119 @@ mod tests {
         prewarmer.reject();
         assert!(rx.recv_timeout(Duration::from_millis(150)).is_err());
         prewarmer.stop();
+    }
+
+    #[test]
+    fn install_waits_from_the_moment_it_is_chosen_and_proceeds_when_no_copy_is_found() {
+        let prewarmer = fresh_prewarmer();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let chosen_at = Instant::now();
+        let hold = prewarmer.install_after_warm(
+            "146",
+            Duration::from_secs(10),
+            Duration::from_secs(5),
+            move |outcome| {
+                let _ = tx.send(outcome);
+            },
+        );
+        assert!(
+            chosen_at.elapsed() < Duration::from_millis(200),
+            "choosing Install must not look for the staged copy on the calling thread"
+        );
+        assert!(hold.0.is_some());
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(3)).unwrap(),
+            InstallOutcome::Proceed
+        );
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+    }
+
+    #[test]
+    fn an_unconfigured_prewarmer_never_holds_an_install() {
+        let prewarmer: &'static Prewarmer = Box::leak(Box::new(Prewarmer::new()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let hold = prewarmer.install_after_warm(
+            "146",
+            Duration::from_secs(10),
+            Duration::from_secs(5),
+            move |outcome| {
+                let _ = tx.send(outcome);
+            },
+        );
+        assert!(hold.0.is_none());
+        assert_eq!(rx.try_recv().unwrap(), InstallOutcome::Proceed);
+    }
+
+    #[test]
+    fn an_incomplete_teardown_keeps_parked_installs_until_their_own_deadline() {
+        let prewarmer = fresh_prewarmer();
+        prewarmer.state.lock().running = Some(parked_copy());
+        let generation = prewarmer.state.lock().generation;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let parked_at = Instant::now();
+        let _hold = prewarmer.park_install_with(
+            "146",
+            Duration::from_millis(400),
+            Duration::from_secs(5),
+            move |outcome| {
+                let _ = tx.send(outcome);
+            },
+        );
+        prewarmer.finish(generation, false);
+        assert!(prewarmer.state.lock().running.is_none());
+        assert!(
+            rx.recv_timeout(Duration::from_millis(250)).is_err(),
+            "an install was released before the prewarm's processes were confirmed gone"
+        );
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(3)).unwrap(),
+            InstallOutcome::Proceed
+        );
+        assert!(parked_at.elapsed() >= Duration::from_millis(400));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn launch_services_unregistration_finishes_before_the_install_proceeds() {
+        let prewarmer = fresh_prewarmer();
+        let (_dir, root) = canonical_tempdir();
+        let marker = root.join("unregistered");
+        let tool = root.join("slow-lsregister");
+        write_script(
+            &tool,
+            &format!(
+                "#!/bin/sh
+sleep 0.3
+touch '{}'
+",
+                marker.display()
+            ),
+        );
+        let (staged, copy) = staged_with_script(
+            &root,
+            "Ardia.app",
+            "#!/bin/sh
+sleep 0.2
+",
+        );
+        assert!(prewarmer.warm_staged(
+            staged,
+            copy,
+            trusting(),
+            Duration::from_secs(10),
+            Some(tool)
+        ));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let seen = marker.clone();
+        let _hold = prewarmer.park_install("146", Duration::from_secs(20), move |outcome| {
+            let _ = tx.send((outcome, seen.exists()));
+        });
+        let (outcome, unregistered) = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(outcome, InstallOutcome::Proceed);
+        assert!(
+            unregistered,
+            "the install went ahead before the staged copy was unregistered"
+        );
     }
 
     #[cfg(unix)]
@@ -1940,7 +2237,7 @@ mod tests {
             "Ardia.app",
             &family_sleeper(&leader_file, &kid_file, "exec sleep 10"),
         );
-        assert!(prewarmer.warm_staged(staged, copy, trusting(), Duration::from_secs(30), false));
+        assert!(prewarmer.warm_staged(staged, copy, trusting(), Duration::from_secs(30), None));
         assert!(wait_until(
             || read_pid(&leader_file).is_some() && read_pid(&kid_file).is_some()
         ));
@@ -1980,7 +2277,7 @@ mod tests {
             "Ardia.app",
             &family_sleeper(&leader_file, &kid_file, "sleep 0.5\nexit 0"),
         );
-        assert!(prewarmer.warm_staged(staged, copy, trusting(), Duration::from_secs(30), false));
+        assert!(prewarmer.warm_staged(staged, copy, trusting(), Duration::from_secs(30), None));
         assert!(wait_until(|| read_pid(&kid_file).is_some()));
         let kid = read_pid(&kid_file).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -2007,7 +2304,7 @@ mod tests {
             "Ardia.app",
             &family_sleeper(&leader_file, &kid_file, "exec sleep 10"),
         );
-        assert!(prewarmer.warm_staged(staged, copy, trusting(), Duration::from_secs(30), false));
+        assert!(prewarmer.warm_staged(staged, copy, trusting(), Duration::from_secs(30), None));
         assert!(wait_until(
             || read_pid(&leader_file).is_some() && read_pid(&kid_file).is_some()
         ));
@@ -2117,7 +2414,7 @@ mod tests {
                 false
             },
         };
-        assert!(prewarmer.warm_staged(staged, copy, refusing, Duration::from_secs(30), false));
+        assert!(prewarmer.warm_staged(staged, copy, refusing, Duration::from_secs(30), None));
         assert!(wait_until(|| prewarmer.state.lock().running.is_none()));
         let pid = REFUSED_PID.load(std::sync::atomic::Ordering::Acquire);
         assert!(pid > 0);
@@ -2159,7 +2456,7 @@ mod tests {
 
         let prewarmer = fresh_prewarmer();
         let copy = StagedCopy::of("146", &staged);
-        assert!(prewarmer.warm_staged(staged, copy, trusting(), Duration::from_secs(5), false));
+        assert!(prewarmer.warm_staged(staged, copy, trusting(), Duration::from_secs(5), None));
         assert!(wait_until(|| prewarmer.state.lock().running.is_none()));
         assert!(prewarmer.state.lock().completed.is_none());
     }
