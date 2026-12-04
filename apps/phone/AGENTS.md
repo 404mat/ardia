@@ -59,5 +59,5 @@ These are decided and are not gaps:
   listed in [the phone docs](../../docs/phone.md#the-page-view).
 - Incognito on Android requires System WebView profile support (`MULTI_PROFILE`, added in WebView 119).
   On older WebViews, Ardia asks for a WebView update.
-- iPhone puts open and archived tabs in Spotlight (#5712). A sideloaded app has no supported way to put those
-  tabs in Pixel system search on Android 15 or 16. See [System entry points on Android](../../docs/phone.md#system-entry-points-on-android).
+- iPhone puts open and archived tabs in Spotlight (#5712). We found no documented way for a sideloaded app to put
+  those tabs in Pixel system search on Android 15 or 16. See [System entry points on Android](../../docs/phone.md#system-entry-points-on-android).
