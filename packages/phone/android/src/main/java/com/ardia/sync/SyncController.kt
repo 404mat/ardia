@@ -32,8 +32,9 @@ data class SyncState(
     val selectedProfileId: String? = null,
     val isSyncing: Boolean = false,
     val usesGoogleDrive: Boolean = false,
+    val skippedOversized: Map<String, Int> = emptyMap(),
 ) {
-    val words: SyncStatusWords get() = SyncStatusWords(phase, statusText, isEnabled)
+    val words: SyncStatusWords get() = SyncStatusWords(phase, statusText, isEnabled, skippedOversized.isNotEmpty())
 }
 
 fun interface SyncCancellable {
@@ -411,12 +412,12 @@ class SyncController(
         val current = device
         val fresh = current.snapshot
         val selected = current.selectedProfileId
+        val skippedOversized = current.skippedOversized
         synchronized(lock) {
             base = SyncState(
                 phase = current.phase,
-                statusText = if (current.usesGoogleDrive && current.phase == SyncPhase.NeedsFolderAccess)
-                    "Reconnect Google Drive to keep syncing."
-                else SyncStatusText.of(current.phase, current.lastSynced, current.pendingDownloads, timers.now()),
+                statusText = SyncStatusText.of(current.phase, current.lastSynced, current.pendingDownloads, timers.now(), skippedOversized, current.usesGoogleDrive),
+                skippedOversized = skippedOversized,
                 isEnabled = current.isEnabled,
                 isDemo = current.isDemo,
                 pendingDownloads = current.pendingDownloads,
@@ -435,7 +436,7 @@ class SyncController(
 
     private fun emit() {
         val shown = if (updatingShown && base.phase == SyncPhase.Updated) {
-            base.copy(phase = SyncPhase.Updating, statusText = SyncStatusText.of(SyncPhase.Updating, base.lastSynced, base.pendingDownloads, timers.now()))
+            base.copy(phase = SyncPhase.Updating, statusText = SyncStatusText.of(SyncPhase.Updating, base.lastSynced, base.pendingDownloads, timers.now(), base.skippedOversized))
         } else {
             base
         }

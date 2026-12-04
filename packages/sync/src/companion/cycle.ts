@@ -46,11 +46,33 @@ type CycleOutput = {
   changed: number;
   pending: number;
   oversized?: number;
+  skippedOversized?: Record<string, number>;
   saved: boolean;
 };
 
 const APP = "app";
 const GHOST_MS = 30 * 86_400_000;
+
+const oversizedKinds = new Map([
+  ["tabs", "tab list"],
+  ["h", "history item"],
+  ["bm", "bookmark"],
+  ["send", "sent tab"],
+  ["dev", "device"],
+]);
+
+function oversizedByKind(scopes: (ScopeState | undefined)[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const scope of scopes) {
+    if (!scope) continue;
+    for (const [key, stamp] of Object.entries(scope.skippedOversized ?? {})) {
+      if (scope.records[key]?.h !== stamp) continue;
+      const kind = oversizedKinds.get(key.slice(0, key.indexOf(":"))) ?? "item";
+      counts[kind] = (counts[kind] ?? 0) + 1;
+    }
+  }
+  return counts;
+}
 
 function removalsOf(c: CompanionState): Removal[] {
   const fallback = defaultProfileId(liveProfiles(c.scopes[APP]));
@@ -250,6 +272,9 @@ export async function runCompanionCycle(input: CycleInput): Promise<CycleOutput>
     received.sort((a, z) => a.at - z.at || (a.key < z.key ? -1 : 1));
   }
 
+  const skippedOversized = input.drivePayloadBytes !== undefined && !retiring
+    ? oversizedByKind([app, ...[...liveProfiles(app).keys()].map((id) => c.scopes[profileScope(id)])])
+    : undefined;
   const out: CycleOutput = {
     status,
     received,
@@ -259,6 +284,7 @@ export async function runCompanionCycle(input: CycleInput): Promise<CycleOutput>
     changed,
     pending,
     ...(oversized ? { oversized } : {}),
+    ...(skippedOversized && Object.keys(skippedOversized).length ? { skippedOversized } : {}),
     saved: save(published > 0 || changed > 0),
   };
   if (!retiring) {

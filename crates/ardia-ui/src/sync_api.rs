@@ -116,6 +116,7 @@ pub struct SyncEngineView {
     pub data_missing: bool,
     pub reseeding: bool,
     pub first_sync: bool,
+    pub skipped_oversized: BTreeMap<&'static str, u64>,
     pub folder_info: Option<FolderInfo>,
     pub devices: Vec<SyncedDevice>,
     pub remote_profiles: Vec<RemoteProfile>,
@@ -397,6 +398,35 @@ pub fn status_line(
         line
     } else {
         format!("{line} · waiting for {} to download", files(pending))
+    }
+}
+
+impl SyncEngineView {
+    pub fn status_line(
+        &self,
+        last_synced_at: Option<Millis>,
+        pending: u64,
+        ago: impl Fn(Millis) -> String,
+    ) -> String {
+        if self.skipped_oversized.is_empty() {
+            return status_line(self.state, last_synced_at, pending, ago, self.first_sync);
+        }
+        let items: Vec<_> = self
+            .skipped_oversized
+            .iter()
+            .map(|(kind, count)| format!("{count} {kind}{}", if *count == 1 { "" } else { "s" }))
+            .collect();
+        let warning = format!("{} too large to sync", items.join(", "));
+        if self.state == SyncState::Updated && !self.first_sync {
+            if pending == 0 {
+                warning
+            } else {
+                format!("{warning} · waiting for {} to download", files(pending))
+            }
+        } else {
+            let status = status_line(self.state, last_synced_at, pending, ago, self.first_sync);
+            format!("{status} · {warning}")
+        }
     }
 }
 

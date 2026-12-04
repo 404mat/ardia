@@ -1,8 +1,13 @@
 use std::cell::Cell;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpListener};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use ardia_state::sync_engine::Transport;
+use ardia_state::sync_engine::sync_core::SyncKeys;
+
+use super::super::vault::{ChainStatus, Vault};
 use super::*;
 
 thread_local! { static PORT: Cell<Option<u16>> = const { Cell::new(None) }; }
@@ -20,6 +25,16 @@ pub(super) fn redirect(url: Url) -> Url {
 }
 
 fn server(replies: Vec<(u16, String)>, run: impl FnOnce()) -> Vec<(String, Vec<u8>)> {
+    server_bytes(
+        replies
+            .into_iter()
+            .map(|(status, body)| (status, body.into_bytes()))
+            .collect(),
+        run,
+    )
+}
+
+fn server_bytes(replies: Vec<(u16, Vec<u8>)>, run: impl FnOnce()) -> Vec<(String, Vec<u8>)> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
     PORT.set(Some(listener.local_addr().unwrap().port()));
@@ -64,10 +79,11 @@ fn server(replies: Vec<(u16, String)>, run: impl FnOnce()) -> Vec<(String, Vec<u
             requests.push((headers, request_body));
             write!(
                 stream,
-                "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 body.len()
             )
             .unwrap();
+            stream.write_all(&body).unwrap();
         }
         requests
     });
@@ -177,4 +193,132 @@ fn deferred_scopes_get_the_next_budget_in_order() {
     third.begin_read();
     assert!(!third.admit_read("app", "file", 1));
     assert!(third.admit_read("profile-two", "file", 1));
+}
+
+fn row(id: &str, name: &str, size: usize) -> serde_json::Value {
+    json!({
+        "id": id,
+        "name": name,
+        "size": size.to_string(),
+        "mimeType": BINARY,
+        "modifiedTime": "2026-01-01T00:00:00Z",
+    })
+}
+
+fn page(rows: &[serde_json::Value]) -> Vec<u8> {
+    serde_json::to_vec(&json!({ "files": rows })).unwrap()
+}
+
+fn authorized() -> Vec<(u16, Vec<u8>)> {
+    vec![
+        (
+            200,
+            br#"{"access_token":"renewed","token_type":"Bearer","expires_in":3600}"#.to_vec(),
+        ),
+        (200, br#"{"user":{"permissionId":"account"}}"#.to_vec()),
+    ]
+}
+
+#[test]
+fn damaged_media_backs_off_through_the_vault_and_the_waiting_profile_downloads() {
+    let directory = tempfile::tempdir().unwrap();
+    let credentials = Credentials::for_directory(directory.path(), "account");
+    let keys = Arc::new(SyncKeys::new(&[7; 32]));
+    let chain = keys.chain_tag();
+    let app = keys.scope_tag("app");
+    let profile = keys.scope_tag("p:work");
+    let marker = page(&[row("marker", &format!("{ROOT}{chain}.chain"), 0)]);
+    let mut damaged: Vec<_> = (0..24)
+        .map(|index| {
+            let id = ardia_state::sync_engine::sync_core::new_file_id().unwrap();
+            row(
+                &format!("bad-{index}"),
+                &format!("{PREFIX}{chain}.{app}.{id}.nns"),
+                3,
+            )
+        })
+        .collect();
+    damaged.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    let good_id = ardia_state::sync_engine::sync_core::new_file_id().unwrap();
+    let sealed = keys.seal(b"{}", &profile, &good_id).unwrap();
+    let profile_list = page(&[row(
+        "good",
+        &format!("{PREFIX}{chain}.{profile}.{good_id}.nns"),
+        sealed.len(),
+    )]);
+    let app_list = page(&damaged);
+    let mut replies = authorized();
+    replies.extend([(200, marker.clone()), (200, app_list.clone())]);
+    for entry in damaged {
+        replies.extend([(200, b"bad".to_vec()), (200, page(&[entry]))]);
+    }
+    replies.extend([
+        (200, profile_list.clone()),
+        (200, marker),
+        (200, app_list),
+        (200, profile_list),
+        (200, sealed),
+    ]);
+    let requests = server_bytes(replies, || {
+        let first = Vault::google_drive(keys.clone(), credentials.clone());
+        let app = first.read("app", &[]).unwrap();
+        assert_eq!(app.damaged.len(), 24);
+        assert!(app.files.is_empty());
+        assert_eq!(
+            first.read("p:work", &[]).unwrap().pending,
+            vec![good_id.clone()]
+        );
+
+        let next = Vault::google_drive(keys, credentials);
+        assert_eq!(next.read("app", &[]).unwrap().damaged.len(), 24);
+        assert_eq!(
+            next.read("p:work", &[]).unwrap().files,
+            vec![(good_id, "{}".into())]
+        );
+    });
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|(headers, _)| headers.starts_with("GET /drive/v3/files/bad-"))
+            .count(),
+        24
+    );
+    assert!(
+        requests
+            .last()
+            .unwrap()
+            .0
+            .starts_with("GET /drive/v3/files/good?alt=media")
+    );
+}
+
+#[test]
+fn a_missing_drive_marker_is_unavailable_and_a_visible_marker_restores_reads() {
+    let directory = tempfile::tempdir().unwrap();
+    let credentials = Credentials::for_directory(directory.path(), "account");
+    let keys = Arc::new(SyncKeys::new(&[7; 32]));
+    let marker = page(&[row(
+        "marker",
+        &format!("{ROOT}{}.chain", keys.chain_tag()),
+        0,
+    )]);
+    let empty = page(&[]);
+    let mut replies = authorized();
+    replies.extend([
+        (200, empty.clone()),
+        (200, empty.clone()),
+        (200, marker),
+        (200, empty),
+    ]);
+    server_bytes(replies, || {
+        let first = Vault::google_drive(keys.clone(), credentials.clone());
+        assert_eq!(first.status(), ChainStatus::Unavailable);
+        assert_eq!(
+            Vault::google_drive(keys.clone(), credentials.clone()).status(),
+            ChainStatus::Unavailable
+        );
+        let restored = Vault::google_drive(keys, credentials);
+        assert_eq!(restored.status(), ChainStatus::Ok);
+        assert!(restored.read("app", &[]).unwrap().present.is_empty());
+    });
 }

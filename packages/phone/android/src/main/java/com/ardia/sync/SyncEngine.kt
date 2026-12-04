@@ -33,6 +33,7 @@ data class CycleOutcome(
     val changed: Int,
     val chainSeen: Boolean = false,
     val oversized: Int = 0,
+    val skippedOversized: Map<String, Int> = emptyMap(),
 ) {
     enum class Status { OK, MISSING, UNAVAILABLE }
 
@@ -171,6 +172,7 @@ class SyncEngine(
             changed = output.changed,
             chainSeen = host.chainSeen,
             oversized = output.oversized,
+            skippedOversized = output.skippedOversized,
         )
     }
 
@@ -362,6 +364,7 @@ private data class CycleOutput(
     val changed: Int = 0,
     val pending: Int = 0,
     val oversized: Int = 0,
+    val skippedOversized: Map<String, Int> = emptyMap(),
 ) {
     @Serializable
     data class Received(val profile: String, val key: String, val u: String, val t: String, val from: String, val fromName: String? = null, val at: Double)

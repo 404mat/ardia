@@ -19,6 +19,7 @@ interface SyncDevice {
     val isEnabled: Boolean
     val isRunning: Boolean
     val usesGoogleDrive: Boolean get() = false
+    val skippedOversized: Map<String, Int> get() = emptyMap()
     val folderName: String?
     val hasUnsentChanges: Boolean
     val wantsBackgroundRefresh: Boolean
@@ -112,6 +113,8 @@ class SyncService(
         private set
 
     override val usesGoogleDrive: Boolean get() = meta.folder is SyncFolderLocation.Drive
+    override val skippedOversized: Map<String, Int>
+        get() = if (isEnabled && usesGoogleDrive) meta.skippedOversized else emptyMap()
     override val isRunning: Boolean get() = engine != null
     override val hasUnsentChanges: Boolean get() = localDirty.get()
     override val wantsBackgroundRefresh: Boolean get() = isEnabled || meta.retiringDeviceId != null
@@ -135,7 +138,7 @@ class SyncService(
 
     fun devicesThatReceiveTabs(profileSyncId: String? = selectedProfileId): List<SyncedDevice> = snapshot.devicesThatReceiveTabs(profileSyncId)
 
-    val statusText: String get() = SyncStatusText.of(phase, lastSynced, pendingDownloads, now())
+    val statusText: String get() = SyncStatusText.of(phase, lastSynced, pendingDownloads, now(), skippedOversized, usesGoogleDrive)
 
     @Synchronized
     override fun start() {
@@ -253,7 +256,7 @@ class SyncService(
                 return ConnectResult.KeyStoreFailed
             }
         }
-        val base = if (reuse == null) meta.copy(setupAt = now(), lastSyncedAt = null, visitsSyncedThrough = null, chainSeen = false) else meta
+        val base = if (reuse == null) meta.copy(setupAt = now(), lastSyncedAt = null, visitsSyncedThrough = null, chainSeen = false, skippedOversized = emptyMap()) else meta
         if (!savedMeta(base.copy(deviceId = deviceId, folder = grant.location, enabled = true, outOfSync = false, chainSeen = grant.location is SyncFolderLocation.Drive || base.chainSeen))) {
             if (reuse == null) keyStore.delete(deviceId)
             folders.release(grant.location, keeping = previousLocation)
@@ -347,7 +350,7 @@ class SyncService(
         if (phase != SyncPhase.Reset) return
         endLoginConnection()
         meta.deviceId?.let(keyStore::delete)
-        updateMeta { it.copy(deviceId = null, enabled = false, outOfSync = false, lastSyncedAt = null, visitsSyncedThrough = null) }
+        updateMeta { it.copy(deviceId = null, enabled = false, outOfSync = false, lastSyncedAt = null, visitsSyncedThrough = null, skippedOversized = emptyMap()) }
         lastSynced = null
         isEnabled = false
         phase = SyncPhase.Off
@@ -498,7 +501,7 @@ class SyncService(
             if (driveLocation != null) folders.release(driveLocation, keeping = null)
             if (landed || driveLocation != null) {
                 deviceId?.let(keyStore::delete)
-                updateMeta { it.copy(enabled = false, deviceId = null, lastSyncedAt = null, outOfSync = false, visitsSyncedThrough = null, folder = it.folder.takeUnless { driveLocation != null }) }
+                updateMeta { it.copy(enabled = false, deviceId = null, lastSyncedAt = null, outOfSync = false, visitsSyncedThrough = null, skippedOversized = emptyMap(), folder = it.folder.takeUnless { driveLocation != null }) }
             } else {
                 updateMeta { it.copy(retiringDeviceId = deviceId, enabled = false, deviceId = null, lastSyncedAt = null, outOfSync = false, visitsSyncedThrough = null) }
             }
@@ -571,7 +574,10 @@ class SyncService(
                 mirrorLogins(current)
                 pendingDownloads = outcome.pending
                 phase = SyncPhase.Updated
-                lastSynced = now()
+                if (outcome.skippedOversized.isEmpty()) lastSynced = now()
+                if (meta.skippedOversized != outcome.skippedOversized) {
+                    updateMeta { it.copy(skippedOversized = outcome.skippedOversized, lastSyncedAt = lastSynced) }
+                }
                 val local = source
                 if (outcome.historyRemoved.isNotEmpty() && local != null) {
                     for (removal in outcome.historyRemoved) {
@@ -605,7 +611,7 @@ class SyncService(
         }
         try {
             SyncEngine.prepareFresh(directory, deviceId, listOf(oldId))
-            val next = meta.copy(deviceId = deviceId, visitsSyncedThrough = null)
+            val next = meta.copy(deviceId = deviceId, visitsSyncedThrough = null, skippedOversized = emptyMap())
             files.saveMeta(next)
             meta = next
         } catch (error: Exception) {

@@ -18,6 +18,7 @@ export type SyncStatus = {
   lastSynced: number | null;
   folderName: string | null;
   usesGoogleDrive?: boolean;
+  hasOversized?: boolean;
   deviceName: string;
   selectedProfileId: string | null;
   showsResetNotice: boolean;

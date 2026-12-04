@@ -140,7 +140,8 @@ export function SyncPage() {
     setSyncing(true);
     await syncNow();
     setSyncing(false);
-    const feedback = syncNowFeedback(useSync.getState().status.phase);
+    const current = useSync.getState().status;
+    const feedback = syncNowFeedback(current.phase, current.hasOversized);
     if (feedback) haptics[feedback]();
   };
   const stopConfirmation: Confirmation = {

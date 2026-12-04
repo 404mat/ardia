@@ -203,7 +203,9 @@ logical path. One multipart `files.create` publishes metadata and complete seale
 is at most 4 MB to bound transfer time and Android decryption memory. Devices split large groups of
 edits into consecutive logs before journaling. When a whole-replica snapshot exceeds the limit, the
 Mac keeps the logs. A record that exceeds the file limit stays local and leaves the outgoing queue.
-Ardia counts the skip once for that version. A newer, smaller value can sync normally. The Mac keeps
+Ardia counts the skip once for that version and shows the number and types of affected items in Sync settings.
+The last successful sync time stays put while those versions remain unsent. A newer, smaller value
+clears the warning once it syncs. The Mac keeps
 the existing logs while the skipped record remains, so a snapshot cannot publish it or erase its last synced version.
 An upload uses a pre-generated Drive ID to retry the same bytes. After an ambiguous create, the
 client confirms the file name, size and checksum at that ID. A truncated download or a file that

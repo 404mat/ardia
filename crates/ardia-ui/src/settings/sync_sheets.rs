@@ -24,7 +24,7 @@ use crate::settings::SettingsWindowView;
 use crate::sync_api::{
     FolderInfo, PhraseText, RemoteProfile, SyncAction, SyncAnswer, SyncState, WORDS, device_detail,
     joined_message, looking_for_profiles, phrase_problem_text, phrase_word_count,
-    remote_profile_description, status_line,
+    remote_profile_description,
 };
 
 pub const COMPUTER: &str = "Mac";
@@ -1965,13 +1965,7 @@ pub fn section(view: &SettingsWindowView) -> AnyElement {
             &p,
             Some(sync_icon(!locked, &p)),
             Some("Sync".into()),
-            Some(status_line(
-                engine.state,
-                status.last_synced_at,
-                engine.pending,
-                since,
-                engine.first_sync,
-            )),
+            Some(engine.status_line(status.last_synced_at, engine.pending, since)),
             vec![
                 first,
                 button(
@@ -2029,13 +2023,7 @@ pub fn section(view: &SettingsWindowView) -> AnyElement {
             device.name.clone()
         };
         let detail = if device.current {
-            status_line(
-                engine.state,
-                status.last_synced_at,
-                0,
-                since,
-                engine.first_sync,
-            )
+            engine.status_line(status.last_synced_at, 0, since)
         } else {
             device_detail(device, since)
         };

@@ -1272,7 +1272,9 @@ impl SyncEngine {
                     }
                     doc.extra.shift_remove(RESEED_SCOPES);
                     doc.extra.shift_remove(RESEED_CYCLE_OWED);
-                    doc.last_synced_at = Some(now_ms());
+                    if summary::oversized_by_kind(&doc, &inner.scopes).is_empty() {
+                        doc.last_synced_at = Some(now_ms());
+                    }
                     note_chain_healthy(&mut doc, &folder);
                 }
                 self.publish(Some(EngineStatus {
