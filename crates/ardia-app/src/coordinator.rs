@@ -205,6 +205,13 @@ impl Default for Applied {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TabSwitchTicket {
+    pub tab: TabId,
+    pub generation: u64,
+    pub released: bool,
+}
+
 #[derive(Default)]
 pub struct Bridge {
     pub windows: BiMap<WindowId, EngineWindowId>,
@@ -236,11 +243,18 @@ pub struct Bridge {
     pub(crate) unbound_commits: crate::control_events::UnboundCommits,
     pub(crate) page_notes: crate::page_notifications::Book,
     pub shown: HashMap<WindowId, Vec<TabId>>,
+    pub(crate) page_slots: HashMap<WindowId, Vec<(TabId, Rect)>>,
+    pub(crate) placed_slots:
+        HashMap<WindowId, HashMap<EngineTabId, crate::reconcile::SlotPlacement>>,
+    pub(crate) page_slot_retries: HashMap<WindowId, std::time::Instant>,
     pub offscreen: crate::control_ops::offscreen::Offscreen,
     pub hidden: crate::hidden_windows::HiddenWindows,
     pub confirm_hold: Option<Vec<futures::channel::oneshot::Sender<bool>>>,
     pub control_wait_cap: Option<std::time::Duration>,
     pub engine_active: HashMap<WindowId, EngineTabId>,
+    pub deferred_activate: HashMap<WindowId, (EngineWindowId, EngineTabId, TabId, u64)>,
+    pub tab_switches: HashMap<WindowId, TabSwitchTicket>,
+    pub tab_switch_generation: u64,
     pub strip_follow: crate::strip_follow::StripFollow,
     pub window_profiles: HashMap<WindowId, ProfileId>,
     pub applied: HashMap<TabId, Applied>,
@@ -322,6 +336,7 @@ pub struct Bridge {
     pub replace_notes: HashMap<TabId, ardia_ui::host::ReplaceNote>,
     pub pin_handoffs: crate::pin_handoff::Handoffs,
     pub tab_pictures: crate::tab_pictures::TabPictures,
+    pub capture: crate::capture::Captures,
     pub webkit: crate::webkit::tabs::WebKitBook,
     pub lifecycle: crate::tab_lifecycle::LifecycleBook,
     pub typed_redirects: crate::typed_redirects::TypedRedirectWatch,
@@ -677,6 +692,7 @@ impl AppCoordinator {
         if !self.shutting_down.swap(true, Ordering::AcqRel) {
             crate::control_events::emit_quitting();
         }
+        self.wake_lifecycle();
         crate::webkit::page::capture_history();
     }
 
@@ -1230,14 +1246,22 @@ impl AppCoordinator {
                 } else if let Some(shared_engine) = shared_engine
                     && crate::idle_profiles::unloadable(&folder)
                 {
-                    let mut bridge = self.bridge.lock();
-                    if !bridge.profiles.iter().any(|(_, id)| id == shared_engine) {
-                        bridge
-                            .lifecycle
-                            .profiles
-                            .orphaned
-                            .insert(folder.clone(), shared_engine);
-                        bridge.lifecycle.profiles.had_pages.insert(folder);
+                    let orphaned = {
+                        let mut bridge = self.bridge.lock();
+                        if !bridge.profiles.iter().any(|(_, id)| id == shared_engine) {
+                            bridge
+                                .lifecycle
+                                .profiles
+                                .orphaned
+                                .insert(folder.clone(), shared_engine);
+                            bridge.lifecycle.profiles.had_pages.insert(folder);
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if orphaned {
+                        self.wake_lifecycle();
                     }
                 }
             }
@@ -1302,13 +1326,16 @@ impl AppCoordinator {
                         } else if !bound_elsewhere
                             && crate::idle_profiles::unloadable(&previous_folder)
                         {
-                            let mut bridge = self.bridge.lock();
-                            bridge
-                                .lifecycle
-                                .profiles
-                                .orphaned
-                                .insert(previous_folder.clone(), old_engine);
-                            bridge.lifecycle.profiles.had_pages.insert(previous_folder);
+                            {
+                                let mut bridge = self.bridge.lock();
+                                bridge
+                                    .lifecycle
+                                    .profiles
+                                    .orphaned
+                                    .insert(previous_folder.clone(), old_engine);
+                                bridge.lifecycle.profiles.had_pages.insert(previous_folder);
+                            }
+                            self.wake_lifecycle();
                         }
                     }
                 } else {
@@ -1413,6 +1440,7 @@ impl AppCoordinator {
             Action::CloseTabs { .. }
             | Action::UnloadTopApp { .. }
             | Action::CloseSyncedTabs { .. }
+            | Action::CloseTabsClosedElsewhere { .. }
             | Action::ClearUnpinned { .. }
             | Action::CloseDuplicateTabs { .. }
             | Action::CloseGroup { .. }
@@ -2819,6 +2847,7 @@ impl AppCoordinator {
         self.download_quit_holds.lock().clear();
         self.shutting_down.store(false, Ordering::Release);
         self.hidden_wake();
+        self.wake_lifecycle();
         self.control_quit_cancelled();
     }
 
@@ -3911,6 +3940,24 @@ impl UiHost for AppCoordinator {
         self.tab_views(&tab_id)
     }
 
+    fn tracks_page_slots(&self) -> bool {
+        self.engine()
+            .is_some_and(|engine| engine.app_owns_windows())
+    }
+
+    fn page_slots(&self, window: WindowId, frames: Vec<(TabId, Rect)>) {
+        if self.is_shutting_down() || self.store.snapshot().window(window.as_str()).is_none() {
+            return;
+        }
+        let mut bridge = self.bridge.lock();
+        if bridge.page_slots.get(&window) == Some(&frames) {
+            return;
+        }
+        bridge.page_slots.insert(window, frames);
+        drop(bridge);
+        self.mark_dirty();
+    }
+
     fn devtools_layout(
         &self,
         tab_id: TabId,
@@ -3979,6 +4026,7 @@ impl UiHost for AppCoordinator {
             || self.password_app_toast_command(command)
             || self.busy_toast_command(command)
             || self.quote_link_command(command)
+            || self.capture_toast_command(command)
     }
 
     fn toast_copied_url(&self, tab: TabId, message: String) -> bool {
@@ -4087,8 +4135,16 @@ impl UiHost for AppCoordinator {
         &self,
         icon: &ardia_ui::primitives::favicon::Favicon,
         look: ardia_ui::host::PinnedBackdrop,
-    ) -> Option<Arc<gpui::Image>> {
+    ) -> Option<Arc<gpui::RenderImage>> {
         AppCoordinator::pinned_backdrop(self, icon, look)
+    }
+
+    fn has_retired_backdrops(&self) -> bool {
+        AppCoordinator::has_retired_backdrops(self)
+    }
+
+    fn take_retired_backdrops(&self) -> Vec<Arc<gpui::RenderImage>> {
+        AppCoordinator::take_retired_backdrops(self)
     }
 
     fn favicon_inker(&self, url: &str) -> Option<ardia_ui::primitives::favicon::FaviconInker> {
@@ -4583,17 +4639,6 @@ impl UiHost for AppCoordinator {
         self.dismiss_media_player(&tab_id);
     }
 
-    fn live_pointer(&self, window: &mut gpui::Window) -> Option<gpui::Point<gpui::Pixels>> {
-        crate::hover_wake::live_pointer_in(window)
-    }
-
-    fn wake_tab_on_hover(&self, tab_id: &TabId, consent: Option<ardia_telemetry::Consent>) {
-        let tab = tab_id.clone();
-        self.post(move |me| {
-            me.wake_on_hover(&tab, consent, ardia_state::store::now_ms());
-        });
-    }
-
     fn shows_mini_player(&self, tab_id: &TabId) -> bool {
         self.shows_mini_player_for(tab_id)
     }
@@ -4913,13 +4958,6 @@ impl UiHost for AppCoordinator {
         self.page_overlay_of(tab_id)
     }
 
-    fn new_tab_notice(
-        &self,
-        window_id: &WindowId,
-    ) -> Option<ardia_ui::window::page_overlays::NewTabNotice> {
-        self.new_tab_notice_of(window_id)
-    }
-
     fn frozen_picture(&self, window_id: &WindowId) -> Option<Arc<gpui::Image>> {
         self.frozen_picture_in(window_id)
     }
@@ -4930,6 +4968,63 @@ impl UiHost for AppCoordinator {
 
     fn remember_tab_picture(&self, tab_id: &TabId) {
         self.remember_picture(tab_id);
+    }
+
+    fn tab_switch_ticket(&self, window_id: &WindowId, tab_id: &TabId) -> u64 {
+        self.tab_switch_ticket_for(window_id, tab_id)
+    }
+
+    fn finish_tab_switch(&self, window_id: &WindowId, tab_id: &TabId, ticket: u64) {
+        let window_id = window_id.clone();
+        let tab_id = tab_id.clone();
+        self.post(move |coordinator| {
+            coordinator.release_tab_switch(&window_id, &tab_id, ticket);
+        });
+    }
+
+    fn capture_shown(
+        &self,
+        window_id: &WindowId,
+    ) -> Option<ardia_ui::window::capture::CaptureShown> {
+        self.capture_shown_in(window_id)
+    }
+
+    fn start_capture(&self, window_id: &WindowId, tab_id: &TabId) -> bool {
+        self.start_capture_in(window_id, tab_id)
+    }
+
+    fn end_capture(&self, window_id: &WindowId) {
+        self.end_capture_in(window_id);
+    }
+
+    fn capture_area(
+        &self,
+        window_id: &WindowId,
+        frame: u64,
+        area: ardia_ui::window::capture::CaptureRect,
+    ) -> bool {
+        self.copy_shown_capture_in(window_id, frame, area, crate::capture::OF_AREAS)
+    }
+
+    fn capture_scrolled(&self, window_id: &WindowId) {
+        self.capture_scrolled_in(window_id);
+    }
+
+    fn refresh_capture(&self, window_id: &WindowId) {
+        self.refresh_capture_in(window_id);
+    }
+
+    fn capture_lookup(&self, window_id: &WindowId, ask: u64, point: (f32, f32)) {
+        self.capture_lookup_in(window_id, ask, point);
+    }
+
+    fn capture_block(
+        &self,
+        window_id: &WindowId,
+        frame: u64,
+        block: ardia_ui::window::capture::CaptureRect,
+    ) -> bool {
+        self.copy_shown_capture_in(window_id, frame, block, crate::capture::OF_BLOCKS)
     }
 
     fn switcher_keys_held(&self, binding: ardia_state::shortcuts::Modifiers) -> bool {
@@ -5390,6 +5485,7 @@ impl UiHost for AppCoordinator {
     }
 
     fn unregister_gpui_window(&self, window_id: WindowId) {
+        self.end_capture_in(&window_id);
         let removed = self.bridge.lock().gpui.remove(&window_id).is_some();
         if !removed || self.config.hosts_native_windows || self.is_shutting_down() {
             return;

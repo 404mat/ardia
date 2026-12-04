@@ -59,7 +59,7 @@ const REVIEW_BOT_BLOCKS = [
   /<!--\s*This is an auto-generated comment\b[^>]*-->[\s\S]*?(?:<!--\s*end of auto-generated comment\b[^>]*-->|$)/gi,
 ];
 const CLOSING_REFERENCE = /(?:^|[^A-Za-z0-9_])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?[^\S\n]+#(\d+)/gim;
-const GATED_WORKFLOWS = ["ios.yml", "android.yml", "linux-engine-fixtures.yml", "rust.yml", "gpui.yml", "engine-series.yml"];
+const GATED_WORKFLOWS = ["ios.yml", "android.yml", "linux-engine-fixtures.yml", "windows.yml", "rust.yml", "gpui.yml", "engine-series.yml"];
 const GATE_JOB = "gate";
 const ROUTE_JOB = "route";
 const NOT_BUILD_JOBS = [GATE_JOB, ROUTE_JOB];
@@ -551,9 +551,11 @@ async function rerunSkippedBuilds(session, pr, { waitForCompletion = false } = {
       filter: "latest",
       per_page: 100,
     });
+    const buildJobs = jobs.filter((job) => !NOT_BUILD_JOBS.includes(job.name));
     const gateSkippedTheBuild =
       jobs.some((job) => job.name === GATE_JOB && job.conclusion === "success") &&
-      jobs.some((job) => !NOT_BUILD_JOBS.includes(job.name) && job.conclusion === "skipped");
+      buildJobs.length > 0 &&
+      buildJobs.every((job) => job.conclusion === "skipped");
     if (!gateSkippedTheBuild) continue;
     try {
       await write(session, () => github.rest.actions.reRunWorkflow({ ...repo, run_id: newest.id }));
@@ -612,7 +614,7 @@ fragment RulePull on PullRequest {
                 status
                 conclusion
                 startedAt
-                checkSuite { app { slug } workflowRun { workflow { name } } }
+                checkSuite { app { slug } workflowRun { event workflow { name } } }
               }
               ... on StatusContext { context state createdAt }
             }
@@ -701,6 +703,8 @@ mutation VouchMinimize($id: ID!, $classifier: ReportedContentClassifiers!) {
   minimizeComment(input: { subjectId: $id, classifier: $classifier }) { minimizedComment { isMinimized } }
 }`;
 
+const RETIRED_CHECK_WORKFLOWS = new Map([["Linked issue", "pull_request_target"]]);
+
 function nodesOf(connection) {
   return (connection && connection.nodes) || [];
 }
@@ -723,8 +727,12 @@ function latestChecks(checks) {
 function rollupChecks(commit) {
   const contexts = nodesOf(commit && commit.statusCheckRollup && commit.statusCheckRollup.contexts);
   const ownStatus = (node) => node.__typename === "StatusContext" && node.context === BUG_FIX_STATUS_CONTEXT;
+  const retired = (node) => {
+    const run = node.__typename === "CheckRun" && node.checkSuite && node.checkSuite.workflowRun;
+    return Boolean(run && run.workflow && RETIRED_CHECK_WORKFLOWS.get(run.workflow.name) === run.event);
+  };
   return latestChecks(
-    contexts.filter((node) => !ownStatus(node)).map((node) => {
+    contexts.filter((node) => !ownStatus(node) && !retired(node)).map((node) => {
       if (node.__typename === "StatusContext") {
         return { key: `status:${node.context}`, name: node.context, conclusion: node.state, startedAt: node.createdAt };
       }

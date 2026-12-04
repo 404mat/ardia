@@ -864,8 +864,13 @@ impl Tx<'_> {
             .get(&window)
             .and_then(|w| w.tab_ids.iter().position(|t| t == id))
             .map(|i| i + 1);
+        let page_holder = crate::pin_share::holder_of_page(Some(&*tab))
+            .and_then(|holder| self.s.tabs.get(holder))
+            .cloned()
+            .unwrap_or_else(|| tab.clone());
         let snapshot = TabSnapshot {
             pin: None,
+            engine: page_holder.engine,
             ..tab.snapshot()
         };
         let new = self.new_tab(
@@ -883,6 +888,7 @@ impl Tx<'_> {
             } else {
                 let mut copied = TabPage::ADOPTED;
                 copied.request(&requested);
+                copied.made_by = page_holder.page.adopted_from();
                 copied
             };
         }
@@ -1248,14 +1254,6 @@ impl Tx<'_> {
             Some(i) => view.get(i).cloned(),
             None => view.last().cloned(),
         }
-    }
-}
-
-impl BrowserState {
-    pub fn numbered_tab(&self, window: &WindowId, index: Option<usize>) -> Option<TabId> {
-        let mut scratch = self.clone();
-        let ids = IdGen::with_launch("");
-        Tx::new(&mut scratch, 0, &ids).numbered_pick(window, index)
     }
 }
 
