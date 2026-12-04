@@ -2754,6 +2754,34 @@ mod tests {
         }
 
         #[gpui::test]
+        fn menu_copy_url_copies_the_peek_over_the_tab_under_it(cx: &mut gpui::TestAppContext) {
+            let (app, window) = opened(cx);
+            let source = app
+                .dispatch_action(Action::NewTab {
+                    window: window.clone(),
+                    tab: ardia_state::NewTab {
+                        url: Some("https://source.example/".into()),
+                        ..ardia_state::NewTab::default()
+                    },
+                })
+                .expect("a page")
+                .tab
+                .expect("a tab");
+            settle(&app, cx);
+            app.dispatch_action(Action::OpenPeek {
+                window,
+                url: "https://peek.example/page".into(),
+                source: Some(source),
+            })
+            .expect("a peek");
+            settle(&app, cx);
+            assert!(app.command_enabled("copyUrl", None));
+            menu(&app, cx, "copyUrl");
+            let copied = cx.read_from_clipboard().and_then(|item| item.text());
+            assert_eq!(copied.as_deref(), Some("https://peek.example/page"));
+        }
+
+        #[gpui::test]
         fn copying_the_url_of_a_page_still_waiting_for_its_first_document_is_counted(
             cx: &mut gpui::TestAppContext,
         ) {
