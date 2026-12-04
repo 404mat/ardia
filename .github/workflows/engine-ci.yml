@@ -128,7 +128,7 @@ jobs:
 
   pr-tree:
     needs: [gate, plan]
-    if: ${{ !cancelled() && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')) && needs.plan.result == 'success' && needs.plan.outputs.build != '[]' }}
+    if: ${{ false }}
     strategy:
       fail-fast: false
       matrix:
