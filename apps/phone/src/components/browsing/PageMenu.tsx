@@ -1,7 +1,6 @@
 import { countUsage } from "../../state/telemetry/telemetry";
 import { Activity, memo, useCallback, useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
-import { Pressable as GesturePressable } from "react-native-gesture-handler";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Animated, { FadeIn, FadeOut, LayoutAnimationConfig, useAnimatedScrollHandler, useAnimatedStyle, useSharedValue, type SharedValue } from "react-native-reanimated";
 import { copy } from "../../lib/platformCopy";
@@ -40,7 +39,7 @@ import {
   confirmTranslation,
 } from "../../state/page/actions";
 import { menuSwitchHint, type MenuModel, type MenuSwitch } from "../../state/page/pageMenu";
-import { useMenuDocked, useMenuModel, useMenuOpen, useMenuOpening, useMenuPage, useMenuTitle, usePageQuiet, useTitleFeedback, useTranslationAsk } from "../../state/page/hooks";
+import { useMenuDocked, useMenuModel, useMenuOpen, useMenuOpening, useMenuPage, usePageQuiet, useTitleFeedback, useTranslationAsk } from "../../state/page/hooks";
 import { endMenuTiming, markMenuPhase } from "../../state/page/menuTiming";
 import { pageUi, type MenuPage } from "../../state/page/store";
 import { ThisSiteSections } from "../settings/ThisSite";
@@ -54,6 +53,7 @@ import { MaterialPageMenu, MaterialPageMenuItems, MaterialSiteSettingsContent, M
 import { countSearchExpansion, MaterialSearchField, MaterialSearchResults, useMaterialSheetSearch } from "../search/MaterialSearchView";
 import { barAddress } from "./FloatingBar";
 import { PageMenuWords, usePageMenuInk } from "./PageMenuWords";
+import { AddressButton, useMenuAddress } from "./pageMenuAddress";
 import { classicPageMenu, pageMenuCards } from "./pageMenuTokens";
 import { SystemPageMenu, usesSystemPageMenu } from "./SystemPageMenu";
 import { MaterialAddressContent } from "../ui/MaterialBottomBar";
@@ -229,7 +229,7 @@ function DockedMainPageMenuBar({ tab, model, spread }: { tab: BrowserTab; model:
   const { scheme } = useMaterialTheme(tab.isPrivate);
   const ripple = useMaterialRipple(true);
   const address = barAddress(tab);
-  const title = useMenuTitle(tab.id);
+  const title = useMenuAddress(tab.id);
   const feedback = useTitleFeedback();
   const pinned = useIsPinned(tab.id);
   const labelColor = scheme.onSurface;
@@ -254,9 +254,9 @@ function DockedMainPageMenuBar({ tab, model, spread }: { tab: BrowserTab; model:
       </Animated.View>
       <View style={styles.dockedTitleSlot}>
         <Animated.View testID="dockedPageMenuTitleSlot" style={[StyleSheet.absoluteFill, expandedStyle]}>
-          <GesturePressable testID="dockedPageMenuTitle" accessibilityRole="button" accessibilityLabel={feedback ?? title} accessibilityHint="Edits the search" android_ripple={ripple} onPress={Platform.OS === "android" ? editDockedPageQuery : editPageQuery} style={styles.dockedTitleButton}>
-            <Text numberOfLines={1} ellipsizeMode="tail" style={[materialType.bodyLarge, styles.centered, { color: feedback && !address.isPrivate ? scheme.primary : labelColor }]}>{feedback ?? title}</Text>
-          </GesturePressable>
+          <AddressButton testID="dockedPageMenuTitle" label={feedback ?? title} hint="Edits the search" ripple={ripple} onPress={Platform.OS === "android" ? editDockedPageQuery : editPageQuery} style={styles.dockedTitleButton} lineHeight={materialType.bodyMedium.lineHeight} lines={pageMenuCards.dockedAddressLines}>
+            <Text numberOfLines={feedback ? 1 : undefined} style={[feedback ? materialType.bodyLarge : materialType.bodyMedium, styles.centered, { color: feedback && !address.isPrivate ? scheme.primary : labelColor }]}>{feedback ?? title}</Text>
+          </AddressButton>
         </Animated.View>
       </View>
       {syncOffered() ? (
@@ -356,24 +356,23 @@ function MenuSiteSettings() {
 function NavigationCapsule({ tabId }: { tabId: string }) {
   const theme = useTheme();
   const model = useMenuModel(tabId);
-  const title = useMenuTitle(tabId);
+  const title = useMenuAddress(tabId);
   const feedback = useTitleFeedback();
   const { fontScale } = useWindowDimensions();
   const below = copy().menuTitleBelowAtLargeText && fontScale > ACCESSIBILITY_TEXT;
   const shown = feedback ?? title;
-  const titleStyle = usePressStyle("text", { style: below ? styles.titleBelow : styles.title });
   const titleButton = (
-    <Pressable testID="pageMenuTitle" accessibilityRole="button" accessibilityLabel={shown} accessibilityHint="Edits the search" onPress={editPageQuery} style={titleStyle}>
+    <AddressButton testID="pageMenuTitle" label={shown} hint="Edits the search" onPress={editPageQuery} pressKind="text" style={below ? styles.titleBelow : styles.title} lineHeight={font.subheadline.lineHeight} lines={below ? pageMenuCards.addressLinesBelow : pageMenuCards.addressLines}>
       <Animated.Text
         key={shown}
         entering={TITLE_IN}
         exiting={TITLE_OUT}
-        style={[font.body, styles.centered, feedback ? styles.feedback : null, { color: feedback ? theme.spaceAccentInk : theme.label }]}
-        numberOfLines={below ? 3 : feedback ? pageMenuCards.feedbackLines : 1}
+        style={[feedback ? font.body : font.subheadline, styles.centered, feedback ? styles.feedback : null, { color: feedback ? theme.spaceAccentInk : theme.label }]}
+        numberOfLines={feedback ? pageMenuCards.feedbackLines : undefined}
       >
         {shown}
       </Animated.Text>
-    </Pressable>
+    </AddressButton>
   );
   return (
     <>
@@ -549,7 +548,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: space.xs,
   },
   capsuleButton: { minWidth: 44, minHeight: menuLayout.capsuleHeight, alignItems: "center", justifyContent: "center" },
-  title: { flex: 1, paddingHorizontal: space.xs, justifyContent: "center", minHeight: menuLayout.capsuleHeight },
+  title: { flex: 1, paddingHorizontal: space.xs, paddingVertical: space.xs, justifyContent: "center", minHeight: menuLayout.capsuleHeight },
   titleBelow: { paddingHorizontal: space.l, paddingTop: space.s, justifyContent: "center" },
   fill: { flex: 1 },
   centered: { textAlign: "center" },

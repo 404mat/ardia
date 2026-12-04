@@ -202,17 +202,19 @@ pub(super) fn oversized_by_kind(doc: &SyncDoc, scopes: &Scopes) -> BTreeMap<&'st
             {
                 continue;
             }
-            let kind = match key.split_once(':').map(|(prefix, _)| prefix) {
-                Some("tabs") => "tab list",
-                Some("ptab") => "tab",
-                Some("prof" | "pth" | "pta") => "space",
-                Some("bm") => "bookmark",
-                Some("h") => "history item",
-                Some("pin" | "pinn") => "pinned item",
-                Some("send") => "sent tab",
-                Some("dev") => "device",
-                Some("ext") => "extension",
-                Some("pw" | "pws") => "password",
+            let mut parts = key.splitn(3, ':');
+            let kind = match (parts.next(), parts.next()) {
+                (Some("tabs"), _) => "tab list",
+                (Some("otab"), Some("t")) => "tab",
+                (Some("otab"), Some("g")) => "tab group",
+                (Some("prof" | "pth" | "pta" | "ptab"), _) => "space",
+                (Some("bm"), _) => "bookmark",
+                (Some("h"), _) => "history item",
+                (Some("pin" | "pinn"), _) => "pinned item",
+                (Some("send"), _) => "sent tab",
+                (Some("dev"), _) => "device",
+                (Some("ext"), _) => "extension",
+                (Some("pw" | "pws"), _) => "password",
                 _ => "item",
             };
             *counts.entry(kind).or_insert(0) += 1;
