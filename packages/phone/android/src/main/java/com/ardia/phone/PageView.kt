@@ -44,6 +44,8 @@ import kotlinx.coroutines.launch
 
 class PageView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
     private val onPageEvent by EventDispatcher()
+    private val startupToneDisabled = PhoneLab.isOn &&
+        (appContext.currentActivity ?: context.findActivity())?.intent?.getBooleanExtra("ArdiaToneCollectorOff", false) == true
     private val host = FrameLayout(context)
     private var scope: CoroutineScope? = null
     private var sampled: PageTone? = null
@@ -336,7 +338,9 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
             running.launch { logins.offer.collect { showLoginChip(logins, it) } }
         }
         running.launch { opened.state.collect(::sendState) }
-        running.launch { sampleTone(opened) }
+        android.os.Trace.beginSection(if (startupToneDisabled) "ardia:startup tone collector off" else "ardia:startup tone collector create")
+        if (!startupToneDisabled) running.launch { sampleTone(opened) }
+        android.os.Trace.endSection()
     }
 
     fun unbind() {
@@ -521,6 +525,8 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
     private suspend fun sampleTone(page: Page) {
         val changes = page.state.map { Triple(it.isLoading, it.scrollDirection, it.isScrolledToTop) }.distinctUntilChanged()
         combine(changes, toneResamples) { state, _ -> state }.collectLatest { (loading, _, _) ->
+            android.os.Trace.beginSection(if (loading) "ardia:startup tone observation loading" else "ardia:startup tone observation ready")
+            android.os.Trace.endSection()
             if (loading) return@collectLatest
             var counted = false
             fun discard() {

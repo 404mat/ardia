@@ -44,6 +44,10 @@ internal class WebViewPageClient(private val page: WebViewPage) : WebViewClient(
         val isMainFrame = request.isForMainFrame
         val uri = request.url
         if (isMainFrame) {
+            if (uri.host == "127.0.0.1") {
+                android.os.Trace.beginSection("ardia:webview fixture request")
+                android.os.Trace.endSection()
+            }
             page.scriptletsBeforeMainFrameRequest(view, uri.toString())
             page.filterPageUrl = uri.toString()
             page.startDocumentRequests()
@@ -66,6 +70,12 @@ internal class WebViewPageClient(private val page: WebViewPage) : WebViewClient(
     }
 
     override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) = page.pageStarted(view, url)
+
+    override fun onPageCommitVisible(view: WebView, url: String) {
+        if (view !== page.webViewOrNull) return
+        android.os.Trace.beginSection("ardia:webview commit visible")
+        android.os.Trace.endSection()
+    }
 
     override fun onPageFinished(view: WebView, url: String) = page.pageFinished(view, url)
 

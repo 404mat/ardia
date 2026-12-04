@@ -58,6 +58,8 @@ import {
   useReduceMotion,
 } from "../ui";
 import { useDrawnOverlay } from "../ui/Overlay";
+import { launchValues } from "../../platform/launch";
+import { traceSlice } from "../../platform/lab";
 import { BottomBar } from "./BottomBar";
 import { barAddress, FloatingBar, spokenAddress, type HandOverFocus } from "./FloatingBar";
 import { MaterialBarBand } from "./MaterialPageBar";
@@ -208,7 +210,12 @@ function KeptBarSlot({ tab, kept, pageDark, children }: KeptBarProps) {
 
 const BODY_UNDER_DECK = 100_000;
 
+let startupCoverageOff: boolean | undefined;
+const noStartupCoverage = () => false;
+
 const BrowsingPage = memo(function BrowsingPage({ tab }: { tab: BrowserTab }) {
+  useState(() => traceSlice("startup JS BrowsingPage render"));
+  useLayoutEffect(() => traceSlice("startup JS BrowsingPage commit"), []);
   countRender("BrowsingScreen");
   const theme = useTheme();
   const pageTheme = usePageTheme();
@@ -241,8 +248,14 @@ const BrowsingPage = memo(function BrowsingPage({ tab }: { tab: BrowserTab }) {
   const [tabsMenu, setTabsMenu] = useState(false);
   const menu = usePresence(menuOpen || dockedSearch);
   const menuTone = usePageMenuTone();
-  const searchCoversTone = useSearchCoversTone();
-  const portalDrawn = useDrawnOverlay();
+  const firstCoverage = startupCoverageOff === undefined;
+  startupCoverageOff ??= launchValues().ArdiaToneCoverageOff === true;
+  const useStartupSearchCoverage = startupCoverageOff ? noStartupCoverage : useSearchCoversTone;
+  const useStartupPortalCoverage = startupCoverageOff ? noStartupCoverage : useDrawnOverlay;
+  if (firstCoverage) traceSlice(startupCoverageOff ? "startup JS coverage off" : "startup JS coverage hooks begin");
+  const searchCoversTone = useStartupSearchCoverage();
+  const portalDrawn = useStartupPortalCoverage();
+  if (firstCoverage && !startupCoverageOff) traceSlice("startup JS coverage hooks end");
   const toneSamplingPaused = menuTone.paused || reader.coversTone || searchCoversTone || portalDrawn || (Platform.OS === "android" && finding);
   const toneCoverage = Platform.OS === "android" ? menuTone.changed : undefined;
   useEffect(() => closePageMenu, [tab.id]);

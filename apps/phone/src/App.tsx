@@ -70,6 +70,7 @@ import { whenIdle } from "./lib/whenIdle";
 import { countUsage, reportLaunch, startTelemetry } from "./state/telemetry/telemetry";
 import { useIncognito, useShownTabId } from "./state/tabs/hooks";
 import { markInterfaceDrawn } from "./platform/launch";
+import { traceSlice } from "./platform/lab";
 import { syncOffered } from "./state/sync/offer";
 import { countDrawnMenu, countDrawnMenuAction, countNativeMenu } from "./state/browse/menuCounts";
 import { browseForMeOffered } from "./state/browseForMe/offer";
@@ -83,6 +84,8 @@ import { useTabs } from "./state/tabs/store";
 import { startUpdateChecks } from "./state/appUpdate/store";
 
 export default function App() {
+  useState(() => traceSlice("startup JS App render"));
+  useLayoutEffect(() => traceSlice("startup JS App commit"), []);
   useState(() =>
     bootApp(() => {
       offerSyncPages(syncOffered);
@@ -185,6 +188,8 @@ function useUnderStatusBar(surface: "start" | "deck" | "browsing", tabId: string
 }
 
 export function Surfaces() {
+  useState(() => traceSlice("startup JS Surfaces render"));
+  useLayoutEffect(() => traceSlice("startup JS Surfaces commit"), []);
   const surface = useSurface();
   const sheet = useSheet();
   const tabId = useShownTabId();
