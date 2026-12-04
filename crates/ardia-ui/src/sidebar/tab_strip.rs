@@ -3761,7 +3761,8 @@ pub fn forget_window(window: &WindowId) {
 }
 
 pub fn over_peek_panel(x: f32, y: f32, window_width: f32) -> bool {
-    x >= PEEK_LEFT && x <= window_width - PEEK_LEFT && y >= PEEK_TOP && y < PEEK_TOP + PEEK_HEIGHT
+    (PEEK_LEFT..=window_width - PEEK_LEFT).contains(&x)
+        && (PEEK_TOP..PEEK_TOP + PEEK_HEIGHT).contains(&y)
 }
 
 pub fn reset_peek(window: &WindowId) {
