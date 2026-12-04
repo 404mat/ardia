@@ -599,51 +599,11 @@ impl BrowserWindowView {
         }
     }
 
-    pub(crate) fn run_pressed_command(
-        &mut self,
-        id: &str,
-        shortcut_modifiers: Option<ardia_state::shortcuts::Modifiers>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.press_shown_tab_number(id, window, cx) {
-            self.run_command_with_modifiers(id, shortcut_modifiers, window, cx);
-        }
-    }
-
-    fn press_shown_tab_number(
-        &mut self,
-        id: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let index = match Command::parse_id(id) {
-            Some((Command::SelectTab, arg)) => tab_number_index(arg),
-            Some((Command::SelectLastTab, _)) => None,
-            _ => return false,
-        };
-        let Some(shown) = self.state.active_tab(self.window_id.as_str()).cloned() else {
-            return false;
-        };
-        if window.last_key_down_held() != Some(false) || shown.pin.is_none() {
-            return false;
-        }
-        if self.state.numbered_tab(&self.window_id, index).as_ref() != Some(&shown.id) {
-            return false;
-        }
-        let Some(msg) = crate::sidebar::pinned_grid::refresh_shown(&shown, true) else {
-            return false;
-        };
-        ardia_telemetry::counts::count("tab_resets_by_shortcut");
-        self.handle(msg, window, cx);
-        true
-    }
-
     pub(crate) fn run_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.run_command_with_modifiers(id, None, window, cx);
     }
 
-    fn run_command_with_modifiers(
+    pub(crate) fn run_command_with_modifiers(
         &mut self,
         id: &str,
         shortcut_modifiers: Option<ardia_state::shortcuts::Modifiers>,
@@ -971,6 +931,12 @@ impl BrowserWindowView {
                 }
             }
             Command::FindInPage => send(self, Msg::Find(FindMsg::Open), window, cx),
+            Command::Capture => send(
+                self,
+                Msg::Capture(crate::window::capture::CaptureMsg::Toggle),
+                window,
+                cx,
+            ),
             Command::UseSelectionForFind => {
                 if let Some(tab) = arg.map(TabId::new).or(tab) {
                     self.use_selection_for_find(tab, window, cx);
@@ -1594,6 +1560,7 @@ impl BrowserWindowView {
             | Command::CaretBrowsing
             | Command::EmailPageLocation
             | Command::MinimizeAll
+            | Command::CaptureFullPage
             | Command::ArrangeInFront => self.host.run_app_command(window_id, id),
             Command::Undo
             | Command::Redo

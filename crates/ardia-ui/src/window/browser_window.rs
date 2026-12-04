@@ -113,6 +113,7 @@ pub struct BrowserWindowView {
     pub(crate) dock: Motion,
     pub(crate) peek: Motion,
     pub(crate) peek_motion: crate::content::peek_motion::PeekDriver,
+    pub(crate) capture: crate::window::capture::CaptureUi,
     pub(crate) sidebar_edge: crate::window::sidebar_peek::SidebarEdge,
     pub(crate) profile_switch: Option<(Instant, f32)>,
     pub(crate) shown_profile: ProfileId,
@@ -156,7 +157,7 @@ pub struct BrowserWindowView {
     sidebar_pane: PaneSlot<SidebarSpec>,
     card_pane: PaneSlot<CardSpec>,
     overlay_was_occluding: bool,
-    pointer_exited: bool,
+    pub(crate) pointer_exited: bool,
     keeps_key_appearance: Option<bool>,
     _store: StoreLink,
     _host: HostLink,
@@ -179,6 +180,32 @@ fn input_style(look: &Look, surface: FieldSurface, font_size: f32) -> InputStyle
         font_size,
         weight: gpui::FontWeight::NORMAL,
     }
+}
+
+fn pointer_tracker(cx: &Context<BrowserWindowView>) -> AnyElement {
+    let moved = cx.listener(|view, event: &gpui::MouseMoveEvent, window, _| {
+        let inside = gpui::Bounds::new(gpui::Point::default(), window.viewport_size());
+        view.pointer_exited = !inside.contains(&event.position);
+    });
+    let exited = cx.listener(|view, _: &gpui::MouseExitEvent, _, _| view.pointer_exited = true);
+    gpui::canvas(
+        |_, _, _| {},
+        move |_, _, window: &mut Window, _: &mut App| {
+            window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, cx| {
+                if phase == gpui::DispatchPhase::Capture {
+                    moved(event, window, cx)
+                }
+            });
+            window.on_mouse_event(move |event: &gpui::MouseExitEvent, phase, window, cx| {
+                if phase == gpui::DispatchPhase::Capture {
+                    exited(event, window, cx)
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_full()
+    .into_any_element()
 }
 
 fn backdrop_frame(window: &Window, layout: Option<&ChromeLayout>) -> [f32; 4] {
@@ -359,6 +386,7 @@ impl BrowserWindowView {
             dock: Motion::rest(if shown { 1.0 } else { 0.0 }),
             peek: Motion::rest(0.0),
             peek_motion: Default::default(),
+            capture: crate::window::capture::CaptureUi::new(cx.focus_handle()),
             sidebar_edge,
             profile_switch: None,
             shown_profile: profile,
@@ -1254,6 +1282,7 @@ impl BrowserWindowView {
                 pin,
             } => self.drop_tab(tab, before, group, pin, window, cx),
             Msg::Find(find) => self.find(find, window, cx),
+            Msg::Capture(capture) => self.capture(capture, window, cx),
             Msg::FindIn(tab, find) => self.find_in(tab, find, window, cx),
             Msg::MoveTabsToWindow {
                 tabs,
@@ -2840,7 +2869,7 @@ impl BrowserWindowView {
     }
 
     fn on_run_command(&mut self, action: &RunCommand, window: &mut Window, cx: &mut Context<Self>) {
-        self.run_pressed_command(&action.id, action.shortcut_modifiers, window, cx);
+        self.run_command_with_modifiers(&action.id, action.shortcut_modifiers, window, cx);
     }
 
     fn on_reserved_command(
@@ -2849,7 +2878,7 @@ impl BrowserWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.run_pressed_command(&action.id, None, window, cx);
+        self.run_command(&action.id, window, cx);
     }
 
     fn on_dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
@@ -3781,16 +3810,18 @@ impl BrowserWindowView {
                 })
                 .flatten();
         let full_toolbar_row = layout.toolbar;
-        let collapsed_toolbar = (!page_full && !developer_bar && plugin_page_bar.is_none())
-            .then(|| {
+        let toolbar_height =
+            (!page_full && !developer_bar && plugin_page_bar.is_none()).then(|| {
                 crate::content::auto_hide::toolbar_height(
                     &state,
                     &self.host,
                     &self.window_id,
                     &layout,
+                    now,
                 )
-            })
-            .flatten();
+            });
+        let toolbar_moving = toolbar_height.as_ref().is_some_and(|height| height.moving);
+        let collapsed_toolbar = toolbar_height.and_then(|height| height.collapsed);
         if developer_bar || plugin_page_bar.is_some() {
             layout.toolbar = crate::content::developer_bar::HEIGHT;
             self.layout = Some(layout);
@@ -3862,15 +3893,21 @@ impl BrowserWindowView {
         let pill_room = layout.toolbar <= 0.0
             && !(layout.sidebar_shows_address() && layout.sidebar.is_some())
             && browser.kind != ardia_state::windows::WindowKind::LittleArdia;
+        let active_tab = state.active_tab(self.window_id.as_str());
         let overlay_motion = self.overlays.sync(
             OverlayInput {
                 tab: active_id.as_ref(),
                 overlay: &pane_overlay,
-                loading: pill_room
-                    && state
-                        .active_tab(self.window_id.as_str())
-                        .is_some_and(|tab| tab.live.loading && !is_new_tab_page(Some(tab))),
-                reduce_motion: self.reduce_motion(cx),
+                loading: crate::window::page_overlays::LoadingInput {
+                    loading: pill_room
+                        && active_tab
+                            .is_some_and(|tab| tab.live.loading && !is_new_tab_page(Some(tab))),
+                    progress: active_tab.map_or(0.0, |tab| tab.live.progress),
+                    page_width: active_id.as_ref().map_or(layout.page().w, |tab| {
+                        self.active_pane(layout.page(), tab).w
+                    }),
+                    reduce_motion: self.reduce_motion(cx),
+                },
                 notice: shown_notice(
                     &state,
                     self.window_id.as_str(),
@@ -3905,12 +3942,14 @@ impl BrowserWindowView {
             .and_then(|tab| state.tab(tab.as_str()))
             .filter(|tab| !crate::window::frozen_page::is_frozen(tab))
             .and_then(|_| self.host.frozen_picture(&self.window_id));
+        let capture_scene = self.sync_capture(layout.page(), window, cx);
         if fading
             || sliding
             || overlay_motion
             || swipe_motion
             || panel_motion.moving
             || share_moving
+            || toolbar_moving
             || self.dock.running(now)
             || self.peek.running(now)
         {
@@ -4109,8 +4148,23 @@ impl BrowserWindowView {
             .count();
         let resize_emit = self.emit.clone();
         let edge = layout.trailing;
-        let sidebar_x = layout.sidebar.map_or(0.0, |s| s.x);
+        let sidebar_x = layout.peek.or(layout.sidebar).map_or(0.0, |s| s.x);
         let sidebar_w = layout.sidebar_width;
+        let resize_window = self.window_id.as_str().to_owned();
+        let resize_handle = |rect| {
+            crate::sidebar::resize::resize_handle(
+                &resize_emit,
+                crate::sidebar::resize::HandleSpec {
+                    window: resize_window.clone(),
+                    rect,
+                    trailing: edge,
+                    sidebar_x,
+                    sidebar_width: sidebar_w,
+                },
+            )
+        };
+        let floating_resize = layout.resize.filter(|_| layout.peek.is_some());
+        let docked_resize = layout.resize.filter(|_| layout.peek.is_none());
         let downloads_press_away =
             downloads_open && !command_bar_open && !catcher_occludes && !self.confirm_close;
         let catcher_emit = self.emit.clone();
@@ -4203,8 +4257,7 @@ impl BrowserWindowView {
                     window.refresh();
                 }
             }))
-            .on_mouse_move(cx.listener(|view, _, _, _| view.pointer_exited = false))
-            .on_mouse_exit(cx.listener(|view, _, _, _| view.pointer_exited = true))
+            .child(pointer_tracker(cx))
             .size_full()
             .relative()
             .overflow_hidden()
@@ -4267,18 +4320,7 @@ impl BrowserWindowView {
                 layout.layout == EffectiveLayout::TopStrip && layout.strip.is_none() && !page_full,
                 |this| this.child(tab_strip::strip_peek(&chrome.ink(), layout.width)),
             )
-            .when_some(layout.resize, |this, rect| {
-                this.child(crate::sidebar::resize::resize_handle(
-                    &resize_emit,
-                    crate::sidebar::resize::HandleSpec {
-                        window: self.window_id.as_str().to_owned(),
-                        rect,
-                        trailing: edge,
-                        sidebar_x,
-                        sidebar_width: sidebar_w,
-                    },
-                ))
-            })
+            .children(docked_resize.map(&resize_handle))
             .child(card_view)
             .child(crate::window::swipe_tracker::swipe_area(
                 Arc::clone(&self.host),
@@ -4291,6 +4333,7 @@ impl BrowserWindowView {
                     crate::window::frozen_page::bridge_layer(&chrome, page, picture)
                 }),
             )
+            .children(capture_scene.map(|scene| self.capture_layer(&chrome, scene, cx)))
             .when_some(collapsed_toolbar, |this, height| {
                 this.child(crate::content::toolbar::toolbar(
                     &chrome,
@@ -4403,6 +4446,7 @@ impl BrowserWindowView {
                     self.holds_key_appearance(cx),
                 ))
             })
+            .children(floating_resize.map(&resize_handle))
             .when(downloads_open || downloads_appear > 0.0, |this| {
                 this.child(
                     deferred(downloads(&chrome, downloads_appear, downloads_press_away))

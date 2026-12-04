@@ -1,5 +1,7 @@
 assert(is_linux)
 
+import("//build/config/ozone.gni")
+import("//build/config/ui.gni")
 import("//mojo/public/tools/bindings/mojom.gni")
 import("//pdf/features.gni")
 import("//printing/buildflags/buildflags.gni")
@@ -105,6 +107,11 @@ source_set("page_messages") {
 
 source_set("linux") {
   sources = [
+    "ac_linux_app_core.cc",
+    "ac_linux_app_core.h",
+    "ac_linux_app_host.cc",
+    "ac_linux_app_host.h",
+    "ac_linux_app_launch_policy.h",
     "ac_linux_auto_pip.h",
     "ac_linux_autofill_prompts.cc",
     "ac_linux_autofill_trigger.cc",
@@ -180,6 +187,8 @@ source_set("linux") {
     "ac_linux_extensions.h",
     "ac_linux_favicons.cc",
     "ac_linux_favicons.h",
+    "ac_linux_fd_watch.cc",
+    "ac_linux_fd_watch.h",
     "ac_linux_file_drop.cc",
     "ac_linux_file_drop.h",
     "ac_linux_files.cc",
@@ -195,6 +204,9 @@ source_set("linux") {
     "ac_linux_history_zoom.h",
     "ac_linux_host.cc",
     "ac_linux_host.h",
+    "ac_linux_host_shown.cc",
+    "ac_linux_hosted_frame_view.cc",
+    "ac_linux_hosted_frame_view.h",
     "ac_linux_import_crypto.cc",
     "ac_linux_import_crypto.h",
     "ac_linux_import_formats.cc",
@@ -342,6 +354,9 @@ source_set("linux") {
     "ac_linux_sync_service.h",
     "ac_linux_sync_vault.cc",
     "ac_linux_sync_vault.h",
+    "ac_linux_x11_host.cc",
+    "ac_linux_x11_host.h",
+    "public/ardia_engine_api.h",
     "//ardia/core/ac_test_media_route_provider.cc",
     "//ardia/core/ac_test_media_route_provider.h",
   ]
@@ -386,6 +401,7 @@ source_set("linux") {
     "//chrome/browser/search_engines",
     "//chrome/browser/tab_list",
     "//chrome/browser/ui:browser_window_state",
+    "//chrome/browser/ui:recently_audible_helper",
     "//chrome/browser/ui/browser_window:create_browser_window",
     "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/exclusive_access",
@@ -393,6 +409,7 @@ source_set("linux") {
     "//chrome/browser/ui/tab_contents",
     "//chrome/browser/ui/tabs:tab_strip",
     "//chrome/browser/ui/views:window_sizer_linux",
+    "//chrome/browser/ui/views/frame:browser_frame_view",
     "//chrome/common",
     "//components/autofill/content/browser",
     "//components/infobars/content",
@@ -405,8 +422,11 @@ source_set("linux") {
     "//components/crash/core/common:crash_key",
     "//components/dbus",
     "//components/download/public/common:public",
+    "//components/favicon/content",
+    "//components/favicon/core",
     "//components/find_in_page",
     "//components/image_fetcher/core",
+    "//components/keep_alive_registry",
     "//components/keyed_service/core",
     "//components/media_router/browser",
     "//components/media_router/common",
@@ -460,6 +480,7 @@ source_set("linux") {
     "//third_party/sqlite",
     "//third_party/zlib",
     "//ui/base",
+    "//ui/base:ozone_buildflags",
     "//ui/base/idle",
     "//ui/base/mojom",
     "//ui/base/mojom:ui_base_types",
@@ -484,6 +505,12 @@ source_set("linux") {
     "//ui/wm",
     "//url",
   ]
+  if (use_glib) {
+    configs += [ "//build/config/linux:glib" ]
+  }
+  if (ozone_platform_x11) {
+    deps += [ "//ui/gfx/x" ]
+  }
   if (enable_printing) {
     deps += [ "//chrome/browser/printing" ]
   }
