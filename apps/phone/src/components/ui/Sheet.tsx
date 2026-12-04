@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Pressable, StyleSheet, useWindowDimensions, View, type ScrollViewProps, type ViewInstance } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, {
@@ -116,8 +116,7 @@ export function usePresence(open: boolean): {
   useEffect(() => {
     if (open) setMounted(true);
   }, [open]);
-  const hidden = useCallback(() => setMounted(false), []);
-  return { mounted: open || mounted, hidden };
+  return { mounted: open || mounted, hidden: () => setMounted(false) };
 }
 
 type Props = {
