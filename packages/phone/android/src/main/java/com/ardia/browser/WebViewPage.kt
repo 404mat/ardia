@@ -432,12 +432,15 @@ internal class WebViewPage(
         while (true) {
             if (webView !== web) return null
             currentToneRoute(web)?.let { return it }
+            android.util.Log.i("PAGELAB", "PAGELAB tone waits: touched $pageTouched, ${SystemClock.uptimeMillis() - lastScrolledAt} ms since scroll")
             if (SystemClock.uptimeMillis() - asked >= ToneRoute.MOTION_WAIT_MILLIS) return null
             delay(ToneRoute.MOTION_POLL_MILLIS)
         }
     }
 
     private suspend fun sampleBand(web: WebView, region: Rect, route: CaptureRoute): IntArray? {
+        val scrollBefore = web.scrollY
+        val startedAt = SystemClock.uptimeMillis()
         val picture = when (route) {
             CaptureRoute.WindowCopy -> {
                 android.os.Trace.beginSection("ardia:tone window copy")
@@ -456,6 +459,7 @@ internal class WebViewPage(
                 }
             }
         } ?: return null
+        android.util.Log.i("PAGELAB", "PAGELAB tone $route band ${region.top} scrollY $scrollBefore -> ${web.scrollY} in ${SystemClock.uptimeMillis() - startedAt} ms, touched $pageTouched, ${SystemClock.uptimeMillis() - lastScrolledAt} ms since scroll")
         return try {
             PageCapture.pixels(picture).takeUnless { CaptureCheck.isBlank(it, blackIsBlank = false) }
         } finally {
