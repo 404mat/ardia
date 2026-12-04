@@ -105,3 +105,41 @@ jobs:
           script: |
             const gate = require(`${process.env.GITHUB_WORKSPACE}/.github/land/gate.cjs`);
             await gate.run({ github, context, core });
+
+  nudge:
+    name: nudge
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    if: >-
+      (github.event_name != 'schedule') &&
+      (github.event_name != 'workflow_dispatch') &&
+      (github.event_name != 'check_run' || github.event.check_run.app.slug != 'github-actions')
+    concurrency:
+      group: land-nudge
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: .github/land
+      - name: PR board age
+        id: board
+        run: |
+          dir="$RUNNER_TEMP/pr-board"
+          git -c init.defaultBranch=board init -q "$dir"
+          written_at=""
+          if GIT_TERMINAL_PROMPT=0 timeout 60 git -C "$dir" -c credential.helper= fetch -q --depth=1 --no-tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" refs/heads/pr-board; then
+            written_at=$(git -C "$dir" log -1 --format=%ct FETCH_HEAD) || written_at=""
+          fi
+          echo "written_at=$written_at" >> "$GITHUB_OUTPUT"
+      - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
+        env:
+          BOARD_WRITTEN_AT: ${{ steps.board.outputs.written_at }}
+        with:
+          retries: 3
+          script: |
+            const nudge = require(`${process.env.GITHUB_WORKSPACE}/.github/land/nudge.cjs`);
+            await nudge.run({ github, context, core, boardWrittenAt: process.env.BOARD_WRITTEN_AT });
