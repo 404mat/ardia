@@ -277,6 +277,12 @@ jobs:
             built=$(scripts/linux/build-gpui.sh plugin-host)
             echo "path=$built" >> "$GITHUB_OUTPUT"
           fi
+      - name: Build the static ardia-plugin-launcher
+        id: plugin-launcher
+        run: |
+          set -euo pipefail
+          built=$(scripts/linux/build-gpui.sh plugin-launcher)
+          echo "path=$built" >> "$GITHUB_OUTPUT"
       - name: Build ardia-update-verify
         id: update-verify
         run: |
@@ -323,6 +329,7 @@ jobs:
             "$VERSION"
             --engine "${{ steps.engine.outputs.dir }}"
             --app-lib "${{ steps.app-lib.outputs.path }}"
+            --plugin-launcher "${{ steps.plugin-launcher.outputs.path }}"
             --ubo-dir "$RUNNER_TEMP/ubo"
             --update-verify "${{ steps.update-verify.outputs.path }}"
             --out "$RUNNER_TEMP/linux"
@@ -344,6 +351,7 @@ jobs:
           args=(
             --out "${{ steps.engine.outputs.dir }}"
             --app-lib "${{ steps.app-lib.outputs.path }}"
+            --plugin-launcher "${{ steps.plugin-launcher.outputs.path }}"
             --content-blocker "$RUNNER_TEMP/ubo"
             --version "$VERSION"
             --update-verify "${{ steps.update-verify.outputs.path }}"

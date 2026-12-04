@@ -125,12 +125,14 @@ package job red after almost every merge.
   1. reads the version from `version.env` (the `identity` job), or takes the release's version;
   2. restores the uBlock Origin that the `ubo` job prepared with `crates/ardia-app/resources/ubo.sh`;
   3. builds `libardia_app_host.so` from `crates/ardia-app-host` and `ardia-plugin-host` against glibc 2.28 with
-     `scripts/linux/build-gpui.sh`, and `ardia-update-verify` beside them;
+     `scripts/linux/build-gpui.sh`, the static `ardia-plugin-launcher` with `scripts/linux/build-gpui.sh plugin-launcher`
+     (built as `packages/plugin-broker/plugins.md` says), and `ardia-update-verify` beside them;
   4. fetches the engine (cached per engine key and table): the exact one for a release, else the nearest;
   5. runs `scripts/linux/package.py --out <engine> --app-lib <libardia_app_host.so>
-     --content-blocker <uBlock Origin> --plugin-host <path> --update-verify <path> --deb <path> --rpm <path>
-     --appimage <path>` (a release runs `scripts/linux/release.sh`, which also adds `--version` and the pinned
-     `ardia` command);
+     --content-blocker <uBlock Origin> --plugin-host <path> --plugin-launcher <path> --update-verify <path> --deb <path>
+     --rpm <path> --appimage <path>` (package.py refuses to build without `--plugin-launcher` unless
+     `--without-plugin-launcher` is passed; a release runs `scripts/linux/release.sh`, which also adds `--version` and
+     the pinned `ardia` command);
   6. runs `scripts/linux/smoke-gpui.mjs` on the tarball under Xvfb: the layout, then `hello`, `status`, a loaded tab and
      `quit` over `ArdiaControl.sock` (layout only while the engine can't load `libardia_app.so`);
   7. installs the `.deb` with `scripts/linux/deb-install-test.sh` in Debian 13 and Ubuntu 24.04 containers
