@@ -43778,7 +43778,7 @@ index 0000000000000000000000000000000000000000..5c026ffb0373e952a7030e6d00ed8c76
 +    }
 +}
 diff --git a/third_party/gpui/gpui_macos/src/window.rs b/third_party/gpui/gpui_macos/src/window.rs
-index 2601fc55ee14367935a091d77833540d25156e4e..3cc3d03c5ac9de8dbd06c1f0ea41016d07ba3f62 100644
+index 2601fc55ee14367935a091d77833540d25156e4e..e3ce7d394dafdee86b398498b6b8e21dc81ef2d4 100644
 --- a/third_party/gpui/gpui_macos/src/window.rs
 +++ b/third_party/gpui/gpui_macos/src/window.rs
 @@ -1,31 +1,36 @@
@@ -45699,29 +45699,27 @@ index 2601fc55ee14367935a091d77833540d25156e4e..3cc3d03c5ac9de8dbd06c1f0ea41016d
 +            } else {
 +                return;
 +            }
-+        };
+         };
 +        let events = if let Some(update) = next_update {
 +            state.adapter.update_if_active(|| update)
 +        } else if let Some(focus) = next_focus {
 +            state.adapter.update_view_focus_state(focus)
 +        } else {
 +            None
-         };
++        };
 +        drop(state);
          if let Some(events) = events {
              events.raise();
          }
      }
 +}
- 
--    fn a11y_update_window_bounds(&self) {
--        // macOS handles window bounds tracking automatically via NSAccessibility.
++
 +fn window_a11y(this: &AnyObject) -> Option<(Rc<Mutex<MacWindowState>>, Rc<RefCell<A11yAdapter>>)> {
 +    let window_state = unsafe { window_state_if_set(this)? };
 +    let lock = window_state.try_lock()?;
 +    if lock.closed.load(Ordering::Acquire) {
 +        return None;
-     }
++    }
 +    let a11y = lock.accesskit_adapter.clone()?;
 +    drop(lock);
 +    Some((window_state, a11y))
@@ -45743,7 +45741,9 @@ index 2601fc55ee14367935a091d77833540d25156e4e..3cc3d03c5ac9de8dbd06c1f0ea41016d
 +    }
 +    unsafe { msg_send![super(this, class!(NSView)), accessibilityChildren] }
 +}
-+
+ 
+-    fn a11y_update_window_bounds(&self) {
+-        // macOS handles window bounds tracking automatically via NSAccessibility.
 +extern "C" fn accessibility_focused_ui_element(this: &AnyObject, _: Sel) -> *mut AnyObject {
 +    if let Some((window_state, a11y)) = window_a11y(this) {
 +        let result = a11y.try_borrow_mut().ok().map(|mut state| {
@@ -45754,7 +45754,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..3cc3d03c5ac9de8dbd06c1f0ea41016d
 +            drain_a11y_pending(&window_state);
 +            return result;
 +        }
-+    }
+     }
 +    unsafe { msg_send![super(this, class!(NSView)), accessibilityFocusedUIElement] }
 +}
 +
@@ -46253,7 +46253,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..3cc3d03c5ac9de8dbd06c1f0ea41016d
          lock.request_frame_callback = Some(callback);
          lock.renderer.set_presents_with_transaction(false);
          lock.start_display_link(&window_state);
-@@ -3598,12 +4595,209 @@ extern "C" fn display_layer(this: &AnyObject, _: Sel, _: *mut AnyObject) {
+@@ -3598,12 +4595,212 @@ extern "C" fn display_layer(this: &AnyObject, _: Sel, _: *mut AnyObject) {
      }
  }
  
@@ -46457,13 +46457,16 @@ index 2601fc55ee14367935a091d77833540d25156e4e..3cc3d03c5ac9de8dbd06c1f0ea41016d
      let view = view as *mut AnyObject;
      let window_state = unsafe { get_window_state(&*view) };
      let mut lock = window_state.lock();
++    if lock.closed.load(Ordering::Acquire) {
++        return;
++    }
  
      if let Some(mut callback) = lock.request_frame_callback.take() {
 +        let requested = lock.commit_request.take();
          let signal = match &lock.frame_source {
              FrameSource::DisplayLink(Some(frame_source)) => frame_source.take_signal(),
              _ => None,
-@@ -3616,6 +4810,7 @@ extern "C" fn step(view: *mut c_void) {
+@@ -3616,6 +4813,7 @@ extern "C" fn step(view: *mut c_void) {
          callback(RequestFrameOptions {
              signal_at,
              signal_source,
@@ -46471,7 +46474,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..3cc3d03c5ac9de8dbd06c1f0ea41016d
              ..Default::default()
          });
          window_state.lock().request_frame_callback = Some(callback);
-@@ -3623,6 +4818,23 @@ extern "C" fn step(view: *mut c_void) {
+@@ -3623,12 +4821,32 @@ extern "C" fn step(view: *mut c_void) {
      }
  }
  
@@ -46495,7 +46498,16 @@ index 2601fc55ee14367935a091d77833540d25156e4e..3cc3d03c5ac9de8dbd06c1f0ea41016d
  fn metal_frame(
      window_state: &Rc<Mutex<MacWindowState>>,
      update: &objc2_quartz_core::CAMetalDisplayLinkUpdate,
-@@ -3636,21 +4848,36 @@ fn metal_frame(
+ ) {
+     let signal_at = PlatformFrameSignal::capture(scheduler::Instant::now);
+     let mut lock = window_state.lock();
++    if lock.closed.load(Ordering::Acquire) {
++        return;
++    }
+     let FrameSource::Metal(metal_frames) = &lock.frame_source else {
+         return;
+     };
+@@ -3636,21 +4854,36 @@ fn metal_frame(
      let Some(mut callback) = lock.request_frame_callback.take() else {
          return;
      };
@@ -46535,7 +46547,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..3cc3d03c5ac9de8dbd06c1f0ea41016d
      native_views::check_pointer_after_frame(window_state);
  }
  
-@@ -3803,25 +5030,86 @@ extern "C" fn attributed_substring_for_proposed_range(
+@@ -3803,25 +5036,86 @@ extern "C" fn attributed_substring_for_proposed_range(
      .unwrap_or(ptr::null_mut::<AnyObject>())
  }
  
@@ -46590,7 +46602,8 @@ index 2601fc55ee14367935a091d77833540d25156e4e..3cc3d03c5ac9de8dbd06c1f0ea41016d
 +    event: usize,
 +    asked_input_method: bool,
 +}
-+
+ 
+-    state.as_ref().lock().event_callback = event_callback;
 +#[derive(Debug, Default, PartialEq)]
 +enum DoCommandKeystroke {
 +    #[default]
@@ -46600,8 +46613,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..3cc3d03c5ac9de8dbd06c1f0ea41016d
 +    LeftToCommands,
 +    Composing,
 +}
- 
--    state.as_ref().lock().event_callback = event_callback;
++
 +fn resolve_do_command(
 +    selector: &str,
 +    keystroke: DoCommandKeystroke,
@@ -46637,7 +46649,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..3cc3d03c5ac9de8dbd06c1f0ea41016d
  }
  
  extern "C" fn view_did_change_effective_appearance(this: &AnyObject, _: Sel) {
-@@ -3837,9 +5125,20 @@ extern "C" fn view_did_change_effective_appearance(this: &AnyObject, _: Sel) {
+@@ -3837,9 +5131,20 @@ extern "C" fn view_did_change_effective_appearance(this: &AnyObject, _: Sel) {
              state.lock().appearance_changed_callback = Some(callback);
          }
  
@@ -46661,7 +46673,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..3cc3d03c5ac9de8dbd06c1f0ea41016d
      }
  }
  
-@@ -3888,7 +5187,13 @@ fn screen_point_to_gpui_point(this: &AnyObject, position: NSPoint) -> Point<Pixe
+@@ -3888,7 +5193,13 @@ fn screen_point_to_gpui_point(this: &AnyObject, position: NSPoint) -> Point<Pixe
  
  fn is_drag_from_this_window(this: &AnyObject, dragging_info: *mut AnyObject) -> bool {
      let source: *mut AnyObject = unsafe { msg_send![dragging_info, draggingSource] };
@@ -46675,7 +46687,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..3cc3d03c5ac9de8dbd06c1f0ea41016d
  }
  
  extern "C" fn dragging_entered(
-@@ -3899,8 +5204,16 @@ extern "C" fn dragging_entered(
+@@ -3899,8 +5210,16 @@ extern "C" fn dragging_entered(
      let is_source_window = is_drag_from_this_window(this, dragging_info);
      let window_state = unsafe { get_window_state(this) };
      let position = drag_event_position(&window_state, dragging_info);
@@ -46694,7 +46706,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..3cc3d03c5ac9de8dbd06c1f0ea41016d
          && send_file_drop_event(window_state, event)
      {
          if is_source_window {
-@@ -3945,70 +5258,38 @@ extern "C" fn perform_drag_operation(
+@@ -3945,70 +5264,38 @@ extern "C" fn perform_drag_operation(
      send_file_drop_event(window_state, FileDropEvent::Submit { position }).to_objc()
  }
  
@@ -46788,7 +46800,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..3cc3d03c5ac9de8dbd06c1f0ea41016d
  }
  
  fn synthetic_drag_button_is_pressed(button: Option<MouseButton>, pressed: NSUInteger) -> bool {
-@@ -4060,7 +5341,7 @@ fn send_file_drop_event(
+@@ -4060,7 +5347,7 @@ fn send_file_drop_event(
      file_drop_event: FileDropEvent,
  ) -> bool {
      let external_files_dragged = match file_drop_event {
@@ -46797,7 +46809,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..3cc3d03c5ac9de8dbd06c1f0ea41016d
          FileDropEvent::Exited | FileDropEvent::Ended => Some(false),
          _ => None,
      };
-@@ -4085,7 +5366,7 @@ fn drag_event_position(
+@@ -4085,7 +5372,7 @@ fn drag_event_position(
      dragging_info: *mut AnyObject,
  ) -> Point<Pixels> {
      let drag_location: NSPoint = unsafe { msg_send![dragging_info, draggingLocation] };
@@ -46806,7 +46818,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..3cc3d03c5ac9de8dbd06c1f0ea41016d
  }
  
  fn with_input_handler<F, R>(window: &AnyObject, f: F) -> Option<R>
-@@ -4104,6 +5385,14 @@ where
+@@ -4104,6 +5391,14 @@ where
      }
  }
  
@@ -46821,7 +46833,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..3cc3d03c5ac9de8dbd06c1f0ea41016d
  fn display_id_for_screen(screen: *mut AnyObject) -> Option<CGDirectDisplayID> {
      if screen.is_null() {
          return None;
-@@ -4293,6 +5582,168 @@ extern "C" fn toggle_tab_bar(this: &AnyObject, _sel: Sel, _id: *mut AnyObject) {
+@@ -4293,6 +5588,168 @@ extern "C" fn toggle_tab_bar(this: &AnyObject, _sel: Sel, _id: *mut AnyObject) {
  #[cfg(test)]
  mod tests {
      use super::*;
@@ -61943,10 +61955,10 @@ index 0000000000000000000000000000000000000000..c2d7298420b2dbaf4f472b35da5e534f
 +}
 diff --git a/third_party/gpui/gpui_platform/tests/attached_macos.rs b/third_party/gpui/gpui_platform/tests/attached_macos.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..c6a4edb30e5df9c22502ed40952234b5107e33c8
+index 0000000000000000000000000000000000000000..74405cafc11326fe76f2ced29290131ab265a0bb
 --- /dev/null
 +++ b/third_party/gpui/gpui_platform/tests/attached_macos.rs
-@@ -0,0 +1,5104 @@
+@@ -0,0 +1,5113 @@
 +#[cfg(not(target_os = "macos"))]
 +fn main() {}
 +
@@ -62308,6 +62320,15 @@ index 0000000000000000000000000000000000000000..c6a4edb30e5df9c22502ed40952234b5
 +            println!(
 +                "attached_macos: the frame tap (deep color {deep_color}) logged {logged} frames in {:?}",
 +                filming.elapsed()
++            );
++            std::thread::sleep(std::time::Duration::from_millis(100));
++            let ticks_at_close = ticks.get();
++            let _: () = unsafe { msg_send![ns_window, close] };
++            run_main_queue(0.3);
++            assert_eq!(
++                ticks.get(),
++                ticks_at_close,
++                "no display link tick, queued before the close or after it, runs a frame callback once the window closes"
 +            );
 +        } else {
 +            assert_eq!(ticked, 0, "a hidden window runs no display link: {state}");

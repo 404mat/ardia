@@ -31,8 +31,10 @@ data class SyncState(
     val deviceName: String = SyncMeta.DEFAULT_DEVICE_NAME,
     val selectedProfileId: String? = null,
     val isSyncing: Boolean = false,
+    val usesGoogleDrive: Boolean = false,
+    val skippedOversized: Map<String, Int> = emptyMap(),
 ) {
-    val words: SyncStatusWords get() = SyncStatusWords(phase, statusText, isEnabled)
+    val words: SyncStatusWords get() = SyncStatusWords(phase, statusText, isEnabled, skippedOversized.isNotEmpty())
 }
 
 fun interface SyncCancellable {
@@ -410,15 +412,18 @@ class SyncController(
         val current = device
         val fresh = current.snapshot
         val selected = current.selectedProfileId
+        val skippedOversized = current.skippedOversized
         synchronized(lock) {
             base = SyncState(
                 phase = current.phase,
-                statusText = SyncStatusText.of(current.phase, current.lastSynced, current.pendingDownloads, timers.now()),
+                statusText = SyncStatusText.of(current.phase, current.lastSynced, current.pendingDownloads, timers.now(), skippedOversized, current.usesGoogleDrive),
+                skippedOversized = skippedOversized,
                 isEnabled = current.isEnabled,
                 isDemo = current.isDemo,
                 pendingDownloads = current.pendingDownloads,
                 lastSynced = current.lastSynced,
                 folderName = current.folderName,
+                usesGoogleDrive = current.usesGoogleDrive,
                 deviceName = current.deviceName,
                 selectedProfileId = selected,
             )
@@ -431,7 +436,7 @@ class SyncController(
 
     private fun emit() {
         val shown = if (updatingShown && base.phase == SyncPhase.Updated) {
-            base.copy(phase = SyncPhase.Updating, statusText = SyncStatusText.of(SyncPhase.Updating, base.lastSynced, base.pendingDownloads, timers.now()))
+            base.copy(phase = SyncPhase.Updating, statusText = SyncStatusText.of(SyncPhase.Updating, base.lastSynced, base.pendingDownloads, timers.now(), base.skippedOversized))
         } else {
             base
         }
@@ -547,7 +552,21 @@ class SyncController(
             val logins = com.ardia.logins.LoginStore.shared(app)
             val controller = SyncController(
                 makeDevice = {
-                    SyncService(directory, KeystoreKeyStore(File(directory, "Keys")), app.assets, AndroidSyncFolderAccess(app.contentResolver), logins = logins)
+                    SyncService(
+                        directory,
+                        KeystoreKeyStore(File(directory, "Keys")),
+                        app.assets,
+                        AndroidSyncFolderAccess(app.contentResolver, app = app),
+                        logins = logins,
+                        countDriveOversized = { count ->
+                            com.ardia.phone.PendingCounts.add(
+                                app,
+                                com.ardia.phone.PendingCounts.SYNC_DRIVE_OVERSIZED_RECORDS,
+                                com.ardia.phone.UsageConsent.window(app),
+                                count,
+                            )
+                        },
+                    )
                 },
                 background = WorkManagerSyncScheduler(app),
                 logins = logins,

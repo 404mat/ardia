@@ -173,7 +173,9 @@ const SHEET_MENU_EDGES = { top: concentricRadius(menuLayout.sheetRadius, pageMen
 function DockedPageMenu({ tabId, tab, model, page, open, onHidden, onTranslate, children }: { tabId: string; tab: BrowserTab | null; model: MenuModel; page: MenuPage; open: boolean; onHidden: () => void; onTranslate: () => void; children: ReactNode }) {
   const { height } = useWindowDimensions();
   const { top, bottom } = useSafeAreaInsets();
+  const { scheme: sheetScheme, dark: sheetDark } = useMaterialTheme();
   const { scheme } = useMaterialTheme(tab?.isPrivate);
+  const lightIncognitoBar = !sheetDark && Boolean(tab?.isPrivate);
   const scrollY = useSharedValue(0);
   const searchOpen = useSearchOpen();
   const searchFromMenu = useSearchFromDockedMenu();
@@ -204,7 +206,7 @@ function DockedPageMenu({ tabId, tab, model, page, open, onHidden, onTranslate, 
       expandableList={{ scrollY, compactMaxHeight, onExpand: searching ? countSearchExpansion : tab?.isPrivate ? undefined : countPageMenuExpansion }}
       dockedBar={tab ? (spread) => searching ? <MaterialSearchField key={session} open={searchOpen} dockedMenu spread={spread} /> : <DockedMainPageMenuBar tab={tab} model={model} spread={spread} /> : undefined}
       dockedBarReserved={searching || page !== "siteSettings"}
-      dockedBarColor={!searching && page !== "siteSettings" ? scheme.surfaceContainerHigh : undefined}
+      dockedBarColor={!searching && page !== "siteSettings" ? (lightIncognitoBar ? sheetScheme.surfaceContainerLow : scheme.surfaceContainerHigh) : undefined}
     >
       {children}
       {searching ? <MaterialSearchResults key={session} scrollY={scrollY} /> : page === "siteSettings" ? (
@@ -226,7 +228,9 @@ function DockedPageMenu({ tabId, tab, model, page, open, onHidden, onTranslate, 
 const DOCKED_BUTTON = materialSize.iconButton;
 
 function DockedMainPageMenuBar({ tab, model, spread }: { tab: BrowserTab; model: MenuModel; spread: SharedValue<number> }) {
-  const { scheme } = useMaterialTheme(tab.isPrivate);
+  const { scheme: sheetScheme, dark: sheetDark } = useMaterialTheme();
+  const { scheme: tabScheme } = useMaterialTheme(tab.isPrivate);
+  const scheme = !sheetDark && tab.isPrivate ? sheetScheme : tabScheme;
   const ripple = useMaterialRipple(true);
   const address = barAddress(tab);
   const title = useMenuAddress(tab.id);
@@ -254,7 +258,7 @@ function DockedMainPageMenuBar({ tab, model, spread }: { tab: BrowserTab; model:
       </Animated.View>
       <View style={styles.dockedTitleSlot}>
         <Animated.View testID="dockedPageMenuTitleSlot" style={[StyleSheet.absoluteFill, expandedStyle]}>
-          <AddressButton testID="dockedPageMenuTitle" label={feedback ?? title} hint="Edits the search" ripple={ripple} onPress={Platform.OS === "android" ? editDockedPageQuery : editPageQuery} style={styles.dockedTitleButton} lineHeight={materialType.bodyMedium.lineHeight} lines={pageMenuCards.dockedAddressLines}>
+          <AddressButton testID="dockedPageMenuTitle" label={address.isPrivate ? `${feedback ?? title}, Incognito` : feedback ?? title} hint="Edits the search" ripple={ripple} onPress={Platform.OS === "android" ? editDockedPageQuery : editPageQuery} style={styles.dockedTitleButton} lineHeight={materialType.bodyMedium.lineHeight} lines={pageMenuCards.dockedAddressLines} leading={address.isPrivate ? <Symbol name="eyes" size={materialSize.icon} color={iconColor} /> : undefined}>
             <Text numberOfLines={feedback ? 1 : undefined} style={[feedback ? materialType.bodyLarge : materialType.bodyMedium, styles.centered, { color: feedback && !address.isPrivate ? scheme.primary : labelColor }]}>{feedback ?? title}</Text>
           </AddressButton>
         </Animated.View>
@@ -527,7 +531,7 @@ const styles = StyleSheet.create({
   subpageSwap: { flexShrink: 1 },
   siteAddressBar: { flex: 1, flexDirection: "row", alignItems: "center", borderRadius: materialShape.full, paddingRight: 4, overflow: "hidden" },
   dockedTitleSlot: { flex: 1, minWidth: 0, height: "100%" },
-  dockedTitleButton: { flex: 1, justifyContent: "center", paddingHorizontal: 4 },
+  dockedTitleButton: { flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, paddingHorizontal: 4 },
   dockedMenuItems: { paddingBottom: 16 },
   siteAddressContent: { ...StyleSheet.absoluteFill, right: materialSize.touchTarget, flexDirection: "row", alignItems: "center", gap: 8, paddingLeft: 12 },
   siteNavGroup: { width: 0, opacity: 0, flexDirection: "row", height: materialSize.touchTarget, overflow: "hidden" },

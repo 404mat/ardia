@@ -32,6 +32,8 @@ data class CycleOutcome(
     val published: Int,
     val changed: Int,
     val chainSeen: Boolean = false,
+    val oversized: Int = 0,
+    val skippedOversized: Map<String, Int> = emptyMap(),
 ) {
     enum class Status { OK, MISSING, UNAVAILABLE }
 
@@ -133,6 +135,7 @@ class SyncEngine(
             name = local.deviceName,
             now = now().toDouble(),
             retiring = retiring,
+            drivePayloadBytes = if (host.vault.storage is GoogleDriveSyncStorage) GoogleDriveClient.MAX_MEDIA_BYTES - 4096 else null,
             tabs = local.tabs?.map { CycleInput.Tab(it.url, it.title, it.lastActive.toDouble(), it.profileSyncId) },
             visits = local.visits?.map { visit -> CycleInput.Visit(visit.url, visit.title, visit.visitedAt.map { it.toDouble() }, visit.profileSyncId) },
             fetchedDue = local.fetchedDue.sorted(),
@@ -168,6 +171,8 @@ class SyncEngine(
             published = output.published,
             changed = output.changed,
             chainSeen = host.chainSeen,
+            oversized = output.oversized,
+            skippedOversized = output.skippedOversized,
         )
     }
 
@@ -336,6 +341,7 @@ private data class CycleInput(
     val name: String,
     val now: Double,
     val retiring: Boolean,
+    val drivePayloadBytes: Int? = null,
     val tabs: List<Tab>?,
     val visits: List<Visit>?,
     val fetchedDue: List<String>,
@@ -357,6 +363,8 @@ private data class CycleOutput(
     val published: Int = 0,
     val changed: Int = 0,
     val pending: Int = 0,
+    val oversized: Int = 0,
+    val skippedOversized: Map<String, Int> = emptyMap(),
 ) {
     @Serializable
     data class Received(val profile: String, val key: String, val u: String, val t: String, val from: String, val fromName: String? = null, val at: Double)
