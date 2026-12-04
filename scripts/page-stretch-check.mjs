@@ -94,12 +94,16 @@ addEventListener("scroll", report, { passive: true });
 addEventListener("message", (e) => { if (e.data === "reset") { state.wheels = 0; state.startY = scrollY; report(); } });
 report();
 </script>`;
-const serve = (port, host) => new Promise((resolve) => {
+const serve = (port, host) => new Promise((resolve, reject) => {
   const server = createServer((req, res) => {
     res.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" });
     res.end(req.url.startsWith("/inner") ? INNER : PAGE);
   });
-  server.listen(port, host, () => resolve(server));
+  server.once("error", reject);
+  server.listen(port, host, () => {
+    server.off("error", reject);
+    resolve(server);
+  });
 });
 
 function windowOf(pid) {
@@ -127,18 +131,21 @@ function bandRow(png, x) {
 }
 
 const data = mkdtempSync(join(homedir(), ".psc-"));
-chmodSync(data, 0o700);
-writeGpuiAccess(data);
-const servers = [await serve(pagePort, "127.0.0.1"), await serve(framePort, "::")];
-const inst = await launch(app, {
-  data, port: cdpPort, js: "none", ready: false, onboarded: true,
-  session: gpuiSeedSession(`http://127.0.0.1:${pagePort}/`, { warnBeforeQuitting: false }),
-  files: { "telemetry.json": { sharing: false, installId: null, decidedAt: 1, askDoneAt: 1 } },
-  env: { ARDIA_TEST_INPUT: "1" },
-});
+const servers = [];
+let inst = null;
 let control = null;
 const tally = { ok: 0, failed: 0, "not-exercised": 0 };
 try {
+  chmodSync(data, 0o700);
+  writeGpuiAccess(data);
+  servers.push(await serve(pagePort, "127.0.0.1"));
+  servers.push(await serve(framePort, "::"));
+  inst = await launch(app, {
+    data, port: cdpPort, js: "none", ready: false, onboarded: true,
+    session: gpuiSeedSession(`http://127.0.0.1:${pagePort}/`, { warnBeforeQuitting: false }),
+    files: { "telemetry.json": { sharing: false, installId: null, decidedAt: 1, askDoneAt: 1 } },
+    env: { ARDIA_TEST_INPUT: "1" },
+  });
   control = await GpuiControl.open(data, { timeoutMs: 60000 });
   let target = null;
   for (const end = Date.now() + 30000; !target && Date.now() < end; await sleep(200)) {
@@ -224,7 +231,7 @@ try {
   console.log(JSON.stringify({ error: String(error?.message || error) }));
 } finally {
   control?.close();
-  await inst.quit().catch(() => inst.kill());
+  if (inst) await inst.quit().catch(() => inst.kill());
   for (const server of servers) server.close();
   rmSync(data, { recursive: true, force: true });
 }
