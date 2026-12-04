@@ -1508,6 +1508,15 @@ class LinuxAppHost : public BrowserCollectionObserver,
     auto found = tabs_.find(observer->key());
     if (found != tabs_.end() && found->second == observer->web_contents()) {
       tabs_.erase(found);
+      if (!observer->closed_by_host()) {
+        base::DictValue data;
+        if (DesktopProfileDeleting(Profile::FromBrowserContext(observer->web_contents()->GetBrowserContext()))) {
+          data.Set("profileDeletion", true);
+        }
+        observer->Send("windowClose", std::move(data));
+      }
+      observer->set_closed_by_host();
+      observer->ReleaseKey();
     }
   }
 
@@ -3421,7 +3430,11 @@ class LinuxAppHost : public BrowserCollectionObserver,
           HidePage(browser, found->second, false);
         }
         if (!closed_by_host) {
-          observer->Send("windowClose", base::DictValue());
+          base::DictValue data;
+          if (DesktopProfileDeleting(Profile::FromBrowserContext(removed.contents->GetBrowserContext()))) {
+            data.Set("profileDeletion", true);
+          }
+          observer->Send("windowClose", std::move(data));
         }
         observer->set_closed_by_host();
         observer->ReleaseKey();
