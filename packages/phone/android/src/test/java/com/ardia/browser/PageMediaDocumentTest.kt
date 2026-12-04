@@ -14,6 +14,7 @@ class PageMediaDocumentTest {
 
         private var now = 0L
         val posted = mutableListOf<Pair<Any, String>>()
+        val scripts = mutableListOf<String>()
         val evaluations = mutableListOf<String>()
         val batches = mutableListOf<Pair<Long, Int>>()
         private val wakes = ArrayDeque<Wake>()
@@ -39,6 +40,7 @@ class PageMediaDocumentTest {
         val document = PageMediaDocument<Any>(
             clock = { now },
             evaluate = { script ->
+                scripts += script
                 val commands = script.lines()
                 batches += now to commands.size
                 evaluations += commands.map { it.substringBefore("')").substringAfterLast("'") }
@@ -355,6 +357,7 @@ class PageMediaDocumentTest {
     fun hostileMediaAndSoundInputsReachOnlyTheAdmittedSink() {
         val strings = SharedHostileInputs.strings()
         val values = SharedHostileInputs.jsonValues()
+        val documentId = "a".repeat(32)
         assertTrue(strings.size > 50)
         for ((id, value) in strings + values) {
             val browser = Browser()
@@ -363,7 +366,15 @@ class PageMediaDocumentTest {
             val stranger = Any()
             browser.start()
             browser.commit(top)
-            browser.admitFrame(admitted)
+            val scriptsBeforeJoin = browser.scripts.size
+            browser.join(stranger, value)
+            browser.advance()
+            assertEquals(id, scriptsBeforeJoin, browser.scripts.size)
+            browser.join(admitted, documentId)
+            browser.advance()
+            assertEquals(id, scriptsBeforeJoin + 1, browser.scripts.size)
+            assertTrue(id, browser.scripts.last().contains("__ardiaRelayMediaDocument?.('$documentId',"))
+            browser.proveFrame(admitted)
             val data = PageMediaScript.PREFIX + JSONObject()
                 .put("type", "media")
                 .put("state", "playing")
