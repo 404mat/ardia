@@ -1,6 +1,7 @@
 pub mod abi;
 pub mod bridge_event;
 pub mod capture;
+pub mod capture_api;
 pub mod commands;
 pub mod desktop;
 pub mod engine_api;

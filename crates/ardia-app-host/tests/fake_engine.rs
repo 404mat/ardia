@@ -236,6 +236,7 @@ mod fake {
             detach_window: Some(detach_window),
             set_question_handler: Some(set_question_handler),
             set_display_dispatch: Some(set_display_dispatch),
+            capture: std::ptr::null(),
         }))
     }
 
