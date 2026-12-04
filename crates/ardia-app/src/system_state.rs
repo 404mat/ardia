@@ -41,7 +41,10 @@ pub struct SystemState {
 pub const LOW_POWER_TEST_KEY: &str = "lowPowerMode";
 
 pub fn low_power_forced(scratch: bool, test: Option<&str>) -> bool {
-    test.filter(|_| scratch && !crate::control_peer::signed_for_distribution())
+    if !cfg!(target_os = "macos") || !scratch {
+        return false;
+    }
+    test.filter(|_| !crate::control_peer::signed_for_distribution())
         .and_then(|text| crate::control_peer::test_value(text, LOW_POWER_TEST_KEY))
         .is_some_and(|value| crate::control_peer::truthy(&value))
 }
@@ -494,8 +497,9 @@ mod tests {
     }
 
     #[test]
-    fn only_a_scratch_test_instance_can_fake_low_power_mode() {
-        let test_build = !crate::control_peer::signed_for_distribution();
+    fn only_a_scratch_mac_test_instance_can_fake_low_power_mode() {
+        let test_build =
+            cfg!(target_os = "macos") && !crate::control_peer::signed_for_distribution();
         assert_eq!(low_power_forced(true, Some("lowPowerMode")), test_build);
         assert_eq!(
             low_power_forced(true, Some("appMenu, lowPowerMode=1")),
