@@ -2562,10 +2562,9 @@ mod little_frame_tests {
         app.pump();
         let engine_window = app.engine_window(&window).expect("bound window");
         let first_engine = app.engine_tab(&first).expect("bound first tab");
-        assert_eq!(
-            app.bridge.lock().engine_active.get(&window).copied(),
-            app.engine_tab(&second)
-        );
+        let second_engine = app.engine_tab(&second);
+        let shown_engine = app.bridge.lock().engine_active.get(&window).copied();
+        assert_eq!(shown_engine, second_engine);
 
         app.store()
             .dispatch(Action::ActivateTab { tab: first.clone() })
@@ -2604,10 +2603,8 @@ mod little_frame_tests {
             "the release shows the deferred tab at once"
         );
         assert!(!app.bridge.lock().deferred_activate.contains_key(&window));
-        assert_eq!(
-            app.bridge.lock().engine_active.get(&window).copied(),
-            Some(first_engine)
-        );
+        let shown_engine = app.bridge.lock().engine_active.get(&window).copied();
+        assert_eq!(shown_engine, Some(first_engine));
 
         app.release_tab_switch(&window, &first);
         assert_eq!(
