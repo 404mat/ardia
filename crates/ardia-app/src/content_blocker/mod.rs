@@ -60,6 +60,7 @@ pub struct BlockerBook {
     picking: HashSet<TabId>,
     keys: Option<Arc<PickerKeys>>,
     fail_next: bool,
+    idle_timer_fails: bool,
     idle_after: Option<Duration>,
     menu_point: Option<menu_pick::MenuPoint>,
 }
@@ -559,12 +560,20 @@ impl AppCoordinator {
         let me = self.weak();
         self.spawn(async move {
             loop {
-                let timed = delay(wait).await.is_ok();
+                let Some(timer) = me.upgrade().map(|me| me.blocker_idle_timer(wait)) else {
+                    return;
+                };
+                let timed = timer.await.is_ok();
                 let Some(me) = me.upgrade() else {
                     return;
                 };
                 if !timed {
-                    me.bridge.lock().blocker.idle_watching.remove(&profile);
+                    {
+                        let mut bridge = me.bridge.lock();
+                        bridge.blocker.idle_deadlines.remove(&profile);
+                        bridge.blocker.idle_watching.remove(&profile);
+                    }
+                    me.close_idle_blocker_window(profile);
                     return;
                 }
                 let now = me.clock_now();
@@ -586,21 +595,32 @@ impl AppCoordinator {
                     wait = remaining;
                     continue;
                 }
-                let lock = me.bridge.lock().blocker.lock_for(profile);
-                if let Some(_idle) = lock.try_lock() {
-                    let still_due = !me
-                        .bridge
-                        .lock()
-                        .blocker
-                        .idle_deadlines
-                        .contains_key(&profile);
-                    if still_due {
-                        me.close_blocker_window(profile);
-                    }
-                }
+                me.close_idle_blocker_window(profile);
                 return;
             }
         });
+    }
+
+    fn blocker_idle_timer(&self, wait: Duration) -> futures::channel::oneshot::Receiver<()> {
+        if std::mem::take(&mut self.bridge.lock().blocker.idle_timer_fails) {
+            return futures::channel::oneshot::channel().1;
+        }
+        delay(wait)
+    }
+
+    fn close_idle_blocker_window(&self, profile: EngineProfileId) {
+        let lock = self.bridge.lock().blocker.lock_for(profile);
+        if let Some(_idle) = lock.try_lock() {
+            let still_due = !self
+                .bridge
+                .lock()
+                .blocker
+                .idle_deadlines
+                .contains_key(&profile);
+            if still_due {
+                self.close_blocker_window(profile);
+            }
+        }
     }
 
     pub(crate) fn blocker_call(
@@ -1509,6 +1529,10 @@ impl AppCoordinator {
 
     pub fn blocker_fail_next_message(&self) {
         self.bridge.lock().blocker.fail_next = true;
+    }
+
+    pub fn fail_next_content_blocker_idle_timer(&self) {
+        self.bridge.lock().blocker.idle_timer_fails = true;
     }
 
     pub fn set_content_blocker_idle(&self, idle: Duration) {

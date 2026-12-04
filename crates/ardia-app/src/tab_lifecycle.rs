@@ -475,9 +475,16 @@ fn is_awake_engine_tab(
 }
 
 #[derive(Default)]
+struct SeenSinceWake {
+    profiles: HashSet<String>,
+    heard: HashSet<TabId>,
+}
+
+#[derive(Default)]
 struct LifecycleWake {
     notified: Mutex<bool>,
     condvar: Condvar,
+    seen: Mutex<SeenSinceWake>,
 }
 
 impl std::fmt::Debug for LifecycleWake {
@@ -487,6 +494,22 @@ impl std::fmt::Debug for LifecycleWake {
 }
 
 impl LifecycleWake {
+    fn note_update(&self, state: &BrowserState) {
+        let profiles = crate::idle_profiles::shown_engine_profiles(state);
+        let heard = state
+            .tabs
+            .values()
+            .filter(|tab| tab.live.audible)
+            .map(|tab| tab.id.clone());
+        let mut seen = self.seen.lock();
+        seen.profiles.extend(profiles);
+        seen.heard.extend(heard);
+    }
+
+    fn take_seen(&self) -> SeenSinceWake {
+        std::mem::take(&mut *self.seen.lock())
+    }
+
     fn notify(&self) {
         *self.notified.lock() = true;
         self.condvar.notify_all();
@@ -630,6 +653,12 @@ impl LifecycleBook {
         }
         self.front.insert(window.clone(), tab.clone());
         *self.switches.entry(tab.clone()).or_default() += 1;
+    }
+
+    fn note_heard(&mut self, heard: &HashSet<TabId>, now: Millis) {
+        for tab in heard.iter().filter(|tab| !self.audible.contains(*tab)) {
+            self.last_audible_at.insert(tab.clone(), now);
+        }
     }
 
     pub fn note_audible(&mut self, playing: HashSet<TabId>, now: Millis) {
@@ -822,6 +851,7 @@ impl LifecycleTicker {
         let system = crate::system_state::current();
         let now = ardia_state::store::now_ms();
         let state = coordinator.store().snapshot();
+        coordinator.note_seen_since_wake(wake.take_seen(), &state, now);
         let busy = coordinator.begin_busy_tick(&state, now).map(|generation| {
             let readings = crate::child_cpu::sample();
             (readings, now, generation)
@@ -855,7 +885,9 @@ impl LifecycleTicker {
                 break coordinator;
             };
             let state = coordinator.store().snapshot();
-            coordinator.note_profiles_in_use(&state, ardia_state::store::now_ms());
+            let now = ardia_state::store::now_ms();
+            coordinator.note_seen_since_wake(wake.take_seen(), &state, now);
+            coordinator.note_profiles_in_use(&state, now);
             drop(state);
             drop(coordinator);
             wake.wait(Some(gap_left));
@@ -882,10 +914,29 @@ impl AppCoordinator {
                     | Topics::PINS
                     | Topics::LIVE,
             ),
-            move |_| {
+            move |update| {
+                wake.note_update(&update.state);
                 wake.notify();
             },
         )
+    }
+
+    fn note_seen_since_wake(&self, seen: SeenSinceWake, state: &BrowserState, now: Millis) {
+        if seen.profiles.is_empty() && seen.heard.is_empty() {
+            return;
+        }
+        let watch_profiles = crate::idle_profiles::profile_unload_delay(&state.settings).is_some()
+            && !seen.profiles.is_empty();
+        let in_use = watch_profiles.then(|| {
+            let mut in_use = crate::idle_profiles::profiles_in_use(state);
+            in_use.extend(seen.profiles);
+            in_use
+        });
+        let mut bridge = self.bridge.lock();
+        if let Some(in_use) = in_use {
+            bridge.lifecycle.profiles.idle.note_shown(&in_use, now);
+        }
+        bridge.lifecycle.note_heard(&seen.heard, now);
     }
 
     pub(crate) fn note_shown_tabs(&self, state: &BrowserState, now: Millis) {
@@ -1050,13 +1101,15 @@ impl AppCoordinator {
                 return;
             }
         }
-        let Some(folder) = state
+        let mut bound = state
             .profile_order
             .iter()
             .filter(|profile| !profile.is_incognito() && self.engine_profile(profile).is_some())
-            .find_map(|profile| self.service_profile_dir(profile))
-        else {
-            self.bridge.lock().lifecycle.memory_saver_retry_at = None;
+            .peekable();
+        let any_bound = bound.peek().is_some();
+        let Some(folder) = bound.find_map(|profile| self.service_profile_dir(profile)) else {
+            self.bridge.lock().lifecycle.memory_saver_retry_at = any_bound
+                .then(|| ardia_state::store::now_ms() + LIFECYCLE_TICK.as_millis() as Millis);
             return;
         };
         {
@@ -1176,12 +1229,27 @@ impl AppCoordinator {
         }
     }
 
-    fn profiles_release_active(book: &LifecycleBook) -> bool {
-        book.profiles
+    fn profiles_release_active(bridge: &crate::coordinator::Bridge, state: &BrowserState) -> bool {
+        let book = &bridge.lifecycle;
+        if !book.profiles.orphaned.is_empty() {
+            return true;
+        }
+        let mut candidates = book
+            .profiles
             .had_pages
             .iter()
-            .any(|folder| crate::idle_profiles::unloadable(folder))
-            || !book.profiles.orphaned.is_empty()
+            .filter(|folder| crate::idle_profiles::unloadable(folder))
+            .peekable();
+        if candidates.peek().is_none() {
+            return false;
+        }
+        let mut in_use = crate::idle_profiles::shown_engine_profiles(state);
+        in_use.extend(bridge.tabs.iter().filter_map(|(tab, _)| {
+            state
+                .tab(tab.as_str())
+                .map(|listed| crate::reconcile::canonical_profile_folder(state, &listed.profile_id))
+        }));
+        candidates.any(|folder| !in_use.contains(folder))
     }
 
     fn has_hidden_awake_page(bridge: &crate::coordinator::Bridge, state: &BrowserState) -> bool {
@@ -1239,7 +1307,7 @@ impl AppCoordinator {
         {
             return true;
         }
-        if Self::profiles_release_active(book)
+        if Self::profiles_release_active(bridge, state)
             && book
                 .profiles
                 .last_release_at
@@ -1339,7 +1407,7 @@ impl AppCoordinator {
                 None => return Some(Duration::ZERO),
             }
         }
-        if Self::profiles_release_active(book) {
+        if Self::profiles_release_active(bridge, state) {
             match book.profiles.last_release_at {
                 Some(at) => soonest(ms_until(at + crate::idle_profiles::RELEASE_EVERY_MS)),
                 None => return Some(Duration::ZERO),
@@ -3630,6 +3698,7 @@ pub(crate) mod tests {
 
     struct LoopUnderTest {
         ticks: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        wakeups: std::sync::Arc<std::sync::atomic::AtomicUsize>,
         wake: std::sync::Arc<LifecycleWake>,
         exited: std::sync::mpsc::Receiver<()>,
     }
@@ -3637,6 +3706,10 @@ pub(crate) mod tests {
     impl LoopUnderTest {
         fn ticks(&self) -> usize {
             self.ticks.load(std::sync::atomic::Ordering::Acquire)
+        }
+
+        fn wakeups(&self) -> usize {
+            self.wakeups.load(std::sync::atomic::Ordering::Acquire)
         }
 
         fn finish(self, world: World) {
@@ -3668,6 +3741,8 @@ pub(crate) mod tests {
         });
         let ticks = std::sync::Arc::new(AtomicUsize::new(0));
         let counter = std::sync::Arc::clone(&ticks);
+        let wakeups = std::sync::Arc::new(AtomicUsize::new(0));
+        let wakeup_counter = std::sync::Arc::clone(&wakeups);
         let me = app.weak();
         let loop_wake = std::sync::Arc::clone(&wake);
         let (exited_tx, exited) = std::sync::mpsc::channel();
@@ -3679,11 +3754,14 @@ pub(crate) mod tests {
                     coordinator.drain_lifecycle_tick();
                 }
             };
-            while ticker.step(&me, &loop_wake, &mut on_queue) {}
+            while ticker.step(&me, &loop_wake, &mut on_queue) {
+                wakeup_counter.fetch_add(1, Ordering::AcqRel);
+            }
             let _ = exited_tx.send(());
         });
         LoopUnderTest {
             ticks,
+            wakeups,
             wake,
             exited,
         }
@@ -3701,8 +3779,13 @@ pub(crate) mod tests {
         });
         let under_test = spawn_lifecycle_loop_for_test(&world.app);
         world.app.wake_lifecycle();
-        std::thread::sleep(LIFECYCLE_MIN_GAP * 2 + Duration::from_millis(300));
+        std::thread::sleep(LIFECYCLE_MIN_GAP * 4 + Duration::from_millis(300));
         let during_playback = under_test.ticks();
+        assert!(
+            under_test.wakeups() <= 3,
+            "steady-state audio playback must not keep waking the lifecycle worker (wakeups={})",
+            under_test.wakeups()
+        );
         assert!(
             (1..=2).contains(&during_playback),
             "steady-state audio playback must not spin the lifecycle loop (ticks={during_playback})"
@@ -3846,11 +3929,16 @@ pub(crate) mod tests {
         }
         let under_test = spawn_lifecycle_loop_for_test(&world.app);
         world.app.wake_lifecycle();
-        std::thread::sleep(Duration::from_millis(120));
+        std::thread::sleep(LIFECYCLE_MIN_GAP * 4 + Duration::from_millis(300));
         let count = under_test.ticks();
-        assert!(
-            (1..=2).contains(&count),
+        assert_eq!(
+            count, 1,
             "early-returning push_memory_saver must not spin on expired retry_at (ticks={count})"
+        );
+        assert!(
+            under_test.wakeups() <= 3,
+            "an expired retry that can't be sent must not keep waking the worker (wakeups={})",
+            under_test.wakeups()
         );
         assert_eq!(
             world.app.bridge.lock().lifecycle.memory_saver_retry_at,
@@ -3858,6 +3946,168 @@ pub(crate) mod tests {
             "expired memory_saver_retry_at must be cleared when push_memory_saver cannot send"
         );
         under_test.finish(world);
+    }
+
+    #[test]
+    fn a_profile_shown_and_hidden_before_the_worker_wakes_still_resets_its_idle_timer() {
+        let world = World::new(0);
+        let work = world
+            .app
+            .store()
+            .dispatch(Action::CreateProfile {
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            })
+            .expect("profile")
+            .profile
+            .expect("profile id");
+        let work_folder =
+            crate::reconcile::canonical_profile_folder(&world.app.store().snapshot(), &work);
+        let delay = Some(15 * MINUTE_MS);
+        let now = ardia_state::store::now_ms();
+        {
+            let mut bridge = world.app.bridge.lock();
+            let mut loaded = HashSet::new();
+            loaded.insert(work_folder.clone());
+            bridge.lifecycle.profiles.idle.ready(
+                &loaded,
+                &HashSet::new(),
+                now - 30 * MINUTE_MS,
+                delay,
+            );
+        }
+        let wake = std::sync::Arc::new(LifecycleWake::default());
+        let _store_watch = world
+            .app
+            .subscribe_lifecycle_store(std::sync::Arc::clone(&wake));
+        let visit = world
+            .app
+            .store()
+            .dispatch(Action::OpenWindow {
+                kind: WindowKind::Main,
+                profile: Some(work),
+                url: None,
+                frame: None,
+            })
+            .expect("work window")
+            .window
+            .expect("window id");
+        world
+            .app
+            .store()
+            .dispatch(Action::CloseWindow { window: visit })
+            .expect("close work window");
+        let state = world.app.store().snapshot();
+        assert!(
+            !crate::idle_profiles::shown_engine_profiles(&state).contains(&work_folder),
+            "the visit is over before the worker reads state"
+        );
+        world
+            .app
+            .note_seen_since_wake(wake.take_seen(), &state, now);
+        world.app.note_profiles_in_use(&state, now);
+        assert!(
+            !world
+                .app
+                .bridge
+                .lock()
+                .lifecycle
+                .profiles
+                .idle
+                .due(&work_folder, now, delay),
+            "a profile shown and hidden between worker wakes must count as recently used"
+        );
+    }
+
+    #[test]
+    fn audio_that_starts_and_stops_before_the_worker_wakes_still_counts_as_recent() {
+        let world = World::new(1);
+        let wake = std::sync::Arc::new(LifecycleWake::default());
+        let _store_watch = world
+            .app
+            .subscribe_lifecycle_store(std::sync::Arc::clone(&wake));
+        for audible in [true, false] {
+            world.app.dispatch_quietly(Action::UpdatePage {
+                tab: world.front.clone(),
+                update: PageUpdate {
+                    audible: Some(audible),
+                    ..PageUpdate::default()
+                },
+            });
+        }
+        let now = ardia_state::store::now_ms();
+        let state = world.app.store().snapshot();
+        world
+            .app
+            .note_seen_since_wake(wake.take_seen(), &state, now);
+        assert_eq!(
+            world
+                .app
+                .bridge
+                .lock()
+                .lifecycle
+                .last_audible_at
+                .get(&world.front)
+                .copied(),
+            Some(now),
+            "a short burst of audio between worker wakes must still keep the tab from sleeping"
+        );
+    }
+
+    #[test]
+    fn release_checks_skip_profiles_that_are_still_in_use() {
+        let world = World::new(0);
+        let work = world
+            .app
+            .store()
+            .dispatch(Action::CreateProfile {
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            })
+            .expect("profile")
+            .profile
+            .expect("profile id");
+        let window = world
+            .app
+            .store()
+            .dispatch(Action::OpenWindow {
+                kind: WindowKind::Main,
+                profile: Some(work.clone()),
+                url: None,
+                frame: None,
+            })
+            .expect("work window")
+            .window
+            .expect("window id");
+        let open = world.app.store().snapshot();
+        let work_folder = crate::reconcile::canonical_profile_folder(&open, &work);
+        assert!(crate::idle_profiles::unloadable(&work_folder));
+        {
+            let mut bridge = world.app.bridge.lock();
+            bridge.lifecycle.profiles.orphaned.clear();
+            bridge.lifecycle.profiles.had_pages.clear();
+            bridge
+                .lifecycle
+                .profiles
+                .had_pages
+                .insert(work_folder.clone());
+        }
+        assert!(
+            !AppCoordinator::profiles_release_active(&world.app.bridge.lock(), &open),
+            "a profile whose window is open must not keep a minute-by-minute release check alive"
+        );
+        world
+            .app
+            .store()
+            .dispatch(Action::CloseWindow { window })
+            .expect("close work window");
+        let closed = world.app.store().snapshot();
+        assert!(
+            AppCoordinator::profiles_release_active(&world.app.bridge.lock(), &closed),
+            "once its last window closes the profile is a release candidate again"
+        );
     }
 
     #[test]

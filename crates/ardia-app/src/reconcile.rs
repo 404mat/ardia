@@ -1276,6 +1276,7 @@ impl AppCoordinator {
                 self.page_icons_profile_opened();
                 #[cfg(target_os = "macos")]
                 self.fetch_extensions(profile);
+                self.push_memory_saver();
                 return Some(id);
             }
             self.note_profile_reopening(&wanted);

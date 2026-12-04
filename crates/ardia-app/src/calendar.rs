@@ -2125,11 +2125,12 @@ mod tests {
             &fixture,
             serde_json::json!({
                 "access": "full",
-                "calendars": [],
+                "calendars": [{"id": "work", "title": "Work"}],
                 "events": [{
-                    "occurrence": "later@1",
+                    "id": "later",
+                    "calendarId": "work",
                     "title": "Later",
-                    "startInMinutes": 60,
+                    "startInMinutes": 3,
                     "durationMinutes": 30
                 }]
             })
@@ -2157,9 +2158,24 @@ mod tests {
             Arc::new(crate::notifications::Silent),
         );
         hub.refresh();
+        assert_eq!(hub.view().events.len(), 1, "the fixture's event loads");
+        let lead_ms = hub
+            .live
+            .snapshot()
+            .calendar
+            .alert_minutes()
+            .expect("alerts are on by default")
+            * 60_000;
+        let start = base.div_euclid(60_000) * 60_000 + 3 * 60_000;
+        let expected = Duration::from_millis((start - lead_ms - base) as u64);
         let wait = hub
             .next_wait(base, Instant::now())
-            .expect("connected calendar schedules refresh");
+            .expect("connected calendar schedules its next alert");
+        assert_eq!(
+            wait, expected,
+            "the calendar waits exactly until the next alert is due"
+        );
+        assert!(wait < REFRESH_EVERY);
         assert!(
             wait > ALERT_EVERY,
             "connected calendar with no imminent event should not poll every 10s (got {wait:?})"
@@ -2175,17 +2191,19 @@ mod tests {
             &fixture,
             serde_json::json!({
                 "access": "full",
-                "calendars": [],
+                "calendars": [{"id": "work", "title": "Work"}],
                 "events": [
                     {
-                        "occurrence": "holiday@1",
+                        "id": "holiday",
+                        "calendarId": "work",
                         "title": "All-Day Holiday",
                         "startInMinutes": -60,
                         "durationMinutes": 1440,
                         "allDay": true
                     },
                     {
-                        "occurrence": "ongoing@1",
+                        "id": "ongoing",
+                        "calendarId": "work",
                         "title": "Ongoing Standup",
                         "startInMinutes": -10,
                         "durationMinutes": 60,
@@ -2226,6 +2244,8 @@ mod tests {
             !hub.refresh_due(Instant::now()),
             "recent refresh must satisfy refresh_due so external refresh does not double-refresh"
         );
+        assert_eq!(hub.view().events.len(), 2, "both fixture events load");
+        assert!(hub.live.snapshot().calendar.alert_minutes().is_some());
         let wait = hub
             .next_wait(base, Instant::now())
             .expect("connected calendar schedules refresh");
