@@ -42,6 +42,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -131,7 +132,8 @@ internal class WebViewPage(
     private var titledUrl: String? = setup.url.takeIf { setup.title.isNotBlank() }
     private var findQuery = ""
     private var lastTouchX = 0f
-    private var pageTouched = false
+    private val pageTouched = MutableStateFlow(false)
+    private var touchReleasedAt = Long.MIN_VALUE
     private var lastScrolledAt = 0L
     private var toneScrollRevision = 0L
     private var toneCopies = 0
@@ -458,14 +460,25 @@ internal class WebViewPage(
                 frame = current.copyOf()
                 stableSince = now
             }
-            if (!pageTouched && now - lastScrolledAt >= ToneRoute.SCROLL_SETTLE_MILLIS && now - stableSince >= ToneRoute.SCROLL_SETTLE_MILLIS) return@withContext true
+            if (!pageTouched.value && now - lastScrolledAt >= ToneRoute.SCROLL_SETTLE_MILLIS && now - stableSince >= ToneRoute.SCROLL_SETTLE_MILLIS) return@withContext true
             delay(ToneRoute.MOTION_POLL_MILLIS)
         }
         false
     }
 
+    override suspend fun awaitToneRetryAfterTouch(startedAt: Long): Boolean = withContext(Dispatchers.Main.immediate) {
+        val web = webView ?: return@withContext false
+        if (PageCapture.windowCopyIsTrustworthy(web)) return@withContext false
+        if (pageTouched.value) {
+            pageTouched.first { !it }
+        } else if (touchReleasedAt < startedAt) {
+            return@withContext false
+        }
+        webView === web && PageCapture.isDrawable(web)
+    }
+
     private fun currentToneRoute(web: WebView): CaptureRoute? =
-        ToneRoute.of(PageCapture.windowCopyIsTrustworthy(web), pageTouched, SystemClock.uptimeMillis() - lastScrolledAt)
+        ToneRoute.of(PageCapture.windowCopyIsTrustworthy(web), pageTouched.value, SystemClock.uptimeMillis() - lastScrolledAt)
 
     private suspend fun toneRoute(web: WebView): CaptureRoute? {
         val asked = SystemClock.uptimeMillis()
@@ -576,7 +589,7 @@ internal class WebViewPage(
             if (event.actionMasked == MotionEvent.ACTION_DOWN) {
                 lastTouchX = event.x
                 lastTouchY = event.y
-                pageTouched = true
+                pageTouched.value = true
                 scrollTracker.touched(event.rawY.toDouble())
                 if (isNavigatingHistory) {
                     isNavigatingHistory = false
@@ -587,7 +600,10 @@ internal class WebViewPage(
             }
             if (event.actionMasked == MotionEvent.ACTION_MOVE) scrollTracker.dragged(event.rawY.toDouble())
             if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
-                pageTouched = false
+                if (pageTouched.value) {
+                    touchReleasedAt = SystemClock.uptimeMillis()
+                    pageTouched.value = false
+                }
                 scrollTracker.released()
             }
             false

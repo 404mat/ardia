@@ -9,7 +9,7 @@ import { activateRow, cancelSearch, submitSearch, toggleTrayIncognito } from "..
 import { menuOpenedHaptic, trayRowActions, trayRowHoldAction } from "../../state/browse/tabMenus";
 import { rowMenuItems, useRowConfirm } from "./rowConfirm";
 import { useSurface } from "../../state/browse/hooks";
-import { useSearchCompletedFor, useSearchCompletion, useSearchFieldVersion, useSearchFromDockedMenu, useSearchInitialText, useSearchOpen, useSearchRows, useSearchSession, useSearchText } from "../../state/search/hooks";
+import { useSearchCompletedFor, useSearchCompletion, useSearchFieldVersion, useSearchFromDockedMenu, useSearchInitialText, useSearchOpen, useSearchRows, useSearchSession, useSearchText, useSearchToneCoverage } from "../../state/search/hooks";
 import { refinedText, type TrayRow } from "../../state/search/omnibox";
 import { searchState, setSearchText, typeSearch } from "../../state/search/store";
 import { coverTray, useTrayCovers } from "../../state/search/trayBack";
@@ -88,6 +88,7 @@ export function MaterialSearchTray() {
 }
 
 function StandaloneMaterialSearch({ open, onHidden }: { open: boolean; onHidden: () => void }) {
+  useSearchToneCoverage(true);
   useMaterialSearchBarVisible();
   const search = useMaterialSheetSearch(true);
   const scrollY = useSharedValue(0);

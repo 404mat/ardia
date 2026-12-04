@@ -526,33 +526,36 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
                 if (!isPrivate) countDiscardedTone()
                 return@collectLatest
             }
-            withTimeoutOrNull(TONE_SAMPLE_BUDGET_MILLIS) {
-                delay(TONE_SETTLE_MILLIS)
-                repeat(2) { attempt ->
-                    if (attempt > 0 && !page.awaitToneSettled()) return@withTimeoutOrNull
-                    if (toneSamplingPaused) return@withTimeoutOrNull
-                    val revision = toneSampleRevision
-                    val frame = bands()
-                    val density = resources.displayMetrics.density
-                    val (top, bottom) = PageBands.toneOffsets((toneInsets.first * density).roundToInt() to (toneInsets.second * density).roundToInt(), frame)
-                    val taken = page.sampleTone(top, bottom)
-                    val stale = toneSamplingPaused || revision != toneSampleRevision || frame != bands()
-                    if (stale || taken == null) {
-                        if (!isPrivate) countDiscardedTone()
-                        if (toneSamplingPaused) return@withTimeoutOrNull
-                        if (attempt == 0) return@repeat
-                    }
-                    toneSampledSinceBind = true
-                    if (!stale && taken != null) {
-                        sampled = taken.over(sampled.takeIf { sampledDocument == document.generation })
-                        sampledDocument = document.generation
-                    }
-                    sendTone(page.state.value)
-                    return@withTimeoutOrNull
-                }
-            }
+            val startedAt = SystemClock.uptimeMillis()
+            if (!sampleToneWithinBudget(page) && page.awaitToneRetryAfterTouch(startedAt)) sampleToneWithinBudget(page)
         }
     }
+
+    private suspend fun sampleToneWithinBudget(page: Page): Boolean = withTimeoutOrNull(TONE_SAMPLE_BUDGET_MILLIS) {
+        delay(TONE_SETTLE_MILLIS)
+        repeat(2) { attempt ->
+            if (attempt > 0 && !page.awaitToneSettled()) return@withTimeoutOrNull
+            if (toneSamplingPaused) return@withTimeoutOrNull
+            val revision = toneSampleRevision
+            val frame = bands()
+            val density = resources.displayMetrics.density
+            val (top, bottom) = PageBands.toneOffsets((toneInsets.first * density).roundToInt() to (toneInsets.second * density).roundToInt(), frame)
+            val taken = page.sampleTone(top, bottom)
+            val stale = toneSamplingPaused || revision != toneSampleRevision || frame != bands()
+            if (stale || taken == null) {
+                if (!isPrivate) countDiscardedTone()
+                if (toneSamplingPaused) return@withTimeoutOrNull
+                if (attempt == 0) return@repeat
+            }
+            toneSampledSinceBind = true
+            if (!stale && taken != null) {
+                sampled = taken.over(sampled.takeIf { sampledDocument == document.generation })
+                sampledDocument = document.generation
+            }
+            sendTone(page.state.value)
+            return@withTimeoutOrNull
+        }
+    } != null
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         placeHost(r - l, b - t)
