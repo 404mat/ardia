@@ -382,6 +382,7 @@ impl AppCoordinator {
         self.apply_pip_close_pauses_video(state.settings.pip_close_pauses_video, &engine);
         self.sync_global_hotkey();
         self.apply_command_scroll_zoom(state.settings.command_scroll_zoom);
+        self.apply_mouse_gestures(state.settings.mouse_gestures);
         self.apply_page_scroll_bars(state.settings.page_scroll_bars);
     }
 
