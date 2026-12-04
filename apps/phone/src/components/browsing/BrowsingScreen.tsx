@@ -72,7 +72,7 @@ import { usePageMenuTone } from "./pageMenuTone";
 import { SystemPageMenuHost, usesSystemPageMenu } from "./SystemPageMenu";
 import { PageRequestHost, PressMenu } from "./PageRequests";
 import { usePageParked } from "./pageParked";
-import { ReaderView, useLeavingReader } from "./ReaderView";
+import { ReaderView, useBrowsingReader } from "./ReaderView";
 import { PageFailureView } from "./PageFailureView";
 import { DestinationFace, PageCover } from "./PageCover";
 import { barFencedForDestination, destination, destinationAddresses, destinationFaceIds, destinationFaceKey, destinationHeldFill, destinationHeldUntil, destinationLiftPending, dropPreparedDestination, publishDestinationAddresses, releaseDestination, routeBarToDestination, useDestination, useDestinationFaces, type DestinationAddress } from "../../state/browse/destination";
@@ -233,7 +233,7 @@ const BrowsingPage = memo(function BrowsingPage({ tab }: { tab: BrowserTab }) {
   const menuDocked = useMenuDocked();
   const finding = useFindOpen();
   const readerId = useReaderTabId();
-  const reader = useLeavingReader(readerId === tab.id ? tab.id : null);
+  const reader = useBrowsingReader(readerId === tab.id ? tab.id : null);
   const pressing = usePressOpen();
   const tone = usePageTone(tab.id);
   const separatesIncognito = design !== "original";

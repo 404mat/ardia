@@ -31,22 +31,28 @@ const fall = SlideOutDown.springify().stiffness(tabsMotion.sheetOut.stiffness).d
 const riseReduced = FadeIn.duration(tabsMotion.sheetReduced);
 const fallReduced = FadeOut.duration(tabsMotion.sheetReduced);
 
-const tracksReaderExit = Platform.OS === "android";
+type ReaderPresence = { shown: string | null; closing: boolean; coversTone?: boolean; onHidden?: () => void };
 
-export function useLeavingReader(tabId: string | null) {
+export function useLeavingReader(tabId: string | null): ReaderPresence {
+  const [shown, setShown] = useState(tabId);
+  useEffect(() => {
+    if (tabId !== shown) setShown(tabId);
+  }, [tabId, shown]);
+  return { shown: tabId ?? shown, closing: tabId === null && shown !== null };
+}
+
+function useAndroidReader(tabId: string | null): ReaderPresence {
   const [previous, setPresence] = useState(() => initialPresence(tabId));
   const presence = previous.target === tabId ? previous : presenceTarget(previous, tabId).presence;
   if (presence !== previous) setPresence(presence);
   const shown = presenceShown(presence);
-  const closing = tabId === null && shown !== null;
   const hidden = useCallback(() => {
     setPresence((current) => presenceSettled(current, presence.generation, true));
   }, [presence.generation]);
-  useEffect(() => {
-    if (closing && !tracksReaderExit) hidden();
-  }, [closing, hidden]);
-  return { shown, closing, coversTone: tracksReaderExit && shown !== null, onHidden: tracksReaderExit ? hidden : undefined };
+  return { shown, closing: tabId === null && shown !== null, coversTone: shown !== null, onHidden: hidden };
 }
+
+export const useBrowsingReader = Platform.OS === "android" ? useAndroidReader : useLeavingReader;
 
 function useReaderExit(closing: boolean, reduced: boolean, hidden?: () => void) {
   const { height } = useWindowDimensions();
@@ -69,7 +75,7 @@ function useReaderExit(closing: boolean, reduced: boolean, hidden?: () => void) 
 
 type Load = { kind: "loading" } | { kind: "failed" } | { kind: "loaded"; content: ReadableContent };
 
-export function ReaderView({ tabId, closing, onHidden }: { tabId: string; closing: boolean; onHidden?: () => void }) {
+export function ReaderView({ tabId, closing = false, onHidden }: { tabId: string; closing?: boolean; onHidden?: () => void }) {
   const insets = useSafeAreaInsets();
   const material = useDesign() === "material";
   const reduceMotion = useReduceMotion();
