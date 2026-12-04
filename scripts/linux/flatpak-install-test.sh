@@ -190,18 +190,18 @@ except Exception as error:
 PY
 flatpak run --env=ARDIA_BACKGROUND=1 --env=ARDIA_DATA_DIR="$data" --command=sh "$app" -c "ardia --ozone-platform=x11 --use-angle=swiftshader >\"\$0/run.log\" 2>&1 & python3 \"\$0/control.py\" \"\$0\" \"\$1\" >\"\$0/control.log\" 2>&1; wait" "$box" "$socket" >/tmp/run.log 2>&1 &
 for _ in $(seq 1 120); do { [ -e "$box/loaded" ] || [ -e "$box/failed" ]; } && break; sleep 1; done
-[ -e "$box/loaded" ] || { cat "$box/failed" "$box/control.log" 2>/dev/null; tail -40 "$box/run.log" /tmp/run.log 2>/dev/null; fail "Ardia did not load a page over its control socket on Xvfb in the Flatpak"; }
+[ -e "$box/loaded" ] || { cat "$box/failed" "$box/control.log" 2>/dev/null || true; tail -40 "$box/run.log" /tmp/run.log 2>/dev/null || true; fail "Ardia did not load a page over its control socket on Xvfb in the Flatpak"; }
 loaded=$(cat "$box/loaded")
 processes=$(ps -eo args)
 renderers=$(grep -c "^/app/lib/ardia/chrome --type=renderer" <<<"$processes" || true)
-[ "$renderers" -gt 0 ] || { tail -40 "$box/run.log"; fail "no renderer process"; }
+[ "$renderers" -gt 0 ] || { tail -40 "$box/run.log" || true; fail "no renderer process"; }
 ! grep "^/app/lib/ardia/chrome" <<<"$processes" | grep -- "--no-sandbox" >/dev/null || fail "a Chromium process runs with --no-sandbox"
 grep -q "/app/bin/zypak-helper child .*/app/lib/ardia/chrome --type=zygote" <<<"$processes" || { grep -E "zypak|ardia/chrome" <<<"$processes" | cut -c1-200; fail "Chromium'"'"'s zygote does not run in zypak'"'"'s sandbox"; }
 echo "ok   $loaded on Xvfb over its control socket, with the zygote in zypak'"'"'s sandbox, $renderers renderers, none with --no-sandbox"
 touch "$box/quit"
 for _ in $(seq 1 30); do flatpak ps --columns=application | grep "$app" >/dev/null || break; sleep 1; done
-[ -e "$box/quitting" ] || { cat "$box/failed" "$box/control.log" 2>/dev/null; fail "Ardia did not take a quit over its control socket"; }
-! flatpak ps --columns=application | grep "$app" >/dev/null || { tail -40 "$box/run.log"; fail "Ardia was still running 30 seconds after quit"; }
+[ -e "$box/quitting" ] || { cat "$box/failed" "$box/control.log" 2>/dev/null || true; fail "Ardia did not take a quit over its control socket"; }
+! flatpak ps --columns=application | grep "$app" >/dev/null || { tail -40 "$box/run.log" || true; fail "Ardia was still running 30 seconds after quit"; }
 echo "ok   quits over its control socket"
 flatpak kill "$app" 2>/dev/null || true
 for _ in $(seq 1 20); do flatpak ps --columns=application | grep "$app" >/dev/null || break; sleep 1; done
