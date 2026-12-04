@@ -43,7 +43,18 @@ jobs:
           [[ ${#binaries[@]} == 1 ]] || { echo "Expected one chrome executable, found ${#binaries[@]}"; exit 1; }
           runtime=$(dirname "${binaries[0]}")
           install -m 755 "$scratch/app/libardia_app_host.so" "$runtime/libardia_app.so"
-          dbus-run-session -- node scripts/linux/smoke-gpui.mjs --app "$runtime" --out "$scratch/results"
+          test ! -e /usr/lib/ardia
+          sudo install -d /usr/lib/ardia
+          sudo cp -a "$runtime/." /usr/lib/ardia/
+          sudo chown -R root:root /usr/lib/ardia
+          if [[ -f /usr/lib/ardia/chrome_sandbox ]]; then
+            sudo mv /usr/lib/ardia/chrome_sandbox /usr/lib/ardia/chrome-sandbox
+          fi
+          if [[ -f /usr/lib/ardia/chrome-sandbox ]]; then
+            sudo chmod 4755 /usr/lib/ardia/chrome-sandbox
+          fi
+          sudo apparmor_parser -r scripts/linux/ardia.apparmor
+          dbus-run-session -- node scripts/linux/smoke-gpui.mjs --app /usr/lib/ardia --out "$scratch/results"
       - if: always()
         run: |
           results="$RUNNER_TEMP/parity-5077/results"
