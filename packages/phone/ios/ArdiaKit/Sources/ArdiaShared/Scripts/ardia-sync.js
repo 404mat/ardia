@@ -245,7 +245,7 @@ function ingestSnapshot(state            , file              , clock       , cha
   const unsent = new Map(state.outbox.map((op) => [op.k, op.h]));
   for (const key in state.records) {
     const record = state.records[key] ;
-    if (unsent.get(key) !== record.h && !(key in file.records) && covered(file.vv, record.o)) {
+    if (unsent.get(key) !== record.h && state.skippedOversized?.[key] !== record.h && !(key in file.records) && covered(file.vv, record.o)) {
       dropRecord(state, key);
       changed.add(key);
     }
@@ -373,7 +373,8 @@ async function publishAdapter(state            , adapter         , clock       ,
 }
 
 async function flush(state            , transport           , scope        , device        , now        , options               = {}) {
-  queueOutgoing(state, device, now, options.maxPayloadBytes);
+  const skipped = queueOutgoing(state, device, now, options.maxPayloadBytes);
+  if (skipped) options.countOversized?.(skipped);
   if (!state.journal?.length) return;
   if (options.persist) {
     await options.persist(state.journal);
@@ -422,7 +423,9 @@ const writtenSeq = (state            ) => state.seq - (state.journal?.length ?? 
 
 async function pull(state            , transport           , scope        , clock       , now        , options               = {}) {
   const { damagedGiveUp } = { ...DEFAULTS, ...options };
-  const listing = await transport.read(scope, Object.keys(state.files).filter((id) => state.files[id] .k !== "bad"));
+  const bounded = options.maxPayloadBytes !== undefined;
+  const known = Object.entries(state.files).filter(([, file]) => file.k !== "bad" || bounded && now >= file.at && now - file.at < 300_000);
+  const listing = await transport.read(scope, known.map(([id]) => id));
   const changed = new Set        ();
   const parsed                                              = [];
   const unreadable = listing.damaged.map(({ id }) => id);
@@ -444,6 +447,10 @@ async function pull(state            , transport           , scope        , cloc
   const present = new Set(listing.present);
   for (const id of Object.keys(state.files)) if (!present.has(id)) delete state.files[id];
   noteFileHealth(state, { read: parsed.map(({ id }) => id), unreadable, pending: listing.pending, present }, now, damagedGiveUp);
+  if (bounded) for (const id of unreadable) {
+    const file = state.files[id];
+    if (file?.k === "bad") file.at = now;
+  }
   return changed;
 }
 
@@ -509,7 +516,8 @@ async function compact(state            , transport           , scope        , d
   const vv = { ...state.vv };
   const file               = { v: 1, kind: "snapshot", device, at: now, vv, seen: { ...state.seen }, records };
   const payload = JSON.stringify(file);
-  if (options.maxPayloadBytes !== undefined && (state.outbox.length > 0 || utf8Size(payload) > options.maxPayloadBytes)) return false;
+  if (state.skippedOversized && Object.keys(state.skippedOversized).length) return false;
+  if (options.maxPayloadBytes !== undefined && utf8Size(payload) > options.maxPayloadBytes) return false;
   for (const key of dropped) dropRecord(state, key);
   const id = await transport.write(scope, payload);
   state.files[id] = { d: device, k: "snapshot", vv, at: now, b: payload.length };
@@ -661,12 +669,14 @@ function countBaseWrite(state            , key        ) {
 }
 
 function putRecord(state            , key        , record            ) {
+  if (state.skippedOversized?.[key] !== record.h) delete state.skippedOversized?.[key];
   state.records[key] = record;
   touch(state, "records", key);
 }
 
 function dropRecord(state            , key        ) {
   if (!(key in state.records)) return;
+  delete state.skippedOversized?.[key];
   delete state.records[key];
   touch(state, "records", key);
 }
@@ -720,7 +730,7 @@ __define("packages/sync/src/compaction.ts", function (exports, __require) {
 const { covered } = __require("packages/sync/src/applied.ts");
                                                                            
 
-const DEFAULTS                                                                                                                                                                 = {
+const DEFAULTS                                                                                                                                                                                    = {
   expired: () => false,
   tombstoneTTL: 45 * 86_400_000,
   compactAfterFiles: 40,
@@ -1254,21 +1264,24 @@ function utf8Size(text        )         {
 }
 
 function queueOutgoing(state            , device        , now        , maxPayloadBytes                    ) {
-  if (!state.outbox.length) return;
+  if (!state.outbox.length) return 0;
   if (maxPayloadBytes === undefined) {
     appendOutgoing(state, device, now, state.outbox, false);
     state.outbox = [];
-    return;
+    return 0;
   }
   const budget = maxPayloadBytes - 1024;
   const sizes = state.outbox.map((op) => utf8Size(JSON.stringify(op)) + 1);
-  const kept                 = [];
   let ops                 = [];
   let bytes = 0;
+  let skipped = 0;
   for (const [index, op] of state.outbox.entries()) {
     const size = sizes[index] ;
     if (size > budget) {
-      if (state.records[op.k]?.h === op.h) kept.push(op);
+      if (state.records[op.k]?.h === op.h) {
+        (state.skippedOversized ??= Object.create(null))[op.k] = op.h;
+        skipped++;
+      }
       continue;
     }
     if (bytes + size > budget) {
@@ -1280,7 +1293,8 @@ function queueOutgoing(state            , device        , now        , maxPayloa
     bytes += size;
   }
   if (ops.length) appendOutgoing(state, device, now, ops, true);
-  state.outbox = kept;
+  state.outbox = [];
+  return skipped;
 }
 
 });
@@ -1319,6 +1333,7 @@ __define("packages/sync/src/scopeState.ts", function (exports, __require) {
                                         
               
                
+                                         
                       
                                
                   
@@ -1405,6 +1420,7 @@ const emptyScope = ()             => ({
                             
                            
                                   
+                                           
                                                                   
                         
                              
@@ -1545,7 +1561,11 @@ function companionChangeFolder(input                      ) {
     const state = emptyScope();
     restoreJournal(state, (previous.journal ?? []).filter((batch) => batch.device === c.device), clock);
     state.seq = Math.max(state.seq, previous.seq);
-    state.outbox = previous.outbox;
+    state.outbox = [...previous.outbox];
+    for (const [key, stamp] of Object.entries(previous.skippedOversized ?? {})) {
+      const record = previous.records[key];
+      if (record?.h === stamp) state.outbox.push({ k: key, h: stamp, v: record.v });
+    }
     for (const op of state.outbox) {
       clock.observe(op.h);
       putRecord(state, op.k, { h: op.h, v: op.v, o: [c.device, state.seq + 1] });
@@ -1594,7 +1614,7 @@ function fingerprint(c                )         {
     .sort()
     .map((name) => {
       const s = c.scopes[name] ;
-      return [name, s.seq, s.journal?.length ?? 0, s.outbox.length, Object.keys(s.files).length, s.pending, Object.keys(s.damaged).length, s.unapplied.length, s.joined, JSON.stringify(s.vv), JSON.stringify(s.extra), JSON.stringify(s.seen)].join("|");
+      return [name, s.seq, s.journal?.length ?? 0, s.outbox.length, Object.keys(s.files).length, s.pending, Object.keys(s.damaged).length, s.unapplied.length, s.joined, JSON.stringify(s.vv), JSON.stringify(s.extra), JSON.stringify(s.seen), JSON.stringify(s.skippedOversized)].join("|");
     });
   return JSON.stringify([c.folder, c.clock, scopes, c.sends, c.acks, c.bookmarks, c.floors, c.pulled, c.visited, c.due, c.removals, c.ghosts, c.sent]);
 }
@@ -1662,6 +1682,7 @@ const { host, loaded, save, viewIsNew } = __require("packages/sync/src/companion
                     
                   
                   
+                     
                  
   
 
@@ -1693,9 +1714,8 @@ const persistJournal =
     if (host().persistJournal(scope, JSON.stringify(batches.map((batch) => JSON.stringify(batch)))) !== "ok") throw new Error("couldn't save the sync journal");
   };
 
-const scopeOptions = (scope        , profile         , maxPayloadBytes         , checkpointOutgoing             )               => ({
-  maxPayloadBytes,
-  checkpointOutgoing,
+const scopeOptions = (scope        , profile         , driveOptions              )               => ({
+  ...driveOptions,
   persist: persistJournal(scope),
   compactAfterFiles: Infinity,
   ...(profile ? { expired: historyExpired } : {}),
@@ -1722,13 +1742,19 @@ async function runCompanionCycle(input            )                       {
   let published = 0;
   let changed = 0;
   let pending = 0;
+  let oversized = 0;
   const checkpointOutgoing = input.drivePayloadBytes === undefined ? undefined : () => {
     c.clock = clock.last;
     if (!save(true)) throw new Error("couldn't checkpoint the Google Drive sync journal");
   };
+  const driveOptions               = {
+    maxPayloadBytes: input.drivePayloadBytes,
+    checkpointOutgoing,
+    countOversized: (count) => { oversized += count; },
+  };
   const run = async (scope        , adapters           , profile         ) => {
     const state = (c.scopes[scope] ??= emptyScope());
-    const options = scopeOptions(scope, profile, input.drivePayloadBytes, checkpointOutgoing);
+    const options = scopeOptions(scope, profile, driveOptions);
     const passes = retiring && !state.joined ? 2 : 1;
     let remaining = 0;
     for (let pass = 0; pass < passes; pass++) {
@@ -1869,6 +1895,7 @@ async function runCompanionCycle(input            )                       {
     published,
     changed,
     pending,
+    ...(oversized ? { oversized } : {}),
     saved: save(published > 0 || changed > 0),
   };
   if (!retiring) {

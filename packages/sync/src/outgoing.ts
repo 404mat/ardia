@@ -40,21 +40,24 @@ export function utf8Size(text: string): number {
 }
 
 export function queueOutgoing(state: ScopeState, device: string, now: number, maxPayloadBytes: number | undefined) {
-  if (!state.outbox.length) return;
+  if (!state.outbox.length) return 0;
   if (maxPayloadBytes === undefined) {
     appendOutgoing(state, device, now, state.outbox, false);
     state.outbox = [];
-    return;
+    return 0;
   }
   const budget = maxPayloadBytes - 1024;
   const sizes = state.outbox.map((op) => utf8Size(JSON.stringify(op)) + 1);
-  const kept: LogFile["ops"] = [];
   let ops: LogFile["ops"] = [];
   let bytes = 0;
+  let skipped = 0;
   for (const [index, op] of state.outbox.entries()) {
     const size = sizes[index]!;
     if (size > budget) {
-      if (state.records[op.k]?.h === op.h) kept.push(op);
+      if (state.records[op.k]?.h === op.h) {
+        (state.skippedOversized ??= Object.create(null))[op.k] = op.h;
+        skipped++;
+      }
       continue;
     }
     if (bytes + size > budget) {
@@ -66,5 +69,6 @@ export function queueOutgoing(state: ScopeState, device: string, now: number, ma
     bytes += size;
   }
   if (ops.length) appendOutgoing(state, device, now, ops, true);
-  state.outbox = kept;
+  state.outbox = [];
+  return skipped;
 }

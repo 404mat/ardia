@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::{Arc, LazyLock};
@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use url::Url;
 use zeroize::Zeroizing;
 
-use super::{Backoff, METADATA_LIMIT, Problem, endpoint, http, valid_id};
+use super::{Backoff, Entry, METADATA_LIMIT, Problem, endpoint, http, valid_id};
 
 const SCOPE: &str = "https://www.googleapis.com/auth/drive.appdata";
 const AUTH: &str = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -22,9 +22,7 @@ const ACCESS_TIMEOUT: Duration = Duration::from_secs(12);
 const AUTH_TIMEOUT: Duration = Duration::from_secs(180);
 
 pub(in crate::sync_engine) fn configured() -> bool {
-    cfg!(target_os = "macos")
-        && CLIENT_ID.is_some_and(|id| !id.is_empty())
-        && CLIENT_SECRET.is_some_and(|secret| !secret.is_empty())
+    ardia_ui::sync_api::google_drive_offered()
 }
 
 type Registry = Mutex<BTreeMap<(String, String), Arc<Credentials>>>;
@@ -36,7 +34,8 @@ pub(in crate::sync_engine) struct Credentials {
     state: Mutex<State>,
     pub(super) backoff: Mutex<Backoff>,
     pub(super) last_read: Mutex<BTreeMap<String, String>>,
-    pub(super) later_copies: Mutex<BTreeMap<String, std::collections::HashSet<String>>>,
+    pub(super) waiting_scopes: Mutex<VecDeque<String>>,
+    pub(super) rejected_copies: Mutex<HashMap<Entry, Instant>>,
 }
 
 #[derive(Default)]
@@ -66,7 +65,8 @@ impl Credentials {
                     state: Mutex::default(),
                     backoff: Mutex::default(),
                     last_read: Mutex::default(),
-                    later_copies: Mutex::default(),
+                    waiting_scopes: Mutex::default(),
+                    rejected_copies: Mutex::default(),
                 })
             })
             .clone()
@@ -114,7 +114,7 @@ impl Credentials {
             ("prompt", "consent select_account"),
         ]);
         open(consent.as_str());
-        let code = receive(&listener, port, &state)?;
+        let code = receive(&listener, port, &state, AUTH_TIMEOUT)?;
         let at = Instant::now() + ACCESS_TIMEOUT;
         let tokens = exchange(
             at,
@@ -144,9 +144,30 @@ impl Credentials {
     }
 
     pub fn token(&self, at: Instant) -> Result<Zeroizing<String>, Problem> {
+        #[cfg(test)]
+        if super::tests::active() {
+            return self.token_from(
+                at,
+                || Some(Zeroizing::new(b"refresh-test".to_vec())),
+                |_| true,
+            );
+        }
         if !configured() {
             return Err(Problem::Access);
         }
+        self.token_from(
+            at,
+            || read_refresh(&self.service, &self.account),
+            |bytes| write_refresh(&self.service, &self.account, bytes),
+        )
+    }
+
+    fn token_from(
+        &self,
+        at: Instant,
+        load: impl FnOnce() -> Option<Zeroizing<Vec<u8>>>,
+        store: impl FnOnce(&[u8]) -> bool,
+    ) -> Result<Zeroizing<String>, Problem> {
         let mut state = self.state.lock();
         if state.reconnect {
             return Err(Problem::Access);
@@ -158,7 +179,7 @@ impl Credentials {
         {
             return Ok(token.value.clone());
         }
-        let loaded = read_refresh(&self.service, &self.account)
+        let loaded = load()
             .and_then(|bytes| valid_token(std::str::from_utf8(&bytes).ok()?).then_some(bytes));
         let outcome = (|| {
             let refresh = loaded
@@ -175,8 +196,7 @@ impl Credentials {
                 return Err(Problem::Access);
             }
             if let Some(rotated) = tokens.refresh_token.as_ref()
-                && (!valid_token(rotated)
-                    || !write_refresh(&self.service, &self.account, rotated.as_bytes()))
+                && (!valid_token(rotated) || !store(rotated.as_bytes()))
             {
                 return Err(Problem::Access);
             }
@@ -278,9 +298,16 @@ fn valid_token(token: &str) -> bool {
 
 fn exchange(at: Instant, fields: &[(&str, &str)], require_scope: bool) -> Result<Tokens, Problem> {
     let mut form = fields.to_vec();
+    let clients = (CLIENT_ID, CLIENT_SECRET);
+    #[cfg(test)]
+    let clients = if super::tests::active() {
+        (Some("client-test"), Some("secret-test"))
+    } else {
+        clients
+    };
     form.extend([
-        ("client_id", CLIENT_ID.ok_or(Problem::Access)?),
-        ("client_secret", CLIENT_SECRET.ok_or(Problem::Access)?),
+        ("client_id", clients.0.ok_or(Problem::Access)?),
+        ("client_secret", clients.1.ok_or(Problem::Access)?),
     ]);
     let request = crate::net::form(&form);
     let response = http(
@@ -328,6 +355,44 @@ fn exchange(at: Instant, fields: &[(&str, &str)], require_scope: bool) -> Result
     Ok(tokens)
 }
 
+#[cfg(test)]
+#[test]
+fn callback_rejects_wrong_state_and_accepts_the_browser_redirect() {
+    use std::io::{BufRead, BufReader, Write};
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let browser = std::thread::spawn(move || {
+        for (state, status) in [("wrong", "400"), ("expected", "200")] {
+            let mut stream = TcpStream::connect(address).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            write!(
+                stream,
+                "GET /ardia-drive?state={state}&code=a%2Bb HTTP/1.1\r\nHost: {address}\r\n\r\n"
+            )
+            .unwrap();
+            let mut reply = String::new();
+            BufReader::new(stream).read_line(&mut reply).unwrap();
+            assert!(reply.starts_with(&format!("HTTP/1.1 {status} ")));
+        }
+    });
+    assert_eq!(
+        receive(
+            &listener,
+            address.port(),
+            "expected",
+            Duration::from_secs(3)
+        )
+        .unwrap()
+        .as_str(),
+        "a+b"
+    );
+    browser.join().unwrap();
+}
+
 fn read_account(at: Instant, token: &str) -> Result<String, Problem> {
     let bearer = format!("Bearer {token}");
     let response = http(
@@ -368,9 +433,14 @@ fn read_account(at: Instant, token: &str) -> Result<String, Problem> {
         .ok_or(Problem::Invalid)
 }
 
-fn receive(listener: &TcpListener, port: u16, state: &str) -> Result<Zeroizing<String>, String> {
+fn receive(
+    listener: &TcpListener,
+    port: u16,
+    state: &str,
+    timeout: Duration,
+) -> Result<Zeroizing<String>, String> {
     use std::io::Write as _;
-    let at = Instant::now() + AUTH_TIMEOUT;
+    let at = Instant::now() + timeout;
     while Instant::now() < at {
         let mut stream = match listener.accept() {
             Ok((stream, _)) => stream,

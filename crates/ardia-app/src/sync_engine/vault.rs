@@ -250,6 +250,12 @@ impl Ubiquity for PlainFolders {
     fn start_download(&self, _path: &Path) {}
 }
 
+enum DriveRead {
+    Opened(String),
+    Deferred,
+    Damaged,
+}
+
 pub struct Vault {
     folder: PathBuf,
     keys: Arc<SyncKeys>,
@@ -617,82 +623,61 @@ impl Vault {
         let scope = self.keys.scope_tag(scope);
         let mut listing = Listing::default();
         let scope_key = format!("{chain}.{scope}");
+        drive.begin_read();
         for (id, candidates) in drive.prioritize(&scope_key, drive.scope(chain, &scope)?) {
             listing.present.push(id.clone());
             if known.contains(&id) {
                 continue;
             }
-            if !drive.admit_read(&scope_key, &id) {
-                listing.pending.push(id);
-                continue;
-            }
-            let mut minimum_age = i64::MAX;
-            let file_key = format!("{scope_key}.{id}");
-            let mut tried = drive.resume_copies(&file_key);
-            let mut opened = self.open_drive_copies(
-                drive,
-                candidates,
-                &scope,
-                &id,
-                &mut tried,
-                &mut minimum_age,
-            )?;
-            if opened.is_none() && drive.has_read_time() {
-                let current = drive.candidates(chain, &scope, &id)?;
-                opened = self.open_drive_copies(
-                    drive,
-                    current,
-                    &scope,
-                    &id,
-                    &mut tried,
-                    &mut minimum_age,
-                )?;
-            }
-            if let Some(payload) = opened {
-                listing.files.push((id, payload));
-            } else if !drive.has_read_time() {
-                drive.defer_copies(file_key, tried);
-                listing.pending.push(id);
+            let age = candidates.iter().map(|row| row.age()).min().unwrap_or(0);
+            let result = if candidates.iter().all(|row| drive.rejected(row)) {
+                DriveRead::Damaged
             } else {
-                listing.damaged.push((
-                    id,
-                    if minimum_age == i64::MAX {
-                        0
-                    } else {
-                        minimum_age
-                    },
-                ));
+                match self.open_drive_copies(drive, &scope_key, candidates, &scope, &id)? {
+                    DriveRead::Damaged if drive.has_read_time() => self.open_drive_copies(
+                        drive,
+                        &scope_key,
+                        drive.candidates(chain, &scope, &id)?,
+                        &scope,
+                        &id,
+                    )?,
+                    result => result,
+                }
+            };
+            match result {
+                DriveRead::Opened(payload) => listing.files.push((id, payload)),
+                DriveRead::Deferred => listing.pending.push(id),
+                DriveRead::Damaged => listing.damaged.push((id, age)),
             }
         }
+        drive.finish_read(&scope_key);
         Ok(listing)
     }
 
     fn open_drive_copies(
         &self,
         drive: &Drive,
+        scope_key: &str,
         candidates: Vec<super::drive::Entry>,
         scope: &str,
         id: &str,
-        tried: &mut HashSet<String>,
-        age: &mut i64,
-    ) -> Result<Option<String>, TransportError> {
+    ) -> Result<DriveRead, TransportError> {
         for row in candidates {
-            if !drive.has_read_time() {
-                break;
-            }
-            if !tried.insert(row.id.clone()) {
+            if drive.rejected(&row) {
                 continue;
             }
-            *age = (*age).min(row.age());
+            if !drive.admit_read(scope_key, id, row.size) {
+                return Ok(DriveRead::Deferred);
+            }
             if let Some(sealed) = drive.download(&row)?
                 && let Ok(payload) = self.keys.open(&sealed, scope, id)
                 && let Some(payload) = hide_legacy_passwords(&payload, &self.keys)
             {
-                drive.opened(sealed.len());
-                return Ok(Some(payload));
+                return Ok(DriveRead::Opened(payload));
             }
+            drive.reject_copy(row);
         }
-        Ok(None)
+        Ok(DriveRead::Damaged)
     }
 
     fn open_scope(&self, scope: &str) -> std::io::Result<crate::plugins::beneath::Folder> {
@@ -757,6 +742,10 @@ impl Vault {
 impl Transport for Vault {
     fn max_payload_bytes(&self) -> Option<usize> {
         self.drive.as_ref().map(|_| MEDIA_LIMIT - 4096)
+    }
+
+    fn count_oversized(&self, count: u64) {
+        ardia_telemetry::counts::add("sync_drive_oversized_records", count);
     }
 
     fn write(&self, scope: &str, payload: &str) -> Result<String, TransportError> {

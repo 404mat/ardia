@@ -70,6 +70,7 @@ class SyncService(
     private val folders: SyncFolderAccess = LocalFolderAccess(),
     private val now: () -> Long = System::currentTimeMillis,
     private val logins: LoginSink = LoginSink.none,
+    private val countDriveOversized: (Int) -> Unit = {},
 ) : SyncDevice {
     private val files = SyncFiles(directory)
     private var meta = files.loadMeta()
@@ -564,6 +565,7 @@ class SyncService(
             }
             CycleOutcome.Status.OK -> {
                 missingSince = null
+                if (outcome.oversized > 0) countDriveOversized(outcome.oversized)
                 outcome.snapshot?.let { fresh -> if (!fresh.sameAs(snapshot)) snapshot = fresh }
                 viewIsCurrent = viewIsCurrentAfter(outcome.snapshot, viewIsCurrent, startedWith == loginConnection)
                 mirrorLogins(current)

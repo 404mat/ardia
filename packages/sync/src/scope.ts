@@ -45,7 +45,7 @@ export function ingestSnapshot(state: ScopeState, file: SnapshotFile, clock: Clo
   const unsent = new Map(state.outbox.map((op) => [op.k, op.h]));
   for (const key in state.records) {
     const record = state.records[key]!;
-    if (unsent.get(key) !== record.h && !(key in file.records) && covered(file.vv, record.o)) {
+    if (unsent.get(key) !== record.h && state.skippedOversized?.[key] !== record.h && !(key in file.records) && covered(file.vv, record.o)) {
       dropRecord(state, key);
       changed.add(key);
     }
@@ -173,7 +173,8 @@ async function publishAdapter(state: ScopeState, adapter: Adapter, clock: Clock,
 }
 
 export async function flush(state: ScopeState, transport: Transport, scope: string, device: string, now: number, options: ScopeOptions = {}) {
-  queueOutgoing(state, device, now, options.maxPayloadBytes);
+  const skipped = queueOutgoing(state, device, now, options.maxPayloadBytes);
+  if (skipped) options.countOversized?.(skipped);
   if (!state.journal?.length) return;
   if (options.persist) {
     await options.persist(state.journal);
@@ -222,7 +223,9 @@ export const writtenSeq = (state: ScopeState) => state.seq - (state.journal?.len
 
 export async function pull(state: ScopeState, transport: Transport, scope: string, clock: Clock, now: number, options: ScopeOptions = {}) {
   const { damagedGiveUp } = { ...DEFAULTS, ...options };
-  const listing = await transport.read(scope, Object.keys(state.files).filter((id) => state.files[id]!.k !== "bad"));
+  const bounded = options.maxPayloadBytes !== undefined;
+  const known = Object.entries(state.files).filter(([, file]) => file.k !== "bad" || bounded && now >= file.at && now - file.at < 300_000);
+  const listing = await transport.read(scope, known.map(([id]) => id));
   const changed = new Set<string>();
   const parsed: { id: string; file: SyncFile; b: number }[] = [];
   const unreadable = listing.damaged.map(({ id }) => id);
@@ -244,6 +247,10 @@ export async function pull(state: ScopeState, transport: Transport, scope: strin
   const present = new Set(listing.present);
   for (const id of Object.keys(state.files)) if (!present.has(id)) delete state.files[id];
   noteFileHealth(state, { read: parsed.map(({ id }) => id), unreadable, pending: listing.pending, present }, now, damagedGiveUp);
+  if (bounded) for (const id of unreadable) {
+    const file = state.files[id];
+    if (file?.k === "bad") file.at = now;
+  }
   return changed;
 }
 
@@ -309,7 +316,8 @@ export async function compact(state: ScopeState, transport: Transport, scope: st
   const vv = { ...state.vv };
   const file: SnapshotFile = { v: 1, kind: "snapshot", device, at: now, vv, seen: { ...state.seen }, records };
   const payload = JSON.stringify(file);
-  if (options.maxPayloadBytes !== undefined && (state.outbox.length > 0 || utf8Size(payload) > options.maxPayloadBytes)) return false;
+  if (state.skippedOversized && Object.keys(state.skippedOversized).length) return false;
+  if (options.maxPayloadBytes !== undefined && utf8Size(payload) > options.maxPayloadBytes) return false;
   for (const key of dropped) dropRecord(state, key);
   const id = await transport.write(scope, payload);
   state.files[id] = { d: device, k: "snapshot", vv, at: now, b: payload.length };

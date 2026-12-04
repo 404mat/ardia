@@ -45,6 +45,7 @@ type CycleOutput = {
   published: number;
   changed: number;
   pending: number;
+  oversized?: number;
   saved: boolean;
 };
 
@@ -76,9 +77,8 @@ const persistJournal =
     if (host().persistJournal(scope, JSON.stringify(batches.map((batch) => JSON.stringify(batch)))) !== "ok") throw new Error("couldn't save the sync journal");
   };
 
-const scopeOptions = (scope: string, profile: boolean, maxPayloadBytes?: number, checkpointOutgoing?: () => void): ScopeOptions => ({
-  maxPayloadBytes,
-  checkpointOutgoing,
+const scopeOptions = (scope: string, profile: boolean, driveOptions: ScopeOptions): ScopeOptions => ({
+  ...driveOptions,
   persist: persistJournal(scope),
   compactAfterFiles: Infinity,
   ...(profile ? { expired: historyExpired } : {}),
@@ -105,13 +105,19 @@ export async function runCompanionCycle(input: CycleInput): Promise<CycleOutput>
   let published = 0;
   let changed = 0;
   let pending = 0;
+  let oversized = 0;
   const checkpointOutgoing = input.drivePayloadBytes === undefined ? undefined : () => {
     c.clock = clock.last;
     if (!save(true)) throw new Error("couldn't checkpoint the Google Drive sync journal");
   };
+  const driveOptions: ScopeOptions = {
+    maxPayloadBytes: input.drivePayloadBytes,
+    checkpointOutgoing,
+    countOversized: (count) => { oversized += count; },
+  };
   const run = async (scope: string, adapters: Adapter[], profile: boolean) => {
     const state = (c.scopes[scope] ??= emptyScope());
-    const options = scopeOptions(scope, profile, input.drivePayloadBytes, checkpointOutgoing);
+    const options = scopeOptions(scope, profile, driveOptions);
     const passes = retiring && !state.joined ? 2 : 1;
     let remaining = 0;
     for (let pass = 0; pass < passes; pass++) {
@@ -252,6 +258,7 @@ export async function runCompanionCycle(input: CycleInput): Promise<CycleOutput>
     published,
     changed,
     pending,
+    ...(oversized ? { oversized } : {}),
     saved: save(published > 0 || changed > 0),
   };
   if (!retiring) {

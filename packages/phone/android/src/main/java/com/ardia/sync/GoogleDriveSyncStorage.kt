@@ -16,9 +16,13 @@ internal class GoogleDriveSyncStorage(
     override var timedOut = false
         private set
     private val scopes = mutableMapOf<List<String>, Map<String, List<GoogleDriveClient.Entry>>>()
-    private var root: Set<String>? = null
+    private data class ChainMarkers(val present: Set<String>, val deleted: Set<String>)
+
+    private var root: ChainMarkers? = null
     private val lastRead = mutableMapOf<List<String>, String>()
-    private val unreadableCopies = mutableMapOf<List<String>, MutableSet<String>>()
+    private val waitingScopes = linkedSetOf<List<String>>()
+    private val rejectedCopies = linkedMapOf<GoogleDriveClient.Entry, Long>()
+    private var preferredScope: List<String>? = null
     private var reads = 0
     private var bytes = 0L
 
@@ -26,6 +30,9 @@ internal class GoogleDriveSyncStorage(
         drive.resume()
         scopes.clear()
         root = null
+        preferredScope = waitingScopes.firstOrNull()?.also { waitingScopes.remove(it) }
+        val time = System.nanoTime()
+        rejectedCopies.entries.removeAll { it.value <= time }
         reads = 0
         bytes = 0
         timedOut = false
@@ -35,7 +42,7 @@ internal class GoogleDriveSyncStorage(
 
     override fun names(path: List<String>): List<String>? = usingDrive {
         when (path.size) {
-            0 -> chains().sorted()
+            0 -> markers().present.sorted()
             1 -> if (!isDirectory(path)) null else drive.list("${key(path)}.", prefix = true)
                 .filter { it.name.endsWith(".scope") && it.size == 0L }
                 .map { it.name.removePrefix("${key(path)}.").removeSuffix(".scope") }
@@ -52,7 +59,7 @@ internal class GoogleDriveSyncStorage(
     override fun isDirectory(path: List<String>): Boolean = usingDrive {
         when (path.size) {
             0 -> true
-            1 -> path.single() in chains()
+            1 -> path.single() in markers().present
             2 -> isDirectory(path.take(1)) && scope(path).isNotEmpty()
             else -> false
         }
@@ -101,35 +108,51 @@ internal class GoogleDriveSyncStorage(
 
     override fun read(path: List<String>): ByteArray = readOpened(path) { it }
 
+    override fun finishRead(path: List<String>) {
+        if (preferredScope == path) preferredScope = null
+    }
+
     override fun <T> readOpened(path: List<String>, open: (ByteArray) -> T): T = usingDrive {
-        if (reads >= readsPerCycle || bytes >= GoogleDriveClient.MAX_MEDIA_BYTES || !drive.hasReadTime()) throw SyncReadDeferred()
-        reads++
         val name = fileKey(path)
         val parent = path.dropLast(1)
-        lastRead[parent] = path.last()
         val candidates = scope(parent)[path.last()].orEmpty()
-        val tried = unreadableCopies.getOrPut(path) { hashSetOf() }
+        if (candidates.isNotEmpty() && candidates.all(::rejected)) throw damagedFile()
         for (entries in sequenceOf(candidates, null)) {
-            if (!drive.hasReadTime()) throw SyncReadDeferred()
+            if (entries == null && !drive.hasReadTime()) deferRead(parent)
             for (entry in entries ?: drive.list(name, prefix = false)) {
-                if (entry.id in tried) continue
-                if (!drive.hasReadTime()) throw SyncReadDeferred()
-                val bytes = drive.download(entry)
-                if (bytes != null) {
+                if (rejected(entry)) continue
+                admitRead(parent, path.last(), entry.size)
+                val sealed = drive.download(entry)
+                if (sealed != null) {
                     try {
-                        val payload = open(bytes)
-                        this.bytes += bytes.size
-                        unreadableCopies.remove(path)
-                        return@usingDrive payload
+                        return@usingDrive open(sealed)
                     } catch (error: SyncKeys.Failure) {
                     }
                 }
-                tried.add(entry.id)
+                if (rejectedCopies.size == 4096) rejectedCopies.remove(rejectedCopies.keys.first())
+                rejectedCopies[entry] = System.nanoTime() + 300_000_000_000L
             }
         }
-        unreadableCopies.remove(path)
-        throw IOException("The sealed Google Drive file couldn't be opened.")
+        throw damagedFile()
     }
+
+    private fun admitRead(scope: List<String>, name: String, size: Long) {
+        if (preferredScope?.let { it != scope } == true || reads >= readsPerCycle ||
+            bytes >= GoogleDriveClient.MAX_MEDIA_BYTES || !drive.hasReadTime()
+        ) deferRead(scope)
+        reads++
+        bytes += size.coerceIn(0, GoogleDriveClient.MAX_MEDIA_BYTES.toLong())
+        lastRead[scope] = name
+    }
+
+    private fun deferRead(scope: List<String>): Nothing {
+        waitingScopes.add(scope)
+        throw SyncReadDeferred()
+    }
+
+    private fun rejected(entry: GoogleDriveClient.Entry): Boolean = rejectedCopies[entry]?.let { it > System.nanoTime() } == true
+
+    private fun damagedFile() = IOException("The sealed Google Drive file couldn't be opened.")
 
     override fun write(path: List<String>, bytes: ByteArray) = usingDrive {
         val name = fileKey(path)
@@ -149,15 +172,26 @@ internal class GoogleDriveSyncStorage(
 
     override fun ageMillis(path: List<String>): Long? = usingDrive {
         if (!isFile(path)) return@usingDrive null
-        drive.list(fileKey(path), prefix = false).maxOfOrNull { it.modifiedAt }?.let { (now() - it).coerceAtLeast(0L) }
+        val entries = scopes[path.dropLast(1)]?.get(path.last()) ?: drive.list(fileKey(path), prefix = false)
+        entries.maxOfOrNull { it.modifiedAt }?.let { (now() - it).coerceAtLeast(0L) }
     }
 
-    private fun chains(): Set<String> = root ?: run {
+    fun chainStatus(chain: String): String = usingDrive {
+        val state = markers()
+        when (chain) {
+            in state.deleted -> "missing"
+            in state.present -> "ok"
+            else -> "unavailable"
+        }
+    }
+
+    private fun markers(): ChainMarkers = root ?: run {
         val markers = drive.list(GoogleDriveClient.ROOT, prefix = true)
             .filter { it.size == 0L }
         val deleted = markers.filter { it.name.endsWith(".deleted") }.mapTo(hashSetOf()) { chainTag(it.name) }
-        markers.asSequence().filter { it.name.endsWith(".chain") }.map { chainTag(it.name) }
-            .filterNot { it in deleted }.toSet().also { root = it }
+        val present = markers.asSequence().filter { it.name.endsWith(".chain") }.map { chainTag(it.name) }
+            .filterNot { it in deleted }.toSet()
+        ChainMarkers(present, deleted).also { root = it }
     }
 
     private fun chainTag(name: String): String = name.removePrefix(GoogleDriveClient.ROOT).substringBefore('.')

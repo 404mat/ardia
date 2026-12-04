@@ -124,13 +124,62 @@ class GoogleDriveSyncStorageTest {
         assertEquals(emptyList<String>(), rest.pending)
     }
 
+    @Test fun missingDriveMarkersStayUnavailableUntilTheMarkerReturnsOrDeletionIsExplicit() = server { fake ->
+        val tag = "a".repeat(26)
+        val chain = "ardia-sync-v1.root.$tag.chain"
+        val deleted = "ardia-sync-v1.root.$tag.deleted"
+        val live = listOfFiles(entry("chain", chain, 0))
+        fake.answer(200, live)
+        fake.answer(200, listOfFiles())
+        fake.answer(200, listOfFiles())
+        fake.answer(200, live)
+        fake.answer(200, listOfFiles(entry("chain", chain, 0), entry("deleted", deleted, 0)))
+        var now = 1_000L
+        val storage = GoogleDriveSyncStorage(fake.client(clock = { now }), now = { now })
+        for (expected in listOf("ok", "unavailable", "unavailable", "ok", "missing")) {
+            storage.resume()
+            assertEquals(expected, storage.chainStatus(tag))
+            now += 61_000L
+        }
+    }
+
+    @Test fun aStalledProfileGetsTheNextReadAndDamagedCopiesBackOff() = server { fake ->
+        val keys = SyncKeys(ByteArray(32))
+        val app = keys.scopeTag("app")
+        val profile = keys.scopeTag("p:profile")
+        val first = "a".repeat(26)
+        val second = "b".repeat(26)
+        val payload = "{}".toByteArray()
+        val bad = keys.seal(payload, app, first).apply { this[lastIndex] = (last() + 1).toByte() }
+        val good = keys.seal(payload, profile, second)
+        val appRow = entry("bad", "ardia-sync-v1.${keys.chainTag}.$app.$first.nns", bad.size)
+        val nextRow = entry("next", "ardia-sync-v1.${keys.chainTag}.$app.$second.nns", bad.size)
+        val profileRows = listOfFiles(entry("profile", "ardia-sync-v1.${keys.chainTag}.$profile.$second.nns", good.size))
+        fake.answer(200, listOfFiles(appRow))
+        fake.answer(200, bad)
+        fake.answer(200, listOfFiles(appRow))
+        fake.answer(200, profileRows)
+        fake.answer(200, listOfFiles(appRow, nextRow))
+        fake.answer(200, profileRows)
+        fake.answer(200, good)
+        val storage = GoogleDriveSyncStorage(fake.client(), readsPerCycle = 1)
+        val vault = SyncVault(storage, keys)
+        assertEquals(listOf(first), vault.read("app", emptySet()).damaged.map { it.id })
+        assertEquals(listOf(second), vault.read("p:profile", emptySet()).pending)
+        storage.resume()
+        val appAgain = vault.read("app", emptySet())
+        assertEquals(listOf(first), appAgain.damaged.map { it.id })
+        assertEquals(listOf(second), appAgain.pending)
+        assertArrayEquals(payload, vault.read("p:profile", emptySet()).files.single().payload)
+        assertEquals(1, fake.paths.count { it.endsWith("/bad") })
+    }
+
     @Test fun understandsAgeAndIgnoresOffNamespaceEntries() = server { fake ->
         val tag = "aaaaaaaaaaaaaaaaaaaaaaaaaa"
         val file = "ardia-sync-v1.$tag.$tag.$tag.nns"
         fake.answer(200, listOfFiles(entry("wrong", "$file.zip", 2), entry("right", file, 3)))
         val storage = GoogleDriveSyncStorage(fake.client(), now = { 2000L })
         assertEquals(listOf("$tag.nns"), storage.names(listOf(tag, tag)))
-        fake.answer(200, listOfFiles(entry("right", file, 3)))
         assertEquals(1000L, storage.ageMillis(listOf(tag, tag, "$tag.nns")))
     }
 

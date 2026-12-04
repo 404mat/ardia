@@ -62,7 +62,8 @@ test("a bounded transport journals split logs with the record origins they actua
 
 test("a large record stays local while later edits sync and a smaller replacement can leave", async () => {
   const folder = new Folder();
-  const device = new Device("writer", folder, { maxPayloadBytes: 1500 });
+  const skipped: number[] = [];
+  const device = new Device("writer", folder, { maxPayloadBytes: 1500, countOversized: (count) => skipped.push(count) });
   const reader = new Device("reader", folder);
   device.store.set("x:big", "A".repeat(900));
   device.store.set("x:small", "yes");
@@ -70,7 +71,10 @@ test("a large record stays local while later edits sync and a smaller replacemen
   await reader.sync();
   assert.equal(reader.store.get("x:small"), "yes");
   assert.equal(reader.store.get("x:big"), undefined);
-  assert.equal(device.state.outbox.length, 1);
+  assert.equal(device.state.outbox.length, 0);
+  assert.equal(device.state.skippedOversized?.["x:big"], device.state.records["x:big"]?.h);
+  assert.deepEqual(skipped, [1]);
+  device.state = JSON.parse(JSON.stringify(device.state)) as ScopeState;
   const uploadedBeforeCrash: LogFile = {
     v: 1, kind: "log", device: "writer", seq: device.state.seq + 1, at: folder.now,
     ops: [{ k: "x:later", h: device.clock.tick(), v: "after" }],
@@ -78,17 +82,19 @@ test("a large record stays local while later edits sync and a smaller replacemen
   device.store.set("x:later", "after");
   await folder.transport("writer").write("s", JSON.stringify(uploadedBeforeCrash));
   restoreJournal(device.state, [uploadedBeforeCrash], device.clock, uploadedBeforeCrash.seq);
-  assert.equal(device.state.outbox.length, 1);
+  assert.equal(device.state.outbox.length, 0);
   await reader.sync();
   await compact(reader.state, folder.transport("reader"), "s", "reader", folder.now, {}, true);
   await device.sync();
   assert.equal(String(device.store.get("x:big") ?? "").length, 900);
-  assert.equal(device.state.outbox.length, 1);
+  assert.equal(device.state.outbox.length, 0);
+  assert.deepEqual(skipped, [1]);
   device.store.set("x:big", "short");
   await device.sync();
   await reader.sync();
   assert.equal(reader.store.get("x:big"), "short");
   assert.equal(device.state.outbox.length, 0);
+  assert.equal(device.state.skippedOversized?.["x:big"], undefined);
 });
 
 class Device {

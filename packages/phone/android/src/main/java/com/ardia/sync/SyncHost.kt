@@ -53,6 +53,12 @@ class SyncHost(
 
     fun chainStatus(): String {
         val names = try {
+            val drive = vault.storage as? GoogleDriveSyncStorage
+            if (drive != null) {
+                val status = drive.chainStatus(vault.chain)
+                if (status == "ok") chainSeen = true
+                return status
+            }
             vault.storage.names(emptyList())
         } catch (error: Exception) {
             null

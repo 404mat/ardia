@@ -19,6 +19,8 @@ interface SyncStorage {
 
     fun readOrder(path: List<String>, names: List<String>): List<String> = names.sorted()
 
+    fun finishRead(path: List<String>) = Unit
+
     fun read(path: List<String>): ByteArray
 
     fun <T> readOpened(path: List<String>, open: (ByteArray) -> T): T = open(read(path))

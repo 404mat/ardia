@@ -31,6 +31,7 @@ export type ScopeState = {
   pendingSince?: Record<string, number>;
   seq: number;
   outbox: Op[];
+  skippedOversized?: Record<string, HLC>;
   journal?: LogFile[];
   seen: Record<string, number>;
   joined: boolean;
@@ -117,6 +118,7 @@ export interface Adapter {
 export type ScopeOptions = {
   maxPayloadBytes?: number;
   checkpointOutgoing?: () => void;
+  countOversized?: (count: number) => void;
   expired?: (key: string, value: unknown, now: number) => boolean;
   tombstoneTTL?: number;
   compactAfterFiles?: number;

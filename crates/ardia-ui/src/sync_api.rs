@@ -41,6 +41,7 @@ pub fn google_drive_location(account: &str) -> String {
 
 pub fn google_drive_offered() -> bool {
     cfg!(target_os = "macos")
+        && option_env!("ARDIA_GOOGLE_DRIVE_MAC_LAB") == Some("1")
         && option_env!("ARDIA_GOOGLE_DRIVE_MAC_CLIENT_ID").is_some_and(|s| !s.is_empty())
         && option_env!("ARDIA_GOOGLE_DRIVE_MAC_CLIENT_SECRET").is_some_and(|s| !s.is_empty())
 }

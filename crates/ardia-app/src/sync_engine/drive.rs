@@ -1,4 +1,6 @@
 mod oauth;
+#[cfg(test)]
+mod tests;
 
 use std::collections::{BTreeMap, HashSet};
 use std::io;
@@ -41,6 +43,8 @@ static HTTP: LazyLock<Option<(tokio::runtime::Runtime, reqwest::Client)>> = Lazy
 pub(super) enum Problem {
     #[error("Google Drive is unavailable. Check your connection and try again.")]
     Unavailable,
+    #[error("The Google Drive sync marker isn’t visible yet.")]
+    MarkerNotVisible,
     #[error("Reconnect Google Drive to keep syncing.")]
     Access,
     #[error("Google Drive is limiting sync requests.")]
@@ -92,6 +96,8 @@ fn http(
     size: usize,
     media: bool,
 ) -> Result<Response, Problem> {
+    #[cfg(test)]
+    let url = tests::redirect(url);
     let remaining = at
         .saturating_duration_since(Instant::now())
         .min(Duration::from_secs(12));
@@ -150,7 +156,7 @@ fn endpoint(path: &str, params: &[(&str, &str)]) -> Url {
     url
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) struct Entry {
     pub id: String,
     pub name: String,
@@ -213,7 +219,14 @@ pub(super) struct Drive {
     pub credentials: Arc<Credentials>,
     at: Instant,
     chain_ok: Mutex<Option<bool>>,
-    read_budget: Mutex<(usize, usize)>,
+    read_budget: Mutex<ReadBudget>,
+}
+
+struct ReadBudget {
+    started: bool,
+    preferred: Option<String>,
+    requests: usize,
+    bytes: u64,
 }
 
 impl Drive {
@@ -222,7 +235,25 @@ impl Drive {
             credentials,
             at: Instant::now() + CYCLE_LIMIT,
             chain_ok: Mutex::new(None),
-            read_budget: Mutex::new((0, 0)),
+            read_budget: Mutex::new(ReadBudget {
+                started: false,
+                preferred: None,
+                requests: 0,
+                bytes: 0,
+            }),
+        }
+    }
+
+    pub fn begin_read(&self) {
+        let mut budget = self.read_budget.lock();
+        if !budget.started {
+            budget.started = true;
+            budget.preferred = self.credentials.waiting_scopes.lock().pop_front();
+            let now = Instant::now();
+            self.credentials
+                .rejected_copies
+                .lock()
+                .retain(|_, until| *until > now);
         }
     }
 
@@ -239,12 +270,24 @@ impl Drive {
         self.at.saturating_duration_since(Instant::now()) > Duration::from_secs(13)
     }
 
-    pub fn admit_read(&self, scope: &str, id: &str) -> bool {
+    pub fn admit_read(&self, scope: &str, id: &str, size: u64) -> bool {
         let mut budget = self.read_budget.lock();
-        if budget.0 >= 24 || budget.1 >= MEDIA_LIMIT || !self.has_read_time() {
+        if budget
+            .preferred
+            .as_ref()
+            .is_some_and(|preferred| preferred != scope)
+            || budget.requests >= 24
+            || budget.bytes >= MEDIA_LIMIT as u64
+            || !self.has_read_time()
+        {
+            let mut waiting = self.credentials.waiting_scopes.lock();
+            if !waiting.iter().any(|pending| pending == scope) {
+                waiting.push_back(scope.to_owned());
+            }
             return false;
         }
-        budget.0 += 1;
+        budget.requests += 1;
+        budget.bytes += size.min(MEDIA_LIMIT as u64);
         self.credentials
             .last_read
             .lock()
@@ -252,22 +295,26 @@ impl Drive {
         true
     }
 
-    pub fn resume_copies(&self, key: &str) -> HashSet<String> {
-        self.credentials
-            .later_copies
-            .lock()
-            .remove(key)
-            .unwrap_or_default()
-    }
-
-    pub fn defer_copies(&self, key: String, tried: HashSet<String>) {
-        if !tried.is_empty() {
-            self.credentials.later_copies.lock().insert(key, tried);
+    pub fn finish_read(&self, scope: &str) {
+        let mut budget = self.read_budget.lock();
+        if budget.preferred.as_deref() == Some(scope) {
+            budget.preferred = None;
         }
     }
 
-    pub fn opened(&self, bytes: usize) {
-        self.read_budget.lock().1 += bytes;
+    pub fn rejected(&self, row: &Entry) -> bool {
+        self.credentials
+            .rejected_copies
+            .lock()
+            .get(row)
+            .is_some_and(|until| *until > Instant::now())
+    }
+
+    pub fn reject_copy(&self, row: Entry) {
+        let mut rejected = self.credentials.rejected_copies.lock();
+        if rejected.len() < 4096 {
+            rejected.insert(row, Instant::now() + Duration::from_secs(300));
+        }
     }
 
     pub fn chains(&self) -> Result<HashSet<String>, Problem> {
@@ -300,12 +347,16 @@ impl Drive {
             return Ok(exists);
         }
         let found = self.list(&format!("{ROOT}{chain}."), true)?;
-        let exists = found
-            .iter()
-            .any(|row| row.name.ends_with(".chain") && row.size == 0)
-            && !found
+        let mark = |suffix: &str| {
+            found
                 .iter()
-                .any(|row| row.name.ends_with(".deleted") && row.size == 0);
+                .any(|row| row.name.ends_with(suffix) && row.size == 0)
+        };
+        let exists = match (mark(".deleted"), mark(".chain")) {
+            (true, _) => false,
+            (false, true) => true,
+            (false, false) => return Err(Problem::MarkerNotVisible),
+        };
         *cached = Some(exists);
         Ok(exists)
     }
@@ -522,7 +573,10 @@ impl Drive {
         match made {
             Ok(reply)
                 if reply.status.is_success()
-                    && reply.json()?.get("id").and_then(Value::as_str) == Some(id) =>
+                    && reply
+                        .json()
+                        .ok()
+                        .is_some_and(|body| body.get("id").and_then(Value::as_str) == Some(id)) =>
             {
                 Ok(())
             }

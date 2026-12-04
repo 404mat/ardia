@@ -147,6 +147,8 @@ pub struct ScopeState {
     pub seq: u64,
     #[serde(default)]
     pub outbox: Vec<Op>,
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub skipped_oversized: IndexMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub journal: Option<Vec<LogFile>>,
     #[serde(default)]
@@ -192,6 +194,7 @@ impl Default for ScopeState {
             pending_since: None,
             seq: 0,
             outbox: Vec::new(),
+            skipped_oversized: IndexMap::new(),
             journal: None,
             seen: BTreeMap::new(),
             joined: false,
@@ -216,6 +219,7 @@ impl PartialEq for ScopeState {
             && self.vv == other.vv
             && self.extra == other.extra
             && self.seq == other.seq
+            && self.skipped_oversized == other.skipped_oversized
             && self.joined == other.joined
     }
 }
@@ -252,6 +256,8 @@ impl ScopeState {
             pending_since: &'a Option<IndexMap<String, Millis>>,
             seq: u64,
             outbox: &'a Vec<Op>,
+            #[serde(skip_serializing_if = "IndexMap::is_empty")]
+            skipped_oversized: &'a IndexMap<String, String>,
             #[serde(skip_serializing_if = "Option::is_none")]
             journal: &'a Option<Vec<LogFile>>,
             seen: &'a BTreeMap<String, Millis>,
@@ -280,6 +286,7 @@ impl ScopeState {
             pending_since: &self.pending_since,
             seq: self.seq,
             outbox: &self.outbox,
+            skipped_oversized: &self.skipped_oversized,
             journal: &self.journal,
             seen: &self.seen,
             joined: self.joined,
@@ -300,6 +307,13 @@ impl ScopeState {
     }
 
     pub fn put_record(&mut self, key: &str, record: SyncRecord) {
+        if self
+            .skipped_oversized
+            .get(key)
+            .is_some_and(|stamp| stamp != &record.h)
+        {
+            self.skipped_oversized.shift_remove(key);
+        }
         self.records.insert(key.to_owned(), record);
         if let Some((records, _)) = &mut self.runtime.touched {
             records.insert(key.to_owned());
@@ -307,6 +321,7 @@ impl ScopeState {
     }
 
     pub fn drop_record(&mut self, key: &str) {
+        self.skipped_oversized.shift_remove(key);
         if self.records.shift_remove(key).is_some()
             && let Some((records, _)) = &mut self.runtime.touched
         {
@@ -661,6 +676,8 @@ pub trait Transport {
     fn max_payload_bytes(&self) -> Option<usize> {
         None
     }
+
+    fn count_oversized(&self, _: u64) {}
 
     fn write(&self, scope: &str, payload: &str) -> Result<String, TransportError>;
     fn read(&self, scope: &str, known: &[String]) -> Result<Listing, TransportError>;
@@ -1169,6 +1186,7 @@ pub fn ingest_snapshot(
         .iter()
         .filter(|(key, record)| {
             !unsent.contains(&(key.as_str(), record.h.as_str()))
+                && state.skipped_oversized.get(*key) != Some(&record.h)
                 && !file.records.contains_key(*key)
                 && covered(&file.vv, (&record.o.0, record.o.1))
         })
@@ -1466,14 +1484,14 @@ fn queue_outgoing(
     device: &str,
     now: Millis,
     limit: Option<usize>,
-) -> Result<(), TransportError> {
+) -> Result<u64, TransportError> {
     if state.outbox.is_empty() {
-        return Ok(());
+        return Ok(0);
     }
     let Some(limit) = limit else {
         let ops = std::mem::take(&mut state.outbox);
         append_outgoing(state, device, now, ops, false);
-        return Ok(());
+        return Ok(0);
     };
     let sizes: Vec<usize> = state
         .outbox
@@ -1484,6 +1502,7 @@ fn queue_outgoing(
     let budget = limit.saturating_sub(1024);
     let mut batch = Vec::new();
     let mut bytes = 0;
+    let mut skipped = 0;
     for (op, size) in std::mem::take(&mut state.outbox).into_iter().zip(sizes) {
         if size > budget {
             if state
@@ -1491,7 +1510,8 @@ fn queue_outgoing(
                 .get(&op.k)
                 .is_some_and(|record| record.h == op.h)
             {
-                state.outbox.push(op);
+                state.skipped_oversized.insert(op.k, op.h);
+                skipped += 1;
             }
             continue;
         }
@@ -1505,7 +1525,7 @@ fn queue_outgoing(
     if !batch.is_empty() {
         append_outgoing(state, device, now, batch, true);
     }
-    Ok(())
+    Ok(skipped)
 }
 
 pub fn flush(
@@ -1516,7 +1536,10 @@ pub fn flush(
     now: Millis,
     options: &mut ScopeOptions,
 ) -> Result<(), TransportError> {
-    queue_outgoing(state, device, now, transport.max_payload_bytes())?;
+    let skipped = queue_outgoing(state, device, now, transport.max_payload_bytes())?;
+    if skipped > 0 {
+        transport.count_oversized(skipped);
+    }
     if state.journal.as_ref().is_none_or(Vec::is_empty) {
         state.journal = None;
         return Ok(());
@@ -1695,10 +1718,13 @@ pub fn pull(
     now: Millis,
     options: &ScopeOptions,
 ) -> Result<IndexSet<String>, TransportError> {
+    let bounded = transport.max_payload_bytes().is_some();
     let known: Vec<String> = state
         .files
         .iter()
-        .filter(|(_, f)| f.k != FileKind::Bad)
+        .filter(|(_, f)| {
+            f.k != FileKind::Bad || bounded && (0..300_000).contains(&now.saturating_sub(f.at))
+        })
         .map(|(id, _)| id.clone())
         .collect();
     let listing = transport.read(scope, &known)?;
@@ -1759,6 +1785,13 @@ pub fn pull(
         now,
         options.damaged_give_up,
     );
+    if bounded {
+        for id in unreadable {
+            if let Some(file) = state.files.get_mut(&id).filter(|f| f.k == FileKind::Bad) {
+                file.at = now;
+            }
+        }
+    }
     Ok(changed)
 }
 
@@ -1875,6 +1908,9 @@ pub fn compact(
         return Ok(false);
     }
     flush(state, transport, scope, device, now, options)?;
+    if !state.skipped_oversized.is_empty() {
+        return Ok(false);
+    }
     let ttl = if state.extra.is_empty() {
         options.tombstone_ttl
     } else {

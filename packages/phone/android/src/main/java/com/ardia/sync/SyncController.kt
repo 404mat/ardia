@@ -557,6 +557,14 @@ class SyncController(
                         app.assets,
                         AndroidSyncFolderAccess(app.contentResolver, app = app),
                         logins = logins,
+                        countDriveOversized = { count ->
+                            com.ardia.phone.PendingCounts.add(
+                                app,
+                                com.ardia.phone.PendingCounts.SYNC_DRIVE_OVERSIZED_RECORDS,
+                                com.ardia.phone.UsageConsent.window(app),
+                                count,
+                            )
+                        },
                     )
                 },
                 background = WorkManagerSyncScheduler(app),

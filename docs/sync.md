@@ -202,8 +202,9 @@ sizes. The flat name changes only where the file is stored. AES-GCM still authen
 logical path. One multipart `files.create` publishes metadata and complete sealed media together. Each Drive file
 is at most 4 MB to bound transfer time and Android decryption memory. Devices split large groups of
 edits into consecutive logs before journaling. When a whole-replica snapshot exceeds the limit, the
-Mac keeps the logs. A record that exceeds the file limit stays queued while other records sync.
-A newer, smaller value can replace it.
+Mac keeps the logs. A record that exceeds the file limit stays local and leaves the outgoing queue.
+Ardia counts the skip once for that version. A newer, smaller value can sync normally. The Mac keeps
+the existing logs while the skipped record remains, so a snapshot cannot publish it or erase its last synced version.
 An upload uses a pre-generated Drive ID to retry the same bytes. After an ambiguous create, the
 client confirms the file name, size and checksum at that ID. A truncated download or a file that
 fails authentication never reaches merge.
@@ -216,14 +217,16 @@ Drive's RFC 3339 `modifiedTime` and is clamped at zero for a future timestamp. T
 still measures the damage grace period from its first failed read. Compaction permanently deletes
 all visible copies of a covered logical file. A 404 for a previously listed ID is an idempotent
 delete. Removing a chain writes its deletion marker before removing media and scope markers, then
-removes the chain marker. The deletion marker takes precedence if a device already in a cycle
+removes the chain marker. An absent marker makes an existing chain temporarily unavailable. Only
+the deletion marker means the chain was deleted. That marker takes precedence if a device already in a cycle
 finishes a write. A late upload can leave sealed data in Drive that no device will merge. Setting up
 again after deletion requires a new chain and recovery phrase.
 
 Network failure, a timed-out request, or an incomplete or unfinished listing stalls the cycle. These failures must
 never look like an empty folder or a damaged file. A completed listing can return pending media
-when its read budget runs out. The following cycle starts after the last file tried so damaged
-files cannot keep the rest waiting. The existing local journal keeps pending edits
+when its read budget runs out. Deferred scopes take turns getting the next cycle’s budget, and each
+scope starts after the last file it tried. Unchanged damaged media is retried after five minutes.
+The existing local journal keeps pending edits
 until the next successful cycle. Drive's HTTP 429 and rate-limit 403 responses use bounded exponential
 backoff with jitter and honor `Retry-After`. A delay beyond the cycle's retry budget carries over to
 later cycles. A full Drive pauses writes and keeps authorization. Permission 403 and expired or
@@ -233,7 +236,7 @@ cycles can renew silently and must never open a sign-in prompt.
 On the Mac, Settings › General › Sync offers **Use Google Drive…** next to **Choose Folder…**.
 On Android, Settings › Sync With Mac offers the same choice in setup and when changing the sync
 location. The Android choice uses the existing lab build switch. The Mac shows the choice in builds
-with its OAuth client configured. In both apps the same Google account and recovery phrase identify
+with its OAuth client configured and `ARDIA_GOOGLE_DRIVE_MAC_LAB=1` at build time. In both apps the same Google account and recovery phrase identify
 the chain. To move from iCloud Drive, turn off sync on the Mac, start a fresh Drive chain there, then
 join it from Android using the new phrase. An Android device that already syncs to a folder also needs
 fresh setup. Reconnect keeps the current replica only when the Drive account and chain still match.
@@ -247,7 +250,7 @@ Both clients bind the saved location to Drive's `user.permissionId` and verify i
 and renewal. Revocation or a different account pauses Drive sync and offers **Reconnect Google Drive…**.
 The local replica and journal stay in place. Disconnecting clears local credentials and leaves the
 Drive objects in place. The Mac's stop dialog separately offers to delete the shared chain. Telemetry
-records connection and access counts. Cross-client visibility in one Cloud project still needs a
+records connection, access and oversized record counts. Cross-client visibility in one Cloud project still needs a
 paired real-account check.
 
 ## Merge

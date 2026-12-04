@@ -57,7 +57,7 @@ class SyncVault(val storage: SyncStorage, val keys: SyncKeys) {
     fun read(scope: String, known: Set<String>): Listing {
         val listing = Listing()
         val directory = scopePath(scope)
-        val names = storage.names(directory) ?: return listing
+        val names = storage.names(directory).orEmpty()
         val suffix = ".$EXTENSION"
         val placeholder = "$suffix.icloud"
         val scopeTag = keys.scopeTag(scope)
@@ -87,6 +87,7 @@ class SyncVault(val storage: SyncStorage, val keys: SyncKeys) {
                 listing.damaged += Damaged(id, storage.ageMillis(path) ?: 0L)
             }
         }
+        storage.finishRead(directory)
         return listing
     }
 

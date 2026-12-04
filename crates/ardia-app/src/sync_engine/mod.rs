@@ -2086,6 +2086,7 @@ impl SyncEngine {
         ));
         let probe = self.vault_with_keys(&folder, keys);
         let matches = match probe.drive_chain_exists() {
+            Some(Err(drive::Problem::MarkerNotVisible)) => false,
             Some(result) => result.map_err(|_| PhraseProblem::Unavailable)?,
             None => probe.chain_exists(),
         };
