@@ -3770,6 +3770,17 @@ pub(crate) fn with_peek<R>(window: &WindowId, f: impl FnOnce(&mut PeekState) -> 
     PEEKS.with(|p| f(p.borrow_mut().entry(window.clone()).or_default()))
 }
 
+fn reveal_peek(window: &WindowId) -> (bool, bool) {
+    with_peek(window, |p| {
+        let was_out = p.out;
+        let changed = !was_out || p.leave_at.is_some();
+        if changed {
+            p.show(std::time::Instant::now());
+        }
+        (changed, !was_out)
+    })
+}
+
 pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
     let now = std::time::Instant::now();
     let (slide, running) = with_peek(&c.window.id, |p| {
@@ -3777,14 +3788,32 @@ pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
         (p.value(now), p.running(now))
     });
     let enter_window = c.window.id.clone();
+    let edge_window = c.window.id.clone();
     let auto_hide_tabs = c.state.settings.auto_hide_tabs;
+    let hold_window = c.window.id.clone();
     let leave_window = c.window.id.clone();
     let panel_window = c.window.id.clone();
+    let exit_window = c.window.id.clone();
     let p = *c.p;
     div()
         .absolute()
         .inset_0()
         .child(crate::sidebar::strip_motion::frame_driver(running))
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |_, _, window, _| {
+                    window.on_mouse_event(move |_: &gpui::MouseExitEvent, phase, w, _| {
+                        if phase == gpui::DispatchPhase::Capture {
+                            with_peek(&exit_window, |p| p.leave(std::time::Instant::now()));
+                            w.refresh();
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .size_0(),
+        )
         .child(
             div()
                 .id("strip-peek-edge")
@@ -3794,26 +3823,26 @@ pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
                 .right_0()
                 .top_0()
                 .h(px(PEEK_HOVER_HEIGHT))
-                .on_hover(move |hovered, w, _| {
-                    if *hovered {
-                        let opened = with_peek(&enter_window, |p| {
-                            let was_out = p.out;
-                            p.show(std::time::Instant::now());
-                            !was_out
-                        });
-                        if opened {
-                            ardia_telemetry::counts::count("tab_strip_peeks");
-                            if !auto_hide_tabs {
-                                ardia_telemetry::counts::count("tab_peeks_with_auto_hide_off");
-                            }
+                .on_mouse_move(move |event, w, cx| {
+                    if event.pressed_button.is_some() || cx.has_active_drag() {
+                        return;
+                    }
+                    let (changed, opened) = reveal_peek(&enter_window);
+                    if opened {
+                        ardia_telemetry::counts::count("tab_strip_peeks");
+                        if !auto_hide_tabs {
+                            ardia_telemetry::counts::count("tab_peeks_with_auto_hide_off");
                         }
+                    }
+                    if changed {
                         w.refresh();
-                    } else {
-                        let y = crate::scale::points(w.mouse_position().y);
-                        if y < 0.0 || y >= PEEK_TOP + PEEK_HEIGHT {
-                            with_peek(&enter_window, |p| p.leave(std::time::Instant::now()));
-                            w.refresh();
-                        }
+                    }
+                })
+                .on_hover(move |hovered, w, _| {
+                    let y = crate::scale::points(w.mouse_position().y);
+                    if !*hovered && (y < 0.0 || y >= PEEK_TOP + PEEK_HEIGHT) {
+                        with_peek(&edge_window, |p| p.leave(std::time::Instant::now()));
+                        w.refresh();
                     }
                 }),
         )
@@ -3835,17 +3864,17 @@ pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
                     .shadow(crate::primitives::controls::panel_shadows(&p))
                     .occlude()
                     .overflow_hidden()
+                    .on_mouse_move(move |_, w, _| {
+                        if reveal_peek(&hold_window).0 {
+                            w.refresh();
+                        }
+                    })
                     .on_hover(move |hovered, w, _| {
                         let y = crate::scale::points(w.mouse_position().y);
-                        with_peek(&leave_window, |p| {
-                            let now = std::time::Instant::now();
-                            if *hovered {
-                                p.show(now)
-                            } else if y >= PEEK_HOVER_HEIGHT {
-                                p.leave(now)
-                            }
-                        });
-                        w.refresh();
+                        if !*hovered && y >= PEEK_HOVER_HEIGHT {
+                            with_peek(&leave_window, |p| p.leave(std::time::Instant::now()));
+                            w.refresh();
+                        }
                     })
                     .on_mouse_down(MouseButton::Left, move |_, _, _| {
                         with_peek(&panel_window, |p| p.leave_at = None);

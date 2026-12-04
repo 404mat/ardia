@@ -1417,13 +1417,6 @@ pub fn shown_tab_layout(state: &ardia_state::BrowserState) -> TabLayout {
         })
 }
 
-pub fn choose_tab_layout(_state: &ardia_state::BrowserState, layout: TabLayout) -> Vec<Action> {
-    vec![Action::SetTabLayout {
-        window: None,
-        layout,
-    }]
-}
-
 fn tab_layout(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
     const LAYOUTS: rows::Cards = &[
         ("sidebar", "Vertical sidebar", ""),
@@ -1434,14 +1427,8 @@ fn tab_layout(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
     } else {
         "sidebar"
     };
-    let state = view.state.clone();
-    cards(view, row, false, current, LAYOUTS, move |value| {
-        let layout = if value == "top" {
-            TabLayout::Top
-        } else {
-            TabLayout::Sidebar
-        };
-        Msg::Stores(choose_tab_layout(&state, layout))
+    cards(view, row, false, current, LAYOUTS, |value| {
+        set("tabLayout", value.to_owned())
     })
 }
 

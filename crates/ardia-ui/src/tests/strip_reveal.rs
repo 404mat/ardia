@@ -296,3 +296,97 @@ fn auto_hidden_top_strip_reveals_above_toolbar_and_sidebar_location_moves_tabs(
     );
     assert!(browser.bounds(cx, "strip-peek").is_none());
 }
+
+fn auto_hidden_top_strip_with_open_peek(cx: &mut TestAppContext) -> Browser {
+    use ardia_state::settings::SettingsPatch;
+    use gpui::{Modifiers, VisualTestContext, point, px};
+
+    let browser = Browser::open(cx);
+    browser.act(
+        cx,
+        Action::SetTabLayout {
+            window: Some(browser.window.clone()),
+            layout: TabLayout::Top,
+        },
+    );
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: SettingsPatch::new().set("autoHideTabs", true),
+            from_sync: false,
+        },
+    );
+    VisualTestContext::from_window(browser.handle.into(), cx).simulate_mouse_move(
+        point(px(200.0), px(2.0)),
+        None,
+        Modifiers::none(),
+    );
+    crate::sidebar::tab_strip::with_peek(&browser.window, |peek| {
+        assert!(
+            peek.out,
+            "hovering the top edge opens the auto-hidden strip"
+        );
+        peek.moved_at = Some(std::time::Instant::now() - crate::sidebar::tab_strip::PEEK_IN);
+    });
+    browser.redraw(cx);
+    assert!(browser.bounds(cx, "strip-peek").is_some());
+    browser
+}
+
+#[gpui::test]
+fn leaving_the_window_through_the_top_edge_starts_closing_the_peeked_strip(
+    cx: &mut TestAppContext,
+) {
+    use gpui::{VisualTestContext, point, px};
+
+    let browser = auto_hidden_top_strip_with_open_peek(cx);
+    VisualTestContext::from_window(browser.handle.into(), cx).simulate_event(
+        gpui::MouseExitEvent {
+            position: point(px(200.0), px(-4.0)),
+            ..Default::default()
+        },
+    );
+    crate::sidebar::tab_strip::with_peek(&browser.window, |peek| {
+        assert!(
+            peek.leave_at.is_some(),
+            "leaving the window through the top edge starts the strip's close delay"
+        );
+        peek.leave_at =
+            Some(std::time::Instant::now() - crate::sidebar::tab_strip::PEEK_CLOSE_DELAY);
+    });
+    browser.redraw(cx);
+    crate::sidebar::tab_strip::with_peek(&browser.window, |peek| {
+        assert!(!peek.out, "the strip closes once the delay passes");
+    });
+}
+
+#[gpui::test]
+fn page_full_screen_closes_a_peeked_strip_instead_of_bringing_it_back(cx: &mut TestAppContext) {
+    use ardia_state::PageUpdate;
+    use gpui::{Modifiers, VisualTestContext, point, px};
+
+    let browser = auto_hidden_top_strip_with_open_peek(cx);
+    let tab = browser.active();
+    let full = |on: bool| Action::UpdatePage {
+        tab: tab.clone(),
+        update: PageUpdate {
+            fullscreen: Some(on),
+            ..PageUpdate::default()
+        },
+    };
+    browser.act(cx, full(true));
+    browser.redraw(cx);
+    assert!(browser.bounds(cx, "strip-peek").is_none());
+    VisualTestContext::from_window(browser.handle.into(), cx).simulate_mouse_move(
+        point(px(400.0), px(300.0)),
+        None,
+        Modifiers::none(),
+    );
+    browser.act(cx, full(false));
+    browser.redraw(cx);
+    assert!(
+        browser.bounds(cx, "strip-peek").is_none(),
+        "leaving page full screen brings back a strip the pointer is nowhere near"
+    );
+    crate::sidebar::tab_strip::with_peek(&browser.window, |peek| assert!(!peek.out));
+}

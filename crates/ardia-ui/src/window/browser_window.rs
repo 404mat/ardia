@@ -3800,7 +3800,8 @@ impl BrowserWindowView {
         if layout.layout != EffectiveLayout::TopStrip {
             crate::sidebar::strip_modes::forget(&self.window_id);
         }
-        if layout.layout != EffectiveLayout::TopStrip || layout.strip.is_some() {
+        let strip_peek = layout.shows_strip_peek(page_full);
+        if !strip_peek {
             crate::sidebar::tab_strip::reset_peek(&self.window_id);
         }
         let developer_bar =
@@ -4446,10 +4447,9 @@ impl BrowserWindowView {
                 ))
             })
             .children(floating_resize.map(&resize_handle))
-            .when(
-                layout.layout == EffectiveLayout::TopStrip && layout.strip.is_none() && !page_full,
-                |this| this.child(tab_strip::strip_peek(&chrome.ink(), layout.width)),
-            )
+            .when(strip_peek, |this| {
+                this.child(tab_strip::strip_peek(&chrome.ink(), layout.width))
+            })
             .when(downloads_open || downloads_appear > 0.0, |this| {
                 this.child(
                     deferred(downloads(&chrome, downloads_appear, downloads_press_away))
