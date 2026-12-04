@@ -598,10 +598,13 @@ impl Tx<'_> {
                         .all(|t| self.is_empty_card(t));
                 let closes = !keeps_beside_top_apps
                     && (last_closes_window || w.kind == WindowKind::LittleArdia);
-                if closes && kept_running {
+                let shows_next = closes
+                    .then(|| self.s.profile_left_after_closing(w, |t| gone.contains(t)))
+                    .flatten();
+                if closes && kept_running && shows_next.is_none() {
                     closed_beside_top_apps += 1;
                 }
-                emptied.push((w.id.clone(), closes));
+                emptied.push((w.id.clone(), closes, shows_next));
             }
         }
         if closed_beside_top_apps > 0 {
@@ -610,14 +613,30 @@ impl Tx<'_> {
                 closed_beside_top_apps,
             ));
         }
-        for (window, closes) in emptied {
-            if closes {
-                self.close_window(&window, false);
-            } else {
-                let _ = self.new_tab(&window, NewTab::default());
+        let mut switches = Vec::new();
+        for (window, closes, shows_next) in emptied {
+            match (closes, shows_next) {
+                (true, Some(profile)) => switches.push((window, profile)),
+                (true, None) => {
+                    self.close_window(&window, false);
+                }
+                (false, _) => {
+                    let _ = self.new_tab(&window, NewTab::default());
+                }
             }
         }
         self.remove_tabs(&regular, record);
+        for (window, profile) in switches {
+            match self.switch_profile(&window, &profile) {
+                Ok(()) => self
+                    .out
+                    .counts
+                    .push(("last_profile_tab_closes_show_next_profile", 1)),
+                Err(_) => {
+                    self.close_window(&window, false);
+                }
+            }
+        }
     }
 
     pub(super) fn clean_up_tabs(&mut self, ids: &[TabId]) {

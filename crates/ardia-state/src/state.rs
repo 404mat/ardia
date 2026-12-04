@@ -511,6 +511,27 @@ impl BrowserState {
                 .all(|t| t.id == *tab || self.ignored_on_close(t, keep))
     }
 
+    pub(crate) fn profile_left_after_closing(
+        &self,
+        w: &BrowserWindow,
+        closing: impl Fn(&TabId) -> bool,
+    ) -> Option<ProfileId> {
+        if w.kind != WindowKind::Main {
+            return None;
+        }
+        w.tab_ids
+            .iter()
+            .filter(|id| !closing(id))
+            .filter_map(|id| self.tabs.get(id))
+            .filter(|t| {
+                t.profile_id != w.profile_id
+                    && !t.profile_id.is_incognito()
+                    && self.profiles.contains_key(&t.profile_id)
+            })
+            .max_by_key(|t| t.last_active_at)
+            .map(|t| t.profile_id.clone())
+    }
+
     fn pinned_items_remain_without(&self, tab: &TabId) -> bool {
         let Some(w) = self
             .tab(tab.as_str())
