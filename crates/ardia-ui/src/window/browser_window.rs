@@ -3349,6 +3349,7 @@ impl BrowserWindowView {
     fn attach_natives(
         &mut self,
         layout: &ChromeLayout,
+        page_overhang: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> HashMap<TabId, (Option<NativeView>, Option<NativeView>)> {
@@ -3447,6 +3448,11 @@ impl BrowserWindowView {
                 .natives
                 .attach(&tab.id, true, devtools, background, window, cx);
             let pane_rect = self.active_pane(layout.page(), &tab.id);
+            let pane_rect = if self.state.split_of(tab.id.as_str()).is_none() {
+                crate::content::auto_hide::held_page(pane_rect, page_overhang)
+            } else {
+                pane_rect
+            };
             let dt_size = self.devtools_container_size(pane_rect);
             let dt_layout = devtools
                 .as_ref()
@@ -3512,6 +3518,7 @@ impl BrowserWindowView {
         &self,
         chrome: &Chrome,
         page: Rect,
+        glide: crate::content::auto_hide::PageGlide,
         natives: &HashMap<TabId, (Option<NativeView>, Option<NativeView>)>,
     ) -> AnyElement {
         let Some(active) = chrome.active else {
@@ -3652,7 +3659,19 @@ impl BrowserWindowView {
                         )
                     },
                 )
-                .child(slot(active, page))
+                .when(glide.overhang > 0.0, |this| this.overflow_hidden())
+                .child({
+                    let held = crate::content::auto_hide::held_page(page, glide.overhang);
+                    div()
+                        .id("page-held")
+                        .debug_selector(|| "page-held".into())
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .w(px(held.w))
+                        .h(px(held.h))
+                        .child(slot(active, held))
+                })
                 .child(crate::content::split_view::page_drop_targets(
                     chrome,
                     vec![(active.id.clone(), Rect::new(0.0, 0.0, page.w, page.h))],
@@ -3821,6 +3840,9 @@ impl BrowserWindowView {
                 )
             });
         let toolbar_moving = toolbar_height.as_ref().is_some_and(|height| height.moving);
+        let page_glide = toolbar_height
+            .as_ref()
+            .map_or_else(Default::default, |height| height.page);
         let collapsed_toolbar = toolbar_height.and_then(|height| height.collapsed);
         if developer_bar || plugin_page_bar.is_some() {
             layout.toolbar = crate::content::developer_bar::HEIGHT;
@@ -3951,7 +3973,7 @@ impl BrowserWindowView {
         }
         self.drive_peek(&layout, peek_page_of(layout.page(), peek_lift), window, cx);
         let sidebar_edge = self.sync_sidebar_edge(&layout, window, cx);
-        let natives = self.attach_natives(&layout, window, cx);
+        let natives = self.attach_natives(&layout, page_glide.overhang, window, cx);
         crate::content::pane_drag::forget_unless_shown(&self.shown_split_panes(), window, cx);
         self.settle_pending_page_focus(window, cx);
         let popup = self.host.extension_popup(&self.window_id);
@@ -4320,7 +4342,7 @@ impl BrowserWindowView {
                 Arc::clone(&self.host),
                 self.window_id.clone(),
                 self.swipe_panes(page),
-                self.page_content(&chrome, page, &natives),
+                self.page_content(&chrome, page, page_glide, &natives),
             ))
             .children(
                 frozen_bridge.map(|picture| {
