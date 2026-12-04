@@ -19,6 +19,11 @@ const WINDOW_ATTEMPTS: u32 = 2;
 const DEFERRED_ACTIVATE_DEADLINE: std::time::Duration =
     ardia_ui::window::switch_hold::SWITCH_ACTIVATE_AFTER;
 
+#[cfg(test)]
+thread_local! {
+    static WAKES_SWITCHES_WITHOUT_A_WINDOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn ticket_for(
     bridge: &mut crate::coordinator::Bridge,
     window_id: &WindowId,
@@ -41,6 +46,18 @@ fn ticket_for(
         .tab_switches
         .insert(window_id.clone(), ticket.clone());
     ticket
+}
+
+fn ticket_open(
+    bridge: &crate::coordinator::Bridge,
+    window_id: &WindowId,
+    tab_id: &TabId,
+    generation: u64,
+) -> bool {
+    bridge
+        .tab_switches
+        .get(window_id)
+        .is_some_and(|open| open.tab == *tab_id && open.generation == generation)
 }
 
 fn spend_tab_switch(
@@ -828,6 +845,7 @@ impl AppCoordinator {
             .active_tab()
             .and_then(|tab| live.iter().find(|(shown, _)| shown == tab))
             .map(|(_, engine_tab)| *engine_tab);
+        self.drop_stale_deferral(&window.id, window.active_tab());
         if let Some(engine_tab) = active {
             let (current, already_deferred) = {
                 let bridge = self.bridge.lock();
@@ -854,13 +872,10 @@ impl AppCoordinator {
                     self.cancel_scroll_for_engine_tab(previous);
                 }
                 let now = std::time::Instant::now();
-                let can_wake = cfg!(target_os = "macos")
-                    && current.is_some()
-                    && self.gpui_window(&window.id).is_some()
-                    && window.active_tab().is_some_and(|tab| {
-                        ardia_ui::UiHost::page_frame(self, tab)
-                            .is_some_and(|frame| frame.widget_hidden)
-                    });
+                let can_wake = current.is_some()
+                    && window
+                        .active_tab()
+                        .is_some_and(|tab| self.can_wake_into(&window.id, tab));
                 let deferral = window.active_tab().filter(|_| can_wake).and_then(|tab| {
                     self.defer_tab_switch(&window.id, engine_window, engine_tab, tab)
                 });
@@ -990,6 +1005,32 @@ impl AppCoordinator {
             .cloned()
     }
 
+    fn can_wake_into(&self, window_id: &WindowId, tab_id: &TabId) -> bool {
+        #[cfg(test)]
+        if WAKES_SWITCHES_WITHOUT_A_WINDOW.with(std::cell::Cell::get) {
+            return true;
+        }
+        cfg!(target_os = "macos")
+            && self.gpui_window(window_id).is_some()
+            && ardia_ui::UiHost::page_frame(self, tab_id).is_some_and(|frame| frame.widget_hidden)
+    }
+
+    fn drop_stale_deferral(&self, window_id: &WindowId, active: Option<&TabId>) {
+        let mut bridge = self.bridge.lock();
+        let stale =
+            bridge
+                .deferred_activate
+                .get(window_id)
+                .is_some_and(|(_, _, pending, generation)| {
+                    Some(pending) != active
+                        || !ticket_open(&bridge, window_id, pending, *generation)
+                });
+        if stale {
+            ardia_telemetry::counts::count("tab_switch_stale_deferrals_dropped");
+            bridge.deferred_activate.remove(window_id);
+        }
+    }
+
     pub(crate) fn tab_switch_ticket_for(&self, window_id: &WindowId, tab_id: &TabId) -> u64 {
         if self.latest_active_tab(window_id).as_ref() != Some(tab_id) {
             return 0;
@@ -1052,6 +1093,10 @@ impl AppCoordinator {
                 return;
             };
             if expected_seq.is_some_and(|seq| entry.3 != seq) {
+                return;
+            }
+            if !ticket_open(&bridge, window_id, &entry.2, entry.3) {
+                bridge.deferred_activate.remove(window_id);
                 return;
             }
             let Some((engine_window, engine_tab, tab, _)) =
@@ -2819,6 +2864,116 @@ mod little_frame_tests {
             "a late release recreates nothing"
         );
         assert_eq!(world.ticket(1), 0, "a closed window hands out no tickets");
+    }
+
+    #[test]
+    fn a_later_visit_to_a_tab_is_not_left_to_the_timer_of_an_abandoned_deferral() {
+        let world = SwitchWorld::new();
+        WAKES_SWITCHES_WITHOUT_A_WINDOW.with(|wakes| wakes.set(true));
+        assert_eq!(world.shown(), Some(world.tabs[2].1));
+
+        world.select(1);
+        world.app.reconcile();
+        let (deferred_tab, first_visit) = world
+            .deferred()
+            .expect("reconcile defers the switch to the second tab");
+        assert_eq!(deferred_tab, world.tabs[1].0);
+
+        let restoring = world
+            .app
+            .store()
+            .dispatch(Action::NewTab {
+                window: world.window.clone(),
+                tab: ardia_state::actions::NewTab {
+                    url: Some("https://restoring.example/".into()),
+                    ..Default::default()
+                },
+            })
+            .unwrap()
+            .tab
+            .unwrap();
+        world
+            .app
+            .bridge
+            .lock()
+            .pending_restores
+            .insert(restoring.clone(), 1);
+        world
+            .app
+            .store()
+            .dispatch(Action::ActivateTab {
+                tab: restoring.clone(),
+            })
+            .unwrap();
+        world.app.reconcile();
+        assert_eq!(world.app.engine_tab(&restoring), None);
+        assert_eq!(
+            world.deferred(),
+            None,
+            "switching to a tab with no live page drops the abandoned deferral"
+        );
+        assert_ne!(
+            world.app.tab_switch_ticket_for(&world.window, &restoring),
+            0
+        );
+
+        world.select(1);
+        let second_visit = world.ticket(1);
+        assert_ne!(second_visit, first_visit);
+        world.app.reconcile();
+        assert_eq!(
+            world.deferred(),
+            Some((world.tabs[1].0.clone(), second_visit)),
+            "the second visit is deferred under its own ticket"
+        );
+
+        let before = world.activations(1);
+        world
+            .app
+            .flush_deferred_activate(&world.window, Some(first_visit));
+        assert_eq!(
+            world.activations(1),
+            before,
+            "the first visit's timer can't show the second visit"
+        );
+        world.release(1, second_visit);
+        assert_eq!(world.activations(1), before + 1);
+        assert_eq!(world.shown(), Some(world.tabs[1].1));
+    }
+
+    #[test]
+    fn a_new_ticket_for_the_deferred_tab_replaces_its_deferral_and_silences_the_old_timer() {
+        let world = SwitchWorld::new();
+        WAKES_SWITCHES_WITHOUT_A_WINDOW.with(|wakes| wakes.set(true));
+        world.select(1);
+        world.app.reconcile();
+        let (_, first_visit) = world.deferred().expect("deferred");
+
+        world.select(0);
+        assert_ne!(world.ticket(0), 0);
+        world.select(1);
+        let second_visit = world.ticket(1);
+        assert_ne!(second_visit, first_visit);
+        world.app.reconcile();
+        assert_eq!(
+            world.deferred(),
+            Some((world.tabs[1].0.clone(), second_visit)),
+            "reconcile replaces a deferral whose ticket is no longer open"
+        );
+
+        let before = world.activations(1);
+        world
+            .app
+            .flush_deferred_activate(&world.window, Some(first_visit));
+        assert_eq!(world.activations(1), before, "the old timer is silent");
+        world
+            .app
+            .flush_deferred_activate(&world.window, Some(second_visit));
+        assert_eq!(
+            world.activations(1),
+            before + 1,
+            "the current switch's own timer is still its backstop"
+        );
     }
 
     #[test]
