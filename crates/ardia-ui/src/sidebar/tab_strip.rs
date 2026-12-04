@@ -3803,6 +3803,7 @@ pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
     let leave_window = c.window.id.clone();
     let panel_window = c.window.id.clone();
     let exit_window = c.window.id.clone();
+    let drag_window = c.window.id.clone();
     let p = *c.p;
     div()
         .absolute()
@@ -3815,6 +3816,26 @@ pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
                     window.on_mouse_event(move |_: &gpui::MouseExitEvent, phase, w, _| {
                         if phase == gpui::DispatchPhase::Capture {
                             with_peek(&exit_window, |p| p.leave(std::time::Instant::now()));
+                            w.refresh();
+                        }
+                    });
+                    window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, w, cx| {
+                        if phase != gpui::DispatchPhase::Capture || !cx.has_active_drag() {
+                            return;
+                        }
+                        let x = crate::scale::points(event.position.x);
+                        let y = crate::scale::points(event.position.y);
+                        if over_peek_edge(x, y) || over_peek_panel(x, y, window_width) {
+                            return;
+                        }
+                        let started = with_peek(&drag_window, |p| {
+                            let starts = p.out && p.leave_at.is_none();
+                            if starts {
+                                p.leave(std::time::Instant::now());
+                            }
+                            starts
+                        });
+                        if started {
                             w.refresh();
                         }
                     });
@@ -3851,7 +3872,7 @@ pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
                     let pointer = w.mouse_position();
                     let x = crate::scale::points(pointer.x);
                     let y = crate::scale::points(pointer.y);
-                    if !*hovered && !over_peek_panel(x, y, window_width) {
+                    if !*hovered && !over_peek_edge(x, y) && !over_peek_panel(x, y, window_width) {
                         with_peek(&edge_window, |p| p.leave(std::time::Instant::now()));
                         w.refresh();
                     }
@@ -3887,7 +3908,10 @@ pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
                         let pointer = w.mouse_position();
                         let x = crate::scale::points(pointer.x);
                         let y = crate::scale::points(pointer.y);
-                        if !*hovered && !over_peek_edge(x, y) {
+                        if !*hovered
+                            && !over_peek_edge(x, y)
+                            && !over_peek_panel(x, y, window_width)
+                        {
                             with_peek(&leave_window, |p| p.leave(std::time::Instant::now()));
                             w.refresh();
                         }
