@@ -22,7 +22,8 @@ const soundPauseMessage = soundSource.match(/const val PREFIX = "([^"]+)"/)[1] +
 const kotlinNumber = (source, name) => Number(source.match(new RegExp(`const val ${name} = ([0-9_]+)L?`))[1].replaceAll("_", ""));
 assert.match(androidScript, /PAUSED_HOLD_MS = SoundHold\.GRACE_MILLIS/);
 const androidPausedHoldMs = String(kotlinNumber(androidSource("SoundHold"), "GRACE_MILLIS"));
-const androidTransport = androidScript.split('val transport: String = """\n')[1].split('\n""".trim()')[0].replaceAll("$PREFIX", androidPrefix).replaceAll("${PageSound.PAUSE_MESSAGE}", soundPauseMessage);
+const androidDocumentPrefix = androidSource("PageMediaDocument").match(/const val PREFIX = "([^"]+)"/)[1];
+const androidTransport = androidScript.split('val transport: String = """\n')[1].split('\n""".trim()')[0].replaceAll("$PREFIX", androidPrefix).replaceAll("${PageSound.PAUSE_MESSAGE}", soundPauseMessage).replaceAll("${PageMediaDocument.REFRESH}", androidDocumentPrefix + "refresh");
 assert.doesNotMatch(androidTransport, /\$/);
 const androidBody = core.replace("__ARDIA_MEDIA_TRANSPORT__", androidTransport).replaceAll("__ARDIA_MEDIA_PAUSED_HOLD_MS__", androidPausedHoldMs).replaceAll("__ARDIA_MEDIA_KEEPS_PLAYING__", "false");
 const firstReportHead = androidPrefix + JSON.parse(`"${androidSource("PageMediaMessage").match(/FIRST_REPORT_HEAD = PageMediaScript\.PREFIX \+ "((?:[^"\\]|\\.)*)"/)[1]}"`);
