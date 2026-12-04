@@ -348,6 +348,25 @@ fn the_owners_backup_restores_a_broken_session_when_present() {
 }
 
 #[test]
+fn a_split_naming_one_tab_twice_is_not_restored() {
+    let mut doc = fixture();
+    let window = doc["windows"][0]["id"].clone();
+    let pane = |tab: &str| json!({"size": 0.5, "tabId": tab});
+    doc["splits"] = json!([{"id": "sp", "windowId": window, "orientation": "horizontal", "slots": [
+        pane("tab-mwwc6vmmx98j-6a"), {"size": 0.5, "stack": ["tab-mwwc6vmmx98j-5y", "tab-mwwc6vmmx98j-6a"]}
+    ]}]);
+    doc["closedTabs"] = json!([]);
+    doc["closedWindows"][0]["splits"] =
+        json!([{"orientation": "horizontal", "slots": [pane("0"), pane("0")]}]);
+    let (state, _report, _dir) = load(&doc);
+    check_invariants(&state);
+    assert!(state.splits.is_empty());
+    let mut w = World::from_state(state);
+    w.act(Action::ReopenClosed { window: None });
+    check_invariants(&w.state);
+}
+
+#[test]
 fn a_split_saved_with_sizes_over_one_restores_as_shares_of_one() {
     let mut doc = fixture();
     let window = doc["windows"][0]["id"].clone();
