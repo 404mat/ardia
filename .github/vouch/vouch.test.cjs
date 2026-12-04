@@ -986,7 +986,7 @@ test("a review bot's block in the description is not the author's media", () => 
   assert.ok(vouch.hasMedia(`${greptile}\n\n${coderabbit}\n\n${SHOT}`));
 });
 
-test("closing references use linked-issue.yml's rule", () => {
+test("closing references use the Land gate's rule", () => {
   assert.deepEqual(vouch.closingIssueNumbers("Closes #12, fixes: #3\nResolved #12\nFIXED #40"), [3, 12, 40]);
   assert.deepEqual(vouch.closingIssueNumbers("prefixes #5 and closes#6 and refs #7 and fix\n#8"), []);
 });
@@ -1242,12 +1242,24 @@ test("an unknown mergeable state is asked again, and when it stays unknown the l
   assert.deepEqual(ruleWrites(cleanGithub)[0], ["add", 92, READY]);
 });
 
+test("a failed check the retired Linked issue workflow left on a head never keeps a pull request incomplete, since nothing can re-run it", async () => {
+  const left = (event) => ({ __typename: "CheckRun", name: "linked-issue", status: "COMPLETED", conclusion: "FAILURE", startedAt: "2026-11-15T01:00:00Z", checkSuite: { workflowRun: { event, workflow: { name: "Linked issue" } } } });
+  const retired = fresh(94, "stranger", { checks: [left("pull_request_target")] });
+  const github = fakeGithub({ pulls: [retired], issues: [BUG] });
+  await event(github, "edited", retired);
+  assert.deepEqual(ruleWrites(github)[0], ["add", 94, READY]);
+  const live = fresh(95, "stranger", { checks: [left("pull_request")] });
+  const other = fakeGithub({ pulls: [live], issues: [BUG] });
+  await event(other, "edited", live);
+  assert.deepEqual(ruleWrites(other)[0], ["add", 95, INCOMPLETE]);
+});
+
 test("open bot review threads and failing head checks keep a pull request incomplete", async () => {
   const pull = fresh(93, "stranger", {
     threads: [{ by: "coderabbitai[bot]" }, { by: "alice" }],
     checks: [
-      { __typename: "CheckRun", name: "linked-issue", status: "COMPLETED", conclusion: "FAILURE", startedAt: "2026-11-15T01:00:00Z", checkSuite: { workflowRun: { workflow: { name: "Linked issue" } } } },
-      { __typename: "CheckRun", name: "linked-issue", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-11-15T02:00:00Z", checkSuite: { workflowRun: { workflow: { name: "Linked issue" } } } },
+      { __typename: "CheckRun", name: "conventions", status: "COMPLETED", conclusion: "FAILURE", startedAt: "2026-11-15T01:00:00Z", checkSuite: { workflowRun: { event: "pull_request", workflow: { name: "Conventions" } } } },
+      { __typename: "CheckRun", name: "conventions", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-11-15T02:00:00Z", checkSuite: { workflowRun: { event: "pull_request", workflow: { name: "Conventions" } } } },
       { __typename: "CheckRun", name: "app", status: "IN_PROGRESS", conclusion: null, startedAt: "2026-11-15T02:00:00Z" },
     ],
   });

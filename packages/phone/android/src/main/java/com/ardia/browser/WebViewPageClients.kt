@@ -56,7 +56,7 @@ internal class WebViewPageClient(private val page: WebViewPage) : WebViewClient(
         val filter = page.engine.filterFor(page.isPrivate) ?: return null
         val requestUrl = uri.toString()
         val blocked = try {
-            filter.blocks(requestUrl, if (isMainFrame) requestUrl else page.filterPageUrl, isMainFrame)
+            filter.blocks(requestUrl, if (isMainFrame) requestUrl else page.filterPageUrl, isMainFrame, request.requestHeaders?.get("Accept"))
         } catch (error: RuntimeException) {
             false
         }
@@ -253,7 +253,7 @@ internal class WebViewPageChromeClient(private val page: WebViewPage) : WebChrom
             callback.onCustomViewHidden()
             return
         }
-        page.mutableFullscreen.value = FullscreenVideo(view) {
+        page.mutableFullscreen.value = heldFullscreenVideo(page.webViewOrNull, view) {
             if (page.mutableFullscreen.value?.view === view) {
                 page.mutableFullscreen.value = null
                 callback.onCustomViewHidden()
