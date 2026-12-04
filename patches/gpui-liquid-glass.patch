@@ -5876,10 +5876,10 @@ index 6cc5db89ab0e80be3440b9b1c3883fae563a245a..616332c339b302d3a24680fbb974a198
                              bounds,
 diff --git a/third_party/gpui/gpui/src/elements/liquid_glass.rs b/third_party/gpui/gpui/src/elements/liquid_glass.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..becb8a8cee40b2eabba00d3e6c16fc8c1b4d294f
+index 0000000000000000000000000000000000000000..eff3316a95fb56c43498e4bfd99c2aab8952bf0a
 --- /dev/null
 +++ b/third_party/gpui/gpui/src/elements/liquid_glass.rs
-@@ -0,0 +1,1038 @@
+@@ -0,0 +1,1175 @@
 +use crate::{
 +    AnyElement, App, Bounds, Corners, Div, DivFrameState, Edges, Element, ElementId,
 +    GlobalElementId, Hitbox, InspectorElementId, InteractiveElement, Interactivity, LayoutId,
@@ -6755,6 +6755,143 @@ index 0000000000000000000000000000000000000000..becb8a8cee40b2eabba00d3e6c16fc8c
 +        assert_eq!(effects.len(), 1);
 +        assert!(glass.is_empty(), "{glass:?}");
 +        assert!(quads > 1, "the frost is painted instead");
++    }
++
++    struct FadedCard {
++        native: Vec<u64>,
++        group_quads: Vec<Bounds<ScaledPixels>>,
++        scale: f32,
++    }
++
++    impl FadedCard {
++        fn frosted(&self, glass: &PaintLiquidGlass) -> bool {
++            let area = glass.bounds.scale(self.scale);
++            self.group_quads.iter().any(|quad| *quad == area)
++        }
++    }
++
++    fn faded_card(
++        cx: &mut TestAppContext,
++        paint: impl Fn(Bounds<Pixels>, &mut Window) + 'static,
++    ) -> FadedCard {
++        struct Painted(std::rc::Rc<dyn Fn(Bounds<Pixels>, &mut Window)>);
++        impl Render for Painted {
++            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
++                let paint = self.0.clone();
++                div().size_full().child(crate::canvas(
++                    |_, _, _| {},
++                    move |bounds, _, window, _| paint(bounds, window),
++                ))
++            }
++        }
++        let paint = std::rc::Rc::new(paint);
++        let window = cx.add_window(move |_, _| Painted(paint.clone()));
++        let platform_window = cx.test_window(window.into());
++        platform_window.set_composites_liquid_glass(true);
++        platform_window.set_composites_visual_effects(true);
++        window
++            .update(cx, |_, window, _| {
++                window.set_background_appearance(WindowBackgroundAppearance::LiquidGlass);
++                window.refresh();
++            })
++            .unwrap();
++        cx.run_until_parked();
++        window
++            .update(cx, |_, window, _| {
++                let scene = &window.rendered_frame.scene;
++                FadedCard {
++                    native: scene
++                        .liquid_glass_regions
++                        .iter()
++                        .map(|region| region.id)
++                        .collect(),
++                    group_quads: scene
++                        .groups
++                        .iter()
++                        .flat_map(|group| {
++                            group
++                                .content
++                                .borrow()
++                                .quads
++                                .iter()
++                                .map(|quad| quad.bounds)
++                                .collect::<Vec<_>>()
++                        })
++                        .collect(),
++                    scale: window.scale_factor(),
++                }
++            })
++            .unwrap()
++    }
++
++    fn card_fill(window: &mut Window) {
++        window.paint_quad(crate::fill(
++            Bounds {
++                origin: point(px(0.), px(0.)),
++                size: size(px(400.), px(100.)),
++            },
++            rgb(0x262626),
++        ));
++    }
++
++    #[crate::test]
++    fn a_glass_on_a_card_fading_as_one_group_is_frost_until_the_card_settles(
++        cx: &mut TestAppContext,
++    ) {
++        let tiles = [glass_at(1, 20., 180., 0.5), glass_at(2, 200., 380., 1.)];
++        let card = move |opacity: f32| {
++            move |_: Bounds<Pixels>, window: &mut Window| {
++                window.with_opacity(Some(opacity), true, |window| {
++                    card_fill(window);
++                    for tile in tiles {
++                        window.paint_liquid_glass(tile);
++                    }
++                });
++            }
++        };
++        let fading = faded_card(cx, card(0.5));
++        assert!(fading.native.is_empty(), "{:?}", fading.native);
++        for tile in &tiles {
++            assert!(
++                fading.frosted(tile),
++                "glass {:?} is painted as frost inside the fading card: {:?}",
++                tile.id,
++                fading.group_quads
++            );
++        }
++        let mut settled = faded_card(cx, card(1.)).native;
++        settled.sort();
++        assert_eq!(settled, [1, 2]);
++    }
++
++    #[crate::test]
++    fn paint_a_fading_glass_cannot_see_leaves_it_native(cx: &mut TestAppContext) {
++        let tile = PaintLiquidGlass {
++            corner_radius: px(20.),
++            ..glass_at(1, 100., 200., 1.)
++        };
++        let fading = faded_card(cx, move |_, window| {
++            window.with_opacity(Some(0.5), true, |window| {
++                window.paint_quad(crate::fill(
++                    Bounds {
++                        origin: point(px(100.), px(0.)),
++                        size: size(px(4.), px(4.)),
++                    },
++                    rgb(0x262626),
++                ));
++                let mut clear = crate::PathBuilder::fill();
++                clear.move_to(point(px(100.), px(0.)));
++                clear.line_to(point(px(200.), px(0.)));
++                clear.line_to(point(px(200.), px(100.)));
++                clear.close();
++                if let Ok(clear) = clear.build() {
++                    window.paint_path(clear, rgba(0x00000000));
++                }
++                window.paint_liquid_glass(tile);
++            });
++        });
++        assert_eq!(fading.native, [1]);
++        assert!(!fading.frosted(&tile));
 +    }
 +
 +    #[crate::test]
@@ -11018,7 +11155,7 @@ index 4c810f86b3248f44b937ec6f63b828f24a39d139..5c68c5b20d588f764892cca4531f3317
                              model.pinned[index] = true;
                          }
 diff --git a/third_party/gpui/gpui/src/scene.rs b/third_party/gpui/gpui/src/scene.rs
-index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1aa757325f 100644
+index cccc92489295ac175a66fe1c70d728a43e973f49..7c9cb553fe142e86e972cfc45cc91d77cfb41586 100644
 --- a/third_party/gpui/gpui/src/scene.rs
 +++ b/third_party/gpui/gpui/src/scene.rs
 @@ -6,14 +6,25 @@ use serde::{Deserialize, Serialize};
@@ -11050,7 +11187,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
  #[expect(missing_docs)]
  pub type DrawOrder = u32;
  
-@@ -48,6 +59,22 @@ struct Layer {
+@@ -48,6 +59,31 @@ struct Layer {
      has_native_view: bool,
  }
  
@@ -11059,21 +11196,30 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
 +    paint_operations: Vec<PaintOperation>,
 +    animations: Vec<SpriteAnimation>,
 +    fallbacks: Vec<(usize, Vec<Primitive>)>,
++    group_frosts: Vec<(usize, Vec<Primitive>)>,
++}
++
++fn recorded_at(recorded: &[(usize, Vec<Primitive>)], index: usize) -> Option<Vec<Primitive>> {
++    recorded
++        .binary_search_by_key(&index, |(at, _)| *at)
++        .ok()
++        .map(|found| recorded[found].1.clone())
 +}
 +
 +impl SceneSnapshot {
 +    fn fallback_at(&self, index: usize) -> Option<Vec<Primitive>> {
-+        self.fallbacks
-+            .binary_search_by_key(&index, |(at, _)| *at)
-+            .ok()
-+            .map(|found| self.fallbacks[found].1.clone())
++        recorded_at(&self.fallbacks, index)
++    }
++
++    fn group_frost_at(&self, index: usize) -> Option<Vec<Primitive>> {
++        recorded_at(&self.group_frosts, index)
 +    }
 +}
 +
  #[derive(Default)]
  #[expect(missing_docs)]
  pub struct Scene {
-@@ -64,7 +91,18 @@ pub struct Scene {
+@@ -64,7 +100,19 @@ pub struct Scene {
      pub polychrome_sprites: Vec<PolychromeSprite>,
      pub surfaces: Vec<PaintSurface>,
      pub native_views: Vec<PaintNativeView>,
@@ -11088,11 +11234,12 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
 +    paint_transform: Option<PaintTransform>,
 +    fade_ramps: SmallVec<[FadeRamp; 2]>,
 +    fallbacks: Vec<(usize, Vec<Primitive>)>,
++    group_frosts: Vec<(usize, Vec<Primitive>)>,
 +    capture: Option<Vec<Primitive>>,
  }
  
  #[expect(missing_docs)]
-@@ -83,16 +121,119 @@ impl Scene {
+@@ -83,16 +131,120 @@ impl Scene {
          self.polychrome_sprites.clear();
          self.surfaces.clear();
          self.native_views.clear();
@@ -11107,6 +11254,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
 +        self.paint_transform = None;
 +        self.fade_ramps.clear();
 +        self.fallbacks.clear();
++        self.group_frosts.clear();
 +        self.capture = None;
 +    }
 +
@@ -11212,7 +11360,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
          sprite.animation = SpriteAnimationId(self.animations.len() as u32);
          animation.base_color = sprite.color;
          if self.try_insert_primitive(sprite.into()) {
-@@ -123,9 +264,16 @@ impl Scene {
+@@ -123,9 +275,16 @@ impl Scene {
                  continue;
              };
              let pose = animation.transformation.at(elapsed);
@@ -11230,7 +11378,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
      }
  
      pub fn len(&self) -> usize {
-@@ -133,6 +281,11 @@ impl Scene {
+@@ -133,6 +292,11 @@ impl Scene {
      }
  
      pub fn push_layer(&mut self) {
@@ -11242,7 +11390,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
          self.layer_stack.push(self.layers.len());
          self.layers.push_back(Layer {
              primitives: SmallVec::new(),
-@@ -145,6 +298,11 @@ impl Scene {
+@@ -145,6 +309,11 @@ impl Scene {
      }
  
      pub fn pop_layer(&mut self) {
@@ -11254,7 +11402,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
          self.layer_stack.pop();
          if self.layer_stack.is_empty() {
              while let Some(layer) = self.layers.pop_front() {
-@@ -182,15 +340,39 @@ impl Scene {
+@@ -182,15 +351,39 @@ impl Scene {
      fn insert_layer_around_native_views(&mut self, layer: Layer) {
          let mut part = Vec::new();
          for index in layer.primitives.into_iter().flatten() {
@@ -11303,7 +11451,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
              }
          }
          self.insert_layer_part(part);
-@@ -218,7 +400,163 @@ impl Scene {
+@@ -218,7 +411,180 @@ impl Scene {
      }
  
      pub fn insert_primitive(&mut self, primitive: impl Into<Primitive>) {
@@ -11333,7 +11481,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
 +    }
 +
 +    pub fn insert_liquid_glass(&mut self, region: LiquidGlassRegion) {
-+        self.insert_liquid_glass_or(region, None);
++        self.insert_liquid_glass_or(region, None, None);
 +    }
 +
 +    pub fn insert_liquid_glass_with_fallback(
@@ -11341,25 +11489,41 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
 +        region: LiquidGlassRegion,
 +        fallback: Vec<Primitive>,
 +    ) {
-+        self.insert_liquid_glass_or(region, Some(fallback));
++        self.insert_liquid_glass_or(region, Some(fallback.clone()), Some(fallback));
++    }
++
++    pub fn insert_liquid_glass_with_group_frost(
++        &mut self,
++        region: LiquidGlassRegion,
++        frost: Vec<Primitive>,
++    ) {
++        self.insert_liquid_glass_or(region, None, Some(frost));
 +    }
 +
 +    fn insert_liquid_glass_or(
 +        &mut self,
 +        region: LiquidGlassRegion,
 +        fallback: Option<Vec<Primitive>>,
++        group_frost: Option<Vec<Primitive>>,
 +    ) {
 +        if region.visible_bounds().is_empty() {
 +            return;
 +        }
++        let index = self.paint_operations.len();
 +        if let Some(fallback) = fallback.clone() {
-+            self.fallbacks.push((self.paint_operations.len(), fallback));
++            self.fallbacks.push((index, fallback));
++        }
++        if let Some(frost) = group_frost.clone() {
++            self.group_frosts.push((index, frost));
 +        }
 +        if !self.open_groups.is_empty() {
 +            let visible = region.visible_bounds();
-+            let beneath = self.fallback_beneath_group(region.alpha, visible, fallback.as_ref());
++            let frost = fallback.as_ref().or(group_frost.as_ref());
++            let beneath = self
++                .frost_over_group_paint(&liquid_glass_shape(&region), frost)
++                .or_else(|| self.fallback_beneath_group(region.alpha, visible, fallback.as_ref()));
 +            self.insert_native_into_group(beneath, |scene| {
-+                scene.insert_liquid_glass_or(region, None)
++                scene.insert_liquid_glass_or(region, None, None)
 +            });
 +        } else if let Some(&layer) = self.layer_stack.last()
 +            && let Some(layer) = self.layers.get_mut(layer)
@@ -11391,10 +11555,11 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
 +    }
 +
 +    fn fallback_at(&self, index: usize) -> Option<Vec<Primitive>> {
-+        self.fallbacks
-+            .binary_search_by_key(&index, |(at, _)| *at)
-+            .ok()
-+            .map(|found| self.fallbacks[found].1.clone())
++        recorded_at(&self.fallbacks, index)
++    }
++
++    fn group_frost_at(&self, index: usize) -> Option<Vec<Primitive>> {
++        recorded_at(&self.group_frosts, index)
 +    }
 +
 +    fn places_fallback(
@@ -11468,7 +11633,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
      }
  
      /// Returns whether the primitive was kept, rather than clipped away.
-@@ -227,21 +565,31 @@ impl Scene {
+@@ -227,21 +593,31 @@ impl Scene {
          if clipped_bounds.is_empty() {
              return false;
          }
@@ -11501,7 +11666,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
              let order = self
                  .primitive_bounds
                  .insert(clipped_bounds, kind, kind.max_shared_kind());
-@@ -280,31 +628,165 @@ impl Scene {
+@@ -280,31 +656,169 @@ impl Scene {
                  order,
                  ..native_view
              }),
@@ -11552,9 +11717,11 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
 +                }
 +                PaintOperation::StartLayer => self.push_layer(),
 +                PaintOperation::EndLayer => self.pop_layer(),
-+                PaintOperation::LiquidGlass(region) => {
-+                    self.insert_liquid_glass_or(*region, prev_scene.fallback_at(index))
-+                }
++                PaintOperation::LiquidGlass(region) => self.insert_liquid_glass_or(
++                    *region,
++                    prev_scene.fallback_at(index),
++                    prev_scene.group_frost_at(index),
++                ),
 +                PaintOperation::VisualEffect(region) => {
 +                    self.insert_visual_effect_or(region.clone(), prev_scene.fallback_at(index))
 +                }
@@ -11568,6 +11735,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
 +            paint_operations: self.paint_operations,
 +            animations: self.animations,
 +            fallbacks: self.fallbacks,
++            group_frosts: self.group_frosts,
 +        }
 +    }
 +
@@ -11644,7 +11812,8 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
 +                        .bounds;
 +                    region.corner_radius = transform.length(region.corner_radius);
 +                    let fallback = transform_fallback(self, snapshot.fallback_at(index));
-+                    self.insert_liquid_glass_or(region, fallback);
++                    let group_frost = transform_fallback(self, snapshot.group_frost_at(index));
++                    self.insert_liquid_glass_or(region, fallback, group_frost);
 +                }
 +                PaintOperation::VisualEffect(region) => {
 +                    let mut region = region.clone();
@@ -11669,7 +11838,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
          let keys = &mut Vec::new();
          sort_in_place(&mut self.shadows, keys, |shadow| (shadow.order, 0));
          sort_in_place(&mut self.quads, keys, |quad| (quad.order, 0));
-@@ -323,6 +805,13 @@ impl Scene {
+@@ -323,6 +837,13 @@ impl Scene {
          self.native_views
              .sort_by_key(|native_view| native_view.order);
          self.keep_first_painted_native_views();
@@ -11683,7 +11852,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
  
          // Sorting moved the sprites, so animations learn where theirs ended up.
          if !self.animations.is_empty() {
-@@ -341,12 +830,14 @@ impl Scene {
+@@ -341,12 +862,14 @@ impl Scene {
      /// isn't always the first in the drawing order, which depends on what each
      /// occurrence overlaps.
      fn keep_first_painted_native_views(&mut self) {
@@ -11704,7 +11873,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
          if !is_repeated {
              return;
          }
-@@ -358,8 +849,13 @@ impl Scene {
+@@ -358,8 +881,13 @@ impl Scene {
                  first_painted.push((native_view.id, native_view.hitbox_id));
              }
          }
@@ -11719,7 +11888,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
      }
  
      #[cfg_attr(
-@@ -370,6 +866,10 @@ impl Scene {
+@@ -370,6 +898,10 @@ impl Scene {
          allow(dead_code)
      )]
      pub fn batches(&self) -> impl Iterator<Item = PrimitiveBatch> + '_ {
@@ -11730,7 +11899,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
          BatchIterator {
              shadows_start: 0,
              shadows_iter: self.shadows.iter().peekable(),
-@@ -389,6 +889,8 @@ impl Scene {
+@@ -389,6 +921,8 @@ impl Scene {
              surfaces_iter: self.surfaces.iter().peekable(),
              native_views_start: 0,
              native_views_iter: self.native_views.iter().peekable(),
@@ -11739,7 +11908,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
          }
      }
  }
-@@ -461,6 +963,7 @@ pub(crate) enum PrimitiveKind {
+@@ -461,6 +995,7 @@ pub(crate) enum PrimitiveKind {
      MonochromeSprite,
      SubpixelSprite,
      PolychromeSprite,
@@ -11747,7 +11916,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
      Surface,
      NativeView,
  }
-@@ -484,8 +987,12 @@ impl PrimitiveKind {
+@@ -484,8 +1019,12 @@ impl PrimitiveKind {
  
  pub(crate) enum PaintOperation {
      Primitive(Primitive),
@@ -11760,7 +11929,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
  }
  
  #[derive(Clone)]
-@@ -500,6 +1007,7 @@ pub enum Primitive {
+@@ -500,6 +1039,7 @@ pub enum Primitive {
      PolychromeSprite(PolychromeSprite),
      Surface(PaintSurface),
      NativeView(PaintNativeView),
@@ -11768,7 +11937,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
  }
  
  #[expect(missing_docs)]
-@@ -515,6 +1023,7 @@ impl Primitive {
+@@ -515,6 +1055,7 @@ impl Primitive {
              Primitive::PolychromeSprite(_) => PrimitiveKind::PolychromeSprite,
              Primitive::Surface(_) => PrimitiveKind::Surface,
              Primitive::NativeView(_) => PrimitiveKind::NativeView,
@@ -11776,7 +11945,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
          }
      }
  
-@@ -529,6 +1038,7 @@ impl Primitive {
+@@ -529,6 +1070,7 @@ impl Primitive {
              Primitive::PolychromeSprite(sprite) => &sprite.bounds,
              Primitive::Surface(surface) => &surface.bounds,
              Primitive::NativeView(native_view) => &native_view.bounds,
@@ -11784,7 +11953,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
          }
      }
  
-@@ -557,6 +1067,7 @@ impl Primitive {
+@@ -557,6 +1099,7 @@ impl Primitive {
              Primitive::PolychromeSprite(sprite) => &sprite.content_mask,
              Primitive::Surface(surface) => &surface.content_mask,
              Primitive::NativeView(native_view) => &native_view.content_mask,
@@ -11792,7 +11961,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
          }
      }
  }
-@@ -587,12 +1098,12 @@ struct BatchIterator<'a> {
+@@ -587,12 +1130,12 @@ struct BatchIterator<'a> {
      surfaces_iter: Peekable<slice::Iter<'a, PaintSurface>>,
      native_views_start: usize,
      native_views_iter: Peekable<slice::Iter<'a, PaintNativeView>>,
@@ -11809,7 +11978,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
          let mut orders_and_kinds = [
              (
                  self.shadows_iter.peek().map(|s| s.order),
-@@ -634,13 +1145,33 @@ impl<'a> Iterator for BatchIterator<'a> {
+@@ -634,13 +1177,33 @@ impl<'a> Iterator for BatchIterator<'a> {
  
          let first = orders_and_kinds[0];
          let second = orders_and_kinds[1];
@@ -11845,7 +12014,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
              PrimitiveKind::Shadow => {
                  let shadows_start = self.shadows_start;
                  let mut shadows_end = shadows_start + 1;
-@@ -790,6 +1321,19 @@ impl<'a> Iterator for BatchIterator<'a> {
+@@ -790,6 +1353,19 @@ impl<'a> Iterator for BatchIterator<'a> {
                      native_views_start..native_views_end,
                  ))
              }
@@ -11865,7 +12034,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
          }
      }
  }
-@@ -912,7 +1456,42 @@ pub struct Shadow {
+@@ -912,7 +1488,42 @@ pub struct Shadow {
      pub shape_bounds: Bounds<ScaledPixels>,
      pub shape_corner_radii: Corners<ScaledPixels>,
      pub inset: PaddedBool32,
@@ -11909,7 +12078,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
  }
  
  impl From<Shadow> for Primitive {
-@@ -1099,6 +1678,7 @@ pub(crate) struct SpriteAnimation {
+@@ -1099,6 +1710,7 @@ pub(crate) struct SpriteAnimation {
      transformation: TimedTransformation,
      center: Point<Pixels>,
      scale_factor: f32,
@@ -11917,7 +12086,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
      base_color: Hsla,
      sprite_index: usize,
  }
-@@ -1113,6 +1693,7 @@ impl SpriteAnimation {
+@@ -1113,6 +1725,7 @@ impl SpriteAnimation {
              transformation,
              center,
              scale_factor,
@@ -11925,7 +12094,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
              base_color: Hsla::default(),
              sprite_index: usize::MAX,
          }
-@@ -1181,10 +1762,6 @@ impl From<PaintSurface> for Primitive {
+@@ -1181,10 +1794,6 @@ impl From<PaintSurface> for Primitive {
  }
  
  /// Where a platform view shows through the scene.
@@ -11936,7 +12105,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
  #[derive(Clone, Copy, Debug)]
  pub struct PaintNativeView {
      /// The view's position among the scene's other primitives.
-@@ -1193,13 +1770,87 @@ pub struct PaintNativeView {
+@@ -1193,13 +1802,87 @@ pub struct PaintNativeView {
      pub id: NativeViewId,
      /// The hitbox that decides whether a mouse position reaches the view.
      pub hitbox_id: HitboxId,
@@ -12025,7 +12194,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
  }
  
  impl From<PaintNativeView> for Primitive {
-@@ -1208,6 +1859,88 @@ impl From<PaintNativeView> for Primitive {
+@@ -1208,6 +1891,101 @@ impl From<PaintNativeView> for Primitive {
      }
  }
  
@@ -12064,6 +12233,19 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
 +    pub fn is_clipped(&self) -> bool {
 +        self.visible_bounds() != self.bounds
 +    }
++}
++
++fn liquid_glass_shape(region: &LiquidGlassRegion) -> SmallVec<[Bounds<ScaledPixels>; 32]> {
++    let visible = region.visible_bounds();
++    let parts = match region.triangle {
++        Some(corners) => visual_effect::triangle_cutouts(region.bounds, corners, visible),
++        None => liquid_glass_cutouts(region.bounds, region.corner_radius),
++    };
++    parts
++        .into_iter()
++        .map(|part| part.intersect(&visible))
++        .filter(|part| !part.is_empty())
++        .collect()
 +}
 +
 +fn liquid_glass_cutouts(
@@ -12114,7 +12296,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
  #[derive(Clone, Copy, Debug, PartialEq)]
  #[repr(C)]
  #[expect(missing_docs)]
-@@ -1265,7 +1998,25 @@ impl PaintedPath {
+@@ -1265,7 +2043,25 @@ impl PaintedPath {
          content_mask: ContentMask<Pixels>,
          color: Background,
      ) -> Self {
@@ -12141,7 +12323,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
          let mut tiles = path.bin(scale_factor);
          tiles.retain_visible(content_mask.bounds);
          let paint = PathPaint {
-@@ -1287,6 +2038,22 @@ impl PaintedPath {
+@@ -1287,6 +2083,22 @@ impl PaintedPath {
          self.tiles.tiles().len()
      }
  
@@ -12164,7 +12346,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
      pub fn append_to(
          &self,
          paints: &mut Vec<PathPaint>,
-@@ -1353,14 +2120,13 @@ mod tests {
+@@ -1353,14 +2165,13 @@ mod tests {
          let mut scene = Scene::default();
          scene.push_layer();
          scene.insert_primitive(quad(0.));
@@ -12186,7 +12368,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
          scene.insert_primitive(quad(0.));
          // A quad beside the view shares nothing with it, so it isn't held back.
          scene.insert_primitive(quad(20.));
-@@ -1373,13 +2139,14 @@ mod tests {
+@@ -1373,13 +2184,14 @@ mod tests {
  
      #[test]
      fn a_native_view_painted_twice_is_kept_where_it_was_painted_first() {
@@ -12208,7 +12390,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
          };
          let first_hitbox = HitboxId::placeholder();
          let second_hitbox = first_hitbox.next();
-@@ -1427,6 +2194,199 @@ mod tests {
+@@ -1427,6 +2239,199 @@ mod tests {
          assert_eq!(batch_labels(&mut scene), ["underlines (1)", "quads (1)"]);
      }
  
@@ -12408,7 +12590,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
      #[test]
      fn nested_layers_are_drawn_above_their_parents() {
          // A layer has one draw order, so what it paints after a nested layer
-@@ -1472,4 +2432,113 @@ mod tests {
+@@ -1472,4 +2477,113 @@ mod tests {
          scene.pop_layer();
          assert_eq!(batch_labels(&mut scene), ["underlines (1)", "quads (1)"]);
      }
@@ -12524,10 +12706,10 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
  }
 diff --git a/third_party/gpui/gpui/src/scene/group.rs b/third_party/gpui/gpui/src/scene/group.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..c463d4165ec37f48b283a431807d54c89f8ebd0e
+index 0000000000000000000000000000000000000000..002ca547e27d31548ba02dcb22061a5f10bd4e25
 --- /dev/null
 +++ b/third_party/gpui/gpui/src/scene/group.rs
-@@ -0,0 +1,1437 @@
+@@ -0,0 +1,1565 @@
 +use std::{cell::RefCell, mem, rc::Rc};
 +
 +use super::underlay::fold_underlay;
@@ -12731,6 +12913,18 @@ index 0000000000000000000000000000000000000000..c463d4165ec37f48b283a431807d54c8
 +            .chain(self.open_groups.iter().flat_map(|open| placed(&open.scene)));
 +        fold_underlay(Some(0.), steps)
 +            .is_none()
++            .then(|| fallback.clone())
++    }
++
++    pub(super) fn frost_over_group_paint(
++        &self,
++        shape: &[Bounds<ScaledPixels>],
++        fallback: Option<&Vec<Primitive>>,
++    ) -> Option<Vec<Primitive>> {
++        let fallback = fallback?;
++        self.open_groups
++            .iter()
++            .any(|open| open.scene.shows_paint_on(shape))
 +            .then(|| fallback.clone())
 +    }
 +
@@ -13494,6 +13688,122 @@ index 0000000000000000000000000000000000000000..c463d4165ec37f48b283a431807d54c8
 +            scene.pop_layer();
 +        });
 +        assert_eq!(frosted, [true, true]);
++    }
++
++    #[test]
++    fn a_glass_over_paint_in_its_own_fading_group_is_frost_not_a_lifted_view() {
++        let card = || opaque(0., 40.);
++        let tile_frost = || vec![Primitive::Quad(opaque(5., 10.))];
++        let mut fading = Scene::default();
++        fading.push_group(0.5);
++        fading.insert_primitive(card());
++        fading.insert_liquid_glass_with_fallback(glass(5.), tile_frost());
++        fading.pop_group();
++        fading.finish();
++        assert!(
++            fading.liquid_glass_regions.is_empty(),
++            "a glass lifted beneath the composite cannot see the card it sits on"
++        );
++        let content = fading.groups[0].content.borrow();
++        assert!(content.native_views.is_empty(), "no cutout erases the card");
++        assert_eq!(content.quads.len(), 2);
++
++        let mut nested = Scene::default();
++        nested.push_group(0.5);
++        nested.insert_primitive(card());
++        nested.push_group(0.5);
++        nested.insert_liquid_glass_with_fallback(glass(5.), tile_frost());
++        nested.pop_group();
++        nested.pop_group();
++        nested.finish();
++        assert!(nested.liquid_glass_regions.is_empty());
++    }
++
++    #[test]
++    fn a_glass_alone_in_its_fading_group_stays_native() {
++        let mut scene = Scene::default();
++        scene.insert_primitive(opaque(0., 40.));
++        scene.push_group(0.5);
++        scene.insert_liquid_glass_with_fallback(glass(5.), vec![Primitive::Quad(opaque(5., 10.))]);
++        scene.insert_primitive(opaque(30., 10.));
++        scene.pop_group();
++        scene.finish();
++        assert_eq!(scene.liquid_glass_regions.len(), 1);
++        assert_eq!(scene.liquid_glass_regions[0].alpha, 0.5);
++    }
++
++    fn quad_at(x: f32, y: f32, width: f32, height: f32, color: Hsla) -> crate::Quad {
++        let bounds = Bounds {
++            origin: point(ScaledPixels(x), ScaledPixels(y)),
++            size: size(ScaledPixels(width), ScaledPixels(height)),
++        };
++        crate::Quad {
++            bounds,
++            content_mask: ContentMask { bounds },
++            background: color.into(),
++            ..Default::default()
++        }
++    }
++
++    fn rounded_glass() -> LiquidGlassRegion {
++        LiquidGlassRegion {
++            corner_radius: ScaledPixels(5.),
++            ..glass(10.)
++        }
++    }
++
++    fn lifted_after(paint: impl Fn(&mut Scene)) -> bool {
++        let mut scene = Scene::default();
++        scene.push_group(0.5);
++        paint(&mut scene);
++        scene.insert_liquid_glass_with_fallback(
++            rounded_glass(),
++            vec![Primitive::Quad(opaque(10., 10.))],
++        );
++        scene.pop_group();
++        scene.finish();
++        scene
++            .liquid_glass_regions
++            .iter()
++            .any(|region| region.id == 7)
++    }
++
++    #[test]
++    fn paint_the_glass_shape_never_reaches_leaves_a_fading_glass_native() {
++        let corner = || quad_at(10., 0., 1., 1., crate::red());
++        let beside = || quad_at(0., 0., 8., 10., crate::red());
++        let clear = || quad_at(10., 0., 10., 10., Hsla::transparent_black());
++        assert!(lifted_after(|scene| scene.insert_primitive(corner())));
++        assert!(lifted_after(|scene| scene.insert_primitive(beside())));
++        assert!(lifted_after(|scene| scene.insert_primitive(clear())));
++        assert!(lifted_after(|scene| {
++            scene.push_layer();
++            scene.insert_primitive(corner());
++            scene.insert_primitive(clear());
++            scene.pop_layer();
++        }));
++        assert!(lifted_after(|scene| {
++            scene.push_group(0.5);
++            scene.insert_primitive(corner());
++            scene.insert_primitive(clear());
++            scene.pop_group();
++        }));
++    }
++
++    #[test]
++    fn paint_inside_the_glass_shape_frosts_a_fading_glass_wherever_it_was_queued() {
++        let center = || quad_at(14., 4., 2., 2., crate::red());
++        assert!(!lifted_after(|scene| scene.insert_primitive(center())));
++        assert!(!lifted_after(|scene| {
++            scene.push_layer();
++            scene.insert_primitive(center());
++            scene.pop_layer();
++        }));
++        assert!(!lifted_after(|scene| {
++            scene.push_group(0.5);
++            scene.insert_primitive(center());
++            scene.pop_group();
++        }));
 +    }
 +
 +    #[test]
@@ -16076,10 +16386,10 @@ index 0000000000000000000000000000000000000000..162824f5f1a0049b99fbc6b5371dc712
 +}
 diff --git a/third_party/gpui/gpui/src/scene/underlay.rs b/third_party/gpui/gpui/src/scene/underlay.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..bbe1619fa14ac46c1f0943b72970a05df4a97b64
+index 0000000000000000000000000000000000000000..204f69cee961c8f198382dda97da69841b5a682f
 --- /dev/null
 +++ b/third_party/gpui/gpui/src/scene/underlay.rs
-@@ -0,0 +1,947 @@
+@@ -0,0 +1,980 @@
 +use super::group::GroupNative;
 +use super::{
 +    DrawOrder, LiquidGlassRegion, PaintOperation, Primitive, Quad, Scene, Shadow,
@@ -16437,6 +16747,39 @@ index 0000000000000000000000000000000000000000..bbe1619fa14ac46c1f0943b72970a05d
 +            })
 +        })
 +        .collect()
++}
++
++impl Scene {
++    pub(super) fn shows_paint_on(&self, shape: &[Bounds<ScaledPixels>]) -> bool {
++        self.paint_operations
++            .iter()
++            .any(|operation| match operation {
++                PaintOperation::Primitive(primitive) => shows_on(primitive, shape),
++                _ => false,
++            })
++    }
++}
++
++fn shows_on(primitive: &Primitive, shape: &[Bounds<ScaledPixels>]) -> bool {
++    let bounds = primitive.clipped_bounds();
++    let touches = |part: &Bounds<ScaledPixels>| part.intersects(&bounds);
++    let on_shape = || shape.iter().any(touches);
++    match primitive {
++        Primitive::Quad(quad) => !is_invisible(quad) && on_shape(),
++        Primitive::Shadow(shadow) => {
++            !shadow.color.is_transparent() && !paints_only_a_tail(shadow) && on_shape()
++        }
++        Primitive::Path(path) => !path.paint.color.is_transparent() && on_shape(),
++        Primitive::Underline(underline) => !underline.color.is_transparent() && on_shape(),
++        Primitive::MonochromeSprite(sprite) => !sprite.color.is_transparent() && on_shape(),
++        Primitive::SubpixelSprite(sprite) => !sprite.color.is_transparent() && on_shape(),
++        Primitive::PolychromeSprite(sprite) => sprite.opacity > 0. && on_shape(),
++        Primitive::Surface(_) => on_shape(),
++        Primitive::NativeView(_) => false,
++        Primitive::Group(group) => {
++            group.alpha > 0. && on_shape() && group.content.borrow().shows_paint_on(shape)
++        }
++    }
 +}
 +
 +pub(super) fn fold_underlay(
@@ -18774,10 +19117,10 @@ index 733373aac182f14cbd4d3c119a59d2386f173e4d..945730c87667ed9bb148b094d65d2e01
 +mod cache_tests;
 diff --git a/third_party/gpui/gpui/src/view/cache_tests.rs b/third_party/gpui/gpui/src/view/cache_tests.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..2eefb4fe6080f64671c236b27d4941b99feb1425
+index 0000000000000000000000000000000000000000..905abe48201d125e1a75adb00b25ccc3521c463d
 --- /dev/null
 +++ b/third_party/gpui/gpui/src/view/cache_tests.rs
-@@ -0,0 +1,2374 @@
+@@ -0,0 +1,2498 @@
 +use crate::{
 +    AnyView, AppContext as _, Bounds, Context, Entity, InteractiveElement as _, IntoElement,
 +    MouseButton, ParentElement as _, Pixels, Render, ScaledPixels, StatefulInteractiveElement as _,
@@ -21151,6 +21494,130 @@ index 0000000000000000000000000000000000000000..2eefb4fe6080f64671c236b27d4941b9
 +    })
 +    .expect("draw");
 +    assert!(saw_dropped.get());
++}
++
++struct CachedGlassTile {
++    paints: Rc<Cell<usize>>,
++}
++
++impl Render for CachedGlassTile {
++    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
++        let paints = self.paints.clone();
++        div().size_full().child(
++            crate::canvas(
++                |_, _, _| {},
++                move |bounds, _, window, _| {
++                    paints.set(paints.get() + 1);
++                    window.paint_liquid_glass(crate::PaintLiquidGlass {
++                        id: Some(7),
++                        bounds,
++                        corner_radius: px(0.),
++                        tint: None,
++                        style: crate::LiquidGlassStyle::Regular,
++                        group_id: None,
++                        alpha: 1.,
++                        triangle: None,
++                    });
++                },
++            )
++            .size_full(),
++        )
++    }
++}
++
++struct FadingCardRoot {
++    tile: Entity<CachedGlassTile>,
++    opacity: f32,
++}
++
++impl Render for FadingCardRoot {
++    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
++        div().size_full().child(
++            div()
++                .absolute()
++                .top_0()
++                .left_0()
++                .w(px(200.))
++                .h(px(100.))
++                .opacity(self.opacity)
++                .opacity_group()
++                .child(
++                    div().size_full().bg(rgb(0x262626)).child(
++                        self.tile
++                            .clone()
++                            .cached(StyleRefinement::default().w(px(100.)).h(px(40.))),
++                    ),
++                ),
++        )
++    }
++}
++
++#[gpui::test]
++fn a_cached_glass_replayed_into_a_card_that_starts_fading_is_frost(cx: &mut TestAppContext) {
++    let paints = Rc::new(Cell::new(0));
++    let tile = cx.new({
++        let paints = paints.clone();
++        move |_| CachedGlassTile { paints }
++    });
++    let window = cx.open_window(size(px(400.), px(300.)), move |_, _| FadingCardRoot {
++        tile,
++        opacity: 1.,
++    });
++    let platform_window = cx.test_window(window.into());
++    platform_window.set_composites_liquid_glass(true);
++    let draw = |cx: &mut TestAppContext, opacity: f32, refresh: bool| {
++        cx.update_window(window.into(), |root, window, cx| {
++            if refresh {
++                window.set_background_appearance(crate::WindowBackgroundAppearance::LiquidGlass);
++                window.refresh();
++            }
++            root.downcast::<FadingCardRoot>()
++                .expect("root")
++                .update(cx, |root, cx| {
++                    root.opacity = opacity;
++                    cx.notify();
++                });
++            window.draw(cx).clear(cx);
++        })
++        .expect("draw");
++    };
++    let glass = |cx: &mut TestAppContext| {
++        window
++            .update(cx, |_, window, _| {
++                let scene = &window.rendered_frame.scene;
++                let native = scene.liquid_glass_regions.len();
++                let tile = Bounds {
++                    origin: point(px(0.), px(0.)),
++                    size: size(px(100.), px(40.)),
++                }
++                .scale(window.scale_factor());
++                let frosted = scene.groups.iter().any(|group| {
++                    group
++                        .content
++                        .borrow()
++                        .quads
++                        .iter()
++                        .any(|quad| quad.bounds == tile)
++                });
++                (native, frosted)
++            })
++            .expect("read scene")
++    };
++    draw(cx, 1., true);
++    draw(cx, 1., false);
++    assert_eq!(glass(cx), (1, false), "the tile is native glass at rest");
++    let painted_at_rest = paints.get();
++    draw(cx, 0.99, false);
++    assert_eq!(
++        paints.get(),
++        painted_at_rest,
++        "only the card changed, so the tile is replayed from its cache"
++    );
++    assert_eq!(
++        glass(cx),
++        (0, true),
++        "the replayed tile is frost inside the fading card, not glass lifted beneath it"
++    );
 +}
 diff --git a/third_party/gpui/gpui/src/window.rs b/third_party/gpui/gpui/src/window.rs
 index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..e155d8db1eb0f281af853ec7aeb086cedfbb5b03 100644
@@ -24986,10 +25453,10 @@ index 0000000000000000000000000000000000000000..3afe354240cd264440c97243f6219236
 +}
 diff --git a/third_party/gpui/gpui/src/window/liquid_glass.rs b/third_party/gpui/gpui/src/window/liquid_glass.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..9f560bd6935cbbb4230d606be7849ba778690e06
+index 0000000000000000000000000000000000000000..3def3bba47d98a55d516060db99a261d60f3623a
 --- /dev/null
 +++ b/third_party/gpui/gpui/src/window/liquid_glass.rs
-@@ -0,0 +1,337 @@
+@@ -0,0 +1,338 @@
 +use crate::{
 +    BorderStyle, Bounds, BoxShadow, Corners, Edges, Hsla, LiquidGlassRegion, LiquidGlassStyle,
 +    Path, PathBuilder, Pixels, Primitive, Rgba, ScaledPixels, Size, Window, WindowAppearance,
@@ -25081,16 +25548,17 @@ index 0000000000000000000000000000000000000000..9f560bd6935cbbb4230d606be7849ba7
 +            alpha: alpha * opacity.min(1.),
 +            triangle,
 +        };
++        let frosted = self.capture_fallback(|window| {
++            window.with_element_opacity(Some(alpha), |window| window.paint_frosted_glass(&frost))
++        });
 +        if alpha < 1. {
-+            let fallback = self.capture_fallback(|window| {
-+                window
-+                    .with_element_opacity(Some(alpha), |window| window.paint_frosted_glass(&frost))
-+            });
 +            self.next_frame
 +                .scene
-+                .insert_liquid_glass_with_fallback(region, fallback);
++                .insert_liquid_glass_with_fallback(region, frosted);
 +        } else {
-+            self.next_frame.scene.insert_liquid_glass(region);
++            self.next_frame
++                .scene
++                .insert_liquid_glass_with_group_frost(region, frosted);
 +        }
 +    }
 +

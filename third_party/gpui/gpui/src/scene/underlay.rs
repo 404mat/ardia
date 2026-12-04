@@ -357,6 +357,39 @@ fn group_native_steps(natives: &[GroupNative], visible: Bounds<ScaledPixels>) ->
         .collect()
 }
 
+impl Scene {
+    pub(super) fn shows_paint_on(&self, shape: &[Bounds<ScaledPixels>]) -> bool {
+        self.paint_operations
+            .iter()
+            .any(|operation| match operation {
+                PaintOperation::Primitive(primitive) => shows_on(primitive, shape),
+                _ => false,
+            })
+    }
+}
+
+fn shows_on(primitive: &Primitive, shape: &[Bounds<ScaledPixels>]) -> bool {
+    let bounds = primitive.clipped_bounds();
+    let touches = |part: &Bounds<ScaledPixels>| part.intersects(&bounds);
+    let on_shape = || shape.iter().any(touches);
+    match primitive {
+        Primitive::Quad(quad) => !is_invisible(quad) && on_shape(),
+        Primitive::Shadow(shadow) => {
+            !shadow.color.is_transparent() && !paints_only_a_tail(shadow) && on_shape()
+        }
+        Primitive::Path(path) => !path.paint.color.is_transparent() && on_shape(),
+        Primitive::Underline(underline) => !underline.color.is_transparent() && on_shape(),
+        Primitive::MonochromeSprite(sprite) => !sprite.color.is_transparent() && on_shape(),
+        Primitive::SubpixelSprite(sprite) => !sprite.color.is_transparent() && on_shape(),
+        Primitive::PolychromeSprite(sprite) => sprite.opacity > 0. && on_shape(),
+        Primitive::Surface(_) => on_shape(),
+        Primitive::NativeView(_) => false,
+        Primitive::Group(group) => {
+            group.alpha > 0. && on_shape() && group.content.borrow().shows_paint_on(shape)
+        }
+    }
+}
+
 pub(super) fn fold_underlay(
     start: Option<f32>,
     steps: impl IntoIterator<Item = Layer>,

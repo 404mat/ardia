@@ -1,6 +1,6 @@
 use std::{cell::RefCell, mem, rc::Rc};
 
-use super::underlay::{Layer, fold_underlay};
+use super::underlay::fold_underlay;
 use super::{
     Bounds, ContentMask, DrawOrder, HitboxId, LiquidGlassRegion, NativeViewId, PaintNativeView,
     PaintOperation, Primitive, PrimitiveBatch, PrimitiveKind, ScaledPixels, Scene,
@@ -206,20 +206,13 @@ impl Scene {
 
     pub(super) fn frost_over_group_paint(
         &self,
-        visible: Bounds<ScaledPixels>,
+        shape: &[Bounds<ScaledPixels>],
         fallback: Option<&Vec<Primitive>>,
     ) -> Option<Vec<Primitive>> {
         let fallback = fallback?;
         self.open_groups
             .iter()
-            .any(|open| {
-                open.scene
-                    .underlay_steps(None, visible)
-                    .into_iter()
-                    .map(|(_, layer)| layer)
-                    .chain(open.scene.queued_underlay_steps(visible))
-                    .any(|layer| matches!(layer, Layer::Paint { .. }))
-            })
+            .any(|open| open.scene.shows_paint_on(shape))
             .then(|| fallback.clone())
     }
 
@@ -1025,6 +1018,80 @@ mod tests {
         scene.finish();
         assert_eq!(scene.liquid_glass_regions.len(), 1);
         assert_eq!(scene.liquid_glass_regions[0].alpha, 0.5);
+    }
+
+    fn quad_at(x: f32, y: f32, width: f32, height: f32, color: Hsla) -> crate::Quad {
+        let bounds = Bounds {
+            origin: point(ScaledPixels(x), ScaledPixels(y)),
+            size: size(ScaledPixels(width), ScaledPixels(height)),
+        };
+        crate::Quad {
+            bounds,
+            content_mask: ContentMask { bounds },
+            background: color.into(),
+            ..Default::default()
+        }
+    }
+
+    fn rounded_glass() -> LiquidGlassRegion {
+        LiquidGlassRegion {
+            corner_radius: ScaledPixels(5.),
+            ..glass(10.)
+        }
+    }
+
+    fn lifted_after(paint: impl Fn(&mut Scene)) -> bool {
+        let mut scene = Scene::default();
+        scene.push_group(0.5);
+        paint(&mut scene);
+        scene.insert_liquid_glass_with_fallback(
+            rounded_glass(),
+            vec![Primitive::Quad(opaque(10., 10.))],
+        );
+        scene.pop_group();
+        scene.finish();
+        scene
+            .liquid_glass_regions
+            .iter()
+            .any(|region| region.id == 7)
+    }
+
+    #[test]
+    fn paint_the_glass_shape_never_reaches_leaves_a_fading_glass_native() {
+        let corner = || quad_at(10., 0., 1., 1., crate::red());
+        let beside = || quad_at(0., 0., 8., 10., crate::red());
+        let clear = || quad_at(10., 0., 10., 10., Hsla::transparent_black());
+        assert!(lifted_after(|scene| scene.insert_primitive(corner())));
+        assert!(lifted_after(|scene| scene.insert_primitive(beside())));
+        assert!(lifted_after(|scene| scene.insert_primitive(clear())));
+        assert!(lifted_after(|scene| {
+            scene.push_layer();
+            scene.insert_primitive(corner());
+            scene.insert_primitive(clear());
+            scene.pop_layer();
+        }));
+        assert!(lifted_after(|scene| {
+            scene.push_group(0.5);
+            scene.insert_primitive(corner());
+            scene.insert_primitive(clear());
+            scene.pop_group();
+        }));
+    }
+
+    #[test]
+    fn paint_inside_the_glass_shape_frosts_a_fading_glass_wherever_it_was_queued() {
+        let center = || quad_at(14., 4., 2., 2., crate::red());
+        assert!(!lifted_after(|scene| scene.insert_primitive(center())));
+        assert!(!lifted_after(|scene| {
+            scene.push_layer();
+            scene.insert_primitive(center());
+            scene.pop_layer();
+        }));
+        assert!(!lifted_after(|scene| {
+            scene.push_group(0.5);
+            scene.insert_primitive(center());
+            scene.pop_group();
+        }));
     }
 
     #[test]

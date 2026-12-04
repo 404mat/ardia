@@ -64,14 +64,23 @@ pub struct SceneSnapshot {
     paint_operations: Vec<PaintOperation>,
     animations: Vec<SpriteAnimation>,
     fallbacks: Vec<(usize, Vec<Primitive>)>,
+    group_frosts: Vec<(usize, Vec<Primitive>)>,
+}
+
+fn recorded_at(recorded: &[(usize, Vec<Primitive>)], index: usize) -> Option<Vec<Primitive>> {
+    recorded
+        .binary_search_by_key(&index, |(at, _)| *at)
+        .ok()
+        .map(|found| recorded[found].1.clone())
 }
 
 impl SceneSnapshot {
     fn fallback_at(&self, index: usize) -> Option<Vec<Primitive>> {
-        self.fallbacks
-            .binary_search_by_key(&index, |(at, _)| *at)
-            .ok()
-            .map(|found| self.fallbacks[found].1.clone())
+        recorded_at(&self.fallbacks, index)
+    }
+
+    fn group_frost_at(&self, index: usize) -> Option<Vec<Primitive>> {
+        recorded_at(&self.group_frosts, index)
     }
 }
 
@@ -102,6 +111,7 @@ pub struct Scene {
     paint_transform: Option<PaintTransform>,
     fade_ramps: SmallVec<[FadeRamp; 2]>,
     fallbacks: Vec<(usize, Vec<Primitive>)>,
+    group_frosts: Vec<(usize, Vec<Primitive>)>,
     capture: Option<Vec<Primitive>>,
 }
 
@@ -132,6 +142,7 @@ impl Scene {
         self.paint_transform = None;
         self.fade_ramps.clear();
         self.fallbacks.clear();
+        self.group_frosts.clear();
         self.capture = None;
     }
 
@@ -425,7 +436,7 @@ impl Scene {
     }
 
     pub fn insert_liquid_glass(&mut self, region: LiquidGlassRegion) {
-        self.insert_liquid_glass_or(region, None);
+        self.insert_liquid_glass_or(region, None, None);
     }
 
     pub fn insert_liquid_glass_with_fallback(
@@ -433,27 +444,41 @@ impl Scene {
         region: LiquidGlassRegion,
         fallback: Vec<Primitive>,
     ) {
-        self.insert_liquid_glass_or(region, Some(fallback));
+        self.insert_liquid_glass_or(region, Some(fallback.clone()), Some(fallback));
+    }
+
+    pub fn insert_liquid_glass_with_group_frost(
+        &mut self,
+        region: LiquidGlassRegion,
+        frost: Vec<Primitive>,
+    ) {
+        self.insert_liquid_glass_or(region, None, Some(frost));
     }
 
     fn insert_liquid_glass_or(
         &mut self,
         region: LiquidGlassRegion,
         fallback: Option<Vec<Primitive>>,
+        group_frost: Option<Vec<Primitive>>,
     ) {
         if region.visible_bounds().is_empty() {
             return;
         }
+        let index = self.paint_operations.len();
         if let Some(fallback) = fallback.clone() {
-            self.fallbacks.push((self.paint_operations.len(), fallback));
+            self.fallbacks.push((index, fallback));
+        }
+        if let Some(frost) = group_frost.clone() {
+            self.group_frosts.push((index, frost));
         }
         if !self.open_groups.is_empty() {
             let visible = region.visible_bounds();
+            let frost = fallback.as_ref().or(group_frost.as_ref());
             let beneath = self
-                .frost_over_group_paint(visible, fallback.as_ref())
+                .frost_over_group_paint(&liquid_glass_shape(&region), frost)
                 .or_else(|| self.fallback_beneath_group(region.alpha, visible, fallback.as_ref()));
             self.insert_native_into_group(beneath, |scene| {
-                scene.insert_liquid_glass_or(region, None)
+                scene.insert_liquid_glass_or(region, None, None)
             });
         } else if let Some(&layer) = self.layer_stack.last()
             && let Some(layer) = self.layers.get_mut(layer)
@@ -485,10 +510,11 @@ impl Scene {
     }
 
     fn fallback_at(&self, index: usize) -> Option<Vec<Primitive>> {
-        self.fallbacks
-            .binary_search_by_key(&index, |(at, _)| *at)
-            .ok()
-            .map(|found| self.fallbacks[found].1.clone())
+        recorded_at(&self.fallbacks, index)
+    }
+
+    fn group_frost_at(&self, index: usize) -> Option<Vec<Primitive>> {
+        recorded_at(&self.group_frosts, index)
     }
 
     fn places_fallback(
@@ -676,9 +702,11 @@ impl Scene {
                 }
                 PaintOperation::StartLayer => self.push_layer(),
                 PaintOperation::EndLayer => self.pop_layer(),
-                PaintOperation::LiquidGlass(region) => {
-                    self.insert_liquid_glass_or(*region, prev_scene.fallback_at(index))
-                }
+                PaintOperation::LiquidGlass(region) => self.insert_liquid_glass_or(
+                    *region,
+                    prev_scene.fallback_at(index),
+                    prev_scene.group_frost_at(index),
+                ),
                 PaintOperation::VisualEffect(region) => {
                     self.insert_visual_effect_or(region.clone(), prev_scene.fallback_at(index))
                 }
@@ -692,6 +720,7 @@ impl Scene {
             paint_operations: self.paint_operations,
             animations: self.animations,
             fallbacks: self.fallbacks,
+            group_frosts: self.group_frosts,
         }
     }
 
@@ -767,7 +796,8 @@ impl Scene {
                         .bounds;
                     region.corner_radius = transform.length(region.corner_radius);
                     let fallback = transform_fallback(self, snapshot.fallback_at(index));
-                    self.insert_liquid_glass_or(region, fallback);
+                    let group_frost = transform_fallback(self, snapshot.group_frost_at(index));
+                    self.insert_liquid_glass_or(region, fallback, group_frost);
                 }
                 PaintOperation::VisualEffect(region) => {
                     let mut region = region.clone();
@@ -1896,6 +1926,19 @@ impl LiquidGlassRegion {
     pub fn is_clipped(&self) -> bool {
         self.visible_bounds() != self.bounds
     }
+}
+
+fn liquid_glass_shape(region: &LiquidGlassRegion) -> SmallVec<[Bounds<ScaledPixels>; 32]> {
+    let visible = region.visible_bounds();
+    let parts = match region.triangle {
+        Some(corners) => visual_effect::triangle_cutouts(region.bounds, corners, visible),
+        None => liquid_glass_cutouts(region.bounds, region.corner_radius),
+    };
+    parts
+        .into_iter()
+        .map(|part| part.intersect(&visible))
+        .filter(|part| !part.is_empty())
+        .collect()
 }
 
 fn liquid_glass_cutouts(
