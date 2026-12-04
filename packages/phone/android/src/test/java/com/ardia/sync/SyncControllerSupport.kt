@@ -82,6 +82,12 @@ class FakeDevice(var enabledOnStart: Boolean = true) : SyncDevice {
 
     val syncs: Int get() = calls.count { it == "sync" }
 
+    override fun loginSession(): LoginConnection? = if (isEnabled) LoginConnection("connection-1", 1) else null
+
+    override fun requestStop() {
+        calls += "requestStop"
+    }
+
     private fun record(call: String) {
         calls += call
         threads += Thread.currentThread().name

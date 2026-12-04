@@ -1,5 +1,5 @@
 {
-  "inputs": "22f0a1f9a33a1ad6e81b489454ccea026a9e6796292ca7e19813c0be5c1a7134",
+  "inputs": "8a0783a504e1ed84499c16f1a86e76195863e5ab81ac0029ba57016a0f8f98dd",
   "packages": [
     {
       "name": "@babel/runtime",
@@ -250,6 +250,8 @@
         "androidx.activity:activity",
         "androidx.core:core",
         "androidx.webkit:webkit",
+        "androidx.media3:media3-session",
+        "androidx.media3:media3-common",
         "androidx.work:work-runtime-ktx",
         "androidx.browser:browser",
         "androidx.camera:camera-core",

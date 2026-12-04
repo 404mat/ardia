@@ -138,6 +138,25 @@ checked_inputs() {
   own_changes "$base" "$tree"
 }
 
+known_steps=(fmt lint check clippy test bundle attached dialogs apphost)
+
+refuse_unknown_steps() {
+  local arg known
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --crates) shift 2 || return 0 ;;
+      -*) shift ;;
+      *) break ;;
+    esac
+  done
+  for arg in "$@"; do
+    for known in "${known_steps[@]}"; do [ "$arg" = "$known" ] && continue 2; done
+    echo "gpui-checks: no step '$arg' (${known_steps[*]}); nothing ran" >&2
+    exit 64
+  done
+}
+refuse_unknown_steps "$@"
+
 if [ -z "${GPUI_CHECKS_HERE:-}${CI:-}" ] && { [ "$(uname -s)" = Darwin ] || [ -n "${GPUI_CHECKS_CI:-}" ]; } && [ -x "$repo/scripts/agent/run" ]; then
   case " $* " in
     *" --inputs "* | *" --print-touched "*) ;;
@@ -338,7 +357,7 @@ PY
         *) echo "gpui-checks: the app library runs inside the Linux and Windows engines; apphost runs there" >&2 ;;
       esac
       ;;
-    *) echo "gpui-checks: no step '$step' (fmt, lint, check, clippy, test, bundle, attached, dialogs, apphost)" >&2; exit 64 ;;
+    *) echo "gpui-checks: no step '$step' (${known_steps[*]})" >&2; exit 64 ;;
   esac
 done
 
