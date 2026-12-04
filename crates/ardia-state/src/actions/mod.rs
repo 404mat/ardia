@@ -49,7 +49,7 @@ mod top_app_mirror;
 mod window_ops;
 
 use crate::omnibox::url::same_page;
-pub use action::{Action, GroupPatch, NewTab, PageUpdate, ProfileLane, ProfilePatch};
+pub use action::{Action, GroupPatch, GroupPlace, NewTab, PageUpdate, ProfileLane, ProfilePatch};
 use changes::push_unique;
 pub(crate) use changes::settle_cast_popovers;
 pub use changes::{ChangeSet, Topics};
@@ -654,7 +654,8 @@ impl<'a> Tx<'a> {
                 group,
                 profile,
                 background,
-            } => self.move_group_to_profile(&group, &profile, background),
+                place,
+            } => self.move_group_to_profile(&group, &profile, background, place.as_ref()),
             Action::SplitTabs { tabs, orientation } => {
                 self.split_tabs(&tabs, orientation).map(|_| ())
             }
