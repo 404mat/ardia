@@ -54,6 +54,7 @@ struct OneShotTimer {
   OnceClosure callback;
   template<class F> void Start(int, int, F fn) { callback = std::move(fn); }
   void Stop() { callback = {}; }
+  bool IsRunning() const { return static_cast<bool>(callback); }
 };
 using RepeatingTimer = OneShotTimer;
 using CancelCallback = std::function<void(const FilePath&)>;
@@ -121,7 +122,9 @@ struct GlobalBrowserCollection {
   static GlobalBrowserCollection* GetInstance() { static GlobalBrowserCollection collection; return &collection; }
   template<class F> void ForEach(F fn) { for (auto* browser : browsers) if (!fn(browser)) break; }
 };
-enum class ProfileKeepAliveOrigin { kProfileDeletionProcess, kWaitingForFirstBrowserWindow, kForeign };
+enum class ProfileKeepAliveOrigin {
+  kProfileDeletionProcess, kWaitingForFirstBrowserWindow, kBrowserWindow, kOffTheRecordProfile, kForeign
+};
 struct ScopedProfileKeepAlive { ScopedProfileKeepAlive(Profile*, ProfileKeepAliveOrigin) {} };
 namespace ProfileMetrics { constexpr int DELETE_PROFILE_SETTINGS = 1; }
 inline std::weak_ptr<base::CancelCallback> cancellation;
@@ -191,8 +194,18 @@ int main() {
   operation->drain_.callback();
   assert(ProfileDestroyer::destroyed == 1);
   profile.private_profiles.clear();
+  process.manager.keepalives[ProfileKeepAliveOrigin::kBrowserWindow] = 1;
+  process.manager.keepalives[ProfileKeepAliveOrigin::kOffTheRecordProfile] = 1;
+  operation->drain_.callback();
+  base::Drain();
+  assert(process.manager.marks == 0 && success.calls == 0);
+  auto retirement_deadline_already_posted = operation->retirement_timeout_.callback;
+  assert(retirement_deadline_already_posted);
+  process.manager.keepalives.clear();
   operation->drain_.callback();
   assert(process.manager.marks == 1 && success.calls == 0);
+  assert(!operation->retirement_timeout_.IsRunning());
+  retirement_deadline_already_posted();
   deadline_already_posted();
   base::Drain();
   assert(success.calls == 0 && DeletingDesktopProfiles().contains("Work"));
@@ -246,6 +259,27 @@ int main() {
   base::Drain();
   assert(shared.calls == 1 && !shared.error.empty() && process.manager.marks == 1);
   assert(DeletingDesktopProfiles().empty());
+  process.manager.keepalives.clear();
+  process.manager.keepalives[ProfileKeepAliveOrigin::kBrowserWindow] = 1;
+  Result retirement_timeout;
+  ProfileDeletion::Start(&profile, [](Profile*) { return true; }, {&retirement_timeout});
+  operation = base::WeakPtrFactory<ProfileDeletion>::last;
+  base::Drain();
+  assert(retirement_timeout.calls == 0 && process.manager.marks == 1);
+  operation->retirement_timeout_.callback();
+  base::Drain();
+  assert(retirement_timeout.calls == 1 && !retirement_timeout.deleted &&
+         !retirement_timeout.error.empty() && DeletingDesktopProfiles().empty());
+  Result foreign_during_retirement;
+  ProfileDeletion::Start(&profile, [](Profile*) { return true; }, {&foreign_during_retirement});
+  operation = base::WeakPtrFactory<ProfileDeletion>::last;
+  base::Drain();
+  assert(foreign_during_retirement.calls == 0);
+  process.manager.keepalives[ProfileKeepAliveOrigin::kForeign] = 1;
+  operation->drain_.callback();
+  base::Drain();
+  assert(foreign_during_retirement.calls == 1 && !foreign_during_retirement.error.empty() &&
+         process.manager.marks == 1 && DeletingDesktopProfiles().empty());
   process.manager.keepalives.clear();
   Result rejected_after_handoff;
   ProfileDeletion::Start(&profile, [&](Profile*) { return exclusive; }, {&rejected_after_handoff});

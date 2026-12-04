@@ -979,6 +979,11 @@ class ProfileDeletion : public ProfileManagerObserver,
   void RetirementTimedOut() {
     if (!close_approved_ && !marking_) ScheduleFinish(false, "the profile is still in use");
   }
+  void RetirementOwnersTimedOut() {
+    if (!finishing_ && !marking_ && close_approved_ && !active_browser_) {
+      ScheduleFinish(false, "the retired profile owners did not finish shutting down");
+    }
+  }
   void BeforeUnloadAnswered(bool approved) {
     if (finishing_) return;
     waiting_beforeunload_ = false;
@@ -1075,16 +1080,31 @@ class ProfileDeletion : public ProfileManagerObserver,
       }
     }
     if (profile_->HasAnyOffTheRecordProfile()) return;
+    bool retiring_owner = false;
     for (const auto& [origin, count] :
          g_browser_process->profile_manager()->GetKeepAlivesByPath(path_)) {
       if (count > 0 && origin != ProfileKeepAliveOrigin::kWaitingForFirstBrowserWindow &&
           !(origin == ProfileKeepAliveOrigin::kProfileDeletionProcess && count == 1)) {
+        if (origin == ProfileKeepAliveOrigin::kBrowserWindow ||
+            origin == ProfileKeepAliveOrigin::kOffTheRecordProfile) {
+          retiring_owner = true;
+          continue;
+        }
         ScheduleFinish(false, "this profile has an active background or shared owner");
         return;
       }
     }
+    if (retiring_owner) {
+      if (!retirement_timeout_.IsRunning()) {
+        retirement_timeout_.Start(
+            FROM_HERE, base::Seconds(30),
+            base::BindOnce(&ProfileDeletion::RetirementOwnersTimedOut, weak_factory_.GetWeakPtr()));
+      }
+      return;
+    }
     marking_ = true;
     timeout_.Stop();
+    retirement_timeout_.Stop();
     drain_.Stop();
     browsers_.Reset();
     deletion_cancelled_ = AddProfileDeletionCancelledCallback(
@@ -1104,6 +1124,7 @@ class ProfileDeletion : public ProfileManagerObserver,
     }
     close_cancelled_ = {};
     timeout_.Stop();
+    retirement_timeout_.Stop();
     drain_.Stop();
     browsers_.Reset();
     observation_.Reset();
@@ -1128,6 +1149,7 @@ class ProfileDeletion : public ProfileManagerObserver,
   AppReply reply_;
   std::unique_ptr<ScopedProfileKeepAlive> keep_alive_;
   base::OneShotTimer timeout_;
+  base::OneShotTimer retirement_timeout_;
   base::RepeatingTimer drain_;
   std::vector<base::WeakPtr<BrowserWindowInterface>> targets_;
   base::WeakPtr<BrowserWindowInterface> active_browser_;
