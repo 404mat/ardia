@@ -2018,6 +2018,78 @@ mod official_installs {
     }
 
     #[test]
+    fn an_official_theme_rewritten_with_its_size_and_time_kept_is_refused_and_counted() {
+        use crate::plugins::official::tests::{Entry, file, gz, manifest, tar};
+        use std::os::unix::fs::PermissionsExt;
+        let _started = crate::telemetry::test_client::start(true);
+        let dir = tempfile::tempdir().unwrap();
+        let text = manifest(
+            "kit",
+            "1.0.0",
+            r#","contributes":{"themes":[{"id":"t","title":"T","file":"themes/t.json"}]}"#,
+        );
+        let folder = |path| Entry {
+            path,
+            body: b"",
+            mode: 0o755,
+            kind: b'5',
+        };
+        let archive = gz(&tar(&[
+            folder("kit/"),
+            file("kit/plugin.json", text.as_bytes()),
+            folder("kit/themes/"),
+            file("kit/themes/t.json", br##"{"dark":{"accent":"#010203"}}"##),
+        ]));
+        let (service, _env) = official_service(dir.path(), &archive);
+        let rx = service.install_official("kit");
+        let request = asked(&service);
+        assert!(PluginHost::answer_consent(
+            service.as_ref(),
+            ConsentOwner::Settings,
+            request.id,
+            true
+        ));
+        assert_eq!(reply(rx), Ok(()));
+        wait_for(|| service.theme_mark("kit", "t").is_some());
+        assert!(
+            service
+                .theme_text("kit", "t")
+                .unwrap()
+                .1
+                .contains("#010203")
+        );
+        let sha = crate::plugins::official::tests::sha(&archive);
+        let copy = service.official_store().copy_path("kit", &sha);
+        let theme = copy.join("themes/t.json");
+        let before = std::fs::metadata(&theme).unwrap();
+        let writable = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(copy.join("themes"), writable.clone()).unwrap();
+        std::fs::set_permissions(&theme, writable).unwrap();
+        std::fs::write(&theme, br##"{"dark":{"accent":"#FFFFFF"}}"##).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&theme)
+            .unwrap()
+            .set_times(
+                std::fs::FileTimes::new()
+                    .set_accessed(before.accessed().unwrap())
+                    .set_modified(before.modified().unwrap()),
+            )
+            .unwrap();
+        assert!(crate::plugins::official::seal(&copy));
+        let consent = ardia_telemetry::consent_now();
+        let _ = ardia_telemetry::counts::take(consent.as_ref());
+        assert_eq!(
+            service.theme_text("kit", "t"),
+            Err("kit/themes/t.json doesn't match the download this Ardia trusts".to_owned())
+        );
+        assert_eq!(
+            ardia_telemetry::counts::take(consent.as_ref()).get("plugin_theme_files_mismatched"),
+            Some(&json!(1))
+        );
+    }
+
+    #[test]
     fn installing_fetches_asks_then_activates_on_approval() {
         let dir = tempfile::tempdir().unwrap();
         let archive = good_archive("kit");
