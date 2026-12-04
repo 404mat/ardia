@@ -170,7 +170,7 @@ fn a_tab_opened_in_the_background_does_not_make_its_profile_the_next_one_shown()
         window: win.clone(),
         tab: NewTab {
             url: Some("https://background.test/".into()),
-            profile: Some(personal.clone()),
+            profile: Some(personal),
             background: true,
             ..NewTab::default()
         },
