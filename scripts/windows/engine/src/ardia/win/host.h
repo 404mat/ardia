@@ -65,8 +65,12 @@ class Host : public TabStripModelObserver,
   void TabDestroyed(TabState* state);
   void DeleteClosedTab(content::WebContents* contents);
   void ParentDestroying(HWND parent);
-  void AttachParent(HWND parent);
+  bool AttachParent(HWND parent);
   void DetachParent(HWND parent);
+  void CancelPendingLeaves();
+  bool ProfileHasForeignOwners(Profile* original) const;
+  std::vector<base::WeakPtr<content::WebContents>> ProfilePages(Profile* original) const;
+  void CloseProfilePage(content::WebContents* contents);
   void ParentMoved(HWND parent);
   void ParentActivated(HWND parent);
   bool HandOverWindowCommand(HWND window, WPARAM command, LPARAM point);
@@ -95,6 +99,7 @@ class Host : public TabStripModelObserver,
   struct Hosted {
     HWND parent = nullptr;
     raw_ptr<Profile> profile = nullptr;
+    std::string profile_name;
     std::string shown;
     gfx::Rect place;
     bool app_owned_placement = false;
@@ -109,6 +114,7 @@ class Host : public TabStripModelObserver,
                           std::string url,
                           std::string profile_name,
                           HWND parent,
+                          uint64_t attachment,
                           Reply reply,
                           Profile* profile);
   base::DictValue ShowTab(const base::DictValue& args, HWND parent);
@@ -147,7 +153,7 @@ class Host : public TabStripModelObserver,
   void ExpireOffer(int id);
   void CloseOffered(content::WebContents* contents);
   void Place(HWND window, const Hosted& hosted);
-  void WatchParent(HWND parent);
+  bool WatchParent(HWND parent);
   void FocusFor(ui::Event* event);
   std::string PageKeyFor(ui::Event* event) const;
   void EmitOpened(base::DictValue payload,
@@ -166,6 +172,7 @@ class Host : public TabStripModelObserver,
 
   std::map<Browser*, Hosted> hosted_;
   std::set<Browser*> popup_browsers_;
+  std::set<Browser*> retiring_browsers_;
   struct Opening {
     raw_ptr<Browser> browser = nullptr;
     bool popup = false;
@@ -181,6 +188,8 @@ class Host : public TabStripModelObserver,
   std::set<Browser*> foreign_;
   std::map<std::string, raw_ptr<content::WebContents>> tabs_;
   std::map<Profile*, std::string> profile_names_;
+  std::map<std::string, base::WeakPtr<Profile>> private_profiles_;
+  uint64_t private_alias_ = 0;
   std::set<HWND> parents_;
   std::map<HWND, std::string> keyboard_wanted_;
   std::set<HWND> fullscreen_pages_;

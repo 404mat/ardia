@@ -4,6 +4,7 @@
 #include <string>
 #include <string_view>
 
+#include "ardia/win/api.h"
 #include "base/files/file_path.h"
 #include "base/functional/callback.h"
 
@@ -20,6 +21,8 @@ ProfileName ParseProfileName(std::string_view name,
                              std::string_view empty_original = {});
 
 base::FilePath ProfilePath(const ProfileName& name);
+bool ProfilePathUnavailable(const base::FilePath& path);
+void DeleteProfilePath(const base::FilePath& path, Reply reply);
 
 void WithProfile(std::string_view name,
                  base::OnceCallback<void(Profile*)> callback,

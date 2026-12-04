@@ -11,6 +11,7 @@
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
 #include "base/values.h"
+#include "base/time/time.h"
 #include "components/favicon/core/favicon_driver.h"
 #include "components/favicon/core/favicon_driver_observer.h"
 #include "content/public/browser/render_widget_host.h"
@@ -38,8 +39,11 @@ class TabState : public content::WebContentsObserver,
 
   const std::string& key() const { return key_; }
   bool closed_by_host() const { return closed_by_host_; }
-  void set_closed_by_host() { closed_by_host_ = true; }
-  void ReleaseKey() { key_.clear(); }
+  void set_closed_by_host();
+  void ReleaseKey();
+  void CancelLeave();
+  bool HasLeaveApproval() const;
+  bool TakeLeaveApproval();
   void CloseAfterUnloadHandlers(bool window_closing);
   bool closing_after_unload() const { return close_step_ != CloseStep::kOpen; }
   void WatchOpeningBlank(int64_t navigation_id);
@@ -112,6 +116,8 @@ class TabState : public content::WebContentsObserver,
   base::OnceCallback<void(bool)> leave_reply_;
   uint64_t document_generation_ = 0;
   uint64_t leave_generation_ = 0;
+  uint64_t approved_document_ = 0;
+  base::TimeTicks leave_approved_until_;
   std::string key_;
   bool closed_by_host_ = false;
   CloseStep close_step_ = CloseStep::kOpen;

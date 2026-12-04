@@ -19,6 +19,7 @@
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
+#include "components/viz/common/frame_sinks/copy_output_result.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/devtools_agent_host.h"
 #include "content/public/browser/devtools_agent_host_client.h"
@@ -32,6 +33,7 @@
 #include "third_party/skia/include/core/SkColorSpace.h"
 #include "third_party/skia/include/core/SkData.h"
 #include "third_party/skia/include/core/SkImageInfo.h"
+#include "third_party/skia/include/core/SkRect.h"
 #include "ui/gfx/codec/png_codec.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/size.h"
@@ -58,7 +60,8 @@ SkBitmap Normalize(SkBitmap source) {
 Image Encode(SkBitmap source, gfx::Rect crop, gfx::SizeF points) {
   Image image;
   SkBitmap subset;
-  if (!source.extractSubset(&subset, crop)) {
+  const SkIRect bounds = SkIRect::MakeXYWH(crop.x(), crop.y(), crop.width(), crop.height());
+  if (!source.extractSubset(&subset, bounds)) {
     return image;
   }
   image.bitmap = Normalize(std::move(subset));

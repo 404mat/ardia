@@ -37,6 +37,7 @@
 #include "chrome/browser/profiles/profile_metrics.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/browser_tabrestore.h"
 #include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
@@ -114,11 +115,55 @@ void Service(Profile* profile, const char* name, base::DictValue args,
   }, pending);
 }
 
+const extensions::Extension* EligibleExtension(content::BrowserContext* context, const std::string& id) {
+  auto* extension = extensions::ExtensionRegistry::Get(context)->enabled_extensions().GetByID(id);
+  return extension && (!context->IsOffTheRecord() || extensions::util::IsIncognitoEnabled(id, context))
+      ? extension : nullptr;
+}
+
 base::DictValue Rect(const gfx::Rect& rect) {
   return base::DictValue().Set("x", rect.x()).Set("y", rect.y())
       .Set("width", rect.width()).Set("height", rect.height());
 }
 
+}
+
+bool Host::ProfileHasForeignOwners(Profile* original) const {
+  bool foreign = false;
+  GlobalBrowserCollection::GetInstance()->ForEach([&](BrowserWindowInterface* browser) {
+    if (browser->GetProfile()->GetOriginalProfile() == original && !Keeps(browser) &&
+        !retiring_browsers_.contains(static_cast<Browser*>(browser))) foreign = true;
+    return true;
+  });
+  return foreign;
+}
+
+std::vector<base::WeakPtr<content::WebContents>> Host::ProfilePages(Profile* original) const {
+  std::vector<base::WeakPtr<content::WebContents>> pages;
+  for (const auto& [browser, hosted] : hosted_) {
+    if (browser->GetProfile()->GetOriginalProfile() != original) continue;
+    auto* model = browser->GetTabStripModel();
+    for (int index = 0; index < model->count(); ++index) {
+      pages.push_back(model->GetWebContentsAt(index)->GetWeakPtr());
+    }
+  }
+  return pages;
+}
+
+void Host::CloseProfilePage(content::WebContents* contents) {
+  if (!contents) return;
+  if (auto* state = TabState::FromWebContents(contents)) {
+    if (state->closing_after_unload()) return;
+    if (!state->key().empty()) {
+      CloseTab(base::DictValue().Set("key", state->key()));
+      return;
+    }
+  }
+  if (auto* browser = BrowserOf(contents)) {
+    auto* model = browser->GetTabStripModel();
+    const int index = model->GetIndexOfWebContents(contents);
+    if (index != TabStripModel::kNoTab) model->CloseWebContentsAt(index, TabCloseTypes::CLOSE_NONE);
+  }
 }
 
 content::WebContents* Host::CaptureTab(std::string_view key) const {
@@ -135,14 +180,12 @@ HWND Host::ParentFor(content::WebContents* contents) const {
 
 Profile* Host::LoadedProfile(const std::string& name) const {
   if (ParseProfileName(name).off_the_record) {
-    for (const auto& [profile, profile_name] : profile_names_) {
-      if (profile_name == name && profile && !profile->ShutdownStarted()) {
-        return profile;
-      }
-    }
-    return nullptr;
+    auto found = private_profiles_.find(name);
+    return found != private_profiles_.end() && found->second && !found->second->ShutdownStarted()
+        ? found->second.get() : nullptr;
   }
-  return g_browser_process->profile_manager()->GetProfileByPath(ProfilePath(ParseProfileName(name)));
+  const auto path = ProfilePath(ParseProfileName(name));
+  return ProfilePathUnavailable(path) ? nullptr : g_browser_process->profile_manager()->GetProfileByPath(path);
 }
 
 void Host::CallOp(const std::string& verb, base::DictValue args,
@@ -151,6 +194,7 @@ void Host::CallOp(const std::string& verb, base::DictValue args,
   if (verb == "profile.op") {
     const std::string name = Text(args, "profile");
     if (op == "release") {
+      private_profiles_.erase(name);
       PrivateSessions::Get()->Release(name);
       return std::move(reply).Run(base::Value(base::DictValue().Set("ok", true)));
     }
@@ -158,30 +202,41 @@ void Host::CallOp(const std::string& verb, base::DictValue args,
       if (ParseProfileName(name).off_the_record) {
         return Fail(std::move(reply), "a private profile has no private child");
       }
-      return std::move(reply).Run(base::Value(base::DictValue().Set("profile", "@" + name)));
+      const std::string alias = "incognito:" + base::NumberToString(++private_alias_) + "@" + name;
+      return WithProfile(alias, base::BindOnce(
+          [](base::WeakPtr<Host> host, std::string alias, ValueReply reply, Profile* profile) {
+            if (!host || !profile || profile->ShutdownStarted()) {
+              return Fail(std::move(reply), "the private session did not open");
+            }
+            host->private_profiles_[alias] = profile->GetWeakPtr();
+            std::move(reply).Run(base::Value(base::DictValue().Set("profile", alias)));
+          }, weak_factory_.GetWeakPtr(), alias, std::move(reply)));
     }
     if (op == "load") {
       return WithProfile(name, base::BindOnce(
-          [](std::string name, ValueReply reply, Profile* profile) {
-            if (!profile || profile->ShutdownStarted()) {
+          [](base::WeakPtr<Host> host, std::string name, ValueReply reply, Profile* profile) {
+            if (!host || !profile || profile->ShutdownStarted()) {
               return Fail(std::move(reply), "the profile did not load");
             }
+            if (profile->IsOffTheRecord()) {
+              host->private_profiles_[name] = profile->GetWeakPtr();
+            }
             std::move(reply).Run(base::Value(base::DictValue().Set("profile", name)));
-          }, name, std::move(reply)));
+          }, weak_factory_.GetWeakPtr(), name, std::move(reply)));
     }
     ProfileManager* manager = g_browser_process->profile_manager();
     const ProfileName parsed = ParseProfileName(name);
     Profile* profile = LoadedProfile(name);
-    if (parsed.off_the_record) {
-      return Fail(std::move(reply), "unsupported");
-    }
     if (!profile || profile->ShutdownStarted()) {
       return Fail(std::move(reply), "profile not loaded");
     }
     if (op == "info") {
       return std::move(reply).Run(base::Value(base::DictValue()
           .Set("name", name).Set("path", base::WideToUTF8(profile->GetPath().value()))
-          .Set("offTheRecord", false).Set("destroyed", false)));
+          .Set("offTheRecord", profile->IsOffTheRecord()).Set("destroyed", false)));
+    }
+    if (parsed.off_the_record) {
+      return Fail(std::move(reply), "unsupported");
     }
     if (op == "fetchIcon") {
       return FetchIcon(profile, args, std::move(reply));
@@ -198,25 +253,15 @@ void Host::CallOp(const std::string& verb, base::DictValue args,
       if (profile->GetPath() == manager->user_data_dir().Append(ProfileManager::GetInitialProfileDir())) {
         return std::move(reply).Run(base::Value(base::DictValue().Set("deleted", false)));
       }
-      for (const auto& [key, contents] : tabs_) {
-        if (contents && contents->GetBrowserContext() == profile) {
-          return Fail(std::move(reply), "close the profile's tabs before deleting it");
-        }
-      }
-      if (!profile->GetAllOffTheRecordProfiles().empty()) {
-        return Fail(std::move(reply), "close the profile's private sessions before deleting it");
-      }
-      const base::FilePath path = profile->GetPath();
-      CloseBrowsersOf(profile);
-      ForgetProfile(profile);
-      manager->GetDeleteProfileHelper().MaybeScheduleProfileForDeletion(
-          path, base::DoNothing(), ProfileMetrics::DELETE_PROFILE_SETTINGS);
-      return std::move(reply).Run(base::Value(base::DictValue().Set("deleted", true)));
+      return DeleteProfilePath(profile->GetPath(), DictReply(std::move(reply)));
     }
     return Fail(std::move(reply), "unsupported");
   }
   if (verb == "window.op") {
-    if (op == "duplicateTab" || op == "restoreTab" || op == "openExtensionView") {
+    if (op == "openExtensionView") {
+      return Fail(std::move(reply), "unsupported");
+    }
+    if (op == "duplicateTab" || op == "restoreTab") {
       const std::string key = Text(args, "key");
       if (key.empty() || Find(key)) {
         return Fail(std::move(reply), "the new tab needs an unused key");
@@ -239,30 +284,16 @@ void Host::CallOp(const std::string& verb, base::DictValue args,
         }
         contents = source->Clone();
       } else {
-        contents = content::WebContents::Create(content::WebContents::CreateParams(profile));
-        if (op == "restoreTab") {
-          auto saved = ardia::tab_restore_internal::UnpackNavigations(Text(args, "state"));
-          if (!saved) {
-            return std::move(reply).Run(base::Value(base::DictValue().Set("tab", base::Value())));
-          }
-          base::AutoReset<bool> creating(&creating_tab_, true);
-          restored = chrome::AddRestoredTab(
-              browser, saved->entries, browser->GetTabStripModel()->count(), saved->selected,
-              std::string(), std::nullopt, false, false, base::TimeTicks::Now(),
-              base::Time::Now(), nullptr, sessions::SerializedUserAgentOverride(), {},
-              false, std::nullopt);
-          contents.reset();
-        } else {
-          const GURL url(Text(args, "url"));
-          const auto* extension =
-              extensions::ExtensionRegistry::Get(profile)->enabled_extensions().GetByID(
-                  std::string(url.host()));
-          if (!url.SchemeIs(extensions::kExtensionScheme) || !extension ||
-              url::Origin::Create(url) != url::Origin::Create(extension->url())) {
-            return Fail(std::move(reply), "the extension is unavailable in this profile");
-          }
-          contents->GetController().LoadURL(url, content::Referrer(), ui::PAGE_TRANSITION_AUTO_TOPLEVEL, std::string());
+        auto saved = ardia::tab_restore_internal::UnpackNavigations(Text(args, "state"));
+        if (!saved) {
+          return std::move(reply).Run(base::Value(base::DictValue().Set("tab", base::Value())));
         }
+        base::AutoReset<bool> creating(&creating_tab_, true);
+        restored = chrome::AddRestoredTab(
+            browser, saved->entries, browser->GetTabStripModel()->count(), saved->selected,
+            std::string(), std::nullopt, false, false, base::TimeTicks::Now(),
+            base::Time::Now(), nullptr, sessions::SerializedUserAgentOverride(), {},
+            false, std::nullopt);
       }
       if (!restored && !contents) {
         return Fail(std::move(reply), "the tab could not open");
@@ -274,6 +305,7 @@ void Host::CallOp(const std::string& verb, base::DictValue args,
         model->InsertWebContentsAt(model->count(), std::move(contents), AddTabTypes::ADD_NONE);
       }
       profile_names_[profile] = name;
+      hosted_[browser].profile_name = name;
       tabs_[key] = raw;
       TabState::Bind(raw, key)->NoteNavigation();
       TabEvents::Attach(raw);
@@ -295,11 +327,12 @@ void Host::CallOp(const std::string& verb, base::DictValue args,
   Browser* browser = BrowserOf(contents);
   if (op == "nativeView") {
     if (args.FindInt("which").value_or(0) != 0 || !browser) {
-      return std::move(reply).Run(base::Value(base::DictValue().Set("handle", base::Value())));
+      return std::move(reply).Run(base::Value());
     }
     auto current = hosted_.find(browser);
-    if (current != hosted_.end() && current->second.app_owned_placement &&
-        current->second.native_key != Text(args, "key")) {
+    if (current != hosted_.end() &&
+        ((current->second.app_owned_placement && current->second.native_key != Text(args, "key")) ||
+         browser->GetTabStripModel()->count() != 1)) {
       Browser* page = NewPage(window, Profile::FromBrowserContext(contents->GetBrowserContext()));
       if (!page || !MoveTab(contents, browser, page)) {
         return Fail(std::move(reply), "the page could not get its own native window");
@@ -316,8 +349,18 @@ void Host::CallOp(const std::string& verb, base::DictValue args,
     }
     found->second.app_owned_placement = true;
     found->second.native_key = Text(args, "key");
+    auto* model = browser->GetTabStripModel();
+    const int index = model->GetIndexOfWebContents(contents);
+    if (index != TabStripModel::kNoTab && index != model->active_index()) {
+      model->ActivateTabAt(index);
+    }
     return std::move(reply).Run(base::Value(base::DictValue().Set("handle",
         base::NumberToString(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(handle))))));
+  }
+  if (op == "tabState") {
+    return std::move(reply).Run(base::Value(base::DictValue()
+        .Set("asksBeforeLeaving", contents->NeedToFireBeforeUnload())
+        .Set("hasDevTools", DevToolsWindow::GetInstanceForInspectedWebContents(contents) != nullptr)));
   }
   if (op == "askBeforeLeaving") {
     auto* state = TabState::FromWebContents(contents);
@@ -334,13 +377,19 @@ void Host::CallOp(const std::string& verb, base::DictValue args,
     return std::move(reply).Run(prompt ? base::Value(std::move(*prompt)) : base::Value());
   }
   if (op == "resolveAutofillPrompt") {
-    const auto id = args.FindInt("promptId");
+    const auto* raw_id = args.FindString("promptId");
     const auto* action = args.FindString("action");
-    if (!id || !action) {
+    int id = 0;
+    if (!raw_id || !base::StringToInt(*raw_id, &id) || id <= 0 ||
+        base::NumberToString(id) != *raw_id || !action) {
       return Fail(std::move(reply), "invalid autofill answer");
     }
+    auto prompt = ardiacore::linux_page_prompts::OpenAutofillPrompt(contents);
+    if (!prompt || prompt->FindInt("id") != id) {
+      return Fail(std::move(reply), "the autofill prompt is no longer current");
+    }
     base::ListValue answer;
-    answer.Append(*id);
+    answer.Append(id);
     answer.Append(*action);
     auto error = ardiacore::linux_page_prompts::ResolveAutofillPrompt(contents, answer);
     if (!error.empty()) {
@@ -383,10 +432,14 @@ void Host::CallOp(const std::string& verb, base::DictValue args,
     }
     return std::move(reply).Run(base::Value(base::DictValue().Set("devTools", Rect(tools)).Set("page", Rect(page))));
   } else if (op == "executeExtensionAction") {
-    const auto* extension = extensions::ExtensionRegistry::Get(contents->GetBrowserContext())->enabled_extensions().GetByID(Text(args, "extensionId"));
+    const auto* extension = EligibleExtension(contents->GetBrowserContext(), Text(args, "extensionId"));
     auto* runner = extensions::ExtensionActionRunner::GetForWebContents(contents);
     std::string action = "none";
-    if (extension && runner) {
+    auto* context = contents->GetBrowserContext();
+    auto* extension_action = extension ? extensions::ExtensionActionManager::Get(context)->GetExtensionAction(*extension) : nullptr;
+    auto* panels = extensions::SidePanelService::Get(context);
+    const bool has_panel = extension && panels && panels->HasSidePanelActionForTab(*extension, TabState::IdOf(contents));
+    if (extension && runner && (extension_action || has_panel || runner->GetBlockedActions(extension->id()))) {
       switch (runner->RunAction(extension, true)) {
         case extensions::ExtensionAction::ShowAction::kShowPopup: action = "popup"; break;
         case extensions::ExtensionAction::ShowAction::kToggleSidePanel: action = "sidePanel"; break;
@@ -405,7 +458,7 @@ void Host::CallOp(const std::string& verb, base::DictValue args,
       if (!id.is_string() || !ardia::linux_extensions::ValidExtensionId(id.GetString())) {
         return Fail(std::move(reply), "invalid extension id");
       }
-      const auto* extension = extensions::ExtensionRegistry::Get(context)->enabled_extensions().GetByID(id.GetString());
+      const auto* extension = EligibleExtension(context, id.GetString());
       auto* action = extension ? extensions::ExtensionActionManager::Get(context)->GetExtensionAction(*extension) : nullptr;
       if (!action) {
         continue;
@@ -433,7 +486,7 @@ void Host::CallOp(const std::string& verb, base::DictValue args,
     return std::move(reply).Run(base::Value(std::move(states)));
   } else if (op == "sidePanelUrl") {
     auto* context = contents->GetBrowserContext();
-    const auto* extension = extensions::ExtensionRegistry::Get(context)->enabled_extensions().GetByID(Text(args, "extensionId"));
+    const auto* extension = EligibleExtension(context, Text(args, "extensionId"));
     auto* service = extension ? extensions::SidePanelService::Get(context) : nullptr;
     if (!service) {
       return std::move(reply).Run(base::Value());

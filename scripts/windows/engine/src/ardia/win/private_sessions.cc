@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "ardia/win/host.h"
+#include "ardia/win/profiles.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
 #include "base/supports_user_data.h"
@@ -102,7 +103,8 @@ bool PrivateSessions::IsPrivateName(std::string_view name) {
 void PrivateSessions::Open(const std::string& name,
                            Profile* original,
                            Opened opened) {
-  if (!original || original->IsOffTheRecord() || released_.contains(name)) {
+  if (!original || original->IsOffTheRecord() || released_.contains(name) ||
+      ProfilePathUnavailable(original->GetPath())) {
     std::move(opened).Run(nullptr);
     return;
   }
@@ -138,6 +140,16 @@ void PrivateSessions::Open(const std::string& name,
   }
   Session::For(fresh)->names.insert(name);
   std::move(opened).Run(fresh);
+}
+
+void PrivateSessions::ReleaseProfile(Profile* original) {
+  std::vector<std::string> names;
+  for (Session* session : sessions_) {
+    if (session->profile() && session->profile()->GetOriginalProfile() == original) {
+      names.insert(names.end(), session->names.begin(), session->names.end());
+    }
+  }
+  for (const auto& name : names) Release(name);
 }
 
 void PrivateSessions::Release(const std::string& name) {
