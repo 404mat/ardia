@@ -313,6 +313,7 @@ impl AppCoordinator {
         if crate::reconcile::canonical_profile_folder(&state, profile) != *folder {
             return false;
         }
+        let bookmark_engine = state.engine_profile(profile);
         let action = Action::DeleteProfile {
             profile: profile.clone(),
         };
@@ -320,6 +321,7 @@ impl AppCoordinator {
             return false;
         };
         self.follow_through(intent, &outcome);
+        self.forget_deleted_bookmark_engine(&bookmark_engine);
         self.mark_dirty();
         true
     }
