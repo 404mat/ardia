@@ -132,6 +132,9 @@ function useTrayTheme() {
 
 export function SearchTray() {
   const design = useDesign();
+  useLayoutEffect(() => {
+    if (design === "material") setSearchClearsPagePrefill(false);
+  }, [design]);
   if (design === "material") return <MaterialSearchTray />;
   if (!searchStageIsNative()) return <SheetTray />;
   return (
