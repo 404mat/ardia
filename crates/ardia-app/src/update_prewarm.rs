@@ -905,6 +905,12 @@ pub fn stop() {
     PREWARMER.stop();
 }
 
+#[derive(Clone, Copy, Default)]
+struct ClaimGuard<'a> {
+    epoch: Option<u64>,
+    install: Option<&'a Arc<PendingSlot>>,
+}
+
 struct Claimed {
     attempt: Arc<Attempt>,
     generation: u64,
@@ -981,8 +987,10 @@ impl Prewarmer {
             Verifier::this_app(),
             TIMEOUT,
             Some(PathBuf::from(LAUNCH_SERVICES_TOOL)),
-            Some(epoch),
-            install,
+            ClaimGuard {
+                epoch: Some(epoch),
+                install,
+            },
         );
     }
 
@@ -1101,7 +1109,14 @@ impl Prewarmer {
         timeout: Duration,
         unregister_with: Option<PathBuf>,
     ) -> bool {
-        self.warm_claimed(staged, copy, verifier, timeout, unregister_with, None, None)
+        self.warm_claimed(
+            staged,
+            copy,
+            verifier,
+            timeout,
+            unregister_with,
+            ClaimGuard::default(),
+        )
     }
 
     fn warm_claimed(
@@ -1111,11 +1126,11 @@ impl Prewarmer {
         verifier: Verifier,
         timeout: Duration,
         unregister_with: Option<PathBuf>,
-        epoch: Option<u64>,
-        install: Option<&Arc<PendingSlot>>,
+        guard: ClaimGuard<'_>,
     ) -> bool {
         let attempt = Attempt::unstarted(copy.version.clone());
-        let Some(claimed) = self.claim(&copy, Arc::clone(&attempt), epoch, install) else {
+        let Some(claimed) = self.claim(&copy, Arc::clone(&attempt), guard.epoch, guard.install)
+        else {
             return false;
         };
         if let Some(replaced) = claimed.replaced {
