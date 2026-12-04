@@ -4089,8 +4089,16 @@ impl UiHost for AppCoordinator {
         &self,
         icon: &ardia_ui::primitives::favicon::Favicon,
         look: ardia_ui::host::PinnedBackdrop,
-    ) -> Option<Arc<gpui::Image>> {
+    ) -> Option<Arc<gpui::RenderImage>> {
         AppCoordinator::pinned_backdrop(self, icon, look)
+    }
+
+    fn has_retired_backdrops(&self) -> bool {
+        AppCoordinator::has_retired_backdrops(self)
+    }
+
+    fn take_retired_backdrops(&self) -> Vec<Arc<gpui::RenderImage>> {
+        AppCoordinator::take_retired_backdrops(self)
     }
 
     fn favicon_inker(&self, url: &str) -> Option<ardia_ui::primitives::favicon::FaviconInker> {
@@ -4583,17 +4591,6 @@ impl UiHost for AppCoordinator {
 
     fn dismiss_player(&self, tab_id: TabId) {
         self.dismiss_media_player(&tab_id);
-    }
-
-    fn live_pointer(&self, window: &mut gpui::Window) -> Option<gpui::Point<gpui::Pixels>> {
-        crate::hover_wake::live_pointer_in(window)
-    }
-
-    fn wake_tab_on_hover(&self, tab_id: &TabId, consent: Option<ardia_telemetry::Consent>) {
-        let tab = tab_id.clone();
-        self.post(move |me| {
-            me.wake_on_hover(&tab, consent, ardia_state::store::now_ms());
-        });
     }
 
     fn shows_mini_player(&self, tab_id: &TabId) -> bool {

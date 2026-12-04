@@ -29,8 +29,9 @@ class ContentBlocker(
     val settings: BlockingSettings,
     val filterLists: FilterLists,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
-    private val workDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val workDispatcher: CoroutineDispatcher = BlockingWorker.dispatcher,
     private val onEngineInstalled: (() -> Unit)? = null,
+    private val onRegexRulesOverBudget: ((Int) -> Unit)? = null,
 ) {
     private val seeds = SeedRules.sources()
     private val mutableState = MutableStateFlow<ContentBlockerState>(ContentBlockerState.Preparing)
@@ -163,6 +164,8 @@ class ContentBlocker(
             engine = next
             engineRevision.value += 1
             runCatching { onEngineInstalled?.invoke() }
+            val overBudget = next.stats.regexRulesOverBudget
+            if (overBudget > 0) runCatching { onRegexRulesOverBudget?.invoke(overBudget) }
         }
         installedRevision = latest.revision
     }

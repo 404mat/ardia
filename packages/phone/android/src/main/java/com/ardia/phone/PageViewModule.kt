@@ -275,6 +275,10 @@ class PageViewModule : Module() {
 
         AsyncFunction("mediaCommand") { pageId: String, command: String, seconds: Double? -> PhonePages.mediaCommand(pageId, command, seconds) }.runOnQueue(Queues.MAIN)
 
+        Function("pictureInPictureSupported") { -> PictureInPicture.supported(context) }
+
+        AsyncFunction("setMediaSettings") { settings: Map<String, Any?> -> PhonePages.setMediaSettings(context, settings).also { PictureInPicture.settingsChanged() } }.runOnQueue(Queues.MAIN)
+
         AsyncFunction("saveState") { pageId: String -> PhonePages.saveState(pageId) }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("answerRequest") { pageId: String, requestId: String, answer: RequestAnswerRecord, promise: Promise ->
@@ -436,6 +440,7 @@ class PageViewModule : Module() {
             Prop("bottomInsetTransitionMs") { view: PageView, millis: Int? -> view.bottomInsetTransitionMs = (millis ?: 0).coerceIn(0, 300) }
 
             Prop("summaryBottomInset") { view: PageView, inset: Double? -> view.summaryBottomInset = (inset ?: 0.0).coerceAtLeast(0.0) }
+            Prop("floatingBottomRoom") { view: PageView, room: Double? -> view.floatingBottomRoom = (room ?: 0.0).coerceAtLeast(0.0) }
 
             Prop("obscuredInsets") { view: PageView, insets: List<Double>? ->
                 view.obscuredInsets = insets?.takeIf { it.size == 2 }?.let { it[0].coerceAtLeast(0.0) to it[1].coerceAtLeast(0.0) } ?: (0.0 to 0.0)

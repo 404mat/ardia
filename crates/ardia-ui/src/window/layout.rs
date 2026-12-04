@@ -120,7 +120,6 @@ pub fn chrome_layout(input: LayoutInput) -> ChromeLayout {
     out.toolbar = 0.0;
     out.strip = None;
     out.sidebar = None;
-    out.resize = None;
     out.lights = None;
     out
 }
@@ -223,15 +222,18 @@ fn docked_layout(input: LayoutInput) -> ChromeLayout {
     {
         light_spot = Some([rect.x + lights_center[0], rect.y + lights_center[1]]);
     }
-    let resize = sidebar_rect.filter(|_| dock >= 1.0).map(|rect| {
-        let edge = if input.trailing { rect.x } else { rect.right() };
-        Rect::new(
-            edge - RESIZE_HANDLE / 2.0,
-            sidebar::HEADER,
-            RESIZE_HANDLE,
-            height - sidebar::HEADER,
-        )
-    });
+    let resize = sidebar_rect
+        .filter(|_| dock >= 1.0)
+        .or(peek_rect.filter(|_| peek >= 1.0))
+        .map(|rect| {
+            let edge = if input.trailing { rect.x } else { rect.right() };
+            Rect::new(
+                edge - RESIZE_HANDLE / 2.0,
+                rect.y + sidebar::HEADER,
+                RESIZE_HANDLE,
+                (rect.h - sidebar::HEADER).max(0.0),
+            )
+        });
     let visible_lights = light_spot.filter(|spot| {
         !input.full_screen && spot[0] > -lights::REACH && spot[0] < width + lights::REACH
     });
@@ -569,12 +571,42 @@ mod tests {
 
     #[test]
     fn the_sidebar_still_peeks_over_a_full_screen_page() {
-        let mut page = input(EffectiveLayout::Sidebar, 8.0);
-        page.page_full_screen = true;
-        page.peek = 1.0;
-        let out = chrome_layout(page);
-        assert!(out.peek.is_some());
-        assert_eq!(out.card, Rect::new(0.0, 0.0, 1512.0, 949.0));
+        for trailing in [false, true] {
+            let mut page = input(EffectiveLayout::Sidebar, 8.0);
+            page.page_full_screen = true;
+            page.peek = 1.0;
+            page.trailing = trailing;
+            let out = chrome_layout(page);
+            let peek = out.peek.expect("the sidebar peeks");
+            assert_eq!(out.card, Rect::new(0.0, 0.0, 1512.0, 949.0));
+            let resize = out
+                .resize
+                .expect("the floating sidebar keeps its resize edge");
+            let edge = if trailing { peek.x } else { peek.right() };
+            assert_eq!(resize.x + resize.w / 2.0, edge);
+        }
+    }
+
+    #[test]
+    fn the_floating_sidebar_has_a_resize_edge_only_once_fully_out() {
+        for trailing in [false, true] {
+            let mut hidden = input(EffectiveLayout::Sidebar, 9.0);
+            hidden.dock = 0.0;
+            hidden.trailing = trailing;
+            for sliding in [0.1, 0.5, 0.99] {
+                hidden.peek = sliding;
+                let out = chrome_layout(hidden);
+                assert!(out.peek.is_some() && out.resize.is_none());
+            }
+            hidden.peek = 1.0;
+            let out = chrome_layout(hidden);
+            let peek = out.peek.expect("the sidebar peeks");
+            let resize = out.resize.expect("the floating sidebar has a resize edge");
+            let edge = if trailing { peek.x } else { peek.right() };
+            assert_eq!(resize.x + resize.w / 2.0, edge);
+            assert_eq!(resize.y, peek.y + sidebar::HEADER);
+            assert_eq!(resize.bottom(), peek.bottom());
+        }
     }
 
     #[test]

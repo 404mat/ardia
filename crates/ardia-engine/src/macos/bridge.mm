@@ -2294,6 +2294,10 @@ NSDictionary<NSString *, EngineOp> *EngineOps() {
         [E setAutoPictureInPicture:Flag(a, @"enabled")];
         return nil;
       },
+      @"setPictureInPictureClosePausesVideo" : ^id(ArdiaCoreEngine *, NSDictionary *a) {
+        [E setPictureInPictureClosePausesVideo:Flag(a, @"pauses")];
+        return nil;
+      },
       @"setVideoUpscaling" : ^id(ArdiaCoreEngine *, NSDictionary *a) {
         [E setVideoUpscaling:Flag(a, @"enabled")];
         return nil;
