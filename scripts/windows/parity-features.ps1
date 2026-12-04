@@ -339,6 +339,11 @@ function Capture-Window([string]$name) {
  try {$printed=[ArdiaNative]::PrintWindow([IntPtr]$root.handle,$dc,2)} finally {$graphics.ReleaseHdc($dc);$graphics.Dispose()}
  if($printed){$bitmap.Save("$outRoot/$name.png",[Drawing.Imaging.ImageFormat]::Png)}
  $bitmap.Dispose()
+ try {
+  $screen=[Drawing.Bitmap]::new($root.width,$root.height)
+  $screenGraphics=[Drawing.Graphics]::FromImage($screen)
+  try {$screenGraphics.CopyFromScreen($root.left,$root.top,0,0,[Drawing.Size]::new($root.width,$root.height));$screen.Save("$outRoot/$name-desktop.png",[Drawing.Imaging.ImageFormat]::Png)}finally{$screenGraphics.Dispose();$screen.Dispose()}
+ } catch {}
 }
 $clipboardScript=@'
 param([string]$Out)
@@ -366,6 +371,8 @@ try {
  Start-App
  Case 'startup-and-native-page-host' {
   $status=Rpc 'status';Write-Json 'status' $status
+  $script:proc.Refresh()
+  Write-Json 'module-bases' @($script:proc.Modules|Where-Object {$_.ModuleName -in @('chrome.dll','ArdiaApp.dll','Ardia.exe')}|ForEach-Object {@{name=$_.ModuleName;base=$_.BaseAddress.ToInt64().ToString('X');size=$_.ModuleMemorySize}})
   Assert ($status.started -and $status.windows -ge 1) 'app not started'
   $script:window=$status.focusedWindow
   $methods=@(Rpc 'methods');Write-Json 'methods' $methods
