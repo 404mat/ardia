@@ -4,7 +4,6 @@ use ardia_state::actions::{Action, NewTab};
 use ardia_state::ids::SplitId;
 use ardia_state::persistence::DataDir;
 use ardia_state::persistence::session::{LoadOptions, SESSION, SessionSource};
-use ardia_state::splits::SplitSlot;
 use ardia_state::store::load_state;
 use common::{World, assert_same_document, check_invariants, data_dir_with};
 use serde_json::{Value, json};
@@ -368,21 +367,20 @@ fn a_split_naming_one_tab_twice_is_not_restored() {
 
 #[test]
 fn a_split_saved_with_sizes_over_one_restores_as_shares_of_one() {
-    let mut doc = fixture();
-    let window = doc["windows"][0]["id"].clone();
-    doc["splits"] = json!([{"id": "sp", "windowId": window, "orientation": "horizontal", "slots": [
-        {"size": 3, "tabId": "tab-mwwc6vmmx98j-6a"}, {"size": 1, "tabId": "tab-mwwc6vmmx98j-5y"}
-    ]}]);
-    let (state, _report, _dir) = load(&doc);
-    let sizes: Vec<f64> = state.splits[&SplitId::new("sp")]
-        .slots
-        .iter()
-        .map(SplitSlot::size)
-        .collect();
-    assert!(
-        (sizes[0] - 0.75).abs() < 1e-9 && (sizes[1] - 0.25).abs() < 1e-9,
-        "{sizes:?}"
-    );
+    for (weights, widths) in [
+        ([3.0, 1.0], [0.75, 0.25]),
+        ([1.0, 1.0000000000000002e-6], [0.5, 0.5]),
+    ] {
+        let mut doc = fixture();
+        let window = doc["windows"][0]["id"].clone();
+        doc["splits"] = json!([{"id": "sp", "windowId": window, "orientation": "horizontal", "slots": [
+            {"size": weights[0], "tabId": "tab-mwwc6vmmx98j-6a"}, {"size": weights[1], "tabId": "tab-mwwc6vmmx98j-5y"}
+        ]}]);
+        let (state, _report, _dir) = load(&doc);
+        let panes = state.splits[&SplitId::new("sp")].pane_boxes();
+        let actual: Vec<_> = panes.iter().map(|(_, rect)| rect.width).collect();
+        assert_eq!(actual, widths, "stored weights {weights:?}");
+    }
 }
 
 #[test]

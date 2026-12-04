@@ -194,7 +194,7 @@ fn shares_of_one(sizes: &[f64]) -> Option<Vec<f64>> {
     if sizes.iter().any(|s| !s.is_finite() || *s <= 0.0) {
         return None;
     }
-    let shares: Vec<f64> = if (sizes.iter().sum::<f64>() - 1.0).abs() <= EPSILON {
+    let shares: Vec<f64> = if (sizes.iter().sum::<f64>() - 1.0).abs() <= f64::EPSILON {
         sizes.to_vec()
     } else {
         let peak = sizes.iter().copied().fold(0.0, f64::max);
