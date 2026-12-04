@@ -3688,6 +3688,12 @@ impl Window {
         self.platform_window.draw_with_next_commit();
     }
 
+    #[allow(missing_docs)]
+    pub fn wake_native_view_behind(&self, view: &NativeView, behind: &NativeView) -> bool {
+        self.platform_window
+            .wake_native_view_behind(view.id(), behind.id())
+    }
+
     /// Schedule a frame to be drawn on the next animation frame.
     ///
     /// This is useful for elements that need to animate continuously, such as a video player or an animated GIF.
