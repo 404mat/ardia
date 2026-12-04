@@ -412,6 +412,7 @@ fn a_redirect_accepted_from_the_polling_listener_reads_in_blocking_mode() {
             Err(error) => panic!("the browser connection never arrived: {error}"),
         }
     };
+    stream.set_nonblocking(true).unwrap();
     ready_for_redirect(&stream).unwrap();
     #[cfg(unix)]
     {
