@@ -11018,7 +11018,7 @@ index 4c810f86b3248f44b937ec6f63b828f24a39d139..5c68c5b20d588f764892cca4531f3317
                              model.pinned[index] = true;
                          }
 diff --git a/third_party/gpui/gpui/src/scene.rs b/third_party/gpui/gpui/src/scene.rs
-index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1aa757325f 100644
+index cccc92489295ac175a66fe1c70d728a43e973f49..3c7bc1f65e0255ee7ede0eb94baf1b5dcc19bdb9 100644
 --- a/third_party/gpui/gpui/src/scene.rs
 +++ b/third_party/gpui/gpui/src/scene.rs
 @@ -6,14 +6,25 @@ use serde::{Deserialize, Serialize};
@@ -11303,7 +11303,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
              }
          }
          self.insert_layer_part(part);
-@@ -218,7 +400,163 @@ impl Scene {
+@@ -218,7 +400,199 @@ impl Scene {
      }
  
      pub fn insert_primitive(&mut self, primitive: impl Into<Primitive>) {
@@ -11458,6 +11458,42 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
 +        self.liquid_glass_regions.push(region);
 +    }
 +
++    #[allow(missing_docs)]
++    pub fn has_gpu_paint_above_native_view(&self, native: &PaintNativeView) -> bool {
++        let visible = native.bounds.intersect(&native.content_mask.bounds);
++        let overlaps =
++            |order: DrawOrder, bounds: Bounds<ScaledPixels>, mask: Bounds<ScaledPixels>| {
++                order > native.order && bounds.intersect(&mask).intersects(&visible)
++            };
++        macro_rules! painted {
++            ($items:expr) => {
++                $items
++                    .iter()
++                    .any(|item| overlaps(item.order, item.bounds, item.content_mask.bounds))
++            };
++        }
++        painted!(self.shadows)
++            || painted!(self.quads)
++            || painted!(self.underlines)
++            || painted!(self.monochrome_sprites)
++            || painted!(self.subpixel_sprites)
++            || painted!(self.polychrome_sprites)
++            || painted!(self.surfaces)
++            || painted!(self.groups)
++            || self
++                .paths
++                .iter()
++                .any(|item| overlaps(item.order, item.bounds, item.paint.content_mask.bounds))
++            || self
++                .liquid_glass_regions
++                .iter()
++                .any(|item| overlaps(item.order, item.bounds, item.content_mask))
++            || self
++                .visual_effect_regions
++                .iter()
++                .any(|item| overlaps(item.order, item.bounds, item.content_mask))
++    }
++
 +    pub fn attached_native_views(&self) -> impl DoubleEndedIterator<Item = &PaintNativeView> {
 +        let unordered = self.attached_in_order.is_empty();
 +        self.native_views
@@ -11468,7 +11504,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
      }
  
      /// Returns whether the primitive was kept, rather than clipped away.
-@@ -227,21 +565,31 @@ impl Scene {
+@@ -227,21 +601,31 @@ impl Scene {
          if clipped_bounds.is_empty() {
              return false;
          }
@@ -11501,7 +11537,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
              let order = self
                  .primitive_bounds
                  .insert(clipped_bounds, kind, kind.max_shared_kind());
-@@ -280,31 +628,165 @@ impl Scene {
+@@ -280,31 +664,165 @@ impl Scene {
                  order,
                  ..native_view
              }),
@@ -11669,7 +11705,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
          let keys = &mut Vec::new();
          sort_in_place(&mut self.shadows, keys, |shadow| (shadow.order, 0));
          sort_in_place(&mut self.quads, keys, |quad| (quad.order, 0));
-@@ -323,6 +805,13 @@ impl Scene {
+@@ -323,6 +841,13 @@ impl Scene {
          self.native_views
              .sort_by_key(|native_view| native_view.order);
          self.keep_first_painted_native_views();
@@ -11683,7 +11719,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
  
          // Sorting moved the sprites, so animations learn where theirs ended up.
          if !self.animations.is_empty() {
-@@ -341,12 +830,14 @@ impl Scene {
+@@ -341,12 +866,14 @@ impl Scene {
      /// isn't always the first in the drawing order, which depends on what each
      /// occurrence overlaps.
      fn keep_first_painted_native_views(&mut self) {
@@ -11704,7 +11740,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
          if !is_repeated {
              return;
          }
-@@ -358,8 +849,13 @@ impl Scene {
+@@ -358,8 +885,13 @@ impl Scene {
                  first_painted.push((native_view.id, native_view.hitbox_id));
              }
          }
@@ -11719,7 +11755,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
      }
  
      #[cfg_attr(
-@@ -370,6 +866,10 @@ impl Scene {
+@@ -370,6 +902,10 @@ impl Scene {
          allow(dead_code)
      )]
      pub fn batches(&self) -> impl Iterator<Item = PrimitiveBatch> + '_ {
@@ -11730,7 +11766,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
          BatchIterator {
              shadows_start: 0,
              shadows_iter: self.shadows.iter().peekable(),
-@@ -389,6 +889,8 @@ impl Scene {
+@@ -389,6 +925,8 @@ impl Scene {
              surfaces_iter: self.surfaces.iter().peekable(),
              native_views_start: 0,
              native_views_iter: self.native_views.iter().peekable(),
@@ -11739,7 +11775,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
          }
      }
  }
-@@ -461,6 +963,7 @@ pub(crate) enum PrimitiveKind {
+@@ -461,6 +999,7 @@ pub(crate) enum PrimitiveKind {
      MonochromeSprite,
      SubpixelSprite,
      PolychromeSprite,
@@ -11747,7 +11783,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
      Surface,
      NativeView,
  }
-@@ -484,8 +987,12 @@ impl PrimitiveKind {
+@@ -484,8 +1023,12 @@ impl PrimitiveKind {
  
  pub(crate) enum PaintOperation {
      Primitive(Primitive),
@@ -11760,7 +11796,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
  }
  
  #[derive(Clone)]
-@@ -500,6 +1007,7 @@ pub enum Primitive {
+@@ -500,6 +1043,7 @@ pub enum Primitive {
      PolychromeSprite(PolychromeSprite),
      Surface(PaintSurface),
      NativeView(PaintNativeView),
@@ -11768,7 +11804,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
  }
  
  #[expect(missing_docs)]
-@@ -515,6 +1023,7 @@ impl Primitive {
+@@ -515,6 +1059,7 @@ impl Primitive {
              Primitive::PolychromeSprite(_) => PrimitiveKind::PolychromeSprite,
              Primitive::Surface(_) => PrimitiveKind::Surface,
              Primitive::NativeView(_) => PrimitiveKind::NativeView,
@@ -11776,7 +11812,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
          }
      }
  
-@@ -529,6 +1038,7 @@ impl Primitive {
+@@ -529,6 +1074,7 @@ impl Primitive {
              Primitive::PolychromeSprite(sprite) => &sprite.bounds,
              Primitive::Surface(surface) => &surface.bounds,
              Primitive::NativeView(native_view) => &native_view.bounds,
@@ -11784,7 +11820,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
          }
      }
  
-@@ -557,6 +1067,7 @@ impl Primitive {
+@@ -557,6 +1103,7 @@ impl Primitive {
              Primitive::PolychromeSprite(sprite) => &sprite.content_mask,
              Primitive::Surface(surface) => &surface.content_mask,
              Primitive::NativeView(native_view) => &native_view.content_mask,
@@ -11792,7 +11828,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
          }
      }
  }
-@@ -587,12 +1098,12 @@ struct BatchIterator<'a> {
+@@ -587,12 +1134,12 @@ struct BatchIterator<'a> {
      surfaces_iter: Peekable<slice::Iter<'a, PaintSurface>>,
      native_views_start: usize,
      native_views_iter: Peekable<slice::Iter<'a, PaintNativeView>>,
@@ -11809,7 +11845,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
          let mut orders_and_kinds = [
              (
                  self.shadows_iter.peek().map(|s| s.order),
-@@ -634,13 +1145,33 @@ impl<'a> Iterator for BatchIterator<'a> {
+@@ -634,13 +1181,33 @@ impl<'a> Iterator for BatchIterator<'a> {
  
          let first = orders_and_kinds[0];
          let second = orders_and_kinds[1];
@@ -11845,7 +11881,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
              PrimitiveKind::Shadow => {
                  let shadows_start = self.shadows_start;
                  let mut shadows_end = shadows_start + 1;
-@@ -790,6 +1321,19 @@ impl<'a> Iterator for BatchIterator<'a> {
+@@ -790,6 +1357,19 @@ impl<'a> Iterator for BatchIterator<'a> {
                      native_views_start..native_views_end,
                  ))
              }
@@ -11865,7 +11901,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
          }
      }
  }
-@@ -912,7 +1456,42 @@ pub struct Shadow {
+@@ -912,7 +1492,42 @@ pub struct Shadow {
      pub shape_bounds: Bounds<ScaledPixels>,
      pub shape_corner_radii: Corners<ScaledPixels>,
      pub inset: PaddedBool32,
@@ -11909,7 +11945,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
  }
  
  impl From<Shadow> for Primitive {
-@@ -1099,6 +1678,7 @@ pub(crate) struct SpriteAnimation {
+@@ -1099,6 +1714,7 @@ pub(crate) struct SpriteAnimation {
      transformation: TimedTransformation,
      center: Point<Pixels>,
      scale_factor: f32,
@@ -11917,7 +11953,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
      base_color: Hsla,
      sprite_index: usize,
  }
-@@ -1113,6 +1693,7 @@ impl SpriteAnimation {
+@@ -1113,6 +1729,7 @@ impl SpriteAnimation {
              transformation,
              center,
              scale_factor,
@@ -11925,7 +11961,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
              base_color: Hsla::default(),
              sprite_index: usize::MAX,
          }
-@@ -1181,10 +1762,6 @@ impl From<PaintSurface> for Primitive {
+@@ -1181,10 +1798,6 @@ impl From<PaintSurface> for Primitive {
  }
  
  /// Where a platform view shows through the scene.
@@ -11936,7 +11972,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
  #[derive(Clone, Copy, Debug)]
  pub struct PaintNativeView {
      /// The view's position among the scene's other primitives.
-@@ -1193,13 +1770,87 @@ pub struct PaintNativeView {
+@@ -1193,13 +1806,87 @@ pub struct PaintNativeView {
      pub id: NativeViewId,
      /// The hitbox that decides whether a mouse position reaches the view.
      pub hitbox_id: HitboxId,
@@ -12025,7 +12061,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
  }
  
  impl From<PaintNativeView> for Primitive {
-@@ -1208,6 +1859,88 @@ impl From<PaintNativeView> for Primitive {
+@@ -1208,6 +1895,88 @@ impl From<PaintNativeView> for Primitive {
      }
  }
  
@@ -12114,7 +12150,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
  #[derive(Clone, Copy, Debug, PartialEq)]
  #[repr(C)]
  #[expect(missing_docs)]
-@@ -1265,7 +1998,25 @@ impl PaintedPath {
+@@ -1265,7 +2034,25 @@ impl PaintedPath {
          content_mask: ContentMask<Pixels>,
          color: Background,
      ) -> Self {
@@ -12141,7 +12177,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
          let mut tiles = path.bin(scale_factor);
          tiles.retain_visible(content_mask.bounds);
          let paint = PathPaint {
-@@ -1287,6 +2038,22 @@ impl PaintedPath {
+@@ -1287,6 +2074,22 @@ impl PaintedPath {
          self.tiles.tiles().len()
      }
  
@@ -12164,7 +12200,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
      pub fn append_to(
          &self,
          paints: &mut Vec<PathPaint>,
-@@ -1353,14 +2120,13 @@ mod tests {
+@@ -1353,14 +2156,13 @@ mod tests {
          let mut scene = Scene::default();
          scene.push_layer();
          scene.insert_primitive(quad(0.));
@@ -12186,7 +12222,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
          scene.insert_primitive(quad(0.));
          // A quad beside the view shares nothing with it, so it isn't held back.
          scene.insert_primitive(quad(20.));
-@@ -1373,13 +2139,14 @@ mod tests {
+@@ -1373,13 +2175,14 @@ mod tests {
  
      #[test]
      fn a_native_view_painted_twice_is_kept_where_it_was_painted_first() {
@@ -12208,7 +12244,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
          };
          let first_hitbox = HitboxId::placeholder();
          let second_hitbox = first_hitbox.next();
-@@ -1427,6 +2194,199 @@ mod tests {
+@@ -1427,6 +2230,199 @@ mod tests {
          assert_eq!(batch_labels(&mut scene), ["underlines (1)", "quads (1)"]);
      }
  
@@ -12408,7 +12444,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
      #[test]
      fn nested_layers_are_drawn_above_their_parents() {
          // A layer has one draw order, so what it paints after a nested layer
-@@ -1472,4 +2432,113 @@ mod tests {
+@@ -1472,4 +2468,113 @@ mod tests {
          scene.pop_layer();
          assert_eq!(batch_labels(&mut scene), ["underlines (1)", "quads (1)"]);
      }
@@ -38828,7 +38864,7 @@ index 0000000000000000000000000000000000000000..d645695673349e3947e8e5ae42332d0a
 +   See the License for the specific language governing permissions and
 +   limitations under the License.
 diff --git a/third_party/gpui/gpui_linux/src/gpui_linux.rs b/third_party/gpui/gpui_linux/src/gpui_linux.rs
-index a5390e77f87710f448cabda4d802253a66ea74ee..70cc5d04e433fe9ffc0fbdf04b1f523d94407682 100644
+index a5390e77f87710f448cabda4d802253a66ea74ee..ce5e43c9a934a087954ce034334ffbfe8fbc3e60 100644
 --- a/third_party/gpui/gpui_linux/src/gpui_linux.rs
 +++ b/third_party/gpui/gpui_linux/src/gpui_linux.rs
 @@ -1,4 +1,7 @@
@@ -38837,8 +38873,8 @@ index a5390e77f87710f448cabda4d802253a66ea74ee..70cc5d04e433fe9ffc0fbdf04b1f523d
  
 -pub use linux::{current_platform, linux_platform};
 +pub use linux::{
-+    ATTACHED_NEEDS_X11, FdInterest, HostLoop, HostWatch, attached_linux_platform, current_platform,
-+    linux_platform,
++    ATTACHED_NEEDS_X11, FdInterest, HostLoop, HostWatch, SharedWaylandDisplay, WaylandNativeView,
++    WaylandViewPlacement, attached_linux_platform, current_platform, linux_platform,
 +};
 diff --git a/third_party/gpui/gpui_linux/src/linux.rs b/third_party/gpui/gpui_linux/src/linux.rs
 index c5afc4a0f5d9f48dd093eb47bec4e0dd9c3d9db1..a5631d2182c17ab5c9694fd6b7e87894bf8a9248 100644
@@ -38887,10 +38923,10 @@ index add390f1b6de5030c97b5e41bbb5bcc98cc7e63a..0c789d57a5819c02616cf5888e07b939
          Arc::new(HeadlessAtlas::default())
 diff --git a/third_party/gpui/gpui_linux/src/linux/host_loop.rs b/third_party/gpui/gpui_linux/src/linux/host_loop.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..9bf2e1d0987b869b5ce0bd5fbd82eea31c161c67
+index 0000000000000000000000000000000000000000..da498f235aa43440a645432ea7e09ac6c1a26bf9
 --- /dev/null
 +++ b/third_party/gpui/gpui_linux/src/linux/host_loop.rs
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,80 @@
 +use std::{os::fd::RawFd, time::Duration};
 +
 +#[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38909,6 +38945,32 @@ index 0000000000000000000000000000000000000000..9bf2e1d0987b869b5ce0bd5fbd82eea3
 +#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 +pub struct HostWatch(pub u64);
 +
++#[derive(Clone, Copy)]
++pub struct SharedWaylandDisplay(std::ptr::NonNull<std::ffi::c_void>);
++
++impl SharedWaylandDisplay {
++    #[allow(clippy::missing_safety_doc)]
++    pub unsafe fn from_ptr(display: std::ptr::NonNull<std::ffi::c_void>) -> Self {
++        Self(display)
++    }
++
++    pub fn as_ptr(self) -> std::ptr::NonNull<std::ffi::c_void> {
++        self.0
++    }
++}
++
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct WaylandViewPlacement {
++    pub bounds: [i32; 4],
++    pub scale: f32,
++    pub above: Option<u64>,
++}
++
++pub trait WaylandNativeView {
++    fn place(&self, placement: WaylandViewPlacement) -> anyhow::Result<()>;
++    fn hide(&self);
++}
++
 +pub trait HostLoop {
 +    fn watch_fd(
 +        &self,
@@ -38922,12 +38984,31 @@ index 0000000000000000000000000000000000000000..9bf2e1d0987b869b5ce0bd5fbd82eea3
 +    fn post_task(&self, delay: Duration, task: Box<dyn FnOnce()>);
 +
 +    fn request_quit(&self);
++
++    fn attach_wayland_view(
++        &self,
++        _parent: u64,
++        _view: u64,
++    ) -> anyhow::Result<Box<dyn WaylandNativeView>> {
++        anyhow::bail!("the host cannot attach Wayland page views")
++    }
++
++    fn wayland_display(&self) -> Option<SharedWaylandDisplay> {
++        None
++    }
++
++    fn set_display_dispatch(&self, callback: Option<Box<dyn FnMut()>>) -> anyhow::Result<()> {
++        if callback.is_some() {
++            anyhow::bail!("the host cannot dispatch a shared Wayland connection");
++        }
++        Ok(())
++    }
 +}
 +
 +pub const ATTACHED_NEEDS_X11: &str =
 +    "attached mode needs X11 until #5077 L5: set DISPLAY (XWayland works)";
 diff --git a/third_party/gpui/gpui_linux/src/linux/platform.rs b/third_party/gpui/gpui_linux/src/linux/platform.rs
-index ed77695771be3cbaf940ea8c40404e1b2df89a6d..6bf13f1646f5e0e450f93dc4e60f5e6f7ce9956c 100644
+index ed77695771be3cbaf940ea8c40404e1b2df89a6d..1bdfae33fd8402799487fc596768cbeeec428c27 100644
 --- a/third_party/gpui/gpui_linux/src/linux/platform.rs
 +++ b/third_party/gpui/gpui_linux/src/linux/platform.rs
 @@ -1,8 +1,8 @@
@@ -38984,7 +39065,7 @@ index ed77695771be3cbaf940ea8c40404e1b2df89a6d..6bf13f1646f5e0e450f93dc4e60f5e6f
                          loop_handle.insert_idle(move |_| {
                              let location = runnable.metadata().location;
                              let spawned = runnable.metadata().spawned;
-@@ -307,8 +312,31 @@ pub(crate) struct LinuxPlatform {
+@@ -307,8 +312,37 @@ pub(crate) struct LinuxPlatform {
      /// A requested switch waiting for the event loop to apply it.
      pending_mode: RefCell<Option<WindowingRequest>>,
      transition_waiter: RefCell<Option<oneshot::Sender<anyhow::Result<()>>>>,
@@ -39000,6 +39081,12 @@ index ed77695771be3cbaf940ea8c40404e1b2df89a6d..6bf13f1646f5e0e450f93dc4e60f5e6f
 +    launched: Cell<bool>,
 +    suspended: Cell<bool>,
 +    quit: Cell<AttachedQuit>,
++    #[cfg(feature = "wayland")]
++    launch_callback: RefCell<Option<Box<dyn FnOnce()>>>,
++    #[cfg(feature = "wayland")]
++    display_dispatch_scheduled: Cell<bool>,
++    #[cfg(feature = "wayland")]
++    wayland: RefCell<Option<crate::linux::SharedWaylandConnection>>,
  }
  
 +#[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39016,7 +39103,32 @@ index ed77695771be3cbaf940ea8c40404e1b2df89a6d..6bf13f1646f5e0e450f93dc4e60f5e6f
  /// What a Wayland connection made at startup may use from this process's environment.
  ///
  /// Both are taken from the environment when the platform is created, before it starts any
-@@ -348,7 +376,205 @@ impl LinuxPlatform {
+@@ -326,11 +360,19 @@ struct StartupEnvironment {
+ impl LinuxPlatform {
+     /// Creates the platform, headless until `run` connects it in its initial mode.
+     pub(crate) fn new(allowed_modes: WindowingModes) -> Self {
+-        let startup = StartupEnvironment {
+-            #[cfg(feature = "wayland")]
+-            activation_token: crate::linux::take_startup_activation_token_from_environment(),
+-            #[cfg(feature = "wayland")]
+-            wayland_socket: crate::linux::take_wayland_socket_from_environment(),
++        Self::new_with_environment(allowed_modes, true)
++    }
++
++    fn new_with_environment(allowed_modes: WindowingModes, take_environment: bool) -> Self {
++        let startup = if take_environment {
++            StartupEnvironment {
++                #[cfg(feature = "wayland")]
++                activation_token: crate::linux::take_startup_activation_token_from_environment(),
++                #[cfg(feature = "wayland")]
++                wayland_socket: crate::linux::take_wayland_socket_from_environment(),
++            }
++        } else {
++            StartupEnvironment::default()
+         };
+         let event_loop = EventLoop::try_new().expect("failed to create Linux event loop");
+         let (common, main_receiver, power_receiver) = LinuxCommon::new(event_loop.get_signal());
+@@ -348,7 +390,327 @@ impl LinuxPlatform {
              startup_environment: RefCell::new(Some(startup)),
              pending_mode: RefCell::new(None),
              transition_waiter: RefCell::new(None),
@@ -39025,15 +39137,27 @@ index ed77695771be3cbaf940ea8c40404e1b2df89a6d..6bf13f1646f5e0e450f93dc4e60f5e6f
 +    }
 +
 +    pub(crate) fn new_attached(host: Rc<dyn HostLoop>) -> anyhow::Result<Rc<Self>> {
-+        if !cfg!(feature = "x11") {
++        let shared_wayland = host.wayland_display();
++        if shared_wayland.is_none() && !cfg!(feature = "x11") {
 +            return Err(anyhow!(ATTACHED_NEEDS_X11));
 +        }
 +        let mut environment = GraphicalEnvironment::detect();
 +        environment.wayland_display = None;
-+        let backend = select_backend(WindowingModes::X11, &environment)
-+            .ok_or_else(|| anyhow!(ATTACHED_NEEDS_X11))?;
++        let backend = if shared_wayland.is_none() {
++            Some(
++                select_backend(WindowingModes::X11, &environment)
++                    .ok_or_else(|| anyhow!(ATTACHED_NEEDS_X11))?,
++            )
++        } else {
++            None
++        };
 +        let platform = Rc::new_cyclic(|this| {
-+            let mut platform = Self::new(WindowingModes::X11 | WindowingModes::HEADLESS);
++            let modes = if shared_wayland.is_some() {
++                WindowingModes::WAYLAND
++            } else {
++                WindowingModes::X11
++            };
++            let mut platform = Self::new_with_environment(modes | WindowingModes::HEADLESS, false);
 +            platform.common.borrow_mut().host_driven = true;
 +            let event_loop = platform.event_loop.borrow_mut().take();
 +            let fd = event_loop
@@ -39048,16 +39172,84 @@ index ed77695771be3cbaf940ea8c40404e1b2df89a6d..6bf13f1646f5e0e450f93dc4e60f5e6f
 +                launched: Cell::new(false),
 +                suspended: Cell::new(false),
 +                quit: Cell::new(AttachedQuit::Idle),
++                #[cfg(feature = "wayland")]
++                launch_callback: RefCell::new(None),
++                #[cfg(feature = "wayland")]
++                display_dispatch_scheduled: Cell::new(false),
++                #[cfg(feature = "wayland")]
++                wayland: RefCell::new(None),
 +            });
 +            platform
 +        });
++        if let Some(display) = shared_wayland {
++            #[cfg(feature = "wayland")]
++            {
++                let attached = platform.attached.as_ref().unwrap();
++                *attached.wayland.borrow_mut() =
++                    Some(unsafe { crate::linux::SharedWaylandConnection::new(display.as_ptr())? });
++                let this = Rc::downgrade(&platform);
++                let host = attached.host.clone();
++                attached.host.set_display_dispatch(Some(Box::new(move || {
++                    let Some(platform) = this.upgrade() else {
++                        return;
++                    };
++                    if platform
++                        .attached
++                        .as_ref()
++                        .unwrap()
++                        .display_dispatch_scheduled
++                        .replace(true)
++                    {
++                        return;
++                    }
++                    let this = this.clone();
++                    host.post_task(
++                        std::time::Duration::ZERO,
++                        Box::new(move || {
++                            if let Some(platform) = this.upgrade() {
++                                platform
++                                    .attached
++                                    .as_ref()
++                                    .unwrap()
++                                    .display_dispatch_scheduled
++                                    .set(false);
++                                platform.dispatch_shared_wayland();
++                            }
++                        }),
++                    );
++                })))?;
++                let this = Rc::downgrade(&platform);
++                attached.host.post_task(
++                    std::time::Duration::from_secs(10),
++                    Box::new(move || {
++                        if let Some(platform) = this.upgrade()
++                            && platform.connection.borrow().is_headless()
++                        {
++                            let attached = platform.attached.as_ref().unwrap();
++                            log::error!("shared Wayland initialization timed out");
++                            attached.host.set_display_dispatch(None).log_err();
++                            attached.wayland.borrow_mut().take();
++                            attached.launch_callback.borrow_mut().take();
++                            platform.request_attached_quit();
++                        }
++                    }),
++                );
++                platform.watch_host_loop()?;
++                return Ok(platform);
++            }
++            #[cfg(not(feature = "wayland"))]
++            {
++                let _ = display;
++                anyhow::bail!("Wayland support is not compiled into this app");
++            }
++        }
 +        let startup = platform
 +            .startup_environment
 +            .borrow_mut()
 +            .take()
 +            .unwrap_or_default();
 +        let connection = platform
-+            .connect(backend, &environment, startup)
++            .connect(backend.unwrap(), &environment, startup)
 +            .context("connecting the attached GPUI platform to X11")?;
 +        platform.replace_connection(connection);
 +        platform.watch_host_loop()?;
@@ -39090,7 +39282,49 @@ index ed77695771be3cbaf940ea8c40404e1b2df89a6d..6bf13f1646f5e0e450f93dc4e60f5e6f
 +            log::error!("an attached GPUI platform can only be launched once");
 +            return;
          }
++        #[cfg(feature = "wayland")]
++        if attached.wayland.borrow().is_some() && self.connection.borrow().is_headless() {
++            *attached.launch_callback.borrow_mut() = Some(on_finish_launching);
++            return;
++        }
 +        on_finish_launching();
++        self.dispatch_attached();
++    }
++
++    #[cfg(feature = "wayland")]
++    fn dispatch_shared_wayland(&self) {
++        let Some(attached) = self.attached.as_ref() else {
++            return;
++        };
++        let result = {
++            let mut shared = attached.wayland.borrow_mut();
++            let Some(shared) = shared.as_mut() else {
++                return;
++            };
++            shared.dispatch(
++                self.loop_handle.clone(),
++                self.common.clone(),
++                &GraphicalEnvironment::detect(),
++                attached.host.clone(),
++            )
++        };
++        match result {
++            Ok(Some(connection)) => {
++                self.replace_connection(DisplayConnection::Wayland(connection));
++                let callback = attached.launch_callback.borrow_mut().take();
++                if let Some(callback) = callback {
++                    callback();
++                }
++            }
++            Ok(None) => {}
++            Err(error) => {
++                log::error!("shared Wayland startup or dispatch failed: {error:#}");
++                attached.host.set_display_dispatch(None).log_err();
++                attached.wayland.borrow_mut().take();
++                attached.launch_callback.borrow_mut().take();
++                self.request_attached_quit();
++            }
++        }
 +        self.dispatch_attached();
 +    }
 +
@@ -39222,11 +39456,31 @@ index ed77695771be3cbaf940ea8c40404e1b2df89a6d..6bf13f1646f5e0e450f93dc4e60f5e6f
      }
  
      /// Connects in the initial mode, before the app finishes launching.
-@@ -559,6 +785,12 @@ impl LinuxPlatform {
+@@ -508,6 +870,16 @@ impl LinuxPlatform {
+ 
+     /// Validates a requested switch, then leaves it for the event loop to apply.
+     fn request_mode(&self, mode: WindowingRequest) -> Task<anyhow::Result<()>> {
++        #[cfg(feature = "wayland")]
++        if self
++            .attached
++            .as_ref()
++            .is_some_and(|attached| attached.wayland.borrow().is_some())
++        {
++            return Task::ready(Err(anyhow!(
++                "the engine owns the shared Wayland connection"
++            )));
++        }
+         if self.pending_mode.borrow().is_some() {
+             return Task::ready(Err(anyhow!(
+                 "a display mode transition is already in progress"
+@@ -559,6 +931,15 @@ impl LinuxPlatform {
  
  impl Drop for LinuxPlatform {
      fn drop(&mut self) {
 +        if let Some(attached) = self.attached.as_ref() {
++            attached.host.set_display_dispatch(None).log_err();
++            #[cfg(feature = "wayland")]
++            attached.wayland.borrow_mut().take();
 +            if let Some(watch) = attached.watch.take() {
 +                attached.host.unwatch(watch);
 +            }
@@ -39235,7 +39489,7 @@ index ed77695771be3cbaf940ea8c40404e1b2df89a6d..6bf13f1646f5e0e450f93dc4e60f5e6f
          self.replace_connection(DisplayConnection::Headless(HeadlessConnection::new()));
          #[cfg(feature = "x11")]
          crate::linux::wait_for_clipboard_handovers();
-@@ -663,6 +895,9 @@ impl Platform for LinuxPlatform {
+@@ -663,6 +1044,9 @@ impl Platform for LinuxPlatform {
      }
  
      fn run(&self, on_finish_launching: Box<dyn FnOnce()>) {
@@ -39245,7 +39499,7 @@ index ed77695771be3cbaf940ea8c40404e1b2df89a6d..6bf13f1646f5e0e450f93dc4e60f5e6f
          self.connect_initially();
          on_finish_launching();
  
-@@ -684,6 +919,10 @@ impl Platform for LinuxPlatform {
+@@ -684,6 +1068,10 @@ impl Platform for LinuxPlatform {
      }
  
      fn quit(&self) {
@@ -39256,7 +39510,7 @@ index ed77695771be3cbaf940ea8c40404e1b2df89a6d..6bf13f1646f5e0e450f93dc4e60f5e6f
          self.with_common(|common| common.signal.stop());
      }
  
-@@ -808,6 +1047,10 @@ impl Platform for LinuxPlatform {
+@@ -808,6 +1196,10 @@ impl Platform for LinuxPlatform {
          handle: AnyWindowHandle,
          options: WindowParams,
      ) -> anyhow::Result<Box<dyn PlatformWindow>> {
@@ -39267,7 +39521,7 @@ index ed77695771be3cbaf940ea8c40404e1b2df89a6d..6bf13f1646f5e0e450f93dc4e60f5e6f
          self.connection.borrow().open_window(handle, options)
      }
  
-@@ -1591,6 +1834,7 @@ pub(super) fn keystroke_from_xkb(
+@@ -1591,6 +1983,7 @@ pub(super) fn keystroke_from_xkb(
          modifiers,
          key,
          key_char,
@@ -39275,11 +39529,82 @@ index ed77695771be3cbaf940ea8c40404e1b2df89a6d..6bf13f1646f5e0e450f93dc4e60f5e6f
      }
  }
  
+diff --git a/third_party/gpui/gpui_linux/src/linux/wayland.rs b/third_party/gpui/gpui_linux/src/linux/wayland.rs
+index cbc962bcffe742c4a2f7ba84906eaf68aa3ff77d..f000b9a3567276569318f834394b49ef5095a45f 100644
+--- a/third_party/gpui/gpui_linux/src/linux/wayland.rs
++++ b/third_party/gpui/gpui_linux/src/linux/wayland.rs
+@@ -2,14 +2,17 @@ mod client;
+ mod clipboard;
+ mod cursor;
+ mod display;
++mod native_views;
+ mod popup;
+ mod serial;
++mod shared_display;
+ mod window;
+ 
+ /// Contains Types for configuring layer_shell surfaces.
+ pub mod layer_shell;
+ 
+ pub(crate) use client::*;
++pub(crate) use shared_display::SharedWaylandConnection;
+ 
+ use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape;
+ 
 diff --git a/third_party/gpui/gpui_linux/src/linux/wayland/client.rs b/third_party/gpui/gpui_linux/src/linux/wayland/client.rs
-index 5fd2bd7334b1dd0dc45e9550534036ad8ea3692c..d4f69adf49dc54b339cd433a694ebe22f54abf2b 100644
+index 5fd2bd7334b1dd0dc45e9550534036ad8ea3692c..91996dc851c295c338b56284a4c91bfa630fedb9 100644
 --- a/third_party/gpui/gpui_linux/src/linux/wayland/client.rs
 +++ b/third_party/gpui/gpui_linux/src/linux/wayland/client.rs
-@@ -689,7 +689,9 @@ impl WaylandClientStatePtr {
+@@ -26,7 +26,9 @@ use smallvec::SmallVec;
+ use wayland_backend::client::ObjectId;
+ use wayland_backend::protocol::WEnum;
+ use wayland_client::event_created_child;
+-use wayland_client::globals::{GlobalList, GlobalListContents, registry_queue_init};
++use wayland_client::globals::{GlobalListContents, registry_queue_init};
++
++use super::shared_display::{SharedGlobals, WaylandRegistry};
+ use wayland_client::protocol::wl_callback::{self, WlCallback};
+ use wayland_client::protocol::wl_data_device_manager::DndAction;
+ use wayland_client::protocol::wl_data_offer::WlDataOffer;
+@@ -265,15 +267,17 @@ pub struct Globals {
+     pub system_bell: Option<xdg_system_bell_v1::XdgSystemBellV1>,
+     pub executor: ForegroundExecutor,
+     pub frame_ping: Ping,
++    pub native_host: Option<Rc<dyn crate::linux::HostLoop>>,
+ }
+ 
+ impl Globals {
+     fn new(
+-        globals: GlobalList,
++        globals: WaylandRegistry,
+         executor: ForegroundExecutor,
+         qh: QueueHandle<WaylandClientStatePtr>,
+         seat: wl_seat::WlSeat,
+         frame_ping: Ping,
++        native_host: Option<Rc<dyn crate::linux::HostLoop>>,
+     ) -> anyhow::Result<Self> {
+         let dialog_v = XdgWmDialogV1::interface().version;
+         Ok(Globals {
+@@ -317,6 +321,7 @@ impl Globals {
+             executor,
+             qh,
+             frame_ping,
++            native_host,
+         })
+     }
+ }
+@@ -577,6 +582,10 @@ impl WaylandClientState {
+ pub struct WaylandClientStatePtr(Weak<RefCell<WaylandClientState>>);
+ 
+ impl WaylandClientStatePtr {
++    pub(super) fn empty() -> Self {
++        Self(Weak::new())
++    }
++
+     pub fn get_client(&self) -> Rc<RefCell<WaylandClientState>> {
+         self.0
+             .upgrade()
+@@ -689,7 +698,9 @@ impl WaylandClientStatePtr {
              return false;
          };
  
@@ -39290,7 +39615,166 @@ index 5fd2bd7334b1dd0dc45e9550534036ad8ea3692c..d4f69adf49dc54b339cd433a694ebe22
          let uri_list = file_uri_list(paths);
          if uri_list.is_empty() {
              return false;
-@@ -2315,6 +2317,7 @@ impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for WaylandClientStatePtr {
+@@ -995,18 +1006,58 @@ impl WaylandConnection {
+         };
+         let conn =
+             Connection::from_socket(stream).context("failed to connect to Wayland compositor")?;
+-        let (globals, mut event_queue) = registry_queue_init::<WaylandClientStatePtr>(&conn)
++        let (globals, event_queue) = registry_queue_init::<WaylandClientStatePtr>(&conn)
+             .context("failed to initialize Wayland registry")?;
+-        let qh = event_queue.handle();
++        let (client, mut event_queue) = Self::from_registry(
++            handle.clone(),
++            common,
++            environment,
++            activation_token,
++            conn.clone(),
++            WaylandRegistry::Owned(globals),
++            event_queue,
++            false,
++            None,
++        )?;
++        let mut pointer = WaylandClientStatePtr(Rc::downgrade(&client.0));
++        event_queue
++            .roundtrip(&mut pointer)
++            .context("failed to receive initial Wayland state")
++            .log_err();
++        client.register_source(
++            handle.insert_source(WaylandSource::new(conn, event_queue), {
++                move |_, queue, _| queue.dispatch_pending(&mut pointer)
++            }),
++            "failed to register Wayland connection source",
++        )?;
++        Ok(client)
++    }
++
++    pub(super) fn pointer(&self) -> WaylandClientStatePtr {
++        WaylandClientStatePtr(Rc::downgrade(&self.0))
++    }
+ 
++    #[allow(clippy::too_many_arguments)]
++    pub(super) fn from_registry(
++        handle: LoopHandle<'static, ()>,
++        common: Rc<RefCell<LinuxCommon>>,
++        environment: &GraphicalEnvironment,
++        activation_token: Option<String>,
++        conn: Connection,
++        globals: WaylandRegistry,
++        event_queue: wayland_client::EventQueue<WaylandClientStatePtr>,
++        shared: bool,
++        native_host: Option<Rc<dyn crate::linux::HostLoop>>,
++    ) -> anyhow::Result<(Self, wayland_client::EventQueue<WaylandClientStatePtr>)> {
++        let qh = event_queue.handle();
+         let mut seat: Option<wl_seat::WlSeat> = None;
+         #[allow(clippy::mutable_key_type)]
+         let mut in_progress_outputs = HashMap::default();
+         #[allow(clippy::mutable_key_type)]
+         let mut wl_outputs: HashMap<ObjectId, wl_output::WlOutput> = HashMap::default();
+         let mut output_globals: HashMap<u32, ObjectId> = HashMap::default();
+-        globals.contents().with_list(|list| -> anyhow::Result<()> {
+-            for global in list {
++        {
++            for global in globals.list() {
+                 match &global.interface[..] {
+                     "wl_seat" => {
+                         seat = Some(globals.registry().bind::<wl_seat::WlSeat, _, _>(
+@@ -1030,10 +1081,13 @@ impl WaylandConnection {
+                     _ => {}
+                 }
+             }
+-            Ok(())
+-        })?;
++        }
+ 
+-        let compositor_gpu = detect_compositor_gpu();
++        let compositor_gpu = if shared {
++            None
++        } else {
++            detect_compositor_gpu()
++        };
+         let gpu_context = Rc::new(RefCell::new(None));
+ 
+         let (frame_ping, frame_ping_source) =
+@@ -1047,6 +1101,7 @@ impl WaylandConnection {
+             qh.clone(),
+             seat.clone(),
+             frame_ping,
++            native_host,
+         )
+         .context("failed to bind required Wayland globals")?;
+ 
+@@ -1221,23 +1276,7 @@ impl WaylandConnection {
+             "failed to register desktop portal source",
+         )?;
+ 
+-        // Receive the outputs' descriptions now, so displays are known before
+-        // the app's first windows open.
+-        let mut pointer = pointer;
+-        event_queue
+-            .roundtrip(&mut pointer)
+-            .context("failed to receive initial Wayland state")
+-            .log_err();
+-
+-        client.register_source(
+-            handle.insert_source(WaylandSource::new(conn, event_queue), {
+-                let mut client = pointer;
+-                move |_, queue, _| queue.dispatch_pending(&mut client)
+-            }),
+-            "failed to register Wayland connection source",
+-        )?;
+-
+-        Ok(client)
++        Ok((client, event_queue))
+     }
+ 
+     fn register_source<E: std::fmt::Display>(
+@@ -1610,15 +1649,44 @@ fn detect_compositor_gpu() -> Option<CompositorGpuHint> {
+     crate::linux::compositor_gpu_hint_from_dev_t(state.device?)
+ }
+ 
++impl Dispatch<wl_registry::WlRegistry, SharedGlobals> for WaylandClientStatePtr {
++    fn event(
++        this: &mut Self,
++        registry: &wl_registry::WlRegistry,
++        event: wl_registry::Event,
++        globals: &SharedGlobals,
++        conn: &Connection,
++        qh: &QueueHandle<Self>,
++    ) {
++        globals.update(&event);
++        if this.0.upgrade().is_some() {
++            this.registry_event(registry, event, conn, qh);
++        }
++    }
++}
++
+ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for WaylandClientStatePtr {
+     fn event(
+         this: &mut Self,
+         registry: &wl_registry::WlRegistry,
+         event: wl_registry::Event,
+         _: &GlobalListContents,
+-        _: &Connection,
++        conn: &Connection,
++        qh: &QueueHandle<Self>,
++    ) {
++        this.registry_event(registry, event, conn, qh);
++    }
++}
++
++impl WaylandClientStatePtr {
++    fn registry_event(
++        &mut self,
++        registry: &wl_registry::WlRegistry,
++        event: wl_registry::Event,
++        _conn: &Connection,
+         qh: &QueueHandle<Self>,
+     ) {
++        let this = self;
+         let client = this.get_client();
+         let mut state = client.borrow_mut();
+ 
+@@ -2315,6 +2383,7 @@ impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for WaylandClientStatePtr {
                                  modifiers: Modifiers::default(),
                                  key: commit_text.clone(),
                                  key_char: Some(commit_text),
@@ -39298,7 +39782,7 @@ index 5fd2bd7334b1dd0dc45e9550534036ad8ea3692c..d4f69adf49dc54b339cd433a694ebe22
                              },
                              is_held: false,
                              prefer_character_input: false,
-@@ -2706,6 +2709,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+@@ -2706,6 +2775,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                                  modifiers: state.modifiers,
                                  touch_phase: TouchPhase::Moved,
                                  source: ScrollSource::Pointer,
@@ -39306,7 +39790,7 @@ index 5fd2bd7334b1dd0dc45e9550534036ad8ea3692c..d4f69adf49dc54b339cd433a694ebe22
                              });
                              drop(state);
                              window.handle_input(input);
-@@ -2719,6 +2723,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+@@ -2719,6 +2789,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                              modifiers: state.modifiers,
                              touch_phase: TouchPhase::Moved,
                              source: ScrollSource::Pointer,
@@ -39314,7 +39798,7 @@ index 5fd2bd7334b1dd0dc45e9550534036ad8ea3692c..d4f69adf49dc54b339cd433a694ebe22
                          });
                          drop(state);
                          window.handle_input(input);
-@@ -2766,7 +2771,7 @@ impl Dispatch<zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1, ()>
+@@ -2766,7 +2837,7 @@ impl Dispatch<zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1, ()>
          match event {
              zwp_pointer_gesture_pinch_v1::Event::Begin {
                  serial: _,
@@ -39323,7 +39807,7 @@ index 5fd2bd7334b1dd0dc45e9550534036ad8ea3692c..d4f69adf49dc54b339cd433a694ebe22
                  surface: _,
                  fingers: _,
              } => {
-@@ -2776,11 +2781,12 @@ impl Dispatch<zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1, ()>
+@@ -2776,11 +2847,12 @@ impl Dispatch<zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1, ()>
                      delta: 0.0,
                      modifiers: state.modifiers,
                      phase: TouchPhase::Started,
@@ -39337,7 +39821,7 @@ index 5fd2bd7334b1dd0dc45e9550534036ad8ea3692c..d4f69adf49dc54b339cd433a694ebe22
                  let new_absolute_scale = scale as f32;
                  let previous_scale = state.pinch_scale;
                  let zoom_delta = new_absolute_scale - previous_scale;
-@@ -2791,13 +2797,14 @@ impl Dispatch<zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1, ()>
+@@ -2791,13 +2863,14 @@ impl Dispatch<zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1, ()>
                      delta: zoom_delta,
                      modifiers: state.modifiers,
                      phase: TouchPhase::Moved,
@@ -39353,7 +39837,7 @@ index 5fd2bd7334b1dd0dc45e9550534036ad8ea3692c..d4f69adf49dc54b339cd433a694ebe22
                  cancelled: _,
              } => {
                  state.pinch_scale = 1.0;
-@@ -2806,6 +2813,7 @@ impl Dispatch<zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1, ()>
+@@ -2806,6 +2879,7 @@ impl Dispatch<zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1, ()>
                      delta: 0.0,
                      modifiers: state.modifiers,
                      phase: TouchPhase::Ended,
@@ -39361,11 +39845,478 @@ index 5fd2bd7334b1dd0dc45e9550534036ad8ea3692c..d4f69adf49dc54b339cd433a694ebe22
                  });
                  drop(state);
                  window.handle_input(input);
+diff --git a/third_party/gpui/gpui_linux/src/linux/wayland/native_views.rs b/third_party/gpui/gpui_linux/src/linux/wayland/native_views.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..a7a5cd75409b7a036164c50b0bfea0dd596a0f0d
+--- /dev/null
++++ b/third_party/gpui/gpui_linux/src/linux/wayland/native_views.rs
+@@ -0,0 +1,218 @@
++use std::{
++    any::Any,
++    cell::RefCell,
++    ffi::c_void,
++    ptr::NonNull,
++    rc::{Rc, Weak},
++};
++
++use gpui::{Corners, NativeViewId, PaintNativeView, ScaledPixels, Scene};
++use gpui_util::ResultExt as _;
++
++use crate::linux::{HostLoop, WaylandNativeView, WaylandViewPlacement};
++
++struct AttachedView {
++    id: NativeViewId,
++    token: u64,
++    host: Box<dyn WaylandNativeView>,
++    placement: Option<WaylandViewPlacement>,
++}
++
++pub(super) struct WaylandNativeViews {
++    host: Option<Rc<dyn HostLoop>>,
++    parent: u64,
++    views: RefCell<Vec<AttachedView>>,
++}
++
++struct Attachment {
++    views: Weak<WaylandNativeViews>,
++    id: NativeViewId,
++}
++
++impl Drop for Attachment {
++    fn drop(&mut self) {
++        if let Some(views) = self.views.upgrade() {
++            views.views.borrow_mut().retain(|view| view.id != self.id);
++        }
++    }
++}
++
++impl WaylandNativeViews {
++    pub(super) fn new(host: Option<Rc<dyn HostLoop>>, parent: u64) -> Rc<Self> {
++        Rc::new(Self {
++            host,
++            parent,
++            views: RefCell::new(Vec::new()),
++        })
++    }
++
++    pub(super) fn attach(
++        self: &Rc<Self>,
++        id: NativeViewId,
++        token: NonNull<c_void>,
++    ) -> Option<Box<dyn Any>> {
++        let host = self.host.as_ref()?;
++        let token = token.as_ptr() as usize as u64;
++        if self
++            .views
++            .borrow()
++            .iter()
++            .any(|view| view.token == token || view.id == id)
++        {
++            return None;
++        }
++        let host = host.attach_wayland_view(self.parent, token).log_err()?;
++        self.views.borrow_mut().push(AttachedView {
++            id,
++            token,
++            host,
++            placement: None,
++        });
++        Some(Box::new(Attachment {
++            views: Rc::downgrade(self),
++            id,
++        }))
++    }
++
++    pub(super) fn detach_all(&self) {
++        self.views.borrow_mut().clear();
++    }
++
++    pub(super) fn draw(&self, scene: &Scene, scale: f32) {
++        let mut views = self.views.borrow_mut();
++        let mut above = None;
++        for painted in scene.attached_native_views() {
++            let Some(view) = views.iter_mut().find(|view| view.id == painted.id) else {
++                continue;
++            };
++            let placement = placement(painted, scale, above)
++                .filter(|_| !scene.has_gpu_paint_above_native_view(painted));
++            match placement {
++                Some(placement) => {
++                    if view.host.place(placement).log_err().is_some() {
++                        view.placement = Some(placement);
++                        above = Some(view.token);
++                    } else {
++                        view.host.hide();
++                        view.placement = None;
++                    }
++                }
++                None => {
++                    if view.placement.take().is_some() {
++                        view.host.hide();
++                    }
++                }
++            }
++        }
++        for view in views.iter_mut() {
++            if !scene
++                .attached_native_views()
++                .any(|painted| painted.id == view.id)
++                && view.placement.take().is_some()
++            {
++                view.host.hide();
++            }
++        }
++    }
++}
++
++fn placement(
++    painted: &PaintNativeView,
++    scale: f32,
++    above: Option<u64>,
++) -> Option<WaylandViewPlacement> {
++    if !scale.is_finite()
++        || scale <= 0.0
++        || scale > 16.0
++        || painted.is_transformed()
++        || painted.opacity != 1.0
++        || painted.hole_corner_radii != Corners::<ScaledPixels>::default()
++        || painted.bounds.intersect(&painted.content_mask.bounds) != painted.bounds
++    {
++        return None;
++    }
++    let bounds = painted.bounds;
++    if bounds.size.width.0 > 32767.0 || bounds.size.height.0 > 32767.0 {
++        return None;
++    }
++    let values = [
++        bounds.origin.x.0 / scale,
++        bounds.origin.y.0 / scale,
++        (bounds.origin.x + bounds.size.width).0 / scale,
++        (bounds.origin.y + bounds.size.height).0 / scale,
++    ];
++    if values
++        .iter()
++        .any(|value| !value.is_finite() || value.abs() > 32767.0)
++    {
++        return None;
++    }
++    let [left, top, right, bottom] = values.map(|value| value.round() as i32);
++    if right <= left || bottom <= top {
++        return None;
++    }
++    Some(WaylandViewPlacement {
++        bounds: [left, top, right - left, bottom - top],
++        scale,
++        above,
++    })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use gpui::{Bounds, ContentMask, HitboxId, Hsla, Quad, point, size};
++
++    fn page(id: u64) -> PaintNativeView {
++        PaintNativeView::new(
++            NativeViewId::for_test(id),
++            HitboxId::placeholder(),
++            Bounds::new(
++                point(ScaledPixels(20.0), ScaledPixels(40.0)),
++                size(ScaledPixels(200.0), ScaledPixels(100.0)),
++            ),
++            ContentMask::default(),
++            Hsla::transparent_black(),
++        )
++    }
++
++    #[test]
++    fn placement_scales_edges_and_refuses_unsupported_composition() {
++        let mut page = page(1);
++        page.content_mask.bounds = page.bounds;
++        assert_eq!(
++            placement(&page, 2.0, Some(8)),
++            Some(WaylandViewPlacement {
++                bounds: [10, 20, 100, 50],
++                scale: 2.0,
++                above: Some(8)
++            })
++        );
++        assert!(placement(&page, f32::NAN, None).is_none());
++        assert!(placement(&page, 0.0, None).is_none());
++        page.opacity = 0.5;
++        assert!(placement(&page, 2.0, None).is_none());
++        page.opacity = 1.0;
++        page.hole_corner_radii.top_left = ScaledPixels(4.0);
++        assert!(placement(&page, 2.0, None).is_none());
++        page.hole_corner_radii = Corners::default();
++        page.content_mask.bounds.size.width = ScaledPixels(100.0);
++        assert!(placement(&page, 2.0, None).is_none());
++    }
++
++    #[test]
++    fn a_shell_overlay_above_the_page_prevents_native_overpaint() {
++        let mut page = page(1);
++        page.content_mask.bounds = page.bounds;
++        let mut scene = Scene::default();
++        scene.insert_primitive(page);
++        scene.insert_primitive(Quad {
++            bounds: page.bounds,
++            content_mask: page.content_mask,
++            ..Default::default()
++        });
++        scene.finish();
++        let page = scene.attached_native_views().next().unwrap();
++        assert!(scene.has_gpu_paint_above_native_view(page));
++    }
++}
+diff --git a/third_party/gpui/gpui_linux/src/linux/wayland/shared_display.rs b/third_party/gpui/gpui_linux/src/linux/wayland/shared_display.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..d5cf58b448091a0802ed9b1ff82b27c2510d8f52
+--- /dev/null
++++ b/third_party/gpui/gpui_linux/src/linux/wayland/shared_display.rs
+@@ -0,0 +1,202 @@
++use std::{
++    cell::RefCell,
++    ffi::c_void,
++    ops::RangeInclusive,
++    ptr::NonNull,
++    rc::Rc,
++    sync::{
++        Arc, Mutex,
++        atomic::{AtomicBool, Ordering},
++    },
++};
++
++use calloop::LoopHandle;
++use gpui::GraphicalEnvironment;
++use wayland_client::{
++    Connection, Dispatch, EventQueue, Proxy, QueueHandle,
++    globals::{Global, GlobalList},
++    protocol::{wl_callback, wl_registry},
++};
++
++use crate::linux::LinuxCommon;
++
++use super::client::{WaylandClientStatePtr, WaylandConnection};
++
++#[derive(Clone, Default)]
++pub(super) struct SharedGlobals(Arc<Mutex<Vec<Global>>>);
++
++impl SharedGlobals {
++    pub(super) fn update(&self, event: &wl_registry::Event) {
++        let mut globals = self.0.lock().unwrap();
++        match event {
++            wl_registry::Event::Global {
++                name,
++                interface,
++                version,
++            } => {
++                globals.push(Global {
++                    name: *name,
++                    interface: interface.clone(),
++                    version: *version,
++                });
++            }
++            wl_registry::Event::GlobalRemove { name } => {
++                globals.retain(|global| global.name != *name);
++            }
++            _ => {}
++        }
++    }
++}
++
++pub(super) enum WaylandRegistry {
++    Owned(GlobalList),
++    Shared {
++        registry: wl_registry::WlRegistry,
++        globals: SharedGlobals,
++    },
++}
++
++impl WaylandRegistry {
++    pub(super) fn list(&self) -> Vec<Global> {
++        match self {
++            Self::Owned(globals) => globals.contents().clone_list(),
++            Self::Shared { globals, .. } => globals.0.lock().unwrap().clone(),
++        }
++    }
++
++    pub(super) fn registry(&self) -> &wl_registry::WlRegistry {
++        match self {
++            Self::Owned(globals) => globals.registry(),
++            Self::Shared { registry, .. } => registry,
++        }
++    }
++
++    pub(super) fn bind<I, State, U>(
++        &self,
++        qh: &QueueHandle<State>,
++        versions: RangeInclusive<u32>,
++        data: U,
++    ) -> anyhow::Result<I>
++    where
++        I: Proxy + 'static,
++        State: Dispatch<I, U> + 'static,
++        U: Send + Sync + 'static,
++    {
++        let interface = I::interface();
++        anyhow::ensure!(
++            *versions.end() <= interface.version,
++            "unsupported client protocol version"
++        );
++        let global = self
++            .list()
++            .into_iter()
++            .find(|global| global.interface == interface.name)
++            .ok_or_else(|| anyhow::anyhow!("{} is unavailable", interface.name))?;
++        anyhow::ensure!(
++            global.version >= *versions.start(),
++            "{} is too old",
++            interface.name
++        );
++        Ok(self
++            .registry()
++            .bind(global.name, global.version.min(*versions.end()), qh, data))
++    }
++}
++
++#[derive(Clone, Default)]
++struct SyncDone(Arc<AtomicBool>);
++
++impl SyncDone {
++    fn take(&self) -> bool {
++        self.0.swap(false, Ordering::AcqRel)
++    }
++}
++
++impl Dispatch<wl_callback::WlCallback, SyncDone> for WaylandClientStatePtr {
++    fn event(
++        _: &mut Self,
++        _: &wl_callback::WlCallback,
++        event: wl_callback::Event,
++        done: &SyncDone,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        if matches!(event, wl_callback::Event::Done { .. }) {
++            done.0.store(true, Ordering::Release);
++        }
++    }
++}
++
++pub(crate) struct SharedWaylandConnection {
++    conn: Connection,
++    queue: Option<EventQueue<WaylandClientStatePtr>>,
++    pointer: WaylandClientStatePtr,
++    registry: Option<WaylandRegistry>,
++    done: SyncDone,
++    initializing: Option<WaylandConnection>,
++    ready: bool,
++}
++
++impl SharedWaylandConnection {
++    pub(crate) unsafe fn new(display: NonNull<c_void>) -> anyhow::Result<Self> {
++        let backend = unsafe {
++            wayland_backend::client::Backend::from_foreign_display(display.as_ptr().cast())
++        };
++        let conn = Connection::from_backend(backend);
++        let queue = conn.new_event_queue();
++        let globals = SharedGlobals::default();
++        let registry = conn
++            .display()
++            .get_registry(&queue.handle(), globals.clone());
++        let done = SyncDone::default();
++        conn.display().sync(&queue.handle(), done.clone());
++        conn.flush()?;
++        Ok(Self {
++            conn,
++            queue: Some(queue),
++            pointer: WaylandClientStatePtr::empty(),
++            registry: Some(WaylandRegistry::Shared { registry, globals }),
++            done,
++            initializing: None,
++            ready: false,
++        })
++    }
++
++    pub(crate) fn dispatch(
++        &mut self,
++        handle: LoopHandle<'static, ()>,
++        common: Rc<RefCell<LinuxCommon>>,
++        environment: &GraphicalEnvironment,
++        host: Rc<dyn crate::linux::HostLoop>,
++    ) -> anyhow::Result<Option<WaylandConnection>> {
++        self.queue
++            .as_mut()
++            .unwrap()
++            .dispatch_pending(&mut self.pointer)?;
++        let mut initialized = None;
++        if self.done.take() {
++            if let Some(registry) = self.registry.take() {
++                let (client, queue) = WaylandConnection::from_registry(
++                    handle,
++                    common,
++                    environment,
++                    None,
++                    self.conn.clone(),
++                    registry,
++                    self.queue.take().unwrap(),
++                    true,
++                    Some(host),
++                )?;
++                self.pointer = client.pointer();
++                self.conn.display().sync(&queue.handle(), self.done.clone());
++                self.queue = Some(queue);
++                self.initializing = Some(client);
++            } else if !self.ready {
++                self.ready = true;
++                initialized = self.initializing.take();
++            }
++        }
++        self.conn.flush()?;
++        Ok(initialized)
++    }
++}
 diff --git a/third_party/gpui/gpui_linux/src/linux/wayland/window.rs b/third_party/gpui/gpui_linux/src/linux/wayland/window.rs
-index df2476dfbc667e7e1676aff64c0cd6dd7a754b78..d75d856dc60282f767c799b0d1c84f91971ac047 100644
+index df2476dfbc667e7e1676aff64c0cd6dd7a754b78..668e70c170207401c5340957b325cf42b2c66051 100644
 --- a/third_party/gpui/gpui_linux/src/linux/wayland/window.rs
 +++ b/third_party/gpui/gpui_linux/src/linux/wayland/window.rs
-@@ -963,6 +963,7 @@ impl WaylandWindowStatePtr {
+@@ -551,6 +551,7 @@ pub struct WaylandWindowStatePtr {
+     callbacks: Rc<RefCell<Callbacks>>,
+     frame_loop: Rc<Cell<FrameLoop>>,
+     frame_ping: Ping,
++    native_views: Rc<super::native_views::WaylandNativeViews>,
+ }
+ 
+ impl WaylandWindowState {
+@@ -774,6 +775,7 @@ pub enum ImeInput {
+ impl Drop for WaylandWindow {
+     fn drop(&mut self) {
+         self.0.frame_loop.set(FrameLoop::Parked);
++        self.0.native_views.detach_all();
+ 
+         let mut state = self.0.state.borrow_mut();
+         let surface_id = state.surface.id();
+@@ -869,6 +871,10 @@ impl WaylandWindow {
+             .map(|viewporter| viewporter.get_viewport(&surface, &globals.qh, ()));
+ 
+         let frame_ping = globals.frame_ping.clone();
++        let native_views = super::native_views::WaylandNativeViews::new(
++            globals.native_host.clone(),
++            surface.id().as_ptr() as usize as u64,
++        );
+         let this = Self(WaylandWindowStatePtr {
+             state: Rc::new(RefCell::new(WaylandWindowState::new(
+                 handle,
+@@ -886,6 +892,7 @@ impl WaylandWindow {
+             callbacks: Rc::new(RefCell::new(Callbacks::default())),
+             frame_loop: Rc::new(Cell::new(FrameLoop::Unconfigured)),
+             frame_ping,
++            native_views,
+         });
+ 
+         // Kick things off
+@@ -963,6 +970,7 @@ impl WaylandWindowStatePtr {
              require_presentation,
              signal_at,
              signal_source,
@@ -39373,7 +40324,7 @@ index df2476dfbc667e7e1676aff64c0cd6dd7a754b78..d75d856dc60282f767c799b0d1c84f91
          });
          self.update_ime_enabled();
          drop(callbacks);
-@@ -1912,6 +1913,13 @@ impl PlatformWindow for WaylandWindow {
+@@ -1912,6 +1920,13 @@ impl PlatformWindow for WaylandWindow {
          }
      }
  
@@ -39387,12 +40338,22 @@ index df2476dfbc667e7e1676aff64c0cd6dd7a754b78..d75d856dc60282f767c799b0d1c84f91
      fn request_attention(&self) {}
  
      fn is_active(&self) -> bool {
-@@ -2047,11 +2055,11 @@ impl PlatformWindow for WaylandWindow {
+@@ -2047,11 +2062,21 @@ impl PlatformWindow for WaylandWindow {
          self.0.callbacks.borrow_mut().button_layout_changed = Some(callback);
      }
  
 -    fn draw(&self, scene: &Scene) {
++    unsafe fn attach_native_view(
++        &self,
++        id: gpui::NativeViewId,
++        view: NonNull<c_void>,
++    ) -> Option<Box<dyn std::any::Any>> {
++        self.0.native_views.attach(id, view)
++    }
++
 +    fn draw(&self, scene: &Scene) -> bool {
++        let scale = self.borrow().scale;
++        self.0.native_views.draw(scene, scale);
          let mut state = self.borrow_mut();
          let state = &mut *state;
          let Some(renderer) = &mut state.renderer else {
@@ -39401,7 +40362,7 @@ index df2476dfbc667e7e1676aff64c0cd6dd7a754b78..d75d856dc60282f767c799b0d1c84f91
          };
  
          if renderer.device_lost() {
-@@ -2073,7 +2081,7 @@ impl PlatformWindow for WaylandWindow {
+@@ -2073,7 +2098,7 @@ impl PlatformWindow for WaylandWindow {
              }
  
              state.redraw_requested = true;
@@ -39410,7 +40371,7 @@ index df2476dfbc667e7e1676aff64c0cd6dd7a754b78..d75d856dc60282f767c799b0d1c84f91
          }
  
          // Surface state changed during this GPUI tick is included in this presentation.
-@@ -2082,7 +2090,8 @@ impl PlatformWindow for WaylandWindow {
+@@ -2082,7 +2107,8 @@ impl PlatformWindow for WaylandWindow {
              let callback = state.surface.frame(&state.globals.qh, state.surface.id());
              state.pending_frame_callback = Some(callback);
          }
@@ -39420,7 +40381,7 @@ index df2476dfbc667e7e1676aff64c0cd6dd7a754b78..d75d856dc60282f767c799b0d1c84f91
              state.presentation = PresentationState::Presented;
              self.0.frame_loop.set(FrameLoop::AwaitingCallback);
          } else {
-@@ -2093,6 +2102,7 @@ impl PlatformWindow for WaylandWindow {
+@@ -2093,6 +2119,7 @@ impl PlatformWindow for WaylandWindow {
          if renderer.needs_redraw() {
              state.redraw_requested = true;
          }
@@ -39428,7 +40389,7 @@ index df2476dfbc667e7e1676aff64c0cd6dd7a754b78..d75d856dc60282f767c799b0d1c84f91
      }
  
      fn schedule_frame(&self) {
-@@ -2507,7 +2517,10 @@ fn update_window(mut state: RefMut<WaylandWindowState>) {
+@@ -2507,7 +2534,10 @@ fn update_window(mut state: RefMut<WaylandWindowState>) {
      // since KDE Plasma 6.7.
      // https://invent.kde.org/plasma/kwin/-/commit/7f9e0aa1cd2c2ab4fea1097800893b6f780089eb
      if let Some(ref background_effects_manager) = state.globals.background_effects_manager {
@@ -39440,7 +40401,7 @@ index df2476dfbc667e7e1676aff64c0cd6dd7a754b78..d75d856dc60282f767c799b0d1c84f91
              if state.background_effects.is_none() {
                  log::debug!("Using ext-background-effect protocol");
                  let background_effects = background_effects_manager.get_background_effect(
-@@ -2531,7 +2544,10 @@ fn update_window(mut state: RefMut<WaylandWindowState>) {
+@@ -2531,7 +2561,10 @@ fn update_window(mut state: RefMut<WaylandWindowState>) {
              background_effects.destroy();
          }
      } else if let Some(ref blur_manager) = state.globals.kde_blur_manager {
@@ -64513,10 +65474,10 @@ index 0000000000000000000000000000000000000000..d6dd7df25a15fd0ba2a37cffd98a911c
 +    });
 +}
 diff --git a/third_party/gpui/gpui_platform/src/gpui_platform.rs b/third_party/gpui/gpui_platform/src/gpui_platform.rs
-index 0b2dde5296d851710eaeb8b9b457606b74b50fb1..3cd522fda458669b821cea087cf6fb7dbb366230 100644
+index 0b2dde5296d851710eaeb8b9b457606b74b50fb1..49d8f1d350e894d6cf3fcda51fb718354eaea23e 100644
 --- a/third_party/gpui/gpui_platform/src/gpui_platform.rs
 +++ b/third_party/gpui/gpui_platform/src/gpui_platform.rs
-@@ -21,6 +21,45 @@ pub fn headless() -> gpui::Application {
+@@ -21,6 +21,48 @@ pub fn headless() -> gpui::Application {
      gpui::Application::with_platform(current_platform(true))
  }
  
@@ -64545,7 +65506,10 @@ index 0b2dde5296d851710eaeb8b9b457606b74b50fb1..3cd522fda458669b821cea087cf6fb7d
 +    any(target_os = "linux", target_os = "freebsd"),
 +    not(target_env = "ohos")
 +))]
-+pub use gpui_linux::{ATTACHED_NEEDS_X11, FdInterest, HostLoop, HostWatch};
++pub use gpui_linux::{
++    ATTACHED_NEEDS_X11, FdInterest, HostLoop, HostWatch, SharedWaylandDisplay, WaylandNativeView,
++    WaylandViewPlacement,
++};
 +
 +#[cfg(all(
 +    any(target_os = "linux", target_os = "freebsd"),
