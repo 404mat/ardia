@@ -138,8 +138,6 @@ chromium chromium-linux-media-player-pip.patch linux
 chromium chromium-linux-shell-above-input.patch linux
 chromium chromium-linux-branding.patch linux
 chromium chromium-linux-wayland-cursor-fallback.patch linux
-chromium chromium-linux-wayland-shared-display.patch linux
-chromium chromium-linux-wayland-embedded-page.patch linux
 chromium chromium-linux-pip-in-window.patch linux
 chromium chromium-linux-glass-compositing.patch linux
 chromium chromium-linux-open-urls.patch linux

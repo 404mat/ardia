@@ -41,8 +41,6 @@
 #include "ardia/linux/ac_linux_page_channel.h"
 #include "ardia/linux/ac_linux_tab_sleep.h"
 #include "ardia/linux/ac_linux_x11_host.h"
-#include "ardia/linux/ac_linux_wayland_host.h"
-#include "ui/platform_window/extensions/wayland_extension.h"
 #include "ardia/linux/public/ardia_engine_api.h"
 #include "base/auto_reset.h"
 #include "base/base64.h"
@@ -157,7 +155,6 @@
 #include "third_party/blink/public/common/input/web_mouse_wheel_event.h"
 #include "third_party/blink/public/common/page/page_zoom.h"
 #include "third_party/skia/include/core/SkColor.h"
-#include "ui/ozone/public/ozone_platform.h"
 #include "ui/base/base_window.h"
 #include "ui/base/ime/text_input_client.h"
 #include "ui/base/clipboard/clipboard.h"
@@ -862,7 +859,8 @@ class AppExtensionSurface : public views::WidgetObserver {
           if (self && okay && value.is_dict()) self->id_ = value.GetDict().FindInt("id").value_or(0);
         }, weak_factory_.GetWeakPtr()));
     if (!id_ || !contents() || !window()) return false;
-    sessions::SessionTabHelper::CreateForWebContents(contents());
+    sessions::SessionTabHelper::CreateForWebContents(
+        contents(), sessions::SessionTabHelper::DelegateLookup{});
     surfaces_->PlaceNative(id_, gfx::Rect(0, 0, 1, 1), true);
     return true;
   }
@@ -1331,7 +1329,6 @@ class LinuxAppHost : public BrowserCollectionObserver,
       event_sink_context_ = nullptr;
       question_handler_ = nullptr;
       question_handler_context_ = nullptr;
-      ui::OzonePlatform::GetInstance()->SetSharedWaylandDispatch(base::RepeatingClosure());
       display_dispatch_ = nullptr;
       display_dispatch_context_ = nullptr;
       const char* failure_text = failure_text_fn_ ? CallIntoApp(failure_text_fn_) : nullptr;
@@ -1354,6 +1351,9 @@ class LinuxAppHost : public BrowserCollectionObserver,
   }
 
   void StopLibrary() {
+    const AppPhase phase = TheLifecycle().phase();
+    if (phase != AppPhase::kRunning && phase != AppPhase::kStarting) return;
+    const bool call_stop = TheLifecycle().BeginStop();
     SetScrollObserver(false);
     g_ardia_devtools_dock_changed = nullptr;
     g_ardia_open_action_popup = nullptr;
@@ -1370,7 +1370,6 @@ class LinuxAppHost : public BrowserCollectionObserver,
     terminate_check_timer_.Stop();
     pending_terminate_attempt_.reset();
     quit_committed_ = true;
-    const bool call_stop = TheLifecycle().BeginStop();
     fd_watches_.StopAll();
     if (capture_) capture_->Stop();
     if (call_stop && stop_fn_) {
@@ -1382,11 +1381,16 @@ class LinuxAppHost : public BrowserCollectionObserver,
     event_sink_context_ = nullptr;
     question_handler_ = nullptr;
     question_handler_context_ = nullptr;
-    ui::OzonePlatform::GetInstance()->SetSharedWaylandDispatch(base::RepeatingClosure());
     display_dispatch_ = nullptr;
     display_dispatch_context_ = nullptr;
     DetachAllWindows();
     browser_observation_.Reset();
+    hosted_.clear();
+    foreign_.clear();
+    popup_browsers_.clear();
+    tabs_.clear();
+    offers_.clear();
+    keyboard_wanted_.clear();
     keep_alive_.reset();
     g_ardia_linux_defer_quit = nullptr;
     g_ardia_linux_before_shutdown = nullptr;
@@ -1403,10 +1407,6 @@ class LinuxAppHost : public BrowserCollectionObserver,
           FROM_HERE, base::BindOnce(&LinuxAppHost::DeliverOpenUrls,
                                     weak_factory_.GetWeakPtr()));
     }
-  }
-
-  uint64_t NativePageToken(Browser* browser) const {
-    return IsRunningOnX11() ? X11WindowOf(browser) : linux_app::WaylandPageOf(browser);
   }
 
   content::WebContents* PageOfWidget(content::RenderWidgetHost* widget) const {
@@ -1426,7 +1426,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     if (!view) return nullptr;
     for (const auto& [key, contents] : tabs_) {
       if (contents && contents->GetRenderWidgetHostView() &&
-          NativePageToken(BrowserOf(contents)) == view &&
+          X11WindowOf(BrowserOf(contents)) == view &&
           PageOfWidget(contents->GetRenderWidgetHostView()->GetRenderWidgetHost()) == contents) return contents.get();
     }
     return nullptr;
@@ -1451,7 +1451,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     }
     base::DictValue question;
     question.Set("question", "pageScrollInput");
-    question.Set("view", FormatDecimalUint64(NativePageToken(BrowserOf(contents))));
+    question.Set("view", FormatDecimalUint64(X11WindowOf(BrowserOf(contents))));
     question.Set("takesSwipes", content::ArdiaDesktopHistoryReserved(widget));
     question.Set("wheel", std::move(data));
     auto answer = AskQuestion(question);
@@ -1478,7 +1478,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     }
     base::DictValue event;
     event.Set("event", "scrollAck");
-    event.Set("view", FormatDecimalUint64(NativePageToken(BrowserOf(contents))));
+    event.Set("view", FormatDecimalUint64(X11WindowOf(BrowserOf(contents))));
     event.Set("ack", ack);
     event.Set("consumed", consumed);
     Emit("bridge", std::move(event));
@@ -1489,7 +1489,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     if (!contents) return;
     base::DictValue event;
     event.Set("event", "overscroll");
-    event.Set("view", FormatDecimalUint64(NativePageToken(BrowserOf(contents))));
+    event.Set("view", FormatDecimalUint64(X11WindowOf(BrowserOf(contents))));
     event.Set("allowed", allowed);
     Emit("bridge", std::move(event));
   }
@@ -1523,13 +1523,6 @@ class LinuxAppHost : public BrowserCollectionObserver,
     }
     display_dispatch_ = dispatch;
     display_dispatch_context_ = context;
-    ui::OzonePlatform::GetInstance()->SetSharedWaylandDispatch(
-        dispatch ? base::BindRepeating([] {
-          auto& host = TheHost();
-          if (TheLifecycle().CanDeliverCallback() && host.display_dispatch_) {
-            CallIntoApp(host.display_dispatch_, host.display_dispatch_context_);
-          }
-        }) : base::RepeatingClosure());
   }
 
   const ArdiaEngineDisplay* Display() {
@@ -1637,9 +1630,6 @@ class LinuxAppHost : public BrowserCollectionObserver,
       } else if (page_xid != 0) {
         ReparentX11WindowToRoot(page_xid);
       }
-      linux_app::HideWaylandPage(browser);
-      hosted.wayland_lease = 0;
-      hosted.wayland_visible = false;
       hosted.parent = 0;
       hosted.app_owned_placement = false;
     }
@@ -1992,8 +1982,6 @@ class LinuxAppHost : public BrowserCollectionObserver,
     std::string shown;
     FrameRect place;
     bool app_owned_placement = false;
-    uint64_t wayland_lease = 0;
-    bool wayland_visible = false;
   };
 
   struct PendingExtensionPopup {
@@ -2449,11 +2437,6 @@ class LinuxAppHost : public BrowserCollectionObserver,
     hosted.parent = parent;
     hosted.profile = profile;
     hosted_[browser] = hosted;
-    if (!IsRunningOnX11() && !linux_app::ClaimWaylandPage(browser)) {
-      hosted_.erase(browser);
-      browser->GetWindow()->Close();
-      return nullptr;
-    }
     browser->GetTabStripModel()->AddObserver(this);
     ParkBrowser(browser);
     return browser;
@@ -2556,10 +2539,6 @@ class LinuxAppHost : public BrowserCollectionObserver,
       }
     }
     hosted.shown.clear();
-    if (!IsRunningOnX11()) {
-      linux_app::HideWaylandPage(browser);
-      hosted.wayland_visible = false;
-    }
     const uint32_t xid = X11WindowOf(browser);
     if (xid != 0 && (!hosted.app_owned_placement || reparent_to_root)) {
       HideX11PageWindow(xid, reparent_to_root);
@@ -2715,29 +2694,18 @@ class LinuxAppHost : public BrowserCollectionObserver,
       }
       return OkDict();
     }
-    if (parent == 0 || (IsRunningOnX11() && parent > 0xFFFFFFFFu) ||
-        (!IsRunningOnX11() && !attached_windows_.Contains(parent))) {
+    if (parent == 0 || parent > 0xFFFFFFFFu) {
       return ErrorDict("no window");
     }
     HostedBrowser& hosted = found->second;
+    const uint32_t page_xid = X11WindowOf(browser);
+    if (page_xid == 0) {
+      return ErrorDict("the browser has no window");
+    }
     TabStripModel* model = browser->GetTabStripModel();
     const int index = model->GetIndexOfWebContents(contents);
     if (index != TabStripModel::kNoTab && index != model->active_index()) {
       model->ActivateTabAt(index);
-    }
-    if (!IsRunningOnX11()) {
-      if (hosted.parent != parent) {
-        return ErrorDict("the Wayland page is not attached");
-      }
-      hosted.shown = key;
-      performance_manager::PageLiveStateDecorator::SetIsActiveTab(contents, true);
-      NoteTabInShownSlot(contents);
-      NoteTabShownByHost(contents, true);
-      return OkDict();
-    }
-    const uint32_t page_xid = X11WindowOf(browser);
-    if (page_xid == 0) {
-      return ErrorDict("the browser has no window");
     }
     const bool has_frame = args.FindDouble("width").has_value() &&
                            args.FindDouble("height").has_value();
@@ -3020,7 +2988,6 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return;
     }
     if (method == "focus") {
-      Browser* browser = BrowserOf(contents);
       const uint32_t page_xid = NativePageWindow(contents);
       if (page_xid != 0 && !BackgroundInstance()) {
         FocusX11PageWindow(page_xid);
@@ -3391,7 +3358,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
       base::DictValue result;
       if (which && *which == 0) {
         Browser* browser = BrowserOf(contents);
-        const uint64_t xid = IsRunningOnX11() ? NativePageWindow(contents) : NativePageToken(browser);
+        const uint32_t xid = NativePageWindow(contents);
         if (xid != 0) {
           if (auto found = hosted_.find(browser); found != hosted_.end() && !ExtensionSurface(contents)) {
             found->second.app_owned_placement = true;
@@ -3900,104 +3867,6 @@ class LinuxAppHost : public BrowserCollectionObserver,
     reply.SendDict(std::move(result));
   }
 
-  base::DictValue WaylandView(const base::DictValue& args, uint64_t parent) {
-    const auto view = ParseDecimalUint64(StringArg(args, "view"));
-    const auto lease = ParseDecimalUint64(StringArg(args, "lease"));
-    if (IsRunningOnX11() || !view || !*view || !lease || !*lease) {
-      return ErrorDict("bad Wayland attachment");
-    }
-    const std::string op = StringArg(args, "op");
-    Browser* browser = nullptr;
-    for (const auto& [candidate, hosted] : hosted_) {
-      if (linux_app::WaylandPageOf(candidate) == *view) {
-        browser = candidate;
-        break;
-      }
-    }
-    if (!browser) {
-      return op == "detach" ? OkDict() : ErrorDict("the page closed");
-    }
-    auto& hosted = hosted_.at(browser);
-    if (op == "detach") {
-      if (hosted.parent == parent && hosted.wayland_lease == *lease) {
-        linux_app::HideWaylandPage(browser);
-        hosted.wayland_lease = 0;
-        hosted.wayland_visible = false;
-        hosted.app_owned_placement = false;
-      }
-      return OkDict();
-    }
-    if (!attached_windows_.Contains(parent) || hosted.parent != parent ||
-        DesktopProfileDeleting(hosted.profile)) {
-      return ErrorDict("the page owner is unavailable");
-    }
-    if (op == "attach") {
-      if ((hosted.wayland_lease && hosted.wayland_lease != *lease) ||
-          !linux_app::ClaimWaylandPage(browser)) {
-        return ErrorDict("the page is already attached");
-      }
-      hosted.wayland_lease = *lease;
-      hosted.app_owned_placement = true;
-      return OkDict();
-    }
-    if (hosted.wayland_lease != *lease) {
-      return ErrorDict("stale Wayland attachment");
-    }
-    if (op == "hide") {
-      linux_app::HideWaylandPage(browser);
-      hosted.wayland_visible = false;
-      return OkDict();
-    }
-    if (op == "place") {
-      if (hosted.shown.empty()) {
-        return ErrorDict("the Wayland page is hidden");
-      }
-      const auto x = OptionalIntArg(args, "x");
-      const auto y = OptionalIntArg(args, "y");
-      const auto width = OptionalIntArg(args, "width");
-      const auto height = OptionalIntArg(args, "height");
-      const double scale = args.FindDouble("scale").value_or(0.0);
-      const auto above = ParseDecimalUint64(StringArg(args, "above"));
-      Browser* sibling = nullptr;
-      if (!above) {
-        return ErrorDict("invalid Wayland stacking target");
-      }
-      if (*above) {
-        for (const auto& [candidate, placed] : hosted_) {
-          if (linux_app::WaylandPageOf(candidate) == *above &&
-              placed.parent == parent && placed.wayland_lease && placed.wayland_visible) {
-            sibling = candidate;
-            break;
-          }
-        }
-        if (!sibling || sibling == browser) {
-          return ErrorDict("invalid Wayland stacking target");
-        }
-      }
-      if (!x || !y || !width || !height || *width <= 0 || *height <= 0 ||
-          *width > 32767 || *height > 32767 || !std::isfinite(scale) || scale <= 0.0 || scale > 16.0 ||
-          *width * scale > 32767.0 || *height * scale > 32767.0) {
-        return ErrorDict("invalid Wayland placement");
-      }
-      const bool placed = linux_app::PlaceWaylandPage(
-          browser, parent, gfx::Rect(*x, *y, *width, *height),
-          static_cast<float>(scale), sibling);
-      auto current = hosted_.find(browser);
-      if (current == hosted_.end() || current->second.wayland_lease != *lease ||
-          current->second.parent != parent) {
-        return ErrorDict("the page closed while placing it");
-      }
-      if (!placed) {
-        linux_app::HideWaylandPage(browser);
-        current->second.wayland_visible = false;
-        return ErrorDict("could not place the Wayland page");
-      }
-      current->second.wayland_visible = true;
-      return OkDict();
-    }
-    return ErrorDict("unsupported Wayland view operation");
-  }
-
   AppExtensionSurface* ExtensionSurface(content::WebContents* contents) const {
     if (!contents) return nullptr;
     for (const auto& [key, surface] : extension_surfaces_) {
@@ -4029,8 +3898,8 @@ class LinuxAppHost : public BrowserCollectionObserver,
     const uint64_t parent = contents ? ParentOf(contents) : 0;
     if (!observer || observer->key().empty() || !parent || !contents->GetPrimaryMainFrame() ||
         !PageOfWidget(contents->GetRenderWidgetHostView() ? contents->GetRenderWidgetHostView()->GetRenderWidgetHost() : nullptr) ||
-        DesktopProfileDeleting(browser->profile()) ||
-        (browser->profile()->IsOffTheRecord() && !extensions::util::IsIncognitoEnabled(extension.id(), browser->profile()))) {
+        DesktopProfileDeleting(browser->GetProfile()) ||
+        (browser->GetProfile()->IsOffTheRecord() && !extensions::util::IsIncognitoEnabled(extension.id(), browser->GetProfile()))) {
       *error = "the popup has no active Ardia page in this profile";
       return false;
     }
@@ -4213,10 +4082,6 @@ class LinuxAppHost : public BrowserCollectionObserver,
                         base::DictValue args,
                         uint64_t window_handle,
                         AppReply reply) {
-    if (verb == "view.wayland") {
-      reply.SendDict(WaylandView(args, window_handle));
-      return;
-    }
     if (verb == "tab.create") {
       CreateTab(std::move(args), window_handle, std::move(reply));
       return;
