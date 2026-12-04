@@ -19,6 +19,44 @@ const WINDOW_ATTEMPTS: u32 = 2;
 const DEFERRED_ACTIVATE_DEADLINE: std::time::Duration =
     ardia_ui::window::switch_hold::SWITCH_ACTIVATE_AFTER;
 
+fn ticket_for(
+    bridge: &mut crate::coordinator::Bridge,
+    window_id: &WindowId,
+    tab_id: &TabId,
+) -> crate::coordinator::TabSwitchTicket {
+    if let Some(open) = bridge
+        .tab_switches
+        .get(window_id)
+        .filter(|open| open.tab == *tab_id)
+    {
+        return open.clone();
+    }
+    bridge.tab_switch_generation += 1;
+    let ticket = crate::coordinator::TabSwitchTicket {
+        tab: tab_id.clone(),
+        generation: bridge.tab_switch_generation,
+        released: false,
+    };
+    bridge
+        .tab_switches
+        .insert(window_id.clone(), ticket.clone());
+    ticket
+}
+
+fn spend_tab_switch(
+    bridge: &mut crate::coordinator::Bridge,
+    window_id: &WindowId,
+    shown: Option<&TabId>,
+) {
+    if bridge
+        .tab_switches
+        .get(window_id)
+        .is_some_and(|open| Some(&open.tab) == shown)
+    {
+        bridge.tab_switches.remove(window_id);
+    }
+}
+
 pub(crate) enum ExpectedProfile {
     Regular(String),
     Private {
@@ -687,7 +725,7 @@ impl AppCoordinator {
                     .insert(engine_window, crate::counted::token());
                 bridge.engine_active.remove(&window);
                 bridge.deferred_activate.remove(&window);
-                bridge.released_tab_switches.remove(&window);
+                bridge.tab_switches.remove(&window);
                 bridge.strip_follow.forget(&window);
                 bridge.shown.remove(&window);
                 bridge.window_profiles.remove(&window);
@@ -790,45 +828,36 @@ impl AppCoordinator {
             .and_then(|tab| live.iter().find(|(shown, _)| shown == tab))
             .map(|(_, engine_tab)| *engine_tab);
         if let Some(engine_tab) = active {
-            let (current, already_deferred, released_early) = {
-                let mut bridge = self.bridge.lock();
-                let released = bridge.released_tab_switches.remove(&window.id);
+            let (current, already_deferred) = {
+                let bridge = self.bridge.lock();
                 (
                     bridge.engine_active.get(&window.id).copied(),
                     bridge
                         .deferred_activate
                         .get(&window.id)
                         .is_some_and(|(_, pending, _, _)| *pending == engine_tab),
-                    released.is_some_and(|tab| window.active_tab() == Some(&tab)),
                 )
             };
             if current == Some(engine_tab) {
-                self.bridge.lock().deferred_activate.remove(&window.id);
+                let mut bridge = self.bridge.lock();
+                bridge.deferred_activate.remove(&window.id);
+                spend_tab_switch(&mut bridge, &window.id, window.active_tab());
             } else if !already_deferred {
                 if let Some(previous) = current {
                     self.cancel_scroll_for_engine_tab(previous);
                 }
                 let now = std::time::Instant::now();
-                let defer_for_wake = cfg!(target_os = "macos")
-                    && !released_early
+                let can_wake = cfg!(target_os = "macos")
                     && current.is_some()
                     && self.gpui_window(&window.id).is_some()
                     && window.active_tab().is_some_and(|tab| {
                         ardia_ui::UiHost::page_frame(self, tab)
                             .is_some_and(|frame| frame.widget_hidden)
                     });
-                if defer_for_wake && let Some(tab) = window.active_tab() {
-                    let seq = {
-                        let mut bridge = self.bridge.lock();
-                        bridge.strip_follow.sent(&window.id, engine_tab, now);
-                        bridge.deferred_activate_seq += 1;
-                        let seq = bridge.deferred_activate_seq;
-                        bridge.deferred_activate.insert(
-                            window.id.clone(),
-                            (engine_window, engine_tab, tab.clone(), seq),
-                        );
-                        seq
-                    };
+                let deferral = window.active_tab().filter(|_| can_wake).and_then(|tab| {
+                    self.defer_tab_switch(&window.id, engine_window, engine_tab, tab)
+                });
+                if let (Some(seq), Some(tab)) = (deferral, window.active_tab()) {
                     self.note_front_tab(&window.id, tab);
                     let window_id = window.id.clone();
                     self.later_under(
@@ -928,6 +957,7 @@ impl AppCoordinator {
                             .switched(window_id, left, tab.clone(), now);
                     }
                 }
+                spend_tab_switch(&mut self.bridge.lock(), window_id, active_tab);
                 if let Some(tab) = active_tab {
                     self.note_front_tab(window_id, tab);
                 }
@@ -939,21 +969,61 @@ impl AppCoordinator {
         }
     }
 
-    pub(crate) fn release_tab_switch(&self, window_id: &WindowId, tab_id: &TabId) {
+    pub(crate) fn tab_switch_ticket_for(&self, window_id: &WindowId, tab_id: &TabId) -> u64 {
+        let latest = self.store().snapshot();
+        if latest
+            .window(window_id.as_str())
+            .and_then(|window| window.active_tab())
+            != Some(tab_id)
         {
-            let mut bridge = self.bridge.lock();
-            match bridge.deferred_activate.get(window_id) {
-                Some((_, _, pending, _)) if pending == tab_id => {}
-                Some(_) => return,
-                None => {
-                    bridge
-                        .released_tab_switches
-                        .insert(window_id.clone(), tab_id.clone());
-                    return;
-                }
-            }
+            return 0;
         }
-        self.flush_deferred_activate(window_id, None);
+        let mut bridge = self.bridge.lock();
+        if bridge.windows.by_left(window_id).is_none() {
+            return 0;
+        }
+        ticket_for(&mut bridge, window_id, tab_id).generation
+    }
+
+    pub(crate) fn defer_tab_switch(
+        &self,
+        window_id: &WindowId,
+        engine_window: EngineWindowId,
+        engine_tab: EngineTabId,
+        tab_id: &TabId,
+    ) -> Option<u64> {
+        let mut bridge = self.bridge.lock();
+        let ticket = ticket_for(&mut bridge, window_id, tab_id);
+        if ticket.released {
+            ardia_telemetry::counts::count("tab_switch_released_before_deferral");
+            return None;
+        }
+        bridge.deferred_activate.insert(
+            window_id.clone(),
+            (engine_window, engine_tab, tab_id.clone(), ticket.generation),
+        );
+        Some(ticket.generation)
+    }
+
+    pub(crate) fn release_tab_switch(&self, window_id: &WindowId, tab_id: &TabId, ticket: u64) {
+        let deferred = {
+            let mut bridge = self.bridge.lock();
+            let deferred = bridge.deferred_activate.get(window_id).is_some_and(
+                |(_, _, pending, generation)| pending == tab_id && *generation == ticket,
+            );
+            let Some(open) = bridge
+                .tab_switches
+                .get_mut(window_id)
+                .filter(|open| open.tab == *tab_id && open.generation == ticket)
+            else {
+                return;
+            };
+            open.released = true;
+            deferred
+        };
+        if deferred {
+            self.flush_deferred_activate(window_id, Some(ticket));
+        }
     }
 
     pub(crate) fn flush_deferred_activate(&self, window_id: &WindowId, expected_seq: Option<u64>) {
@@ -2193,6 +2263,7 @@ impl AppCoordinator {
                     .deferred_activate
                     .retain(|_, (_, active, _, _)| *active != engine_tab);
             }
+            bridge.tab_switches.retain(|_, open| open.tab != *tab);
             engine_tab
         };
         if engine_tab.is_some() {
@@ -2535,88 +2606,234 @@ mod little_frame_tests {
         assert_eq!(colors(), dark);
     }
 
-    #[test]
-    fn a_released_tab_switch_shows_its_deferred_tab_and_an_early_release_is_spent_by_reconcile() {
-        use ardia_engine::mock::MockCall;
+    struct SwitchWorld {
+        app: Arc<AppCoordinator>,
+        engine: Arc<ardia_engine::MockBrowserEngine>,
+        window: WindowId,
+        engine_window: EngineWindowId,
+        tabs: [(TabId, EngineTabId); 3],
+    }
 
-        let (app, engine) = coordinator_with_mock();
-        let window = app.store().snapshot().window_order[0].clone();
-        let first = app
-            .store()
-            .snapshot()
-            .window(window.as_str())
-            .and_then(|browser| browser.active_tab())
-            .cloned()
-            .expect("the window starts with a tab");
-        let second = app
-            .dispatch_action(Action::NewTab {
-                window: window.clone(),
-                tab: ardia_state::actions::NewTab {
-                    url: Some("https://second.example/".into()),
-                    ..Default::default()
-                },
-            })
-            .unwrap()
-            .tab
-            .unwrap();
-        app.pump();
-        let engine_window = app.engine_window(&window).expect("bound window");
-        let first_engine = app.engine_tab(&first).expect("bound first tab");
-        let second_engine = app.engine_tab(&second);
-        let shown_engine = app.bridge.lock().engine_active.get(&window).copied();
-        assert_eq!(shown_engine, second_engine);
+    impl SwitchWorld {
+        fn new() -> SwitchWorld {
+            let (app, engine) = coordinator_with_mock();
+            let window = app.store().snapshot().window_order[0].clone();
+            let first = app
+                .store()
+                .snapshot()
+                .window(window.as_str())
+                .and_then(|browser| browser.active_tab())
+                .cloned()
+                .expect("the window starts with a tab");
+            let mut opened = vec![first];
+            for url in ["https://second.example/", "https://third.example/"] {
+                let tab = app
+                    .dispatch_action(Action::NewTab {
+                        window: window.clone(),
+                        tab: ardia_state::actions::NewTab {
+                            url: Some(url.into()),
+                            ..Default::default()
+                        },
+                    })
+                    .unwrap()
+                    .tab
+                    .unwrap();
+                app.pump();
+                opened.push(tab);
+            }
+            let engine_window = app.engine_window(&window).expect("bound window");
+            let bound = |tab: &TabId| (tab.clone(), app.engine_tab(tab).expect("bound tab"));
+            let tabs = [bound(&opened[0]), bound(&opened[1]), bound(&opened[2])];
+            SwitchWorld {
+                app,
+                engine,
+                window,
+                engine_window,
+                tabs,
+            }
+        }
 
-        app.store()
-            .dispatch(Action::ActivateTab { tab: first.clone() })
-            .unwrap();
-        app.bridge.lock().deferred_activate.insert(
-            window.clone(),
-            (engine_window, first_engine, first.clone(), 1),
-        );
-        let activations = || {
-            engine
+        fn select(&self, which: usize) {
+            self.app
+                .store()
+                .dispatch(Action::ActivateTab {
+                    tab: self.tabs[which].0.clone(),
+                })
+                .unwrap();
+        }
+
+        fn defer(&self, which: usize) -> Option<u64> {
+            let (tab, engine_tab) = &self.tabs[which];
+            self.app
+                .defer_tab_switch(&self.window, self.engine_window, *engine_tab, tab)
+        }
+
+        fn ticket(&self, which: usize) -> u64 {
+            self.app
+                .tab_switch_ticket_for(&self.window, &self.tabs[which].0)
+        }
+
+        fn release(&self, which: usize, ticket: u64) {
+            self.app
+                .release_tab_switch(&self.window, &self.tabs[which].0, ticket);
+        }
+
+        fn activations(&self, which: usize) -> usize {
+            let shown = self.tabs[which].1;
+            self.engine
                 .calls()
                 .into_iter()
                 .filter(|call| {
                     matches!(
                         call,
-                        MockCall::Window(id, ardia_engine::WindowCommand::ActivateTab { tab })
-                            if *id == engine_window && *tab == first_engine
+                        ardia_engine::mock::MockCall::Window(id, ardia_engine::WindowCommand::ActivateTab { tab })
+                            if *id == self.engine_window && *tab == shown
                     )
                 })
                 .count()
-        };
-        let before = activations();
+        }
 
-        app.release_tab_switch(&window, &second);
+        fn shown(&self) -> Option<EngineTabId> {
+            let bridge = self.app.bridge.lock();
+            bridge.engine_active.get(&self.window).copied()
+        }
+
+        fn deferred(&self) -> Option<(TabId, u64)> {
+            let bridge = self.app.bridge.lock();
+            bridge
+                .deferred_activate
+                .get(&self.window)
+                .map(|(_, _, tab, generation)| (tab.clone(), *generation))
+        }
+
+        fn open_ticket(&self) -> Option<crate::coordinator::TabSwitchTicket> {
+            let bridge = self.app.bridge.lock();
+            bridge.tab_switches.get(&self.window).cloned()
+        }
+
+        fn echoes(&self) -> usize {
+            let bridge = self.app.bridge.lock();
+            bridge.strip_follow.pending_echoes(&self.window)
+        }
+    }
+
+    #[test]
+    fn a_newer_switch_released_before_reconcile_is_not_lost_to_an_older_deferral() {
+        let world = SwitchWorld::new();
+        assert_eq!(world.shown(), Some(world.tabs[2].1));
+        world.select(1);
+        let older = world
+            .defer(1)
+            .expect("the switch to the second tab is deferred");
+        world.select(0);
+        let newer = world.ticket(0);
+        assert_ne!(newer, 0);
+        assert_ne!(newer, older);
+        let before = world.activations(1);
+        world.release(0, newer);
         assert_eq!(
-            activations(),
+            world.activations(1),
             before,
-            "a release for an older switch leaves the pending one alone"
+            "the older deferral isn't flushed"
         );
-        assert!(app.bridge.lock().deferred_activate.contains_key(&window));
-
-        app.release_tab_switch(&window, &first);
         assert_eq!(
-            activations(),
-            before + 1,
-            "the release shows the deferred tab at once"
+            world.open_ticket().map(|open| (open.tab, open.released)),
+            Some((world.tabs[0].0.clone(), true))
         );
-        assert!(!app.bridge.lock().deferred_activate.contains_key(&window));
-        let shown_engine = app.bridge.lock().engine_active.get(&window).copied();
-        assert_eq!(shown_engine, Some(first_engine));
-
-        app.release_tab_switch(&window, &first);
         assert_eq!(
-            app.bridge.lock().released_tab_switches.get(&window),
-            Some(&first),
-            "a release that arrives before its deferral is remembered"
-        );
-        app.reconcile();
-        assert_eq!(
-            app.bridge.lock().released_tab_switches.get(&window),
+            world.defer(0),
             None,
-            "reconcile spends the early release"
+            "a switch released before reconcile reaches it is never deferred"
+        );
+        world.app.reconcile();
+        assert_eq!(world.shown(), Some(world.tabs[0].1));
+        assert_eq!(world.deferred(), None);
+        assert_eq!(world.open_ticket(), None);
+    }
+
+    #[test]
+    fn a_stale_release_from_an_earlier_switch_to_the_same_tab_leaves_the_newer_one_deferred() {
+        let world = SwitchWorld::new();
+        world.select(1);
+        let first_visit = world.ticket(1);
+        world.select(0);
+        let between = world.ticket(0);
+        world.select(1);
+        let second_visit = world.defer(1).expect("deferred");
+        assert!(first_visit != second_visit && between != second_visit);
+        let before = world.activations(1);
+        world.release(1, first_visit);
+        assert_eq!(
+            world.activations(1),
+            before,
+            "a stale release flushes nothing"
+        );
+        assert_eq!(
+            world.deferred(),
+            Some((world.tabs[1].0.clone(), second_visit))
+        );
+        world.release(1, second_visit);
+        assert_eq!(world.activations(1), before + 1);
+        assert_eq!(world.deferred(), None);
+        assert_eq!(
+            world.open_ticket(),
+            None,
+            "the shown switch spends its ticket"
+        );
+        assert_eq!(world.shown(), Some(world.tabs[1].1));
+    }
+
+    #[test]
+    fn a_release_after_its_window_closed_is_ignored() {
+        let world = SwitchWorld::new();
+        world.select(1);
+        let ticket = world.defer(1).expect("deferred");
+        world.engine.emit(EngineEvent::WindowClosed {
+            window: world.engine_window,
+        });
+        world.app.pump();
+        assert_eq!(world.open_ticket(), None);
+        assert_eq!(world.deferred(), None);
+        let before = world.activations(1);
+        world.release(1, ticket);
+        assert_eq!(world.activations(1), before);
+        assert_eq!(
+            world.open_ticket(),
+            None,
+            "a late release recreates nothing"
+        );
+        assert_eq!(world.ticket(1), 0, "a closed window hands out no tickets");
+    }
+
+    #[test]
+    fn a_deferred_switch_expects_its_chromium_echo_only_once_it_is_sent() {
+        let world = SwitchWorld::new();
+        let quiet = world.echoes();
+        world.select(1);
+        let ticket = world.defer(1).expect("deferred");
+        assert_eq!(
+            world.echoes(),
+            quiet,
+            "deferring sends nothing, so it expects no echo"
+        );
+        world.select(2);
+        world.app.reconcile();
+        assert_eq!(world.deferred(), None);
+        assert_eq!(
+            world.echoes(),
+            quiet,
+            "a cancelled deferral leaves no expected echo"
+        );
+        world.select(1);
+        let ticket = world
+            .defer(1)
+            .filter(|next| *next != ticket)
+            .expect("deferred again");
+        world.release(1, ticket);
+        assert_eq!(
+            world.echoes(),
+            quiet + 1,
+            "the release sends one activation and expects one echo"
         );
     }
 

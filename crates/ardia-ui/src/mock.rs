@@ -1005,7 +1005,7 @@ impl UiHost for MockUiHost {
             .push(tab_id.clone());
     }
 
-    fn finish_tab_switch(&self, window_id: &WindowId, tab_id: &TabId) {
+    fn finish_tab_switch(&self, window_id: &WindowId, tab_id: &TabId, _ticket: u64) {
         self.recorded
             .lock()
             .finished_tab_switches

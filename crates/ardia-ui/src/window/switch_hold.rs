@@ -15,6 +15,7 @@ pub struct SwitchHold {
     mark: u64,
     since: Instant,
     released: bool,
+    ticket: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +68,7 @@ pub fn begin(
         mark: frame.mark,
         since: now,
         released: false,
+        ticket: 0,
     })
 }
 
@@ -84,6 +86,14 @@ impl SwitchHold {
 
     pub fn held_for(&self, now: Instant) -> Duration {
         now.saturating_duration_since(self.since)
+    }
+
+    pub fn with_ticket(self, ticket: u64) -> Self {
+        Self { ticket, ..self }
+    }
+
+    pub fn ticket(&self) -> u64 {
+        self.ticket
     }
 
     pub fn released(&self) -> bool {

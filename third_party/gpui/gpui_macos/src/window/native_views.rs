@@ -142,6 +142,7 @@ struct AttachedView {
     /// Whether the last placement was applied while the view was outside its
     /// container, which leaves the view itself to be placed once it returns.
     placed_while_away: bool,
+    warming: bool,
     corner_radii: [f64; 4],
     corners: CornerShape,
     /// Keeps gestures over attached views reaching GPUI while any view is attached.
@@ -428,9 +429,9 @@ impl NativeViews {
     /// The view with `id` if it is on screen in this window, which is where
     /// input and focus can reach it.
     fn shown(&self, id: NativeViewId) -> Option<&AttachedView> {
-        self.views.iter().find(|attached| {
-            attached.id == id && attached.placement.is_some() && attached.is_in_container()
-        })
+        self.views
+            .iter()
+            .find(|attached| attached.id == id && attached.is_reachable())
     }
 
     fn focused(&self) -> Option<FocusedNativeView> {
@@ -442,9 +443,7 @@ impl NativeViews {
     }
 
     fn is_showing_any(&self) -> bool {
-        self.views
-            .iter()
-            .any(|attached| attached.placement.is_some() && attached.is_in_container())
+        self.views.iter().any(AttachedView::is_reachable)
     }
 
     fn note_button_pressed_in_view(&mut self, button: isize) {
@@ -584,6 +583,7 @@ pub(super) unsafe fn attach(
         container,
         placement: None,
         placed_while_away: false,
+        warming: false,
         corner_radii: [0.; 4],
         corners: CornerShape::Square,
         _gesture_monitor: GestureMonitor::acquire(),
@@ -995,6 +995,9 @@ pub(super) fn apply_layout(window_state: &Rc<Mutex<MacWindowState>>, layout: Lay
             {
                 attached.placement = placement;
                 attached.placed_while_away = !attached.is_in_container();
+                let was_warming = attached.warming;
+                attached.warming = still_warming(was_warming, placement.as_ref());
+                let woke = was_warming && !attached.warming;
                 let corners = placement
                     .map(|placement| CornerShape::new(&placement, attached.corner_radii))
                     .filter(|corners| *corners != attached.corners);
@@ -1006,6 +1009,7 @@ pub(super) fn apply_layout(window_state: &Rc<Mutex<MacWindowState>>, layout: Lay
                     attached.container.clone(),
                     placement,
                     corners,
+                    woke,
                 ));
             }
         }
@@ -1027,7 +1031,10 @@ pub(super) fn apply_layout(window_state: &Rc<Mutex<MacWindowState>>, layout: Lay
         )
     };
     let placed_any = !placements.is_empty();
-    for (view, container, placement, corners) in placements {
+    for (view, container, placement, corners, woke) in placements {
+        if woke {
+            set_accessibility_hidden(&container, false);
+        }
         match placement {
             Some(placement) => {
                 place_view(&view, &container, &placement);
@@ -1233,6 +1240,7 @@ pub(super) fn wake_behind(
         };
         target.placement = Some(placement);
         target.placed_while_away = false;
+        target.warming = true;
         let corners = CornerShape::new(&placement, target.corner_radii);
         let corners = (corners != target.corners).then(|| {
             target.corners = corners;
@@ -1276,8 +1284,19 @@ pub(super) fn wake_behind(
     if let Some(corners) = corners {
         with_disabled_actions(|| corners.apply(&container));
     }
+    set_accessibility_hidden(&container, true);
     container.setHidden(false);
     true
+}
+
+fn still_warming(was_warming: bool, placement: Option<&Placement>) -> bool {
+    was_warming && placement.is_some_and(|placement| placement.alpha <= 0.0)
+}
+
+fn set_accessibility_hidden(container: &NSView, hidden: bool) {
+    unsafe {
+        let _: () = msg_send![container, setAccessibilityHidden: Bool::new(hidden)];
+    }
 }
 
 fn is_in_container(view: &NSView, container: &NSView) -> bool {
@@ -1672,6 +1691,10 @@ fn rounded_rect_contains([width, height]: [f64; 2], radii: [f64; 4], [x, y]: [f6
 }
 
 impl AttachedView {
+    fn is_reachable(&self) -> bool {
+        self.placement.is_some() && !self.warming && self.is_in_container()
+    }
+
     /// Whether the view is still inside its container. WebKit and Chromium
     /// move a page's view into their own window for HTML full screen, leaving
     /// a placeholder in the container, and put it back when full screen ends.
@@ -3841,6 +3864,7 @@ mod tests {
                 container: container.clone(),
                 placement: None,
                 placed_while_away: false,
+                warming: false,
                 corner_radii: [0.; 4],
                 corners: CornerShape::Square,
                 _gesture_monitor: None,
@@ -3932,6 +3956,50 @@ mod tests {
         assert!(has_overlapping_restack(&[a, b], &[b, a]));
         assert!(has_overlapping_restack(&[a, c], &[c, a]));
         assert!(!has_overlapping_restack(&[a, far], &[far, a]));
+    }
+
+    #[test]
+    fn a_view_woken_behind_the_shown_page_takes_no_input_until_it_is_placed_visibly() {
+        let placed_at = |alpha| Placement {
+            container: [0., 0., 400., 300.],
+            bounds: [400., 300.],
+            view: [0., 0., 400., 300.],
+            alpha,
+            layer: None,
+        };
+        assert!(still_warming(true, Some(&placed_at(0.))));
+        assert!(!still_warming(true, Some(&placed_at(1.))));
+        assert!(!still_warming(true, None));
+        assert!(!still_warming(false, Some(&placed_at(0.))));
+        unsafe {
+            let content: Retained<NSView> = msg_send![class!(NSView), new];
+            let container: Retained<NSView> = msg_send![container_class(), new];
+            let page: Retained<NSView> = msg_send![class!(NSView), new];
+            container.addSubview(&page);
+            content.addSubview(&container);
+            let mut views = NativeViews {
+                views: vec![AttachedView {
+                    id: id(1),
+                    view: page.clone(),
+                    container: container.clone(),
+                    placement: Some(placed_at(0.)),
+                    placed_while_away: false,
+                    warming: true,
+                    corner_radii: [0.; 4],
+                    corners: CornerShape::Square,
+                    _gesture_monitor: None,
+                }],
+                ..NativeViews::default()
+            };
+            assert!(
+                views.shown(id(1)).is_none(),
+                "a warming page takes no keyboard focus or input"
+            );
+            assert!(!views.is_showing_any());
+            views.views[0].warming = false;
+            assert!(views.shown(id(1)).is_some());
+            assert!(views.is_showing_any());
+        }
     }
 
     #[test]

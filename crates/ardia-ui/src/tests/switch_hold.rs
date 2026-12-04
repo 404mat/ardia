@@ -381,3 +381,92 @@ fn a_woken_page_that_has_not_drawn_releases_the_engine_switch_from_the_frame_at_
     assert_eq!(browser.host.take_finished_tab_switches(), Vec::new());
     crate::sidebar::motion_clock::run_freely();
 }
+
+#[gpui::test]
+fn closing_the_outgoing_page_during_a_hold_shows_and_releases_the_incoming_page(
+    cx: &mut TestAppContext,
+) {
+    let (browser, first, second) = two_pages(cx);
+    let second_view = view_id(&browser, cx, &second);
+    browser.act(cx, Action::ActivateTab { tab: first.clone() });
+    browser.redraw(cx);
+    let _ = browser.host.take_finished_tab_switches();
+
+    browser.host.set_page_frame(second.clone(), cold(91));
+    browser.act(
+        cx,
+        Action::ActivateTab {
+            tab: second.clone(),
+        },
+    );
+    assert_eq!(browser.host.take_finished_tab_switches(), Vec::new());
+
+    browser.act(
+        cx,
+        Action::CloseTabs {
+            tabs: vec![first.clone()],
+            last_closes_window: false,
+        },
+    );
+    assert_eq!(
+        painted(&browser, cx),
+        [(second_view, 1.0)],
+        "with the outgoing page gone the incoming page is shown at once"
+    );
+    assert_eq!(
+        browser.host.take_finished_tab_switches(),
+        vec![(browser.window.clone(), second.clone())],
+        "and the engine is told to show it"
+    );
+    let second_title = browser
+        .host
+        .store()
+        .snapshot()
+        .tab(second.as_str())
+        .map(|tab| tab.display_title());
+    let visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
+    assert_eq!(
+        visual.window_title(),
+        second_title,
+        "the title names the page on screen, not the closed one"
+    );
+    crate::sidebar::motion_clock::run_freely();
+}
+
+#[gpui::test]
+fn sync_store_leaves_a_progress_tick_to_its_scoped_store_batch(cx: &mut TestAppContext) {
+    let (browser, first, _second) = two_pages(cx);
+    browser.act(cx, Action::ActivateTab { tab: first.clone() });
+    browser.redraw(cx);
+    let applied = |browser: &Browser, cx: &mut TestAppContext| {
+        browser
+            .handle
+            .update(cx, |view, _, _| std::sync::Arc::clone(&view.state))
+            .expect("open")
+    };
+    let before = applied(&browser, cx);
+
+    browser
+        .host
+        .store()
+        .dispatch(Action::UpdatePage {
+            tab: first.clone(),
+            update: ardia_state::PageUpdate {
+                loading: Some(true),
+                ..Default::default()
+            },
+        })
+        .expect("updated");
+    browser
+        .handle
+        .update(cx, |view, window, cx| view.sync_store(window, cx))
+        .expect("open");
+    assert!(
+        std::sync::Arc::ptr_eq(&before, &applied(&browser, cx)),
+        "a change that shows no other page waits for its own batch, keeping its topics and quiet flag"
+    );
+
+    cx.run_until_parked();
+    assert!(!std::sync::Arc::ptr_eq(&before, &applied(&browser, cx)));
+    crate::sidebar::motion_clock::run_freely();
+}

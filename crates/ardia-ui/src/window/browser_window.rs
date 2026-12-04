@@ -703,9 +703,13 @@ impl BrowserWindowView {
 
     pub fn sync_store(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (revision, next) = self.host.store().current();
-        if revision <= self.applied_revision || Arc::ptr_eq(&next, &self.state) {
+        if revision <= self.applied_revision
+            || Arc::ptr_eq(&next, &self.state)
+            || shown_page_ids_in(&next, &self.window_id) == self.shown_page_ids()
+        {
             return;
         }
+        ardia_telemetry::counts::count("window_pages_shown_before_store_batch");
         self.apply_store(next, revision, Topics::ALL, false, window, cx);
     }
 
@@ -866,6 +870,7 @@ impl BrowserWindowView {
             },
             cx,
         );
+        self.drop_switch_hold_without_outgoing(cx);
         let attached: Vec<usize> = self
             .natives
             .attached()
@@ -3302,7 +3307,8 @@ impl BrowserWindowView {
             crate::sidebar::motion_clock::now(),
         )?;
         ardia_telemetry::counts::count("tab_switch_pages_held");
-        Some(hold)
+        let ticket = self.host.tab_switch_ticket(&self.window_id, &hold.incoming);
+        Some(hold.with_ticket(ticket))
     }
 
     fn finish_active_tab_switch(&self) {
@@ -3311,8 +3317,29 @@ impl BrowserWindowView {
             .window(self.window_id.as_str())
             .and_then(|browser| browser.active_tab())
         {
-            self.host.finish_tab_switch(&self.window_id, tab);
+            let ticket = self.host.tab_switch_ticket(&self.window_id, tab);
+            self.host.finish_tab_switch(&self.window_id, tab, ticket);
         }
+    }
+
+    fn drop_switch_hold_without_outgoing(&mut self, cx: &App) {
+        let Some(outgoing) = self.switch_hold.as_ref().map(|hold| hold.outgoing.clone()) else {
+            return;
+        };
+        let outgoing_shown = self
+            .state
+            .tab(outgoing.as_str())
+            .is_some_and(|tab| tab.window_id == self.window_id)
+            && self
+                .natives
+                .view_of(&outgoing, self.gpui_window, cx)
+                .is_some();
+        if outgoing_shown {
+            return;
+        }
+        ardia_telemetry::counts::count("tab_switch_holds_lost_their_outgoing_page");
+        self.release_tab_switch();
+        self.switch_hold = None;
     }
 
     fn release_tab_switch(&mut self) {
@@ -3321,7 +3348,9 @@ impl BrowserWindowView {
         };
         if hold.release() {
             let incoming = hold.incoming.clone();
-            self.host.finish_tab_switch(&self.window_id, &incoming);
+            let ticket = hold.ticket();
+            self.host
+                .finish_tab_switch(&self.window_id, &incoming, ticket);
         }
     }
 
@@ -3390,19 +3419,17 @@ impl BrowserWindowView {
             }
             Settled::Gone => {}
         }
-        let unreleased = (!hold.released()).then(|| hold.incoming.clone());
+        let unreleased = (!hold.released()).then(|| (hold.incoming.clone(), hold.ticket()));
         self.switch_hold = None;
-        if let Some(incoming) = unreleased {
-            self.host.finish_tab_switch(&self.window_id, &incoming);
+        if let Some((incoming, ticket)) = unreleased {
+            self.host
+                .finish_tab_switch(&self.window_id, &incoming, ticket);
         }
         None
     }
 
     fn shown_page_ids(&self) -> Vec<TabId> {
-        self.visible_tabs()
-            .iter()
-            .map(|tab| tab.id.clone())
-            .collect()
+        shown_page_ids_in(&self.state, &self.window_id)
     }
 
     pub(crate) fn visible_tabs(&self) -> Vec<Arc<Tab>> {
@@ -3431,6 +3458,7 @@ impl BrowserWindowView {
         for pointer in self.natives.release_retired(self.gpui_window, cx) {
             self.focus_watch.remove(&pointer);
         }
+        self.drop_switch_hold_without_outgoing(cx);
         let held = self.settle_switch_hold(window);
         let mut out = HashMap::new();
         let background = self.look.p.card;
@@ -4796,5 +4824,22 @@ pub(crate) fn drop_tab_actions(
     }
     if before.as_ref() != Some(&tab) {
         move_to_before(dispatch);
+    }
+}
+
+fn shown_page_ids_in(state: &BrowserState, window_id: &WindowId) -> Vec<TabId> {
+    if let Some(full) = state.fullscreen_tab(window_id.as_str()) {
+        return vec![full.id.clone()];
+    }
+    let Some(active) = state.active_tab(window_id.as_str()) else {
+        return Vec::new();
+    };
+    match state.split_of(active.id.as_str()) {
+        Some(split) => split
+            .tab_ids()
+            .iter()
+            .filter_map(|id| state.tab(id.as_str()).map(|tab| tab.id.clone()))
+            .collect(),
+        None => vec![active.id.clone()],
     }
 }

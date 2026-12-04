@@ -205,7 +205,13 @@ impl Default for Applied {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone, Debug, PartialEq, Eq)]
+pub struct TabSwitchTicket {
+    pub tab: TabId,
+    pub generation: u64,
+    pub released: bool,
+}
+
 pub struct Bridge {
     pub windows: BiMap<WindowId, EngineWindowId>,
     pub tabs: BiMap<TabId, EngineTabId>,
@@ -242,8 +248,8 @@ pub struct Bridge {
     pub control_wait_cap: Option<std::time::Duration>,
     pub engine_active: HashMap<WindowId, EngineTabId>,
     pub deferred_activate: HashMap<WindowId, (EngineWindowId, EngineTabId, TabId, u64)>,
-    pub deferred_activate_seq: u64,
-    pub released_tab_switches: HashMap<WindowId, TabId>,
+    pub tab_switches: HashMap<WindowId, TabSwitchTicket>,
+    pub tab_switch_generation: u64,
     pub strip_follow: crate::strip_follow::StripFollow,
     pub window_profiles: HashMap<WindowId, ProfileId>,
     pub applied: HashMap<TabId, Applied>,
@@ -4935,11 +4941,15 @@ impl UiHost for AppCoordinator {
         self.remember_picture(tab_id);
     }
 
-    fn finish_tab_switch(&self, window_id: &WindowId, tab_id: &TabId) {
+    fn tab_switch_ticket(&self, window_id: &WindowId, tab_id: &TabId) -> u64 {
+        self.tab_switch_ticket_for(window_id, tab_id)
+    }
+
+    fn finish_tab_switch(&self, window_id: &WindowId, tab_id: &TabId, ticket: u64) {
         let window_id = window_id.clone();
         let tab_id = tab_id.clone();
         self.post(move |coordinator| {
-            coordinator.release_tab_switch(&window_id, &tab_id);
+            coordinator.release_tab_switch(&window_id, &tab_id, ticket);
         });
     }
 
