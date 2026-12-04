@@ -94,6 +94,7 @@ internal class PageSound<F : Any>(private val tell: (F, String) -> Unit, private
   };
   HTMLMediaElement.prototype.play = function () { try { watch(this); } catch (error) {} return play.apply(this, arguments); };
   bridge.addEventListener("message", (event) => {
+    if (event.data === "${PageMediaDocument.REFRESH}") { say(true); return; }
     if (event.data !== prefix + "$PAUSE") return;
     for (const media of Array.from(sounding)) {
       if (!audible(media)) continue;
