@@ -64,6 +64,7 @@ function ownerLogins(scope: ScopeState | undefined): ViewLogin[] {
 }
 
 export const MOST_PENDING_LOGINS = 64;
+export const LOGIN_SAVE_LIFETIME_MS = 10 * 60_000;
 
 export function viewLogins(owners: string[], scopes: Record<string, ScopeState>): ViewLogins {
   let count = 0;
