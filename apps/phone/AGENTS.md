@@ -31,7 +31,6 @@ On iPhone, missing on Android:
 | Feature | Android today |
 |---|---|
 | Sync with the Mac: synced tabs, Spaces, Send to Your Mac, the Mac's tabs widget (#5710) | built, but off in release builds (`SyncOffer.kt`, lab builds only) |
-| Play from the system media controls after a pause (#6269) | Pause, Stop, skip, next and previous while something plays; the controls leave 30 s after the sound stops. Play waits on page-media document identity (#6336). |
 
 On Android, missing on iPhone:
 
