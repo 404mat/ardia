@@ -17,6 +17,19 @@ TRAPS_THE_LINUX_HOST_REACHES = (
 )
 
 TRAP = re.compile(r'(?<![A-Za-z0-9_])NOTREACHED\s*\(')
+RAW_STRING = re.compile(r'(?<![A-Za-z0-9_])(?:u8|u|U|L)?R"([^\s()\\]{0,16})\(')
+NUMBER_CHARS = set('0123456789abcdefABCDEFxXbBpP._\'')
+HEX_DIGITS = set('0123456789abcdefABCDEF')
+
+
+def digit_separator(text, i):
+    if i == 0 or i + 1 >= len(text) or text[i - 1] not in HEX_DIGITS or text[i + 1] not in HEX_DIGITS:
+        return False
+    j = i - 1
+    while j >= 0 and text[j] in NUMBER_CHARS:
+        j -= 1
+    token = text[j + 1:i]
+    return bool(token) and token[0].isdigit() and (j < 0 or not (text[j].isalnum() or text[j] == '_'))
 
 
 def code_only(text):
@@ -36,13 +49,16 @@ def code_only(text):
             end = length if end == -1 else end + 2
             kept.append(re.sub(r'[^\n]', ' ', text[i:end]))
             i = end
-        elif char == 'R' and text[i + 1:i + 2] == '"' and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == '_')):
-            opening = text.find('(', i + 2)
-            delimiter = text[i + 2:opening]
-            end = text.find(')' + delimiter + '"', opening)
+        elif RAW_STRING.match(text, i):
+            raw = RAW_STRING.match(text, i)
+            delimiter = raw.group(1)
+            end = text.find(')' + delimiter + '"', raw.end())
             end = length if end == -1 else end + len(delimiter) + 2
             kept.append(re.sub(r'[^\n]', ' ', text[i:end]))
             i = end
+        elif char == "'" and digit_separator(text, i):
+            kept.append(char)
+            i += 1
         elif char in '"\'':
             j = i + 1
             while j < length and text[j] != char:
@@ -84,19 +100,19 @@ def definitions(text, owner):
         opening = close + 1 + rest.end() - 1
         end = matching(code, opening, '{', '}')
         if end != -1:
-            found[name] = code[opening + 1:end]
+            found.setdefault(name, []).append(code[opening + 1:end])
     return found
 
 
 def traps(text, owner='BrowserFrameView'):
-    return sorted(name for name, body in definitions(text, owner).items() if TRAP.search(body))
+    return sorted(name for name, bodies in definitions(text, owner).items() if any(TRAP.search(body) for body in bodies))
 
 
 def overridden(name):
     header = code_only(HEADER.read_text())
     declared = re.search(rf'\b{name}\([^)]*\)\s*(?:const\s*)?override;', header)
-    bodies = definitions(SOURCE.read_text(), 'LinuxHostedFrameView')
-    return declared is not None and name in bodies and not TRAP.search(bodies[name])
+    bodies = definitions(SOURCE.read_text(), 'LinuxHostedFrameView').get(name, [])
+    return declared is not None and bool(bodies) and not any(TRAP.search(body) for body in bodies)
 
 
 class TrapParserTest(unittest.TestCase):
@@ -152,6 +168,49 @@ class TrapParserTest(unittest.TestCase):
             '}\n'
         )
         self.assertEqual(traps(text), ['Nested'])
+
+
+    def test_prefixed_raw_strings_are_not_code(self):
+        for prefix in ('', 'u8', 'u', 'U', 'L'):
+            text = (
+                'void BrowserFrameView::Docs() {\n'
+                f'  auto note = {prefix}R"doc( a"b }} int BrowserFrameView::Fake() {{ NOTREACHED(); }} )doc";\n'
+                '}\n'
+                'int BrowserFrameView::Real() const {\n'
+                '  NOTREACHED();\n'
+                '}\n'
+            )
+            with self.subTest(prefix=prefix):
+                self.assertEqual(traps(text), ['Real'])
+
+    def test_digit_separators_are_not_character_literals(self):
+        text = (
+            "int BrowserFrameView::Counted() const {\n"
+            "  int limit = 1'000;\n"
+            "  if (limit > 0x1'F'00 && limit < 2'000'000) {\n"
+            "    NOTREACHED();\n"
+            "  }\n"
+            "  return limit;\n"
+            "}\n"
+            "int BrowserFrameView::After() const {\n"
+            "  char quote = '\\'';\n"
+            "  return quote + 0b1'0;\n"
+            "}\n"
+        )
+        self.assertEqual(traps(text), ['Counted'])
+        self.assertEqual(sorted(definitions(text, 'BrowserFrameView')), ['After', 'Counted'])
+
+    def test_every_overload_counts_not_only_the_last(self):
+        text = (
+            'gfx::Size BrowserFrameView::Measure() const {\n'
+            '  NOTREACHED();\n'
+            '}\n'
+            'gfx::Size BrowserFrameView::Measure(int width) const {\n'
+            '  return gfx::Size(width, 0);\n'
+            '}\n'
+        )
+        self.assertEqual(traps(text), ['Measure'])
+        self.assertEqual(len(definitions(text, 'BrowserFrameView')['Measure']), 2)
 
 
 class HostedFrameViewTest(unittest.TestCase):

@@ -1,127 +1,199 @@
-#!/usr/bin/env bash
-# Usage: composited-start <command> [args...]
-#   Starts xcompmgr on $DISPLAY, waits until a compositing manager owns _NET_WM_CM_S<screen> for DISPLAY's default
-#   screen (what Chromium's IsWindowCompositingSupported reads), then runs the command with SIGINT and SIGQUIT at
-#   their defaults and passes TERM, INT and HUP on to it. Exits with the command's status (128 + the signal when a
-#   signal ended it), or 71 when xcompmgr exits while the command runs, since the command then ran uncomposited.
-#   Exits 70 when no compositing manager takes the selection within COMPOSITED_START_SECONDS (default 10). xcompmgr
-#   is stopped and reaped however the wrapper ends, a signal during startup included.
-set -u
-if [[ $# -eq 0 || "$1" == -h || "$1" == --help ]]; then
-  awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
-  [[ $# -eq 0 ]] && exit 64
-  exit 0
-fi
+#!/usr/bin/env python3
+"""Usage: composited-start <command> [args...]
+  Runs the command on a compositing X display, the way Chromium sees GNOME, KDE and XWayland. It opens $DISPLAY,
+  reads the compositing selection of its default screen (_NET_WM_CM_S<XDefaultScreen>, what Chromium's
+  IsWindowCompositingSupported reads) and, when no compositing manager owns it, starts xcompmgr and waits until one
+  does. It then runs the command with SIGINT, SIGQUIT, SIGTERM and SIGHUP at their defaults and an empty signal mask,
+  passes TERM, INT and HUP on to it, and exits with its status (128 + the signal when a signal ended it).
+  Exits 70 when the display can't be opened or no compositing manager takes the selection within
+  COMPOSITED_START_SECONDS (default 10), and 71 when the compositing manager it started exits, or the selection is
+  left unowned, while the command runs, since the command then ran uncomposited. The xcompmgr it starts is stopped
+  and reaped however the wrapper ends, a signal during startup included.
+"""
 
-compositor=""
-child=""
+import ctypes
+import os
+import signal
+import sys
+import time
 
-display_screen() {
-  if [[ "${DISPLAY:-}" =~ :[0-9]+\.([0-9]+)$ ]]; then
-    echo "${BASH_REMATCH[1]}"
-  else
-    echo 0
-  fi
-}
+FORWARDED = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+RESET = {signal.SIGINT, signal.SIGQUIT, signal.SIGTERM, signal.SIGHUP}
+NO_COMPOSITOR = 70
+COMPOSITOR_LOST = 71
+POLL = 0.05
 
-composited() {
-  python3 -I -c '
-import ctypes, sys
-x = ctypes.CDLL("libX11.so.6")
-x.XOpenDisplay.restype = ctypes.c_void_p
-x.XOpenDisplay.argtypes = [ctypes.c_char_p]
-x.XInternAtom.restype = ctypes.c_ulong
-x.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
-x.XGetSelectionOwner.restype = ctypes.c_ulong
-x.XGetSelectionOwner.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
-display = x.XOpenDisplay(None)
-sys.exit(0 if display and x.XGetSelectionOwner(display, x.XInternAtom(display, sys.argv[1].encode(), 0)) else 1)
-' "$selection"
-}
 
-alive() {
-  [[ -n "$1" ]] && kill -0 "$1" 2>/dev/null
-}
+class Stop(Exception):
+    def __init__(self, status):
+        super().__init__(status)
+        self.status = status
 
-clean_up() {
-  if alive "$child"; then
-    kill -TERM "$child" 2>/dev/null
-    wait "$child" 2>/dev/null
-  fi
-  if [[ -n "$compositor" ]]; then
-    kill -TERM "$compositor" 2>/dev/null
-    wait "$compositor" 2>/dev/null
-  fi
-}
 
-on_signal() {
-  if alive "$child"; then
-    kill -"$1" "$child" 2>/dev/null
-    return
-  fi
-  exit $((128 + $2))
-}
+class State:
+    received = None
+    child = None
 
-on_compositor_lost() {
-  compositor_lost=1
-  if alive "$child"; then
-    kill -TERM "$child" 2>/dev/null
-  fi
-}
 
-compositor_lost=""
-trap clean_up EXIT
-trap 'on_signal TERM 15' TERM
-trap 'on_signal INT 2' INT
-trap 'on_signal HUP 1' HUP
-trap on_compositor_lost USR1
+STATE = State()
 
-selection="_NET_WM_CM_S$(display_screen)"
-(
-  trap 'kill -TERM "$managed" 2>/dev/null; wait "$managed"; exit 0' TERM
-  xcompmgr -n &
-  managed=$!
-  wait "$managed"
-  kill -USR1 $$ 2>/dev/null
-) &
-compositor=$!
-deadline=$((SECONDS + ${COMPOSITED_START_SECONDS:-10}))
-ready=""
-while ((SECONDS < deadline)); do
-  if composited; then
-    ready=1
-    break
-  fi
-  if [[ -n "$compositor_lost" ]] || ! alive "$compositor"; then
-    echo "composited-start: xcompmgr exited before a compositing manager took $selection" >&2
-    exit 70
-  fi
-  sleep 0.1
-done
-if [[ -z "$ready" ]]; then
-  echo "composited-start: no compositing manager took $selection within ${COMPOSITED_START_SECONDS:-10} s" >&2
-  exit 70
-fi
 
-python3 -I -c '
-import os, signal, sys
-signal.signal(signal.SIGINT, signal.SIG_DFL)
-signal.signal(signal.SIGQUIT, signal.SIG_DFL)
-os.execvp(sys.argv[1], sys.argv[1:])
-' "$@" &
-child=$!
-if [[ -n "$compositor_lost" ]]; then
-  kill -TERM "$child" 2>/dev/null
-fi
-wait "$child"
-status=$?
-while alive "$child"; do
-  wait "$child"
-  status=$?
-done
-child=""
-if [[ -n "$compositor_lost" ]]; then
-  echo "composited-start: xcompmgr exited while the command ran, so it ran uncomposited" >&2
-  exit 71
-fi
-exit "$status"
+def on_signal(number, _frame):
+    STATE.received = number
+    if STATE.child is not None:
+        try:
+            os.kill(STATE.child, number)
+        except ProcessLookupError:
+            pass
+
+
+def stop_if_signalled():
+    if STATE.received is not None:
+        raise Stop(128 + STATE.received)
+
+
+class X11Selection:
+    def __init__(self):
+        x = ctypes.CDLL("libX11.so.6")
+        x.XOpenDisplay.restype = ctypes.c_void_p
+        x.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        x.XDefaultScreen.restype = ctypes.c_int
+        x.XDefaultScreen.argtypes = [ctypes.c_void_p]
+        x.XInternAtom.restype = ctypes.c_ulong
+        x.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+        x.XGetSelectionOwner.restype = ctypes.c_ulong
+        x.XGetSelectionOwner.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        self.x = x
+        self.display = x.XOpenDisplay(None)
+        if not self.display:
+            raise OSError("can't open the X display $DISPLAY names")
+        self.name = f"_NET_WM_CM_S{x.XDefaultScreen(self.display)}"
+        self.atom = x.XInternAtom(self.display, self.name.encode(), 0)
+
+    def owned(self):
+        return bool(self.x.XGetSelectionOwner(self.display, self.atom))
+
+
+class FakeSelection:
+    def __init__(self, folder):
+        self.folder = folder
+        with open(os.path.join(folder, "screen"), encoding="utf-8") as screen:
+            self.name = f"_NET_WM_CM_S{int(screen.read().strip() or 0)}"
+
+    def owned(self):
+        with open(os.path.join(self.folder, "selections"), "a", encoding="utf-8") as probed:
+            probed.write(self.name + "\n")
+        return os.path.exists(os.path.join(self.folder, "owner"))
+
+
+def selection():
+    fake = os.environ.get("COMPOSITED_START_FAKE_DISPLAY")
+    return FakeSelection(fake) if fake else X11Selection()
+
+
+def exited(pid):
+    done, status = os.waitpid(pid, os.WNOHANG)
+    return os.waitstatus_to_exitcode(status) if done == pid else None
+
+
+def exit_code(status):
+    code = os.waitstatus_to_exitcode(status)
+    return 128 - code if code < 0 else code
+
+
+def stop(pid):
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if exited(pid) is not None:
+            return
+        time.sleep(POLL)
+    try:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+    except (ProcessLookupError, ChildProcessError):
+        pass
+
+
+def await_compositor(owner, compositor):
+    seconds = float(os.environ.get("COMPOSITED_START_SECONDS", "10"))
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        stop_if_signalled()
+        if owner.owned():
+            return
+        if exited(compositor) is not None:
+            print(f"composited-start: xcompmgr exited before a compositing manager took {owner.name}", file=sys.stderr)
+            raise Stop(NO_COMPOSITOR)
+        time.sleep(POLL)
+    print(f"composited-start: no compositing manager took {owner.name} within {seconds:g} s", file=sys.stderr)
+    raise Stop(NO_COMPOSITOR)
+
+
+def launch(command):
+    signal.pthread_sigmask(signal.SIG_BLOCK, FORWARDED)
+    try:
+        stop_if_signalled()
+        STATE.child = os.posix_spawnp(command[0], command, os.environ, setsigmask=set(), setsigdef=RESET)
+    finally:
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, FORWARDED)
+    return STATE.child
+
+
+def supervise(command, owner, compositor):
+    child = launch(command)
+    while True:
+        pid, status = os.waitpid(-1, 0)
+        if pid == child:
+            STATE.child = None
+            code = exit_code(status)
+            lost = compositor is not None and exited(compositor) is not None
+            if compositor is None and not owner.owned():
+                lost = True
+            if lost and code == 0:
+                print("composited-start: the compositing manager went away while the command ran, so it ran uncomposited", file=sys.stderr)
+                return COMPOSITOR_LOST
+            return code
+        if compositor is not None and pid == compositor:
+            print("composited-start: xcompmgr exited while the command ran, so it ran uncomposited", file=sys.stderr)
+            STATE.child = None
+            stop(child)
+            return COMPOSITOR_LOST
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 64 if not argv else 0
+    for number in FORWARDED:
+        signal.signal(number, on_signal)
+    compositor = None
+    try:
+        try:
+            owner = selection()
+        except OSError as problem:
+            print(f"composited-start: {problem}", file=sys.stderr)
+            return NO_COMPOSITOR
+        stop_if_signalled()
+        if not owner.owned():
+            try:
+                compositor = os.posix_spawnp("xcompmgr", ["xcompmgr", "-n"], os.environ, setsid=True, setsigmask=set(), setsigdef=RESET)
+            except OSError as problem:
+                print(f"composited-start: can't start xcompmgr: {problem}", file=sys.stderr)
+                return NO_COMPOSITOR
+            await_compositor(owner, compositor)
+        return supervise(argv, owner, compositor)
+    except Stop as stopped:
+        return stopped.status
+    finally:
+        if STATE.child is not None:
+            stop(STATE.child)
+        if compositor is not None:
+            stop(compositor)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
