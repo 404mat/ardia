@@ -1,3 +1,4 @@
+use super::drive::{Credentials, Drive, MEDIA_LIMIT};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -254,6 +255,7 @@ pub struct Vault {
     keys: Arc<SyncKeys>,
     ubiquity: Arc<dyn Ubiquity>,
     sealed_limit: usize,
+    drive: Option<Drive>,
 }
 
 impl Vault {
@@ -263,7 +265,24 @@ impl Vault {
             keys,
             ubiquity,
             sealed_limit: MAX_SEALED_FILE_BYTES,
+            drive: None,
         }
+    }
+
+    pub(super) fn google_drive(keys: Arc<SyncKeys>, credentials: Arc<Credentials>) -> Self {
+        Self {
+            folder: PathBuf::new(),
+            keys,
+            ubiquity: Arc::new(PlainFolders),
+            sealed_limit: MEDIA_LIMIT,
+            drive: Some(Drive::new(credentials)),
+        }
+    }
+
+    pub(super) fn drive_chain_exists(&self) -> Option<Result<bool, super::drive::Problem>> {
+        self.drive
+            .as_ref()
+            .map(|drive| drive.state(self.keys.chain_tag()))
     }
 
     #[cfg(test)]
@@ -281,14 +300,29 @@ impl Vault {
     }
 
     pub fn chain_exists(&self) -> bool {
+        if let Some(exists) = self.drive_chain_exists() {
+            return exists.unwrap_or(false);
+        }
         is_dir(&self.chain_path())
     }
 
     pub fn create_chain(&self) -> std::io::Result<()> {
+        if let Some(drive) = &self.drive {
+            return drive
+                .create_chain(self.keys.chain_tag())
+                .map_err(Into::into);
+        }
         std::fs::create_dir_all(self.chain_path())
     }
 
     pub fn status(&self) -> ChainStatus {
+        if let Some(exists) = self.drive_chain_exists() {
+            return match exists {
+                Ok(true) => ChainStatus::Ok,
+                Ok(false) => ChainStatus::Missing,
+                Err(_) => ChainStatus::Unavailable,
+            };
+        }
         if !is_dir(&self.folder) {
             ChainStatus::Unavailable
         } else if self.chain_exists() {
@@ -391,6 +425,11 @@ impl Vault {
     }
 
     pub fn delete_chain(&self) -> std::io::Result<()> {
+        if let Some(drive) = &self.drive {
+            return drive
+                .delete_chain(self.keys.chain_tag())
+                .map_err(Into::into);
+        }
         if !self.chain_exists() {
             return Ok(());
         }
@@ -413,6 +452,15 @@ impl Vault {
             .keys
             .seal(payload, &scope_tag, id)
             .map_err(|e| failed(e.code().to_owned()))?;
+        if let Some(drive) = &self.drive {
+            let chain = self.keys.chain_tag();
+            if !drive.state(chain)? {
+                return Err(TransportError::ChainMissing);
+            }
+            return drive
+                .write(chain, &scope_tag, id, &sealed)
+                .map_err(Into::into);
+        }
         let directory = self.scope_path(scope);
         if !self.chain_exists() {
             return Err(TransportError::ChainMissing);
@@ -467,6 +515,9 @@ impl Vault {
         scope: &str,
         known: &HashSet<String>,
     ) -> Result<Listing, TransportError> {
+        if let Some(drive) = &self.drive {
+            return self.read_drive(drive, scope, known);
+        }
         let mut listing = Listing::default();
         let directory = self.scope_path(scope);
         let opened = self.open_scope(scope).and_then(|folder| {
@@ -553,6 +604,97 @@ impl Vault {
         self.chain_checked(listing)
     }
 
+    fn read_drive(
+        &self,
+        drive: &Drive,
+        scope: &str,
+        known: &HashSet<String>,
+    ) -> Result<Listing, TransportError> {
+        let chain = self.keys.chain_tag();
+        if !drive.state(chain)? {
+            return Err(TransportError::ChainMissing);
+        }
+        let scope = self.keys.scope_tag(scope);
+        let mut listing = Listing::default();
+        let scope_key = format!("{chain}.{scope}");
+        for (id, candidates) in drive.prioritize(&scope_key, drive.scope(chain, &scope)?) {
+            listing.present.push(id.clone());
+            if known.contains(&id) {
+                continue;
+            }
+            if !drive.admit_read(&scope_key, &id) {
+                listing.pending.push(id);
+                continue;
+            }
+            let mut minimum_age = i64::MAX;
+            let file_key = format!("{scope_key}.{id}");
+            let mut tried = drive.resume_copies(&file_key);
+            let mut opened = self.open_drive_copies(
+                drive,
+                candidates,
+                &scope,
+                &id,
+                &mut tried,
+                &mut minimum_age,
+            )?;
+            if opened.is_none() && drive.has_read_time() {
+                let current = drive.candidates(chain, &scope, &id)?;
+                opened = self.open_drive_copies(
+                    drive,
+                    current,
+                    &scope,
+                    &id,
+                    &mut tried,
+                    &mut minimum_age,
+                )?;
+            }
+            if let Some(payload) = opened {
+                listing.files.push((id, payload));
+            } else if !drive.has_read_time() {
+                drive.defer_copies(file_key, tried);
+                listing.pending.push(id);
+            } else {
+                listing.damaged.push((
+                    id,
+                    if minimum_age == i64::MAX {
+                        0
+                    } else {
+                        minimum_age
+                    },
+                ));
+            }
+        }
+        Ok(listing)
+    }
+
+    fn open_drive_copies(
+        &self,
+        drive: &Drive,
+        candidates: Vec<super::drive::Entry>,
+        scope: &str,
+        id: &str,
+        tried: &mut HashSet<String>,
+        age: &mut i64,
+    ) -> Result<Option<String>, TransportError> {
+        for row in candidates {
+            if !drive.has_read_time() {
+                break;
+            }
+            if !tried.insert(row.id.clone()) {
+                continue;
+            }
+            *age = (*age).min(row.age());
+            if let Some(sealed) = drive.download(&row)?
+                && let Ok(payload) = self.keys.open(&sealed, scope, id)
+                && let Some(payload) = hide_legacy_passwords(&payload, &self.keys)
+            {
+                drive.opened(sealed.len());
+                return Ok(Some(payload));
+            }
+        }
+        Ok(None)
+    }
+
     fn open_scope(&self, scope: &str) -> std::io::Result<crate::plugins::beneath::Folder> {
         crate::plugins::beneath::Folder::open_chosen(&self.folder)?
             .folder_at(self.keys.chain_tag())?
@@ -568,6 +710,19 @@ impl Vault {
     }
 
     pub fn remove_files(&self, scope: &str, ids: &[String]) -> Result<(), TransportError> {
+        if let Some(drive) = &self.drive {
+            let chain = self.keys.chain_tag();
+            let scope = self.keys.scope_tag(scope);
+            let covered: HashSet<_> = ids.iter().map(String::as_str).collect();
+            for (id, copies) in drive.scope(chain, &scope)? {
+                if covered.contains(id.as_str()) {
+                    for row in copies {
+                        drive.delete(&row)?;
+                    }
+                }
+            }
+            return Ok(());
+        }
         let directory = self.scope_path(scope);
         let mut first: Option<String> = None;
         for id in ids {
@@ -600,6 +755,10 @@ impl Vault {
 }
 
 impl Transport for Vault {
+    fn max_payload_bytes(&self) -> Option<usize> {
+        self.drive.as_ref().map(|_| MEDIA_LIMIT - 4096)
+    }
+
     fn write(&self, scope: &str, payload: &str) -> Result<String, TransportError> {
         let id = ardia_state::sync_engine::sync_core::new_file_id()
             .map_err(|e| TransportError::Failed(e.code().to_owned()))?;

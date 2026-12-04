@@ -658,6 +658,10 @@ pub enum TransportError {
 }
 
 pub trait Transport {
+    fn max_payload_bytes(&self) -> Option<usize> {
+        None
+    }
+
     fn write(&self, scope: &str, payload: &str) -> Result<String, TransportError>;
     fn read(&self, scope: &str, known: &[String]) -> Result<Listing, TransportError>;
     fn remove(&self, scope: &str, ids: &[String]) -> Result<(), TransportError>;
@@ -1155,11 +1159,18 @@ pub fn ingest_snapshot(
             }
         }
     }
+    let unsent: HashSet<_> = state
+        .outbox
+        .iter()
+        .map(|op| (op.k.as_str(), op.h.as_str()))
+        .collect();
     let gone: Vec<String> = state
         .records
         .iter()
         .filter(|(key, record)| {
-            !file.records.contains_key(*key) && covered(&file.vv, (&record.o.0, record.o.1))
+            !unsent.contains(&(key.as_str(), record.h.as_str()))
+                && !file.records.contains_key(*key)
+                && covered(&file.vv, (&record.o.0, record.o.1))
         })
         .map(|(key, _)| key.clone())
         .collect();
@@ -1418,6 +1429,85 @@ fn settle_durable(state: &mut ScopeState) {
     }
 }
 
+fn append_outgoing(
+    state: &mut ScopeState,
+    device: &str,
+    now: Millis,
+    ops: Vec<Op>,
+    update_origins: bool,
+) {
+    state.seq += 1;
+    let seq = state.seq;
+    if update_origins {
+        for op in &ops {
+            if let Some(mut record) = state
+                .records
+                .get(&op.k)
+                .filter(|record| record.h == op.h)
+                .cloned()
+            {
+                record.o = (device.to_owned(), seq);
+                state.put_record(&op.k, record);
+            }
+        }
+    }
+    state.journal.get_or_insert_with(Vec::new).push(LogFile {
+        v: 1,
+        kind: "log".into(),
+        device: device.to_owned(),
+        seq,
+        at: now,
+        ops,
+    });
+}
+
+fn queue_outgoing(
+    state: &mut ScopeState,
+    device: &str,
+    now: Millis,
+    limit: Option<usize>,
+) -> Result<(), TransportError> {
+    if state.outbox.is_empty() {
+        return Ok(());
+    }
+    let Some(limit) = limit else {
+        let ops = std::mem::take(&mut state.outbox);
+        append_outgoing(state, device, now, ops, false);
+        return Ok(());
+    };
+    let sizes: Vec<usize> = state
+        .outbox
+        .iter()
+        .map(|op| serde_json::to_vec(op).map(|data| data.len() + 1))
+        .collect::<Result<_, _>>()
+        .map_err(|_| TransportError::Failed("Sync couldn’t encode a change.".into()))?;
+    let budget = limit.saturating_sub(1024);
+    let mut batch = Vec::new();
+    let mut bytes = 0;
+    for (op, size) in std::mem::take(&mut state.outbox).into_iter().zip(sizes) {
+        if size > budget {
+            if state
+                .records
+                .get(&op.k)
+                .is_some_and(|record| record.h == op.h)
+            {
+                state.outbox.push(op);
+            }
+            continue;
+        }
+        if bytes + size > budget {
+            append_outgoing(state, device, now, std::mem::take(&mut batch), true);
+            bytes = 0;
+        }
+        bytes += size;
+        batch.push(op);
+    }
+    if !batch.is_empty() {
+        append_outgoing(state, device, now, batch, true);
+    }
+    Ok(())
+}
+
 pub fn flush(
     state: &mut ScopeState,
     transport: &dyn Transport,
@@ -1426,18 +1516,7 @@ pub fn flush(
     now: Millis,
     options: &mut ScopeOptions,
 ) -> Result<(), TransportError> {
-    if !state.outbox.is_empty() {
-        state.seq += 1;
-        let ops = std::mem::take(&mut state.outbox);
-        state.journal.get_or_insert_with(Vec::new).push(LogFile {
-            v: 1,
-            kind: "log".into(),
-            device: device.to_owned(),
-            seq: state.seq,
-            at: now,
-            ops,
-        });
-    }
+    queue_outgoing(state, device, now, transport.max_payload_bytes())?;
     if state.journal.as_ref().is_none_or(Vec::is_empty) {
         state.journal = None;
         return Ok(());
@@ -1478,27 +1557,46 @@ pub fn restore_journal(
     clock: &mut Clock,
     written: u64,
 ) {
-    let saved = state.seq;
     let mut sorted: Vec<&LogFile> = batches.iter().collect();
     sorted.sort_by_key(|f| f.seq);
     for file in sorted {
         if file.seq <= state.seq {
             continue;
         }
-        if file.seq == saved + 1 {
-            state.outbox.clear();
+        if !state.outbox.is_empty() {
+            let replayed: HashMap<_, _> = file
+                .ops
+                .iter()
+                .map(|op| (op.k.as_str(), op.h.as_str()))
+                .collect();
+            state.outbox.retain(|op| {
+                replayed
+                    .get(op.k.as_str())
+                    .is_none_or(|stamp| *stamp < op.h.as_str())
+            });
         }
         for op in &file.ops {
-            merge_record(
-                state,
-                &op.k,
-                SyncRecord {
-                    h: op.h.clone(),
-                    v: op.v.clone(),
-                    o: (file.device.clone(), file.seq),
-                },
-                clock,
-            );
+            let restored = SyncRecord {
+                h: op.h.clone(),
+                v: op.v.clone(),
+                o: (file.device.clone(), file.seq),
+            };
+            if state
+                .records
+                .get(&op.k)
+                .is_some_and(|record| record.h == op.h && record.v == op.v)
+            {
+                state.put_record(&op.k, restored);
+            } else {
+                merge_record(state, &op.k, restored, clock);
+            }
+            if state
+                .records
+                .get(&op.k)
+                .is_some_and(|record| record.h > op.h)
+            {
+                continue;
+            }
             if op.v.is_null() {
                 state.drop_base(&op.k);
             } else {
@@ -1798,9 +1896,6 @@ pub fn compact(
             records.insert(key.clone(), record.clone());
         }
     }
-    for key in dropped {
-        state.drop_record(&key);
-    }
     let vv = state.vv.clone();
     let file = SnapshotFile {
         v: 1,
@@ -1812,6 +1907,15 @@ pub fn compact(
         records,
     };
     let payload = snapshot_payload(&file);
+    if transport
+        .max_payload_bytes()
+        .is_some_and(|limit| !state.outbox.is_empty() || payload.len() > limit)
+    {
+        return Ok(false);
+    }
+    for key in dropped {
+        state.drop_record(&key);
+    }
     let id = transport.write(scope, &payload)?;
     state.files.insert(
         id.clone(),

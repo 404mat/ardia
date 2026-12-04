@@ -67,6 +67,7 @@ export function connectMessage(result: ConnectResult): string | null {
     case "cancelled":
       return null;
     case "invalidPhrase":
+    case "driveUnavailable":
       return result.problem;
     case "mismatch":
       return "This recovery phrase doesn’t match the synced data in this folder. Check the phrase, or choose the folder your other devices sync to.";

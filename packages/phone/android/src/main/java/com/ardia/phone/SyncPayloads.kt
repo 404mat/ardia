@@ -51,6 +51,7 @@ object SyncPayloads {
         "pendingDownloads" to state.pendingDownloads,
         "lastSynced" to state.lastSynced?.toDouble(),
         "folderName" to state.folderName,
+        "usesGoogleDrive" to state.usesGoogleDrive,
         "deviceName" to state.deviceName,
         "selectedProfileId" to state.selectedProfileId,
         "showsResetNotice" to (state.phase == SyncPhase.Reset),

@@ -40,6 +40,8 @@ object UsageConsent {
 }
 
 object PendingCounts {
+    const val SYNC_DRIVE_CONNECTED = "sync_drive_connected"
+    const val SYNC_DRIVE_ACCESS_LOST = "sync_drive_access_lost"
     const val TABS_SENT = "tabs_sent"
     const val GLASS_SHADERS_FAILED = "glass_shaders_failed"
     const val GLASS_UNSOURCED = "glass_unsourced"

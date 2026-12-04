@@ -268,7 +268,9 @@ minutes, and a flush after the app leaves the screen) runs it without React Nati
   locks: it resets the WAL index the first has mapped and the app dies with SIGBUS (the iPhone crash on reopening the
   app, 0.2.47 and 1.0.1). `apps/phone/scripts/one-sqlite-engine.test.mjs` fails on any other use of the system SQLite.
 - **Lab.** The page lab's Sync button connects with a typed phrase and a picked folder and shows the status and
-  the synced view's counts. Runtime checks runs semantic fixtures (closures in loops, microtask order around a
+  the synced view's counts. The regular Sync With Mac settings also offers Google Drive in Android lab builds.
+  The Mac must first start a Drive sync with the same Google account. See [Google Drive storage](sync.md#google-drive-storage)
+  for connection recovery and file handling. Runtime checks runs semantic fixtures (closures in loops, microtask order around a
   host call, sort stability, Map and Set order, large integers, string comparison) in a second sync runtime and
   prints `PAGELAB PASS` or `PAGELAB FAIL` per check against Node's results from the build.
 

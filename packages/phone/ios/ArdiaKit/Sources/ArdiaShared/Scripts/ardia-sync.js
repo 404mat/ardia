@@ -196,6 +196,7 @@ const { covered, isApplied, markApplied, raiseApplied } = __require("packages/sy
 const { awaitsRecovery, cancelIfRaced, countReapplied, failedTargets, finishBatch, settleOwedRetirements, startApplying, takeReapplied, writeAhead } = __require("packages/sync/src/applyBatches.ts");
 const { recoverBatches } = __require("packages/sync/src/applyRecovery.ts");
 const { parseSyncFile } = __require("packages/sync/src/syncFile.ts");
+const { queueOutgoing, settleDurable, settleWhenDurable, utf8Size } = __require("packages/sync/src/outgoing.ts");
 const { DEFAULTS, newestSnapshot, prune, retiredBy, compactionDue } = __require("packages/sync/src/compaction.ts");
 
 
@@ -230,8 +231,10 @@ function ingestSnapshot(state            , file              , clock       , cha
     if (!(key in state.records) && isApplied(state, record.o)) continue;
     if (mergeRecord(state, key, record, clock)) changed.add(key);
   }
+  const unsent = new Map(state.outbox.map((op) => [op.k, op.h]));
   for (const key in state.records) {
-    if (!(key in file.records) && covered(file.vv, state.records[key] .o)) {
+    const record = state.records[key] ;
+    if (unsent.get(key) !== record.h && !(key in file.records) && covered(file.vv, record.o)) {
       dropRecord(state, key);
       changed.add(key);
     }
@@ -240,21 +243,6 @@ function ingestSnapshot(state            , file              , clock       , cha
 }
 
 const parseBase = (json                    ) => (json === undefined ? undefined : (JSON.parse(json)           ));
-
-const settling = new WeakMap                            ();
-
-function settleWhenDurable(state            , settle            ) {
-  const queue = settling.get(state);
-  if (queue) queue.push(settle);
-  else settling.set(state, [settle]);
-}
-
-function settleDurable(state            ) {
-  const queue = settling.get(state);
-  if (!queue) return;
-  settling.delete(state);
-  for (const settle of queue) settle();
-}
 
                                                             
                                                     
@@ -374,11 +362,7 @@ async function publishAdapter(state            , adapter         , clock       ,
 }
 
 async function flush(state            , transport           , scope        , device        , now        , options               = {}) {
-  if (state.outbox.length) {
-    state.seq++;
-    (state.journal ??= []).push({ v: 1, kind: "log", device, seq: state.seq, at: now, ops: state.outbox });
-    state.outbox = [];
-  }
+  queueOutgoing(state, device, now, options.maxPayloadBytes);
   if (!state.journal?.length) return;
   if (options.persist) {
     await options.persist(state.journal);
@@ -392,18 +376,27 @@ async function flush(state            , transport           , scope        , dev
     state.journal.shift();
     markApplied(state, file.device, file.seq);
     see(state, file.device, now);
+    if (state.journal.length) options.checkpointOutgoing?.();
   }
   delete state.journal;
   settleDurable(state);
 }
 
 function restoreJournal(state            , batches           , clock       , written = 0) {
-  const saved = state.seq;
   for (const file of [...batches].sort((a, b) => a.seq - b.seq)) {
     if (file.seq <= state.seq) continue;
-    if (file.seq === saved + 1) state.outbox = [];
+    if (state.outbox.length) {
+      const replayed = new Map(file.ops.map((op) => [op.k, op.h]));
+      state.outbox = state.outbox.filter((op) => {
+        const stamp = replayed.get(op.k);
+        return stamp === undefined || stamp < op.h;
+      });
+    }
     for (const op of file.ops) {
-      mergeRecord(state, op.k, { h: op.h, v: op.v, o: [file.device, file.seq] }, clock);
+      const restored             = { h: op.h, v: op.v, o: [file.device, file.seq] };
+      if (state.records[op.k]?.h === op.h) putRecord(state, op.k, restored);
+      else mergeRecord(state, op.k, restored, clock);
+      if (state.records[op.k] .h > op.h) continue;
       if (op.v === null) dropBase(state, op.k);
       else putBase(state, op.k, canonical(op.v));
     }
@@ -495,15 +488,18 @@ async function compact(state            , transport           , scope        , d
   }
   await flush(state, transport, scope, device, now, options);
   const records                             = {};
+  const dropped           = [];
   const tombstoneTTL = Object.keys(state.extra).length ? 2 * o.tombstoneTTL : o.tombstoneTTL;
   for (const [key, record] of Object.entries(state.records)) {
     const drop = record.v === null ? now - hlcWall(record.h) > tombstoneTTL : o.expired(key, record.v, now);
-    if (drop) dropRecord(state, key);
+    if (drop) dropped.push(key);
     else records[key] = record;
   }
   const vv = { ...state.vv };
   const file               = { v: 1, kind: "snapshot", device, at: now, vv, seen: { ...state.seen }, records };
   const payload = JSON.stringify(file);
+  if (options.maxPayloadBytes !== undefined && (state.outbox.length > 0 || utf8Size(payload) > options.maxPayloadBytes)) return false;
+  for (const key of dropped) dropRecord(state, key);
   const id = await transport.write(scope, payload);
   state.files[id] = { d: device, k: "snapshot", vv, at: now, b: payload.length };
   state.snapshotAt = now;
@@ -713,7 +709,7 @@ __define("packages/sync/src/compaction.ts", function (exports, __require) {
 const { covered } = __require("packages/sync/src/applied.ts");
                                                                            
 
-const DEFAULTS                                                                                                                      = {
+const DEFAULTS                                                                                                                                                                 = {
   expired: () => false,
   tombstoneTTL: 45 * 86_400_000,
   compactAfterFiles: 40,
@@ -1200,6 +1196,83 @@ async function recoverBatches(state            , prefix        , first          
 }
 
 });
+__define("packages/sync/src/outgoing.ts", function (exports, __require) {
+  __export(exports, "settleWhenDurable", () => settleWhenDurable);
+  __export(exports, "settleDurable", () => settleDurable);
+  __export(exports, "utf8Size", () => utf8Size);
+  __export(exports, "queueOutgoing", () => queueOutgoing);
+const { putRecord } = __require("packages/sync/src/scopeKeys.ts");
+                                                           
+
+const settling = new WeakMap                            ();
+
+function settleWhenDurable(state            , settle            ) {
+  const queue = settling.get(state);
+  if (queue) queue.push(settle);
+  else settling.set(state, [settle]);
+}
+
+function settleDurable(state            ) {
+  const queue = settling.get(state);
+  if (!queue) return;
+  settling.delete(state);
+  for (const settle of queue) settle();
+}
+
+function appendOutgoing(state            , device        , now        , ops                , updateOrigins         ) {
+  const seq = ++state.seq;
+  if (updateOrigins) {
+    for (const op of ops) {
+      const record = state.records[op.k];
+      if (record?.h === op.h) putRecord(state, op.k, { ...record, o: [device, seq] });
+    }
+  }
+  (state.journal ??= []).push({ v: 1, kind: "log", device, seq, at: now, ops });
+}
+
+function utf8Size(text        )         {
+  if (!/[^\x00-\x7f]/.test(text)) return text.length;
+  let bytes = 0;
+  for (const char of text) {
+    const code = char.codePointAt(0) ;
+    if (code <= 0x7f) bytes += 1;
+    else if (code <= 0x7ff) bytes += 2;
+    else bytes += char.length === 2 ? 4 : 3;
+  }
+  return bytes;
+}
+
+function queueOutgoing(state            , device        , now        , maxPayloadBytes                    ) {
+  if (!state.outbox.length) return;
+  if (maxPayloadBytes === undefined) {
+    appendOutgoing(state, device, now, state.outbox, false);
+    state.outbox = [];
+    return;
+  }
+  const budget = maxPayloadBytes - 1024;
+  const sizes = state.outbox.map((op) => utf8Size(JSON.stringify(op)) + 1);
+  const kept                 = [];
+  let ops                 = [];
+  let bytes = 0;
+  for (const [index, op] of state.outbox.entries()) {
+    const size = sizes[index] ;
+    if (size > budget) {
+      if (state.records[op.k]?.h === op.h) kept.push(op);
+      continue;
+    }
+    if (bytes + size > budget) {
+      appendOutgoing(state, device, now, ops, true);
+      ops = [];
+      bytes = 0;
+    }
+    ops.push(op);
+    bytes += size;
+  }
+  if (ops.length) appendOutgoing(state, device, now, ops, true);
+  state.outbox = kept;
+}
+
+});
 __define("packages/sync/src/scopeState.ts", function (exports, __require) {
   __export(exports, "emptyScope", () => emptyScope);
                                     
@@ -1319,6 +1392,8 @@ const emptyScope = ()             => ({
  
 
                             
+                           
+                                  
                                                                   
                         
                              
@@ -1496,6 +1571,7 @@ const { host, loaded, save, viewIsNew } = __require("packages/sync/src/companion
                
                
                      
+                             
                            
                                
                         
@@ -1544,7 +1620,9 @@ const persistJournal =
     if (host().persistJournal(scope, JSON.stringify(batches.map((batch) => JSON.stringify(batch)))) !== "ok") throw new Error("couldn't save the sync journal");
   };
 
-const scopeOptions = (scope        , profile         )               => ({
+const scopeOptions = (scope        , profile         , maxPayloadBytes         , checkpointOutgoing             )               => ({
+  maxPayloadBytes,
+  checkpointOutgoing,
   persist: persistJournal(scope),
   compactAfterFiles: Infinity,
   ...(profile ? { expired: historyExpired } : {}),
@@ -1571,9 +1649,13 @@ async function runCompanionCycle(input            )                       {
   let published = 0;
   let changed = 0;
   let pending = 0;
+  const checkpointOutgoing = input.drivePayloadBytes === undefined ? undefined : () => {
+    c.clock = clock.last;
+    if (!save(true)) throw new Error("couldn't checkpoint the Google Drive sync journal");
+  };
   const run = async (scope        , adapters           , profile         ) => {
     const state = (c.scopes[scope] ??= emptyScope());
-    const result = await syncScope({ scope, state, transport, adapters, clock, device, now, options: scopeOptions(scope, profile) });
+    const result = await syncScope({ scope, state, transport, adapters, clock, device, now, options: scopeOptions(scope, profile, input.drivePayloadBytes, checkpointOutgoing) });
     state.unapplied = state.unapplied.filter((k) => adapters.some((a) => k.startsWith(a.prefix)));
     c.pulled[scope] = true;
     published += result.published;

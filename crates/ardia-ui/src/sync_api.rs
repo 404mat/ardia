@@ -24,6 +24,27 @@ pub enum DeviceKind {
     Phone,
 }
 
+const GOOGLE_DRIVE_PREFIX: &str = "ardia-google-drive:";
+
+pub fn google_drive_account(location: &str) -> Option<&str> {
+    let account = location.strip_prefix(GOOGLE_DRIVE_PREFIX)?;
+    ((1..=256).contains(&account.len())
+        && account
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte)))
+    .then_some(account)
+}
+
+pub fn google_drive_location(account: &str) -> String {
+    format!("{GOOGLE_DRIVE_PREFIX}{account}")
+}
+
+pub fn google_drive_offered() -> bool {
+    cfg!(target_os = "macos")
+        && option_env!("ARDIA_GOOGLE_DRIVE_MAC_CLIENT_ID").is_some_and(|s| !s.is_empty())
+        && option_env!("ARDIA_GOOGLE_DRIVE_MAC_CLIENT_SECRET").is_some_and(|s| !s.is_empty())
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FolderInfo {
     pub path: String,
@@ -33,6 +54,7 @@ pub struct FolderInfo {
     pub exists: bool,
     pub writable: bool,
     pub has_sync_data: bool,
+    pub drive_cleanup_pending: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -134,6 +156,9 @@ pub enum SyncAction {
     },
     SyncNow,
     ChooseFolder,
+    ChooseGoogleDrive {
+        cleanup: bool,
+    },
     SetFolder(String),
     FolderInfo(Option<String>),
     AddRemoteProfile(String),

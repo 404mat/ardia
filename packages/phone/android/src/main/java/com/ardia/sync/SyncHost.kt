@@ -27,7 +27,7 @@ class SyncHost(
 
     fun use(storage: SyncStorage) {
         vault = SyncVault(storage, keys)
-        chainSeen = false
+        chainSeen = storage is GoogleDriveSyncStorage
     }
 
     @Serializable

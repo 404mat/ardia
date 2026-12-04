@@ -28,6 +28,7 @@ data class SyncState(
     val deviceName: String = SyncMeta.DEFAULT_DEVICE_NAME,
     val selectedProfileId: String? = null,
     val isSyncing: Boolean = false,
+    val usesGoogleDrive: Boolean = false,
 ) {
     val words: SyncStatusWords get() = SyncStatusWords(phase, statusText, isEnabled)
 }
@@ -389,12 +390,15 @@ class SyncController(
         synchronized(lock) {
             base = SyncState(
                 phase = current.phase,
-                statusText = SyncStatusText.of(current.phase, current.lastSynced, current.pendingDownloads, timers.now()),
+                statusText = if (current.usesGoogleDrive && current.phase == SyncPhase.NeedsFolderAccess)
+                    "Reconnect Google Drive to keep syncing."
+                else SyncStatusText.of(current.phase, current.lastSynced, current.pendingDownloads, timers.now()),
                 isEnabled = current.isEnabled,
                 isDemo = current.isDemo,
                 pendingDownloads = current.pendingDownloads,
                 lastSynced = current.lastSynced,
                 folderName = current.folderName,
+                usesGoogleDrive = current.usesGoogleDrive,
                 deviceName = current.deviceName,
                 selectedProfileId = selected,
             )
@@ -522,7 +526,7 @@ class SyncController(
             val directory = File(app.noBackupFilesDir, "Sync")
             val controller = SyncController(
                 makeDevice = {
-                    SyncService(directory, KeystoreKeyStore(File(directory, "Keys")), app.assets, AndroidSyncFolderAccess(app.contentResolver))
+                    SyncService(directory, KeystoreKeyStore(File(directory, "Keys")), app.assets, AndroidSyncFolderAccess(app.contentResolver, app = app))
                 },
                 background = WorkManagerSyncScheduler(app),
             )

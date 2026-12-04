@@ -115,6 +115,8 @@ export interface Adapter {
 }
 
 export type ScopeOptions = {
+  maxPayloadBytes?: number;
+  checkpointOutgoing?: () => void;
   expired?: (key: string, value: unknown, now: number) => boolean;
   tombstoneTTL?: number;
   compactAfterFiles?: number;

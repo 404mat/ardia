@@ -18,6 +18,7 @@ interface SyncDevice {
     val lastSynced: Long?
     val isEnabled: Boolean
     val isRunning: Boolean
+    val usesGoogleDrive: Boolean get() = false
     val folderName: String?
     val hasUnsentChanges: Boolean
     val wantsBackgroundRefresh: Boolean
@@ -97,6 +98,7 @@ class SyncService(
     override var folderName: String? = meta.folder?.name
         private set
 
+    override val usesGoogleDrive: Boolean get() = meta.folder is SyncFolderLocation.Drive
     override val isRunning: Boolean get() = engine != null
     override val hasUnsentChanges: Boolean get() = localDirty.get()
     override val wantsBackgroundRefresh: Boolean get() = isEnabled || meta.retiringDeviceId != null
@@ -198,7 +200,7 @@ class SyncService(
             }
         }
         val base = if (reuse == null) meta.copy(setupAt = now(), lastSyncedAt = null, visitsSyncedThrough = null, chainSeen = false) else meta
-        if (!savedMeta(base.copy(deviceId = deviceId, folder = grant.location, enabled = true, outOfSync = false))) {
+        if (!savedMeta(base.copy(deviceId = deviceId, folder = grant.location, enabled = true, outOfSync = false, chainSeen = grant.location is SyncFolderLocation.Drive || base.chainSeen))) {
             if (reuse == null) keyStore.delete(deviceId)
             folders.release(grant.location, keeping = previousLocation)
             return ConnectResult.KeyStoreFailed
@@ -232,7 +234,7 @@ class SyncService(
         }
         if (!folders.keep(grant.location)) return ConnectResult.FolderUnavailable
         val previous = meta.folder
-        if (!savedMeta(meta.copy(folder = grant.location, chainSeen = false))) {
+        if (!savedMeta(meta.copy(folder = grant.location, chainSeen = grant.location is SyncFolderLocation.Drive))) {
             folders.release(grant.location, keeping = previous)
             return ConnectResult.KeyStoreFailed
         }
@@ -401,9 +403,11 @@ class SyncService(
                 files.removeSyncData()
                 landed = true
             }
-            if (landed) {
+            val driveLocation = meta.folder as? SyncFolderLocation.Drive
+            if (driveLocation != null) folders.release(driveLocation, keeping = null)
+            if (landed || driveLocation != null) {
                 deviceId?.let(keyStore::delete)
-                updateMeta { it.copy(enabled = false, deviceId = null, lastSyncedAt = null, outOfSync = false, visitsSyncedThrough = null) }
+                updateMeta { it.copy(enabled = false, deviceId = null, lastSyncedAt = null, outOfSync = false, visitsSyncedThrough = null, folder = it.folder.takeUnless { driveLocation != null }) }
             } else {
                 updateMeta { it.copy(retiringDeviceId = deviceId, enabled = false, deviceId = null, lastSyncedAt = null, outOfSync = false, visitsSyncedThrough = null) }
             }
