@@ -138,9 +138,20 @@ fn family(plan: &ImportPlan) -> Family {
 }
 
 fn spaces_wanted(plan: &ImportPlan, all: Vec<SpaceSuggestion>) -> Vec<SpaceSuggestion> {
+    let zen = definition(&plan.source_id)
+        .is_some_and(|definition| definition.sidebar == ardia_ui::host_data::ImportSidebar::Zen);
     all.into_iter()
         .filter(|space| {
-            (!plan.spaces_chosen && plan.spaces.is_empty()) || plan.spaces.contains(&space.id)
+            (!plan.spaces_chosen && plan.spaces.is_empty())
+                || if zen {
+                    plan.spaces
+                        .contains(&ardia_ui::host_data::import_space_selection_id(
+                            &space.profile_id,
+                            &space.id,
+                        ))
+                } else {
+                    plan.spaces.contains(&space.id)
+                }
         })
         .map(|mut space| {
             if !wants(plan, "pinnedTabs") {
@@ -2964,6 +2975,43 @@ mod tests {
             .cloned()
             .unwrap();
         assert_eq!((stage.done, stage.state), (3, StageState::Done));
+    }
+
+    #[test]
+    fn zen_workspace_choices_match_both_the_profile_and_source_uuid() {
+        use ardia_ui::host_data::import_space_selection_id;
+
+        let spaces = || {
+            ["native", "flatpak"]
+                .into_iter()
+                .map(|profile| SpaceSuggestion {
+                    id: "shared-workspace".into(),
+                    profile_id: profile.into(),
+                    ..Default::default()
+                })
+                .collect::<Vec<_>>()
+        };
+        let plan = ImportPlan {
+            source_id: "zen".into(),
+            spaces: vec![import_space_selection_id("flatpak", "shared-workspace")],
+            spaces_chosen: true,
+            ..Default::default()
+        };
+        let selected = spaces_wanted(&plan, spaces());
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].profile_id, "flatpak");
+        assert_eq!(selected[0].id, "shared-workspace");
+        let legacy = ImportPlan {
+            source_id: "arc".into(),
+            spaces: vec!["shared-workspace".into()],
+            spaces_chosen: true,
+            ..Default::default()
+        };
+        assert_eq!(spaces_wanted(&legacy, spaces()).len(), 2);
+        assert_ne!(
+            import_space_selection_id("a", "bc"),
+            import_space_selection_id("ab", "c")
+        );
     }
 
     fn arc_plan(spaces: &[&str]) -> ImportPlan {
