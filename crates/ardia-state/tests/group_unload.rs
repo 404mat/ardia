@@ -108,3 +108,42 @@ fn an_open_folder_whose_other_tabs_already_sleep_folds_before_unloading_the_tab_
     assert!(f.open_members().is_empty());
     assert!(!f.members.contains(&f.w.active(&f.win)));
 }
+
+#[test]
+fn a_folded_folder_with_tabs_still_open_behind_unloads_them_and_keeps_the_tab_on_screen() {
+    let mut f = pinned_folder();
+    let on_screen = f.members[0].clone();
+    f.activate(&on_screen);
+    f.w.act(Action::UpdateGroup {
+        group: f.group.clone(),
+        patch: ardia_state::GroupPatch {
+            collapsed: Some(true),
+            ..ardia_state::GroupPatch::default()
+        },
+    });
+    assert_eq!(f.open_members(), f.members);
+    f.press();
+    assert_eq!(f.open_members(), vec![on_screen.clone()]);
+    assert_eq!(f.w.active(&f.win), on_screen);
+}
+
+#[test]
+fn a_split_on_screen_inside_the_folder_counts_as_one_tab_on_screen() {
+    let mut f = pinned_folder();
+    let (left, right) = (f.members[0].clone(), f.members[1].clone());
+    f.w.act(Action::SplitTabs {
+        tabs: vec![left.clone(), right.clone()],
+        orientation: ardia_state::model::Orientation::Horizontal,
+    });
+    f.activate(&left);
+    f.press();
+    let mut open = f.open_members();
+    open.sort();
+    let mut pair = vec![left.clone(), right.clone()];
+    pair.sort();
+    assert_eq!(open, pair);
+    assert!(f.collapsed());
+    f.press();
+    assert!(f.open_members().is_empty());
+    assert!(!f.members.contains(&f.w.active(&f.win)));
+}

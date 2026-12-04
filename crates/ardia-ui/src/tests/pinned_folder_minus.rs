@@ -133,3 +133,32 @@ fn the_minus_folds_to_the_tab_on_screen_then_unloads_it(cx: &mut TestAppContext)
     assert!(!f.members.contains(&f.browser.active()));
     assert!(!f.shows_row(cx, &on_screen));
 }
+
+#[gpui::test]
+fn the_top_strip_minus_folds_a_group_whose_other_tabs_already_sleep(cx: &mut TestAppContext) {
+    let f = pinned_folder(cx);
+    f.browser.act(
+        cx,
+        Action::SetTabLayout {
+            window: Some(f.browser.window.clone()),
+            layout: ardia_state::model::TabLayout::Top,
+        },
+    );
+    let on_screen = f.members[0].clone();
+    f.browser.act(
+        cx,
+        Action::ActivateTab {
+            tab: on_screen.clone(),
+        },
+    );
+    f.browser.act(
+        cx,
+        Action::SleepTabs {
+            tabs: f.members[1..].to_vec(),
+        },
+    );
+    f.browser.click(cx, "strip-group-close");
+    assert!(f.collapsed(), "the press folds the group");
+    assert_eq!(f.open_members(), vec![on_screen.clone()]);
+    assert_eq!(f.browser.active(), on_screen);
+}
