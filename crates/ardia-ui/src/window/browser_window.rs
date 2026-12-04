@@ -136,7 +136,7 @@ pub struct BrowserWindowView {
     toast_seen: std::collections::HashSet<u64>,
     toast_stack: crate::popovers::toast::ToastStack,
     toast_focus: [FocusHandle; 2],
-    removed: bool,
+    pub(crate) removed: bool,
     sidebar_field: bool,
     sidebar_state: Option<(Arc<BrowserState>, Rc<Sections>)>,
     applied_revision: u64,
@@ -305,6 +305,7 @@ impl BrowserWindowView {
                     ardia_telemetry::counts::count("tab_switcher_dismissed_by_leaving");
                     cx.notify();
                 }
+                this.window_left_key(window, cx);
                 if !window.is_window_active()
                     && this.keeps_calendar_alert_with_pip()
                     && this
