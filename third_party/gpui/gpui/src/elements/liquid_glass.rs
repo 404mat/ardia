@@ -876,6 +876,33 @@ mod tests {
     }
 
     #[crate::test]
+    fn a_glass_on_a_card_fading_as_one_group_is_frost_until_the_card_settles(
+        cx: &mut TestAppContext,
+    ) {
+        let card = |opacity: f32| {
+            move |_: Bounds<Pixels>, window: &mut Window| {
+                window.with_opacity(Some(opacity), true, |window| {
+                    window.paint_quad(crate::fill(
+                        Bounds {
+                            origin: point(px(0.), px(0.)),
+                            size: size(px(400.), px(100.)),
+                        },
+                        rgb(0x262626),
+                    ));
+                    window.paint_liquid_glass(glass_at(1, 20., 180., 0.5));
+                    window.paint_liquid_glass(glass_at(2, 200., 380., 1.));
+                });
+            }
+        };
+        let (fading, _, _) = composited_scene(cx, card(0.5));
+        assert!(fading.is_empty(), "{fading:?}");
+        let (settled, _, _) = composited_scene(cx, card(1.));
+        let mut ids = settled.iter().map(|region| region.id).collect::<Vec<_>>();
+        ids.sort();
+        assert_eq!(ids, [1, 2]);
+    }
+
+    #[crate::test]
     fn a_glass_fading_with_its_element_stays_native_over_any_underlay(cx: &mut TestAppContext) {
         let (glass, effects, _) = composited_scene(cx, |_, window| {
             let at = |left: f32, right: f32| Bounds {

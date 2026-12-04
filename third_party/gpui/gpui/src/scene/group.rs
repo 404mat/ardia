@@ -1,6 +1,6 @@
 use std::{cell::RefCell, mem, rc::Rc};
 
-use super::underlay::fold_underlay;
+use super::underlay::{Layer, fold_underlay};
 use super::{
     Bounds, ContentMask, DrawOrder, HitboxId, LiquidGlassRegion, NativeViewId, PaintNativeView,
     PaintOperation, Primitive, PrimitiveBatch, PrimitiveKind, ScaledPixels, Scene,
@@ -201,6 +201,25 @@ impl Scene {
             .chain(self.open_groups.iter().flat_map(|open| placed(&open.scene)));
         fold_underlay(Some(0.), steps)
             .is_none()
+            .then(|| fallback.clone())
+    }
+
+    pub(super) fn frost_over_group_paint(
+        &self,
+        visible: Bounds<ScaledPixels>,
+        fallback: Option<&Vec<Primitive>>,
+    ) -> Option<Vec<Primitive>> {
+        let fallback = fallback?;
+        self.open_groups
+            .iter()
+            .any(|open| {
+                open.scene
+                    .underlay_steps(None, visible)
+                    .into_iter()
+                    .map(|(_, layer)| layer)
+                    .chain(open.scene.queued_underlay_steps(visible))
+                    .any(|layer| matches!(layer, Layer::Paint { .. }))
+            })
             .then(|| fallback.clone())
     }
 
@@ -964,6 +983,48 @@ mod tests {
             scene.pop_layer();
         });
         assert_eq!(frosted, [true, true]);
+    }
+
+    #[test]
+    fn a_glass_over_paint_in_its_own_fading_group_is_frost_not_a_lifted_view() {
+        let card = || opaque(0., 40.);
+        let tile_frost = || vec![Primitive::Quad(opaque(5., 10.))];
+        let mut fading = Scene::default();
+        fading.push_group(0.5);
+        fading.insert_primitive(card());
+        fading.insert_liquid_glass_with_fallback(glass(5.), tile_frost());
+        fading.pop_group();
+        fading.finish();
+        assert!(
+            fading.liquid_glass_regions.is_empty(),
+            "a glass lifted beneath the composite cannot see the card it sits on"
+        );
+        let content = fading.groups[0].content.borrow();
+        assert!(content.native_views.is_empty(), "no cutout erases the card");
+        assert_eq!(content.quads.len(), 2);
+
+        let mut nested = Scene::default();
+        nested.push_group(0.5);
+        nested.insert_primitive(card());
+        nested.push_group(0.5);
+        nested.insert_liquid_glass_with_fallback(glass(5.), tile_frost());
+        nested.pop_group();
+        nested.pop_group();
+        nested.finish();
+        assert!(nested.liquid_glass_regions.is_empty());
+    }
+
+    #[test]
+    fn a_glass_alone_in_its_fading_group_stays_native() {
+        let mut scene = Scene::default();
+        scene.insert_primitive(opaque(0., 40.));
+        scene.push_group(0.5);
+        scene.insert_liquid_glass_with_fallback(glass(5.), vec![Primitive::Quad(opaque(5., 10.))]);
+        scene.insert_primitive(opaque(30., 10.));
+        scene.pop_group();
+        scene.finish();
+        assert_eq!(scene.liquid_glass_regions.len(), 1);
+        assert_eq!(scene.liquid_glass_regions[0].alpha, 0.5);
     }
 
     #[test]

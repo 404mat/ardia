@@ -89,7 +89,7 @@ impl Window {
             alpha: alpha * opacity.min(1.),
             triangle,
         };
-        if alpha < 1. {
+        if alpha < 1. || self.next_frame.scene.is_painting_group() {
             let fallback = self.capture_fallback(|window| {
                 window
                     .with_element_opacity(Some(alpha), |window| window.paint_frosted_glass(&frost))
