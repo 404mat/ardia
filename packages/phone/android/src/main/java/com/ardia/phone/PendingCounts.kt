@@ -49,6 +49,12 @@ object PendingCounts {
     const val NIGHT_SHADE_VERDICTS_REUSED = "night_shade_verdicts_reused"
     const val NIGHT_SHADE_VERDICTS_LEARNED = "night_shade_verdicts_learned"
     const val NIGHT_SHADE_VERDICTS_CORRECTED = "night_shade_verdicts_corrected"
+    const val AUTOFILL_FILLS_SUGGESTION = "autofill_fills_suggestion"
+    const val AUTOFILL_FILLS_LIST = "autofill_fills_list"
+    const val AUTOFILL_AUTH_CANCELLED = "autofill_auth_cancelled"
+    const val AUTOFILL_AUTH_FAILED = "autofill_auth_failed"
+    const val PASSWORDS_OPEN_FAILED = "passwords_open_failed"
+    const val PASSWORDS_STORE_FAILED = "passwords_store_failed"
     const val MEDIA_KEPT_PLAYING_BACKGROUND = "media_kept_playing_background"
 
     fun nightShadeField(use: NightShadeVerdictUse): String = when (use) {
