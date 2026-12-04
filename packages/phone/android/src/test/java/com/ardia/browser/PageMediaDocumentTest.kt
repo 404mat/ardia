@@ -10,10 +10,15 @@ import org.junit.Test
 
 class PageMediaDocumentTest {
     private class Browser {
-        var now = 0L
+        private data class Wake(val due: Long, val run: () -> Unit)
+
+        private var now = 0L
         val posted = mutableListOf<Pair<Any, String>>()
         val evaluations = mutableListOf<String>()
-        val retries = ArrayDeque<() -> Unit>()
+        val batches = mutableListOf<Pair<Long, Int>>()
+        private val wakes = ArrayDeque<Wake>()
+        var mostPendingWakes = 0
+            private set
         var shownFrame: String? = null
         var shownTitle: String? = null
         val sound = PageSound<Any>({ _, _ -> }, { now }, {})
@@ -33,9 +38,16 @@ class PageMediaDocumentTest {
         )
         val document = PageMediaDocument<Any>(
             clock = { now },
-            evaluate = { evaluations += it.substringBefore("')").substringAfterLast("'") },
+            evaluate = { script ->
+                val commands = script.lines()
+                batches += now to commands.size
+                evaluations += commands.map { it.substringBefore("')").substringAfterLast("'") }
+            },
             post = { reply, message -> posted += reply to message },
-            later = { retries.addLast(it) },
+            later = { delay, run ->
+                wakes.addLast(Wake(now + delay, run))
+                mostPendingWakes = maxOf(mostPendingWakes, wakes.size)
+            },
             changed = media::documentChanged,
             retire = {
                 media.forget(it)
@@ -45,8 +57,18 @@ class PageMediaDocumentTest {
         )
 
         fun start() {
-            now += 1_001
             document.started()
+            advance(1_001)
+        }
+
+        fun advance(millis: Long = PageMediaDocument.BATCH_MILLIS) {
+            val end = now + millis
+            while (wakes.firstOrNull()?.due?.let { it <= end } == true) {
+                val wake = wakes.removeFirst()
+                now = wake.due
+                wake.run()
+            }
+            now = end
         }
 
         fun commit(top: Any) {
@@ -65,13 +87,17 @@ class PageMediaDocumentTest {
 
         fun admitFrame(frame: Any) {
             join(frame, "a".repeat(32))
+            advance()
             proveFrame(frame)
         }
 
         fun report(sender: Any, token: String, top: Boolean = true, prove: Boolean = true) {
             val before = evaluations.size
             document.heard(sender, top, PageMediaScript.PREFIX + """{"type":"media","token":"$token","state":"playing","plays":1,"hasVideo":true}""")
-            if (!top && prove && evaluations.size > before) proveFrame(sender)
+            if (!top && prove && document.admits(sender)) {
+                advance()
+                if (evaluations.size > before) proveFrame(sender)
+            }
         }
     }
 
@@ -196,6 +222,7 @@ class PageMediaDocumentTest {
         browser.report(previous, "oldframe", top = false)
         val before = browser.evaluations.size
         browser.document.heard(previous, false, "sound:1")
+        browser.advance()
         assertTrue(browser.evaluations.size > before)
         val delayed = browser.evaluations.last()
         browser.document.heard(previous, false, "ardiaMediaDocument:leave:" + "a".repeat(32))
@@ -207,6 +234,7 @@ class PageMediaDocumentTest {
 
         val replacement = Any()
         browser.join(replacement, "b".repeat(32))
+        browser.advance()
         browser.proveFrame(replacement, delayed)
         assertFalse(browser.document.admits(replacement))
         browser.proveFrame(replacement)
@@ -223,16 +251,18 @@ class PageMediaDocumentTest {
         browser.start()
         browser.commit(top)
         browser.join(previous, document)
+        browser.advance()
         val first = browser.evaluations.last()
-        browser.retries.removeFirst().invoke()
-        browser.retries.removeFirst().invoke()
+        val before = browser.evaluations.size
+        browser.advance(240)
+        assertEquals(before + 2, browser.evaluations.size)
         assertEquals(first, browser.evaluations.last())
         browser.document.heard(top, true, "ardiaMediaDocument:gone:$document")
         browser.proveFrame(previous, first)
         browser.document.heard(previous, false, "sound:1")
         assertFalse(browser.document.admits(previous))
         assertFalse(browser.sound.isSounding)
-        while (browser.retries.isNotEmpty()) browser.retries.removeFirst().invoke()
+        browser.advance(1_000)
         assertEquals(first, browser.evaluations.last())
     }
 
@@ -244,33 +274,81 @@ class PageMediaDocumentTest {
         browser.start()
         browser.commit(Any())
         val evaluations = browser.evaluations.size
-        val retries = browser.retries.size
 
         browser.join(sender, id(0))
+        browser.advance()
         browser.document.heard(sender, false, "ardiaMediaDocument:leave:${id(0)}")
         browser.join(sender, id(1))
+        browser.advance()
         browser.proveFrame(sender)
         repeat(128) { browser.join(sender, id(it + 2)) }
+        browser.advance()
         assertEquals(evaluations + 2, browser.evaluations.size)
-        assertEquals(retries + 2, browser.retries.size)
         assertTrue(browser.document.admits(sender))
 
-        repeat(128) {
+        repeat(78) {
             val other = Any()
             val document = id(it + 256)
-            browser.join(other, document)
+            browser.document.heard(other, false, "ardiaMediaDocument:join:$document")
             browser.document.heard(other, false, "ardiaMediaDocument:leave:$document")
         }
-        assertEquals(evaluations + 80, browser.evaluations.size)
-        assertEquals(retries + 80, browser.retries.size)
+        val before = browser.evaluations.size
+        browser.join(Any(), id(511))
+        browser.advance()
+        assertEquals(before, browser.evaluations.size)
 
-        browser.now += PageMediaBudget.WINDOW_MS
+        browser.advance(PageMediaBudget.WINDOW_MS)
         browser.join(sender, id(512))
-        assertEquals(evaluations + 81, browser.evaluations.size)
-        assertEquals(retries + 81, browser.retries.size)
+        assertEquals(before + 1, browser.evaluations.size)
         browser.proveFrame(sender)
         browser.report(sender, "recovered", top = false)
         assertEquals("recovered", browser.shownFrame)
+    }
+
+    @Test
+    fun documentChallengesShareBoundedBatchesAndOneWake() {
+        val browser = Browser()
+        val sender = Any()
+        browser.start()
+        browser.commit(Any())
+        browser.admitFrame(sender)
+        val previousProof = browser.evaluations.last()
+        val initialBatches = browser.batches.size
+        repeat(32) {
+            browser.document.heard(sender, false, "sound:1")
+            browser.proveFrame(sender)
+        }
+        assertEquals(initialBatches, browser.batches.size)
+        assertFalse(browser.sound.isSounding)
+        browser.advance()
+        assertEquals(initialBatches + 1, browser.batches.size)
+        browser.proveFrame(sender, previousProof)
+        assertFalse(browser.sound.isSounding)
+        browser.proveFrame(sender)
+        assertTrue(browser.sound.isSounding)
+
+        val arrivals = List(PageMediaDocument.BATCH_SIZE + 2) { Any() }
+        fun id(index: Int) = (index + 1).toString(16).padStart(32, '0')
+        arrivals.forEachIndexed { index, reply -> browser.join(reply, id(index)) }
+        browser.advance()
+        assertEquals(PageMediaDocument.BATCH_SIZE, browser.batches.last().second)
+        browser.document.heard(arrivals.last(), false, "ardiaMediaDocument:leave:${id(arrivals.lastIndex)}")
+        browser.advance()
+        assertEquals(1, browser.batches.last().second)
+        arrivals.forEachIndexed { index, reply ->
+            browser.document.heard(reply, false, "ardiaMediaDocument:leave:${id(index)}")
+        }
+
+        browser.advance(1_000)
+        val idleBatches = browser.batches.size
+        browser.document.heard(sender, false, "sound:0")
+        assertEquals(idleBatches + 1, browser.batches.size)
+        browser.proveFrame(sender)
+        assertFalse(browser.sound.isSounding)
+        assertEquals(1, browser.mostPendingWakes)
+        assertTrue(browser.batches.zipWithNext().all { (before, after) ->
+            after.first - before.first >= PageMediaDocument.BATCH_MILLIS
+        })
     }
 
     @Test
@@ -298,6 +376,7 @@ class PageMediaDocumentTest {
             assertFalse(id, browser.sound.isSounding)
             browser.document.heard(admitted, false, data)
             browser.document.heard(admitted, false, PageSound.PREFIX + value)
+            browser.advance()
             browser.proveFrame(admitted)
             val report = (PageMediaMessage.parse(data) as? PageMediaMessage.Report)?.report
             assertEquals(id, report?.token, browser.shownFrame)

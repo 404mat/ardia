@@ -553,7 +553,7 @@ internal class WebViewPage(
                 clock = SystemClock::uptimeMillis,
                 evaluate = { script -> web.evaluateJavascript(script, null) },
                 post = { reply, text -> runCatching { reply.postMessage(text) } },
-                later = { retry -> mainHandler.postDelayed(retry, PageMediaDocument.RETRY_MILLIS) },
+                later = { delay, resume -> mainHandler.postDelayed(resume, delay) },
                 changed = media::documentChanged,
                 retire = { reply ->
                     media.forget(reply)

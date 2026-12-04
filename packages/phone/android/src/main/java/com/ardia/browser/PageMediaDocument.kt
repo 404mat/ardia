@@ -6,22 +6,37 @@ internal class PageMediaDocument<R : Any>(
     private val clock: () -> Long,
     private val evaluate: (String) -> Unit,
     private val post: (R, String) -> Unit,
-    private val later: (() -> Unit) -> Unit,
+    private val later: (Long, () -> Unit) -> Unit,
     private val changed: () -> Unit,
     private val retire: (R) -> Unit,
     private val receive: (R, String) -> Unit,
 ) {
     private class Frame(val document: String) {
-        var nonce: String? = null
+        var probe: Probe? = null
         var admitted = false
         val queued = ArrayList<String>()
+    }
+
+    private class Probe(var due: Long) {
+        var nonce: String? = null
+            private set
+        private var attempts = 0
+
+        fun takeAttempt(now: Long): String? {
+            if (attempts == ATTEMPTS) return null
+            attempts++
+            due = now + RETRY_MILLIS
+            return nonce ?: UUID.randomUUID().toString().also { nonce = it }
+        }
     }
 
     private val frames = mutableMapOf<R, Frame>()
     private val documents = mutableMapOf<String, R>()
     private val joins = PageMediaBudget.Joins<R>(perFrame = 2, perPage = MAX_FRAMES)
     private var main: R? = null
-    private var mainNonce: String? = null
+    private var mainProbe: Probe? = null
+    private var wakePending = false
+    private var nextBatchAt = 0L
     private var committed = false
     private var closed = false
 
@@ -34,7 +49,7 @@ internal class PageMediaDocument<R : Any>(
     fun committed() {
         if (closed) return
         committed = true
-        if (main == null && mainNonce == null) probeMain()
+        if (main == null && mainProbe == null) probeMain()
     }
 
     fun close() {
@@ -44,7 +59,7 @@ internal class PageMediaDocument<R : Any>(
 
     private fun clear() {
         committed = false
-        mainNonce = null
+        mainProbe = null
         main = null
         frames.clear()
         documents.clear()
@@ -67,8 +82,8 @@ internal class PageMediaDocument<R : Any>(
             val frame = frames[reply]
             if (frame?.admitted == true && frame.queued.size < MAX_QUEUED_REPORTS) {
                 frame.queued += data
-                if (frame.nonce == null) probeFrame(reply, frame)
-            } else if (committed && main == null && mainNonce == null) {
+                if (frame.probe == null) probeFrame(frame)
+            } else if (committed && main == null && mainProbe == null) {
                 probeMain()
             }
         }
@@ -85,12 +100,14 @@ internal class PageMediaDocument<R : Any>(
                 documents[data.removePrefix(GONE)]?.let(::forget)
                 return
             }
-            val nonce = mainNonce ?: return
+            val nonce = mainProbe?.nonce ?: return
             if (main != null || data != MAIN_ANSWER + nonce) return
             main = reply
-            mainNonce = null
+            mainProbe = null
             post(reply, REFRESH)
-            for ((sender, frame) in frames) probeFrame(sender, frame)
+            val now = clock()
+            for (frame in frames.values) frame.probe = Probe(now)
+            schedule()
             return
         }
         if (data.startsWith(JOIN)) {
@@ -98,9 +115,9 @@ internal class PageMediaDocument<R : Any>(
             return
         }
         val frame = frames[reply] ?: return
-        val nonce = frame.nonce ?: return
+        val nonce = frame.probe?.nonce ?: return
         if (data != FRAME_ANSWER + nonce) return
-        frame.nonce = null
+        frame.probe = null
         if (!frame.admitted) {
             frame.admitted = true
             post(reply, REFRESH)
@@ -116,7 +133,7 @@ internal class PageMediaDocument<R : Any>(
         val frame = Frame(document)
         frames[reply] = frame
         documents[document] = reply
-        if (main != null) probeFrame(reply, frame)
+        if (main != null) probeFrame(frame)
     }
 
     private fun forget(reply: R) {
@@ -126,39 +143,45 @@ internal class PageMediaDocument<R : Any>(
     }
 
     private fun probeMain() {
-        val nonce = UUID.randomUUID().toString()
-        mainNonce = nonce
-        probe(
-            pending = { mainNonce == nonce },
-            send = { evaluate("window.$MAIN_PROBE?.('$nonce')") },
-            expired = { mainNonce = null },
-        )
+        mainProbe = Probe(clock())
+        schedule()
     }
 
-    private fun probeFrame(reply: R, frame: Frame) {
-        val nonce = UUID.randomUUID().toString()
-        frame.nonce = nonce
-        probe(
-            pending = { frames[reply] === frame && frame.nonce == nonce },
-            send = { evaluate("window.$FRAME_RELAY?.('${frame.document}', '$nonce')") },
-            expired = {
-                forget(reply)
-                evaluate("window.$FRAME_RELAY?.('${frame.document}', '')")
-            },
-        )
+    private fun probeFrame(frame: Frame) {
+        frame.probe = Probe(clock())
+        schedule()
     }
 
-    private fun probe(pending: () -> Boolean, send: () -> Unit, expired: () -> Unit) {
-        fun attempt(index: Int) {
-            if (!pending()) return
-            if (index == ATTEMPTS) {
-                expired()
-                return
-            }
-            send()
-            later { attempt(index + 1) }
+    private fun schedule() {
+        if (wakePending || closed) return
+        val now = clock()
+        if (now >= nextBatchAt) dispatch(now)
+        if (mainProbe == null && frames.values.none { it.probe != null }) return
+        wakePending = true
+        later(BATCH_MILLIS) {
+            wakePending = false
+            schedule()
         }
-        attempt(0)
+    }
+
+    private fun dispatch(now: Long) {
+        val commands = ArrayList<String>(BATCH_SIZE)
+        val top = mainProbe
+        if (top != null && top.due <= now) {
+            val nonce = top.takeAttempt(now)
+            if (nonce == null) mainProbe = null
+            else commands += "window.$MAIN_PROBE?.('$nonce')"
+        }
+        val ready = frames.entries.filter { it.value.probe?.due?.let { due -> due <= now } == true }
+            .sortedBy { it.value.probe?.due }
+        for ((sender, frame) in ready.take(BATCH_SIZE - commands.size)) {
+            val nonce = checkNotNull(frame.probe).takeAttempt(now)
+            if (nonce == null) forget(sender)
+            commands += "window.$FRAME_RELAY?.('${frame.document}', '${nonce.orEmpty()}')"
+        }
+        if (commands.isEmpty()) return
+        nextBatchAt = now + BATCH_MILLIS
+        evaluate(commands.joinToString("\n") { "try { $it } catch {}" })
     }
 
     companion object {
@@ -173,7 +196,9 @@ internal class PageMediaDocument<R : Any>(
         private const val FRAME_REQUEST = PREFIX + "request:"
         private const val FRAME_PROBE = PREFIX + "probe:"
         const val REFRESH = PREFIX + "refresh"
-        const val RETRY_MILLIS = 120L
+        private const val RETRY_MILLIS = 120L
+        internal const val BATCH_MILLIS = 40L
+        internal const val BATCH_SIZE = PageMediaFrames.REPORTING_FRAMES
         private const val ATTEMPTS = 3
         private const val MAX_FRAMES = PageMediaFrames.KNOWN_FRAMES + PageSound.MOST_FRAMES
         private val MAX_REPORT_LENGTH = PageMediaMessage.LONGEST_MESSAGE + PageMediaScript.PREFIX.length
