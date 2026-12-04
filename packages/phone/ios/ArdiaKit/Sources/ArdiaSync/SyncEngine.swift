@@ -246,6 +246,17 @@ public actor SyncEngine {
     return saved.existing != true
   }
 
+  public func sealPassword(_ password: String, origin: String, username: String) throws -> String {
+    try checkLive()
+    return try host.keys.sealPassword(password, origin: origin, username: username)
+  }
+
+  public func saveLogin(origin: String, username: String, sealed: String, profileSyncId: String) throws {
+    try checkLive()
+    try load()
+    try mutate("companionSaveLogin", LoginInput(profile: profileSyncId, origin: origin, username: username, sealed: sealed))
+  }
+
   @discardableResult
   public func stop(_ local: LocalBrowsing) throws -> Bool {
     try checkLive()
@@ -450,6 +461,13 @@ private struct BookmarkInput: Encodable {
   var u: String
   var t: String
   var at: Double
+}
+
+private struct LoginInput: Encodable {
+  var profile: String
+  var origin: String
+  var username: String
+  var sealed: String
 }
 
 private struct RemovalsInput: Encodable {
