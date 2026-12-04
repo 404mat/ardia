@@ -28,6 +28,8 @@ log.workspace = true
 parking_lot.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+thiserror.workspace = true
+jiff = { version = "1", default-features = false, features = ["std"] }
 regex = "1"
 futures.workspace = true
 uuid.workspace = true
