@@ -98,7 +98,7 @@ fn renewal_verifies_the_account_before_caching_the_token() {
             assert!(matches!(other.token(at), Err(Problem::Access)));
         },
     );
-    for pair in requests.chunks_exact(2) {
+    for pair in requests.as_chunks::<2>().0 {
         assert!(pair[0].0.starts_with("POST /token "));
         assert!(
             std::str::from_utf8(&pair[0].1)
