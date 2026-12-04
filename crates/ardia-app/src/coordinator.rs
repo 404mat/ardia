@@ -247,7 +247,7 @@ pub struct Bridge {
     pub(crate) page_slot_retries: HashMap<WindowId, std::time::Instant>,
     pub offscreen: crate::control_ops::offscreen::Offscreen,
     pub hidden: crate::hidden_windows::HiddenWindows,
-    pub confirm_hold: Option<Vec<futures::channel::oneshot::Sender<Result<bool, String>>>>,
+    pub confirm_hold: Option<Vec<futures::channel::oneshot::Sender<bool>>>,
     pub control_wait_cap: Option<std::time::Duration>,
     pub engine_active: HashMap<WindowId, EngineTabId>,
     pub strip_follow: crate::strip_follow::StripFollow,
