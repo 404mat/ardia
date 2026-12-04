@@ -1154,6 +1154,14 @@ function cancelArrivalWait() {
   stop?.();
 }
 
+function finishArrival(id: string, cover: string) {
+  const now = useBrowse.getState();
+  if (now.arriving === id && now.arrivalCover === cover) {
+    cancelArrivalWait();
+    useBrowse.setState({ arriving: null, arrivalCover: null, covered: now.covered === id ? null : now.covered });
+  }
+}
+
 export function arriveAtNeighbour(id: string, onScreen = false) {
   const order = swipeOrder();
   const from = currentTabs().selectedId;
@@ -1177,8 +1185,7 @@ export function arriveAtNeighbour(id: string, onScreen = false) {
     (reason) => {
       stopArrivalWait = null;
       if (COUNTS_CAPPED_COVERS && reason !== "drawn" && !isPrivateTab(currentTabs(), id) && !useTabs.getState().incognito) countUsage("page_covers_capped");
-      const now = useBrowse.getState();
-      if (now.arriving === id && now.arrivalCover === cover) useBrowse.setState({ arriving: null, arrivalCover: null, covered: now.covered === id ? null : now.covered });
+      finishArrival(id, cover);
     },
     cover,
   );
@@ -1413,6 +1420,8 @@ function pageProcessEnded(id: string, outcome: PageProcessOutcome) {
 
 export function pageStateChanged(id: string, state: PageState) {
   storeNavigation(id, state);
+  const arrival = useBrowse.getState().arrivalCover;
+  if (Platform.OS === "android" && state.failure && arrival) finishArrival(id, arrival);
   const tab = findTab(currentTabs(), id);
   if (!tab) return;
   keepTitleThroughFailure(tab, state);

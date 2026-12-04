@@ -124,18 +124,17 @@ internal class WebViewPage(
     private var coverNavigationUrl: String? = null
     private var coverNavigation: Navigation? = null
     private var coverNavigationPage: NavigationPage? = null
-    private var coverNavigationUntil = 0L
+    private var coverNavigationEndedAt = Long.MIN_VALUE / 2
     private var listensForCoverNavigation = false
     private var legacyCoverStarted = false
 
     internal fun hasPendingCoverNavigation(web: WebView): Boolean =
-        web === webView && SystemClock.uptimeMillis() < coverNavigationUntil
+        web === webView && (coverNavigationUrl != null || SystemClock.uptimeMillis() - coverNavigationEndedAt < COVER_NAVIGATION_SETTLE_MILLIS)
 
     private fun beginCoverNavigation(url: String) {
         coverNavigationUrl = BrowserUrl.withoutFragment(url)
         coverNavigation = null
         coverNavigationPage = null
-        coverNavigationUntil = SystemClock.uptimeMillis() + COVER_NAVIGATION_LIMIT_MILLIS
         legacyCoverStarted = false
     }
 
@@ -143,7 +142,7 @@ internal class WebViewPage(
         coverNavigationUrl = null
         coverNavigation = null
         coverNavigationPage = null
-        coverNavigationUntil = 0L
+        coverNavigationEndedAt = SystemClock.uptimeMillis()
         legacyCoverStarted = false
     }
 
@@ -307,7 +306,7 @@ internal class WebViewPage(
         }
         clearHistoryNavigationGuard()
         pendingVisit = null
-        prepareNavigation(web, current)
+        prepareAppNavigation(web, current)
         web.reload()
     }
 
@@ -344,7 +343,7 @@ internal class WebViewPage(
         scrollSource = ROOT_SCROLLER
         update { it.copy(failure = null, scrollDirection = ScrollDirection.Up) }
         val list = web.copyBackForwardList()
-        list.getItemAtIndex(list.currentIndex + step)?.url?.let { prepareNavigation(web, it) }
+        list.getItemAtIndex(list.currentIndex + step)?.url?.let { prepareAppNavigation(web, it) }
         pendingVisit = VisitKind.BackForward
         web.goBackOrForward(step)
         return true
@@ -404,7 +403,7 @@ internal class WebViewPage(
         }
         traceDesktop("switched ${if (enabled) "on" else "off"}: loading $current again as a new navigation, so no saved page scale is restored")
         pendingVisit = null
-        prepareNavigation(web, current)
+        prepareAppNavigation(web, current)
         web.loadUrl(current)
     }
 
@@ -575,7 +574,7 @@ internal class WebViewPage(
         web.webChromeClient = WebViewPageChromeClient(this)
         listensForCoverNavigation = observeCoverNavigation(web)
         web.setDownloadListener { url, userAgent, contentDisposition, mimeType, contentLength ->
-            if (web === webView && coverNavigationUrl == BrowserUrl.withoutFragment(url)) endCoverNavigation()
+            if (web === webView && !listensForCoverNavigation && coverNavigationUrl == BrowserUrl.withoutFragment(url)) endCoverNavigation()
             emitDownload(url, userAgent, contentDisposition, mimeType, contentLength)
         }
         web.setFindListener { ordinal, count, isDone ->
@@ -687,12 +686,12 @@ internal class WebViewPage(
             applyUserAgent(web)
         }
         if (host != null) desktopHost = host
-        prepareNavigation(web, url)
+        prepareAppNavigation(web, url)
         web.loadUrl(url)
     }
 
     private fun restore(web: WebView, saved: Bundle, url: String?): Boolean {
-        url?.let { prepareNavigation(web, it) }
+        url?.let { prepareAppNavigation(web, it) }
         pendingVisit = VisitKind.Restored
         val restored = web.restoreState(saved)
         if (restored != null && restored.currentItem != null) return true
@@ -746,12 +745,13 @@ internal class WebViewPage(
         update { it.copy(isLive = false, isLoading = false, progress = 0f) }
     }
 
+    private fun prepareAppNavigation(web: WebView, url: String) {
+        val current = web.url
+        if (current == url || current?.let(BrowserUrl::withoutFragment) != BrowserUrl.withoutFragment(url)) beginCoverNavigation(url)
+        prepareNavigation(web, url)
+    }
+
     internal fun prepareNavigation(web: WebView, url: String) {
-        if (web === webView) {
-            val current = web.url
-            val next = BrowserUrl.withoutFragment(url)
-            if (current == url || current?.let(BrowserUrl::withoutFragment) != next) beginCoverNavigation(url)
-        }
         filterPageUrl = url
         installNightShade(web, url)
         installFilterScripts(web, url)
@@ -1357,7 +1357,7 @@ internal class WebViewPage(
         private const val DESKTOP_LATER = "2 s later"
         private const val RESTORED_SCROLL_CHECK_MILLIS = 700L
         private const val PARKED_FRAMES = 3
-        private const val COVER_NAVIGATION_LIMIT_MILLIS = 10_000L
+        private const val COVER_NAVIGATION_SETTLE_MILLIS = 250L
         private const val CLIENT_REDIRECT_WINDOW_MILLIS = 1500L
         private const val HISTORY_NAVIGATION_GUARD_MILLIS = 1000L
         private const val HISTORY_LOADING_GUARD_MILLIS = 3000L

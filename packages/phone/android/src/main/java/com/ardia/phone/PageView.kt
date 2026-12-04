@@ -183,7 +183,7 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
         document = { document.generation },
     ) { drawnDocument ->
         if (blankSwipeDestination()) {
-            if (!countedBlankCover) {
+            if (!countedBlankCover && cover.nativeId?.let(::findCover) != null) {
                 countedBlankCover = true
                 page?.takeUnless { it.isPrivate || isPrivate }?.let { PhonePages.report(it.id, "page.blankHeld") }
             }
@@ -210,7 +210,7 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
         if (cover.nativeId?.startsWith(SWIPE_COVER_PREFIX) != true || cover.handedOver) return false
         val web = PageDrawnWatch.webViewIn(host) ?: return false
         if (!opened.hasPendingCoverNavigation(web)) return false
-        if (!PageCapture.isDrawable(web)) return true
+        if (!PageCapture.isDrawable(web)) return false
         val probeHeight = (BLANK_PROBE_WIDTH * web.height / web.width.toFloat()).roundToInt().coerceIn(1, BLANK_PROBE_MAX_HEIGHT)
         val probe = PageCapture.drawView(web, Rect(0, 0, web.width, web.height), BLANK_PROBE_WIDTH, probeHeight)
         return try {
@@ -220,9 +220,11 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
         }
     }
 
+    private fun findCover(nativeId: String): View? = com.facebook.react.uimanager.util.ReactFindViewUtil.findView(rootView, nativeId)
+
     private val cover: CoverHandOver = CoverHandOver(
         object : CoverSurface {
-            override fun find(nativeId: String): View? = com.facebook.react.uimanager.util.ReactFindViewUtil.findView(rootView, nativeId)
+            override fun find(nativeId: String): View? = findCover(nativeId)
         },
     ) { found, hiddenCover, hiddenDocument ->
         if (!found) post { drawn.reset() }
