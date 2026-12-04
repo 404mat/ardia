@@ -165,6 +165,7 @@ void TabState::SendNavigation() {
     data.Set("themeColorSource", base::Value());
   }
   Send("navigation", std::move(data));
+  if (media_) media_->ReconcileDocumentMedia();
 }
 
 void TabState::SendMedia() {
