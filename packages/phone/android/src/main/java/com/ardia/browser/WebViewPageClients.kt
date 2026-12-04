@@ -67,6 +67,12 @@ internal class WebViewPageClient(private val page: WebViewPage) : WebViewClient(
 
     override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) = page.pageStarted(view, url)
 
+    override fun onPageCommitVisible(view: WebView, url: String) {
+        if (view !== page.webViewOrNull) return
+        android.os.Trace.beginSection("ardia:webview commit visible")
+        android.os.Trace.endSection()
+    }
+
     override fun onPageFinished(view: WebView, url: String) = page.pageFinished(view, url)
 
     override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) = page.historyUpdated(view, url, isReload)

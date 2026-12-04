@@ -716,7 +716,12 @@ internal class WebViewPage(
         }
         if (host != null) desktopHost = host
         prepareNavigation(web, url)
-        web.loadUrl(url)
+        android.os.Trace.beginSection("ardia:webview loadUrl")
+        try {
+            web.loadUrl(url)
+        } finally {
+            android.os.Trace.endSection()
+        }
     }
 
     private fun restore(web: WebView, saved: Bundle, url: String?): Boolean {
