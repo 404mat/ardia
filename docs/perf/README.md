@@ -71,7 +71,7 @@ node scripts/benchmarks/desktop/byte-ledger.mjs --app "$scratch_app" \
 
 Omit `--url` for the blank startup control. Supply the final HTTPS URL if the page redirects. The capture window starts when the launcher invokes `open`. Both runs require 1 KiB of attributed Chromium IP bytes in each direction to reject near-empty captures. The HTTPS run also requires a successful document load before the window closes.
 
-The ledger prints sent and received IP bytes and packet counts by process and remote IP address. It counts IP headers, ACKs and retransmissions visible at the capture point. Frame overhead and segmentation offload can make physical link totals differ. The `null` peer accounts for attributed packets whose remote address tcpdump could not print. The script retains aggregate counts and remote addresses in the JSON. It keeps the temporary tcpdump text in an unlinked scratch file and writes no packet capture file.
+The ledger prints sent and received IP bytes and packet counts by process and remote IP address. The `timeBuckets` array contains the same attributed totals in five-second intervals starting at the launch timestamp. Each entry gives its offset in seconds. The last interval stops at the end of the capture. Empty intervals are omitted. The ledger counts IP headers, ACKs and retransmissions visible at the capture point. Frame overhead and segmentation offload can make physical link totals differ. The `null` peer accounts for attributed packets whose remote address tcpdump could not print. The script retains aggregate counts and remote addresses in the JSON. It keeps the temporary tcpdump text in an unlinked scratch file and writes no packet capture file.
 
 The ledger attributes bytes to the app PID and its observed direct children under the Chromium framework. Other processes, including plugin sidecars, enter the ledger only when pktap tags them with an effective PID that belongs to the app or an observed helper. The benchmark samples process ownership before and during launch, then about every 250 ms. It rejects observed PID reuse. A PID can change owners between samples before the ledger first sees it as an Ardia process. Traffic from helpers that exit before their first sample can go uncounted. If a sampled helper disappears, the ledger rejects any capture with packets from its PID after the last verified sample. A helper that sends a packet and exits between samples can cause this rejection.
 
@@ -81,22 +81,41 @@ The JSON records capture time, macOS build, hardware model, tcpdump version, ker
 
 ### First baseline
 
-Five alternating runs per scenario used benchmark commit `04c21c77fc58c5822c47e31d855b95005dfa6dfc` on an M6 Mac mini running macOS 27.0.1 (`26A434`). The [CI build](https://github.com/ardia-browser/ardia/actions/runs/47222218871) packaged GPUI 0.3.0 (CI build `1`) from main commit `17112c6a77b78e659257f83b093eb24b43a36239` with its matching published engine (`3745e112235d`). Each capture used `en1` for 30 seconds. All ten planned runs finished without a rejection, and Apple tcpdump 4.99.1 (161) recorded zero drops in each. All attributed packets belonged to Chromium helpers. Use these ranges for same-host comparisons.
+The 26 baseline captures used benchmark commit `249943899569ab9826dbbeea893dc67a60166ce5`. Eight alternating pairs ran on an M6 Mac mini (macOS 27.0.1 (`26A434`), `en1`) and five on a hosted M5 Max VM (macOS 27.0 (`26A428`), `en0`). Each capture lasted 30 seconds and used `--net-log`. Both hosts used GPUI 0.3.0 built from main commit `17112c6a77b78e659257f83b093eb24b43a36239` and Chromium engine `3745e112235d`. All 32 planned captures completed with zero kernel drops. [Source build](https://github.com/ardia-browser/ardia/actions/runs/47222218871) · [Hosted run](https://github.com/ardia-browser/ardia/actions/runs/47238159842)
 
-The scratch app executable's SHA-256 was `86d2698fb7c45bcfee7e735a5d4d926010adc24e5085e559cdd25f45410beb41`. Copies of that executable and the downloaded CI executable matched byte for byte after removing their code signatures. The bundled Chromium executable matched the downloaded build directly at `378ca158800cb46b0df60d32085e1df0835050b0f116631f5d66fbeed28c2d96`. [Per-run figures and build fingerprints](https://github.com/ardia-browser/ardia/pull/6485)
+The Mini scratch executable's SHA-256 was `86d2698fb7c45bcfee7e735a5d4d926010adc24e5085e559cdd25f45410beb41`. Copies of the downloaded CI executable and the Mini executable matched byte for byte after removing their signatures. Both hosts used Chromium executable SHA-256 `378ca158800cb46b0df60d32085e1df0835050b0f116631f5d66fbeed28c2d96`. The hosted app executable was built separately. Use the figures within one host when comparing changes.
 
-| Fresh profile scenario | Sent bytes, median (range) | Received bytes, median (range) |
-| --- | ---: | ---: |
-| Blank launch | 59,168 (41,106 to 68,728) | 3,767,555 (3,710,044 to 4,236,211) |
-| Launch with `https://ardia.dev/` | 135,667 (119,552 to 144,704) | 4,291,131 (4,270,801 to 4,744,701) |
+| Host | Scenario | Runs | Sent bytes, median (range) | Received bytes, median (range) |
+| --- | --- | ---: | ---: | ---: |
+| Mini | Blank launch | 8 | 46,047 (43,389 to 55,845) | 4,207,520.5 (3,724,070 to 4,227,439) |
+| Mini | Launch with ardia.dev | 8 | 134,503.5 (125,418 to 156,734) | 4,717,133 (4,239,171 to 4,742,381) |
+| Hosted | Blank launch | 5 | 68,830 (65,051 to 70,896) | 3,749,911 (3,715,365 to 3,753,407) |
+| Hosted | Launch with ardia.dev | 5 | 128,501 (123,065 to 145,709) | 4,736,370 (4,323,542 to 4,848,118) |
 
-In a separate 30-second blank run with the same build and benchmark commit, Chromium's NetLog attributed 3,452,926 response bytes to uBlock Origin. The URLhaus list from `malware-filter.gitlab.io` accounted for 1,473,866 bytes. The packet ledger captured 3,756,830 incoming IP bytes in that run.
+URLhaus contributes a large part of the spread. The observed Brotli bodies were 1,477,216 bytes and the gzip bodies were 1,931,075 bytes. For each run, the group comes from the actual uBlock Origin URLhaus request in NetLog. A run has a confirmed encoding when NetLog records it and the bytes read equal the response content length. To compare builds, alternate fresh profiles on one host with the same capture settings and compare runs with the same encoding. The difference between the blank and HTTPS rows includes startup download variation.
 
-Four of the five baseline blank launches received 3.71 to 3.77 MB and one received 4.24 MB. All six NetLog captures with the same benchmark commit completed with zero drops. One received 3,756,830 IP bytes when `malware-filter.gitlab.io` served the 1,473,866-byte Brotli URLhaus response. Another received 4,193,926 IP bytes when `curbengh.github.io` served the 1,931,075-byte gzip response. The responses differed by 457,209 bytes, and the packet captures differed by 437,096 received IP bytes. In a 3-to-2 split, one launch switching mirrors can move the median by roughly half a megabyte. Compare the mirror groups alongside the overall median when evaluating a change.
+| Host | Scenario | URLhaus encoding | Runs | Sent bytes, median (range) | Received bytes, median (range) |
+| --- | --- | --- | ---: | ---: | ---: |
+| Mini | Blank launch | Brotli | 2 | 54,273.5 (53,287 to 55,260) | 3,735,959.5 (3,724,070 to 3,747,849) |
+| Mini | Blank launch | gzip | 6 | 45,261 (43,389 to 55,845) | 4,212,736 (4,184,103 to 4,227,439) |
+| Mini | Launch with ardia.dev | Brotli | 3 | 144,782 (137,107 to 146,712) | 4,279,035 (4,239,171 to 4,292,231) |
+| Mini | Launch with ardia.dev | gzip | 5 | 130,590 (125,418 to 156,734) | 4,737,273 (4,702,309 to 4,742,381) |
+| Hosted | Blank launch | Brotli | 5 | 68,830 (65,051 to 70,896) | 3,749,911 (3,715,365 to 3,753,407) |
+| Hosted | Launch with ardia.dev | Brotli | 1 | 145,709 | 4,323,542 |
+| Hosted | Launch with ardia.dev | gzip | 4 | 126,789 (123,065 to 130,086) | 4,750,874 (4,713,290 to 4,848,118) |
 
-The difference between the table rows includes both page traffic and variation in startup downloads. In three separate 45-second HTTPS NetLog runs, the page resources accounted for 182,612 to 182,660 response bytes in the first 30 seconds, site telemetry for 181 bytes, and uBlock Origin for 3,864,187 to 3,915,899 bytes. The last uBlock Origin response bytes arrived within 19 seconds. In each run, the only attributed HTTP response bytes from 30 to 45 seconds were 181 bytes from site telemetry. A 45-second blank launch received its last attributed HTTP response bytes at 17.37 seconds. These figures describe HTTP response bytes and omit request bodies and transport overhead. The scratch profiles in the HTTPS diagnostics contained no installed native plugins.
+During the first 30 seconds of the longer Mini HTTPS traces, NetLog counted 182,612 to 182,675 response bytes for page resources and 3,410,018 to 3,880,099 for uBlock Origin. The table below measures the tail from 30 through 45 seconds. The IP counts include transport bytes and the HTTP column counts response bodies. Both use the same launch time. One Mini blank launch received 5,476 uBlock Origin response bytes after 30 seconds.
 
-The hosted macOS VM used the same benchmark script, app source and Chromium binary with a separately built app executable. All three alternating pairs completed with zero drops on `en0` under macOS 27.0 (`26A428`). The VM received 1,865 to 2,349 attributed port-53 bytes per blank launch and 2,459 to 2,752 per HTTPS launch. Its `viaEffectivePid` subset was zero in all six runs. The Mini received 0 to 232 attributed port-53 bytes per run, all with an Ardia effective PID and a different process PID. The table uses the Mini runs only. [Hosted run and reports](https://github.com/ardia-browser/ardia/actions/runs/47232924860)
+| Host | Scenario | Runs | Sent IP bytes | Received IP bytes | Received HTTP response bytes |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Mini | Blank launch | 2 | 0 to 647 | 0 to 6,524 | 0 to 5,476 |
+| Mini | Launch with ardia.dev | 2 | 260 to 1,052 | 260 to 973 | 0 to 181 |
+| Hosted | Blank launch | 1 | 0 | 0 | 0 |
+| Hosted | Launch with ardia.dev | 1 | 1,552 | 1,488 | 362 |
+
+Across the baseline runs, the Mini received 0 to 673 attributed port-53 bytes per run and the hosted VM received 2,064 to 2,730. Of those received bytes, 1,956 on the Mini and 0 on the hosted VM were tagged with an effective PID and a different process PID. This measures the DNS path that pktap can attribute to the app or a Chromium helper.
+
+The run records in the [PR description](https://github.com/ardia-browser/ardia/pull/6485) have SHA-256 `0785973737066dcf6da2a754dd96fc6805dd303d477e856e3062d953f94bc206` as UTF-8 JSON Lines with an LF after each record. The digest identifies the records used in these tables.
 
 ## Gating a release
 
