@@ -1,7 +1,7 @@
 mod common;
 
 use ardia_state::actions::{Action, ActionError, NewTab, PageUpdate, Topics};
-use ardia_state::model::{Orientation, PageKind, TabPin};
+use ardia_state::model::{Orientation, PageKind, SidebarSide, TabLayout, TabPin};
 use ardia_state::settings::{AfterClosingTab, NewTabPosition, SettingsPatch};
 use ardia_state::splits::SplitSide;
 use ardia_state::windows::WindowKind;
@@ -512,6 +512,151 @@ fn turning_auto_hide_on_everywhere_drops_window_overrides() {
         from_sync: false,
     });
     assert!(rejected.changes.is_empty());
+}
+
+#[test]
+fn resending_the_global_auto_hide_value_keeps_a_window_hidden_by_hand() {
+    let mut w = World::new();
+    let win = w.open();
+    assert!(!w.state.settings.auto_hide_tabs);
+    w.act(Action::ToggleSidebar {
+        window: win.clone(),
+    });
+    assert_eq!(w.state.windows[&win].auto_hide_tabs, Some(true));
+    w.act(Action::UpdateSettings {
+        patch: SettingsPatch::new()
+            .set("tabLayout", TabLayout::Sidebar)
+            .set("autoHideTabs", false)
+            .set("appearance", "dark"),
+        from_sync: false,
+    });
+    assert_eq!(w.state.windows[&win].auto_hide_tabs, Some(true));
+    assert!(!w.state.sidebar_shown(win.as_str()));
+}
+
+#[test]
+fn setting_global_tab_layout_clears_per_window_overrides_even_when_setting_matches() {
+    let mut w = World::new();
+    let win = w.open();
+    assert_eq!(w.state.settings.tab_layout, TabLayout::Sidebar);
+    w.act(Action::SetTabLayout {
+        window: Some(win.clone()),
+        layout: TabLayout::Top,
+    });
+    assert_eq!(w.state.windows[&win].tab_layout, Some(TabLayout::Top));
+    assert_eq!(w.state.tab_layout(win.as_str()), TabLayout::Top);
+
+    w.act(Action::SetTabLayout {
+        window: None,
+        layout: TabLayout::Sidebar,
+    });
+    assert_eq!(w.state.windows[&win].tab_layout, None);
+    assert_eq!(w.state.tab_layout(win.as_str()), TabLayout::Sidebar);
+
+    w.act(Action::SetTabLayout {
+        window: Some(win.clone()),
+        layout: TabLayout::Top,
+    });
+    assert_eq!(w.state.tab_layout(win.as_str()), TabLayout::Top);
+    w.act(Action::UpdateSettings {
+        patch: SettingsPatch::new()
+            .set("tabLayout", TabLayout::Sidebar)
+            .set("sidebarSide", SidebarSide::Right),
+        from_sync: false,
+    });
+    assert_eq!(w.state.windows[&win].tab_layout, None);
+    assert_eq!(w.state.tab_layout(win.as_str()), TabLayout::Sidebar);
+    assert_eq!(w.state.sidebar_side(win.as_str()), SidebarSide::Right);
+}
+
+#[test]
+fn a_rejected_tab_layout_write_keeps_window_overrides() {
+    let mut w = World::new();
+    let win = w.open();
+    w.act(Action::SetTabLayout {
+        window: Some(win.clone()),
+        layout: TabLayout::Top,
+    });
+    let out = w.act(Action::UpdateSettings {
+        patch: SettingsPatch::new().set("tabLayout", "diagonal"),
+        from_sync: false,
+    });
+    assert_eq!(w.state.windows[&win].tab_layout, Some(TabLayout::Top));
+    assert_eq!(w.state.tab_layout(win.as_str()), TabLayout::Top);
+    assert!(out.changes.is_empty(), "a rejected write changes nothing");
+    w.act(Action::UpdateSettings {
+        patch: SettingsPatch::new().set("tabLayout", TabLayout::Sidebar),
+        from_sync: false,
+    });
+    assert_eq!(w.state.windows[&win].tab_layout, None);
+}
+
+fn close_window_entry(w: &mut World, window: &ardia_state::WindowId) -> ardia_state::EntryId {
+    w.act(Action::CloseWindow {
+        window: window.clone(),
+    });
+    w.state
+        .closed
+        .windows
+        .last()
+        .map(|c| c.id.clone())
+        .expect("a closed window entry")
+}
+
+#[test]
+fn a_global_tab_layout_write_clears_the_override_of_a_closed_window() {
+    let mut w = World::new();
+    let _keep = w.open();
+    let gone = w.open();
+    w.open_tab(&gone, "a.com");
+    w.act(Action::SetTabLayout {
+        window: Some(gone.clone()),
+        layout: TabLayout::Top,
+    });
+    let entry = close_window_entry(&mut w, &gone);
+    w.act(Action::SetTabLayout {
+        window: None,
+        layout: TabLayout::Sidebar,
+    });
+    let back = w
+        .act(Action::RestoreClosed {
+            id: entry,
+            window: None,
+        })
+        .window
+        .expect("the reopened window");
+    assert_eq!(w.state.windows[&back].tab_layout, None);
+    assert_eq!(w.state.tab_layout(back.as_str()), TabLayout::Sidebar);
+}
+
+#[test]
+fn a_global_auto_hide_change_clears_the_override_of_a_closed_window() {
+    let mut w = World::new();
+    let _keep = w.open();
+    let gone = w.open();
+    w.open_tab(&gone, "a.com");
+    w.act(Action::ToggleSidebar {
+        window: gone.clone(),
+    });
+    assert_eq!(w.state.windows[&gone].auto_hide_tabs, Some(true));
+    let entry = close_window_entry(&mut w, &gone);
+    w.act(Action::UpdateSettings {
+        patch: SettingsPatch::new().set("autoHideTabs", true),
+        from_sync: false,
+    });
+    w.act(Action::UpdateSettings {
+        patch: SettingsPatch::new().set("autoHideTabs", false),
+        from_sync: false,
+    });
+    let back = w
+        .act(Action::RestoreClosed {
+            id: entry,
+            window: None,
+        })
+        .window
+        .expect("the reopened window");
+    assert_eq!(w.state.windows[&back].auto_hide_tabs, None);
+    assert!(w.state.sidebar_shown(back.as_str()));
 }
 
 #[test]
