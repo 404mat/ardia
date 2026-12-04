@@ -145,6 +145,9 @@ pub enum Action {
     CloseSyncedTabs {
         tabs: Vec<TabId>,
     },
+    CloseTabsClosedElsewhere {
+        tabs: Vec<TabId>,
+    },
     ForgetTabs {
         tabs: Vec<TabId>,
     },
