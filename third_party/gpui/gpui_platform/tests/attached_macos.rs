@@ -131,6 +131,7 @@ mod macos {
         own_window_presents_native_view_motion_with_the_transaction();
         own_window_shows_fading_materials_at_their_own_alpha();
         own_window_fades_a_material_and_its_content_as_one_layer();
+        an_unfocused_dark_window_hides_what_is_behind_it();
         a_frame_without_the_fade_hides_its_layer_while_a_later_fade_waits();
         own_window_keeps_material_changes_for_the_frame_that_presents_them();
         a_parked_window_awaits_no_presentation();
@@ -3623,6 +3624,76 @@ mod macos {
         );
 
         let _ = (under_shot.height, rest_shot.width);
+        drop(window);
+        run_main_queue(0.2);
+    }
+
+    fn an_unfocused_dark_window_hides_what_is_behind_it() {
+        let platform = MacPlatform::new_attached();
+        let handle = WindowHandle::<Blank>::new(WindowId::from(93)).into();
+        let window = platform
+            .open_window(handle, window_params(None))
+            .expect("a GPUI window of its own");
+        let ns_window = gpui_ns_window(&*window);
+        let is_key: Bool = unsafe { msg_send![ns_window, isKeyWindow] };
+        assert!(!is_key.as_bool(), "the test process never activates");
+        let content_view: *mut AnyObject = unsafe { msg_send![ns_window, contentView] };
+        let frame_view: *mut AnyObject = unsafe { msg_send![content_view, superview] };
+        let root: *mut AnyObject = unsafe { msg_send![frame_view, layer] };
+        let scale = window.scale_factor();
+        window.set_background_appearance(WindowBackgroundAppearance::LiquidGlass);
+        let dark = BackdropLayerSpec::default();
+        assert_eq!(dark.appearance, BackdropAppearance::Dark);
+        window.set_backdrop_layer(Some(dark));
+        let floating = VisualEffectRegion {
+            state: VisualEffectState::FollowsWindowActiveState,
+            corner_radii: gpui::Corners::all(ScaledPixels(0.)),
+            ..material_region(
+                scaled(500. * scale, 100. * scale, 200. * scale, 400. * scale),
+                1.,
+            )
+        };
+        let capture = || {
+            let mut scene = Scene::default();
+            scene.insert_visual_effect(floating.clone());
+            scene.finish();
+            assert!(window.draw(&scene));
+            run_main_queue(0.15);
+            unsafe {
+                let _: () = msg_send![ns_window, displayIfNeeded];
+            }
+            composite_layer_tree(mirror_layer_tree(root), 800, 600)
+        };
+        let sidebar = (150, 300);
+        let floating_sidebar = (600, 300);
+        let unfocused = capture();
+        for (name, (x, y)) in [("sidebar", sidebar), ("floating sidebar", floating_sidebar)] {
+            let alpha = unfocused.at(x, y)[3];
+            assert!(
+                alpha >= 0.999,
+                "an unfocused window's {name} covers what is behind it without a blur: alpha {alpha}"
+            );
+        }
+
+        window.set_keeps_key_appearance(true);
+        let kept = capture();
+        for (name, (x, y)) in [("sidebar", sidebar), ("floating sidebar", floating_sidebar)] {
+            let alpha = kept.at(x, y)[3];
+            assert!(
+                alpha < 0.99,
+                "a window keeping its key look leaves its {name} to the live blur: alpha {alpha}"
+            );
+        }
+        window.set_keeps_key_appearance(false);
+        let unfocused_again = capture();
+        for (name, (x, y)) in [("sidebar", sidebar), ("floating sidebar", floating_sidebar)] {
+            let alpha = unfocused_again.at(x, y)[3];
+            assert!(
+                alpha >= 0.999,
+                "dropping the key look covers the {name} again: alpha {alpha}"
+            );
+        }
+        let _ = (unfocused.width, unfocused.height);
         drop(window);
         run_main_queue(0.2);
     }

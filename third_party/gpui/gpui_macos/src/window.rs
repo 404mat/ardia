@@ -2853,9 +2853,13 @@ impl PlatformWindow for MacWindow {
             return;
         }
         key_appearance::set_keeps(window, keeps);
+        let looks_key = backdrop_looks_key_window(window);
         if let Some(backdrop) = &this.backdrop {
             backdrop.set_keeps_key(keeps);
-            backdrop.set_key(backdrop_looks_key_window(window));
+            backdrop.set_key(looks_key);
+        }
+        if let Some(effects) = &this.visual_effects {
+            effects.set_key(looks_key);
         }
     }
 
@@ -4508,8 +4512,12 @@ extern "C" fn window_did_change_key_status(this: &AnyObject, selector: Sel, _: *
     }
 
     let executor = lock.foreground_executor.clone();
+    let looks_key = backdrop_looks_key_window(lock.native_window());
     if let Some(backdrop) = &lock.backdrop {
-        backdrop.set_key(backdrop_looks_key_window(lock.native_window()));
+        backdrop.set_key(looks_key);
+    }
+    if let Some(effects) = &lock.visual_effects {
+        effects.set_key(looks_key);
     }
     drop(lock);
 

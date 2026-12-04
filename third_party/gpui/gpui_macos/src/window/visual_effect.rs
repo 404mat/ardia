@@ -1,5 +1,5 @@
 use super::{
-    backdrop::{LayerContent, LayerStack},
+    backdrop::{LayerContent, LayerStack, inactive_backing},
     composited_groups::{CompositedLayout, Container, PreparedGroup},
     liquid_glass::{
         Pool, PoolOps, appearance, holes_within, new_layer, pieces_around, pieces_path,
@@ -541,6 +541,14 @@ impl EffectHost {
         self.views.is_idle()
     }
 
+    pub(super) fn set_key(&self, looks_key: bool) {
+        for view in self.views.views() {
+            if let Some(stack) = view.layers.borrow().as_ref() {
+                stack.show_backing(looks_key);
+            }
+        }
+    }
+
     pub(super) fn owned_views(&self) -> impl Iterator<Item = &Retained<NSView>> {
         self.views.views().map(|view| &view.view)
     }
@@ -644,6 +652,22 @@ impl PoolOps<EffectView, EffectPlacement> for EffectOps<'_> {
                 .apply(view, placement.size(), &placement.holes);
         }
         apply_layers(effect_view, placement, previous);
+        if let (Some(effect), Some(stack)) = (
+            view.downcast_ref::<NSVisualEffectView>(),
+            effect_view.layers.borrow().as_ref(),
+        ) {
+            stack.set_backing(
+                inactive_backing(
+                    effect.material().0,
+                    placement.appearance == BackdropAppearance::Dark,
+                ),
+                ns_state(placement.state),
+            );
+            stack.show_backing(
+                view.window()
+                    .is_some_and(|window| super::backdrop_looks_key_window(&window)),
+            );
+        }
         self.changed.push(view.clone());
     }
 

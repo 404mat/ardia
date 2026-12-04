@@ -44729,7 +44729,7 @@ index 0000000000000000000000000000000000000000..5c026ffb0373e952a7030e6d00ed8c76
 +    }
 +}
 diff --git a/third_party/gpui/gpui_macos/src/window.rs b/third_party/gpui/gpui_macos/src/window.rs
-index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680ddfa8763 100644
+index 2601fc55ee14367935a091d77833540d25156e4e..cadcac74109c865bad8a9fa2d20ce5556ac96639 100644
 --- a/third_party/gpui/gpui_macos/src/window.rs
 +++ b/third_party/gpui/gpui_macos/src/window.rs
 @@ -1,31 +1,36 @@
@@ -46273,7 +46273,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
      }
  
      unsafe fn attach_native_view(
-@@ -2223,23 +2815,154 @@ impl PlatformWindow for MacWindow {
+@@ -2223,23 +2815,158 @@ impl PlatformWindow for MacWindow {
          self.0.lock().native_views.key_down_before_callback = Some(callback);
      }
  
@@ -46315,9 +46315,13 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
 +            return;
 +        }
 +        key_appearance::set_keeps(window, keeps);
++        let looks_key = backdrop_looks_key_window(window);
 +        if let Some(backdrop) = &this.backdrop {
 +            backdrop.set_keeps_key(keeps);
-+            backdrop.set_key(backdrop_looks_key_window(window));
++            backdrop.set_key(looks_key);
++        }
++        if let Some(effects) = &this.visual_effects {
++            effects.set_key(looks_key);
 +        }
 +    }
 +
@@ -46428,7 +46432,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
      fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
          self.0.lock().renderer.sprite_atlas().clone()
      }
-@@ -2265,6 +2988,7 @@ impl PlatformWindow for MacWindow {
+@@ -2265,6 +2992,7 @@ impl PlatformWindow for MacWindow {
              "occlusion_state_visible": window
                  .occlusionState()
                  .contains(NSWindowOcclusionState::Visible),
@@ -46436,7 +46440,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
              "is_visible": window.isVisible(),
              "is_key_window": window.isKeyWindow(),
              "is_main_window": window.isMainWindow(),
-@@ -2284,8 +3008,23 @@ impl PlatformWindow for MacWindow {
+@@ -2284,8 +3012,23 @@ impl PlatformWindow for MacWindow {
              "renderer": {
                  "display_link_attached": state.renderer.is_display_link_attached(),
                  "presents_with_transaction": state.renderer.presents_with_transaction(),
@@ -46460,7 +46464,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
              "request_frame_callback_installed": state.request_frame_callback.is_some(),
              "last_reported_visibility": state
                  .last_visibility
-@@ -2400,17 +3139,19 @@ impl PlatformWindow for MacWindow {
+@@ -2400,17 +3143,19 @@ impl PlatformWindow for MacWindow {
      }
  
      fn start_external_drag(&self, payload: &ExternalDragPayload) -> bool {
@@ -46485,7 +46489,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
                  state.last_left_mouse_down_event.clone(),
              )
          };
-@@ -2436,60 +3177,60 @@ impl PlatformWindow for MacWindow {
+@@ -2436,60 +3181,60 @@ impl PlatformWindow for MacWindow {
                  NSSize::new(32., 32.),
              );
  
@@ -46599,7 +46603,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
              }
  
              let count: NSUInteger = msg_send![dragging_items, count];
-@@ -2498,16 +3239,19 @@ impl PlatformWindow for MacWindow {
+@@ -2498,16 +3243,19 @@ impl PlatformWindow for MacWindow {
                  return false;
              }
  
@@ -46620,7 +46624,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
              }
              log::debug!(
                  "start_external_drag completed: started={}, item_count={}",
-@@ -2522,46 +3266,210 @@ impl PlatformWindow for MacWindow {
+@@ -2522,46 +3270,210 @@ impl PlatformWindow for MacWindow {
          NSBeep()
      }
  
@@ -46775,14 +46779,14 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
 +            } else {
 +                return;
 +            }
-         };
++        };
 +        let events = if let Some(update) = next_update {
 +            state.adapter.update_if_active(|| update)
 +        } else if let Some(focus) = next_focus {
 +            state.adapter.update_view_focus_state(focus)
 +        } else {
 +            None
-+        };
+         };
 +        drop(state);
          if let Some(events) = events {
              events.raise();
@@ -46853,7 +46857,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
  }
  
  struct A11yActivationHandler {
-@@ -2599,6 +3507,46 @@ impl rwh::HasDisplayHandle for MacWindow {
+@@ -2599,6 +3511,46 @@ impl rwh::HasDisplayHandle for MacWindow {
      }
  }
  
@@ -46900,7 +46904,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
  fn get_scale_factor(native_window: *mut AnyObject) -> f32 {
      let factor = unsafe {
          let screen: *mut AnyObject = msg_send![native_window, screen];
-@@ -2655,6 +3603,45 @@ unsafe fn is_gpui_window(window: *mut AnyObject) -> bool {
+@@ -2655,6 +3607,45 @@ unsafe fn is_gpui_window(window: *mut AnyObject) -> bool {
      }
  }
  
@@ -46946,7 +46950,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
  unsafe fn get_window_state(object: &AnyObject) -> Rc<Mutex<MacWindowState>> {
      unsafe {
          let raw = *object
-@@ -2820,7 +3807,12 @@ extern "C" fn handle_key_equivalent(
+@@ -2820,7 +3811,12 @@ extern "C" fn handle_key_equivalent(
      if native_views::is_routing_key_equivalent(&unsafe { get_window_state(this) }) {
          return Bool::NO;
      }
@@ -46960,7 +46964,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
  }
  
  extern "C" fn handle_key_down(this: &AnyObject, _: Sel, native_event: *mut AnyObject) {
-@@ -2895,6 +3887,17 @@ unsafe fn is_ime_input_source_active() -> bool {
+@@ -2895,6 +3891,17 @@ unsafe fn is_ime_input_source_active() -> bool {
      }
  }
  
@@ -46978,7 +46982,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
  extern "C" fn handle_key_event(
      this: &AnyObject,
      native_event: *mut AnyObject,
-@@ -2903,8 +3906,8 @@ extern "C" fn handle_key_event(
+@@ -2903,8 +3910,8 @@ extern "C" fn handle_key_event(
      let window_state = unsafe { get_window_state(this) };
      let mut lock = window_state.as_ref().lock();
  
@@ -46989,7 +46993,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
  
      let Some(event) = event else {
          return Bool::NO;
-@@ -2928,13 +3931,50 @@ extern "C" fn handle_key_event(
+@@ -2928,13 +3935,50 @@ extern "C" fn handle_key_event(
              // makes no distinction between these two types of events, so we need to ignore
              // the "key down" event if we've already just processed its "key equivalent" version.
              if key_equivalent {
@@ -47043,7 +47047,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
              let is_composing =
                  with_input_handler(this, |input_handler| input_handler.marked_text_range())
                      .flatten()
-@@ -2970,6 +4010,9 @@ extern "C" fn handle_key_event(
+@@ -2970,6 +4014,9 @@ extern "C" fn handle_key_event(
                  })
                  .unwrap_or(false);
  
@@ -47053,7 +47057,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
              if is_composing
                  || is_ime_printable_key
                  || (key_down_event.keystroke.key_char.is_none()
-@@ -2979,7 +4022,14 @@ extern "C" fn handle_key_event(
+@@ -2979,7 +4026,14 @@ extern "C" fn handle_key_event(
              {
                  {
                      let mut lock = window_state.as_ref().lock();
@@ -47069,7 +47073,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
                      lock.do_command_handled.take();
                      drop(lock);
                  }
-@@ -2992,10 +4042,10 @@ extern "C" fn handle_key_event(
+@@ -2992,10 +4046,10 @@ extern "C" fn handle_key_event(
                          msg_send![input_context, handleEvent: native_event]
                      }
                  };
@@ -47082,7 +47086,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
                      return Bool::YES;
                  }
  
-@@ -3052,7 +4102,7 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
+@@ -3052,7 +4106,7 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
      let window_state = unsafe { get_window_state(this) };
      let weak_window_state = Rc::downgrade(&window_state);
      let mut lock = window_state.as_ref().lock();
@@ -47091,7 +47095,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
      let native_event_type: NSEventType = unsafe { msg_send![native_event, type] };
      match native_event_type {
          NSEventType::LeftMouseDown => {
-@@ -3065,7 +4115,7 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
+@@ -3065,7 +4119,7 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
          }
          _ => {}
      }
@@ -47100,19 +47104,16 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
  
      if let Some(mut event) = event {
          // AppKit unhides the cursor on the next mouse movement; mirror that here.
-@@ -3196,23 +4246,15 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
-                 lock.previous_modifiers_changed_event = Some(event.clone());
-             }
+@@ -3198,21 +4252,13 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
  
--            _ => {}
--        }
+             _ => {}
+         }
 -
 -        if let Some(mut callback) = lock.event_callback.take() {
 -            drop(lock);
 -            callback(event);
 -            window_state.lock().event_callback = Some(callback);
-+            _ => {}
-         }
+-        }
 +
 +        gesture_present::dispatch_event(&window_state, lock, native_event, event);
      }
@@ -47128,7 +47129,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
          WindowVisibility::Visible
      } else {
          WindowVisibility::Hidden
-@@ -3254,22 +4296,49 @@ fn report_visibility(window_state: &Rc<Mutex<MacWindowState>>) {
+@@ -3254,22 +4300,49 @@ fn report_visibility(window_state: &Rc<Mutex<MacWindowState>>) {
  extern "C" fn window_did_change_occlusion_state(this: &AnyObject, _: Sel, _: *mut AnyObject) {
      let window_state = unsafe { get_window_state(this) };
      let mut lock = window_state.lock();
@@ -47185,7 +47186,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
  extern "C" fn window_did_resize(this: &AnyObject, _: Sel, _: *mut AnyObject) {
      let window_state = unsafe { get_window_state(this) };
      window_state.as_ref().lock().move_traffic_light();
-@@ -3363,7 +4432,7 @@ fn update_window_scale_factor(window_state: &Rc<Mutex<MacWindowState>>) {
+@@ -3363,7 +4436,7 @@ fn update_window_scale_factor(window_state: &Rc<Mutex<MacWindowState>>) {
          }
      }
  
@@ -47194,7 +47195,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
  
      if let Some(mut callback) = lock.resize_callback.take() {
          let content_size = lock.content_size();
-@@ -3377,7 +4446,17 @@ fn update_window_scale_factor(window_state: &Rc<Mutex<MacWindowState>>) {
+@@ -3377,7 +4450,17 @@ fn update_window_scale_factor(window_state: &Rc<Mutex<MacWindowState>>) {
  extern "C" fn window_did_change_screen(this: &AnyObject, _: Sel, _: *mut AnyObject) {
      let window_state = unsafe { get_window_state(this) };
      let mut lock = window_state.as_ref().lock();
@@ -47213,12 +47214,16 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
      drop(lock);
      update_window_scale_factor(&window_state);
      report_display_change(&window_state);
-@@ -3429,28 +4508,22 @@ extern "C" fn window_did_change_key_status(this: &AnyObject, selector: Sel, _: *
+@@ -3429,28 +4512,26 @@ extern "C" fn window_did_change_key_status(this: &AnyObject, selector: Sel, _: *
      }
  
      let executor = lock.foreground_executor.clone();
++    let looks_key = backdrop_looks_key_window(lock.native_window());
 +    if let Some(backdrop) = &lock.backdrop {
-+        backdrop.set_key(backdrop_looks_key_window(lock.native_window()));
++        backdrop.set_key(looks_key);
++    }
++    if let Some(effects) = &lock.visual_effects {
++        effects.set_key(looks_key);
 +    }
      drop(lock);
  
@@ -47252,7 +47257,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
  
          if lock.activated_least_once {
              if let Some(mut callback) = lock.request_frame_callback.take() {
-@@ -3464,9 +4537,11 @@ extern "C" fn window_did_change_key_status(this: &AnyObject, selector: Sel, _: *
+@@ -3464,9 +4545,11 @@ extern "C" fn window_did_change_key_status(this: &AnyObject, selector: Sel, _: *
                  });
  
                  let mut lock = window_state.lock();
@@ -47267,7 +47272,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
              }
          } else {
              lock.activated_least_once = true;
-@@ -3476,6 +4551,9 @@ extern "C" fn window_did_change_key_status(this: &AnyObject, selector: Sel, _: *
+@@ -3476,6 +4559,9 @@ extern "C" fn window_did_change_key_status(this: &AnyObject, selector: Sel, _: *
      executor
          .spawn(async move {
              let mut lock = window_state.as_ref().lock();
@@ -47277,7 +47282,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
              if is_active {
                  lock.move_traffic_light();
              }
-@@ -3508,6 +4586,9 @@ extern "C" fn close_window(this: &AnyObject, _: Sel) {
+@@ -3508,6 +4594,9 @@ extern "C" fn close_window(this: &AnyObject, _: Sel) {
              let window_state = get_window_state(this);
              let mut lock = window_state.as_ref().lock();
              lock.closed.store(true, Ordering::Release);
@@ -47287,7 +47292,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
              (
                  lock.close_callback.take(),
                  lock.simple_fullscreen_state.take(),
-@@ -3564,7 +4645,7 @@ extern "C" fn set_frame_size(this: &AnyObject, _: Sel, size: NSSize) {
+@@ -3564,7 +4653,7 @@ extern "C" fn set_frame_size(this: &AnyObject, _: Sel, size: NSSize) {
  
      let scale_factor = lock.scale_factor();
      let drawable_size = new_size.to_device_pixels(scale_factor);
@@ -47296,7 +47301,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
  
      if let Some(mut callback) = lock.resize_callback.take() {
          let content_size = lock.content_size();
-@@ -3575,21 +4656,39 @@ extern "C" fn set_frame_size(this: &AnyObject, _: Sel, size: NSSize) {
+@@ -3575,21 +4664,39 @@ extern "C" fn set_frame_size(this: &AnyObject, _: Sel, size: NSSize) {
      };
  }
  
@@ -47336,7 +47341,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
          lock.request_frame_callback = Some(callback);
          lock.renderer.set_presents_with_transaction(false);
          lock.start_display_link(&window_state);
-@@ -3598,12 +4697,212 @@ extern "C" fn display_layer(this: &AnyObject, _: Sel, _: *mut AnyObject) {
+@@ -3598,12 +4705,212 @@ extern "C" fn display_layer(this: &AnyObject, _: Sel, _: *mut AnyObject) {
      }
  }
  
@@ -47549,7 +47554,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
          let signal = match &lock.frame_source {
              FrameSource::DisplayLink(Some(frame_source)) => frame_source.take_signal(),
              _ => None,
-@@ -3616,6 +4915,7 @@ extern "C" fn step(view: *mut c_void) {
+@@ -3616,6 +4923,7 @@ extern "C" fn step(view: *mut c_void) {
          callback(RequestFrameOptions {
              signal_at,
              signal_source,
@@ -47557,7 +47562,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
              ..Default::default()
          });
          window_state.lock().request_frame_callback = Some(callback);
-@@ -3623,34 +4923,137 @@ extern "C" fn step(view: *mut c_void) {
+@@ -3623,34 +4931,137 @@ extern "C" fn step(view: *mut c_void) {
      }
  }
  
@@ -47699,7 +47704,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
      native_views::check_pointer_after_frame(window_state);
  }
  
-@@ -3803,25 +5206,86 @@ extern "C" fn attributed_substring_for_proposed_range(
+@@ -3803,25 +5214,86 @@ extern "C" fn attributed_substring_for_proposed_range(
      .unwrap_or(ptr::null_mut::<AnyObject>())
  }
  
@@ -47801,7 +47806,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
  }
  
  extern "C" fn view_did_change_effective_appearance(this: &AnyObject, _: Sel) {
-@@ -3837,9 +5301,20 @@ extern "C" fn view_did_change_effective_appearance(this: &AnyObject, _: Sel) {
+@@ -3837,9 +5309,20 @@ extern "C" fn view_did_change_effective_appearance(this: &AnyObject, _: Sel) {
              state.lock().appearance_changed_callback = Some(callback);
          }
  
@@ -47825,7 +47830,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
      }
  }
  
-@@ -3888,7 +5363,13 @@ fn screen_point_to_gpui_point(this: &AnyObject, position: NSPoint) -> Point<Pixe
+@@ -3888,7 +5371,13 @@ fn screen_point_to_gpui_point(this: &AnyObject, position: NSPoint) -> Point<Pixe
  
  fn is_drag_from_this_window(this: &AnyObject, dragging_info: *mut AnyObject) -> bool {
      let source: *mut AnyObject = unsafe { msg_send![dragging_info, draggingSource] };
@@ -47839,7 +47844,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
  }
  
  extern "C" fn dragging_entered(
-@@ -3899,8 +5380,16 @@ extern "C" fn dragging_entered(
+@@ -3899,8 +5388,16 @@ extern "C" fn dragging_entered(
      let is_source_window = is_drag_from_this_window(this, dragging_info);
      let window_state = unsafe { get_window_state(this) };
      let position = drag_event_position(&window_state, dragging_info);
@@ -47858,7 +47863,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
          && send_file_drop_event(window_state, event)
      {
          if is_source_window {
-@@ -3945,70 +5434,38 @@ extern "C" fn perform_drag_operation(
+@@ -3945,70 +5442,38 @@ extern "C" fn perform_drag_operation(
      send_file_drop_event(window_state, FileDropEvent::Submit { position }).to_objc()
  }
  
@@ -47952,7 +47957,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
  }
  
  fn synthetic_drag_button_is_pressed(button: Option<MouseButton>, pressed: NSUInteger) -> bool {
-@@ -4060,7 +5517,7 @@ fn send_file_drop_event(
+@@ -4060,7 +5525,7 @@ fn send_file_drop_event(
      file_drop_event: FileDropEvent,
  ) -> bool {
      let external_files_dragged = match file_drop_event {
@@ -47961,7 +47966,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
          FileDropEvent::Exited | FileDropEvent::Ended => Some(false),
          _ => None,
      };
-@@ -4085,7 +5542,7 @@ fn drag_event_position(
+@@ -4085,7 +5550,7 @@ fn drag_event_position(
      dragging_info: *mut AnyObject,
  ) -> Point<Pixels> {
      let drag_location: NSPoint = unsafe { msg_send![dragging_info, draggingLocation] };
@@ -47970,7 +47975,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
  }
  
  fn with_input_handler<F, R>(window: &AnyObject, f: F) -> Option<R>
-@@ -4104,6 +5561,14 @@ where
+@@ -4104,6 +5569,14 @@ where
      }
  }
  
@@ -47985,7 +47990,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
  fn display_id_for_screen(screen: *mut AnyObject) -> Option<CGDirectDisplayID> {
      if screen.is_null() {
          return None;
-@@ -4293,6 +5758,168 @@ extern "C" fn toggle_tab_bar(this: &AnyObject, _sel: Sel, _id: *mut AnyObject) {
+@@ -4293,6 +5766,168 @@ extern "C" fn toggle_tab_bar(this: &AnyObject, _sel: Sel, _id: *mut AnyObject) {
  #[cfg(test)]
  mod tests {
      use super::*;
@@ -48156,10 +48161,10 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
      fn display_id_for_screen_handles_missing_metadata() {
 diff --git a/third_party/gpui/gpui_macos/src/window/backdrop.rs b/third_party/gpui/gpui_macos/src/window/backdrop.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..04319aad897667c0685bd650584083a79d763319
+index 0000000000000000000000000000000000000000..07457bc189b9bbe4dd944fac0e19c062515ff9ba
 --- /dev/null
 +++ b/third_party/gpui/gpui_macos/src/window/backdrop.rs
-@@ -0,0 +1,1031 @@
+@@ -0,0 +1,1185 @@
 +use super::liquid_glass::{
 +    appearance, new_layer, ns_color, set_layer_color, transparent_class, with_disabled_actions,
 +};
@@ -48183,13 +48188,42 @@ index 0000000000000000000000000000000000000000..04319aad897667c0685bd650584083a7
 +    kCGColorSpaceExtendedDisplayP3, kCGColorSpaceExtendedSRGB, kCGColorSpaceSRGB,
 +};
 +use objc2_foundation::{NSPoint, NSRect, NSSize};
-+use std::{cell::RefCell, ops::Deref, ptr, sync::OnceLock};
++use std::{
++    cell::{Cell, RefCell},
++    ops::Deref,
++    ptr,
++    sync::OnceLock,
++};
 +
 +const GRAIN_TILE: usize = 128;
 +const WOVEN_GRAIN_POINTS: f64 = 64.;
 +const FILM_GRAIN_POINTS: f64 = 128.;
 +const MAX_GRAIN_PIXELS: f64 = 4096.;
 +const SIZABLE_LAYER: u32 = (1 << 1) | (1 << 4);
++const DARK_MATERIAL: isize = 29;
++const LIGHT_MATERIAL: isize = 13;
++const DARK_INACTIVE_FILL: Rgba = Rgba {
++    r: 30. / 255.,
++    g: 30. / 255.,
++    b: 30. / 255.,
++    a: 1.,
++};
++
++pub(super) fn inactive_backing(material: isize, dark: bool) -> Option<Rgba> {
++    (dark && material == DARK_MATERIAL).then_some(DARK_INACTIVE_FILL)
++}
++
++pub(super) fn shows_inactive_look(state: NSVisualEffectState, looks_key: bool) -> bool {
++    state == NSVisualEffectState::Inactive
++        || (state == NSVisualEffectState::FollowsWindowActiveState && !looks_key)
++}
++
++fn backdrop_material(appearance: BackdropAppearance) -> isize {
++    match appearance {
++        BackdropAppearance::Dark | BackdropAppearance::System => DARK_MATERIAL,
++        BackdropAppearance::Light => LIGHT_MATERIAL,
++    }
++}
 +
 +fn blur_class() -> &'static AnyClass {
 +    static CLASS: OnceLock<&'static AnyClass> = OnceLock::new();
@@ -48218,12 +48252,15 @@ index 0000000000000000000000000000000000000000..04319aad897667c0685bd650584083a7
 +/// that order from the back, shared by the window backdrop and visual effects.
 +pub(super) struct LayerStack {
 +    pub(super) view: Retained<NSView>,
++    backing: Retained<AnyObject>,
 +    pub(super) base: Retained<AnyObject>,
 +    pub(super) gradient: Retained<AnyObject>,
 +    pub(super) overlay_gradient: Retained<AnyObject>,
 +    pub(super) gradient_group: Retained<AnyObject>,
 +    pub(super) grain: Retained<AnyObject>,
 +    grain_key: Option<(GrainTexture, u32, u64, bool)>,
++    backing_fill: Cell<Option<Rgba>>,
++    backing_state: Cell<NSVisualEffectState>,
 +}
 +
 +#[derive(Clone, Copy, Debug, PartialEq)]
@@ -48303,6 +48340,14 @@ index 0000000000000000000000000000000000000000..04319aad897667c0685bd650584083a7
 +                .get_or_insert_with(|| Overlay::new(host, blur, *spec));
 +            overlay.gradients = *gradients;
 +            overlay.apply(*spec, host.bounds().size, scale_factor, is_key);
++            overlay.layers.set_backing(
++                inactive_backing(
++                    backdrop_material(spec.appearance),
++                    spec.appearance == BackdropAppearance::Dark,
++                ),
++                blur.state(),
++            );
++            overlay.layers.show_backing(is_key);
 +        });
 +    }
 +
@@ -48318,6 +48363,7 @@ index 0000000000000000000000000000000000000000..04319aad897667c0685bd650584083a7
 +    pub(super) fn set_key(&self, is_key: bool) {
 +        if let Some(overlay) = &self.overlay {
 +            overlay.layers.view.setAlphaValue(overlay.opacity(is_key));
++            overlay.layers.show_backing(is_key);
 +        }
 +    }
 +
@@ -48329,6 +48375,11 @@ index 0000000000000000000000000000000000000000..04319aad897667c0685bd650584083a7
 +        };
 +        if self.blur.state() != state {
 +            self.blur.setState(state);
++        }
++        if let Some(overlay) = &self.overlay {
++            overlay
++                .layers
++                .set_backing(overlay.layers.backing_fill.get(), state);
 +        }
 +    }
 +
@@ -48348,11 +48399,7 @@ index 0000000000000000000000000000000000000000..04319aad897667c0685bd650584083a7
 +fn configure_blur(blur: &NSVisualEffectView, spec: Option<&BackdropLayerSpec>) {
 +    match spec {
 +        Some(spec) => {
-+            let material = match spec.appearance {
-+                BackdropAppearance::Dark | BackdropAppearance::System => 29,
-+                BackdropAppearance::Light => 13,
-+            };
-+            blur.setMaterial(NSVisualEffectMaterial(material));
++            blur.setMaterial(NSVisualEffectMaterial(backdrop_material(spec.appearance)));
 +            blur.setEmphasized(true);
 +            blur.setAppearance(appearance(Some(spec.appearance)).as_deref());
 +        }
@@ -48434,6 +48481,10 @@ index 0000000000000000000000000000000000000000..04319aad897667c0685bd650584083a7
 +                | NSAutoresizingMaskOptions::ViewHeightSizable,
 +        );
 +        let layer: Option<Retained<AnyObject>> = unsafe { msg_send![&*view, layer] };
++        let backing = unsafe { new_layer() };
++        unsafe {
++            let _: () = msg_send![&*backing, setHidden: Bool::YES];
++        }
 +        let base = unsafe { new_layer() };
 +        let gradient: Retained<AnyObject> = unsafe { msg_send![class!(CAGradientLayer), layer] };
 +        let overlay_gradient: Retained<AnyObject> =
@@ -48446,7 +48497,7 @@ index 0000000000000000000000000000000000000000..04319aad897667c0685bd650584083a7
 +                let _: () = msg_send![&*gradient_group, addSublayer: &**sublayer];
 +            }
 +        }
-+        for sublayer in [&base, &gradient_group, &grain] {
++        for sublayer in [&backing, &base, &gradient_group, &grain] {
 +            unsafe {
 +                let _: () = msg_send![&**sublayer, setAutoresizingMask: SIZABLE_LAYER];
 +                if let Some(layer) = &layer {
@@ -48456,18 +48507,43 @@ index 0000000000000000000000000000000000000000..04319aad897667c0685bd650584083a7
 +        }
 +        Self {
 +            view,
++            backing,
 +            base,
 +            gradient,
 +            overlay_gradient,
 +            gradient_group,
 +            grain,
 +            grain_key: None,
++            backing_fill: Cell::new(None),
++            backing_state: Cell::new(NSVisualEffectState::FollowsWindowActiveState),
 +        }
++    }
++
++    pub(super) fn set_backing(&self, fill: Option<Rgba>, state: NSVisualEffectState) {
++        if self.backing_fill.get() != fill {
++            unsafe {
++                set_layer_color(
++                    &self.backing,
++                    fill.map(|fill| ns_color(fill, false)).as_deref(),
++                );
++            }
++            self.backing_fill.set(fill);
++        }
++        self.backing_state.set(state);
++    }
++
++    pub(super) fn show_backing(&self, looks_key: bool) {
++        let shown = self.backing_fill.get().is_some()
++            && shows_inactive_look(self.backing_state.get(), looks_key);
++        with_disabled_actions(|| unsafe {
++            let _: () = msg_send![&*self.backing, setHidden: Bool::new(!shown)];
++        });
 +    }
 +
 +    pub(super) fn set_size(&self, size: NSSize) {
 +        let bounds = NSRect::new(NSPoint::new(0., 0.), size);
 +        for sublayer in [
++            &self.backing,
 +            &self.base,
 +            &self.gradient_group,
 +            &self.gradient,
@@ -48791,6 +48867,89 @@ index 0000000000000000000000000000000000000000..04319aad897667c0685bd650584083a7
 +            .iter()
 +            .zip(values(second))
 +            .all(|(first, second)| (first - second).abs() < 1e-9)
++    }
++
++    #[test]
++    fn only_the_dark_material_needs_an_opaque_backing_while_it_looks_inactive() {
++        assert_eq!(
++            inactive_backing(DARK_MATERIAL, true),
++            Some(DARK_INACTIVE_FILL)
++        );
++        assert_eq!(DARK_INACTIVE_FILL.a, 1.);
++        assert_eq!(inactive_backing(DARK_MATERIAL, false), None);
++        assert_eq!(inactive_backing(LIGHT_MATERIAL, true), None);
++        assert_eq!(inactive_backing(LIGHT_MATERIAL, false), None);
++        assert_eq!(
++            inactive_backing(NSVisualEffectMaterial::Sidebar.0, true),
++            None
++        );
++        let follows = NSVisualEffectState::FollowsWindowActiveState;
++        assert!(shows_inactive_look(follows, false));
++        assert!(!shows_inactive_look(follows, true));
++        assert!(shows_inactive_look(NSVisualEffectState::Inactive, true));
++        assert!(!shows_inactive_look(NSVisualEffectState::Active, false));
++    }
++
++    #[test]
++    fn an_unfocused_dark_backdrop_sits_on_an_opaque_backing() {
++        let frame = NSRect::new(NSPoint::new(0., 0.), NSSize::new(320., 180.));
++        let host: Retained<NSView> =
++            unsafe { msg_send![msg_send![class!(NSView), alloc], initWithFrame: frame] };
++        let backing_shown = |backdrop: &Backdrop| {
++            let layers = &backdrop.overlay.as_ref().unwrap().layers;
++            let hidden: Bool = unsafe { msg_send![&*layers.backing, isHidden] };
++            let bounds: NSRect = unsafe { msg_send![&*layers.backing, bounds] };
++            assert_eq!(bounds.size, frame.size, "the backing fills the window");
++            !hidden.as_bool()
++        };
++        let dark = BackdropLayerSpec::default();
++        assert_eq!(dark.appearance, BackdropAppearance::Dark);
++        let light = BackdropLayerSpec::treatment(BackdropAppearance::Light, gpui::rgba(0xb25b6b5c));
++        let mut backdrop = Backdrop::new(&host);
++
++        backdrop.update(&host, Some(&dark), &BackdropGradients::default(), 2., false);
++        assert!(backing_shown(&backdrop), "unfocused dark window");
++        let layers = &backdrop.overlay.as_ref().unwrap().layers;
++        let color: *const CGColor = unsafe { msg_send![&*layers.backing, backgroundColor] };
++        assert!(!color.is_null());
++        assert_eq!(
++            unsafe { CGColor::alpha(Some(&*color)) },
++            1.,
++            "the backing is opaque"
++        );
++
++        backdrop.set_key(true);
++        assert!(
++            !backing_shown(&backdrop),
++            "a key window shows its live blur"
++        );
++        backdrop.set_key(false);
++        assert!(backing_shown(&backdrop), "resigning key brings it back");
++
++        backdrop.set_keeps_key(true);
++        backdrop.set_key(false);
++        assert!(
++            !backing_shown(&backdrop),
++            "a window keeping its key look keeps its live blur"
++        );
++        backdrop.set_keeps_key(false);
++        backdrop.set_key(false);
++        assert!(backing_shown(&backdrop));
++
++        backdrop.update(
++            &host,
++            Some(&light),
++            &BackdropGradients::default(),
++            2.,
++            false,
++        );
++        assert!(
++            !backing_shown(&backdrop),
++            "the light material is already opaque while inactive"
++        );
++        backdrop.update(&host, Some(&dark), &BackdropGradients::default(), 2., false);
++        assert!(backing_shown(&backdrop));
++        backdrop.remove();
 +    }
 +
 +    #[test]
@@ -62271,12 +62430,12 @@ index 0000000000000000000000000000000000000000..f6896be858491963698ae4500d2755f0
 +}
 diff --git a/third_party/gpui/gpui_macos/src/window/visual_effect.rs b/third_party/gpui/gpui_macos/src/window/visual_effect.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..4a86dd0604e0ac2813fe838f0a770261492e27a5
+index 0000000000000000000000000000000000000000..18011ddacc8c848fc9ddcc6d7618470de18ea44b
 --- /dev/null
 +++ b/third_party/gpui/gpui_macos/src/window/visual_effect.rs
-@@ -0,0 +1,1298 @@
+@@ -0,0 +1,1322 @@
 +use super::{
-+    backdrop::{LayerContent, LayerStack},
++    backdrop::{LayerContent, LayerStack, inactive_backing},
 +    composited_groups::{CompositedLayout, Container, PreparedGroup},
 +    liquid_glass::{
 +        Pool, PoolOps, appearance, holes_within, new_layer, pieces_around, pieces_path,
@@ -62818,6 +62977,14 @@ index 0000000000000000000000000000000000000000..4a86dd0604e0ac2813fe838f0a770261
 +        self.views.is_idle()
 +    }
 +
++    pub(super) fn set_key(&self, looks_key: bool) {
++        for view in self.views.views() {
++            if let Some(stack) = view.layers.borrow().as_ref() {
++                stack.show_backing(looks_key);
++            }
++        }
++    }
++
 +    pub(super) fn owned_views(&self) -> impl Iterator<Item = &Retained<NSView>> {
 +        self.views.views().map(|view| &view.view)
 +    }
@@ -62921,6 +63088,22 @@ index 0000000000000000000000000000000000000000..4a86dd0604e0ac2813fe838f0a770261
 +                .apply(view, placement.size(), &placement.holes);
 +        }
 +        apply_layers(effect_view, placement, previous);
++        if let (Some(effect), Some(stack)) = (
++            view.downcast_ref::<NSVisualEffectView>(),
++            effect_view.layers.borrow().as_ref(),
++        ) {
++            stack.set_backing(
++                inactive_backing(
++                    effect.material().0,
++                    placement.appearance == BackdropAppearance::Dark,
++                ),
++                ns_state(placement.state),
++            );
++            stack.show_backing(
++                view.window()
++                    .is_some_and(|window| super::backdrop_looks_key_window(&window)),
++            );
++        }
 +        self.changed.push(view.clone());
 +    }
 +
@@ -65455,10 +65638,10 @@ index 0000000000000000000000000000000000000000..c2d7298420b2dbaf4f472b35da5e534f
 +}
 diff --git a/third_party/gpui/gpui_platform/tests/attached_macos.rs b/third_party/gpui/gpui_platform/tests/attached_macos.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..d7131f1da36dd2392704fff5f7fbf2ddced84b68
+index 0000000000000000000000000000000000000000..acb068975c87b8e889db4db84bb2703909c1a59e
 --- /dev/null
 +++ b/third_party/gpui/gpui_platform/tests/attached_macos.rs
-@@ -0,0 +1,5170 @@
+@@ -0,0 +1,5241 @@
 +#[cfg(not(target_os = "macos"))]
 +fn main() {}
 +
@@ -65592,6 +65775,7 @@ index 0000000000000000000000000000000000000000..d7131f1da36dd2392704fff5f7fbf2dd
 +        own_window_presents_native_view_motion_with_the_transaction();
 +        own_window_shows_fading_materials_at_their_own_alpha();
 +        own_window_fades_a_material_and_its_content_as_one_layer();
++        an_unfocused_dark_window_hides_what_is_behind_it();
 +        a_frame_without_the_fade_hides_its_layer_while_a_later_fade_waits();
 +        own_window_keeps_material_changes_for_the_frame_that_presents_them();
 +        a_parked_window_awaits_no_presentation();
@@ -69084,6 +69268,76 @@ index 0000000000000000000000000000000000000000..d7131f1da36dd2392704fff5f7fbf2dd
 +        );
 +
 +        let _ = (under_shot.height, rest_shot.width);
++        drop(window);
++        run_main_queue(0.2);
++    }
++
++    fn an_unfocused_dark_window_hides_what_is_behind_it() {
++        let platform = MacPlatform::new_attached();
++        let handle = WindowHandle::<Blank>::new(WindowId::from(93)).into();
++        let window = platform
++            .open_window(handle, window_params(None))
++            .expect("a GPUI window of its own");
++        let ns_window = gpui_ns_window(&*window);
++        let is_key: Bool = unsafe { msg_send![ns_window, isKeyWindow] };
++        assert!(!is_key.as_bool(), "the test process never activates");
++        let content_view: *mut AnyObject = unsafe { msg_send![ns_window, contentView] };
++        let frame_view: *mut AnyObject = unsafe { msg_send![content_view, superview] };
++        let root: *mut AnyObject = unsafe { msg_send![frame_view, layer] };
++        let scale = window.scale_factor();
++        window.set_background_appearance(WindowBackgroundAppearance::LiquidGlass);
++        let dark = BackdropLayerSpec::default();
++        assert_eq!(dark.appearance, BackdropAppearance::Dark);
++        window.set_backdrop_layer(Some(dark));
++        let floating = VisualEffectRegion {
++            state: VisualEffectState::FollowsWindowActiveState,
++            corner_radii: gpui::Corners::all(ScaledPixels(0.)),
++            ..material_region(
++                scaled(500. * scale, 100. * scale, 200. * scale, 400. * scale),
++                1.,
++            )
++        };
++        let capture = || {
++            let mut scene = Scene::default();
++            scene.insert_visual_effect(floating.clone());
++            scene.finish();
++            assert!(window.draw(&scene));
++            run_main_queue(0.15);
++            unsafe {
++                let _: () = msg_send![ns_window, displayIfNeeded];
++            }
++            composite_layer_tree(mirror_layer_tree(root), 800, 600)
++        };
++        let sidebar = (150, 300);
++        let floating_sidebar = (600, 300);
++        let unfocused = capture();
++        for (name, (x, y)) in [("sidebar", sidebar), ("floating sidebar", floating_sidebar)] {
++            let alpha = unfocused.at(x, y)[3];
++            assert!(
++                alpha >= 0.999,
++                "an unfocused window's {name} covers what is behind it without a blur: alpha {alpha}"
++            );
++        }
++
++        window.set_keeps_key_appearance(true);
++        let kept = capture();
++        for (name, (x, y)) in [("sidebar", sidebar), ("floating sidebar", floating_sidebar)] {
++            let alpha = kept.at(x, y)[3];
++            assert!(
++                alpha < 0.99,
++                "a window keeping its key look leaves its {name} to the live blur: alpha {alpha}"
++            );
++        }
++        window.set_keeps_key_appearance(false);
++        let unfocused_again = capture();
++        for (name, (x, y)) in [("sidebar", sidebar), ("floating sidebar", floating_sidebar)] {
++            let alpha = unfocused_again.at(x, y)[3];
++            assert!(
++                alpha >= 0.999,
++                "dropping the key look covers the {name} again: alpha {alpha}"
++            );
++        }
++        let _ = (unfocused.width, unfocused.height);
 +        drop(window);
 +        run_main_queue(0.2);
 +    }
