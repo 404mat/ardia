@@ -53,6 +53,7 @@ class LinuxPageMedia : public content::WebContentsObserver,
   void EnterPictureInPictureFromBrowserUi(Done done);
   void CancelPendingPictureInPicture();
   const LinuxMediaState& state() const { return reporter_.state(); }
+  bool SessionHasVideo() const { return session_.active && session_.has_video; }
   bool SessionPlaying() const { return session_.active && session_.playing; }
   LinuxTabProtection Protection(bool visible) const;
   std::optional<bool> UnsavedInput() const;

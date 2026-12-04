@@ -34,6 +34,9 @@
 #include "ardia/linux/ac_linux_launch_config.h"
 #include "ardia/linux/ac_linux_launch_urls.h"
 #include "ardia/linux/ac_linux_page_prompts.h"
+#include "ardia/linux/ac_linux_page_media.h"
+#include "ardia/linux/ac_linux_pip_player.h"
+#include "ardia/linux/ac_linux_auto_pip_service.h"
 #include "ardia/linux/ac_linux_page_channel.h"
 #include "ardia/linux/ac_linux_tab_sleep.h"
 #include "ardia/linux/ac_linux_x11_host.h"
@@ -76,6 +79,8 @@
 #include "chrome/browser/lifetime/application_lifetime_desktop.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
+#include "chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.h"
 #include "chrome/browser/profiles/delete_profile_helper.h"
 #include "chrome/browser/profiles/profile_metrics.h"
 #include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
@@ -126,6 +131,8 @@
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/page.h"
+#include "content/public/browser/weak_document_ptr.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/render_widget_host_view.h"
@@ -1013,6 +1020,7 @@ class AppTabObserver
   void WatchOpeningBlank(int64_t navigation_id);
   bool OnlyShowedOpeningBlank() const;
   void NoteNavigation();
+  LinuxPageMedia* media() const { return media_.get(); }
   void NotifyDiscardedIfNeeded();
   void Send(std::string_view name, base::DictValue data);
   void SendZoom(bool user);
@@ -1057,6 +1065,7 @@ class AppTabObserver
   void BlockedUrlAdded(int32_t popup_id, const GURL& url) override;
 
   std::string key_;
+  std::unique_ptr<LinuxPageMedia> media_;
   bool closed_by_host_ = false;
   bool navigation_pending_ = false;
   bool left_by_download_ = false;
@@ -1083,7 +1092,8 @@ class AppTabObserver
 WEB_CONTENTS_USER_DATA_KEY_IMPL(AppTabObserver);
 
 class LinuxAppHost : public BrowserCollectionObserver,
-                     public TabStripModelObserver {
+                     public TabStripModelObserver,
+                     public PictureInPictureWindowManager::Observer {
  public:
   LinuxAppHost() = default;
   LinuxAppHost(const LinuxAppHost&) = delete;
@@ -1163,6 +1173,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     TheLifecycle().BeginStart(std::this_thread::get_id());
     ac_engine_set_event_sink(&LinuxAppHost::OnEngineServiceEvent, nullptr);
     InstallCredentialPrompts();
+    if (!pip_observation_.IsObserving()) pip_observation_.Observe(PictureInPictureWindowManager::GetInstance());
 
     const int32_t status = CallIntoApp(start_fn, selection.table);
     if (status != ARDIA_APP_START_OK) {
@@ -1196,6 +1207,12 @@ class LinuxAppHost : public BrowserCollectionObserver,
 
   void StopLibrary() {
     SetScrollObserver(false);
+    pip_observation_.Reset();
+    for (const auto& [key, contents] : tabs_) {
+      if (auto* observer = AppTabObserver::FromWebContents(contents); observer && observer->media()) {
+        observer->media()->CancelPendingPictureInPicture();
+      }
+    }
     closing_all_browsers_subscription_ = {};
     terminate_check_timer_.Stop();
     pending_terminate_attempt_.reset();
@@ -2315,6 +2332,14 @@ class LinuxAppHost : public BrowserCollectionObserver,
       }
     }
     if (content::WebContents* shown = FindTab(hosted.shown)) {
+      ResetPageInput(shown);
+      const auto document = shown->GetPrimaryMainFrame()->GetWeakDocumentPtr();
+      DepartWhenLinuxPageHidden(shown, base::BindOnce([](content::WeakDocumentPtr document) {
+        content::RenderFrameHost* frame = document.AsRenderFrameHostIfValid();
+        content::WebContents* contents = frame ? content::WebContents::FromRenderFrameHost(frame) : nullptr;
+        if (!contents || !frame->GetPage().IsPrimary()) return;
+        if (auto* helper = AutoPictureInPictureTabHelper::FromWebContents(contents)) helper->OnTabActivatedChanged(false);
+      }, document));
       NoteTabShownByHost(shown, false);
       performance_manager::PageLiveStateDecorator::SetIsActiveTab(shown, false);
       if (ExclusiveAccessManager* manager = ExclusiveAccessManager::From(browser)) {
@@ -2524,6 +2549,9 @@ class LinuxAppHost : public BrowserCollectionObserver,
     hosted.shown = key;
     performance_manager::PageLiveStateDecorator::SetIsActiveTab(contents, true);
     NoteTabInShownSlot(contents);
+    ReturnBeforeLinuxPageHidden(contents);
+    ardia::linux_pip::ClearIntent(contents);
+    if (auto* helper = AutoPictureInPictureTabHelper::FromWebContents(contents)) helper->OnTabActivatedChanged(true);
     NoteTabShownByHost(contents, true);
     return OkDict();
   }
@@ -2907,6 +2935,52 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return;
     }
     const std::string op = StringArg(args, "op");
+    if (op == "enterPip" || op == "exitPictureInPicture") {
+      auto* observer = AppTabObserver::FromWebContents(contents);
+      LinuxPageMedia* media = observer ? observer->media() : nullptr;
+      if (!media || !contents->GetPrimaryMainFrame() || !ParentOf(contents) ||
+          DesktopProfileDeleting(Profile::FromBrowserContext(contents->GetBrowserContext()))) {
+        reply.SendError("the page media is unavailable");
+        return;
+      }
+      auto completed = base::BindOnce(
+          [](base::WeakPtr<LinuxAppHost> host, std::string key,
+             content::WeakDocumentPtr document, std::string route, AppReply done,
+             bool okay, base::Value value) {
+            content::RenderFrameHost* frame = document.AsRenderFrameHostIfValid();
+            if (!host || !frame || !frame->GetPage().IsPrimary() ||
+                host->FindTab(key) != content::WebContents::FromRenderFrameHost(frame)) {
+              done.SendError("the page document changed");
+              return;
+            }
+            if (!okay) {
+              done.SendError(value.is_string() ? value.GetString() : "the media request failed");
+              return;
+            }
+            base::DictValue result;
+            if (!route.empty()) {
+              result.Set("route", route);
+              result.Set("opened", value.is_bool() && value.GetBool());
+            }
+            done.SendDict(std::move(result));
+          }, weak_factory_.GetWeakPtr(), key,
+          contents->GetPrimaryMainFrame()->GetWeakDocumentPtr(),
+          op == "enterPip" ? (media->InPictureInPicture() ? std::string("alreadyOpen") :
+                             media->SessionHasVideo() ? std::string("session") : std::string("element")) : std::string(),
+          std::move(reply));
+      if (op == "exitPictureInPicture") {
+        media->Dispatch("exitPictureInPicture", base::ListValue(), false, std::move(completed));
+        return;
+      }
+      const auto click = args.FindDouble("clickTime");
+      if (!click || !std::isfinite(*click) || *click < 0) {
+        std::move(completed).Run(false, base::Value("click time must be finite and nonnegative"));
+        return;
+      }
+      ardia::linux_pip::NoteIntent(contents, ardia::linux_pip::Intent::kExplicit);
+      media->EnterPictureInPictureFromBrowserUi(std::move(completed));
+      return;
+    }
     if (op == "forwardWheel") {
       const base::DictValue* data = args.FindDict("wheel");
       auto wheel = data ? ParsePageWheel(*data) : std::nullopt;
@@ -3097,6 +3171,11 @@ class LinuxAppHost : public BrowserCollectionObserver,
 
   void DispatchEngineOp(const base::DictValue& args, AppReply reply) {
     const std::string op = StringArg(args, "op");
+    if (op == "setAutoPictureInPicture") {
+      SetLinuxAutoPictureInPicture(args.FindBool("enabled").value_or(false));
+      reply.SendDict(OkDict());
+      return;
+    }
     if (op == "setScrollObserver") {
       SetScrollObserver(args.FindBool("enabled").value_or(false));
       base::DictValue result;
@@ -3762,6 +3841,29 @@ class LinuxAppHost : public BrowserCollectionObserver,
     }
   }
 
+  void OnEnterPictureInPicture() override {
+    auto* manager = PictureInPictureWindowManager::GetInstance();
+    content::WebContents* contents = manager->GetWebContents();
+    auto* observer = contents ? AppTabObserver::FromWebContents(contents) : nullptr;
+    if (!observer || observer->key().empty() || FindTab(observer->key()) != contents || !observer->media() ||
+        !contents->GetPrimaryMainFrame()) return;
+    pip_source_ = contents->GetWeakPtr();
+    pip_document_ = contents->GetPrimaryMainFrame()->GetWeakDocumentPtr();
+    observer->media()->NotePictureInPicture(true, manager->GetChildWebContents() ? "document" : "video",
+                                           contents->GetVisibility() != content::Visibility::VISIBLE);
+  }
+
+  void OnExitPictureInPicture() override {
+    auto* frame = pip_document_.AsRenderFrameHostIfValid();
+    auto* observer = pip_source_ ? AppTabObserver::FromWebContents(pip_source_.get()) : nullptr;
+    if (frame && frame->GetPage().IsPrimary() && observer && observer->media() &&
+        FindTab(observer->key()) == pip_source_.get()) {
+      observer->media()->NotePictureInPicture(false, "video", false);
+    }
+    pip_source_ = nullptr;
+    pip_document_ = {};
+  }
+
   void OnBrowserCreated(BrowserWindowInterface* browser) override {
     if (browser->GetType() == BrowserWindowInterface::TYPE_POPUP) {
       popup_browsers_.insert(static_cast<Browser*>(browser));
@@ -3809,6 +3911,10 @@ class LinuxAppHost : public BrowserCollectionObserver,
   scoped_refptr<base::SingleThreadTaskRunner> ui_task_runner_;
   LinuxDisplayInfo display_info_;
   std::unique_ptr<ardia::desktop_capture::Service> capture_;
+  base::WeakPtr<content::WebContents> pip_source_;
+  content::WeakDocumentPtr pip_document_;
+  base::ScopedObservation<PictureInPictureWindowManager, PictureInPictureWindowManager::Observer>
+      pip_observation_{this};
   LinuxFdWatchRegistry fd_watches_;
   AttachedWindows attached_windows_;
   std::map<Browser*, HostedBrowser> hosted_;
@@ -3980,6 +4086,17 @@ void AppTabObserver::ObserveHelpers() {
         }, weak_factory_.GetWeakPtr());
     LinuxPageChannel::GetOrCreate(contents)->Attach(std::move(hooks));
     page_channel_attached_ = true;
+  }
+  if (!media_) {
+    media_ = std::make_unique<LinuxPageMedia>(contents, base::BindRepeating(
+        [](base::WeakPtr<AppTabObserver> observer, std::string name, base::DictValue data) {
+          if (!observer || observer->key().empty() || !observer->web_contents()) return;
+          if (name == "media") {
+            data.Set("audible", observer->web_contents()->IsCurrentlyAudible());
+            data.Set("playing", observer->media() && observer->media()->SessionPlaying());
+          }
+          observer->Send(name, std::move(data));
+        }, weak_factory_.GetWeakPtr()));
   }
   if (!favicon_observation_.IsObserving()) {
     if (auto* driver = favicon::ContentFaviconDriver::FromWebContents(contents)) {
@@ -4169,6 +4286,7 @@ void AppTabObserver::DidToggleFullscreenModeForTab(bool entered_fullscreen,
 }
 
 void AppTabObserver::WebContentsDestroyed() {
+  if (media_) media_->CancelPendingPictureInPicture();
   audible_subscription_ = {};
   favicon_observation_.Reset();
   if (popups_) {
