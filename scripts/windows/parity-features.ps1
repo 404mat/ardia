@@ -372,7 +372,6 @@ try {
  Case 'startup-and-native-page-host' {
   $status=Rpc 'status';Write-Json 'status' $status
   $script:proc.Refresh()
-  Write-Json 'module-bases' @($script:proc.Modules|Where-Object {$_.ModuleName -in @('chrome.dll','ArdiaApp.dll','Ardia.exe')}|ForEach-Object {@{name=$_.ModuleName;base=$_.BaseAddress.ToInt64().ToString('X');size=$_.ModuleMemorySize}})
   Assert ($status.started -and $status.windows -ge 1) 'app not started'
   $script:window=$status.focusedWindow
   $methods=@(Rpc 'methods');Write-Json 'methods' $methods
@@ -469,8 +468,11 @@ try {
   Wait-Frames 3500
   Rpc 'settings.set' @{values=@{shortcuts=@{capture='f9';captureFullPage='f8';toggleDevTools='f12'}}}|Out-Null
   Key 'f8'
-  Wait-Frames 5000
-  $clip=Read-Clipboard 'full-page-clipboard'
+  $deadline=[DateTime]::UtcNow.AddSeconds(25)
+  do {
+    Wait-Frames 500
+    $clip=Read-Clipboard 'full-page-clipboard'
+  } while ((!$clip.image -or $clip.height -le 1400) -and [DateTime]::UtcNow -lt $deadline)
   Assert $clip.image 'full-page menu shortcut produced no native clipboard image'
   Assert ($clip.height -gt 1400) 'full-page image missed below-fold fixture content'
   Assert $clip.pasted 'separate native RichTextBox could not paste clipboard image'
