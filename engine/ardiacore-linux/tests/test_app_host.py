@@ -57,17 +57,26 @@ APP_POINTER_NAMES = (
 )
 WRAPPER_DECLARATION = re.compile(
     r'\s*(?:const\s+)?(?:' + APP_POINTER_TYPES + r'|std::unique_ptr<AppReply>|AppReply)\s+')
-INITIALIZER = r'\w+\s*(?:\((?:[^();{}]|\([^();{}]*\))*\)|\{[^;{}]*\})'
+INITIALIZER = r'\w+\s*(?:\((?:[^();{}]|\([^();{}]*\))*\)|\{(?:[^;{}]|\{[^;{}]*\})*\})'
 CONSTRUCTOR_HEAD = re.compile(r'.*\)\s*(?:noexcept\s*)?(?<!:):\s*(?:' + INITIALIZER + r'\s*,\s*)*', re.S)
 INITIALIZER_TAIL = re.compile(r'(?:\s*,\s*' + INITIALIZER + r')*\s*\{')
 PLAIN_ARGUMENT = re.compile(r'\(\s*(?:\w+|std::exchange\(\s*[\w.]+\s*,\s*nullptr\s*\))\s*\)')
+
+
+def opening_of(code, close):
+    depth = 0
+    for index in range(close, -1, -1):
+        depth += (code[index] == code[close]) - (code[index] == {')': '(', '}': '{'}[code[close]])
+        if depth == 0:
+            return index
+    return -1
 
 
 def statement_before(code, position):
     start = position
     while True:
         mark = max(code.rfind(character, 0, start) for character in ';{}')
-        opening = code.rfind('{', 0, mark)
+        opening = opening_of(code, mark) if mark >= 0 and code[mark] == '}' else -1
         braced = (re.search(r'\w\s*$', code[max(opening - 80, 0):max(opening, 0)]) and ';' not in code[opening:mark]
                   and re.match(r'\s*,', code[mark + 1:position]))
         if mark < 0 or code[mark] != '}' or not braced:
@@ -81,8 +90,11 @@ def direct_app_calls(source):
     call = re.compile(r'\b(?:' + '|'.join(sorted(names)) + r')(?:\s*\))*\s*(?=\()')
     lines = set()
     for match in call.finditer(code):
-        statement = statement_before(code, match.start())
         bare = ')' not in match.group()
+        condition = -1 if bare else opening_of(code, match.start() + match.group().rindex(')'))
+        if condition >= 0 and re.search(r'\b(?:if|while|for|switch|catch)\s*$', code[max(condition - 20, 0):condition]):
+            continue
+        statement = statement_before(code, match.start())
         declaration = re.match(r'(\((?:[^;]*)\))\s*;', code[match.end():])
         argument = PLAIN_ARGUMENT.match(code, match.end())
         wrapped = bool(bare and WRAPPER_DECLARATION.fullmatch(statement) and declaration
@@ -218,8 +230,10 @@ Entry(int fd) : fd_(fd) { switch (fd) { case (Code()): task(context), Finish(); 
 auto stop = (reinterpret_cast<ArdiaAppStopFunction>(p)); stop();
 std::move(task)(nullptr);
 void H(ArdiaEngineTask task) { if (ok) { Run(); } else { Skip(); } task(context), Finish(); }
+if (task) (task)(nullptr);
+while (ok) ((task))(nullptr);
 """
-        self.assertEqual(direct_app_calls(source), list(range(3, 24)) + [26, 29, 31, 32] + list(range(33, 40)))
+        self.assertEqual(direct_app_calls(source), list(range(3, 24)) + [26, 29, 31, 32] + list(range(33, 42)))
 
     def test_the_cfi_guard_allows_call_into_app_wrapper_declarations_and_plain_member_initializers(self):
         source = """
@@ -233,6 +247,8 @@ ArdiaEngineTask task(incoming);
 const ArdiaEngineFdReady watcher(ready);
 ArdiaEngineTask task_ = nullptr;
 Entry(ArdiaEngineTask task) : fd_{0}, task_(task) {}
+Entry(ArdiaEngineTask task) : fd_{Fd{0}}, task_(task) {}
+void Guarded(ArdiaEngineTask task) { if (task) (void)CallIntoApp(task, nullptr); }
 Entry(ArdiaEngineTask task, int) : fd_{0},
       task_(task),
       size_{1}, flag_(true) {}
