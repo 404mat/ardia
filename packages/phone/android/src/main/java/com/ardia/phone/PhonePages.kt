@@ -345,7 +345,7 @@ object PhonePages {
         val drawnRoute = route != CaptureRoute.WindowCopy
         val parkedFits = shown != null || (web != null && framesAtEnd.resting?.let { PagedSize.matches(it, web.width, web.height, web.resources.displayMetrics.density) } == true)
         val frameSettled = parkedFits && RestingFrame.settled(drawnRoute, framesAtStart.resting, framesAtEnd.resting, framesAtStart.shown, framesAtEnd.shown)
-        val frame = (framesAtEnd.resting ?: framesAtStart.resting)?.payload()
+        val frame = if (parkedFits) (framesAtEnd.resting ?: framesAtStart.resting)?.payload() else null
         val decoded = picture.copy(Bitmap.Config.ARGB_8888, false)
         val writeStarted = android.os.SystemClock.uptimeMillis()
         val written = snapshots.publish(pageId, page, picture, decoded, page.isPrivate, quality, ImageMemory::pinDecoded) { uri, generation ->

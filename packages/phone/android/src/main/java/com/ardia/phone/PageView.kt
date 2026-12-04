@@ -1,6 +1,7 @@
 package com.ardia.phone
 
 import android.content.Context
+import android.graphics.Color
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
@@ -181,41 +182,39 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
         },
         document = { document.generation },
     ) { drawnDocument ->
-        if (blankWhileLoading()) {
-            if (blankHeldSince == 0L) blankHeldSince = SystemClock.uptimeMillis()
+        if (blankSwipeDestination()) {
+            if (!countedBlankCover) {
+                countedBlankCover = true
+                page?.takeUnless { it.isPrivate || isPrivate }?.let { PhonePages.report(it.id, "page.blankHeld") }
+            }
             lab { "page view ${page?.id ?: pageId} drew document $drawnDocument blank while it loads: its cover stays" }
             removeCallbacks(lookAgainForContent)
             postDelayed(lookAgainForContent, BLANK_LOOK_AGAIN_MILLIS)
             return@PageDrawnWatch
         }
-        val heldBlank = blankHeldSince
-        blankHeldSince = 0L
-        if (heldBlank != 0L) {
-            lab { "page view ${page?.id ?: pageId} drew document $drawnDocument with content ${SystemClock.uptimeMillis() - heldBlank} ms after a blank frame" }
-            page?.takeUnless { it.isPrivate || isPrivate }?.let { PhonePages.report(it.id, "page.blankHeld") }
-        }
+        removeCallbacks(lookAgainForContent)
         cover.pageDrawn(drawnDocument)
         lab { "page view ${page?.id ?: pageId} drawn ${SystemClock.uptimeMillis() - drawnAskedAt} ms after it became visible, document $drawnDocument" }
         onPageEvent(mapOf("name" to "drawn", "document" to drawnDocument.toDouble()))
     }
 
-    private var blankHeldSince = 0L
+    private var countedBlankCover = false
 
     private val lookAgainForContent = Runnable {
         drawn.reset()
         (PageDrawnWatch.webViewIn(host) ?: this).invalidate()
     }
 
-    private fun blankWhileLoading(): Boolean {
-        val opened = page ?: return false
-        if (cover.nativeId == null || cover.handedOver || opened.state.value.failure != null) return false
+    private fun blankSwipeDestination(): Boolean {
+        val opened = page as? WebViewPage ?: return false
+        if (cover.nativeId?.startsWith(SWIPE_COVER_PREFIX) != true || cover.handedOver) return false
         val web = PageDrawnWatch.webViewIn(host) ?: return false
-        if (!opened.state.value.isLoading && (opened as? WebViewPage)?.hasPendingCoverNavigation(web) != true) return false
+        if (!opened.hasPendingCoverNavigation(web)) return false
         if (!PageCapture.isDrawable(web)) return true
-        val probeHeight = (BLANK_PROBE_WIDTH * web.height / web.width.toFloat()).roundToInt().coerceAtLeast(1)
+        val probeHeight = (BLANK_PROBE_WIDTH * web.height / web.width.toFloat()).roundToInt().coerceIn(1, BLANK_PROBE_MAX_HEIGHT)
         val probe = PageCapture.drawView(web, Rect(0, 0, web.width, web.height), BLANK_PROBE_WIDTH, probeHeight)
         return try {
-            PageCapture.isBlank(probe, blackIsBlank = false)
+            PageCapture.pixels(probe).all { it ushr 24 == 0 || it == Color.WHITE }
         } finally {
             probe.recycle()
         }
@@ -235,6 +234,8 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
         get() = cover.nativeId
         set(value) {
             if (value == cover.nativeId) return
+            countedBlankCover = false
+            removeCallbacks(lookAgainForContent)
             cover.cover(value)
             drawn.reset()
         }
@@ -360,7 +361,7 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
 
     fun unbind() {
         removeCallbacks(lookAgainForContent)
-        blankHeldSince = 0L
+        countedBlankCover = false
         cancelInsetSettlement()
         observedWeb = null
         insetSettlement.touching = false
@@ -399,6 +400,7 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
     }
 
     override fun onDetachedFromWindow() {
+        removeCallbacks(lookAgainForContent)
         dismissSummary(animated = false)
         (page as? com.ardia.browser.WebViewPage)?.logins?.hide(this)
         viewTreeObserver.removeOnPreDrawListener(asksWhenShown)
@@ -755,7 +757,9 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
 
     private companion object {
         const val TONE_SETTLE_MILLIS = 250L
-        const val BLANK_PROBE_WIDTH = 48
+        const val SWIPE_COVER_PREFIX = "pagerArrivalCover-"
+        const val BLANK_PROBE_WIDTH = 96
+        const val BLANK_PROBE_MAX_HEIGHT = 384
         const val BLANK_LOOK_AGAIN_MILLIS = 100L
         const val SUMMARY_EXIT_MILLIS = 300L
         const val SUMMARY_ELEVATION_DP = 16f

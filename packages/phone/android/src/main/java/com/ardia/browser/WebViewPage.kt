@@ -22,6 +22,9 @@ import android.webkit.URLUtil
 import android.webkit.WebSettings
 import android.webkit.WebView
 import androidx.webkit.JavaScriptReplyProxy
+import androidx.webkit.Navigation
+import androidx.webkit.NavigationListener
+import androidx.webkit.Page as NavigationPage
 import androidx.webkit.ScriptHandler
 import androidx.webkit.UserAgentMetadata
 import androidx.webkit.WebSettingsCompat
@@ -119,8 +122,63 @@ internal class WebViewPage(
     }
     private var pendingVisit: VisitKind? = null
     private var coverNavigationUrl: String? = null
+    private var coverNavigation: Navigation? = null
+    private var coverNavigationPage: NavigationPage? = null
+    private var coverNavigationUntil = 0L
+    private var listensForCoverNavigation = false
+    private var legacyCoverStarted = false
 
-    internal fun hasPendingCoverNavigation(web: WebView): Boolean = web === webView && coverNavigationUrl != null
+    internal fun hasPendingCoverNavigation(web: WebView): Boolean =
+        web === webView && SystemClock.uptimeMillis() < coverNavigationUntil
+
+    private fun beginCoverNavigation(url: String) {
+        coverNavigationUrl = BrowserUrl.withoutFragment(url)
+        coverNavigation = null
+        coverNavigationPage = null
+        coverNavigationUntil = SystemClock.uptimeMillis() + COVER_NAVIGATION_LIMIT_MILLIS
+        legacyCoverStarted = false
+    }
+
+    private fun endCoverNavigation() {
+        coverNavigationUrl = null
+        coverNavigation = null
+        coverNavigationPage = null
+        coverNavigationUntil = 0L
+        legacyCoverStarted = false
+    }
+
+    @SuppressLint("RequiresFeature")
+    private fun observeCoverNavigation(web: WebView): Boolean {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.NAVIGATION_LISTENER)) return false
+        WebViewCompat.addNavigationListener(web, object : NavigationListener {
+            override fun onNavigationStarted(navigation: Navigation) {
+                if (web !== webView || navigation.isSameDocument) return
+                beginCoverNavigation(navigation.url)
+                coverNavigation = navigation
+            }
+
+            override fun onNavigationRedirected(navigation: Navigation) {
+                if (web === webView && navigation === coverNavigation) {
+                    coverNavigationUrl = BrowserUrl.withoutFragment(navigation.url)
+                }
+            }
+
+            override fun onNavigationCompleted(navigation: Navigation) {
+                if (web !== webView || navigation !== coverNavigation) return
+                val committed = navigation.page.takeIf { navigation.didCommit() && !navigation.didCommitErrorPage() }
+                if (committed == null) endCoverNavigation() else coverNavigationPage = committed
+            }
+
+            override fun onPageLoadEvent(page: NavigationPage) {
+                if (web === webView && page === coverNavigationPage) endCoverNavigation()
+            }
+
+            override fun onPageDeleted(page: NavigationPage) {
+                if (web === webView && page === coverNavigationPage) endCoverNavigation()
+            }
+        })
+        return true
+    }
     private var lastCommitAt = Long.MIN_VALUE / 2
     private var lastCommittedUrl: String? = null
     internal val logins = com.ardia.logins.PageLogins(engine.appContext, isPrivate, committedUrl = { lastCommittedUrl })
@@ -254,8 +312,9 @@ internal class WebViewPage(
     }
 
     override fun stop() {
-        coverNavigationUrl = null
+        endCoverNavigation()
         webView?.stopLoading()
+        update { it.copy(isLoading = false, progress = 0f) }
     }
 
     override fun goBack(): Boolean = goBy(-1)
@@ -514,7 +573,9 @@ internal class WebViewPage(
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false)
         web.webViewClient = WebViewPageClient(this)
         web.webChromeClient = WebViewPageChromeClient(this)
+        listensForCoverNavigation = observeCoverNavigation(web)
         web.setDownloadListener { url, userAgent, contentDisposition, mimeType, contentLength ->
+            if (web === webView && coverNavigationUrl == BrowserUrl.withoutFragment(url)) endCoverNavigation()
             emitDownload(url, userAgent, contentDisposition, mimeType, contentLength)
         }
         web.setFindListener { ordinal, count, isDone ->
@@ -650,7 +711,7 @@ internal class WebViewPage(
     }
 
     private fun tearDown(web: WebView) {
-        coverNavigationUrl = null
+        endCoverNavigation()
         media.ended()
         mutableRequest.value?.dismiss()
         mutableRequest.value = null
@@ -689,7 +750,7 @@ internal class WebViewPage(
         if (web === webView) {
             val current = web.url
             val next = BrowserUrl.withoutFragment(url)
-            if (current == url || current?.let(BrowserUrl::withoutFragment) != next) coverNavigationUrl = next
+            if (current == url || current?.let(BrowserUrl::withoutFragment) != next) beginCoverNavigation(url)
         }
         filterPageUrl = url
         installNightShade(web, url)
@@ -767,7 +828,10 @@ internal class WebViewPage(
 
     internal fun pageStarted(web: WebView, url: String) {
         if (web !== webView) return
-        coverNavigationUrl = BrowserUrl.withoutFragment(url)
+        if (!listensForCoverNavigation) {
+            beginCoverNavigation(url)
+            legacyCoverStarted = true
+        }
         logins.navigated()
         media.documentChanged()
         viewMoved()
@@ -830,7 +894,7 @@ internal class WebViewPage(
 
     internal fun pageFinished(web: WebView, url: String) {
         if (web !== webView) return
-        if (coverNavigationUrl == BrowserUrl.withoutFragment(url)) coverNavigationUrl = null
+        if (!listensForCoverNavigation && legacyCoverStarted && web.progress == 100 && coverNavigationUrl == BrowserUrl.withoutFragment(url)) endCoverNavigation()
         processRecovery.loadFinished(SystemClock.elapsedRealtime())?.let { mutableEvents.tryEmit(PageEvent.ProcessEnded(it)) }
         progressThrottle.reset()
         answeredSignIns.clear()
@@ -924,7 +988,7 @@ internal class WebViewPage(
 
     internal fun failed(web: WebView, url: String, reason: NetworkFailure) {
         if (web !== webView) return
-        if (coverNavigationUrl == BrowserUrl.withoutFragment(url)) coverNavigationUrl = null
+        if (!listensForCoverNavigation && coverNavigationUrl == BrowserUrl.withoutFragment(url)) endCoverNavigation()
         logins.navigated()
         processRecovery.loadFailed()
         failedUrl = url
@@ -1293,6 +1357,7 @@ internal class WebViewPage(
         private const val DESKTOP_LATER = "2 s later"
         private const val RESTORED_SCROLL_CHECK_MILLIS = 700L
         private const val PARKED_FRAMES = 3
+        private const val COVER_NAVIGATION_LIMIT_MILLIS = 10_000L
         private const val CLIENT_REDIRECT_WINDOW_MILLIS = 1500L
         private const val HISTORY_NAVIGATION_GUARD_MILLIS = 1000L
         private const val HISTORY_LOADING_GUARD_MILLIS = 3000L

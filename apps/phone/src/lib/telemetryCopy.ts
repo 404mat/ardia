@@ -283,8 +283,9 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
         fields: ["tab_neighbours_warmed", "tab_switches_warm"],
       },
       {
-        text: "In the same daily counts, on Android: how many tab swipes landed on a picture of the tab and how many on its title alone, and how often a page that drew only a blank frame while loading kept its cover until it drew content. Counts only, never which tab or page, and never for private tabs",
-        fields: ["tab_switch_faces_pictured", "tab_switch_faces_titled", "page_blank_frames_held"],
+        text: "In the same daily counts, how many Android tab swipes kept the preview visible when the destination first drew a blank frame. Private tabs are excluded",
+        fields: ["page_blank_frames_held"],
+        os: "android",
       },
       {
         text: "In the same daily counts, on Android: how many glass buttons and bars found nothing under them to blur, so they drew a flat fill instead of glass. Counts only",
