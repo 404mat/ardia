@@ -564,6 +564,7 @@ export async function runSmoke(options) {
     }
 
     seedSession(dataDir);
+    cpSync(join(dataDir, "session.json"), join(outRoot, "seed-session.json"));
     server = await startSmokeServer();
 
     const env = { ...process.env, ARDIA_BACKGROUND: "1", ARDIA_DATA_DIR: dataDir, RUST_LOG: "info", XDG_SESSION_TYPE: "x11", [RUN_MARKER]: randomUUID() };
