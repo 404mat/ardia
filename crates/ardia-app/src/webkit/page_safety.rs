@@ -3535,7 +3535,7 @@ mod history_tests {
 
     #[test]
     fn tab_history_a_waiting_clear_will_remove_is_never_read() {
-        let _alone = drain_alone();
+        own_history_queue();
         let dir = tempfile::tempdir().unwrap();
         set_history_dir(Some(dir.path().to_path_buf()));
         let folder = history_folder("Default").unwrap();
