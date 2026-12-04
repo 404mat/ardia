@@ -49,11 +49,6 @@ pub(crate) enum OpenerState {
     Unknown,
 }
 
-fn backdrop_color(state: &BrowserState, window: &WindowId, system_dark: bool) -> [f64; 3] {
-    let color = crate::reconcile::contents_background(state, window, system_dark);
-    [color.r, color.g, color.b]
-}
-
 fn opener_answer(answer: Option<&serde_json::Value>) -> OpenerState {
     match answer.and_then(serde_json::Value::as_bool) {
         Some(true) => OpenerState::Live,
@@ -311,7 +306,11 @@ impl AppCoordinator {
                 listed.live.peek,
                 super::retiring::retired_of(tab).is_some(),
             ),
-            backdrop: Some(backdrop_color(state, &listed.window_id, self.system_dark())),
+            backdrop: Some(crate::reconcile::contents_background(
+                state,
+                &listed.window_id,
+                self.system_dark(),
+            )),
             generation,
             sink: self.webkit_sink(generation),
         })
@@ -321,7 +320,7 @@ impl AppCoordinator {
         &self,
         state: &BrowserState,
         live: &[TabId],
-    ) -> Vec<(TabId, [f64; 3])> {
+    ) -> Vec<(TabId, ardia_engine::Rgba)> {
         let system_dark = self.system_dark();
         let mut colors = HashMap::new();
         let held = super::retiring::retired_webkit_tabs_of(self.retiring_owner);
@@ -331,9 +330,9 @@ impl AppCoordinator {
             .filter(|tab| seen.insert((*tab).clone()))
             .filter_map(|tab| {
                 let listed = state.tab(tab.as_str())?;
-                let color = *colors
-                    .entry(listed.window_id.clone())
-                    .or_insert_with(|| backdrop_color(state, &listed.window_id, system_dark));
+                let color = *colors.entry(listed.window_id.clone()).or_insert_with(|| {
+                    crate::reconcile::contents_background(state, &listed.window_id, system_dark)
+                });
                 Some((tab.clone(), color))
             })
             .collect()

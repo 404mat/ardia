@@ -20,7 +20,7 @@ mod macos {
     use ardia_app::webkit::{
         WebKitEvent, content_rules, downloads, file_panel, services, site_settings,
     };
-    use ardia_engine::ArmedPanel;
+    use ardia_engine::{ArmedPanel, Rgba};
     use ardia_state::TabId;
     use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject, ClassBuilder, NSObjectProtocol};
@@ -545,7 +545,7 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
     }
 
     struct Backdrop {
-        color: [f64; 3],
+        color: Rgba,
         size: [f64; 2],
     }
 
@@ -574,30 +574,36 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
                 let color: Option<Retained<AnyObject>> =
                     msg_send![&*color?, colorUsingColorSpace: &*srgb];
                 let color = color?;
-                let red: f64 = msg_send![&*color, redComponent];
-                let green: f64 = msg_send![&*color, greenComponent];
-                let blue: f64 = msg_send![&*color, blueComponent];
                 let frame: NSRect = msg_send![&*sublayer, frame];
                 Some(Backdrop {
-                    color: [red, green, blue],
+                    color: Rgba {
+                        r: msg_send![&*color, redComponent],
+                        g: msg_send![&*color, greenComponent],
+                        b: msg_send![&*color, blueComponent],
+                        a: msg_send![&*color, alphaComponent],
+                    },
                     size: [frame.size.width, frame.size.height],
                 })
             })
         }
     }
 
-    fn backdrop_is(tab: &TabId, color: [f64; 3], size: Option<[f64; 2]>) -> bool {
+    fn backdrop_is(tab: &TabId, color: Rgba, size: Option<[f64; 2]>) -> bool {
         backdrop_matches(backdrop_of(tab), color, size)
     }
 
-    fn backdrop_matches(shown: Option<Backdrop>, color: [f64; 3], size: Option<[f64; 2]>) -> bool {
+    fn backdrop_matches(shown: Option<Backdrop>, color: Rgba, size: Option<[f64; 2]>) -> bool {
         shown.is_some_and(|shown| {
             let close = |a: f64, b: f64, slack: f64| (a - b).abs() < slack;
-            shown
-                .color
-                .iter()
-                .zip(color)
-                .all(|(a, b)| close(*a, b, 0.01))
+            let shown_color = shown.color;
+            [
+                (shown_color.r, color.r),
+                (shown_color.g, color.g),
+                (shown_color.b, color.b),
+                (shown_color.a, color.a),
+            ]
+            .into_iter()
+            .all(|(a, b)| close(a, b, 0.01))
                 && size.is_none_or(|[w, h]| {
                     close(shown.size[0], w, 1.0) && close(shown.size[1], h, 1.0)
                 })
@@ -611,8 +617,18 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
     ) {
         let seen: Seen = Arc::new(Mutex::new(Vec::new()));
         let tab = TabId::new("native-peek-backdrop");
-        let light = [0.95, 0.94, 0.93];
-        let dark = [0.14, 0.15, 0.16];
+        let light = Rgba {
+            r: 0.95,
+            g: 0.94,
+            b: 0.93,
+            a: 1.0,
+        };
+        let dark = Rgba {
+            r: 0.14,
+            g: 0.15,
+            b: 0.16,
+            a: 1.0,
+        };
         HELD_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
         let mut peek = spec(&tab, format!("{base}/held"), &seen);
         peek.hidden_until_painted = false;
@@ -684,8 +700,8 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
     fn a_held_old_webkit_page_takes_a_new_backdrop_color(
         run: &mut Run,
         base: &str,
-        light: [f64; 3],
-        dark: [f64; 3],
+        light: Rgba,
+        dark: Rgba,
     ) {
         let seen: Seen = Arc::new(Mutex::new(Vec::new()));
         let tab = TabId::new("native-held-backdrop");

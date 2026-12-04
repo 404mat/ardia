@@ -695,7 +695,7 @@ mod tests {
         let state = app.store().snapshot();
         let wanted =
             crate::reconcile::contents_background(&state, &window_of(&app), app.system_dark());
-        assert_eq!(dark, [wanted.r, wanted.g, wanted.b]);
+        assert_eq!(dark, wanted);
         app.release_retiring(&peek);
         assert_eq!(color(), None);
     }

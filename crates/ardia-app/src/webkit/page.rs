@@ -2,6 +2,7 @@ use std::path::{Component, Path, PathBuf};
 
 #[cfg(not(target_os = "macos"))]
 use ardia_engine::NativeViewHandle;
+use ardia_engine::Rgba;
 use ardia_state::TabId;
 use sha2::{Digest, Sha256};
 
@@ -29,7 +30,7 @@ pub struct PageSpec {
     pub muted: bool,
     pub inspectable: bool,
     pub hidden_until_painted: bool,
-    pub backdrop: Option<[f64; 3]>,
+    pub backdrop: Option<Rgba>,
     pub generation: u64,
     pub sink: WebKitSink,
 }
@@ -2064,21 +2065,20 @@ mod mac {
     const BACKDROP_LAYER: &str = "ardia.unpaintedBackdrop";
     const LAYER_FILLS_WIDTH_AND_HEIGHT: u32 = 2 | 16;
 
-    fn paint_backdrop(backdrop: &AnyObject, [red, green, blue]: [f64; 3]) {
+    fn paint_backdrop(backdrop: &AnyObject, wanted: Rgba) {
         if backdrop_color(backdrop).is_some_and(|shown| {
-            shown
+            [shown.r - wanted.r, shown.g - wanted.g, shown.b - wanted.b]
                 .iter()
-                .zip([red, green, blue])
-                .all(|(shown, wanted)| (shown - wanted).abs() < 1e-3)
+                .all(|gap| gap.abs() < 1e-3)
         }) {
             return;
         }
         unsafe {
             let color: Retained<AnyObject> = msg_send![
                 objc2::class!(NSColor),
-                colorWithSRGBRed: red,
-                green: green,
-                blue: blue,
+                colorWithSRGBRed: wanted.r,
+                green: wanted.g,
+                blue: wanted.b,
                 alpha: 1.0f64
             ];
             let cg: *const objc2_core_graphics::CGColor = msg_send![&*color, CGColor];
@@ -2086,7 +2086,7 @@ mod mac {
         }
     }
 
-    fn backdrop_color(backdrop: &AnyObject) -> Option<[f64; 3]> {
+    fn backdrop_color(backdrop: &AnyObject) -> Option<Rgba> {
         unsafe {
             let cg: *const objc2_core_graphics::CGColor = msg_send![backdrop, backgroundColor];
             if cg.is_null() {
@@ -2097,10 +2097,12 @@ mod mac {
             let color: Option<Retained<AnyObject>> =
                 msg_send![&*color?, colorUsingColorSpace: &*srgb()];
             let color = color?;
-            let red: f64 = msg_send![&*color, redComponent];
-            let green: f64 = msg_send![&*color, greenComponent];
-            let blue: f64 = msg_send![&*color, blueComponent];
-            Some([red, green, blue])
+            Some(Rgba {
+                r: msg_send![&*color, redComponent],
+                g: msg_send![&*color, greenComponent],
+                b: msg_send![&*color, blueComponent],
+                a: msg_send![&*color, alphaComponent],
+            })
         }
     }
 
@@ -2108,7 +2110,7 @@ mod mac {
         unsafe { msg_send![objc2::class!(NSColorSpace), sRGBColorSpace] }
     }
 
-    fn lay_backdrop(web: &WKWebView, color: [f64; 3]) {
+    fn lay_backdrop(web: &WKWebView, color: Rgba) {
         let layer: Option<Retained<AnyObject>> = unsafe {
             let _: () = msg_send![web, setWantsLayer: true];
             msg_send![web, layer]
@@ -2710,7 +2712,7 @@ mod mac {
         with_page(tab, |page| show_hidden(&page.web));
     }
 
-    pub fn recolor_backdrop(tab: &TabId, color: [f64; 3]) {
+    pub fn recolor_backdrop(tab: &TabId, color: Rgba) {
         let recolor = |page: &Page| {
             for backdrop in backdrops(&page.web) {
                 paint_backdrop(&backdrop, color);
@@ -3251,7 +3253,7 @@ mod stub {
         let _ = tab;
     }
 
-    pub fn recolor_backdrop(tab: &TabId, color: [f64; 3]) {
+    pub fn recolor_backdrop(tab: &TabId, color: Rgba) {
         let _ = (tab, color);
     }
 
