@@ -61,6 +61,7 @@ class OpenUrlsTests(unittest.TestCase):
         take = glue[glue.index('bool TakeLinuxLaunchUrls('):glue.index('base::CommandLine LinuxLaunchWithoutUrls(')]
         self.assertIn('launch.background = ardiacore::BackgroundInstance();', take)
         self.assertIn('launch.has_window = !process_startup && Sink().has_window && Sink().has_window.Run();', take)
+        self.assertIn('if (app_library && process_startup) return false;', take)
         self.assertLess(take.index('linux_open_urls::ShellTakesLaunch(launch)'), take.index('Pending().Add('))
         self.assertIn('if (!url.is_valid()) return false;', take)
         strip = glue[glue.index('base::CommandLine LinuxLaunchWithoutUrls('):glue.index('bool LinuxOpenUrlsPending(')]

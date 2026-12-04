@@ -12,10 +12,13 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 
 data class SyncState(
     val phase: SyncPhase = SyncPhase.Off,
@@ -71,6 +74,7 @@ class SyncController(
     private val background: SyncBackgroundScheduler = SyncBackgroundScheduler.none,
     executor: Executor? = null,
     private val idleThreadMs: Long = IDLE_THREAD_MS,
+    private val logins: LoginSink = LoginSink.none,
 ) {
     constructor(
         device: SyncDevice,
@@ -110,6 +114,7 @@ class SyncController(
 
     @Volatile
     private var ready: SyncDevice? = null
+    @Volatile
     private var made: SyncDevice? = null
     private val announced = HashSet<String>()
     private var backgroundWanted: Boolean? = null
@@ -203,28 +208,40 @@ class SyncController(
 
     suspend fun syncNow() = onSyncThread { cycle() }
 
-    suspend fun connect(phrase: String, pick: SyncFolderPick): ConnectResult = onSyncThread { current ->
+    suspend fun connect(phrase: String, pick: SyncFolderPick): ConnectResult {
+        return onSyncThread { current -> connected(current, phrase, pick) }
+    }
+
+    private fun connected(current: SyncDevice, phrase: String, pick: SyncFolderPick): ConnectResult {
         val result = current.connect(phrase, pick)
+        current.loginSession()?.let { session -> runCatching { logins.session(session) } }
         publish()
         updateBackground()
         if (result == ConnectResult.Connected && !current.isDemo && current.isEnabled && current.isRunning) {
             startLoop()
             requestCycle()
         }
-        result
+        return result
     }
 
-    suspend fun changeFolder(pick: SyncFolderPick): ConnectResult = onSyncThread { current ->
+    suspend fun changeFolder(pick: SyncFolderPick): ConnectResult {
+        return onSyncThread { current -> folderChanged(current, pick) }
+    }
+
+    private fun folderChanged(current: SyncDevice, pick: SyncFolderPick): ConnectResult {
         val result = current.changeFolder(pick)
+        current.loginSession()?.let { session -> runCatching { logins.session(session) } }
         publish()
-        if (result == ConnectResult.Connected && !current.isDemo && current.isEnabled && current.isRunning) {
-            if (inForeground) startLoop()
+        if (!current.isDemo && current.isEnabled && current.isRunning) {
+            if (result == ConnectResult.Connected && inForeground) startLoop()
             requestCycle()
         }
-        result
+        return result
     }
 
-    suspend fun stopSyncing() {
+    suspend fun stopSyncing(): Unit = withContext(NonCancellable) {
+        made?.requestStop()
+        withContext(Dispatchers.IO) { runCatching { logins.endConnection() } }
         stopLoop()
         cancelDebounce()
         onSyncThread { current ->
@@ -234,9 +251,14 @@ class SyncController(
             publish()
             updateBackground()
         }
+        Unit
     }
 
-    suspend fun acknowledgeReset() = onSyncThread { current ->
+    suspend fun acknowledgeReset() {
+        onSyncThread { current -> resetAcknowledged(current) }
+    }
+
+    private fun resetAcknowledged(current: SyncDevice) {
         current.acknowledgeReset()
         publish()
         updateBackground()
@@ -276,6 +298,8 @@ class SyncController(
         publish()
         if (current.deviceName != before && current.isEnabled && !current.isDemo) scheduleDebounce()
     }
+
+    fun refreshLogins(countEvents: Boolean = true) = submit { device.refreshLogins(countEvents) }
 
     fun selectProfile(profileSyncId: String?) = submit {
         device.selectedProfileId = profileSyncId
@@ -520,11 +544,13 @@ class SyncController(
         fun forApp(context: Context, source: LocalBrowsingSource? = null): SyncController {
             val app = context.applicationContext
             val directory = File(app.noBackupFilesDir, "Sync")
+            val logins = com.ardia.logins.LoginStore.shared(app)
             val controller = SyncController(
                 makeDevice = {
-                    SyncService(directory, KeystoreKeyStore(File(directory, "Keys")), app.assets, AndroidSyncFolderAccess(app.contentResolver))
+                    SyncService(directory, KeystoreKeyStore(File(directory, "Keys")), app.assets, AndroidSyncFolderAccess(app.contentResolver), logins = logins)
                 },
                 background = WorkManagerSyncScheduler(app),
+                logins = logins,
             )
             if (source != null) controller.source = source
             return controller

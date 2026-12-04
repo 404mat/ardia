@@ -804,6 +804,10 @@ impl AppCoordinator {
                 self.toggle_reader_in(&need_tab()?);
                 ran
             }
+            "captureFullPage" => {
+                self.capture_full_page_in(&need_tab()?);
+                ran
+            }
             "openFile" => {
                 if let Some(window) = window.clone() {
                     if state.shown_peek(window.as_str()).is_some() {
@@ -1418,7 +1422,12 @@ pub mod native {
     pub fn apply_shortcuts(bar: &mut MenuBar, map: &ShortcutMap) {
         use ardia_engine::macos::menu::MenuItem;
 
-        fn walk(items: &mut Vec<MenuItem>, map: &ShortcutMap, seen: &mut HashSet<String>) {
+        fn walk(
+            items: &mut Vec<MenuItem>,
+            map: &ShortcutMap,
+            seen: &mut HashSet<String>,
+            listed: &mut HashSet<String>,
+        ) {
             let mut aliases = Vec::new();
             for item in items.iter_mut() {
                 let (id, primary) = match item {
@@ -1436,7 +1445,7 @@ pub mod native {
                         &mut standard.shortcut,
                     ),
                     MenuItem::Submenu(menu) => {
-                        walk(&mut menu.items, map, seen);
+                        walk(&mut menu.items, map, seen, listed);
                         continue;
                     }
                     MenuItem::Separator => continue,
@@ -1444,6 +1453,7 @@ pub mod native {
                 let Some(keys) = map.bindings_for(&id) else {
                     continue;
                 };
+                listed.insert(id.clone());
                 *primary = keys.first().map(appkit_shortcut);
                 if keys.len() > 1 && seen.insert(id) {
                     aliases.extend(keys[1..].iter().map(|key| {
@@ -1469,8 +1479,52 @@ pub mod native {
         }
 
         let mut seen = HashSet::new();
+        let mut listed = HashSet::new();
         for menu in &mut bar.menus {
-            walk(&mut menu.items, map, &mut seen);
+            walk(&mut menu.items, map, &mut seen, &mut listed);
+        }
+        let mut taken: Vec<Shortcut> = bar
+            .commands()
+            .into_iter()
+            .filter_map(|item| item.shortcut.clone())
+            .chain(
+                standard_items(bar)
+                    .into_iter()
+                    .filter_map(|item| item.shortcut.clone()),
+            )
+            .collect();
+        let mut unlisted = Vec::new();
+        let ids: Vec<&str> = map.ids().filter(|id| !listed.contains(*id)).collect();
+        for id in ids.into_iter().rev() {
+            use ardia_state::commands::Command;
+            let Some((command, arg)) = Command::parse_id(id) else {
+                continue;
+            };
+            if command.id().starts_with("std:")
+                || (command == Command::TabSwitcher && arg.is_none())
+            {
+                continue;
+            }
+            for key in map.bindings(id) {
+                let shortcut = appkit_shortcut(key);
+                if taken.contains(&shortcut) {
+                    continue;
+                }
+                taken.push(shortcut.clone());
+                unlisted.push(MenuItem::Command(ardia_engine::macos::menu::CommandItem {
+                    title: command.title(arg).to_owned(),
+                    command: command.id().to_owned(),
+                    arg: arg.map(str::to_owned),
+                    shortcut: Some(shortcut),
+                    hidden: true,
+                    alternate: false,
+                    enabled: true,
+                    checked: false,
+                }));
+            }
+        }
+        if let Some(menu) = bar.menus.first_mut() {
+            menu.items.extend(unlisted);
         }
     }
 
@@ -2038,6 +2092,56 @@ mod tests {
             "{:?}",
             bar.shortcut_conflicts()
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn every_command_reaches_the_menu_bar_once_it_has_a_key() {
+        use ardia_engine::macos::menu::MenuContext;
+        use ardia_state::shortcuts::{
+            Platform, Shortcut, ShortcutMap, default_sources, set_override,
+        };
+
+        let sources = default_sources(Platform::Mac, &[ardia_state::ProfileId::new("work")]);
+        let key = Shortcut::parse_glyphs("⌃⌥⇧⌘Y").unwrap();
+        let keys = ardia_ui::keybindings::keystroke(&key);
+        let wrong: Vec<&str> = sources
+            .iter()
+            .map(|source| source.id.as_str())
+            .filter(|id| *id != "tabSwitcher")
+            .filter(|id| {
+                let mut overrides = Default::default();
+                set_override(&mut overrides, id, Some(&key));
+                let mut bar = native::menu_bar(&MenuContext::default());
+                native::apply_shortcuts(&mut bar, &ShortcutMap::resolve(&sources, &overrides));
+                let keyed = |shortcut: &Option<ardia_engine::macos::menu::Shortcut>| {
+                    shortcut.as_ref().and_then(native::keystroke) == keys
+                };
+                let mut rows: Vec<String> = bar
+                    .commands()
+                    .into_iter()
+                    .filter(|item| keyed(&item.shortcut))
+                    .map(|item| match (item.command.as_str(), item.arg.as_deref()) {
+                        ("quit", None) => "std:quit:".to_owned(),
+                        ("closeWindow", None) => "std:closeWindow:".to_owned(),
+                        (command, Some(arg)) => format!("{command}:{arg}"),
+                        (command, None) => command.to_owned(),
+                    })
+                    .chain(
+                        native::standard_items(&bar)
+                            .into_iter()
+                            .filter(|item| keyed(&item.shortcut))
+                            .map(|item| match item.action.as_str() {
+                                "arrangeInFront:" => "std:arrangeWindowsInFront:".to_owned(),
+                                action => format!("std:{action}"),
+                            }),
+                    )
+                    .collect();
+                rows.dedup();
+                rows != [*id]
+            })
+            .collect();
+        assert_eq!(wrong, Vec::<&str>::new());
     }
 
     #[cfg(target_os = "macos")]

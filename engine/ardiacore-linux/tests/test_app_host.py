@@ -1,0 +1,220 @@
+import os
+from pathlib import Path
+import platform
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE = ROOT / 'src'
+DESKTOP_SOURCE = ROOT.parent / 'ardiacore-desktop/src'
+LINUX = SOURCE / 'ardia/linux'
+REPO = ROOT.parents[1]
+
+PLUGIN_SOURCE = r'''
+#include "ardia/linux/public/ardia_engine_api.h"
+
+static const char* g_failure = "";
+static int g_stopped = 0;
+
+extern "C" {
+
+uint32_t ARDIA_CALL ArdiaAppAbiVersion(void) {
+  return ARDIA_APP_ABI_VERSION;
+}
+
+int32_t ARDIA_CALL ArdiaAppStart(const ArdiaEngineApi* engine) {
+  if (!engine || engine->version < 2 || engine->size < sizeof(ArdiaEngineApi)) {
+    g_failure = "v2 required";
+    return 1;
+  }
+  g_failure = "";
+  return ARDIA_APP_START_OK;
+}
+
+void ARDIA_CALL ArdiaAppStop(void) {
+  g_stopped = 1;
+}
+
+const char* ARDIA_CALL ArdiaAppStartFailureText(void) {
+  return g_failure;
+}
+
+}
+'''
+
+
+class LinuxAppHostTests(unittest.TestCase):
+    def test_copied_engine_api_header_matches_canonical_crate_header(self):
+        canonical = (REPO / 'crates/ardia-engine/include/ardia_engine_api.h').read_bytes()
+        copied = (LINUX / 'public/ardia_engine_api.h').read_bytes()
+        self.assertEqual(copied, canonical)
+
+    def test_core_state_machines_abi_layout_and_dlopen_lifecycle(self):
+        compiler = os.environ.get('CXX', 'c++')
+        shared_flag = '-dynamiclib' if platform.system() == 'Darwin' else '-shared'
+        plugin_name = 'libardia_app_test.dylib' if platform.system() == 'Darwin' else 'libardia_app_test.so'
+        link_dl = [] if platform.system() == 'Darwin' else ['-ldl', '-lpthread']
+        with tempfile.TemporaryDirectory(prefix='ardia-linux-app-host-') as directory:
+            root = Path(directory)
+            plugin_cc = root / 'plugin.cc'
+            plugin_cc.write_text(PLUGIN_SOURCE)
+            plugin_lib = root / plugin_name
+            subprocess.run(
+                [compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-fPIC', shared_flag,
+                 '-I', str(SOURCE), str(plugin_cc), '-o', str(plugin_lib)],
+                check=True, text=True, timeout=120,
+            )
+            binary = root / 'app-host-core'
+            subprocess.run(
+                [compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-g',
+                 '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
+                 '-I', str(SOURCE), '-I', str(DESKTOP_SOURCE),
+                 str(ROOT / 'tests/app_host_core_test.cc'),
+                 str(LINUX / 'ac_linux_app_core.cc'),
+                 *link_dl, '-o', str(binary)],
+                check=True, text=True, timeout=180,
+            )
+            result = subprocess.run(
+                [str(binary), str(plugin_lib)],
+                text=True, timeout=60, capture_output=True,
+                env={**os.environ, 'UBSAN_OPTIONS': 'halt_on_error=1'},
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(result.stdout, 'ok\n')
+
+    def test_glib_fd_watcher_readiness_unwatch_and_stop_all(self):
+        pkg_config = shutil.which('pkg-config')
+        if not pkg_config:
+            if platform.system() == 'Linux':
+                self.fail('pkg-config is required on Linux')
+            self.skipTest('pkg-config is unavailable')
+        glib = subprocess.run(
+            [pkg_config, '--cflags', '--libs', 'glib-2.0'],
+            capture_output=True, text=True, timeout=30,
+        )
+        if glib.returncode != 0:
+            if platform.system() == 'Linux':
+                self.fail(f'glib-2.0 is required on Linux: {glib.stderr}')
+            self.skipTest('glib-2.0 is unavailable')
+        compiler = os.environ.get('CXX', 'c++')
+        with tempfile.TemporaryDirectory(prefix='ardia-linux-fd-watch-') as directory:
+            binary = Path(directory) / 'fd-watch-test'
+            subprocess.run(
+                [compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-g',
+                 '-DUSE_GLIB', '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
+                 '-I', str(SOURCE), '-I', str(DESKTOP_SOURCE),
+                 str(ROOT / 'tests/fd_watch_test.cc'),
+                 str(LINUX / 'ac_linux_fd_watch.cc'),
+                 str(LINUX / 'ac_linux_app_core.cc'),
+                 *glib.stdout.split(), '-o', str(binary)],
+                check=True, text=True, timeout=180,
+            )
+            result = subprocess.run(
+                [str(binary)],
+                text=True, timeout=60, capture_output=True,
+                env={**os.environ, 'UBSAN_OPTIONS': 'halt_on_error=1'},
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(result.stdout, 'ok\n')
+
+    def test_app_host_wires_v2_api_never_dlcloses_and_hooks_lifecycle(self):
+        host = (LINUX / 'ac_linux_app_host.cc').read_text()
+        self.assertIn('dlopen(library_path.value().c_str(), RTLD_NOW | RTLD_LOCAL)', host)
+        self.assertNotIn('dlclose(', host)
+        for symbol in (
+            'ARDIA_APP_START_SYMBOL',
+            'ARDIA_APP_ABI_VERSION_SYMBOL',
+            'ARDIA_APP_STOP_SYMBOL',
+            'ARDIA_APP_START_FAILURE_TEXT_SYMBOL',
+        ):
+            self.assertIn(symbol, host)
+        for slot in (
+            '&ApiSetEventSink',
+            '&ApiHostCall',
+            '&ApiEngineCall',
+            '&ApiTestGateRefusal',
+            '&ApiPostTask',
+            '&ApiWatchFd',
+            '&ApiUnwatchFd',
+            '&ApiDisplay',
+            '&ApiAttachWindow',
+            '&ApiDetachWindow',
+            '&ApiSetQuestionHandler',
+            '&ApiSetDisplayDispatch',
+        ):
+            self.assertIn(slot, host)
+        self.assertIn('stop_fn_()', host)
+        self.assertIn('blocked_content::UrlListManager::Observer', host)
+        self.assertNotIn('PopupBlockerTabHelper::Observer', host)
+        self.assertIn('#include "chrome/browser/lifetime/application_lifetime.h"', host)
+        self.assertIn('#include "components/find_in_page/find_types.h"', host)
+        self.assertIn('TabStripModelChange::kReplaced', host)
+        self.assertIn('g_ardia_linux_hosts_normal_windows = true;', host)
+        self.assertIn('g_ardia_linux_frame_view = &CreateLinuxHostedFrameView;', host)
+        self.assertIn('g_ardia_linux_before_shutdown = &StopLinuxAppHost;', host)
+        self.assertIn('g_ardia_linux_defer_quit =', host)
+        self.assertIn('SendSecretJson(ardia::Secret(', host)
+        self.assertIn('ReleaseProfile(', host)
+        self.assertIn('ResolveDesktopProfile(\n        profile_name, false,', host)
+
+        x11_host = (LINUX / 'ac_linux_x11_host.cc').read_text()
+        self.assertIn('ReparentWindow', x11_host)
+        self.assertIn('.Sync()', x11_host)
+        self.assertIn('X11WindowIsDescendantOf', x11_host)
+        self.assertIn('ConfigureWindow', x11_host)
+        self.assertIn('ARDIA_ENGINE_SURFACE_X11', x11_host)
+        self.assertIn('ARDIA_ENGINE_SURFACE_WAYLAND', x11_host)
+
+        fd_watch = (LINUX / 'ac_linux_fd_watch.cc').read_text()
+        self.assertIn('g_source_new', fd_watch)
+        self.assertIn('G_IO_HUP | G_IO_ERR | G_IO_NVAL', fd_watch)
+        self.assertIn('ReadyBitsFromPollEvents', fd_watch)
+        self.assertIn('PollReadyBits', fd_watch)
+
+        linux_host = (LINUX / 'ac_linux_host.cc').read_text()
+        self.assertIn('ardiacore::PrepareLinuxAppHost();', linux_host)
+        self.assertIn('if (ardiacore::StartLinuxAppHost()) return;', linux_host)
+        self.assertIn('ardiacore::StopLinuxAppHost();', linux_host)
+        self.assertLess(
+            linux_host.index('g_ardia_linux_unhandled_key ='),
+            linux_host.index('if (ardiacore::StartLinuxAppHost()) return;'),
+        )
+        self.assertLess(
+            linux_host.index('ardia::SetLinuxOpenUrlsSink('),
+            linux_host.index('if (ardiacore::StartLinuxAppHost()) return;'),
+        )
+
+        patch = (REPO / 'engine/patches/chromium-ardia-linux-layer.patch').read_text()
+        self.assertIn('ardia::PrepareLinuxHost();', patch)
+        self.assertIn('ardia::StartLinuxHost();', patch)
+        self.assertIn('ardia::StopLinuxHost();', patch)
+        self.assertIn('g_ardia_linux_before_shutdown', patch)
+        self.assertIn('g_ardia_linux_defer_quit', patch)
+
+        hosted_patch = (REPO / 'engine/patches/chromium-linux-hosted-browser-windows.patch').read_text()
+        self.assertIn('g_ardia_linux_hosts_normal_windows', hosted_patch)
+        self.assertIn('g_ardia_linux_frame_view', hosted_patch)
+        self.assertIn('chromium-linux-hosted-browser-windows.patch linux', (REPO / 'engine/patches/series').read_text())
+
+        build = (LINUX / 'BUILD.gn').read_text()
+        for entry in (
+            '"ac_linux_app_core.cc"',
+            '"ac_linux_app_host.cc"',
+            '"ac_linux_fd_watch.cc"',
+            '"ac_linux_hosted_frame_view.cc"',
+            '"ac_linux_hosted_frame_view.h"',
+            '"ac_linux_x11_host.cc"',
+            '"public/ardia_engine_api.h"',
+            '"//chrome/browser/ui/views/frame:browser_frame_view"',
+            '"//components/keep_alive_registry"',
+            '"//ui/base:ozone_buildflags"',
+            '"//ui/gfx/x"',
+            '"//build/config/linux:glib"',
+        ):
+            self.assertIn(entry, build)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -47,7 +47,6 @@ pub fn zoom_after(current: f64, direction: i32) -> f64 {
 #[derive(Clone, Debug, PartialEq)]
 pub enum HostCall {
     RaiseWindow(WindowId),
-    WakeOnHover(TabId),
     Live(ardia_state::live::LiveCommand),
     Settings(crate::settings::data::SettingsCall),
     SiteAnswer(TabId, crate::site::SiteAnswer),
@@ -89,6 +88,10 @@ pub enum HostCall {
     Zoom {
         tab: TabId,
         factor: f64,
+    },
+    ZoomStep {
+        tab: TabId,
+        direction: i32,
     },
     Find {
         tab: TabId,
@@ -224,6 +227,28 @@ pub enum HostCall {
     Sharing(bool),
     ProfileSynced(ProfileId, bool),
     ProfileTabsSynced(ProfileId, bool),
+    StartCapture {
+        window: WindowId,
+        tab: TabId,
+    },
+    EndCapture(WindowId),
+    CaptureArea {
+        window: WindowId,
+        frame: u64,
+        area: crate::window::capture::CaptureRect,
+    },
+    CaptureScrolled(WindowId),
+    RefreshCapture(WindowId),
+    CaptureLookup {
+        window: WindowId,
+        ask: u64,
+        point: (f32, f32),
+    },
+    CaptureBlock {
+        window: WindowId,
+        frame: u64,
+        block: crate::window::capture::CaptureRect,
+    },
 }
 
 type PopupRecord = (String, String, usize, (f32, f32), bool);
@@ -295,7 +320,8 @@ struct Recorded {
     favicons: HashMap<String, Arc<Image>>,
     page_favicons: HashMap<String, Arc<Image>>,
     inkers: HashMap<String, crate::primitives::favicon::FaviconInker>,
-    backdrop: Option<Arc<Image>>,
+    backdrop: Option<Arc<gpui::RenderImage>>,
+    retired_backdrops: Vec<Arc<gpui::RenderImage>>,
     backdrop_asks: Vec<(
         crate::primitives::favicon::Favicon,
         crate::host::PinnedBackdrop,
@@ -326,7 +352,7 @@ struct Recorded {
     approves_automation: bool,
     suggestion_asks: Vec<SuggestionAsk>,
     downloads: Option<crate::host::DownloadSettings>,
-    live_pointer: Option<gpui::Point<gpui::Pixels>>,
+    capture_shown: Option<crate::window::capture::CaptureShown>,
     #[cfg(test)]
     scrolled_down: std::collections::HashSet<TabId>,
 }
@@ -358,6 +384,27 @@ impl MockUiHost {
         self.signal.emit(HostTopics::PICTURES);
     }
 
+    pub fn set_capture_shown(&self, shown: Option<crate::window::capture::CaptureShown>) {
+        self.recorded.lock().capture_shown = shown;
+        self.signal.emit(HostTopics::PAGE | HostTopics::PICTURES);
+    }
+
+    pub fn answer_capture_lookup(&self, lookup: crate::window::capture::CaptureLookup) {
+        if let Some(shown) = self.recorded.lock().capture_shown.as_mut() {
+            shown.lookup = Some(lookup);
+        }
+        self.signal.emit(HostTopics::PAGE | HostTopics::PICTURES);
+    }
+
+    fn close_capture(&self, call: HostCall) {
+        {
+            let mut recorded = self.recorded.lock();
+            recorded.capture_shown = None;
+            recorded.calls.push(call);
+        }
+        self.signal.emit(HostTopics::PAGE | HostTopics::PICTURES);
+    }
+
     pub fn remembered_pictures(&self) -> Vec<TabId> {
         self.recorded.lock().remembered_pictures.clone()
     }
@@ -381,10 +428,6 @@ impl MockUiHost {
     pub fn scroll_toolbar_down(&self, tab: &TabId) {
         self.recorded.lock().scrolled_down.insert(tab.clone());
         self.signal.emit(HostTopics::PAGE);
-    }
-
-    pub fn set_live_pointer(&self, at: Option<gpui::Point<gpui::Pixels>>) {
-        self.recorded.lock().live_pointer = at;
     }
 
     pub fn set_settings_value(
@@ -827,8 +870,16 @@ impl MockUiHost {
         self.recorded.lock().confirm_answer = answer;
     }
 
-    pub fn set_pinned_backdrop(&self, image: Option<Arc<Image>>) {
+    pub fn set_pinned_backdrop(&self, image: Option<Arc<gpui::RenderImage>>) {
         self.recorded.lock().backdrop = image;
+    }
+
+    pub fn retire_backdrop(&self, image: Arc<gpui::RenderImage>) {
+        self.recorded.lock().retired_backdrops.push(image);
+    }
+
+    pub fn retired_backdrops_left(&self) -> usize {
+        self.recorded.lock().retired_backdrops.len()
     }
 
     pub fn set_report(&self, report: Option<crate::report::state::ReportView>) {
@@ -947,6 +998,83 @@ impl UiHost for MockUiHost {
             .lock()
             .remembered_pictures
             .push(tab_id.clone());
+    }
+
+    fn capture_shown(&self, _window_id: &WindowId) -> Option<crate::window::capture::CaptureShown> {
+        self.recorded.lock().capture_shown.clone()
+    }
+
+    fn start_capture(&self, window_id: &WindowId, tab_id: &TabId) -> bool {
+        self.record(HostCall::StartCapture {
+            window: window_id.clone(),
+            tab: tab_id.clone(),
+        });
+        true
+    }
+
+    fn end_capture(&self, window_id: &WindowId) {
+        self.close_capture(HostCall::EndCapture(window_id.clone()));
+    }
+
+    fn capture_area(
+        &self,
+        window_id: &WindowId,
+        frame: u64,
+        area: crate::window::capture::CaptureRect,
+    ) -> bool {
+        self.close_capture(HostCall::CaptureArea {
+            window: window_id.clone(),
+            frame,
+            area,
+        });
+        true
+    }
+
+    fn capture_scrolled(&self, window_id: &WindowId) {
+        if let Some(shown) = self.recorded.lock().capture_shown.as_mut() {
+            shown.current = false;
+        }
+        self.record(HostCall::CaptureScrolled(window_id.clone()));
+    }
+
+    fn refresh_capture(&self, window_id: &WindowId) {
+        self.record(HostCall::RefreshCapture(window_id.clone()));
+    }
+
+    fn capture_lookup(&self, window_id: &WindowId, ask: u64, point: (f32, f32)) {
+        self.record(HostCall::CaptureLookup {
+            window: window_id.clone(),
+            ask,
+            point,
+        });
+    }
+
+    fn capture_block(
+        &self,
+        window_id: &WindowId,
+        frame: u64,
+        block: crate::window::capture::CaptureRect,
+    ) -> bool {
+        let accepted = {
+            let mut recorded = self.recorded.lock();
+            let accepted = recorded
+                .capture_shown
+                .as_ref()
+                .is_some_and(|shown| shown.frame == frame);
+            recorded.calls.push(HostCall::CaptureBlock {
+                window: window_id.clone(),
+                frame,
+                block,
+            });
+            if accepted {
+                recorded.capture_shown = None;
+            }
+            accepted
+        };
+        if accepted {
+            self.signal.emit(HostTopics::PAGE | HostTopics::PICTURES);
+        }
+        accepted
     }
 
     fn switcher_keys_held(&self, _binding: ardia_state::shortcuts::Modifiers) -> bool {
@@ -1076,14 +1204,6 @@ impl UiHost for MockUiHost {
             tab: tab_id,
             action,
         });
-    }
-
-    fn wake_tab_on_hover(&self, tab_id: &TabId, _consent: Option<ardia_telemetry::Consent>) {
-        self.record(HostCall::WakeOnHover(tab_id.clone()));
-    }
-
-    fn live_pointer(&self, _window: &mut gpui::Window) -> Option<gpui::Point<gpui::Pixels>> {
-        self.recorded.lock().live_pointer
     }
 
     fn dismiss_player(&self, tab_id: TabId) {
@@ -1261,10 +1381,17 @@ impl UiHost for MockUiHost {
     }
 
     fn zoom_step(&self, tab: TabId, direction: i32) {
+        self.record(HostCall::ZoomStep {
+            tab: tab.clone(),
+            direction,
+        });
         let current = self
             .store
             .read(|state| state.tab(tab.as_str()).map_or(1.0, |t| t.zoom));
-        self.set_zoom(tab, zoom_after(current, direction));
+        self.act(Action::SetZoom {
+            tab,
+            zoom: zoom_after(current, direction),
+        });
     }
 
     fn find_in_page(&self, tab: TabId, query: String, forward: bool) {
@@ -1340,7 +1467,9 @@ impl UiHost for MockUiHost {
 
     #[cfg(test)]
     fn reveal_toolbar(&self, tab_id: &TabId) {
-        self.recorded.lock().scrolled_down.remove(tab_id);
+        if self.recorded.lock().scrolled_down.remove(tab_id) {
+            self.signal.emit(HostTopics::PAGE);
+        }
     }
 
     fn tab_native_views(&self, tab_id: TabId) -> Option<HostTabView> {
@@ -1778,10 +1907,18 @@ impl UiHost for MockUiHost {
         &self,
         icon: &crate::primitives::favicon::Favicon,
         look: crate::host::PinnedBackdrop,
-    ) -> Option<Arc<Image>> {
+    ) -> Option<Arc<gpui::RenderImage>> {
         let mut recorded = self.recorded.lock();
         recorded.backdrop_asks.push((icon.clone(), look));
         recorded.backdrop.clone()
+    }
+
+    fn has_retired_backdrops(&self) -> bool {
+        !self.recorded.lock().retired_backdrops.is_empty()
+    }
+
+    fn take_retired_backdrops(&self) -> Vec<Arc<gpui::RenderImage>> {
+        std::mem::take(&mut self.recorded.lock().retired_backdrops)
     }
 
     fn favicon_inker(&self, url: &str) -> Option<crate::primitives::favicon::FaviconInker> {
