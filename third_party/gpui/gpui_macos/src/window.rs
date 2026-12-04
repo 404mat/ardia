@@ -682,6 +682,8 @@ struct MacWindowState {
     renderer: renderer::Renderer,
     instance_buffer_pool: renderer::Context,
     drawable_parking: drawable_parking::DrawableParking,
+    idle_park_scheduled: bool,
+    last_frame_at: std::time::Instant,
     first_frame: first_frame::FirstFrame,
     request_frame_callback: Option<Box<dyn FnMut(RequestFrameOptions)>>,
     in_frame_callback: bool,
@@ -1073,12 +1075,25 @@ impl MacWindowState {
         );
     }
 
+    fn park_idle_drawables(&mut self) {
+        drawable_parking::park_layer_idle(
+            &mut self.drawable_parking,
+            &mut self.renderer,
+            &self.instance_buffer_pool,
+        );
+    }
+
     fn unpark_drawables(&mut self) -> bool {
         drawable_parking::unpark_layer(&mut self.drawable_parking, &mut self.renderer)
     }
 
-    /// Whether a frame should skip the GPU while the drawables are parked. A
-    /// window that became visible before AppKit said so is unparked here.
+    fn note_frame_activity(&mut self) {
+        self.last_frame_at = std::time::Instant::now();
+        if self.drawable_parking.is_idle_parked() {
+            self.unpark_drawables();
+        }
+    }
+
     fn stop_deferred_presents(&mut self) {
         self.renderer.set_deferred_present_ready(None);
         self.deferred_presents.clear();
@@ -1086,7 +1101,11 @@ impl MacWindowState {
     }
 
     fn keeps_drawables_parked(&mut self) -> bool {
-        if !self.drawable_parking.is_parked() {
+        self.last_frame_at = std::time::Instant::now();
+        if !self.drawable_parking.is_occlusion_parked() {
+            if self.drawable_parking.is_idle_parked() {
+                self.unpark_drawables();
+            }
             return false;
         }
         if self.is_occlusion_visible() {
@@ -1371,6 +1390,8 @@ impl MacWindow {
             let metal_frames =
                 paces_with_metal_frames(MetalFrameSource::is_available(), films_while_hidden)
                     .then(|| Rc::new(MetalFrames::from_env()));
+            let drawable_parking =
+                drawable_parking::DrawableParking::from_env().sharing(&renderer_context);
             let state = Rc::new(Mutex::new(MacWindowState {
                 handle,
                 foreground_executor,
@@ -1387,7 +1408,9 @@ impl MacWindow {
                 },
                 renderer,
                 instance_buffer_pool: renderer_context,
-                drawable_parking: drawable_parking::DrawableParking::from_env(),
+                drawable_parking,
+                idle_park_scheduled: false,
+                last_frame_at: std::time::Instant::now(),
                 first_frame: first_frame::FirstFrame::from_env(),
                 request_frame_callback: None,
                 in_frame_callback: false,
@@ -1654,7 +1677,7 @@ impl MacWindow {
         if self.0.lock().keeps_drawables_parked() {
             let mut this = self.0.lock();
             this.unpresented_frames = 0;
-            let places_every_view = !this.deferred_presents.is_empty();
+            let places_every_view = this.deferred_presents.holds_layouts();
             let mut native_view_layout =
                 native_views::plan_layout(&this, scene, places_every_view, &[]);
             native_view_layout.set_traffic_light(this.traffic_light_requests.for_frame());
@@ -1666,7 +1689,7 @@ impl MacWindow {
             return false;
         }
         let mut this = self.0.lock();
-        let follows_deferred_presents = !this.deferred_presents.is_empty();
+        let follows_deferred_presents = this.deferred_presents.holds_layouts();
         let mut native_view_layout =
             native_views::plan_layout(&this, scene, follows_deferred_presents, &[]);
         let material_changes = follows_deferred_presents
@@ -1782,6 +1805,15 @@ impl MacWindow {
             let Some(main) = this.renderer.layer().map(|layer| layer.retain()) else {
                 return Vec::new();
             };
+            let frame_format = frame_size
+                .map(|acquired| {
+                    let texture = objc2_quartz_core::CAMetalDrawable::texture(&**acquired);
+                    objc2_metal::MTLTexture::pixelFormat(&*texture)
+                })
+                .or_else(|| this.renderer.supplied_drawable_format());
+            if frame_format.is_some_and(|format| format != main.pixelFormat()) {
+                return Vec::new();
+            }
             let window = frame_size
                 .map(|acquired| {
                     let texture = objc2_quartz_core::CAMetalDrawable::texture(&**acquired);
@@ -1829,12 +1861,15 @@ impl MacWindow {
             if let Some(present) = this.renderer.take_deferred_present() {
                 this.last_present_deferred = true;
                 this.deferred_presents.push(present, native_view_layout);
+                drop(this);
+                schedule_idle_park(&self.0);
                 return true;
             }
             this.last_present_deferred = false;
             let native_view_layout = this.deferred_presents.supersede_all(native_view_layout);
             drop(this);
             native_views::apply_layout(&self.0, native_view_layout);
+            schedule_idle_park(&self.0);
         } else {
             this.unpresented_frames = this.unpresented_frames.saturating_add(1);
             this.layouts_held_for_present += 1;
@@ -2846,6 +2881,7 @@ impl PlatformWindow for MacWindow {
     // GPUI calls this without waking the frame waker when a window only needs
     // a present, so a paused Metal link must resume here too.
     fn schedule_frame(&self) {
+        self.0.lock().note_frame_activity();
         if let Some(metal_frames) = &self.2 {
             metal_frames.wake();
         }
@@ -2856,6 +2892,7 @@ impl PlatformWindow for MacWindow {
         if lock.closed.load(Ordering::Acquire) {
             return;
         }
+        lock.note_frame_activity();
         if !lock.commit_request.request() {
             return;
         }
@@ -2883,17 +2920,47 @@ impl PlatformWindow for MacWindow {
         (1..=PRESENT_RETRIES).contains(&self.0.lock().unpresented_frames)
     }
 
+    fn presented_stale_format(&self) -> bool {
+        self.0.lock().renderer.presented_stale_format()
+    }
+
     fn films_while_hidden(&self) -> bool {
         gpui::frame_tap::films_hidden_windows()
     }
 
     fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
         let metal_frames = Rc::downgrade(self.2.as_ref()?);
+        let window_state = Rc::downgrade(&self.0);
         Some(Rc::new(move || {
+            if let Some(window_state) = window_state.upgrade() {
+                window_state.lock().note_frame_activity();
+            }
             if let Some(metal_frames) = metal_frames.upgrade() {
                 metal_frames.wake();
             }
         }))
+    }
+
+    fn set_deep_color(&self, deep_color: bool) {
+        let changed = {
+            let mut lock = self.0.lock();
+            match lock.renderer.set_deep_color(deep_color) {
+                Ok(changed) => {
+                    if changed {
+                        lock.deferred_presents.release_stale();
+                        lock.note_frame_activity();
+                    }
+                    changed
+                }
+                Err(error) => {
+                    log::error!("failed to update window deep color to {deep_color}: {error:#}");
+                    false
+                }
+            }
+        };
+        if changed && let Some(metal_frames) = &self.2 {
+            metal_frames.wake();
+        }
     }
 
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
@@ -3201,10 +3268,14 @@ impl PlatformWindow for MacWindow {
 
     fn render_to_image(&self, scene: &gpui::Scene, scale: f32) -> Result<image::RgbaImage> {
         let mut this = self.0.lock();
-        let was_parked = this.unpark_drawables();
+        let was_occlusion_parked = this.drawable_parking.is_occlusion_parked();
+        let was_idle_parked = this.drawable_parking.is_idle_parked();
+        this.unpark_drawables();
         let image = snapshot::render_scene_to_image(&mut this.renderer, scene, scale);
-        if was_parked {
+        if was_occlusion_parked {
             this.park_drawables();
+        } else if was_idle_parked {
+            this.park_idle_drawables();
         }
         image
     }
@@ -3215,10 +3286,14 @@ impl PlatformWindow for MacWindow {
         scale: f32,
     ) -> Result<image::Rgba32FImage> {
         let mut this = self.0.lock();
-        let was_parked = this.unpark_drawables();
+        let was_occlusion_parked = this.drawable_parking.is_occlusion_parked();
+        let was_idle_parked = this.drawable_parking.is_idle_parked();
+        this.unpark_drawables();
         let image = snapshot::render_scene_to_float_image(&mut this.renderer, scene, scale);
-        if was_parked {
+        if was_occlusion_parked {
             this.park_drawables();
+        } else if was_idle_parked {
+            this.park_idle_drawables();
         }
         image
     }
@@ -4222,8 +4297,10 @@ extern "C" fn window_did_change_occlusion_state(this: &AnyObject, _: Sel, _: *mu
     let window_state = unsafe { get_window_state(this) };
     let mut lock = window_state.lock();
     if lock.is_occlusion_visible() {
+        lock.last_frame_at = std::time::Instant::now();
         lock.move_traffic_light();
-        if lock.unpark_drawables() {
+        let was_occlusion_parked = lock.drawable_parking.is_occlusion_parked();
+        if lock.unpark_drawables() && was_occlusion_parked {
             drop(lock);
             present_unparked_frame(&window_state);
             lock = window_state.lock();
@@ -4235,8 +4312,6 @@ extern "C" fn window_did_change_occlusion_state(this: &AnyObject, _: Sel, _: *mu
         lock.park_drawables();
     }
     drop(lock);
-    // The only visibility source: AppKit posts this for covering, minimizing,
-    // hiding, Space switches, and display sleep alike.
     report_visibility(&window_state);
 }
 
@@ -4865,6 +4940,61 @@ fn record_latency_input(
     metal_frames.record_input(kind, timestamp);
 }
 
+const IDLE_PARK_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
+
+fn schedule_idle_park(window_state: &Rc<Mutex<MacWindowState>>) {
+    let (foreground, background) = {
+        let mut lock = window_state.lock();
+        if lock.closed.load(Ordering::Acquire)
+            || lock.films_while_hidden
+            || lock.drawable_parking.is_parked()
+        {
+            return;
+        }
+        lock.last_frame_at = std::time::Instant::now();
+        if lock.idle_park_scheduled {
+            return;
+        }
+        lock.idle_park_scheduled = true;
+        (
+            lock.foreground_executor.clone(),
+            lock.background_executor.clone(),
+        )
+    };
+    let weak = Rc::downgrade(window_state);
+    foreground
+        .spawn(async move {
+            let mut wait = IDLE_PARK_DELAY;
+            loop {
+                background.timer(wait).await;
+                let Some(window_state) = weak.upgrade() else {
+                    return;
+                };
+                let mut lock = window_state.lock();
+                if lock.closed.load(Ordering::Acquire)
+                    || lock.films_while_hidden
+                    || lock.drawable_parking.is_parked()
+                {
+                    lock.idle_park_scheduled = false;
+                    return;
+                }
+                let elapsed = lock.last_frame_at.elapsed();
+                if elapsed < IDLE_PARK_DELAY {
+                    wait = IDLE_PARK_DELAY - elapsed;
+                    continue;
+                }
+                if !lock.deferred_presents.is_empty() {
+                    wait = IDLE_PARK_DELAY;
+                    continue;
+                }
+                lock.idle_park_scheduled = false;
+                lock.park_idle_drawables();
+                return;
+            }
+        })
+        .detach();
+}
+
 fn metal_frame(
     window_state: &Rc<Mutex<MacWindowState>>,
     update: &objc2_quartz_core::CAMetalDisplayLinkUpdate,
@@ -4874,10 +5004,17 @@ fn metal_frame(
     if lock.closed.load(Ordering::Acquire) {
         return;
     }
+    lock.last_frame_at = std::time::Instant::now();
     let FrameSource::Metal(metal_frames) = &lock.frame_source else {
         return;
     };
     let metal_frames = metal_frames.clone();
+    if lock.drawable_parking.is_idle_parked() {
+        lock.unpark_drawables();
+        drop(lock);
+        metal_frames.wake();
+        return;
+    }
     let Some(mut callback) = lock.request_frame_callback.take() else {
         return;
     };
@@ -4905,7 +5042,7 @@ fn metal_frame(
     }
     lock.request_frame_callback = Some(callback);
     let used_drawable = !discarded && lock.renderer.set_frame_drawable(None).is_none();
-    metal_frames.end_frame(used_drawable);
+    let paused = metal_frames.end_frame(used_drawable);
     let recommit = requested
         && !used_drawable
         && !lock.closed.load(Ordering::Acquire)
@@ -4913,6 +5050,9 @@ fn metal_frame(
     drop(lock);
     if recommit {
         schedule_commit_display(window_state);
+    }
+    if paused {
+        schedule_idle_park(window_state);
     }
     native_views::check_pointer_after_frame(window_state);
 }

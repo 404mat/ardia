@@ -1515,6 +1515,10 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         false
     }
     #[allow(missing_docs)]
+    fn presented_stale_format(&self) -> bool {
+        false
+    }
+    #[allow(missing_docs)]
     fn films_while_hidden(&self) -> bool {
         false
     }
@@ -1659,6 +1663,9 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn render_to_float_image(&self, _scene: &Scene, _scale: f32) -> Result<image::Rgba32FImage> {
         anyhow::bail!("render_to_float_image not implemented for this platform")
     }
+
+    #[allow(missing_docs)]
+    fn set_deep_color(&self, _deep_color: bool) {}
 }
 
 /// A renderer for headless windows that can produce real rendered output.
