@@ -468,7 +468,7 @@ internal class WebViewPage(
 
     override suspend fun awaitToneRetryAfterTouch(startedAt: Long): Boolean = withContext(Dispatchers.Main.immediate) {
         val web = webView ?: return@withContext false
-        if (PageCapture.windowCopyIsTrustworthy(web)) return@withContext false
+        if (!PageCapture.isDrawable(web)) return@withContext false
         if (pageTouched.value) {
             pageTouched.first { !it }
         } else if (touchReleasedAt < startedAt) {
@@ -763,6 +763,8 @@ internal class WebViewPage(
         engine.beforeDestroyWebView(web)
         web.destroy()
         webView = null
+        touchReleasedAt = Long.MIN_VALUE
+        pageTouched.value = false
         mutableView.value = null
         mainHandler.removeCallbacks(clearHistoryNavigationRunnable)
         isNavigatingHistory = false

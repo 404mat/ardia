@@ -168,7 +168,7 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
         fields: ["night_shade_verdicts_reused", "night_shade_verdicts_learned", "night_shade_verdicts_corrected"],
       },
       {
-        text: "In the same daily counts, on Android: how often a page color request was skipped while its menu was on screen, rejected after its layout changed, or returned no usable sample. Counts only, never the colors or page content, and never while browsing privately",
+        text: "In the same daily counts, on Android: how often a page color request was skipped while a menu, Reader, search, or another overlay covered the page, rejected after its layout changed, or produced no usable sample. Each request can add at most one count, even if Ardia retries it. Counts only, never the colors or page content, and never while browsing privately",
         fields: ["page_tone_samples_discarded"],
         os: "android",
       },

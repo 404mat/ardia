@@ -57,6 +57,7 @@ import {
   type MenuItem,
   useReduceMotion,
 } from "../ui";
+import { useDrawnOverlay } from "../ui/Overlay";
 import { BottomBar } from "./BottomBar";
 import { barAddress, FloatingBar, spokenAddress, type HandOverFocus } from "./FloatingBar";
 import { MaterialBarBand } from "./MaterialPageBar";
@@ -241,6 +242,8 @@ const BrowsingPage = memo(function BrowsingPage({ tab }: { tab: BrowserTab }) {
   const menu = usePresence(menuOpen || dockedSearch);
   const menuTone = usePageMenuTone();
   const searchCoversTone = useSearchCoversTone();
+  const portalDrawn = useDrawnOverlay();
+  const toneSamplingPaused = menuTone.paused || reader.coversTone || searchCoversTone || portalDrawn || (Platform.OS === "android" && finding);
   const toneCoverage = Platform.OS === "android" ? menuTone.changed : undefined;
   useEffect(() => closePageMenu, [tab.id]);
   const lineKey = useBrowse(() => {
@@ -450,7 +453,7 @@ const BrowsingPage = memo(function BrowsingPage({ tab }: { tab: BrowserTab }) {
         <Animated.View style={[StyleSheet.absoluteFill, styles.outgoing, { backgroundColor: pageTheme.canvas }, pager.outgoingCorner, pager.outgoing]}>
           {underBar ? null : <Animated.View testID="pageStatusStrip" style={[{ height: insets.top }, statusStyle]} />}
           <View testID="pageArea" style={[styles.page, { marginBottom: layout.pageBottom }]}>
-            <PageSurface key={tab.id} tab={tab} toneBottom={layout.toneBottom} toneSamplingPaused={menuTone.paused || reader.coversTone || searchCoversTone} obscured={obscured} summaryBottomInset={summaryBottomInset} pinsSafeArea={pulls ? true : undefined} parked={parked || undefined} onLaidOut={() => pageLaidOut(tab.id)} />
+            <PageSurface key={tab.id} tab={tab} toneBottom={layout.toneBottom} toneSamplingPaused={toneSamplingPaused} obscured={obscured} summaryBottomInset={summaryBottomInset} pinsSafeArea={pulls ? true : undefined} parked={parked || undefined} onLaidOut={() => pageLaidOut(tab.id)} />
             <PageCover key={`${tab.id}:cover`} tab={tab} />
             <PageFailureView key={`${tab.id}:failure`} tabId={tab.id} />
           </View>

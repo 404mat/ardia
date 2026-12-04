@@ -522,16 +522,29 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
         val changes = page.state.map { Triple(it.isLoading, it.scrollDirection, it.isScrolledToTop) }.distinctUntilChanged()
         combine(changes, toneResamples) { state, _ -> state }.collectLatest { (loading, _, _) ->
             if (loading) return@collectLatest
+            var counted = false
+            fun discard() {
+                if (counted || isPrivate || page.isPrivate) return
+                counted = true
+                countDiscardedTone()
+            }
             if (toneSamplingPaused) {
-                if (!isPrivate) countDiscardedTone()
+                discard()
                 return@collectLatest
             }
             val startedAt = SystemClock.uptimeMillis()
-            if (!sampleToneWithinBudget(page) && page.awaitToneRetryAfterTouch(startedAt)) sampleToneWithinBudget(page)
+            val sampledView = page.view.value
+            val generation = document.generation
+            if (sampleToneWithinBudget(page, ::discard)) return@collectLatest
+            discard()
+            if (page.view.value !== sampledView || document.generation != generation) return@collectLatest
+            if (page.awaitToneRetryAfterTouch(startedAt) && page.view.value === sampledView && document.generation == generation) {
+                sampleToneWithinBudget(page, ::discard)
+            }
         }
     }
 
-    private suspend fun sampleToneWithinBudget(page: Page): Boolean = withTimeoutOrNull(TONE_SAMPLE_BUDGET_MILLIS) {
+    private suspend fun sampleToneWithinBudget(page: Page, discard: () -> Unit): Boolean = withTimeoutOrNull(TONE_SAMPLE_BUDGET_MILLIS) {
         delay(TONE_SETTLE_MILLIS)
         repeat(2) { attempt ->
             if (attempt > 0 && !page.awaitToneSettled()) return@withTimeoutOrNull
@@ -543,7 +556,7 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
             val taken = page.sampleTone(top, bottom)
             val stale = toneSamplingPaused || revision != toneSampleRevision || frame != bands()
             if (stale || taken == null) {
-                if (!isPrivate) countDiscardedTone()
+                discard()
                 if (toneSamplingPaused) return@withTimeoutOrNull
                 if (attempt == 0) return@repeat
             }
