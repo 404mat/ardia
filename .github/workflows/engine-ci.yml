@@ -20,13 +20,13 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           github-token: ${{ github.token }}
-          run-id: 47340171402
+          run-id: 47422053757
           name: engine-dev-linux-x64
           path: ${{ runner.temp }}/parity-5077/engine
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           github-token: ${{ github.token }}
-          run-id: 47335717939
+          run-id: 47421442401
           name: parity-dev-linux-app-host
           path: ${{ runner.temp }}/parity-5077/app
       - name: Exercise Linux X11 features with synthetic data
