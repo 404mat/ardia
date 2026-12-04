@@ -179,9 +179,10 @@ pub struct CalendarHub {
     live: Arc<LiveHub>,
     store: Option<Arc<BrowserStore>>,
     notify: Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
-    app_active: Mutex<bool>,
+    app_active: Mutex<Option<bool>>,
     notifier: Arc<dyn crate::notifications::Notifier>,
-    notified: Mutex<std::collections::HashSet<String>>,
+    notified: Arc<Mutex<std::collections::HashSet<String>>>,
+    alert_delivery: Mutex<()>,
     refreshes: Mutex<RefreshOrder>,
 }
 
@@ -226,9 +227,10 @@ impl CalendarHub {
             live,
             store,
             notify: Mutex::new(Vec::new()),
-            app_active: Mutex::new(true),
+            app_active: Mutex::new(None),
             notifier,
-            notified: Mutex::new(std::collections::HashSet::new()),
+            notified: Arc::default(),
+            alert_delivery: Mutex::default(),
             refreshes: Mutex::new(RefreshOrder::default()),
         })
     }
@@ -380,7 +382,8 @@ impl CalendarHub {
     }
 
     pub fn note_app_active(&self, active: bool) {
-        *self.app_active.lock() = active;
+        let _delivery = self.alert_delivery.lock();
+        *self.app_active.lock() = Some(active);
     }
 
     pub fn check_alerts(&self) {
@@ -399,20 +402,47 @@ impl CalendarHub {
             return;
         };
         let always = live.calendar.alert_condition == ardia_state::live::AlertCondition::Always;
-        if self.notifier.app_active()
-            || !always
+        if !always {
+            return;
+        }
+        let activity_unknown = self.app_active.lock().is_none();
+        let fallback = activity_unknown && self.notifier.app_active();
+        let _delivery = self.alert_delivery.lock();
+        if self.app_active.lock().unwrap_or(fallback)
+            || self
+                .live
+                .snapshot()
+                .dismissed_alerts
+                .contains(&event.occurrence)
             || !self.notified.lock().insert(event.occurrence.clone())
         {
             return;
         }
         let (title, body) = notification_text(&event, now_ms());
+        let note = crate::notifications::RichNotification {
+            id: format!("meeting:{}", event.occurrence),
+            title,
+            body,
+            ..Default::default()
+        };
+        let notified = Arc::downgrade(&self.notified);
+        let release = move |report: crate::notifications::PostReport| {
+            if report.failed
+                && let Some(notified) = notified.upgrade()
+            {
+                notified.lock().remove(&event.occurrence);
+            }
+        };
         self.notifier
-            .post(&format!("meeting:{}", event.occurrence), &title, &body);
+            .post_rich_with_failure(&note, Box::new(release.clone()), Box::new(release));
     }
 
     pub fn dismiss(&self, occurrence: &str) {
         self.live.update(true, |s| s.dismiss_alert(occurrence));
-        self.notifier.remove(&[format!("meeting:{occurrence}")]);
+        {
+            let _delivery = self.alert_delivery.lock();
+            self.notifier.remove(&[format!("meeting:{occurrence}")]);
+        }
         self.set(|v| {
             if v.alert.as_ref().is_some_and(|a| a.occurrence == occurrence) {
                 v.alert = None;
@@ -1126,7 +1156,7 @@ impl crate::coordinator::AppCoordinator {
             source,
             live,
             Some(Arc::clone(&self.store)),
-            crate::notifications::system(),
+            crate::notifications::system(self.config.background, None),
         );
         let weak = self.weak();
         hub.subscribe(Arc::new(move || {
@@ -1137,6 +1167,8 @@ impl crate::coordinator::AppCoordinator {
             }
         }));
         let hub = HUB.get_or_init(|| hub);
+        #[cfg(any(target_os = "linux", windows))]
+        hub.note_app_active(self.config.background || self.platform_focus_window().is_some());
         hub.start();
     }
 }
@@ -1453,7 +1485,11 @@ mod tests {
         }
         hub.live
             .update(false, |s| s.calendar.alert_lead = "5".into());
+        hub.note_app_active(true);
         hub.refresh();
+        hub.check_alerts();
+        assert!(notifier.posted.lock().is_empty());
+        hub.note_app_active(false);
         hub.check_alerts();
         let posted = notifier.posted.lock().clone();
         assert_eq!(posted.len(), 1);
@@ -1468,6 +1504,126 @@ mod tests {
             vec![format!("meeting:{occurrence}")]
         );
         *notifier.active.lock() = true;
+    }
+
+    #[test]
+    fn a_calendar_post_rechecks_dismissal_and_app_activity_before_submission() {
+        use crate::notifications::Notifier;
+        use std::sync::mpsc;
+
+        struct PausedNotifier {
+            selected: mpsc::Sender<()>,
+            resume: Mutex<mpsc::Receiver<()>>,
+            posted: Mutex<Vec<String>>,
+        }
+
+        impl Notifier for PausedNotifier {
+            fn post(&self, id: &str, _: &str, _: &str) {
+                self.posted.lock().push(id.to_owned());
+            }
+
+            fn remove(&self, _: &[String]) {}
+
+            fn app_active(&self) -> bool {
+                self.selected.send(()).unwrap();
+                self.resume
+                    .lock()
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap();
+                false
+            }
+        }
+
+        for dismiss in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let (selected, selection) = mpsc::channel();
+            let (resume, resume_wait) = mpsc::channel();
+            let notifier = Arc::new(PausedNotifier {
+                selected,
+                resume: Mutex::new(resume_wait),
+                posted: Mutex::default(),
+            });
+            let hub = fixture_hub_with(dir.path(), notifier.clone());
+            hub.live
+                .update(false, |s| s.calendar.alert_lead = "5".into());
+            hub.note_app_active(true);
+            hub.refresh();
+            *hub.app_active.lock() = None;
+            let timer = hub.clone();
+            let pending = std::thread::spawn(move || timer.check_alerts());
+            selection.recv_timeout(Duration::from_secs(5)).unwrap();
+            let occurrence = hub.view().alert.as_ref().unwrap().occurrence.clone();
+            if dismiss {
+                hub.dismiss(&occurrence);
+            } else {
+                hub.note_app_active(true);
+            }
+            resume.send(()).unwrap();
+            pending.join().unwrap();
+            assert!(notifier.posted.lock().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_calendar_post_retries_after_failure_but_not_while_pending_or_after_success() {
+        use crate::notifications::{Notifier, PostDone, PostFailure, PostReport, RichNotification};
+
+        struct DeferredPosts(std::sync::mpsc::Sender<(PostDone, PostFailure)>);
+
+        impl Notifier for DeferredPosts {
+            fn post(&self, _: &str, _: &str, _: &str) {
+                panic!("calendar posts must report their outcomes");
+            }
+
+            fn post_rich_with_failure(
+                &self,
+                _: &RichNotification,
+                done: PostDone,
+                failed: PostFailure,
+            ) {
+                self.0
+                    .send((done, failed))
+                    .expect("the test receives the post");
+            }
+
+            fn remove(&self, _: &[String]) {}
+
+            fn app_active(&self) -> bool {
+                false
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let (sent, posts) = std::sync::mpsc::channel();
+        let hub = fixture_hub_with(dir.path(), Arc::new(DeferredPosts(sent)));
+        hub.live
+            .update(false, |s| s.calendar.alert_lead = "5".into());
+        hub.note_app_active(true);
+        hub.refresh();
+        hub.note_app_active(false);
+        hub.check_alerts();
+        let (failed, _) = posts.try_recv().unwrap();
+        hub.check_alerts();
+        assert!(posts.try_recv().is_err());
+        failed(PostReport {
+            failed: true,
+            ..PostReport::default()
+        });
+        hub.check_alerts();
+        let (done, failed_later) = posts.try_recv().unwrap();
+        done(PostReport::default());
+        hub.check_alerts();
+        assert!(posts.try_recv().is_err());
+        failed_later(PostReport {
+            failed: true,
+            error_domain: Some("WinRT".into()),
+            ..PostReport::default()
+        });
+        hub.check_alerts();
+        let (done, _) = posts.try_recv().unwrap();
+        done(PostReport::default());
+        hub.check_alerts();
+        assert!(posts.try_recv().is_err());
     }
 
     #[test]

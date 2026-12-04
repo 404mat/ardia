@@ -396,6 +396,15 @@ pub fn fixup_url(raw: &str) -> Option<String> {
         .map(|url| to_app_url(&url))
 }
 
+pub fn preserve_chrome_scheme(input: &str, url: String) -> String {
+    let trimmed = input.trim();
+    if starts_with_ci(trimmed, "chrome:") || about_page(trimmed).is_some() {
+        to_engine_url(&url)
+    } else {
+        url
+    }
+}
+
 pub fn spaced_address_guess(raw: &str) -> Option<String> {
     spaced_address(raw.trim())
         .filter(|s| !s.certain)
@@ -466,17 +475,23 @@ fn split_app<'a>(url: &'a str, scheme: &str) -> Option<(&'a str, String, &'a str
 }
 
 pub fn to_app_url(url: &str) -> String {
-    if let Some((view_source, host, rest)) =
-        split_app(url, APP_SCHEME).or_else(|| split_app(url, "chrome"))
-    {
-        return if host.is_empty() {
-            url.to_owned()
-        } else {
-            format!("{view_source}{APP_SCHEME}://{host}{rest}")
-        };
+    match split_webui(url) {
+        Some((view_source, host, rest)) => format!("{view_source}{APP_SCHEME}://{host}{rest}"),
+        None => url.to_owned(),
     }
+}
+
+fn split_webui(url: &str) -> Option<(&str, String, &str)> {
+    if let Some(app) = split_app(url, APP_SCHEME).or_else(|| split_app(url, "chrome")) {
+        return (!app.1.is_empty()).then_some(app);
+    }
+    let (host, tail) = about_page(url)?;
+    Some(("", host.to_ascii_lowercase(), tail))
+}
+
+pub(crate) fn about_page(url: &str) -> Option<(&str, &str)> {
     if !starts_with_ci(url, "about:") {
-        return url.to_owned();
+        return None;
     }
     let page = &url["about:".len()..];
     let name_end = page
@@ -484,21 +499,10 @@ pub fn to_app_url(url: &str) -> String {
         .unwrap_or(page.len());
     let name = &page[..name_end];
     let blank = name.eq_ignore_ascii_case("blank") || name.eq_ignore_ascii_case("srcdoc");
-    if name.is_empty()
-        || !name.starts_with(|c: char| c.is_ascii_alphabetic())
-        || (blank
-            && page[name_end..]
-                .chars()
-                .next()
-                .is_none_or(|c| c == '?' || c == '#'))
-    {
-        return url.to_owned();
+    if name.is_empty() || !name.starts_with(|c: char| c.is_ascii_alphabetic()) || blank {
+        return None;
     }
-    format!(
-        "{APP_SCHEME}://{}{}",
-        name.to_lowercase(),
-        &page[name_end..]
-    )
+    Some((name, &page[name_end..]))
 }
 
 pub fn to_engine_url(url: &str) -> String {
@@ -506,15 +510,16 @@ pub fn to_engine_url(url: &str) -> String {
         Some((view_source, host, rest)) if !host.is_empty() => {
             format!("{view_source}chrome://{host}{rest}")
         }
-        _ => url.to_owned(),
+        _ => match about_page(url) {
+            Some((name, tail)) => format!("chrome://{}{tail}", name.to_ascii_lowercase()),
+            None => url.to_owned(),
+        },
     }
 }
 
 pub fn app_url_origin(url: &str) -> Option<String> {
-    let app = to_app_url(url);
-    let rest = app.strip_prefix("ardia://")?;
-    let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    (host_end > 0).then(|| format!("{APP_SCHEME}://{}", &rest[..host_end]))
+    let (view_source, host, _) = split_webui(url)?;
+    Some(format!("{view_source}{APP_SCHEME}://{host}"))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -651,18 +656,19 @@ pub fn display_host(host: &str) -> String {
     shown.join(".")
 }
 
+fn app_url_for_display(url: &str) -> Option<String> {
+    let (view_source, host, tail) = split_webui(url)?;
+    let tail = if tail == "/" || tail.starts_with("/?") || tail.starts_with("/#") {
+        &tail[1..]
+    } else {
+        tail
+    };
+    Some(format!("{view_source}{APP_SCHEME}://{host}{tail}"))
+}
+
 pub fn url_for_display(url: &str) -> String {
-    if app_url_origin(url).is_some() {
-        let app = to_app_url(url);
-        let rest = &app["ardia://".len()..];
-        let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-        let tail = &rest[host_end..];
-        let tail = if tail == "/" || tail.starts_with("/?") || tail.starts_with("/#") {
-            &tail[1..]
-        } else {
-            tail
-        };
-        return format!("ardia://{}{tail}", &rest[..host_end]);
+    if let Some(app) = app_url_for_display(url) {
+        return app;
     }
     let rest = match scheme_of(url) {
         Some(scheme) if url[scheme.len()..].starts_with("://") => {
@@ -937,8 +943,9 @@ pub fn same_address(a: &str, b: &str) -> bool {
 }
 
 pub fn same_page(a: &str, b: &str) -> bool {
-    let page = |u: &str| u.split_once('#').map_or(u, |(page, _)| page).to_owned();
-    page(a) == page(b)
+    let a = a.split_once('#').map_or(a, |(page, _)| page);
+    let b = b.split_once('#').map_or(b, |(page, _)| page);
+    a == b || app_url_for_display(a).is_some_and(|a| app_url_for_display(b) == Some(a))
 }
 
 #[cfg(test)]
@@ -1019,6 +1026,88 @@ mod tests {
         );
         assert_eq!(to_app_url("about:version"), "ardia://version");
         assert_eq!(to_engine_url("ardia://flags"), "chrome://flags");
+    }
+
+    #[test]
+    fn chromium_page_aliases_round_trip_for_navigation_and_display() {
+        for tail in [
+            "settings",
+            "settings/cookies",
+            "flags",
+            "extensions",
+            "extensions/shortcuts",
+            "gpu",
+            "version",
+            "crashes",
+            "net-internals#dns",
+            "inspect",
+            "components",
+            "policy",
+            "dino",
+            "settings/content?search=cookie#item",
+        ] {
+            let chrome = format!("chrome://{tail}");
+            let ardia = format!("ardia://{tail}");
+            for input in [&chrome, &ardia] {
+                let fixed = fixup_url(input).unwrap();
+                assert_eq!(fixed, ardia);
+                assert_eq!(preserve_chrome_scheme(input, fixed.clone()), *input);
+                assert_eq!(to_engine_url(&fixed), chrome);
+                assert_eq!(url_for_display(input), ardia);
+                assert!(same_page(&chrome, &ardia));
+            }
+        }
+        for host in ["flags", "version", "settings", "settings/appearance"] {
+            let about = format!("about:{host}");
+            let chrome = format!("chrome://{host}");
+            let fixed = fixup_url(&about).unwrap();
+            assert_eq!(to_engine_url(&about), chrome);
+            assert_eq!(to_engine_url(&fixed), chrome);
+            assert_eq!(preserve_chrome_scheme(&about, fixed), chrome);
+        }
+        assert_eq!(
+            preserve_chrome_scheme(
+                "ABOUT:SETTINGS/appearance",
+                fixup_url("ABOUT:SETTINGS/appearance").unwrap()
+            ),
+            "chrome://settings/appearance"
+        );
+        for input in [
+            "view-source:chrome://version/",
+            "view-source:ardia://version",
+        ] {
+            assert_eq!(url_for_display(input), "view-source:ardia://version");
+            assert_eq!(breadcrumb_host(input), "view-source:ardia://version");
+            assert!(same_page(input, "view-source:ardia://version#here"));
+        }
+        assert_eq!(
+            to_engine_url(&fixup_url("view-source:chrome://version").unwrap()),
+            "view-source:chrome://version"
+        );
+        assert!(same_page("chrome://flags/#experiments", "ardia://flags"));
+        assert!(!same_page("chrome://settings/cookies", "ardia://settings"));
+        assert!(!same_page(
+            "chrome://version",
+            "view-source:ardia://version"
+        ));
+        assert!(!same_page("https://version/", "http://version/"));
+        for input in [
+            "about:blank",
+            "about:blank/",
+            "about:blank/#foo",
+            "ABOUT:BLANK/#foo",
+            "about:srcdoc",
+            "about:srcdoc/",
+            "about:srcdoc/#foo",
+            "about:srcdoc#here",
+            "chrome-extension://abcdefghijklmnopabcdefghijklmnop/page.html",
+            "devtools://devtools/bundled/inspector.html",
+        ] {
+            assert_eq!(fixup_url(input).as_deref(), Some(input));
+            assert_eq!(to_app_url(input), input);
+            assert_eq!(to_engine_url(input), input);
+            assert_eq!(preserve_chrome_scheme(input, input.into()), input);
+        }
     }
 
     #[test]

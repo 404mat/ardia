@@ -404,9 +404,11 @@ pub fn live_item_menu(
             background,
         })
     };
-    let away = tab
-        .and_then(|t| browser.tab(t.as_str()))
-        .is_some_and(|t| t.pinned_url.as_deref().is_some_and(|home| home != t.url));
+    let away = tab.and_then(|t| browser.tab(t.as_str())).is_some_and(|t| {
+        t.pinned_url.as_deref().is_some_and(|home| {
+            !home.is_empty() && !t.url.is_empty() && !ardia_state::tabs::same_page_key(&t.url, home)
+        })
+    });
     let mut first = vec![
         MenuItem::new("live-open", if tab.is_some() { "Show Tab" } else { "Open" })
             .icon(Icon::ArrowUpRight)
@@ -531,5 +533,58 @@ mod tests {
         assert_eq!(markdown_link("A [b]", "u"), "[A \\[b\\]](u)");
         let docs = s.create_folder("ld".into(), "p", LiveFolderKind::Documents, None, 0);
         assert!(!titles(&live_folder_menu(&s, &docs, false)).contains(&"Filters".to_owned()));
+    }
+
+    #[test]
+    fn live_item_back_to_pin_uses_alias_aware_same_page() {
+        let mut s = LiveState::default();
+        let f = s.create_folder("lf".into(), "p", LiveFolderKind::PullRequests, None, 0);
+        let item = ardia_state::live::LiveItem {
+            id: "a".into(),
+            source: LiveSourceId::Github,
+            url: "ardia://flags".into(),
+            title: "Flags".into(),
+            subtitle: String::new(),
+            icon: None,
+            updated_at: 0,
+            section: None,
+            pr: None,
+            doc: None,
+        };
+        s.apply_fetch(
+            &f,
+            vec![item],
+            &HashMap::new(),
+            1,
+            &HashSet::new(),
+            &HashSet::new(),
+        );
+        let window = WindowId::new("w");
+        let tab_id = TabId::new("t");
+        let mut tab = ardia_state::tabs::Tab::new(
+            tab_id.clone(),
+            window.clone(),
+            ardia_state::ProfileId::default_profile(),
+            "chrome://flags/",
+            0,
+        );
+        tab.pinned_url = Some("ardia://flags".into());
+        let mut browser = BrowserState::default();
+        std::sync::Arc::make_mut(&mut browser.tabs)
+            .insert(tab_id.clone(), std::sync::Arc::new(tab.clone()));
+        let back_enabled = |state: &BrowserState| {
+            live_item_menu(&s, state, &window, &f, "a", Some(&tab_id))
+                .into_iter()
+                .find_map(|entry| match entry {
+                    MenuEntry::Item(item) if item.key.as_ref() == "live-back" => Some(item.enabled),
+                    _ => None,
+                })
+                .expect("live-back entry")
+        };
+        assert!(!back_enabled(&browser));
+        tab.url = "chrome://settings/cookies".into();
+        std::sync::Arc::make_mut(&mut browser.tabs)
+            .insert(tab_id.clone(), std::sync::Arc::new(tab));
+        assert!(back_enabled(&browser));
     }
 }

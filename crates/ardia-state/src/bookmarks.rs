@@ -150,6 +150,7 @@ pub struct BookmarkTree {
     pub engine_profile: String,
     nodes: std::sync::Arc<IndexMap<BookmarkId, BookmarkNode>>,
     pending_engine: std::collections::HashSet<BookmarkId>,
+    pending_engine_keys: std::collections::HashSet<BookmarkId>,
 }
 
 impl PartialEq for BookmarkTree {
@@ -174,6 +175,7 @@ impl BookmarkTree {
             engine_profile: engine_profile.to_owned(),
             nodes: std::sync::Arc::new(IndexMap::new()),
             pending_engine: std::collections::HashSet::new(),
+            pending_engine_keys: std::collections::HashSet::new(),
         };
         tree.ensure_roots(now);
         tree
@@ -184,6 +186,7 @@ impl BookmarkTree {
             engine_profile: engine_profile.to_owned(),
             nodes: std::sync::Arc::new(nodes.into_iter().map(|n| (n.id().clone(), n)).collect()),
             pending_engine: std::collections::HashSet::new(),
+            pending_engine_keys: std::collections::HashSet::new(),
         };
         tree.ensure_roots(now);
         tree.repair();
@@ -200,6 +203,7 @@ impl BookmarkTree {
             engine_profile: engine_profile.to_owned(),
             nodes: std::sync::Arc::new(nodes.into_iter().map(|n| (n.id().clone(), n)).collect()),
             pending_engine,
+            pending_engine_keys: std::collections::HashSet::new(),
         };
         tree.ensure_roots(now);
         tree.repair();
@@ -208,6 +212,18 @@ impl BookmarkTree {
 
     pub fn pending_engine(&self) -> &std::collections::HashSet<BookmarkId> {
         &self.pending_engine
+    }
+
+    pub fn pending_engine_keys(&self) -> &std::collections::HashSet<BookmarkId> {
+        &self.pending_engine_keys
+    }
+
+    pub fn with_pending_engine_keys(mut self, keys: impl IntoIterator<Item = BookmarkId>) -> Self {
+        self.pending_engine_keys = keys
+            .into_iter()
+            .filter(|id| !self.is_root(id.as_str()) && self.nodes.contains_key(id))
+            .collect();
+        self
     }
 
     pub fn is_pending_engine(&self, id: &str) -> bool {
@@ -235,6 +251,7 @@ impl BookmarkTree {
             engine_profile: self.engine_profile.clone(),
             nodes: std::sync::Arc::clone(&self.nodes),
             pending_engine,
+            pending_engine_keys: self.pending_engine_keys.clone(),
         }
     }
 
@@ -456,6 +473,7 @@ impl BookmarkTree {
         while let Some(at) = stack.pop() {
             if let Some(node) = nodes.shift_remove(&at) {
                 self.pending_engine.remove(&at);
+                self.pending_engine_keys.remove(&at);
                 removed += 1;
                 if let BookmarkNode::Folder { children, .. } = node {
                     stack.extend(children);

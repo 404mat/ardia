@@ -432,11 +432,18 @@ It covers profiles that share another's data (tabs are each profile's own).
   time takes the later of the two, so Clean Up agrees across Macs. Moves and group changes rearrange the synced tabs
   within each window; sync never moves a tab between windows, so a group whose tabs sit in two windows here is two
   groups with one key.
-- **Closing.** Only a close made here goes out as a deletion: a store watcher (`openTabCloses.ts`) records each regular
+- **Closing.** Only a close made here goes out as a deletion: a store watcher (`closed_open_tabs` in
+  `crates/ardia-app/src/sync_engine/adapters/pinned/open_tabs.rs`) records each regular
   tab (whatever its page, so one that navigated to a page that doesn't sync still closes its old record) that leaves while its window stays, while another main window still shows the profile, or by ⌘W on a window's last
   tab, and keeps the list in `sync.json` (`tabCloses`) until its batch is on disk. A tab moved to another profile, or whose
-  key changes, counts as closed in the profile it left. A deletion from another Mac closes the tab here without a
-  Recently Closed entry; a selected tab hands the selection to its neighbour as a normal close does, and a window left
+  key changes, counts as closed in the profile it left. Clean Up, by hand or automatic, stays on this Mac: a tab that
+  goes to Recently Cleaned sends no deletion, so one Mac's clean-up never closes tabs another Mac is using. This Mac
+  doesn't reopen a tab whose key is in its Recently Cleaned list, even when another Mac edits it: the list is the
+  memory, saved with the session in the same change as the sweep. Bringing one back from Recently Cleaned restores it
+  under its old key when no tab or parked pin holds that key, so the other Mac's tab isn't doubled, whatever page
+  either Mac is on. Once the entry leaves Recently Cleaned (it keeps 100 entries, or a whole larger sweep, and drops
+  entries older than a week), a tab still open on another Mac comes back unloaded (tested). A
+  deletion from another Mac closes the tab here and puts it in Recently Closed, so it can be reopened; a selected tab hands the selection to its neighbour as a normal close does, and a window left
   with nothing gets a New Tab page instead of closing.
 - **Quiet profiles.** When no main window here shows or holds the profile (its last window closed, the app windowless,
   a launch without session restore), its adapter publishes only the closes it has recorded and applies nothing. Every
@@ -571,6 +578,10 @@ Saved passwords are Chrome's (its password manager).
   - A login changed here but not read yet isn't overwritten.
   - Turning sync off, or turning Passwords off, never removes a password. Only a password
     deleted on another Mac is deleted here.
+- **Phones.** The iPhone and Android phones read `pws:` records and never write them. The companion view hands each
+  profile its sealed logins with canonical https origins only (`fillableOrigin`) and the profile that owns them
+  (`loginsOwner`); native code opens them only for filling inside Ardia after device-owner authentication
+  (`docs/phone.md` › Passwords on iPhone). This never writes a password back to the synced records.
 - **Cadence.** Passwords are read at most every 30 s (and at once with Sync Now; pressed while a cycle runs, the cycle after it reads them).
 
 ## UX (from Dia's binary)
@@ -728,6 +739,9 @@ bookmark, settings, profile or group edit, and on Sync Now. A cycle:
       records through their snapshots; on a framework without the engine calls nothing is published or applied.
     - `companion/companion.test.ts`: the iPhone's adapters and cycle.
   - `apps/phone/scripts/bundle-shared.mjs --check`: the iPhone's bundle of this code is up to date.
+  - `pnpm -C packages/sync run test:bundle`: `companion.test.ts` again, against that bundle instead of the sources, the way
+    Android's `compileDebugSyncBundle` runs it, so a name the tests import that the bundle's entry
+    (`companion/index.ts`) doesn't export fails here and not only in the Android build.
   - `scripts/legacy-migration-e2e.mjs`: the migration tool run end to end on a scratch install.
 - Rust core (`packages/core-rs`; the Mac app, the iPhone and Linux link it, Windows still has its own C++):
   `packages/core-rs/scripts/build-xcframework.sh` builds `ArdiaCoreRS.xcframework` (Mac, iPhone, simulator; release,
