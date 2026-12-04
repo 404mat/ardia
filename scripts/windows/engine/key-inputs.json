@@ -74,7 +74,10 @@
     "engine/ardiacore-linux/src/ardia/linux/ac_linux_media.cc",
     "engine/ardiacore-linux/src/ardia/linux/ac_linux_media.h",
     "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_media.cc",
-    "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_media.h"
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_media.h",
+    "engine/ardiacore-desktop/assets/capture_geometry.js",
+    "engine/ardiacore-desktop/tools/generate_capture_scripts.py",
+    "crates/ardia-app/assets/capture/target.js"
   ],
   "resource_lists": [
     "engine/patches/build/ardia_resources.txt",
