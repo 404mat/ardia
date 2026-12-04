@@ -15,6 +15,7 @@ use objc2_metal::{
 use parking_lot::Mutex;
 use std::{
     borrow::Cow,
+    collections::{BTreeSet, VecDeque},
     ffi::c_void,
     ptr::NonNull,
     sync::{
@@ -29,8 +30,16 @@ pub(crate) type AtlasReclaimable = Arc<dyn Fn() + Send + Sync>;
 
 #[derive(Default)]
 struct ReadProgress {
-    completed: u64,
+    outstanding: BTreeSet<u64>,
     retired: usize,
+}
+
+impl ReadProgress {
+    fn finished_through(&self, serial: u64) -> bool {
+        self.outstanding
+            .first()
+            .is_none_or(|oldest| *oldest > serial)
+    }
 }
 
 #[derive(Default)]
@@ -40,15 +49,36 @@ pub(crate) struct AtlasGpuReads {
     on_reclaimable: Mutex<Option<AtlasReclaimable>>,
 }
 
+pub(crate) struct AtlasRead {
+    reads: Arc<AtlasGpuReads>,
+    serial: u64,
+}
+
+impl Drop for AtlasRead {
+    fn drop(&mut self) {
+        self.reads.finish(self.serial);
+    }
+}
+
 impl AtlasGpuReads {
     pub(crate) fn begin(&self) -> u64 {
-        self.submitted.fetch_add(1, Ordering::AcqRel) + 1
+        let mut progress = self.progress.lock();
+        let serial = self.submitted.fetch_add(1, Ordering::AcqRel) + 1;
+        progress.outstanding.insert(serial);
+        serial
+    }
+
+    pub(crate) fn read(self: &Arc<Self>) -> AtlasRead {
+        AtlasRead {
+            serial: self.begin(),
+            reads: self.clone(),
+        }
     }
 
     pub(crate) fn finish(&self, serial: u64) {
         let wake = {
             let mut progress = self.progress.lock();
-            progress.completed = progress.completed.max(serial);
+            progress.outstanding.remove(&serial);
             progress.retired > 0
         };
         if !wake {
@@ -68,26 +98,18 @@ impl AtlasGpuReads {
         self.submitted.load(Ordering::Acquire)
     }
 
+    #[cfg(test)]
+    pub(crate) fn outstanding_reads(&self) -> usize {
+        self.progress.lock().outstanding.len()
+    }
+
     fn retire_unless_finished(&self, serial: u64) -> bool {
         let mut progress = self.progress.lock();
-        if progress.completed >= serial {
+        if progress.finished_through(serial) {
             return false;
         }
         progress.retired += 1;
         true
-    }
-
-    fn split_finished(
-        &self,
-        retired: Vec<(u64, AtlasTile)>,
-    ) -> (Vec<(u64, AtlasTile)>, Vec<(u64, AtlasTile)>) {
-        let mut progress = self.progress.lock();
-        let completed = progress.completed;
-        let (finished, pending): (Vec<_>, Vec<_>) = retired
-            .into_iter()
-            .partition(|(serial, _)| *serial <= completed);
-        progress.retired = pending.len();
-        (finished, pending)
     }
 }
 
@@ -102,7 +124,9 @@ impl MetalAtlas {
             monochrome_textures: AtlasTextureList::default(),
             polychrome_textures: AtlasTextureList::default(),
             gpu_reads: Arc::default(),
-            retired_tiles: Vec::new(),
+            retired_tiles: VecDeque::new(),
+            #[cfg(test)]
+            retired_tiles_examined: 0,
         })))
     }
 
@@ -198,7 +222,9 @@ struct MetalAtlasTextures {
     monochrome_textures: AtlasTextureList<MetalAtlasTexture>,
     polychrome_textures: AtlasTextureList<MetalAtlasTexture>,
     gpu_reads: Arc<AtlasGpuReads>,
-    retired_tiles: Vec<(u64, AtlasTile)>,
+    retired_tiles: VecDeque<(u64, AtlasTile)>,
+    #[cfg(test)]
+    retired_tiles_examined: usize,
 }
 
 impl PlatformAtlas for MetalAtlas {
@@ -264,7 +290,7 @@ impl AtlasBackend for MetalAtlasTextures {
         self.reclaim_finished_tiles();
         let serial = self.gpu_reads.latest_submitted();
         if self.gpu_reads.retire_unless_finished(serial) {
-            self.retired_tiles.push((serial, tile));
+            self.retired_tiles.push_back((serial, tile));
         } else {
             self.release_tile(tile);
         }
@@ -276,11 +302,24 @@ impl MetalAtlasTextures {
         if self.retired_tiles.is_empty() {
             return;
         }
-        let (finished, pending) = self
-            .gpu_reads
-            .split_finished(std::mem::take(&mut self.retired_tiles));
-        self.retired_tiles = pending;
-        for (_, tile) in finished {
+        let mut finished = Vec::new();
+        {
+            let mut progress = self.gpu_reads.progress.lock();
+            while let Some((serial, _)) = self.retired_tiles.front() {
+                #[cfg(test)]
+                {
+                    self.retired_tiles_examined += 1;
+                }
+                if !progress.finished_through(*serial) {
+                    break;
+                }
+                if let Some((_, tile)) = self.retired_tiles.pop_front() {
+                    finished.push(tile);
+                }
+            }
+            progress.retired = self.retired_tiles.len();
+        }
+        for tile in finished {
             self.release_tile(tile);
         }
     }
@@ -809,6 +848,68 @@ mod tests {
             0,
             "the cancel handler frees the context once the callback ends"
         );
+    }
+
+    #[test]
+    fn removing_many_tiles_during_one_frame_checks_the_retired_queue_once_each() {
+        let Some(atlas) = create_atlas() else {
+            return;
+        };
+        let small = Size {
+            width: DevicePixels(8),
+            height: DevicePixels(8),
+        };
+        let keys: Vec<_> = (0..600).map(|id| make_image_key(id + 100, 0)).collect();
+        for key in &keys {
+            insert_tile(&atlas, key.clone(), small);
+        }
+        let gpu_reads = atlas.gpu_reads();
+        let in_flight = gpu_reads.begin();
+        for key in &keys {
+            atlas.remove(key);
+        }
+        let examined = atlas.0.lock().backend.retired_tiles_examined;
+        assert_eq!(atlas.retired_tile_count(), keys.len());
+        assert!(
+            examined <= keys.len(),
+            "{examined} retired-queue checks for {} removals",
+            keys.len()
+        );
+        gpu_reads.finish(in_flight);
+        atlas.reclaim_finished_tiles();
+        assert_eq!(atlas.retired_tile_count(), 0);
+    }
+
+    #[test]
+    fn an_abandoned_read_releases_its_hold_without_finishing_older_reads() {
+        let Some(atlas) = create_atlas() else {
+            return;
+        };
+        let gpu_reads = atlas.gpu_reads();
+        let older = gpu_reads.begin();
+        let abandoned = gpu_reads.read();
+        let key = make_image_key(1, 0);
+        insert_tile(
+            &atlas,
+            key.clone(),
+            Size {
+                width: DevicePixels(16),
+                height: DevicePixels(16),
+            },
+        );
+        atlas.remove(&key);
+        assert_eq!(atlas.retired_tile_count(), 1);
+        drop(abandoned);
+        atlas.reclaim_finished_tiles();
+        assert_eq!(
+            atlas.retired_tile_count(),
+            1,
+            "the older frame may still read the tile"
+        );
+        gpu_reads.finish(older);
+        atlas.reclaim_finished_tiles();
+        assert_eq!(atlas.retired_tile_count(), 0);
+        assert_eq!(gpu_reads.outstanding_reads(), 0);
     }
 
     #[test]

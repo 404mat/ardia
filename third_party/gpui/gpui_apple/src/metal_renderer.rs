@@ -668,22 +668,32 @@ impl MetalRenderer {
 
     #[allow(missing_docs)]
     pub fn set_deep_color(&mut self, deep_color: bool) -> Result<bool> {
+        self.set_deep_color_with(deep_color, |name| CGColorSpace::with_name(Some(name)))
+    }
+
+    fn set_deep_color_with(
+        &mut self,
+        deep_color: bool,
+        color_space_named: impl Fn(&CFString) -> Option<CFRetained<CGColorSpace>>,
+    ) -> Result<bool> {
         let format = drawable_pixel_format(deep_color);
-        if !self.set_drawable_format(format)? {
+        if format == self.drawable_format {
             return Ok(false);
         }
+        let color_space = match (
+            &self.layer,
+            layer_color_space_name(self.use_display_p3, deep_color),
+        ) {
+            (Some(_), Some(name)) => Some(
+                color_space_named(name)
+                    .with_context(|| format!("unable to create the {name} color space"))?,
+            ),
+            _ => None,
+        };
+        self.set_drawable_format(format)?;
         if let Some(layer) = &self.layer {
             layer.setPixelFormat(format);
-            match layer_color_space_name(self.use_display_p3, deep_color) {
-                Some(name) => {
-                    if let Some(color_space) = CGColorSpace::with_name(Some(name)) {
-                        layer.setColorspace(Some(&color_space));
-                    } else {
-                        log::error!("unable to create the {name} color space");
-                    }
-                }
-                None => layer.setColorspace(None),
-            }
+            layer.setColorspace(color_space.as_deref());
         }
         Ok(true)
     }
@@ -1178,8 +1188,7 @@ impl MetalRenderer {
             &mut writer,
             composited,
         )?;
-        let atlas_reads = self.sprite_atlas.gpu_reads();
-        let atlas_read = atlas_reads.begin();
+        let atlas_read = Cell::new(Some(self.sprite_atlas.gpu_reads().read()));
 
         let instance_buffer_pool = self.instance_buffer_pool.clone();
         let frame_resources = Cell::new(Some((writer.finish(), surface_textures)));
@@ -1188,7 +1197,7 @@ impl MetalRenderer {
                 if let Some((instance_buffer, _surface_textures)) = frame_resources.take() {
                     instance_buffer_pool.lock().release(instance_buffer);
                 }
-                atlas_reads.finish(atlas_read);
+                drop(atlas_read.take());
             },
         );
         // SAFETY: Metal copies the live block and invokes it once after this frame completes.
@@ -3120,6 +3129,73 @@ mod tests {
             renderer.generation_for(drawable_pixel_format(true)),
             current,
             "a frame drawn into a drawable from before the switch is stamped stale"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_color_space_that_cant_be_made_leaves_the_format_for_a_retry() -> Result<()> {
+        let mut renderer = MetalRenderer::new_with_deep_color(
+            Arc::new(Mutex::new(InstanceBufferPool::default())),
+            false,
+            false,
+            false,
+        )?;
+        let generation = renderer.format_generation.load(Ordering::Acquire);
+        assert!(renderer.set_deep_color_with(true, |_| None).is_err());
+        assert_eq!(renderer.drawable_format(), drawable_pixel_format(false));
+        assert_eq!(
+            renderer.format_generation.load(Ordering::Acquire),
+            generation
+        );
+        assert_eq!(
+            renderer.layer().context("a layer")?.pixelFormat(),
+            drawable_pixel_format(false)
+        );
+        assert!(renderer.set_deep_color(true)?, "a later request switches");
+        assert_eq!(
+            renderer.layer().context("a layer")?.pixelFormat(),
+            drawable_pixel_format(true)
+        );
+        assert!(renderer.layer().context("a layer")?.colorspace().is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn an_encoded_frame_dropped_before_commit_holds_no_atlas_read() -> Result<()> {
+        let mut renderer =
+            MetalRenderer::new_headless(Arc::new(Mutex::new(InstanceBufferPool::default())))?;
+        let canvas = scaled_bounds(0., 16., 16.);
+        let mut scene = Scene::default();
+        scene.insert_primitive(gpui::Quad {
+            bounds: canvas,
+            content_mask: ContentMask { bounds: canvas },
+            background: gpui::red().into(),
+            ..Default::default()
+        });
+        scene.finish();
+        let descriptor = MTLTextureDescriptor::new();
+        unsafe {
+            descriptor.setWidth(16);
+            descriptor.setHeight(16);
+        }
+        descriptor.setPixelFormat(drawable_pixel_format(false));
+        descriptor.setUsage(MTLTextureUsage::RenderTarget);
+        descriptor.setStorageMode(MTLStorageMode::Private);
+        let target = renderer
+            .device
+            .newTextureWithDescriptor(&descriptor)
+            .context("a target")?;
+        objc2::rc::autoreleasepool(|_| -> Result<()> {
+            let never_committed = renderer.encode_scene_into(&scene, &target)?;
+            assert_eq!(renderer.sprite_atlas.gpu_reads().outstanding_reads(), 1);
+            drop(never_committed);
+            Ok(())
+        })?;
+        assert_eq!(
+            renderer.sprite_atlas.gpu_reads().outstanding_reads(),
+            0,
+            "a frame that never reaches the GPU stops holding retired tiles"
         );
         Ok(())
     }
