@@ -28,6 +28,28 @@
  },
  "rows": [
   {
+   "id": "windows-gpui-page-wheel",
+   "source": "frame",
+   "guard": "Windows page-view tokens are strict nonzero decimal HWND values resolved only through registered Ardia tabs and attached app windows. Forwarded wheel coordinates, deltas, time and backing units are finite and bounded, phases use an allowlist, and native forwarding bypasses the synchronous question to prevent repeated delivery. Missing or malformed handled answers retain normal Chromium dispatch. History reservation requires a live registered Aura view and question handler; main-document navigation, renderer loss, destruction and shutdown release it.",
+   "checks": [
+    "scripts/windows/engine/src/ardia/win/input.cc#base::Value ForwardWheel",
+    "scripts/windows/engine/src/ardia/win/host_ops.cc#content::WebContents* Host::PageForView",
+    "engine/ardiacore-desktop/tests/test_input_hooks.py#def test_only_registered_live_views_can_reserve_history_and_forwarding_bypasses_questions"
+   ],
+   "detected": false
+  },
+  {
+   "id": "windows-gpui-extension-view",
+   "source": "native",
+   "guard": "Extension popup and side-panel hosts require an attached Ardia window, its loaded matching browser profile, an enabled chrome-extension origin and explicit incognito eligibility. Native extension view navigation stays within the owning extension. Chromium ExtensionViewHost retains extension lifecycle and permission semantics. Profile deletion includes extension surfaces; parent, browser, extension unload and renderer closure retire them. Programmatic popup callbacks are bound to the original primary document and settle once on actual load, closure or expiry.",
+   "checks": [
+    "scripts/windows/engine/src/ardia/win/extension_views.cc#content::WebContents* OpenExtensionView",
+    "scripts/windows/engine/src/ardia/win/extension_views.cc#std::optional<bool> ActionPopup",
+    "scripts/windows/engine/src/ardia/win/host_ops.cc#std::vector<base::WeakPtr<content::WebContents>> Host::ProfilePages"
+   ],
+   "detected": false
+  },
+  {
    "id": "desktop-binary-capture-image",
    "source": "native",
    "guard": "Size-gated optional capture table; borrowed callback pixels are validated before allocation: bounded dimensions, finite point sizes, checked stride and byte counts, a 128 MiB preview limit and 64 MiB PNG limit. Preview rows are packed and converted once, PNG dimensions must match its header, stale or dropped frame replies release their native lease, full-page jobs are bounded and cancelled on teardown.",
