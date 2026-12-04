@@ -650,9 +650,31 @@ mod os {
         }
         let root_path = root.path().ok()?;
         let target = std::fs::read_link(root_path.join(name)).ok()?;
-        let target = crate::plugins::process::strip_verbatim_str(&target.to_string_lossy());
-        let root_text = crate::plugins::process::strip_verbatim_str(&root_path.to_string_lossy());
-        Some(version_beneath(&target, &root_text).unwrap_or(target))
+        let root_text = long_path_text(&root_path);
+        let version = beside_its_root(&target)
+            .and_then(|long| version_beneath(&long, &root_text))
+            .or_else(|| {
+                version_beneath(
+                    &crate::plugins::process::strip_verbatim_str(&target.to_string_lossy()),
+                    &root_text,
+                )
+            });
+        Some(version.unwrap_or_else(|| {
+            crate::plugins::process::strip_verbatim_str(&target.to_string_lossy())
+        }))
+    }
+
+    fn long_path_text(path: &Path) -> String {
+        let long = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        crate::plugins::process::strip_verbatim_str(&long.to_string_lossy())
+    }
+
+    fn beside_its_root(target: &Path) -> Option<String> {
+        let parent = std::fs::canonicalize(target.parent()?).ok()?;
+        let long = parent.join(target.file_name()?);
+        Some(crate::plugins::process::strip_verbatim_str(
+            &long.to_string_lossy(),
+        ))
     }
 
     pub(super) fn version_beneath(target: &str, root: &str) -> Option<String> {
@@ -852,6 +874,8 @@ mod tests;
 
 #[cfg(all(test, windows))]
 mod windows_tests {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
     use super::*;
 
     fn junction_home(root: &Path) -> (PathBuf, LegacyInstall) {
@@ -881,6 +905,36 @@ mod windows_tests {
         )
         .unwrap();
         (home, entry)
+    }
+
+    #[test]
+    fn a_junction_written_with_a_short_name_reads_as_its_version() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (home, _) = junction_home(tmp.path());
+        let long = std::fs::canonicalize(&home).unwrap();
+        let mut short = vec![0u16; 1024];
+        let wide: Vec<u16> = long.as_os_str().encode_wide().chain([0]).collect();
+        let written = unsafe {
+            windows_sys::Win32::Storage::FileSystem::GetShortPathNameW(
+                wide.as_ptr(),
+                short.as_mut_ptr(),
+                short.len() as u32,
+            )
+        } as usize;
+        assert!(written > 0 && written < short.len());
+        let short_home = PathBuf::from(std::ffi::OsString::from_wide(&short[..written]));
+        std::fs::remove_dir(home.join("current")).unwrap();
+        let linked = std::process::Command::new("cmd")
+            .arg("/c")
+            .arg("mklink")
+            .arg("/J")
+            .arg(home.join("current"))
+            .arg(short_home.join("0.6.0"))
+            .status()
+            .unwrap();
+        assert!(linked.success());
+        let root = crate::plugins::beneath::Folder::open(&home).unwrap();
+        assert_eq!(os::read_pointer(&root, "current").as_deref(), Some("0.6.0"));
     }
 
     #[test]
