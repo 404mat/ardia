@@ -82,6 +82,31 @@ pub struct ConfirmRequest {
     pub message: String,
     pub confirm: String,
     pub cancel: String,
+    pub unshown: bool,
+}
+
+impl ConfirmRequest {
+    pub fn answered(&self, index: Option<usize>) -> bool {
+        match index {
+            Some(0) => true,
+            Some(1) => false,
+            _ => self.unshown,
+        }
+    }
+
+    pub fn buttons(&self) -> [gpui::PromptButton; 2] {
+        if self.unshown {
+            [
+                gpui::PromptButton::cancel(self.confirm.clone()),
+                gpui::PromptButton::new(self.cancel.clone()),
+            ]
+        } else {
+            [
+                gpui::PromptButton::new(self.confirm.clone()),
+                gpui::PromptButton::cancel(self.cancel.clone()),
+            ]
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1970,22 +1995,27 @@ impl AppCoordinator {
         confirm: String,
         cancel: &str,
     ) -> oneshot::Receiver<bool> {
+        self.ask_confirmation(ConfirmRequest {
+            id: 0,
+            window,
+            title,
+            message,
+            confirm,
+            cancel: cancel.to_owned(),
+            unshown: false,
+        })
+    }
+
+    pub(crate) fn ask_confirmation(&self, mut request: ConfirmRequest) -> oneshot::Receiver<bool> {
         let (answer, reply) = oneshot::channel();
-        let id = {
+        request.id = {
             let mut bridge = self.bridge.lock();
             bridge.webkit.next_confirm += 1;
             let id = bridge.webkit.next_confirm;
             bridge.webkit.confirms.insert(id, answer);
             id
         };
-        self.effect(ShellEffect::Confirm(ConfirmRequest {
-            id,
-            window,
-            title,
-            message,
-            confirm,
-            cancel: cancel.to_owned(),
-        }));
+        self.effect(ShellEffect::Confirm(request));
         reply
     }
 
