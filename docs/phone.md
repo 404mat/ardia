@@ -2175,6 +2175,19 @@ phone. The owner chose Phonon over Apple's voices and Kokoro, and the model must
   Each answer block is one `tts.stream(_:)` call, consumed in order; `pause()` and `resume()` pause the player node,
   cancelling the consuming task stops generation, `stop()` clears what was scheduled, and when the engine stops on a
   route change it restarts at the block being heard.
+- **Third-party notices.** PhononCore is built by upstream's `ios/build-xcframework.sh` from `ptts-ffi` with its
+  default features. The notices cover every crate `cargo tree -p ptts-ffi --target aarch64-apple-ios -e normal` (and
+  `-sim`) lists, 141 at 0.7.1: Android's 118 plus the Core ML side (`ptts-coreml`, `objc2`, `prost` and the rest). That
+  covers the Cargo dependencies, including proc-macros and crates inlined away. The generator also verifies the
+  release checksum in xn-ptts's `Package.swift` and matches object members in both iPhone `libptts_ffi.a` slices
+  against Rust 1.100.0's target libraries, so the Rust standard library and its dependencies get their own notices
+  at their actual versions. `apps/phone/scripts/phonon-notices-ios` writes the licences
+  and licence texts (each distinct text once) with `phonon-notices.py --json` into
+  `apps/phone/src/state/settings/phononNotices.json`, which only the iPhone's bundle carries
+  (`phononNotices.ios.ts`; Android's is the APK asset below). Settings › About Ardia › Open Source Licenses › Talk to
+  Me's Engine shows them, the page Android fills from its APK asset. Watch `usage_counts.talk_to_me_notices_opened`
+  on both phones. Rerun the generator whenever the pin moves. `credits.test.ts` fails until the file names the
+  revision `Package.resolved` pins.
 - **Distribution: our own download from GitHub, on demand.** The voice is one LZFSE Apple Archive,
   `phonon-31m-en.aar` in the `phonon-31m-en-v0.7.1` release of `ardia-browser/ardia-voices` (132,936,282 bytes, SHA-256
   `f72408f2…6579`). It unpacks to `TalkToMe/`: the three Core ML models compiled to `.mlmodelc`, `host.safetensors`,
@@ -2332,9 +2345,13 @@ rules are the ported `SpokenAnswer` and `EarListening` (#5852).
   `ARDIA_PHONON=skip` leaves it out. On CI `.github/actions/phonon-android` builds or restores it before the Android
   workflows' builds: only main's own runs save the cache main and release builds restore, other runs restore it
   read-only and save under a key scoped to their ref (`scripts/ci/phonon-trust.test.mjs`).
-- **Third-party notices.** `apps/phone/scripts/phonon-notices.py` writes the licence of each of the crates `cargo tree`
-  says the library links (118 at this revision) into `assets/phonon/THIRD_PARTY_NOTICES.txt`, each distinct text
-  once, and fails on a licence outside its list. `check-release-apk` checks the library, the shim and the notices are
+- **Third-party notices.** `apps/phone/scripts/phonon-notices.py` combines the Cargo tree with the runtime crates
+  found in the companion static library produced alongside each ABI's shared library. It writes
+  `assets/phonon/THIRD_PARTY_NOTICES.txt` with each distinct text
+  once: its LICENSE, COPYING, COPYRIGHT and NOTICE files, nested ones included, or, for a crate packaged without any,
+  its repository's at the commit `.cargo_vcs_info.json` names, plus the standard text of each licence and exception its
+  expression names from SPDX's licence list (pinned tag), since some crates' files hold only a copyright line or, like objc2's,
+  only explain their licensing. It fails on a licence outside its list or a crate with no licence file anywhere. `check-release-apk` checks the library, the shim and the notices are
   in the APK, and that every native library is 16 KB aligned in its ELF segments and in the zip.
 - **The shim, `ardia_talk.cpp` (`libardiatalk.so`), not JNA.** It opens `libptts_ffi.so` with `dlopen`, so a build
   without the library still builds and `Phonon.problem` says why the engine is missing. `Phonon.kt` holds the
