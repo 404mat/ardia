@@ -82,13 +82,13 @@ For one capture, run `node scripts/benchmarks/desktop/byte-ledger.mjs` with the 
 
 The capture starts at launch and counts IP bytes and packets by process, remote address and five-second interval. It includes IP headers, ACKs and retransmissions visible at the capture point. The kernel must report zero drops. The ledger requires at least 1 KiB of attributed Chromium IP traffic each way and a completed document load for HTTPS. It keeps no packet capture. Raw report JSON contains remote addresses, and raw NetLog can include request URLs.
 
-The ledger counts the app and observed direct Chromium helpers, including other processes when pktap supplies an attributed effective PID. It samples process ownership about every 250 ms and rejects observed PID reuse and packets after a helper's last verified sample. Helpers that exit before sampling and shared daemon traffic without app attribution can go uncounted. The `dnsPort53` and `viaEffectivePid` fields are subsets. Link-layer overhead and segmentation offload can make physical link totals differ.
+The ledger counts the app and observed direct Chromium helpers, including other processes when pktap supplies an attributed effective PID. It samples process ownership about every 250 ms and rejects observed PID reuse and packets after a helper's last verified sample. The timestamp is taken before reading the process table, so packets from a disappearing helper can be rejected while the last sample is being read. Helpers that exit before sampling and shared daemon traffic without app attribution can go uncounted. The `dnsPort53` and `viaEffectivePid` fields are subsets. Link-layer overhead and segmentation offload can make physical link totals differ.
 
 NetLog counts Chromium URL-request response bytes, which cannot be assigned one-for-one to the IP totals. The app quits after capture. Use dedicated scenarios for exit beacons, telemetry uploads, file-provider sync, updates, engine downloads and phone traffic.
 
 ### Pinned startup baseline
 
-The M6 Mini ran GPUI 0.3.0 from main commit `17112c6a77b78e659257f83b093eb24b43a36239` with engine `3745e112235d`, macOS 27.2.1 (`26B131`) and `en1`. The scratch executable matched the CI build after removing signatures from copies. [Source build](https://github.com/ardia-browser/ardia/actions/runs/47222218871)
+The M6 Mini ran GPUI 0.3.0 from main commit `17112c6a77b78e659257f83b093eb24b43a36239` with engine `3745e112235d`, macOS 27.2.1 (`26B131`) and `en1`. The scratch executable matched the CI build after removing signatures from copies. This baseline used driver SHA-256 `9d241c8d463a43cefc7a099ecf4189c9c5a546eb72ae27ec67ccbfccb229f7ac`. The current driver retains the byte totals and adds stricter acceptance checks. [Source build](https://github.com/ardia-browser/ardia/actions/runs/47222218871)
 
 | Pinned 30-second launch | Runs | Sent IP bytes, median (range) | Received IP bytes, median (range) |
 | --- | ---: | ---: | ---: |

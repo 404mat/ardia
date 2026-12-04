@@ -96,6 +96,10 @@ test("fails on packets beyond a helper's last sample, unreadable packets and PID
   assert.throws(() => ledger(rows, 4, helpers), fatal(/Could not read 1 attributed IP packet headers/));
 
   const unrelated = { pid: 77, parent: 1, args: "/some/unrelated/process" };
+  assert.throws(() => observeHelpers([app, { ...unrelated, pid: 42 }], app.args,
+    "/scratch/framework/", helpers, otherPids, 1300), fatal(/Helper PID 42 was observed on another process/));
+  assert.throws(() => observeHelpers([app, chromium], app.args,
+    "/scratch/framework/", helpers, otherPids, 1300), fatal(/Helper PID 42 reappeared/));
   observeHelpers([app, unrelated], app.args, "/scratch/framework/", helpers, otherPids, 1300);
   assert.throws(() => observeHelpers([app, { ...chromium, pid: 77 }], app.args,
     "/scratch/framework/", helpers, otherPids, 1400), fatal(/Helper PID 77 was observed on another process/));
@@ -119,6 +123,12 @@ test("reports the benchmark error when capture cleanup also fails", async () => 
   await assert.rejects(withCleanup(async () => { throw launch; }, async () => { throw stop; }), (error) => {
     assert.deepEqual(error.errors, [launch, stop]);
     assert.match(error.message, /^app did not start\nCleanup failed: tcpdump dropped packets$/);
+    return true;
+  });
+  await assert.rejects(withCleanup(() => Promise.reject(undefined), () => Promise.reject(null)), (error) => {
+    assert(error instanceof AggregateError);
+    assert.deepEqual(error.errors, [undefined, null]);
+    assert.equal(error.message, "undefined\nCleanup failed: null");
     return true;
   });
 });
@@ -155,12 +165,17 @@ test("accepts only one canonical rejection report with a known reason", () => {
   }
 });
 
-test("stops only the owned app and waits until it has exited", async () => {
+test("stops only the owned app and waits until it has exited", async (t) => {
   const start = async (script) => {
     const child = spawn(process.execPath, ["-e", script], { stdio: ["ignore", "pipe", "ignore"] });
-    await once(child.stdout, "data");
+    const closed = once(child, "close");
+    t.after(async () => {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      await closed;
+    });
+    await Promise.race([once(child.stdout, "data"), closed.then(() => { throw new Error("Fixture exited before readiness"); })]);
     const command = `${process.execPath} -e ${script}`;
-    return { child, command, closed: once(child, "close") };
+    return { child, command, closed };
   };
   const ready = "process.stdout.write('ready'); setInterval(() => {}, 1000)";
   const plain = await start(ready);
@@ -379,6 +394,10 @@ test("replays a legacy Mini archive only when asked and keeps its status unknown
   assert.equal(records[1].mirror, "gzip");
   assert.throws(() => matchedPairAccounting(records), /Pass --legacy/);
   assert.equal(matchedPairAccounting(records, { legacy: true }).count, 1);
+  const differentSite = { ...rows[1], run: 2, capture: { ...rows[1].capture, url: "https://different.example/" } };
+  writeFileSync(input, [...rows, differentSite].map((row) => `${JSON.stringify(row)}\n`).join(""));
+  assert.throws(() => buildRecords(input, { legacy: true }), /Legacy Mini baseline uses more than one HTTPS target/);
+  writeFileSync(input, rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
   assert.throws(() => matchedPairAccounting(records.map((row) => ({ ...row, host: "Primary" }))),
     /Record 1 does not use the current schema/);
   const mixed = records.map((row, index) => index ? { ...row, urlhaus: row.urlhaus.map((response) => ({ ...response, status: 200 })) } : row);

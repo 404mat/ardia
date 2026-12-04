@@ -5,6 +5,7 @@ import { createServer, request as httpRequest } from "node:http";
 import { createServer as createNetServer } from "node:net";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { inspect } from "node:util";
 import { forBuild, launchVariables, mergeLaunchEnv, scratchInstance } from "./launchEnv.mjs";
 
 import { isAlive } from "./pid.mjs";
@@ -13,16 +14,20 @@ export { isAlive, launchVariables, mergeLaunchEnv };
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const here = fileURLToPath(import.meta.url);
+const errorMessage = (error) => error instanceof Error ? error.message
+  : typeof error === "string" ? error : inspect(error, { customInspect: false });
 
 export async function withCleanup(run, cleanup) {
+  let failed = false;
   let failure;
   try { return await run(); } catch (error) {
+    failed = true;
     failure = error;
     throw error;
   } finally {
     try { await cleanup(); } catch (error) {
-      if (!failure) throw error;
-      throw new AggregateError([failure, error], `${failure.message}\nCleanup failed: ${error.message}`);
+      if (!failed) throw error;
+      throw new AggregateError([failure, error], `${errorMessage(failure)}\nCleanup failed: ${errorMessage(error)}`);
     }
   }
 }

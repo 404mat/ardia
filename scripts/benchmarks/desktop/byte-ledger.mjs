@@ -183,8 +183,13 @@ export function observeHelpers(rows, command, helperPrefix, helpers, otherPids, 
   const activePids = new Set(rows.map(({ pid }) => pid));
   if (otherPids.has(app?.pid)) throw new Error(`App PID ${app.pid} was observed on another process during the run`);
   for (const [pid, seen] of helpers) {
-    if (visible.has(pid) && seen.until === Infinity) seen.last = now;
-    else if (seen.until === Infinity || activePids.has(pid)) seen.until = seen.last;
+    if (!activePids.has(pid)) {
+      seen.until = seen.last;
+      continue;
+    }
+    if (!visible.has(pid)) throw new Error(`Helper PID ${pid} was observed on another process during the run`);
+    if (seen.until !== Infinity) throw new Error(`Helper PID ${pid} reappeared after leaving the process table`);
+    seen.last = now;
   }
   for (const pid of visible) {
     if (helpers.has(pid)) continue;
@@ -361,7 +366,7 @@ async function main() {
   mkdirSync(values.out, { recursive: true, mode: 0o700 });
   const data = mkdtempSync(join(realpathSync(values.out), "ledger-"));
   const signal = new AbortController();
-  for (const name of ["SIGINT", "SIGTERM"]) process.once(name, () => signal.abort());
+  for (const name of ["SIGINT", "SIGTERM"]) process.on(name, () => signal.abort());
   const binary = binaryOf(app);
   const chromiumBinary = join(app, "Contents/Frameworks/Chromium Framework.framework/Chromium Framework");
   const provenance = await identity(app, binary, chromiumBinary, values.revision);
@@ -374,7 +379,10 @@ async function main() {
   const args = [`--data-dir=${data}`];
   if (netLog) args.push(`--log-net-log=${netLog}`);
   const command = [binary, ...args].join(" ");
-  const sample = () => observeHelpers(processes(), command, helperPrefix, helpers, otherPids, Date.now());
+  const sample = () => {
+    const sampledAt = Date.now();
+    observeHelpers(processes(), command, helperPrefix, helpers, otherPids, sampledAt);
+  };
   const tap = await capture(values.interface, data, signal.signal);
   let instance;
   let started;
@@ -410,6 +418,7 @@ async function main() {
     if (!instance) return stopPendingApp(command);
     await withCleanup(() => instance.quit(), () => stopOwnedApp(instance.pid, command));
   });
+  signal.signal.throwIfAborted();
   const totals = ledger(result.rows, instance.pid, helpers);
   if (documentRejection) throw documentRejection;
   requireOnlineCapture(totals.processes.chromiumHelpers);

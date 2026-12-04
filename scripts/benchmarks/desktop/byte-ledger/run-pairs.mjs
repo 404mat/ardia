@@ -81,7 +81,7 @@ export async function runSeries(options, { signal, driver = defaultDriver, log =
     if (signal?.aborted) throw interrupted();
     const stdout = output ? openSync(output, "wx", 0o600) : "inherit";
     try {
-      child = spawn(command, args, { detached: true, stdio: ["ignore", stdout, "inherit"] });
+      child = spawn(command, args, { stdio: ["ignore", stdout, "inherit"] });
     } finally {
       if (typeof stdout === "number") closeSync(stdout);
     }

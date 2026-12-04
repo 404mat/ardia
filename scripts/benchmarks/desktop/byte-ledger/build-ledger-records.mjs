@@ -102,12 +102,19 @@ export function buildRecords(input, { legacy = false } = {}) {
   const layout = legacy ? layouts.legacy : layouts.current;
   const directory = dirname(resolve(input));
   const peerIds = new Map();
+  let legacyTarget;
   return readJSONLines(input).map(({ host, mode, scenario, run, netLog, capture }) => {
     const path = layout.netLog.exec(netLog);
     if (!path) throw new Error(`Unexpected relative NetLog path ${netLog}${legacy ? '' : '. Pass --legacy for an archive with netlog/mini or netlog/hosted.'}`);
     if (layout.hosts[path[1]] !== host) throw new Error(`Host ${host} does not match ${netLog}`);
     if (legacy !== Object.hasOwn(capture, 'url') || legacy === Object.hasOwn(capture, 'target')) {
       throw new Error(`${netLog} does not use the ${legacy ? 'legacy' : 'current'} capture schema`);
+    }
+    if (legacy && host === 'Mini' && mode === 'baseline' && scenario === 'site') {
+      const target = URL.parse(capture.url);
+      if (target?.protocol !== 'https:') throw new Error('Legacy Mini baseline requires an HTTPS target');
+      legacyTarget ??= target.href;
+      if (target.href !== legacyTarget) throw new Error('Legacy Mini baseline uses more than one HTTPS target');
     }
     const trace = JSON.parse(readFileSync(resolve(directory, netLog), 'utf8'));
     const { urlhaus, timing } = httpTiming(trace, capture, legacy);
