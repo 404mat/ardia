@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Usage: composited-start <command> [args...]
 #   Starts xcompmgr on $DISPLAY, waits until a compositing manager owns _NET_WM_CM_S0 (what Chromium's
-#   IsWindowCompositingSupported reads), then runs the command in its place. Exits 70 when no compositing manager
-#   takes the selection within COMPOSITED_START_SECONDS (default 10).
+#   IsWindowCompositingSupported reads), then runs the command, passes TERM, INT and HUP on to it, stops xcompmgr
+#   when it ends and exits with its status (128 + the signal when a signal ended it). Exits 70 when no compositing
+#   manager takes the selection within COMPOSITED_START_SECONDS (default 10).
 set -u
 if [[ $# -eq 0 || "$1" == -h || "$1" == --help ]]; then
   awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
@@ -25,12 +26,34 @@ sys.exit(0 if display and x.XGetSelectionOwner(display, x.XInternAtom(display, b
 '
 }
 
+stop_compositor() {
+  kill "$compositor" 2>/dev/null
+  wait "$compositor" 2>/dev/null
+}
+
+supervise() {
+  local child status
+  "$@" &
+  child=$!
+  trap 'kill -TERM "$child" 2>/dev/null' TERM
+  trap 'kill -INT "$child" 2>/dev/null' INT
+  trap 'kill -HUP "$child" 2>/dev/null' HUP
+  wait "$child"
+  status=$?
+  while kill -0 "$child" 2>/dev/null; do
+    wait "$child"
+    status=$?
+  done
+  stop_compositor
+  exit "$status"
+}
+
 xcompmgr -n &
 compositor=$!
 deadline=$((SECONDS + ${COMPOSITED_START_SECONDS:-10}))
 while ((SECONDS < deadline)); do
   if composited; then
-    exec "$@"
+    supervise "$@"
   fi
   if ! kill -0 "$compositor" 2>/dev/null; then
     echo "composited-start: xcompmgr exited before a compositing manager took _NET_WM_CM_S0" >&2
@@ -39,5 +62,5 @@ while ((SECONDS < deadline)); do
   sleep 0.1
 done
 echo "composited-start: no compositing manager took _NET_WM_CM_S0 within ${COMPOSITED_START_SECONDS:-10} s" >&2
-kill "$compositor" 2>/dev/null
+stop_compositor
 exit 70
