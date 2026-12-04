@@ -161,7 +161,7 @@ impl Tx<'_> {
                 tab_layout: w.tab_layout,
                 auto_hide_tabs: w.auto_hide_tabs,
                 profiles_left_at: w.profiles_left_at.clone(),
-                emptied_profile: w.emptied_profile.clone(),
+                emptied_profiles: w.emptied_profiles.clone(),
                 extra: Default::default(),
             },
             tabs: regular

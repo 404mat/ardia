@@ -50,20 +50,21 @@ pub(crate) fn newest_closed_window_in<'a>(
         .windows
         .iter()
         .rev()
-        .find(|closed| listed(closed.window.profile_id.as_ref()))
+        .find(|closed| listed(closed.window.profile_id.as_ref(), None))
         .map(|closed| &closed.id)
 }
 
 fn closed_profile_filter<'a>(
     state: &'a BrowserState,
     window: Option<&WindowId>,
-) -> impl Fn(Option<&ProfileId>) -> bool + 'a {
+) -> impl Fn(Option<&ProfileId>, Option<&WindowId>) -> bool + 'a {
     let target = window.and_then(|id| state.window(id.as_str()));
     let every_profile =
         target.is_none_or(|w| w.kind == WindowKind::Incognito || w.profile_id.is_incognito());
-    move |profile| {
+    move |profile, closed_in| {
         !profile.is_some_and(ProfileId::is_incognito)
-            && (every_profile || target.is_some_and(|w| state.lists_closed_in(w, profile)))
+            && (every_profile
+                || target.is_some_and(|w| state.lists_closed_in(w, profile, closed_in)))
     }
 }
 
@@ -75,7 +76,7 @@ pub fn recently_closed_in(
     let mut entries: Vec<(ardia_state::Millis, EntryId, String)> = Vec::new();
     for closed in state.closed.tabs.iter() {
         let profile = &closed.tab.profile_id;
-        if !listed(Some(profile)) {
+        if !listed(Some(profile), Some(&closed.window_id)) {
             continue;
         }
         let title = if closed.tab.title.is_empty() {
@@ -95,7 +96,7 @@ pub fn recently_closed_in(
     }
     for closed in state.closed.windows.iter() {
         let profile = closed.window.profile_id.as_ref();
-        if !listed(profile) {
+        if !listed(profile, None) {
             continue;
         }
         entries.push((
@@ -133,13 +134,7 @@ pub fn recently_closed_groups_in(
         .groups
         .iter()
         .filter(|closed| {
-            every_profile
-                || target.is_some_and(|w| {
-                    closed
-                        .tabs
-                        .first()
-                        .is_some_and(|tab| tab.profile_id == w.profile_id)
-                })
+            every_profile || target.is_some_and(|w| state.lists_closed_group_in(w, closed))
         })
         .collect();
     groups.sort_by_key(|closed| std::cmp::Reverse(closed.closed_at));
@@ -1773,6 +1768,36 @@ mod tests {
                 },
             },
         );
+        let grouped: Vec<TabId> = ["https://one.example/", "https://two.example/"]
+            .into_iter()
+            .filter_map(|url| {
+                act(
+                    &mut state,
+                    Action::NewTab {
+                        window: window.clone(),
+                        tab: ardia_state::NewTab {
+                            url: Some(url.into()),
+                            ..ardia_state::NewTab::default()
+                        },
+                    },
+                )
+                .tab
+            })
+            .collect();
+        act(
+            &mut state,
+            Action::CreateGroup {
+                tabs: grouped,
+                name: "Trip".into(),
+            },
+        );
+        let group = state
+            .groups
+            .values()
+            .find(|g| g.window_id == window)
+            .map(|g| g.id.clone())
+            .expect("a group");
+        act(&mut state, Action::CloseGroup { group });
         let work_tabs: Vec<TabId> = state
             .view_tabs(window.as_str(), None)
             .iter()
@@ -1797,6 +1822,19 @@ mod tests {
             recently_closed_in(&state, Some(&window))
                 .iter()
                 .any(|(id, _)| *id == video)
+        );
+        let trip = state
+            .closed
+            .groups
+            .iter()
+            .find(|g| g.group.name == "Trip")
+            .map(|g| g.id.clone())
+            .expect("the closed group");
+        assert!(
+            recently_closed_groups_in(&state, Some(&window))
+                .iter()
+                .any(|(id, _)| *id == trip),
+            "History's closed groups offer what ⇧⌘T and Clear see"
         );
     }
 

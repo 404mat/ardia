@@ -154,10 +154,10 @@ pub struct ClosedWindowFrame {
     pub profiles_left_at: indexmap::IndexMap<ProfileId, Millis>,
     #[serde(
         default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "json::lenient_option"
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "json::lenient"
     )]
-    pub emptied_profile: Option<crate::windows::EmptiedProfile>,
+    pub emptied_profiles: Vec<crate::windows::EmptiedProfile>,
     #[serde(flatten)]
     pub extra: Fields,
 }
@@ -813,17 +813,21 @@ pub fn recently_closed_to_clear(
     let Some(w) = target.filter(|w| w.kind != WindowKind::Incognito) else {
         return gone;
     };
-    let listed = |profile: Option<&ProfileId>| state.lists_closed_in(w, profile);
+    let listed = |profile: Option<&ProfileId>, closed_in: Option<&WindowId>| {
+        state.lists_closed_in(w, profile, closed_in)
+    };
     let closed = &state.closed;
     let tabs: Vec<&ClosedTab> = closed
         .tabs
         .iter()
-        .filter(|c| !c.tab.profile_id.is_incognito() && listed(Some(&c.tab.profile_id)))
+        .filter(|c| {
+            !c.tab.profile_id.is_incognito() && listed(Some(&c.tab.profile_id), Some(&c.window_id))
+        })
         .collect();
     let windows: Vec<&ClosedWindow> = closed
         .windows
         .iter()
-        .filter(|c| listed(c.window.profile_id.as_ref()))
+        .filter(|c| listed(c.window.profile_id.as_ref(), None))
         .collect();
     let any_regular_open = state
         .windows
@@ -856,7 +860,7 @@ pub fn recently_closed_to_clear(
         closed
             .groups
             .iter()
-            .filter(|g| g.tabs.first().is_some_and(|t| t.profile_id == w.profile_id))
+            .filter(|g| state.lists_closed_group_in(w, g))
             .map(|g| g.id.clone()),
     );
     gone

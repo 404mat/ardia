@@ -1,8 +1,9 @@
 mod common;
 
-use ardia_state::actions::{Action, NewTab};
+use ardia_state::actions::{Action, NewTab, PageUpdate};
 use ardia_state::ids::{ProfileId, TabId, WindowId};
 use ardia_state::model::TabPin;
+use ardia_state::settings::SettingsPatch;
 use ardia_state::windows::WindowKind;
 use common::{World, check_invariants};
 
@@ -368,5 +369,184 @@ fn clear_recently_closed_clears_what_reopen_and_history_offer_after_a_switch() {
         })
         .is_err(),
         "nothing is left to reopen in this window"
+    );
+}
+
+fn close_profile(w: &mut World, window: &WindowId) {
+    let tabs = shown_tabs(w, window);
+    close_last(w, tabs);
+}
+
+#[test]
+fn undo_for_the_profile_a_window_left_stays_with_that_window() {
+    let mut w = World::new();
+    let first = w.open();
+    let personal = w.default_profile();
+    w.open_tab(&first, "https://personal.test/");
+    let work = profile(&mut w, "Work");
+    switch(&mut w, &first, &work);
+    w.open_tab(&first, "https://video.test/");
+    close_profile(&mut w, &first);
+    assert_eq!(w.state.windows[&first].profile_id, personal);
+    let second = w.open();
+    switch(&mut w, &second, &work);
+    w.open_tab(&second, "https://stay.test/");
+    let elsewhere = w.open_tab(&second, "https://elsewhere.test/");
+    w.close(&[&elsewhere]);
+
+    let offered = match w.state.newest_closed(Some(&first)) {
+        Some(ardia_state::closed::ClosedEntry::Tab(c)) => c.tab.url.clone(),
+        _ => String::new(),
+    };
+    assert_eq!(
+        offered, "https://video.test/",
+        "⇧⌘T in the first window offers its own close, not the other window's"
+    );
+    w.act(Action::ClearRecentlyClosed {
+        window: Some(first.clone()),
+    });
+
+    assert!(!closed_url(&w, "https://video.test/"));
+    assert!(
+        closed_url(&w, "https://elsewhere.test/"),
+        "the other window's close stays for that window"
+    );
+    check_invariants(&w.state);
+}
+
+#[test]
+fn two_closes_in_a_row_undo_one_profile_at_a_time() {
+    let mut w = World::new();
+    let win = w.open();
+    let personal = w.default_profile();
+    w.open_tab(&win, "https://personal.test/");
+    let school = profile(&mut w, "School");
+    let work = profile(&mut w, "Work");
+    switch(&mut w, &win, &school);
+    w.open_tab(&win, "https://school.test/");
+    switch(&mut w, &win, &work);
+    w.open_tab(&win, "https://work.test/");
+    close_profile(&mut w, &win);
+    assert_eq!(w.state.windows[&win].profile_id, school);
+    close_profile(&mut w, &win);
+    assert_eq!(w.state.windows[&win].profile_id, personal);
+
+    w.act(Action::ReopenClosed {
+        window: Some(win.clone()),
+    });
+    assert_eq!(w.state.windows[&win].profile_id, school);
+    assert_eq!(w.active_url(&win), "https://school.test/");
+    w.act(Action::ReopenClosed {
+        window: Some(win.clone()),
+    });
+
+    assert_eq!(w.state.windows[&win].profile_id, work);
+    assert_eq!(w.active_url(&win), "https://work.test/");
+    check_invariants(&w.state);
+}
+
+#[test]
+fn a_session_saved_before_profiles_left_at_still_skips_a_background_only_profile() {
+    let mut w = World::new();
+    let win = w.open();
+    let personal = w.default_profile();
+    let personal_tab = w.open_tab(&win, "https://personal.test/");
+    let school = profile(&mut w, "School");
+    let work = profile(&mut w, "Work");
+    switch(&mut w, &win, &work);
+    w.open_tab(&win, "https://work.test/");
+    w.act(Action::NewTab {
+        window: win.clone(),
+        tab: NewTab {
+            url: Some("https://school.test/".into()),
+            profile: Some(school),
+            background: true,
+            ..NewTab::default()
+        },
+    });
+    for window in std::sync::Arc::make_mut(&mut w.state.windows).values_mut() {
+        std::sync::Arc::make_mut(window).profiles_left_at.clear();
+    }
+
+    close_profile(&mut w, &win);
+
+    assert_eq!(w.state.windows[&win].profile_id, personal);
+    assert_eq!(w.active(&win), personal_tab);
+}
+
+#[test]
+fn a_running_top_app_in_another_profile_keeps_the_window_open() {
+    let mut w = World::new();
+    let win = w.open();
+    let personal = w.default_profile();
+    w.act(Action::UpdateSettings {
+        patch: SettingsPatch::new().set("keepTopAppsRunning", true),
+        from_sync: false,
+    });
+    let app = w.open_tab(&win, "https://app.test/");
+    w.act(Action::PinTabs {
+        tabs: vec![app.clone()],
+        pin: Some(TabPin::TILE),
+    });
+    w.act(Action::UpdatePage {
+        tab: app.clone(),
+        update: PageUpdate {
+            url: Some("https://app.test/".into()),
+            ..PageUpdate::default()
+        },
+    });
+    for tab in shown_tabs(&w, &win) {
+        if tab != app {
+            w.close(&[&tab]);
+        }
+    }
+    assert!(w.state.tabs[&app].page.has_page());
+    let work = profile(&mut w, "Work");
+    switch(&mut w, &win, &work);
+    w.open_tab(&win, "https://work.test/");
+
+    close_profile(&mut w, &win);
+
+    assert!(w.state.windows.contains_key(&win));
+    assert_eq!(w.state.windows[&win].profile_id, personal);
+    assert_eq!(w.active(&win), app);
+}
+
+#[test]
+fn a_closed_group_of_the_profile_left_is_offered_and_cleared_together() {
+    let mut w = World::new();
+    let win = w.open();
+    w.open_tab(&win, "https://personal.test/");
+    let work = profile(&mut w, "Work");
+    switch(&mut w, &win, &work);
+    let one = w.open_tab(&win, "https://one.test/");
+    let two = w.open_tab(&win, "https://two.test/");
+    w.act(Action::CreateGroup {
+        tabs: vec![one, two],
+        name: "Trip".into(),
+    });
+    let group = w
+        .state
+        .groups
+        .values()
+        .find(|g| g.window_id == win)
+        .map(|g| g.id.clone())
+        .expect("a group");
+    w.act(Action::CloseGroup { group });
+    assert_eq!(w.state.closed.groups.len(), 1);
+    close_profile(&mut w, &win);
+    assert_ne!(w.state.windows[&win].profile_id, work);
+    assert!(matches!(
+        w.state.newest_closed(Some(&win)),
+        Some(ardia_state::closed::ClosedEntry::Group(_))
+    ));
+
+    w.act(Action::ClearRecentlyClosed {
+        window: Some(win.clone()),
+    });
+
+    assert!(
+        w.state.closed.groups.is_empty(),
+        "Clear takes the group ⇧⌘T would have reopened"
     );
 }

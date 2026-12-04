@@ -313,7 +313,8 @@ impl<'a> Tx<'a> {
                     (
                         id.clone(),
                         was.profile_id.clone(),
-                        w.emptied_profile.is_some() && w.emptied_profile == was.emptied_profile,
+                        !w.emptied_profiles.is_empty()
+                            && w.emptied_profiles == was.emptied_profiles,
                     )
                 })
             })
@@ -323,7 +324,7 @@ impl<'a> Tx<'a> {
             if let Some(w) = self.window_mut(&window) {
                 w.profiles_left_at.insert(profile, now);
                 if stale {
-                    w.emptied_profile = None;
+                    w.emptied_profiles.clear();
                 }
             }
         }

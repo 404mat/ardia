@@ -664,9 +664,11 @@ impl Tx<'_> {
             return false;
         }
         if let Some(w) = self.window_mut(window) {
-            w.emptied_profile = Some(crate::windows::EmptiedProfile {
+            w.emptied_profiles
+                .retain(|e| e.profile_id != emptied && e.profile_id != *profile);
+            w.emptied_profiles.push(crate::windows::EmptiedProfile {
                 profile_id: emptied,
-                showing: profile.clone(),
+                window_id: window.clone(),
             });
         }
         true
