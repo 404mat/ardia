@@ -13,6 +13,7 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/time/time.h"
 #include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/render_view_host.h"
 #include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/web_contents.h"
 #include "third_party/blink/public/common/input/web_gesture_event.h"
@@ -23,7 +24,7 @@ namespace ardia_win {
 namespace {
 
 using Wheel = blink::WebMouseWheelEvent;
-constexpr double kPixelsPerLine = 40;
+constexpr double kPixelsPerLine = 100.0 / 3.0;
 bool g_observer = false;
 std::map<content::RenderWidgetHost*, base::WeakPtr<content::WebContents>> g_reserved;
 std::map<content::WebContents*, uint64_t> g_documents;
@@ -34,7 +35,8 @@ content::RenderWidgetHost* Widget(content::WebContents* contents) {
 }
 
 content::WebContents* Page(content::RenderWidgetHost* widget) {
-  auto* contents = widget ? content::WebContents::FromRenderWidgetHost(widget) : nullptr;
+  auto* view = widget ? content::RenderViewHost::From(widget) : nullptr;
+  auto* contents = view ? content::WebContents::FromRenderViewHost(view) : nullptr;
   return contents && Widget(contents) == widget && Host::Get()->PageViewFor(contents) ? contents : nullptr;
 }
 
@@ -187,8 +189,16 @@ base::Value ForwardWheel(content::WebContents* contents, const base::DictValue& 
   event.SetPositionInWidget(*x, *y);
   event.delta_x = *dx * (*precise ? 1 : kPixelsPerLine);
   event.delta_y = *dy * (*precise ? 1 : kPixelsPerLine);
-  event.wheel_ticks_x = event.delta_x / ui::MouseWheelEvent::kWheelDelta;
-  event.wheel_ticks_y = event.delta_y / ui::MouseWheelEvent::kWheelDelta;
+  if (*precise) {
+    event.wheel_ticks_x = event.delta_x / ui::MouseWheelEvent::kWheelDelta;
+    event.wheel_ticks_y = event.delta_y / ui::MouseWheelEvent::kWheelDelta;
+  } else {
+    UINT chars = 3, lines = 3;
+    ::SystemParametersInfoW(SPI_GETWHEELSCROLLCHARS, 0, &chars, 0);
+    ::SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
+    event.wheel_ticks_x = chars ? *dx / chars : 0;
+    event.wheel_ticks_y = lines && lines != WHEEL_PAGESCROLL ? *dy / lines : 0;
+  }
   event.delta_units = *precise ? ui::ScrollGranularity::kScrollByPrecisePixel : ui::ScrollGranularity::kScrollByPixel;
   event.phase = *phase;
   event.momentum_phase = *momentum;

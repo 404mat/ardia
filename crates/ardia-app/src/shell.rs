@@ -659,7 +659,9 @@ impl Shell {
         let handle = match opened {
             Ok(handle) => handle,
             Err(problem) => {
-                log::info!("ardia-ui didn't open {window} ({problem}), so a placeholder stands in");
+                log::info!(
+                    "ardia-ui didn't open {window} ({problem:#}), so a placeholder stands in"
+                );
                 let title = match kind {
                     WindowKind::LittleArdia => "Little Ardia",
                     WindowKind::Incognito => "Ardia — Incognito",
@@ -674,7 +676,7 @@ impl Shell {
                 ) {
                     Ok(handle) => handle,
                     Err(problem) => {
-                        log::error!("{window} has no window on screen: {problem}");
+                        log::error!("{window} has no window on screen: {problem:#}");
                         return;
                     }
                 }
@@ -814,14 +816,16 @@ impl Shell {
                 handle
             }
             Err(problem) => {
-                log::info!("ardia-ui didn't open {kind:?} ({problem}), so a placeholder stands in");
+                log::info!(
+                    "ardia-ui didn't open {kind:?} ({problem:#}), so a placeholder stands in"
+                );
                 match open_placeholder(cx, &self.coordinator, None, utility_title(kind), None) {
                     Ok(handle) => {
                         let _ = handle.update(cx, |_, window, _| float_utility(window, kind));
                         handle
                     }
                     Err(problem) => {
-                        log::error!("{kind:?} has no window on screen: {problem}");
+                        log::error!("{kind:?} has no window on screen: {problem:#}");
                         return;
                     }
                 }

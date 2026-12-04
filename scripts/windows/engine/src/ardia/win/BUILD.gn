@@ -45,6 +45,7 @@ source_set("win") {
     "//ardia/linux/ac_linux_link_tabs.cc",
     "//ardia/linux/ac_linux_link_tabs.h",
     "//ardia/linux/ac_linux_hardware.h",
+    "//ardia/linux/ac_linux_app_call.h",
     "//ardia/linux/ac_linux_app_core.cc",
     "//ardia/linux/ac_linux_app_core.h",
     "//ardia/linux/ac_linux_document_reducer.cc",
