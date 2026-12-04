@@ -680,12 +680,22 @@ impl StatusPresence {
 
 #[derive(Clone, Debug, Default)]
 struct LoadingPresence {
+    tab: Option<TabId>,
     fill: Option<LoadFill>,
     loading_since: Option<Instant>,
     long_counted: bool,
 }
 
 impl LoadingPresence {
+    fn follow(&mut self, tab: Option<&TabId>) {
+        if self.tab.as_ref() != tab {
+            *self = LoadingPresence {
+                tab: tab.cloned(),
+                ..LoadingPresence::default()
+            };
+        }
+    }
+
     fn shown(&self, now: Instant) -> bool {
         self.fill.as_ref().is_some_and(|fill| fill.shown(now))
     }
@@ -911,6 +921,7 @@ impl PaneOverlays {
             input.overlay.status_at_top,
             now,
         );
+        self.loading.follow(input.tab);
         let loading = self.loading.sync(input.loading, now);
         let notice = self.notice.sync(input.notice, now);
         let control = self.control.sync(&input.control, now);
@@ -1924,20 +1935,54 @@ mod tests {
     #[test]
     fn the_glow_light_follows_the_pages_progress() {
         use crate::content::load_fill::PROGRESS;
+        fn on(overlays: &mut PaneOverlays, tab: &str, load: LoadingInput, at: Instant) -> bool {
+            overlays.sync(
+                OverlayInput {
+                    tab: Some(&TabId::new(tab)),
+                    overlay: &PageOverlay::default(),
+                    loading: load,
+                    notice: None,
+                    control: ProgramControl::default(),
+                },
+                at,
+            )
+        }
         let start = Instant::now();
-        let mut glow = LoadingPresence::default();
-        glow.sync(load(true, 0.2), start);
+        let mut overlays = PaneOverlays::default();
+        on(&mut overlays, "a", load(true, 0.2), start);
         let shown = start + LOADING_SHOW_AFTER;
-        glow.sync(load(true, 0.2), shown);
+        on(&mut overlays, "a", load(true, 0.2), shown);
+        let glow = &overlays.loading;
         let early = glow.frame(shown + PROGRESS).expect("a lasting load shows");
         assert!((early.filled - 0.2).abs() < 1e-3, "filled {}", early.filled);
         let later = shown + Duration::from_millis(400);
-        glow.sync(load(true, 0.5), later);
+        on(&mut overlays, "a", load(true, 0.5), later);
+        let glow = &overlays.loading;
         let mid = glow.frame(later + PROGRESS / 2).expect("still loading");
         assert!(mid.filled > early.filled && mid.filled < 0.5);
         let moved = glow.frame(later + PROGRESS).expect("still loading");
         assert!((moved.filled - 0.5).abs() < 1e-3, "filled {}", moved.filled);
         assert_eq!(moved.comet, 0.0);
+
+        let switched = later + PROGRESS;
+        on(&mut overlays, "b", load(true, 0.15), switched);
+        assert!(
+            overlays.loading.frame(switched).is_none(),
+            "a's glow carried to b"
+        );
+        let b_shown = switched + LOADING_SHOW_AFTER;
+        on(&mut overlays, "b", load(true, 0.15), b_shown);
+        let b = overlays
+            .loading
+            .frame(b_shown + PROGRESS)
+            .expect("b's lasting load shows");
+        assert!((b.filled - 0.15).abs() < 1e-3, "filled {}", b.filled);
+        let loaded = b_shown + PROGRESS;
+        assert!(!on(&mut overlays, "c", load(false, 1.0), loaded));
+        assert!(
+            overlays.loading.frame(loaded).is_none(),
+            "b's finish swept over c"
+        );
     }
 
     #[test]
