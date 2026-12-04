@@ -1650,3 +1650,59 @@ fn a_recent_device_tab_opens_nothing_when_its_window_switches_profile_before_it_
     );
     assert_eq!(counted("synced_tab_no_profile_window"), 1);
 }
+
+#[test]
+#[cfg(unix)]
+fn a_send_checks_its_request_and_its_page_only_once_it_holds_the_document() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().to_string_lossy().into_owned();
+    let a = mac("Sender Mac");
+    let b = mac("Receiver Mac");
+    a.engine.turn_on(&path).unwrap();
+    cycle(&[&a]);
+    let words = a.engine.recovery_words().unwrap();
+    b.engine.enter_phrase(&path, &words.join(" ")).unwrap();
+    cycle(&[&b, &a, &b, &a]);
+    let b_id = b.engine.published().device_id.unwrap();
+    let url = "https://example.com/checked";
+    let tab = add_tab(&a, url);
+
+    assert!(
+        !a.engine
+            .send_tab_if(&tab, &b_id, Some("https://example.com/before"), || true),
+        "a tab that moved on from the page that was checked isn't sent"
+    );
+
+    let wanted = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let held = a.engine.doc.lock();
+    let engine = a.engine.clone();
+    let asked = wanted.clone();
+    let (tab_id, device) = (tab.clone(), b_id.clone());
+    let sending = std::thread::spawn(move || {
+        engine.send_tab_if(&tab_id, &device, Some(url), move || {
+            asked.load(std::sync::atomic::Ordering::Acquire)
+        })
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while a.engine.inner.try_lock().is_some() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the send never took the engine's lock"
+        );
+        std::thread::yield_now();
+    }
+    assert!(!sending.is_finished(), "the send waits for the document");
+    wanted.store(false, std::sync::atomic::Ordering::Release);
+    drop(held);
+    assert!(
+        !sending.join().unwrap(),
+        "a request that ended while it waited sends nothing"
+    );
+
+    let doc = a.engine.doc.clone();
+    assert!(
+        a.engine
+            .send_tab_if(&tab, &b_id, Some(url), || doc.try_lock().is_none()),
+        "the same send goes, and it asks whether it's still wanted only with the document held"
+    );
+}
