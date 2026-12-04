@@ -85,7 +85,7 @@ struct Overlay {
 /// that order from the back, shared by the window backdrop and visual effects.
 pub(super) struct LayerStack {
     pub(super) view: Retained<NSView>,
-    backing: Retained<AnyObject>,
+    pub(super) backing: Retained<AnyObject>,
     pub(super) base: Retained<AnyObject>,
     pub(super) gradient: Retained<AnyObject>,
     pub(super) overlay_gradient: Retained<AnyObject>,
@@ -827,6 +827,7 @@ mod tests {
             assert_eq!(
                 order,
                 [
+                    Retained::as_ptr(&overlay.layers.backing),
                     Retained::as_ptr(&overlay.layers.base),
                     Retained::as_ptr(&overlay.layers.gradient_group),
                     Retained::as_ptr(&overlay.layers.grain),

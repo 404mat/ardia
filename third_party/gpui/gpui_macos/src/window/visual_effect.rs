@@ -1048,6 +1048,7 @@ mod tests {
             assert_eq!(
                 sublayers(&stack_layer),
                 [
+                    Retained::as_ptr(&stack.backing),
                     Retained::as_ptr(&stack.base),
                     Retained::as_ptr(&stack.gradient_group),
                     Retained::as_ptr(&stack.grain),
@@ -1068,6 +1069,60 @@ mod tests {
             let frame: NSRect = msg_send![&*stack.grain, frame];
             assert_eq!(frame.size, NSSize::new(50., 30.));
         }
+    }
+
+    #[test]
+    fn a_dark_material_that_looks_inactive_sits_on_an_opaque_backing() {
+        let mut harness = Harness::new();
+        let backing_shown = |harness: &Harness| {
+            let stack = harness.view.layers.borrow();
+            let stack = stack.as_ref().expect("a layer stack");
+            let hidden: Bool = unsafe { msg_send![&*stack.backing, isHidden] };
+            !hidden.as_bool()
+        };
+        let mut placement = panel(VisualEffectMaterial::Raw(29));
+        placement.layers = Some(Arc::new(panel_layers()));
+        placement.appearance = BackdropAppearance::Dark;
+        placement.state = VisualEffectState::FollowsWindowActiveState;
+        harness.apply(placement.clone());
+        assert!(
+            backing_shown(&harness),
+            "a windowless view never looks key, so it shows its inactive look"
+        );
+        if let Some(stack) = harness.view.layers.borrow().as_ref() {
+            let color = color_of(&stack.backing);
+            assert!(!color.is_null());
+            assert_eq!(unsafe { CGColor::alpha(Some(&*color)) }, 1.);
+            stack.show_backing(true);
+        }
+        assert!(!backing_shown(&harness), "a key window keeps its live blur");
+
+        let active = EffectPlacement {
+            state: VisualEffectState::Active,
+            ..placement.clone()
+        };
+        harness.apply(active);
+        assert!(
+            !backing_shown(&harness),
+            "an always-active material keeps its blur"
+        );
+
+        let inactive = EffectPlacement {
+            state: VisualEffectState::Inactive,
+            ..placement.clone()
+        };
+        harness.apply(inactive);
+        assert!(backing_shown(&harness));
+
+        let light = EffectPlacement {
+            appearance: BackdropAppearance::Light,
+            ..placement
+        };
+        harness.apply(light);
+        assert!(
+            !backing_shown(&harness),
+            "the light material is opaque while inactive"
+        );
     }
 
     fn gradient_space(harness: &Harness) -> String {

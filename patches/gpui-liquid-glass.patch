@@ -48161,10 +48161,10 @@ index 2601fc55ee14367935a091d77833540d25156e4e..cadcac74109c865bad8a9fa2d20ce555
      fn display_id_for_screen_handles_missing_metadata() {
 diff --git a/third_party/gpui/gpui_macos/src/window/backdrop.rs b/third_party/gpui/gpui_macos/src/window/backdrop.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..07457bc189b9bbe4dd944fac0e19c062515ff9ba
+index 0000000000000000000000000000000000000000..bfd6619bddacebd8ba1d6a18d887378e2afba8fb
 --- /dev/null
 +++ b/third_party/gpui/gpui_macos/src/window/backdrop.rs
-@@ -0,0 +1,1185 @@
+@@ -0,0 +1,1186 @@
 +use super::liquid_glass::{
 +    appearance, new_layer, ns_color, set_layer_color, transparent_class, with_disabled_actions,
 +};
@@ -48252,7 +48252,7 @@ index 0000000000000000000000000000000000000000..07457bc189b9bbe4dd944fac0e19c062
 +/// that order from the back, shared by the window backdrop and visual effects.
 +pub(super) struct LayerStack {
 +    pub(super) view: Retained<NSView>,
-+    backing: Retained<AnyObject>,
++    pub(super) backing: Retained<AnyObject>,
 +    pub(super) base: Retained<AnyObject>,
 +    pub(super) gradient: Retained<AnyObject>,
 +    pub(super) overlay_gradient: Retained<AnyObject>,
@@ -48994,6 +48994,7 @@ index 0000000000000000000000000000000000000000..07457bc189b9bbe4dd944fac0e19c062
 +            assert_eq!(
 +                order,
 +                [
++                    Retained::as_ptr(&overlay.layers.backing),
 +                    Retained::as_ptr(&overlay.layers.base),
 +                    Retained::as_ptr(&overlay.layers.gradient_group),
 +                    Retained::as_ptr(&overlay.layers.grain),
@@ -62434,10 +62435,10 @@ index 0000000000000000000000000000000000000000..f6896be858491963698ae4500d2755f0
 +}
 diff --git a/third_party/gpui/gpui_macos/src/window/visual_effect.rs b/third_party/gpui/gpui_macos/src/window/visual_effect.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..18011ddacc8c848fc9ddcc6d7618470de18ea44b
+index 0000000000000000000000000000000000000000..b5ea7586981a04044b2c8b669d8bbbaa6ef4be9f
 --- /dev/null
 +++ b/third_party/gpui/gpui_macos/src/window/visual_effect.rs
-@@ -0,0 +1,1322 @@
+@@ -0,0 +1,1377 @@
 +use super::{
 +    backdrop::{LayerContent, LayerStack, inactive_backing},
 +    composited_groups::{CompositedLayout, Container, PreparedGroup},
@@ -63488,6 +63489,7 @@ index 0000000000000000000000000000000000000000..18011ddacc8c848fc9ddcc6d7618470d
 +            assert_eq!(
 +                sublayers(&stack_layer),
 +                [
++                    Retained::as_ptr(&stack.backing),
 +                    Retained::as_ptr(&stack.base),
 +                    Retained::as_ptr(&stack.gradient_group),
 +                    Retained::as_ptr(&stack.grain),
@@ -63508,6 +63510,60 @@ index 0000000000000000000000000000000000000000..18011ddacc8c848fc9ddcc6d7618470d
 +            let frame: NSRect = msg_send![&*stack.grain, frame];
 +            assert_eq!(frame.size, NSSize::new(50., 30.));
 +        }
++    }
++
++    #[test]
++    fn a_dark_material_that_looks_inactive_sits_on_an_opaque_backing() {
++        let mut harness = Harness::new();
++        let backing_shown = |harness: &Harness| {
++            let stack = harness.view.layers.borrow();
++            let stack = stack.as_ref().expect("a layer stack");
++            let hidden: Bool = unsafe { msg_send![&*stack.backing, isHidden] };
++            !hidden.as_bool()
++        };
++        let mut placement = panel(VisualEffectMaterial::Raw(29));
++        placement.layers = Some(Arc::new(panel_layers()));
++        placement.appearance = BackdropAppearance::Dark;
++        placement.state = VisualEffectState::FollowsWindowActiveState;
++        harness.apply(placement.clone());
++        assert!(
++            backing_shown(&harness),
++            "a windowless view never looks key, so it shows its inactive look"
++        );
++        if let Some(stack) = harness.view.layers.borrow().as_ref() {
++            let color = color_of(&stack.backing);
++            assert!(!color.is_null());
++            assert_eq!(unsafe { CGColor::alpha(Some(&*color)) }, 1.);
++            stack.show_backing(true);
++        }
++        assert!(!backing_shown(&harness), "a key window keeps its live blur");
++
++        let active = EffectPlacement {
++            state: VisualEffectState::Active,
++            ..placement.clone()
++        };
++        harness.apply(active);
++        assert!(
++            !backing_shown(&harness),
++            "an always-active material keeps its blur"
++        );
++
++        let inactive = EffectPlacement {
++            state: VisualEffectState::Inactive,
++            ..placement.clone()
++        };
++        harness.apply(inactive);
++        assert!(backing_shown(&harness));
++
++        let light = EffectPlacement {
++            appearance: BackdropAppearance::Light,
++            ..placement
++        };
++        harness.apply(light);
++        assert!(
++            !backing_shown(&harness),
++            "the light material is opaque while inactive"
++        );
 +    }
 +
 +    fn gradient_space(harness: &Harness) -> String {
