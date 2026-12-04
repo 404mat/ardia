@@ -88,6 +88,14 @@ class DesktopLayerTests(unittest.TestCase):
         self.assertEqual(sorted(routed), sorted(system))
 
 
+@unittest.skipUnless(shutil.which('node'), 'no Node.js runtime')
+class CaptureBlocksFixtureTests(unittest.TestCase):
+    def test_fixed_query_rejects_stale_geometry(self):
+        result = subprocess.run(['node', '--test', str(ROOT / 'tests/capture_blocks.test.mjs')],
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
 @unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')
 class StandaloneHeaderTests(unittest.TestCase):
     def test_each_plain_header_compiles_on_its_own(self):

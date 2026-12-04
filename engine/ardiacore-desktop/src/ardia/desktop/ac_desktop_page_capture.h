@@ -8,6 +8,8 @@
 #include <vector>
 
 #include "base/functional/callback.h"
+#include "base/time/time.h"
+#include "base/values.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/gfx/geometry/rect_f.h"
 #include "ui/gfx/geometry/size_f.h"
@@ -32,6 +34,7 @@ class Service {
   using Lookup = base::RepeatingCallback<content::WebContents*(std::string_view)>;
   using Clipboard = base::RepeatingCallback<bool(const SkBitmap&, const gfx::SizeF&)>;
   using Done = base::OnceCallback<void(Status, Image)>;
+  using BlocksDone = base::OnceCallback<void(Status, base::DictValue)>;
 
   Service(Lookup lookup, Clipboard clipboard);
   ~Service();
@@ -39,6 +42,8 @@ class Service {
   Service& operator=(const Service&) = delete;
 
   bool TakeFrame(std::string key, Done done);
+  bool CaptureBlocks(std::string key, uint64_t frame, float x, float y,
+                     float backing, base::TimeDelta timeout, BlocksDone done);
   bool CopyArea(uint64_t frame, const gfx::RectF& pixels,
                 const gfx::SizeF& points, Done done);
   void ReleaseFrame(uint64_t frame);
