@@ -1193,6 +1193,7 @@ impl AppCoordinator {
         let run = {
             let mut bridge = self.bridge.lock();
             bridge.import_runs += 1;
+            bridge.import_prompt_window = None;
             let run = bridge.import_runs;
             bridge.import = Some(ImportProgress::new(run, source, stages));
             run

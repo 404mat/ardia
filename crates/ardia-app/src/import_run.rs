@@ -843,12 +843,20 @@ fn dia_profile_tabs(
 pub const UNLOCK_IN_WINDOW: &str = "Open Import Browser Data to unlock it";
 
 pub fn run(coordinator: &AppCoordinator, plan: ImportPlan) {
-    run_locked(coordinator, plan, Vec::new());
+    run_locked(coordinator, plan, Vec::new(), None);
+}
+
+pub fn run_in_window(
+    coordinator: &AppCoordinator,
+    plan: ImportPlan,
+    window: ardia_state::WindowId,
+) {
+    run_locked(coordinator, plan, Vec::new(), Some(window));
 }
 
 pub fn run_without_unlocking(coordinator: &AppCoordinator, mut plan: ImportPlan) {
     if family(&plan) == Family::Firefox {
-        run_locked(coordinator, plan, Vec::new());
+        run_locked(coordinator, plan, Vec::new(), coordinator.focused_window());
         return;
     }
     plan.without_key = true;
@@ -860,10 +868,15 @@ pub fn run_without_unlocking(coordinator: &AppCoordinator, mut plan: ImportPlan)
         .collect();
     plan.kinds
         .retain(|kind| !ENCRYPTED_KINDS.contains(&kind.as_str()));
-    run_locked(coordinator, plan, locked);
+    run_locked(coordinator, plan, locked, coordinator.focused_window());
 }
 
-fn run_locked(coordinator: &AppCoordinator, plan: ImportPlan, locked: Vec<String>) {
+fn run_locked(
+    coordinator: &AppCoordinator,
+    plan: ImportPlan,
+    locked: Vec<String>,
+    window: Option<ardia_state::WindowId>,
+) {
     let cancel = Arc::new(AtomicBool::new(false));
     if let Some(previous) = coordinator
         .bridge
@@ -896,6 +909,7 @@ fn run_locked(coordinator: &AppCoordinator, plan: ImportPlan, locked: Vec<String
     }
     let nothing_to_read = plan.kinds.is_empty();
     let run = coordinator.begin_import(&plan.source_name, stages);
+    coordinator.bridge.lock().import_prompt_window = window;
     coordinator.update_import(run, |progress| {
         progress.preparing = plan.profiles.len().max(1);
         for stage in &mut progress.stages {
@@ -3412,6 +3426,54 @@ mod tests {
                 vec![dia_group("Desk", &["https://desk.example/"])],
             ),
         ]
+    }
+
+    #[test]
+    fn cancelled_or_superseded_clash_answers_never_ask_again_or_apply_data() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let _serial = crate::telemetry::test_client::serial();
+        for superseded in [false, true] {
+            let app = coordinator(|_| {});
+            let starter = app.store().snapshot().last_active_profile();
+            made_profile(&app, "Work");
+            made_profile(&app, "Other");
+            let before = app.store().snapshot();
+            let plan = dia_tabs_into(Some(starter));
+            let mut read = alpha_then_work();
+            read.push(dia_profile_read(
+                "Other",
+                "Profile 2",
+                vec![dia_group("Keep", &["https://keep.example/"])],
+            ));
+            let cancel = Arc::new(AtomicBool::new(false));
+            let run = app.begin_import(&plan.source_name, Vec::new());
+            let origin = ardia_state::WindowId::new("import:origin");
+            {
+                let mut bridge = app.bridge.lock();
+                bridge.import_cancel = Some(Arc::clone(&cancel));
+                bridge.import_prompt_window = Some(origin.clone());
+            }
+            ardia_ui::UiHost::cancel_import_in_window(
+                &*app,
+                ardia_state::WindowId::new("import:other"),
+            );
+            assert!(!cancel.load(Ordering::Acquire));
+            app.hold_confirmations();
+            app.apply_import_after_asking(run, Arc::clone(&cancel), plan, Ok(read), None);
+            app.poll_parked();
+            assert_eq!(app.held_confirmations(), 1);
+            if superseded {
+                app.begin_import("New run", Vec::new());
+            } else {
+                ardia_ui::UiHost::cancel_import_in_window(&*app, origin);
+                assert!(cancel.load(Ordering::Acquire));
+            }
+            app.answer_held_confirmations(false);
+            app.hold_confirmations();
+            app.poll_parked();
+            assert_eq!(app.held_confirmations(), 0);
+            assert!(Arc::ptr_eq(&app.store().snapshot(), &before));
+        }
     }
 
     #[test]
