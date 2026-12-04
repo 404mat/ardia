@@ -4837,6 +4837,20 @@ impl BrowserWindowView {
                     rect,
                     crate::window::looks_active_in(window, cx),
                     self.holds_key_appearance(cx),
+                    crate::window::caption_buttons::window_controls(
+                        &chrome,
+                        ardia_state::shortcuts::Platform::current(),
+                        window.is_maximized(),
+                        [rect.x, rect.y],
+                    ),
+                ))
+            })
+            .when(layout.peek.is_none(), |this| {
+                this.children(crate::window::caption_buttons::window_controls(
+                    &chrome,
+                    ardia_state::shortcuts::Platform::current(),
+                    window.is_maximized(),
+                    [0.0, 0.0],
                 ))
             })
             .children(floating_resize.map(&resize_handle))

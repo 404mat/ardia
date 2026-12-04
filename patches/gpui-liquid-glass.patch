@@ -76731,7 +76731,7 @@ index e849773b1095d1f997058c473fe5587aa7ff3887..c01e22e5551445e74b7f962eb2902201
 +    return float4(0., 0., 0., input.opacity);
 +}
 diff --git a/third_party/gpui/gpui_windows/src/window.rs b/third_party/gpui/gpui_windows/src/window.rs
-index 34181383bc3016ccfb3c05441581c12fcb00f7a7..929911f9e7493c8fa908cf034d6ce77506333838 100644
+index 34181383bc3016ccfb3c05441581c12fcb00f7a7..832668e177a085e212ee6ba59bc6c37b1ba35b6d 100644
 --- a/third_party/gpui/gpui_windows/src/window.rs
 +++ b/third_party/gpui/gpui_windows/src/window.rs
 @@ -109,6 +109,7 @@ pub(crate) struct WindowsWindowInner {
@@ -76769,7 +76769,7 @@ index 34181383bc3016ccfb3c05441581c12fcb00f7a7..929911f9e7493c8fa908cf034d6ce775
          unsafe { ShowWindowAsync(self.0.hwnd, SW_HIDE).ok().log_err() };
          // `DestroyWindow` below sends `WM_SHOWWINDOW`; without a callback the
          // resulting visibility report has nothing to notify.
-@@ -622,9 +629,9 @@ impl Drop for WindowsWindow {
+@@ -622,15 +629,34 @@ impl Drop for WindowsWindow {
              .spawn(async move {
                  this.dialog_owner.when_idle().await;
                  let handle = this.hwnd;
@@ -76782,7 +76782,32 @@ index 34181383bc3016ccfb3c05441581c12fcb00f7a7..929911f9e7493c8fa908cf034d6ce775
                  }
              })
              .detach();
-@@ -937,6 +944,11 @@ impl PlatformWindow for WindowsWindow {
+     }
+ }
+ 
++fn window_move_command(is_movable: bool, is_fullscreen: bool) -> Option<u32> {
++    (is_movable && !is_fullscreen).then_some(SC_MOVE | HTCAPTION)
++}
++
++fn titlebar_double_click_command(
++    is_resizable: bool,
++    is_fullscreen: bool,
++    is_maximized: bool,
++) -> Option<u32> {
++    if !is_resizable || is_fullscreen {
++        return None;
++    }
++    Some(if is_maximized {
++        SC_RESTORE
++    } else {
++        SC_MAXIMIZE
++    })
++}
++
+ impl PlatformWindow for WindowsWindow {
+     fn bounds(&self) -> Bounds<Pixels> {
+         self.state.bounds()
+@@ -937,6 +963,11 @@ impl PlatformWindow for WindowsWindow {
                  // DWMSBT_TABBEDWINDOW => MicaAlt
                  dwm_set_window_composition_attribute(hwnd, 4);
              }
@@ -76794,7 +76819,47 @@ index 34181383bc3016ccfb3c05441581c12fcb00f7a7..929911f9e7493c8fa908cf034d6ce775
          }
      }
  
-@@ -1033,20 +1045,81 @@ impl PlatformWindow for WindowsWindow {
+@@ -955,6 +986,39 @@ impl PlatformWindow for WindowsWindow {
+         }
+     }
+ 
++    fn start_window_move(&self) {
++        if let Some(command) = window_move_command(self.0.is_movable, self.state.is_fullscreen()) {
++            unsafe {
++                ReleaseCapture().log_err();
++                PostMessageW(
++                    Some(self.0.hwnd),
++                    WM_SYSCOMMAND,
++                    WPARAM(command as usize),
++                    LPARAM(0),
++                )
++                .log_err();
++            }
++        }
++    }
++
++    fn titlebar_double_click(&self, is_resizable: bool, _is_minimizable: bool) {
++        if let Some(command) = titlebar_double_click_command(
++            is_resizable,
++            self.state.is_fullscreen(),
++            self.state.is_maximized(),
++        ) {
++            unsafe {
++                PostMessageW(
++                    Some(self.0.hwnd),
++                    WM_SYSCOMMAND,
++                    WPARAM(command as usize),
++                    LPARAM(0),
++                )
++                .log_err();
++            }
++        }
++    }
++
+     fn toggle_fullscreen(&self) {
+         if unsafe { IsWindowVisible(self.0.hwnd).as_bool() } {
+             self.0.toggle_fullscreen();
+@@ -1033,20 +1097,81 @@ impl PlatformWindow for WindowsWindow {
              .set(Some(callback));
      }
  
@@ -76882,7 +76947,7 @@ index 34181383bc3016ccfb3c05441581c12fcb00f7a7..929911f9e7493c8fa908cf034d6ce775
      }
  
      fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
-@@ -1601,27 +1674,24 @@ fn retrieve_window_placement(
+@@ -1601,27 +1726,24 @@ fn retrieve_window_placement(
      Ok(placement)
  }
  
@@ -76915,3 +76980,41 @@ index 34181383bc3016ccfb3c05441581c12fcb00f7a7..929911f9e7493c8fa908cf034d6ce775
      }
  }
  
+@@ -1705,9 +1827,10 @@ fn is_cloaked(hwnd: HWND) -> bool {
+ 
+ #[cfg(test)]
+ mod tests {
+-    use super::ClickState;
++    use super::{ClickState, titlebar_double_click_command, window_move_command};
+     use gpui::{DevicePixels, MouseButton, point};
+     use std::time::Duration;
++    use windows::Win32::UI::WindowsAndMessaging::{HTCAPTION, SC_MAXIMIZE, SC_MOVE, SC_RESTORE};
+ 
+     #[test]
+     fn test_double_click_interval() {
+@@ -1757,4 +1880,25 @@ mod tests {
+             1
+         );
+     }
++
++    #[test]
++    fn a_drag_moves_only_a_movable_window_that_is_not_full_screen() {
++        assert_eq!(window_move_command(true, false), Some(SC_MOVE | HTCAPTION));
++        assert_eq!(window_move_command(false, false), None);
++        assert_eq!(window_move_command(true, true), None);
++    }
++
++    #[test]
++    fn a_titlebar_double_click_maximizes_or_restores_like_the_system_caption() {
++        assert_eq!(
++            titlebar_double_click_command(true, false, false),
++            Some(SC_MAXIMIZE)
++        );
++        assert_eq!(
++            titlebar_double_click_command(true, false, true),
++            Some(SC_RESTORE)
++        );
++        assert_eq!(titlebar_double_click_command(false, false, false), None);
++        assert_eq!(titlebar_double_click_command(true, true, false), None);
++    }
+ }
