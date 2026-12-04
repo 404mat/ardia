@@ -24,6 +24,10 @@ internal class PageSound<F : Any>(private val tell: (F, String) -> Unit, private
         changed()
     }
 
+    fun forget(frame: F) {
+        heard(PREFIX + QUIET, frame)
+    }
+
     fun forgetSilentFrames() {
         if (soundingFrames.isEmpty()) return
         val oldestKept = now() - SILENT_AFTER_MILLIS

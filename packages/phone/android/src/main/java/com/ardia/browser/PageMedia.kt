@@ -37,6 +37,8 @@ internal class PageMedia(
 
     fun heard(data: String?, reply: JavaScriptReplyProxy, from: Int): Boolean = publisher.heard(data, reply, from)
 
+    fun forget(reply: JavaScriptReplyProxy) = publisher.forget(reply)
+
     fun transferring() = publisher.transferring()
 
     fun command(name: String, seconds: Double?, playback: Int? = null, frame: String? = null): Boolean = publisher.command(name, seconds, playback, frame)

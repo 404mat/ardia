@@ -1,18 +1,25 @@
 package com.ardia.browser
 
 import java.util.UUID
-import java.util.WeakHashMap
 
 internal class PageMediaDocument<R : Any>(
     private val evaluate: (String) -> Unit,
     private val post: (R, String) -> Unit,
     private val later: (() -> Unit) -> Unit,
     private val changed: () -> Unit,
+    private val retire: (R) -> Unit,
     private val receive: (R, String) -> Unit,
 ) {
-    private val admitted = WeakHashMap<R, Unit>()
+    private class Frame(val document: String) {
+        var nonce: String? = null
+        var admitted = false
+        val queued = ArrayList<String>()
+    }
+
+    private val frames = mutableMapOf<R, Frame>()
+    private val documents = mutableMapOf<String, R>()
     private var main: R? = null
-    private var challenge: String? = null
+    private var mainNonce: String? = null
     private var committed = false
     private var closed = false
 
@@ -25,7 +32,7 @@ internal class PageMediaDocument<R : Any>(
     fun committed() {
         if (closed) return
         committed = true
-        if (main == null && challenge == null) probeMain()
+        if (main == null && mainNonce == null) probeMain()
     }
 
     fun close() {
@@ -35,62 +42,139 @@ internal class PageMediaDocument<R : Any>(
 
     private fun clear() {
         committed = false
-        challenge = null
+        mainNonce = null
         main = null
-        admitted.clear()
+        frames.clear()
+        documents.clear()
     }
 
-    fun admits(reply: R): Boolean = main === reply || reply in admitted
+    fun admits(reply: R): Boolean = main === reply || frames[reply]?.admitted == true
 
     fun heard(reply: R, isMain: Boolean, data: String?): Boolean {
         if (data == null) return false
         if (data.startsWith(PREFIX)) {
-            acknowledge(reply, isMain, data)
+            lifecycle(reply, isMain, data)
             return true
         }
         if (!data.startsWith(PageMediaScript.PREFIX) && !data.startsWith(PageSound.PREFIX)) return false
-        if (admits(reply)) receive(reply, data)
-        else if (committed && main == null && challenge == null) probeMain()
+        if (data.length > MAX_REPORT_LENGTH) return true
+        if (main === reply) {
+            receive(reply, data)
+        } else {
+            val frame = frames[reply]
+            if (frame?.admitted == true && frame.queued.size < MAX_QUEUED_REPORTS) {
+                frame.queued += data
+                if (frame.nonce == null) probeFrame(reply, frame)
+            } else if (committed && main == null && mainNonce == null) {
+                probeMain()
+            }
+        }
         return true
+    }
+
+    private fun lifecycle(reply: R, isMain: Boolean, data: String) {
+        if (!isMain && data.startsWith(LEAVE)) {
+            if (frames[reply]?.document == data.removePrefix(LEAVE)) forget(reply)
+            return
+        }
+        if (isMain) {
+            if (main === reply && data.startsWith(GONE)) {
+                documents[data.removePrefix(GONE)]?.let(::forget)
+                return
+            }
+            val nonce = mainNonce ?: return
+            if (main != null || data != MAIN_ANSWER + nonce) return
+            main = reply
+            mainNonce = null
+            post(reply, REFRESH)
+            for ((sender, frame) in frames) probeFrame(sender, frame)
+            return
+        }
+        if (data.startsWith(JOIN)) {
+            register(reply, data.removePrefix(JOIN))
+            return
+        }
+        val frame = frames[reply] ?: return
+        val nonce = frame.nonce ?: return
+        if (data != FRAME_ANSWER + nonce) return
+        frame.nonce = null
+        if (!frame.admitted) {
+            frame.admitted = true
+            post(reply, REFRESH)
+        }
+        for (report in frame.queued) receive(reply, report)
+        frame.queued.clear()
+    }
+
+    private fun register(reply: R, document: String) {
+        if (!committed || !DOCUMENT_ID.matches(document) || document in documents || frames.size >= MAX_FRAMES) return
+        forget(reply)
+        val frame = Frame(document)
+        frames[reply] = frame
+        documents[document] = reply
+        if (main != null) probeFrame(reply, frame)
+    }
+
+    private fun forget(reply: R) {
+        val frame = frames.remove(reply) ?: return
+        documents.remove(frame.document)
+        if (frame.admitted) retire(reply)
     }
 
     private fun probeMain() {
         val nonce = UUID.randomUUID().toString()
-        challenge = nonce
-        fun probe(attempt: Int) {
-            if (challenge != nonce || main != null) return
-            if (attempt == ATTEMPTS) {
-                challenge = null
-                return
-            }
-            evaluate("window.$MAIN_PROBE?.('$nonce')")
-            later { probe(attempt + 1) }
-        }
-        probe(0)
+        mainNonce = nonce
+        probe(
+            pending = { mainNonce == nonce },
+            send = { evaluate("window.$MAIN_PROBE?.('$nonce')") },
+            expired = { mainNonce = null },
+        )
     }
 
-    private fun acknowledge(reply: R, isMain: Boolean, data: String) {
-        val nonce = challenge ?: return
-        if (isMain) {
-            if (main != null || data != MAIN_ANSWER + nonce) return
-            main = reply
-        } else {
-            if (main == null || data != FRAME_ANSWER + nonce || admitted.put(reply, Unit) != null) return
+    private fun probeFrame(reply: R, frame: Frame) {
+        val nonce = UUID.randomUUID().toString()
+        frame.nonce = nonce
+        probe(
+            pending = { frames[reply] === frame && frame.nonce == nonce },
+            send = { evaluate("window.$FRAME_RELAY?.('${frame.document}', '$nonce')") },
+            expired = {
+                forget(reply)
+                evaluate("window.$FRAME_RELAY?.('${frame.document}', '')")
+            },
+        )
+    }
+
+    private fun probe(pending: () -> Boolean, send: () -> Unit, expired: () -> Unit) {
+        fun attempt(index: Int) {
+            if (!pending()) return
+            if (index == ATTEMPTS) {
+                expired()
+                return
+            }
+            send()
+            later { attempt(index + 1) }
         }
-        post(reply, REFRESH)
+        attempt(0)
     }
 
     companion object {
         private const val PREFIX = "ardiaMediaDocument:"
         private const val MAIN_PROBE = "__ardiaProbeMediaDocument"
+        private const val FRAME_RELAY = "__ardiaRelayMediaDocument"
         private const val MAIN_ANSWER = PREFIX + "main:"
+        private const val JOIN = PREFIX + "join:"
+        private const val LEAVE = PREFIX + "leave:"
+        private const val GONE = PREFIX + "gone:"
         private const val FRAME_ANSWER = PREFIX + "frame:"
-        private const val FRAME_REQUEST = PREFIX + "request"
+        private const val FRAME_REQUEST = PREFIX + "request:"
         private const val FRAME_PROBE = PREFIX + "probe:"
         const val REFRESH = PREFIX + "refresh"
         const val RETRY_MILLIS = 120L
         private const val ATTEMPTS = 3
-        private const val MAX_WAITING_FRAMES = PageMediaFrames.KNOWN_FRAMES + PageSound.MOST_FRAMES
+        private const val MAX_FRAMES = PageMediaFrames.KNOWN_FRAMES + PageSound.MOST_FRAMES
+        private val MAX_REPORT_LENGTH = PageMediaMessage.LONGEST_MESSAGE + PageMediaScript.PREFIX.length
+        private const val MAX_QUEUED_REPORTS = 16
+        private val DOCUMENT_ID = Regex("[a-f0-9]{32}")
 
         val script = """
 (() => {
@@ -100,58 +184,86 @@ internal class PageMediaDocument<R : Any>(
   const listen = EventTarget.prototype.addEventListener;
   const top = window.top;
   if (window === top) {
-    let nonce = "";
-    let ready = false;
-    const waiting = new Set();
-    const challenge = (frame) => {
-      if (frame.top === window) frame.postMessage("$FRAME_PROBE" + nonce, "*");
+    const frames = new Map();
+    const documents = new Map();
+    const retire = (frame, id) => {
+      frames.delete(frame);
+      documents.delete(id);
+      post("$GONE" + id);
     };
-    Object.defineProperty(window, "$MAIN_PROBE", { value: (value) => {
-      nonce = value;
-      ready = false;
-      post("$MAIN_ANSWER" + value);
+    Object.defineProperty(window, "$MAIN_PROBE", { value: (nonce) => post("$MAIN_ANSWER" + nonce) });
+    Object.defineProperty(window, "$FRAME_RELAY", { value: (id, nonce) => {
+      const frame = documents.get(id);
+      if (!frame) return;
+      if (frame.closed || frame.top !== window) retire(frame, id);
+      else frame.postMessage("$FRAME_PROBE" + id + ":" + nonce, "*");
     } });
     listen.call(window, "message", (event) => {
       const frame = event.source;
-      if (!event.isTrusted || event.data !== "$FRAME_REQUEST" || !frame || frame === window || frame.top !== window) return;
-      if (ready) challenge(frame);
-      else if (waiting.size < $MAX_WAITING_FRAMES) waiting.add(frame);
+      const data = event.data;
+      if (!event.isTrusted || !frame || frame === window || frame.top !== window || typeof data !== "string") return;
+      if (data.startsWith("$FRAME_REQUEST")) {
+        const id = data.slice(${FRAME_REQUEST.length});
+        if (!/^[a-f0-9]{32}$/.test(id)) return;
+        const previous = frames.get(frame);
+        if (previous === id || documents.has(id)) return;
+        if (previous) retire(frame, previous);
+        if (frames.size >= $MAX_FRAMES) return;
+        frames.set(frame, id);
+        documents.set(id, frame);
+      } else if (data.startsWith("$GONE")) {
+        const id = data.slice(${GONE.length});
+        if (frames.get(frame) === id) retire(frame, id);
+      }
     });
-    listenToBridge("message", (event) => {
-      if (event.data !== "$REFRESH") return;
-      ready = true;
-      for (const frame of waiting) challenge(frame);
-      waiting.clear();
-    });
+    new MutationObserver((records) => {
+      if (!frames.size || !records.some((record) => record.removedNodes.length)) return;
+      for (const [frame, id] of frames) {
+        if (frame.closed || frame.top !== window) retire(frame, id);
+      }
+    }).observe(document, { subtree: true, childList: true });
     listen.call(window, "pagehide", () => {
-      ready = false;
-      waiting.clear();
+      frames.clear();
+      documents.clear();
     }, true);
   } else {
+    const identifier = () => Array.from(crypto.getRandomValues(new Uint32Array(4)), (part) => part.toString(16).padStart(8, "0")).join("");
+    let id = "";
     let ready = false;
     let retry;
     const ask = (attempt) => {
       if (ready || attempt === $ATTEMPTS) return;
-      top.postMessage("$FRAME_REQUEST", "*");
+      top.postMessage("$FRAME_REQUEST" + id, "*");
+      post("$JOIN" + id);
       retry = setTimeout(() => ask(attempt + 1), $RETRY_MILLIS);
+    };
+    const join = () => {
+      clearTimeout(retry);
+      id = identifier();
+      ready = false;
+      ask(0);
     };
     listen.call(window, "message", (event) => {
       const data = event.data;
-      if (event.isTrusted && event.source === top && typeof data === "string" && data.startsWith("$FRAME_PROBE")) {
-        post("$FRAME_ANSWER" + data.slice(${FRAME_PROBE.length}));
-      }
+      const prefix = "$FRAME_PROBE" + id + ":";
+      if (!id || !event.isTrusted || event.source !== top || typeof data !== "string" || !data.startsWith(prefix)) return;
+      const nonce = data.slice(prefix.length);
+      if (nonce) post("$FRAME_ANSWER" + nonce);
+      else join();
     });
     listenToBridge("message", (event) => {
-      if (event.data !== "$REFRESH") return;
+      if (!id || event.data !== "$REFRESH") return;
       ready = true;
       clearTimeout(retry);
     });
     listen.call(window, "pagehide", () => {
-      ready = false;
       clearTimeout(retry);
+      post("$LEAVE" + id);
+      top.postMessage("$GONE" + id, "*");
+      id = "";
     }, true);
-    listen.call(window, "pageshow", (event) => { if (event.persisted) ask(0); }, true);
-    ask(0);
+    listen.call(window, "pageshow", (event) => { if (event.persisted) join(); }, true);
+    join();
   }
 })();
 """.trimIndent()

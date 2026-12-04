@@ -67,6 +67,13 @@ class PageMediaIntake<R : Any> {
         return heard(renewed = false, answering = false)
     }
 
+    fun forget(sender: R): Heard<R> {
+        frames.forget(sender)
+        owed -= sender
+        unheard -= sender
+        return heard(renewed = false, answering = false)
+    }
+
     private fun heard(renewed: Boolean, answering: Boolean): Heard<R> {
         val frame = frames.best()
         val next = frame?.let { it.report to it.startedWallMs }

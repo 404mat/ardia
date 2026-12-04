@@ -1,5 +1,7 @@
 package com.ardia.browser
 
+import java.util.concurrent.TimeUnit
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -11,7 +13,9 @@ class PageMediaDocumentTest {
         var now = 0L
         val posted = mutableListOf<Pair<Any, String>>()
         val evaluations = mutableListOf<String>()
+        val retries = ArrayDeque<() -> Unit>()
         var shownFrame: String? = null
+        var shownTitle: String? = null
         val sound = PageSound<Any>({ _, _ -> }, { now }, {})
         val media = PageMediaPublisher<Any>(
             pageId = "page",
@@ -20,15 +24,22 @@ class PageMediaDocumentTest {
             wallClock = { now.toDouble() },
             timers = { _, _ -> },
             post = { reply, message -> posted += reply to message; true },
-            heardBy = { _, report -> shownFrame = report.frame?.report?.token },
+            heardBy = { _, report ->
+                shownFrame = report.frame?.report?.token
+                shownTitle = report.frame?.report?.title
+            },
             emit = {},
             documentStarting = sound::reset,
         )
         val document = PageMediaDocument<Any>(
-            evaluate = { evaluations += it.substringAfter("('").substringBefore("')") },
+            evaluate = { evaluations += it.substringBefore("')").substringAfterLast("'") },
             post = { reply, message -> posted += reply to message },
-            later = {},
+            later = { retries.addLast(it) },
             changed = media::documentChanged,
+            retire = {
+                media.forget(it)
+                sound.forget(it)
+            },
             receive = { reply, data -> if (!media.heard(data, reply, media.currentGeneration)) sound.heard(data, reply) },
         )
 
@@ -43,12 +54,23 @@ class PageMediaDocumentTest {
             document.heard(top, true, "ardiaMediaDocument:main:$nonce")
         }
 
-        fun admitFrame(frame: Any) {
-            document.heard(frame, false, "ardiaMediaDocument:frame:" + evaluations.last())
+        fun join(frame: Any, id: String) {
+            document.heard(frame, false, "ardiaMediaDocument:join:$id")
         }
 
-        fun report(sender: Any, token: String, top: Boolean = true) {
+        fun proveFrame(frame: Any, nonce: String = evaluations.last()) {
+            document.heard(frame, false, "ardiaMediaDocument:frame:$nonce")
+        }
+
+        fun admitFrame(frame: Any) {
+            join(frame, "a".repeat(32))
+            proveFrame(frame)
+        }
+
+        fun report(sender: Any, token: String, top: Boolean = true, prove: Boolean = true) {
+            val before = evaluations.size
             document.heard(sender, top, PageMediaScript.PREFIX + """{"type":"media","token":"$token","state":"playing","plays":1,"hasVideo":true}""")
+            if (!top && prove && evaluations.size > before) proveFrame(sender)
         }
     }
 
@@ -161,5 +183,166 @@ class PageMediaDocumentTest {
         assertEquals("restored", browser.shownFrame)
         assertTrue(browser.media.command("pause", null))
         assertTrue(browser.posted.last().first === restored)
+    }
+
+    @Test
+    fun aReloadedIframeCannotPublishAfterItRetires() {
+        val browser = Browser()
+        val previous = Any()
+        browser.start()
+        browser.commit(Any())
+        browser.admitFrame(previous)
+        browser.report(previous, "oldframe", top = false)
+        val before = browser.evaluations.size
+        browser.document.heard(previous, false, "sound:1")
+        assertTrue(browser.evaluations.size > before)
+        val delayed = browser.evaluations.last()
+        browser.document.heard(previous, false, "ardiaMediaDocument:leave:" + "a".repeat(32))
+        browser.proveFrame(previous, delayed)
+        browser.document.heard(previous, false, "sound:1")
+        browser.report(previous, "oldframe", top = false)
+        assertFalse(browser.sound.isSounding)
+        assertNull(browser.shownFrame)
+
+        val replacement = Any()
+        browser.join(replacement, "b".repeat(32))
+        browser.proveFrame(replacement, delayed)
+        assertFalse(browser.document.admits(replacement))
+        browser.proveFrame(replacement)
+        browser.report(replacement, "newframe", top = false)
+        assertEquals("newframe", browser.shownFrame)
+    }
+
+    @Test
+    fun aRemovedIframeCannotUseAPendingProofAfterARetry() {
+        val browser = Browser()
+        val top = Any()
+        val previous = Any()
+        val document = "a".repeat(32)
+        browser.start()
+        browser.commit(top)
+        browser.join(previous, document)
+        val first = browser.evaluations.last()
+        browser.retries.removeFirst().invoke()
+        browser.retries.removeFirst().invoke()
+        assertEquals(first, browser.evaluations.last())
+        browser.document.heard(top, true, "ardiaMediaDocument:gone:$document")
+        browser.proveFrame(previous, first)
+        browser.document.heard(previous, false, "sound:1")
+        assertFalse(browser.document.admits(previous))
+        assertFalse(browser.sound.isSounding)
+        while (browser.retries.isNotEmpty()) browser.retries.removeFirst().invoke()
+        assertEquals(first, browser.evaluations.last())
+    }
+
+    @Test
+    fun hostileMediaAndSoundInputsReachOnlyTheAdmittedSink() {
+        val strings = SharedHostileInputs.strings()
+        val values = SharedHostileInputs.jsonValues()
+        assertTrue(strings.size > 50)
+        for ((id, value) in strings + values) {
+            val browser = Browser()
+            val top = Any()
+            val admitted = Any()
+            val stranger = Any()
+            browser.start()
+            browser.commit(top)
+            browser.admitFrame(admitted)
+            val data = PageMediaScript.PREFIX + JSONObject()
+                .put("type", "media")
+                .put("state", "playing")
+                .put("token", "testframe")
+                .put("title", value)
+                .toString()
+            browser.document.heard(stranger, false, data)
+            browser.document.heard(stranger, false, PageSound.PREFIX + value)
+            assertNull(id, browser.shownFrame)
+            assertFalse(id, browser.sound.isSounding)
+            browser.document.heard(admitted, false, data)
+            browser.document.heard(admitted, false, PageSound.PREFIX + value)
+            browser.proveFrame(admitted)
+            val report = (PageMediaMessage.parse(data) as? PageMediaMessage.Report)?.report
+            assertEquals(id, report?.token, browser.shownFrame)
+            assertEquals(id, report?.title, browser.shownTitle)
+            assertEquals(id, value == "1", browser.sound.isSounding)
+        }
+    }
+
+    @Test
+    fun theDocumentScriptChallengesOnlyTheCurrentIframe() {
+        val driver = """
+            const vm = require("node:vm");
+            const { webcrypto } = require("node:crypto");
+            const script = process.argv[1];
+            const prefix = "ardiaMediaDocument:";
+            const messages = [];
+            const root = {};
+            root.top = root;
+            const frame = { top: root, closed: false };
+            class Target {
+              addEventListener(name, listener) {
+                (this.events ??= {})[name] = listener;
+              }
+            }
+            class Observer {
+              observe() {}
+            }
+            function run(window, label) {
+              const bridge = new Target();
+              bridge.postMessage = (data) => messages.push({ label, data });
+              vm.runInNewContext(script, {
+                window, ardiaPage: bridge, EventTarget: Target, MutationObserver: Observer,
+                document: {}, crypto: webcrypto, setTimeout: () => 1, clearTimeout: () => {}
+              });
+              return messages.find(({label: from, data}) => from === label && data.startsWith(prefix + "join:"))
+                ?.data.slice((prefix + "join:").length);
+            }
+            function attach(label) {
+              const parent = {
+                postMessage(data) {
+                  root.events.message({ data, source: frame, isTrusted: true });
+                }
+              };
+              const child = { top: parent };
+              frame.postMessage = (data) => child.events.message({ data, source: parent, isTrusted: true });
+              return { child, id: run(child, label) };
+            }
+            run(root, "top");
+            root.__ardiaProbeMediaDocument("top-nonce");
+            const previous = attach("old");
+            root.__ardiaRelayMediaDocument(previous.id, "old-nonce");
+            previous.child.events.pagehide();
+            const current = attach("new");
+            root.__ardiaRelayMediaDocument(previous.id, "abandoned-nonce");
+            root.__ardiaRelayMediaDocument(current.id, "new-nonce");
+            frame.closed = true;
+            root.__ardiaRelayMediaDocument(current.id, "removed-nonce");
+            console.log(JSON.stringify({ messages, oldId: previous.id, newId: current.id }));
+        """.trimIndent()
+        val process = ProcessBuilder("node", "-e", driver, PageMediaDocument.script)
+            .redirectErrorStream(true).start()
+        val exited = process.waitFor(15, TimeUnit.SECONDS)
+        if (!exited) process.destroyForcibly()
+        assertTrue("document script finished", exited)
+        val output = process.inputStream.bufferedReader().use { it.readText() }
+        assertEquals(output, 0, process.exitValue())
+        val result = JSONObject(output)
+        val old = result.getString("oldId")
+        val fresh = result.getString("newId")
+        val events = result.getJSONArray("messages")
+        val posted = List(events.length()) { index ->
+            val row = events.getJSONObject(index)
+            row.getString("label") to row.getString("data")
+        }
+        assertEquals(listOf(
+            "top" to "ardiaMediaDocument:main:top-nonce",
+            "old" to "ardiaMediaDocument:join:$old",
+            "old" to "ardiaMediaDocument:frame:old-nonce",
+            "old" to "ardiaMediaDocument:leave:$old",
+            "top" to "ardiaMediaDocument:gone:$old",
+            "new" to "ardiaMediaDocument:join:$fresh",
+            "new" to "ardiaMediaDocument:frame:new-nonce",
+            "top" to "ardiaMediaDocument:gone:$fresh",
+        ), posted)
     }
 }

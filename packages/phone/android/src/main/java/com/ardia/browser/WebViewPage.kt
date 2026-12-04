@@ -554,6 +554,10 @@ internal class WebViewPage(
                 post = { reply, text -> runCatching { reply.postMessage(text) } },
                 later = { retry -> mainHandler.postDelayed(retry, PageMediaDocument.RETRY_MILLIS) },
                 changed = media::documentChanged,
+                retire = { reply ->
+                    media.forget(reply)
+                    sound.forget(reply)
+                },
                 receive = { reply, data -> if (!media.heard(data, reply, generation)) sound.heard(data, reply) },
             ).also { mediaDocument = it }
         } else null
