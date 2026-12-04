@@ -36,16 +36,16 @@ ChangesAssociations=yes
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 
 [Files]
-Source: "{#Source}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
-Source: "{#Icon}"; DestDir: "{app}"; DestName: "Ardia.ico"; Flags: ignoreversion
-#ifdef ShellManifest
-Source: "{#ShellManifest}"; DestDir: "{app}"; DestName: "ardia-{#Shell}-files.txt"; Flags: ignoreversion
-#endif
 #ifdef RetiredList
 Source: "{#RetiredList}"; DestName: "retired-shell.txt"; Flags: dontcopy
 #endif
 #ifdef KeptList
 Source: "{#KeptList}"; DestName: "kept-files.txt"; Flags: dontcopy
+#endif
+Source: "{#Source}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
+Source: "{#Icon}"; DestDir: "{app}"; DestName: "Ardia.ico"; Flags: ignoreversion
+#ifdef ShellManifest
+Source: "{#ShellManifest}"; DestDir: "{app}"; DestName: "ardia-{#Shell}-files.txt"; Flags: ignoreversion
 #endif
 
 [UninstallDelete]
@@ -141,8 +141,13 @@ end;
 const
   LoginItemsKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
   LoginApprovalsKey = 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run';
-  PendingOwnKey = 'Software\Ardia';
-  PendingOwnValue = 'PendingOwnFiles';
+  PendingOwnParentKey = 'Software\Ardia';
+  PendingOwnKey = 'Software\Ardia\PendingOwnFiles';
+
+function PendingOwnValue: String;
+begin
+  Result := Lowercase(ExpandConstant('{app}'));
+end;
 
 function LaunchesThisArdia(Command: String): Boolean;
 var
@@ -353,7 +358,7 @@ begin
   end;
 end;
 
-procedure RemoveInEachFolder(Folder, FileName: String; Removed, Failed: TStringList);
+procedure RemoveInEachFolder(Folder, FileName: String; Kept, Removed, Failed: TStringList);
 var
   Found: TFindRec;
 begin
@@ -361,7 +366,10 @@ begin
   try
     repeat
       if ((Found.Attributes and DirectoryAttribute) <> 0) and (Found.Name <> '.') and (Found.Name <> '..') and ((Found.Attributes and ReparsePointAttribute) = 0) then
-        RemoveOwnedFile(Folder, Found.Name + '\' + FileName, Removed, Failed);
+        if InList(Kept, Found.Name + '\' + FileName) then
+          Log('Retired shell: ' + Found.Name + '\' + FileName + ' is kept, so it stays')
+        else
+          RemoveOwnedFile(Folder, Found.Name + '\' + FileName, Removed, Failed);
     until not FindNext(Found);
   finally
     FindClose(Found);
@@ -389,15 +397,14 @@ end;
 procedure KeepOwnership(Path: String; Failed: TStringList);
 var
   I: Integer;
-  Saved: Boolean;
+  Lines: TArrayOfString;
   Pending: String;
 begin
   if Failed.Count = 0 then Exit;
-  Saved := True;
+  SetArrayLength(Lines, Failed.Count);
   for I := 0 to Failed.Count - 1 do
-    if not SaveStringToFile(Path, Failed[I] + #13#10, True) then
-      Saved := False;
-  if Saved then Exit;
+    Lines[I] := Failed[I];
+  if SaveStringsToUTF8FileWithoutBOM(Path, Lines, True) then Exit;
   Pending := Failed[0];
   for I := 1 to Failed.Count - 1 do
     Pending := Pending + #0 + Failed[I];
@@ -459,10 +466,12 @@ end;
 procedure RemoveRetiredShell(Folder: String);
 var
   Entry: String;
-  Entries: TArrayOfString;
+  Entries, WebUiOwned: TArrayOfString;
+  WebUiListed: Boolean;
   Removed, Failed, Kept: TStringList;
   I: Integer;
 begin
+  WebUiListed := ReadManifest(Folder, 'ardia-webui-files.txt', WebUiOwned);
   ExtractTemporaryFile('retired-shell.txt');
   if not LoadStringsFromFile(ExpandConstant('{tmp}\retired-shell.txt'), Entries) then
   begin
@@ -482,18 +491,25 @@ begin
       else if ExactEntryValid(Entry) then
         RemoveOwnedFile(Folder, Entry, Removed, Failed)
       else if OwnedEntryValid(Entry) and (Copy(Entry, 1, 2) = '*\') then
-        RemoveInEachFolder(Folder, Copy(Entry, 3, Length(Entry) - 2), Removed, Failed)
+        RemoveInEachFolder(Folder, Copy(Entry, 3, Length(Entry) - 2), Kept, Removed, Failed)
       else if Entry <> '' then
         Log('Retired shell: ignored the entry ' + Entry);
     end;
+    if WebUiListed then
+      for I := 0 to GetArrayLength(WebUiOwned) - 1 do
+      begin
+        Entry := Trim(WebUiOwned[I]);
+        if (CompareText(Copy(Entry, 1, 9), 'ardia-ui\') = 0) and ExactEntryValid(Entry) and not InList(Kept, Entry) then
+          RemoveOwnedFile(Folder, Entry, Removed, Failed);
+      end;
     RemoveEmptyFolders(Folder, Removed);
   finally
     Removed.Free;
     Failed.Free;
     Kept.Free;
   end;
-  if DirExists(Folder + '\ardia-ui') and not IsReparsePoint(Folder + '\ardia-ui') then
-    DelTree(Folder + '\ardia-ui', True, True, True);
+  if DirExists(Folder + '\ardia-ui') and not IsReparsePoint(Folder + '\ardia-ui') and not RemoveDir(Folder + '\ardia-ui') then
+    Log('Retired shell: ardia-ui still holds files no earlier install recorded, so it stays');
 end;
 
 procedure RemoveStaleOwnFiles(Folder: String);
@@ -585,5 +601,6 @@ begin
       ForgetLoginItem('{#RetiredLoginItemName}');
     RegDeleteValue(HKCU, PendingOwnKey, PendingOwnValue);
     RegDeleteKeyIfEmpty(HKCU, PendingOwnKey);
+    RegDeleteKeyIfEmpty(HKCU, PendingOwnParentKey);
   end;
 end;

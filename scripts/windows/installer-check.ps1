@@ -7,7 +7,7 @@ $ErrorActionPreference = "Stop"
 
 $entry = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{47A92F18-32B0-4548-A1EF-72C217FE1836}_is1"
 $folder = Join-Path $env:LOCALAPPDATA "Programs\Ardia"
-$shortcut = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Ardia.lnk"
+$shortcut = Join-Path ([Environment]::GetFolderPath("Programs")) "Ardia.lnk"
 $appUserModelId = $GpuiLayout.AppUserModelId
 $progId = "HKCU:\Software\Classes\ArdiaHTM"
 $client = "HKCU:\Software\Clients\StartMenuInternet\Ardia"
@@ -59,6 +59,7 @@ function Invoke-Quietly([string]$program, [string]$what) {
 
 if (-not (Test-Path -LiteralPath $Setup -PathType Leaf)) { throw "'$Setup' does not exist" }
 if ((Test-Path -LiteralPath $entry) -or (Test-Path -LiteralPath $folder)) { throw "Ardia is already installed for this user" }
+if (Test-Path -LiteralPath $shortcut) { throw "a Start Menu shortcut is already at $shortcut, and the uninstall would remove it" }
 $before = Browser-Leftovers
 if ($before.Count) { throw "Ardia's browser registration is already here before the install: $($before -join ', ')" }
 
@@ -85,8 +86,8 @@ try {
   Write-RegistryValue $loginItems $unrelatedLoginItem String $loginSeed.UnrelatedCommand
   Write-RegistryValue $loginApprovals $loginSeed.Retired Binary $loginSeed.Approval
 
-  Invoke-Quietly (Resolve-Path -LiteralPath $Setup).Path "the installer"
   $installedByCheck = $true
+  Invoke-Quietly (Resolve-Path -LiteralPath $Setup).Path "the installer"
   $shipped = Get-GpuiInstalledFiles
   $missing = @($shipped | Where-Object { -not (Test-Path -LiteralPath (Join-Path $folder $_) -PathType Leaf) })
   if ($missing.Count) { throw "the install in $folder lacks $($missing -join ', ')" }
@@ -166,6 +167,12 @@ try {
   if ($installedByCheck -and (Test-Path -LiteralPath $uninstaller -PathType Leaf)) {
     try { Invoke-Quietly $uninstaller "the uninstaller" } catch { Write-Warning "installer-check: cleanup uninstall failed: $($_.Exception.Message)" }
   }
-  foreach ($name in $loginSeed.Runs) { Restore-RegistryValue $loginItems $name $loginSeed.SavedRuns[$name] }
-  foreach ($name in $loginSeed.Approvals) { Restore-RegistryValue $loginApprovals $name $loginSeed.SavedApprovals[$name] }
+  $restoreFailures = @()
+  foreach ($name in $loginSeed.Runs) {
+    try { Restore-RegistryValue $loginItems $name $loginSeed.SavedRuns[$name] } catch { $restoreFailures += "Run\$name`: $($_.Exception.Message)" }
+  }
+  foreach ($name in $loginSeed.Approvals) {
+    try { Restore-RegistryValue $loginApprovals $name $loginSeed.SavedApprovals[$name] } catch { $restoreFailures += "StartupApproved\Run\$name`: $($_.Exception.Message)" }
+  }
+  if ($restoreFailures.Count) { Write-Warning "installer-check: could not restore $($restoreFailures -join '; ')" }
 }

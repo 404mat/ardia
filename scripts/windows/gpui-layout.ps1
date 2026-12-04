@@ -145,7 +145,7 @@ function Find-GpuiOwnedFiles([string]$root) {
 
 function Write-GpuiManifest([string]$root, [string]$path) {
   $lines = Find-GpuiOwnedFiles $root
-  [System.IO.File]::WriteAllText($path, (($lines -join "`r`n") + $(if ($lines.Count) { "`r`n" } else { "" })), (New-Object System.Text.UTF8Encoding $false))
+  [System.IO.File]::WriteAllText($path, (($lines -join "`r`n") + $(if ($lines.Count) { "`r`n" } else { "" })), (New-Object System.Text.UTF8Encoding $true))
 }
 
 function Write-RetiredLegacyList([string]$path) {

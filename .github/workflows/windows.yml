@@ -130,7 +130,10 @@ jobs:
                 try {
                   const changed = execFileSync("git", ["diff", "--name-only", process.env.BASE, "HEAD", "--", "scripts/windows", ".github/workflows/windows.yml"], { encoding: "utf8" }).trim();
                   full = changed.length > 0;
-                } catch {}
+                } catch (error) {
+                  core.warning(`the packaging diff failed, so this runs the full checks: ${error.message}`);
+                  full = true;
+                }
               }
             }
             core.setOutput("full", full ? "true" : "false");
