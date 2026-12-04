@@ -28,6 +28,17 @@
  },
  "rows": [
   {
+   "id": "linux-gpui-extension-views",
+   "source": "frame",
+   "guard": "GPUI extension surfaces use Chromium ExtensionViewHostFactory through LinuxExtensionSurfaces. Native creation requires the exact source browser profile, enabled extension, valid chrome-extension URL and incognito eligibility, with four surfaces per attached app window. Programmatic popup callbacks pin the source document and expire. Native close tasks carry a surface generation, and ordinary page commands and script evaluation are refused for extension views. App-window, source-browser, extension unload and renderer loss retire the owned surface.",
+   "checks": [
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_extension_views.cc#void LinuxExtensionSurfaces::Create",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_app_host.cc#void OpenExtensionView",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_app_host.cc#void CloseExtensionSurfaceIfCurrent"
+   ],
+   "detected": false
+  },
+  {
    "id": "windows-gpui-page-wheel",
    "source": "frame",
    "guard": "Windows page-view tokens are strict nonzero decimal HWND values resolved only through registered Ardia tabs and attached app windows. Forwarded wheel coordinates, deltas, time and backing units are finite and bounded, phases use an allowlist, and native forwarding bypasses the synchronous question to prevent repeated delivery. Missing or malformed handled answers retain normal Chromium dispatch. History reservation requires a live registered Aura view and question handler; main-document navigation, renderer loss, destruction and shutdown release it.",

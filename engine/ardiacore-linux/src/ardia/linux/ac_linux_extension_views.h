@@ -16,6 +16,8 @@
 #include "chrome/browser/ui/extensions/extension_popup_types.h"
 #include "ui/gfx/native_ui_types.h"
 
+namespace gfx { class Rect; }
+
 class BrowserWindowInterface;
 class Profile;
 
@@ -45,6 +47,9 @@ class LinuxExtensionSurfaces {
   static bool Handles(std::string_view method);
   void Invoke(const std::string& method, const base::DictValue& args, Profile* profile, uint64_t generation,
               double scale, Done done);
+  void CreateNative(const base::DictValue& args, Profile* profile, Done done);
+  content::WebContents* NativeContents(int id) const;
+  void PlaceNative(int id, const gfx::Rect& bounds, bool visible);
   void RetireOlderThan(uint64_t generation);
   void CloseAll();
 
@@ -62,7 +67,8 @@ class LinuxExtensionSurfaces {
  private:
   class Surface;
 
-  void Create(const base::DictValue& args, Profile* profile, uint64_t generation, Done done);
+  void Create(const base::DictValue& args, Profile* profile, uint64_t generation, Done done,
+              bool native = false);
   void Viewport(const base::DictValue& args, uint64_t generation, double scale, Done done);
   void Place(const base::DictValue& args, uint64_t generation, Done done);
   void Command(const base::DictValue& args, uint64_t generation, Done done);
