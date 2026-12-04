@@ -327,8 +327,9 @@ git history.
     with `ARDIA_SHOTS=<dir> cargo test -p ardia-ui --test shots`, read state through the control socket, and list
     "needs visual check" items in your report.
   - Trackpad scrolling in a hidden instance: `scripts/agent/trackpad <pid> <window-number> <x> <y> <dy> <steps>
-    [end|hold|momentum]` posts a phased two-finger scroll through the system event path, with no pointer move or
-    activation (`--help`).
+    [end|hold|momentum|retouch …]` posts a phased two-finger scroll through the system event path, with no pointer
+    move or activation (`--help`). `node scripts/page-stretch-check.mjs <app>` checks that a rubber-banded page
+    springs back and takes clicks where it is drawn after a quick second flick over a cross-site iframe (#6249).
 - Code style: read the surrounding code first and match its naming and idioms. No comments (AGENTS.md).
   Keep files cohesive; new features go in new files where sensible.
 - Dia fidelity: when you build UI, match Dia, and check it with numbers against a Dia capture

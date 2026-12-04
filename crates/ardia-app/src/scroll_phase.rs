@@ -362,7 +362,7 @@ mod mac {
     use objc2_core_graphics::{CGEvent, CGEventField, CGScrollEventUnit};
     use objc2_foundation::{NSPoint, NSRect, NSString};
 
-    use super::{ActiveScroll, PhaseAction, ScrollPhaseGuard, classify_phases};
+    use super::{ActiveScroll, PhaseAction, ScrollEventKind, ScrollPhaseGuard, classify_phases};
     use crate::page_swipe::phase_of;
 
     const CG_SCROLL_PHASE_CANCELLED: i64 = 8;
@@ -733,6 +733,11 @@ mod mac {
             let prev_active = state.active.take();
             let prev_latched = state.latched.take();
             let prev_cooldown = state.cooldown.take();
+            let retouch = matches!(
+                scroll_kind,
+                ScrollEventKind::MayBegin | ScrollEventKind::Began
+            ) && state.guard.active().is_none()
+                && state.guard.cooldown_target(now).is_some();
             let action = state
                 .guard
                 .on_scroll(scroll_kind, target, event_window_id, now);
@@ -746,13 +751,16 @@ mod mac {
             }
             match action {
                 PhaseAction::CancelBeforeForward(expected) => {
-                    find_tracked(expected, &cancel_candidates)
+                    find_tracked(expected, &cancel_candidates).map(|tracked| (tracked, retouch))
                 }
                 PhaseAction::Pass => None,
             }
         });
-        if let Some(tracked) = pending {
+        if let Some((tracked, retouch)) = pending {
             deliver_cancel(tracked);
+            if retouch {
+                ardia_telemetry::counts::count("scroll_phase_retouch_cancellations");
+            }
         }
     }
 
