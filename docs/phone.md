@@ -5047,8 +5047,12 @@ titles and phrases that post links instead.
   playing, audio included: `WebMedia` sends every frame it knows (reporting or announced) the script's `depart`
   command, which pauses every element it has seen play plus every `audio` and `video` in the document, reported or
   not (a second stream, a short looping sound), and answers how many it paused; `media_paused_on_leaving` counts a
-  page only when that answer is above zero. On Android only (the transport's `claimsHiddenPauses`; iPhone runs none
-  of it, and whether WebKit resumes its own hidden pause is #6339), it also claims every element the engine left paused:
+  page only when that answer is above zero. On iPhone it also calls WebKit's own `pause()` on every element it finds
+  already paused (not ended, with a source), counted nowhere and never undone: WebKit pauses a video with sound as Ardia
+  enters the background and plays it again on return unless something paused it in between (`PlatformMediaSession`
+  keeps the state to restore, and a `pause()` during the interruption sets it to paused), so a `depart` that runs after
+  WebKit's pause, on a page busy across Home, still keeps it paused (#6339). On Android only (the transport's
+  `claimsHiddenPauses`), it instead claims every element the engine left paused:
   one whose latest pause nobody asked for (not this script, the page's `pause()`, a Media Session handler or Ardia) and
   that hasn't played since, however long ago, and one it last saw playing that is now paused with no pause event yet
   (the engine's event is held while the page is hidden). Android's Chromium pauses a hidden video with sound itself and

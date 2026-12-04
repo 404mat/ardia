@@ -528,7 +528,7 @@
         let paused = 0;
         everyOne.forEach((one) => {
           if (engine && !(flags & 4 && fullscreenHolds(one)) && !isPlaying(one) && !isEnded(one) && !engine.pausedHere.has(one) && (engine.unasked.has(one) || (playingNow.has(one) && Date.now() - (askedPause.get(one) ?? -Infinity) > ASKED_PAUSE_MS))) claim(one);
-          if (!isPlaying(one)) { playingNow.delete(one); return; }
+          if (!isPlaying(one)) { playingNow.delete(one); if (transport.claimsHiddenPauses !== true && !isEnded(one)) try { if (one.networkState !== 0) originalPause.call(one); } catch (_) {} return; }
           if (one === spared || inPictureInPicture(one) || (flags & 2 && one.webkitDisplayingFullscreen === true) || (flags & 4 && fullscreenHolds(one))) return;
           try { originalPause.call(one); paused += 1; departed.elements.set(one, ranAt); if (engine) engine.pausedHere.add(one); } catch (_) {}
         });

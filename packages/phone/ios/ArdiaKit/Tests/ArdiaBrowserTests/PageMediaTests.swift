@@ -214,6 +214,20 @@ struct PageMediaScriptTests {
   })();
   """
 
+  static let webKitInterruption = """
+  (() => {
+    const proto = HTMLMediaElement.prototype;
+    const pause = proto.pause, play = proto.play;
+    const restore = new Map();
+    let background = false;
+    proto.pause = function () { if (background && restore.has(this)) restore.set(this, false); return pause.apply(this, arguments); };
+    window.__webKit = {
+      enterBackground() { background = true; document.querySelectorAll("audio, video").forEach((one) => { restore.set(one, !one.paused); if (!one.paused) pause.call(one); }); },
+      enterForeground() { background = false; const resumed = [...restore].filter(([, playing]) => playing).map(([one]) => one); restore.clear(); resumed.forEach((one) => play.call(one)); return resumed.length; },
+    };
+  })();
+  """
+
   static let heldTimers = """
   (() => {
     const later = window.setTimeout;
@@ -233,6 +247,7 @@ struct PageMediaScriptTests {
     configuration.userContentController.add(messages, contentWorld: .page, name: PageMediaScript.handlerName)
     if holdingLongTimers { configuration.userContentController.addUserScript(WKUserScript(source: Self.heldTimers, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)) }
     configuration.userContentController.addUserScript(WKUserScript(source: Self.playableMedia, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
+    configuration.userContentController.addUserScript(WKUserScript(source: Self.webKitInterruption, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
     configuration.userContentController.addUserScript(WKUserScript(source: PageMediaScript.source(keepsPlaying: keepsPlaying, pausedHold: pausedHold), injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
     let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 400, height: 800), configuration: configuration)
     try await PageLoader().load(into: webView, Self.page, base: holding == nil ? "https://media.example.com/" : "\(HeldResponses.scheme)://media.example.com/")
@@ -569,6 +584,36 @@ struct PageMediaScriptTests {
     #expect(try await depart(webView, token: report.token, flags: 0) == 3)
     #expect(try await paused(webView, ["a", "b", "beep"]) == [true, true, true])
     #expect(try await depart(webView, token: report.token, flags: 0) == 0)
+  }
+
+  func webKit(_ webView: WKWebView, _ step: String) async throws -> Int {
+    try await run(webView, "const resumed = window.__webKit.\(step)(); return resumed ?? 0;") as? Int ?? -1
+  }
+
+  @Test func withTheSettingOffADepartureBeforeWebKitsBackgroundPauseStaysPausedOnReturn() async throws {
+    let (webView, messages) = try await load(keepsPlaying: false)
+    let report = try await startPlaying(webView, messages)
+    try await calibrate(webView, token: report.token)
+    #expect(try await depart(webView, token: report.token, flags: 0, generation: 3) == 1)
+    _ = try await webKit(webView, "enterBackground")
+    #expect(try await returned(webView, token: report.token, undo: 3))
+    #expect(try await webKit(webView, "enterForeground") == 0)
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(try await paused(webView, ["a"]) == [true])
+  }
+
+  @Test func withTheSettingOffWebKitsBackgroundPauseBeforeTheDepartureStaysPausedOnReturn() async throws {
+    let (webView, messages) = try await load(keepsPlaying: false)
+    let report = try await startPlaying(webView, messages)
+    try await calibrate(webView, token: report.token)
+    _ = try await webKit(webView, "enterBackground")
+    #expect(try await paused(webView, ["a"]) == [true])
+    #expect(try await depart(webView, token: report.token, flags: 0, generation: 3) == 0)
+    #expect(try await returned(webView, token: report.token, undo: 3))
+    #expect(try await webKit(webView, "enterForeground") == 0)
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(try await paused(webView, ["a"]) == [true])
+    #expect(try await depart(webView, token: report.token, flags: 0, generation: 4) == 0)
   }
 
   @Test func departingSparesThePickedElementOnlyWhenAskedAndOneAlreadyFloating() async throws {
