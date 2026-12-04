@@ -343,7 +343,7 @@ fi
 if [[ "$(basename "$1")" == gpui-checks.sh ]]; then
   steps=" $* "
   named=0
-  for arg in "$@"; do case "$arg" in fmt | check | lint | clippy | test | schema | bundle) named=1 ;; esac; done
+  for arg in "$@"; do case "$arg" in fmt | check | lint | clippy | test | bundle) named=1 ;; esac; done
   if [[ "$steps" == *" fmt "* && "$steps" == *" clippy "* ]] || [[ $named == 0 ]]; then
     echo "run $run_id" >>"$(git rev-parse --path-format=absolute --git-dir)/gpui-checks-ci"
     say "recorded CI run $run_id for the push guard"
