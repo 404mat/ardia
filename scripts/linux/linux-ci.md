@@ -140,10 +140,12 @@ package job red after almost every merge.
      the 4.0 ABI is, `apt purge` leaves nothing); a failure fails the job;
   8. uploads the packages, their SHA-256 files and `provenance.txt` as the `linux` artifact, and the smoke report as
      `smoke-gpui-linux-x64`, for 14 days.
-- **Distribution packages.** On full runs the RPM verification downloads only the RPM. The Flatpak build downloads
-  only the tarball and uploads one Flatpak bundle for seven days. Separate Ubuntu 24.04 and Fedora 43 jobs
-  download that bundle and run
-  `scripts/linux/flatpak-install-test.sh` in parallel. Each install test gates the workflow.
+- **Distribution packages.** On full runs `gpui-x64` also builds the `.rpm` and, once the engine loads
+  `libardia_app.so`, the Flatpak from the tarball, and runs `scripts/linux/rpm-install-test.sh` and
+  `scripts/linux/flatpak-install-test.sh` on them. The Flatpak test launches Ardia on Xvfb with a scratch data folder
+  and drives it over its control socket, as `smoke-gpui.mjs` does, since the GPUI app needs X11 and has no DevTools
+  tabs. Each install test gates the workflow, so a change that breaks a package fails CI before a release: its PR
+  when it touches `scripts/linux` or `linux.yml` (or has the `full-ci` label), otherwise its push to main.
 
   Its apt list covers the libraries `chrome` links (`readelf -d`) plus GTK and libsecret, which it loads at runtime.
 
@@ -241,9 +243,9 @@ The Release workflow (`release.yml`) runs it in its `linux` job, beside the Mac 
 `deb-install-test.sh` on the `.deb`, `rpm-install-test.sh` on the `.rpm` and `flatpak-install-test.sh` on the
 Flatpak, and uploads the assets, their `.sha256` files and `provenance.txt` as the `linux` artifact. When an install
 test fails (after the package managers' and the image pulls' retries), the job deletes that package and its
-`.sha256`, adds a `deb dropped`, `rpm dropped` or `flatpak dropped` line to `provenance.txt` and warns, and still
+`.sha256`, adds a `deb dropped`, `rpm dropped` or `flatpak dropped` line to `provenance.txt` and reports an error, and still
 succeeds: the other assets ship without it. An `.rpm` or Flatpak that `release.sh` already left out skips its install
-test with a warning. Only such a line lets `publish.sh` go on without the `.deb`, the `.rpm`
+test with a warning, or an error for the Flatpak. Only such a line lets `publish.sh` go on without the `.deb`, the `.rpm`
 or the Flatpak.
 The `linux-sign` job, the only one that sees the `LINUX_UPDATE_ED_PRIVATE_KEY` secret, downloads that artifact and
 signs `Ardia-<version>-linux-update.txt` with `scripts/linux/sign-update.mjs`, which refuses a key that doesn't match
