@@ -31,6 +31,7 @@ internal class PageMedia(
         emit = emit,
         keepsPlaying = keepsPlaying,
         documentStarting = documentStarting,
+        elapsed = SystemClock::elapsedRealtime,
     )
 
     val generation: Int get() = publisher.currentGeneration
@@ -42,6 +43,12 @@ internal class PageMedia(
     fun transferring() = publisher.transferring()
 
     fun command(name: String, seconds: Double?, playback: Int? = null, frame: String? = null): Boolean = publisher.command(name, seconds, playback, frame)
+
+    fun invalidateControls() = publisher.invalidateControls()
+
+    fun floatingCommand(frame: String, element: Int, scope: Int, action: String, seconds: Double?): Boolean = publisher.floatingCommand(frame, element, scope, action, seconds)
+
+    fun systemCommand(name: String, playback: Int, frame: String, completed: (Boolean) -> Unit): Boolean = publisher.systemCommand(name, playback, frame, completed)
 
     fun refresh(): Boolean = publisher.refresh()
 

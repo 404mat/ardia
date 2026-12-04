@@ -845,25 +845,30 @@ impl AppCoordinator {
     #[cfg(target_os = "linux")]
     pub(crate) fn defer_control_until_first_windows(&self) {
         self.bridge.lock().program_control.waiting_for_first_windows = true;
-        self.after_first_windows(|coordinator| {
-            if coordinator.is_shutting_down() {
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn control_windows_initialized(&self) {
+        if self.is_shutting_down() {
+            return;
+        }
+        {
+            let mut bridge = self.bridge.lock();
+            let book = &mut bridge.program_control;
+            if !book.waiting_for_first_windows {
                 return;
             }
             {
-                let mut bridge = coordinator.bridge.lock();
-                let book = &mut bridge.program_control;
-                {
-                    let mut writes = book.writes.lock();
-                    let on = writes.applied_on == Some(true);
-                    let latest = writes.latest_request;
-                    writes
-                        .queue
-                        .retain(|queued| !queued.on || (on && queued.request == latest));
-                }
-                book.waiting_for_first_windows = false;
+                let mut writes = book.writes.lock();
+                let on = writes.applied_on == Some(true);
+                let latest = writes.latest_request;
+                writes
+                    .queue
+                    .retain(|queued| !queued.on || (on && queued.request == latest));
             }
-            coordinator.sync_control_server();
-        });
+            book.waiting_for_first_windows = false;
+        }
+        self.sync_control_server();
     }
 
     pub(crate) fn sync_control_server(&self) {
@@ -1030,7 +1035,8 @@ mod tests {
             app.sync_control_server();
             assert!(
                 sent().is_empty(),
-                "native control started before the window"
+                "native control started before the window: {:?}",
+                sent()
             );
             assert!(app.program_control_on());
             for &on in choices {
@@ -1039,12 +1045,15 @@ mod tests {
             if shutting_down {
                 app.begin_shutdown();
             }
+            pump(&app);
             app.sync_control_server();
             assert!(
                 sent().is_empty(),
-                "a settings write bypassed startup ordering"
+                "a coordinator pass or settings write bypassed window initialization: {:?}",
+                sent()
             );
             initializing.store(false, Ordering::Release);
+            app.control_windows_initialized();
             pump(&app);
             assert_eq!(sent(), expected);
             if let Some(&on) = choices.last() {
@@ -1052,6 +1061,7 @@ mod tests {
                 assert!(!app.control_stopped_itself());
                 app.set_control_by_user(!on);
                 app.set_control_by_user(on);
+                app.control_windows_initialized();
                 pump(&app);
                 expected.extend([json!({ "on": !on }), json!({ "on": on })]);
                 assert_eq!(sent(), expected, "post-startup writes changed order");
