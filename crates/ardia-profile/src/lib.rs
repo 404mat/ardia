@@ -20,10 +20,11 @@ pub use names::{FrameMetric, FrameSlot, InputKind, Span, field_name};
 pub use record::{
     ActionRow, CommandGuard, ENABLED, FRAME_BUDGET_US, FrameCounts, FramePacer, Hang, InputLatency,
     LATENCY_BAND_NAMES, LATENCY_BANDS_US, Opening, PresentedFrame, STALL_FLOOR_US, SpanGuard,
-    WindowFrames, actions, command, current_span, frame_counts, hang_total, input_waited,
-    keystroke_began, keystroke_handled, latency_band, main_busy_for, mark_main_thread, note_input,
-    note_window_input, now_ns, recent_hangs, record, record_input_latency, record_latency_since,
-    record_since, set_action_in_flight, span, static_bytes, window_frame_counts, window_opening,
+    WindowFrameMark, WindowFrames, actions, command, current_span, frame_counts, hang_total,
+    input_waited, keystroke_began, keystroke_handled, latency_band, main_busy_for,
+    mark_main_thread, note_input, note_window_input, now_ns, recent_hangs, record,
+    record_input_latency, record_latency_since, record_since, set_action_in_flight, span,
+    static_bytes, window_frame_counts, window_frame_mark, window_frames_since, window_opening,
 };
 
 pub const ENV: &str = "ARDIA_PROFILE";
@@ -273,6 +274,37 @@ pub(crate) mod tests {
         assert_eq!(window_frame_counts(sliding).since(before).frames, 5);
         assert_eq!(window_frame_counts(other).frames, 7);
         assert_eq!(window_frame_counts(9_003), FrameCounts::default());
+        record::reset_for_tests();
+    }
+
+    #[test]
+    fn a_slide_reports_its_windows_frames_unless_the_window_was_displaced_meanwhile() {
+        let _lock = lock();
+        record::reset_for_tests();
+        let window = 9_100;
+        let start = Instant::now();
+        let mut frames = WindowFrames::new(FrameSlot::Main, window);
+        frames.presented(&drawn(start, [1, 1, 1], 1));
+        let kept = window_frame_mark(window);
+        for index in 1..4 {
+            frames.presented(&drawn(
+                start + Duration::from_millis(17 * index),
+                [1, 1, 1],
+                1,
+            ));
+        }
+        assert_eq!(window_frames_since(kept).map(|c| c.frames), Some(3));
+        let displaced = window_frame_mark(window);
+        for other in 0..32 {
+            WindowFrames::new(FrameSlot::Main, 9_200 + other).presented(&drawn(
+                start + Duration::from_millis(80),
+                [1, 1, 1],
+                1,
+            ));
+        }
+        frames.presented(&drawn(start + Duration::from_millis(100), [1, 1, 1], 1));
+        assert_eq!(window_frames_since(displaced), None);
+        assert_eq!(window_frames_since(window_frame_mark(9_999)), None);
         record::reset_for_tests();
     }
 

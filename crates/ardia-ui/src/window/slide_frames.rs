@@ -1,27 +1,23 @@
-use ardia_profile::FrameCounts;
+use ardia_profile::WindowFrameMark;
 use ardia_telemetry::consent::Consent;
 
 pub(crate) struct SlideFrames {
-    window: u64,
-    start: FrameCounts,
+    start: WindowFrameMark,
     consent: Option<Consent>,
 }
 
 impl SlideFrames {
     pub(crate) fn start(window: u64) -> Self {
         Self {
-            window,
-            start: ardia_profile::window_frame_counts(window),
+            start: ardia_profile::window_frame_mark(window),
             consent: ardia_telemetry::counts::consent_in_scope(),
         }
     }
 
-    pub(crate) fn drawn(&self) -> FrameCounts {
-        ardia_profile::window_frame_counts(self.window).since(self.start)
-    }
-
     pub(crate) fn finish(self) {
-        let slide = self.drawn();
+        let Some(slide) = ardia_profile::window_frames_since(self.start) else {
+            return;
+        };
         let consent = self.consent.as_ref();
         ardia_telemetry::counts::add_for(consent, "sidebar_slide_frames", slide.frames);
         ardia_telemetry::counts::add_for(consent, "sidebar_slide_late_frames", slide.late);
@@ -64,6 +60,7 @@ mod tests {
         let (sliding_id, other_id) = (7_301, 7_302);
         let mut sliding = WindowFrames::new(FrameSlot::Main, sliding_id);
         let mut other = WindowFrames::new(FrameSlot::Main, other_id);
+        draw(&mut sliding, 1);
         let mut slide = None;
         begin(&mut slide, sliding_id);
         draw(&mut sliding, 4);
@@ -79,6 +76,7 @@ mod tests {
     fn a_slide_that_started_before_sharing_changed_keeps_its_own_period() {
         let window_id = 7_303;
         let mut window = WindowFrames::new(FrameSlot::Main, window_id);
+        draw(&mut window, 1);
         let mut slide = None;
         {
             let _off = ardia_telemetry::scope::isolated();

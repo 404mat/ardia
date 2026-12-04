@@ -76,6 +76,33 @@ pub fn window_frame_counts(window: u64) -> FrameCounts {
     with_window(window, None, |entry| entry.counts).unwrap_or_default()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowFrameMark {
+    window: u64,
+    generation: Option<u64>,
+    counts: FrameCounts,
+}
+
+pub fn window_frame_mark(window: u64) -> WindowFrameMark {
+    let (generation, counts) = with_window(window, None, |entry| (entry.generation, entry.counts))
+        .map_or((None, FrameCounts::default()), |(generation, counts)| {
+            (Some(generation), counts)
+        });
+    WindowFrameMark {
+        window,
+        generation,
+        counts,
+    }
+}
+
+pub fn window_frames_since(mark: WindowFrameMark) -> Option<FrameCounts> {
+    let generation = mark.generation?;
+    with_window(mark.window, None, |entry| {
+        (entry.generation == generation).then(|| entry.counts.since(mark.counts))
+    })
+    .flatten()
+}
+
 pub fn frame_counts(slot: FrameSlot) -> FrameCounts {
     let stats = &SLOTS[slot as usize];
     FrameCounts {
@@ -714,7 +741,10 @@ struct WindowEntry {
     input_period: u64,
     used_ns: u64,
     counts: FrameCounts,
+    generation: u64,
 }
+
+static NEXT_WINDOW_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 static WINDOWS: Mutex<Vec<WindowEntry>> = Mutex::new(Vec::new());
 
@@ -745,6 +775,7 @@ fn with_window<R>(
                 input_period: 0,
                 used_ns: now,
                 counts: FrameCounts::default(),
+                generation: NEXT_WINDOW_GENERATION.fetch_add(1, Relaxed),
             });
             windows.len() - 1
         }

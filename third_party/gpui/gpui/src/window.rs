@@ -4023,10 +4023,6 @@ impl Window {
         &self.rendered_frame.scene
     }
 
-    /// Returns the quads in the most recently rendered frame's scene, so tests can assert on
-    /// painted output without rasterizing the frame. Quad bounds are in scaled pixels and are
-    /// not clipped; each quad carries the content mask it will be clipped to when drawn. Quads
-    /// whose bounds don't intersect their content mask are culled at paint time and won't appear.
     #[cfg(any(test, feature = "test-support"))]
     #[allow(missing_docs)]
     pub fn holds_interactive_motion(&self) -> bool {
@@ -4039,6 +4035,10 @@ impl Window {
         self.input_rate_tracker.borrow_mut().interactive_until = None;
     }
 
+    /// Returns the quads in the most recently rendered frame's scene, so tests can assert on
+    /// painted output without rasterizing the frame. Quad bounds are in scaled pixels and are
+    /// not clipped; each quad carries the content mask it will be clipped to when drawn. Quads
+    /// whose bounds don't intersect their content mask are culled at paint time and won't appear.
     #[cfg(any(test, feature = "test-support"))]
     pub fn painted_quads(&self) -> Vec<Quad> {
         self.rendered_frame.scene.flatten_groups().quads
@@ -11629,6 +11629,7 @@ mod tests {
 
     struct ScrollsList {
         content_height: Pixels,
+        handle: crate::ScrollHandle,
     }
 
     impl Render for ScrollsList {
@@ -11637,6 +11638,7 @@ mod tests {
                 .id("list")
                 .size_full()
                 .overflow_y_scroll()
+                .track_scroll(&self.handle)
                 .child(div().w_full().h(self.content_height))
         }
     }
@@ -11664,6 +11666,14 @@ mod tests {
             .expect("window")
     }
 
+    fn end_interactive_hold(cx: &mut TestAppContext, window: crate::WindowHandle<ScrollsList>) {
+        window
+            .update(cx, |_, window, _| {
+                window.input_rate_tracker.borrow_mut().interactive_until = None
+            })
+            .expect("window");
+    }
+
     fn open_list(
         cx: &mut TestAppContext,
         content_height: Pixels,
@@ -11673,12 +11683,63 @@ mod tests {
             .app
             .borrow_mut()
             .open_window(WindowOptions::default(), |_, cx| {
-                cx.new(|_| ScrollsList { content_height })
+                cx.new(|_| ScrollsList {
+                    content_height,
+                    handle: crate::ScrollHandle::new(),
+                })
             })
             .expect("open list window");
         let platform_window = cx.test_window(window.into());
         platform_window.simulate_frame_request(RequestFrameOptions::default());
         (window, platform_window)
+    }
+
+    fn list_handle(
+        cx: &mut TestAppContext,
+        window: crate::WindowHandle<ScrollsList>,
+    ) -> crate::ScrollHandle {
+        window
+            .update(cx, |list, _, _| list.handle.clone())
+            .expect("window")
+    }
+
+    fn set_content(
+        cx: &mut TestAppContext,
+        window: crate::WindowHandle<ScrollsList>,
+        content_height: Pixels,
+        relayout: Option<&crate::TestWindow>,
+    ) {
+        window
+            .update(cx, |list, _, cx| {
+                list.content_height = content_height;
+                if relayout.is_some() {
+                    cx.notify();
+                }
+            })
+            .expect("window");
+        if let Some(platform_window) = relayout {
+            platform_window.simulate_frame_request(RequestFrameOptions {
+                require_presentation: true,
+                ..Default::default()
+            });
+        }
+    }
+
+    fn list_scrolling_past(
+        cx: &mut TestAppContext,
+        range: Pixels,
+    ) -> (
+        crate::WindowHandle<ScrollsList>,
+        crate::TestWindow,
+        crate::ScrollHandle,
+        Pixels,
+    ) {
+        let (window, platform_window) = open_list(cx, px(100_000.));
+        let handle = list_handle(cx, window);
+        let viewport = handle.bounds().size.height;
+        set_content(cx, window, viewport + range, Some(&platform_window));
+        assert_eq!(handle.max_offset().y, range);
+        (window, platform_window, handle, viewport)
     }
 
     #[gpui::test]
@@ -11704,10 +11765,7 @@ mod tests {
             "a scroll that moves the list holds interactive motion"
         );
         scroll_list(&mut long_window, -1_000_000.);
-        long.update(cx, |_, window, _| {
-            window.input_rate_tracker.borrow_mut().interactive_until = None
-        })
-        .expect("window");
+        end_interactive_hold(cx, long);
         let pinned = scroll_list(&mut long_window, -40.);
         assert!(
             !pinned.invalidated,
@@ -11722,6 +11780,53 @@ mod tests {
             back.invalidated,
             "a scroll back from the end moves the list at once"
         );
+    }
+
+    #[gpui::test]
+    fn test_a_saved_offset_set_before_its_layout_survives_a_scroll_in_the_same_frame(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, mut platform_window, handle, viewport) = list_scrolling_past(cx, px(100.));
+        set_content(cx, window, viewport + px(1_000.), None);
+        handle.set_offset(point(px(0.), px(-600.)));
+        let result = scroll_list(&mut platform_window, -10.);
+        assert!(result.invalidated);
+        assert_eq!(
+            handle.offset().y,
+            px(-610.),
+            "a pane's restored offset outside the last layout's range keeps the scroll on top of it"
+        );
+    }
+
+    #[gpui::test]
+    fn test_a_programmatic_scroll_and_a_wheel_event_in_one_frame_both_land(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, mut platform_window, handle, _) = list_scrolling_past(cx, px(1_000.));
+        handle.set_offset(point(px(0.), px(-50.)));
+        let result = scroll_list(&mut platform_window, -10.);
+        assert!(result.invalidated);
+        assert_eq!(handle.offset().y, px(-60.));
+    }
+
+    #[gpui::test]
+    fn test_a_pinned_list_that_grew_before_its_next_layout_scrolls_once_laid_out(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, mut platform_window, handle, viewport) = list_scrolling_past(cx, px(100.));
+        scroll_list(&mut platform_window, -1_000.);
+        assert_eq!(handle.offset().y, px(-100.));
+        set_content(cx, window, viewport + px(300.), None);
+        let before_layout = scroll_list(&mut platform_window, -10.);
+        assert!(
+            !before_layout.invalidated,
+            "until the grown list is laid out, the list reads as pinned at its end"
+        );
+        assert_eq!(handle.offset().y, px(-100.));
+        set_content(cx, window, viewport + px(300.), Some(&platform_window));
+        let after_layout = scroll_list(&mut platform_window, -10.);
+        assert!(after_layout.invalidated);
+        assert_eq!(handle.offset().y, px(-110.));
     }
 
     #[gpui::test]

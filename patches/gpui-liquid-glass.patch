@@ -5316,10 +5316,25 @@ index 4d9efb0bc91655788b988cf3f2b7cd72c5200432..b17f14b582b8a255de39239f63a1c069
              }
  
 diff --git a/third_party/gpui/gpui/src/elements/div.rs b/third_party/gpui/gpui/src/elements/div.rs
-index 754a975419427990e514dfdd4c53cf0b95bb6125..55bdcc8045562bb32039db36c080fd3d6e7d30e6 100644
+index 754a975419427990e514dfdd4c53cf0b95bb6125..f135c1e460c775cf69d0fa5008b5d75ac8512e36 100644
 --- a/third_party/gpui/gpui/src/elements/div.rs
 +++ b/third_party/gpui/gpui/src/elements/div.rs
-@@ -406,12 +406,13 @@ impl Interactivity {
+@@ -89,6 +89,14 @@ impl<T: 'static> DragMoveEvent<T> {
+     }
+ }
+ 
++fn scroll_is_settled(offset: Point<Pixels>, delta: Point<Pixels>, max: Point<Pixels>) -> bool {
++    let settled_on = |offset: Pixels, delta: Pixels, max: Pixels| {
++        let in_range = offset >= -max && offset <= px(0.);
++        in_range && (offset + delta).clamp(-max, px(0.)) == offset
++    };
++    settled_on(offset.x, delta.x, max.x) && settled_on(offset.y, delta.y, max.y)
++}
++
+ impl Interactivity {
+     /// Create an `Interactivity`, capturing the caller location in debug mode.
+     #[cfg(any(feature = "inspector", debug_assertions))]
+@@ -406,12 +414,13 @@ impl Interactivity {
      }
  
      /// Bind the given callback to pinch gesture events during the bubble phase.
@@ -5334,7 +5349,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..55bdcc8045562bb32039db36c080fd3d
                      (listener)(event, window, cx);
                  }
              }));
-@@ -1235,6 +1236,10 @@ pub trait InteractiveElement: Sized {
+@@ -1235,6 +1244,10 @@ pub trait InteractiveElement: Sized {
      }
  
      /// Apply the given style when the given data type is dragged over this element
@@ -5345,7 +5360,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..55bdcc8045562bb32039db36c080fd3d
      fn drag_over<S: 'static>(
          mut self,
          f: impl 'static + Fn(StyleRefinement, &S, &mut Window, &mut App) -> StyleRefinement,
-@@ -1375,6 +1380,21 @@ pub trait StatefulInteractiveElement: InteractiveElement {
+@@ -1375,6 +1388,21 @@ pub trait StatefulInteractiveElement: InteractiveElement {
          self
      }
  
@@ -5367,7 +5382,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..55bdcc8045562bb32039db36c080fd3d
      /// Set the accessible label for this element.
      fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
          self.interactivity().aria.label = Some(label.into());
-@@ -1854,6 +1874,7 @@ pub fn div() -> Div {
+@@ -1854,6 +1882,7 @@ pub fn div() -> Div {
          prepaint_listener: None,
          image_cache: None,
          prepaint_order_fn: None,
@@ -5375,7 +5390,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..55bdcc8045562bb32039db36c080fd3d
      }
  }
  
-@@ -1910,6 +1931,9 @@ pub struct Div {
+@@ -1910,6 +1939,9 @@ pub struct Div {
      prepaint_listener: Option<Box<dyn Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App) + 'static>>,
      image_cache: Option<Box<dyn ImageCacheProvider>>,
      prepaint_order_fn: Option<Box<dyn Fn(&mut Window, &mut App) -> SmallVec<[usize; 8]>>>,
@@ -5385,7 +5400,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..55bdcc8045562bb32039db36c080fd3d
  }
  
  impl Div {
-@@ -2004,6 +2028,10 @@ impl Element for Div {
+@@ -2004,6 +2036,10 @@ impl Element for Div {
          self.interactivity.source_location()
      }
  
@@ -5396,7 +5411,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..55bdcc8045562bb32039db36c080fd3d
      fn a11y_role(&self) -> Option<accesskit::Role> {
          // Nodes with `GenericContainer` should never be reported to accesskit.
          // Equivalent to an HTML div with no role.
-@@ -2122,6 +2150,8 @@ impl Element for Div {
+@@ -2122,6 +2158,8 @@ impl Element for Div {
              window,
              cx,
              |style, scroll_offset, hitbox, window, cx| {
@@ -5405,7 +5420,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..55bdcc8045562bb32039db36c080fd3d
                  // skip children
                  if style.display == Display::None {
                      return hitbox;
-@@ -2132,14 +2162,18 @@ impl Element for Div {
+@@ -2132,14 +2170,18 @@ impl Element for Div {
                          if let Some(order_fn) = &self.prepaint_order_fn {
                              let order = order_fn(window, cx);
                              for idx in order {
@@ -5425,7 +5440,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..55bdcc8045562bb32039db36c080fd3d
                          }
                      });
  
-@@ -2183,8 +2217,12 @@ impl Element for Div {
+@@ -2183,8 +2225,12 @@ impl Element for Div {
                          return;
                      }
  
@@ -5440,7 +5455,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..55bdcc8045562bb32039db36c080fd3d
                      }
                  },
              )
-@@ -2215,6 +2253,8 @@ pub(crate) struct AriaProperties {
+@@ -2215,6 +2261,8 @@ pub(crate) struct AriaProperties {
      pub(crate) column_index: Option<usize>,
      pub(crate) row_count: Option<usize>,
      pub(crate) column_count: Option<usize>,
@@ -5449,7 +5464,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..55bdcc8045562bb32039db36c080fd3d
  }
  
  /// The interactivity struct. Powers all of the general-purpose
-@@ -2253,6 +2293,11 @@ pub struct Interactivity {
+@@ -2253,6 +2301,11 @@ pub struct Interactivity {
          Box<dyn Fn(&dyn Any, &mut Window, &mut App) -> StyleRefinement>,
      )>,
      pub(crate) group_drag_over_styles: Vec<(TypeId, GroupStyle)>,
@@ -5461,7 +5476,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..55bdcc8045562bb32039db36c080fd3d
      pub(crate) mouse_down_listeners: Vec<MouseDownListener>,
      pub(crate) mouse_up_listeners: Vec<MouseUpListener>,
      pub(crate) mouse_pressure_listeners: Vec<MousePressureListener>,
-@@ -2459,6 +2504,15 @@ impl Interactivity {
+@@ -2459,6 +2512,15 @@ impl Interactivity {
                              .hover_state
                              .get_or_insert_with(Default::default);
                      }
@@ -5477,7 +5492,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..55bdcc8045562bb32039db36c080fd3d
                      if let Some(active_tooltip) = element_state.active_tooltip.as_ref() {
                          if self.tooltip_builder.is_some() {
                              self.tooltip_id = set_tooltip_on_window(active_tooltip, window);
-@@ -2474,9 +2528,12 @@ impl Interactivity {
+@@ -2474,9 +2536,12 @@ impl Interactivity {
                      }
                  }
  
@@ -5492,7 +5507,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..55bdcc8045562bb32039db36c080fd3d
                          |window| {
                              let hitbox = if self.should_insert_hitbox(&style, window, cx) {
                                  Some(window.insert_hitbox(bounds, self.hitbox_behavior))
-@@ -2484,15 +2541,20 @@ impl Interactivity {
+@@ -2484,15 +2549,20 @@ impl Interactivity {
                                  None
                              };
  
@@ -5516,7 +5531,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..55bdcc8045562bb32039db36c080fd3d
              },
          )
      }
-@@ -2531,7 +2593,7 @@ impl Interactivity {
+@@ -2531,7 +2601,7 @@ impl Interactivity {
          style: &Style,
          window: &mut Window,
          _cx: &mut App,
@@ -5525,7 +5540,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..55bdcc8045562bb32039db36c080fd3d
          fn round_to_two_decimals(pixels: Pixels) -> Pixels {
              const ROUNDING_FACTOR: f32 = 100.0;
              (pixels * ROUNDING_FACTOR).round() / ROUNDING_FACTOR
-@@ -2556,7 +2618,7 @@ impl Interactivity {
+@@ -2556,7 +2626,7 @@ impl Interactivity {
                  .as_ref()
                  .map(|handle| handle.0.borrow_mut());
  
@@ -5534,7 +5549,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..55bdcc8045562bb32039db36c080fd3d
              // Taffy lays the box out with the padding snapped to the device pixel
              // grid (`to_taffy`); recomputed unsnapped, e.g. py_1 at a fractional
              // rem size, it exceeds `bounds` and leaves the box scrollable by the
-@@ -2592,9 +2654,9 @@ impl Interactivity {
+@@ -2592,9 +2662,9 @@ impl Interactivity {
                  scroll_handle_state.bounds = bounds;
              }
  
@@ -5546,7 +5561,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..55bdcc8045562bb32039db36c080fd3d
          }
      }
  
-@@ -2643,11 +2705,14 @@ impl Interactivity {
+@@ -2643,11 +2713,14 @@ impl Interactivity {
                      tab_group = self.tab_index;
                  }
  
@@ -5563,7 +5578,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..55bdcc8045562bb32039db36c080fd3d
                                  |window| {
                                      window.with_tab_group(tab_group, |window| {
                                          // Register the container's own focus handle *inside* its
-@@ -2734,6 +2799,7 @@ impl Interactivity {
+@@ -2734,6 +2807,7 @@ impl Interactivity {
                          });
                      });
                  });
@@ -5571,7 +5586,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..55bdcc8045562bb32039db36c080fd3d
  
                  ((), element_state)
              },
-@@ -3001,6 +3067,50 @@ impl Interactivity {
+@@ -3001,6 +3075,50 @@ impl Interactivity {
              }
          }
  
@@ -5622,7 +5637,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..55bdcc8045562bb32039db36c080fd3d
          let drag_cursor_style = self.base_style.as_ref().mouse_cursor;
  
          let mut drag_listener = mem::take(&mut self.drag_listener);
-@@ -3443,6 +3553,7 @@ impl Interactivity {
+@@ -3443,6 +3561,7 @@ impl Interactivity {
              let allow_concurrent_scroll = style.allow_concurrent_scroll;
              let restrict_scroll_to_axis = style.restrict_scroll_to_axis;
              let line_height = window.line_height();
@@ -5630,18 +5645,17 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..55bdcc8045562bb32039db36c080fd3d
              let hitbox = hitbox.clone();
              let current_view = window.current_view();
              window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
-@@ -3485,8 +3596,8 @@ impl Interactivity {
+@@ -3485,6 +3604,9 @@ impl Interactivity {
                              delta_x = Pixels::ZERO;
                          }
                      }
--                    scroll_offset.y += delta_y;
--                    scroll_offset.x += delta_x;
-+                    scroll_offset.y = (scroll_offset.y + delta_y).clamp(-scroll_max.y, px(0.));
-+                    scroll_offset.x = (scroll_offset.x + delta_x).clamp(-scroll_max.x, px(0.));
++                    if scroll_is_settled(old_scroll_offset, point(delta_x, delta_y), scroll_max) {
++                        return;
++                    }
+                     scroll_offset.y += delta_y;
+                     scroll_offset.x += delta_x;
                      if *scroll_offset != old_scroll_offset {
-                         cx.notify(current_view);
-                     }
-@@ -3584,35 +3695,50 @@ impl Interactivity {
+@@ -3584,35 +3706,50 @@ impl Interactivity {
              }
          }
  
@@ -5651,6 +5665,28 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..55bdcc8045562bb32039db36c080fd3d
 -                if let Some(can_drop_predicate) = &self.can_drop_predicate {
 -                    can_drop = can_drop_predicate(drag.value.as_ref(), window, cx);
 -                }
+-
+-                if can_drop {
+-                    for (state_type, group_drag_style) in &self.group_drag_over_styles {
+-                        if let Some(group_hitbox_id) =
+-                            GroupHitboxes::get(&group_drag_style.group, cx)
+-                            && *state_type == drag.value.as_ref().type_id()
+-                            && group_hitbox_id.is_hovered(window)
+-                        {
+-                            style.refine(&group_drag_style.style);
+-                        }
+-                    }
+-
+-                    for (state_type, build_drag_over_style) in &self.drag_over_styles {
+-                        if *state_type == drag.value.as_ref().type_id() && hitbox.is_hovered(window)
+-                        {
+-                            style.refine(&build_drag_over_style(drag.value.as_ref(), window, cx));
+-                        }
+-                    }
+-                }
+-
+-                style.mouse_cursor = drag.cursor_style;
+-                cx.active_drag = Some(drag);
 +        let recorded_drag_over = element_state
 +            .as_ref()
 +            .and_then(|state| state.drag_over_state.as_ref())
@@ -5662,17 +5698,8 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..55bdcc8045562bb32039db36c080fd3d
 +            let mut can_drop = true;
 +            if let Some(can_drop_predicate) = &self.can_drop_predicate {
 +                can_drop = can_drop_predicate(drag.value.as_ref(), window, cx);
-+            }
- 
--                if can_drop {
--                    for (state_type, group_drag_style) in &self.group_drag_over_styles {
--                        if let Some(group_hitbox_id) =
--                            GroupHitboxes::get(&group_drag_style.group, cx)
--                            && *state_type == drag.value.as_ref().type_id()
--                            && group_hitbox_id.is_hovered(window)
--                        {
--                            style.refine(&group_drag_style.style);
--                        }
+             }
++
 +            if can_drop {
 +                for (index, (state_type, group_drag_style)) in
 +                    self.group_drag_over_styles.iter().enumerate()
@@ -5686,14 +5713,9 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..55bdcc8045562bb32039db36c080fd3d
 +                    };
 +                    if *state_type == drag.value.as_ref().type_id() && is_group_dragged_over {
 +                        style.refine(&group_drag_style.style);
-                     }
++                    }
 +                }
- 
--                    for (state_type, build_drag_over_style) in &self.drag_over_styles {
--                        if *state_type == drag.value.as_ref().type_id() && hitbox.is_hovered(window)
--                        {
--                            style.refine(&build_drag_over_style(drag.value.as_ref(), window, cx));
--                        }
++
 +                for (state_type, build_drag_over_style) in &self.drag_over_styles {
 +                    let is_dragged_over = match recorded_drag_over {
 +                        Some(recorded) => recorded.element,
@@ -5701,19 +5723,18 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..55bdcc8045562bb32039db36c080fd3d
 +                    };
 +                    if *state_type == drag.value.as_ref().type_id() && is_dragged_over {
 +                        style.refine(&build_drag_over_style(drag.value.as_ref(), window, cx));
-                     }
-                 }
++                    }
++                }
 +            }
- 
++
 +            if hitbox.is_some() {
-                 style.mouse_cursor = drag.cursor_style;
--                cx.active_drag = Some(drag);
-             }
++                style.mouse_cursor = drag.cursor_style;
++            }
 +            cx.active_drag = Some(drag);
          }
  
          if let Some(element_state) = element_state {
-@@ -3643,6 +3769,9 @@ impl Interactivity {
+@@ -3643,6 +3780,9 @@ impl Interactivity {
          if let Some(label) = &self.aria.label {
              node.set_label(label.to_string());
          }
@@ -5723,7 +5744,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..55bdcc8045562bb32039db36c080fd3d
          if let Some(description) = &self.aria.description {
              node.set_description(description.to_string());
          }
-@@ -3700,7 +3829,7 @@ impl Interactivity {
+@@ -3700,7 +3840,7 @@ impl Interactivity {
          if let Some(count) = self.aria.column_count {
              node.set_column_count(count);
          }
@@ -5732,7 +5753,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..55bdcc8045562bb32039db36c080fd3d
              node.add_action(accesskit::Action::Click);
          }
          if self.tracked_focus_handle.is_some() || self.focusable {
-@@ -3733,6 +3862,28 @@ pub struct InteractiveElementState {
+@@ -3733,6 +3873,28 @@ pub struct InteractiveElementState {
      ongoing_scroll: Option<Rc<RefCell<OngoingScroll>>>,
      pub(crate) active_tooltip: Option<Rc<RefCell<Option<ActiveTooltip>>>>,
      long_press_tooltip_active: Option<Rc<Cell<bool>>>,
@@ -5761,7 +5782,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..55bdcc8045562bb32039db36c080fd3d
  }
  
  /// Whether or not the element or a group that contains it is clicked by the mouse.
-@@ -4221,6 +4372,10 @@ where
+@@ -4221,6 +4383,10 @@ where
          self.element.a11y_role()
      }
  
@@ -5772,7 +5793,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..55bdcc8045562bb32039db36c080fd3d
      fn write_a11y_info(&self, node: &mut accesskit::Node) {
          self.element.write_a11y_info(node);
      }
-@@ -4411,6 +4566,38 @@ impl ScrollHandle {
+@@ -4411,6 +4577,38 @@ impl ScrollHandle {
          self.0.borrow().bounds
      }
  
@@ -5811,7 +5832,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..55bdcc8045562bb32039db36c080fd3d
      /// Get the bounds for a specific child.
      pub fn bounds_for_item(&self, ix: usize) -> Option<Bounds<Pixels>> {
          self.0.borrow().child_bounds.get(ix).cloned()
-@@ -4668,6 +4855,72 @@ mod tests {
+@@ -4668,6 +4866,72 @@ mod tests {
          }
      }
  
@@ -9293,15 +9314,16 @@ index ae10f6da44709b66f152f6892b28e904be5af81c..e63c17c63354e43370f581059a6b605d
 +}
 +
  pub(crate) fn decode_static_image_from_decoder(
+-    mut decoder: impl image::ImageDecoder,
 +    decoder: impl image::ImageDecoder,
-+) -> Result<SmallVec<[Frame; 1]>> {
+ ) -> Result<SmallVec<[Frame; 1]>> {
 +    decode_static_image_from_decoder_within(decoder, MAX_DECODED_BYTES)
 +}
 +
 +fn decode_static_image_from_decoder_within(
-     mut decoder: impl image::ImageDecoder,
++    mut decoder: impl image::ImageDecoder,
 +    budget: u64,
- ) -> Result<SmallVec<[Frame; 1]>> {
++) -> Result<SmallVec<[Frame; 1]>> {
 +    if decoder.total_bytes() > budget {
 +        anyhow::bail!("image is over its memory budget");
 +    }
@@ -9327,17 +9349,17 @@ index ae10f6da44709b66f152f6892b28e904be5af81c..e63c17c63354e43370f581059a6b605d
  fn decode_animated_frames<'a>(
      decoder: impl image::AnimationDecoder<'a>,
 +    canvas: (u32, u32),
-+    format_name: &str,
-+) -> Result<SmallVec<[Frame; 1]>> {
+     format_name: &str,
+ ) -> Result<SmallVec<[Frame; 1]>> {
 +    decode_animated_frames_within(decoder, canvas, format_name, MAX_DECODED_BYTES)
 +}
 +
 +fn decode_animated_frames_within<'a>(
 +    decoder: impl image::AnimationDecoder<'a>,
 +    canvas: (u32, u32),
-     format_name: &str,
++    format_name: &str,
 +    budget: u64,
- ) -> Result<SmallVec<[Frame; 1]>> {
++) -> Result<SmallVec<[Frame; 1]>> {
 +    let most = frames_within(canvas, budget);
 +    if most == 0 {
 +        anyhow::bail!("{format_name} canvas is over its memory budget");
@@ -11514,22 +11536,24 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
                      if let Primitive::MonochromeSprite(sprite) = primitive
                          && let Some(animation) =
                              prev_scene.animations.get(sprite.animation.0 as usize)
-+                    {
+                     {
+-                        self.insert_animated_sprite(*sprite, *animation);
 +                        self.insert_animated_sprite_unaffected(*sprite, *animation);
-+                    } else {
+                     } else {
+-                        self.insert_primitive(primitive.clone());
 +                        self.try_insert_primitive(primitive.clone());
-+                    }
-+                }
-+                PaintOperation::StartLayer => self.push_layer(),
-+                PaintOperation::EndLayer => self.pop_layer(),
+                     }
+                 }
+                 PaintOperation::StartLayer => self.push_layer(),
+                 PaintOperation::EndLayer => self.pop_layer(),
 +                PaintOperation::LiquidGlass(region) => {
 +                    self.insert_liquid_glass_or(*region, prev_scene.fallback_at(index))
 +                }
 +                PaintOperation::VisualEffect(region) => {
 +                    self.insert_visual_effect_or(region.clone(), prev_scene.fallback_at(index))
 +                }
-+            }
-+        }
+             }
+         }
 +        note_landing(self, end);
 +    }
 +
@@ -11595,15 +11619,14 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
 +                    if let Primitive::MonochromeSprite(sprite) = primitive
 +                        && let Some(animation) =
 +                            snapshot.animations.get(sprite.animation.0 as usize)
-                     {
-                         self.insert_animated_sprite(*sprite, *animation);
-                     } else {
--                        self.insert_primitive(primitive.clone());
++                    {
++                        self.insert_animated_sprite(*sprite, *animation);
++                    } else {
 +                        self.insert_primitive(map_snapshot_primitive(primitive.clone()));
-                     }
-                 }
-                 PaintOperation::StartLayer => self.push_layer(),
-                 PaintOperation::EndLayer => self.pop_layer(),
++                    }
++                }
++                PaintOperation::StartLayer => self.push_layer(),
++                PaintOperation::EndLayer => self.pop_layer(),
 +                PaintOperation::LiquidGlass(region) => {
 +                    let mut region = *region;
 +                    region.bounds = transform.bounds(region.bounds);
@@ -11628,8 +11651,8 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..94b1e09c6855b03ae9f28dc9e92eea1a
 +                    let fallback = transform_fallback(self, snapshot.fallback_at(index));
 +                    self.insert_visual_effect_or(region, fallback);
 +                }
-             }
-         }
++            }
++        }
 +        self.set_paint_transform(previous);
      }
  
@@ -18406,7 +18429,18 @@ index 733373aac182f14cbd4d3c119a59d2386f173e4d..945730c87667ed9bb148b094d65d2e01
 -                let content_mask = window.content_mask();
 -                let text_style = window.text_style();
 -                let opacity = window.element_opacity();
--
++        let global_id = global_id.unwrap();
++        let caching_disabled = window.is_view_caching_disabled();
++        if !caching_disabled && let Some(enclosing) = window.cached_view_stack.last_mut() {
++            enclosing.push(global_id.clone());
++        }
++        window.with_element_state::<ViewElementState, _>(global_id, |element_state, window| {
++            let content_mask = window.content_mask();
++            let text_style = window.text_style();
++            let opacity = window.element_opacity();
++            let paint_effects = window.next_frame.scene.paint_effects();
++            let rem_size = window.current_rem_size();
+ 
 -                // Opacity is compared by bits so that a NaN opacity still matches itself
 -                // and the view keeps using its cache.
 -                if let Some(mut element_state) = element_state
@@ -18428,18 +18462,6 @@ index 733373aac182f14cbd4d3c119a59d2386f173e4d..945730c87667ed9bb148b094d65d2e01
 -                }
 -
 -                let refreshing = mem::replace(&mut window.refreshing, true);
-+        let global_id = global_id.unwrap();
-+        let caching_disabled = window.is_view_caching_disabled();
-+        if !caching_disabled && let Some(enclosing) = window.cached_view_stack.last_mut() {
-+            enclosing.push(global_id.clone());
-+        }
-+        window.with_element_state::<ViewElementState, _>(global_id, |element_state, window| {
-+            let content_mask = window.content_mask();
-+            let text_style = window.text_style();
-+            let opacity = window.element_opacity();
-+            let paint_effects = window.next_frame.scene.paint_effects();
-+            let rem_size = window.current_rem_size();
-+
 +            // Opacity is compared by bits so that a NaN opacity still matches itself
 +            // and the view keeps using its cache.
 +            let rendered = window.rendered_frame.generation;
@@ -18477,7 +18499,18 @@ index 733373aac182f14cbd4d3c119a59d2386f173e4d..945730c87667ed9bb148b094d65d2e01
 +                    .extend_accessed(element_state.accessed_entities.iter().copied());
                  let prepaint_end = window.prepaint_index();
 -                window.refreshing = refreshing;
--
++                element_state.prepaint_range = prepaint_start..prepaint_end;
++                element_state.prepainted_in = window.next_frame.generation;
++                rebase_cached_views(
++                    window,
++                    &element_state.nested_views,
++                    Some((&recorded, &element_state.prepaint_range)),
++                    None,
++                );
++                crate::geometry::restore_rems_read(element_state.rem_dependent);
++                let first_hit = window.view_cache_hits.insert(entity_id);
++                window.view_cache_hit_log.push((entity_id, first_hit));
+ 
 -                (
 -                    Some(element),
 -                    ViewElementState {
@@ -18490,18 +18523,6 @@ index 733373aac182f14cbd4d3c119a59d2386f173e4d..945730c87667ed9bb148b094d65d2e01
 -                            text_style,
 -                            opacity,
 -                        },
-+                element_state.prepaint_range = prepaint_start..prepaint_end;
-+                element_state.prepainted_in = window.next_frame.generation;
-+                rebase_cached_views(
-+                    window,
-+                    &element_state.nested_views,
-+                    Some((&recorded, &element_state.prepaint_range)),
-+                    None,
-+                );
-+                crate::geometry::restore_rems_read(element_state.rem_dependent);
-+                let first_hit = window.view_cache_hits.insert(entity_id);
-+                window.view_cache_hit_log.push((entity_id, first_hit));
-+
 +                return (None, element_state);
 +            }
 +
@@ -21123,7 +21144,7 @@ index 0000000000000000000000000000000000000000..2eefb4fe6080f64671c236b27d4941b9
 +    assert!(saw_dropped.get());
 +}
 diff --git a/third_party/gpui/gpui/src/window.rs b/third_party/gpui/gpui/src/window.rs
-index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..8ff161438efdc75739d899e8c90b93681dc17ed5 100644
+index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..c028d52925dce1a9005bf0647a7926ddf3f63f2c 100644
 --- a/third_party/gpui/gpui/src/window.rs
 +++ b/third_party/gpui/gpui/src/window.rs
 @@ -8,28 +8,30 @@ use crate::subscription::SingleSubscriberSet;
@@ -22431,16 +22452,10 @@ index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..8ff161438efdc75739d899e8c90b9368
      /// Spawn the future returned by the given closure on the application thread pool.
      /// The closure is provided a handle to the current window and an `AsyncWindowContext` for
      /// use within your future.
-@@ -3185,12 +3882,44 @@ impl Window {
+@@ -3185,6 +3882,38 @@ impl Window {
              .retain(|callback| callback(self, cx));
      }
  
--    fn display_changed(handle: AnyWindowHandle, cx: &mut App) {
--        let moved_to = handle
--            .update(cx, |_, window, _| {
--                let display_id = window.platform_window.display().map(|display| display.id());
--                let moved = display_id != window.display_id;
--                window.display_id = display_id;
 +    fn deliver_bounds_change(
 +        handle: AnyWindowHandle,
 +        cx: &mut AsyncApp,
@@ -22473,16 +22488,10 @@ index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..8ff161438efdc75739d899e8c90b9368
 +            .log_err();
 +    }
 +
-+    fn display_changed(handle: AnyWindowHandle, cx: &mut App) {
-+        let moved_to = handle
-+            .update(cx, |_, window, _| {
-+                let display_id = window.platform_window.display().map(|display| display.id());
-+                let moved = display_id != window.display_id;
-+                window.display_id = display_id;
-                 moved.then_some(display_id)
-             })
-             .with_context(|| {
-@@ -3261,18 +3990,35 @@ impl Window {
+     fn display_changed(handle: AnyWindowHandle, cx: &mut App) {
+         let moved_to = handle
+             .update(cx, |_, window, _| {
+@@ -3261,35 +3990,64 @@ impl Window {
          self.platform_window.insets()
      }
  
@@ -22503,7 +22512,8 @@ index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..8ff161438efdc75739d899e8c90b9368
 +            scale.is_finite() && scale > 0. && scale <= 1.,
 +            "render_to_image scale must be in (0, 1], got {scale}"
 +        );
-+        self.platform_window
+         self.platform_window
+-            .render_to_image(&self.rendered_frame.scene)
 +            .render_to_image(&self.rendered_frame.scene, scale)
 +    }
 +
@@ -22513,8 +22523,7 @@ index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..8ff161438efdc75739d899e8c90b9368
 +            scale.is_finite() && scale > 0. && scale <= 1.,
 +            "render_to_float_image scale must be in (0, 1], got {scale}"
 +        );
-         self.platform_window
--            .render_to_image(&self.rendered_frame.scene)
++        self.platform_window
 +            .render_to_float_image(&self.rendered_frame.scene, scale)
      }
  
@@ -22525,10 +22534,7 @@ index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..8ff161438efdc75739d899e8c90b9368
      pub fn rendered_scene(&self) -> &Scene {
          &self.rendered_frame.scene
      }
-@@ -3281,15 +4027,27 @@ impl Window {
-     /// painted output without rasterizing the frame. Quad bounds are in scaled pixels and are
-     /// not clipped; each quad carries the content mask it will be clipped to when drawn. Quads
-     /// whose bounds don't intersect their content mask are culled at paint time and won't appear.
+ 
 +    #[cfg(any(test, feature = "test-support"))]
 +    #[allow(missing_docs)]
 +    pub fn holds_interactive_motion(&self) -> bool {
@@ -22541,6 +22547,10 @@ index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..8ff161438efdc75739d899e8c90b9368
 +        self.input_rate_tracker.borrow_mut().interactive_until = None;
 +    }
 +
+     /// Returns the quads in the most recently rendered frame's scene, so tests can assert on
+     /// painted output without rasterizing the frame. Quad bounds are in scaled pixels and are
+     /// not clipped; each quad carries the content mask it will be clipped to when drawn. Quads
+     /// whose bounds don't intersect their content mask are culled at paint time and won't appear.
      #[cfg(any(test, feature = "test-support"))]
      pub fn painted_quads(&self) -> Vec<Quad> {
 -        self.rendered_frame.scene.quads.clone()
@@ -23695,38 +23705,10 @@ index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..8ff161438efdc75739d899e8c90b9368
                  )))
              })?
              .expect("Callback above only returns Some");
-@@ -5649,23 +7155,131 @@ impl Window {
-                 ..tile
-             }
-         };
--
--        let content_mask = self.snapped_content_mask();
--        let corner_radii = corner_radii
--            .clamp_radii_for_quad_size(visible_bounds.size)
--            .scale(self.scale_factor());
--        let opacity = self.element_opacity();
--
--        self.next_frame.scene.insert_primitive(PolychromeSprite {
-+
-+        let content_mask = self.snapped_content_mask();
-+        let corner_radii = corner_radii
-+            .clamp_radii_for_quad_size(visible_bounds.size)
-+            .scale(self.scale_factor());
-+        let opacity = self.element_opacity();
-+
-+        self.next_frame.scene.insert_primitive(PolychromeSprite {
-+            order: 0,
-+            pad: 0,
-+            grayscale: grayscale.into(),
-+            bounds: visible_bounds_snapped,
-+            content_mask,
-+            corner_radii,
-+            tile: sub_tile,
-+            opacity,
-+        });
-+        Ok(())
-+    }
-+
+@@ -5669,6 +7175,114 @@ impl Window {
+         Ok(())
+     }
+ 
 +    /// Paints the alpha of an image into `bounds` in `color`, as a monochrome
 +    /// sprite that `transformation` moves, the way [`Self::paint_svg`] paints
 +    /// an SVG. Unlike [`Self::paint_image`], what this paints turns exactly
@@ -23817,15 +23799,7 @@ index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..8ff161438efdc75739d899e8c90b9368
 +            return Ok(());
 +        };
 +        let sprite = MonochromeSprite {
-             order: 0,
--            pad: 0,
--            grayscale: grayscale.into(),
--            bounds: visible_bounds_snapped,
--            content_mask,
--            corner_radii,
--            tile: sub_tile,
--            opacity,
--        });
++            order: 0,
 +            animation: SpriteAnimationId::NONE,
 +            bounds: self.snap_bounds(bounds),
 +            content_mask: self.snapped_content_mask(),
@@ -23840,9 +23814,12 @@ index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..8ff161438efdc75739d899e8c90b9368
 +                .insert_animated_sprite(sprite, animation),
 +            None => self.next_frame.scene.insert_primitive(sprite),
 +        }
-         Ok(())
-     }
- 
++        Ok(())
++    }
++
+     /// Paint a surface into the scene for the next frame at the current z-index.
+     ///
+     /// This method should only be called as part of the paint phase of element drawing.
 @@ -5694,13 +7308,13 @@ impl Window {
  
      /// Removes an image from the sprite atlas.
@@ -24580,7 +24557,7 @@ index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..8ff161438efdc75739d899e8c90b9368
                  long,
                  long,
                  long,
-@@ -9326,6 +11441,339 @@ mod tests {
+@@ -9326,6 +11441,444 @@ mod tests {
          );
      }
  
@@ -24772,6 +24749,7 @@ index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..8ff161438efdc75739d899e8c90b9368
 +
 +    struct ScrollsList {
 +        content_height: Pixels,
++        handle: crate::ScrollHandle,
 +    }
 +
 +    impl Render for ScrollsList {
@@ -24780,6 +24758,7 @@ index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..8ff161438efdc75739d899e8c90b9368
 +                .id("list")
 +                .size_full()
 +                .overflow_y_scroll()
++                .track_scroll(&self.handle)
 +                .child(div().w_full().h(self.content_height))
 +        }
 +    }
@@ -24807,6 +24786,14 @@ index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..8ff161438efdc75739d899e8c90b9368
 +            .expect("window")
 +    }
 +
++    fn end_interactive_hold(cx: &mut TestAppContext, window: crate::WindowHandle<ScrollsList>) {
++        window
++            .update(cx, |_, window, _| {
++                window.input_rate_tracker.borrow_mut().interactive_until = None
++            })
++            .expect("window");
++    }
++
 +    fn open_list(
 +        cx: &mut TestAppContext,
 +        content_height: Pixels,
@@ -24816,12 +24803,63 @@ index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..8ff161438efdc75739d899e8c90b9368
 +            .app
 +            .borrow_mut()
 +            .open_window(WindowOptions::default(), |_, cx| {
-+                cx.new(|_| ScrollsList { content_height })
++                cx.new(|_| ScrollsList {
++                    content_height,
++                    handle: crate::ScrollHandle::new(),
++                })
 +            })
 +            .expect("open list window");
 +        let platform_window = cx.test_window(window.into());
 +        platform_window.simulate_frame_request(RequestFrameOptions::default());
 +        (window, platform_window)
++    }
++
++    fn list_handle(
++        cx: &mut TestAppContext,
++        window: crate::WindowHandle<ScrollsList>,
++    ) -> crate::ScrollHandle {
++        window
++            .update(cx, |list, _, _| list.handle.clone())
++            .expect("window")
++    }
++
++    fn set_content(
++        cx: &mut TestAppContext,
++        window: crate::WindowHandle<ScrollsList>,
++        content_height: Pixels,
++        relayout: Option<&crate::TestWindow>,
++    ) {
++        window
++            .update(cx, |list, _, cx| {
++                list.content_height = content_height;
++                if relayout.is_some() {
++                    cx.notify();
++                }
++            })
++            .expect("window");
++        if let Some(platform_window) = relayout {
++            platform_window.simulate_frame_request(RequestFrameOptions {
++                require_presentation: true,
++                ..Default::default()
++            });
++        }
++    }
++
++    fn list_scrolling_past(
++        cx: &mut TestAppContext,
++        range: Pixels,
++    ) -> (
++        crate::WindowHandle<ScrollsList>,
++        crate::TestWindow,
++        crate::ScrollHandle,
++        Pixels,
++    ) {
++        let (window, platform_window) = open_list(cx, px(100_000.));
++        let handle = list_handle(cx, window);
++        let viewport = handle.bounds().size.height;
++        set_content(cx, window, viewport + range, Some(&platform_window));
++        assert_eq!(handle.max_offset().y, range);
++        (window, platform_window, handle, viewport)
 +    }
 +
 +    #[gpui::test]
@@ -24847,10 +24885,7 @@ index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..8ff161438efdc75739d899e8c90b9368
 +            "a scroll that moves the list holds interactive motion"
 +        );
 +        scroll_list(&mut long_window, -1_000_000.);
-+        long.update(cx, |_, window, _| {
-+            window.input_rate_tracker.borrow_mut().interactive_until = None
-+        })
-+        .expect("window");
++        end_interactive_hold(cx, long);
 +        let pinned = scroll_list(&mut long_window, -40.);
 +        assert!(
 +            !pinned.invalidated,
@@ -24865,6 +24900,53 @@ index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..8ff161438efdc75739d899e8c90b9368
 +            back.invalidated,
 +            "a scroll back from the end moves the list at once"
 +        );
++    }
++
++    #[gpui::test]
++    fn test_a_saved_offset_set_before_its_layout_survives_a_scroll_in_the_same_frame(
++        cx: &mut TestAppContext,
++    ) {
++        let (window, mut platform_window, handle, viewport) = list_scrolling_past(cx, px(100.));
++        set_content(cx, window, viewport + px(1_000.), None);
++        handle.set_offset(point(px(0.), px(-600.)));
++        let result = scroll_list(&mut platform_window, -10.);
++        assert!(result.invalidated);
++        assert_eq!(
++            handle.offset().y,
++            px(-610.),
++            "a pane's restored offset outside the last layout's range keeps the scroll on top of it"
++        );
++    }
++
++    #[gpui::test]
++    fn test_a_programmatic_scroll_and_a_wheel_event_in_one_frame_both_land(
++        cx: &mut TestAppContext,
++    ) {
++        let (_, mut platform_window, handle, _) = list_scrolling_past(cx, px(1_000.));
++        handle.set_offset(point(px(0.), px(-50.)));
++        let result = scroll_list(&mut platform_window, -10.);
++        assert!(result.invalidated);
++        assert_eq!(handle.offset().y, px(-60.));
++    }
++
++    #[gpui::test]
++    fn test_a_pinned_list_that_grew_before_its_next_layout_scrolls_once_laid_out(
++        cx: &mut TestAppContext,
++    ) {
++        let (window, mut platform_window, handle, viewport) = list_scrolling_past(cx, px(100.));
++        scroll_list(&mut platform_window, -1_000.);
++        assert_eq!(handle.offset().y, px(-100.));
++        set_content(cx, window, viewport + px(300.), None);
++        let before_layout = scroll_list(&mut platform_window, -10.);
++        assert!(
++            !before_layout.invalidated,
++            "until the grown list is laid out, the list reads as pinned at its end"
++        );
++        assert_eq!(handle.offset().y, px(-100.));
++        set_content(cx, window, viewport + px(300.), Some(&platform_window));
++        let after_layout = scroll_list(&mut platform_window, -10.);
++        assert!(after_layout.invalidated);
++        assert_eq!(handle.offset().y, px(-110.));
 +    }
 +
 +    #[gpui::test]
@@ -24920,7 +25002,7 @@ index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..8ff161438efdc75739d899e8c90b9368
      struct EmptyView;
  
      impl Render for EmptyView {
-@@ -9607,6 +12055,45 @@ mod tests {
+@@ -9607,6 +12160,45 @@ mod tests {
          assert_eq!(observed_appearance.get(), Some(WindowAppearance::Dark));
      }
  
@@ -24966,7 +25048,7 @@ index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..8ff161438efdc75739d899e8c90b9368
      #[gpui::test]
      fn queued_frame_callback_wakes_a_parked_render_loop(cx: &mut TestAppContext) {
          let window = cx.add_window(|_, _| Empty);
-@@ -9746,6 +12233,64 @@ mod tests {
+@@ -9746,6 +12338,64 @@ mod tests {
          assert_eq!(child_bounds.get().size, size(px(300.), px(200.)));
      }
  
@@ -25031,7 +25113,7 @@ index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..8ff161438efdc75739d899e8c90b9368
      struct FileDragView {
          path: PathBuf,
          observed_drag_moves: Rc<RefCell<Vec<Point<Pixels>>>>,
-@@ -10744,6 +13289,69 @@ mod tests {
+@@ -10744,6 +13394,69 @@ mod tests {
          });
      }
  
@@ -38659,8 +38741,8 @@ index ed77695771be3cbaf940ea8c40404e1b2df89a6d..6bf13f1646f5e0e450f93dc4e60f5e6f
      pending_mode: RefCell<Option<WindowingRequest>>,
      transition_waiter: RefCell<Option<oneshot::Sender<anyhow::Result<()>>>>,
 +    attached: Option<AttachedLoop>,
-+}
-+
+ }
+ 
 +struct AttachedLoop {
 +    host: Rc<dyn HostLoop>,
 +    this: Weak<LinuxPlatform>,
@@ -38670,8 +38752,8 @@ index ed77695771be3cbaf940ea8c40404e1b2df89a6d..6bf13f1646f5e0e450f93dc4e60f5e6f
 +    launched: Cell<bool>,
 +    suspended: Cell<bool>,
 +    quit: Cell<AttachedQuit>,
- }
- 
++}
++
 +#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 +enum AttachedQuit {
 +    Idle,
@@ -38686,14 +38768,14 @@ index ed77695771be3cbaf940ea8c40404e1b2df89a6d..6bf13f1646f5e0e450f93dc4e60f5e6f
  /// What a Wayland connection made at startup may use from this process's environment.
  ///
  /// Both are taken from the environment when the platform is created, before it starts any
-@@ -348,7 +376,205 @@ impl LinuxPlatform {
+@@ -348,9 +376,207 @@ impl LinuxPlatform {
              startup_environment: RefCell::new(Some(startup)),
              pending_mode: RefCell::new(None),
              transition_waiter: RefCell::new(None),
 +            attached: None,
-+        }
-+    }
-+
+         }
+     }
+ 
 +    pub(crate) fn new_attached(host: Rc<dyn HostLoop>) -> anyhow::Result<Rc<Self>> {
 +        if !cfg!(feature = "x11") {
 +            return Err(anyhow!(ATTACHED_NEEDS_X11));
@@ -38759,7 +38841,7 @@ index ed77695771be3cbaf940ea8c40404e1b2df89a6d..6bf13f1646f5e0e450f93dc4e60f5e6f
 +        if attached.launched.replace(true) {
 +            log::error!("an attached GPUI platform can only be launched once");
 +            return;
-         }
++        }
 +        on_finish_launching();
 +        self.dispatch_attached();
 +    }
@@ -38889,9 +38971,11 @@ index ed77695771be3cbaf940ea8c40404e1b2df89a6d..6bf13f1646f5e0e450f93dc4e60f5e6f
 +                }
 +            })
 +            .detach();
-     }
- 
++    }
++
      /// Connects in the initial mode, before the app finishes launching.
+     ///
+     /// # Panics
 @@ -559,6 +785,12 @@ impl LinuxPlatform {
  
  impl Drop for LinuxPlatform {
@@ -43773,17 +43857,10 @@ index 218b296d0f03627a32cd06b7a574188c600b94d6..1b02077cebc6bc7d25aba9b5dfd3ea63
 -    let platform = unsafe { get_mac_platform(this) };
 -    let platform_ptr = platform as *const MacPlatform as *mut c_void;
 -    // SAFETY: platform lives for the process lifetime while callbacks are registered.
-+    defer_platform_callback(this, |state| &mut state.on_system_wake);
-+}
-+
-+type PlatformCallback = fn(&mut MacPlatformState) -> &mut Option<Box<dyn FnMut()>>;
-+
-+fn defer_platform_callback(delegate: &AnyObject, callback: PlatformCallback) {
-+    let context = Box::into_raw(Box::new((delegate.retain(), callback)));
-     unsafe {
+-    unsafe {
 -        DispatchQueue::main().exec_async_f(platform_ptr, on_system_wake);
-+        DispatchQueue::main().exec_async_f(context.cast(), run_platform_callback);
-     }
+-    }
++    defer_platform_callback(this, |state| &mut state.on_system_wake);
 +}
  
 -    extern "C" fn on_system_wake(context: *mut c_void) {
@@ -43795,6 +43872,15 @@ index 218b296d0f03627a32cd06b7a574188c600b94d6..1b02077cebc6bc7d25aba9b5dfd3ea63
 -            callback();
 -            platform.0.lock().on_system_wake.get_or_insert(callback);
 -        }
++type PlatformCallback = fn(&mut MacPlatformState) -> &mut Option<Box<dyn FnMut()>>;
++
++fn defer_platform_callback(delegate: &AnyObject, callback: PlatformCallback) {
++    let context = Box::into_raw(Box::new((delegate.retain(), callback)));
++    unsafe {
++        DispatchQueue::main().exec_async_f(context.cast(), run_platform_callback);
++    }
++}
++
 +extern "C" fn run_platform_callback(context: *mut c_void) {
 +    let (delegate, callback) =
 +        *unsafe { Box::from_raw(context.cast::<(Retained<AnyObject>, PlatformCallback)>()) };
@@ -44395,10 +44481,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..4c9d93dd7e7dffa454ca1a224ab173e7
  use anyhow::Result;
  use block2::RcBlock;
 -use dispatch2::DispatchQueue;
-+use dispatch2::{
-+    _dispatch_source_type_data_add, DispatchObject, DispatchQueue, DispatchRetained, DispatchSource,
-+};
- use gpui::{
+-use gpui::{
 -    AnyWindowHandle, BackgroundExecutor, Bounds, Capslock, CursorStyle, ExternalDragPayload,
 -    ExternalPaths, FileDropEvent, ForegroundExecutor, FrameRequestSource, KeyDownEvent, Keystroke,
 -    Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
@@ -44406,6 +44489,10 @@ index 2601fc55ee14367935a091d77833540d25156e4e..4c9d93dd7e7dffa454ca1a224ab173e7
 -    PlatformInputHandler, PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions,
 -    SharedString, Size, SystemWindowTab, WindowAppearance, WindowBackgroundAppearance,
 -    WindowBounds, WindowControlArea, WindowKind, WindowParams, WindowVisibility, point, px, size,
++use dispatch2::{
++    _dispatch_source_type_data_add, DispatchObject, DispatchQueue, DispatchRetained, DispatchSource,
++};
++use gpui::{
 +    AnyWindowHandle, BackdropLayerSpec, BackgroundExecutor, Bounds, Capslock, CursorStyle,
 +    DevicePixels, ExternalDragPayload, FileDropEvent, ForegroundExecutor, FrameRequestSource,
 +    InputLatencySample, KeyDownEvent, Modifiers, ModifiersChangedEvent, MouseButton,
@@ -46018,19 +46105,6 @@ index 2601fc55ee14367935a091d77833540d25156e4e..4c9d93dd7e7dffa454ca1a224ab173e7
 -                    log::warn!("start_external_drag skipped path containing an interior nul byte");
 -                    continue;
 -                };
--
--                let path_bytes = NonNull::new_unchecked(path_bytes.as_ptr().cast_mut());
--                let url = NSURL::fileURLWithFileSystemRepresentation_isDirectory_relativeToURL(
--                    path_bytes,
--                    *is_directory,
--                    None,
--                );
--
--                let pasteboard_writer = ProtocolObject::<dyn NSPasteboardWriting>::from_ref(&*url);
--                let item = NSDraggingItem::initWithPasteboardWriter(
--                    NSDraggingItem::alloc(),
--                    pasteboard_writer,
--                );
 +            match payload {
 +                ExternalDragPayload::Files(paths) => {
 +                    for (path, is_directory) in paths.entries() {
@@ -46042,6 +46116,26 @@ index 2601fc55ee14367935a091d77833540d25156e4e..4c9d93dd7e7dffa454ca1a224ab173e7
 +                            continue;
 +                        };
  
+-                let path_bytes = NonNull::new_unchecked(path_bytes.as_ptr().cast_mut());
+-                let url = NSURL::fileURLWithFileSystemRepresentation_isDirectory_relativeToURL(
+-                    path_bytes,
+-                    *is_directory,
+-                    None,
+-                );
++                        let path_bytes = NonNull::new_unchecked(path_bytes.as_ptr().cast_mut());
++                        let url =
++                            NSURL::fileURLWithFileSystemRepresentation_isDirectory_relativeToURL(
++                                path_bytes,
++                                *is_directory,
++                                None,
++                            );
+ 
+-                let pasteboard_writer = ProtocolObject::<dyn NSPasteboardWriting>::from_ref(&*url);
+-                let item = NSDraggingItem::initWithPasteboardWriter(
+-                    NSDraggingItem::alloc(),
+-                    pasteboard_writer,
+-                );
+-
 -                // Resolve drag images lazily via `imageComponentsProvider` (Apple's
 -                // recommendation for large item counts), and by file *type* rather than
 -                // `iconForFile:`, which can synchronously hit LaunchServices, network
@@ -46076,14 +46170,6 @@ index 2601fc55ee14367935a091d77833540d25156e4e..4c9d93dd7e7dffa454ca1a224ab173e7
 -                item.setDraggingFrame(frame);
 -                item.setImageComponentsProvider(Some(&provider));
 -                let _: () = msg_send![dragging_items, addObject: Retained::as_ptr(&item)];
-+                        let path_bytes = NonNull::new_unchecked(path_bytes.as_ptr().cast_mut());
-+                        let url =
-+                            NSURL::fileURLWithFileSystemRepresentation_isDirectory_relativeToURL(
-+                                path_bytes,
-+                                *is_directory,
-+                                None,
-+                            );
-+
 +                        // Resolve drag images lazily via `imageComponentsProvider` (Apple's
 +                        // recommendation for large item counts), and by file *type* rather than
 +                        // `iconForFile:`, which can synchronously hit LaunchServices, network
@@ -46150,7 +46236,8 @@ index 2601fc55ee14367935a091d77833540d25156e4e..4c9d93dd7e7dffa454ca1a224ab173e7
 -    #[cfg(any(test, feature = "test-support"))]
 -    fn render_to_image(&self, scene: &gpui::Scene) -> Result<RgbaImage> {
 +    fn render_to_image(&self, scene: &gpui::Scene, scale: f32) -> Result<image::RgbaImage> {
-+        let mut this = self.0.lock();
+         let mut this = self.0.lock();
+-        this.renderer.render_to_image(scene)
 +        let was_parked = this.unpark_drawables();
 +        let image = snapshot::render_scene_to_image(&mut this.renderer, scene, scale);
 +        if was_parked {
@@ -46164,8 +46251,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..4c9d93dd7e7dffa454ca1a224ab173e7
 +        scene: &gpui::Scene,
 +        scale: f32,
 +    ) -> Result<image::Rgba32FImage> {
-         let mut this = self.0.lock();
--        this.renderer.render_to_image(scene)
++        let mut this = self.0.lock();
 +        let was_parked = this.unpark_drawables();
 +        let image = snapshot::render_scene_to_float_image(&mut this.renderer, scene, scale);
 +        if was_parked {
@@ -46271,7 +46357,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..4c9d93dd7e7dffa454ca1a224ab173e7
 +                return;
 +            }
 +            lock.accesskit_adapter.clone()
-+        };
+         };
 +        let Some(a11y) = a11y else {
 +            return;
 +        };
@@ -46290,7 +46376,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..4c9d93dd7e7dffa454ca1a224ab173e7
 +            } else {
 +                return;
 +            }
-         };
++        };
 +        let events = if let Some(update) = next_update {
 +            state.adapter.update_if_active(|| update)
 +        } else if let Some(focus) = next_focus {
@@ -47030,15 +47116,15 @@ index 2601fc55ee14367935a091d77833540d25156e4e..4c9d93dd7e7dffa454ca1a224ab173e7
 +        lock.do_command_handled = Some(handled);
      }
 +}
-+
+ 
+-    state.as_ref().lock().event_callback = event_callback;
 +#[derive(Debug)]
 +struct SeenKeyEquivalent {
 +    key_down: KeyDownEvent,
 +    event: usize,
 +    asked_input_method: bool,
 +}
- 
--    state.as_ref().lock().event_callback = event_callback;
++
 +#[derive(Debug, Default, PartialEq)]
 +enum DoCommandKeystroke {
 +    #[default]
@@ -55224,12 +55310,8 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..b526e58f7558371fa00dfb714a53762e
 +    gpui_frame: [f64; 4],
 +    pub(super) gesture_started: Option<f64>,
 +    idle: bool,
- }
- 
--/// Works out which attached views the scene moves, shows, hides, or restacks.
--pub(super) fn plan_layout(state: &MacWindowState, scene: &Scene) -> Layout {
--    if state.native_views.views.is_empty() {
--        return Layout::default();
++}
++
 +impl Layout {
 +    fn material_order(&self) -> Vec<(MaterialUnit, [f64; 4])> {
 +        let mut entries = self
@@ -55332,10 +55414,14 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..b526e58f7558371fa00dfb714a53762e
 +            idle: self.idle && older.idle,
 +            ..self
 +        }
-     }
-+}
-+
-+/// Works out which attached views the scene moves, shows, hides, or restacks.
++    }
+ }
+ 
+ /// Works out which attached views the scene moves, shows, hides, or restacks.
+-pub(super) fn plan_layout(state: &MacWindowState, scene: &Scene) -> Layout {
+-    if state.native_views.views.is_empty() {
+-        return Layout::default();
+-    }
 +pub(super) fn plan_layout(
 +    state: &MacWindowState,
 +    scene: &Scene,
@@ -55690,7 +55776,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..b526e58f7558371fa00dfb714a53762e
      if let Some(mut stacking) = stacking
          && stacking.front_to_back.len() > 1
      {
-@@ -498,95 +1143,561 @@ pub(super) fn apply_layout(window_state: &Rc<Mutex<MacWindowState>>, layout: Lay
+@@ -498,15 +1143,473 @@ pub(super) fn apply_layout(window_state: &Rc<Mutex<MacWindowState>>, layout: Lay
                      .iter()
                      .map(|subview| Retained::as_ptr(&subview))
                      .collect();
@@ -55712,41 +55798,13 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..b526e58f7558371fa00dfb714a53762e
 +    if placed_any || restacked {
 +        reconcile_first_responder(window_state);
 +    }
- }
- 
--/// The order to give the content view's subviews.
--struct Stacking {
--    gpui_view: *const NSView,
--    /// The containers of the views the scene shows, starting with the one painted last.
--    front_to_back: Vec<*const NSView>,
--    attached: Vec<*const NSView>,
--    /// The subviews as they are ordered now, from the back. Those that aren't
--    /// native views keep their places among themselves and their side of the
--    /// GPUI view.
--    current: Vec<*const NSView>,
++}
++
 +fn is_in_container(view: &NSView, container: &NSView) -> bool {
 +    // SAFETY: The view is live, and views are only read on the main thread.
 +    unsafe { view.superview() }.is_some_and(|superview| ptr::eq(&*superview, container))
- }
- 
--impl Stacking {
--    /// How far forward a subview belongs, with greater values in front.
--    fn rank(&self, view: *const NSView) -> (u8, usize) {
--        let place = |view| self.current.iter().position(|current| *current == view);
--        if view == self.gpui_view {
--            (3, 0)
--        } else if let Some(index) = self.front_to_back.iter().position(|shown| *shown == view) {
--            // Shown views sit above hidden ones, in the scene's order.
--            (2, self.front_to_back.len() - index)
--        } else if self.attached.contains(&view) {
--            (1, 0)
--        } else if place(view) > place(self.gpui_view) {
--            // A view the app put in front of GPUI's content stays there.
--            (4, place(view).unwrap_or_default())
--        } else {
--            // Other views, such as the blur behind a translucent window, stay
--            // at the back.
--            (0, place(view).unwrap_or_default())
++}
++
 +/// Places `container`, and `view` inside it if it is still there, returning
 +/// whether it was. A view another window has taken keeps the frame that
 +/// window gave it, and whatever was left in its place, such as WebKit's
@@ -55771,25 +55829,11 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..b526e58f7558371fa00dfb714a53762e
 +    for placeholder in container.subviews().iter() {
 +        if placeholder.frame() != frame {
 +            placeholder.setFrame(frame);
-         }
-     }
++        }
++    }
 +    false
- }
- 
--unsafe extern "C-unwind" fn compare_stacking(
--    first: NonNull<NSView>,
--    second: NonNull<NSView>,
--    stacking: *mut c_void,
--) -> NSComparisonResult {
--    // SAFETY: `apply_layout` passes a `Stacking` that outlives the sort.
--    let stacking = unsafe { &*stacking.cast::<Stacking>() };
--    match stacking
--        .rank(first.as_ptr())
--        .cmp(&stacking.rank(second.as_ptr()))
--    {
--        std::cmp::Ordering::Less => NSComparisonResult::Ascending,
--        std::cmp::Ordering::Equal => NSComparisonResult::Same,
--        std::cmp::Ordering::Greater => NSComparisonResult::Descending,
++}
++
 +/// Takes `container` out of the window, with `view` if it is still inside.
 +///
 +/// A view another window has taken, such as for HTML full screen, is left
@@ -55803,46 +55847,23 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..b526e58f7558371fa00dfb714a53762e
 +    container.removeFromSuperview();
 +    if in_container {
 +        view.removeFromSuperview();
-     }
- }
- 
--/// What has, or is asking for, a window's keyboard input.
--#[derive(Clone, Copy, Debug, PartialEq)]
--enum InputHolder {
--    /// The window itself, which has it when no view does.
--    Window,
--    /// The view GPUI draws its own content in.
--    GpuiView,
--    /// An attached native view, or a view inside it.
--    NativeView(NativeViewId),
--    /// A view GPUI didn't attach, such as a control the app or AppKit put in
--    /// the titlebar. GPUI's focus says nothing about those.
--    Other,
++    }
++}
++
 +type HeldPlaceholders = (objc2::rc::Weak<NSView>, Vec<Retained<NSView>>);
 +
 +thread_local! {
 +    static HELD_PLACEHOLDERS: RefCell<Vec<HeldPlaceholders>> = const { RefCell::new(Vec::new()) };
- }
- 
--/// The native view GPUI has focused.
--#[derive(Clone, Copy, Debug, PartialEq)]
--struct FocusedNativeView {
--    id: NativeViewId,
--    /// Whether it is on screen. A view can be focused before it is shown, and
--    /// stays focused when it is hidden.
--    shown: bool,
--    /// Whether it was asked to take keyboard input and didn't.
--    declined: bool,
++}
++
 +fn is_full_screen_placeholder(view: &NSView) -> bool {
 +    view.class()
 +        .name()
 +        .to_bytes()
 +        .windows(b"FullScreenPlaceholder".len())
 +        .any(|name| name == b"FullScreenPlaceholder")
- }
- 
--/// A view keyboard input is moved to so that it matches GPUI's focus.
--#[derive(Clone, Copy, Debug, PartialEq)]
++}
++
 +fn take_placeholders(container: &NSView) -> Vec<Retained<NSView>> {
 +    let placeholders = container
 +        .subviews()
@@ -56231,43 +56252,35 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..b526e58f7558371fa00dfb714a53762e
 +    if let Some((container, corners)) = change {
 +        with_disabled_actions(|| corners.apply(&container));
 +    }
-+}
-+
-+/// The order to give the content view's subviews.
-+struct Stacking {
-+    gpui_view: *const NSView,
-+    /// The containers of the views the scene shows, starting with the one painted last.
-+    front_to_back: Vec<*const NSView>,
-+    attached: Vec<*const NSView>,
+ }
+ 
+ /// The order to give the content view's subviews.
+@@ -515,6 +1618,7 @@ struct Stacking {
+     /// The containers of the views the scene shows, starting with the one painted last.
+     front_to_back: Vec<*const NSView>,
+     attached: Vec<*const NSView>,
 +    back_layers: Vec<*const NSView>,
-+    /// The subviews as they are ordered now, from the back. Those that aren't
-+    /// native views keep their places among themselves and their side of the
-+    /// GPUI view.
-+    current: Vec<*const NSView>,
-+}
-+
-+impl Stacking {
-+    /// How far forward a subview belongs, with greater values in front.
-+    fn rank(&self, view: *const NSView) -> (u8, usize) {
-+        let place = |view| self.current.iter().position(|current| *current == view);
-+        if view == self.gpui_view {
-+            (3, 0)
-+        } else if let Some(index) = self.front_to_back.iter().position(|shown| *shown == view) {
-+            // Shown views sit above hidden ones, in the scene's order.
-+            (2, self.front_to_back.len() - index)
-+        } else if self.attached.contains(&view) {
-+            (1, 0)
+     /// The subviews as they are ordered now, from the back. Those that aren't
+     /// native views keep their places among themselves and their side of the
+     /// GPUI view.
+@@ -532,17 +1636,24 @@ impl Stacking {
+             (2, self.front_to_back.len() - index)
+         } else if self.attached.contains(&view) {
+             (1, 0)
 +        } else if let Some(index) = self.back_layers.iter().position(|layer| *layer == view) {
 +            (0, index)
-+        } else if place(view) > place(self.gpui_view) {
-+            // A view the app put in front of GPUI's content stays there.
-+            (4, place(view).unwrap_or_default())
-+        } else {
+         } else if place(view) > place(self.gpui_view) {
+             // A view the app put in front of GPUI's content stays there.
+             (4, place(view).unwrap_or_default())
+         } else {
+-            // Other views, such as the blur behind a translucent window, stay
+-            // at the back.
+-            (0, place(view).unwrap_or_default())
 +            (0, self.back_layers.len() + place(view).unwrap_or_default())
-+        }
-+    }
-+}
-+
+         }
+     }
+ }
+ 
 +fn subviews_need_sort(stacking: &Stacking) -> bool {
 +    stacking
 +        .current
@@ -56275,53 +56288,9 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..b526e58f7558371fa00dfb714a53762e
 +        .any(|pair| stacking.rank(pair[0]) > stacking.rank(pair[1]))
 +}
 +
-+unsafe extern "C-unwind" fn compare_stacking(
-+    first: NonNull<NSView>,
-+    second: NonNull<NSView>,
-+    stacking: *mut c_void,
-+) -> NSComparisonResult {
-+    // SAFETY: `apply_layout` passes a `Stacking` that outlives the sort.
-+    let stacking = unsafe { &*stacking.cast::<Stacking>() };
-+    match stacking
-+        .rank(first.as_ptr())
-+        .cmp(&stacking.rank(second.as_ptr()))
-+    {
-+        std::cmp::Ordering::Less => NSComparisonResult::Ascending,
-+        std::cmp::Ordering::Equal => NSComparisonResult::Same,
-+        std::cmp::Ordering::Greater => NSComparisonResult::Descending,
-+    }
-+}
-+
-+/// What has, or is asking for, a window's keyboard input.
-+#[derive(Clone, Copy, Debug, PartialEq)]
-+enum InputHolder {
-+    /// The window itself, which has it when no view does.
-+    Window,
-+    /// The view GPUI draws its own content in.
-+    GpuiView,
-+    /// An attached native view, or a view inside it.
-+    NativeView(NativeViewId),
-+    /// A view GPUI didn't attach, such as a control the app or AppKit put in
-+    /// the titlebar. GPUI's focus says nothing about those.
-+    Other,
-+}
-+
-+/// The native view GPUI has focused.
-+#[derive(Clone, Copy, Debug, PartialEq)]
-+struct FocusedNativeView {
-+    id: NativeViewId,
-+    /// Whether it is on screen. A view can be focused before it is shown, and
-+    /// stays focused when it is hidden.
-+    shown: bool,
-+    /// Whether it was asked to take keyboard input and didn't.
-+    declined: bool,
-+}
-+
-+/// A view keyboard input is moved to so that it matches GPUI's focus.
-+#[derive(Clone, Copy, Debug, PartialEq)]
- enum InputTarget {
-     GpuiView,
-     NativeView(NativeViewId),
+ unsafe extern "C-unwind" fn compare_stacking(
+     first: NonNull<NSView>,
+     second: NonNull<NSView>,
 @@ -787,7 +1898,7 @@ fn window_superclass(this: &AnyObject) -> &'static AnyClass {
  }
  
@@ -69204,7 +69173,9 @@ index ad733bd8d36ba80b7fc827385fee0f0e5a71f63e..cd2388069f1d812a11df22f58e0e3474
              // and so likely do not have the textures anymore that are required for drawing
 -            return Ok(());
 +            return Ok(None);
-+        }
+         }
+-        self.render(scene, background_appearance)?;
+-        self.present()
 +        self.render(scene, background_appearance, Some(shows_native_view))?;
 +        Ok(Some(RenderedFrame {
 +            generation: self.target_generation,
@@ -69217,9 +69188,7 @@ index ad733bd8d36ba80b7fc827385fee0f0e5a71f63e..cd2388069f1d812a11df22f58e0e3474
 +                presented: false,
 +                redraw: true,
 +            });
-         }
--        self.render(scene, background_appearance)?;
--        self.present()
++        }
 +        self.present()?;
 +        let mut redraw = false;
 +        if let Some(regions) = self.pending_backdrop.take()

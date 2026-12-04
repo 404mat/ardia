@@ -89,6 +89,14 @@ impl<T: 'static> DragMoveEvent<T> {
     }
 }
 
+fn scroll_is_settled(offset: Point<Pixels>, delta: Point<Pixels>, max: Point<Pixels>) -> bool {
+    let settled_on = |offset: Pixels, delta: Pixels, max: Pixels| {
+        let in_range = offset >= -max && offset <= px(0.);
+        in_range && (offset + delta).clamp(-max, px(0.)) == offset
+    };
+    settled_on(offset.x, delta.x, max.x) && settled_on(offset.y, delta.y, max.y)
+}
+
 impl Interactivity {
     /// Create an `Interactivity`, capturing the caller location in debug mode.
     #[cfg(any(feature = "inspector", debug_assertions))]
@@ -3596,8 +3604,11 @@ impl Interactivity {
                             delta_x = Pixels::ZERO;
                         }
                     }
-                    scroll_offset.y = (scroll_offset.y + delta_y).clamp(-scroll_max.y, px(0.));
-                    scroll_offset.x = (scroll_offset.x + delta_x).clamp(-scroll_max.x, px(0.));
+                    if scroll_is_settled(old_scroll_offset, point(delta_x, delta_y), scroll_max) {
+                        return;
+                    }
+                    scroll_offset.y += delta_y;
+                    scroll_offset.x += delta_x;
                     if *scroll_offset != old_scroll_offset {
                         cx.notify(current_view);
                     }
