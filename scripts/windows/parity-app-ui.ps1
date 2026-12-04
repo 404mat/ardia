@@ -14,11 +14,15 @@ if($Action -eq 'shot') {
 }
 $c=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty,$AppPid)
 $roots=[Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children,$c)
-if($Action -eq 'click' -or $Action -eq 'escape') {
+if($Action -in @('click','escape','close')) {
  Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class FeaturePointer { [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h,int m,IntPtr w,IntPtr l); }'
  $target=@($roots | Where-Object {$_.Current.Name -like "*$Node*"})
  if($target.Count -ne 1){throw 'Expected one native utility window'}
  $h=[IntPtr]$target[0].Current.NativeWindowHandle
+ if($Action -eq 'close'){
+  [void][FeaturePointer]::PostMessage($h,0x10,[IntPtr]::Zero,[IntPtr]::Zero)
+  exit
+ }
  if($Action -eq 'escape'){
   [void][FeaturePointer]::PostMessage($h,0x100,[IntPtr]27,[IntPtr]1)
   [void][FeaturePointer]::PostMessage($h,0x101,[IntPtr]27,[IntPtr]1)

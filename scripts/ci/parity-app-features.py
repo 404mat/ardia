@@ -16,6 +16,8 @@ p=argparse.ArgumentParser()
 p.add_argument('--app',required=True)
 p.add_argument('--out',required=True)
 p.add_argument('--settings-only-shutdown',action='store_true')
+p.add_argument('--visible-isolated',action='store_true')
+p.add_argument('--source-label',default='portable-app-3d64d531cd')
 a=p.parse_args()
 out=Path(a.out).resolve();out.mkdir(parents=True,exist_ok=True)
 data=out/'data';data.mkdir()
@@ -27,11 +29,13 @@ class Blocked(Exception):pass
 def save(name,value):
  (out/(name+'.json')).write_text(json.dumps(value,indent=2,default=str))
 def report():
- save('results',{'platform':os.name,'rows':rows,'calls':calls})
+ save('results',{'platform':os.name,'source':a.source_label,'rows':rows,'calls':calls})
 def case(name,fn):
  try: detail=fn();rows.append({'name':name,'status':'PASS','detail':detail})
- except Blocked as e: rows.append({'name':name,'status':'BLOCKED','detail':str(e)})
- except Exception as e: rows.append({'name':name,'status':'FAIL','detail':repr(e)})
+ except Blocked as e:
+  rows.append({'name':name,'status':'BLOCKED','detail':str(e)});shot('case-'+name+'-blocked')
+ except Exception as e:
+  rows.append({'name':name,'status':'FAIL','detail':repr(e)});shot('case-'+name+'-failed')
  report();print(json.dumps(rows[-1]),flush=True)
 def until(fn,seconds=20):
  end=time.monotonic()+seconds
@@ -116,16 +120,20 @@ def pointer(window,x,y):
   if not ids:raise Blocked('ordinary native utility window unavailable: '+window)
   subprocess.run(['xdotool','mousemove','--window',ids[-1],str(x),str(y),'click','1'],check=True,timeout=5)
  time.sleep(.5)
-def import_escape():
+def import_native(action):
  if windows:
-  r=subprocess.run(['pwsh','-NoProfile','-File',str(root/'scripts/windows/parity-app-ui.ps1'),'-AppPid',str(proc.pid),'-Action','escape','-Node','Import'],capture_output=True,text=True,timeout=10)
+  r=subprocess.run(['pwsh','-NoProfile','-File',str(root/'scripts/windows/parity-app-ui.ps1'),'-AppPid',str(proc.pid),'-Action',action,'-Node','Import'],capture_output=True,text=True,timeout=10)
   if r.returncode:raise Blocked(r.stderr[-500:])
  else:
   r=subprocess.run(['xdotool','search','--onlyvisible','--pid',str(proc.pid),'--name','Import'],capture_output=True,text=True,timeout=5)
   ids=r.stdout.split()
-  if not ids:raise Blocked('normal Import window unavailable for Escape')
-  subprocess.run(['xdotool','key','--window',ids[-1],'Escape'],check=True,timeout=5)
+  if not ids:raise Blocked('normal Import window unavailable for '+action)
+  command=['xdotool','key','--window',ids[-1],'Escape'] if action=='escape' else ['xdotool','windowclose',ids[-1]]
+  subprocess.run(command,check=True,timeout=5)
  time.sleep(.5)
+def clear_import():
+ try:import_native('close')
+ except Blocked:pass
 def find(name,window=None):
  nodes=ui();matches=[n for n in nodes if n['name'].casefold()==name.casefold() and (not window or window.casefold() in n['window'].casefold())]
  if not matches:raise Blocked('ordinary accessibility node unavailable: '+name)
@@ -147,15 +155,18 @@ def shortcuts():
  assert len(after)>len(before),'rebound New Tab shortcut did not create a tab'
  return {'list':names,'persisted':s,'tabsBefore':len(before),'tabsAfter':len(after)}
 def close_dismissal():
+ clear_import()
  rpc('settings.set',{'values':{'warnBeforeClosingWindow':True}})
  target=rpc('windows.create',{'url':'ardia://history'})['id']
  rpc('new_tab',{'window':target,'url':'ardia://bookmarks'})
- time.sleep(.5);before=rpc('windows');key('ctrl-shift-w',target);time.sleep(.5);shot('03-close-warning')
- nodes=ui()
- if not any(n['name'].lower() in ['cancel','keep window','keep browsing'] for n in nodes):raise Blocked('close command sent; no observable ordinary confirmation to dismiss')
+ time.sleep(.5);before=rpc('windows');key('ctrl-shift-w',target)
+ until(lambda:any(n['name']=='Cancel' for n in ui()),10);shot('03-close-warning')
+ act('Cancel');after_cancel=rpc('windows')
+ assert target in json.dumps(after_cancel),'Cancel removed the browser window'
+ key('ctrl-shift-w',target);until(lambda:any(n['name']=='Cancel' for n in ui()),10)
  key('escape',target);time.sleep(.5);after=rpc('windows');shot('04-close-dismissed')
  assert target in json.dumps(after),'Escape removed the browser window'
- return {'before':before,'after':after,'target':target}
+ return {'before':before,'afterCancel':after_cancel,'afterEscape':after,'target':target}
 def select_profiles(browser):
  nodes=ui();checkboxes=[n for n in nodes if 'Import' in n.get('window','') and 'check' in n.get('role','').lower()]
  if browser=='firefox' and not checkboxes:
@@ -185,6 +196,7 @@ def settings_only_shutdown():
  assert 'panicked at' not in text,'Settings-only shutdown logged a Rust panic'
  return {'exitCode':proc.returncode,'remainingWindowsBeforeQuit':remaining,'settingsVisible':True}
 def import_browser(browser):
+ clear_import()
  key('f8');time.sleep(1);shot('05-'+browser+'-import-choose')
  try:act('Firefox' if browser=='firefox' else 'Zen')
  except Blocked:pointer('Import',200,170 if browser=='firefox' else 230)
@@ -204,8 +216,8 @@ def import_browser(browser):
    if not picked:select_profiles(browser);picked=True
    act('Continue');continue
   if 'Import' in names:act('Import');continue
-  if 'Replace' in names:
-   import_escape();continue
+  if 'Replace this profile' in names:
+   import_native('escape');continue
   break
  time.sleep(1);save(browser+'-profiles',rpc('profiles.list'));save(browser+'-history',rpc('history.search',{'query':'example','limit':100}))
  if not any(n['name'] in ['Done','Import Complete','Import complete','Finish importing'] for n in ui()):raise Blocked('import entered through ordinary UI but completion not observed')
@@ -214,8 +226,9 @@ def import_browser(browser):
  assert expected<={r['url'] for r in history.get('items',[])},'import finished without all four synthetic history URLs'
  act('Finish importing' if any(n['name']=='Finish importing' for n in ui()) else 'Done')
  return {'history':history,'completion':'ordinary import Done observed','favicons':'checked independently after quit'}
-def clash():
- before=rpc('profiles.list')
+def clash(choice):
+ clear_import()
+ before=rpc('profiles.list');tabs_before=rpc('list_tabs')
  if len(before)<2:raise Blocked('no secondary imported profile exists for an actual name clash')
  key('f8');time.sleep(.7)
  try:act('Firefox')
@@ -223,18 +236,27 @@ def clash():
  act('Continue');time.sleep(.8);picked=False
  for attempt in range(4):
   names=[n['name'] for n in ui()]
-  if 'Replace' in names:break
+  if 'Replace this profile' in names:break
   if 'Continue' in names:
    if not picked:select_profiles('firefox');picked=True
    act('Continue');time.sleep(.6)
   else:break
- try:find('Replace')
+ try:until(lambda:any(n['name']=='Replace this profile' for n in ui()),10)
  except Blocked:raise Blocked('fixture import did not produce an ordinary clash prompt; safe dismissal remains unverified')
- shot('07-import-clash');import_escape()
+ shot('07-import-clash-'+choice)
+ if choice=='close':
+  import_native('close');time.sleep(1)
+  after=rpc('profiles.list');tabs_after=rpc('list_tabs');shot('08-import-clash-closed')
+  assert {x['id'] for x in before}=={x['id'] for x in after},'closing Import applied a cancelled profile import'
+  assert {x['id'] for x in tabs_before}=={x['id'] for x in tabs_after},'closing Import applied cancelled tabs'
+  return {'before':before,'after':after,'tabsUnchanged':True}
+ if choice=='replace':act('Replace this profile')
+ else:import_native('escape')
  until(lambda:any(n['name']=='Finish importing' for n in ui()),20)
- act('Finish importing');after=rpc('profiles.list');shot('08-import-clash-escape')
+ act('Finish importing');after=rpc('profiles.list');shot('08-import-clash-'+choice)
  before_ids={x['id'] for x in before};after_ids={x['id'] for x in after}
- assert before_ids<after_ids,'Escape did not retain every profile and import the clash as a new profile'
+ if choice=='replace':assert before_ids==after_ids,'explicit Replace created or removed a logical profile'
+ else:assert before_ids<after_ids,'Escape did not retain every profile and import the clash as a new profile'
  return {'before':before,'after':after}
 
 env=os.environ.copy();fixtures=root/'packages/import/fixtures/home/Library/Application Support'
@@ -249,7 +271,19 @@ for browser,source in [('firefox','Firefox'),('zen','zen')]:
 for k in ['APPDATA' if windows else 'XDG_CONFIG_HOME']:env[k]=str(out/'sources')
 seed={'version':2,'profiles':{'default':{'id':'default','name':'Personal','color':'#007AFF','createdAt':1}},'profileOrder':['default'],'windows':[{'id':'app-features-w1','profileId':'default','incognito':False,'sidebarOpen':True,'frame':[80,80,1080,720],'createdAt':1,'tabIds':[],'activeTabIds':{}}],'windowOrder':['app-features-w1'],'focusedWindowId':'app-features-w1','tabs':[],'groups':[],'splits':[],'closedTabs':[],'closedWindows':[],'closedGroups':[],'cleanedTabs':[],'settings':{'defaultProfileId':'default','onboardingCompleted':True,'cliControl':True,'restoreSession':True,'warnBeforeQuitting':False,'warnBeforeClosingWindow':False,'warnBeforeClosingLastTab':False}}
 (data/'session.json').write_text(json.dumps(seed))
-env.update(ARDIA_BACKGROUND='1',ARDIA_DATA_DIR=str(data),ARDIA_TEST_INPUT='1',ARDIA_LOG='info,ardia_app=debug',RUST_BACKTRACE='1')
+desktop_name=None
+if windows:
+ import ctypes
+ from ctypes import wintypes
+ native_ui=ctypes.WinDLL('user32',use_last_error=True);native_kernel=ctypes.WinDLL('kernel32',use_last_error=True)
+ native_ui.GetThreadDesktop.argtypes=[wintypes.DWORD];native_ui.GetThreadDesktop.restype=wintypes.HANDLE
+ native_ui.GetUserObjectInformationW.argtypes=[wintypes.HANDLE,ctypes.c_int,ctypes.c_void_p,wintypes.DWORD,ctypes.POINTER(wintypes.DWORD)]
+ name=ctypes.create_unicode_buffer(256);needed=wintypes.DWORD()
+ desktop=native_ui.GetThreadDesktop(native_kernel.GetCurrentThreadId())
+ if native_ui.GetUserObjectInformationW(desktop,2,ctypes.byref(name),ctypes.sizeof(name),ctypes.byref(needed)):desktop_name=name.value
+visible=a.visible_isolated and (not windows or bool(desktop_name and desktop_name==env.get('ARDIA_FEATURE_PRIVATE_DESKTOP')))
+save('ui-isolation',{'visible':visible,'privateDesktop':desktop_name if windows else None,'privateXvfb':visible and not windows})
+env.update(ARDIA_BACKGROUND='0' if visible else '1',ARDIA_DATA_DIR=str(data),ARDIA_TEST_INPUT='1',ARDIA_LOG='info,ardia_app=debug',RUST_BACKTRACE='1')
 exe=Path(a.app)/('Ardia.exe' if windows else 'chrome')
 stdout=open(out/'stdout.log','w');stderr=open(out/'stderr.log','w')
 try:
@@ -281,10 +315,13 @@ try:
   case('ordinary-shortcuts-list-and-rebind',shortcuts)
   case('synthetic-firefox-import',lambda:import_browser('firefox'))
   case('synthetic-zen-import',lambda:import_browser('zen'))
-  case('import-clash-safe-dismissal',clash)
+  case('import-clash-safe-dismissal',lambda:clash('escape'))
+  case('import-clash-explicit-replace',lambda:clash('replace'))
+  case('import-clash-close-cancels-run',lambda:clash('close'))
   case('close-confirmation-Escape-keeps-window',close_dismissal)
 except Exception as e:
- for name in ['ordinary-shortcuts-list-and-rebind','close-confirmation-Escape-keeps-window','synthetic-firefox-import','synthetic-zen-import','import-clash-safe-dismissal']:
+ names=['settings-only-shutdown'] if a.settings_only_shutdown else ['ordinary-shortcuts-list-and-rebind','close-confirmation-Escape-keeps-window','synthetic-firefox-import','synthetic-zen-import','import-clash-safe-dismissal','import-clash-explicit-replace','import-clash-close-cancels-run']
+ for name in names:
   if not any(r['name']==name for r in rows):rows.append({'name':name,'status':'BLOCKED','detail':'startup/control: '+repr(e)})
  shot('startup-blocker')
 finally:
