@@ -45,7 +45,10 @@ use std::{
     ptr,
     rc::Rc,
     slice,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -151,16 +154,30 @@ fn half_to_f32(bits: u16) -> f32 {
 pub struct InstanceBufferPool {
     buffer_size: usize,
     buffers: Vec<InstanceBuffer>,
+    users: Vec<std::sync::Weak<AtomicBool>>,
 }
 
 const MAX_POOLED_INSTANCE_BUFFERS: usize = 2;
+const DEFAULT_INSTANCE_BUFFER_SIZE: usize = 256 * 1024;
 
 impl Default for InstanceBufferPool {
     fn default() -> Self {
         Self {
-            buffer_size: 256 * 1024,
+            buffer_size: DEFAULT_INSTANCE_BUFFER_SIZE,
             buffers: Vec::new(),
+            users: Vec::new(),
         }
+    }
+}
+
+#[allow(missing_docs)]
+#[derive(Debug)]
+pub struct InstanceBufferPoolUser(Arc<AtomicBool>);
+
+impl InstanceBufferPoolUser {
+    #[allow(missing_docs)]
+    pub fn set_idle(&self, idle: bool) {
+        self.0.store(idle, Ordering::Release);
     }
 }
 
@@ -176,6 +193,37 @@ impl InstanceBufferPool {
     pub(crate) fn reset(&mut self, buffer_size: usize) {
         self.buffer_size = buffer_size;
         self.buffers.clear();
+    }
+
+    #[allow(missing_docs)]
+    pub fn register_user(&mut self) -> InstanceBufferPoolUser {
+        let idle = Arc::new(AtomicBool::new(false));
+        self.users.retain(|user| user.strong_count() > 0);
+        self.users.push(Arc::downgrade(&idle));
+        InstanceBufferPoolUser(idle)
+    }
+
+    #[allow(missing_docs)]
+    pub fn every_user_idle(&mut self) -> bool {
+        self.users.retain(|user| user.strong_count() > 0);
+        self.users
+            .iter()
+            .filter_map(std::sync::Weak::upgrade)
+            .all(|idle| idle.load(Ordering::Acquire))
+    }
+
+    #[allow(missing_docs)]
+    pub fn shrink_if_every_user_idle(&mut self) -> bool {
+        if !self.every_user_idle() {
+            return false;
+        }
+        self.reset(DEFAULT_INSTANCE_BUFFER_SIZE);
+        true
+    }
+
+    #[allow(missing_docs)]
+    pub fn buffer_size(&self) -> usize {
+        self.buffer_size
     }
 
     fn acquire(
@@ -318,6 +366,13 @@ impl Drop for DrawableLease {
     }
 }
 
+struct PipelineSet {
+    pipelines: Rc<Pipelines>,
+    mask: Option<Rc<Pipelines>>,
+    group: Option<Rc<GroupPipelines>>,
+    mask_group: Option<Rc<GroupPipelines>>,
+}
+
 #[allow(missing_docs)]
 pub struct CompositedTarget {
     pub index: usize,
@@ -336,12 +391,19 @@ pub struct DeferredPresent {
     handoff: Arc<TransactionHandoff>,
     layer: Retained<CAMetalLayer>,
     layer_opaque: bool,
+    format_generation: u64,
+    current_format_generation: Arc<AtomicU64>,
 }
 
 impl DeferredPresent {
     #[allow(missing_docs)]
     pub fn is_ready(&self) -> bool {
         self.handoff.is_scheduled_after_hand_off()
+    }
+
+    #[allow(missing_docs)]
+    pub fn is_stale(&self) -> bool {
+        self.current_format_generation.load(Ordering::Acquire) != self.format_generation
     }
 
     #[allow(missing_docs)]
@@ -388,6 +450,10 @@ pub struct MetalRenderer {
     library: Retained<ProtocolObject<dyn MTLLibrary>>,
     use_display_p3: bool,
     drawable_format: MTLPixelFormat,
+    format_generation: Arc<AtomicU64>,
+    pipeline_format: MTLPixelFormat,
+    pipelines_for_other_formats: Vec<(MTLPixelFormat, PipelineSet)>,
+    pipeline_builds: u64,
     pipelines: Rc<Pipelines>,
     mask_pipelines: Option<Rc<Pipelines>>,
     group_pipelines: Option<Rc<GroupPipelines>>,
@@ -516,18 +582,56 @@ impl MetalRenderer {
         if format == self.drawable_format {
             return Ok(false);
         }
-        self.pipelines = Rc::new(Pipelines::new(&self.device, &self.library, format)?);
-        self.mask_pipelines = None;
-        self.group_pipelines = None;
-        self.mask_group_pipelines = None;
-        self.group_textures.clear();
-        self.group_masks.clear();
         self.drawable_format = format;
+        self.format_generation.fetch_add(1, Ordering::AcqRel);
         #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
         {
             self.headless_render_target = None;
         }
         Ok(true)
+    }
+
+    fn bind_pipelines_for(&mut self, format: MTLPixelFormat) -> Result<()> {
+        if format == self.pipeline_format {
+            return Ok(());
+        }
+        let incoming = match self
+            .pipelines_for_other_formats
+            .iter()
+            .position(|(cached, _)| *cached == format)
+        {
+            Some(index) => self.pipelines_for_other_formats.swap_remove(index).1,
+            None => {
+                let pipelines = Rc::new(Pipelines::new(&self.device, &self.library, format)?);
+                self.pipeline_builds += 1;
+                PipelineSet {
+                    pipelines,
+                    mask: None,
+                    group: None,
+                    mask_group: None,
+                }
+            }
+        };
+        let outgoing = PipelineSet {
+            pipelines: mem::replace(&mut self.pipelines, incoming.pipelines),
+            mask: mem::replace(&mut self.mask_pipelines, incoming.mask),
+            group: mem::replace(&mut self.group_pipelines, incoming.group),
+            mask_group: mem::replace(&mut self.mask_group_pipelines, incoming.mask_group),
+        };
+        self.pipelines_for_other_formats
+            .push((self.pipeline_format, outgoing));
+        self.pipeline_format = format;
+        Ok(())
+    }
+
+    #[allow(missing_docs)]
+    pub fn pipeline_builds(&self) -> u64 {
+        self.pipeline_builds
+    }
+
+    #[allow(missing_docs)]
+    pub fn drawable_format(&self) -> MTLPixelFormat {
+        self.drawable_format
     }
 
     #[allow(missing_docs)]
@@ -548,13 +652,6 @@ impl MetalRenderer {
                 }
                 None => layer.setColorspace(None),
             }
-        }
-        if let DisplayLinkMode::Attached { drawable } = &mut self.display_link_mode
-            && drawable
-                .as_ref()
-                .is_some_and(|supplied| supplied.texture().pixelFormat() != format)
-        {
-            *drawable = None;
         }
         Ok(true)
     }
@@ -667,6 +764,10 @@ impl MetalRenderer {
             library,
             use_display_p3,
             drawable_format,
+            format_generation: Arc::default(),
+            pipeline_format: drawable_format,
+            pipelines_for_other_formats: Vec::new(),
+            pipeline_builds: 1,
             pipelines,
             mask_pipelines: None,
             group_pipelines: None,
@@ -915,6 +1016,8 @@ impl MetalRenderer {
                     handoff,
                     layer,
                     layer_opaque,
+                    format_generation: self.format_generation.load(Ordering::Acquire),
+                    current_format_generation: self.format_generation.clone(),
                 });
             } else {
                 set_layer_opacity(&layer, layer_opaque);
@@ -953,6 +1056,16 @@ impl MetalRenderer {
     #[allow(missing_docs)]
     pub fn records_frames(&self) -> bool {
         self.frame_tap.is_some()
+    }
+
+    #[allow(missing_docs)]
+    pub fn supplied_drawable_format(&self) -> Option<MTLPixelFormat> {
+        match &self.display_link_mode {
+            DisplayLinkMode::Attached {
+                drawable: Some(drawable),
+            } => Some(drawable.texture().pixelFormat()),
+            _ => None,
+        }
     }
 
     #[allow(missing_docs)]
@@ -1019,6 +1132,8 @@ impl MetalRenderer {
             )
         })?;
         let mut surface_textures = Vec::new();
+        let atlas_reads = self.sprite_atlas.gpu_reads();
+        let atlas_read = atlas_reads.begin();
         let command_buffer = self.draw_primitives_to_texture(
             scene,
             &instance_bindings,
@@ -1036,6 +1151,7 @@ impl MetalRenderer {
                 if let Some((instance_buffer, _surface_textures)) = frame_resources.take() {
                     instance_buffer_pool.lock().release(instance_buffer);
                 }
+                atlas_reads.finish(atlas_read);
             },
         );
         // SAFETY: Metal copies the live block and invokes it once after this frame completes.
@@ -1239,12 +1355,7 @@ impl MetalRenderer {
         writer: &mut InstanceBufferWriter,
         composited: &[CompositedTarget],
     ) -> Result<Retained<ProtocolObject<dyn MTLCommandBuffer>>> {
-        anyhow::ensure!(
-            texture.pixelFormat() == self.drawable_format,
-            "target texture pixel format {:?} does not match pipeline format {:?}",
-            texture.pixelFormat(),
-            self.drawable_format
-        );
+        self.bind_pipelines_for(texture.pixelFormat())?;
         let command_queue = self.command_queue.clone();
         let command_buffer = command_queue
             .commandBuffer()
@@ -1316,7 +1427,9 @@ impl MetalRenderer {
                 next_group_texture,
                 &[],
             )?;
-            if let Some(target) = composited.iter().find(|target| target.index == index) {
+            if let Some(target) = composited.iter().find(|target| {
+                target.index == index && target.drawable.texture().pixelFormat() == format
+            }) {
                 let bindings = write_instances(&content, writer)?;
                 let texture = target.drawable.texture();
                 let texture_size = size(
@@ -2875,6 +2988,81 @@ mod tests {
             kCVReturnSuccess
         );
         unsafe { CFRetained::from_raw(ptr::NonNull::new(image_buffer).unwrap()) }
+    }
+
+    #[test]
+    fn the_shared_instance_pool_shrinks_only_once_every_window_is_idle() {
+        let mut pool = InstanceBufferPool::default();
+        let animating = pool.register_user();
+        let first_idle = pool.register_user();
+        let second_idle = pool.register_user();
+        pool.reset(DEFAULT_INSTANCE_BUFFER_SIZE * 8);
+
+        first_idle.set_idle(true);
+        assert!(!pool.shrink_if_every_user_idle());
+        second_idle.set_idle(true);
+        assert!(!pool.shrink_if_every_user_idle());
+        assert_eq!(
+            pool.buffer_size(),
+            DEFAULT_INSTANCE_BUFFER_SIZE * 8,
+            "an animating window keeps the grown buffers"
+        );
+
+        drop(animating);
+        assert!(pool.shrink_if_every_user_idle());
+        assert_eq!(pool.buffer_size(), DEFAULT_INSTANCE_BUFFER_SIZE);
+
+        pool.reset(DEFAULT_INSTANCE_BUFFER_SIZE * 4);
+        first_idle.set_idle(false);
+        assert!(!pool.shrink_if_every_user_idle());
+        assert_eq!(pool.buffer_size(), DEFAULT_INSTANCE_BUFFER_SIZE * 4);
+    }
+
+    #[test]
+    fn switching_deep_color_back_and_forth_reuses_each_formats_pipelines() -> Result<()> {
+        let canvas = scaled_bounds(0., 16., 16.);
+        let mut scene = Scene::default();
+        scene.insert_primitive(gpui::Quad {
+            bounds: canvas,
+            content_mask: ContentMask { bounds: canvas },
+            background: gpui::red().into(),
+            ..Default::default()
+        });
+        scene.finish();
+        let mut renderer =
+            MetalRenderer::new_headless(Arc::new(Mutex::new(InstanceBufferPool::default())))?;
+        let generation = renderer.format_generation.clone();
+        for deep_color in [true, false, true, false] {
+            renderer.set_drawable_format(drawable_pixel_format(deep_color))?;
+            let image =
+                renderer.render_scene_to_image(&scene, size(DevicePixels(16), DevicePixels(16)))?;
+            assert_eq!(image.get_pixel(8, 8).0, [255, 0, 0, 255], "deep color {deep_color}");
+        }
+        assert_eq!(renderer.pipeline_builds(), 2);
+        assert_eq!(generation.load(Ordering::Acquire), 4);
+
+        let descriptor = MTLTextureDescriptor::new();
+        unsafe {
+            descriptor.setWidth(16);
+            descriptor.setHeight(16);
+        }
+        descriptor.setPixelFormat(drawable_pixel_format(true));
+        descriptor.setUsage(MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead);
+        descriptor.setStorageMode(MTLStorageMode::Private);
+        let drawn_before_the_switch = renderer
+            .device
+            .newTextureWithDescriptor(&descriptor)
+            .context("allocating a deep color target")?;
+        let command_buffer = renderer.encode_scene_into(&scene, &drawn_before_the_switch)?;
+        command_buffer.commit();
+        command_buffer.waitUntilCompleted();
+        assert_eq!(
+            renderer.drawable_format(),
+            drawable_pixel_format(false),
+            "drawing into a leftover deep color drawable leaves the window's format alone"
+        );
+        assert_eq!(renderer.pipeline_builds(), 2);
+        Ok(())
     }
 
     #[test]

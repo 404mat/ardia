@@ -1367,6 +1367,8 @@ impl MacWindow {
             let metal_frames =
                 paces_with_metal_frames(MetalFrameSource::is_available(), films_while_hidden)
                     .then(|| Rc::new(MetalFrames::from_env()));
+            let drawable_parking =
+                drawable_parking::DrawableParking::from_env().sharing(&renderer_context);
             let state = Rc::new(Mutex::new(MacWindowState {
                 handle,
                 foreground_executor,
@@ -1383,7 +1385,7 @@ impl MacWindow {
                 },
                 renderer,
                 instance_buffer_pool: renderer_context,
-                drawable_parking: drawable_parking::DrawableParking::from_env(),
+                drawable_parking,
                 idle_park_scheduled: false,
                 last_frame_at: std::time::Instant::now(),
                 first_frame: first_frame::FirstFrame::from_env(),
@@ -1777,6 +1779,15 @@ impl MacWindow {
             let Some(main) = this.renderer.layer().map(|layer| layer.retain()) else {
                 return Vec::new();
             };
+            let frame_format = frame_size
+                .map(|acquired| {
+                    let texture = objc2_quartz_core::CAMetalDrawable::texture(&**acquired);
+                    objc2_metal::MTLTexture::pixelFormat(&*texture)
+                })
+                .or_else(|| this.renderer.supplied_drawable_format());
+            if frame_format.is_some_and(|format| format != main.pixelFormat()) {
+                return Vec::new();
+            }
             let window = frame_size
                 .map(|acquired| {
                     let texture = objc2_quartz_core::CAMetalDrawable::texture(&**acquired);
@@ -2892,11 +2903,10 @@ impl PlatformWindow for MacWindow {
     fn set_deep_color(&self, deep_color: bool) {
         let changed = {
             let mut lock = self.0.lock();
-            lock.note_frame_activity();
             match lock.renderer.set_deep_color(deep_color) {
                 Ok(changed) => {
-                    if changed && lock.in_frame_callback {
-                        lock.frame_drawable_discarded = true;
+                    if changed {
+                        lock.note_frame_activity();
                     }
                     changed
                 }

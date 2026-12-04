@@ -23,6 +23,7 @@ enum ParkReason {
 pub(super) struct DrawableParking {
     enabled: bool,
     parked: Option<(Size<DevicePixels>, ParkReason)>,
+    pool_user: Option<renderer::InstanceBufferPoolUser>,
 }
 
 impl Default for DrawableParking {
@@ -30,6 +31,7 @@ impl Default for DrawableParking {
         Self {
             enabled: true,
             parked: None,
+            pool_user: None,
         }
     }
 }
@@ -39,7 +41,20 @@ impl DrawableParking {
         Self {
             enabled: std::env::var(PARK_DRAWABLES_ENV).map_or(true, |value| value != "0"),
             parked: None,
+            pool_user: None,
         }
+    }
+
+    pub(super) fn sharing(mut self, instance_buffer_pool: &renderer::Context) -> Self {
+        self.pool_user = Some(instance_buffer_pool.lock().register_user());
+        self
+    }
+
+    fn release_pool(&self, instance_buffer_pool: &renderer::Context) {
+        if let Some(user) = &self.pool_user {
+            user.set_idle(true);
+        }
+        instance_buffer_pool.lock().shrink_if_every_user_idle();
     }
 
     pub(super) fn is_parked(&self) -> bool {
@@ -107,7 +122,7 @@ pub(super) fn park_layer(
     );
     if let Some(parked_size) = parking.park(current) {
         renderer.update_drawable_size(parked_size);
-        *instance_buffer_pool.lock() = renderer::InstanceBufferPool::default();
+        parking.release_pool(instance_buffer_pool);
     }
 }
 
@@ -126,7 +141,7 @@ pub(super) fn park_layer_idle(
     );
     if let Some(parked_size) = parking.park_idle(current) {
         renderer.update_drawable_size(parked_size);
-        *instance_buffer_pool.lock() = renderer::InstanceBufferPool::default();
+        parking.release_pool(instance_buffer_pool);
         return true;
     }
     false
@@ -135,6 +150,9 @@ pub(super) fn park_layer_idle(
 pub(super) fn unpark_layer(parking: &mut DrawableParking, renderer: &mut Renderer) -> bool {
     match parking.unpark() {
         Some(full_size) => {
+            if let Some(user) = &parking.pool_user {
+                user.set_idle(false);
+            }
             renderer.update_drawable_size(full_size);
             true
         }
@@ -173,6 +191,7 @@ mod tests {
         let mut parking = DrawableParking {
             enabled: false,
             parked: None,
+            pool_user: None,
         };
         assert_eq!(parking.park(device_size(2400, 1520)), None);
         assert_eq!(parking.park_idle(device_size(2400, 1520)), None);
@@ -246,5 +265,36 @@ mod tests {
             Some(device_size(1000, 800)),
             "an unparked layer resizes at once"
         );
+    }
+
+    #[test]
+    fn one_window_parking_leaves_the_shared_pool_to_a_window_still_drawing() {
+        let pool = renderer::Context::default();
+        let mut windows = (0..3)
+            .map(|_| {
+                let mut renderer =
+                    renderer::new_renderer(pool.clone(), false, false, false).unwrap();
+                renderer.update_drawable_size(device_size(640, 400));
+                (DrawableParking::default().sharing(&pool), renderer)
+            })
+            .collect::<Vec<_>>();
+        let (first, rest) = windows.split_first_mut().unwrap();
+        let (second, rest) = rest.split_first_mut().unwrap();
+        let animating = &mut rest[0];
+
+        park_layer_idle(&mut first.0, &mut first.1, &pool);
+        assert!(!pool.lock().every_user_idle());
+        park_layer(&mut second.0, &mut second.1, &pool);
+        assert!(
+            !pool.lock().every_user_idle(),
+            "the animating window still draws from the pool"
+        );
+
+        park_layer_idle(&mut animating.0, &mut animating.1, &pool);
+        assert!(pool.lock().every_user_idle());
+        assert!(unpark_layer(&mut first.0, &mut first.1));
+        assert!(!pool.lock().every_user_idle());
+        drop(windows);
+        assert!(pool.lock().every_user_idle());
     }
 }

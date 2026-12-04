@@ -117,7 +117,7 @@ pattern!(engine_version, r"^[0-9]+(?:\.[0-9]+){1,3}$");
 pattern!(exact_image_name, r"^[A-Za-z0-9][A-Za-z0-9_ .+%-]{0,63}$");
 pattern!(
     posted_from_line,
-    r"^ardia-posted-from ([^ \t\r\n]{1,160}) ([^ \t\r\n]+)(?:[ \t\r\n]+(.*))?$"
+    r"^ardia-posted-from (\S{1,160}) (\S+)(?:\s+(.*))?$"
 );
 pattern!(
     posted_frame,

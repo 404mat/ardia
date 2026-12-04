@@ -80,6 +80,7 @@ pub const PROFILE_SLIDE: f32 = 24.0;
 pub const REMOVED_PIN_TITLE: &str = "Removed Pinned Tab";
 pub const PAGE_FOCUS_RESTORE_WINDOW: Duration = Duration::from_secs(1);
 pub const PAGE_FOCUS_RETRY: Duration = Duration::from_millis(50);
+const GLOW_END_SLACK: Duration = Duration::from_millis(50);
 
 thread_local! {
     static DISMISSING_BY_KEY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -126,6 +127,7 @@ pub struct BrowserWindowView {
     focus_tab: Option<TabId>,
     new_tab_linger: crate::window::new_tab_linger::NewTabLinger,
     new_tab_linger_task: Option<Task<()>>,
+    glow_end_task: Option<(Instant, Task<()>)>,
     pending_page_focus: Option<(TabId, Instant)>,
     rename_opened_by_press: bool,
     page_focus_wait: Option<Task<()>>,
@@ -399,6 +401,7 @@ impl BrowserWindowView {
             focus_tab: None,
             new_tab_linger: Default::default(),
             new_tab_linger_task: None,
+            glow_end_task: None,
             pending_page_focus: None,
             rename_opened_by_press: false,
             page_focus_wait: None,
@@ -2789,6 +2792,37 @@ impl BrowserWindowView {
         }
     }
 
+    fn follow_glow(
+        &mut self,
+        glow_left: Option<std::time::Duration>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.set_deep_color(glow_left.is_some());
+        let Some(glow_left) = glow_left else {
+            self.glow_end_task = None;
+            return;
+        };
+        let ends_at = Instant::now() + glow_left;
+        if self
+            .glow_end_task
+            .as_ref()
+            .is_some_and(|(scheduled, _)| *scheduled >= ends_at)
+        {
+            return;
+        }
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(glow_left + GLOW_END_SLACK)
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.glow_end_task = None;
+                cx.notify();
+            });
+        });
+        self.glow_end_task = Some((ends_at, task));
+    }
+
     fn follow_new_tab_linger(&mut self, cx: &mut Context<Self>) {
         let active = self.active_tab().map(|tab| tab.id.clone());
         let host = Arc::clone(&self.host);
@@ -3758,12 +3792,9 @@ pub fn peek_page_of(page: Rect, toolbar_lift: f32) -> Rect {
 impl Render for BrowserWindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::sidebar::drag::note_frame();
-        let wants_deep_color = self
-            .visible_tabs()
-            .iter()
-            .any(|tab| crate::ntp::needs_deep_color(tab, &self.look));
-        window.set_deep_color(wants_deep_color);
+        let glows = crate::ntp::GlowPass::begin();
         let root = self.render_root(window, cx);
+        self.follow_glow(glows.end(), window, cx);
         if self.switcher_took_page_focus
             && !crate::sidebar::tab_switcher::is_open(self.window_id.as_str())
         {

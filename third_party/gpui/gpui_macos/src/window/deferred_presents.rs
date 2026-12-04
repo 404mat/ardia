@@ -14,6 +14,7 @@ use std::{
 
 pub(super) trait Pending {
     fn is_ready(&self) -> bool;
+    fn is_stale(&self) -> bool;
 }
 
 pub(super) trait Supersedes {
@@ -23,6 +24,10 @@ pub(super) trait Supersedes {
 impl Pending for DeferredPresent {
     fn is_ready(&self) -> bool {
         DeferredPresent::is_ready(self)
+    }
+
+    fn is_stale(&self) -> bool {
+        DeferredPresent::is_stale(self)
     }
 }
 
@@ -67,7 +72,7 @@ impl<P: Pending, L: Supersedes> DeferredPresents<P, L> {
         let newest = self
             .pending
             .iter()
-            .rposition(|(present, _)| present.is_ready())?;
+            .rposition(|(present, _)| present.is_ready() && !present.is_stale())?;
         let mut taken = self.pending.drain(..=newest);
         let (mut present, mut layout) = taken.next()?;
         for (newer_present, newer_layout) in taken {
@@ -219,6 +224,7 @@ mod tests {
     struct Frame {
         number: u32,
         ready: Rc<Cell<bool>>,
+        stale: Rc<Cell<bool>>,
         presented: Rc<Cell<Vec<u32>>>,
     }
 
@@ -233,6 +239,10 @@ mod tests {
     impl Pending for Frame {
         fn is_ready(&self) -> bool {
             self.ready.get()
+        }
+
+        fn is_stale(&self) -> bool {
+            self.stale.get()
         }
     }
 
@@ -261,6 +271,7 @@ mod tests {
             .map(|(index, ready)| Frame {
                 number: index as u32 + 1,
                 ready: ready.clone(),
+                stale: Rc::new(Cell::new(false)),
                 presented: presented.clone(),
             })
             .collect();
@@ -329,5 +340,31 @@ mod tests {
         }
         assert!(queue.take_ready().is_none());
         assert!(presented.take().is_empty());
+    }
+
+    #[test]
+    fn a_frame_drawn_before_a_format_change_never_presents_and_hands_its_layout_on() {
+        let (frames, readies, presented) = frames(2);
+        let stale = frames[0].stale.clone();
+        let mut queue = DeferredPresents::default();
+        for frame in frames {
+            let number = frame.number;
+            queue.push(frame, Placements(vec![number]));
+        }
+        stale.set(true);
+        readies[0].set(true);
+        assert!(
+            queue.take_ready().is_none(),
+            "the old-format frame is ready but must not present"
+        );
+        assert_eq!(queue.len(), 2);
+        readies[1].set(true);
+        let (frame, layout) = queue.take_ready().expect("the new-format frame");
+        assert_eq!(frame.number, 2);
+        assert_eq!(layout, Placements(vec![1, 2]));
+        frame.present();
+        assert!(queue.is_empty());
+        assert_eq!(presented.take(), vec![2]);
+        assert_eq!((queue.presented(), queue.superseded()), (1, 1));
     }
 }

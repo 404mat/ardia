@@ -168,6 +168,7 @@ mod tests {
             !visual.window_deep_color(),
             "a browser window on a normal page stays eight-bit"
         );
+        let first_tab = browser.active();
         browser.host.dispatch(ardia_state::Action::NewTab {
             window: browser.window.clone(),
             tab: ardia_state::NewTab {
@@ -179,6 +180,34 @@ mod tests {
         assert!(
             visual.window_deep_color(),
             "a fresh new tab page switches the window to deep color for its glow"
+        );
+        browser.host.dispatch(ardia_state::Action::ActivateTab {
+            tab: first_tab.clone(),
+        });
+        visual.run_until_parked();
+        visual
+            .executor()
+            .advance_clock(crate::window::new_tab_linger::LINGER * 2);
+        visual.run_until_parked();
+        assert!(
+            !visual.window_deep_color(),
+            "leaving the glowing new tab page drops back to eight-bit once nothing glows"
+        );
+        browser.host.dispatch(ardia_state::Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set("newTabOpens", "commandBar"),
+            from_sync: false,
+        });
+        browser.host.dispatch(ardia_state::Action::NewTab {
+            window: browser.window.clone(),
+            tab: ardia_state::NewTab {
+                url: None,
+                ..ardia_state::NewTab::default()
+            },
+        });
+        visual.run_until_parked();
+        assert!(
+            !visual.window_deep_color(),
+            "an empty tab under the Command Bar paints no glow, so it stays eight-bit"
         );
         let little = browser
             .host

@@ -4931,6 +4931,14 @@ impl UiHost for AppCoordinator {
         self.remember_picture(tab_id);
     }
 
+    fn has_retired_tab_pictures(&self) -> bool {
+        self.has_retired_pictures()
+    }
+
+    fn take_retired_tab_pictures(&self) -> Vec<Arc<gpui::RenderImage>> {
+        self.take_retired_pictures()
+    }
+
     fn capture_shown(
         &self,
         window_id: &WindowId,

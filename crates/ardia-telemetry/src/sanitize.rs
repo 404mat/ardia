@@ -17,9 +17,25 @@ fn compile(pattern: &str) -> Regex {
     Regex::new(pattern).unwrap_or_else(|_| Regex::new("$^").expect("empty pattern"))
 }
 
-fn rules() -> &'static Rules {
-    static RULES: OnceLock<Rules> = OnceLock::new();
-    RULES.get_or_init(|| Rules {
+struct Classes {
+    word: &'static str,
+    digit: &'static str,
+}
+
+const ASCII_CLASSES: Classes = Classes {
+    word: "A-Za-z0-9_",
+    digit: "0-9",
+};
+
+const UNICODE_CLASSES: Classes = Classes {
+    word: r"\w",
+    digit: r"\d",
+};
+
+fn build_rules(classes: &Classes) -> Rules {
+    let w = classes.word;
+    let d = classes.digit;
+    Rules {
         tokens: vec![
             (
                 compile(
@@ -28,13 +44,15 @@ fn rules() -> &'static Rules {
                 "<token>",
             ),
             (
-                compile(
-                    r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,})",
-                ),
+                compile(&format!(
+                    r"\b(?:gh[pousr]_[A-Za-z0-9]{{20,}}|github_pat_[{w}]{{20,}}|glpat-[{w}-]{{20,}})"
+                )),
                 "<token>",
             ),
             (
-                compile(r"\bsk-(?:ant-|proj-|svcacct-|admin-)?[A-Za-z0-9_-]{16,}"),
+                compile(&format!(
+                    r"\bsk-(?:ant-|proj-|svcacct-|admin-)?[{w}-]{{16,}}"
+                )),
                 "<token>",
             ),
             (
@@ -48,44 +66,48 @@ fn rules() -> &'static Rules {
                 "<token>",
             ),
             (
-                compile(
-                    r"\bAIza[A-Za-z0-9_-]{30,}|\bya29\.[A-Za-z0-9_-]{20,}|\b1//0[A-Za-z0-9_-]{20,}",
-                ),
+                compile(&format!(
+                    r"\bAIza[{w}-]{{30,}}|\bya29\.[{w}-]{{20,}}|\b1//0[{w}-]{{20,}}"
+                )),
                 "<token>",
             ),
             (compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), "<token>"),
             (
-                compile(r"\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}(?:\.[A-Za-z0-9_-]*)?"),
+                compile(&format!(
+                    r"\beyJ[{w}-]{{6,}}\.[{w}-]{{6,}}(?:\.[{w}-]*)?"
+                )),
                 "<token>",
             ),
         ],
-        bearer: compile(r"(?i)\b(?:Bearer|Basic|Token)[ \t\r\n]+([A-Za-z0-9_.~+/=-]{8,})"),
+        bearer: compile(&format!(
+            r"(?i)\b(?:Bearer|Basic|Token)\s+([{w}.~+/=-]{{8,}})"
+        )),
         secret: compile(
-            r"(?i)\b((?:pass(?:word|wd|phrase)?|pwd|secret|client[_-]?secret|api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|token)[ \t\r\n]*[=:][ \t\r\n]*)([^ \t\r\n,;&<>]+)",
+            r"(?i)\b((?:pass(?:word|wd|phrase)?|pwd|secret|client[_-]?secret|api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|token)\s*[=:]\s*)([^\s,;&<>]+)",
         ),
         text: vec![
             (
                 compile(
-                    r"(?i)\b(?:about|data|blob|javascript|mailto|file|chrome|ardia|chrome-extension|devtools|view-source):[^ \t\r\n]+",
+                    r"(?i)\b(?:about|data|blob|javascript|mailto|file|chrome|ardia|chrome-extension|devtools|view-source):\S+",
                 ),
                 "<url>",
             ),
             (
-                compile(r#"(?i)\b[a-z][a-z0-9+.-]*://[^ \t\r\n"'<>)\]}]*"#),
+                compile(r#"(?i)\b[a-z][a-z0-9+.-]*://[^\s"'<>)\]}]*"#),
                 "<url>",
             ),
             (
-                compile(r"[A-Za-z0-9_.%+-]+@[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+"),
+                compile(&format!(r"[{w}.%+-]+@[{w}-]+(?:\.[{w}-]+)+")),
                 "<email>",
             ),
             (
                 compile(
-                    r#"(^|[ \t\r\n(\[{=:,"'])~?/?(?:[^ \t\r\n/"'<>()\[\]{}]+/)+[^ \t\r\n"'<>()\[\]{},;]*"#,
+                    r#"(^|[\s(\[{=:,"'])~?/?(?:[^\s/"'<>()\[\]{}]+/)+[^\s"'<>()\[\]{},;]*"#,
                 ),
                 "${1}<path>",
             ),
             (
-                compile(r"(^|[ \t\r\n(\[{=:,])~($|[ \t\r\n)\]},;])"),
+                compile(r"(^|[\s(\[{=:,])~($|[\s)\]},;])"),
                 "${1}<path>${2}",
             ),
             (
@@ -95,29 +117,53 @@ fn rules() -> &'static Rules {
                 "<id>",
             ),
             (
-                compile(r"\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?::[0-9]+)?\b"),
+                compile(&format!(
+                    r"\b(?:[{d}]{{1,3}}\.){{3}}[{d}]{{1,3}}(?::[{d}]+)?\b"
+                )),
                 "<ip>",
             ),
             (compile(r"(?i)\[[0-9a-f:]*:[0-9a-f:]*\]"), "<ip>"),
             (
                 compile(&format!(
-                    r"(?i)(^|[^A-Za-z0-9_.<])[A-Za-z0-9_-]+(?:[A-Za-z0-9_.-]*)\.(?:{FILE_EXTENSIONS})\b"
+                    r"(?i)(^|[^{w}.<])[{w}-]+(?:[{w}.-]*)\.(?:{FILE_EXTENSIONS})\b"
                 )),
                 "${1}<file>",
             ),
             (
-                compile(r"(?i)\b(?:[a-z0-9-]+\.)+(?:[a-z]{2,24}|xn--[a-z0-9-]+)\b(?::[0-9]+)?"),
+                compile(&format!(
+                    r"(?i)\b(?:[a-z0-9-]+\.)+(?:[a-z]{{2,24}}|xn--[a-z0-9-]+)\b(?::[{d}]+)?"
+                )),
                 "<host>",
             ),
             (
-                compile(r"(?i)\b(?:localhost|127\.0\.0\.1)(?::[0-9]+)?\b"),
+                compile(&format!(
+                    r"(?i)\b(?:localhost|127\.0\.0\.1)(?::[{d}]+)?\b"
+                )),
                 "<host>",
             ),
-            (compile(r"\b[0-9]{5,}\b"), "<n>"),
+            (compile(&format!(r"\b[{d}]{{5,}}\b")), "<n>"),
             (compile(r"(?i)\b(?:0x)?[0-9a-f]{12,}\b"), "<hex>"),
         ],
         long_token: compile(r"[A-Za-z0-9+/_-]{32,}={0,2}"),
-    })
+    }
+}
+
+fn ascii_rules() -> &'static Rules {
+    static RULES: OnceLock<Rules> = OnceLock::new();
+    RULES.get_or_init(|| build_rules(&ASCII_CLASSES))
+}
+
+fn unicode_rules() -> &'static Rules {
+    static RULES: OnceLock<Rules> = OnceLock::new();
+    RULES.get_or_init(|| build_rules(&UNICODE_CLASSES))
+}
+
+fn rules_for(text: &str) -> &'static Rules {
+    if text.is_ascii() {
+        ascii_rules()
+    } else {
+        unicode_rules()
+    }
 }
 
 fn is_webui_segment(segment: &str) -> bool {
@@ -172,7 +218,10 @@ fn has_digit_or_sign(text: &str, signs: &str) -> bool {
 }
 
 pub fn scrub_tokens(text: &str) -> String {
-    let rules = rules();
+    scrub_tokens_with(rules_for(text), text)
+}
+
+fn scrub_tokens_with(rules: &Rules, text: &str) -> String {
     let mut text = text.to_owned();
     for (index, (pattern, placeholder)) in rules.tokens.iter().enumerate() {
         text = pattern.replace_all(&text, *placeholder).into_owned();
@@ -236,8 +285,24 @@ fn take_chars(text: &str, count: usize) -> String {
     text.chars().take(count).collect()
 }
 
+fn redact_with(rules: &Rules, text: &str) -> String {
+    let mut text = scrub_tokens_with(rules, text);
+    for (pattern, placeholder) in &rules.text {
+        text = pattern.replace_all(&text, *placeholder).into_owned();
+    }
+    rules
+        .long_token
+        .replace_all(&text, |caps: &Captures| {
+            if looks_random(&caps[0]) {
+                "<token>".to_owned()
+            } else {
+                caps[0].to_owned()
+            }
+        })
+        .into_owned()
+}
+
 pub fn scrub_text(input: &str, max: usize) -> String {
-    let rules = rules();
     let first_line = input.split('\n').next().unwrap_or("");
     let first_line = first_line.strip_suffix('\r').unwrap_or(first_line);
     let capped = first_line.chars().count() > max;
@@ -253,20 +318,7 @@ pub fn scrub_text(input: &str, max: usize) -> String {
         None if capped => without_partial_last_word(&text),
         None => text,
     };
-    text = scrub_tokens(&text);
-    for (pattern, placeholder) in &rules.text {
-        text = pattern.replace_all(&text, *placeholder).into_owned();
-    }
-    text = rules
-        .long_token
-        .replace_all(&text, |caps: &Captures| {
-            if looks_random(&caps[0]) {
-                "<token>".to_owned()
-            } else {
-                caps[0].to_owned()
-            }
-        })
-        .into_owned();
+    text = redact_with(rules_for(&text), &text);
     text = text
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -405,6 +457,60 @@ mod tests {
         assert_eq!(scrub_text("line one\nline two", 200), "line one");
         assert_eq!(scrub_text("aaaa bbbb cccc", 8), "aaaa…");
         assert_eq!(scrub_text("it's fine", 200), "it's fine");
+    }
+
+    #[test]
+    fn text_outside_ascii_keeps_its_redaction() {
+        assert_eq!(
+            scrub_text("failed for josé.núñez@exämple.de today", 200),
+            "failed for <email> today"
+        );
+        assert_eq!(scrub_text("用户@例子.公司 bounced", 200), "<email> bounced");
+        assert_eq!(
+            scrub_text("password:\u{00a0}hunter2!x", 200),
+            "password: <secret>"
+        );
+        assert_eq!(
+            scrub_text("api_key\u{2003}=\u{00a0}sk3tch-Pa55word", 200),
+            "api_key = <secret>"
+        );
+        assert_eq!(scrub_text("Bearer\u{00a0}abcdefgh1234", 200), "<token>");
+        assert_eq!(scrub_text("open résumé.pdf now", 200), "open <file> now");
+        assert_eq!(scrub_text("opened Übersicht.docx", 200), "opened <file>");
+        assert_eq!(
+            scrub_text("read\u{00a0}/Users/jörg/Library/notes failed", 200),
+            "read <path> failed"
+        );
+        assert_eq!(scrub_text("code ١٢٣٤٥٦ é", 200), "code <n> é");
+        assert_eq!(
+            scrub_text("ip ١٠.٠.٠.١ é", 200),
+            "ip <ip> é"
+        );
+    }
+
+    #[test]
+    fn ascii_rules_match_unicode_rules_on_ascii_text() {
+        let corpus = [
+            "failed at https://a.example/x and b@c.io",
+            "password\x0B=\x0Chunter2!x and token:\x0Babcdefgh12",
+            "Bearer\x0Cabcdefgh1234 Basic\x0Bzz",
+            "open\x0Bconfig.json\x0C/Users/me/a/b now ~ (~)",
+            "id 0bfd5903-d13d-44db-aa99-127354f336d5 10.0.0.1:80 [::1]",
+            "ghp_abcdefghijklmnopqrstuvwxyz sk-proj-abcdefghijklmnopq AKIAABCDEFGHIJKLMNOP",
+            "eyJhbGciOi.eyJzdWIiOi.sig AIzaSyA-abcdefghijklmnopqrstuvwxyz1234 ya29.abcdefghijklmnopqrstu",
+            "host api.example.com:443 localhost:3000 code 123456 0xdeadbeefcafe",
+            "aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5 plain_words_only_here_and_there_too",
+            "mailto:x@y.z view-source:abc data:text/plain,hello file:///etc/hosts",
+            "a_b-c.d_e@f-g.h_i x.y.z.w.tar.gz _x.json -y.md",
+            "client-secret: abcdef1 refresh_token = 0123456789abcdef0",
+        ];
+        for text in corpus {
+            assert_eq!(
+                redact_with(ascii_rules(), text),
+                redact_with(unicode_rules(), text),
+                "{text:?}"
+            );
+        }
     }
 
     #[test]

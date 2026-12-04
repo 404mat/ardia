@@ -53,6 +53,7 @@ pub const LIST_GAP: f32 = 10.0;
 pub const LIST_INSET: f32 = 10.0;
 pub const LIST_LINE_GAP: f32 = 1.0;
 pub const STALE_AFTER_MS: Millis = 12 * 60 * 60 * 1000;
+pub const PICTURE_LOOK_AHEAD: usize = 2;
 
 pub fn keys_held(binding: Modifiers, control: bool, command: bool, option: bool) -> bool {
     (binding.control && control) || (binding.command && command) || (binding.option && option)
@@ -436,6 +437,51 @@ impl Switcher {
             n * CARD + (n - 1.0).max(0.0) * GAP
         }
     }
+}
+
+pub fn pictured_range(
+    count: usize,
+    offset: f32,
+    viewport: f32,
+    stride: f32,
+) -> std::ops::Range<usize> {
+    if count == 0 || stride <= 0.0 {
+        return 0..0;
+    }
+    let offset = if offset.is_finite() {
+        offset.max(0.0)
+    } else {
+        0.0
+    };
+    let first = ((offset / stride).floor() as usize).min(count);
+    let end = (((offset + viewport.max(0.0)) / stride).ceil() as usize).max(first + 1);
+    first.saturating_sub(PICTURE_LOOK_AHEAD)..(end + PICTURE_LOOK_AHEAD).min(count)
+}
+
+fn pictures_for(c: &Chrome, ids: &[TabId]) -> HashMap<TabId, std::sync::Arc<gpui::RenderImage>> {
+    ids.iter()
+        .filter_map(|id| c.host.tab_picture(id).map(|picture| (id.clone(), picture)))
+        .collect()
+}
+
+fn retired_picture_sweep(c: &Chrome) -> Option<AnyElement> {
+    if !c.host.has_retired_tab_pictures() {
+        return None;
+    }
+    let host = std::sync::Arc::clone(c.host);
+    Some(
+        gpui::canvas(
+            move |_, window, cx| {
+                for image in host.take_retired_tab_pictures() {
+                    cx.drop_image(image, Some(window));
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_0()
+        .into_any_element(),
+    )
 }
 
 pub fn scrolled_offset(offset: f32, delta: f32, content: f32, viewport: f32) -> f32 {
@@ -1180,20 +1226,33 @@ fn list_row(c: &Chrome, tab: &Tab, pick: Pick, colors: &SwitcherColors) -> AnyEl
 pub fn overlay(c: &Chrome) -> Option<AnyElement> {
     let key = c.window.id.as_str().to_owned();
     sync_tabs(c.state, &key);
+    let sweep = retired_picture_sweep(c);
     let now = Instant::now();
-    let open = SWITCHERS.with(|s| s.borrow().get(&key).cloned())?;
+    let Some(open) = SWITCHERS.with(|s| s.borrow().get(&key).cloned()) else {
+        return sweep;
+    };
     let visible = open.visible(now);
     let watcher = Watcher {
         window: key.clone(),
         emit: c.emit.clone(),
         animate: !visible && open.view != TabSwitcherView::None,
     };
-    if !visible {
-        return Some(div().child(watcher).into_any_element());
-    }
     let list = open.view == TabSwitcherView::CompactList;
     let (width, height) = (c.layout.width, c.layout.height);
     let size = panel_size(list, open.ids.len(), width, height);
+    if !visible {
+        if open.view == TabSwitcherView::Thumbnails {
+            let start = if open.offset.is_nan() {
+                0.0
+            } else {
+                open.offset
+            };
+            let offset = revealed_offset(open.index, start, size.viewport, CARD, CARD + GAP);
+            let early = pictured_range(open.ids.len(), offset, size.viewport, CARD + GAP);
+            pictures_for(c, &open.ids[early]);
+        }
+        return Some(div().child(watcher).children(sweep).into_any_element());
+    }
     let overflows = size.count < open.ids.len();
     if !open.shown_counted {
         SWITCHERS.with(|s| {
@@ -1231,13 +1290,11 @@ pub fn overlay(c: &Chrome) -> Option<AnyElement> {
             }
         });
     }
-    let pictures: HashMap<TabId, std::sync::Arc<gpui::RenderImage>> = if list {
+    let pictures = if list {
         HashMap::new()
     } else {
-        open.ids
-            .iter()
-            .filter_map(|id| c.host.tab_picture(id).map(|picture| (id.clone(), picture)))
-            .collect()
+        let wanted = pictured_range(open.ids.len(), offset, size.viewport, stride);
+        pictures_for(c, &open.ids[wanted])
     };
     note_late_pictures(&key, pictures.keys().cloned());
     let items: Vec<AnyElement> = open
@@ -1293,6 +1350,7 @@ pub fn overlay(c: &Chrome) -> Option<AnyElement> {
                 }
             })
             .child(watcher)
+            .children(sweep)
             .child(
                 div()
                     .absolute()
@@ -1364,6 +1422,18 @@ mod tests {
             Some("tab_switcher_shown_compact_list")
         );
         assert_eq!(shown_field(TabSwitcherView::None), None);
+    }
+
+    #[test]
+    fn pictures_are_asked_for_the_shown_cards_and_two_either_side() {
+        let stride = CARD + GAP;
+        let viewport = 7.0 * CARD + 6.0 * GAP;
+        assert_eq!(pictured_range(30, 0.0, viewport, stride), 0..9);
+        assert_eq!(pictured_range(30, 10.0 * stride, viewport, stride), 8..19);
+        assert_eq!(pictured_range(30, 23.0 * stride, viewport, stride), 21..30);
+        assert_eq!(pictured_range(4, 0.0, viewport, stride), 0..4);
+        assert_eq!(pictured_range(0, 0.0, viewport, stride), 0..0);
+        assert_eq!(pictured_range(30, f32::NAN, viewport, stride), 0..9);
     }
 
     #[test]

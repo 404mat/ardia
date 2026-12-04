@@ -10,9 +10,40 @@ use objc2_metal::{
     MTLTextureDescriptor, MTLTextureUsage,
 };
 use parking_lot::Mutex;
-use std::{borrow::Cow, ptr::NonNull};
+use std::{
+    borrow::Cow,
+    ptr::NonNull,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 pub struct MetalAtlas(Mutex<AtlasState<MetalAtlasTextures>>);
+
+#[derive(Default)]
+pub(crate) struct AtlasGpuReads {
+    submitted: AtomicU64,
+    completed: AtomicU64,
+}
+
+impl AtlasGpuReads {
+    pub(crate) fn begin(&self) -> u64 {
+        self.submitted.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    pub(crate) fn finish(&self, serial: u64) {
+        self.completed.fetch_max(serial, Ordering::AcqRel);
+    }
+
+    fn latest_submitted(&self) -> u64 {
+        self.submitted.load(Ordering::Acquire)
+    }
+
+    fn is_finished(&self, serial: u64) -> bool {
+        self.completed.load(Ordering::Acquire) >= serial
+    }
+}
 
 impl MetalAtlas {
     pub(crate) fn new(
@@ -24,7 +55,18 @@ impl MetalAtlas {
             supports_shared_storage,
             monochrome_textures: AtlasTextureList::default(),
             polychrome_textures: AtlasTextureList::default(),
+            gpu_reads: Arc::default(),
+            retired_tiles: Vec::new(),
         })))
+    }
+
+    pub(crate) fn gpu_reads(&self) -> Arc<AtlasGpuReads> {
+        self.0.lock().backend.gpu_reads.clone()
+    }
+
+    #[cfg(test)]
+    fn retired_tile_count(&self) -> usize {
+        self.0.lock().backend.retired_tiles.len()
     }
 
     /// Returns the GPU texture backing `id`, or `None` once every tile in it
@@ -44,6 +86,8 @@ struct MetalAtlasTextures {
     supports_shared_storage: bool,
     monochrome_textures: AtlasTextureList<MetalAtlasTexture>,
     polychrome_textures: AtlasTextureList<MetalAtlasTexture>,
+    gpu_reads: Arc<AtlasGpuReads>,
+    retired_tiles: Vec<(u64, AtlasTile)>,
 }
 
 impl PlatformAtlas for MetalAtlas {
@@ -106,6 +150,33 @@ impl AtlasBackend for MetalAtlasTextures {
     }
 
     fn remove(&mut self, tile: AtlasTile) {
+        self.reclaim_finished_tiles();
+        let serial = self.gpu_reads.latest_submitted();
+        if self.gpu_reads.is_finished(serial) {
+            self.release_tile(tile);
+        } else {
+            self.retired_tiles.push((serial, tile));
+        }
+    }
+}
+
+impl MetalAtlasTextures {
+    fn reclaim_finished_tiles(&mut self) {
+        if self.retired_tiles.is_empty() {
+            return;
+        }
+        let gpu_reads = self.gpu_reads.clone();
+        let (finished, pending): (Vec<_>, Vec<_>) = self
+            .retired_tiles
+            .drain(..)
+            .partition(|(serial, _)| gpu_reads.is_finished(*serial));
+        self.retired_tiles = pending;
+        for (_, tile) in finished {
+            self.release_tile(tile);
+        }
+    }
+
+    fn release_tile(&mut self, tile: AtlasTile) {
         let id = tile.texture_id;
 
         let textures = match id.kind {
@@ -141,6 +212,7 @@ impl MetalAtlasTextures {
         texture_kind: AtlasTextureKind,
         format: MTLPixelFormat,
     ) -> Result<AtlasTile> {
+        self.reclaim_finished_tiles();
         {
             let textures = match texture_kind {
                 AtlasTextureKind::Monochrome => &mut self.monochrome_textures,
@@ -172,14 +244,12 @@ impl MetalAtlasTextures {
             width: DevicePixels(512),
             height: DevicePixels(512),
         };
-        // Max texture size on all modern Apple GPUs. Anything bigger than that crashes in validateWithDevice.
         const MAX_ATLAS_SIZE: Size<DevicePixels> = Size {
             width: DevicePixels(16384),
             height: DevicePixels(16384),
         };
         let size = min_size.min(&MAX_ATLAS_SIZE).max(&DEFAULT_ATLAS_SIZE);
         let texture_descriptor = MTLTextureDescriptor::new();
-        // SAFETY: Both dimensions are clamped to the existing 1024..=16384 atlas size limits.
         unsafe {
             texture_descriptor.setWidth(size.width.0 as usize);
             texture_descriptor.setHeight(size.height.0 as usize);
@@ -466,6 +536,42 @@ mod tests {
         atlas.remove(&big_key_a);
         let tile_b = insert_tile(&atlas, big_key_b, big);
         assert_eq!(tile_b.texture_id, keeper_tile.texture_id);
+    }
+
+    #[test]
+    fn a_removed_tile_is_not_reused_until_frames_that_read_it_finish() {
+        let Some(atlas) = create_atlas() else {
+            return;
+        };
+        let big = Size {
+            width: DevicePixels(350),
+            height: DevicePixels(350),
+        };
+        let small = Size {
+            width: DevicePixels(64),
+            height: DevicePixels(64),
+        };
+        let keeper = insert_tile(&atlas, make_image_key(1, 0), small);
+        let old_key = make_image_key(2, 0);
+        let old_tile = insert_tile(&atlas, old_key.clone(), big);
+        assert_eq!(old_tile.texture_id, keeper.texture_id);
+
+        let gpu_reads = atlas.gpu_reads();
+        let in_flight = gpu_reads.begin();
+        atlas.remove(&old_key);
+        assert_eq!(atlas.retired_tile_count(), 1);
+        assert!(atlas.metal_texture(old_tile.texture_id).is_some());
+
+        let while_reading = insert_tile(&atlas, make_image_key(3, 0), big);
+        assert_ne!(
+            while_reading.texture_id, old_tile.texture_id,
+            "a frame still reads the old tile, so its space stays allocated"
+        );
+
+        gpu_reads.finish(in_flight);
+        let after_reading = insert_tile(&atlas, make_image_key(4, 0), big);
+        assert_eq!(atlas.retired_tile_count(), 0);
+        assert_eq!(after_reading.texture_id, old_tile.texture_id);
     }
 
     #[test]
