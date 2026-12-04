@@ -1025,9 +1025,15 @@ impl AppCoordinator {
                     Some(pending) != active
                         || !ticket_open(&bridge, window_id, pending, *generation)
                 });
-        if stale {
-            ardia_telemetry::counts::count("tab_switch_stale_deferrals_dropped");
-            bridge.deferred_activate.remove(window_id);
+        if !stale {
+            return;
+        }
+        ardia_telemetry::counts::count("tab_switch_stale_deferrals_dropped");
+        let Some((_, _, abandoned, generation)) = bridge.deferred_activate.remove(window_id) else {
+            return;
+        };
+        if Some(&abandoned) != active && ticket_open(&bridge, window_id, &abandoned, generation) {
+            bridge.tab_switches.remove(window_id);
         }
     }
 
@@ -2912,9 +2918,10 @@ mod little_frame_tests {
             None,
             "switching to a tab with no live page drops the abandoned deferral"
         );
-        assert_ne!(
-            world.app.tab_switch_ticket_for(&world.window, &restoring),
-            0
+        assert_eq!(
+            world.open_ticket(),
+            None,
+            "the abandoned switch's ticket is retired with its deferral"
         );
 
         world.select(1);
