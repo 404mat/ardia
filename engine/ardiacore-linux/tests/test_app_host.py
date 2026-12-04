@@ -52,8 +52,8 @@ NON_CODE = re.compile(
     r'(\b\d[\w.\']*)|//[^\n]*|/\*.*?\*/|R"(\w*)\(.*?\)\2"|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])+\'', re.S)
 APP_POINTER_NAMES = (
     r'(?:const\s+)?' + APP_POINTER_TYPES + r'[\s*&]+(\w+)\s*(?=[=;,)({])',
-    r'\b(\w+)\s*=\s*(?:reinterpret_cast|static_cast)\s*<\s*(?:const\s+)?' + APP_POINTER_TYPES,
-    r'\b(\w+)\s*=\s*\(\s*(?:const\s+)?' + APP_POINTER_TYPES + r'\s*\)',
+    r'\b(\w+)\s*=(?:\s*\()*\s*(?:reinterpret_cast|static_cast)\s*<\s*(?:const\s+)?' + APP_POINTER_TYPES,
+    r'\b(\w+)\s*=(?:\s*\()*\s*\(\s*(?:const\s+)?' + APP_POINTER_TYPES + r'\s*\)',
 )
 WRAPPER_DECLARATION = re.compile(
     r'\s*(?:const\s+)?(?:' + APP_POINTER_TYPES + r'|std::unique_ptr<AppReply>|AppReply)\s+')
@@ -63,18 +63,31 @@ INITIALIZER_TAIL = re.compile(r'(?:\s*,\s*' + INITIALIZER + r')*\s*\{')
 PLAIN_ARGUMENT = re.compile(r'\(\s*(?:\w+|std::exchange\(\s*[\w.]+\s*,\s*nullptr\s*\))\s*\)')
 
 
+def statement_before(code, position):
+    start = position
+    while True:
+        mark = max(code.rfind(character, 0, start) for character in ';{}')
+        opening = code.rfind('{', 0, mark)
+        braced = (re.search(r'\w\s*$', code[max(opening - 80, 0):max(opening, 0)]) and ';' not in code[opening:mark]
+                  and re.match(r'\s*,', code[mark + 1:position]))
+        if mark < 0 or code[mark] != '}' or not braced:
+            return code[mark + 1:position]
+        start = opening
+
+
 def direct_app_calls(source):
     code = NON_CODE.sub(lambda match: match.group(1) or re.sub(r'[^\n]', ' ', match.group(0)), source)
     names = APP_ENTRY_POINTS | {name for pattern in APP_POINTER_NAMES for name in re.findall(pattern, code)}
-    call = re.compile(r'\b(?:' + '|'.join(sorted(names)) + r')\s*(?=\()')
+    call = re.compile(r'\b(?:' + '|'.join(sorted(names)) + r')(?:\s*\))*\s*(?=\()')
     lines = set()
     for match in call.finditer(code):
-        statement = code[max(code.rfind(mark, 0, match.start()) for mark in ';{}') + 1:match.start()]
+        statement = statement_before(code, match.start())
+        bare = ')' not in match.group()
         declaration = re.match(r'(\((?:[^;]*)\))\s*;', code[match.end():])
         argument = PLAIN_ARGUMENT.match(code, match.end())
-        wrapped = bool(WRAPPER_DECLARATION.fullmatch(statement) and declaration
+        wrapped = bool(bare and WRAPPER_DECLARATION.fullmatch(statement) and declaration
                        and not call.search(declaration.group(1)))
-        initialized = bool(argument and CONSTRUCTOR_HEAD.fullmatch(statement)
+        initialized = bool(bare and argument and CONSTRUCTOR_HEAD.fullmatch(statement)
                            and INITIALIZER_TAIL.match(code, argument.end()))
         if not (wrapped or initialized):
             lines.add(code.count('\n', 0, match.start()) + 1)
@@ -199,8 +212,14 @@ void G(ArdiaEngineTask task) {
 auto stop = reinterpret_cast<ArdiaAppStopFunction>(dlsym(h, "x")); stop();
 Check(1'000, (task(0), 2'000));
 Entry(int fd) : fd_(fd) { switch (fd) { case (Code()): task(context), Finish(); } }
+(task)(nullptr);
+((task))(nullptr);
+(*task)(nullptr);
+auto stop = (reinterpret_cast<ArdiaAppStopFunction>(p)); stop();
+std::move(task)(nullptr);
+void H(ArdiaEngineTask task) { if (ok) { Run(); } else { Skip(); } task(context), Finish(); }
 """
-        self.assertEqual(direct_app_calls(source), list(range(3, 24)) + [26, 29, 31, 32, 33])
+        self.assertEqual(direct_app_calls(source), list(range(3, 24)) + [26, 29, 31, 32] + list(range(33, 40)))
 
     def test_the_cfi_guard_allows_call_into_app_wrapper_declarations_and_plain_member_initializers(self):
         source = """
@@ -212,6 +231,11 @@ AppReply reply(reply_cb, context, inline_flag);
 std::unique_ptr<AppReply> reply(static_cast<AppReply*>(context));
 ArdiaEngineTask task(incoming);
 const ArdiaEngineFdReady watcher(ready);
+ArdiaEngineTask task_ = nullptr;
+Entry(ArdiaEngineTask task) : fd_{0}, task_(task) {}
+Entry(ArdiaEngineTask task, int) : fd_{0},
+      task_(task),
+      size_{1}, flag_(true) {}
 Entry(ArdiaEngineFdReady ready, Entry&& other) noexcept
     : fd_(0),
       ready(ready),
