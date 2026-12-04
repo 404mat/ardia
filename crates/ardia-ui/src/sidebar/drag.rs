@@ -3816,6 +3816,7 @@ pub fn ghost_face(
             div()
                 .size_full()
                 .rounded(px(radius))
+                .when(tile, |d| d.continuous_corners())
                 .opacity(GHOST_OPACITY)
                 .bg(ghost.fill)
                 .border(px(0.5))

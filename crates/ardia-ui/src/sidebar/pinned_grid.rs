@@ -469,6 +469,7 @@ fn tile(
         .w(px(width))
         .h(px(sidebar::pinned_tile_height()))
         .rounded(px(radius))
+        .continuous_corners()
         .flex()
         .items_center()
         .justify_center()
@@ -495,7 +496,14 @@ fn tile(
             },
             |this, fill| {
                 if glass && !quiet {
-                    this.child(div().absolute().inset_0().rounded(px(radius)).bg(fill))
+                    this.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .rounded(px(radius))
+                            .continuous_corners()
+                            .bg(fill),
+                    )
                 } else {
                     this.bg(fill)
                 }
@@ -537,6 +545,7 @@ fn tile(
                     .absolute()
                     .inset_0()
                     .rounded(px(radius))
+                    .continuous_corners()
                     .shadow(glow)
                     .map(|this| match drawn {
                         Some(image) => this.child(
@@ -558,6 +567,7 @@ fn tile(
                                 .absolute()
                                 .inset(px(0.5))
                                 .rounded(px(radius - 0.5))
+                                .continuous_corners()
                                 .border(px(width))
                                 .border_color(color),
                         )
@@ -749,6 +759,7 @@ fn folder_tile(
         .w(px(width))
         .h(px(sidebar::pinned_tile_height()))
         .rounded(px(radius))
+        .continuous_corners()
         .when(glass, |this| {
             this.child(grouped_control_glass(
                 c.look,
@@ -908,6 +919,7 @@ fn folder_drop_ring(c: &Chrome, head: &TabId, shown: f32) -> AnyElement {
         .right(px(-FOLDER_RING_OUTSET))
         .bottom(px(-FOLDER_RING_OUTSET))
         .rounded(px(sidebar::PINNED_TILE_RADIUS + FOLDER_RING_OUTSET))
+        .continuous_corners()
         .border(px(FOLDER_RING_WIDTH))
         .border_color(tokens.drop_mark)
         .bg(tokens.folder_drop_fill)
