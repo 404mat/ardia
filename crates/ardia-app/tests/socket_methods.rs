@@ -1076,6 +1076,7 @@ fn logpoints_end_with_their_inspection_and_free_the_connections_limit() {
     let tab = r.open(&r.main_window(), "http://127.0.0.1/logpoints");
     logpoint_engine(&r.engine);
     let engine = r.engine.clone();
+    let paused = r.paused.clone();
     let (listed, next) = r.talk(move |c| {
         let logpoint = json!({ "tab": tab.as_str(), "url": "http://127.0.0.1/app.js", "line": 1, "expression": "1" });
         for _ in 0..50 {
@@ -1086,10 +1087,12 @@ fn logpoints_end_with_their_inspection_and_free_the_connections_limit() {
         assert_eq!(full["result"].as_array().unwrap().len(), 50);
         let refused = c.call("devtools.logpoint", logpoint.clone());
         assert_eq!(refused["error"]["code"], "refused", "{refused}");
-        engine.emit(service(
-            "cliDevTools",
-            json!({ "session": 81, "closed": "tab-closed" }),
-        ));
+        paused.during(|| {
+            engine.emit(service(
+                "cliDevTools",
+                json!({ "session": 81, "closed": "tab-closed" }),
+            ));
+        });
         let listed = c.call("devtools.logpoints", json!({}));
         (listed, c.call("devtools.logpoint", logpoint))
     });
