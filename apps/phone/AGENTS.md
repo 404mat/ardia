@@ -37,7 +37,11 @@ On iPhone, missing on Android:
 | Incognito on every phone | needs a System WebView with profiles, else it asks for a WebView update |
 | Open and archived tabs in system search (#5712) | absent |
 
-On Android, missing on iPhone: none.
+On Android, missing on iPhone:
+
+| Feature | iPhone today |
+|---|---|
+| Sync through Google Drive (#6549) | iCloud Drive sync |
 
 Waiting on the owner (the other phone may have no way to match):
 - Handoff of the current page between iPhone and Mac.
