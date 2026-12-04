@@ -2,7 +2,11 @@
   "series": "engine/patches/series",
   "series_win": "scripts/windows/engine/series-win",
   "win_patches": "scripts/windows/engine/patches",
-  "series_tags": ["all", "mac", "win"],
+  "series_tags": [
+    "all",
+    "mac",
+    "win"
+  ],
   "trees": [
     "engine/chromium/src",
     "engine/ardiacore-desktop/src",
@@ -66,7 +70,11 @@
     "engine/ardiacore-linux/src/ardia/linux/ac_linux_theme.h",
     "engine/ardiacore-linux/src/ardia/linux/mojom/page.mojom",
     "engine/ardiacore-linux/src/ardia/linux/renderer/ac_linux_page_agent.cc",
-    "engine/ardiacore-linux/src/ardia/linux/renderer/ac_linux_page_agent.h"
+    "engine/ardiacore-linux/src/ardia/linux/renderer/ac_linux_page_agent.h",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_media.cc",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_media.h",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_media.cc",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_media.h"
   ],
   "resource_lists": [
     "engine/patches/build/ardia_resources.txt",
@@ -77,5 +85,7 @@
     "scripts/windows/engine/check_inputs.py",
     "scripts/windows/engine/prebuilt.json"
   ],
-  "excluded_patterns": ["scripts/windows/engine/*_test.py"]
+  "excluded_patterns": [
+    "scripts/windows/engine/*_test.py"
+  ]
 }

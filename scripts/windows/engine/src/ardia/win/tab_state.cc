@@ -5,6 +5,7 @@
 #include <limits>
 
 #include "ardia/win/api.h"
+#include "ardia/linux/ac_linux_page_media.h"
 #include "ardia/win/autoplay.h"
 #include "ardia/win/host.h"
 #include "ardia/win/input.h"
@@ -44,6 +45,7 @@ TabState::TabState(content::WebContents* contents)
       content::WebContentsUserData<TabState>(*contents) {}
 
 TabState::~TabState() {
+  media_.reset();
   CancelLeave();
   StopWatchingKeys();
 }
@@ -65,6 +67,12 @@ TabState* TabState::Bind(content::WebContents* contents, std::string key) {
   }
   WatchAutoplay(contents);
   state->WatchKeys();
+  if (EngineUsesV2() && !state->media_) {
+    state->media_ = std::make_unique<ardiacore::LinuxPageMedia>(contents,
+        base::BindRepeating([](base::WeakPtr<TabState> state, std::string name, base::DictValue data) {
+          if (state && name != "media") state->Send(name, std::move(data));
+        }, state->weak_factory_.GetWeakPtr()));
+  }
   return state;
 }
 
@@ -278,6 +286,7 @@ void TabState::OnWebContentsFocused(
 void TabState::PrimaryMainFrameRenderProcessGone(
     base::TerminationStatus status) {
   ResetPageInput(web_contents());
+  CancelPictureInPicture();
   CancelLeave();
   if (status == base::TERMINATION_STATUS_NORMAL_TERMINATION ||
       status == base::TERMINATION_STATUS_STILL_RUNNING) {
@@ -408,6 +417,7 @@ void TabState::EnforceCloseDeadline(bool unload_given) {
 }
 
 void TabState::set_closed_by_host() {
+  CancelPictureInPicture();
   closed_by_host_ = true;
   CancelLeave();
 }
@@ -434,6 +444,38 @@ bool TabState::TakeLeaveApproval() {
   const bool approved = HasLeaveApproval();
   leave_approved_until_ = base::TimeTicks();
   return approved;
+}
+
+void TabState::NotePictureInPicture(bool active, const std::string& kind, bool left_tab) {
+  if (media_) media_->NotePictureInPicture(active, kind, left_tab);
+}
+
+void TabState::CancelPictureInPicture() {
+  if (media_) media_->CancelPendingPictureInPicture();
+}
+
+void TabState::EnterPictureInPicture(ValueReply reply) {
+  if (!media_ || key_.empty() || Host::Get()->CaptureTab(key_) != web_contents()) {
+    return std::move(reply).Run(base::Value(Error("the page is unavailable")));
+  }
+  media_->EnterPictureInPictureFromBrowserUi(base::BindOnce(
+      [](ValueReply reply, bool ok, base::Value value) {
+        if (!ok || !value.is_bool()) {
+          return std::move(reply).Run(base::Value(Error(value.is_string() ? value.GetString()
+                                                       : "the picture in picture request failed")));
+        }
+        std::move(reply).Run(base::Value(base::DictValue().Set("route", "native").Set("opened", value.GetBool())));
+      }, std::move(reply)));
+}
+
+void TabState::ExitPictureInPicture(ValueReply reply) {
+  if (!media_) return std::move(reply).Run(base::Value(Error("unsupported")));
+  CancelPictureInPicture();
+  media_->Dispatch("exitPictureInPicture", base::ListValue(), false,
+      base::BindOnce([](ValueReply reply, bool ok, base::Value value) {
+        std::move(reply).Run(ok ? base::Value(base::DictValue().Set("ok", true))
+                               : base::Value(Error("the picture in picture request failed")));
+      }, std::move(reply)));
 }
 
 void TabState::AskBeforeLeaving(base::OnceCallback<void(bool)> reply) {
@@ -479,6 +521,7 @@ void TabState::BeforeUnloadFired(bool proceed) {
 }
 
 void TabState::WebContentsDestroyed() {
+  media_.reset();
   ResetPageInput(web_contents());
   if (leave_reply_) {
     std::move(leave_reply_).Run(false);

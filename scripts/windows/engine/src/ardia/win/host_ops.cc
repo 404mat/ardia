@@ -442,6 +442,14 @@ void Host::CallOp(const std::string& verb, base::DictValue args,
     return std::move(reply).Run(base::Value(base::DictValue().Set("handle",
         base::NumberToString(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(handle))))));
   }
+  if (op == "enterPip" || op == "exitPictureInPicture") {
+    auto* state = TabState::FromWebContents(contents);
+    if (!state) return Fail(std::move(reply), "the page is unavailable");
+    if (op == "exitPictureInPicture") return state->ExitPictureInPicture(std::move(reply));
+    auto click = args.FindDouble("clickTime");
+    if (!click || !std::isfinite(*click) || *click < 0) return Fail(std::move(reply), "invalid PiP request");
+    return state->EnterPictureInPicture(std::move(reply));
+  }
   if (op == "devToolsCall") return CallDevToolsOp(contents, args, std::move(reply));
   if (op == "forwardWheel") return std::move(reply).Run(ForwardWheel(contents, args));
   if (op == "callPage" || op == "callFrame") {
