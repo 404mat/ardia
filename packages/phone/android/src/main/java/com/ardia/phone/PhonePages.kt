@@ -103,7 +103,7 @@ object PhonePages {
         made.onPrivateBrowsingEnded = ::privateBrowsingEnded
         made.addPrivateSessionEndListener { session -> downloadNotices(context).endPrivateSession(session) }
         made.onPageNightChange = { night -> pageSink?.invoke(mapOf("name" to "pages.dark", "dark" to night)) }
-        made.onPageMedia = { payload -> pageSink?.invoke(payload) }
+        made.onPageMedia = { payload -> PictureInPicture.media(payload).let { marked -> pageSink?.invoke(marked) } }
         made.onScriptletPage = { isPrivate -> pageSink?.invoke(mapOf("name" to "pages.scriptlets", "isPrivate" to isPrivate)) }
         made.pageNight = sitePreferences.pageNight
         val countOffMain: (() -> Unit) -> Unit = { write -> scope.launch(Dispatchers.IO) { write() } }
@@ -115,7 +115,7 @@ object PhonePages {
                 send(pageId, "page.desktop", "line" to line)
             }
         }
-        shared = made
+        shared = made.also { PictureInPicture.bind({ shared }, { host?.get() }, { payload -> pageSink?.invoke(payload) }, fullscreen) }
         made.show(shownPageId)
         downloads = SystemDownloads(context, made)
         host?.get()?.let { activity -> actAsOldWebView(made, activity) }
@@ -170,7 +170,7 @@ object PhonePages {
         }
         if (drawWatched?.get() === activity.window.decorView) watchDraws(null)
         shared?.detach(activity)
-        if (fullscreen.isShowing) fullscreen.hide("the activity detached")
+        PictureInPicture.detached(activity)
     }
 
     fun hostActivity(): Activity? = host?.get()
@@ -221,7 +221,12 @@ object PhonePages {
 
     private var shownPageId: String? = null
 
-    fun mediaCommand(pageId: String, command: String, seconds: Double?): Boolean = shared?.mediaCommand(pageId, command, seconds) ?: false
+    fun mediaCommand(pageId: String, command: String, seconds: Double?): Boolean = PictureInPicture.command(pageId, command) ?: shared?.mediaCommand(pageId, command, seconds) ?: false
+
+    fun setMediaSettings(context: android.content.Context, settings: Map<String, Any?>) {
+        val next = com.ardia.browser.PageMediaSettings.of(settings["keepsPlaying"], settings["skipSeconds"], settings["automaticPictureInPicture"])
+        shared?.setMediaSettings(next) ?: com.ardia.browser.PageMediaSettingsStore(context).apply(next)
+    }
 
     fun parksMedia(view: android.view.View): Boolean = shared?.parksMedia(view) == true
 
@@ -376,10 +381,10 @@ object PhonePages {
         views.remove(pageId)
         visuals.forget(pageId)
         val page = shared?.existing(pageId)
-        if (page != null && fullscreen.owns(page.fullscreen.value)) fullscreen.hide("its page closed")
+        page?.let { fullscreen.ended(it.fullscreen.value, "its page closed") }
         popups.entries.removeAll { it.value.openerId == pageId }
         if (::snapshots.isInitialized && page != null) snapshots.close(pageId, page)
-        shared?.close(pageId)
+        shared?.close(pageId).also { PictureInPicture.forget(pageId) }
         if (::snapshots.isInitialized) {
             val files = snapshots.files(pageId)
             val dropped = ImageMemory.forgetAll(files)
@@ -482,10 +487,10 @@ object PhonePages {
                 var shown: com.ardia.browser.FullscreenVideo? = null
                 page.fullscreen.drop(1).collect { video ->
                     if (video != null) {
-                        fullscreen.show(host?.get(), video)
+                        fullscreen.show(host?.get(), video, id)
                         shown = video
-                    } else if (fullscreen.owns(shown)) {
-                        fullscreen.hide("the page left fullscreen")
+                    } else {
+                        fullscreen.ended(shown, "the page left fullscreen")
                     }
                     send(id, "page.fullscreen", "isFullscreen" to (video != null))
                 }

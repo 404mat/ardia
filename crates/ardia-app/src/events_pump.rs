@@ -1116,8 +1116,11 @@ impl AppCoordinator {
             | EngineEvent::ContextMenuShown { .. }
             | EngineEvent::NavigationBecameDownload { .. }
             | EngineEvent::Responsive { .. } => {}
-            EngineEvent::DocumentCommitted { .. } => {
+            EngineEvent::DocumentCommitted { tab } => {
                 self.note_document_committed_for_file_arms();
+                if let Some(tab) = self.state_tab(tab) {
+                    self.capture_document_committed(&tab);
+                }
             }
             EngineEvent::PageScroll { .. } | EngineEvent::PageOverscroll { .. } => {
                 self.note_page_scroll_ack(&event);
