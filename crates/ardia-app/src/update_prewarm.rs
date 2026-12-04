@@ -18,6 +18,7 @@ pub const STATUS_STARTED: i64 = -1;
 pub const STATUS_SPAWN_FAILED: i64 = -2;
 pub const STATUS_REJECTED: i64 = -3;
 pub const STATUS_STOPPED: i64 = 9;
+const STATUS_LEADER_EXITED: i64 = i64::MIN;
 
 const SCAN_DEPTH: usize = 4;
 
@@ -468,8 +469,6 @@ mod group {
         | libc::POSIX_SPAWN_SETSIGMASK
         | libc::POSIX_SPAWN_SETSIGDEF) as libc::c_short;
 
-    pub const LEADER_PINS_GROUP: bool = cfg!(target_os = "macos");
-
     pub fn spawn_held(executable: &Path, env: &[(OsString, OsString)]) -> std::io::Result<i32> {
         let program = c_string(executable.as_os_str().as_bytes())?;
         let entries: Vec<CString> = env
@@ -545,16 +544,37 @@ mod group {
         unsafe { libc::killpg(group, 0) == 0 }
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     pub fn others_alive(group: i32) -> bool {
-        unsafe {
-            libc::killpg(group, 0) == 0
-                || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-        }
+        let Ok(entries) = std::fs::read_dir("/proc") else {
+            return unsafe { libc::killpg(group, 0) == 0 };
+        };
+        entries.flatten().any(|entry| {
+            let numeric = entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()));
+            numeric
+                && std::fs::read_to_string(entry.path().join("stat"))
+                    .ok()
+                    .and_then(|stat| {
+                        let (_, rest) = stat.rsplit_once(')')?;
+                        let mut fields = rest.split_whitespace();
+                        let state = fields.next()?;
+                        fields.next()?;
+                        let member_of: i32 = fields.next()?.parse().ok()?;
+                        Some(member_of == group && !state.starts_with('Z'))
+                    })
+                    .unwrap_or(false)
+        })
     }
 
-    #[cfg(target_os = "macos")]
-    pub fn exited(pid: i32) -> std::io::Result<Option<i64>> {
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    pub fn others_alive(group: i32) -> bool {
+        unsafe { libc::killpg(group, 0) == 0 }
+    }
+
+    pub fn exited(pid: i32) -> std::io::Result<bool> {
         loop {
             let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
             let waited = unsafe {
@@ -566,15 +586,7 @@ mod group {
                 )
             };
             if waited == 0 {
-                if info.si_pid != pid {
-                    return Ok(None);
-                }
-                return Ok(Some(match info.si_code {
-                    libc::CLD_EXITED | libc::CLD_KILLED | libc::CLD_DUMPED => {
-                        i64::from(info.si_status)
-                    }
-                    _ => super::STATUS_SPAWN_FAILED,
-                }));
+                return Ok(info.si_signo == libc::SIGCHLD);
             }
             let problem = std::io::Error::last_os_error();
             if problem.kind() != std::io::ErrorKind::Interrupted {
@@ -583,16 +595,12 @@ mod group {
         }
     }
 
-    #[cfg(not(target_os = "macos"))]
-    pub fn exited(pid: i32) -> std::io::Result<Option<i64>> {
-        try_reap(pid)
-    }
-
-    pub fn reap_by(pid: i32, deadline: std::time::Instant) -> bool {
+    pub fn reap_within(pid: i32, deadline: std::time::Instant) -> Option<i64> {
         loop {
             match try_reap(pid) {
-                Ok(Some(_)) | Err(_) => return true,
-                Ok(None) if std::time::Instant::now() >= deadline => return false,
+                Ok(Some(code)) => return Some(code),
+                Err(_) => return Some(super::STATUS_SPAWN_FAILED),
+                Ok(None) if std::time::Instant::now() >= deadline => return None,
                 Ok(None) => std::thread::sleep(std::time::Duration::from_millis(2)),
             }
         }
@@ -648,20 +656,18 @@ mod group {
 
     pub fn kill(_group: i32) {}
 
-    pub const LEADER_PINS_GROUP: bool = false;
-
     pub fn others_alive(_group: i32) -> bool {
         false
     }
 
-    pub fn exited(_pid: i32) -> std::io::Result<Option<i64>> {
-        Ok(Some(super::STATUS_SPAWN_FAILED))
+    pub fn exited(_pid: i32) -> std::io::Result<bool> {
+        Ok(true)
     }
 
     pub fn reap(_pid: i32) {}
 
-    pub fn reap_by(_pid: i32, _deadline: std::time::Instant) -> bool {
-        true
+    pub fn reap_within(_pid: i32, _deadline: std::time::Instant) -> Option<i64> {
+        Some(super::STATUS_SPAWN_FAILED)
     }
 }
 
@@ -672,6 +678,7 @@ struct AttemptInner {
     group: Option<i32>,
     spawned: bool,
     ended: bool,
+    leader_status: Option<i64>,
 }
 
 struct Attempt {
@@ -709,6 +716,7 @@ impl Attempt {
                 group: None,
                 spawned: false,
                 ended: false,
+                leader_status: None,
             }),
             wake: Condvar::new(),
         })
@@ -767,17 +775,11 @@ impl Attempt {
         };
         let deadline = Instant::now() + within;
         let mut gone = true;
-        if let Some(group) = group {
+        if let (Some(group), Some(leader)) = (group, leader) {
             group::kill(group);
-            if !group::LEADER_PINS_GROUP
-                && let Some(leader) = leader
-            {
-                group::reap(leader);
-            }
             let mut quiet_since: Option<Instant> = None;
             loop {
-                let members_seen = group::others_alive(group);
-                if members_seen {
+                if group::others_alive(group) {
                     quiet_since = None;
                 } else if quiet_since.get_or_insert_with(Instant::now).elapsed() >= GROUP_QUIET {
                     break;
@@ -790,26 +792,23 @@ impl Attempt {
                     gone = false;
                     break;
                 }
-                let group_pinned = group::LEADER_PINS_GROUP && leader.is_some();
-                if group_pinned || members_seen {
-                    group::kill(group);
-                }
+                group::kill(group);
                 std::thread::sleep(Duration::from_millis(5));
             }
-            if group::LEADER_PINS_GROUP
-                && let Some(leader) = leader
-                && !group::reap_by(leader, deadline.max(Instant::now() + GROUP_TEARDOWN))
-            {
-                gone = false;
-                let reaped = crate::counted::thread_under(
-                    "update-prewarm-reaper",
-                    crate::counted::token(),
-                    move || group::reap(leader),
-                );
-                if let Err(problem) = reaped {
-                    log::warn!(
-                        "[updater] couldn't keep waiting for the prewarm to exit: {problem}"
+            match group::reap_within(leader, deadline.max(Instant::now() + GROUP_TEARDOWN)) {
+                Some(code) => self.inner.lock().leader_status = Some(code),
+                None => {
+                    gone = false;
+                    let reaped = crate::counted::thread_under(
+                        "update-prewarm-reaper",
+                        crate::counted::token(),
+                        move || group::reap(leader),
                     );
+                    if let Err(problem) = reaped {
+                        log::warn!(
+                            "[updater] couldn't keep waiting for the prewarm to exit: {problem}"
+                        );
+                    }
                 }
             }
         }
@@ -817,6 +816,10 @@ impl Attempt {
         inner.ended = true;
         self.wake.notify_all();
         gone
+    }
+
+    fn leader_status(&self) -> Option<i64> {
+        self.inner.lock().leader_status
     }
 
     fn wait_ended(&self, within: Duration) -> bool {
@@ -859,13 +862,8 @@ fn wait_child(worker: &Attempt, timeout: Duration) -> i64 {
             return STATUS_STOPPED;
         };
         match group::exited(leader) {
-            Ok(Some(code)) => {
-                if !group::LEADER_PINS_GROUP {
-                    inner.leader = None;
-                }
-                return code;
-            }
-            Ok(None) => {
+            Ok(true) => return STATUS_LEADER_EXITED,
+            Ok(false) => {
                 let elapsed = worker.began.elapsed();
                 if elapsed >= timeout {
                     log::warn!(
@@ -1477,8 +1475,13 @@ impl Prewarmer {
         let token = crate::counted::token();
         let worker = Arc::clone(&tried);
         let spawned = crate::counted::thread_under("update-prewarm", token, move || {
-            let status = self.run_attempt(&worker, &staged, &env, verifier, timeout);
+            let waited = self.run_attempt(&worker, &staged, &env, verifier, timeout);
             let ended = worker.end_group(self.group_teardown);
+            let status = if waited == STATUS_LEADER_EXITED {
+                worker.leader_status().unwrap_or(STATUS_SPAWN_FAILED)
+            } else {
+                waited
+            };
             worker.record(status);
             if status == 0 && ended {
                 let mut state = self.state.lock();
@@ -3157,6 +3160,38 @@ sleep 0.2
         assert!(
             !kid.alive(),
             "a process the prewarm child started outlived it"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_exited_leader_stays_pinned_until_teardown_has_signalled_the_group() {
+        let (_dir, root) = canonical_tempdir();
+        let leader_file = root.join("leader.pid");
+        let script = root.join("quick-prewarm");
+        write_script(
+            &script,
+            &format!("#!/bin/sh\necho $$ > '{}'\nexit 3\n", leader_file.display()),
+        );
+        let attempt = Attempt::new("146".into());
+        assert!(matches!(
+            attempt.spawn(&script, &test_env(), |_| true).unwrap(),
+            Spawned::Running
+        ));
+        assert!(wait_until(|| read_pid(&leader_file).is_some()));
+        let leader = read_pid(&leader_file).unwrap();
+        assert_eq!(wait_child(&attempt, EVENTUALLY), STATUS_LEADER_EXITED);
+        assert!(
+            matches!(process_state(leader), Some((_, true))),
+            "the exited leader must stay unreaped so its process group id can't be reused"
+        );
+        assert_eq!(attempt.inner.lock().leader, Some(leader));
+        assert!(attempt.end_group(EVENTUALLY));
+        assert_eq!(attempt.leader_status(), Some(3));
+        assert_eq!(
+            process_state(leader),
+            None,
+            "teardown reaps the leader last"
         );
     }
 
