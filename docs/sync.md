@@ -432,11 +432,18 @@ It covers profiles that share another's data (tabs are each profile's own).
   time takes the later of the two, so Clean Up agrees across Macs. Moves and group changes rearrange the synced tabs
   within each window; sync never moves a tab between windows, so a group whose tabs sit in two windows here is two
   groups with one key.
-- **Closing.** Only a close made here goes out as a deletion: a store watcher (`openTabCloses.ts`) records each regular
+- **Closing.** Only a close made here goes out as a deletion: a store watcher (`closed_open_tabs` in
+  `crates/ardia-app/src/sync_engine/adapters/pinned/open_tabs.rs`) records each regular
   tab (whatever its page, so one that navigated to a page that doesn't sync still closes its old record) that leaves while its window stays, while another main window still shows the profile, or by ⌘W on a window's last
   tab, and keeps the list in `sync.json` (`tabCloses`) until its batch is on disk. A tab moved to another profile, or whose
-  key changes, counts as closed in the profile it left. A deletion from another Mac closes the tab here without a
-  Recently Closed entry; a selected tab hands the selection to its neighbour as a normal close does, and a window left
+  key changes, counts as closed in the profile it left. Clean Up, by hand or automatic, stays on this Mac: a tab that
+  goes to Recently Cleaned sends no deletion, so one Mac's clean-up never closes tabs another Mac is using. This Mac
+  doesn't reopen a tab whose key is in its Recently Cleaned list, even when another Mac edits it: the list is the
+  memory, saved with the session in the same change as the sweep. Bringing one back from Recently Cleaned restores it
+  under its old key when no tab or parked pin holds that key, so the other Mac's tab isn't doubled, whatever page
+  either Mac is on. Once the entry leaves Recently Cleaned (it keeps 100 entries, or a whole larger sweep, and drops
+  entries older than a week), a tab still open on another Mac comes back unloaded (tested). A
+  deletion from another Mac closes the tab here and puts it in Recently Closed, so it can be reopened; a selected tab hands the selection to its neighbour as a normal close does, and a window left
   with nothing gets a New Tab page instead of closing.
 - **Quiet profiles.** When no main window here shows or holds the profile (its last window closed, the app windowless,
   a launch without session restore), its adapter publishes only the closes it has recorded and applies nothing. Every
