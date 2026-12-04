@@ -81,6 +81,17 @@ impl ChromeLayout {
         )
     }
 
+    pub(crate) fn native_page(&self, dock_sliding: bool) -> Rect {
+        let page = self.page();
+        let inset = self.frame.inset;
+        let width = self.width - 2.0 * inset;
+        if dock_sliding && self.layout != EffectiveLayout::TopStrip && width > page.w {
+            Rect::new(inset, page.y, width, page.h)
+        } else {
+            page
+        }
+    }
+
     pub fn resting_peek(&self) -> Rect {
         resting_peek(
             self.frame,
