@@ -8,6 +8,7 @@ pub mod error;
 pub mod events;
 pub mod launch;
 pub mod loader;
+pub mod menu;
 pub mod mock;
 pub mod mock_gate;
 pub mod policy;

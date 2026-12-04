@@ -1682,9 +1682,8 @@ fn menu_layout() -> &'static MenuLayout {
     LAYOUT.get_or_init(build_menu_paths)
 }
 
-#[cfg(target_os = "macos")]
 fn build_menu_paths() -> MenuLayout {
-    use ardia_engine::macos::menu::{Menu, MenuContext, MenuItem, dia_menu_bar};
+    use ardia_engine::menu::{Menu, MenuContext, MenuItem, dia_menu_bar};
     fn shortcut_id(id: &str, arg: Option<&str>) -> String {
         match (id, arg) {
             ("quit", _) => "std:quit:".to_owned(),
@@ -1703,11 +1702,15 @@ fn build_menu_paths() -> MenuLayout {
                         || command.command == Command::TabSwitcher.id() =>
                 {
                     let id = shortcut_id(&command.command, command.arg.as_deref());
-                    out.entry(id).or_insert_with(|| path.clone());
+                    if menu_command_on_platform(&id) {
+                        out.entry(id).or_insert_with(|| path.clone());
+                    }
                 }
                 MenuItem::Standard(standard) if !standard.hidden && !standard.alternate => {
-                    out.entry(format!("std:{}", standard.action))
-                        .or_insert_with(|| path.clone());
+                    let id = format!("std:{}", standard.action);
+                    if menu_command_on_platform(&id) {
+                        out.entry(id).or_insert_with(|| path.clone());
+                    }
                 }
                 MenuItem::Submenu(menu) => walk(menu, path, out),
                 _ => {}
@@ -1751,9 +1754,18 @@ fn build_menu_paths() -> MenuLayout {
     (out, order, positions)
 }
 
-#[cfg(not(target_os = "macos"))]
-fn build_menu_paths() -> MenuLayout {
-    (HashMap::new(), Vec::new(), HashMap::new())
+fn menu_command_on_platform(id: &str) -> bool {
+    cfg!(target_os = "macos")
+        || !matches!(
+            id,
+            "std:hide:"
+                | "std:hideOtherApplications:"
+                | "std:unhideAllApplications:"
+                | "std:miniaturizeAll:"
+                | "std:arrangeInFront:"
+                | "toggleJavaScriptFromAppleEvents"
+                | "togglePageEngine"
+        )
 }
 
 #[derive(Clone)]
@@ -3931,6 +3943,20 @@ pub fn sync_section(view: &SettingsWindowView) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn desktop_shortcut_paths_keep_shared_menus_and_exclude_mac_actions() {
+        let paths = super::menu_paths();
+        assert_eq!(paths["newTab"][0], "File");
+        assert_eq!(paths["reload"][0], "View");
+        assert!(paths.contains_key("std:copy:"));
+        assert!(paths.contains_key("tabSwitcher:forward"));
+        if !cfg!(target_os = "macos") {
+            assert!(!paths.contains_key("std:hide:"));
+            assert!(!paths.contains_key("toggleJavaScriptFromAppleEvents"));
+            assert!(!paths.contains_key("togglePageEngine"));
+        }
+    }
+
     use super::*;
 
     #[test]
