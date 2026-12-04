@@ -30,10 +30,12 @@ import { DesignProvider, followDesign, tabsMotion, useDesign, usePageUnderBars, 
 import { useLook } from "./state/sync/hooks";
 import { startSettingsSources } from "./state/settings/actions";
 import { startSync } from "./state/sync/actions";
-import { setSpacesDesign } from "./state/sync/store";
+import { setSpacesDesign, syncData } from "./state/sync/store";
 import { setAppearanceDesign, useDarkScheme } from "./state/settings/appearance";
 import { useSettingsNav } from "./state/settings/hooks";
-import { offerBrowseForMePage, offerPageSummaryPage, offerSyncPages, offerTalkToMeNotices } from "./state/settings/nav";
+import { offerBrowseForMePage, offerPageSummaryPage, offerPasswordsPage, offerSyncPages, offerTalkToMeNotices } from "./state/settings/nav";
+import { passwordsState, watchPasswords } from "./state/settings/passwords";
+import { passwordsOffered } from "./lib/passwords";
 import { talkToMeOffered } from "./state/browseForMe/talkToMe";
 import { PHONON_NOTICES } from "./state/settings/phononNotices";
 import { useOnboarding } from "./state/onboarding/hooks";
@@ -87,6 +89,7 @@ export default function App() {
       offerBrowseForMePage(browseForMeOffered);
       offerTalkToMeNotices(() => talkToMeOffered() || PHONON_NOTICES !== null);
       offerPageSummaryPage(pageSummaryChoiceOffered);
+      offerPasswordsPage(() => passwordsOffered(passwordsState(), syncData().status.isEnabled));
       followDesign(applyDesign);
       startTelemetry();
       startBrowser(applyLaunchSettings);
@@ -94,7 +97,10 @@ export default function App() {
       startPageUi();
       startFullPageCapture();
       startSettingsSources();
-      if (syncOffered()) startSync();
+      if (syncOffered()) {
+        startSync();
+        watchPasswords();
+      }
       startLinks();
       listenForBrowseForMe();
       runLaunchScenario();
