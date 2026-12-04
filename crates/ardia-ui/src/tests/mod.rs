@@ -65,6 +65,7 @@ mod pinned_close;
 mod pinned_folder_drag;
 mod pinned_folder_open;
 mod plugin_settings;
+mod popover_leaving_key;
 mod popover_motion;
 mod profile_swipe;
 mod profile_wheel;
