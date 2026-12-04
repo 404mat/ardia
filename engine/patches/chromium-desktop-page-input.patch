@@ -1,0 +1,165 @@
+--- a/content/browser/renderer_host/render_widget_host_impl.cc
++++ b/content/browser/renderer_host/render_widget_host_impl.cc
+@@ -193,6 +193,20 @@
+ using blink::WebMouseWheelEvent;
+ 
+ namespace content {
++
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++CONTENT_EXPORT bool (*g_ardia_desktop_page_wheel)(RenderWidgetHost*, const blink::WebMouseWheelEvent&) = nullptr;
++CONTENT_EXPORT void (*g_ardia_desktop_page_scroll_ack)(RenderWidgetHost*, const blink::WebInputEvent&, bool) = nullptr;
++CONTENT_EXPORT void (*g_ardia_desktop_page_overscroll)(RenderWidgetHost*, bool) = nullptr;
++namespace {
++thread_local bool g_ardia_forwarding_page_wheel = false;
++}
++CONTENT_EXPORT void ArdiaForwardDesktopPageWheel(RenderWidgetHost* host, const blink::WebMouseWheelEvent& event) {
++  base::AutoReset<bool> forwarding(&g_ardia_forwarding_page_wheel, true);
++  RenderWidgetHostImpl::From(host)->ForwardWheelEvent(event);
++}
++#endif
++
+ namespace {
+ 
+ constexpr gfx::Rect kInvalidScreenRect(std::numeric_limits<int>::max(),
+@@ -1776,6 +1790,13 @@
+     return;
+   }
+ 
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++  if (!g_ardia_forwarding_page_wheel && g_ardia_desktop_page_wheel &&
++      g_ardia_desktop_page_wheel(this, wheel_event)) {
++    return;
++  }
++#endif
++
+   auto* touch_emulator = GetTouchEmulator(/*create_if_necessary=*/false);
+   if (touch_emulator && touch_emulator->HandleMouseWheelEvent(wheel_event)) {
+     return;
+--- a/content/browser/renderer_host/render_widget_host_view_aura.cc
++++ b/content/browser/renderer_host/render_widget_host_view_aura.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <limits>
+ #include <memory>
++#include <map>
+ #include <set>
+ #include <string_view>
+ #include <utility>
+@@ -173,6 +174,33 @@
+ 
+ namespace content {
+ 
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++CONTENT_EXPORT extern void (*g_ardia_desktop_page_scroll_ack)(RenderWidgetHost*, const blink::WebInputEvent&, bool);
++CONTENT_EXPORT extern void (*g_ardia_desktop_page_overscroll)(RenderWidgetHost*, bool);
++namespace {
++struct ArdiaHistoryReservation {
++  bool reserved = false;
++  base::RepeatingClosure cancel;
++};
++auto& ArdiaHistoryReservations() {
++  static base::NoDestructor<std::map<RenderWidgetHostView*, ArdiaHistoryReservation>> state;
++  return *state;
++}
++}
++CONTENT_EXPORT bool ArdiaSetDesktopHistoryReserved(RenderWidgetHost* host, bool reserved) {
++  auto entry = ArdiaHistoryReservations().find(host ? host->GetView() : nullptr);
++  if (entry == ArdiaHistoryReservations().end()) return false;
++  if (reserved && !entry->second.reserved) entry->second.cancel.Run();
++  entry->second.reserved = reserved;
++  return true;
++}
++CONTENT_EXPORT bool ArdiaDesktopHistoryReserved(RenderWidgetHost* host) {
++  auto entry = ArdiaHistoryReservations().find(host ? host->GetView() : nullptr);
++  return entry != ArdiaHistoryReservations().end() && entry->second.reserved;
++}
++#endif
++
++
+ BASE_FEATURE(kPreventReentrantInternalSetBounds,
+              base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+@@ -370,6 +398,13 @@
+       frame_sink_id_(host()->GetFrameSinkId()),
+       visibility_(host()->IsHidden() ? Visibility::HIDDEN
+                                      : Visibility::VISIBLE) {
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++  ArdiaHistoryReservations().emplace(this, ArdiaHistoryReservation{
++      false, base::BindRepeating([](RenderWidgetHostViewAura* view) {
++        if (view->overscroll_controller_) view->overscroll_controller_->Cancel();
++      }, base::Unretained(this))});
++#endif
++
+   // CreateDelegatedFrameHostClient() and CreateAuraWindow() assume that the
+   // FrameSinkId is valid. RenderWidgetHostImpl::GetFrameSinkId() always returns
+   // a valid FrameSinkId.
+@@ -1398,6 +1433,13 @@
+ void RenderWidgetHostViewAura::WheelEventAck(
+     const blink::WebMouseWheelEvent& event,
+     blink::mojom::InputEventResultState ack_result) {
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++  if (g_ardia_desktop_page_scroll_ack) {
++    g_ardia_desktop_page_scroll_ack(host(), event,
++        ack_result == blink::mojom::InputEventResultState::kConsumed);
++  }
++  if (ArdiaDesktopHistoryReserved(host())) return;
++#endif
+   if (overscroll_controller_) {
+     overscroll_controller_->ReceivedEventACK(
+         event, (blink::mojom::InputEventResultState::kConsumed == ack_result));
+@@ -1406,6 +1448,12 @@
+ 
+ void RenderWidgetHostViewAura::DidOverscroll(
+     const ui::DidOverscrollParams& params) {
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++  if (g_ardia_desktop_page_overscroll) {
++    g_ardia_desktop_page_overscroll(host(), params.overscroll_behavior.x == cc::OverscrollBehavior::Type::kAuto);
++  }
++  if (ArdiaDesktopHistoryReserved(host())) return;
++#endif
+   if (overscroll_controller_)
+     overscroll_controller_->OnDidOverscroll(params);
+ }
+@@ -1425,7 +1473,17 @@
+     }
+   }
+ 
+-  if (overscroll_controller_) {
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++  if (g_ardia_desktop_page_scroll_ack) {
++    g_ardia_desktop_page_scroll_ack(host(), event,
++        ack_result == blink::mojom::InputEventResultState::kConsumed);
++  }
++#endif
++  if (overscroll_controller_
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++      && !ArdiaDesktopHistoryReserved(host())
++#endif
++  ) {
+     overscroll_controller_->ReceivedEventACK(
+         event, (blink::mojom::InputEventResultState::kConsumed == ack_result));
+     // Terminate an active fling when the ACK for a GSU generated from the fling
+@@ -1537,7 +1595,11 @@
+     }
+   }
+ 
+-  if (overscroll_controller_)
++  if (overscroll_controller_
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++      && !ArdiaDesktopHistoryReserved(host())
++#endif
++  )
+     consumed |= overscroll_controller_->WillHandleEvent(input_event);
+ 
+   // Touch events should always propagate to the renderer.
+@@ -3094,6 +3156,10 @@
+ }
+ 
+ RenderWidgetHostViewAura::~RenderWidgetHostViewAura() {
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++  ArdiaHistoryReservations().erase(this);
++#endif
++
+   CleanUpHostObservers();
+ 
+   // Dismiss any visible touch selection handles or touch selection menu.
