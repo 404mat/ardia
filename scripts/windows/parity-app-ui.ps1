@@ -1,4 +1,4 @@
-param([int]$AppPid,[string]$Action='dump',[string]$Node='',[string]$Out='',[int]$X=0,[int]$Y=0)
+param([int]$AppPid,[string]$Action='dump',[string]$Node='',[string]$Out='',[int]$X=0,[int]$Y=0,[string]$Key='')
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
@@ -14,7 +14,7 @@ if($Action -eq 'shot') {
 }
 $c=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty,$AppPid)
 $roots=[Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children,$c)
-if($Action -in @('click','escape','close')) {
+if($Action -in @('click','key','close')) {
  Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class FeaturePointer { [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h,int m,IntPtr w,IntPtr l); }'
  $target=@($roots | Where-Object {$_.Current.Name -like "*$Node*"})
  if($target.Count -ne 1){throw 'Expected one native utility window'}
@@ -23,9 +23,11 @@ if($Action -in @('click','escape','close')) {
   [void][FeaturePointer]::PostMessage($h,0x10,[IntPtr]::Zero,[IntPtr]::Zero)
   exit
  }
- if($Action -eq 'escape'){
-  [void][FeaturePointer]::PostMessage($h,0x100,[IntPtr]27,[IntPtr]1)
-  [void][FeaturePointer]::PostMessage($h,0x101,[IntPtr]27,[IntPtr]1)
+ if($Action -eq 'key'){
+  $codes=@{escape=27;tab=9;space=32;enter=13}
+  if(-not $codes.ContainsKey($Key)){throw 'Unsupported ordinary utility key'}
+  [void][FeaturePointer]::PostMessage($h,0x100,[IntPtr]$codes[$Key],[IntPtr]1)
+  [void][FeaturePointer]::PostMessage($h,0x101,[IntPtr]$codes[$Key],[IntPtr]1)
   exit
  }
  $point=[IntPtr](($Y -shl 16) -bor $X)
@@ -54,7 +56,8 @@ foreach($root in $roots) {
   $toggle=$null;$checked=$null
   if($e.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern,[ref]$toggle)){$checked=$toggle.Current.ToggleState -eq [Windows.Automation.ToggleState]::On}
   $parent=[Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($e)
-  $rows.Add(@{id=$id;parent=if($parent){$parent.GetRuntimeId() -join '.'}else{''};name=$e.Current.Name;role=$e.Current.ControlType.ProgrammaticName;enabled=$e.Current.IsEnabled;checked=$checked;window=$root.Current.Name})
+  $r=$e.Current.BoundingRectangle
+  $rows.Add(@{id=$id;parent=if($parent){$parent.GetRuntimeId() -join '.'}else{''};name=$e.Current.Name;role=$e.Current.ControlType.ProgrammaticName;enabled=$e.Current.IsEnabled;checked=$checked;focused=$e.Current.HasKeyboardFocus;bounds=@($r.X,$r.Y,$r.Width,$r.Height);window=$root.Current.Name})
  }
 }
 if($Action -eq 'act'){throw 'UI node disappeared'}

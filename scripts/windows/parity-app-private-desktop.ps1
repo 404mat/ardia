@@ -1,4 +1,4 @@
-param([string]$App,[string]$Out)
+param([string]$App,[string]$Out,[string]$SourceLabel='portable-app-cc800aa82b724fd2e3ed7caf4fea25300c84faf1',[switch]$SettingsOnly,[switch]$FeaturesOnly)
 $ErrorActionPreference='Stop'
 New-Item -ItemType Directory -Path $Out -Force | Out-Null
 $python=(Get-Command python).Source
@@ -48,9 +48,10 @@ $isolated=$false
 $state=@{privateDesktop=$false;desktop=$null;initialWindows=$null;restored=$false;runs=@()}
 $exitCode=0
 function Invoke-Proof([string]$CaseOut,[bool]$SettingsOnly) {
- $arguments=@($python,$proof,'--app',$App,'--out',$CaseOut)
+ $arguments=@($python,$proof,'--app',$App,'--out',$CaseOut,'--source-label',$SourceLabel)
  if($isolated){$arguments+='--visible-isolated'}
  if($SettingsOnly){$arguments+='--settings-only-shutdown'}
+ else{$arguments+='--focused-prompts'}
  if(-not $isolated){
   & $python @($arguments | Select-Object -Skip 1) | ForEach-Object {Write-Host $_}
   return [int]$LASTEXITCODE
@@ -98,7 +99,10 @@ try {
   $state.isolationFailure=$_.Exception.Message
   Write-Output 'Private desktop unavailable; retaining background-only proof'
  }
- foreach($item in @(@{name='results';settings=$false},@{name='settings-shutdown';settings=$true})){
+ $cases=@(@{name='results';settings=$false},@{name='settings-shutdown';settings=$true})
+ if($SettingsOnly){$cases=@(@{name='settings-shutdown';settings=$true})}
+ if($FeaturesOnly){$cases=@(@{name='results';settings=$false})}
+ foreach($item in $cases){
   $code=Invoke-Proof (Join-Path $Out $item.name) $item.settings
   $state.runs+=@{name=$item.name;exitCode=$code}
   if($code -ne 0){$exitCode=1}

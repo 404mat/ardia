@@ -17,7 +17,8 @@ p.add_argument('--app',required=True)
 p.add_argument('--out',required=True)
 p.add_argument('--settings-only-shutdown',action='store_true')
 p.add_argument('--visible-isolated',action='store_true')
-p.add_argument('--source-label',default='portable-app-3d64d531cd')
+p.add_argument('--focused-prompts',action='store_true')
+p.add_argument('--source-label',default='portable-app-cc800aa82b724fd2e3ed7caf4fea25300c84faf1')
 a=p.parse_args()
 out=Path(a.out).resolve();out.mkdir(parents=True,exist_ok=True)
 data=out/'data';data.mkdir()
@@ -86,7 +87,11 @@ def ui(action='dump',node=None):
   try:
    ident='.'.join(map(str,path));name=e.name or '';role=e.getRoleName()
    if role in ['frame','dialog','window']:window=name
-   nodes.append({'id':ident,'parent':parent,'name':name,'role':role,'window':window,'enabled':True,'checked':bool(e.getState().contains(pyatspi.STATE_CHECKED))});objects[ident]=e
+   bounds=None
+   try:
+    box=e.queryComponent().getExtents(pyatspi.DESKTOP_COORDS);bounds=[box.x,box.y,box.width,box.height]
+   except Exception:pass
+   nodes.append({'id':ident,'parent':parent,'name':name,'role':role,'window':window,'enabled':True,'checked':bool(e.getState().contains(pyatspi.STATE_CHECKED)),'focused':bool(e.getState().contains(pyatspi.STATE_FOCUSED)),'bounds':bounds});objects[ident]=e
    for i in range(e.childCount):visit(e[i],path+[i],ident,window,depth+1)
   except Exception:pass
  for i in range(desktop.childCount):
@@ -105,6 +110,7 @@ def ui(action='dump',node=None):
 
 def shot(name):
  try:
+  if windows and not visible:raise Blocked('desktop screenshots require verified private Windows isolation')
   if windows:subprocess.run(['pwsh','-NoProfile','-File',str(root/'scripts/windows/parity-app-ui.ps1'),'-AppPid',str(proc.pid),'-Action','shot','-Out',str(out/(name+'.png'))],check=True,timeout=12,capture_output=True)
   else:subprocess.run(['import','-window','root',str(out/(name+'.png'))],check=True,timeout=12,capture_output=True)
  except Exception as e:save(name+'-capture-error',str(e))
@@ -122,13 +128,15 @@ def pointer(window,x,y):
  time.sleep(.5)
 def import_native(action):
  if windows:
-  r=subprocess.run(['pwsh','-NoProfile','-File',str(root/'scripts/windows/parity-app-ui.ps1'),'-AppPid',str(proc.pid),'-Action',action,'-Node','Import'],capture_output=True,text=True,timeout=10)
+  command=['pwsh','-NoProfile','-File',str(root/'scripts/windows/parity-app-ui.ps1'),'-AppPid',str(proc.pid),'-Action','close' if action=='close' else 'key','-Node','Import']
+  if action!='close':command+=['-Key',action]
+  r=subprocess.run(command,capture_output=True,text=True,timeout=10)
   if r.returncode:raise Blocked(r.stderr[-500:])
  else:
   r=subprocess.run(['xdotool','search','--onlyvisible','--pid',str(proc.pid),'--name','Import'],capture_output=True,text=True,timeout=5)
   ids=r.stdout.split()
   if not ids:raise Blocked('normal Import window unavailable for '+action)
-  if action=='escape':subprocess.run(['xdotool','key','--window',ids[-1],'Escape'],check=True,timeout=5)
+  if action!='close':subprocess.run(['xdotool','key','--window',ids[-1],{'escape':'Escape','tab':'Tab','space':'space','enter':'Return'}[action]],check=True,timeout=5)
   else:
    import ctypes as c
    class Data(c.Union):_fields_=[('bytes',c.c_char*20),('shorts',c.c_short*10),('longs',c.c_long*5)]
@@ -245,6 +253,27 @@ def import_browser(browser):
  assert expected<={r['url'] for r in history.get('items',[])},'import finished without all four synthetic history URLs'
  act('Finish importing' if any(n['name']=='Finish importing' for n in ui()) else 'Done')
  return {'history':history,'completion':'ordinary import Done observed','favicons':'checked independently after quit'}
+def prompt_state():
+ nodes=ui();safe='Import as new profile';replace='Replace this profile'
+ choices=[n for n in nodes if n['name'] in [safe,replace] and 'button' in n['role'].lower()]
+ if len(choices)!=2:raise Blocked('actual prompt choices are not both exposed')
+ cards=[n for n in nodes if n['name']=='Import as new profile?' and ('dialog' in n['role'].lower() or 'window' in n['role'].lower())]
+ owners=[n for n in nodes if n['name']=='Import from Another Browser' and any(k in n['role'].lower() for k in ['frame','window'])]
+ message='Import this data as a new profile to avoid data loss. If you replace a profile, your passwords, cookies, and payment info will be replaced, while your bookmarks and history will be combined.'
+ details=[n for n in nodes if n['name']==message]
+ if not cards or not owners or not details:raise Blocked('actual prompt dialog, owner or complete warning is absent from accessibility')
+ def inside(outer,inner):
+  if outer is None or inner is None:raise Blocked('ordinary accessibility bounds unavailable')
+  x,y,w,h=outer;a,b,c,d=inner
+  return w>0 and h>0 and c>0 and d>0 and x-1<=a and y-1<=b and a+c<=x+w+1 and b+d<=y+h+1
+ card=cards[0];owner=owners[0];detail=details[0]
+ assert inside(owner['bounds'],card['bounds']),'popup card is outside its Import window'
+ assert inside(card['bounds'],detail['bounds']),'warning text is outside the popup card'
+ assert detail['bounds'][3]>20,'replacement warning did not wrap into readable lines'
+ assert all(inside(card['bounds'],n['bounds']) for n in choices),'a prompt button is clipped'
+ focused=[n['name'] for n in nodes if n.get('focused') and 'Import' in n.get('window','')]
+ assert len(focused)==1 and focused[0] in [safe,replace],'focus escaped the active prompt: '+repr(focused)
+ return {'card':card,'owner':owner,'detail':detail,'choices':choices,'focused':focused[0]}
 def clash(choice):
  clear_import()
  before=rpc('profiles.list');tabs_before=rpc('list_tabs')
@@ -263,20 +292,39 @@ def clash(choice):
  try:until(lambda:any(n['name']=='Replace this profile' for n in ui()),10)
  except Blocked:raise Blocked('fixture import did not produce an ordinary clash prompt; safe dismissal remains unverified')
  shot('07-import-clash-'+choice)
+ state=prompt_state();save('prompt-'+choice,state)
+ assert state['focused']=='Import as new profile','initial focus selected the destructive replacement'
+ if choice=='escape':
+  focus=[]
+  for expected in ['Replace this profile','Import as new profile','Replace this profile']:
+   import_native('tab');current=prompt_state();focus.append(current['focused'])
+   assert current['focused']==expected,'Tab did not stay inside the prompt choices'
+  owner=state['owner']['bounds'];pointer('Import',int(owner[2]-50),int(owner[3]-28))
+  current=prompt_state();assert current['focused']=='Replace this profile','backdrop click moved keyboard focus out of the active choice'
+  assert {x['id'] for x in rpc('profiles.list')}=={x['id'] for x in before},'backdrop click applied an import'
+  save('prompt-focus-and-backdrop',{'focusAfterTabs':focus,'afterBackdrop':current,'profilesUnchanged':True});shot('07-import-focus-contained')
  if choice=='close':
   import_native('close');time.sleep(1)
+  until(lambda:not any(n['name']=='Import from Another Browser' and any(k in n['role'].lower() for k in ['frame','window']) for n in ui()),10)
   after=rpc('profiles.list');tabs_after=rpc('list_tabs');shot('08-import-clash-closed')
   assert {x['id'] for x in before}=={x['id'] for x in after},'closing Import applied a cancelled profile import'
   assert {x['id'] for x in tabs_before}=={x['id'] for x in tabs_after},'closing Import applied cancelled tabs'
-  return {'before':before,'after':after,'tabsUnchanged':True}
- if choice=='replace':act('Replace this profile')
- else:import_native('escape')
+  key('f8');until(lambda:any(n['name']=='Continue' and 'Import' in n['window'] for n in ui()),10)
+  shot('08-import-owner-reopened');clear_import()
+  return {'before':before,'after':after,'tabsUnchanged':True,'freshOwnerOpened':True}
+ if choice=='replace':
+  button=next(n for n in state['choices'] if n['name']=='Replace this profile')['bounds'];owner=state['owner']['bounds']
+  pointer('Import',int(button[0]+button[2]/2-owner[0]),int(button[1]+button[3]/2-owner[1]))
+ elif choice in ['tab-space','tab-enter']:
+  import_native('tab');assert prompt_state()['focused']=='Replace this profile','Tab did not focus Replace'
+  import_native('space' if choice=='tab-space' else 'enter')
+ else:import_native(choice)
  until(lambda:any(n['name']=='Finish importing' for n in ui()),20)
  act('Finish importing');after=rpc('profiles.list');shot('08-import-clash-'+choice)
  before_ids={x['id'] for x in before};after_ids={x['id'] for x in after}
- if choice=='replace':assert before_ids==after_ids,'explicit Replace created or removed a logical profile'
+ if choice in ['replace','tab-space','tab-enter']:assert before_ids==after_ids,'explicit Replace created or removed a logical profile'
  else:assert before_ids<after_ids,'Escape did not retain every profile and import the clash as a new profile'
- return {'before':before,'after':after}
+ return {'before':before,'after':after,'input':choice,'prompt':state}
 
 env=os.environ.copy();fixtures=root/'packages/import/fixtures/home/Library/Application Support'
 for browser,source in [('firefox','Firefox'),('zen','zen')]:
@@ -325,6 +373,7 @@ try:
    raise
  until(hello_ready,60);status=rpc('status');save('startup-status',status);save('commands',rpc('commands'));main=status.get('focusedWindow')
  if not main:raise Blocked('no restored ordinary browser window')
+ if windows and not visible:raise Blocked('ordinary Windows UI requires a verified private desktop; background mode retained')
  ui();time.sleep(.3)
  try:act('Not now')
  except Blocked:pass
@@ -333,13 +382,19 @@ try:
  else:
   case('ordinary-shortcuts-list-and-rebind',shortcuts)
   case('synthetic-firefox-import',lambda:import_browser('firefox'))
-  case('synthetic-zen-import',lambda:import_browser('zen'))
+  if not a.focused_prompts:case('synthetic-zen-import',lambda:import_browser('zen'))
   case('import-clash-safe-dismissal',lambda:clash('escape'))
+  if a.focused_prompts:case('import-clash-immediate-Space-is-safe',lambda:clash('space'))
   case('import-clash-explicit-replace',lambda:clash('replace'))
+  if a.focused_prompts:
+   case('import-clash-Tab-Space-replaces',lambda:clash('tab-space'))
+   case('import-clash-Tab-Enter-replaces',lambda:clash('tab-enter'))
   case('import-clash-close-cancels-run',lambda:clash('close'))
   case('close-confirmation-Escape-keeps-window',close_dismissal)
 except Exception as e:
  names=['settings-only-shutdown'] if a.settings_only_shutdown else ['ordinary-shortcuts-list-and-rebind','close-confirmation-Escape-keeps-window','synthetic-firefox-import','synthetic-zen-import','import-clash-safe-dismissal','import-clash-explicit-replace','import-clash-close-cancels-run']
+ if a.focused_prompts:
+  names=[n for n in names if n!='synthetic-zen-import']+['import-clash-immediate-Space-is-safe','import-clash-Tab-Space-replaces','import-clash-Tab-Enter-replaces']
  for name in names:
   if not any(r['name']==name for r in rows):rows.append({'name':name,'status':'BLOCKED','detail':'startup/control: '+repr(e)})
  shot('startup-blocker')
@@ -363,7 +418,8 @@ finally:
    favicon_pages.extend(x[0] for x in mappings);favicon_bitmaps+=count
    save('favicons-'+hashlib.sha256(str(db).encode()).hexdigest()[:8],{'path':str(db),'pages':mappings,'bitmaps':count})
   except Exception as e:save('favicon-read-error',repr(e))
- for browser,expected in [('firefox','https://www.mozilla.example/'),('zen','https://chat.example/room')]:
+ expected_icons=[] if a.settings_only_shutdown else [('firefox','https://www.mozilla.example/')]+([] if a.focused_prompts else [('zen','https://chat.example/room')])
+ for browser,expected in expected_icons:
   imported=any(r['name']=='synthetic-'+browser+'-import' and r['status']=='PASS' for r in rows)
   rows.append({'name':browser+'-import-favicons','status':('PASS' if expected in favicon_pages and favicon_bitmaps>0 else 'FAIL') if imported else 'BLOCKED','detail':{'expectedPage':expected,'storedPages':favicon_pages,'bitmaps':favicon_bitmaps}})
  report()
