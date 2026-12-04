@@ -77,6 +77,7 @@ pub struct EngineOffer {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ConfirmRequest {
     pub id: u64,
+    pub import_run: Option<u64>,
     pub window: Option<WindowId>,
     pub title: String,
     pub message: String,
@@ -2003,6 +2004,7 @@ impl AppCoordinator {
     ) -> oneshot::Receiver<bool> {
         self.ask_confirmation(ConfirmRequest {
             id: 0,
+            import_run: None,
             window,
             title,
             message,
