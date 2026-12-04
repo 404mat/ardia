@@ -43702,7 +43702,7 @@ index 0000000000000000000000000000000000000000..5c026ffb0373e952a7030e6d00ed8c76
 +    }
 +}
 diff --git a/third_party/gpui/gpui_macos/src/window.rs b/third_party/gpui/gpui_macos/src/window.rs
-index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde58bd3cee 100644
+index 2601fc55ee14367935a091d77833540d25156e4e..09d2b757df2286fcdf239895a7be19b1c4b3cd6d 100644
 --- a/third_party/gpui/gpui_macos/src/window.rs
 +++ b/third_party/gpui/gpui_macos/src/window.rs
 @@ -1,23 +1,24 @@
@@ -43800,7 +43800,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
      ptr::{self, NonNull},
      rc::{Rc, Weak},
      sync::{
-@@ -73,9 +67,27 @@ use std::{
+@@ -73,9 +67,28 @@ use std::{
      time::Duration,
  };
  
@@ -43821,6 +43821,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
 +mod liquid_glass;
 +pub(crate) mod native_views;
 +mod snapshot;
++mod traffic_lights;
 +mod underlay;
 +mod visual_effect;
  
@@ -43829,7 +43830,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
  
  static RESTORES_WORKSPACE_AT_LAUNCH_DEFAULT: Once = Once::new();
  
-@@ -266,12 +278,25 @@ unsafe fn build_classes() {
+@@ -266,12 +279,25 @@ unsafe fn build_classes() {
                  sel!(_opaqueRectForWindowMoveWhenInTitlebar),
                  opaque_rect_for_window_move_when_in_titlebar as extern "C" fn(_, Sel) -> NSRect,
              );
@@ -43855,7 +43856,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
              decl.register()
          };
          BLURRED_VIEW_CLASS = {
-@@ -365,11 +390,11 @@ extern "C" fn window_state_unarchiver_restoration_options(
+@@ -365,11 +391,11 @@ extern "C" fn window_state_unarchiver_restoration_options(
      }
  }
  
@@ -43870,7 +43871,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
      )
  }
  
-@@ -387,19 +412,11 @@ pub(crate) unsafe fn set_active_window_cursor_style(style: CursorStyle) {
+@@ -387,19 +413,11 @@ pub(crate) unsafe fn set_active_window_cursor_style(style: CursorStyle) {
          let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
          let key_window: *mut AnyObject = msg_send![app, keyWindow];
          let main_window: *mut AnyObject = msg_send![app, mainWindow];
@@ -43893,7 +43894,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
          let mut window_state = window_state.lock();
          if window_state.cursor_style != style {
              window_state.cursor_style = style;
-@@ -417,6 +434,7 @@ unsafe fn build_window_class(name: &CStr, superclass: &AnyClass) -> *const AnyCl
+@@ -417,6 +435,7 @@ unsafe fn build_window_class(name: &CStr, superclass: &AnyClass) -> *const AnyCl
          decl.add_ivar::<*mut c_void>(WINDOW_STATE_IVAR);
          decl.add_method(sel!(dealloc), dealloc_window as extern "C" fn(_, Sel));
          native_views::add_window_methods(&mut decl);
@@ -43901,7 +43902,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
  
          decl.add_method(
              sel!(canBecomeMainWindow),
-@@ -498,18 +516,6 @@ unsafe fn build_window_class(name: &CStr, superclass: &AnyClass) -> *const AnyCl
+@@ -498,18 +517,6 @@ unsafe fn build_window_class(name: &CStr, superclass: &AnyClass) -> *const AnyCl
              conclude_drag_operation as extern "C" fn(_, Sel, *mut AnyObject),
          );
  
@@ -43920,7 +43921,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
          decl.add_method(
              sel!(addTitlebarAccessoryViewController:),
              add_titlebar_accessory_view_controller as extern "C" fn(_, Sel, *mut AnyObject),
-@@ -661,13 +667,22 @@ struct MacWindowState {
+@@ -661,13 +668,22 @@ struct MacWindowState {
      background_executor: BackgroundExecutor,
      native_window: *mut AnyObject,
      native_view: NonNull<AnyObject>,
@@ -43944,7 +43945,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
      event_callback: Option<Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>>,
      activate_callback: Option<Box<dyn FnMut(bool)>>,
      visibility_callback: Option<Box<dyn FnMut(WindowVisibility)>>,
-@@ -681,7 +696,7 @@ struct MacWindowState {
+@@ -681,7 +697,7 @@ struct MacWindowState {
      close_callback: Option<Box<dyn FnOnce()>>,
      appearance_changed_callback: Option<Box<dyn FnMut()>>,
      input_handler: Option<PlatformInputHandler>,
@@ -43953,7 +43954,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
      last_left_mouse_down_event: Option<Retained<AnyObject>>,
      synthetic_drag_counter: usize,
      traffic_light_position: Option<Point<Pixels>>,
-@@ -690,7 +705,7 @@ struct MacWindowState {
+@@ -690,7 +706,7 @@ struct MacWindowState {
      pre_fullscreen_traffic_light_frames: Option<TrafficLightFrames>,
      transparent_titlebar: bool,
      previous_modifiers_changed_event: Option<PlatformInput>,
@@ -43962,7 +43963,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
      do_command_handled: Option<bool>,
      external_files_dragged: bool,
      // Whether the next left-mouse click is also the focusing click.
-@@ -710,14 +725,76 @@ struct MacWindowState {
+@@ -710,14 +726,85 @@ struct MacWindowState {
      toggle_tab_bar_callback: Option<Box<dyn FnMut()>>,
      activated_least_once: bool,
      closed: Arc<AtomicBool>,
@@ -43983,7 +43984,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
 +    composited_groups: composited_groups::CompositedHost,
 +    host: Option<hosted::Host>,
 +    material_change_presents: u64,
-+    pending_traffic_light_position: Option<Point<Pixels>>,
++    traffic_light_requests: traffic_lights::TrafficLightRequests,
 +    films_while_hidden: bool,
 +    unpresented_frames: u32,
 +    layouts_held_for_present: u64,
@@ -44031,7 +44032,16 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
 +    }
 +
 +    pub(super) fn flush_pending_traffic_light(&mut self) {
-+        if let Some(position) = self.pending_traffic_light_position.take() {
++        if let Some(request) = self.traffic_light_requests.pending() {
++            self.apply_traffic_light_request(request);
++        }
++    }
++
++    pub(super) fn apply_traffic_light_request(
++        &mut self,
++        request: traffic_lights::TrafficLightRequest,
++    ) {
++        if let Some(position) = self.traffic_light_requests.accept(request) {
 +            self.traffic_light_position = Some(position);
 +            self.move_traffic_light();
 +        }
@@ -44041,7 +44051,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
          if !self.native_titlebar_visible {
              self.update_native_titlebar_visibility();
          }
-@@ -753,30 +830,55 @@ impl MacWindowState {
+@@ -753,30 +840,55 @@ impl MacWindowState {
                      button_height + traffic_light_position.y + traffic_light_position.y;
  
                  let mut titlebar_frame = titlebar_container.frame();
@@ -44112,7 +44122,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
              }
          }
      }
-@@ -789,7 +891,10 @@ impl MacWindowState {
+@@ -789,7 +901,10 @@ impl MacWindowState {
              return;
          };
          if let Some(titlebar_container) = Self::titlebar_container(&close_button) {
@@ -44124,7 +44134,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
          }
      }
  
-@@ -824,13 +929,17 @@ impl MacWindowState {
+@@ -824,13 +939,17 @@ impl MacWindowState {
      fn capture_traffic_light_frames(&self) -> Option<TrafficLightFrames> {
          let buttons = self.traffic_light_buttons()?;
          let titlebar_container = Self::titlebar_container(&buttons.close)?;
@@ -44145,7 +44155,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
      }
  
      fn native_window(&self) -> &NSWindow {
-@@ -859,6 +968,13 @@ impl MacWindowState {
+@@ -859,6 +978,13 @@ impl MacWindowState {
  
      fn restore_traffic_light(&mut self) {
          if let Some(frames) = self.traffic_light_frames.take() {
@@ -44159,7 +44169,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
              let Some(buttons) = self.traffic_light_buttons() else {
                  return;
              };
-@@ -866,27 +982,28 @@ impl MacWindowState {
+@@ -866,27 +992,28 @@ impl MacWindowState {
                  return;
              };
  
@@ -44204,7 +44214,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
              return;
          }
          match &mut self.frame_source {
-@@ -903,6 +1020,8 @@ impl MacWindowState {
+@@ -903,6 +1030,8 @@ impl MacWindowState {
                      }
                  });
                  if let Some(source) = source {
@@ -44213,7 +44223,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
                      metal_frames.replace(Some(source));
                      self.renderer.set_display_link_attached(true);
                  }
-@@ -922,6 +1041,61 @@ impl MacWindowState {
+@@ -922,6 +1051,61 @@ impl MacWindowState {
          }
      }
  
@@ -44275,7 +44285,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
      fn stop_display_link(&mut self) {
          match &mut self.frame_source {
              FrameSource::Metal(metal_frames) => {
-@@ -1006,8 +1180,8 @@ impl MacWindowState {
+@@ -1006,8 +1190,8 @@ impl MacWindowState {
  
      fn content_size(&self) -> Size<Pixels> {
          let NSSize { width, height } = self
@@ -44286,7 +44296,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
              .map_or_default(|view| view.frame().size);
          size(px(width as f32), px(height as f32))
      }
-@@ -1052,6 +1226,8 @@ impl MacWindow {
+@@ -1052,6 +1236,8 @@ impl MacWindow {
              window_min_size,
              tabbing_identifier,
              use_display_p3,
@@ -44295,7 +44305,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
              ..
          }: WindowParams,
          cursor_visible: Arc<AtomicBool>,
-@@ -1061,12 +1237,24 @@ impl MacWindow {
+@@ -1061,12 +1247,24 @@ impl MacWindow {
          marker: MainThreadMarker,
      ) -> Result<Self> {
          autoreleasepool(|_| unsafe {
@@ -44326,7 +44336,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
              }
  
              let mut style_mask;
-@@ -1088,19 +1276,15 @@ impl MacWindow {
+@@ -1088,19 +1286,15 @@ impl MacWindow {
                  style_mask = NSWindowStyleMask::Titled | NSWindowStyleMask::FullSizeContentView;
              }
  
@@ -44350,7 +44360,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
              };
  
              let display = display_id
-@@ -1133,36 +1317,45 @@ impl MacWindow {
+@@ -1133,36 +1327,45 @@ impl MacWindow {
                  ),
              );
  
@@ -44420,7 +44430,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
              let state = Rc::new(Mutex::new(MacWindowState {
                  handle,
                  foreground_executor,
-@@ -1178,7 +1371,16 @@ impl MacWindow {
+@@ -1178,7 +1381,16 @@ impl MacWindow {
                      None => FrameSource::DisplayLink(None),
                  },
                  renderer,
@@ -44437,7 +44447,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
                  event_callback: None,
                  activate_callback: None,
                  visibility_callback: None,
-@@ -1199,11 +1401,12 @@ impl MacWindow {
+@@ -1199,11 +1411,12 @@ impl MacWindow {
                  native_titlebar_visible: true,
                  traffic_light_frames: None,
                  pre_fullscreen_traffic_light_frames: None,
@@ -44454,7 +44464,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
                  do_command_handled: None,
                  external_files_dragged: false,
                  first_mouse: false,
-@@ -1218,19 +1421,54 @@ impl MacWindow {
+@@ -1218,19 +1431,54 @@ impl MacWindow {
                  toggle_tab_bar_callback: None,
                  activated_least_once: false,
                  closed: Arc::new(AtomicBool::new(false)),
@@ -44473,7 +44483,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
 +                composited_groups: composited_groups::CompositedHost::default(),
 +                host: None,
 +                material_change_presents: 0,
-+                pending_traffic_light_position: None,
++                traffic_light_requests: traffic_lights::TrafficLightRequests::default(),
 +                films_while_hidden,
 +                unpresented_frames: 0,
 +                layouts_held_for_present: 0,
@@ -44516,7 +44526,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
              (*native_view)
                  .class()
                  .instance_variable(WINDOW_STATE_IVAR)
-@@ -1238,26 +1476,30 @@ impl MacWindow {
+@@ -1238,26 +1486,30 @@ impl MacWindow {
                  .load_ptr::<*mut c_void>(&*native_view)
                  .write(Rc::into_raw(window.0.clone()).cast_mut().cast());
  
@@ -44564,7 +44574,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
              }
  
              let _: () = msg_send![native_view, setAutoresizingMask: NSAutoresizingMaskOptions::ViewWidthSizable
-@@ -1277,7 +1519,9 @@ impl MacWindow {
+@@ -1277,7 +1529,9 @@ impl MacWindow {
  
              let native_view: *mut AnyObject = msg_send![native_view, autorelease];
              let _: () = msg_send![content_view, addSubview: native_view];
@@ -44575,7 +44585,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
  
              let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
              let main_window: *mut AnyObject = msg_send![app, mainWindow];
-@@ -1288,6 +1532,7 @@ impl MacWindow {
+@@ -1288,6 +1542,7 @@ impl MacWindow {
              let tracking_view = &*native_view.cast::<NSView>();
  
              match kind {
@@ -44583,7 +44593,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
                  WindowKind::Normal | WindowKind::Floating => {
                      if kind == WindowKind::Floating {
                          // Let the window float keep above normal windows.
-@@ -1367,10 +1612,10 @@ impl MacWindow {
+@@ -1367,10 +1622,10 @@ impl MacWindow {
                  }
              }
  
@@ -44596,7 +44606,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
                  let _: () = msg_send![native_window, orderFront: ptr::null_mut::<AnyObject>()];
              }
  
-@@ -1378,7 +1623,9 @@ impl MacWindow {
+@@ -1378,7 +1633,9 @@ impl MacWindow {
              // Although we already specified the position using `initWithContentRect_styleMask_backing_defer_screen_`,
              // the window position might be incorrect if the main screen (the screen that contains the window that has focus)
              //  is different from the primary screen.
@@ -44607,7 +44617,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
              {
                  let mut window_state = window.0.lock();
                  window_state.move_traffic_light();
-@@ -1389,6 +1636,199 @@ impl MacWindow {
+@@ -1389,6 +1646,198 @@ impl MacWindow {
          })
      }
  
@@ -44618,8 +44628,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
 +            let places_every_view = !this.deferred_presents.is_empty();
 +            let mut native_view_layout =
 +                native_views::plan_layout(&this, scene, places_every_view, &[]);
-+            native_view_layout
-+                .set_traffic_light_position(this.pending_traffic_light_position.take());
++            native_view_layout.set_traffic_light(this.traffic_light_requests.for_frame());
 +            let native_view_layout = this.deferred_presents.supersede_all(native_view_layout);
 +            native_views::update_background(&mut this, scene);
 +            native_views::scene_drawn(&mut this, scene);
@@ -44632,7 +44641,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
 +        let mut native_view_layout =
 +            native_views::plan_layout(&this, scene, follows_deferred_presents, &[]);
 +        let material_changes = follows_deferred_presents
-+            || this.pending_traffic_light_position.is_some()
++            || this.traffic_light_requests.pending().is_some()
 +            || native_view_layout.changes_shown_materials(&this, scene);
 +        let metal_frames = match &this.frame_source {
 +            FrameSource::Metal(metal_frames) => Some(metal_frames.clone()),
@@ -44688,7 +44697,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
 +            }
 +        }
 +        native_view_layout.apply_composited(&this, scene, &composited.groups);
-+        native_view_layout.set_traffic_light_position(this.pending_traffic_light_position.take());
++        native_view_layout.set_traffic_light(this.traffic_light_requests.for_frame());
 +        if this.in_frame_callback
 +            && let Some(metal_frames) = &metal_frames
 +        {
@@ -44807,7 +44816,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
      pub fn active_window() -> Option<AnyWindowHandle> {
          unsafe {
              let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
-@@ -1397,12 +1837,7 @@ impl MacWindow {
+@@ -1397,12 +1846,7 @@ impl MacWindow {
                  return None;
              }
  
@@ -44821,7 +44830,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
          }
      }
  
-@@ -1415,9 +1850,8 @@ impl MacWindow {
+@@ -1415,9 +1859,8 @@ impl MacWindow {
              let mut window_handles = Vec::new();
              for i in 0..count {
                  let window: *mut AnyObject = msg_send![windows, objectAtIndex:i];
@@ -44833,7 +44842,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
                  }
              }
  
-@@ -1456,30 +1890,83 @@ impl MacWindow {
+@@ -1456,30 +1899,83 @@ impl MacWindow {
  impl Drop for MacWindow {
      fn drop(&mut self) {
          let mut this = self.0.lock();
@@ -44931,7 +44940,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
              .spawn(async move {
                  unsafe {
                      if let Some(parent) = sheet_parent {
-@@ -1538,36 +2025,34 @@ impl PlatformWindow for MacWindow {
+@@ -1538,36 +2034,34 @@ impl PlatformWindow for MacWindow {
      }
  
      fn merge_all_windows(&self) {
@@ -44993,19 +45002,21 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
      }
  
      fn toggle_window_tab_overview(&self) {
-@@ -1723,6 +2208,11 @@ impl PlatformWindow for MacWindow {
+@@ -1723,8 +2217,11 @@ impl PlatformWindow for MacWindow {
  
      fn set_traffic_light_position(&self, position: Point<Pixels>) {
          let mut state = self.0.lock();
+-        state.traffic_light_position = Some(position);
+-        state.move_traffic_light();
++        let request = state.traffic_light_requests.request(position);
 +        if state.in_frame_callback {
-+            state.pending_traffic_light_position = Some(position);
 +            return;
 +        }
-+        state.pending_traffic_light_position = None;
-         state.traffic_light_position = Some(position);
-         state.move_traffic_light();
++        state.apply_traffic_light_request(request);
      }
-@@ -1746,12 +2236,9 @@ impl PlatformWindow for MacWindow {
+ 
+     fn scale_factor(&self) -> f32 {
+@@ -1746,12 +2243,9 @@ impl PlatformWindow for MacWindow {
      }
  
      fn mouse_position(&self) -> Point<Pixels> {
@@ -45021,7 +45032,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
      }
  
      fn modifiers(&self) -> Modifiers {
-@@ -1923,43 +2410,60 @@ impl PlatformWindow for MacWindow {
+@@ -1923,43 +2417,60 @@ impl PlatformWindow for MacWindow {
      fn set_app_id(&mut self, _app_id: &str) {}
  
      fn set_background_appearance(&self, background_appearance: WindowBackgroundAppearance) {
@@ -45108,7 +45119,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
              }
          }
      }
-@@ -1998,12 +2502,13 @@ impl PlatformWindow for MacWindow {
+@@ -1998,12 +2509,13 @@ impl PlatformWindow for MacWindow {
      fn show_character_palette(&self) {
          let this = self.0.lock();
          let window = this.native_window;
@@ -45124,7 +45135,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
              })
              .detach();
      }
-@@ -2085,6 +2590,25 @@ impl PlatformWindow for MacWindow {
+@@ -2085,6 +2597,25 @@ impl PlatformWindow for MacWindow {
          self.0.as_ref().lock().request_frame_callback = Some(callback);
      }
  
@@ -45150,7 +45161,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
      fn on_input(&self, callback: Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>) {
          self.0.as_ref().lock().event_callback = Some(callback);
      }
-@@ -2184,14 +2708,36 @@ impl PlatformWindow for MacWindow {
+@@ -2184,14 +2715,36 @@ impl PlatformWindow for MacWindow {
          self.0.as_ref().lock().toggle_tab_bar_callback = Some(callback);
      }
  
@@ -45195,7 +45206,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
      }
  
      unsafe fn attach_native_view(
-@@ -2223,6 +2769,58 @@ impl PlatformWindow for MacWindow {
+@@ -2223,6 +2776,58 @@ impl PlatformWindow for MacWindow {
          self.0.lock().native_views.key_down_before_callback = Some(callback);
      }
  
@@ -45254,7 +45265,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
      // GPUI calls this without waking the frame waker when a window only needs
      // a present, so a paused Metal link must resume here too.
      fn schedule_frame(&self) {
-@@ -2231,6 +2829,49 @@ impl PlatformWindow for MacWindow {
+@@ -2231,6 +2836,49 @@ impl PlatformWindow for MacWindow {
          }
      }
  
@@ -45304,7 +45315,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
      fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
          let metal_frames = Rc::downgrade(self.2.as_ref()?);
          Some(Rc::new(move || {
-@@ -2265,6 +2906,7 @@ impl PlatformWindow for MacWindow {
+@@ -2265,6 +2913,7 @@ impl PlatformWindow for MacWindow {
              "occlusion_state_visible": window
                  .occlusionState()
                  .contains(NSWindowOcclusionState::Visible),
@@ -45312,7 +45323,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
              "is_visible": window.isVisible(),
              "is_key_window": window.isKeyWindow(),
              "is_main_window": window.isMainWindow(),
-@@ -2284,8 +2926,21 @@ impl PlatformWindow for MacWindow {
+@@ -2284,8 +2933,23 @@ impl PlatformWindow for MacWindow {
              "renderer": {
                  "display_link_attached": state.renderer.is_display_link_attached(),
                  "presents_with_transaction": state.renderer.presents_with_transaction(),
@@ -45323,6 +45334,8 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
 +                "deferred_presents_pending": state.deferred_presents.len(),
 +                "deferred_presents_presented": state.deferred_presents.presented(),
 +                "deferred_presents_superseded": state.deferred_presents.superseded(),
++                "traffic_light_pending": state.traffic_light_requests.pending().is_some(),
++                "traffic_light_stale_dropped": state.traffic_light_requests.stale_dropped(),
                  "layer": layer,
              },
 +            "composited_groups": {
@@ -45334,7 +45347,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
              "request_frame_callback_installed": state.request_frame_callback.is_some(),
              "last_reported_visibility": state
                  .last_visibility
-@@ -2400,17 +3055,19 @@ impl PlatformWindow for MacWindow {
+@@ -2400,17 +3064,19 @@ impl PlatformWindow for MacWindow {
      }
  
      fn start_external_drag(&self, payload: &ExternalDragPayload) -> bool {
@@ -45359,7 +45372,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
                  state.last_left_mouse_down_event.clone(),
              )
          };
-@@ -2436,60 +3093,60 @@ impl PlatformWindow for MacWindow {
+@@ -2436,60 +3102,60 @@ impl PlatformWindow for MacWindow {
                  NSSize::new(32., 32.),
              );
  
@@ -45473,7 +45486,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
              }
  
              let count: NSUInteger = msg_send![dragging_items, count];
-@@ -2498,16 +3155,19 @@ impl PlatformWindow for MacWindow {
+@@ -2498,16 +3164,19 @@ impl PlatformWindow for MacWindow {
                  return false;
              }
  
@@ -45494,7 +45507,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
              }
              log::debug!(
                  "start_external_drag completed: started={}, item_count={}",
-@@ -2522,46 +3182,202 @@ impl PlatformWindow for MacWindow {
+@@ -2522,46 +3191,202 @@ impl PlatformWindow for MacWindow {
          NSBeep()
      }
  
@@ -45560,8 +45573,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
 +
 +    fn a11y_update_window_bounds(&self) {}
 +}
- 
--        lock.accesskit_adapter = Some(adapter);
++
 +fn finite_point(point: NSPoint) -> bool {
 +    point.x.is_finite() && point.y.is_finite()
 +}
@@ -45649,7 +45661,8 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
 +        }
 +    }
 +}
-+
+ 
+-        lock.accesskit_adapter = Some(adapter);
 +fn window_a11y(this: &AnyObject) -> Option<(Rc<Mutex<MacWindowState>>, Rc<RefCell<A11yAdapter>>)> {
 +    let window_state = unsafe { window_state_if_set(this)? };
 +    let lock = window_state.try_lock()?;
@@ -45722,7 +45735,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
  }
  
  struct A11yActivationHandler {
-@@ -2599,6 +3415,46 @@ impl rwh::HasDisplayHandle for MacWindow {
+@@ -2599,6 +3424,46 @@ impl rwh::HasDisplayHandle for MacWindow {
      }
  }
  
@@ -45769,7 +45782,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
  fn get_scale_factor(native_window: *mut AnyObject) -> f32 {
      let factor = unsafe {
          let screen: *mut AnyObject = msg_send![native_window, screen];
-@@ -2655,6 +3511,45 @@ unsafe fn is_gpui_window(window: *mut AnyObject) -> bool {
+@@ -2655,6 +3520,45 @@ unsafe fn is_gpui_window(window: *mut AnyObject) -> bool {
      }
  }
  
@@ -45815,7 +45828,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
  unsafe fn get_window_state(object: &AnyObject) -> Rc<Mutex<MacWindowState>> {
      unsafe {
          let raw = *object
-@@ -2820,7 +3715,12 @@ extern "C" fn handle_key_equivalent(
+@@ -2820,7 +3724,12 @@ extern "C" fn handle_key_equivalent(
      if native_views::is_routing_key_equivalent(&unsafe { get_window_state(this) }) {
          return Bool::NO;
      }
@@ -45829,7 +45842,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
  }
  
  extern "C" fn handle_key_down(this: &AnyObject, _: Sel, native_event: *mut AnyObject) {
-@@ -2895,6 +3795,17 @@ unsafe fn is_ime_input_source_active() -> bool {
+@@ -2895,6 +3804,17 @@ unsafe fn is_ime_input_source_active() -> bool {
      }
  }
  
@@ -45847,7 +45860,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
  extern "C" fn handle_key_event(
      this: &AnyObject,
      native_event: *mut AnyObject,
-@@ -2903,8 +3814,8 @@ extern "C" fn handle_key_event(
+@@ -2903,8 +3823,8 @@ extern "C" fn handle_key_event(
      let window_state = unsafe { get_window_state(this) };
      let mut lock = window_state.as_ref().lock();
  
@@ -45858,7 +45871,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
  
      let Some(event) = event else {
          return Bool::NO;
-@@ -2928,13 +3839,50 @@ extern "C" fn handle_key_event(
+@@ -2928,13 +3848,50 @@ extern "C" fn handle_key_event(
              // makes no distinction between these two types of events, so we need to ignore
              // the "key down" event if we've already just processed its "key equivalent" version.
              if key_equivalent {
@@ -45912,7 +45925,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
              let is_composing =
                  with_input_handler(this, |input_handler| input_handler.marked_text_range())
                      .flatten()
-@@ -2970,6 +3918,9 @@ extern "C" fn handle_key_event(
+@@ -2970,6 +3927,9 @@ extern "C" fn handle_key_event(
                  })
                  .unwrap_or(false);
  
@@ -45922,7 +45935,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
              if is_composing
                  || is_ime_printable_key
                  || (key_down_event.keystroke.key_char.is_none()
-@@ -2979,7 +3930,14 @@ extern "C" fn handle_key_event(
+@@ -2979,7 +3939,14 @@ extern "C" fn handle_key_event(
              {
                  {
                      let mut lock = window_state.as_ref().lock();
@@ -45938,7 +45951,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
                      lock.do_command_handled.take();
                      drop(lock);
                  }
-@@ -2992,10 +3950,10 @@ extern "C" fn handle_key_event(
+@@ -2992,10 +3959,10 @@ extern "C" fn handle_key_event(
                          msg_send![input_context, handleEvent: native_event]
                      }
                  };
@@ -45951,7 +45964,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
                      return Bool::YES;
                  }
  
-@@ -3052,7 +4010,7 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
+@@ -3052,7 +4019,7 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
      let window_state = unsafe { get_window_state(this) };
      let weak_window_state = Rc::downgrade(&window_state);
      let mut lock = window_state.as_ref().lock();
@@ -45960,7 +45973,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
      let native_event_type: NSEventType = unsafe { msg_send![native_event, type] };
      match native_event_type {
          NSEventType::LeftMouseDown => {
-@@ -3065,7 +4023,7 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
+@@ -3065,7 +4032,7 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
          }
          _ => {}
      }
@@ -45969,7 +45982,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
  
      if let Some(mut event) = event {
          // AppKit unhides the cursor on the next mouse movement; mirror that here.
-@@ -3199,20 +4157,12 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
+@@ -3199,20 +4166,12 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
              _ => {}
          }
  
@@ -45992,7 +46005,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
          WindowVisibility::Visible
      } else {
          WindowVisibility::Hidden
-@@ -3254,15 +4204,18 @@ fn report_visibility(window_state: &Rc<Mutex<MacWindowState>>) {
+@@ -3254,15 +4213,18 @@ fn report_visibility(window_state: &Rc<Mutex<MacWindowState>>) {
  extern "C" fn window_did_change_occlusion_state(this: &AnyObject, _: Sel, _: *mut AnyObject) {
      let window_state = unsafe { get_window_state(this) };
      let mut lock = window_state.lock();
@@ -46016,7 +46029,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
      }
      drop(lock);
      // The only visibility source: AppKit posts this for covering, minimizing,
-@@ -3270,6 +4223,29 @@ extern "C" fn window_did_change_occlusion_state(this: &AnyObject, _: Sel, _: *mu
+@@ -3270,6 +4232,29 @@ extern "C" fn window_did_change_occlusion_state(this: &AnyObject, _: Sel, _: *mu
      report_visibility(&window_state);
  }
  
@@ -46046,7 +46059,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
  extern "C" fn window_did_resize(this: &AnyObject, _: Sel, _: *mut AnyObject) {
      let window_state = unsafe { get_window_state(this) };
      window_state.as_ref().lock().move_traffic_light();
-@@ -3363,7 +4339,7 @@ fn update_window_scale_factor(window_state: &Rc<Mutex<MacWindowState>>) {
+@@ -3363,7 +4348,7 @@ fn update_window_scale_factor(window_state: &Rc<Mutex<MacWindowState>>) {
          }
      }
  
@@ -46055,7 +46068,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
  
      if let Some(mut callback) = lock.resize_callback.take() {
          let content_size = lock.content_size();
-@@ -3377,7 +4353,17 @@ fn update_window_scale_factor(window_state: &Rc<Mutex<MacWindowState>>) {
+@@ -3377,7 +4362,17 @@ fn update_window_scale_factor(window_state: &Rc<Mutex<MacWindowState>>) {
  extern "C" fn window_did_change_screen(this: &AnyObject, _: Sel, _: *mut AnyObject) {
      let window_state = unsafe { get_window_state(this) };
      let mut lock = window_state.as_ref().lock();
@@ -46074,7 +46087,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
      drop(lock);
      update_window_scale_factor(&window_state);
      report_display_change(&window_state);
-@@ -3429,28 +4415,22 @@ extern "C" fn window_did_change_key_status(this: &AnyObject, selector: Sel, _: *
+@@ -3429,28 +4424,22 @@ extern "C" fn window_did_change_key_status(this: &AnyObject, selector: Sel, _: *
      }
  
      let executor = lock.foreground_executor.clone();
@@ -46113,7 +46126,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
  
          if lock.activated_least_once {
              if let Some(mut callback) = lock.request_frame_callback.take() {
-@@ -3464,9 +4444,11 @@ extern "C" fn window_did_change_key_status(this: &AnyObject, selector: Sel, _: *
+@@ -3464,9 +4453,11 @@ extern "C" fn window_did_change_key_status(this: &AnyObject, selector: Sel, _: *
                  });
  
                  let mut lock = window_state.lock();
@@ -46128,7 +46141,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
              }
          } else {
              lock.activated_least_once = true;
-@@ -3476,6 +4458,9 @@ extern "C" fn window_did_change_key_status(this: &AnyObject, selector: Sel, _: *
+@@ -3476,6 +4467,9 @@ extern "C" fn window_did_change_key_status(this: &AnyObject, selector: Sel, _: *
      executor
          .spawn(async move {
              let mut lock = window_state.as_ref().lock();
@@ -46138,7 +46151,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
              if is_active {
                  lock.move_traffic_light();
              }
-@@ -3508,6 +4493,9 @@ extern "C" fn close_window(this: &AnyObject, _: Sel) {
+@@ -3508,6 +4502,9 @@ extern "C" fn close_window(this: &AnyObject, _: Sel) {
              let window_state = get_window_state(this);
              let mut lock = window_state.as_ref().lock();
              lock.closed.store(true, Ordering::Release);
@@ -46148,7 +46161,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
              (
                  lock.close_callback.take(),
                  lock.simple_fullscreen_state.take(),
-@@ -3564,7 +4552,7 @@ extern "C" fn set_frame_size(this: &AnyObject, _: Sel, size: NSSize) {
+@@ -3564,7 +4561,7 @@ extern "C" fn set_frame_size(this: &AnyObject, _: Sel, size: NSSize) {
  
      let scale_factor = lock.scale_factor();
      let drawable_size = new_size.to_device_pixels(scale_factor);
@@ -46157,7 +46170,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
  
      if let Some(mut callback) = lock.resize_callback.take() {
          let content_size = lock.content_size();
-@@ -3575,21 +4563,39 @@ extern "C" fn set_frame_size(this: &AnyObject, _: Sel, size: NSSize) {
+@@ -3575,21 +4572,39 @@ extern "C" fn set_frame_size(this: &AnyObject, _: Sel, size: NSSize) {
      };
  }
  
@@ -46197,7 +46210,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
          lock.request_frame_callback = Some(callback);
          lock.renderer.set_presents_with_transaction(false);
          lock.start_display_link(&window_state);
-@@ -3598,6 +4604,85 @@ extern "C" fn display_layer(this: &AnyObject, _: Sel, _: *mut AnyObject) {
+@@ -3598,6 +4613,85 @@ extern "C" fn display_layer(this: &AnyObject, _: Sel, _: *mut AnyObject) {
      }
  }
  
@@ -46283,7 +46296,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
  extern "C" fn step(view: *mut c_void) {
      let view = view as *mut AnyObject;
      let window_state = unsafe { get_window_state(&*view) };
-@@ -3623,6 +4708,23 @@ extern "C" fn step(view: *mut c_void) {
+@@ -3623,6 +4717,23 @@ extern "C" fn step(view: *mut c_void) {
      }
  }
  
@@ -46307,7 +46320,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
  fn metal_frame(
      window_state: &Rc<Mutex<MacWindowState>>,
      update: &objc2_quartz_core::CAMetalDisplayLinkUpdate,
-@@ -3636,19 +4738,28 @@ fn metal_frame(
+@@ -3636,19 +4747,28 @@ fn metal_frame(
      let Some(mut callback) = lock.request_frame_callback.take() else {
          return;
      };
@@ -46339,7 +46352,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
      metal_frames.end_frame(used_drawable);
      drop(lock);
      native_views::check_pointer_after_frame(window_state);
-@@ -3803,25 +4914,86 @@ extern "C" fn attributed_substring_for_proposed_range(
+@@ -3803,25 +4923,86 @@ extern "C" fn attributed_substring_for_proposed_range(
      .unwrap_or(ptr::null_mut::<AnyObject>())
  }
  
@@ -46441,7 +46454,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
  }
  
  extern "C" fn view_did_change_effective_appearance(this: &AnyObject, _: Sel) {
-@@ -3837,9 +5009,20 @@ extern "C" fn view_did_change_effective_appearance(this: &AnyObject, _: Sel) {
+@@ -3837,9 +5018,20 @@ extern "C" fn view_did_change_effective_appearance(this: &AnyObject, _: Sel) {
              state.lock().appearance_changed_callback = Some(callback);
          }
  
@@ -46465,7 +46478,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
      }
  }
  
-@@ -3888,7 +5071,13 @@ fn screen_point_to_gpui_point(this: &AnyObject, position: NSPoint) -> Point<Pixe
+@@ -3888,7 +5080,13 @@ fn screen_point_to_gpui_point(this: &AnyObject, position: NSPoint) -> Point<Pixe
  
  fn is_drag_from_this_window(this: &AnyObject, dragging_info: *mut AnyObject) -> bool {
      let source: *mut AnyObject = unsafe { msg_send![dragging_info, draggingSource] };
@@ -46479,7 +46492,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
  }
  
  extern "C" fn dragging_entered(
-@@ -3899,8 +5088,16 @@ extern "C" fn dragging_entered(
+@@ -3899,8 +5097,16 @@ extern "C" fn dragging_entered(
      let is_source_window = is_drag_from_this_window(this, dragging_info);
      let window_state = unsafe { get_window_state(this) };
      let position = drag_event_position(&window_state, dragging_info);
@@ -46498,7 +46511,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
          && send_file_drop_event(window_state, event)
      {
          if is_source_window {
-@@ -3945,70 +5142,38 @@ extern "C" fn perform_drag_operation(
+@@ -3945,70 +5151,38 @@ extern "C" fn perform_drag_operation(
      send_file_drop_event(window_state, FileDropEvent::Submit { position }).to_objc()
  }
  
@@ -46592,7 +46605,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
  }
  
  fn synthetic_drag_button_is_pressed(button: Option<MouseButton>, pressed: NSUInteger) -> bool {
-@@ -4060,7 +5225,7 @@ fn send_file_drop_event(
+@@ -4060,7 +5234,7 @@ fn send_file_drop_event(
      file_drop_event: FileDropEvent,
  ) -> bool {
      let external_files_dragged = match file_drop_event {
@@ -46601,7 +46614,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
          FileDropEvent::Exited | FileDropEvent::Ended => Some(false),
          _ => None,
      };
-@@ -4085,7 +5250,7 @@ fn drag_event_position(
+@@ -4085,7 +5259,7 @@ fn drag_event_position(
      dragging_info: *mut AnyObject,
  ) -> Point<Pixels> {
      let drag_location: NSPoint = unsafe { msg_send![dragging_info, draggingLocation] };
@@ -46610,7 +46623,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
  }
  
  fn with_input_handler<F, R>(window: &AnyObject, f: F) -> Option<R>
-@@ -4104,6 +5269,14 @@ where
+@@ -4104,6 +5278,14 @@ where
      }
  }
  
@@ -46625,7 +46638,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..93c6cb5ec861c23f2ba2fe9d3c489fde
  fn display_id_for_screen(screen: *mut AnyObject) -> Option<CGDirectDisplayID> {
      if screen.is_null() {
          return None;
-@@ -4293,6 +5466,168 @@ extern "C" fn toggle_tab_bar(this: &AnyObject, _sel: Sel, _id: *mut AnyObject) {
+@@ -4293,6 +5475,168 @@ extern "C" fn toggle_tab_bar(this: &AnyObject, _sel: Sel, _id: *mut AnyObject) {
  #[cfg(test)]
  mod tests {
      use super::*;
@@ -48361,10 +48374,10 @@ index 0000000000000000000000000000000000000000..c4e41b57f67c0ce285973e1dafa6d3fd
 +}
 diff --git a/third_party/gpui/gpui_macos/src/window/deferred_presents.rs b/third_party/gpui/gpui_macos/src/window/deferred_presents.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..17d7fa7276f3b77c813b57e066c32214f00fdf02
+index 0000000000000000000000000000000000000000..048d8614681b3797bfd5438f4f5297e75ddb4d1b
 --- /dev/null
 +++ b/third_party/gpui/gpui_macos/src/window/deferred_presents.rs
-@@ -0,0 +1,333 @@
+@@ -0,0 +1,340 @@
 +use super::{FrameSource, MacWindowState, frame_drawable, gesture_present, native_views};
 +use crate::renderer::{DeferredPresent, DeferredPresentReady};
 +use dispatch2::{
@@ -48548,6 +48561,13 @@ index 0000000000000000000000000000000000000000..17d7fa7276f3b77c813b57e066c32214
 +            lock.unpresented_frames = 1;
 +            lock.foreground_executor.clone()
 +        });
++        if executor.is_none()
++            && !in_gesture
++            && !lock.in_frame_callback
++            && lock.deferred_presents.is_empty()
++        {
++            lock.flush_pending_traffic_light();
++        }
 +        (metal_frames, in_gesture, executor)
 +    };
 +    if let (Some(metal_frames), Some(started)) = (&metal_frames, gesture_started) {
@@ -54031,10 +54051,10 @@ index 0000000000000000000000000000000000000000..72d5d1d7c3c81477c41f932895efe7c7
 +    }
 +}
 diff --git a/third_party/gpui/gpui_macos/src/window/native_views.rs b/third_party/gpui/gpui_macos/src/window/native_views.rs
-index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72751031b9 100644
+index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..99a6c477fae10a6f14ce662f08a062e7a1ba6302 100644
 --- a/third_party/gpui/gpui_macos/src/window/native_views.rs
 +++ b/third_party/gpui/gpui_macos/src/window/native_views.rs
-@@ -10,13 +10,19 @@
+@@ -10,13 +10,20 @@
  //! receives the keys that no view used, as AppKit passes them back up.
  
  use super::{
@@ -54044,6 +54064,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
 +    convert_mouse_position, current_capslock, current_modifiers,
 +    gesture_forwarding::GestureMonitor,
 +    liquid_glass::{GlassLayout, new_layer, set_layer_color, with_disabled_actions},
++    traffic_lights::TrafficLightRequest,
 +    underlay::Underlay,
 +    visual_effect::EffectLayout,
      window_state_if_set, with_input_handler,
@@ -54057,7 +54078,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
  };
  use objc2::{
      class, msg_send,
-@@ -24,11 +30,13 @@ use objc2::{
+@@ -24,11 +31,13 @@ use objc2::{
      runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel},
      sel,
  };
@@ -54073,7 +54094,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
      ffi::c_void,
      ptr::{self, NonNull},
      rc::{Rc, Weak},
-@@ -36,6 +44,47 @@ use std::{
+@@ -36,6 +45,47 @@ use std::{
  };
  
  type HitTestCallback = Box<dyn FnMut(Point<Pixels>) -> Option<NativeViewId>>;
@@ -54121,7 +54142,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
  
  #[derive(Default)]
  pub(super) struct NativeViews {
-@@ -74,8 +123,8 @@ pub(super) struct NativeViews {
+@@ -74,8 +124,8 @@ pub(super) struct NativeViews {
      /// The key equivalent GPUI was already offered once no view performed it.
      /// AppKit delivers it again as a key press, which must not reach GPUI twice.
      passed_up_key_equivalent: Option<Retained<AnyObject>>,
@@ -54132,7 +54153,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
      /// The color the window was last given behind its native views.
      pub(super) background: Option<Rgba>,
      pub(super) hit_test_callback: Option<HitTestCallback>,
-@@ -90,35 +139,89 @@ struct AttachedView {
+@@ -90,35 +140,89 @@ struct AttachedView {
      container: Retained<NSView>,
      /// Where the view was last placed, or `None` while it is hidden.
      placement: Option<Placement>,
@@ -54235,7 +54256,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
              let height = to_points(bounds.size.height);
              [
                  gpui_x + to_points(bounds.origin.x),
-@@ -129,18 +232,205 @@ impl Placement {
+@@ -129,18 +233,205 @@ impl Placement {
          };
          let container = to_frame(visible);
          let [x, y, width, height] = to_frame(bounds);
@@ -54445,7 +54466,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
      }
  
      fn focused(&self) -> Option<FocusedNativeView> {
-@@ -154,7 +444,7 @@ impl NativeViews {
+@@ -154,7 +445,7 @@ impl NativeViews {
      fn is_showing_any(&self) -> bool {
          self.views
              .iter()
@@ -54454,7 +54475,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
      }
  
      fn note_button_pressed_in_view(&mut self, button: isize) {
-@@ -238,13 +528,10 @@ impl Drop for Attachment {
+@@ -238,13 +529,10 @@ impl Drop for Attachment {
              let attached = lock.native_views.views.remove(index);
              (attached, lock.native_window, lock.native_view.as_ptr())
          };
@@ -54470,7 +54491,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
          }
      }
  }
-@@ -262,6 +549,8 @@ pub(super) unsafe fn attach(
+@@ -262,6 +550,8 @@ pub(super) unsafe fn attach(
  ) -> Option<Box<dyn Any>> {
      // SAFETY: The caller guarantees `view` is a live `NSView`.
      let view = unsafe { Retained::retain(view.as_ptr().cast::<NSView>()) }?;
@@ -54479,7 +54500,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
      let gpui_view = window_state.lock().native_view.as_ptr();
      // SAFETY: The GPUI view is live and in the window's content view, and this
      // runs on the main thread. The window state is unlocked because AppKit calls
-@@ -270,7 +559,14 @@ pub(super) unsafe fn attach(
+@@ -270,7 +560,14 @@ pub(super) unsafe fn attach(
          let container: Retained<NSView> = msg_send![container_class(), new];
          let _: () = msg_send![&*container, setClipsToBounds: true];
          container.setHidden(true);
@@ -54495,7 +54516,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
          let content_view: *mut AnyObject = msg_send![gpui_view, superview];
          let _: () = msg_send![
              content_view,
-@@ -278,6 +574,9 @@ pub(super) unsafe fn attach(
+@@ -278,6 +575,9 @@ pub(super) unsafe fn attach(
              positioned: NSWindowOrderingMode::Below,
              relativeTo: gpui_view
          ];
@@ -54505,7 +54526,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
          container
      };
      window_state.lock().native_views.views.push(AttachedView {
-@@ -285,6 +584,10 @@ pub(super) unsafe fn attach(
+@@ -285,6 +585,10 @@ pub(super) unsafe fn attach(
          view,
          container,
          placement: None,
@@ -54516,7 +54537,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
      });
      Some(Box::new(Attachment {
          window_state: Rc::downgrade(window_state),
-@@ -336,8 +639,7 @@ pub(super) fn update_background(state: &mut MacWindowState, scene: &Scene) {
+@@ -336,8 +640,7 @@ pub(super) fn update_background(state: &mut MacWindowState, scene: &Scene) {
          return;
      }
      let background = scene
@@ -54526,7 +54547,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
          .rev()
          .map(|native_view| Rgba::from(native_view.background))
          .find(|background| background.a > 0.);
-@@ -360,20 +662,183 @@ fn background_color(color: Option<Rgba>) -> Retained<NSColor> {
+@@ -360,20 +663,183 @@ fn background_color(color: Option<Rgba>) -> Retained<NSColor> {
      NSColor::colorWithSRGBRed_green_blue_alpha(r as f64, g as f64, b as f64, 1.)
  }
  
@@ -54584,7 +54605,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
 +    scale_factor: f64,
 +    gpui_frame: [f64; 4],
 +    pub(super) gesture_started: Option<f64>,
-+    pub(super) traffic_light_position: Option<Point<Pixels>>,
++    pub(super) traffic_light: Option<TrafficLightRequest>,
 +    idle: bool,
  }
  
@@ -54620,16 +54641,16 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
 +            .collect()
 +    }
 +
-+    pub(super) fn set_traffic_light_position(&mut self, position: Option<Point<Pixels>>) {
-+        self.traffic_light_position = position;
-+        if position.is_some() {
++    pub(super) fn set_traffic_light(&mut self, request: Option<TrafficLightRequest>) {
++        self.traffic_light = request;
++        if request.is_some() {
 +            self.idle = false;
 +        }
 +    }
 +
 +    pub(super) fn changes_shown_materials(&self, state: &MacWindowState, scene: &Scene) -> bool {
 +        if !self.placements.is_empty()
-+            || self.traffic_light_position.is_some()
++            || self.traffic_light.is_some()
 +            || !self.composited.is_empty()
 +            || !state.composited_groups.is_idle()
 +            || !scene.composited_groups().is_empty()
@@ -54700,7 +54721,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
 +        Layout {
 +            placements,
 +            gesture_started: self.gesture_started.or(older.gesture_started),
-+            traffic_light_position: self.traffic_light_position.or(older.traffic_light_position),
++            traffic_light: TrafficLightRequest::newer(self.traffic_light, older.traffic_light),
 +            idle: self.idle && older.idle,
 +            ..self
 +        }
@@ -54717,7 +54738,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
      let scale_factor = state.scale_factor() as f64;
      // SAFETY: The GPUI view is live for as long as the window state.
      let gpui_frame: NSRect = unsafe { msg_send![state.native_view.as_ptr(), frame] };
-@@ -383,49 +848,160 @@ pub(super) fn plan_layout(state: &MacWindowState, scene: &Scene) -> Layout {
+@@ -383,49 +849,158 @@ pub(super) fn plan_layout(state: &MacWindowState, scene: &Scene) -> Layout {
          gpui_frame.size.width,
          gpui_frame.size.height,
      ];
@@ -54846,7 +54867,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
 +        scale_factor,
 +        gpui_frame,
 +        gesture_started: None,
-+        traffic_light_position: None,
++        traffic_light: None,
 +        idle: false,
      }
  }
@@ -54881,21 +54902,19 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
          return;
      }
 -    let (native_window, gpui_view, placements, stacking) = {
-+    if let Some(position) = layout.traffic_light_position {
-         let mut lock = window_state.lock();
-+        lock.traffic_light_position = Some(position);
-+        lock.move_traffic_light();
++    if let Some(request) = layout.traffic_light {
++        window_state.lock().apply_traffic_light_request(request);
 +    }
 +    let material_order = layout.material_order();
 +    let (native_window, gpui_view, placements, shown, glass, effects) = {
-+        let mut lock = window_state.lock();
+         let mut lock = window_state.lock();
 +        if !layout.placements.is_empty() {
 +            lock.native_views.drew_since_pointer_check = true;
 +        }
          let mut placements = Vec::new();
          for (id, placement) in layout.placements {
              if let Some(attached) = lock
-@@ -435,55 +1011,141 @@ pub(super) fn apply_layout(window_state: &Rc<Mutex<MacWindowState>>, layout: Lay
+@@ -435,55 +1010,141 @@ pub(super) fn apply_layout(window_state: &Rc<Mutex<MacWindowState>>, layout: Lay
                  .find(|attached| attached.id == id)
              {
                  attached.placement = placement;
@@ -55068,7 +55087,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
      if let Some(mut stacking) = stacking
          && stacking.front_to_back.len() > 1
      {
-@@ -498,88 +1160,657 @@ pub(super) fn apply_layout(window_state: &Rc<Mutex<MacWindowState>>, layout: Lay
+@@ -498,80 +1159,676 @@ pub(super) fn apply_layout(window_state: &Rc<Mutex<MacWindowState>>, layout: Lay
                      .iter()
                      .map(|subview| Retained::as_ptr(&subview))
                      .collect();
@@ -55147,12 +55166,18 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
 +    if in_container {
 +        if view.frame() != frame {
 +            view.setFrame(frame);
-         }
++        }
 +        fit_render_widget_layers(view);
 +        return true;
++    }
++    for placeholder in container.subviews().iter() {
++        if placeholder.frame() != frame {
++            placeholder.setFrame(frame);
+         }
      }
--}
--
++    false
+ }
+ 
 -unsafe extern "C-unwind" fn compare_stacking(
 -    first: NonNull<NSView>,
 -    second: NonNull<NSView>,
@@ -55167,12 +55192,12 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
 -        std::cmp::Ordering::Less => NSComparisonResult::Ascending,
 -        std::cmp::Ordering::Equal => NSComparisonResult::Same,
 -        std::cmp::Ordering::Greater => NSComparisonResult::Descending,
-+    for placeholder in container.subviews().iter() {
-+        if placeholder.frame() != frame {
-+            placeholder.setFrame(frame);
-+        }
-     }
-+    false
+-    }
++const K_CALAYER_FULL_SIZE: u32 = (1 << 1) | (1 << 4);
++const MAX_AUTORESIZING_DRIFT: f64 = 4.0;
++
++thread_local! {
++    static WIDGET_LAYER_FIT: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
  }
  
 -/// What has, or is asking for, a window's keyboard input.
@@ -55187,18 +55212,6 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
 -    /// A view GPUI didn't attach, such as a control the app or AppKit put in
 -    /// the titlebar. GPUI's focus says nothing about those.
 -    Other,
-+const K_CALAYER_FULL_SIZE: u32 = (1 << 1) | (1 << 4);
-+
-+thread_local! {
-+    static WIDGET_LAYER_FIT: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
- }
- 
--/// The native view GPUI has focused.
--#[derive(Clone, Copy, Debug, PartialEq)]
--struct FocusedNativeView {
--    id: NativeViewId,
--    /// Whether it is on screen. A view can be focused before it is shown, and
--    /// stays focused when it is hidden.
 +fn widget_layer_fit_class() -> &'static AnyClass {
 +    static CLASS: OnceLock<&'static AnyClass> = OnceLock::new();
 +    CLASS.get_or_init(|| {
@@ -55223,10 +55236,35 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
 +    })
 +}
 +
-+extern "C" fn widget_layer_fit_layout_sublayers(_: &AnyObject, _: Sel, layer: *mut AnyObject) {
-+    if let Some(layer) = unsafe { layer.as_ref() } {
++extern "C" fn widget_layer_fit_layout_sublayers(
++    manager: &AnyObject,
++    _: Sel,
++    layer: *mut AnyObject,
++) {
++    let Some(layer) = (unsafe { layer.as_ref() }) else {
++        return;
++    };
++    let current: *mut AnyObject = unsafe { msg_send![layer, layoutManager] };
++    if ptr::eq(current, manager) {
 +        fit_full_size_sublayers(layer);
 +    }
++}
++
++fn is_full_bounds_sublayer(sublayer: &AnyObject, parent_bounds: NSRect) -> bool {
++    let mask: u32 = unsafe { msg_send![sublayer, autoresizingMask] };
++    if mask != K_CALAYER_FULL_SIZE {
++        return false;
++    }
++    let flipped: Bool = unsafe { msg_send![sublayer, isGeometryFlipped] };
++    let anchor: NSPoint = unsafe { msg_send![sublayer, anchorPoint] };
++    let own_bounds: NSRect = unsafe { msg_send![sublayer, bounds] };
++    let zero = NSPoint::new(0., 0.);
++    if !flipped.as_bool() || anchor != zero || own_bounds.origin != zero {
++        return false;
++    }
++    let frame: NSRect = unsafe { msg_send![sublayer, frame] };
++    (frame.origin.x - parent_bounds.origin.x).abs() <= MAX_AUTORESIZING_DRIFT
++        && (frame.origin.y - parent_bounds.origin.y).abs() <= MAX_AUTORESIZING_DRIFT
 +}
 +
 +fn fit_full_size_sublayers(layer: &AnyObject) {
@@ -55241,8 +55279,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
 +        let Some(sublayer) = (unsafe { sublayer.as_ref() }) else {
 +            continue;
 +        };
-+        let mask: u32 = unsafe { msg_send![sublayer, autoresizingMask] };
-+        if mask != K_CALAYER_FULL_SIZE {
++        if !is_full_bounds_sublayer(sublayer, bounds) {
 +            continue;
 +        }
 +        let frame: NSRect = unsafe { msg_send![sublayer, frame] };
@@ -55261,6 +55298,8 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
 +        unsafe {
 +            let _: () = msg_send![layer, setLayoutManager: &*manager];
 +        }
++    } else if !ptr::eq(current, Retained::as_ptr(&manager)) {
++        return;
 +    }
 +    fit_full_size_sublayers(layer);
 +}
@@ -55782,18 +55821,10 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
 +    /// A view GPUI didn't attach, such as a control the app or AppKit put in
 +    /// the titlebar. GPUI's focus says nothing about those.
 +    Other,
-+}
-+
-+/// The native view GPUI has focused.
-+#[derive(Clone, Copy, Debug, PartialEq)]
-+struct FocusedNativeView {
-+    id: NativeViewId,
-+    /// Whether it is on screen. A view can be focused before it is shown, and
-+    /// stays focused when it is hidden.
-     shown: bool,
-     /// Whether it was asked to take keyboard input and didn't.
-     declined: bool,
-@@ -787,7 +2018,7 @@ fn window_superclass(this: &AnyObject) -> &'static AnyClass {
+ }
+ 
+ /// The native view GPUI has focused.
+@@ -787,7 +2044,7 @@ fn window_superclass(this: &AnyObject) -> &'static AnyClass {
  }
  
  /// Asks GPUI which native view, if any, a point in window coordinates reaches.
@@ -55802,7 +55833,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
      window_state: &Rc<Mutex<MacWindowState>>,
      position_in_window: NSPoint,
  ) -> Option<NativeViewId> {
-@@ -796,13 +2027,67 @@ fn hit_test_native_view(
+@@ -796,13 +2053,67 @@ fn hit_test_native_view(
      if !lock.native_views.is_showing_any() {
          return None;
      }
@@ -55872,7 +55903,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
  }
  
  /// Lets mouse events that GPUI routes to a native view fall through to it.
-@@ -817,8 +2102,17 @@ extern "C" fn hit_test(this: &AnyObject, _: Sel, point: NSPoint) -> *mut AnyObje
+@@ -817,8 +2128,17 @@ extern "C" fn hit_test(this: &AnyObject, _: Sel, point: NSPoint) -> *mut AnyObje
          {
              let position_in_window: NSPoint =
                  msg_send![superview, convertPoint: point, toView: ptr::null::<AnyObject>()];
@@ -55892,7 +55923,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
              }
          }
          msg_send![super(this, class!(NSView)), hitTest: point]
-@@ -832,11 +2126,27 @@ extern "C" fn hit_test(this: &AnyObject, _: Sel, point: NSPoint) -> *mut AnyObje
+@@ -832,11 +2152,27 @@ extern "C" fn hit_test(this: &AnyObject, _: Sel, point: NSPoint) -> *mut AnyObje
  /// GPUI is also given the mouse-down, which reaches nothing behind the view but
  /// lets the window's own content notice a press outside it.
  extern "C" fn send_event(this: &AnyObject, _: Sel, event: *mut AnyObject) {
@@ -55923,7 +55954,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
          };
          if let Some(key_down) = key_down_for_native_view(&window_state, this, event) {
              let key_code: u16 = msg_send![event, keyCode];
-@@ -845,8 +2155,17 @@ extern "C" fn send_event(this: &AnyObject, _: Sel, event: *mut AnyObject) {
+@@ -845,8 +2181,17 @@ extern "C" fn send_event(this: &AnyObject, _: Sel, event: *mut AnyObject) {
                  return;
              }
              note_key_taken_before_view(&window_state, key_code, false);
@@ -55942,7 +55973,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
              window_state.lock().native_views.delivering_key_down = false;
              return;
          }
-@@ -870,7 +2189,7 @@ extern "C" fn send_event(this: &AnyObject, _: Sel, event: *mut AnyObject) {
+@@ -870,7 +2215,7 @@ extern "C" fn send_event(this: &AnyObject, _: Sel, event: *mut AnyObject) {
          if event_type == NSEventType::FlagsChanged {
              // The view with keyboard input is sent the change, and GPUI isn't,
              // though what GPUI draws can depend on the modifiers held.
@@ -55951,7 +55982,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
              if let Some(modifiers_changed) =
                  modifiers_changed_beside_view(&window_state, this, event)
              {
-@@ -894,6 +2213,22 @@ extern "C" fn send_event(this: &AnyObject, _: Sel, event: *mut AnyObject) {
+@@ -894,6 +2239,22 @@ extern "C" fn send_event(this: &AnyObject, _: Sel, event: *mut AnyObject) {
          } else {
              None
          };
@@ -55974,7 +56005,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
          if clicked.is_none() {
              let is_release = matches!(
                  event_type,
-@@ -907,29 +2242,29 @@ extern "C" fn send_event(this: &AnyObject, _: Sel, event: *mut AnyObject) {
+@@ -907,29 +2268,29 @@ extern "C" fn send_event(this: &AnyObject, _: Sel, event: *mut AnyObject) {
                      let mut lock = window_state.try_lock()?;
                      lock.native_views
                          .take_button_pressed_in_view(button)
@@ -56011,7 +56042,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
          window_state.lock().native_views.clicked = None;
      }
  }
-@@ -941,7 +2276,7 @@ extern "C" fn send_event(this: &AnyObject, _: Sel, event: *mut AnyObject) {
+@@ -941,7 +2302,7 @@ extern "C" fn send_event(this: &AnyObject, _: Sel, event: *mut AnyObject) {
  ///
  /// `window` must be a live GPUI window, and the window state must be unlocked,
  /// because hit-testing calls back into the GPUI view.
@@ -56020,7 +56051,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
      window_state: &Rc<Mutex<MacWindowState>>,
      window: &AnyObject,
      position_in_window: NSPoint,
-@@ -993,7 +2328,8 @@ fn update_pointer_over_view(window_state: &Rc<Mutex<MacWindowState>>, position_i
+@@ -993,7 +2354,8 @@ fn update_pointer_over_view(window_state: &Rc<Mutex<MacWindowState>>, position_i
  pub(super) fn scene_drawn(state: &mut MacWindowState, scene: &Scene) {
      let views = &mut state.native_views;
      // A scene that shows no view can only take the pointer off one.
@@ -56030,7 +56061,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
  }
  
  /// Looks again for whether the pointer is over a native view, if a scene was
-@@ -1027,19 +2363,35 @@ pub(super) fn native_view_sets_cursor(state: &MacWindowState) -> bool {
+@@ -1027,19 +2389,35 @@ pub(super) fn native_view_sets_cursor(state: &MacWindowState) -> bool {
  }
  
  extern "C" fn make_first_responder(this: &AnyObject, _: Sel, responder: *mut AnyObject) -> Bool {
@@ -56042,6 +56073,12 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
 -            return msg_send![super(this, superclass), makeFirstResponder: responder];
 -        };
 -        // The state is locked while a window is still being set up, before it has native views.
+-        let Some(lock) = window_state.try_lock() else {
+-            return msg_send![super(this, superclass), makeFirstResponder: responder];
+-        };
+-        if lock.native_views.views.is_empty() {
+-            drop(lock);
+-            return msg_send![super(this, superclass), makeFirstResponder: responder];
 +        route_make_first_responder(
 +            this,
 +            window_state_if_set(this),
@@ -56062,18 +56099,16 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
 +            return call_super();
 +        };
 +        // The state is locked while a window is still being set up, before it has native views.
-         let Some(lock) = window_state.try_lock() else {
--            return msg_send![super(this, superclass), makeFirstResponder: responder];
++        let Some(lock) = window_state.try_lock() else {
 +            return call_super();
-         };
-         if lock.native_views.views.is_empty() {
-             drop(lock);
--            return msg_send![super(this, superclass), makeFirstResponder: responder];
++        };
++        if lock.native_views.views.is_empty() {
++            drop(lock);
 +            return call_super();
          }
          let views = &lock.native_views;
          let gpui_view = lock.native_view.as_ptr();
-@@ -1060,7 +2412,7 @@ extern "C" fn make_first_responder(this: &AnyObject, _: Sel, responder: *mut Any
+@@ -1060,7 +2438,7 @@ extern "C" fn make_first_responder(this: &AnyObject, _: Sel, responder: *mut Any
              return Bool::NO;
          }
  
@@ -56082,7 +56117,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
          if !accepted.as_bool() {
              return accepted;
          }
-@@ -1134,9 +2486,9 @@ unsafe fn key_down_for_native_view(
+@@ -1134,9 +2512,9 @@ unsafe fn key_down_for_native_view(
          }
          let first_responder: *mut AnyObject = msg_send![window, firstResponder];
          lock.native_views.containing(first_responder)?;
@@ -56094,7 +56129,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
              PlatformInput::KeyDown(key_down) => Some(key_down),
              _ => None,
          }
-@@ -1239,14 +2591,30 @@ extern "C" fn window_perform_key_equivalent(
+@@ -1239,14 +2617,30 @@ extern "C" fn window_perform_key_equivalent(
      _: Sel,
      event: *mut AnyObject,
  ) -> Bool {
@@ -56129,7 +56164,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
          };
          let delivering_key_down = window_state.lock().native_views.delivering_key_down;
          if !delivering_key_down
-@@ -1265,7 +2633,7 @@ extern "C" fn window_perform_key_equivalent(
+@@ -1265,7 +2659,7 @@ extern "C" fn window_perform_key_equivalent(
          };
          if !performed.as_bool() {
              // The rest of the window is asked next, such as a control in the titlebar.
@@ -56138,7 +56173,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
          }
          window_state.lock().native_views.routing_key_equivalent = false;
          if performed.as_bool() || delivering_key_down {
-@@ -1285,7 +2653,7 @@ extern "C" fn window_perform_key_equivalent(
+@@ -1285,7 +2679,7 @@ extern "C" fn window_perform_key_equivalent(
  /// # Safety
  ///
  /// `window` must be a live GPUI window.
@@ -56147,7 +56182,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
      window_state: &Rc<Mutex<MacWindowState>>,
      window: &AnyObject,
  ) -> Option<Retained<NSView>> {
-@@ -1299,14 +2667,30 @@ unsafe fn native_view_with_keyboard_input(
+@@ -1299,14 +2693,30 @@ unsafe fn native_view_with_keyboard_input(
  
  /// Gives GPUI a key press that came back up the responder chain unused.
  extern "C" fn window_key_down(this: &AnyObject, _: Sel, event: *mut AnyObject) {
@@ -56182,7 +56217,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
          };
          let passed_up = window_state
              .lock()
-@@ -1347,18 +2731,13 @@ pub(super) fn gpui_view_is_focused(state: &MacWindowState) -> bool {
+@@ -1347,18 +2757,13 @@ pub(super) fn gpui_view_is_focused(state: &MacWindowState) -> bool {
  /// Tells the accessibility adapter whether the GPUI view is first responder,
  /// which the window does not report correctly while that is changing.
  fn update_accessibility_focus(window_state: &Rc<Mutex<MacWindowState>>, is_first_responder: bool) {
@@ -56205,7 +56240,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
  }
  
  extern "C" fn become_first_responder(this: &AnyObject, _: Sel) -> Bool {
-@@ -1447,28 +2826,35 @@ mod tests {
+@@ -1447,28 +2852,35 @@ mod tests {
          // bottom of the content view.
          let gpui_frame = [0., 10., 400., 300.];
          let bounds = scaled(100., 40., 200., 400.);
@@ -56244,7 +56279,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
          assert_eq!(hidden, None);
      }
  
-@@ -1586,6 +2972,7 @@ mod tests {
+@@ -1586,6 +2998,7 @@ mod tests {
              gpui_view: gpui_view.as_ptr(),
              front_to_back: vec![front.as_ptr(), back.as_ptr()],
              attached: vec![hidden.as_ptr(), back.as_ptr(), front.as_ptr()],
@@ -56252,7 +56287,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
              current: back_to_front
                  .iter()
                  .map(|view| view.as_ptr().cast_const())
-@@ -1608,6 +2995,919 @@ mod tests {
+@@ -1608,6 +3021,919 @@ mod tests {
          );
      }
  
@@ -57172,7 +57207,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
      fn focused(view: u64, shown: bool) -> Option<FocusedNativeView> {
          Some(FocusedNativeView {
              id: id(view),
-@@ -1619,4 +3919,68 @@ mod tests {
+@@ -1619,4 +3945,121 @@ mod tests {
      fn id(id: u64) -> NativeViewId {
          NativeViewId::for_test(id)
      }
@@ -57189,30 +57224,54 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
 +        assert!(!has_overlapping_restack(&[a, far], &[far, a]));
 +    }
 +
++    unsafe fn chromium_flipped_layer(frame: NSRect) -> Retained<AnyObject> {
++        unsafe {
++            let layer: Retained<AnyObject> = msg_send![class!(CALayer), layer];
++            let _: () = msg_send![&*layer, setGeometryFlipped: Bool::YES];
++            let _: () = msg_send![&*layer, setAnchorPoint: NSPoint::new(0., 0.)];
++            let _: () = msg_send![&*layer, setAutoresizingMask: K_CALAYER_FULL_SIZE];
++            let _: () = msg_send![&*layer, setFrame: frame];
++            layer
++        }
++    }
++
 +    #[test]
 +    fn full_size_sublayer_fit_eliminates_autoresizing_drift_and_keeps_other_sublayers() {
 +        unsafe {
 +            let root: Retained<AnyObject> = msg_send![class!(CALayer), layer];
-+            let flipped: Retained<AnyObject> = msg_send![class!(CALayer), layer];
-+            let badge: Retained<AnyObject> = msg_send![class!(CALayer), layer];
-+            let _: () = msg_send![&*flipped, setGeometryFlipped: Bool::YES];
-+            let _: () = msg_send![&*flipped, setAnchorPoint: NSPoint::new(0., 0.)];
-+            let _: () = msg_send![&*flipped, setAutoresizingMask: K_CALAYER_FULL_SIZE];
-+            let _: () = msg_send![&*root, addSublayer: &*flipped];
-+            let badge_frame = NSRect::new(NSPoint::new(12., 14.), NSSize::new(40., 20.));
-+            let _: () = msg_send![&*badge, setFrame: badge_frame];
-+            let _: () = msg_send![&*root, addSublayer: &*badge];
-+
 +            let initial = NSRect::new(NSPoint::new(0., 0.), NSSize::new(800., 600.));
 +            let _: () = msg_send![&*root, setBounds: initial];
 +            let drifted = NSRect::new(NSPoint::new(0., -3.5), NSSize::new(800., 600.));
-+            let _: () = msg_send![&*flipped, setFrame: drifted];
++            let flipped = chromium_flipped_layer(drifted);
++            let _: () = msg_send![&*root, addSublayer: &*flipped];
++            let badge: Retained<AnyObject> = msg_send![class!(CALayer), layer];
++            let badge_frame = NSRect::new(NSPoint::new(12., 14.), NSSize::new(40., 20.));
++            let _: () = msg_send![&*badge, setFrame: badge_frame];
++            let _: () = msg_send![&*root, addSublayer: &*badge];
++            let inset_frame = NSRect::new(NSPoint::new(24., 24.), NSSize::new(752., 552.));
++            let inset = chromium_flipped_layer(inset_frame);
++            let _: () = msg_send![&*root, addSublayer: &*inset];
++            let unflipped: Retained<AnyObject> = msg_send![class!(CALayer), layer];
++            let unflipped_frame = NSRect::new(NSPoint::new(0., 0.), NSSize::new(800., 560.));
++            let _: () = msg_send![&*unflipped, setAutoresizingMask: K_CALAYER_FULL_SIZE];
++            let _: () = msg_send![&*unflipped, setFrame: unflipped_frame];
++            let _: () = msg_send![&*root, addSublayer: &*unflipped];
 +
 +            install_full_size_sublayer_fit(&root);
 +            let fitted: NSRect = msg_send![&*flipped, frame];
 +            assert_eq!(fitted, initial);
 +            let kept_badge: NSRect = msg_send![&*badge, frame];
 +            assert_eq!(kept_badge, badge_frame);
++            let kept_inset: NSRect = msg_send![&*inset, frame];
++            assert_eq!(
++                kept_inset, inset_frame,
++                "a flipped child with fixed margins keeps them"
++            );
++            let kept_unflipped: NSRect = msg_send![&*unflipped, frame];
++            assert_eq!(
++                kept_unflipped, unflipped_frame,
++                "only Chromium's flipped layer is fitted"
++            );
 +
 +            for step in 0..24 {
 +                let delta = if step < 12 {
@@ -57227,17 +57286,46 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..5a15c6684f4e9895ba76dea191e6ed72
 +                let _: () = msg_send![&*root, layoutSublayers];
 +                let after: NSRect = msg_send![&*flipped, frame];
 +                assert_eq!(after, next);
++                let inset_after: NSRect = msg_send![&*inset, frame];
++                assert_eq!(inset_after.origin, inset_frame.origin, "step {step}");
++                assert_ne!(inset_after, next, "step {step}");
++                let unflipped_after: NSRect = msg_send![&*unflipped, frame];
++                assert_ne!(unflipped_after, next, "step {step}");
 +            }
++        }
++    }
 +
-+            let foreign_root: Retained<AnyObject> = msg_send![class!(CALayer), layer];
++    #[test]
++    fn full_size_sublayer_fit_leaves_a_layer_with_a_foreign_layout_manager_alone() {
++        unsafe {
++            let root: Retained<AnyObject> = msg_send![class!(CALayer), layer];
++            let bounds = NSRect::new(NSPoint::new(0., 0.), NSSize::new(800., 600.));
++            let _: () = msg_send![&*root, setBounds: bounds];
 +            let foreign_manager: Retained<AnyObject> = msg_send![class!(NSObject), new];
-+            let _: () = msg_send![&*foreign_root, setLayoutManager: &*foreign_manager];
-+            install_full_size_sublayer_fit(&foreign_root);
-+            let after_manager: *mut AnyObject = msg_send![&*foreign_root, layoutManager];
++            let _: () = msg_send![&*root, setLayoutManager: &*foreign_manager];
++            let drifted = NSRect::new(NSPoint::new(0., -0.5), NSSize::new(800., 600.));
++            let flipped = chromium_flipped_layer(drifted);
++            let _: () = msg_send![&*root, addSublayer: &*flipped];
++
++            install_full_size_sublayer_fit(&root);
++            let after_manager: *mut AnyObject = msg_send![&*root, layoutManager];
 +            assert_eq!(
 +                after_manager,
 +                Retained::as_ptr(&foreign_manager) as *mut AnyObject
 +            );
++            let untouched: NSRect = msg_send![&*flipped, frame];
++            assert_eq!(
++                untouched, drifted,
++                "the foreign manager owns its sublayers' geometry"
++            );
++
++            widget_layer_fit_layout_sublayers(
++                &widget_layer_fit_manager(),
++                sel!(layoutSublayersOfLayer:),
++                Retained::as_ptr(&root) as *mut AnyObject,
++            );
++            let untouched: NSRect = msg_send![&*flipped, frame];
++            assert_eq!(untouched, drifted);
 +        }
 +    }
  }
@@ -57772,6 +57860,163 @@ index 0000000000000000000000000000000000000000..8665f33b29764ae8e829cd92cd4341aa
 +        assert_eq!(mip_level_for(0.25, 1600), 2);
 +        assert_eq!(mip_level_for(0.001, 4), 2);
 +        assert_eq!(mip_level_for(0.5, 1), 0);
++    }
++}
+diff --git a/third_party/gpui/gpui_macos/src/window/traffic_lights.rs b/third_party/gpui/gpui_macos/src/window/traffic_lights.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..503078e8e26476bb15435a15d7c1c40c9134c98e
+--- /dev/null
++++ b/third_party/gpui/gpui_macos/src/window/traffic_lights.rs
+@@ -0,0 +1,151 @@
++use gpui::{Pixels, Point};
++
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub(super) struct TrafficLightRequest {
++    sequence: u64,
++    position: Point<Pixels>,
++}
++
++impl TrafficLightRequest {
++    pub(super) fn newer(a: Option<Self>, b: Option<Self>) -> Option<Self> {
++        match (a, b) {
++            (Some(a), Some(b)) if b.sequence > a.sequence => Some(b),
++            (Some(a), _) => Some(a),
++            (None, b) => b,
++        }
++    }
++}
++
++#[derive(Default)]
++pub(super) struct TrafficLightRequests {
++    issued: u64,
++    applied: u64,
++    pending: Option<TrafficLightRequest>,
++    stale_dropped: u64,
++}
++
++impl TrafficLightRequests {
++    pub(super) fn request(&mut self, position: Point<Pixels>) -> TrafficLightRequest {
++        self.issued += 1;
++        let request = TrafficLightRequest {
++            sequence: self.issued,
++            position,
++        };
++        self.pending = Some(request);
++        request
++    }
++
++    pub(super) fn pending(&self) -> Option<TrafficLightRequest> {
++        self.pending
++    }
++
++    pub(super) fn for_frame(&mut self) -> Option<TrafficLightRequest> {
++        self.pending
++    }
++
++    pub(super) fn accept(&mut self, request: TrafficLightRequest) -> Option<Point<Pixels>> {
++        if request.sequence <= self.applied {
++            self.stale_dropped += 1;
++            return None;
++        }
++        self.applied = request.sequence;
++        if self
++            .pending
++            .is_some_and(|pending| pending.sequence <= request.sequence)
++        {
++            self.pending = None;
++        }
++        Some(request.position)
++    }
++
++    pub(super) fn stale_dropped(&self) -> u64 {
++        self.stale_dropped
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::window::{
++        deferred_presents::{DeferredPresents, Pending, Supersedes},
++        native_views::Layout,
++    };
++    use gpui::{point, px};
++
++    struct Frame;
++
++    impl Pending for Frame {
++        fn is_ready(&self) -> bool {
++            true
++        }
++    }
++
++    fn planned_with(requests: &mut TrafficLightRequests) -> Layout {
++        let mut layout = Layout::default();
++        layout.set_traffic_light(requests.for_frame());
++        layout
++    }
++
++    #[test]
++    fn a_frame_that_never_draws_keeps_the_traffic_light_move_for_the_next_frame() {
++        let mut requests = TrafficLightRequests::default();
++        let closed = point(px(14.), px(18.));
++        requests.request(closed);
++        let skipped = planned_with(&mut requests);
++        assert!(skipped.traffic_light.is_some());
++        drop(skipped);
++        let next = planned_with(&mut requests);
++        let carried = next
++            .traffic_light
++            .expect("the next frame carries the move the skipped frame dropped");
++        assert_eq!(requests.accept(carried), Some(closed));
++        assert_eq!(requests.pending(), None);
++        assert_eq!(planned_with(&mut requests).traffic_light, None);
++    }
++
++    #[test]
++    fn a_deferred_frame_never_restores_an_older_traffic_light_position() {
++        let mut requests = TrafficLightRequests::default();
++        let mut queue: DeferredPresents<Frame, Layout> = DeferredPresents::default();
++        let older = point(px(14.), px(18.));
++        let newer = point(px(80.), px(18.));
++        requests.request(older);
++        queue.push(Frame, planned_with(&mut requests));
++        let immediate = requests.request(newer);
++        assert_eq!(requests.accept(immediate), Some(newer));
++        let (_, delivered) = queue.take_ready().expect("the stalled frame presents");
++        let stale = delivered
++            .traffic_light
++            .expect("the deferred frame carries its own move");
++        assert_eq!(requests.accept(stale), None);
++        assert_eq!(requests.stale_dropped(), 1);
++    }
++
++    #[test]
++    fn a_synchronous_frame_superseding_a_queued_one_keeps_the_newest_move() {
++        let mut requests = TrafficLightRequests::default();
++        let mut queue: DeferredPresents<Frame, Layout> = DeferredPresents::default();
++        let older = point(px(14.), px(18.));
++        let newer = point(px(80.), px(18.));
++        requests.request(older);
++        queue.push(Frame, planned_with(&mut requests));
++        let immediate = requests.request(newer);
++        assert_eq!(requests.accept(immediate), Some(newer));
++        let merged = queue.supersede_all(planned_with(&mut requests));
++        if let Some(request) = merged.traffic_light {
++            assert_eq!(requests.accept(request), None);
++        }
++
++        let in_frame = requests.request(older);
++        let mut newest = Layout::default();
++        newest.set_traffic_light(Some(in_frame));
++        let mut stale = Layout::default();
++        stale.set_traffic_light(Some(immediate));
++        assert_eq!(newest.over(stale).traffic_light, Some(in_frame));
++        let mut stale = Layout::default();
++        stale.set_traffic_light(Some(immediate));
++        let mut newest = Layout::default();
++        newest.set_traffic_light(Some(in_frame));
++        assert_eq!(stale.over(newest).traffic_light, Some(in_frame));
 +    }
 +}
 diff --git a/third_party/gpui/gpui_macos/src/window/underlay.rs b/third_party/gpui/gpui_macos/src/window/underlay.rs

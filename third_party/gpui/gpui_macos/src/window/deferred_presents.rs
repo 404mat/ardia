@@ -181,6 +181,13 @@ fn present_ready(window_state: &Rc<Mutex<MacWindowState>>) {
             lock.unpresented_frames = 1;
             lock.foreground_executor.clone()
         });
+        if executor.is_none()
+            && !in_gesture
+            && !lock.in_frame_callback
+            && lock.deferred_presents.is_empty()
+        {
+            lock.flush_pending_traffic_light();
+        }
         (metal_frames, in_gesture, executor)
     };
     if let (Some(metal_frames), Some(started)) = (&metal_frames, gesture_started) {

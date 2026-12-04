@@ -83,6 +83,7 @@ pub(crate) mod key_appearance;
 mod liquid_glass;
 pub(crate) mod native_views;
 mod snapshot;
+mod traffic_lights;
 mod underlay;
 mod visual_effect;
 
@@ -741,7 +742,7 @@ struct MacWindowState {
     composited_groups: composited_groups::CompositedHost,
     host: Option<hosted::Host>,
     material_change_presents: u64,
-    pending_traffic_light_position: Option<Point<Pixels>>,
+    traffic_light_requests: traffic_lights::TrafficLightRequests,
     films_while_hidden: bool,
     unpresented_frames: u32,
     layouts_held_for_present: u64,
@@ -788,7 +789,16 @@ impl MacWindowState {
     }
 
     pub(super) fn flush_pending_traffic_light(&mut self) {
-        if let Some(position) = self.pending_traffic_light_position.take() {
+        if let Some(request) = self.traffic_light_requests.pending() {
+            self.apply_traffic_light_request(request);
+        }
+    }
+
+    pub(super) fn apply_traffic_light_request(
+        &mut self,
+        request: traffic_lights::TrafficLightRequest,
+    ) {
+        if let Some(position) = self.traffic_light_requests.accept(request) {
             self.traffic_light_position = Some(position);
             self.move_traffic_light();
         }
@@ -1436,7 +1446,7 @@ impl MacWindow {
                 composited_groups: composited_groups::CompositedHost::default(),
                 host: None,
                 material_change_presents: 0,
-                pending_traffic_light_position: None,
+                traffic_light_requests: traffic_lights::TrafficLightRequests::default(),
                 films_while_hidden,
                 unpresented_frames: 0,
                 layouts_held_for_present: 0,
@@ -1643,8 +1653,7 @@ impl MacWindow {
             let places_every_view = !this.deferred_presents.is_empty();
             let mut native_view_layout =
                 native_views::plan_layout(&this, scene, places_every_view, &[]);
-            native_view_layout
-                .set_traffic_light_position(this.pending_traffic_light_position.take());
+            native_view_layout.set_traffic_light(this.traffic_light_requests.for_frame());
             let native_view_layout = this.deferred_presents.supersede_all(native_view_layout);
             native_views::update_background(&mut this, scene);
             native_views::scene_drawn(&mut this, scene);
@@ -1657,7 +1666,7 @@ impl MacWindow {
         let mut native_view_layout =
             native_views::plan_layout(&this, scene, follows_deferred_presents, &[]);
         let material_changes = follows_deferred_presents
-            || this.pending_traffic_light_position.is_some()
+            || this.traffic_light_requests.pending().is_some()
             || native_view_layout.changes_shown_materials(&this, scene);
         let metal_frames = match &this.frame_source {
             FrameSource::Metal(metal_frames) => Some(metal_frames.clone()),
@@ -1713,7 +1722,7 @@ impl MacWindow {
             }
         }
         native_view_layout.apply_composited(&this, scene, &composited.groups);
-        native_view_layout.set_traffic_light_position(this.pending_traffic_light_position.take());
+        native_view_layout.set_traffic_light(this.traffic_light_requests.for_frame());
         if this.in_frame_callback
             && let Some(metal_frames) = &metal_frames
         {
@@ -2208,13 +2217,11 @@ impl PlatformWindow for MacWindow {
 
     fn set_traffic_light_position(&self, position: Point<Pixels>) {
         let mut state = self.0.lock();
+        let request = state.traffic_light_requests.request(position);
         if state.in_frame_callback {
-            state.pending_traffic_light_position = Some(position);
             return;
         }
-        state.pending_traffic_light_position = None;
-        state.traffic_light_position = Some(position);
-        state.move_traffic_light();
+        state.apply_traffic_light_request(request);
     }
 
     fn scale_factor(&self) -> f32 {
@@ -2933,6 +2940,8 @@ impl PlatformWindow for MacWindow {
                 "deferred_presents_pending": state.deferred_presents.len(),
                 "deferred_presents_presented": state.deferred_presents.presented(),
                 "deferred_presents_superseded": state.deferred_presents.superseded(),
+                "traffic_light_pending": state.traffic_light_requests.pending().is_some(),
+                "traffic_light_stale_dropped": state.traffic_light_requests.stale_dropped(),
                 "layer": layer,
             },
             "composited_groups": {

@@ -15,6 +15,7 @@ use super::{
     convert_mouse_position, current_capslock, current_modifiers,
     gesture_forwarding::GestureMonitor,
     liquid_glass::{GlassLayout, new_layer, set_layer_color, with_disabled_actions},
+    traffic_lights::TrafficLightRequest,
     underlay::Underlay,
     visual_effect::EffectLayout,
     window_state_if_set, with_input_handler,
@@ -713,7 +714,7 @@ pub(super) struct Layout {
     scale_factor: f64,
     gpui_frame: [f64; 4],
     pub(super) gesture_started: Option<f64>,
-    pub(super) traffic_light_position: Option<Point<Pixels>>,
+    pub(super) traffic_light: Option<TrafficLightRequest>,
     idle: bool,
 }
 
@@ -745,16 +746,16 @@ impl Layout {
             .collect()
     }
 
-    pub(super) fn set_traffic_light_position(&mut self, position: Option<Point<Pixels>>) {
-        self.traffic_light_position = position;
-        if position.is_some() {
+    pub(super) fn set_traffic_light(&mut self, request: Option<TrafficLightRequest>) {
+        self.traffic_light = request;
+        if request.is_some() {
             self.idle = false;
         }
     }
 
     pub(super) fn changes_shown_materials(&self, state: &MacWindowState, scene: &Scene) -> bool {
         if !self.placements.is_empty()
-            || self.traffic_light_position.is_some()
+            || self.traffic_light.is_some()
             || !self.composited.is_empty()
             || !state.composited_groups.is_idle()
             || !scene.composited_groups().is_empty()
@@ -825,7 +826,7 @@ impl super::deferred_presents::Supersedes for Layout {
         Layout {
             placements,
             gesture_started: self.gesture_started.or(older.gesture_started),
-            traffic_light_position: self.traffic_light_position.or(older.traffic_light_position),
+            traffic_light: TrafficLightRequest::newer(self.traffic_light, older.traffic_light),
             idle: self.idle && older.idle,
             ..self
         }
@@ -958,7 +959,7 @@ pub(super) fn plan_layout(
         scale_factor,
         gpui_frame,
         gesture_started: None,
-        traffic_light_position: None,
+        traffic_light: None,
         idle: false,
     }
 }
@@ -991,10 +992,8 @@ pub(super) fn apply_layout(window_state: &Rc<Mutex<MacWindowState>>, layout: Lay
     if layout.idle {
         return;
     }
-    if let Some(position) = layout.traffic_light_position {
-        let mut lock = window_state.lock();
-        lock.traffic_light_position = Some(position);
-        lock.move_traffic_light();
+    if let Some(request) = layout.traffic_light {
+        window_state.lock().apply_traffic_light_request(request);
     }
     let material_order = layout.material_order();
     let (native_window, gpui_view, placements, shown, glass, effects) = {
@@ -1215,6 +1214,7 @@ fn place_view(view: &NSView, container: &NSView, placement: &Placement) -> bool 
 }
 
 const K_CALAYER_FULL_SIZE: u32 = (1 << 1) | (1 << 4);
+const MAX_AUTORESIZING_DRIFT: f64 = 4.0;
 
 thread_local! {
     static WIDGET_LAYER_FIT: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
@@ -1244,10 +1244,35 @@ fn widget_layer_fit_manager() -> Retained<AnyObject> {
     })
 }
 
-extern "C" fn widget_layer_fit_layout_sublayers(_: &AnyObject, _: Sel, layer: *mut AnyObject) {
-    if let Some(layer) = unsafe { layer.as_ref() } {
+extern "C" fn widget_layer_fit_layout_sublayers(
+    manager: &AnyObject,
+    _: Sel,
+    layer: *mut AnyObject,
+) {
+    let Some(layer) = (unsafe { layer.as_ref() }) else {
+        return;
+    };
+    let current: *mut AnyObject = unsafe { msg_send![layer, layoutManager] };
+    if ptr::eq(current, manager) {
         fit_full_size_sublayers(layer);
     }
+}
+
+fn is_full_bounds_sublayer(sublayer: &AnyObject, parent_bounds: NSRect) -> bool {
+    let mask: u32 = unsafe { msg_send![sublayer, autoresizingMask] };
+    if mask != K_CALAYER_FULL_SIZE {
+        return false;
+    }
+    let flipped: Bool = unsafe { msg_send![sublayer, isGeometryFlipped] };
+    let anchor: NSPoint = unsafe { msg_send![sublayer, anchorPoint] };
+    let own_bounds: NSRect = unsafe { msg_send![sublayer, bounds] };
+    let zero = NSPoint::new(0., 0.);
+    if !flipped.as_bool() || anchor != zero || own_bounds.origin != zero {
+        return false;
+    }
+    let frame: NSRect = unsafe { msg_send![sublayer, frame] };
+    (frame.origin.x - parent_bounds.origin.x).abs() <= MAX_AUTORESIZING_DRIFT
+        && (frame.origin.y - parent_bounds.origin.y).abs() <= MAX_AUTORESIZING_DRIFT
 }
 
 fn fit_full_size_sublayers(layer: &AnyObject) {
@@ -1262,8 +1287,7 @@ fn fit_full_size_sublayers(layer: &AnyObject) {
         let Some(sublayer) = (unsafe { sublayer.as_ref() }) else {
             continue;
         };
-        let mask: u32 = unsafe { msg_send![sublayer, autoresizingMask] };
-        if mask != K_CALAYER_FULL_SIZE {
+        if !is_full_bounds_sublayer(sublayer, bounds) {
             continue;
         }
         let frame: NSRect = unsafe { msg_send![sublayer, frame] };
@@ -1282,6 +1306,8 @@ fn install_full_size_sublayer_fit(layer: &AnyObject) {
         unsafe {
             let _: () = msg_send![layer, setLayoutManager: &*manager];
         }
+    } else if !ptr::eq(current, Retained::as_ptr(&manager)) {
+        return;
     }
     fit_full_size_sublayers(layer);
 }
@@ -3932,30 +3958,54 @@ mod tests {
         assert!(!has_overlapping_restack(&[a, far], &[far, a]));
     }
 
+    unsafe fn chromium_flipped_layer(frame: NSRect) -> Retained<AnyObject> {
+        unsafe {
+            let layer: Retained<AnyObject> = msg_send![class!(CALayer), layer];
+            let _: () = msg_send![&*layer, setGeometryFlipped: Bool::YES];
+            let _: () = msg_send![&*layer, setAnchorPoint: NSPoint::new(0., 0.)];
+            let _: () = msg_send![&*layer, setAutoresizingMask: K_CALAYER_FULL_SIZE];
+            let _: () = msg_send![&*layer, setFrame: frame];
+            layer
+        }
+    }
+
     #[test]
     fn full_size_sublayer_fit_eliminates_autoresizing_drift_and_keeps_other_sublayers() {
         unsafe {
             let root: Retained<AnyObject> = msg_send![class!(CALayer), layer];
-            let flipped: Retained<AnyObject> = msg_send![class!(CALayer), layer];
-            let badge: Retained<AnyObject> = msg_send![class!(CALayer), layer];
-            let _: () = msg_send![&*flipped, setGeometryFlipped: Bool::YES];
-            let _: () = msg_send![&*flipped, setAnchorPoint: NSPoint::new(0., 0.)];
-            let _: () = msg_send![&*flipped, setAutoresizingMask: K_CALAYER_FULL_SIZE];
-            let _: () = msg_send![&*root, addSublayer: &*flipped];
-            let badge_frame = NSRect::new(NSPoint::new(12., 14.), NSSize::new(40., 20.));
-            let _: () = msg_send![&*badge, setFrame: badge_frame];
-            let _: () = msg_send![&*root, addSublayer: &*badge];
-
             let initial = NSRect::new(NSPoint::new(0., 0.), NSSize::new(800., 600.));
             let _: () = msg_send![&*root, setBounds: initial];
             let drifted = NSRect::new(NSPoint::new(0., -3.5), NSSize::new(800., 600.));
-            let _: () = msg_send![&*flipped, setFrame: drifted];
+            let flipped = chromium_flipped_layer(drifted);
+            let _: () = msg_send![&*root, addSublayer: &*flipped];
+            let badge: Retained<AnyObject> = msg_send![class!(CALayer), layer];
+            let badge_frame = NSRect::new(NSPoint::new(12., 14.), NSSize::new(40., 20.));
+            let _: () = msg_send![&*badge, setFrame: badge_frame];
+            let _: () = msg_send![&*root, addSublayer: &*badge];
+            let inset_frame = NSRect::new(NSPoint::new(24., 24.), NSSize::new(752., 552.));
+            let inset = chromium_flipped_layer(inset_frame);
+            let _: () = msg_send![&*root, addSublayer: &*inset];
+            let unflipped: Retained<AnyObject> = msg_send![class!(CALayer), layer];
+            let unflipped_frame = NSRect::new(NSPoint::new(0., 0.), NSSize::new(800., 560.));
+            let _: () = msg_send![&*unflipped, setAutoresizingMask: K_CALAYER_FULL_SIZE];
+            let _: () = msg_send![&*unflipped, setFrame: unflipped_frame];
+            let _: () = msg_send![&*root, addSublayer: &*unflipped];
 
             install_full_size_sublayer_fit(&root);
             let fitted: NSRect = msg_send![&*flipped, frame];
             assert_eq!(fitted, initial);
             let kept_badge: NSRect = msg_send![&*badge, frame];
             assert_eq!(kept_badge, badge_frame);
+            let kept_inset: NSRect = msg_send![&*inset, frame];
+            assert_eq!(
+                kept_inset, inset_frame,
+                "a flipped child with fixed margins keeps them"
+            );
+            let kept_unflipped: NSRect = msg_send![&*unflipped, frame];
+            assert_eq!(
+                kept_unflipped, unflipped_frame,
+                "only Chromium's flipped layer is fitted"
+            );
 
             for step in 0..24 {
                 let delta = if step < 12 {
@@ -3970,17 +4020,46 @@ mod tests {
                 let _: () = msg_send![&*root, layoutSublayers];
                 let after: NSRect = msg_send![&*flipped, frame];
                 assert_eq!(after, next);
+                let inset_after: NSRect = msg_send![&*inset, frame];
+                assert_eq!(inset_after.origin, inset_frame.origin, "step {step}");
+                assert_ne!(inset_after, next, "step {step}");
+                let unflipped_after: NSRect = msg_send![&*unflipped, frame];
+                assert_ne!(unflipped_after, next, "step {step}");
             }
+        }
+    }
 
-            let foreign_root: Retained<AnyObject> = msg_send![class!(CALayer), layer];
+    #[test]
+    fn full_size_sublayer_fit_leaves_a_layer_with_a_foreign_layout_manager_alone() {
+        unsafe {
+            let root: Retained<AnyObject> = msg_send![class!(CALayer), layer];
+            let bounds = NSRect::new(NSPoint::new(0., 0.), NSSize::new(800., 600.));
+            let _: () = msg_send![&*root, setBounds: bounds];
             let foreign_manager: Retained<AnyObject> = msg_send![class!(NSObject), new];
-            let _: () = msg_send![&*foreign_root, setLayoutManager: &*foreign_manager];
-            install_full_size_sublayer_fit(&foreign_root);
-            let after_manager: *mut AnyObject = msg_send![&*foreign_root, layoutManager];
+            let _: () = msg_send![&*root, setLayoutManager: &*foreign_manager];
+            let drifted = NSRect::new(NSPoint::new(0., -0.5), NSSize::new(800., 600.));
+            let flipped = chromium_flipped_layer(drifted);
+            let _: () = msg_send![&*root, addSublayer: &*flipped];
+
+            install_full_size_sublayer_fit(&root);
+            let after_manager: *mut AnyObject = msg_send![&*root, layoutManager];
             assert_eq!(
                 after_manager,
                 Retained::as_ptr(&foreign_manager) as *mut AnyObject
             );
+            let untouched: NSRect = msg_send![&*flipped, frame];
+            assert_eq!(
+                untouched, drifted,
+                "the foreign manager owns its sublayers' geometry"
+            );
+
+            widget_layer_fit_layout_sublayers(
+                &widget_layer_fit_manager(),
+                sel!(layoutSublayersOfLayer:),
+                Retained::as_ptr(&root) as *mut AnyObject,
+            );
+            let untouched: NSRect = msg_send![&*flipped, frame];
+            assert_eq!(untouched, drifted);
         }
     }
 }
