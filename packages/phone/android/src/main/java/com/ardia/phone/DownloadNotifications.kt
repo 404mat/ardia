@@ -104,8 +104,9 @@ class DownloadNotifications(context: Context, private val fileVisible: (Uri) -> 
         val file = uri.toString()
         val manager = app.getSystemService(NotificationManager::class.java) ?: return@synchronized
         val ids = completedUris.filterValues { it == file }.keys.toMutableSet()
+        val ownedByThisLaunch = known.keys.mapTo(HashSet(), DownloadNotices::noticeId)
         runCatching { manager.activeNotifications }.getOrNull()?.forEach { notice ->
-            if (notice.tag == DownloadNotices.TAG && notice.notification.extras.getString(EXTRA_URI) == file) ids.add(notice.id)
+            if (notice.tag == DownloadNotices.TAG && notice.id !in ownedByThisLaunch && notice.notification.extras.getString(EXTRA_URI) == file) ids.add(notice.id)
         }
         for (id in ids) {
             completedUris.remove(id)
