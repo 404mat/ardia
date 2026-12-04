@@ -1,6 +1,7 @@
 #ifndef ARDIA_LINUX_AC_LINUX_PAGE_MEDIA_H_
 #define ARDIA_LINUX_AC_LINUX_PAGE_MEDIA_H_
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -19,6 +20,7 @@
 #include "chrome/browser/media/webrtc/media_stream_capture_indicator.h"
 #include "content/public/browser/media_player_id.h"
 #include "content/public/browser/web_contents_observer.h"
+#include "content/public/browser/weak_document_ptr.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "services/media_session/public/cpp/media_image.h"
 #include "services/media_session/public/cpp/media_metadata.h"
@@ -48,6 +50,8 @@ class LinuxPageMedia : public content::WebContentsObserver,
   std::vector<std::pair<std::string, base::Value>> Snapshot() const { return reporter_.Snapshot(); }
   void NotePictureInPicture(bool active, std::string kind, bool left_tab);
   bool InPictureInPicture() const;
+  void EnterPictureInPictureFromBrowserUi(Done done);
+  void CancelPendingPictureInPicture();
   const LinuxMediaState& state() const { return reporter_.state(); }
   bool SessionPlaying() const { return session_.active && session_.playing; }
   LinuxTabProtection Protection(bool visible) const;
@@ -89,7 +93,8 @@ class LinuxPageMedia : public content::WebContentsObserver,
   void UpdateNowPlaying();
   void MediaCommand(const base::ListValue& args, Done done);
   void RequestPictureInPicture(const base::ListValue& args, bool activation, Done done);
-  void FinishPictureInPicture();
+  void BeginPictureInPicture(LinuxPictureInPictureRoute route, Done done);
+  void FinishPictureInPicture(uint64_t attempt);
   void ExitPictureInPicture();
 
   LinuxMediaReporter reporter_;
@@ -98,6 +103,8 @@ class LinuxPageMedia : public content::WebContentsObserver,
   scoped_refptr<MediaStreamCaptureIndicator> indicator_;
   mojo::Receiver<media_session::mojom::MediaSessionObserver> receiver_{this};
   Done pending_picture_in_picture_;
+  content::WeakDocumentPtr pending_picture_in_picture_document_;
+  uint64_t picture_in_picture_attempt_ = 0;
   base::OneShotTimer picture_in_picture_timer_;
   base::flat_map<content::MediaPlayerId, gfx::Size> video_sizes_;
   base::CallbackListSubscription page_videos_;
