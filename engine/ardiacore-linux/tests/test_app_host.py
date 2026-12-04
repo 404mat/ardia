@@ -52,16 +52,10 @@ NON_TYPE_KEYWORDS = {'return', 'else', 'co_return', 'co_await', 'co_yield', 'thr
                      'do', 'not', 'and', 'or', 'bitand', 'bitor', 'xor', 'compl', 'and_eq', 'or_eq', 'xor_eq', 'not_eq',
                      'sizeof', 'alignof', 'typeid', 'noexcept', 'decltype', 'if', 'while', 'for', 'switch', 'goto',
                      'this', 'true', 'false', 'nullptr', 'operator', 'using', 'namespace', 'static_assert'}
-TYPE_KEYWORDS = {'void', 'bool', 'char', 'char8_t', 'char16_t', 'char32_t', 'wchar_t', 'short', 'int', 'long', 'float',
-                 'double', 'signed', 'unsigned', 'auto', 'const', 'volatile', 'static', 'extern', 'inline', 'constexpr',
-                 'consteval', 'constinit', 'thread_local', 'register', 'virtual', 'explicit', 'friend', 'mutable',
-                 'typedef', 'struct', 'class', 'enum', 'union', 'typename'}
 CONSTRUCTOR_PREFIX = re.compile(r'(?:^|[;{}]|(?<!:):|template\s*<[^;{}]*>|\b(?:explicit|constexpr|inline))\s*$')
-TEMPLATE_ARGUMENTS = re.compile(r'(?<=[\w:])<((?:[\w:\s,*]|&(?!&)|(?<=\w)&&(?=\s*[,>]))*)>')
-TEMPLATE_EXPRESSION_KEYWORDS = NON_TYPE_KEYWORDS - {'true', 'false', 'nullptr'}
-DECLARATION_SUFFIX = re.compile(
-    r'\s*(?:&&?\s*)?(?:;|\{|->|\[\[|=(?!=)|(?:const|volatile|noexcept|override|final|requires|try)\b)')
 DECLARATION_SCOPE = re.compile(r'(?:\b(?:struct|class|union|namespace)\b[^;{}()]*|extern\s*"C"\s*)$')
+FUNCTION_BODY_HEAD = re.compile(r'\b(?:const|noexcept|override|final|mutable|try)$')
+APP_POINTER_VARIABLE = re.compile(r'\s*(?:const\s+)?' + APP_POINTER_TYPES + r'\s+')
 
 
 def matching_open(source, close):
@@ -117,9 +111,6 @@ def in_declaration_scope(source, position):
 def constructor_initializer_colon(source, colon):
     if source[colon - 1:colon] == ':' or source[colon + 1:colon + 2] == ':':
         return False
-    label = source[statement_start(source, colon):colon]
-    if '?' in label or re.match(r'\s*(?:case|default)\b', label):
-        return False
     close = skip_space_back(source, colon - 1)
     if source[close:close + 1] == ')':
         specifier_open = matching_open(source, close)
@@ -163,64 +154,108 @@ def is_member_initializer_name(source, position):
 
 def without_template_arguments(text):
     while True:
-        stripped = TEMPLATE_ARGUMENTS.sub(
-            lambda match: match.group(0) if set(re.findall(r'\w+', match.group(1))) & TEMPLATE_EXPRESSION_KEYWORDS else '', text)
+        stripped = re.sub(r'<[^<>;{}()]*>', '', text)
         if stripped == text:
             return text
         text = stripped
 
 
-def matching_close(source, open_paren):
-    depth = 0
-    for index in range(open_paren, len(source)):
-        if source[index] in '([{':
-            depth += 1
-        elif source[index] in ')]}':
-            depth -= 1
-            if depth == 0:
-                return index
-    return -1
-
-
-def ends_like_declaration(source, open_paren):
-    close = matching_close(source, open_paren)
-    return close >= 0 and DECLARATION_SUFFIX.match(source, close + 1) is not None
-
-
-def is_declaration(source, position, open_paren):
-    if not ends_like_declaration(source, open_paren):
-        return False
+def is_scope_declaration(source, position):
     prefix = without_template_arguments(source[statement_start(source, position):position])
     tokens = re.findall(r'[\w:]+|&&|[*&]|\S', prefix)
     words = [token for token in tokens if re.fullmatch(r'[\w:]+', token)]
     declarators = tokens[len(words):]
     if not words or tokens[:len(words)] != words or any(token not in ('*', '&', '&&') for token in declarators):
         return False
-    if any(word in NON_TYPE_KEYWORDS for word in words):
+    return not any(word in NON_TYPE_KEYWORDS for word in words)
+
+
+def is_app_pointer_variable(source, position):
+    return APP_POINTER_VARIABLE.fullmatch(source[statement_start(source, position):position]) is not None
+
+
+def is_exempt(source, position):
+    if source[:position].rstrip().endswith(('->', '.')):
         return False
-    if sum(word not in TYPE_KEYWORDS for word in words) > 1:
-        return False
-    if declarators and not in_declaration_scope(source, position):
-        return any(word in TYPE_KEYWORDS for word in words)
-    return True
+    if in_declaration_scope(source, position):
+        return is_member_initializer_name(source, position) or is_scope_declaration(source, position)
+    return is_app_pointer_variable(source, position)
+
+
+def matching_close(source, open_bracket):
+    depth = 0
+    for index in range(open_bracket, len(source)):
+        if source[index] in '([{':
+            depth += 1
+        elif source[index] in ')]}':
+            depth -= 1
+            if depth == 0:
+                return index
+    return len(source)
+
+
+def enclosing_bracket(source, position):
+    index = position - 1
+    while index >= 0:
+        char = source[index]
+        if char in ')]}':
+            index = matching_open(source, index)
+            if index < 0:
+                return -1
+        elif char in '([{':
+            return index
+        index -= 1
+    return -1
+
+
+def body_after_parameters(source, close):
+    index = close + 1
+    while index < len(source):
+        char = source[index]
+        if char in '([':
+            index = matching_close(source, index)
+        elif char in ';)]}':
+            return None
+        elif char == '{':
+            head = source[close + 1:index].rstrip()
+            if not head or head[-1] in ')}' or '->' in head or FUNCTION_BODY_HEAD.search(head):
+                return index, matching_close(source, index)
+            index = matching_close(source, index)
+        index += 1
+    return None
+
+
+def declaration_region(source, position):
+    opener = enclosing_bracket(source, position)
+    if opener < 0 or source[opener] == '[':
+        return 0, len(source)
+    if source[opener] == '(':
+        return body_after_parameters(source, matching_close(source, opener))
+    if in_declaration_scope(source, position):
+        return 0, len(source)
+    return position, matching_close(source, opener)
+
+
+def app_pointer_regions(source):
+    regions = {name: [(0, len(source))] for name in APP_ENTRY_POINTS}
+    declarations = (APP_POINTER_TYPES + r'\s+(\w+)\s*[=;,)]',
+                    r'auto\s+(\w+)\s*=\s*reinterpret_cast<' + APP_POINTER_TYPES + '>')
+    for pattern in declarations:
+        for match in re.finditer(pattern, source):
+            region = declaration_region(source, match.start(1))
+            if region:
+                regions.setdefault(match.group(1), []).append(region)
+    return regions
 
 
 def direct_app_calls(source):
-    pointers = set(re.findall(APP_POINTER_TYPES + r'\s+(\w+)\s*[=;,)]', source))
-    pointers |= set(re.findall(r'auto\s+(\w+)\s*=\s*reinterpret_cast<' + APP_POINTER_TYPES + '>', source))
-    pointers |= APP_ENTRY_POINTS & set(re.findall(r'\w+', source))
-    lines = []
-    for pointer in sorted(pointers):
+    lines = set()
+    for pointer, regions in app_pointer_regions(source).items():
         for match in re.finditer(r'(?<![\w:])' + re.escape(pointer) + r'\s*\(', source):
-            before = source[:match.start()].rstrip()
-            member = before.endswith(('->', '.'))
-            if member:
-                lines.append(source.count('\n', 0, match.start()) + 1)
-                continue
-            if is_member_initializer_name(source, match.start()) or is_declaration(source, match.start(), match.end() - 1):
-                continue
-            lines.append(source.count('\n', 0, match.start()) + 1)
-    return sorted(set(lines))
+            in_scope = any(start <= match.start() <= end for start, end in regions)
+            if in_scope and not is_exempt(source, match.start()):
+                lines.add(source.count('\n', 0, match.start()) + 1)
+    return sorted(lines)
 
 
 class LinuxAppHostTests(unittest.TestCase):
@@ -343,83 +378,88 @@ struct Host {
 """
         self.assertEqual(direct_app_calls(source), [7, 10, 11, 12, 13])
 
-    def test_the_cfi_guard_reads_case_labels_logical_and_noexcept_and_spaced_declarators_by_scope(self):
+    def test_the_cfi_guard_fails_closed_inside_function_bodies(self):
         source = """
 struct Host {
   ArdiaAppStopFunction stop_fn_ = nullptr;
   ArdiaAppAbiVersionFunction abi_version_fn = nullptr;
-  void Switch(int code) { switch (code) { case (Code()): stop_fn_(); } }
-  void Ok(bool ok) { ok&& abi_version_fn(); }
-  Host() noexcept(true) : stop_fn_(nullptr) {}
-  unsigned & abi_version_fn();
-  void Bitwise(unsigned ok) { ok& abi_version_fn(); ok * abi_version_fn(); }
-  void Default(int code) { switch (code) { default: stop_fn_(); } }
-  Host(int) noexcept(noexcept(Make())) : stop_fn_(nullptr) {}
-  const Foo<int, Bar>* abi_version_fn(int);
-  bool flag = ok && abi_version_fn();
-};
-int&& abi_version_fn();
-"""
-        self.assertEqual(direct_app_calls(source), [5, 6, 9, 10, 13])
-
-    def test_the_cfi_guard_finds_calls_after_operator_keywords_and_accepts_block_scope_declarations(self):
-        source = """
-struct Host {
-  ArdiaAppStopFunction stop_fn_ = nullptr;
-  ArdiaAppAbiVersionFunction abi_version_fn = nullptr;
+  void TrueTemplate() { low<true> abi_version_fn(); }
+  void FalseTemplate() { low<false> abi_version_fn(); }
   void And(bool ok) { ok and abi_version_fn(); }
   void Or(bool ok) { ok or abi_version_fn(); }
-  void Run() { unsigned& abi_version_fn(); }
-  void Operators(bool ok) { ok& abi_version_fn(); ok&& abi_version_fn(); ok * abi_version_fn(); }
-  void TwoNames(int ok) { ok foo abi_version_fn(); }
-  void Local() { const Foo<int, Bar<char>>* abi_version_fn(); static unsigned&& stop_fn_(); }
-  void Plain() { ArdiaEngineTask stop_fn_(nullptr); }
-  void Alternative(int ok) { ok xor abi_version_fn(); ok bitand abi_version_fn(); }
-  std::unique_ptr<Foo<int>> const& abi_version_fn(char);
-};
-"""
-        self.assertEqual(direct_app_calls(source), [5, 6, 8, 9, 12])
-
-    def test_the_cfi_guard_tells_comparisons_from_template_arguments_and_needs_a_declaration_suffix(self):
-        source = """
-struct Host {
-  ArdiaAppStopFunction stop_fn_ = nullptr;
-  ArdiaAppAbiVersionFunction abi_version_fn = nullptr;
-  void Ternary(int low, int high) { low < high and high > abi_version_fn() ? Yes() : No(); }
-  void And(int low, int high) { low < high and high > abi_version_fn(); }
-  void Logical(int low, int high) { low < high && high > abi_version_fn(); }
-  void Chained(int low, int high) { low < high > abi_version_fn(); }
-  void Compared(int ok) { Foo abi_version_fn() == ok; }
-  std::unique_ptr<Foo<int>> const& abi_version_fn(char);
-  void Local() { const Foo<int, Bar<char>>* abi_version_fn(); ArdiaEngineTask stop_fn_(nullptr); }
-  virtual Foo<Bar&>* abi_version_fn(long) const override;
-  Foo abi_version_fn(short) = delete;
-  auto abi_version_fn(float) -> int;
-  void Run() { unsigned& abi_version_fn(); }
-};
-"""
-        self.assertEqual(direct_app_calls(source), [5, 6, 7, 8, 9])
-
-    def test_the_cfi_guard_accepts_rvalue_and_literal_template_arguments_and_ref_qualifiers(self):
-        source = """
-struct Host {
-  ArdiaAppStopFunction stop_fn_ = nullptr;
-  ArdiaAppAbiVersionFunction abi_version_fn = nullptr;
-  Foo<Bar&&>* abi_version_fn();
-  std::bool_constant<true> abi_version_fn();
-  std::array<int, 4> abi_version_fn();
-  int abi_version_fn() &;
-  int abi_version_fn() &&;
+  void Logical(bool ok) { ok&& abi_version_fn(); }
+  void Bitwise(int ok) { ok& abi_version_fn(); }
+  void Product(int ok) { ok * abi_version_fn(); }
+  void Case(int code) { switch (code) { case (Code()): stop_fn_(); } }
+  void Default(int code) { switch (code) { default: stop_fn_(); } }
   void Mask(int mask) { abi_version_fn() & mask; }
   void Both(bool ok) { abi_version_fn() && ok; }
-  void And(int low, int high) { low < high and high > abi_version_fn(); }
-  void Logical(int low, int high) { low < high && high > abi_version_fn(); }
+  void Ternary(int low, int high) { low < high and high > abi_version_fn() ? Yes() : No(); }
   void Chained(int low, int high) { low < high > abi_version_fn(); }
-  void Attached(int low, int high) { low<high&& high> abi_version_fn(); }
-  int abi_version_fn() const& noexcept;
+  void Declared() { unsigned& abi_version_fn(); }
+  void Templated() { const Foo<int, Bar<char>>* abi_version_fn(); }
+  void Local() { ArdiaEngineTask stop_fn_(nullptr); }
+  void ConstLocal() { const ArdiaAppStopFunction stop_fn_(nullptr); }
 };
 """
-        self.assertEqual(direct_app_calls(source), [10, 11, 12, 13, 14, 15])
+        self.assertEqual(direct_app_calls(source), list(range(5, 20)))
+
+    def test_the_cfi_guard_exempts_only_declarations_at_namespace_and_class_scope(self):
+        source = """
+struct Host {
+  ArdiaAppAbiVersionFunction abi_version_fn = nullptr;
+  Foo<Bar &&>* abi_version_fn();
+  Foo<Bar&&>* abi_version_fn();
+  std::bool_constant<true> abi_version_fn();
+  unsigned & abi_version_fn();
+  int abi_version_fn() &;
+  int abi_version_fn() &&;
+  std::unique_ptr<Foo<int>> const& abi_version_fn(char);
+  virtual Foo<Bar&>* abi_version_fn(long) const override;
+  bool flag = ok && abi_version_fn();
+  int braced{low < high > abi_version_fn()};
+  static_assert(abi_version_fn());
+};
+int&& abi_version_fn();
+extern "C" {
+uint32_t abi_version_fn(void);
+}
+"""
+        self.assertEqual(direct_app_calls(source), [12, 13, 14])
+
+    def test_the_cfi_guard_exempts_only_member_initializer_names(self):
+        source = """
+struct Host {
+  ArdiaAppStopFunction stop_fn_ = nullptr;
+  ArdiaAppAbiVersionFunction abi_version_fn = nullptr;
+  uint32_t version;
+  Host() noexcept(true) : stop_fn_(nullptr) {}
+  Host(int) noexcept(noexcept(Make())) : stop_fn_(nullptr), version{0} {}
+  Host(char) : version(abi_version_fn()) {}
+  Host(long) : stop_fn_(nullptr), version(Clamp(1, abi_version_fn())) {}
+};
+Host::Host(short) : stop_fn_(nullptr), version(abi_version_fn()) {}
+"""
+        self.assertEqual(direct_app_calls(source), [8, 9, 11])
+
+    def test_the_cfi_guard_scopes_parameter_and_local_pointer_names(self):
+        source = """
+void Api(ArdiaEngineReply reply, void* context) { reply(context, "{}"); }
+void Other(void* context) { AppReply reply(Callback, context); }
+void Lambda() { Post([](ArdiaEngineTask task, uintptr_t context) { task(context); }); }
+void Unrelated() { Task task(1); }
+void Local() {
+  ArdiaEngineFdReady ready = Lookup();
+  ready(nullptr, 1, 2);
+}
+void Later() { Ready ready(1); }
+struct Holder {
+  Holder(ArdiaEngineReply callback) : callback_{callback} { callback(nullptr, "{}"); }
+  ArdiaEngineReply callback_ = nullptr;
+};
+void Typedef() { using Fn = void (*)(ArdiaEngineAsk ask); Ask ask(1); }
+"""
+        self.assertEqual(direct_app_calls(source), [2, 4, 8, 12])
 
     def test_app_host_wires_v2_api_never_dlcloses_and_hooks_lifecycle(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()
