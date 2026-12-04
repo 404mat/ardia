@@ -7,7 +7,7 @@ use ardia_engine::{
     EngineWindowId, OpenTab, Rect, Reply, Rgba, TabCommand,
 };
 use ardia_state::actions::{Action, PageUpdate};
-use ardia_state::model::PageKind;
+use ardia_state::model::{PageEngine, PageKind};
 use ardia_state::windows::{BrowserWindow, WindowKind};
 use ardia_state::{BrowserState, ProfileId, TabId, WindowId};
 use ardia_ui::UtilityWindowKind;
@@ -2623,7 +2623,23 @@ impl AppCoordinator {
 
     pub(crate) fn duplicate_in_engine(&self, source: &TabId, copy: &TabId) {
         let state = self.store().snapshot();
-        let (Some(listed), Some(engine)) = (state.tab(copy.as_str()), self.engine()) else {
+        let Some(listed) = state.tab(copy.as_str()) else {
+            return;
+        };
+        let source =
+            ardia_state::pin_share::holder_of_page(state.tab(source.as_str()).map(|t| &**t))
+                .unwrap_or(source);
+        if self.page_engine_of(&state, copy) == PageEngine::Webkit {
+            if !listed.is_incognito() {
+                crate::webkit::page::copy_history(
+                    copy,
+                    source,
+                    &state.engine_profile(&listed.profile_id),
+                );
+            }
+            return;
+        }
+        let Some(engine) = self.engine() else {
             return;
         };
         let live = ardia_state::pin_share::live_page_of(&state, source);
