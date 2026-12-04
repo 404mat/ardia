@@ -146,7 +146,11 @@ pub fn open_store(config: &LaunchConfig) -> anyhow::Result<(Arc<BrowserStore>, b
         report.source,
         report.dropped_rows,
         report.problem.map(|p| format!(", {p}")).unwrap_or_default(),
-        if store.snapshot().settings.cli_control { "on" } else { "off" }
+        if store.snapshot().settings.cli_control {
+            "on"
+        } else {
+            "off"
+        }
     );
     Ok((
         Arc::new(store),

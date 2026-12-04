@@ -18,6 +18,7 @@ const ASKS_CONTROL: &str = r#"{"manifest":2,"name":"ctl","title":"Control","vers
 const ASKS_NOTHING: &str =
     r#"{"manifest":2,"name":"notes","title":"Notes","version":"1.0.0","permissions":{}}"#;
 const DEADLINE: &str = "The control server didn't start.";
+const WINDOWS_STUB: &str = "the ardia command is not on Windows yet";
 
 struct Launch {
     app: Arc<AppCoordinator>,
@@ -272,6 +273,29 @@ fn the_engine_stopping_control_itself_is_not_the_persons_off_and_is_counted_by_c
         0,
         "Stop from the pill is never a self-stop"
     );
+}
+
+#[test]
+fn an_engine_without_a_control_server_leaves_control_on() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let dir = tempfile::tempdir().expect("data");
+    let run = launch(dir.path(), false, |_| {});
+    for message in [WINDOWS_STUB, ardia_engine::engine_api::UNSUPPORTED_REPLY] {
+        run.engine
+            .set_service_handler("ac_cli_control", move |_, _| {
+                Err(EngineError::Service {
+                    service: "ac_cli_control".to_owned(),
+                    message: message.to_owned(),
+                })
+            });
+        person(&run.app, true);
+        run.pump();
+        assert!(run.control_on(), "{message:?} turned control off");
+        assert!(
+            !run.app.control_stopped_itself(),
+            "{message:?} read as a failed control server"
+        );
+    }
 }
 
 #[test]
