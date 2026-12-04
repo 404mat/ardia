@@ -279,9 +279,14 @@ impl ImportWindowView {
             .profiles
             .iter()
             .filter(|profile| {
-                self.source_profiles.contains(&profile.id)
-                    || (browser.by_spaces()
-                        && profile.spaces.iter().any(|s| self.spaces.contains(&s.id)))
+                if browser.by_spaces() && !profile.spaces.is_empty() {
+                    profile.spaces.iter().any(|s| {
+                        self.spaces
+                            .contains(&browser.space_selection_id(profile, s))
+                    })
+                } else {
+                    self.source_profiles.contains(&profile.id)
+                }
             })
             .cloned()
             .collect()
@@ -1198,10 +1203,11 @@ fn profiles_body(view: &ImportWindowView) -> gpui::AnyElement {
             .spaces()
             .into_iter()
             .map(|(profile, space)| {
+                let selection = browser.space_selection_id(profile, space);
                 select_row(
                     view,
-                    format!("import-space:{}", space.id),
-                    view.spaces.contains(&space.id),
+                    format!("import-space:{selection}"),
+                    view.spaces.contains(&selection),
                     space_icon(space, &p),
                     if space.name.is_empty() {
                         "Space".to_owned()
@@ -1209,7 +1215,7 @@ fn profiles_body(view: &ImportWindowView) -> gpui::AnyElement {
                         space.name.clone()
                     },
                     Some(space_subtitle(browser, profile, space)),
-                    command(format!("import:space:{}", space.id)),
+                    command(format!("import:space:{selection}")),
                 )
             })
             .collect();
