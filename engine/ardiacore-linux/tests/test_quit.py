@@ -1,4 +1,5 @@
 import pathlib
+import platform
 import shutil
 import subprocess
 import tempfile
@@ -206,6 +207,7 @@ class QuitRouteTests(unittest.TestCase):
             (root / 'main.cc').write_text(source)
             binary = root / 'quit'
             built = subprocess.run([compiler, '-std=c++20', '-Wall', '-Werror', '-fsanitize=address,undefined',
+                                    *(['-no-pie'] if platform.system() == 'Linux' else []),
                                     '-fno-omit-frame-pointer', '-I', str(root), str(root / 'main.cc'), '-o', str(binary)],
                                    capture_output=True, text=True, timeout=120)
             self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
