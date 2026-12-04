@@ -20,13 +20,19 @@ pub fn note(text: &str) {
 }
 
 pub fn last_words(message: &'static str) {
+    stderr_io::last_words(message);
+}
+
+pub const LAST_WORDS_PREFIX: &[u8] = b"[ardia] ";
+
+#[cfg(unix)]
+pub fn last_line(message: &str) -> ([u8; 256], usize) {
     let mut line = [0u8; 256];
-    let prefix = b"[ardia] ";
     let body = message.as_bytes();
-    let length = (prefix.len() + body.len() + 1).min(line.len());
-    line[..prefix.len()].copy_from_slice(prefix);
-    let room = length - prefix.len() - 1;
-    line[prefix.len()..prefix.len() + room].copy_from_slice(&body[..room]);
+    let length = (LAST_WORDS_PREFIX.len() + body.len() + 1).min(line.len());
+    line[..LAST_WORDS_PREFIX.len()].copy_from_slice(LAST_WORDS_PREFIX);
+    let room = length - LAST_WORDS_PREFIX.len() - 1;
+    line[LAST_WORDS_PREFIX.len()..LAST_WORDS_PREFIX.len() + room].copy_from_slice(&body[..room]);
     line[length - 1] = b'\n';
-    stderr_io::last_words(&line[..length]);
+    (line, length)
 }

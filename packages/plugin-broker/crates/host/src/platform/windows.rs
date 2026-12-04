@@ -628,12 +628,17 @@ pub fn read_entry(relative: &str) -> Result<String, String> {
 }
 
 pub mod stderr_io {
+    use std::ffi::c_void;
     use std::ptr::{null, null_mut};
-    use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{GetFileType, WriteFile, FILE_TYPE_PIPE};
     use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE};
     use windows_sys::Win32::System::Pipes::{
         SetNamedPipeHandleState, PIPE_NOWAIT, PIPE_READMODE_BYTE,
+    };
+    use windows_sys::Win32::System::Threading::{
+        CreateThread, WaitForSingleObject, STACK_SIZE_PARAM_IS_A_RESERVATION,
     };
 
     pub fn make_nonblocking() -> bool {
@@ -657,24 +662,58 @@ pub mod stderr_io {
         }
     }
 
-    pub fn last_words(bytes: &[u8]) {
+    static LAST_WORDS_HANDLE: AtomicUsize = AtomicUsize::new(0);
+    static LAST_WORDS_LENGTH: AtomicUsize = AtomicUsize::new(0);
+    const LAST_WORDS_WAIT_MS: u32 = 200;
+
+    pub fn last_words(message: &'static str) {
         let handle = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
         if handle.is_null() || handle == INVALID_HANDLE_VALUE {
             return;
         }
-        last_words_to(handle, bytes);
+        last_words_on(handle, message);
     }
 
-    pub(crate) fn last_words_to(handle: HANDLE, bytes: &[u8]) {
+    pub(crate) fn last_words_on(handle: HANDLE, message: &'static str) {
+        LAST_WORDS_HANDLE.store(handle as usize, Ordering::Release);
+        LAST_WORDS_LENGTH.store(message.len(), Ordering::Release);
+        let speaker = unsafe {
+            CreateThread(
+                null(),
+                64 << 10,
+                Some(speak),
+                message.as_ptr().cast(),
+                STACK_SIZE_PARAM_IS_A_RESERVATION,
+                null_mut(),
+            )
+        };
+        if speaker.is_null() {
+            return;
+        }
+        unsafe {
+            WaitForSingleObject(speaker, LAST_WORDS_WAIT_MS);
+            CloseHandle(speaker);
+        }
+    }
+
+    unsafe extern "system" fn speak(message: *mut c_void) -> u32 {
+        let handle = LAST_WORDS_HANDLE.load(Ordering::Acquire) as HANDLE;
+        let length = LAST_WORDS_LENGTH.load(Ordering::Acquire);
+        let message = unsafe { std::slice::from_raw_parts(message.cast::<u8>(), length) };
         if unsafe { GetFileType(handle) } == FILE_TYPE_PIPE {
             let mode = PIPE_READMODE_BYTE | PIPE_NOWAIT;
             if unsafe { SetNamedPipeHandleState(handle, &mode, null(), null()) } == 0 {
-                return;
+                return 0;
             }
         }
-        let mut written = 0u32;
-        let chunk = bytes.len().min(u32::MAX as usize) as u32;
-        unsafe { WriteFile(handle, bytes.as_ptr(), chunk, &mut written, null_mut()) };
+        for part in [crate::stderr::LAST_WORDS_PREFIX, message, b"\n"] {
+            let mut written = 0u32;
+            let length = part.len().min(u32::MAX as usize) as u32;
+            if unsafe { WriteFile(handle, part.as_ptr(), length, &mut written, null_mut()) } == 0 {
+                return 0;
+            }
+        }
+        0
     }
 }
 
@@ -762,25 +801,26 @@ mod tests {
     static WAKE_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
-    fn last_words_into_a_full_pipe_return_at_once() {
+    fn last_words_return_while_another_thread_is_stuck_writing_the_log() {
+        use std::io::Write;
         use std::os::windows::io::AsRawHandle;
-        let (reader, writer) = std::io::pipe().unwrap();
+        let (reader, mut writer) = std::io::pipe().unwrap();
         let handle = writer.as_raw_handle() as usize;
-        let (done, finished) = std::sync::mpsc::channel();
+        let (writing, stuck) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let flood = vec![b'x'; 4 << 20];
-            stderr_io::last_words_to(handle as win::HANDLE, &flood);
-            stderr_io::last_words_to(handle as win::HANDLE, b"[ardia] over its limit\n");
-            let _ = done.send(());
+            let _ = writing.send(());
+            let _ = writer.write_all(&vec![b'x'; 4 << 20]);
         });
+        stuck.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let started = std::time::Instant::now();
+        stderr_io::last_words_on(handle as win::HANDLE, "over its limit");
+        let took = started.elapsed();
         assert!(
-            finished
-                .recv_timeout(std::time::Duration::from_secs(10))
-                .is_ok(),
-            "the last words blocked on a full pipe"
+            took < Duration::from_secs(2),
+            "the last words waited {took:?} behind a stuck log write"
         );
         drop(reader);
-        drop(writer);
     }
 
     #[test]

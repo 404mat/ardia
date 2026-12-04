@@ -35,6 +35,29 @@ impl ReaderDone {
     }
 }
 
+#[derive(Default)]
+struct StartupGate {
+    started: Mutex<Option<bool>>,
+    settled: Condvar,
+}
+
+impl StartupGate {
+    fn settle(&self, started: bool) {
+        *self.started.lock() = Some(started);
+        self.settled.notify_all();
+    }
+
+    fn started(&self) -> bool {
+        let mut started = self.started.lock();
+        loop {
+            if let Some(started) = *started {
+                return started;
+            }
+            self.settled.wait(&mut started);
+        }
+    }
+}
+
 #[cfg(unix)]
 mod unix_stream;
 
@@ -725,6 +748,18 @@ fn watcher_refused() -> bool {
     false
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static REFUSE_READER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn reader_refused() -> bool {
+    #[cfg(test)]
+    return REFUSE_READER.with(|refuse| refuse.replace(false));
+    #[cfg(not(test))]
+    false
+}
+
 pub fn spawn(
     launch: &Launch,
     publish: impl FnOnce(&Arc<Running>) -> bool,
@@ -750,11 +785,15 @@ pub fn spawn(
     let waiter = spawned.waiter;
     let drained = Arc::new(ReaderDone::default());
     let exit_drained = Arc::clone(&drained);
+    let startup = Arc::new(StartupGate::default());
+    let exit_startup = Arc::clone(&startup);
     let watch = move || {
         let (code, signal) = waiter.wait();
         watched.stop_writing();
         exit_drained.wait(READER_DRAIN_GRACE);
-        on_exit(code, signal);
+        if exit_startup.started() {
+            on_exit(code, signal);
+        }
     };
     let watcher = if watcher_refused() {
         Err(std::io::Error::other("the watcher was refused"))
@@ -770,6 +809,7 @@ pub fn spawn(
     }
     if !published {
         drained.finish();
+        startup.settle(true);
         return Ok(running);
     }
     let queued = Arc::clone(&running);
@@ -781,6 +821,9 @@ pub fn spawn(
         .name(format!("plugin-{name}-writes"))
         .spawn(move || queued.write_queued(writer, WRITE_DEADLINE))
         .and_then(|_| {
+            if reader_refused() {
+                return Err(std::io::Error::other("the reader was refused"));
+            }
             std::thread::Builder::new()
                 .name(format!("plugin-{name}-lines"))
                 .spawn(move || {
@@ -791,11 +834,13 @@ pub fn spawn(
                 })
         });
     if let Err(e) = started {
+        startup.settle(false);
         drained.finish();
         running.close();
         running.terminate(Duration::ZERO);
         return Err(format!("no reader ({e})"));
     }
+    startup.settle(true);
     Ok(running)
 }
 
@@ -1104,6 +1149,27 @@ mod tests {
         assert_eq!(
             exited.recv_timeout(Duration::from_secs(10)).unwrap(),
             Some(0)
+        );
+    }
+
+    #[test]
+    fn a_helper_whose_reader_cant_start_is_never_reported_as_exited() {
+        let dir = tempfile::tempdir().unwrap();
+        let launch = helper(dir.path(), "sleep 30");
+        let (exits, exited) = std::sync::mpsc::channel();
+        REFUSE_READER.with(|refuse| refuse.set(true));
+        let refused = spawn(
+            &launch,
+            |_| true,
+            |_| {},
+            move |code, signal| {
+                let _ = exits.send((code, signal));
+            },
+        );
+        assert!(refused.is_err_and(|reason| reason.contains("no reader")));
+        assert_eq!(
+            exited.recv_timeout(Duration::from_secs(10)),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
         );
     }
 

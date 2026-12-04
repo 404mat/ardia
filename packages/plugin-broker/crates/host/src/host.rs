@@ -163,12 +163,11 @@ impl Prepared {
         let point = {
             let [wake_r, wake_w] = self.wake.kept_handles();
             let kept = [0, 1, 2, channel, wake_r, wake_w];
-            let result = sandbox.confine(&ConfinePoint {
+            sandbox.confine(&ConfinePoint {
                 channel_fd: channel,
                 kept_fds: &kept,
                 threads: 2,
-            });
-            result
+            })
         };
         #[cfg(not(unix))]
         let point = {

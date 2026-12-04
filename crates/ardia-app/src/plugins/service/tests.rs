@@ -607,6 +607,31 @@ fn a_call_taken_before_the_exit_watcher_fails_to_start_is_answered_at_once() {
 }
 
 #[test]
+fn a_run_whose_reader_cant_start_fails_without_a_crash_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    write_plugin(
+        dir.path(),
+        "dev",
+        DEV,
+        &[("helper.sh", "while read -r line <&3; do :; done\n")],
+    );
+    let (service, _env) = service(dir.path());
+    service.start();
+    process::REFUSE_READER.with(|refuse| refuse.set(true));
+    approve(&service, "dev");
+    assert!(!process::REFUSE_READER.with(std::cell::Cell::get));
+    let failed = || {
+        matches!(
+            service.process_state("dev"),
+            Some(ProcessState::Failed(reason)) if reason.contains("no reader")
+        )
+    };
+    assert!(failed());
+    std::thread::sleep(Duration::from_millis(RESTART_DELAYS_MS[0] + 1500));
+    assert!(failed(), "{:?}", service.process_state("dev"));
+}
+
+#[test]
 fn a_removal_confirmed_for_one_folder_never_removes_its_replacement() {
     let dir = tempfile::tempdir().unwrap();
     write_plugin(

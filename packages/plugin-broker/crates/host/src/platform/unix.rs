@@ -435,8 +435,9 @@ pub mod stderr_io {
         }
     }
 
-    pub fn last_words(bytes: &[u8]) {
-        unsafe { libc::write(STDERR, bytes.as_ptr().cast(), bytes.len()) };
+    pub fn last_words(message: &'static str) {
+        let (line, length) = crate::stderr::last_line(message);
+        unsafe { libc::write(STDERR, line.as_ptr().cast(), length) };
     }
 }
 
