@@ -32,6 +32,7 @@ pkgbase = ardia-bin
 	depends = nspr
 	depends = nss
 	depends = openssl
+	depends = openssl-3
 	depends = pango
 	depends = polkit
 	depends = systemd-libs

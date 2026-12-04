@@ -164,6 +164,8 @@ class LinuxGpuiPackageTests(unittest.TestCase):
                        'libvulkan.so.1', 'libssl.so.3', 'libwayland-client.so.0'):
             self.assertIn(linux_formats.SONAME_ARCH_PACKAGES[soname], declared, soname)
         self.assertLessEqual(set(linux_formats.ARCH_ALWAYS), declared)
+        self.assertEqual({linux_formats.SONAME_ARCH_PACKAGES[name] for name in ('libssl.so.3', 'libcrypto.so.3')}, {'openssl-3'})
+        self.assertLessEqual({'openssl', 'openssl-3'}, declared)
 
     def test_a_pkgbuild_that_misses_a_library_the_build_needs_is_reported(self):
         with tempfile.TemporaryDirectory() as scratch:
