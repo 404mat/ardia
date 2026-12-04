@@ -167,6 +167,7 @@ class LinuxAppHostTests(unittest.TestCase):
             subprocess.run(
                 [compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-g',
                  '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
+                 *(['-no-pie'] if platform.system() == 'Linux' else []),
                  '-I', str(SOURCE), '-I', str(DESKTOP_SOURCE),
                  str(ROOT / 'tests/app_host_core_test.cc'),
                  str(LINUX / 'ac_linux_app_core.cc'),
@@ -201,6 +202,7 @@ class LinuxAppHostTests(unittest.TestCase):
             subprocess.run(
                 [compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-g',
                  '-DUSE_GLIB', '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
+                 *(['-no-pie'] if platform.system() == 'Linux' else []),
                  '-I', str(SOURCE), '-I', str(DESKTOP_SOURCE),
                  str(ROOT / 'tests/fd_watch_test.cc'),
                  str(LINUX / 'ac_linux_fd_watch.cc'),
