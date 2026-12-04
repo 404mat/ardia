@@ -21,7 +21,11 @@ use windows_sys::Win32::System::Threading as proc;
 
 use super::{Kind, Launch, MAX_INCOMING_LINE, open_log};
 
-pub(super) const HOST_BINARY_CANDIDATES: [&str; 1] = ["ardia-plugin-host.exe"];
+pub(super) const HOST_BINARY_CANDIDATES: [&str; 3] = [
+    "ardia-plugin-host.exe",
+    "../Helpers/ardia-plugin-host.exe",
+    "../Helpers/ArdiaPluginHost.exe",
+];
 
 const HRESULT_ALREADY_EXISTS: i32 = -2147024713;
 const SE_GROUP_ENABLED: u32 = 4;
