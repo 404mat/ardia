@@ -168,6 +168,9 @@ pub trait DesktopTransport: Send + Sync + 'static {
     fn capture_owner(&self) -> u64 {
         0
     }
+    fn has_questions(&self) -> bool {
+        false
+    }
     fn host_call(&self, verb: &str, args: &Value, window: u64, done: Done);
     fn engine_call(&self, name: &ServiceName, profile: &str, args: ServiceArgs) -> Reply<Value>;
     fn engine_call_secret(
@@ -569,6 +572,10 @@ impl DesktopTransport for ApiTransport {
 
     fn remove_sink(&self) {
         self.link.detach();
+    }
+
+    fn has_questions(&self) -> bool {
+        self.api.set_question_handler.is_some() && self.questioner.load(Ordering::Acquire) != 0
     }
 
     fn install_questions(&self, questions: Questions) {
@@ -988,6 +995,7 @@ struct DesktopShared {
     state: Mutex<DesktopState>,
     waiting_confirmations: Mutex<std::collections::VecDeque<EngineEvent>>,
     rejected: AtomicU64,
+    scroll_observer: std::sync::atomic::AtomicBool,
 }
 
 fn chromium_tab_id(answer: &Value) -> Option<i32> {
@@ -1808,6 +1816,7 @@ impl<T: DesktopTransport> DesktopEngine<T> {
             state: Mutex::new(DesktopState::default()),
             waiting_confirmations: Mutex::new(std::collections::VecDeque::new()),
             rejected: AtomicU64::new(0),
+            scroll_observer: std::sync::atomic::AtomicBool::new(false),
         });
         let weak: Weak<DesktopShared> = Arc::downgrade(&shared);
         transport.install_sink(Arc::new(move |topic, payload| {
@@ -1860,6 +1869,7 @@ impl<T: DesktopTransport> DesktopEngine<T> {
             return;
         }
         self.cancel_all_capture_copies();
+        self.shared.scroll_observer.store(false, Ordering::Release);
         self.transport.remove_questions();
         self.transport.remove_sink();
         let attached: Vec<u64> = {
@@ -3286,16 +3296,20 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         }
     }
 
-    fn page_view(&self, _: &NativeView, _: PageViewQuery) -> EngineResult<bool> {
-        Err(EngineError::Unsupported(
-            "inspect page views on this platform",
-        ))
+    fn page_view(&self, view: &NativeView, query: PageViewQuery) -> EngineResult<bool> {
+        self.page_view_op(view, query)
     }
 
-    fn set_scroll_observer(&self, _: bool) -> EngineResult<()> {
-        Err(EngineError::Unsupported(
-            "observe page scrolling on this platform",
-        ))
+    fn history_swipes_available(&self) -> bool {
+        self.shared.scroll_observer.load(Ordering::Acquire)
+    }
+
+    fn forward_page_wheel(&self, tab: EngineTabId, wheel: crate::PageWheel) -> EngineResult<()> {
+        self.forward_page_wheel_op(tab, wheel)
+    }
+
+    fn set_scroll_observer(&self, enabled: bool) -> EngineResult<()> {
+        self.set_scroll_observer_op(enabled)
     }
 }
 

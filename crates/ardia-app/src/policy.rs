@@ -133,6 +133,17 @@ impl HostPolicy for AppPolicy {
             .is_some_and(|coordinator| coordinator.holds_system_quit())
     }
 
+    fn page_scroll_input(
+        &self,
+        view: ardia_engine::ViewToken,
+        wheel: ardia_engine::PageWheel,
+        takes_swipes: bool,
+    ) -> bool {
+        self.coordinator
+            .upgrade()
+            .is_some_and(|app| app.page_scroll_from_native(view, wheel, takes_swipes))
+    }
+
     fn context_menu_items(
         &self,
         _tab: EngineTabId,

@@ -174,6 +174,16 @@ pub trait HostPolicy: Send + Sync {
         ArmedPanel::NotArmed
     }
 
+    fn page_scroll_input(
+        &self,
+        view: ViewToken,
+        wheel: crate::PageWheel,
+        takes_swipes: bool,
+    ) -> bool {
+        let _ = (view, wheel, takes_swipes);
+        false
+    }
+
     fn holds_terminate(&self) -> bool {
         false
     }
@@ -256,6 +266,16 @@ pub fn decide(
 }
 
 pub fn answer_json(policy: &dyn HostPolicy, question: &Value) -> Option<Value> {
+    if question.get("question")?.as_str()? == "pageScrollInput" {
+        let view = ViewToken::from_raw(wire_u64(question.get("view")?)?)?;
+        let wheel: crate::PageWheel =
+            serde_json::from_value(question.get("wheel")?.clone()).ok()?;
+        if !wheel.is_valid() {
+            return None;
+        }
+        let takes = question.get("takesSwipes")?.as_bool()?;
+        return Some(serde_json::json!({"handled": policy.page_scroll_input(view, wheel, takes)}));
+    }
     if question.get("question")?.as_str()? == "armedFilePanel" {
         let window = question
             .get("window")
@@ -307,6 +327,44 @@ pub fn answer(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn page_wheel_questions_keep_phases_and_refuse_invalid_input() {
+        struct WheelPolicy;
+        impl HostPolicy for WheelPolicy {
+            fn page_scroll_input(
+                &self,
+                view: ViewToken,
+                wheel: crate::PageWheel,
+                takes: bool,
+            ) -> bool {
+                assert_eq!(view.get(), 42);
+                assert_eq!(wheel.phase, crate::WheelPhase::Began);
+                assert_eq!(wheel.dx, 8.0);
+                takes
+            }
+        }
+        let mut question = json!({"question": "pageScrollInput", "view": "42", "takesSwipes": true,
+            "wheel": {"x": 3, "y": 4, "dx": 8, "dy": 0, "precise": true,
+                "phase": "began", "momentum": "none", "time": 1.25}});
+        assert_eq!(
+            answer_json(&WheelPolicy, &question),
+            Some(json!({"handled": true}))
+        );
+        question["takesSwipes"] = json!(false);
+        assert_eq!(
+            answer_json(&WheelPolicy, &question),
+            Some(json!({"handled": false}))
+        );
+        question["wheel"]["phase"] = json!("unknown");
+        assert_eq!(answer_json(&WheelPolicy, &question), None);
+        question["wheel"]["phase"] = json!("began");
+        question["wheel"]["dx"] = json!(100_001);
+        assert_eq!(answer_json(&WheelPolicy, &question), None);
+        question["wheel"]["dx"] = json!(8);
+        question["view"] = json!("0");
+        assert_eq!(answer_json(&WheelPolicy, &question), None);
+    }
 
     #[test]
     fn default_policy_creates_normal_and_popup_windows_only() {

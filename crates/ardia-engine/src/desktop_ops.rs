@@ -195,6 +195,60 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         Ok((payload, native))
     }
 
+    pub(super) fn page_view_op(
+        &self,
+        view: &NativeView,
+        query: PageViewQuery,
+    ) -> EngineResult<bool> {
+        let payload =
+            json!({"op": "pageViewQuery", "view": view.token().get().to_string(), "query": query});
+        let answer = self.now("engine.op", self.engine_target(payload))?;
+        field("pageViewQuery", &answer, "value")
+    }
+
+    pub(super) fn forward_page_wheel_op(
+        &self,
+        tab: EngineTabId,
+        wheel: crate::PageWheel,
+    ) -> EngineResult<()> {
+        if !wheel.is_valid() {
+            return Err(EngineError::bad_argument("the wheel input is invalid"));
+        }
+        let answer = self.now(
+            "tab.op",
+            self.tab_target(tab, json!({"op": "forwardWheel", "wheel": wheel})),
+        )?;
+        if field::<bool>("forwardWheel", &answer, "forwarded")? {
+            Ok(())
+        } else {
+            Err(EngineError::failed(
+                "the engine did not forward the wheel input",
+            ))
+        }
+    }
+
+    pub(super) fn set_scroll_observer_op(&self, enabled: bool) -> EngineResult<()> {
+        self.shared.scroll_observer.store(false, Ordering::Release);
+        if enabled && !self.transport.has_questions() {
+            return Err(EngineError::Unsupported(
+                "page input needs synchronous engine questions",
+            ));
+        }
+        let answer = self.now(
+            "engine.op",
+            self.engine_target(json!({"op": "setScrollObserver", "enabled": enabled})),
+        )?;
+        if field::<bool>("setScrollObserver", &answer, "enabled")? != enabled {
+            return Err(EngineError::BadReply(
+                "the scroll observer did not change state".into(),
+            ));
+        }
+        self.shared
+            .scroll_observer
+            .store(enabled, Ordering::Release);
+        Ok(())
+    }
+
     pub(super) fn query_op(&self, query: EngineQuery) -> EngineResult<Value> {
         self.now("engine.op", self.engine_target(payload_of(&query)?))
     }

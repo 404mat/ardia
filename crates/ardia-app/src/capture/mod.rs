@@ -217,16 +217,26 @@ impl AppCoordinator {
         });
     }
 
-    pub(crate) fn capture_scrolled_in(&self, window: &WindowId) {
+    pub(crate) fn capture_scrolled_in(&self, window: &WindowId, wheel: ardia_engine::PageWheel) {
         let Some(tab) = self.bridge.lock().capture.tab_of(window) else {
             return;
         };
+        #[cfg(target_os = "macos")]
+        let _ = wheel;
         #[cfg(target_os = "macos")]
         if let Some(view) = self.tab_views(&tab).and_then(|views| views.page_view) {
             scroll::forward_current_scroll(view);
         }
         #[cfg(not(target_os = "macos"))]
-        let _ = tab;
+        {
+            let (Some(engine), Some(tab)) = (self.engine(), self.engine_tab(&tab)) else {
+                return;
+            };
+            if let Err(problem) = engine.forward_page_wheel(tab, wheel) {
+                log::debug!("the capture scroll was not forwarded: {problem}");
+                return;
+            }
+        }
         let settle = self.bridge.lock().capture.note_scroll(window);
         self.take_capture_frame(window);
         let window = window.clone();
