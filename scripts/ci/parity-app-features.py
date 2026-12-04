@@ -76,7 +76,7 @@ def ui(action='dump',node=None):
   if r.returncode:raise Blocked('Windows UIA unavailable: '+r.stderr[-500:])
   return json.loads(r.stdout or '[]')
  import pyatspi
- desktop=pyatspi.Registry.getDesktop(0);nodes=[];objects={}
+ desktop=pyatspi.Registry.getDesktop(0);nodes=[];objects={};apps=[]
  def visit(e,path,parent,window,depth=0):
   if len(nodes)>1800 or depth>25:return
   try:
@@ -88,8 +88,10 @@ def ui(action='dump',node=None):
  for i in range(desktop.childCount):
   try:
    app=desktop[i]
-   if app.get_process_id()==proc.pid:visit(app,[i],'','')
-  except Exception:pass
+   pid=app.get_process_id();apps.append({'name':app.name,'pid':pid})
+   if pid==proc.pid:visit(app,[i],'','')
+  except Exception as e:apps.append({'error':repr(e)})
+ save('accessibility-apps',apps)
  if action=='act':
   e=objects[node];act=e.queryAction()
   if not act.nActions:raise Blocked('UI node has no ordinary action')
@@ -114,6 +116,16 @@ def pointer(window,x,y):
   if not ids:raise Blocked('ordinary native utility window unavailable: '+window)
   subprocess.run(['xdotool','mousemove','--window',ids[-1],str(x),str(y),'click','1'],check=True,timeout=5)
  time.sleep(.5)
+def import_escape():
+ if windows:
+  r=subprocess.run(['pwsh','-NoProfile','-File',str(root/'scripts/windows/parity-app-ui.ps1'),'-AppPid',str(proc.pid),'-Action','escape','-Node','Import'],capture_output=True,text=True,timeout=10)
+  if r.returncode:raise Blocked(r.stderr[-500:])
+ else:
+  r=subprocess.run(['xdotool','search','--onlyvisible','--pid',str(proc.pid),'--name','Import'],capture_output=True,text=True,timeout=5)
+  ids=r.stdout.split()
+  if not ids:raise Blocked('normal Import window unavailable for Escape')
+  subprocess.run(['xdotool','key','--window',ids[-1],'Escape'],check=True,timeout=5)
+ time.sleep(.5)
 def find(name,window=None):
  nodes=ui();matches=[n for n in nodes if n['name'].casefold()==name.casefold() and (not window or window.casefold() in n['window'].casefold())]
  if not matches:raise Blocked('ordinary accessibility node unavailable: '+name)
@@ -136,29 +148,42 @@ def shortcuts():
  return {'list':names,'persisted':s,'tabsBefore':len(before),'tabsAfter':len(after)}
 def close_dismissal():
  rpc('settings.set',{'values':{'warnBeforeClosingWindow':True}})
- target=rpc('windows.create',{'url':'about:blank'})['id']
- rpc('new_tab',{'window':target,'url':'about:blank#second'})
+ target=rpc('windows.create',{'url':'ardia://history'})['id']
+ rpc('new_tab',{'window':target,'url':'ardia://bookmarks'})
  time.sleep(.5);before=rpc('windows');key('ctrl-shift-w',target);time.sleep(.5);shot('03-close-warning')
  nodes=ui()
  if not any(n['name'].lower() in ['cancel','keep window','keep browsing'] for n in nodes):raise Blocked('close command sent; no observable ordinary confirmation to dismiss')
  key('escape',target);time.sleep(.5);after=rpc('windows');shot('04-close-dismissed')
  assert target in json.dumps(after),'Escape removed the browser window'
  return {'before':before,'after':after,'target':target}
-def select_profiles():
- for node in ui():
+def select_profiles(browser):
+ nodes=ui();checkboxes=[n for n in nodes if 'Import' in n.get('window','') and 'check' in n.get('role','').lower()]
+ if browser=='firefox' and not checkboxes:
+  pointer('Import',54,256)
+ for node in checkboxes:
   if 'Import' in node.get('window','') and 'check' in node.get('role','').lower() and node.get('checked') is False:
    ui('act',node['id']);time.sleep(.2)
 def settings_only_shutdown():
  global quit_requested
  rpc('settings.set',{'values':{'shortcuts':{'openSettings':'f6'}}});key('f6');time.sleep(.5);shot('settings-before-browser-close')
- if not any('Settings' in n.get('window','') for n in ui()):raise Blocked('ordinary Settings window was not observable')
+ def settings_visible():
+  if windows:return any('Settings' in n.get('window','') for n in ui())
+  r=subprocess.run(['xdotool','search','--onlyvisible','--pid',str(proc.pid),'--name','^Settings$'],capture_output=True,text=True,timeout=5)
+  return r.returncode==0 and bool(r.stdout.strip())
+ until(settings_visible,10)
  rpc('windows.close',{'window':main});shot('settings-only-after-browser-close')
+ def browser_windows_closed():
+  remaining=rpc('windows')
+  return {'windows':remaining} if not remaining else False
+ remaining=until(browser_windows_closed,10)
+ assert settings_visible(),'Settings disappeared before normal quit'
+ save('settings-only-windows',remaining)
  rpc('quit');quit_requested=True
  proc.wait(timeout=15)
  text=(out/'stderr.log').read_text(errors='replace')
  assert proc.returncode==0,'Settings-only shutdown returned '+str(proc.returncode)
  assert 'panicked at' not in text,'Settings-only shutdown logged a Rust panic'
- return {'exitCode':proc.returncode,'remainingWindowsBeforeQuit':'Settings only'}
+ return {'exitCode':proc.returncode,'remainingWindowsBeforeQuit':remaining,'settingsVisible':True}
 def import_browser(browser):
  key('f8');time.sleep(1);shot('05-'+browser+'-import-choose')
  try:act('Firefox' if browser=='firefox' else 'Zen')
@@ -171,18 +196,22 @@ def import_browser(browser):
     if n.get('checked') is False:ui('act',n['id'])
   except Blocked:pass
  act('Continue')
+ picked=False
  for i in range(4):
   time.sleep(.8);shot('06-'+browser+'-stage-'+str(i));nodes=ui();names=[n['name'] for n in nodes]
   if any(x in names for x in ['Done','Import Complete','Import complete','Finish importing']):break
-  if 'Continue' in names:select_profiles();act('Continue');continue
+  if 'Continue' in names:
+   if not picked:select_profiles(browser);picked=True
+   act('Continue');continue
   if 'Import' in names:act('Import');continue
   if 'Replace' in names:
-   key('escape','settings');continue
+   import_escape();continue
   break
  time.sleep(1);save(browser+'-profiles',rpc('profiles.list'));save(browser+'-history',rpc('history.search',{'query':'example','limit':100}))
  if not any(n['name'] in ['Done','Import Complete','Import complete','Finish importing'] for n in ui()):raise Blocked('import entered through ordinary UI but completion not observed')
  history=rpc('history.search',{'query':'example','limit':100})
- assert history.get('items'),'import finished without synthetic history'
+ expected={'https://in-wal.example/','https://developer.mozilla.example/docs','https://www.mozilla.example/','https://tagged.example/'}
+ assert expected<={r['url'] for r in history.get('items',[])},'import finished without all four synthetic history URLs'
  act('Finish importing' if any(n['name']=='Finish importing' for n in ui()) else 'Done')
  return {'history':history,'completion':'ordinary import Done observed','favicons':'checked independently after quit'}
 def clash():
@@ -191,15 +220,17 @@ def clash():
  key('f8');time.sleep(.7)
  try:act('Firefox')
  except Blocked:pointer('Import',200,170)
- act('Continue');time.sleep(.8)
+ act('Continue');time.sleep(.8);picked=False
  for attempt in range(4):
   names=[n['name'] for n in ui()]
   if 'Replace' in names:break
-  if 'Continue' in names:select_profiles();act('Continue');time.sleep(.6)
+  if 'Continue' in names:
+   if not picked:select_profiles('firefox');picked=True
+   act('Continue');time.sleep(.6)
   else:break
  try:find('Replace')
  except Blocked:raise Blocked('fixture import did not produce an ordinary clash prompt; safe dismissal remains unverified')
- shot('07-import-clash');key('escape','settings')
+ shot('07-import-clash');import_escape()
  until(lambda:any(n['name']=='Finish importing' for n in ui()),20)
  act('Finish importing');after=rpc('profiles.list');shot('08-import-clash-escape')
  before_ids={x['id'] for x in before};after_ids={x['id'] for x in after}
@@ -222,6 +253,12 @@ env.update(ARDIA_BACKGROUND='1',ARDIA_DATA_DIR=str(data),ARDIA_TEST_INPUT='1',AR
 exe=Path(a.app)/('Ardia.exe' if windows else 'chrome')
 stdout=open(out/'stdout.log','w');stderr=open(out/'stderr.log','w')
 try:
+ if not windows:
+  import dbus
+  bus=dbus.SessionBus();status=bus.get_object('org.a11y.Bus','/org/a11y/bus')
+  dbus.Interface(status,'org.freedesktop.DBus.Properties').Set('org.a11y.Status','IsEnabled',dbus.Boolean(True))
+  import pyatspi
+  pyatspi.Registry.getDesktop(0)
  proc=subprocess.Popen([str(exe),'--no-onboarding']+([] if windows else ['--ozone-platform=x11']),cwd=str(exe.parent),env=env,stdout=stdout,stderr=stderr,start_new_session=not windows)
  def ready():
   global connection
