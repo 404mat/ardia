@@ -246,7 +246,7 @@ struct QuestionExchange::ActiveRegistry {
 };
 
 QuestionExchange::ActiveRegistry& QuestionExchange::Registry() {
-  static ActiveRegistry registry;
+  static ActiveRegistry& registry = *new ActiveRegistry();
   return registry;
 }
 
