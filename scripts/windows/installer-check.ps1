@@ -164,6 +164,7 @@ try {
   $owned = @(Get-Content -LiteralPath (Join-Path $folder $GpuiLayout.Manifest) | ForEach-Object { $_.Trim() })
   $pending = @((Get-ItemProperty -LiteralPath "HKCU:\Software\Ardia\PendingOwnFiles" -ErrorAction SilentlyContinue).($folder.ToLowerInvariant()))
   if (-not ($owned -contains $legacyAsset) -and -not ($pending -contains $legacyAsset)) { throw "the upgrade lost the retry record for the locked $legacyAsset" }
+  if (Test-Path -LiteralPath (Join-Path $folder "ardia-webui-files.txt")) { throw "the upgrade recorded $legacyAsset but kept ardia-webui-files.txt" }
   Invoke-Quietly (Resolve-Path -LiteralPath $Setup).Path "the upgrade after the legacy asset unlocked"
   if (Test-Path -LiteralPath $legacyPath) { throw "the next upgrade didn't remove $legacyAsset once it unlocked" }
   if (Test-Path -LiteralPath (Join-Path $folder "ardia-ui")) { throw "the next upgrade left the emptied ardia-ui folder" }

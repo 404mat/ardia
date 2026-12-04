@@ -394,23 +394,26 @@ begin
   end;
 end;
 
-procedure KeepOwnership(Path: String; Failed: TStringList);
+function KeepOwnership(Path: String; Failed: TStringList): Boolean;
 var
   I: Integer;
   Lines: TArrayOfString;
   Pending, Earlier: String;
 begin
+  Result := True;
   if Failed.Count = 0 then Exit;
   SetArrayLength(Lines, Failed.Count);
   for I := 0 to Failed.Count - 1 do
     Lines[I] := Failed[I];
   if SaveStringsToUTF8FileWithoutBOM(Path, Lines, True) then Exit;
+  Result := False;
   Pending := Failed[0];
   for I := 1 to Failed.Count - 1 do
     Pending := Pending + #0 + Failed[I];
   if RegQueryMultiStringValue(HKCU, PendingOwnKey, PendingOwnValue, Earlier) and (Earlier <> '') then
     Pending := Earlier + #0 + Pending;
-  if RegWriteMultiStringValue(HKCU, PendingOwnKey, PendingOwnValue, Pending) then
+  Result := RegWriteMultiStringValue(HKCU, PendingOwnKey, PendingOwnValue, Pending);
+  if Result then
     Log('Own files: ' + Path + ' could not record the files left behind, so the next install retries them from ' + PendingOwnKey)
   else
     Log('Own files: neither ' + Path + ' nor ' + PendingOwnKey + ' could record the files left behind');
@@ -465,7 +468,7 @@ begin
 #endif
 end;
 
-procedure RemoveRetiredShell(Folder: String; Failed: TStringList);
+function RemoveRetiredShell(Folder: String; Failed: TStringList): Boolean;
 var
   Entry: String;
   Entries, WebUiOwned: TArrayOfString;
@@ -473,6 +476,7 @@ var
   Removed, Kept: TStringList;
   I: Integer;
 begin
+  Result := False;
   WebUiListed := ReadManifest(Folder, 'ardia-webui-files.txt', WebUiOwned);
   ExtractTemporaryFile('retired-shell.txt');
   if not LoadStringsFromFile(ExpandConstant('{tmp}\retired-shell.txt'), Entries) then
@@ -487,7 +491,9 @@ begin
     for I := 0 to GetArrayLength(Entries) - 1 do
     begin
       Entry := Trim(Entries[I]);
-      if InList(Kept, Entry) then
+      if CompareText(Entry, 'ardia-webui-files.txt') = 0 then
+        Log('Retired shell: ardia-webui-files.txt goes once the files it lists are removed or recorded')
+      else if InList(Kept, Entry) then
         Log('Retired shell: ' + Entry + ' is kept, so it stays')
       else if ExactEntryValid(Entry) then
         RemoveOwnedFile(Folder, Entry, Removed, Failed)
@@ -504,6 +510,7 @@ begin
           RemoveOwnedFile(Folder, Entry, Removed, Failed);
       end;
     RemoveEmptyFolders(Folder, Removed);
+    Result := True;
   finally
     Removed.Free;
     Kept.Free;
@@ -560,7 +567,7 @@ procedure RemoveFilesNoLongerShipped;
 var
   Folder: String;
   Failed: TStringList;
-  StaleChecked: Boolean;
+  StaleChecked, RetiredChecked: Boolean;
 begin
   Folder := ExpandConstant('{app}');
   if not FileExists(Folder + '\{#ShellMarker}') then
@@ -576,10 +583,14 @@ begin
   Failed := TStringList.Create;
   try
     StaleChecked := RemoveStaleOwnFiles(Folder, Failed);
-    RemoveRetiredShell(Folder, Failed);
+    RetiredChecked := RemoveRetiredShell(Folder, Failed);
     if StaleChecked then
       RegDeleteValue(HKCU, PendingOwnKey, PendingOwnValue);
-    KeepOwnership(Folder + '\ardia-{#Shell}-files.txt', Failed);
+    if not KeepOwnership(Folder + '\ardia-{#Shell}-files.txt', Failed) then
+      Log('Retired shell: the files left behind went unrecorded, so ardia-webui-files.txt stays to name them next time')
+    else if RetiredChecked and FileExists(Folder + '\ardia-webui-files.txt') and PathWithoutLinks(Folder, 'ardia-webui-files.txt') then
+      if not DeleteFile(Folder + '\ardia-webui-files.txt') then
+        Log('Retired shell: could not remove ardia-webui-files.txt');
   finally
     Failed.Free;
   end;
