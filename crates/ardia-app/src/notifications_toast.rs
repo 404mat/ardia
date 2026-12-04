@@ -708,6 +708,29 @@ impl DesktopNotifications {
 mod tests {
     use super::*;
 
+    const APARTMENT_TESTS: [&str; 2] = [
+        "a_clean_start_menu_gets_an_ardia_app_id_without_replacing_other_shortcuts",
+        "toast_xml_contains_safe_text_site_icon_and_silence",
+    ];
+
+    #[test]
+    fn each_apartment_test_passes_as_the_only_thread_in_the_apartment() {
+        let module = module_path!().split_once("::").map_or("", |(_, rest)| rest);
+        for name in APARTMENT_TESTS {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([&format!("{module}::{name}"), "--exact", "--test-threads=1"])
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{name} alone exited with {:?}\n{stdout}\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+
     #[test]
     fn timed_out_toasts_keep_their_activation_and_com_reports_the_live_token() {
         assert_eq!(dismissal_action(ToastDismissalReason::TimedOut, true), None);
