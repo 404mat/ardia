@@ -663,23 +663,8 @@ impl PluginService {
                 false,
             )
         } else if let Some(sidecar) = &manifest.sidecar {
-            let first = &sidecar.run[0];
-            let local = !std::path::Path::new(first).is_absolute()
-                && (first.contains('/') || (cfg!(windows) && first.contains('\\')));
-            let checked = if local { pinned_entry(first)? } else { None };
-            let launched = match &checked {
-                Some(path) => path.to_string_lossy().into_owned(),
-                None => process::local_program(first, &folder).ok_or_else(|| {
-                    format!(
-                        "{first} wasn't found, or isn't a program file inside the plugin's folder"
-                    )
-                })?,
-            };
-            let program = match &checked {
-                Some(_) => launched.clone(),
-                None if local => folder.join(first).to_string_lossy().into_owned(),
-                None => launched.clone(),
-            };
+            let (launched, program) =
+                process::sidecar_program(&sidecar.run[0], &folder, pinned_entry)?;
             (
                 launched,
                 program,

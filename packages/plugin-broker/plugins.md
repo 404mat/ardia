@@ -1347,3 +1347,7 @@ process for script hosts) over an overlapped duplex named pipe passed via
 native sidecars with `permissions.network`. Once Windows GPUI packaging
 (`scripts/windows/assemble-gpui.ps1`, #6200) lands, copy `ardia-plugin-host.exe`
 beside `ardia.exe` in the assembled directory.
+A sidecar installed below `Program Files`, `Program Files (x86)` or
+`%LOCALAPPDATA%\Programs` gets read and execute on its install folder; anywhere
+else, its AppContainer is granted the executable alone, so files beside it stay
+unreadable unless they already grant AppContainer access.

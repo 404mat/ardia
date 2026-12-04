@@ -646,29 +646,63 @@ mod os {
             let trimmed = text.trim();
             return (!trimmed.is_empty()).then(|| trimmed.to_owned());
         }
-        let path = root.path().ok()?.join(name);
-        let target = std::fs::read_link(path).ok()?;
-        Some(target.to_string_lossy().into_owned())
+        let root_path = root.path().ok()?;
+        let target = std::fs::read_link(root_path.join(name)).ok()?;
+        let target = crate::plugins::process::strip_verbatim_str(&target.to_string_lossy());
+        let root_text = crate::plugins::process::strip_verbatim_str(&root_path.to_string_lossy());
+        Some(version_beneath(&target, &root_text).unwrap_or(target))
+    }
+
+    pub(super) fn version_beneath(target: &str, root: &str) -> Option<String> {
+        let target = Path::new(target);
+        if !target.is_absolute() {
+            return None;
+        }
+        let parent = crate::plugins::process::normalize_path(&target.parent()?.to_string_lossy());
+        if parent != crate::plugins::process::normalize_path(root) {
+            return None;
+        }
+        let version = target.file_name()?.to_str()?;
+        super::is_legacy_version(version).then(|| version.to_owned())
+    }
+
+    #[cfg(test)]
+    thread_local! {
+        pub(super) static REFUSE_FINAL_RENAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    fn final_rename_refused() -> bool {
+        #[cfg(test)]
+        return REFUSE_FINAL_RENAME.with(std::cell::Cell::get);
+        #[cfg(not(test))]
+        return false;
     }
 
     pub(super) fn swap_pointer(root: &Root, name: &str, target: &Path) -> bool {
         let target_text = crate::plugins::process::strip_verbatim_str(&target.to_string_lossy());
-        let previous = read_pointer(root, name);
         let staged = format!(".pointer-{}", rand_tag());
         if root.replace(&staged, target_text.as_bytes()).is_err() {
             root.remove(&staged);
             return false;
         }
-        if root.remove_reparse_point(name).is_err() {
-            root.remove(&staged);
-            return false;
-        }
-        if root.rename(&staged, name).is_ok() {
+        let backup = format!(".pointer-previous-{}", rand_tag());
+        let moved_aside = match root.rename_link(name, &backup) {
+            Ok(()) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(_) => {
+                root.remove(&staged);
+                return false;
+            }
+        };
+        if !final_rename_refused() && root.rename(&staged, name).is_ok() {
+            if moved_aside && !matches!(root.remove_reparse_point(&backup), Ok(true)) {
+                root.remove(&backup);
+            }
             return true;
         }
         root.remove(&staged);
-        if let Some(previous) = previous {
-            let _ = root.replace(name, previous.as_bytes());
+        if moved_aside {
+            let _ = root.rename_link(&backup, name);
         }
         false
     }
@@ -817,6 +851,95 @@ mod tests;
 #[cfg(all(test, windows))]
 mod windows_tests {
     use super::*;
+
+    fn junction_home(root: &Path) -> (PathBuf, LegacyInstall) {
+        let home = root.join("cli-home");
+        let bin = home.join("0.6.0").join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("ardia.exe"), b"old").unwrap();
+        let linked = std::process::Command::new("cmd")
+            .arg("/c")
+            .arg("mklink")
+            .arg("/J")
+            .arg(home.join("current"))
+            .arg(home.join("0.6.0"))
+            .status()
+            .unwrap();
+        assert!(linked.success());
+        let entry = resolve(
+            "cli",
+            &LegacySpec {
+                program: "ardia".into(),
+                root: KNOWN_ROOTS[1].into(),
+                current: "current".into(),
+            },
+            None,
+            true,
+            home.to_str(),
+        )
+        .unwrap();
+        (home, entry)
+    }
+
+    #[test]
+    fn a_junction_to_a_version_beside_it_reads_as_that_version() {
+        assert_eq!(
+            os::version_beneath(r"C:\cli\0.6.0", r"C:\cli"),
+            Some("0.6.0".to_owned())
+        );
+        assert_eq!(os::version_beneath(r"C:\elsewhere\0.6.0", r"C:\cli"), None);
+        assert_eq!(os::version_beneath(r"C:\cli\nested\0.6.0", r"C:\cli"), None);
+        assert_eq!(
+            os::version_beneath(r"C:\cli\not-a-version", r"C:\cli"),
+            None
+        );
+        assert_eq!(os::version_beneath("0.6.0", r"C:\cli"), None);
+    }
+
+    #[test]
+    fn an_install_whose_current_is_a_junction_is_adopted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (home, entry) = junction_home(tmp.path());
+        let managed = tmp.path().join("Programs").join("cli").join("current");
+        assert!(installed(&entry));
+        let held = lock(&entry, &managed);
+        assert_eq!(held.outcome, Adoption::Adopted);
+        assert_eq!(adopt_locked(&held, &entry, &managed), Adoption::Adopted);
+        drop(held);
+        let root = crate::plugins::beneath::Folder::open(&home).unwrap();
+        let pointer = os::read_pointer(&root, "current").unwrap();
+        assert_eq!(
+            crate::plugins::process::normalize_path(&pointer),
+            crate::plugins::process::normalize_path(&managed.to_string_lossy())
+        );
+        assert!(
+            root.names()
+                .unwrap_or_default()
+                .iter()
+                .all(|name| !name.starts_with(".pointer-"))
+        );
+    }
+
+    #[test]
+    fn a_swap_that_fails_after_staging_puts_the_old_junction_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (home, _) = junction_home(tmp.path());
+        let root = crate::plugins::beneath::Folder::open(&home).unwrap();
+        assert_eq!(os::read_pointer(&root, "current").as_deref(), Some("0.6.0"));
+        os::REFUSE_FINAL_RENAME.with(|refuse| refuse.set(true));
+        let swapped = os::swap_pointer(&root, "current", &tmp.path().join("Programs").join("cli"));
+        os::REFUSE_FINAL_RENAME.with(|refuse| refuse.set(false));
+        assert!(!swapped);
+        assert_eq!(os::read_pointer(&root, "current").as_deref(), Some("0.6.0"));
+        assert!(std::fs::read_link(home.join("current")).is_ok());
+        assert!(home.join("0.6.0").join("bin").join("ardia.exe").is_file());
+        assert!(
+            root.names()
+                .unwrap_or_default()
+                .iter()
+                .all(|name| !name.starts_with(".pointer-"))
+        );
+    }
 
     #[test]
     fn a_running_process_counts_as_started_and_an_exited_one_does_not() {

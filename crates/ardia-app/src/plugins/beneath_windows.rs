@@ -330,7 +330,7 @@ impl Folder {
         Ok(Self::new(file))
     }
 
-    pub(crate) fn remove_reparse_point(&self, name: &str) -> io::Result<bool> {
+    fn open_unfollowed(&self, name: &str, access: u32) -> io::Result<Option<File>> {
         let mut name = name_utf16(name)?;
         let byte_len = (2 * name.len()) as u16;
         let name = win::UNICODE_STRING {
@@ -350,7 +350,7 @@ impl Folder {
         let status = unsafe {
             nt::NtCreateFile(
                 &mut handle,
-                fs::DELETE | fs::SYNCHRONIZE | fs::FILE_READ_ATTRIBUTES,
+                access | fs::SYNCHRONIZE | fs::FILE_READ_ATTRIBUTES,
                 &attributes,
                 &mut result,
                 null(),
@@ -362,9 +362,11 @@ impl Folder {
                 0,
             )
         };
-        let Some(file) =
-            absent(nt_status(status).map(|()| unsafe { File::from_raw_handle(handle) }))?
-        else {
+        absent(nt_status(status).map(|()| unsafe { File::from_raw_handle(handle) }))
+    }
+
+    pub(crate) fn remove_reparse_point(&self, name: &str) -> io::Result<bool> {
+        let Some(file) = self.open_unfollowed(name, fs::DELETE)? else {
             return Ok(false);
         };
         if file.metadata()?.file_attributes() & fs::FILE_ATTRIBUTE_REPARSE_POINT == 0 {
@@ -372,6 +374,18 @@ impl Folder {
         }
         dispose(file)?;
         Ok(true)
+    }
+
+    pub(crate) fn rename_link(&self, from: &str, to: &str) -> io::Result<()> {
+        let Some(file) = self.open_unfollowed(from, fs::DELETE)? else {
+            return Err(io::ErrorKind::NotFound.into());
+        };
+        let meta = file.metadata()?;
+        let link = meta.file_attributes() & fs::FILE_ATTRIBUTE_REPARSE_POINT != 0;
+        if !link && !meta.is_file() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        rename_entry(&file, None, &name_utf16(to)?, false)
     }
 
     pub fn create_folder(&self, name: &str) -> io::Result<()> {

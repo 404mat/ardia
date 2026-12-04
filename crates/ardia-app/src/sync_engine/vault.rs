@@ -301,18 +301,29 @@ impl Vault {
         if let Some(exists) = self.drive_chain_exists() {
             return exists.unwrap_or(false);
         }
-        !matches!(self.local_chain_state(), Ok(false))
+        match self.local_chain_state() {
+            Ok(exists) => exists,
+            Err(problem) => !missing(&problem),
+        }
     }
 
     pub fn local_chain_state(&self) -> std::io::Result<bool> {
         #[cfg(unix)]
-        return Ok(is_dir(&self.chain_path()));
+        {
+            if !is_dir(&self.folder) {
+                return Err(std::io::ErrorKind::NotFound.into());
+            }
+            Ok(is_dir(&self.chain_path()))
+        }
         #[cfg(windows)]
-        return match self.open_chain() {
-            Ok(_) => Ok(true),
-            Err(problem) if missing(&problem) => Ok(false),
-            Err(problem) => Err(problem),
-        };
+        {
+            let root = crate::plugins::beneath::Folder::open_read_only(&self.folder)?;
+            match root.folder_at(self.keys.chain_tag()) {
+                Ok(_) => Ok(true),
+                Err(problem) if missing(&problem) => Ok(false),
+                Err(problem) => Err(problem),
+            }
+        }
     }
 
     #[cfg(windows)]

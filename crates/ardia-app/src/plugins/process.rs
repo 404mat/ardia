@@ -296,6 +296,33 @@ fn is_batch_script(path: &str) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
 }
 
+pub fn sidecar_program(
+    first: &str,
+    folder: &Path,
+    pinned: impl FnOnce(&str) -> Result<Option<PathBuf>, String>,
+) -> Result<(String, String), String> {
+    let local = !Path::new(first).is_absolute()
+        && (first.contains('/') || (cfg!(windows) && first.contains('\\')));
+    let checked = if local { pinned(first)? } else { None };
+    let launched = match &checked {
+        Some(path) => path.to_string_lossy().into_owned(),
+        None => local_program(first, folder).ok_or_else(|| {
+            format!("{first} wasn't found, or isn't a program file inside the plugin's folder")
+        })?,
+    };
+    if cfg!(windows) && is_batch_script(&launched) {
+        return Err(format!(
+            "{first} is a batch script, and a sidecar has to be a program file"
+        ));
+    }
+    let program = match &checked {
+        Some(_) => launched.clone(),
+        None if local => folder.join(first).to_string_lossy().into_owned(),
+        None => launched.clone(),
+    };
+    Ok((launched, program))
+}
+
 pub fn local_program(first: &str, plugin: &Path) -> Option<String> {
     found_program(first, plugin).filter(|program| !(cfg!(windows) && is_batch_script(program)))
 }
@@ -947,6 +974,22 @@ mod portable_tests {
         assert!(!is_batch_script(r"C:\tools\helper.exe"));
         assert!(!is_batch_script(r"C:\tools\helper.cmd.exe"));
         assert!(!is_batch_script("/usr/bin/batch"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_verified_official_batch_script_is_refused_like_any_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugin = dir.path().join("plugin");
+        std::fs::create_dir_all(&plugin).unwrap();
+        let verified = dir.path().join("verified").join("helper.cmd");
+        let refused = sidecar_program(r".\helper.cmd", &plugin, |_| Ok(Some(verified.clone())));
+        assert!(refused.is_err(), "{refused:?}");
+        let program = dir.path().join("verified").join("helper.exe");
+        let (launched, recorded) =
+            sidecar_program(r".\helper.exe", &plugin, |_| Ok(Some(program.clone()))).unwrap();
+        assert_eq!(launched, program.to_string_lossy());
+        assert_eq!(recorded, launched);
     }
 
     #[cfg(windows)]

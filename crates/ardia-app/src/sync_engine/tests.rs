@@ -422,6 +422,25 @@ fn deleting_a_chain_clears_a_write_that_was_interrupted_while_staging() {
 
 #[cfg(windows)]
 #[test]
+fn a_vanished_windows_vault_root_is_an_error_not_an_empty_vault() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("unplugged-drive");
+    let keys = Arc::new(SyncKeys::new(&[13u8; 32][..]));
+    let vault = super::vault::Vault::new(&folder, keys, Arc::new(super::vault::PlainFolders));
+    let state = vault.local_chain_state();
+    assert_eq!(
+        state.as_ref().err().map(std::io::Error::kind),
+        Some(std::io::ErrorKind::NotFound),
+        "{state:?}"
+    );
+    assert!(!vault.chain_exists());
+    assert_eq!(vault.status(), super::vault::ChainStatus::Unavailable);
+    std::fs::create_dir_all(&folder).unwrap();
+    assert!(matches!(vault.local_chain_state(), Ok(false)));
+}
+
+#[cfg(windows)]
+#[test]
 fn a_chain_windows_cannot_open_is_unavailable_not_missing() {
     let root = tempfile::tempdir().unwrap();
     let folder = root.path().join("Ardia Sync");
