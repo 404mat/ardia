@@ -365,6 +365,7 @@ pub struct AppCoordinator {
     launch_tail: Mutex<Vec<crate::counted::Counted<Job>>>,
     pub(crate) shows_windows_before_tabs: AtomicBool,
     pub(crate) first_window_tabs_shown: AtomicBool,
+    pub(crate) first_window_hold_since: Mutex<Option<std::time::Instant>>,
     pub(crate) shutting_down: Arc<AtomicBool>,
     pub(crate) quit_attempt: Mutex<Option<QuitAttempt>>,
     download_quit_holds: Mutex<HashMap<u64, DownloadQuitHold>>,
@@ -467,6 +468,7 @@ impl AppCoordinator {
             launch_tail: Mutex::new(Vec::new()),
             shows_windows_before_tabs: AtomicBool::new(false),
             first_window_tabs_shown: AtomicBool::new(false),
+            first_window_hold_since: Mutex::new(None),
             shutting_down,
             quit_attempt: Mutex::new(None),
             download_quit_holds: Mutex::new(HashMap::new()),
@@ -5605,6 +5607,87 @@ mod tests {
         assert_eq!(mock.live_tabs().len(), 1);
         app.pump();
         assert_eq!(mock.live_tabs().len(), 2);
+    }
+
+    #[test]
+    fn secondary_windows_wait_while_the_focused_window_profile_is_loading() {
+        let store = Arc::new(BrowserStore::in_memory(
+            ardia_state::BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(
+                    ardia_state::persistence::session::LoadOptions::default(),
+                ),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch("unit-primary-hold"),
+        ));
+        let mock = Arc::new(ardia_engine::MockBrowserEngine::started());
+        let engine: Arc<dyn BrowserEngine> = mock.clone();
+        let app = AppCoordinator::new(store, engine, CoordinatorConfig::default());
+        app.show_windows_before_tabs();
+        let work = app
+            .dispatch_action(Action::CreateProfile {
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            })
+            .expect("work profile")
+            .profile
+            .expect("work id");
+        let first = app
+            .dispatch_action(Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: None,
+                url: Some("https://first.example/".into()),
+                frame: None,
+            })
+            .expect("first window")
+            .window
+            .expect("first id");
+        let second = app
+            .dispatch_action(Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: Some(work.clone()),
+                url: Some("https://second.example/".into()),
+                frame: None,
+            })
+            .expect("second window")
+            .window
+            .expect("second id");
+        assert_eq!(app.focused_window().as_ref(), Some(&second));
+        app.bridge.lock().profile_waits.insert(work.clone(), 1);
+        let opened = |app: &AppCoordinator| -> Vec<WindowId> {
+            app.take_effects()
+                .into_iter()
+                .filter_map(|effect| match effect {
+                    ShellEffect::OpenBrowserWindow { window, .. } => Some(window),
+                    _ => None,
+                })
+                .collect()
+        };
+        app.start();
+        assert_eq!(opened(&app), vec![second.clone()]);
+        for _ in 0..3 {
+            app.mark_dirty();
+            app.pump();
+            assert!(
+                opened(&app).is_empty(),
+                "a secondary window opened while the focused window's profile was still loading"
+            );
+        }
+        assert!(
+            !app.first_window_tabs_shown
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
+
+        *app.first_window_hold_since.lock() =
+            Some(std::time::Instant::now() - std::time::Duration::from_secs(3));
+        app.mark_dirty();
+        app.pump();
+        assert_eq!(opened(&app), vec![first]);
+        assert!(
+            app.first_window_tabs_shown
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
     }
 
     #[test]

@@ -391,6 +391,7 @@ pub fn create(
 }
 
 pub fn finish_start(service: &PluginService, data_dir: &Path) {
+    let _release = service::DiscoveryRelease(service);
     after_update::take_quit_stops(
         data_dir,
         &crate::counted::token()
@@ -619,5 +620,24 @@ mod tests {
         assert!(!service.start_if_running());
         service.watch_folders();
         assert!(!service.watching_folders());
+    }
+
+    #[test]
+    fn discovery_waiters_are_released_when_a_background_start_unwinds() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = std::fs::canonicalize(dir.path()).unwrap();
+        let service = PluginService::new(
+            PluginFolders::new(data.clone(), data.join("config")),
+            Arc::new(CoordinatorEnv::new(Weak::new())),
+        );
+        service.begin_async_start();
+        let waiter = service.when_discovered().expect("discovery waiter");
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _release = service::DiscoveryRelease(&service);
+            panic!("background plugin start failed");
+        }));
+        assert!(unwound.is_err());
+        assert!(!service.is_discovering());
+        assert!(futures::executor::block_on(waiter).is_ok());
     }
 }

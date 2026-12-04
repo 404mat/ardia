@@ -1912,22 +1912,10 @@ mod platform {
         }
     }
 
-    type PendingInstall =
-        std::sync::Arc<parking_lot::Mutex<Option<crate::update_prewarm::InstallHold>>>;
-
-    fn replace_pending_install(
-        slot: &PendingInstall,
-        next: Option<crate::update_prewarm::InstallHold>,
-    ) {
-        if let Some(previous) = std::mem::replace(&mut *slot.lock(), next) {
-            previous.cancel();
-        }
-    }
-
     pub struct DriverIvars {
         standard: Retained<AnyObject>,
         shown_build: std::cell::RefCell<Option<String>>,
-        pending_install: PendingInstall,
+        pending_install: crate::update_prewarm::PendingInstall,
     }
 
     define_class!(
@@ -1958,21 +1946,21 @@ mod platform {
                 let user: Bool = unsafe { msg_send![state, userInitiated] };
                 let channel = item_channel(item);
                 let build = item_build(item);
-                *self.ivars().shown_build.borrow_mut() = Some(build.clone());
+                *self.ivars().shown_build.borrow_mut() = (!build.is_empty()).then(|| build.clone());
                 if stage != STAGE_INSTALLING
                     && !super::on_channel(channel.as_deref(), current_channel())
                 {
                     if user.as_bool() {
                         note_later(SwitchEvent::Switched(current_channel()));
                     }
-                    replace_pending_install(&self.ivars().pending_install, None);
+                    self.ivars().pending_install.clear();
                     crate::update_prewarm::reject();
                     return skip_keeping_skips(reply);
                 }
                 if stage == STAGE_INSTALLING {
                     match answer_for_staged(&build, &item_version(item), channel.as_deref(), user.as_bool()) {
                         StagedAnswer::Skip => {
-                            replace_pending_install(&self.ivars().pending_install, None);
+                            self.ivars().pending_install.clear();
                             crate::update_prewarm::reject();
                             return skip_keeping_skips(reply);
                         }
@@ -1982,7 +1970,7 @@ mod platform {
                                 crate::update_prewarm::before_install(&build, move |outcome| {
                                     reply.answer_install(outcome);
                                 });
-                            replace_pending_install(&self.ivars().pending_install, Some(hold));
+                            self.ivars().pending_install.replace(Some(hold));
                             return;
                         }
                         StagedAnswer::Keep => {
@@ -2003,13 +1991,13 @@ mod platform {
                     return reply.call((CHOICE_DISMISS,));
                 }
                 let installing_build = (stage == STAGE_INSTALLING).then_some(build);
-                let pending_install = std::sync::Arc::clone(&self.ivars().pending_install);
+                let pending_install = self.ivars().pending_install.clone();
                 let reply = reply.copy();
                 let carried = crate::counted::carried();
                 let watched = block2::RcBlock::new(move |choice: isize| {
                     let _counting = carried.enter();
                     if choice == CHOICE_SKIP {
-                        replace_pending_install(&pending_install, None);
+                        pending_install.clear();
                         crate::update_prewarm::reject();
                         let build = installing_build.clone();
                         later(std::time::Duration::ZERO, move || {
@@ -2025,7 +2013,7 @@ mod platform {
                         let hold = crate::update_prewarm::before_install(build, move |outcome| {
                             reply.answer_install(outcome);
                         });
-                        replace_pending_install(&pending_install, Some(hold));
+                        pending_install.replace(Some(hold));
                         return;
                     }
                     reply.call((choice,));
@@ -2042,11 +2030,12 @@ mod platform {
                     .shown_build
                     .borrow()
                     .clone()
-                    .or_else(|| super::staged().map(|staged| staged.build));
+                    .or_else(|| super::staged().map(|staged| staged.build))
+                    .filter(|build| !build.is_empty());
                 if let Some(build) = build.as_deref() {
                     crate::update_prewarm::warm(build);
                 }
-                let pending_install = std::sync::Arc::clone(&self.ivars().pending_install);
+                let pending_install = self.ivars().pending_install.clone();
                 let reply = reply.copy();
                 let carried = crate::counted::carried();
                 let watched = block2::RcBlock::new(move |choice: isize| {
@@ -2058,11 +2047,11 @@ mod platform {
                         let hold = crate::update_prewarm::before_install(build, move |outcome| {
                             reply.answer_install(outcome);
                         });
-                        replace_pending_install(&pending_install, Some(hold));
+                        pending_install.replace(Some(hold));
                         return;
                     }
                     if choice == CHOICE_SKIP {
-                        replace_pending_install(&pending_install, None);
+                        pending_install.clear();
                         crate::update_prewarm::reject();
                     }
                     reply.call((choice,));
@@ -2074,7 +2063,7 @@ mod platform {
 
             #[unsafe(method(dismissUpdateInstallation))]
             fn dismiss_installation(&self) {
-                replace_pending_install(&self.ivars().pending_install, None);
+                self.ivars().pending_install.clear();
                 *self.ivars().shown_build.borrow_mut() = None;
                 let _: () = unsafe { msg_send![&*self.ivars().standard, dismissUpdateInstallation] };
             }
@@ -2086,7 +2075,7 @@ mod platform {
             let this = QuietDriver::alloc().set_ivars(DriverIvars {
                 standard,
                 shown_build: std::cell::RefCell::new(None),
-                pending_install: std::sync::Arc::new(parking_lot::Mutex::new(None)),
+                pending_install: crate::update_prewarm::PendingInstall::default(),
             });
             unsafe { msg_send![super(this), init] }
         }

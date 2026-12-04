@@ -43,6 +43,14 @@ const STORAGE_KEYS: usize = 1000;
 const MAX_OPEN_URLS: usize = 10;
 pub const PANEL_PARAM: &str = "ardiaPanel";
 
+pub(crate) struct DiscoveryRelease<'a>(pub(crate) &'a PluginService);
+
+impl Drop for DiscoveryRelease<'_> {
+    fn drop(&mut self) {
+        self.0.finish_discovery();
+    }
+}
+
 pub trait PluginEnv: Send + Sync {
     fn notify(&self);
     fn window_eligible(&self, window: &WindowId) -> bool;
@@ -548,14 +556,6 @@ impl PluginService {
     }
 
     fn start_inner(&self, respect_stopped: bool) -> bool {
-        struct DiscoveryRelease<'a>(&'a PluginService);
-
-        impl Drop for DiscoveryRelease<'_> {
-            fn drop(&mut self) {
-                self.0.finish_discovery();
-            }
-        }
-
         let _release = DiscoveryRelease(self);
         if respect_stopped && self.state.lock().stopped {
             return false;

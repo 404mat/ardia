@@ -89,6 +89,15 @@ fn utility_kind(kind: WindowKind) -> Option<UtilityWindowKind> {
     }
 }
 
+const PRIMARY_TABS_HOLD: std::time::Duration = std::time::Duration::from_secs(2);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WindowTabs {
+    Started,
+    Waiting,
+    Unreachable,
+}
+
 pub(crate) fn primary_browser_window(state: &BrowserState) -> Option<WindowId> {
     state
         .focus_order
@@ -166,23 +175,22 @@ impl AppCoordinator {
         let primary_tabs_shown = self
             .first_window_tabs_shown
             .load(std::sync::atomic::Ordering::Acquire);
-        if shows_before_tabs && !primary_tabs_shown && requested == 0 {
-            let primary = primary_browser_window(&state);
-            self.open_new_windows(&state, &engine, primary.as_ref());
-            if self.bridge.lock().gpui_requested.len() > requested {
-                self.windows_waiting_to_show
-                    .store(true, std::sync::atomic::Ordering::Release);
-                self.mark_dirty();
-                return;
-            }
-        } else if !shows_before_tabs || primary_tabs_shown {
-            self.open_new_windows(&state, &engine, None);
-            if shows_before_tabs && self.bridge.lock().gpui_requested.len() > requested {
-                self.windows_waiting_to_show
-                    .store(true, std::sync::atomic::Ordering::Release);
-                self.mark_dirty();
-                return;
-            }
+        let holding_for_primary = !primary_tabs_shown
+            && self
+                .shows_windows_before_tabs
+                .load(std::sync::atomic::Ordering::Acquire);
+        let primary = primary_browser_window(&state);
+        let only_window = if holding_for_primary {
+            primary.as_ref()
+        } else {
+            None
+        };
+        self.open_new_windows(&state, &engine, only_window);
+        if shows_before_tabs && self.bridge.lock().gpui_requested.len() > requested {
+            self.windows_waiting_to_show
+                .store(true, std::sync::atomic::Ordering::Release);
+            self.mark_dirty();
+            return;
         }
         self.take_in_strays(&state, &engine);
         self.refresh_profile_bindings(&state);
@@ -204,6 +212,7 @@ impl AppCoordinator {
         crate::webkit::context_menu::set_search_engine(&search.id, &search.name);
         self.reconcile_webkit(&self.store().snapshot());
         let state = self.store().snapshot();
+        let mut primary_tabs = None;
         self.bridge.lock().lifecycle.begin_pass();
         for window in state
             .window_order
@@ -211,13 +220,16 @@ impl AppCoordinator {
             .filter_map(|id| state.window(id.as_str()))
         {
             if window.kind.has_tabs() {
-                self.show_window_tabs(&state, window, &engine);
+                let shown = self.show_window_tabs(&state, window, &engine);
+                if primary.as_ref() == Some(&window.id) {
+                    primary_tabs = Some(shown);
+                }
             }
         }
         self.bridge.lock().lifecycle.end_pass();
         self.note_shown_tabs(&state, ardia_state::store::now_ms());
         self.release_closed_hidden_pages();
-        if !primary_tabs_shown {
+        if !primary_tabs_shown && self.primary_tabs_released(primary.is_some(), primary_tabs) {
             self.first_window_tabs_shown
                 .store(true, std::sync::atomic::Ordering::Release);
             let state = self.store().snapshot();
@@ -238,6 +250,53 @@ impl AppCoordinator {
         self.sync_global_hotkey();
         self.apply_command_scroll_zoom(state.settings.command_scroll_zoom);
         self.apply_page_scroll_bars(state.settings.page_scroll_bars);
+    }
+
+    fn primary_tabs_released(&self, has_primary: bool, primary_tabs: Option<WindowTabs>) -> bool {
+        match primary_tabs {
+            Some(WindowTabs::Started | WindowTabs::Unreachable) => true,
+            None if !has_primary => true,
+            _ => self.primary_hold_ran_out(),
+        }
+    }
+
+    fn primary_hold_ran_out(&self) -> bool {
+        let (since, first) = {
+            let mut held = self.first_window_hold_since.lock();
+            let first = held.is_none();
+            (*held.get_or_insert_with(std::time::Instant::now), first)
+        };
+        if first {
+            self.later_under(
+                "first-window-hold",
+                crate::counted::token(),
+                PRIMARY_TABS_HOLD,
+                |coordinator| coordinator.mark_dirty(),
+            );
+        }
+        let ran_out = since.elapsed() >= PRIMARY_TABS_HOLD;
+        if ran_out {
+            log::warn!(
+                "the first window's tabs didn't start within {} ms; opening the other windows",
+                PRIMARY_TABS_HOLD.as_millis()
+            );
+        }
+        ran_out
+    }
+
+    fn profile_unreachable(&self, state: &BrowserState, profile: &ProfileId) -> bool {
+        let original = if profile.is_incognito() {
+            profile.incognito_original()
+        } else {
+            profile.clone()
+        };
+        if !state.profiles.contains_key(&original) {
+            return true;
+        }
+        let bridge = self.bridge.lock();
+        [profile, &original]
+            .into_iter()
+            .any(|id| bridge.profile_failures.get(id).copied().unwrap_or(0) >= PROFILE_ATTEMPTS)
     }
 
     fn open_new_windows(
@@ -790,12 +849,16 @@ impl AppCoordinator {
         state: &BrowserState,
         window: &BrowserWindow,
         engine: &Arc<dyn BrowserEngine>,
-    ) {
+    ) -> WindowTabs {
         let Some(engine_window) = self.engine_window(&window.id) else {
-            return;
+            return WindowTabs::Waiting;
         };
         let Some(profile) = self.resolve_profile(&window.profile_id) else {
-            return;
+            return if self.profile_unreachable(state, &window.profile_id) {
+                WindowTabs::Unreachable
+            } else {
+                WindowTabs::Waiting
+            };
         };
         let set = self.bridge.lock().window_profiles.get(&window.id) != Some(&window.profile_id);
         if set {
@@ -814,7 +877,7 @@ impl AppCoordinator {
                         &window.profile_id,
                         &problem,
                     ) {
-                        return;
+                        return WindowTabs::Waiting;
                     }
                 }
             }
@@ -915,6 +978,7 @@ impl AppCoordinator {
                 self.park_hidden_page(engine_window, engine_tab, first);
             }
         }
+        WindowTabs::Started
     }
 
     pub(crate) fn forget_engine_profile(&self, engine_profile: EngineProfileId) -> Vec<ProfileId> {
