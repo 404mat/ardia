@@ -3805,14 +3805,23 @@ class LinuxAppHost : public BrowserCollectionObserver,
       }
       if (!x || !y || !width || !height || *width <= 0 || *height <= 0 ||
           *width > 32767 || *height > 32767 || !std::isfinite(scale) || scale <= 0.0 || scale > 16.0 ||
-          *width * scale > 32767.0 || *height * scale > 32767.0 ||
-          !linux_app::PlaceWaylandPage(browser, parent, gfx::Rect(*x, *y, *width, *height),
-                                      static_cast<float>(scale), sibling)) {
+          *width * scale > 32767.0 || *height * scale > 32767.0) {
+        return ErrorDict("invalid Wayland placement");
+      }
+      const bool placed = linux_app::PlaceWaylandPage(
+          browser, parent, gfx::Rect(*x, *y, *width, *height),
+          static_cast<float>(scale), sibling);
+      auto current = hosted_.find(browser);
+      if (current == hosted_.end() || current->second.wayland_lease != *lease ||
+          current->second.parent != parent) {
+        return ErrorDict("the page closed while placing it");
+      }
+      if (!placed) {
         linux_app::HideWaylandPage(browser);
-        hosted.wayland_visible = false;
+        current->second.wayland_visible = false;
         return ErrorDict("could not place the Wayland page");
       }
-      hosted.wayland_visible = true;
+      current->second.wayland_visible = true;
       return OkDict();
     }
     return ErrorDict("unsupported Wayland view operation");

@@ -25,8 +25,7 @@ impl SharedWaylandDisplay {
         Self(display)
     }
 
-    #[cfg(feature = "wayland")]
-    pub(crate) fn as_ptr(self) -> std::ptr::NonNull<std::ffi::c_void> {
+    pub fn as_ptr(self) -> std::ptr::NonNull<std::ffi::c_void> {
         self.0
     }
 }

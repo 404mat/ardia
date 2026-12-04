@@ -8,6 +8,7 @@
 #include "ui/base/base_window.h"
 #include "ui/ozone/platform_selection.h"
 #include "ui/platform_window/extensions/wayland_extension.h"
+#include "ui/views/widget/widget.h"
 
 namespace ardiacore::linux_app {
 
@@ -41,13 +42,19 @@ bool PlaceWaylandPage(BrowserWindowInterface* browser, uint64_t parent,
   auto* extension = WaylandPageExtension(browser);
   auto* sibling = WaylandPageExtension(above);
   void* sibling_surface = sibling ? sibling->EmbeddedPageSurface() : nullptr;
-  if (!extension || !extension->PlaceEmbeddedPage(
-          reinterpret_cast<void*>(static_cast<uintptr_t>(parent)), bounds,
-          scale, sibling_surface)) {
+  ui::BaseWindow* window = browser ? browser->GetWindow() : nullptr;
+  auto* widget = window ? views::Widget::GetWidgetForNativeWindow(window->GetNativeWindow()) : nullptr;
+  if (!extension || !widget) {
     return false;
   }
-  browser->GetWindow()->ShowInactive();
-  return true;
+  auto alive = widget->GetWeakPtr();
+  ui::BaseWindow* sibling_window = above ? above->GetWindow() : nullptr;
+  auto* sibling_widget = sibling_window ? views::Widget::GetWidgetForNativeWindow(sibling_window->GetNativeWindow()) : nullptr;
+  base::WeakPtr<views::Widget> sibling_alive = sibling_widget ? sibling_widget->GetWeakPtr() : nullptr;
+  window->ShowInactive();
+  return alive && (!above || sibling_alive) && extension->PlaceEmbeddedPage(
+      reinterpret_cast<void*>(static_cast<uintptr_t>(parent)), bounds,
+      scale, sibling_surface);
 }
 
 void HideWaylandPage(BrowserWindowInterface* browser) {

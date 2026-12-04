@@ -49,7 +49,7 @@
  #include <string>
 
  #include "base/logging.h"
-@@ -149,7 +150,70 @@
+@@ -149,7 +150,83 @@
    event_source->CancelActiveTouches(EventTimeForNow());
  }
 
@@ -90,10 +90,23 @@
 +  wl_subsurface_place_above(embedded_subsurface_.get(),
 +                           above ? static_cast<wl_surface*>(above) : parent_surface);
 +  embedded_scale_ = scale;
++  auto weak_this = AsWeakPtr();
 +  SetWindowScale(scale);
++  if (!weak_this) {
++    return false;
++  }
 +  SetBoundsInDIP(gfx::Rect(bounds.size()));
++  if (!weak_this) {
++    return false;
++  }
 +  OnSurfaceConfigureEvent();
++  if (!weak_this) {
++    return false;
++  }
 +  WaylandWindow::Show(true);
++  if (!weak_this) {
++    return false;
++  }
 +  connection()->Flush();
 +  return true;
 +}
@@ -120,7 +133,7 @@
    if (xdg_toplevel_) {
      return;
    }
-@@ -171,6 +235,11 @@
+@@ -171,6 +245,11 @@
  }
 
  void WaylandToplevelWindow::Hide() {
@@ -132,7 +145,7 @@
    if (!xdg_toplevel_) {
      return;
    }
-@@ -210,7 +279,7 @@
+@@ -210,7 +289,7 @@
  bool WaylandToplevelWindow::IsVisible() const {
    // X and Windows return true if the window is minimized. For consistency, do
    // the same.
@@ -141,7 +154,7 @@
  }
 
  void WaylandToplevelWindow::SetTitle(const std::u16string& title) {
-@@ -482,6 +551,11 @@
+@@ -482,6 +561,11 @@
  }
 
  void WaylandToplevelWindow::UpdateWindowScale(bool update_bounds) {
@@ -153,7 +166,7 @@
    auto old_scale = applied_state().window_scale;
    WaylandWindow::UpdateWindowScale(update_bounds);
    if (old_scale == applied_state().window_scale) {
-@@ -767,7 +841,8 @@
+@@ -767,7 +851,8 @@
  }
 
  bool WaylandToplevelWindow::IsSurfaceConfigured() {

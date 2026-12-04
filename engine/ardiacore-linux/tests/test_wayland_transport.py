@@ -158,6 +158,7 @@ struct WaylandToplevelWindow : WaylandWindow {
   void SetWindowScale(float value) { scale = value; }
   void SetBoundsInDIP(gfx::Rect value) { bounds = value; }
   void OnSurfaceConfigureEvent() { configured = true; }
+  bool AsWeakPtr() { return true; }
   bool ClaimEmbeddedPage();
   void* EmbeddedPageSurface();
   bool PlaceEmbeddedPage(void*, const gfx::Rect&, float, void*);
