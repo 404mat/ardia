@@ -187,10 +187,16 @@ try {
     return run.stdout;
   };
   for (let round = 0; round < reps; round++) {
-    await page.send("Page.navigate", { url: `http://127.0.0.1:${pagePort}/?round=${round}` });
+    const url = `http://127.0.0.1:${pagePort}/?round=${round}`;
+    const nav = await page.send("Page.navigate", { url });
+    if (nav.errorText) throw new Error(`could not navigate to ${url}: ${nav.errorText}`);
+    const ready = `location.href === ${JSON.stringify(url)} && document.readyState === "complete" && Array.isArray(window.__hits) && !!window.__inner`;
+    let loaded = false;
     for (const end = Date.now() + 15000; Date.now() < end; await sleep(150)) {
-      if (await page.eval("document.readyState === 'complete' && !!window.__hits && !!window.__inner").catch(() => false)) break;
+      loaded = await page.eval(ready).catch(() => false);
+      if (loaded) break;
     }
+    if (!loaded) throw new Error(`round fixture did not load: ${url}`);
     let calibration = null;
     for (let attempt = 0; attempt < 3 && !calibration; attempt++) calibration = await click(win.b.Width * 0.6, 150);
     if (!calibration) throw new Error("a native click never reached the page");
