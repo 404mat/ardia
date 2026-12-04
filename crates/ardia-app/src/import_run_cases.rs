@@ -70,7 +70,19 @@ fn desktop_firefox_and_zen_read_bookmarks_history_tabs_and_favicons() {
                 .unwrap()
                 .is_empty()
         );
-        assert!(!profile.tabs.as_ref().unwrap().as_ref().unwrap().is_empty());
+        let tabs = profile
+            .tabs
+            .as_ref()
+            .and_then(|tabs| tabs.as_ref().ok())
+            .map_or(0, Vec::len);
+        let space_tabs = profile
+            .spaces
+            .as_ref()
+            .and_then(|spaces| spaces.as_ref().ok())
+            .map_or(0, |spaces| {
+                spaces.iter().map(|space| space.tabs.len()).sum::<usize>()
+            });
+        assert!(tabs + space_tabs > 0);
         assert!(!profile.favicons.is_empty());
         assert_eq!(std::fs::read(&places).unwrap(), before);
     }

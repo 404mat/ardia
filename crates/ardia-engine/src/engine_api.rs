@@ -699,9 +699,10 @@ mod tests {
             HEADER.matches(CALL).count(),
             ENGINE_API_FIELDS
                 .iter()
-                .filter(|field| field.c_name != "version" && field.c_name != "size")
+                .filter(|field| !matches!(field.c_name, "version" | "size" | "capture"))
                 .count()
-                + 12,
+                + 5
+                + 13,
             "every table field and every typedef pins ARDIA_CALL"
         );
     }
