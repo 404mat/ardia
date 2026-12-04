@@ -319,6 +319,8 @@ object PhonePages {
             val view = views[pageId]?.get()
             Triple(visuals.generation(pageId), view, framesOf(pageId, view))
         }
+        val coverAtStart = shown?.swipeCoverGeneration
+        if (windowCopy && shown?.swipeCoverInFront == true) return null
         val started = android.os.SystemClock.uptimeMillis()
         val (viewAtStart, viewIdentity) = kotlinx.coroutines.withContext(Dispatchers.Main.immediate) { (page as? WebViewPage).let { it?.viewVersion to (it?.viewIdentity ?: 0) } }
         val cookie = snapshotCookies++
@@ -329,10 +331,15 @@ object PhonePages {
             android.os.Trace.endAsyncSection("ardia:snapshot", cookie)
         } ?: return null
         val viewSettled = kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
+            if (windowCopy && (views[pageId]?.get() !== shown || shown?.swipeCoverGeneration != coverAtStart || shown?.swipeCoverInFront == true)) return@withContext null
             val web = page as? WebViewPage
             val still = web != null && web.viewVersion == viewAtStart && web.viewIdentity == viewIdentity
             if (still) web?.whenViewMoves { moved -> scope.launch { send(pageId, "page.viewMoved", "view" to moved.toDouble(), "viewId" to viewIdentity.toDouble()) } }
             still
+        }
+        if (viewSettled == null) {
+            drawn.recycle()
+            return null
         }
         val captured = android.os.SystemClock.uptimeMillis()
         val route = (page as? WebViewPage)?.lastCaptureRoute

@@ -232,10 +232,17 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
         onPageEvent(mapOf("name" to "coverHidden", "reason" to "drawn", "found" to found, "cover" to hiddenCover, "document" to hiddenDocument.toDouble()))
     }
 
+    internal var swipeCoverGeneration = 0L
+        private set
+
+    internal val swipeCoverInFront: Boolean
+        get() = cover.nativeId?.startsWith(SWIPE_COVER_PREFIX) == true && !cover.handedOver
+
     var coverNativeId: String?
         get() = cover.nativeId
         set(value) {
             if (value == cover.nativeId) return
+            if (value?.startsWith(SWIPE_COVER_PREFIX) == true || cover.nativeId?.startsWith(SWIPE_COVER_PREFIX) == true) swipeCoverGeneration++
             countedBlankCover = false
             removeCallbacks(lookAgainForContent)
             cover.cover(value)
