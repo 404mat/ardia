@@ -655,17 +655,19 @@ installing the new `.flatpak`: Ardia tells you about a new release and leaves in
 ## Packaging and installing
 
 ```bash
-cargo build --locked --release -p ardia-app-host
+app_lib=$(scripts/linux/build-gpui.sh app-lib)
 source engine/patches/build/env.sh
 python3 scripts/linux/package.py \
   --out "$CB/chromium_git/chromium/src/out/$GN_OUT_CONFIGS" \
-  --app-lib target/release/libardia_app_host.so \
+  --app-lib "$app_lib" \
   --content-blocker "$(scripts/linux/fetch-ubo.sh)" \
   --destination "$CB/artifacts/ardia-linux-$AC_TARGET_CPU.tar.xz"
 ```
 
 - **App library.** `--app-lib` is the GPUI app built from `crates/ardia-app-host`; it ships as
-  `lib/ardia/libardia_app.so`, which the engine loads at start. `--plugin-host <path>` adds the optional
+  `lib/ardia/libardia_app.so`, which the engine loads at start. `scripts/linux/build-gpui.sh` builds it (and
+  `ardia-plugin-host`) with cargo-zigbuild against glibc 2.28, and package.py refuses a library or plugin host that
+  needs a newer glibc, so the packages install where the engine runs (RHEL 9 has glibc 2.34). `--plugin-host <path>` adds the optional
   `ardia-plugin-host` beside it. The retired web UI (`--ui`, `lib/ardia/ardia-ui`) is refused.
 
 - **Formats.** `--deb <path>`, `--rpm <path>` and `--appimage <path>` build a `.deb`, an `.rpm` and an AppImage from

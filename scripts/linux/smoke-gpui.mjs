@@ -452,7 +452,33 @@ export function watchProcessFamily(rootPid, { marker = null, everyMs = 500 } = {
   };
 }
 
-export function captureBacktrace(launch, debuggerPath, outRoot, deadline = 180_000) {
+export async function quitOnceReady(dataDir, deadlineMs = 150_000) {
+  const socketPath = join(dataDir, SOCKET_NAME);
+  const until = Date.now() + deadlineMs;
+  while (Date.now() < until) {
+    if (existsSync(socketPath)) {
+      let client = null;
+      try {
+        client = await tryConnectUnix(socketPath);
+        await client.request(1, "hello", { protocol: CONTROL_PROTOCOL });
+        let status = null;
+        while (!statusReady(status) && Date.now() < until) {
+          status = await client.request(2, "status", {});
+          if (!statusReady(status)) await waitTick(250);
+        }
+        await client.request(3, "quit", {});
+        return true;
+      } catch {
+      } finally {
+        client?.close();
+      }
+    }
+    await waitTick(250);
+  }
+  return false;
+}
+
+export function captureBacktrace(launch, debuggerPath, outRoot, deadline = 180_000, drive = null) {
   const [command, args] = backtraceCommand({ debuggerPath, launcher: launch.launcher, args: launch.args, xvfb: launch.xvfb });
   return new Promise((resolvePromise) => {
     let text = "";
@@ -511,6 +537,7 @@ export function captureBacktrace(launch, debuggerPath, outRoot, deadline = 180_0
     child.on("exit", () => {
       wrapUp();
     });
+    if (drive && child.pid) drive().catch(() => {});
   });
 }
 
@@ -543,6 +570,7 @@ export async function runSmoke(options) {
   let launch = null;
   let family = null;
   let connected = false;
+  let quitSent = false;
   const stdoutPath = join(outRoot, "stdout.log");
   const stderrPath = join(outRoot, "stderr.log");
   const summaryPath = join(outRoot, "smoke-gpui.md");
@@ -669,6 +697,7 @@ export async function runSmoke(options) {
     results.push(`PASS  new_tab + list_tabs -> loaded ${loadedTab.id} (${loadedTab.url}, title='${loadedTab.title}', hits=${server.hits()}, total tabs=${tabs.length})`);
 
     const quit = await client.request(reqId, "quit", {});
+    quitSent = true;
     if (!quit || !quit.quitting) throw new Error("quit did not return quitting=true");
     client.close();
     client = null;
@@ -689,6 +718,11 @@ export async function runSmoke(options) {
     return { ok: true, results };
   } catch (error) {
     results.push(`FAIL  ${error.message}`);
+    if (launch && connected && quitSent && crashedBeforeSocket(exitInfo)) {
+      rmSync(join(dataDir, SOCKET_NAME), { force: true });
+      results.push("INFO  rerunning Ardia under the debugger to catch the crash after quit");
+      results.push(...(await captureBacktrace(launch, options.debugger ?? "gdb", outRoot, 240_000, () => quitOnceReady(dataDir))));
+    }
     if (launch && !connected && crashedBeforeSocket(exitInfo)) {
       results.push(...(await captureBacktrace(launch, options.debugger ?? "gdb", outRoot)));
     }

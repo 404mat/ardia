@@ -254,20 +254,21 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           PATH="$HOME/.cargo/bin:$PATH" rustup toolchain install --profile minimal
           (cd packages/core-rs && PATH="$HOME/.cargo/bin:$PATH" rustup toolchain install --profile minimal && PATH="$HOME/.cargo/bin:$PATH" rustup target add x86_64-unknown-linux-musl)
-      - name: Build libardia_app.so
+      - name: Build libardia_app.so against glibc 2.28
+        id: app-lib
         env:
           ARDIA_RELEASE_VERSION: ${{ env.VERSION }}
         run: |
           set -euo pipefail
-          cargo build --locked --release -p ardia-app-host
-          test -f target/release/libardia_app_host.so
-      - name: Build ardia-plugin-host
+          built=$(scripts/linux/build-gpui.sh app-lib)
+          echo "path=$built" >> "$GITHUB_OUTPUT"
+      - name: Build ardia-plugin-host against glibc 2.28
         id: plugin-host
         run: |
           set -euo pipefail
           if [ -f packages/plugin-broker/crates/host/Cargo.toml ]; then
-            cargo build --locked --release --manifest-path packages/plugin-broker/Cargo.toml --target-dir target -p ardia-plugin-host
-            echo "path=$(pwd)/target/release/ardia-plugin-host" >> "$GITHUB_OUTPUT"
+            built=$(scripts/linux/build-gpui.sh plugin-host)
+            echo "path=$built" >> "$GITHUB_OUTPUT"
           fi
       - name: Build ardia-update-verify
         id: update-verify
@@ -314,7 +315,7 @@ jobs:
           args=(
             "$VERSION"
             --engine "${{ steps.engine.outputs.dir }}"
-            --app-lib "$(pwd)/target/release/libardia_app_host.so"
+            --app-lib "${{ steps.app-lib.outputs.path }}"
             --ubo-dir "$RUNNER_TEMP/ubo"
             --update-verify "${{ steps.update-verify.outputs.path }}"
             --out "$RUNNER_TEMP/linux"
@@ -335,7 +336,7 @@ jobs:
           mkdir -p "$out"
           args=(
             --out "${{ steps.engine.outputs.dir }}"
-            --app-lib "$(pwd)/target/release/libardia_app_host.so"
+            --app-lib "${{ steps.app-lib.outputs.path }}"
             --content-blocker "$RUNNER_TEMP/ubo"
             --version "$VERSION"
             --update-verify "${{ steps.update-verify.outputs.path }}"

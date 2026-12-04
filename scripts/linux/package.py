@@ -14,6 +14,7 @@ import tempfile
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import glibc_baseline
 import linux_formats
 import runtime_files
 
@@ -206,6 +207,9 @@ def package(output, app_lib, destination, content_blocker=None, version=None, cl
         raise ValueError(f'no GPUI app library at {app_lib}')
     if plugin_host is not None and (not plugin_host.is_file() or not os.access(plugin_host, os.X_OK)):
         raise ValueError(f'no executable ardia-plugin-host at {plugin_host}')
+    glibc_baseline.check(app_lib)
+    if plugin_host is not None:
+        glibc_baseline.check(plugin_host)
     if not os.access(output / 'chrome', os.X_OK):
         raise ValueError('chrome is not executable')
     for path in (destination, deb, appimage, rpm):

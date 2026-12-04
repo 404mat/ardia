@@ -30,6 +30,58 @@ function killRecorded(pidFile) {
   } catch {}
 }
 
+function fakeApp(quitExit = 0) {
+  return `#!/usr/bin/env node
+import { readFileSync } from "node:fs";
+import http from "node:http";
+import net from "node:net";
+import { join } from "node:path";
+
+const dataDir = process.env.ARDIA_DATA_DIR;
+const session = JSON.parse(readFileSync(join(dataDir, "session.json"), "utf8"));
+if (!session.settings.cliControl) process.exit(2);
+const tabs = [];
+const server = net.createServer((socket) => {
+  let buf = "";
+  socket.setEncoding("utf8");
+  socket.on("data", (chunk) => {
+    buf += chunk;
+    let nl = buf.indexOf("\\n");
+    while (nl >= 0) {
+      const req = JSON.parse(buf.slice(0, nl));
+      buf = buf.slice(nl + 1);
+      if (req.method === "hello") {
+        socket.write(JSON.stringify({ id: req.id, result: { app: "Ardia", version: "0.2.50-nightly.9", protocol: 4 } }) + "\\n");
+      } else if (req.method === "status") {
+        socket.write(JSON.stringify({ id: req.id, result: { started: true, windows: 1, engine: "chromium" } }) + "\\n");
+      } else if (req.method === "new_tab") {
+        const tab = { id: "tab-1", url: req.params.url, title: "", loading: true };
+        tabs.push(tab);
+        http.get(req.params.url, (res) => {
+          let html = "";
+          res.setEncoding("utf8");
+          res.on("data", (c) => { html += c; });
+          res.on("end", () => {
+            const match = html.match(/<title>([^<]+)<\\/title>/);
+            tab.title = match ? match[1] : "";
+            tab.loading = false;
+          });
+        });
+        socket.write(JSON.stringify({ id: req.id, result: { tab: tab.id } }) + "\\n");
+      } else if (req.method === "list_tabs") {
+        socket.write(JSON.stringify({ id: req.id, result: tabs }) + "\\n");
+      } else if (req.method === "quit") {
+        socket.end(JSON.stringify({ id: req.id, result: { quitting: true } }) + "\\n");
+        server.close(() => process.exit(${quitExit}));
+      }
+      nl = buf.indexOf("\\n");
+    }
+  });
+});
+server.listen(join(dataDir, "ArdiaControl.sock"));
+`;
+}
+
 test("parseArgs validates required flags and options", () => {
   const parsed = parseArgs(["--app", "/tmp/app", "--out", "/tmp/out", "--expected-version", "0.2.50", "--timeout-seconds", "30", "--no-xvfb", "--require-ubo", "--layout-only"]);
   assert.equal(parsed.expectedVersion, "0.2.50");
@@ -76,55 +128,7 @@ test("runSmoke exercises hello, status, new_tab, list_tabs and quit over ArdiaCo
   writeFileSync(join(runtime, "libardia_app.so"), "so");
   writeFileSync(join(runtime, "Resources/Extensions/ublock/manifest.json"), '{"manifest_version":2,"key":"k"}');
 
-  const fakeLauncher = `#!/usr/bin/env node
-import { readFileSync } from "node:fs";
-import http from "node:http";
-import net from "node:net";
-import { join } from "node:path";
-
-const dataDir = process.env.ARDIA_DATA_DIR;
-const session = JSON.parse(readFileSync(join(dataDir, "session.json"), "utf8"));
-if (!session.settings.cliControl) process.exit(2);
-const tabs = [];
-const server = net.createServer((socket) => {
-  let buf = "";
-  socket.setEncoding("utf8");
-  socket.on("data", (chunk) => {
-    buf += chunk;
-    let nl = buf.indexOf("\\n");
-    while (nl >= 0) {
-      const req = JSON.parse(buf.slice(0, nl));
-      buf = buf.slice(nl + 1);
-      if (req.method === "hello") {
-        socket.write(JSON.stringify({ id: req.id, result: { app: "Ardia", version: "0.2.50-nightly.9", protocol: 4 } }) + "\\n");
-      } else if (req.method === "status") {
-        socket.write(JSON.stringify({ id: req.id, result: { started: true, windows: 1, engine: "chromium" } }) + "\\n");
-      } else if (req.method === "new_tab") {
-        const tab = { id: "tab-1", url: req.params.url, title: "", loading: true };
-        tabs.push(tab);
-        http.get(req.params.url, (res) => {
-          let html = "";
-          res.setEncoding("utf8");
-          res.on("data", (c) => { html += c; });
-          res.on("end", () => {
-            const match = html.match(/<title>([^<]+)<\\/title>/);
-            tab.title = match ? match[1] : "";
-            tab.loading = false;
-          });
-        });
-        socket.write(JSON.stringify({ id: req.id, result: { tab: tab.id } }) + "\\n");
-      } else if (req.method === "list_tabs") {
-        socket.write(JSON.stringify({ id: req.id, result: tabs }) + "\\n");
-      } else if (req.method === "quit") {
-        socket.end(JSON.stringify({ id: req.id, result: { quitting: true } }) + "\\n");
-        server.close(() => process.exit(0));
-      }
-      nl = buf.indexOf("\\n");
-    }
-  });
-});
-server.listen(join(dataDir, "ArdiaControl.sock"));
-`;
+  const fakeLauncher = fakeApp();
   writeFileSync(join(runtime, "chrome"), fakeLauncher, "utf8");
   chmodSync(join(runtime, "chrome"), 0o755);
 
@@ -383,4 +387,22 @@ test("a child a process starts in a new session from its SIGTERM handler is stop
   const child = Number(readFileSync(childPidFile, "utf8"));
   assert.ok(child > 0);
   assert.equal(alive(child), false, `the child ${child} started from a SIGTERM handler outlived the smoke`);
+});
+
+test("a crash after quit reruns Ardia under the debugger, quits it over the socket, and keeps the backtrace", async (t) => {
+  const dir = makeTempDir(t);
+  const runtime = join(dir, "app/lib/ardia");
+  const out = join(dir, "out");
+  mkdirSync(runtime, { recursive: true });
+  writeFileSync(join(runtime, "libardia_app.so"), "so");
+  writeFileSync(join(runtime, "chrome"), fakeApp(139), "utf8");
+  chmodSync(join(runtime, "chrome"), 0o755);
+  const runningGdb = join(dir, "gdb");
+  writeFileSync(runningGdb, '#!/bin/sh\nwhile [ "$1" != "--args" ]; do shift; done\nshift\n"$@"\necho "#0  0x2 in teardown_after_quit ()"\n', "utf8");
+  chmodSync(runningGdb, 0o755);
+  await assert.rejects(runSmoke(crashOptions(join(dir, "app"), out, runningGdb)), /exited with code 139 \(signal=null\) after quit/);
+  const summary = readFileSync(join(out, "smoke-gpui.md"), "utf8");
+  assert.match(summary, /PASS  hello -> Ardia/);
+  assert.match(summary, /INFO  rerunning Ardia under the debugger to catch the crash after quit/);
+  assert.match(summary, /INFO    #0  0x2 in teardown_after_quit \(\)/);
 });

@@ -176,20 +176,14 @@ fi
 
 if [ -z "$app_lib" ]; then
   echo "==> GPUI app library (crates/ardia-app-host)"
-  ARDIA_RELEASE_VERSION="$version" cargo build --locked --release -p ardia-app-host >"$out/app-lib-build.log" 2>&1 \
+  app_lib=$(ARDIA_RELEASE_VERSION="$version" scripts/linux/build-gpui.sh app-lib 2>"$out/app-lib-build.log") \
     || { tail -40 "$out/app-lib-build.log" >&2; die "building libardia_app_host.so failed ($out/app-lib-build.log)"; }
-  target_dir=${CARGO_TARGET_DIR:-$root/target}
-  [[ "$target_dir" == /* ]] || target_dir="$root/$target_dir"
-  app_lib="$target_dir/release/libardia_app_host.so"
-  [ -f "$app_lib" ] || die "cargo built no $app_lib"
+  [ -f "$app_lib" ] || die "the build left no $app_lib"
 fi
 
 if [ -z "$plugin_host" ] && [ -f "$root/packages/plugin-broker/crates/host/Cargo.toml" ]; then
   echo "==> Plugin host (packages/plugin-broker)"
-  plugin_target=${CARGO_TARGET_DIR:-$root/target}
-  [[ "$plugin_target" == /* ]] || plugin_target="$root/$plugin_target"
-  if cargo build --locked --release --manifest-path "$root/packages/plugin-broker/Cargo.toml" --target-dir "$plugin_target" -p ardia-plugin-host >"$out/plugin-host-build.log" 2>&1; then
-    candidate="$plugin_target/release/ardia-plugin-host"
+  if candidate=$(scripts/linux/build-gpui.sh plugin-host 2>"$out/plugin-host-build.log"); then
     if [ -x "$candidate" ]; then plugin_host="$candidate"; fi
   else
     tail -20 "$out/plugin-host-build.log" >&2

@@ -78,6 +78,22 @@ class LinuxGpuiPackageTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'retired ardia-ui'):
                 package.package(engine, app_lib, root / 'legacy.tar.xz')
 
+    def test_refuses_an_app_library_or_plugin_host_that_needs_a_newer_glibc(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = pathlib.Path(scratch)
+            engine = make_fake_engine(root / 'engine')
+            new_glibc = root / 'libardia_app_host.so'
+            new_glibc.write_bytes(b'\x7fELF\x00GLIBC_2.2.5\x00GLIBC_2.39\x00')
+            with self.assertRaisesRegex(ValueError, 'needs glibc 2.39, newer than the 2.28'):
+                package.package(engine, new_glibc, root / 'new.tar.xz')
+            old_glibc = root / 'old.so'
+            old_glibc.write_bytes(b'\x7fELF\x00GLIBC_2.2.5\x00GLIBC_2.28\x00')
+            host = root / 'ardia-plugin-host'
+            host.write_bytes(b'\x7fELF\x00GLIBC_2.34\x00')
+            host.chmod(0o755)
+            with self.assertRaisesRegex(ValueError, 'ardia-plugin-host needs glibc 2.34'):
+                package.package(engine, old_glibc, root / 'host.tar.xz', plugin_host=host)
+
     def test_gpui_sonames_are_mapped_for_deb_depends(self):
         for soname in (
             'libfontconfig.so.1',
