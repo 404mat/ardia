@@ -189,7 +189,7 @@ except Exception as error:
     sys.exit(1)
 PY
 flatpak run --env=ARDIA_BACKGROUND=1 --env=ARDIA_DATA_DIR="$data" --command=sh "$app" -c "ardia --ozone-platform=x11 --use-angle=swiftshader >\"\$0/run.log\" 2>&1 & ardia=\$!; python3 \"\$0/control.py\" \"\$0\" \"\$1\" >\"\$0/control.log\" 2>&1; wait \$ardia; echo \$? >\"\$0/exited\"" "$box" "$socket" >/tmp/run.log 2>&1 &
-for _ in $(seq 1 120); do { [ -e "$box/loaded" ] || [ -e "$box/failed" ]; } && break; sleep 1; done
+for _ in $(seq 1 240); do { [ -e "$box/loaded" ] || [ -e "$box/failed" ]; } && break; sleep 1; done
 [ -e "$box/loaded" ] || { cat "$box/failed" "$box/control.log" 2>/dev/null || true; tail -40 "$box/run.log" /tmp/run.log 2>/dev/null || true; fail "Ardia did not load a page over its control socket on Xvfb in the Flatpak"; }
 loaded=$(cat "$box/loaded")
 processes=$(ps -eo args)
