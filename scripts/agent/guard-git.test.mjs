@@ -1828,11 +1828,176 @@ test("a CI run made on a stacked base still counts once that base is squash-merg
   execFileSync("git", ["clone", "-q", origin, other], { env: quietEnv() });
   rustGit(other, "merge", "--squash", "-q", "origin/stack-base");
   rustGit(other, "commit", "-q", "-m", "squash stack-base");
+  commitFile(other, "crates/ardia-state/src/lib.rs", "pub fn base_followup_on_main() {}\n");
+  commitFile(other, "third_party/gpui/src/lib.rs", "pub fn after_squash() {}\n");
   rustGit(other, "push", "-q", "origin", "HEAD:main");
   rustGit(other, "push", "-q", "origin", "--delete", "stack-base");
   rustGit(layer, "fetch", "-q", "--prune", "origin");
-  rustGit(layer, "merge", "-q", "--no-edit", "origin/main");
+  rustGit(layer, "merge", "-q", "--no-edit", "-X", "theirs", "origin/main");
   assert.equal(pushWithGh(onLayer), "allowed", blockMessageWithGh(onLayer));
+  commitFile(layer, "crates/ardia-ui/src/untested.rs", "pub fn untested_after_squash() {}\n");
+  assert.equal(pushWithGh(onLayer), "blocked");
+});
+
+test("a CI run still counts when origin/main advances to an ancestor of the tested commit", () => {
+  const fixture = rustFixture();
+  const { tree } = fixture;
+  mkdirSync(join(fixture.base, "gh"), { recursive: true });
+  const initialBase = rustGit(tree, "merge-base", "origin/main", "HEAD");
+  commitFile(tree, "crates/ardia-state/src/lib.rs", "pub fn landed_earlier() {}\n");
+  const earlier = rustGit(tree, "rev-parse", "HEAD");
+  commitFile(tree, "crates/ardia-ui/src/lib.rs", "pub fn remaining_change() {}\n");
+  const testedHead = rustGit(tree, "rev-parse", "HEAD");
+  const [scopeBase, scopeCrates] = checks(tree, ["--print-scope"]).stdout.trim().split("\n");
+  assert.equal(scopeBase, initialBase);
+  assert.equal(scopeCrates, "ardia-state,ardia-ui");
+  ciRun(fixture, testedHead, { base: scopeBase, crates: scopeCrates });
+  assert.equal(pushWithGh(fixture), "allowed", blockMessageWithGh(fixture));
+
+  rustGit(tree, "push", "-q", "origin", `${earlier}:refs/heads/main`);
+  rustGit(tree, "fetch", "-q", "origin");
+  assert.equal(pushWithGh(fixture), "allowed", blockMessageWithGh(fixture));
+
+  mainMovesOn(fixture, "after_ff_ancestor");
+  rustGit(tree, "merge", "-q", "--no-edit", "origin/main");
+  assert.equal(pushWithGh(fixture), "allowed", blockMessageWithGh(fixture));
+
+  commitFile(tree, "crates/ardia-ui/src/extra.rs", "pub fn added_after_ci() {}\n");
+  assert.equal(pushWithGh(fixture), "blocked");
+
+  const localFf = rustFixture();
+  commitFile(localFf.tree, "crates/ardia-state/src/lib.rs", "pub fn local_landed() {}\n");
+  const localEarlier = rustGit(localFf.tree, "rev-parse", "HEAD");
+  commitFile(localFf.tree, "crates/ardia-ui/src/lib.rs", "pub fn local_remaining() {}\n");
+  passingChecks(localFf.tree);
+  rustGit(localFf.tree, "push", "-q", "origin", `${localEarlier}:refs/heads/main`);
+  rustGit(localFf.tree, "fetch", "-q", "origin");
+  assert.equal(push(localFf.tree), "allowed", blockMessage(localFf.tree));
+  commitFile(localFf.tree, "crates/ardia-ui/src/untested.rs", "pub fn local_untested() {}\n");
+  assert.equal(push(localFf.tree), "blocked");
+});
+
+test("a CI run still counts across unrelated main advances and partial squash-merges of earlier commits", () => {
+  const unrelated = rustFixture();
+  mkdirSync(join(unrelated.base, "gh"), { recursive: true });
+  commitFile(unrelated.tree, "crates/ardia-ui/src/lib.rs", "pub fn unrelated_main_branch() {}\n");
+  const [unrelatedBase, unrelatedCrates] = checks(unrelated.tree, ["--print-scope"]).stdout.trim().split("\n");
+  ciRun(unrelated, rustGit(unrelated.tree, "rev-parse", "HEAD"), { base: unrelatedBase, crates: unrelatedCrates });
+  mainMovesOn(unrelated, "unrelated_advance");
+  rustGit(unrelated.tree, "merge", "-q", "--no-edit", "origin/main");
+  assert.equal(pushWithGh(unrelated), "allowed", blockMessageWithGh(unrelated));
+  rustGit(unrelated.tree, "rebase", "-q", "origin/main");
+  assert.equal(pushWithGh(unrelated), "allowed", blockMessageWithGh(unrelated));
+
+  const partial = rustFixture();
+  mkdirSync(join(partial.base, "gh"), { recursive: true });
+  commitFile(partial.tree, "crates/ardia-state/src/lib.rs", "pub fn first_pr() {}\n");
+  const firstCommit = rustGit(partial.tree, "rev-parse", "HEAD");
+  commitFile(partial.tree, "crates/ardia-ui/src/lib.rs", "pub fn second_pr() {}\n");
+  const [partialBase, partialCrates] = checks(partial.tree, ["--print-scope"]).stdout.trim().split("\n");
+  ciRun(partial, rustGit(partial.tree, "rev-parse", "HEAD"), { base: partialBase, crates: partialCrates });
+  execFileSync("git", ["clone", "-q", partial.origin, partial.other], { env: quietEnv() });
+  rustGit(partial.tree, "push", "-q", "origin", `${firstCommit}:refs/heads/first-pr`);
+  rustGit(partial.other, "fetch", "-q", "origin");
+  rustGit(partial.other, "merge", "--squash", "-q", "origin/first-pr");
+  rustGit(partial.other, "commit", "-q", "-m", "squash first-pr");
+  rustGit(partial.other, "push", "-q", "origin", "HEAD:main");
+  rustGit(partial.tree, "fetch", "-q", "origin");
+  rustGit(partial.tree, "merge", "-q", "--no-edit", "origin/main");
+  assert.equal(pushWithGh(partial), "allowed", blockMessageWithGh(partial));
+
+  const docsRebased = rustFixture();
+  rustGit(docsRebased.tree, "switch", "-q", "-c", "stack-base", "origin/main");
+  commitFile(docsRebased.tree, "README.md", "docs only base\n");
+  rustGit(docsRebased.tree, "push", "-q", "-u", "origin", "stack-base");
+  const layer = join(docsRebased.base, "layer");
+  rustGit(docsRebased.tree, "worktree", "add", "-q", "-b", "layer", layer, "origin/stack-base");
+  rustGit(layer, "config", "branch.layer.ardiaBase", "stack-base");
+  commitFile(layer, "crates/ardia-ui/src/lib.rs", "pub fn on_docs_base() {}\n");
+  const onLayer = { ...docsRebased, tree: layer };
+  mkdirSync(join(docsRebased.base, "gh"), { recursive: true });
+  const [docsBase, docsCrates] = checks(layer, ["--print-scope"]).stdout.trim().split("\n");
+  ciRun(onLayer, rustGit(layer, "rev-parse", "HEAD"), { base: docsBase, crates: docsCrates });
+  execFileSync("git", ["clone", "-q", docsRebased.origin, docsRebased.other], { env: quietEnv() });
+  rustGit(docsRebased.other, "merge", "--squash", "-q", "origin/stack-base");
+  rustGit(docsRebased.other, "commit", "-q", "-m", "squash docs stack-base");
+  rustGit(docsRebased.other, "push", "-q", "origin", "HEAD:main");
+  rustGit(docsRebased.other, "push", "-q", "origin", "--delete", "stack-base");
+  rustGit(layer, "fetch", "-q", "--prune", "origin");
+  rustGit(layer, "rebase", "-q", "origin/main");
+  assert.equal(pushWithGh(onLayer), "allowed", blockMessageWithGh(onLayer));
+});
+
+test("base advancement never lets an untested crate, reverted file, or dropped checked edit pass", () => {
+  const untestedCrate = rustFixture();
+  mkdirSync(join(untestedCrate.base, "gh"), { recursive: true });
+  const base0 = rustGit(untestedCrate.tree, "merge-base", "origin/main", "HEAD");
+  commitFile(untestedCrate.tree, "crates/ardia-state/src/lib.rs", "pub fn state_landed() {}\n");
+  const stateCommit = rustGit(untestedCrate.tree, "rev-parse", "HEAD");
+  commitFile(untestedCrate.tree, "crates/ardia-ui/src/lib.rs", "pub fn ui_untested() {}\n");
+  ciRun(untestedCrate, rustGit(untestedCrate.tree, "rev-parse", "HEAD"), { base: base0, crates: "ardia-state" });
+  rustGit(untestedCrate.tree, "push", "-q", "origin", `${stateCommit}:refs/heads/main`);
+  rustGit(untestedCrate.tree, "fetch", "-q", "origin");
+  assert.equal(pushWithGh(untestedCrate), "blocked");
+
+  const droppedEdit = rustFixture();
+  mkdirSync(join(droppedEdit.base, "gh"), { recursive: true });
+  const dropBase = rustGit(droppedEdit.tree, "merge-base", "origin/main", "HEAD");
+  commitFile(droppedEdit.tree, "crates/ardia-state/src/lib.rs", "pub fn state_part() {}\n");
+  const landedPart = rustGit(droppedEdit.tree, "rev-parse", "HEAD");
+  writeFileSync(join(droppedEdit.tree, "crates/ardia-ui/src/lib.rs"), "pub fn ui_part() {}\n");
+  writeFileSync(join(droppedEdit.tree, "crates/ardia-ui/src/helper.rs"), "pub fn helper_part() {}\n");
+  rustGit(droppedEdit.tree, "add", "-A");
+  rustGit(droppedEdit.tree, "commit", "-q", "-m", "ui with helper");
+  ciRun(droppedEdit, rustGit(droppedEdit.tree, "rev-parse", "HEAD"), { base: dropBase, crates: "ardia-state,ardia-ui" });
+  rustGit(droppedEdit.tree, "push", "-q", "origin", `${landedPart}:refs/heads/main`);
+  rustGit(droppedEdit.tree, "fetch", "-q", "origin");
+  rustGit(droppedEdit.tree, "rm", "-q", "crates/ardia-ui/src/helper.rs");
+  rustGit(droppedEdit.tree, "commit", "-q", "-m", "drop helper without landing it");
+  assert.equal(pushWithGh(droppedEdit), "blocked");
+  mainMovesOn(droppedEdit, "helper_still_missing_on_main");
+  rustGit(droppedEdit.tree, "merge", "-q", "--no-edit", "origin/main");
+  assert.equal(pushWithGh(droppedEdit), "blocked");
+
+  const revertedBase = rustFixture();
+  mkdirSync(join(revertedBase.base, "gh"), { recursive: true });
+  const origState = readFileSync(join(revertedBase.tree, "crates/ardia-state/src/lib.rs"), "utf8");
+  const revBase = rustGit(revertedBase.tree, "merge-base", "origin/main", "HEAD");
+  commitFile(revertedBase.tree, "crates/ardia-state/src/lib.rs", "pub fn state_v1() {}\n");
+  const revLanded = rustGit(revertedBase.tree, "rev-parse", "HEAD");
+  writeFileSync(join(revertedBase.tree, "crates/ardia-state/src/lib.rs"), origState);
+  writeFileSync(join(revertedBase.tree, "crates/ardia-ui/src/lib.rs"), "pub fn ui_with_orig_state() {}\n");
+  rustGit(revertedBase.tree, "add", "-A");
+  rustGit(revertedBase.tree, "commit", "-q", "-m", "revert state and change ui");
+  const [revScopeBase, revScopeCrates] = checks(revertedBase.tree, ["--print-scope"]).stdout.trim().split("\n");
+  assert.equal(revScopeBase, revBase);
+  assert.equal(revScopeCrates, "ardia-ui");
+  ciRun(revertedBase, rustGit(revertedBase.tree, "rev-parse", "HEAD"), { base: revScopeBase, crates: revScopeCrates });
+  rustGit(revertedBase.tree, "push", "-q", "origin", `${revLanded}:refs/heads/main`);
+  rustGit(revertedBase.tree, "fetch", "-q", "origin");
+  assert.equal(pushWithGh(revertedBase), "blocked");
+
+  const squashRevert = stackedFixture();
+  pushBase(squashRevert);
+  startLayer(squashRevert);
+  const { origin, other, layer: revertLayer } = squashRevert;
+  rustGit(revertLayer, "checkout", "origin/main", "--", "crates/ardia-state/src/lib.rs");
+  rustGit(revertLayer, "commit", "-q", "-m", "revert stack-base state edit");
+  const onRevertLayer = { ...squashRevert, tree: revertLayer };
+  mkdirSync(join(squashRevert.base, "gh"), { recursive: true });
+  const [stackBaseSha] = checks(revertLayer, ["--print-scope"]).stdout.trim().split("\n");
+  ciRun(onRevertLayer, rustGit(revertLayer, "rev-parse", "HEAD"), { base: stackBaseSha, crates: "all" });
+  execFileSync("git", ["clone", "-q", origin, other], { env: quietEnv() });
+  rustGit(other, "merge", "--squash", "-q", "origin/stack-base");
+  rustGit(other, "commit", "-q", "-m", "squash stack-base");
+  rustGit(other, "push", "-q", "origin", "HEAD:main");
+  rustGit(other, "push", "-q", "origin", "--delete", "stack-base");
+  rustGit(revertLayer, "fetch", "-q", "--prune", "origin");
+  rustGit(revertLayer, "merge", "-q", "--no-edit", "-X", "theirs", "origin/main");
+  assert.equal(pushWithGh(onRevertLayer), "blocked");
+  rustGit(revertLayer, "reset", "-q", "--hard", "origin/main");
+  commitFile(revertLayer, "crates/ardia-ui/src/lib.rs", "pub fn layer_change() {}\n");
+  assert.equal(pushWithGh(onRevertLayer), "blocked");
 });
 
 test("a stacked base confirmed by this checkout's own record stays confirmed after the layer's run replaces it", () => {

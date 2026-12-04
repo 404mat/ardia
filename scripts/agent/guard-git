@@ -774,12 +774,42 @@ def main_touches_context(before, checked, after):
     )
 
 
+def landed_in_base(directory, base, paths_to_blobs):
+    if not paths_to_blobs:
+        return True
+    if not base:
+        return False
+    entries = {}
+    paths = list(paths_to_blobs)
+    for start in range(0, len(paths), 500):
+        found = git_in(directory, "--literal-pathspecs", "ls-tree", "-z", base, "--", *paths[start : start + 500])
+        if found.returncode != 0:
+            return False
+        for entry in found.stdout.split("\0"):
+            if not entry:
+                continue
+            meta, _, path = entry.partition("\t")
+            fields = meta.split()
+            if len(fields) == 3:
+                entries[path] = (fields[1], fields[2])
+    for path, blob in paths_to_blobs.items():
+        if set(blob) == {"0"}:
+            if path in entries:
+                return False
+        elif entries.get(path) != ("blob", blob):
+            return False
+    return True
+
+
 def same_own_changes(directory, recorded, recorded_base, pushed, pushed_base):
     if recorded == pushed:
         return True
     recorded_blobs = {change.split(" ", 2)[2]: change.split(" ", 2)[1] for change in recorded}
     pushed_blobs = {change.split(" ", 2)[2]: change.split(" ", 2)[1] for change in pushed}
-    if set(recorded_blobs) != set(pushed_blobs) or not recorded_base:
+    if not recorded_base or not set(pushed_blobs).issubset(recorded_blobs):
+        return False
+    extra = {path: recorded_blobs[path] for path in recorded_blobs if path not in pushed_blobs}
+    if extra and (pushed_base == recorded_base or not landed_in_base(directory, pushed_base, extra)):
         return False
     return all(
         pushed_blobs[path] == recorded_blobs[path]
@@ -1140,6 +1170,24 @@ def contains_base(top, commit, recorded_base):
     return recorded_base == EMPTY_TREE or is_ancestor(top, recorded_base, commit)
 
 
+def ci_run_base(top, inputs, commit, sha, recorded_base, recomputed_base):
+    if not recorded_base:
+        return recomputed_base if recomputed_base and contains_base(top, commit, recomputed_base) else None
+    if not contains_base(top, sha, recorded_base):
+        return None
+    if recomputed_base and contains_base(top, recomputed_base, recorded_base):
+        return recomputed_base if contains_base(top, commit, recomputed_base) else None
+    if contains_base(top, commit, recorded_base):
+        return recorded_base
+    if recomputed_base and contains_base(top, commit, recomputed_base) and contains_base(top, recorded_base, recomputed_base):
+        try:
+            if not own_changes(top, recorded_base, inputs, recomputed_base):
+                return recomputed_base
+        except RuntimeError:
+            return None
+    return None
+
+
 def records_cover(top, inputs, commit, measures, offline=False):
     marker = checked_marker(top)
     if marker is not None:
@@ -1156,10 +1204,8 @@ def records_cover(top, inputs, commit, measures, offline=False):
         for base_of, base, pushed in measures:
             if untested(tested, changed_paths(pushed)):
                 continue
-            if recorded_base and not contains_base(top, sha, recorded_base):
-                continue
-            run_base = recorded_base if recorded_base and contains_base(top, commit, recorded_base) else base_of(sha)
-            if not run_base or not contains_base(top, commit, run_base):
+            run_base = ci_run_base(top, inputs, commit, sha, recorded_base, base_of(sha))
+            if not run_base:
                 continue
             try:
                 changes = own_changes(top, sha, inputs, run_base)
