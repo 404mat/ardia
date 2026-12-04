@@ -427,6 +427,21 @@ fn respond(posted: &Active, action: Option<&str>, responder: Option<&Responder>)
     }
 }
 
+struct WinRtApartment;
+
+impl WinRtApartment {
+    fn enter() -> windows::core::Result<Self> {
+        unsafe { RoInitialize(RO_INIT_MULTITHREADED) }?;
+        Ok(Self)
+    }
+}
+
+impl Drop for WinRtApartment {
+    fn drop(&mut self) {
+        unsafe { RoUninitialize() };
+    }
+}
+
 fn worker(
     inbox: mpsc::Receiver<counted::Counted<Job>>,
     jobs: mpsc::Sender<counted::Counted<Job>>,
@@ -434,7 +449,7 @@ fn worker(
     cancellations: PostCancellations,
     responder: Option<Responder>,
 ) {
-    let initialized = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
+    let apartment = WinRtApartment::enter();
     let mut notifier_handle = None;
     let mut activator = None;
     let mut active = VecDeque::<Active>::new();
@@ -462,7 +477,7 @@ fn worker(
                     if cancellation.explicitly_cancelled() {
                         return Ok(None);
                     }
-                    initialized.clone()?;
+                    apartment.as_ref().map_err(Clone::clone)?;
                     if responder.is_some() && activator.is_none() {
                         activator = Some(RegisteredActivator::new(&jobs)?);
                     }
@@ -569,9 +584,7 @@ fn worker(
     }
     drop(notifier_handle);
     drop(activator);
-    if initialized.is_ok() {
-        unsafe { RoUninitialize() };
-    }
+    drop(apartment);
 }
 
 #[derive(Default)]
@@ -796,7 +809,7 @@ mod tests {
         if !alone_in_the_apartment() {
             return;
         }
-        unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.unwrap();
+        let _apartment = WinRtApartment::enter().unwrap();
         let folder = tempfile::tempdir().unwrap();
         let exe = std::env::current_exe().unwrap();
         let primary = folder.path().join("Ardia.lnk");
@@ -811,7 +824,6 @@ mod tests {
         std::fs::remove_file(&primary).unwrap();
         ensure_shortcut(folder.path(), &exe).unwrap();
         assert_eq!(shortcut_identity(&primary).unwrap().to_string(), APP_ID);
-        unsafe { RoUninitialize() };
     }
 
     #[test]
@@ -859,8 +871,7 @@ mod tests {
         if !alone_in_the_apartment() {
             return;
         }
-        let setup = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
-        setup.unwrap();
+        let _apartment = WinRtApartment::enter().unwrap();
         let note = RichNotification {
             title: "a\0<&".into(),
             subtitle: Some("Site".into()),
@@ -888,6 +899,5 @@ mod tests {
             "unexpected xml: {xml:?}"
         );
         assert!(xml.contains("silent=\"true\""), "unexpected xml: {xml:?}");
-        unsafe { RoUninitialize() };
     }
 }

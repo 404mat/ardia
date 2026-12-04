@@ -1,0 +1,27 @@
+id: apartment-exit-outside-drop
+valid:
+  - |
+    impl Drop for WinRtApartment {
+        fn drop(&mut self) {
+            unsafe { RoUninitialize() };
+        }
+    }
+  - |
+    impl std::ops::Drop for Apartment {
+        fn drop(&mut self) {
+            unsafe { windows::Win32::System::Com::CoUninitialize() };
+        }
+    }
+invalid:
+  - |
+    fn toast_xml() {
+        unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.unwrap();
+        let doc = XmlDocument::new().unwrap();
+        unsafe { RoUninitialize() };
+    }
+  - |
+    fn worker() {
+        if initialized.is_ok() {
+            unsafe { CoUninitialize() };
+        }
+    }

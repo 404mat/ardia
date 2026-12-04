@@ -1,0 +1,22 @@
+id: apartment-exit-outside-drop
+language: rust
+severity: error
+message: "RoUninitialize, CoUninitialize and OleUninitialize belong in a Drop impl, never in a function body"
+note: "COM objects still alive when the apartment ends are released after it is gone; when that thread held the last reference, the release jumps into an unloaded DLL and the process dies with STATUS_ACCESS_VIOLATION (#6254). Enter the apartment through a guard whose Drop uninitializes, and bind it first so it drops last."
+files:
+  - crates/**/*.rs
+ignores:
+  - third_party/**
+rule:
+  all:
+    - kind: call_expression
+    - has:
+        field: function
+        regex: (^|::)(RoUninitialize|CoUninitialize|OleUninitialize)$
+    - not:
+        inside:
+          stopBy: end
+          kind: impl_item
+          has:
+            field: trait
+            regex: (^|::)Drop$
