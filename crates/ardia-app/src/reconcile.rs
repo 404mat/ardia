@@ -899,7 +899,11 @@ impl AppCoordinator {
             .active_tab()
             .and_then(|tab| live.iter().find(|(shown, _)| shown == tab))
             .map(|(_, engine_tab)| *engine_tab);
-        let tabs_shown = if active.is_some() || window.active_tab().is_none() {
+        let tabs_shown = if active.is_some()
+            || window
+                .active_tab()
+                .is_none_or(|tab| crate::webkit::page::has(tab))
+        {
             WindowTabs::Started
         } else {
             WindowTabs::Waiting

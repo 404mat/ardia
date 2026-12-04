@@ -145,6 +145,10 @@ pub fn prewarm_only(env: &dyn Fn(&str) -> Option<String>) -> bool {
     env(PREWARM_ENV).is_some_and(|value| !value.is_empty())
 }
 
+pub fn prewarm_env_at_launch() -> crate::update_prewarm::PrewarmEnv {
+    prewarm_env(&|name| std::env::var(name).ok(), std::env::vars_os())
+}
+
 pub fn prewarm_env(
     env: &dyn Fn(&str) -> Option<String>,
     vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,

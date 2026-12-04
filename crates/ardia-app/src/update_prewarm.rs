@@ -654,8 +654,18 @@ struct Attempt {
 }
 
 impl Attempt {
+    #[cfg(test)]
     fn new(version: String) -> Arc<Self> {
-        platform::save_last_run(&version, STATUS_STARTED, 0);
+        let attempt = Self::unstarted(version);
+        attempt.note_started();
+        attempt
+    }
+
+    fn note_started(&self) {
+        platform::save_last_run(&self.version, STATUS_STARTED, 0);
+    }
+
+    fn unstarted(version: String) -> Arc<Self> {
         Arc::new(Self {
             version,
             began: Instant::now(),
@@ -746,6 +756,16 @@ impl Attempt {
                 && !group::reap_by(leader, deadline.max(Instant::now() + GROUP_TEARDOWN))
             {
                 gone = false;
+                let reaped = crate::counted::thread_under(
+                    "update-prewarm-reaper",
+                    crate::counted::token(),
+                    move || group::reap(leader),
+                );
+                if let Err(problem) = reaped {
+                    log::warn!(
+                        "[updater] couldn't keep waiting for the prewarm to exit: {problem}"
+                    );
+                }
             }
         }
         let mut inner = self.inner.lock();
@@ -822,8 +842,10 @@ struct State {
     running: Option<StagedCopy>,
     completed: Option<StagedCopy>,
     generation: u64,
+    epoch: u64,
     attempt: Option<Arc<Attempt>>,
     after_run: Vec<Arc<PendingSlot>>,
+    detached: Vec<Arc<PendingSlot>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -869,6 +891,13 @@ pub fn stop() {
     PREWARMER.stop();
 }
 
+struct Claimed {
+    attempt: Arc<Attempt>,
+    generation: u64,
+    replaced: Option<Arc<Attempt>>,
+    rejected: Vec<(Arc<PendingSlot>, InstallCallback)>,
+}
+
 impl Prewarmer {
     const fn new() -> Self {
         Self {
@@ -877,8 +906,10 @@ impl Prewarmer {
                 running: None,
                 completed: None,
                 generation: 0,
+                epoch: 0,
                 attempt: None,
                 after_run: Vec::new(),
+                detached: Vec::new(),
             }),
             env: std::sync::OnceLock::new(),
         }
@@ -893,16 +924,21 @@ impl Prewarmer {
         platform::staged_app(version, caches)
     }
 
+    fn epoch(&self) -> u64 {
+        self.state.lock().epoch
+    }
+
     fn find_in_background(&'static self, version: &str, once_per_copy: bool) {
         if version.is_empty() || self.usable_env().is_none() {
             return;
         }
         let version = version.to_owned();
+        let epoch = self.epoch();
         let found = crate::counted::thread_under(
             "update-prewarm-find",
             crate::counted::token(),
             move || {
-                self.warm_now(&version, once_per_copy);
+                self.warm_now(&version, once_per_copy, epoch);
             },
         );
         if let Err(problem) = found {
@@ -910,7 +946,7 @@ impl Prewarmer {
         }
     }
 
-    fn warm_now(&'static self, version: &str, once_per_copy: bool) {
+    fn warm_now(&'static self, version: &str, once_per_copy: bool, epoch: u64) {
         let Some(staged) = self.staged_copy(version) else {
             return;
         };
@@ -918,12 +954,13 @@ impl Prewarmer {
         if once_per_copy && !self.state.lock().started.insert(copy.clone()) {
             return;
         }
-        self.warm_staged(
+        self.warm_claimed(
             staged,
             copy,
             Verifier::this_app(),
             TIMEOUT,
             Some(PathBuf::from(LAUNCH_SERVICES_TOOL)),
+            Some(epoch),
         );
     }
 
@@ -952,11 +989,14 @@ impl Prewarmer {
         });
         let found_slot = Arc::clone(&slot);
         let wanted = version.to_owned();
+        let epoch = self.epoch();
         let found = crate::counted::thread_under(
             "update-prewarm-find",
             crate::counted::token(),
             move || {
-                self.warm_now(&wanted, false);
+                if found_slot.is_waiting() {
+                    self.warm_now(&wanted, false, epoch);
+                }
                 self.wait_for_run_or_proceed(&wanted, found_slot);
             },
         );
@@ -973,6 +1013,9 @@ impl Prewarmer {
     }
 
     fn wait_for_run_or_proceed(&'static self, version: &str, slot: Arc<PendingSlot>) {
+        if !slot.is_waiting() {
+            return;
+        }
         {
             let mut state = self.state.lock();
             if state
@@ -989,17 +1032,7 @@ impl Prewarmer {
         });
     }
 
-    fn abandon_version(&self, version: &str) -> bool {
-        let generation = {
-            let state = self.state.lock();
-            match &state.running {
-                Some(copy) if copy.version == version => state.generation,
-                _ => return false,
-            }
-        };
-        self.abandon(generation)
-    }
-
+    #[cfg(test)]
     fn warm_staged(
         &'static self,
         staged: StagedApp,
@@ -1008,15 +1041,83 @@ impl Prewarmer {
         timeout: Duration,
         unregister_with: Option<PathBuf>,
     ) -> bool {
-        {
-            let state = self.state.lock();
-            if state.running.as_ref() == Some(&copy) || state.completed.as_ref() == Some(&copy) {
-                return false;
-            }
+        self.warm_claimed(staged, copy, verifier, timeout, unregister_with, None)
+    }
+
+    fn warm_claimed(
+        &'static self,
+        staged: StagedApp,
+        copy: StagedCopy,
+        verifier: Verifier,
+        timeout: Duration,
+        unregister_with: Option<PathBuf>,
+        epoch: Option<u64>,
+    ) -> bool {
+        let attempt = Attempt::unstarted(copy.version.clone());
+        let Some(claimed) = self.claim(&copy, Arc::clone(&attempt), epoch) else {
+            return false;
+        };
+        if let Some(replaced) = claimed.replaced {
+            replaced.request_stop();
         }
-        self.reject();
-        self.launch(staged, copy, verifier, timeout, unregister_with);
+        if !claimed.rejected.is_empty() {
+            let rejected = claimed.rejected;
+            schedule_later(crate::counted::token(), Duration::ZERO, move || {
+                for (slot, job) in rejected {
+                    if !slot.is_cancelled() {
+                        job(InstallOutcome::Reject);
+                    }
+                }
+            });
+        }
+        attempt.note_started();
+        self.launch(
+            staged,
+            copy,
+            claimed.attempt,
+            claimed.generation,
+            verifier,
+            timeout,
+            unregister_with,
+        );
         true
+    }
+
+    fn claim(
+        &self,
+        copy: &StagedCopy,
+        attempt: Arc<Attempt>,
+        epoch: Option<u64>,
+    ) -> Option<Claimed> {
+        let mut state = self.state.lock();
+        if epoch.is_some_and(|epoch| epoch != state.epoch)
+            || state.running.as_ref() == Some(copy)
+            || state.completed.as_ref() == Some(copy)
+        {
+            return None;
+        }
+        let same_version = state
+            .running
+            .as_ref()
+            .is_some_and(|running| running.version == copy.version);
+        let rejected = if same_version {
+            Vec::new()
+        } else {
+            std::mem::take(&mut state.after_run)
+                .into_iter()
+                .filter_map(|slot| slot.take_for_reject().map(|job| (slot, job)))
+                .collect()
+        };
+        state.generation = state.generation.wrapping_add(1);
+        state.running = Some(copy.clone());
+        state.completed = None;
+        let replaced = state.attempt.replace(Arc::clone(&attempt));
+        Some(Claimed {
+            attempt,
+            generation: state.generation,
+            replaced,
+            rejected,
+        })
     }
 
     #[cfg(test)]
@@ -1066,6 +1167,17 @@ impl Prewarmer {
         InstallHold(Some(slot))
     }
 
+    fn abandon_version(&self, version: &str) -> bool {
+        let generation = {
+            let state = self.state.lock();
+            match &state.running {
+                Some(copy) if copy.version == version => state.generation,
+                _ => return false,
+            }
+        };
+        self.abandon(generation)
+    }
+
     fn abandon(&self, generation: u64) -> bool {
         let attempt = {
             let state = self.state.lock();
@@ -1090,7 +1202,9 @@ impl Prewarmer {
             state.running = None;
             state.completed = None;
             state.generation = state.generation.wrapping_add(1);
-            let waiting = std::mem::take(&mut state.after_run);
+            state.epoch = state.epoch.wrapping_add(1);
+            let mut waiting = std::mem::take(&mut state.after_run);
+            waiting.append(&mut state.detached);
             let rejected: Vec<(Arc<PendingSlot>, InstallCallback)> = waiting
                 .into_iter()
                 .filter_map(|slot| slot.take_for_reject().map(|job| (slot, job)))
@@ -1117,7 +1231,10 @@ impl Prewarmer {
             state.running = None;
             state.completed = None;
             state.generation = state.generation.wrapping_add(1);
-            (state.attempt.take(), std::mem::take(&mut state.after_run))
+            state.epoch = state.epoch.wrapping_add(1);
+            let mut waiting = std::mem::take(&mut state.after_run);
+            waiting.append(&mut state.detached);
+            (state.attempt.take(), waiting)
         };
         for slot in waiting {
             slot.cancel();
@@ -1138,9 +1255,11 @@ impl Prewarmer {
             }
             state.running = None;
             state.attempt = None;
+            let waiting = std::mem::take(&mut state.after_run);
             if release_installs {
-                std::mem::take(&mut state.after_run)
+                waiting
             } else {
+                state.detached.extend(waiting);
                 Vec::new()
             }
         };
@@ -1155,22 +1274,17 @@ impl Prewarmer {
         });
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn launch(
         &'static self,
         staged: StagedApp,
         copy: StagedCopy,
+        tried: Arc<Attempt>,
+        generation: u64,
         verifier: Verifier,
         timeout: Duration,
         unregister_with: Option<PathBuf>,
     ) {
-        let tried = Attempt::new(copy.version.clone());
-        let generation = {
-            let mut state = self.state.lock();
-            state.generation = state.generation.wrapping_add(1);
-            state.attempt = Some(Arc::clone(&tried));
-            state.running = Some(copy.clone());
-            state.generation
-        };
         let env = self
             .env
             .get()
@@ -2213,6 +2327,106 @@ sleep 0.2
         assert!(
             unregistered,
             "the install went ahead before the staged copy was unregistered"
+        );
+    }
+
+    #[test]
+    fn only_one_discovery_claims_a_copy_and_a_cancelled_one_claims_nothing() {
+        let prewarmer = fresh_prewarmer();
+        let copy = parked_copy();
+        let first = Attempt::unstarted("146".into());
+        let claimed = prewarmer
+            .claim(&copy, Arc::clone(&first), Some(prewarmer.epoch()))
+            .expect("the first discovery claims the copy");
+        assert!(claimed.replaced.is_none());
+        assert!(
+            prewarmer
+                .claim(&copy, Attempt::unstarted("146".into()), None)
+                .is_none(),
+            "a second discovery of the same copy must not launch it again"
+        );
+
+        let before_cancel = prewarmer.epoch();
+        prewarmer.reject();
+        assert!(first.is_stopped());
+        assert!(
+            prewarmer
+                .claim(&copy, Attempt::unstarted("146".into()), Some(before_cancel))
+                .is_none(),
+            "a discovery that started before a skip or quit must not launch afterwards"
+        );
+        assert!(prewarmer.state.lock().running.is_none());
+        assert!(
+            prewarmer
+                .claim(
+                    &copy,
+                    Attempt::unstarted("146".into()),
+                    Some(prewarmer.epoch())
+                )
+                .is_some(),
+            "a discovery that starts after the skip still can"
+        );
+        prewarmer.stop();
+    }
+
+    #[test]
+    fn claiming_another_copy_hands_back_the_attempt_it_replaces() {
+        let prewarmer = fresh_prewarmer();
+        let first = Attempt::unstarted("146".into());
+        assert!(
+            prewarmer
+                .claim(&parked_copy(), Arc::clone(&first), None)
+                .is_some()
+        );
+        let newer = StagedCopy {
+            bundle: PathBuf::from("/tmp/Ardia-new.app"),
+            ..parked_copy()
+        };
+        let claimed = prewarmer
+            .claim(&newer, Attempt::unstarted("146".into()), None)
+            .expect("a different copy is claimed");
+        assert!(
+            claimed
+                .replaced
+                .is_some_and(|replaced| Arc::ptr_eq(&replaced, &first)),
+            "the replaced attempt is handed back so it can be stopped"
+        );
+        prewarmer.stop();
+    }
+
+    #[test]
+    fn installs_left_by_an_incomplete_teardown_survive_a_retry_but_not_a_rejection() {
+        let prewarmer = fresh_prewarmer();
+        let copy = parked_copy();
+        let claimed = prewarmer
+            .claim(&copy, Attempt::unstarted("146".into()), None)
+            .expect("claim");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _hold = prewarmer.park_install_with(
+            "146",
+            Duration::from_secs(30),
+            Duration::from_secs(30),
+            move |outcome| {
+                let _ = tx.send(outcome);
+            },
+        );
+        prewarmer.finish(claimed.generation, false);
+        assert_eq!(prewarmer.state.lock().detached.len(), 1);
+        let retried = StagedCopy {
+            executable_modified: SystemTime::now(),
+            ..copy
+        };
+        assert!(
+            prewarmer
+                .claim(&retried, Attempt::unstarted("146".into()), None)
+                .is_some_and(|retry| retry.rejected.is_empty()),
+            "retrying the same build must not reject the install that is still waiting"
+        );
+        assert!(rx.recv_timeout(Duration::from_millis(150)).is_err());
+        prewarmer.reject();
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            InstallOutcome::Reject
         );
     }
 

@@ -19,10 +19,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> i32 {
     crate::telemetry_events::mark_main();
     crate::launch_journey::watch_appkit();
     crate::logging::init();
-    crate::update_prewarm::configure(cli::prewarm_env(
-        &|name| std::env::var(name).ok(),
-        std::env::vars_os(),
-    ));
+    crate::update_prewarm::configure(cli::prewarm_env_at_launch());
     let config = match cli::parse(args, &|name| std::env::var(name).ok()) {
         CliOutcome::Run(config) => *config,
         CliOutcome::Exit { code, message } => {
