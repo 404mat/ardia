@@ -36,7 +36,7 @@ internal class WebViewPageClient(private val page: WebViewPage) : WebViewClient(
         }
         if (!isMainFrame) return false
         if (request.hasGesture() && !request.isRedirect && page.opensInApp(url)) return true
-        page.startRendererNavigation(view, url, if (request.isRedirect) null else page.rendererNavigationKind(request.hasGesture()))
+        page.startRendererNavigation(view, url, request.isRedirect, request.hasGesture())
         return false
     }
 

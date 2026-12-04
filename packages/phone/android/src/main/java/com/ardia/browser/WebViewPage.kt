@@ -965,13 +965,17 @@ internal class WebViewPage(
         mutableEvents.tryEmit(PageEvent.Visited(url, title, visit))
     }
 
-    internal fun rendererNavigationKind(hasGesture: Boolean): VisitKind = when {
+    private fun rendererNavigationKind(hasGesture: Boolean): VisitKind = when {
         hasGesture -> VisitKind.Link
         SystemClock.elapsedRealtime() - lastCommitAt < CLIENT_REDIRECT_WINDOW_MILLIS -> VisitKind.Redirect
         else -> VisitKind.Link
     }
 
-    internal fun startRendererNavigation(web: WebView, url: String, kind: VisitKind?) {
+    internal fun startRendererNavigation(web: WebView, url: String, isRedirect: Boolean, hasGesture: Boolean) {
+        if (isRedirect && !listensForCoverNavigation && coverNavigationUrl != null) {
+            coverNavigationUrl = BrowserUrl.withoutFragment(url)
+        }
+        val kind = if (isRedirect) null else rendererNavigationKind(hasGesture)
         if (kind == VisitKind.Link) clearHistoryNavigationGuard()
         failedUrl = null
         if (mutableState.value.failure != null) update { it.copy(failure = null) }
