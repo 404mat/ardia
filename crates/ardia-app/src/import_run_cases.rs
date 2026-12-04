@@ -54,7 +54,10 @@ fn desktop_firefox_and_zen_read_bookmarks_history_tabs_and_favicons() {
             "home/Library/Application Support/zen/Profiles/zen12345.Default (release)",
         ),
     ] {
-        let plan = plan_for(source, folder, &["bookmarks", "history", "tabs"]);
+        let mut plan = plan_for(source, folder, &["bookmarks", "history", "tabs"]);
+        if source == "zen" {
+            plan.kinds.extend(["favorites".into(), "pinnedTabs".into()]);
+        }
         let places = fixture(folder).join("places.sqlite");
         let before = std::fs::read(&places).unwrap();
         let read = read_plan(&plan, None, &AtomicBool::new(false)).unwrap();
@@ -83,7 +86,15 @@ fn desktop_firefox_and_zen_read_bookmarks_history_tabs_and_favicons() {
                 spaces.iter().map(|space| space.tabs.len()).sum::<usize>()
             });
         assert!(tabs + space_tabs > 0);
-        assert!(!profile.favicons.is_empty());
+        let expected = if source == "zen" {
+            "https://chat.example/room"
+        } else {
+            "https://www.mozilla.example/"
+        };
+        assert!(
+            profile.favicons.iter().any(|icon| icon.page == expected),
+            "{source} imports the selected page's valid stored icon: {expected}"
+        );
         assert_eq!(std::fs::read(&places).unwrap(), before);
     }
 }
