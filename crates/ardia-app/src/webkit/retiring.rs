@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use ardia_engine::{EngineTabId, NativeView};
 use ardia_state::TabId;
@@ -61,8 +62,14 @@ pub fn web_view_visible(url: &str, new_tab_shown: bool) -> bool {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct HeldPage {
-    owner: usize,
+    owner: u64,
     retired: Retired,
+}
+
+static NEXT_OWNER: AtomicU64 = AtomicU64::new(1);
+
+pub fn next_owner() -> u64 {
+    NEXT_OWNER.fetch_add(1, Ordering::Relaxed)
 }
 
 static RETIRED: Mutex<Option<HashMap<TabId, HeldPage>>> = Mutex::new(None);
@@ -84,7 +91,7 @@ pub fn retired_tabs() -> Vec<TabId> {
     with_retired(|retired| retired.keys().cloned().collect())
 }
 
-fn retired_tabs_of(owner: usize) -> Vec<TabId> {
+fn retired_tabs_of(owner: u64) -> Vec<TabId> {
     with_retired(|retired| {
         retired
             .iter()
@@ -92,6 +99,32 @@ fn retired_tabs_of(owner: usize) -> Vec<TabId> {
             .map(|(tab, _)| tab.clone())
             .collect()
     })
+}
+
+pub(crate) fn drain_owner(owner: u64, on_owning_thread: bool) {
+    let drained: Vec<(TabId, Retired)> = with_retired(|held| {
+        let mine: Vec<(TabId, Retired)> = held
+            .iter()
+            .filter(|(_, page)| page.owner == owner)
+            .map(|(tab, page)| (tab.clone(), page.retired))
+            .collect();
+        for (tab, _) in &mine {
+            held.remove(tab);
+        }
+        mine
+    });
+    if !on_owning_thread {
+        return;
+    }
+    for (tab, retired) in drained {
+        match retired {
+            Retired::Webkit => page::release_retiring(&tab),
+            Retired::Chromium(_) => {
+                let view = CHROMIUM_VIEWS.with(|views| views.borrow_mut().remove(&tab));
+                drop(view);
+            }
+        }
+    }
 }
 
 pub fn is_retired_engine_tab(engine_tab: EngineTabId) -> bool {
@@ -103,12 +136,8 @@ pub fn is_retired_engine_tab(engine_tab: EngineTabId) -> bool {
 }
 
 impl AppCoordinator {
-    fn retiring_owner(&self) -> usize {
-        std::ptr::from_ref(self) as usize
-    }
-
     fn keep_retired(&self, tab: &TabId, retired: Retired) {
-        let owner = self.retiring_owner();
+        let owner = self.retiring_owner;
         with_retired(|held| held.insert(tab.clone(), HeldPage { owner, retired }));
     }
 
@@ -195,7 +224,7 @@ impl AppCoordinator {
     }
 
     pub(crate) fn settle_retiring(&self) {
-        for tab in retired_tabs_of(self.retiring_owner()) {
+        for tab in retired_tabs_of(self.retiring_owner) {
             let gone = self.store().snapshot().tab(tab.as_str()).is_none();
             if gone || !swap::swapping(&tab) || !self.retiring_visible(&tab) {
                 self.release_retiring(&tab);

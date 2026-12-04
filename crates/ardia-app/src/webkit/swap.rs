@@ -63,6 +63,7 @@ pub struct Held {
 #[derive(Clone, Debug)]
 struct Swap {
     id: u64,
+    owner: u64,
     to: PageEngine,
     scroll: Option<(i64, i64)>,
     zoom: bool,
@@ -84,6 +85,10 @@ static SWAPS: Mutex<Option<Swaps>> = Mutex::new(None);
 fn with_swaps<T>(run: impl FnOnce(&mut Swaps) -> T) -> T {
     let mut guard = SWAPS.lock();
     run(guard.get_or_insert_with(Swaps::default))
+}
+
+pub(crate) fn drain_swaps(owner: u64) {
+    with_swaps(|swaps| swaps.live.retain(|_, swap| swap.owner != owner));
 }
 
 pub fn swapping(tab: &TabId) -> bool {
@@ -185,6 +190,7 @@ impl AppCoordinator {
                     tab.clone(),
                     Swap {
                         id,
+                        owner: me.retiring_owner,
                         to,
                         scroll,
                         zoom,
@@ -412,12 +418,13 @@ mod tests {
         tab
     }
 
-    fn start_swap(tab: &TabId, id: u64) {
+    fn start_swap(app: &AppCoordinator, tab: &TabId, id: u64) {
         with_swaps(|swaps| {
             swaps.live.insert(
                 tab.clone(),
                 Swap {
                     id,
+                    owner: app.retiring_owner,
                     to: PageEngine::Webkit,
                     scroll: None,
                     zoom: false,
@@ -437,7 +444,7 @@ mod tests {
 
     fn hold_old_page(app: &AppCoordinator, tab: &TabId, id: u64) -> bool {
         assert!(app.engine_tab(tab).is_some(), "{tab} has a Chromium page");
-        start_swap(tab, id);
+        start_swap(app, tab, id);
         app.retire_for_swap(tab);
         app.settle_retiring();
         holds_old_page(tab)
@@ -568,7 +575,7 @@ mod tests {
     fn an_older_swap_ending_leaves_the_newer_hold() {
         let (app, _, peek) = with_peek("swap-repeat");
         assert!(hold_old_page(&app, &peek, 1));
-        start_swap(&peek, 2);
+        start_swap(&app, &peek, 2);
         app.finish_swap(&peek, 1, false);
         app.settle_retiring();
         assert!(holds_old_page(&peek));
@@ -607,6 +614,28 @@ mod tests {
     }
 
     #[test]
+    fn a_dropped_coordinator_drains_its_holds_and_swaps() {
+        let (app, _, peek) = with_peek("swap-dropped");
+        let survivor = started("swap-survivor");
+        assert!(hold_old_page(&app, &peek, 6));
+        let left = Arc::downgrade(&app);
+        drop(app);
+        assert!(left.upgrade().is_none(), "the coordinator is gone");
+        assert!(!holds_old_page(&peek));
+        assert!(!swapping(&peek));
+        survivor.settle_retiring();
+        assert!(!holds_old_page(&peek));
+    }
+
+    #[test]
+    fn owners_are_never_reused() {
+        let first = started("swap-owner-first").retiring_owner;
+        let second = started("swap-owner-second").retiring_owner;
+        assert_ne!(first, second);
+        assert!(second > first);
+    }
+
+    #[test]
     fn another_window_settling_leaves_this_hold() {
         let (app, _, peek) = with_peek("swap-mine");
         let other = started("swap-theirs");
@@ -625,6 +654,7 @@ mod tests {
                 tab.clone(),
                 Swap {
                     id: 99,
+                    owner: 0,
                     to: PageEngine::Webkit,
                     scroll: None,
                     zoom: false,

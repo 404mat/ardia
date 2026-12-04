@@ -2064,14 +2064,15 @@ mod mac {
     const BACKDROP_LAYER: &str = "ardia.unpaintedBackdrop";
     const LAYER_FILLS_WIDTH_AND_HEIGHT: u32 = 2 | 16;
 
-    fn lay_backdrop(web: &WKWebView, [red, green, blue]: [f64; 3]) {
-        let layer: Option<Retained<AnyObject>> = unsafe {
-            let _: () = msg_send![web, setWantsLayer: true];
-            msg_send![web, layer]
-        };
-        let Some(layer) = layer else {
+    fn paint_backdrop(backdrop: &AnyObject, [red, green, blue]: [f64; 3]) {
+        if backdrop_color(backdrop).is_some_and(|shown| {
+            shown
+                .iter()
+                .zip([red, green, blue])
+                .all(|(shown, wanted)| (shown - wanted).abs() < 1e-3)
+        }) {
             return;
-        };
+        }
         unsafe {
             let color: Retained<AnyObject> = msg_send![
                 objc2::class!(NSColor),
@@ -2081,9 +2082,44 @@ mod mac {
                 alpha: 1.0f64
             ];
             let cg: *const objc2_core_graphics::CGColor = msg_send![&*color, CGColor];
+            let _: () = msg_send![backdrop, setBackgroundColor: cg];
+        }
+    }
+
+    fn backdrop_color(backdrop: &AnyObject) -> Option<[f64; 3]> {
+        unsafe {
+            let cg: *const objc2_core_graphics::CGColor = msg_send![backdrop, backgroundColor];
+            if cg.is_null() {
+                return None;
+            }
+            let color: Option<Retained<AnyObject>> =
+                msg_send![objc2::class!(NSColor), colorWithCGColor: cg];
+            let color: Option<Retained<AnyObject>> =
+                msg_send![&*color?, colorUsingColorSpace: &*srgb()];
+            let color = color?;
+            let red: f64 = msg_send![&*color, redComponent];
+            let green: f64 = msg_send![&*color, greenComponent];
+            let blue: f64 = msg_send![&*color, blueComponent];
+            Some([red, green, blue])
+        }
+    }
+
+    fn srgb() -> Retained<AnyObject> {
+        unsafe { msg_send![objc2::class!(NSColorSpace), sRGBColorSpace] }
+    }
+
+    fn lay_backdrop(web: &WKWebView, color: [f64; 3]) {
+        let layer: Option<Retained<AnyObject>> = unsafe {
+            let _: () = msg_send![web, setWantsLayer: true];
+            msg_send![web, layer]
+        };
+        let Some(layer) = layer else {
+            return;
+        };
+        unsafe {
             let backdrop: Retained<AnyObject> = msg_send![objc2::class!(CALayer), layer];
             let _: () = msg_send![&*backdrop, setName: &*NSString::from_str(BACKDROP_LAYER)];
-            let _: () = msg_send![&*backdrop, setBackgroundColor: cg];
+            paint_backdrop(&backdrop, color);
             let bounds: NSRect = msg_send![&*layer, bounds];
             let _: () = msg_send![&*backdrop, setFrame: bounds];
             let _: () = msg_send![&*backdrop, setAutoresizingMask: LAYER_FILLS_WIDTH_AND_HEIGHT];
@@ -2670,6 +2706,14 @@ mod mac {
         with_page(tab, |page| show_hidden(&page.web));
     }
 
+    pub fn recolor_backdrop(tab: &TabId, color: [f64; 3]) {
+        with_page(tab, |page| {
+            for backdrop in backdrops(&page.web) {
+                paint_backdrop(&backdrop, color);
+            }
+        });
+    }
+
     pub fn load(tab: &TabId, url: &str) {
         with_page(tab, |page| start_loading(&page.web, url));
     }
@@ -3155,7 +3199,8 @@ pub use mac::{
 };
 #[cfg(target_os = "macos")]
 pub use mac::{
-    clear_browsing_data, hold_retiring, release_retiring, retiring_view, show_unpainted,
+    clear_browsing_data, hold_retiring, recolor_backdrop, release_retiring, retiring_view,
+    show_unpainted,
 };
 #[cfg(target_os = "macos")]
 pub use mac::{
@@ -3194,6 +3239,10 @@ mod stub {
 
     pub fn show_unpainted(tab: &TabId) {
         let _ = tab;
+    }
+
+    pub fn recolor_backdrop(tab: &TabId, color: [f64; 3]) {
+        let _ = (tab, color);
     }
 
     pub fn drop_held(held: &str) {

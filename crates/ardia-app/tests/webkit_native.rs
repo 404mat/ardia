@@ -70,6 +70,8 @@ mod macos {
         )
     }
 
+    static HELD_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
     struct Server {
         port: u16,
         requests: Arc<Mutex<HashSet<String>>>,
@@ -100,8 +102,14 @@ mod macos {
         if let Ok(mut seen) = requests.lock() {
             seen.insert(path.clone());
         }
+        if path == "/held" {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while HELD_OPEN.load(std::sync::atomic::Ordering::SeqCst) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
         let (status, kind, extra, content): (&str, &str, &str, Vec<u8>) = match path.as_str() {
-            "/" | "/again" | "/third" => ("200 OK", "text/html", "", INDEX.as_bytes().to_vec()),
+            "/" | "/again" | "/third" | "/held" => ("200 OK", "text/html", "", INDEX.as_bytes().to_vec()),
             "/hsts" => (
                 "200 OK",
                 "text/html",
@@ -536,7 +544,12 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         }
     }
 
-    fn backdrop_of(tab: &TabId) -> Option<[f64; 3]> {
+    struct Backdrop {
+        color: [f64; 3],
+        size: [f64; 2],
+    }
+
+    fn backdrop_of(tab: &TabId) -> Option<Backdrop> {
         let view = page::view(tab)?;
         unsafe {
             let web: *mut AnyObject = view.0.cast();
@@ -554,37 +567,57 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
                     msg_send![&*sublayer, backgroundColor];
                 let color: Option<Retained<AnyObject>> =
                     msg_send![class!(NSColor), colorWithCGColor: cg];
+                let srgb: Retained<AnyObject> = msg_send![class!(NSColorSpace), sRGBColorSpace];
+                let color: Option<Retained<AnyObject>> =
+                    msg_send![&*color?, colorUsingColorSpace: &*srgb];
                 let color = color?;
                 let red: f64 = msg_send![&*color, redComponent];
                 let green: f64 = msg_send![&*color, greenComponent];
                 let blue: f64 = msg_send![&*color, blueComponent];
-                Some([red, green, blue])
+                let frame: NSRect = msg_send![&*sublayer, frame];
+                Some(Backdrop {
+                    color: [red, green, blue],
+                    size: [frame.size.width, frame.size.height],
+                })
             })
         }
     }
 
-    fn a_peek_page_waits_for_its_first_paint_on_ardias_backdrop(run: &mut Run, base: &str) {
+    fn backdrop_is(tab: &TabId, color: [f64; 3], size: Option<[f64; 2]>) -> bool {
+        backdrop_of(tab).is_some_and(|shown| {
+            let close = |a: f64, b: f64, slack: f64| (a - b).abs() < slack;
+            shown
+                .color
+                .iter()
+                .zip(color)
+                .all(|(a, b)| close(*a, b, 0.01))
+                && size.is_none_or(|[w, h]| {
+                    close(shown.size[0], w, 1.0) && close(shown.size[1], h, 1.0)
+                })
+        })
+    }
+
+    fn a_peek_page_waits_for_its_first_paint_on_ardias_backdrop(
+        run: &mut Run,
+        base: &str,
+        server: &Server,
+    ) {
         let seen: Seen = Arc::new(Mutex::new(Vec::new()));
         let tab = TabId::new("native-peek-backdrop");
-        let backdrop = [0.2, 0.4, 0.6];
-        let mut peek = spec(&tab, format!("{base}/"), &seen);
+        let light = [0.95, 0.94, 0.93];
+        let dark = [0.14, 0.15, 0.16];
+        HELD_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut peek = spec(&tab, format!("{base}/held"), &seen);
         peek.hidden_until_painted = false;
-        peek.backdrop = Some(backdrop);
+        peek.backdrop = Some(light);
         let opened = page::open(peek).is_some();
         let alpha = page::view(&tab).map(|view| unsafe {
             let alpha: f64 = msg_send![view.0.cast::<AnyObject>(), alphaValue];
             alpha
         });
-        let laid = backdrop_of(&tab);
         run.check(
             "a Peek's page shows before its first paint, over Ardia's backdrop color",
-            opened
-                && alpha == Some(1.0)
-                && laid.is_some_and(|laid| {
-                    laid.iter()
-                        .zip(backdrop)
-                        .all(|(shown, asked)| (shown - asked).abs() < 0.01)
-                }),
+            opened && alpha == Some(1.0) && backdrop_is(&tab, light, None),
         );
         let window = host_in_window(&tab);
         if let Some(view) = page::view(&tab) {
@@ -593,9 +626,39 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
                 let _: () = msg_send![web, _setWindowOcclusionDetectionEnabled: false];
             }
         }
+        let asked = wait(10, || {
+            server
+                .requests
+                .lock()
+                .is_ok_and(|requests| requests.contains("/held"))
+        });
+        pump(Duration::from_millis(500));
+        run.check(
+            "the backdrop stays and fills the page once it is in a window, while its navigation is pending",
+            window.is_some() && asked && backdrop_is(&tab, light, Some([800.0, 600.0])),
+        );
+        if let Some(view) = page::view(&tab) {
+            unsafe {
+                let web: *mut AnyObject = view.0.cast();
+                let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(640.0, 480.0));
+                let _: () = msg_send![web, setFrame: frame];
+            }
+        }
+        pump(Duration::from_millis(200));
+        run.check(
+            "the backdrop follows the page when it is resized",
+            backdrop_is(&tab, light, Some([640.0, 480.0])),
+        );
+        page::recolor_backdrop(&tab, dark);
+        pump(Duration::from_millis(200));
+        run.check(
+            "an appearance change recolors the backdrop of a page that hasn't painted",
+            backdrop_is(&tab, dark, Some([640.0, 480.0])),
+        );
+        HELD_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
         run.check(
             "the backdrop lifts once the page paints",
-            window.is_some() && wait(20, || backdrop_of(&tab).is_none()),
+            wait(20, || backdrop_of(&tab).is_none()),
         );
         unsafe {
             let view: *mut AnyObject =
@@ -2012,7 +2075,7 @@ true"#,
         }
 
         theme_removals_resample_the_page(&mut run, &base);
-        a_peek_page_waits_for_its_first_paint_on_ardias_backdrop(&mut run, &base);
+        a_peek_page_waits_for_its_first_paint_on_ardias_backdrop(&mut run, &base, &server);
         let _ = std::fs::remove_dir_all(&scratch);
         eprintln!("{} passed, {} failed", run.passed, run.failures.len());
         if run.failures.is_empty() { 0 } else { 1 }

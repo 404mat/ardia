@@ -413,6 +413,14 @@ pub struct AppCoordinator {
     pub(crate) icon_disk: Option<crate::favicons::DiskCache>,
     pub(crate) plugins: Mutex<Option<Arc<crate::plugins::PluginService>>>,
     pub(crate) file_arms: Arc<crate::file_arms::FileArms>,
+    pub(crate) retiring_owner: u64,
+}
+
+impl Drop for AppCoordinator {
+    fn drop(&mut self) {
+        crate::webkit::swap::drain_swaps(self.retiring_owner);
+        crate::webkit::retiring::drain_owner(self.retiring_owner, self.side.is_owner());
+    }
 }
 
 impl std::fmt::Debug for AppCoordinator {
@@ -466,6 +474,7 @@ impl AppCoordinator {
                 })
             }),
             me: me.clone(),
+            retiring_owner: crate::webkit::retiring::next_owner(),
             store,
             backend,
             config,

@@ -49,6 +49,11 @@ pub(crate) enum OpenerState {
     Unknown,
 }
 
+fn backdrop_color(state: &BrowserState, window: &WindowId, system_dark: bool) -> [f64; 3] {
+    let color = crate::reconcile::contents_background(state, window, system_dark);
+    [color.r, color.g, color.b]
+}
+
 fn opener_answer(answer: Option<&serde_json::Value>) -> OpenerState {
     match answer.and_then(serde_json::Value::as_bool) {
         Some(true) => OpenerState::Live,
@@ -306,17 +311,24 @@ impl AppCoordinator {
                 listed.live.peek,
                 super::retiring::retired_of(tab).is_some(),
             ),
-            backdrop: Some({
-                let color = crate::reconcile::contents_background(
-                    state,
-                    &listed.window_id,
-                    self.system_dark(),
-                );
-                [color.r, color.g, color.b]
-            }),
+            backdrop: Some(backdrop_color(state, &listed.window_id, self.system_dark())),
             generation,
             sink: self.webkit_sink(generation),
         })
+    }
+
+    fn recolor_backdrops(&self, state: &BrowserState, live: &[TabId]) {
+        let system_dark = self.system_dark();
+        let mut colors = HashMap::new();
+        for tab in live {
+            let Some(listed) = state.tab(tab.as_str()) else {
+                continue;
+            };
+            let color = *colors
+                .entry(listed.window_id.clone())
+                .or_insert_with(|| backdrop_color(state, &listed.window_id, system_dark));
+            page::recolor_backdrop(tab, color);
+        }
     }
 
     pub(crate) fn materialize_webkit(&self, state: &BrowserState, tab: &TabId) -> bool {
@@ -416,6 +428,7 @@ impl AppCoordinator {
             .collect();
         self.webkit_reconsider_sight();
         self.settle_retiring();
+        self.recolor_backdrops(state, &live);
         self.sync_site_data_watch();
         let gone: Vec<TabId> = {
             let bridge = self.bridge.lock();
