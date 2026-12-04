@@ -49,10 +49,15 @@ const char* ARDIA_CALL ArdiaAppStartFailureText(void) {
 APP_POINTER_TYPES = r'(?:ArdiaEngine(?:Reply|EventSink|Task|FdReady|Ask)|ArdiaApp\w+Function)'
 APP_ENTRY_POINTS = {'abi_version_fn', 'start_fn', 'stop_fn_', 'failure_text_fn_', 'event_sink_'}
 NON_TYPE_KEYWORDS = {'return', 'else', 'co_return', 'co_await', 'co_yield', 'throw', 'case', 'default', 'delete', 'new',
-                     'do', 'not', 'and', 'or', 'sizeof', 'noexcept', 'decltype', 'if', 'while', 'for', 'switch', 'goto'}
+                     'do', 'not', 'and', 'or', 'bitand', 'bitor', 'xor', 'compl', 'and_eq', 'or_eq', 'xor_eq', 'not_eq',
+                     'sizeof', 'alignof', 'typeid', 'noexcept', 'decltype', 'if', 'while', 'for', 'switch', 'goto',
+                     'this', 'true', 'false', 'nullptr', 'operator', 'using', 'namespace', 'static_assert'}
+TYPE_KEYWORDS = {'void', 'bool', 'char', 'char8_t', 'char16_t', 'char32_t', 'wchar_t', 'short', 'int', 'long', 'float',
+                 'double', 'signed', 'unsigned', 'auto', 'const', 'volatile', 'static', 'extern', 'inline', 'constexpr',
+                 'consteval', 'constinit', 'thread_local', 'register', 'virtual', 'explicit', 'friend', 'mutable',
+                 'typedef', 'struct', 'class', 'enum', 'union', 'typename'}
 CONSTRUCTOR_PREFIX = re.compile(r'(?:^|[;{}]|(?<!:):|template\s*<[^;{}]*>|\b(?:explicit|constexpr|inline))\s*$')
 DECLARATION_SCOPE = re.compile(r'(?:\b(?:struct|class|union|namespace)\b[^;{}()]*|extern\s*"C"\s*)$')
-TYPE_TOKEN = r'(?:[\w:]+(?:<[\w:<>,\s*&]*>)?)'
 
 
 def matching_open(source, close):
@@ -152,15 +157,28 @@ def is_member_initializer_name(source, position):
     return False
 
 
+def without_template_arguments(text):
+    while True:
+        stripped = re.sub(r'<[^<>;{}()]*>', '', text)
+        if stripped == text:
+            return text
+        text = stripped
+
+
 def is_declaration(source, position):
-    prefix = source[statement_start(source, position):position].strip()
-    first_word = re.match(r'\w+', prefix)
-    if not first_word or first_word.group() in NON_TYPE_KEYWORDS:
+    prefix = without_template_arguments(source[statement_start(source, position):position])
+    tokens = re.findall(r'[\w:]+|&&|[*&]|\S', prefix)
+    words = [token for token in tokens if re.fullmatch(r'[\w:]+', token)]
+    declarators = tokens[len(words):]
+    if not words or tokens[:len(words)] != words or any(token not in ('*', '&', '&&') for token in declarators):
         return False
-    if in_declaration_scope(source, position):
-        declarator = TYPE_TOKEN + r'(?:\s*(?:\*|&&|&)\s*|\s+)'
-        return re.fullmatch(r'(?:' + TYPE_TOKEN + r'\s+)*' + declarator, prefix + ' ') is not None
-    return re.fullmatch(r'(?:' + TYPE_TOKEN + r'\s+)+', prefix + ' ') is not None
+    if any(word in NON_TYPE_KEYWORDS for word in words):
+        return False
+    if sum(word not in TYPE_KEYWORDS for word in words) > 1:
+        return False
+    if declarators and not in_declaration_scope(source, position):
+        return any(word in TYPE_KEYWORDS for word in words)
+    return True
 
 
 def direct_app_calls(source):
@@ -316,6 +334,24 @@ struct Host {
 int&& abi_version_fn();
 """
         self.assertEqual(direct_app_calls(source), [5, 6, 9, 10, 13])
+
+    def test_the_cfi_guard_finds_calls_after_operator_keywords_and_accepts_block_scope_declarations(self):
+        source = """
+struct Host {
+  ArdiaAppStopFunction stop_fn_ = nullptr;
+  ArdiaAppAbiVersionFunction abi_version_fn = nullptr;
+  void And(bool ok) { ok and abi_version_fn(); }
+  void Or(bool ok) { ok or abi_version_fn(); }
+  void Run() { unsigned& abi_version_fn(); }
+  void Operators(bool ok) { ok& abi_version_fn(); ok&& abi_version_fn(); ok * abi_version_fn(); }
+  void TwoNames(int ok) { ok foo abi_version_fn(); }
+  void Local() { const Foo<int, Bar<char>>* abi_version_fn(); static unsigned&& stop_fn_(); }
+  void Plain() { ArdiaEngineTask stop_fn_(nullptr); }
+  void Alternative(int ok) { ok xor abi_version_fn(); ok bitand abi_version_fn(); }
+  std::unique_ptr<Foo<int>> const& abi_version_fn(char);
+};
+"""
+        self.assertEqual(direct_app_calls(source), [5, 6, 8, 9, 12])
 
     def test_app_host_wires_v2_api_never_dlcloses_and_hooks_lifecycle(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()
