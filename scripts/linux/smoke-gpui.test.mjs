@@ -629,33 +629,88 @@ test("a composited launch runs the launcher through composited-start, which keep
   assert.deepEqual(gdbArgs.slice(-2), ["--args", chrome]);
 });
 
-function compositedRun(t, compositorBody, launcherBody = "printf '%s|' \"$@\"") {
+const REAL_PYTHON = spawnSync("sh", ["-c", "command -v python3"], { encoding: "utf8" }).stdout.trim();
+
+function compositedSetup(t, compositorBody, launcherBody = "printf '%s|' \"$@\"", display = ":99") {
   const dir = makeTempDir(t);
   const bin = join(dir, "bin");
   mkdirSync(bin);
   const owned = join(dir, "owned");
-  writeFileSync(join(bin, "xcompmgr"), `#!/bin/sh\nprintf '%s\\n' "$*" > "${owned}.args"\n${compositorBody.replaceAll("OWNED", owned)}\n`, { mode: 0o755 });
-  writeFileSync(join(bin, "python3"), `#!/bin/sh\ntest -e "${owned}"\n`, { mode: 0o755 });
+  const marks = (body) => body.replaceAll("OWNED", owned).replaceAll("LAUNCHED", join(dir, "launched"));
+  writeFileSync(join(bin, "xcompmgr"), `#!/bin/sh\nprintf '%s\\n' "$*" > "${owned}.args"\necho $$ > "${owned}.pid"\n${marks(compositorBody)}\n`, { mode: 0o755 });
+  writeFileSync(
+    join(bin, "python3"),
+    `#!/bin/sh\ncase "$3" in\n  *XGetSelectionOwner*) printf '%s\\n' "$4" >> "${owned}.selections"; test -e "${owned}" ;;\n  *) exec "${REAL_PYTHON}" "$@" ;;\nesac\n`,
+    { mode: 0o755 },
+  );
   const launcher = join(dir, "launcher");
-  writeFileSync(launcher, `#!/bin/sh\n${launcherBody}\n`, { mode: 0o755 });
+  writeFileSync(launcher, `#!/bin/sh\n${marks(launcherBody)}\n`, { mode: 0o755 });
   const [command, args] = launchCommand({ launcher, args: ["--a b", "-n"], xvfb: false, compositor: true });
-  const run = spawnSync(command, args, { encoding: "utf8", timeout: 20000, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, COMPOSITED_START_SECONDS: "3" } });
-  return { run, owned };
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, COMPOSITED_START_SECONDS: "3", DISPLAY: display };
+  return { command, args, env, owned, launched: join(dir, "launched") };
+}
+
+function compositedRun(t, compositorBody, launcherBody, display) {
+  const setup = compositedSetup(t, compositorBody, launcherBody, display);
+  const run = spawnSync(setup.command, setup.args, { encoding: "utf8", timeout: 20000, env: setup.env });
+  return { run, owned: setup.owned };
+}
+
+async function appears(path, within = 10000) {
+  const until = Date.now() + within;
+  while (!existsSync(path) || readFileSync(path, "utf8").trim() === "") {
+    if (Date.now() > until) throw new Error(`${path} never appeared`);
+    await new Promise((done) => setTimeout(done, 20));
+  }
+  return Number(readFileSync(path, "utf8").trim());
+}
+
+async function compositedStart(t, compositorBody, launcherBody) {
+  const setup = compositedSetup(t, compositorBody, launcherBody);
+  const child = spawn(setup.command, setup.args, { env: setup.env, stdio: ["ignore", "pipe", "pipe"] });
+  let stderr = "";
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk) => {
+    stderr += chunk;
+  });
+  const ended = once(child, "exit").then(([code, signal]) => ({ code, signal, stderr }));
+  t.after(() => child.kill("SIGKILL"));
+  return { child, ended, ...setup };
+}
+
+async function endsWithin(ended, ms) {
+  let timer;
+  const late = new Promise((_, fail) => {
+    timer = setTimeout(() => fail(new Error(`the wrapper didn't end within ${ms} ms`)), ms);
+  });
+  try {
+    return await Promise.race([ended, late]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 test("a composited launch waits for the compositing manager to own the selection, then runs the launcher with its arguments", (t) => {
-  const { run, owned } = compositedRun(t, "sleep 0.3\necho $$ > OWNED.pid\n: > OWNED\nexec sleep 30");
+  const { run, owned } = compositedRun(t, "sleep 0.3\n: > OWNED\nexec sleep 30");
   assert.equal(run.status, 0, run.stderr);
   assert.equal(run.stdout, "--a b|-n|");
   assert.equal(readFileSync(`${owned}.args`, "utf8").trim(), "-n");
   assert.equal(alive(Number(readFileSync(`${owned}.pid`, "utf8"))), false, "the compositor outlived the launch");
 });
 
+test("a composited launch probes the selection of DISPLAY's default screen", (t) => {
+  for (const [display, selection] of [[":99", "_NET_WM_CM_S0"], [":99.1", "_NET_WM_CM_S1"], ["host.example.com:3.2", "_NET_WM_CM_S2"], ["unix:7", "_NET_WM_CM_S0"], ["", "_NET_WM_CM_S0"], [":5.x", "_NET_WM_CM_S0"]]) {
+    const { run, owned } = compositedRun(t, ": > OWNED\nexec sleep 30", undefined, display);
+    assert.equal(run.status, 0, `${display}: ${run.stderr}`);
+    assert.equal(readFileSync(`${owned}.selections`, "utf8").trim().split("\n")[0], selection, display);
+  }
+});
+
 test("a composited launch keeps the launcher's exit status, a signal's included, and still stops the compositor", (t) => {
-  const failed = compositedRun(t, "echo $$ > OWNED.pid\n: > OWNED\nexec sleep 30", "exit 7");
+  const failed = compositedRun(t, ": > OWNED\nexec sleep 30", "exit 7");
   assert.equal(failed.run.status, 7, failed.run.stderr);
   assert.equal(alive(Number(readFileSync(`${failed.owned}.pid`, "utf8"))), false);
-  const trapped = compositedRun(t, "echo $$ > OWNED.pid\n: > OWNED\nexec sleep 30", "kill -TRAP $$");
+  const trapped = compositedRun(t, ": > OWNED\nexec sleep 30", "kill -TRAP $$");
   assert.equal(trapped.run.status, 128 + 5, trapped.run.stderr);
   assert.equal(crashedBeforeSocket({ code: trapped.run.status, signal: null }), true);
   assert.equal(alive(Number(readFileSync(`${trapped.owned}.pid`, "utf8"))), false);
@@ -666,8 +721,43 @@ test("a composited launch fails instead of running uncomposited when the composi
   assert.equal(died.run.status, 70);
   assert.equal(died.run.stdout, "");
   assert.match(died.run.stderr, /xcompmgr exited before a compositing manager took _NET_WM_CM_S0/);
-  const silent = compositedRun(t, "sleep 10");
+  const silent = compositedRun(t, "exec sleep 10");
   assert.equal(silent.run.status, 70);
   assert.equal(silent.run.stdout, "");
   assert.match(silent.run.stderr, /no compositing manager took _NET_WM_CM_S0 within 3 s/);
+  assert.equal(alive(Number(readFileSync(`${silent.owned}.pid`, "utf8"))), false);
+});
+
+test("a compositor that exits while the launcher runs stops the launcher and fails the launch", async (t) => {
+  const run = await compositedStart(t, ": > OWNED\nsleep 0.5\nexit 0", "echo $$ > LAUNCHED\nexec sleep 30");
+  const launcher = await appears(run.launched);
+  const { code, stderr } = await endsWithin(run.ended, 8000);
+  assert.equal(code, 71, stderr);
+  assert.match(stderr, /xcompmgr exited while the command ran/);
+  assert.equal(alive(launcher), false, "the launcher outlived its compositor");
+});
+
+test("a signal during startup ends the wrapper and stops the compositor it started", async (t) => {
+  for (const [signal, number] of [["SIGTERM", 15], ["SIGINT", 2], ["SIGHUP", 1]]) {
+    const run = await compositedStart(t, "exec sleep 30", "echo $$ > LAUNCHED");
+    const compositor = await appears(`${run.owned}.pid`);
+    run.child.kill(signal);
+    const { code, stderr } = await endsWithin(run.ended, 8000);
+    assert.equal(code, 128 + number, `${signal}: ${stderr}`);
+    assert.equal(alive(compositor), false, `${signal} left the compositor running`);
+    assert.equal(existsSync(run.launched), false, `${signal} still started the launcher`);
+  }
+});
+
+test("a signal while the launcher runs reaches it, SIGINT included, and the compositor is stopped after", async (t) => {
+  for (const [signal, number] of [["SIGINT", 2], ["SIGTERM", 15], ["SIGHUP", 1]]) {
+    const run = await compositedStart(t, ": > OWNED\nexec sleep 30", "echo $$ > LAUNCHED\nexec sleep 30");
+    const launcher = await appears(run.launched);
+    const compositor = await appears(`${run.owned}.pid`);
+    run.child.kill(signal);
+    const { code, stderr } = await endsWithin(run.ended, 8000);
+    assert.equal(code, 128 + number, `${signal}: ${stderr}`);
+    assert.equal(alive(launcher), false, `${signal} didn't reach the launcher`);
+    assert.equal(alive(compositor), false, `${signal} left the compositor running`);
+  }
 });

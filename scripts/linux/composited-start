@@ -1,15 +1,28 @@
 #!/usr/bin/env bash
 # Usage: composited-start <command> [args...]
-#   Starts xcompmgr on $DISPLAY, waits until a compositing manager owns _NET_WM_CM_S0 (what Chromium's
-#   IsWindowCompositingSupported reads), then runs the command, passes TERM, INT and HUP on to it, stops xcompmgr
-#   when it ends and exits with its status (128 + the signal when a signal ended it). Exits 70 when no compositing
-#   manager takes the selection within COMPOSITED_START_SECONDS (default 10).
+#   Starts xcompmgr on $DISPLAY, waits until a compositing manager owns _NET_WM_CM_S<screen> for DISPLAY's default
+#   screen (what Chromium's IsWindowCompositingSupported reads), then runs the command with SIGINT and SIGQUIT at
+#   their defaults and passes TERM, INT and HUP on to it. Exits with the command's status (128 + the signal when a
+#   signal ended it), or 71 when xcompmgr exits while the command runs, since the command then ran uncomposited.
+#   Exits 70 when no compositing manager takes the selection within COMPOSITED_START_SECONDS (default 10). xcompmgr
+#   is stopped and reaped however the wrapper ends, a signal during startup included.
 set -u
 if [[ $# -eq 0 || "$1" == -h || "$1" == --help ]]; then
   awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
   [[ $# -eq 0 ]] && exit 64
   exit 0
 fi
+
+compositor=""
+child=""
+
+display_screen() {
+  if [[ "${DISPLAY:-}" =~ :[0-9]+\.([0-9]+)$ ]]; then
+    echo "${BASH_REMATCH[1]}"
+  else
+    echo 0
+  fi
+}
 
 composited() {
   python3 -I -c '
@@ -22,45 +35,93 @@ x.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
 x.XGetSelectionOwner.restype = ctypes.c_ulong
 x.XGetSelectionOwner.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
 display = x.XOpenDisplay(None)
-sys.exit(0 if display and x.XGetSelectionOwner(display, x.XInternAtom(display, b"_NET_WM_CM_S0", 0)) else 1)
-'
+sys.exit(0 if display and x.XGetSelectionOwner(display, x.XInternAtom(display, sys.argv[1].encode(), 0)) else 1)
+' "$selection"
 }
 
-stop_compositor() {
-  kill "$compositor" 2>/dev/null
-  wait "$compositor" 2>/dev/null
+alive() {
+  [[ -n "$1" ]] && kill -0 "$1" 2>/dev/null
 }
 
-supervise() {
-  local child status
-  "$@" &
-  child=$!
-  trap 'kill -TERM "$child" 2>/dev/null' TERM
-  trap 'kill -INT "$child" 2>/dev/null' INT
-  trap 'kill -HUP "$child" 2>/dev/null' HUP
-  wait "$child"
-  status=$?
-  while kill -0 "$child" 2>/dev/null; do
-    wait "$child"
-    status=$?
-  done
-  stop_compositor
-  exit "$status"
+clean_up() {
+  if alive "$child"; then
+    kill -TERM "$child" 2>/dev/null
+    wait "$child" 2>/dev/null
+  fi
+  if [[ -n "$compositor" ]]; then
+    kill -TERM "$compositor" 2>/dev/null
+    wait "$compositor" 2>/dev/null
+  fi
 }
 
-xcompmgr -n &
+on_signal() {
+  if alive "$child"; then
+    kill -"$1" "$child" 2>/dev/null
+    return
+  fi
+  exit $((128 + $2))
+}
+
+on_compositor_lost() {
+  compositor_lost=1
+  if alive "$child"; then
+    kill -TERM "$child" 2>/dev/null
+  fi
+}
+
+compositor_lost=""
+trap clean_up EXIT
+trap 'on_signal TERM 15' TERM
+trap 'on_signal INT 2' INT
+trap 'on_signal HUP 1' HUP
+trap on_compositor_lost USR1
+
+selection="_NET_WM_CM_S$(display_screen)"
+(
+  trap 'kill -TERM "$managed" 2>/dev/null; wait "$managed"; exit 0' TERM
+  xcompmgr -n &
+  managed=$!
+  wait "$managed"
+  kill -USR1 $$ 2>/dev/null
+) &
 compositor=$!
 deadline=$((SECONDS + ${COMPOSITED_START_SECONDS:-10}))
+ready=""
 while ((SECONDS < deadline)); do
   if composited; then
-    supervise "$@"
+    ready=1
+    break
   fi
-  if ! kill -0 "$compositor" 2>/dev/null; then
-    echo "composited-start: xcompmgr exited before a compositing manager took _NET_WM_CM_S0" >&2
+  if [[ -n "$compositor_lost" ]] || ! alive "$compositor"; then
+    echo "composited-start: xcompmgr exited before a compositing manager took $selection" >&2
     exit 70
   fi
   sleep 0.1
 done
-echo "composited-start: no compositing manager took _NET_WM_CM_S0 within ${COMPOSITED_START_SECONDS:-10} s" >&2
-stop_compositor
-exit 70
+if [[ -z "$ready" ]]; then
+  echo "composited-start: no compositing manager took $selection within ${COMPOSITED_START_SECONDS:-10} s" >&2
+  exit 70
+fi
+
+python3 -I -c '
+import os, signal, sys
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+signal.signal(signal.SIGQUIT, signal.SIG_DFL)
+os.execvp(sys.argv[1], sys.argv[1:])
+' "$@" &
+child=$!
+if [[ -n "$compositor_lost" ]]; then
+  kill -TERM "$child" 2>/dev/null
+fi
+wait "$child"
+status=$?
+while alive "$child"; do
+  wait "$child"
+  status=$?
+done
+child=""
+if [[ -n "$compositor_lost" ]]; then
+  echo "composited-start: xcompmgr exited while the command ran, so it ran uncomposited" >&2
+  exit 71
+fi
+exit "$status"
