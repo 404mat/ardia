@@ -78,9 +78,9 @@ internal object PageCapture {
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val copied = suspendCancellableCoroutine { continuation ->
             try {
-                PixelCopy.request(window, source, bitmap, { result -> continuation.resume(result == PixelCopy.SUCCESS) }, Handler(Looper.getMainLooper()))
+                PixelCopy.request(window, source, bitmap, { result -> continuation.resume(result == PixelCopy.SUCCESS, onCancellation = { _, _, _ -> bitmap.recycle() }) }, Handler(Looper.getMainLooper()))
             } catch (error: IllegalArgumentException) {
-                continuation.resume(false)
+                continuation.resume(false, onCancellation = { _, _, _ -> bitmap.recycle() })
             }
         }
         if (copied) return bitmap

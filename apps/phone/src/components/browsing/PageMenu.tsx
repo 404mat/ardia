@@ -1,5 +1,5 @@
 import { countUsage } from "../../state/telemetry/telemetry";
-import { Activity, memo, useEffect, useLayoutEffect, useState, type ReactNode } from "react";
+import { Activity, memo, useCallback, useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Animated, { FadeIn, FadeOut, LayoutAnimationConfig, useAnimatedScrollHandler, useAnimatedStyle, useSharedValue, type SharedValue } from "react-native-reanimated";
@@ -26,8 +26,8 @@ import {
   openSiteSettings,
   pageMenuPresentation,
   releaseTranslationAsk,
-  pageMenuDismissed,
-  pageMenuHostGone,
+  type MenuPresentation,
+  pageMenuHidden,
   setBlockersOn,
   shareCurrentPage,
   showFind,
@@ -39,7 +39,7 @@ import {
   confirmTranslation,
 } from "../../state/page/actions";
 import { menuSwitchHint, type MenuModel, type MenuSwitch } from "../../state/page/pageMenu";
-import { useMenuDocked, useMenuModel, useMenuOpen, useMenuOpening, useMenuShowing, useMenuPage, usePageQuiet, useTitleFeedback, useTranslationAsk } from "../../state/page/hooks";
+import { useMenuDocked, useMenuModel, useMenuOpen, useMenuOpening, useMenuPage, usePageQuiet, useTitleFeedback, useTranslationAsk } from "../../state/page/hooks";
 import { endMenuTiming, markMenuPhase } from "../../state/page/menuTiming";
 import { pageUi, type MenuPage } from "../../state/page/store";
 import { ThisSiteSections } from "../settings/ThisSite";
@@ -53,6 +53,7 @@ import { MaterialPageMenu, MaterialPageMenuItems, MaterialSiteSettingsContent, M
 import { countSearchExpansion, MaterialSearchField, MaterialSearchResults, useMaterialSheetSearch } from "../search/MaterialSearchView";
 import { barAddress } from "./FloatingBar";
 import { PageMenuWords, usePageMenuInk } from "./PageMenuWords";
+import { useMenuToneCoverage, type MenuToneCoverage } from "./pageMenuTone";
 import { AddressButton, useMenuAddress } from "./pageMenuAddress";
 import { classicPageMenu, pageMenuCards } from "./pageMenuTokens";
 import { SystemPageMenu, usesSystemPageMenu } from "./SystemPageMenu";
@@ -71,30 +72,34 @@ const menuArrived = () => markMenuPhase("appeared");
 const MENU_CATCH_UP_PING_MS = Platform.OS === "android" ? FABRIC_CATCH_UP_PING_MS : undefined;
 const FLOATING_MENU = Platform.OS === "android";
 
-type PageMenuProps = { tabId: string; open: boolean };
+type PageMenuProps = { tabId: string; open: boolean; onHidden: (showing: number) => void; onToneCoverage?: MenuToneCoverage };
 
 export const usesWarmPageMenu = (design: Design, systemMenu: boolean) => design === "redesigned" && !systemMenu;
 
-export const WarmPageMenuHost = memo(function WarmPageMenuHost({ tabId }: Pick<PageMenuProps, "tabId">) {
+export const WarmPageMenuHost = memo(function WarmPageMenuHost({ tabId, onToneCoverage }: { tabId: string; onToneCoverage?: MenuToneCoverage }) {
   const open = useMenuOpen();
   const [armed, setArmed] = useState(open);
   const quiet = usePageQuiet(tabId, armed);
   if (!armed && (open || quiet)) setArmed(true);
-  return armed ? <ArmedPageMenu tabId={tabId} open={open} /> : null;
+  return armed ? <ArmedPageMenu tabId={tabId} open={open} onToneCoverage={onToneCoverage} /> : null;
 });
 
-function ArmedPageMenu({ tabId, open }: PageMenuProps) {
-  const live = useMenuShowing();
+function ArmedPageMenu({ tabId, open, onToneCoverage }: { tabId: string; open: boolean; onToneCoverage?: MenuToneCoverage }) {
+  const opening = useMenuOpening();
+  const [showing, setShowing] = useState<number | null>(open ? opening : null);
+  if (open && showing !== opening) setShowing(opening);
+  const hidden = useCallback((gone: number) => setShowing((now) => (now === gone ? null : now)), []);
+  const live = open || showing !== null;
   const model = useMenuModel(tabId, live);
   return (
     <Activity mode={live ? "visible" : "hidden"}>
-      <DrawnPageMenu tabId={tabId} model={model} open={open} />
+      <DrawnPageMenu tabId={tabId} model={model} open={open} onHidden={hidden} onToneCoverage={onToneCoverage} />
     </Activity>
   );
 }
 
 export function PageMenu(props: PageMenuProps) {
-  if (usesSystemPageMenu(useDesign())) return <SystemPageMenu tabId={props.tabId} open={props.open} onPresentation={pageMenuPresentation} />;
+  if (usesSystemPageMenu(useDesign())) return <SystemPageMenu tabId={props.tabId} open={props.open} onPresentation={(event) => presentSystemPageMenu(event, props.onHidden)} />;
   return <ColdPageMenu {...props} />;
 }
 
@@ -102,7 +107,12 @@ function ColdPageMenu(props: PageMenuProps) {
   return <DrawnPageMenu {...props} model={useMenuModel(props.tabId)} />;
 }
 
-function DrawnPageMenu({ tabId, model, open }: PageMenuProps & { model: MenuModel }) {
+function presentSystemPageMenu(event: MenuPresentation, onHidden: (showing: number) => void) {
+  pageMenuPresentation(event);
+  if (event.phase === "dismiss") onHidden(event.token);
+}
+
+function DrawnPageMenu({ tabId, model, open, onHidden, onToneCoverage }: PageMenuProps & { model: MenuModel }) {
   const opening = useMenuOpening();
   useLayoutEffect(() => {
     if (open) markMenuPhase("rendered");
@@ -116,9 +126,11 @@ function DrawnPageMenu({ tabId, model, open }: PageMenuProps & { model: MenuMode
   const design = useDesign();
   const redesigned = design === "redesigned";
   const ink = usePageMenuInk();
-  useEffect(() => () => pageMenuHostGone(opening), [opening]);
+  const toneHidden = useMenuToneCoverage(open, onToneCoverage);
   const hidden = () => {
-    pageMenuDismissed(opening);
+    toneHidden();
+    onHidden(opening);
+    pageMenuHidden(opening);
     if (!pageUi().menuOpen && pageUi().menuOpening === opening) endMenuTiming();
   };
   const confirmation = ask ? (

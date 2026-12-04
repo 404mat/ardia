@@ -421,9 +421,11 @@ internal class WebViewPage(
         val bottom = Rect(0, bottomEdge, width, bottomEdge + band)
         val origin = IntArray(2).also(web::getLocationInWindow)
         val currentOrigin = IntArray(2)
+        val scrollX = web.scrollX
+        val scrollY = web.scrollY
         val unchanged = {
             web.getLocationInWindow(currentOrigin)
-            webView === web && web.width == width && web.height == height && currentOrigin.contentEquals(origin) && currentToneRoute(web) == route
+            webView === web && web.width == width && web.height == height && web.scrollX == scrollX && web.scrollY == scrollY && currentOrigin.contentEquals(origin) && currentToneRoute(web) == route
         }
         val topPixels = sampleBand(web, top, route) ?: return@withContext null
         if (!unchanged()) return@withContext null

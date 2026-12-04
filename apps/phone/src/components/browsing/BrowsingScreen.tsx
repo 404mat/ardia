@@ -14,7 +14,7 @@ import { useNavigation, usePageTone } from "../../state/browse/hooks";
 import { armDeckPull, beginDeckPull, deckCutOwns, deckPull, disarmDeckPull, pageBarPreviewShown, pageBarShown, pageBodyShown, previewPageBar, releaseDeckPull, trackDeckPull, usePageBarPreview, type PullSettled } from "../../state/browse/deckPull";
 import { refreshHiddenDeck } from "../../state/browse/deckHold";
 import { closePageMenu, editPageQuery, openDockedSiteSettings, openPageMenu } from "../../state/page/actions";
-import { useDrawnMenuOpen, useDrawnMenuMounted, useFindOpen, useMenuDocked, usePressOpen, useReaderTabId } from "../../state/page/hooks";
+import { useDrawnMenuOpen, useFindOpen, useMenuDocked, usePressOpen, useReaderTabId } from "../../state/page/hooks";
 import { ARRIVAL_COVER_ID, arriveAtNeighbour, holdBarAction, type BarAction, takeCommittedBarAction, captureCurrentCover, deckPullBegan, deckPullReleased, deckPullSettled, newTab, pageLaidOut, pageLayoutLeft, showDeck, swipeOrder, swipeToNeighbour, switchToNeighbour, useBrowse } from "../../state/browse/store";
 import { useSearchFromDockedMenu, useSearchOpen } from "../../state/search/hooks";
 import { shownPageTone, usePages } from "../../state/pages/store";
@@ -51,6 +51,7 @@ import {
   pageReportsDrawn,
   useDesign,
   usePageUnderBars,
+  usePresence,
   usePageTheme,
   useTheme,
   type MenuItem,
@@ -67,6 +68,7 @@ import { hostPillLayout } from "./hostPillTokens";
 import { FindBar } from "./FindBar";
 import { MaterialFindBar } from "./MaterialFindBar";
 import { PageMenu, usesWarmPageMenu, WarmPageMenuHost } from "./PageMenu";
+import { usePageMenuTone } from "./pageMenuTone";
 import { SystemPageMenuHost, usesSystemPageMenu } from "./SystemPageMenu";
 import { PageRequestHost, PressMenu } from "./PageRequests";
 import { usePageParked } from "./pageParked";
@@ -241,7 +243,9 @@ const BrowsingPage = memo(function BrowsingPage({ tab }: { tab: BrowserTab }) {
   const searchFromMenu = useSearchFromDockedMenu();
   const dockedSearch = design === "material" && menuDocked && searching && searchFromMenu;
   const [tabsMenu, setTabsMenu] = useState(false);
-  const menuMounted = useDrawnMenuMounted(systemMenu) || dockedSearch;
+  const menu = usePresence(menuOpen || dockedSearch);
+  const menuTone = usePageMenuTone();
+  const toneCoverage = Platform.OS === "android" ? menuTone.changed : undefined;
   useEffect(() => closePageMenu, [tab.id]);
   const lineKey = useBrowse(() => {
     const sameKind = separatesIncognito ? new Set(swipeIds) : null;
@@ -423,7 +427,7 @@ const BrowsingPage = memo(function BrowsingPage({ tab }: { tab: BrowserTab }) {
   const statusStyle = useAnimatedStyle(() => ({ backgroundColor: painted.value && !toneSwitchesTab ? withTiming(top, { duration: tabsMotion.barTone }) : top }), [top, toneSwitchesTab]);
   const barStyle = useAnimatedStyle(() => ({ backgroundColor: painted.value && !toneSwitchesTab ? withTiming(bottom, { duration: tabsMotion.barTone }) : bottom }), [bottom, toneSwitchesTab]);
   const { scheme: materialScheme } = useMaterialTheme(tab.isPrivate);
-  const pageMenu = systemMenu ? <SystemPageMenuHost tabId={tab.id} /> : usesWarmPageMenu(design, systemMenu) ? <WarmPageMenuHost tabId={tab.id} /> : menuMounted ? <PageMenu tabId={tab.id} open={menuOpen} /> : null;
+  const pageMenu = systemMenu ? <SystemPageMenuHost tabId={tab.id} /> : usesWarmPageMenu(design, systemMenu) ? <WarmPageMenuHost tabId={tab.id} onToneCoverage={toneCoverage} /> : menu.mounted ? <PageMenu tabId={tab.id} open={menuOpen} onHidden={menu.hidden} onToneCoverage={toneCoverage} /> : null;
   const siteSettingsSheet = design === "material" && menuDocked ? pageMenu : null;
   const barBlocked = collapse.hidden || siteSettingsSheet !== null;
   const materialBarFold = useMaterialBarFold(design === "material" ? collapse.fold.progress : null);
@@ -432,7 +436,7 @@ const BrowsingPage = memo(function BrowsingPage({ tab }: { tab: BrowserTab }) {
     bar: { isTabOverview: false, scheme: materialScheme, tab, order: barOrder, showsPlus: !searching, addressDocked: siteSettingsSheet !== null, wash, onTabs: showDeck, onTabsMenu: openTabsMenu, onStep: stepTab, onAddress: editAddress, onPlus: newTab, onMore: openPageMenu, onSiteSettings: openDockedSiteSettings },
     gesture: barGesture,
     tabId: tab.id,
-    hidden: finding || fullscreen || (menuMounted && !siteSettingsSheet) || readerId === tab.id || pressing || tabsMenu,
+    hidden: finding || fullscreen || (menu.mounted && !siteSettingsSheet) || readerId === tab.id || pressing || tabsMenu,
     blocked: barBlocked,
     collapse: { progress: collapse.hide, travel: collapse.travel },
     fold: { progress: collapse.fold.progress, collapsed: collapse.collapsed, expand: collapse.expand },
@@ -450,7 +454,7 @@ const BrowsingPage = memo(function BrowsingPage({ tab }: { tab: BrowserTab }) {
         <Animated.View style={[StyleSheet.absoluteFill, styles.outgoing, { backgroundColor: pageTheme.canvas }, pager.outgoingCorner, pager.outgoing]}>
           {underBar ? null : <Animated.View testID="pageStatusStrip" style={[{ height: insets.top }, statusStyle]} />}
           <View testID="pageArea" style={[styles.page, { marginBottom: layout.pageBottom }]}>
-            <PageSurface key={tab.id} tab={tab} toneBottom={layout.toneBottom} toneSamplingPaused={menuMounted} obscured={obscured} summaryBottomInset={summaryBottomInset} pinsSafeArea={pulls ? true : undefined} parked={parked || undefined} onLaidOut={() => pageLaidOut(tab.id)} />
+            <PageSurface key={tab.id} tab={tab} toneBottom={layout.toneBottom} toneSamplingPaused={menuTone.paused} obscured={obscured} summaryBottomInset={summaryBottomInset} pinsSafeArea={pulls ? true : undefined} parked={parked || undefined} onLaidOut={() => pageLaidOut(tab.id)} />
             <PageCover key={`${tab.id}:cover`} tab={tab} />
             <PageFailureView key={`${tab.id}:failure`} tabId={tab.id} />
           </View>

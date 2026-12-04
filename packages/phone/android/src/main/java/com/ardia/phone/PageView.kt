@@ -65,7 +65,7 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
     var title: String? = null
     var isPrivate: Boolean = false
     var savedState: String? = null
-    private val toneResamples = MutableStateFlow(0L)
+    private val toneResamples = MutableStateFlow(0L to false)
     private var toneSampleRevision = 0L
     private val countDiscardedTone = PendingCounts.counter(context, "page_tone_samples_discarded")
     var toneSamplingPaused = false
@@ -73,13 +73,14 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
             if (field == value) return
             field = value
             toneSampleRevision += 1
-            if (!value) toneResamples.value += 1
+            toneResamples.value = toneSampleRevision to !value
         }
     var toneInsets: Pair<Double, Double> = 0.0 to 0.0
         set(value) {
             if (field == value) return
             field = value
             toneSampleRevision += 1
+            toneResamples.value = toneSampleRevision to false
         }
     var obscuredInsets: Pair<Double, Double> = 0.0 to 0.0
     var bottomInsetTransitionMs = 0
@@ -516,9 +517,18 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
 
     private suspend fun sampleTone(page: Page) {
         val changes = page.state.map { Triple(it.isLoading, it.scrollDirection, it.isScrolledToTop) }.distinctUntilChanged()
-        combine(changes, toneResamples) { state, _ -> state }.collectLatest { (loading, _, _) ->
-            if (loading) return@collectLatest
-            repeat(TONE_SAMPLE_ATTEMPTS) { attempt ->
+        var observed = toneResamples.value.first
+        combine(changes, toneResamples) { state, request -> state to request }.collectLatest { (state, request) ->
+            val (requestedRevision, resumeRequested) = request
+            val resumed = requestedRevision != observed && resumeRequested
+            observed = requestedRevision
+            if (state.first) return@collectLatest
+            if (toneSamplingPaused) {
+                if (!isPrivate) countDiscardedTone()
+                return@collectLatest
+            }
+            val attempts = if (resumed) TONE_SAMPLE_ATTEMPTS else 1
+            repeat(attempts) { attempt ->
                 delay(TONE_SETTLE_MILLIS)
                 if (toneSamplingPaused) {
                     if (!isPrivate) countDiscardedTone()
@@ -535,7 +545,7 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
                 }
                 if (taken == null) {
                     if (!isPrivate) countDiscardedTone()
-                    if (attempt + 1 < TONE_SAMPLE_ATTEMPTS) return@repeat
+                    if (attempt + 1 < attempts) return@repeat
                 }
                 toneSampledSinceBind = true
                 if (taken != null) {

@@ -182,7 +182,7 @@ async function showPageMenu(menuDocked: boolean) {
   const shown = pageUi().menuSite;
   const known = tab.isPrivate || !host ? null : (knownSites.get(host) ?? null);
   const startSite = known && sameSite(shown, known) ? shown : known;
-  usePageUi.setState({ menuOpen: true, menuOpening: thisOpening.id, menuShowing: thisOpening.id, menuPage: "main", menuDocked, titleFeedback: null, menuSite: startSite, translationAsk: null });
+  usePageUi.setState({ menuOpen: true, menuOpening: thisOpening.id, menuPage: "main", menuDocked, titleFeedback: null, menuSite: startSite, translationAsk: null });
   markMenuPhase("open");
   if (menuDocked && !tab.isPrivate) countUsage("site_settings_sheet_opened");
   const [, capabilities, translation] = await Promise.all([
@@ -217,17 +217,7 @@ export function pageMenuHidden(token: number | null = null) {
   pending.run();
 }
 
-export function pageMenuDismissed(token: number) {
-  if (isCurrentShowing(token) && !pageUi().menuOpen && pageUi().menuShowing === token) usePageUi.setState({ menuShowing: null });
-  pageMenuHidden(token);
-}
-
-export function pageMenuHostGone(token: number | null) {
-  if (token !== null && isCurrentShowing(token) && pageUi().menuShowing === token) {
-    closePageMenu();
-    pageMenuDismissed(token);
-  } else pageMenuHidden(token ?? opening?.id ?? null);
-}
+export const pageMenuHostGone = (token: number | null) => pageMenuHidden(token ?? opening?.id ?? null);
 
 export function afterPageMenu(run: () => void, { sameDocument = true }: { sameDocument?: boolean } = {}) {
   const document = currentDocument();
@@ -261,7 +251,7 @@ export function pageMenuPresentation({ phase, token }: MenuPresentation) {
     pageMenuHidden(token);
     return;
   }
-  pageMenuDismissed(token);
+  pageMenuHidden(token);
   if (!isCurrentShowing(token) || pageUi().menuOpen) return;
   endMenuTiming();
   if (pageUi().menuPage !== "main") usePageUi.setState({ menuPage: "main" });
