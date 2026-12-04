@@ -738,10 +738,9 @@ mod tests {
             return;
         }
         let module = module_path!().split_once("::").map_or("", |(_, rest)| rest);
-        let children: Vec<_> = APARTMENT_TESTS
-            .iter()
-            .flat_map(|name| std::iter::repeat_n(*name, RUNS))
-            .map(|name| {
+        let mut children = Vec::with_capacity(RUNS * APARTMENT_TESTS.len());
+        for name in APARTMENT_TESTS {
+            for _ in 0..RUNS {
                 let child = std::process::Command::new(std::env::current_exe().unwrap())
                     .args([&format!("{module}::{name}"), "--exact", "--test-threads=1"])
                     .env(APARTMENT_CHILD, "1")
@@ -749,9 +748,9 @@ mod tests {
                     .stderr(std::process::Stdio::piped())
                     .spawn()
                     .unwrap();
-                (name, child)
-            })
-            .collect();
+                children.push((name, child));
+            }
+        }
         let failures: Vec<String> = children
             .into_iter()
             .filter_map(|(name, child)| {
