@@ -707,7 +707,7 @@ impl LittleArdiaWindowView {
                     match id {
                         "zoomIn" => self.host.zoom_step(tab, 1),
                         "zoomOut" => self.host.zoom_step(tab, -1),
-                        _ => self.host.set_zoom(tab, 1.0),
+                        _ => self.host.zoom_step(tab, 0),
                     }
                 }
             }
