@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use ardia_engine::{BrowserEngine, EngineProfileId};
 use ardia_state::{Action, ProfileId};
 use futures::channel::oneshot;
@@ -172,7 +170,7 @@ impl AppCoordinator {
                 return;
             };
             let (id, pending) = match engine_profile {
-                Ok(id) if app.deletion_profile_matches(&engine, id, &folder) => {
+                Ok(id) if Self::deletion_profile_matches(engine.as_ref(), id, &folder) => {
                     app.close_blocker_for_profile(id);
                     (Some(id), engine.delete_profile(id))
                 }
@@ -247,8 +245,7 @@ impl AppCoordinator {
     }
 
     fn deletion_profile_matches(
-        &self,
-        engine: &Arc<dyn BrowserEngine>,
+        engine: &dyn BrowserEngine,
         profile: EngineProfileId,
         folder: &str,
     ) -> bool {
@@ -264,7 +261,8 @@ impl AppCoordinator {
         let Some(actual) = info.path.rsplit(['/', '\\']).find(|part| !part.is_empty()) else {
             return false;
         };
-        if !crate::idle_profiles::same_folder(actual, folder, Some(engine.as_ref())) {
+        let native_folder = crate::reconcile::native_profile_folder(engine.backend(), folder);
+        if !crate::idle_profiles::same_folder(actual, &native_folder, Some(engine)) {
             return false;
         }
         let Ok(default) = engine
@@ -321,6 +319,28 @@ mod tests {
     use ardia_engine::EngineError;
     use ardia_state::actions::NewTab;
     use ardia_state::windows::WindowKind;
+
+    #[test]
+    fn windows_deletion_matches_the_native_directory_for_an_escaped_profile() {
+        let engine = ardia_engine::MockBrowserEngine::started()
+            .reporting(ardia_engine::EngineBackend::Windows);
+        engine.set_profile_root(r"C:\Test\Chromium");
+        let work = engine.load_profile("Ardia _57ork").block().unwrap();
+        let default = engine.default_profile().unwrap();
+        assert!(AppCoordinator::deletion_profile_matches(
+            &engine,
+            work,
+            "Profile Work"
+        ));
+        assert!(!AppCoordinator::deletion_profile_matches(
+            &engine,
+            work,
+            "Profile other"
+        ));
+        assert!(!AppCoordinator::deletion_profile_matches(
+            &engine, default, "Default"
+        ));
+    }
 
     #[test]
     fn profile_deletion_keeps_retryable_state_until_ack_and_preserves_other_profiles() {

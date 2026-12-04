@@ -1665,11 +1665,7 @@ impl AppCoordinator {
                         self.profile_failed(profile, &EngineError::UnknownProfile(id));
                         return;
                     }
-                    let native_folder = if engine.backend() == EngineBackend::Windows {
-                        windows_profile_folder(&canonical)
-                    } else {
-                        canonical.clone()
-                    };
+                    let native_folder = native_profile_folder(engine.backend(), &canonical);
                     if let ExpectedProfile::Regular(_) = &expected
                         && !info.path.is_empty()
                         && std::path::Path::new(&info.path).file_name()
@@ -2541,7 +2537,10 @@ fn changed_profile(
     })
 }
 
-fn windows_profile_folder(canonical: &str) -> String {
+pub(crate) fn native_profile_folder(backend: EngineBackend, canonical: &str) -> String {
+    if backend != EngineBackend::Windows {
+        return canonical.to_owned();
+    }
     let name = ardia_engine::desktop::wire_profile_name(canonical);
     if name.is_empty() {
         return "Default".to_owned();
@@ -3629,7 +3628,10 @@ mod tests {
             ("Profile a_b", "Ardia a_5fb"),
             ("Profile 日本", "Ardia _e6_97_a5_e6_9c_ac"),
         ] {
-            assert_eq!(windows_profile_folder(canonical), directory);
+            assert_eq!(
+                native_profile_folder(EngineBackend::Windows, canonical),
+                directory
+            );
         }
     }
 
