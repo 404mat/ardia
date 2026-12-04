@@ -22,6 +22,14 @@ When a bug or feature belongs in the engine, make the change in the same branch,
 
 ## Engine CI and Seeds
 
+### Linux and Windows capture blocks
+
+`ardia::desktop_capture::Service::CaptureBlocks(key, frame, x, y, backing, timeout, done)` accepts only an existing binary viewport frame lease. Native `tab.op captureBlocks` bindings parse the decimal lease and pass page-local points, the original lease's `bitmap.width / points.width` backing ratio, and a timeout of at most one second. The callback runs on the UI sequence with `Status` and `{candidates, best}`; failed or cancelled replies contain only an `error`, including `timed out` on the deadline. Releasing the frame, navigating, closing the tab, or stopping the service settles pending lookups as cancelled.
+
+The fixed query reuses `crates/ardia-app/assets/capture/target.js` in the Chrome internal isolated world. `engine/ardiacore-desktop/assets/capture_geometry.js` records viewport, zoom, scroll, and element geometry before and after the original screenshot, before and after the query, and again when its answer completes. The native service also checks the original tab, weak document, view size, and scale. Geometry inspection stops after 4096 elements or four nested same-origin frame/open shadow roots. Unavailable or oversized geometry disables block lookup for that lease while frame capture, area copy, and full-page copy remain available. Cross-origin frames are only considered as their outer elements.
+
+After changing either script, run `python3 engine/ardiacore-desktop/tools/generate_capture_scripts.py` and commit `src/ardia/desktop/generated/ac_desktop_capture_scripts.h` with the change. The generated header is a GN source in the shared capture target and is copied unchanged by both platform layers. The Linux layer checks freshness before copying; the desktop fixture checks freshness and stale geometry behavior with `node --test engine/ardiacore-desktop/tests/capture_blocks.test.mjs`. This fixture does not replace production Chromium compilation or a synthetic native capture test that exercises scroll, reload, resize, frame release, and engine stop.
+
 Linux x64, Windows x64, and branch engine builds run on CI via `.github/workflows/engine-ci.yml` (`gh workflow run engine-ci.yml --ref <branch>`).
 
 - **Cache trust boundary**: only trusted runs on `main` write caches/artifacts that `main` and releases restore (`scripts/ci/engine-trust.test.mjs` enforces this). PR and fork runs restore read-only and write only PR-scoped keys.
