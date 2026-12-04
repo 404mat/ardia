@@ -9,6 +9,7 @@ Hard-won rules and pitfalls for the Rust/GPUI desktop app in `crates/` and `thir
 - **Non-macOS `cfg` paths**: the macOS push guard never compiles `cfg(not(target_os = "macos"))`, `linux`, or `windows` code. Whenever a push touches non-macOS `cfg` paths, also run `scripts/agent/run --ci --runner ubuntu --timeout 3400 -- scripts/gpui-checks.sh --crates <crate> clippy test` (or `scripts/gpui-cross-check.sh linux|windows [check|clippy]`). Unsupported platform code belongs behind an explicit `cfg` seam, never a silent no-op.
 - **Metal Toolchain**: a fresh Mac fails GPUI builds with `cannot execute tool 'metal' due to missing Metal Toolchain`. Fix once per machine: `xcodebuild -downloadComponent MetalToolchain`.
 - **Two apps on one profile**: running legacy React Native Ardia and GPUI Ardia simultaneously on the same profile is unsupported; keep ownership-first boot and bounded drain/`_exit`.
+- **Portable Windows debug builds**: shader compilation uses the development HLSL files when present and embedded sources when the checkout is absent. Verify a packaged debug DLL from a directory without the build checkout. A live `Zed::PlatformWindow` is only a dispatcher; require a real `Zed::Window` and page load. Log window errors with `{problem:#}` so the DirectX failure chain survives.
 
 ## Parity Rule
 
