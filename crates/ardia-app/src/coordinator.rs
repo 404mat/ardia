@@ -1352,6 +1352,8 @@ impl AppCoordinator {
     }
 
     pub fn show_windows_before_tabs(&self) {
+        #[cfg(target_os = "linux")]
+        self.defer_control_until_first_windows();
         self.shows_windows_before_tabs
             .store(true, Ordering::Release);
     }
