@@ -1839,6 +1839,8 @@ impl MacWindow {
             if let Some(present) = this.renderer.take_deferred_present() {
                 this.last_present_deferred = true;
                 this.deferred_presents.push(present, native_view_layout);
+                drop(this);
+                schedule_idle_park(&self.0);
                 return true;
             }
             this.last_present_deferred = false;

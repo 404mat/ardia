@@ -3071,10 +3071,13 @@ mod tests {
             renderer.presented_stale_format(),
             "the glow's last deep color drawable still showed after the switch to 8-bit"
         );
-        renderer.set_display_link_attached(false);
-        if renderer.draw(&scene).is_none() {
+        let Some(replacement) = layer.nextDrawable() else {
             return Ok(());
-        }
+        };
+        renderer.set_frame_drawable(Some(replacement));
+        renderer
+            .draw(&scene)
+            .context("the 8-bit replacement drawable draws")?;
         assert!(!renderer.presented_stale_format());
         Ok(())
     }

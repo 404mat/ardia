@@ -840,6 +840,7 @@ mod tests {
             "cancelling doesn't free the context a running callback still reads"
         );
         drop(held);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while Arc::weak_count(&atlas) > 0 && std::time::Instant::now() < deadline {
             std::thread::yield_now();
         }
