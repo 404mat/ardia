@@ -6,21 +6,22 @@ import android.os.Looper
 import android.os.SystemClock
 import com.ardia.browser.R
 import com.ardia.phone.PendingCounts
+import com.ardia.sync.PreparedLogin
 import com.ardia.sync.SyncController
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 interface LoginSaveHost {
-    fun offering(origin: String): Boolean
+    fun eligible(origin: String): Boolean
 
-    fun seal(origin: String, username: String, password: CharArray): String?
+    fun prepare(origin: String, username: String, password: CharArray, done: (PreparedLogin?) -> Unit)
 
-    fun stored(origin: PageOrigin): List<StoredSeal>?
+    fun stored(origin: PageOrigin, owner: String): List<StoredSeal>?
 
-    fun save(origin: String, username: String, sealed: String, done: (Boolean) -> Unit)
+    fun save(origin: String, username: String, prepared: PreparedLogin, done: (Boolean?) -> Unit)
 
-    fun never(origin: String)
+    fun never(origin: String, done: (Boolean) -> Unit)
 
     fun count(field: String)
 
@@ -33,24 +34,32 @@ class SystemLoginSaveHost(context: Context, private val tabId: String?, private 
 
     private val settings: LoginSaveSettings get() = LoginSaveSettings.shared(app)
 
-    override fun offering(origin: String): Boolean = runCatching {
+    override fun eligible(origin: String): Boolean = runCatching {
         SyncController.active?.savesLogins == true && LoginStore.supported(app) && LoginStore.switchedOn(app) && settings.offers() && !settings.isNever(origin)
     }.getOrDefault(false)
 
-    override fun seal(origin: String, username: String, password: CharArray): String? = SyncController.active?.sealLogin(origin, username, password)
-
-    override fun stored(origin: PageOrigin): List<StoredSeal>? = runCatching { LoginStore.shared(app).seals(origin) }.getOrNull()
-
-    override fun save(origin: String, username: String, sealed: String, done: (Boolean) -> Unit) {
-        val sync = SyncController.active?.takeIf { it.savesLogins } ?: return done(false)
-        sync.saveLogin(origin, username, sealed, { tabId?.let { com.ardia.phone.PhoneSync.source(app).profileOf(it) } }) { saved -> main.post { done(saved) } }
+    override fun prepare(origin: String, username: String, password: CharArray, done: (PreparedLogin?) -> Unit) {
+        val sync = SyncController.active?.takeIf { it.savesLogins }
+        if (sync == null) {
+            password.fill('\u0000')
+            return done(null)
+        }
+        sync.prepareLogin(origin, username, password, { tabId?.let { com.ardia.phone.PhoneSync.source(app).profileOf(it) } }) { prepared -> main.post { done(prepared) } }
     }
 
-    override fun never(origin: String) {
-        Thread({
-            settings.addNever(origin)
+    override fun stored(origin: PageOrigin, owner: String): List<StoredSeal>? = runCatching { LoginStore.shared(app).seals(origin, owner) }.getOrNull()
+
+    override fun save(origin: String, username: String, prepared: PreparedLogin, done: (Boolean?) -> Unit) {
+        val sync = SyncController.active ?: return done(null)
+        sync.saveLogin(origin, username, prepared) { saved -> main.post { done(saved) } }
+    }
+
+    override fun never(origin: String, done: (Boolean) -> Unit) {
+        LoginSaveSettings.later {
+            val saved = settings.addNever(origin)
             LoginStore.changed()
-        }, "ardia-logins-never").start()
+            main.post { done(saved) }
+        }
     }
 
     override fun count(field: String) = counter(field)
@@ -68,7 +77,7 @@ class PageLoginSaves(
     private val clock: () -> Long = SystemClock::elapsedRealtime,
     private val later: (Long, () -> Unit) -> Unit = { delay, work -> Handler(Looper.getMainLooper()).postDelayed(work, delay) },
 ) {
-    class Ask internal constructor(val kind: SaveKind, val origin: String, val username: String, internal val sealed: String) {
+    class Ask internal constructor(val kind: SaveKind, val origin: String, val username: String, internal val prepared: PreparedLogin) {
         internal var counted = false
     }
 
@@ -78,29 +87,36 @@ class PageLoginSaves(
     val ask: StateFlow<Ask?> = mutableAsk.asStateFlow()
     private var pending: Pending? = null
     private val submits = ArrayDeque<Long>()
+    private var budgetToken: String? = null
+    private var armedToken: String? = null
+    private var deciding = 0L
 
     val holdsPassword: Boolean get() = pending != null
 
-    fun heard(data: String?, frameOrigin: String, isMainFrame: Boolean, view: Any?): Boolean {
+    fun heard(data: String?, frameOrigin: String, isMainFrame: Boolean, view: Any?, post: (String) -> Unit): Boolean {
         if (!LoginSubmits.isSubmit(data)) return false
         if (isPrivate || !isMainFrame) return true
         LoginSubmits.gone(data)?.let { gone ->
             fieldGone(gone, frameOrigin, view)
             return true
         }
-        val submission = LoginSubmits.parse(data) ?: return true
-        var kept = false
-        try {
-            val origin = LoginFields.pageOrigin(committedUrl(), frameOrigin) ?: return true
-            if (!visible(view) || !accepts() || !host.offering(origin.serialized)) return true
-            wipe()
-            val held = Pending(submission.token, submission.id, origin, submission.username, submission.password, clock())
-            pending = held
-            kept = true
-            later(WINDOW_MILLIS) { if (pending === held) wipe() }
-        } finally {
-            if (!kept) submission.password.fill('\u0000')
+        val origin = LoginFields.pageOrigin(committedUrl(), frameOrigin) ?: return true
+        if (!visible(view) || !host.eligible(origin.serialized)) return true
+        LoginSubmits.hello(data)?.let { token ->
+            if (armedToken != token && runCatching { post(LoginSubmits.arm(token)) }.isSuccess) armedToken = token
+            return true
         }
+        val token = LoginSubmits.token(data) ?: return true
+        if (token != armedToken) return true
+        if (!accepts(token)) {
+            wipe()
+            return true
+        }
+        val submission = LoginSubmits.parse(data) ?: return true
+        wipe()
+        val held = Pending(submission.token, submission.id, origin, submission.username, submission.password, clock())
+        pending = held
+        later(WINDOW_MILLIS) { if (pending === held) wipe() }
         return true
     }
 
@@ -118,15 +134,17 @@ class PageLoginSaves(
 
     private fun decide(waiting: Pending, view: Any?) {
         pending = null
-        try {
-            if (clock() - waiting.at > WINDOW_MILLIS || !visible(view)) return
-            val origin = waiting.origin.serialized
-            if (!host.offering(origin)) return
-            val sealed = host.seal(origin, waiting.username, waiting.password) ?: return
-            val kind = LoginSaving.decide(waiting.username, sealed, host.stored(waiting.origin)) ?: return
-            mutableAsk.value = Ask(kind, origin, waiting.username, sealed)
-        } finally {
+        val origin = waiting.origin.serialized
+        if (clock() - waiting.at > WINDOW_MILLIS || !visible(view) || !host.eligible(origin)) {
             waiting.password.fill('\u0000')
+            return
+        }
+        val decision = ++deciding
+        host.prepare(origin, waiting.username, waiting.password) { prepared ->
+            waiting.password.fill('\u0000')
+            if (prepared == null || decision != deciding || !visible(view)) return@prepare
+            val kind = LoginSaving.decide(waiting.username, prepared.sealed, host.stored(waiting.origin, prepared.owner)) ?: return@prepare
+            mutableAsk.value = Ask(kind, origin, waiting.username, prepared)
         }
     }
 
@@ -143,21 +161,23 @@ class PageLoginSaves(
             SaveAnswer.NOT_NOW -> Unit
             SaveAnswer.NEVER -> {
                 if (ask.kind != SaveKind.SAVE) return
-                host.never(ask.origin)
-                host.count(PendingCounts.PASSWORDS_SAVE_NEVER)
+                host.never(ask.origin) { saved -> if (saved) host.count(PendingCounts.PASSWORDS_SAVE_NEVER) }
             }
-            SaveAnswer.SAVE -> host.save(ask.origin, ask.username, ask.sealed) { saved ->
-                if (saved) {
-                    host.count(if (ask.kind == SaveKind.UPDATE) PendingCounts.PASSWORDS_UPDATED else PendingCounts.PASSWORDS_SAVED)
-                } else {
-                    host.count(PendingCounts.PASSWORDS_SAVE_FAILED)
-                    host.failed()
+            SaveAnswer.SAVE -> host.save(ask.origin, ask.username, ask.prepared) { saved ->
+                when (saved) {
+                    null -> Unit
+                    true -> host.count(if (ask.kind == SaveKind.UPDATE) PendingCounts.PASSWORDS_UPDATED else PendingCounts.PASSWORDS_SAVED)
+                    false -> {
+                        host.count(PendingCounts.PASSWORDS_SAVE_FAILED)
+                        host.failed()
+                    }
                 }
             }
         }
     }
 
     fun dropAsk() {
+        deciding++
         mutableAsk.value = null
     }
 
@@ -171,7 +191,11 @@ class PageLoginSaves(
         pending = null
     }
 
-    private fun accepts(): Boolean {
+    private fun accepts(token: String): Boolean {
+        if (token != budgetToken) {
+            budgetToken = token
+            submits.clear()
+        }
         val now = clock()
         while (submits.isNotEmpty() && now - submits.first() > RATE_WINDOW_MILLIS) submits.removeFirst()
         if (submits.size >= MOST_SUBMITS) return false

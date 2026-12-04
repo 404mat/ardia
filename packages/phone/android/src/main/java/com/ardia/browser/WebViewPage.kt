@@ -580,7 +580,8 @@ internal class WebViewPage(
 
     @SuppressLint("RequiresFeature")
     private fun installLogins(web: WebView) {
-        com.ardia.logins.PageLoginScript.install(web, { web === webView }, { data, origin, isMainFrame, reply -> logins.heard(data, origin, isMainFrame, reply, web) }, logins::navigationEvent)
+        val installed = com.ardia.logins.PageLoginScript.install(web, { web === webView }, { data, origin, isMainFrame, reply -> logins.heard(data, origin, isMainFrame, reply, web) }, logins::navigationEvent) { logins.committed(web) }
+        logins.listensForCommits = installed?.navigationListener == true
     }
 
     @SuppressLint("RequiresFeature")
@@ -757,7 +758,7 @@ internal class WebViewPage(
     internal fun pageStarted(web: WebView, url: String) {
         if (web !== webView) return
         logins.navigated()
-        logins.committed(web)
+        logins.documentStarted()
         media.documentChanged()
         viewMoved()
         filterPageUrl = url
@@ -845,6 +846,10 @@ internal class WebViewPage(
             restoringScroll = null
             web.postDelayed({ checkRestoredScroll(web, atDiscard) }, RESTORED_SCROLL_CHECK_MILLIS)
         }
+    }
+
+    internal fun pageCommitVisible(web: WebView) {
+        if (web === webView) logins.commitVisible(web)
     }
 
     internal fun scaleChanged(web: WebView) {

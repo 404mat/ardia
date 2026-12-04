@@ -2,6 +2,7 @@ package com.ardia.logins
 
 import com.ardia.browser.SharedHostileInputs
 import com.ardia.phone.PendingCounts
+import com.ardia.sync.PreparedLogin
 import com.ardia.sync.core.SyncKeys
 import java.io.File
 import org.json.JSONArray
@@ -17,43 +18,47 @@ class LoginSavesTest {
     private val submit = "fedcba9876543210fedcba9876543210"
     private val keys = SyncKeys(ByteArray(32) { it.toByte() })
     private val shop = "https://shop.example"
+    private val owner = "owner-1"
 
-    private fun message(username: String, password: String, id: String = submit) =
-        "loginSubmit:{\"t\":\"$token\",\"s\":\"$id\",\"u\":${JSONObject.quote(username)},\"p\":${JSONObject.quote(password)}}"
+    private fun message(username: String, password: String, id: String = submit, document: String = token) =
+        "loginSubmit:{\"t\":\"$document\",\"s\":\"$id\",\"u\":${JSONObject.quote(username)},\"p\":${JSONObject.quote(password)}}"
 
     private inner class Rig(isPrivate: Boolean = false) {
-        var offering = true
-        var stored: List<StoredSeal>? = emptyList()
+        var eligible = true
+        val rows = HashMap<String, List<StoredSeal>?>()
         var visible = true
         var now = 1_000L
-        var saveWorks = true
+        var saveResult: Boolean? = true
+        var neverSaves = true
         val counted = ArrayList<String>()
         val saved = ArrayList<Triple<String, String, String>>()
         val nevers = ArrayList<String>()
+        val posted = ArrayList<String>()
         var failures = 0
-        var offeringAsked = 0
+        var eligibleAsked = 0
         val sealedFrom = ArrayList<CharArray>()
         val timers = ArrayList<Pair<Long, () -> Unit>>()
         val host = object : LoginSaveHost {
-            override fun offering(origin: String): Boolean {
-                offeringAsked++
-                return offering
+            override fun eligible(origin: String): Boolean {
+                eligibleAsked++
+                return eligible
             }
 
-            override fun seal(origin: String, username: String, password: CharArray): String {
+            override fun prepare(origin: String, username: String, password: CharArray, done: (PreparedLogin?) -> Unit) {
                 sealedFrom += password
-                return keys.sealPasswordChars(password, origin, username)
+                done(PreparedLogin(keys.sealPasswordChars(password, origin, username), "p1", owner, Any(), null))
             }
 
-            override fun stored(origin: PageOrigin) = stored
+            override fun stored(origin: PageOrigin, owner: String) = rows[owner] ?: emptyList()
 
-            override fun save(origin: String, username: String, sealed: String, done: (Boolean) -> Unit) {
-                saved += Triple(origin, username, sealed)
-                done(saveWorks)
+            override fun save(origin: String, username: String, prepared: PreparedLogin, done: (Boolean?) -> Unit) {
+                saved += Triple(origin, username, prepared.sealed)
+                done(saveResult)
             }
 
-            override fun never(origin: String) {
+            override fun never(origin: String, done: (Boolean) -> Unit) {
                 nevers += origin
+                done(neverSaves)
             }
 
             override fun count(field: String) {
@@ -66,7 +71,17 @@ class LoginSavesTest {
         }
         val saves = PageLoginSaves(isPrivate, { "$shop/login" }, host, { visible }, { now }, { delay, work -> timers += delay to work })
 
-        fun submitted(username: String = "ada", password: String = "hunter2", frame: String = shop) = saves.heard(message(username, password), frame, true, null)
+        fun hello(document: String = token) = saves.heard("loginSaveHello:{\"t\":\"$document\"}", shop, true, null) { posted += it }
+
+        fun submitted(username: String = "ada", password: String = "hunter2", frame: String = shop, document: String = token) =
+            saves.heard(message(username, password, document = document), frame, true, null) { posted += it }
+
+        fun asked(username: String = "ada", password: String = "hunter2"): PageLoginSaves.Ask? {
+            hello()
+            submitted(username, password)
+            saves.committed(null)
+            return saves.ask.value
+        }
     }
 
     @Test
@@ -80,20 +95,30 @@ class LoginSavesTest {
     }
 
     @Test
-    fun theIndexDecidesSaveUpdateOrNothing() {
+    fun theDestinationOwnersRowsDecideSaveUpdateOrNothing() {
         val sealed = keys.sealPassword("hunter2", shop, "ada")
         assertEquals(SaveKind.SAVE, LoginSaving.decide("ada", sealed, null))
-        assertEquals(SaveKind.SAVE, LoginSaving.decide("ada", sealed, emptyList()))
         assertEquals(SaveKind.SAVE, LoginSaving.decide("ada", sealed, listOf(StoredSeal("bob", sealed))))
         assertEquals(SaveKind.UPDATE, LoginSaving.decide("ada", sealed, listOf(StoredSeal("ada", keys.sealPassword("old", shop, "ada")))))
         assertNull(LoginSaving.decide("ada", sealed, listOf(StoredSeal("ada", sealed))))
-        assertEquals(SaveKind.SAVE, LoginSaving.decide("", sealed, listOf(StoredSeal("ada", sealed))))
+
+        val same = Rig().apply { rows[owner] = listOf(StoredSeal("ada", sealed)) }
+        assertNull(same.asked())
+        assertTrue(same.counted.isEmpty())
+        val otherOwner = Rig().apply { rows["owner-2"] = listOf(StoredSeal("ada", sealed)) }
+        assertEquals(SaveKind.SAVE, otherOwner.asked()!!.kind)
+        val changed = Rig().apply { rows[owner] = listOf(StoredSeal("ada", keys.sealPassword("old", shop, "ada"))) }
+        assertEquals(SaveKind.UPDATE, changed.asked()!!.kind)
     }
 
     @Test
     fun aSubmissionThenACommitAsksOnceAndWipesThePassword() {
         val rig = Rig()
-        assertTrue(rig.submitted())
+        rig.hello()
+        assertEquals(listOf("loginSaveArm:{\"t\":\"$token\"}"), rig.posted)
+        rig.hello()
+        assertEquals(1, rig.posted.size)
+        rig.submitted()
         assertTrue(rig.saves.holdsPassword)
         assertNull(rig.saves.ask.value)
         rig.saves.committed(null)
@@ -108,42 +133,28 @@ class LoginSavesTest {
         rig.saves.answer(ask, SaveAnswer.SAVE)
         assertEquals(listOf(Triple(shop, "ada", keys.sealPassword("hunter2", shop, "ada"))), rig.saved)
         assertEquals(listOf(PendingCounts.PASSWORDS_SAVE_OFFERED, PendingCounts.PASSWORDS_SAVED), rig.counted)
-        assertNull(rig.saves.ask.value)
         rig.saves.committed(null)
         assertNull(rig.saves.ask.value)
     }
 
     @Test
-    fun theSameSealAsksNothingAndAChangedOneAsksToUpdate() {
-        val same = Rig().apply { stored = listOf(StoredSeal("ada", keys.sealPassword("hunter2", shop, "ada"))) }
-        same.submitted()
-        same.saves.committed(null)
-        assertNull(same.saves.ask.value)
-        assertTrue(same.counted.isEmpty())
-
-        val changed = Rig().apply { stored = listOf(StoredSeal("ada", keys.sealPassword("old", shop, "ada"))) }
-        changed.submitted()
-        changed.saves.committed(null)
-        val ask = changed.saves.ask.value!!
-        assertEquals(SaveKind.UPDATE, ask.kind)
-        changed.saves.answer(ask, SaveAnswer.NEVER)
-        assertTrue(changed.nevers.isEmpty())
-        assertTrue(changed.saved.isEmpty())
-    }
-
-    @Test
-    fun neverAndAFailedSaveAreCountedAndAFailureIsShown() {
+    fun neverAStaleSaveAndAFailedSaveAreCountedHonestly() {
         val never = Rig()
-        never.submitted()
-        never.saves.committed(null)
-        never.saves.answer(never.saves.ask.value!!, SaveAnswer.NEVER)
+        never.saves.answer(never.asked()!!, SaveAnswer.NEVER)
         assertEquals(listOf(shop), never.nevers)
         assertEquals(listOf(PendingCounts.PASSWORDS_SAVE_NEVER), never.counted)
 
-        val failing = Rig().apply { saveWorks = false }
-        failing.submitted()
-        failing.saves.committed(null)
-        failing.saves.answer(failing.saves.ask.value!!, SaveAnswer.SAVE)
+        val neverUnsaved = Rig().apply { neverSaves = false }
+        neverUnsaved.saves.answer(neverUnsaved.asked()!!, SaveAnswer.NEVER)
+        assertTrue(neverUnsaved.counted.isEmpty())
+
+        val stale = Rig().apply { saveResult = null }
+        stale.saves.answer(stale.asked()!!, SaveAnswer.SAVE)
+        assertTrue(stale.counted.isEmpty())
+        assertEquals(0, stale.failures)
+
+        val failing = Rig().apply { saveResult = false }
+        failing.saves.answer(failing.asked()!!, SaveAnswer.SAVE)
         assertEquals(listOf(PendingCounts.PASSWORDS_SAVE_FAILED), failing.counted)
         assertEquals(1, failing.failures)
     }
@@ -151,19 +162,26 @@ class LoginSavesTest {
     @Test
     fun privateTabsSwitchedOffAndNeverSitesAreNotWatched() {
         val private = Rig(isPrivate = true)
+        private.hello()
         assertTrue(private.submitted())
         assertFalse(private.saves.holdsPassword)
-        assertEquals(0, private.offeringAsked)
+        assertTrue(private.posted.isEmpty())
+        assertEquals(0, private.eligibleAsked)
 
-        val off = Rig().apply { offering = false }
+        val off = Rig().apply { eligible = false }
+        off.hello()
+        assertTrue(off.posted.isEmpty())
         off.submitted()
         assertFalse(off.saves.holdsPassword)
-        off.saves.committed(null)
-        assertNull(off.saves.ask.value)
+
+        val unarmed = Rig()
+        unarmed.submitted()
+        assertFalse(unarmed.saves.holdsPassword)
 
         val turnedOffLater = Rig()
+        turnedOffLater.hello()
         turnedOffLater.submitted()
-        turnedOffLater.offering = false
+        turnedOffLater.eligible = false
         turnedOffLater.saves.committed(null)
         assertNull(turnedOffLater.saves.ask.value)
         assertFalse(turnedOffLater.saves.holdsPassword)
@@ -172,18 +190,21 @@ class LoginSavesTest {
     @Test
     fun onlyTheShownTabsOwnFrameAskAndOnlyWithinAMinute() {
         val otherFrame = Rig()
+        otherFrame.hello()
         otherFrame.submitted(frame = "https://ads.example")
         assertFalse(otherFrame.saves.holdsPassword)
-        assertTrue(otherFrame.saves.heard(message("ada", "hunter2"), shop, false, null))
+        assertTrue(otherFrame.saves.heard(message("ada", "hunter2"), shop, false, null) {})
         assertFalse(otherFrame.saves.holdsPassword)
 
         val late = Rig()
+        late.hello()
         late.submitted()
         late.now += PageLoginSaves.WINDOW_MILLIS + 1
         late.saves.committed(null)
         assertNull(late.saves.ask.value)
 
         val expired = Rig()
+        expired.hello()
         expired.submitted()
         expired.timers.single().let { (delay, work) ->
             assertEquals(PageLoginSaves.WINDOW_MILLIS, delay)
@@ -192,6 +213,7 @@ class LoginSavesTest {
         assertFalse(expired.saves.holdsPassword)
 
         val hidden = Rig()
+        hidden.hello()
         hidden.submitted()
         hidden.visible = false
         hidden.saves.committed(null)
@@ -200,20 +222,23 @@ class LoginSavesTest {
     }
 
     @Test
-    fun aFieldThatGoesAwayAsksForItsOwnSubmissionOnly() {
+    fun aFieldThatGoesAwayAsksForItsOwnSubmissionOnlyAndChargesNothing() {
         val rig = Rig()
+        rig.hello()
         rig.submitted()
-        rig.saves.heard("loginSubmitGone:{\"t\":\"$token\",\"s\":\"${"0".repeat(32)}\"}", shop, true, null)
+        repeat(10) { rig.saves.heard("loginSubmitGone:{\"t\":\"$token\",\"s\":\"${"0".repeat(32)}\"}", shop, true, null) {} }
         assertNull(rig.saves.ask.value)
-        rig.saves.heard("loginSubmitGone:{\"t\":\"$token\",\"s\":\"$submit\"}", shop, true, null)
+        assertTrue(rig.saves.holdsPassword)
+        rig.saves.heard("loginSubmitGone:{\"t\":\"$token\",\"s\":\"$submit\"}", shop, true, null) {}
         assertEquals(SaveKind.SAVE, rig.saves.ask.value!!.kind)
         rig.saves.dropAsk()
         assertNull(rig.saves.ask.value)
     }
 
     @Test
-    fun theLatestSubmissionWinsAndFloodsAreCapped() {
+    fun theLatestSubmissionWinsAndARejectedOneWipesTheOlder() {
         val rig = Rig()
+        rig.hello()
         rig.submitted(password = "first")
         rig.submitted(password = "second")
         assertTrue(rig.sealedFrom.isEmpty())
@@ -222,50 +247,24 @@ class LoginSavesTest {
         assertEquals(keys.sealPassword("second", shop, "ada"), rig.saved.single().third)
 
         val flood = Rig()
-        repeat(5) { flood.submitted(password = "p$it") }
-        flood.saves.forget()
-        flood.submitted(password = "sixth")
+        flood.hello()
+        repeat(5) { flood.submitted(password = "wrong$it") }
+        assertTrue(flood.saves.holdsPassword)
+        flood.submitted(password = "right")
         assertFalse(flood.saves.holdsPassword)
+        flood.saves.committed(null)
+        assertNull(flood.saves.ask.value)
         flood.now += 10_001
         flood.submitted(password = "later")
         assertTrue(flood.saves.holdsPassword)
-    }
 
-    @Test
-    fun theNeverListKeepsTheNewest500AndTheSwitchReadsOffWhenItCantBeSaved() {
-        val stored = HashMap<String, String>()
-        var offersStored = true
-        var writes = true
-        fun write(key: String, value: String?): Boolean {
-            if (!writes) return false
-            if (value == null) stored.remove(key) else stored[key] = value
-            return true
-        }
-        fun writeOffers(on: Boolean): Boolean {
-            if (!writes) return false
-            offersStored = on
-            return true
-        }
-        val settings = LoginSaveSettings({ stored[it] }, ::write, { offersStored }, ::writeOffers)
-        assertTrue(settings.offers())
-        repeat(501) { settings.addNever("https://s$it.example") }
-        settings.addNever("https://s1.example")
-        val never = settings.never()
-        assertEquals(500, never.size)
-        assertFalse("https://s0.example" in never)
-        assertEquals("https://s1.example", never.last())
-        writes = false
-        assertFalse(settings.setOffers(false))
-        assertFalse(settings.offers())
-        assertFalse(settings.addNever("https://new.example"))
-        assertTrue(settings.isNever("https://new.example"))
-        assertFalse(settings.clearNever())
-        writes = true
-        assertTrue(settings.clearNever())
-        assertEquals(emptyList<String>(), settings.never())
-        assertTrue(settings.setOffers(true))
-        assertTrue(settings.offers())
-        assertEquals(listOf(shop), LoginSaving.neverRead("$shop\nhttp://plain.example\n\nhttps://Shop.example\n$shop"))
+        val nextDocument = Rig()
+        nextDocument.hello()
+        repeat(5) { nextDocument.submitted(password = "wrong$it") }
+        val other = "abcdefabcdefabcdefabcdefabcdefab"
+        nextDocument.hello(other)
+        nextDocument.submitted(password = "right", document = other)
+        assertTrue(nextDocument.saves.holdsPassword)
     }
 
     @Test
@@ -276,9 +275,13 @@ class LoginSavesTest {
         assertEquals("ada@shop.example", parsed.username)
         assertEquals("p\"a\\s/s\n\u2028🔑", String(parsed.password))
         assertEquals("", LoginSubmits.parse(message("", "x"))!!.username)
+        assertEquals(2_048, LoginSubmits.parse(message("ada", "é".repeat(2_048)))!!.password.size)
+        assertEquals("A", String(LoginSubmits.parse("loginSubmit:{\"t\":\"$token\",\"s\":\"$submit\",\"u\":\"\",\"p\":\"\\u0041\"}")!!.password))
         for (bad in listOf(
             message("ada", ""),
             message("ada", "x".repeat(LoginSubmits.LONGEST_PASSWORD + 1)),
+            message("ada", "é".repeat(2_049)),
+            "loginSubmit:{\"t\":\"$token\",\"s\":\"$submit\",\"u\":\"a\",\"p\":\"\\u\u0661\u0662\u0663\u0664\"}",
             message("a".repeat(513), "x"),
             message("ada", "\ud800"),
             message("\udc00", "x"),

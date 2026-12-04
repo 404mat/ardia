@@ -15,14 +15,30 @@ data class StoredSeal(val username: String, val sealed: String)
 object LoginSubmits {
     const val SUBMIT = "loginSubmit:"
     const val GONE = "loginSubmitGone:"
+    const val ARM = "loginSaveArm:"
+    const val HELLO = "loginSaveHello:"
+    private val HELLO_REPORT = Regex("^loginSaveHello:\\{\"t\":\"([0-9a-f]{32})\"\\}$")
     const val LONGEST_PASSWORD = 4_096
+    const val LONGEST_PASSWORD_BYTES = 4_096
     const val MOST_SUBMIT = 96 + (LONGEST_PASSWORD + LoginRows.LONGEST_USERNAME_BYTES) * 6
     private const val MOST_GONE = 100
     private val HEAD = Regex("^loginSubmit:\\{\"t\":\"([0-9a-f]{32})\",\"s\":\"([0-9a-f]{32})\",\"u\":\"")
     private const val PASSWORD_KEY = "\",\"p\":\""
     private val GONE_REPORT = Regex("^loginSubmitGone:\\{\"t\":\"([0-9a-f]{32})\",\"s\":\"([0-9a-f]{32})\"\\}$")
 
-    fun isSubmit(data: String?): Boolean = data != null && (data.startsWith(SUBMIT) || data.startsWith(GONE))
+    fun isSubmit(data: String?): Boolean = data != null && (data.startsWith(SUBMIT) || data.startsWith(GONE) || data.startsWith(HELLO))
+
+    fun hello(data: String?): String? {
+        if (data == null || data.length > MOST_GONE) return null
+        return HELLO_REPORT.matchEntire(data)?.groupValues?.get(1)
+    }
+
+    fun arm(token: String): String = "$ARM{\"t\":\"$token\"}"
+
+    fun token(data: String?): String? {
+        if (data == null || data.length > MOST_SUBMIT) return null
+        return HEAD.find(data)?.groupValues?.get(1)
+    }
 
     fun gone(data: String?): LoginSubmitGone? {
         if (data == null || data.length > MOST_GONE) return null
@@ -43,6 +59,7 @@ object LoginSubmits {
             val length = afterPassword.second
             if (afterPassword.first != data.length - 1 || data[data.length - 1] != '}') return null
             if (length <= 0 || !wellFormed(password, length) || !wellFormed(username, afterUsername.second)) return null
+            if (utf8Bytes(password, length) > LONGEST_PASSWORD_BYTES) return null
             if (LoginRows.escapedBytes(usernameText) > LoginRows.LONGEST_USERNAME_BYTES) return null
             return LoginSubmission(head.groupValues[1], head.groupValues[2], usernameText, password.copyOf(length))
         } finally {
@@ -91,11 +108,35 @@ object LoginSubmits {
     private fun hex(data: String, at: Int): Int? {
         var value = 0
         for (index in at until at + 4) {
-            val digit = Character.digit(data[index], 16)
-            if (digit < 0) return null
+            val char = data[index]
+            val digit = when (char) {
+                in '0'..'9' -> char - '0'
+                in 'a'..'f' -> char - 'a' + 10
+                in 'A'..'F' -> char - 'A' + 10
+                else -> return null
+            }
             value = value * 16 + digit
         }
         return value
+    }
+
+    private fun utf8Bytes(chars: CharArray, length: Int): Int {
+        var bytes = 0
+        var index = 0
+        while (index < length) {
+            val code = chars[index].code
+            bytes += when {
+                code < 0x80 -> 1
+                code < 0x800 -> 2
+                Character.isHighSurrogate(chars[index]) -> {
+                    index += 1
+                    4
+                }
+                else -> 3
+            }
+            index += 1
+        }
+        return bytes
     }
 
     private fun wellFormed(chars: CharArray, length: Int): Boolean {
@@ -158,6 +199,14 @@ class LoginSaveSettings(private val read: (String) -> String?, private val write
     }
 
     companion object {
+        private val serial = java.util.concurrent.Executors.newSingleThreadExecutor { work -> Thread(work, "ardia-logins-settings").apply { isDaemon = true } }
+
+        fun <T> serially(work: () -> T): T = serial.submit(java.util.concurrent.Callable(work)).get()
+
+        fun later(work: () -> Unit) {
+            serial.execute(work)
+        }
+
         private const val PREFERENCES = "ardia-logins"
         private const val NEVER = "never-saved"
         private const val OFFERS = "offers-to-save"

@@ -11,7 +11,7 @@ import androidx.webkit.WebViewFeature
 object PageLoginScript {
     class Installed(val navigationListener: Boolean)
 
-    fun install(web: WebView, attached: () -> Boolean, heard: (String?, String, Boolean, JavaScriptReplyProxy) -> Unit, navigated: (started: Boolean) -> Unit): Installed? = runCatching {
+    fun install(web: WebView, attached: () -> Boolean, heard: (String?, String, Boolean, JavaScriptReplyProxy) -> Unit, navigated: (started: Boolean) -> Unit, committed: () -> Unit): Installed? = runCatching {
         val world = WebViewCompat.getExecutionWorld(web, WORLD)
         WebViewCompat.addWebMessageListener(web, BRIDGE, setOf("*"), world) { _, message, origin, isMainFrame, reply ->
             if (!attached() || message.type != WebMessageCompat.TYPE_STRING) return@addWebMessageListener
@@ -30,7 +30,9 @@ object PageLoginScript {
                 }
 
                 override fun onNavigationCompleted(navigation: Navigation) {
-                    if (attached() && !navigation.isSameDocument) navigated(false)
+                    if (!attached() || navigation.isSameDocument) return
+                    navigated(false)
+                    if (navigation.didCommit() && !navigation.didCommitErrorPage()) committed()
                 }
             })
         }
@@ -39,7 +41,11 @@ object PageLoginScript {
 
     const val WORLD = "ardia-logins"
     const val BRIDGE = "ardiaLogins"
-    private const val LONGEST_PASSWORD = LoginSubmits.LONGEST_PASSWORD
+    private const val LONGEST_PASSWORD_BYTES = LoginSubmits.LONGEST_PASSWORD_BYTES
+    private const val SUBMIT = LoginSubmits.SUBMIT
+    private const val GONE = LoginSubmits.GONE
+    private const val HELLO = LoginSubmits.HELLO
+    private const val ARM = LoginSubmits.ARM
     private const val LONGEST_USERNAME = LoginRows.LONGEST_USERNAME_BYTES
     private const val SAME_SUBMIT_MILLIS = 2_000
 
@@ -124,19 +130,27 @@ object PageLoginScript {
     }, 0);
   }, true);
   addEventListener("pagehide", hide, true);
-  const shown = (el) => !!el && el.isConnected && el.getClientRects().length > 0;
-  const lonePassword = (scope) => {
-    const all = Array.from(scope.querySelectorAll("input[type=password]")).filter(visible);
+  const onScreen = (el) => !!el && el.isConnected && el.getClientRects().length > 0 && !["hidden", "collapse"].includes(getComputedStyle(el).visibility);
+  const usable = (el) => onScreen(el) && !el.disabled;
+  const inputsOf = (form) => Array.from(form.elements).filter((el) => el.tagName === "INPUT");
+  const scopeOf = (field) => (field.form ? inputsOf(field.form) : Array.from(document.querySelectorAll("input")).filter((el) => !el.form));
+  const lonePassword = (inputs) => {
+    const all = inputs.filter((el) => el.type === "password" && usable(el));
     return all.length === 1 ? all[0] : null;
   };
+  const savedUsernameFor = (password, inputs) => inputs.filter((el) => usable(el) && isTextLike(el) && el.compareDocumentPosition(password) & Node.DOCUMENT_POSITION_FOLLOWING).pop() || null;
+  const encoder = new TextEncoder();
+  let armed = false;
+  const armedMessage = "$ARM" + JSON.stringify({ t: token });
   let lastSubmit = null;
   const submitted = (password) => {
-    if (!password || password.tagName !== "INPUT" || password.type !== "password" || !visible(password) || document !== page) return;
-    if (lonePassword(password.form || document) !== password) return;
-    const user = usernameFor(password);
+    if (!armed || !password || password.tagName !== "INPUT" || password.type !== "password" || !usable(password) || document !== page) return;
+    const inputs = scopeOf(password);
+    if (lonePassword(inputs) !== password) return;
+    const user = savedUsernameFor(password, inputs);
     const p = valueOf.get.call(password);
     const u = user ? valueOf.get.call(user) : "";
-    if (typeof p !== "string" || !p || p.length > $LONGEST_PASSWORD || typeof u !== "string" || u.length > $LONGEST_USERNAME) return;
+    if (typeof p !== "string" || !p || encoder.encode(p).length > $LONGEST_PASSWORD_BYTES || typeof u !== "string" || u.length > $LONGEST_USERNAME) return;
     const now = Date.now();
     if (lastSubmit && lastSubmit.u === u && lastSubmit.p === p && now - lastSubmit.at < $SAME_SUBMIT_MILLIS) return;
     const id = mint();
@@ -144,20 +158,24 @@ object PageLoginScript {
     setTimeout(() => {
       if (lastSubmit && lastSubmit.at === now) lastSubmit = null;
     }, $SAME_SUBMIT_MILLIS);
-    send("loginSubmit:" + JSON.stringify({ t: token, s: id, u, p }));
+    send("$SUBMIT" + JSON.stringify({ t: token, s: id, u, p }));
     const field = new WeakRef(password);
     let told = false;
     for (const wait of [1000, 2500, 5000]) {
       setTimeout(() => {
-        if (told || shown(field.deref())) return;
+        if (told || onScreen(field.deref())) return;
         told = true;
-        send("loginSubmitGone:" + JSON.stringify({ t: token, s: id }));
+        send("$GONE" + JSON.stringify({ t: token, s: id }));
       }, wait);
     }
   };
+  addEventListener("focusin", (e) => {
+    if (armed || !e.isTrusted || !e.target || e.target.tagName !== "INPUT") return;
+    if (lonePassword(scopeOf(e.target))) send("$HELLO" + JSON.stringify({ t: token }));
+  }, true);
   addEventListener("submit", (e) => {
     if (!e.isTrusted || !e.target || e.target.tagName !== "FORM") return;
-    submitted(lonePassword(e.target));
+    submitted(lonePassword(inputsOf(e.target)));
   }, true);
   addEventListener("keydown", (e) => {
     if (!e.isTrusted || e.key !== "Enter" || e.isComposing) return;
@@ -168,7 +186,7 @@ object PageLoginScript {
     if (!e.isTrusted || !e.target || typeof e.target.closest !== "function") return;
     const control = e.target.closest("button, input[type=submit]");
     if (!control || control.type !== "submit" || !control.form) return;
-    submitted(lonePassword(control.form));
+    submitted(lonePassword(inputsOf(control.form)));
   }, true);
   const stillTheBoundField = (found) => {
     if (!found || document !== page) return false;
@@ -184,6 +202,10 @@ object PageLoginScript {
   };
   bridge.addEventListener("message", (event) => {
     const data = event && event.data;
+    if (data === armedMessage) {
+      armed = true;
+      return;
+    }
     if (typeof data !== "string" || data.slice(0, 10) !== "loginFill:") return;
     let fill = null;
     try {

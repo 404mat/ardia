@@ -303,19 +303,34 @@ class SyncController(
 
     val savesLogins: Boolean get() = made?.let { !it.isDemo && it.isEnabled && it.isRunning } == true
 
-    fun sealLogin(origin: String, username: String, password: CharArray): String? =
-        made?.takeIf { !closed && !it.isDemo && it.isEnabled }?.let { runCatching { it.sealLogin(origin, username, password) }.getOrNull() }
-
-    fun saveLogin(origin: String, username: String, sealed: String, profileSyncId: () -> String?, done: (Boolean) -> Unit) {
+    fun prepareLogin(origin: String, username: String, password: CharArray, profileSyncId: () -> String?, done: (PreparedLogin?) -> Unit) {
         val task = Runnable {
-            val saved = !closed && runCatching { device.saveLogin(origin, username, sealed, runCatching(profileSyncId).getOrNull()) }.getOrDefault(false)
-            if (saved) requestCycle()
+            val prepared = try {
+                val current = made?.takeIf { !closed && !it.isDemo && it.isEnabled }
+                current?.let { runCatching { it.prepareLogin(origin, username, password, runCatching(profileSyncId).getOrNull()) }.getOrNull() }
+            } finally {
+                password.fill('\u0000')
+            }
+            done(prepared)
+        }
+        try {
+            loginWork.execute(task)
+        } catch (shutDown: RejectedExecutionException) {
+            password.fill('\u0000')
+            done(null)
+        }
+    }
+
+    fun saveLogin(origin: String, username: String, prepared: PreparedLogin, done: (Boolean?) -> Unit) {
+        val task = Runnable {
+            val saved = if (closed) null else runCatching { device.saveLogin(origin, username, prepared) }.getOrDefault(false)
+            if (saved == true) requestCycle()
             done(saved)
         }
         try {
             executor.execute(task)
         } catch (shutDown: RejectedExecutionException) {
-            done(false)
+            done(null)
         }
     }
 
@@ -554,6 +569,7 @@ class SyncController(
         const val SLOW_CYCLE_MS = 1_000L
         const val THREAD_NAME = "ardia-sync"
         const val IDLE_THREAD_MS = 10_000L
+        private val loginWork = java.util.concurrent.Executors.newSingleThreadExecutor { work -> Thread(work, "ardia-sync-logins").apply { isDaemon = true } }
 
         @Volatile
         var active: SyncController? = null
