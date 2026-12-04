@@ -518,6 +518,7 @@ impl BrowserState {
         &self,
         w: &BrowserWindow,
         closing: impl Fn(&TabId) -> bool,
+        regular_pages_only: bool,
     ) -> Option<(ProfileId, TabId)> {
         if w.kind != WindowKind::Main {
             return None;
@@ -532,6 +533,7 @@ impl BrowserState {
         };
         let holds_open_page = |t: &Tab| {
             other_profile(t)
+                && !(regular_pages_only && self.in_pinned_container(t.id.as_str()))
                 && !t.url.is_empty()
                 && !t.is_unloaded()
                 && !self.hidden_empty_card(t)
@@ -550,15 +552,12 @@ impl BrowserState {
         let mut best: IndexMap<&ProfileId, &Tab> = IndexMap::new();
         let mut seen_at: IndexMap<&ProfileId, Millis> = IndexMap::new();
         for t in w.tab_ids.iter().filter_map(|id| self.tabs.get(id)) {
-            if !other_profile(t) {
-                continue;
-            }
-            if !t.unseen {
-                let at = seen_at.entry(&t.profile_id).or_insert(t.last_active_at);
-                *at = (*at).max(t.last_active_at);
-            }
             if !holds_open_page(t) {
                 continue;
+            }
+            if !t.unseen && !self.in_pinned_container(t.id.as_str()) {
+                let at = seen_at.entry(&t.profile_id).or_insert(t.last_active_at);
+                *at = (*at).max(t.last_active_at);
             }
             match best.get(&t.profile_id) {
                 Some(b) if landing(b) >= landing(t) => {}

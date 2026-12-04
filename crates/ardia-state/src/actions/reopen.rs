@@ -377,6 +377,7 @@ impl Tx<'_> {
                 };
             }
             self.activate(&tile);
+            self.reopened_into_emptied(&tile);
             return Ok(tile);
         }
         let fits = |w: &BrowserWindow| {

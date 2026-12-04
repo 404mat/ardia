@@ -600,15 +600,18 @@ impl Tx<'_> {
                             .is_some_and(|t| self.s.ignored_on_close(t, keep))
                 })
             {
-                let keeps_beside_top_apps = kept_running
-                    && !view
-                        .iter()
-                        .filter(|t| gone.contains(*t))
-                        .all(|t| self.is_empty_card(t));
+                let closing_blank = view
+                    .iter()
+                    .filter(|t| gone.contains(*t))
+                    .all(|t| self.is_empty_card(t));
+                let keeps_beside_top_apps = kept_running && !closing_blank;
                 let closes = !keeps_beside_top_apps
                     && (last_closes_window || w.kind == WindowKind::LittleArdia);
                 let shows_next = closes
-                    .then(|| self.s.profile_shown_after_closing(w, |t| gone.contains(t)))
+                    .then(|| {
+                        self.s
+                            .profile_shown_after_closing(w, |t| gone.contains(t), closing_blank)
+                    })
                     .flatten();
                 if closes && kept_running && shows_next.is_none() {
                     closed_beside_top_apps += 1;

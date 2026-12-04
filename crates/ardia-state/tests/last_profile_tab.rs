@@ -550,3 +550,155 @@ fn a_closed_group_of_the_profile_left_is_offered_and_cleared_together() {
         "Clear takes the group ⇧⌘T would have reopened"
     );
 }
+
+fn loaded(w: &mut World, tab: &TabId) {
+    let url = w.state.tabs[tab].url.clone();
+    w.act(Action::UpdatePage {
+        tab: tab.clone(),
+        update: PageUpdate {
+            url: Some(url),
+            ..PageUpdate::default()
+        },
+    });
+    assert!(w.state.tabs[tab].page.has_page());
+}
+
+fn newest_offered_url(w: &World, window: &WindowId) -> String {
+    match w.state.newest_closed(Some(window)) {
+        Some(ardia_state::closed::ClosedEntry::Tab(c)) => c.tab.url.clone(),
+        _ => String::new(),
+    }
+}
+
+#[test]
+fn reopening_a_closed_pin_of_a_stacked_profile_keeps_the_rest_of_the_stack() {
+    let mut w = World::new();
+    let win = w.open();
+    let first = w.default_profile();
+    let second = profile(&mut w, "Second");
+    let third = profile(&mut w, "Third");
+    switch(&mut w, &win, &third);
+    w.open_tab(&win, "https://third.test/");
+    switch(&mut w, &win, &second);
+    w.open_tab(&win, "https://second.test/");
+    switch(&mut w, &win, &first);
+    let pin = w.open_tab(&win, "https://pin.test/");
+    w.act(Action::PinTabs {
+        tabs: vec![pin.clone()],
+        pin: Some(TabPin::TILE),
+    });
+    loaded(&mut w, &pin);
+    w.close(&[&pin]);
+    assert!(w.state.tabs[&pin].page.is_asleep());
+    let pin_entry = w
+        .state
+        .closed
+        .tabs
+        .iter()
+        .find(|c| c.tab.url == "https://pin.test/")
+        .map(|c| c.id.clone())
+        .expect("the closed pin is in Recently Closed");
+    w.open_tab(&win, "https://first.test/");
+    let regular: Vec<TabId> = shown_tabs(&w, &win)
+        .into_iter()
+        .filter(|t| !w.state.tabs[t].is_pinned())
+        .collect();
+    close_last(&mut w, regular);
+    assert_eq!(w.state.windows[&win].profile_id, second);
+    close_profile(&mut w, &win);
+    assert_eq!(w.state.windows[&win].profile_id, third);
+
+    w.act(Action::RestoreClosed {
+        id: pin_entry,
+        window: Some(win.clone()),
+    });
+
+    assert_eq!(w.state.windows[&win].profile_id, first);
+    assert_eq!(
+        newest_offered_url(&w, &win),
+        "https://second.test/",
+        "the second profile's close is still offered after the pin came back"
+    );
+    check_invariants(&w.state);
+}
+
+#[test]
+fn cmd_w_closes_a_window_whose_profiles_hold_only_running_top_apps() {
+    let mut w = World::new();
+    let win = w.open();
+    w.act(Action::UpdateSettings {
+        patch: SettingsPatch::new().set("keepTopAppsRunning", true),
+        from_sync: false,
+    });
+    let work = profile(&mut w, "Work");
+    for (index, profile) in [None, Some(work.clone())].into_iter().enumerate() {
+        if let Some(profile) = profile {
+            switch(&mut w, &win, &profile);
+        }
+        let app = w.open_tab(&win, &format!("https://app{index}.test/"));
+        w.act(Action::PinTabs {
+            tabs: vec![app.clone()],
+            pin: Some(TabPin::TILE),
+        });
+        loaded(&mut w, &app);
+        w.act(Action::ActivateTab { tab: app.clone() });
+        for tab in shown_tabs(&w, &win) {
+            if tab != app && !w.state.tabs[&tab].is_pinned() {
+                w.close(&[&tab]);
+            }
+        }
+    }
+
+    for _ in 0..12 {
+        let Some(active) = w.state.active_tab(win.as_str()).map(|t| t.id.clone()) else {
+            break;
+        };
+        let leaves_empty = w.state.leaves_empty_window(&active);
+        w.act(Action::CloseTabs {
+            tabs: vec![active],
+            last_closes_window: !leaves_empty,
+        });
+    }
+
+    assert!(
+        !w.state.windows.contains_key(&win),
+        "⌘W ends by closing the window instead of trading Top Apps between profiles"
+    );
+}
+
+#[test]
+fn a_pin_mirrored_from_another_window_does_not_rank_its_profile_first_in_an_old_session() {
+    let mut w = World::new();
+    let win = w.open();
+    let personal = w.default_profile();
+    let school = profile(&mut w, "School");
+    let work = profile(&mut w, "Work");
+    switch(&mut w, &win, &school);
+    w.open_tab(&win, "https://school.test/");
+    switch(&mut w, &win, &personal);
+    let personal_tab = w.open_tab(&win, "https://personal.test/");
+    switch(&mut w, &win, &work);
+    w.open_tab(&win, "https://work.test/");
+    let other = w.open();
+    switch(&mut w, &other, &school);
+    let pinned = w.open_tab(&other, "https://pinned.test/");
+    w.act(Action::PinTabs {
+        tabs: vec![pinned],
+        pin: Some(TabPin::TILE),
+    });
+    assert!(
+        w.state
+            .tabs
+            .values()
+            .any(|t| t.window_id == win && t.profile_id == school && t.is_pinned()),
+        "the pin shows up in the first window too"
+    );
+    for window in std::sync::Arc::make_mut(&mut w.state.windows).values_mut() {
+        std::sync::Arc::make_mut(window).profiles_left_at.clear();
+    }
+
+    close_profile(&mut w, &win);
+
+    assert_eq!(w.state.windows[&win].profile_id, personal);
+    assert_eq!(w.active(&win), personal_tab);
+}
