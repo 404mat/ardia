@@ -61,7 +61,7 @@ Use `cua-driver` (install/update via `ardia skills install --auto`) from the sta
 
 ## Scale, Configuration Matrix, and Design Variants
 
-- **Scale**: real power-user profiles have **multiple profiles with ~400 fully loaded tabs each**. Run perf, drag, and memory checks at 400+ tabs per profile across multiple profiles before calling a perf fix done. Never time smoothness on battery (Chrome caps at 30 fps under battery saver).
+- **Scale**: real power-user profiles have **multiple profiles with ~400 fully loaded tabs each**. Run perf, drag, and memory checks at 400+ tabs per profile across multiple profiles before calling a perf fix done. Run normal smoothness benchmarks on AC power. To test Battery Saver, record the power source, confirm Chromium reports Battery Saver active, and compare scroll and animated-idle draw rates against the same app launched with `--energy-saver-fps-limit=30`.
 - **Configuration matrix**: verify UI/motion changes across vertical and horizontal tabs, docked and floating sidebar, minimalism on and off, light and dark themes, and nested groups (`scripts/agent/config-matrix`). Report default-only checks honestly as default-only.
 - **Design variants workflow**: when asked for UI/UX options, build 4 genuinely distinct working variants behind a dev-only floating switcher (`?variant=<id>`, `Opt+1..4`, persisted in `localStorage`, plus a temporary `layout` telemetry field). Once one is chosen, delete all losing variants, the switcher wiring, and the temporary field.
 
