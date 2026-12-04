@@ -213,6 +213,12 @@ impl PluginEnv for CoordinatorEnv {
         self.with(|c| c.restore_control_at_launch(ardia_telemetry::counts::consent_in_scope()));
     }
 
+    fn ensure_control_socket(&self) {
+        if let Some(coordinator) = self.coordinator.upgrade() {
+            coordinator.ensure_control_socket();
+        }
+    }
+
     fn open_plugin_settings(&self, name: &str) {
         let name = name.to_owned();
         self.with(|c| c.effect(crate::coordinator::ShellEffect::OpenPluginSettings(name)));

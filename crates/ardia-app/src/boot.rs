@@ -586,31 +586,18 @@ fn download_history_counts(
 }
 
 #[cfg(any(unix, windows))]
-fn start_ipc(
-    config: &LaunchConfig,
-    coordinator: &Arc<AppCoordinator>,
-) -> Option<crate::ipc::socket::ControlServer> {
-    if !config.ipc {
-        return None;
-    }
-    match crate::ipc::socket::ControlServer::start(config.socket_path(), coordinator) {
-        Ok(server) => {
-            crate::instance::deliver_queued(&config.data_dir, None, coordinator);
-            Some(server)
-        }
-        Err(problem) => {
-            log::warn!("the control socket isn't available: {problem}");
-            None
-        }
-    }
+fn start_ipc(config: &LaunchConfig, coordinator: &Arc<AppCoordinator>) {
+    coordinator.configure_control_socket(
+        config.data_dir.clone(),
+        config.ipc.then(|| config.socket_path()),
+    );
 }
 
 #[cfg(not(any(unix, windows)))]
-fn start_ipc(config: &LaunchConfig, _: &Arc<AppCoordinator>) -> Option<()> {
+fn start_ipc(config: &LaunchConfig, _: &Arc<AppCoordinator>) {
     if config.ipc {
         log::warn!("the ardia command's control socket needs Ardia on macOS or Linux for now");
     }
-    None
 }
 
 fn launch(mut config: LaunchConfig) -> anyhow::Result<i32> {
@@ -749,7 +736,8 @@ pub fn hosted_coordinator(
             kept.push(Box::new(crate::auto_clean_up::start(&store)));
             owner_writes.run(&coordinator);
             coordinator.start_plugins_async(&config.data_dir, config.scratch);
-            kept.push(Box::new(start_ipc(&config, &coordinator)));
+            coordinator.start_user_scripts(&config.data_dir);
+            start_ipc(&config, &coordinator);
             kept
         })
     };
@@ -809,7 +797,8 @@ fn run_standalone(
     ardia_telemetry::counts::add("launch_command_line_links", config.open_urls.len() as u64);
     coordinator.queue_urls(config.open_urls.clone());
     coordinator.start_plugins_async(&config.data_dir, config.scratch);
-    let control = start_ipc(&config, &coordinator);
+    coordinator.start_user_scripts(&config.data_dir);
+    start_ipc(&config, &coordinator);
     let (sender, wakes) = unbounded();
     coordinator.set_waker(move || {
         let _ = sender.unbounded_send(());
@@ -835,10 +824,7 @@ fn run_standalone(
     crate::profiling::stop();
     coordinator.flush();
     finish_standalone_release_notes_rollback(rollback);
-    #[cfg(unix)]
-    drop(control);
-    #[cfg(not(unix))]
-    let _ = control;
+    coordinator.stop_control_socket();
     Ok(0)
 }
 

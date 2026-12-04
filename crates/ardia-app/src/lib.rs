@@ -201,6 +201,7 @@ pub mod synthetic_input;
 pub mod update_cadence;
 pub mod update_prewarm;
 pub mod updater;
+pub mod user_scripts;
 pub mod window_frames;
 pub mod window_occlusion;
 pub mod window_roles;

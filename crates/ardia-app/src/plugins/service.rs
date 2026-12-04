@@ -89,6 +89,7 @@ pub trait PluginEnv: Send + Sync {
         false
     }
     fn restore_control_at_launch(&self) {}
+    fn ensure_control_socket(&self) {}
     fn open_plugin_settings(&self, name: &str);
     fn confirm(
         &self,
@@ -4194,6 +4195,7 @@ impl PluginHost for PluginService {
         }
         self.state.lock().consent = None;
         self.env.notify();
+        self.retry_later(std::time::Duration::ZERO);
         self.close_install_consent(
             &asked.name,
             if confirm {
