@@ -23,19 +23,35 @@ thread_local! {
 
 pub fn launch_config(args: impl IntoIterator<Item = OsString>) -> LaunchConfig {
     let env = |name: &str| std::env::var(name).ok();
+    let engine_reads_env_data_dir = cfg!(target_os = "windows");
+    launch_config_with(args, &env, engine_reads_env_data_dir)
+}
+
+fn launch_config_with(
+    args: impl IntoIterator<Item = OsString>,
+    env: &dyn Fn(&str) -> Option<String>,
+    engine_reads_env_data_dir: bool,
+) -> LaunchConfig {
     let args: Vec<OsString> = args.into_iter().collect();
+    let env_names_data_dir =
+        engine_reads_env_data_dir && env(cli::DATA_DIR_ENV).is_some_and(|dir| !dir.is_empty());
+    let args = if env_names_data_dir {
+        without_data_dir_flag(args)
+    } else {
+        args
+    };
     let program = args
         .first()
         .cloned()
         .unwrap_or_else(|| OsString::from("ardia"));
-    match cli::parse(args, &env) {
+    match cli::parse(args, env) {
         CliOutcome::Run(config) => *config,
         CliOutcome::Exit { message, .. } => {
             log::warn!(
                 "the engine's command line isn't one the app reads, so only the environment counts: {}",
                 message.lines().next().unwrap_or_default()
             );
-            match cli::parse([program], &env) {
+            match cli::parse([program], env) {
                 CliOutcome::Run(config) => *config,
                 CliOutcome::Exit { message, .. } => {
                     unreachable!("a bare program name always parses: {message}")
@@ -43,6 +59,25 @@ pub fn launch_config(args: impl IntoIterator<Item = OsString>) -> LaunchConfig {
             }
         }
     }
+}
+
+fn without_data_dir_flag(args: Vec<OsString>) -> Vec<OsString> {
+    let mut kept = Vec::with_capacity(args.len());
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--data-dir") => {
+                args.next();
+            }
+            Some(text) if text.starts_with("--data-dir=") => {}
+            Some("--single-argument") => {
+                kept.push(arg);
+                kept.extend(args.by_ref());
+            }
+            _ => kept.push(arg),
+        }
+    }
+    kept
 }
 
 pub fn is_running() -> bool {
@@ -198,4 +233,65 @@ pub fn stop() -> bool {
     drop(instance);
     log::info!("the engine is stopping: the app has let go of its windows and writers");
     drained
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env_with_data_dir(name: &str) -> Option<String> {
+        match name {
+            "HOME" => Some("/Users/x".to_owned()),
+            "ARDIA_DATA_DIR" => Some("/tmp/engine-folder".to_owned()),
+            _ => None,
+        }
+    }
+
+    fn args(list: &[&str]) -> Vec<OsString> {
+        list.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn the_engine_s_env_folder_wins_over_the_flag_where_the_engine_reads_the_env() {
+        let both = args(&["ardia", "--data-dir", "/tmp/flag-folder", "--background"]);
+        let hosted = launch_config_with(both.clone(), &env_with_data_dir, true);
+        assert_eq!(
+            hosted.data_dir,
+            std::path::PathBuf::from("/tmp/engine-folder")
+        );
+        assert!(hosted.data_dir_from_env);
+        assert!(hosted.background);
+        assert_eq!(
+            hosted.chromium_data_dir_for(true),
+            std::path::PathBuf::from("/tmp/engine-folder").join("Chromium")
+        );
+        let inline = launch_config_with(
+            args(&["ardia", "--data-dir=/tmp/flag-folder"]),
+            &env_with_data_dir,
+            true,
+        );
+        assert_eq!(
+            inline.data_dir,
+            std::path::PathBuf::from("/tmp/engine-folder")
+        );
+        let elsewhere = launch_config_with(both, &env_with_data_dir, false);
+        assert_eq!(
+            elsewhere.data_dir,
+            std::path::PathBuf::from("/tmp/flag-folder")
+        );
+    }
+
+    #[test]
+    fn a_single_argument_keeps_text_that_looks_like_the_flag() {
+        assert_eq!(
+            without_data_dir_flag(args(&[
+                "ardia",
+                "--data-dir",
+                "/tmp/a",
+                "--single-argument",
+                "--data-dir=x"
+            ])),
+            args(&["ardia", "--single-argument", "--data-dir=x"])
+        );
+    }
 }

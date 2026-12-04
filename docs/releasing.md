@@ -124,10 +124,10 @@ phones a build that isn't a release says Dev.
 - **Windows.** A release dispatched with `windows=true` (off by default while the GPUI Windows app is new) builds it in
   the Release workflow's `windows` job, attaches
   `Ardia-<version>-windows-<cpu>-setup.exe` for x64 and arm64 with the engine's source
-  `Ardia-<version>-windows-source.tar.xz` (`scripts/windows/engine-source.sh`), and refreshes the one feed its updater reads, on the
-  `windows-alpha` prerelease (`docs/windows.md` › Releases). So an installed Windows app takes nightlies and stables
-  alike; a feed per channel (the stable one on the latest stable release, the nightly one on the `nightly`
-  prerelease, as the Mac's DMG links do) and the same Settings switch are still to come. A failed `windows` job ships
+  `Ardia-<version>-windows-source.tar.xz` (`scripts/windows/engine-source.sh`), each with its `.sha256`, to the
+  versioned release. That is all it publishes: it doesn't refresh the `windows-alpha` feed the earlier Windows app's
+  updater reads (`docs/windows.md` › Releases), so an installed Windows app doesn't update itself from it yet; an
+  update feed for the GPUI Windows app, one per channel with the same Settings switch, is still to come. A failed `windows` job ships
   the release without Windows; never re-run the release's failed jobs for it. A `windows` job that passed but left an
   installer, the engine's source or a `.sha256` behind stops `publish` before it tags.
 

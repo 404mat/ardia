@@ -528,7 +528,7 @@ fn is_symlink(path: &Path) -> bool {
 }
 
 impl LaunchConfig {
-    fn chromium_data_dir_for(&self, windows: bool) -> PathBuf {
+    pub(crate) fn chromium_data_dir_for(&self, windows: bool) -> PathBuf {
         if windows && !self.scratch && !self.data_dir_from_env {
             self.data_dir.join("User Data")
         } else {
