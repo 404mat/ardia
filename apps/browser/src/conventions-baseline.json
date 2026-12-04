@@ -15,6 +15,7 @@
     "packages/phone/android/src/main/java/com/ardia/phone/LookViews.kt": 1,
     "packages/phone/android/src/main/java/com/ardia/phone/PageGestures.kt": 1,
     "packages/phone/android/src/main/java/com/ardia/phone/PageView.kt": 1,
+    "packages/phone/android/src/main/java/com/ardia/phone/PhonePages.kt": 1,
     "packages/phone/android/src/main/java/com/ardia/sync/SyncService.kt": 1,
     "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Blocking/FilterListConverter.swift": 1,
     "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Blocking/FilterLists.swift": 1,
