@@ -295,10 +295,9 @@ impl Shell {
                         })
                         .ok()
                 }) {
-                    cx.spawn(async move |_| {
+                    self.coordinator.spawn(async move {
                         let _ = prompt.await;
-                    })
-                    .detach();
+                    });
                 }
             }
             ShellEffect::Confirm(request) => {
