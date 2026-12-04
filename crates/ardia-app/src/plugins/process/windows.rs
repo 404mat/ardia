@@ -1,7 +1,7 @@
 use std::ffi::OsStr;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::Arc;
@@ -57,25 +57,6 @@ fn wide_os_nul(text: &OsStr) -> Vec<u16> {
     text.encode_wide().chain(std::iter::once(0)).collect()
 }
 
-struct OwnedHandle(win::HANDLE);
-
-unsafe impl Send for OwnedHandle {}
-unsafe impl Sync for OwnedHandle {}
-
-impl OwnedHandle {
-    fn raw(&self) -> win::HANDLE {
-        self.0
-    }
-}
-
-impl Drop for OwnedHandle {
-    fn drop(&mut self) {
-        if !self.0.is_null() && self.0 != win::INVALID_HANDLE_VALUE {
-            unsafe { win::CloseHandle(self.0) };
-        }
-    }
-}
-
 struct EventHandle(win::HANDLE);
 
 unsafe impl Send for EventHandle {}
@@ -122,8 +103,8 @@ impl PipeCore {
         if !self.closed.swap(true, Ordering::AcqRel) {
             self.close_event.set();
             unsafe {
-                winio::CancelIoEx(self.handle.raw(), null());
-                pipes::DisconnectNamedPipe(self.handle.raw());
+                winio::CancelIoEx(self.handle.as_raw_handle(), null());
+                pipes::DisconnectNamedPipe(self.handle.as_raw_handle());
             }
         }
     }
@@ -168,7 +149,7 @@ impl Writer {
             event.reset();
             let ok = unsafe {
                 fs::WriteFile(
-                    self.pipe.handle.raw(),
+                    self.pipe.handle.as_raw_handle(),
                     rest.as_ptr(),
                     chunk,
                     null_mut(),
@@ -178,7 +159,7 @@ impl Writer {
             let mut written = 0u32;
             if ok != 0 {
                 if unsafe {
-                    winio::GetOverlappedResult(self.pipe.handle.raw(), &ov, &mut written, 0)
+                    winio::GetOverlappedResult(self.pipe.handle.as_raw_handle(), &ov, &mut written, 0)
                 } == 0
                 {
                     return false;
@@ -192,15 +173,15 @@ impl Writer {
                 let waited =
                     unsafe { proc::WaitForMultipleObjects(2, handles.as_ptr(), 0, wait_ms) };
                 if waited != win::WAIT_OBJECT_0 {
-                    unsafe { winio::CancelIoEx(self.pipe.handle.raw(), &ov) };
+                    unsafe { winio::CancelIoEx(self.pipe.handle.as_raw_handle(), &ov) };
                     let mut ignored = 0u32;
                     unsafe {
-                        winio::GetOverlappedResult(self.pipe.handle.raw(), &ov, &mut ignored, 1)
+                        winio::GetOverlappedResult(self.pipe.handle.as_raw_handle(), &ov, &mut ignored, 1)
                     };
                     return false;
                 }
                 if unsafe {
-                    winio::GetOverlappedResult(self.pipe.handle.raw(), &ov, &mut written, 0)
+                    winio::GetOverlappedResult(self.pipe.handle.as_raw_handle(), &ov, &mut written, 0)
                 } == 0
                 {
                     return false;
@@ -260,7 +241,7 @@ impl Reader {
             event.reset();
             let ok = unsafe {
                 fs::ReadFile(
-                    self.pipe.handle.raw(),
+                    self.pipe.handle.as_raw_handle(),
                     chunk.as_mut_ptr(),
                     chunk.len() as u32,
                     null_mut(),
@@ -269,7 +250,7 @@ impl Reader {
             };
             let mut read = 0u32;
             if ok != 0 {
-                if unsafe { winio::GetOverlappedResult(self.pipe.handle.raw(), &ov, &mut read, 0) }
+                if unsafe { winio::GetOverlappedResult(self.pipe.handle.as_raw_handle(), &ov, &mut read, 0) }
                     == 0
                 {
                     break;
@@ -282,14 +263,14 @@ impl Reader {
                 let waited =
                     unsafe { proc::WaitForMultipleObjects(2, handles.as_ptr(), 0, proc::INFINITE) };
                 if waited != win::WAIT_OBJECT_0 {
-                    unsafe { winio::CancelIoEx(self.pipe.handle.raw(), &ov) };
+                    unsafe { winio::CancelIoEx(self.pipe.handle.as_raw_handle(), &ov) };
                     let mut ignored = 0u32;
                     unsafe {
-                        winio::GetOverlappedResult(self.pipe.handle.raw(), &ov, &mut ignored, 1)
+                        winio::GetOverlappedResult(self.pipe.handle.as_raw_handle(), &ov, &mut ignored, 1)
                     };
                     break;
                 }
-                if unsafe { winio::GetOverlappedResult(self.pipe.handle.raw(), &ov, &mut read, 0) }
+                if unsafe { winio::GetOverlappedResult(self.pipe.handle.as_raw_handle(), &ov, &mut read, 0) }
                     == 0
                 {
                     break;
@@ -333,11 +314,11 @@ fn open_pipe_pair() -> io::Result<(Arc<PipeCore>, OwnedHandle)> {
     if server == win::INVALID_HANDLE_VALUE {
         return Err(io::Error::last_os_error());
     }
-    let server = OwnedHandle(server);
+    let server = unsafe { OwnedHandle::from_raw_handle(server) };
     let connect_event = EventHandle::new_manual()?;
     let mut ov: winio::OVERLAPPED = unsafe { std::mem::zeroed() };
     ov.hEvent = connect_event.raw();
-    let connected = unsafe { pipes::ConnectNamedPipe(server.raw(), &mut ov) };
+    let connected = unsafe { pipes::ConnectNamedPipe(server.as_raw_handle(), &mut ov) };
     let pending = connected == 0 && unsafe { win::GetLastError() } == win::ERROR_IO_PENDING;
     let sa = sec::SECURITY_ATTRIBUTES {
         nLength: std::mem::size_of::<sec::SECURITY_ATTRIBUTES>() as u32,
@@ -358,16 +339,16 @@ fn open_pipe_pair() -> io::Result<(Arc<PipeCore>, OwnedHandle)> {
     if client == win::INVALID_HANDLE_VALUE {
         let error = io::Error::last_os_error();
         if pending {
-            unsafe { winio::CancelIoEx(server.raw(), &ov) };
+            unsafe { winio::CancelIoEx(server.as_raw_handle(), &ov) };
             let mut ignored = 0u32;
-            unsafe { winio::GetOverlappedResult(server.raw(), &ov, &mut ignored, 1) };
+            unsafe { winio::GetOverlappedResult(server.as_raw_handle(), &ov, &mut ignored, 1) };
         }
         return Err(error);
     }
-    let client = OwnedHandle(client);
+    let client = unsafe { OwnedHandle::from_raw_handle(client) };
     if pending {
         let mut ignored = 0u32;
-        if unsafe { winio::GetOverlappedResult(server.raw(), &ov, &mut ignored, 1) } == 0 {
+        if unsafe { winio::GetOverlappedResult(server.as_raw_handle(), &ov, &mut ignored, 1) } == 0 {
             return Err(io::Error::last_os_error());
         }
     }
@@ -562,6 +543,55 @@ fn path_already_grants(path: &Path, sids: &[sec::PSID], needed: u32) -> bool {
     granted
 }
 
+const LOW_INTEGRITY_INHERITED: &str = "S:(ML;OICI;NW;;;LW)";
+
+fn label_low_integrity(path: &Path) -> Result<(), String> {
+    let wide = wide_os_nul(path.as_os_str());
+    let sddl = wide_nul(LOW_INTEGRITY_INHERITED);
+    let mut sd: sec::PSECURITY_DESCRIPTOR = null_mut();
+    let converted = unsafe {
+        authz::ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            authz::SDDL_REVISION_1,
+            &mut sd,
+            null_mut(),
+        )
+    };
+    if converted == 0 || sd.is_null() {
+        return Err(format!(
+            "couldn't build the low integrity label ({})",
+            io::Error::last_os_error()
+        ));
+    }
+    let mut present = 0;
+    let mut defaulted = 0;
+    let mut sacl: *mut sec::ACL = null_mut();
+    let found = unsafe { sec::GetSecurityDescriptorSacl(sd, &mut present, &mut sacl, &mut defaulted) };
+    let applied = if found != 0 && present != 0 && !sacl.is_null() {
+        unsafe {
+            authz::SetNamedSecurityInfoW(
+                wide.as_ptr(),
+                authz::SE_FILE_OBJECT,
+                sec::LABEL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                null(),
+                sacl,
+            )
+        }
+    } else {
+        win::ERROR_INVALID_SECURITY_DESCR
+    };
+    unsafe { win::LocalFree(sd) };
+    if applied != 0 {
+        return Err(format!(
+            "couldn't label {} for the sandbox (error {applied})",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
 fn grant_sid_access(path: &Path, sid: sec::PSID, rights: u32, inherit: bool) -> Result<(), String> {
     let wide = wide_os_nul(path.as_os_str());
     let mut old_dacl: *mut sec::ACL = null_mut();
@@ -642,7 +672,7 @@ fn create_job(kind: Kind) -> Result<OwnedHandle, String> {
             io::Error::last_os_error()
         ));
     }
-    let handle = OwnedHandle(handle);
+    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
     let mut extended: job::JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
     extended.BasicLimitInformation.LimitFlags =
         job::JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | job::JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
@@ -652,7 +682,7 @@ fn create_job(kind: Kind) -> Result<OwnedHandle, String> {
     }
     if unsafe {
         job::SetInformationJobObject(
-            handle.raw(),
+            handle.as_raw_handle(),
             job::JobObjectExtendedLimitInformation,
             (&raw const extended).cast(),
             std::mem::size_of_val(&extended) as u32,
@@ -676,7 +706,7 @@ fn create_job(kind: Kind) -> Result<OwnedHandle, String> {
     };
     if unsafe {
         job::SetInformationJobObject(
-            handle.raw(),
+            handle.as_raw_handle(),
             job::JobObjectBasicUIRestrictions,
             (&raw const ui).cast(),
             std::mem::size_of_val(&ui) as u32,
@@ -775,7 +805,7 @@ fn open_nul() -> io::Result<OwnedHandle> {
     if handle == win::INVALID_HANDLE_VALUE {
         return Err(io::Error::last_os_error());
     }
-    Ok(OwnedHandle(handle))
+    Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
 }
 
 struct InheritGuard {
@@ -821,7 +851,7 @@ pub(super) struct Control {
 impl Control {
     fn kill_now(&self) {
         if !self.terminated.swap(true, Ordering::AcqRel) {
-            unsafe { job::TerminateJobObject(self.job.raw(), 1) };
+            unsafe { job::TerminateJobObject(self.job.as_raw_handle(), 1) };
         }
     }
 
@@ -844,9 +874,9 @@ pub(super) struct Waiter {
 
 impl Waiter {
     pub(super) fn wait(self) -> (Option<i32>, Option<i32>) {
-        unsafe { proc::WaitForSingleObject(self.process.raw(), proc::INFINITE) };
+        unsafe { proc::WaitForSingleObject(self.process.as_raw_handle(), proc::INFINITE) };
         let mut code = 0u32;
-        let exit_code = if unsafe { proc::GetExitCodeProcess(self.process.raw(), &mut code) } != 0 {
+        let exit_code = if unsafe { proc::GetExitCodeProcess(self.process.as_raw_handle(), &mut code) } != 0 {
             Some(code as i32)
         } else {
             None
@@ -966,6 +996,7 @@ pub(super) fn launch(launch: &Launch) -> Result<Spawned, String> {
     ensure_program_access(spec, launched_path, sid.0, all_packages.0, rx)?;
     if spec.kind == Kind::Program {
         grant_sid_access(&data_path, sid.0, rw, true)?;
+        label_low_integrity(&data_path)?;
     }
     let mut cap_guards: Vec<LocalSidGuard> = Vec::new();
     if spec.kind == Kind::Program && spec.network {
@@ -993,7 +1024,7 @@ pub(super) fn launch(launch: &Launch) -> Result<Spawned, String> {
     let log = open_log(&launch.log).map_err(|e| format!("its log couldn't be opened ({e})"))?;
     let log_handle = log.as_raw_handle() as win::HANDLE;
     let nul = open_nul().map_err(|e| format!("couldn't open NUL ({e})"))?;
-    let mut inherited = [client_pipe.raw(), log_handle, nul.raw()];
+    let mut inherited = [client_pipe.as_raw_handle(), log_handle, nul.as_raw_handle()];
     let mut attr_size = 0usize;
     unsafe {
         proc::InitializeProcThreadAttributeList(null_mut(), 2, 0, &mut attr_size);
@@ -1057,14 +1088,14 @@ pub(super) fn launch(launch: &Launch) -> Result<Spawned, String> {
     let mut startup: proc::STARTUPINFOEXW = unsafe { std::mem::zeroed() };
     startup.StartupInfo.cb = std::mem::size_of::<proc::STARTUPINFOEXW>() as u32;
     startup.StartupInfo.dwFlags = proc::STARTF_USESTDHANDLES;
-    startup.StartupInfo.hStdInput = nul.raw();
+    startup.StartupInfo.hStdInput = nul.as_raw_handle();
     startup.StartupInfo.hStdOutput = log_handle;
     startup.StartupInfo.hStdError = log_handle;
     startup.lpAttributeList = attr_list;
     let app_name = wide_nul(&launched_str);
     let mut cmd_line = build_command_line(&launched_str, &launch.arguments);
     let cwd = wide_os_nul(cwd_path.as_os_str());
-    let env_block = build_environment_block(&launch.env, client_pipe.raw());
+    let env_block = build_environment_block(&launch.env, client_pipe.as_raw_handle());
     let mut info: proc::PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
     let created = {
         let _inherit_lock = INHERIT_LOCK.lock();
@@ -1097,16 +1128,16 @@ pub(super) fn launch(launch: &Launch) -> Result<Spawned, String> {
     if let Some(error) = created {
         return Err(format!("it couldn't start ({error})"));
     }
-    let process = OwnedHandle(info.hProcess);
-    let thread = OwnedHandle(info.hThread);
-    if unsafe { job::AssignProcessToJobObject(job_handle.raw(), process.raw()) } == 0 {
+    let process = unsafe { OwnedHandle::from_raw_handle(info.hProcess) };
+    let thread = unsafe { OwnedHandle::from_raw_handle(info.hThread) };
+    if unsafe { job::AssignProcessToJobObject(job_handle.as_raw_handle(), process.as_raw_handle()) } == 0 {
         let error = io::Error::last_os_error();
-        unsafe { proc::TerminateProcess(process.raw(), 1) };
+        unsafe { proc::TerminateProcess(process.as_raw_handle(), 1) };
         return Err(format!("couldn't assign plugin to job object ({error})"));
     }
-    if unsafe { proc::ResumeThread(thread.raw()) } == u32::MAX {
+    if unsafe { proc::ResumeThread(thread.as_raw_handle()) } == u32::MAX {
         let error = io::Error::last_os_error();
-        unsafe { job::TerminateJobObject(job_handle.raw(), 1) };
+        unsafe { job::TerminateJobObject(job_handle.as_raw_handle(), 1) };
         return Err(format!("couldn't resume plugin process ({error})"));
     }
     drop(thread);
@@ -1133,6 +1164,24 @@ mod tests {
     use super::super::{SandboxSpec, helper_environment, resolved, spawn};
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn a_sidecar_data_folder_is_labelled_low_integrity_for_everything_inside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("PluginData").join("helper");
+        std::fs::create_dir_all(&data).unwrap();
+        label_low_integrity(&data).unwrap();
+        let shown = std::process::Command::new("icacls").arg(&data).output().unwrap();
+        let text = String::from_utf8_lossy(&shown.stdout);
+        assert!(
+            text.contains("Mandatory Label\\Low Mandatory Level:(OI)(CI)(NW)"),
+            "{text}"
+        );
+        std::fs::create_dir(data.join("settings")).unwrap();
+        let inner = std::process::Command::new("icacls").arg(data.join("settings")).output().unwrap();
+        let inner = String::from_utf8_lossy(&inner.stdout);
+        assert!(inner.contains("Low Mandatory Level"), "{inner}");
+    }
 
     #[test]
     fn windows_command_line_quotes_spaces_and_quotes() {
@@ -1190,7 +1239,7 @@ mod tests {
         let payload = b"first\nsecond_without_newline";
         let ok = unsafe {
             fs::WriteFile(
-                client.raw(),
+                client.as_raw_handle(),
                 payload.as_ptr(),
                 payload.len() as u32,
                 null_mut(),
@@ -1201,7 +1250,7 @@ mod tests {
             assert_eq!(unsafe { win::GetLastError() }, win::ERROR_IO_PENDING);
             let mut written = 0u32;
             assert_ne!(
-                unsafe { winio::GetOverlappedResult(client.raw(), &ov, &mut written, 1) },
+                unsafe { winio::GetOverlappedResult(client.as_raw_handle(), &ov, &mut written, 1) },
                 0
             );
         }
@@ -1221,7 +1270,7 @@ mod tests {
         ov2.hEvent = event2.raw();
         let ok2 = unsafe {
             fs::ReadFile(
-                client2.raw(),
+                client2.as_raw_handle(),
                 buf.as_mut_ptr(),
                 buf.len() as u32,
                 null_mut(),

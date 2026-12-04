@@ -126,6 +126,7 @@ fn wake_pipe() -> Option<[RawFd; 2]> {
 pub struct Wake {
     read_fd: RawFd,
     write_fd: RawFd,
+    kept_until_exit: bool,
 }
 
 impl Wake {
@@ -148,6 +149,7 @@ impl Wake {
         Ok(Wake {
             read_fd: pipe[0],
             write_fd: pipe[1],
+            kept_until_exit: false,
         })
     }
 
@@ -158,10 +160,17 @@ impl Wake {
     pub fn kept_handles(&self) -> [RawFd; 2] {
         [self.read_fd, self.write_fd]
     }
+
+    pub fn keep_until_exit(&mut self) {
+        self.kept_until_exit = true;
+    }
 }
 
 impl Drop for Wake {
     fn drop(&mut self) {
+        if self.kept_until_exit {
+            return;
+        }
         unsafe {
             let mut action: libc::sigaction = std::mem::zeroed();
             action.sa_sigaction = libc::SIG_DFL;
@@ -458,7 +467,16 @@ mod tests {
     }
 
     #[test]
-    fn wake_drop_closes_pipe_fds() {
+    fn wake_drop_closes_pipe_fds_unless_kept_until_exit() {
+        let mut kept = Wake::install().unwrap();
+        let kept_fds = kept.kept_handles();
+        kept.keep_until_exit();
+        drop(kept);
+        assert!(unsafe { libc::fcntl(kept_fds[0], libc::F_GETFD) } >= 0);
+        assert!(unsafe { libc::fcntl(kept_fds[1], libc::F_GETFD) } >= 0);
+        assert_eq!(WAKE_FD.load(Ordering::Relaxed), kept_fds[1]);
+        close_pipe(&kept_fds);
+
         let wake = Wake::install().unwrap();
         let [read_fd, write_fd] = wake.kept_handles();
         assert_eq!(WAKE_FD.load(Ordering::Relaxed), write_fd);

@@ -791,7 +791,9 @@ Ardia never runs a plugin's program itself, with one exception for official plug
 - **Adopting an old install.** The program registry's `legacyInstalls` come from the pin's `legacyInstall` on a plugin
   (`{ "program": "ardia", "root": "Library/Application Support/Ardia/CLI", "current": "current" }`); `root` must be one
   of the known legacy app-data roots (`KNOWN_LEGACY_ROOTS` in `official-plugins.py`, `knownLegacyRoots` in Swift) and
-  `current` one file name. Native checks the exact old layout, walking from the home folder with no-follow checks on
+  `current` one file name. Each platform adopts from the folder its old installer used: `Library/Application Support/Ardia/CLI`
+  on macOS, `AppData/Local/Ardia/CLI` on Windows, and `$XDG_DATA_HOME/ardia/cli` (when it is absolute) or
+  `.local/share/ardia/cli` on Linux. Native checks the exact old layout, walking from the home folder with no-follow checks on
   every folder: `<root>/<current>` is a link to a version folder beside it, and that folder's `bin/<program>` is a
   regular file. JS asks `legacyProgramsInstalled()` once per launch, which answers the owners found, and installs an
   always-on owner that isn't installed yet (only while control is on; an Off you chose is never overridden). Once the

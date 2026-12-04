@@ -186,6 +186,7 @@ impl Prepared {
             ));
             Exit::SandboxSetup
         })?;
+        self.wake.keep_until_exit();
         Ok(Confined(self))
     }
 }

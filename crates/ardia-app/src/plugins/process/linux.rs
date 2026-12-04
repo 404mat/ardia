@@ -375,13 +375,18 @@ __ardiaBridge.send(JSON.stringify({ id: 1, method: "hello" }));"#,
 
     #[test]
     fn linux_sidecar_network_grant_controls_loopback_tcp_access() {
+        let path = |p: &Path| p.to_str().unwrap().to_owned();
         let Some(exe) = super::super::host_binary() else {
             assert!(std::env::var_os("ARDIA_REQUIRE_PLUGIN_LAUNCHER").is_none());
             return;
         };
-        if find_bwrap().is_none() || !Path::new("/usr/bin/python3").exists() {
+        let Ok(python) = std::fs::canonicalize("/usr/bin/python3") else {
+            return;
+        };
+        if find_bwrap().is_none() {
             return;
         }
+        let python = path(&python);
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let accept = std::thread::spawn(move || {
@@ -414,7 +419,6 @@ def probe():\n\
     os.write(3, (json.dumps(res) + '\\n').encode())\n\
 probe()\n"
         );
-        let path = |p: &Path| p.to_str().unwrap().to_owned();
         let run_probe = |network: bool| -> serde_json::Value {
             let mut env = super::super::helper_environment("netcheck", &data);
             env.push(("ARDIA_TEST_FLAG".into(), "yes".into()));
@@ -426,11 +430,11 @@ probe()\n"
                     app_data: path(&app),
                     plugin: path(&plugin),
                     data: path(&data),
-                    program: "/usr/bin/python3".into(),
+                    program: python.clone(),
                     network,
                     kind: Kind::Program,
                 },
-                launched: "/usr/bin/python3".into(),
+                launched: python.clone(),
                 cwd: plugin.clone(),
                 arguments: vec!["-c".into(), script.clone()],
                 env,

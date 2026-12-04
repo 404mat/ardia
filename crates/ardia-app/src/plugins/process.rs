@@ -528,7 +528,7 @@ pub fn spawn(
         .name(format!("plugin-{name}-wait"))
         .spawn(move || {
             let (code, signal) = waiter.wait();
-            watched.close();
+            watched.stop_writing();
             on_exit(code, signal);
         });
     if let Err(e) = watcher {
@@ -865,6 +865,39 @@ mod tests {
                 ("exit Some(4)".to_owned(), true),
                 ("{\"id\":1,\"method\":\"hello\"}".to_owned(), true),
             ]
+        );
+    }
+
+    #[test]
+    fn a_line_written_just_before_exit_survives_while_a_child_still_holds_the_channel() {
+        let dir = tempfile::tempdir().unwrap();
+        let launch = helper(
+            dir.path(),
+            "perl -MPOSIX -e 'POSIX::setsid(); sleep 3' & echo '{\"id\":1,\"method\":\"last\"}' >&3; exit 0",
+        );
+        let (lines, received) = std::sync::mpsc::channel();
+        let (exits, exited) = std::sync::mpsc::channel();
+        spawn(
+            &launch,
+            |_| {
+                std::thread::sleep(Duration::from_millis(500));
+                true
+            },
+            move |line| {
+                let _ = lines.send(line);
+            },
+            move |code, _| {
+                let _ = exits.send(code);
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            exited.recv_timeout(Duration::from_secs(10)).unwrap(),
+            Some(0)
+        );
+        assert_eq!(
+            received.recv_timeout(Duration::from_secs(10)).unwrap(),
+            "{\"id\":1,\"method\":\"last\"}"
         );
     }
 

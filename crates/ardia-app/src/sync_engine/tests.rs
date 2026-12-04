@@ -399,17 +399,24 @@ fn a_write_into_a_missing_chain_fails_and_never_makes_it_again() {
 
 #[cfg(windows)]
 #[test]
-fn making_a_new_sync_folder_on_windows_says_it_needs_macos_or_linux() {
+fn making_a_new_sync_folder_on_windows_places_its_chain_and_refuses_a_second() {
     let root = tempfile::tempdir().unwrap();
     let folder = root.path().join("Ardia Sync");
     let keys = Arc::new(SyncKeys::new(&[7u8; 32][..]));
+    let tag = keys.chain_tag().to_owned();
     let vault = super::vault::Vault::new(&folder, keys, Arc::new(super::vault::PlainFolders));
-    match vault.create_chain_in_new_folder() {
-        Err(super::vault::NewFolderError::Failed(reason)) => {
-            assert!(reason.contains("macOS or Linux"), "{reason}")
-        }
-        other => panic!("making a sync folder on Windows was {other:?}"),
-    }
+    vault.create_chain_in_new_folder().unwrap();
+    assert!(folder.join(&tag).is_dir());
+    let leftovers: Vec<_> = std::fs::read_dir(root.path())
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(".ardia-vault-"))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+    assert!(matches!(
+        vault.create_chain_in_new_folder(),
+        Err(super::vault::NewFolderError::Exists)
+    ));
 }
 
 #[cfg(unix)]

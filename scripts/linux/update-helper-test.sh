@@ -87,7 +87,7 @@ build_release() {
   local version=$1 out="$work/pkgs/$1"
   mkdir -p "$out"
   printf '<html><body>Ardia %s</body></html>\n' "$version" > "$stub/ui/index.html"
-  python3 "$root/scripts/linux/package.py" --out "$stub/engine" --ui "$stub/ui" --version "$version" --no-ubo-seed \
+  python3 "$root/scripts/linux/package.py" --out "$stub/engine" --ui "$stub/ui" --version "$version" --no-ubo-seed --without-plugin-launcher \
     --destination "$out/Ardia-$version-linux-x64.tar.xz" --deb "$out/Ardia-$version-linux-x64.deb" \
     --appimage "$out/Ardia-$version-linux-x64.AppImage" "${update_verify[@]}" >/dev/null
 }

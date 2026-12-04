@@ -119,6 +119,7 @@ unsafe extern "system" fn ctrl_handler(kind: u32) -> i32 {
 
 pub struct Wake {
     event: win::HANDLE,
+    kept_until_exit: bool,
 }
 
 impl Wake {
@@ -144,7 +145,14 @@ impl Wake {
             unsafe { win::CloseHandle(event) };
             return Err("the plugin host couldn't handle console control events".into());
         }
-        Ok(Wake { event })
+        Ok(Wake {
+            event,
+            kept_until_exit: false,
+        })
+    }
+
+    pub fn keep_until_exit(&mut self) {
+        self.kept_until_exit = true;
     }
 
     pub fn kept_handles(&self) -> [RawHandle; 1] {
@@ -154,6 +162,9 @@ impl Wake {
 
 impl Drop for Wake {
     fn drop(&mut self) {
+        if self.kept_until_exit {
+            return;
+        }
         unsafe {
             SetConsoleCtrlHandler(Some(ctrl_handler), 0);
         }

@@ -314,10 +314,15 @@ def main():
     parser.add_argument('--deb', type=pathlib.Path, help='also build a .deb at this path (dpkg-deb and readelf; needs --version)')
     parser.add_argument('--appimage', type=pathlib.Path, help='also build an AppImage at this path (a pinned type 2 runtime and mksquashfs)')
     parser.add_argument('--update-verify', type=pathlib.Path, help=f'the {UPDATE_VERIFY_TARGET} ardia-update-verify to bundle in lib/ardia, as scripts/linux/update-verify.sh builds it (without it the package never updates itself)')
-    parser.add_argument('--plugin-launcher', type=pathlib.Path, help='the static x86_64 ardia-plugin-launcher to bundle in lib/ardia')
+    parser.add_argument('--plugin-launcher', type=pathlib.Path, help='the static x86_64 ardia-plugin-launcher to bundle in lib/ardia (required unless --without-plugin-launcher)')
+    parser.add_argument('--without-plugin-launcher', action='store_true', help='build a package with no lib/ardia/ardia-plugin-launcher, where desktop plugins cannot run')
     parser.add_argument('--rpm', type=pathlib.Path, help='also build an .rpm at this path (rpmbuild; needs --version)')
     parser.add_argument('--no-ubo-seed', action='store_true', help="don't seed the content blocker (by default package.py runs the staged chrome once to save uBlock Origin's compiled engine, so a new profile filters from its first page)")
     args = parser.parse_args()
+    if args.plugin_launcher is None and not args.without_plugin_launcher:
+        parser.error('a package needs --plugin-launcher (docs/plugins.md says how to build it), or --without-plugin-launcher for one that runs no desktop plugins')
+    if args.plugin_launcher is not None and args.without_plugin_launcher:
+        parser.error('--plugin-launcher and --without-plugin-launcher contradict each other')
     if args.cli is not None and args.version is None:
         parser.error('--cli needs --version')
     for flag in ('deb', 'rpm'):

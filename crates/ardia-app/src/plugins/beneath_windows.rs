@@ -72,16 +72,39 @@ fn contents(mut file: File, limit: usize) -> io::Result<Vec<u8>> {
     Ok(data)
 }
 
-fn checked_file(file: File) -> io::Result<File> {
-    if unsafe { fs::GetFileType(file.as_raw_handle()) } != fs::FILE_TYPE_DISK
-        || file.metadata()?.file_attributes() & fs::FILE_ATTRIBUTE_REPARSE_POINT != 0
+const IO_REPARSE_TAG_CLOUD: u32 = 0x9000_001A;
+const CLOUD_TAG_VARIANT_BITS: u32 = 0x0000_F000;
+
+fn is_cloud_placeholder_tag(tag: u32) -> bool {
+    tag & !CLOUD_TAG_VARIANT_BITS == IO_REPARSE_TAG_CLOUD
+}
+
+fn reparse_tag(file: &File) -> io::Result<Option<u32>> {
+    let mut info = fs::FILE_ATTRIBUTE_TAG_INFO::default();
+    if unsafe {
+        fs::GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            fs::FileAttributeTagInfo,
+            (&raw mut info).cast(),
+            size_of::<fs::FILE_ATTRIBUTE_TAG_INFO>() as u32,
+        )
+    } == 0
     {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "not a real disk entry",
-        ));
+        return Err(io::Error::last_os_error());
     }
-    Ok(file)
+    Ok((info.FileAttributes & fs::FILE_ATTRIBUTE_REPARSE_POINT != 0).then_some(info.ReparseTag))
+}
+
+fn checked_file(file: File) -> io::Result<File> {
+    let refused = || io::Error::new(io::ErrorKind::InvalidData, "not a real disk entry");
+    if unsafe { fs::GetFileType(file.as_raw_handle()) } != fs::FILE_TYPE_DISK {
+        return Err(refused());
+    }
+    match reparse_tag(&file)? {
+        None => Ok(file),
+        Some(tag) if is_cloud_placeholder_tag(tag) => Ok(file),
+        Some(_) => Err(refused()),
+    }
 }
 
 fn ours(file: &File) -> bool {
@@ -208,6 +231,32 @@ impl Folder {
     }
 
     fn entry(&self, name: &str, access: u32, disposition: u32, kind: u32) -> io::Result<File> {
+        let file = self.open_entry(name, access, disposition, kind, nt::FILE_OPEN_REPARSE_POINT)?;
+        if disposition != nt::FILE_OPEN
+            || file.metadata()?.is_dir()
+            || !reparse_tag(&file)?.is_some_and(is_cloud_placeholder_tag)
+        {
+            return Ok(file);
+        }
+        let placeholder = file_identity(&file)?;
+        let hydrating = self.open_entry(name, access, disposition, kind, 0)?;
+        if file_identity(&hydrating)? != placeholder {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the entry changed while it was opened",
+            ));
+        }
+        Ok(hydrating)
+    }
+
+    fn open_entry(
+        &self,
+        name: &str,
+        access: u32,
+        disposition: u32,
+        kind: u32,
+        reparse: u32,
+    ) -> io::Result<File> {
         let mut name = name_utf16(name)?;
         let byte_len = (2 * name.len()) as u16;
         let name = win::UNICODE_STRING {
@@ -234,7 +283,7 @@ impl Folder {
                 fs::FILE_ATTRIBUTE_NORMAL,
                 SHARING,
                 disposition,
-                nt::FILE_SYNCHRONOUS_IO_NONALERT | nt::FILE_OPEN_REPARSE_POINT | kind,
+                nt::FILE_SYNCHRONOUS_IO_NONALERT | reparse | kind,
                 null(),
                 0,
             )
@@ -643,6 +692,26 @@ fn read_names(mut data: &[u8], strict: bool, names: &mut Vec<String>) -> io::Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cloud_placeholders_pass_and_every_redirecting_reparse_tag_is_refused() {
+        for cloud in [0x9000_001A, 0x9000_101A, 0x9000_201A, 0x9000_F01A] {
+            assert!(is_cloud_placeholder_tag(cloud), "{cloud:#x}");
+        }
+        for other in [
+            0xA000_000C,
+            0xA000_0003,
+            0x8000_001B,
+            0x8000_0018,
+            0x8000_0013,
+            0x8000_0017,
+            0xA000_001D,
+            0x9000_001C,
+            0x9000_001B,
+        ] {
+            assert!(!is_cloud_placeholder_tag(other), "{other:#x}");
+        }
+    }
 
     #[test]
     fn desktop_folder_handles_refuse_non_relative_names_at_the_sink() {

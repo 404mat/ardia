@@ -112,7 +112,8 @@ pub fn resolve(
         let base = PathBuf::from(cli_home?);
         (base.is_absolute().then_some(base)?, String::new())
     } else {
-        (home?.to_path_buf(), spec.root.clone())
+        let xdg_data_home = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
+        legacy_root_for(std::env::consts::OS, home?, xdg_data_home.as_deref())
     };
     Some(LegacyInstall {
         owner: owner.to_owned(),
@@ -121,6 +122,17 @@ pub fn resolve(
         relative,
         current: spec.current.clone(),
     })
+}
+
+pub fn legacy_root_for(os: &str, home: &Path, xdg_data_home: Option<&Path>) -> (PathBuf, String) {
+    match os {
+        "macos" => (home.to_path_buf(), KNOWN_ROOTS[0].to_owned()),
+        "windows" => (home.to_path_buf(), KNOWN_ROOTS[1].to_owned()),
+        _ => match xdg_data_home.filter(|path| path.is_absolute()) {
+            Some(data_home) => (data_home.to_path_buf(), "ardia/cli".to_owned()),
+            None => (home.to_path_buf(), KNOWN_ROOTS[2].to_owned()),
+        },
+    }
 }
 
 fn rand_tag() -> String {
