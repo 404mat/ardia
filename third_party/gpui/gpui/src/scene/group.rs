@@ -1403,12 +1403,18 @@ mod tests {
     }
 
     #[test]
-    fn an_outside_only_shadow_frosts_only_glass_reaching_its_shade() {
+    fn an_outside_only_shadow_tail_never_trades_glass_for_frost() {
         assert!(lifted_with(glass_in(20., 20., 10., 10.), |scene| {
             scene.insert_primitive(knocked_out_shadow())
         }));
-        assert!(!lifted_with(glass_in(5., 20., 10., 10.), |scene| {
+        assert!(lifted_with(glass_in(5., 20., 10., 10.), |scene| {
             scene.insert_primitive(knocked_out_shadow())
+        }));
+        assert!(!lifted_with(glass_in(5., 20., 10., 10.), |scene| {
+            scene.insert_primitive(crate::Shadow {
+                knockout: 0,
+                ..knocked_out_shadow()
+            })
         }));
     }
 

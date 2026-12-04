@@ -757,39 +757,6 @@ fn quad_shows_on(quad: &Quad, glass: &GlassShape) -> bool {
     })
 }
 
-fn shadow_shows_on(shadow: &Shadow, glass: &GlassShape) -> bool {
-    let drawn = shadow.bounds.intersect(&shadow.content_mask.bounds);
-    let knocked = shadow.knocked_out_box().map(|knocked| {
-        let grow = ScaledPixels(ANTIALIAS_THRESHOLD);
-        let radii = shadow.shape_corner_radii;
-        (
-            knocked.dilate(grow),
-            Corners {
-                top_left: radii.top_left + grow,
-                top_right: radii.top_right + grow,
-                bottom_right: radii.bottom_right + grow,
-                bottom_left: radii.bottom_left + grow,
-            },
-        )
-    });
-    let mut heights = vec![drawn.top().0, drawn.bottom().0];
-    if let Some((shape, radii)) = knocked {
-        quadrant_heights(shape, radii, &mut heights);
-    }
-    glass.overlaps(heights, |y, spans| {
-        let Some(area) = rect_span(drawn, y) else {
-            return;
-        };
-        match knocked.and_then(|(shape, radii)| metal_rounded_span(shape, radii, y)) {
-            Some((hole_from, hole_to)) => {
-                clip_span((area.0, hole_from.min(area.1)), drawn, spans);
-                clip_span((hole_to.max(area.0), area.1), drawn, spans);
-            }
-            None => clip_span(area, drawn, spans),
-        }
-    })
-}
-
 fn path_shows_on(path: &PaintedPath, glass: &GlassShape) -> bool {
     let mask = path.paint.content_mask.bounds;
     let drawn = path.bounds.intersect(&mask);
@@ -838,9 +805,7 @@ fn shows_on(primitive: &Primitive, glass: &GlassShape) -> bool {
     }
     match primitive {
         Primitive::Quad(quad) => quad_shows_on(quad, glass),
-        Primitive::Shadow(shadow) => {
-            !shadow.color.is_transparent() && shadow_shows_on(shadow, glass)
-        }
+        Primitive::Shadow(shadow) => !shadow.color.is_transparent() && !paints_only_a_tail(shadow),
         Primitive::Path(path) => !path.paint.color.is_transparent() && path_shows_on(path, glass),
         Primitive::Underline(underline) => !underline.color.is_transparent(),
         Primitive::MonochromeSprite(sprite) => !sprite.color.is_transparent(),

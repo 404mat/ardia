@@ -12796,10 +12796,10 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..0ec4fd564c749517a993e677bfc0289f
  }
 diff --git a/third_party/gpui/gpui/src/scene/group.rs b/third_party/gpui/gpui/src/scene/group.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..6e79dff54e82b8a5632e4c206277f8b35af37e77
+index 0000000000000000000000000000000000000000..5c2b5322cd6f56d65fd7193b0bb4d824be34fc43
 --- /dev/null
 +++ b/third_party/gpui/gpui/src/scene/group.rs
-@@ -0,0 +1,1979 @@
+@@ -0,0 +1,1985 @@
 +use std::{cell::RefCell, mem, rc::Rc};
 +
 +use super::underlay::{GlassShape, fold_underlay};
@@ -14205,12 +14205,18 @@ index 0000000000000000000000000000000000000000..6e79dff54e82b8a5632e4c206277f8b3
 +    }
 +
 +    #[test]
-+    fn an_outside_only_shadow_frosts_only_glass_reaching_its_shade() {
++    fn an_outside_only_shadow_tail_never_trades_glass_for_frost() {
 +        assert!(lifted_with(glass_in(20., 20., 10., 10.), |scene| {
 +            scene.insert_primitive(knocked_out_shadow())
 +        }));
-+        assert!(!lifted_with(glass_in(5., 20., 10., 10.), |scene| {
++        assert!(lifted_with(glass_in(5., 20., 10., 10.), |scene| {
 +            scene.insert_primitive(knocked_out_shadow())
++        }));
++        assert!(!lifted_with(glass_in(5., 20., 10., 10.), |scene| {
++            scene.insert_primitive(crate::Shadow {
++                knockout: 0,
++                ..knocked_out_shadow()
++            })
 +        }));
 +    }
 +
@@ -16890,10 +16896,10 @@ index 0000000000000000000000000000000000000000..162824f5f1a0049b99fbc6b5371dc712
 +}
 diff --git a/third_party/gpui/gpui/src/scene/underlay.rs b/third_party/gpui/gpui/src/scene/underlay.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..2d2d42a96ad1a721392342059c1046a80f99e374
+index 0000000000000000000000000000000000000000..58fbdaf769f0d4582c5b7f7b82a8143e2b262f61
 --- /dev/null
 +++ b/third_party/gpui/gpui/src/scene/underlay.rs
-@@ -0,0 +1,1442 @@
+@@ -0,0 +1,1407 @@
 +use super::group::GroupNative;
 +use super::{
 +    DrawOrder, LiquidGlassRegion, PaintOperation, PaintedPath, Primitive, Quad, Scene, Shadow,
@@ -17653,39 +17659,6 @@ index 0000000000000000000000000000000000000000..2d2d42a96ad1a721392342059c1046a8
 +    })
 +}
 +
-+fn shadow_shows_on(shadow: &Shadow, glass: &GlassShape) -> bool {
-+    let drawn = shadow.bounds.intersect(&shadow.content_mask.bounds);
-+    let knocked = shadow.knocked_out_box().map(|knocked| {
-+        let grow = ScaledPixels(ANTIALIAS_THRESHOLD);
-+        let radii = shadow.shape_corner_radii;
-+        (
-+            knocked.dilate(grow),
-+            Corners {
-+                top_left: radii.top_left + grow,
-+                top_right: radii.top_right + grow,
-+                bottom_right: radii.bottom_right + grow,
-+                bottom_left: radii.bottom_left + grow,
-+            },
-+        )
-+    });
-+    let mut heights = vec![drawn.top().0, drawn.bottom().0];
-+    if let Some((shape, radii)) = knocked {
-+        quadrant_heights(shape, radii, &mut heights);
-+    }
-+    glass.overlaps(heights, |y, spans| {
-+        let Some(area) = rect_span(drawn, y) else {
-+            return;
-+        };
-+        match knocked.and_then(|(shape, radii)| metal_rounded_span(shape, radii, y)) {
-+            Some((hole_from, hole_to)) => {
-+                clip_span((area.0, hole_from.min(area.1)), drawn, spans);
-+                clip_span((hole_to.max(area.0), area.1), drawn, spans);
-+            }
-+            None => clip_span(area, drawn, spans),
-+        }
-+    })
-+}
-+
 +fn path_shows_on(path: &PaintedPath, glass: &GlassShape) -> bool {
 +    let mask = path.paint.content_mask.bounds;
 +    let drawn = path.bounds.intersect(&mask);
@@ -17734,9 +17707,7 @@ index 0000000000000000000000000000000000000000..2d2d42a96ad1a721392342059c1046a8
 +    }
 +    match primitive {
 +        Primitive::Quad(quad) => quad_shows_on(quad, glass),
-+        Primitive::Shadow(shadow) => {
-+            !shadow.color.is_transparent() && shadow_shows_on(shadow, glass)
-+        }
++        Primitive::Shadow(shadow) => !shadow.color.is_transparent() && !paints_only_a_tail(shadow),
 +        Primitive::Path(path) => !path.paint.color.is_transparent() && path_shows_on(path, glass),
 +        Primitive::Underline(underline) => !underline.color.is_transparent(),
 +        Primitive::MonochromeSprite(sprite) => !sprite.color.is_transparent(),
