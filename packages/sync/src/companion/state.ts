@@ -111,7 +111,11 @@ export function companionChangeFolder(input?: { folder?: string }) {
     const state = emptyScope();
     restoreJournal(state, (previous.journal ?? []).filter((batch) => batch.device === c.device), clock);
     state.seq = Math.max(state.seq, previous.seq);
-    state.outbox = previous.outbox;
+    state.outbox = [...previous.outbox];
+    for (const [key, stamp] of Object.entries(previous.skippedOversized ?? {})) {
+      const record = previous.records[key];
+      if (record?.h === stamp) state.outbox.push({ k: key, h: stamp, v: record.v });
+    }
     for (const op of state.outbox) {
       clock.observe(op.h);
       putRecord(state, op.k, { h: op.h, v: op.v, o: [c.device, state.seq + 1] });
@@ -160,7 +164,7 @@ function fingerprint(c: CompanionState): string {
     .sort()
     .map((name) => {
       const s = c.scopes[name]!;
-      return [name, s.seq, s.journal?.length ?? 0, s.outbox.length, Object.keys(s.files).length, s.pending, Object.keys(s.damaged).length, s.unapplied.length, s.joined, JSON.stringify(s.vv), JSON.stringify(s.extra), JSON.stringify(s.seen)].join("|");
+      return [name, s.seq, s.journal?.length ?? 0, s.outbox.length, Object.keys(s.files).length, s.pending, Object.keys(s.damaged).length, s.unapplied.length, s.joined, JSON.stringify(s.vv), JSON.stringify(s.extra), JSON.stringify(s.seen), JSON.stringify(s.skippedOversized)].join("|");
     });
   return JSON.stringify([c.folder, c.clock, scopes, c.sends, c.acks, c.bookmarks, c.floors, c.pulled, c.visited, c.due, c.removals, c.ghosts, c.sent]);
 }
