@@ -59,6 +59,7 @@ class LinuxPageDocumentVideo : public content::DocumentUserData<LinuxPageDocumen
 };
 
 struct LinuxPageChannelHooks {
+  base::RepeatingCallback<bool(content::RenderFrameHost&, const std::string&, const std::string&)> raw;
   base::RepeatingCallback<bool()> visible;
   base::RepeatingCallback<bool(std::string name, base::Value data)> emit;
   base::RepeatingCallback<bool(std::optional<LinuxTheme::Sample> sample, content::WeakDocumentPtr document)> theme;
@@ -78,6 +79,9 @@ class LinuxPageChannel : public content::WebContentsObserver,
   void Attach(LinuxPageChannelHooks hooks);
   void Detach();
   base::ListValue SnapshotEvents();
+  bool CallPage(const std::string& kind, const std::string& json, const std::string& frame_id = {});
+  bool HasFrame(const std::string& frame_id);
+  static std::string FrameId(content::RenderFrameHost* frame);
   void PushOptions();
   void RefreshPageConfig();
   LinuxLinkTabMatch MatchLinkTab(std::string_view first_url, std::string_view current_url, bool hidden, int tries,
@@ -90,6 +94,7 @@ class LinuxPageChannel : public content::WebContentsObserver,
  private:
   friend class content::WebContentsUserData<LinuxPageChannel>;
   explicit LinuxPageChannel(content::WebContents* contents);
+  bool PostRaw(content::RenderFrameHost& frame, const std::string& kind, const std::string& json);
   void Accept(content::RenderFrameHost& frame, LinuxPageMessage message);
   void Peek(content::RenderFrameHost& frame, const base::DictValue& data);
   void LinkDrop(const std::string& spec);

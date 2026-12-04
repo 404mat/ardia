@@ -1,0 +1,5 @@
+module ardia.desktop_page.mojom;
+
+interface RendererConfig {
+  SetPageScript(string script);
+};

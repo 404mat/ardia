@@ -28,6 +28,7 @@ struct LinuxPagePromptsDelegate {
 };
 
 void StartLinuxPagePrompts(LinuxPagePromptsDelegate delegate);
+void StartLinuxCredentialPrompts(LinuxPagePromptsDelegate delegate);
 
 bool LinuxPagePromptCallHandles(std::string_view name);
 std::string LinuxPagePromptCall(int window, std::string_view name, const base::DictValue& input);

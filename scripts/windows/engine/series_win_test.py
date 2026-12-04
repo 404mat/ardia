@@ -19,6 +19,19 @@ BASE = {
 }
 
 
+class LinuxLayerTest(unittest.TestCase):
+    def test_production_layer_copies_renderer_and_mojom_inputs(self):
+        with tempfile.TemporaryDirectory(prefix='series-win-page-layer-') as tree:
+            with contextlib.redirect_stdout(io.StringIO()):
+                build.linux_layer(tree)
+            for relative in ('mojom/page.mojom', 'renderer/ac_linux_page_agent.cc',
+                             'ac_linux_page_channel.cc'):
+                with self.subTest(relative=relative):
+                    with open(os.path.join(tree, 'ardia', 'linux', relative), 'rb') as copied:
+                        with open(os.path.join(build.LINUX_LAYER, relative), 'rb') as source:
+                            self.assertEqual(copied.read(), source.read())
+
+
 class LedgerTest(unittest.TestCase):
     def setUp(self):
         self.scratch = tempfile.mkdtemp(prefix='series-win-ledger-')

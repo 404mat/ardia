@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
@@ -42,6 +43,14 @@ const STORAGE_KEYS: usize = 1000;
 const MAX_OPEN_URLS: usize = 10;
 pub const PANEL_PARAM: &str = "ardiaPanel";
 
+pub(crate) struct DiscoveryRelease<'a>(pub(crate) &'a PluginService);
+
+impl Drop for DiscoveryRelease<'_> {
+    fn drop(&mut self) {
+        self.0.finish_discovery();
+    }
+}
+
 pub trait PluginEnv: Send + Sync {
     fn notify(&self);
     fn window_eligible(&self, window: &WindowId) -> bool;
@@ -80,6 +89,7 @@ pub trait PluginEnv: Send + Sync {
         false
     }
     fn restore_control_at_launch(&self) {}
+    fn ensure_control_socket(&self) {}
     fn open_plugin_settings(&self, name: &str);
     fn confirm(
         &self,
@@ -116,6 +126,9 @@ pub trait PluginEnv: Send + Sync {
     }
     fn events_closed(&self, connection: u64) {
         let _ = connection;
+    }
+    fn discovery_finished(&self) {
+        self.notify();
     }
 }
 
@@ -272,6 +285,7 @@ struct State {
     next_generation: u64,
     next_consent: u64,
     stopped: bool,
+    discovery_waiters: Vec<futures::channel::oneshot::Sender<()>>,
     isolated: bool,
     candidates: BTreeMap<String, Listing>,
     unsaved: Option<String>,
@@ -305,6 +319,7 @@ pub struct PluginService {
     folders: PluginFolders,
     env: Arc<dyn PluginEnv>,
     secrets: PluginSecrets,
+    discovering: AtomicBool,
     state: Mutex<State>,
     popovers: Mutex<Popovers>,
     storage_ops: Mutex<()>,
@@ -465,6 +480,7 @@ impl PluginService {
             folders,
             env,
             secrets,
+            discovering: AtomicBool::new(false),
             state: Mutex::new(State::default()),
             popovers: Mutex::new(Popovers::default()),
             storage_ops: Mutex::new(()),
@@ -499,11 +515,68 @@ impl PluginService {
         self.state.lock().refuses_removal = refuses;
     }
 
+    pub fn begin_async_start(&self) {
+        let state = self.state.lock();
+        if !state.stopped {
+            self.discovering.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn is_discovering(&self) -> bool {
+        self.discovering.load(Ordering::Acquire)
+    }
+
+    pub fn when_discovered(&self) -> Option<futures::channel::oneshot::Receiver<()>> {
+        if !self.is_discovering() {
+            return None;
+        }
+        let mut state = self.state.lock();
+        if !self.discovering.load(Ordering::Acquire) {
+            return None;
+        }
+        let (tx, rx) = futures::channel::oneshot::channel();
+        state.discovery_waiters.push(tx);
+        Some(rx)
+    }
+
+    pub(crate) fn finish_discovery(&self) {
+        let (waiters, stopped, changed) = {
+            let mut state = self.state.lock();
+            let changed = self.discovering.swap(false, Ordering::AcqRel);
+            (
+                std::mem::take(&mut state.discovery_waiters),
+                state.stopped,
+                changed,
+            )
+        };
+        for waiter in waiters {
+            let _ = waiter.send(());
+        }
+        if changed && !stopped {
+            self.env.discovery_finished();
+        }
+    }
+
     pub fn start(&self) {
+        self.start_inner(false);
+    }
+
+    pub fn start_if_running(&self) -> bool {
+        self.start_inner(true)
+    }
+
+    fn start_inner(&self, respect_stopped: bool) -> bool {
+        let _release = DiscoveryRelease(self);
+        if respect_stopped && self.state.lock().stopped {
+            return false;
+        }
         let listings = self.folders.list();
         let records = read_records(&self.folders.data_dir);
         let eager: Vec<String> = {
             let mut state = self.state.lock();
+            if respect_stopped && state.stopped {
+                return false;
+            }
             state.listings = listings.into_iter().map(|l| (l.name.clone(), l)).collect();
             state.records = records;
             state.stopped = false;
@@ -514,11 +587,25 @@ impl PluginService {
                 .collect()
         };
         for name in eager {
+            if respect_stopped && self.state.lock().stopped {
+                return false;
+            }
             self.supervise(&name);
         }
+        self.finish_discovery();
+        if respect_stopped && self.state.lock().stopped {
+            return false;
+        }
         self.reconcile_programs();
+        if respect_stopped && self.state.lock().stopped {
+            return false;
+        }
         self.reconcile_official();
+        if respect_stopped && self.state.lock().stopped {
+            return false;
+        }
         self.env.notify();
+        true
     }
 
     pub fn rescan(&self) {
@@ -582,12 +669,22 @@ impl PluginService {
     }
 
     pub fn stop_all(&self) {
-        self.stop_watching_folders();
-        let names: Vec<String> = {
+        let (watcher, names, waiters) = {
             let mut state = self.state.lock();
             state.stopped = true;
-            state.supervised.keys().cloned().collect()
+            self.discovering.store(false, Ordering::Release);
+            (
+                state.folder_watch.take(),
+                state.supervised.keys().cloned().collect::<Vec<_>>(),
+                std::mem::take(&mut state.discovery_waiters),
+            )
         };
+        if let Some(watcher) = watcher {
+            watcher.stop();
+        }
+        for waiter in waiters {
+            let _ = waiter.send(());
+        }
         for name in names {
             self.stop_process(&name);
         }
@@ -4098,6 +4195,7 @@ impl PluginHost for PluginService {
         }
         self.state.lock().consent = None;
         self.env.notify();
+        self.retry_later(std::time::Duration::ZERO);
         self.close_install_consent(
             &asked.name,
             if confirm {

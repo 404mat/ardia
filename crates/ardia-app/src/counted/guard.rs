@@ -40,7 +40,6 @@ const REVIEWED: &[(&str, &str)] = &[
     ("control_signals.rs add_observer block", "per-event"),
     ("control_signals.rs watch_user_idle thread", "per-event"),
     ("coordinator.rs arc_themes thread", "no-telemetry"),
-    ("coordinator.rs boot_session thread", "token-captured"),
     (
         "coordinator.rs save_intro_music_muted thread",
         "no-telemetry",
@@ -81,6 +80,8 @@ const REVIEWED: &[(&str, &str)] = &[
     ("little_handoff.rs watch_app_links block", "per-event"),
     ("live/mod.rs start thread", "per-event"),
     ("menu_tracking.rs observe block", "per-event"),
+    ("mouse_gestures/mac.rs install block", "per-event"),
+    ("mouse_gestures/mac.rs observe block", "per-event"),
     ("mouse_shortcuts.rs install block", "per-event"),
     ("native_messaging.rs observe_activation block", "per-event"),
     ("notifications.rs post block", "no-telemetry"),

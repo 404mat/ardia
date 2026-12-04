@@ -4,6 +4,8 @@ pub const CLOSE_ACTIVATED_TAB_ABOVE: &str = "close_activated_tab_above";
 pub const CLOSE_TAB_ABOVE_FALLBACKS: &str = "close_tab_above_fallbacks";
 pub const CLOSE_ACTIVATED_TAB_BELOW: &str = "close_activated_tab_below";
 pub const CLOSE_TAB_BELOW_FALLBACKS: &str = "close_tab_below_fallbacks";
+const FEW_CLOSED_PER_WINDOW: usize = 8;
+const FEW_CANDIDATES: usize = 16;
 
 impl Tx<'_> {
     fn close_activation(
@@ -105,15 +107,22 @@ impl Tx<'_> {
                 if open.is_empty() { left.clone() } else { open }
             };
         let at = order.iter().position(|t| *t == closed).unwrap_or(0);
-        let below: Vec<&TabId> = pool
-            .iter()
-            .copied()
-            .filter(|t| order.iter().position(|o| o == t).unwrap_or(0) > at)
-            .collect();
+        let first_at: Option<HashMap<&TabId, usize>> = (pool.len() > FEW_CANDIDATES).then(|| {
+            let mut first_at = HashMap::with_capacity(order.len());
+            for (place, t) in order.iter().enumerate() {
+                first_at.entry(*t).or_insert(place);
+            }
+            first_at
+        });
+        let place = |t: &TabId| match &first_at {
+            Some(first_at) => first_at.get(t).copied().unwrap_or(0),
+            None => order.iter().position(|o| *o == t).unwrap_or(0),
+        };
+        let below: Vec<&TabId> = pool.iter().copied().filter(|t| place(t) > at).collect();
         let above: Vec<&TabId> = pool
             .iter()
             .copied()
-            .filter(|t| order.iter().position(|o| o == t).unwrap_or(0) < at)
+            .filter(|t| place(t) < at)
             .rev()
             .collect();
         match self.s.settings.after_closing_tab {
@@ -187,7 +196,26 @@ impl Tx<'_> {
     }
 
     pub(super) fn closed_entry(&self, tab: &Tab, batch: Option<&str>, small: bool) -> ClosedTab {
-        let w = self.s.windows.get(&tab.window_id);
+        let index = self
+            .s
+            .windows
+            .get(&tab.window_id)
+            .and_then(|w| w.tab_ids.iter().position(|t| *t == tab.id))
+            .unwrap_or(0);
+        let profile_index = self
+            .s
+            .profile_index(&tab.window_id, &tab.profile_id, &tab.id);
+        self.closed_entry_at(tab, batch, small, index, profile_index)
+    }
+
+    fn closed_entry_at(
+        &self,
+        tab: &Tab,
+        batch: Option<&str>,
+        small: bool,
+        index: usize,
+        profile_index: Option<usize>,
+    ) -> ClosedTab {
         let group = self.s.group_of(tab.id.as_str()).map(|g| g.info());
         let parents = group
             .as_ref()
@@ -207,12 +235,8 @@ impl Tx<'_> {
             restore_from: tab.page.pending_restore().map(str::to_owned),
             close_batch: batch.map(str::to_owned),
             window_id: tab.window_id.clone(),
-            index: w
-                .and_then(|w| w.tab_ids.iter().position(|t| *t == tab.id))
-                .unwrap_or(0),
-            profile_index: self
-                .s
-                .profile_index(&tab.window_id, &tab.profile_id, &tab.id),
+            index,
+            profile_index,
             group,
             parents,
             closed_at: self.now,
@@ -375,23 +399,56 @@ impl Tx<'_> {
         }
         let batch = (gone.len() > 1).then(|| self.ids.next("batch"));
         let mut closed = Vec::new();
-        let windows: Vec<Arc<BrowserWindow>> = self
+        let windows: Vec<_> = self
             .s
             .windows
             .values()
-            .filter(|w| w.tab_ids.iter().any(|t| gone.contains(t)))
-            .cloned()
+            .filter_map(|w| {
+                let first = w.tab_ids.iter().position(|id| gone.contains(id))?;
+                Some((w.clone(), first))
+            })
             .collect();
-        for w in &windows {
+        let bulk = gone.len() > windows.len().max(1).saturating_mul(FEW_CLOSED_PER_WINDOW);
+        for (w, first) in &windows {
+            let current = record
+                && self
+                    .s
+                    .windows
+                    .get(&w.id)
+                    .is_some_and(|current| Arc::ptr_eq(current, w));
+            let mut later = Vec::new();
             if record {
-                for id in w.tab_ids.iter().filter(|t| gone.contains(*t)) {
+                later.extend(
+                    w.tab_ids[first + 1..]
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, id)| gone.contains(*id))
+                        .map(|(at, _)| first + 1 + at),
+                );
+                let mut positions = (current && later.len() >= FEW_CLOSED_PER_WINDOW)
+                    .then(ClosedTabPositions::default);
+                for at in std::iter::once(*first).chain(later.iter().copied()) {
+                    let id = &w.tab_ids[at];
                     let tab = &self.s.tabs[id];
                     if !tab.url.is_empty() || tab.is_pinned() {
-                        closed.push(self.closed_entry(
-                            tab,
-                            batch.as_deref(),
-                            w.kind == WindowKind::LittleArdia,
-                        ));
+                        let small = w.kind == WindowKind::LittleArdia;
+                        let entry = if let Some(positions) = &mut positions
+                            && tab.window_id == w.id
+                            && &tab.id == id
+                        {
+                            let (index, profile_index) =
+                                positions.record(self.s, &w.tab_ids, at, &tab.profile_id);
+                            self.closed_entry_at(
+                                tab,
+                                batch.as_deref(),
+                                small,
+                                index,
+                                Some(profile_index),
+                            )
+                        } else {
+                            self.closed_entry(tab, batch.as_deref(), small)
+                        };
+                        closed.push(entry);
                     }
                 }
             }
@@ -432,7 +489,11 @@ impl Tx<'_> {
                 self.out.counts.push(("tab_strip_returns_to_source", 1));
             }
             if let Some(win) = self.window_mut(&w.id) {
-                win.tab_ids.retain(|t| !gone.contains(t));
+                if current {
+                    remove_closed_rows(&mut win.tab_ids, *first, &later);
+                } else {
+                    win.tab_ids.retain(|t| !gone.contains(t));
+                }
                 win.chrome.selection.retain(|t| !gone.contains(t));
                 for (profile, source) in returned {
                     win.chrome.strip_detours.shift_remove(&profile);
@@ -452,8 +513,12 @@ impl Tx<'_> {
         }
         self.settle_peeks(&gone);
         let tabs = Arc::make_mut(&mut self.s.tabs);
-        for id in &gone {
-            tabs.shift_remove(id);
+        if !bulk {
+            for id in &gone {
+                tabs.shift_remove(id);
+            }
+        } else {
+            tabs.retain(|id, _| !gone.contains(id));
         }
         let openers: Vec<(TabId, Option<TabId>)> = self
             .s
@@ -467,8 +532,16 @@ impl Tx<'_> {
                 t.opener_id = opener;
             }
         }
-        for id in &gone {
-            self.note_tab(id, Topics::TABS, false);
+        if !bulk {
+            for id in &gone {
+                self.note_tab(id, Topics::TABS, false);
+            }
+        } else {
+            self.out.changes.note(Topics::TABS, false);
+            let changed = &mut self.out.changes.tabs;
+            let noted: HashSet<&TabId> = changed.iter().filter_map(|id| gone.get(id)).collect();
+            changed.reserve(gone.len() - noted.len());
+            changed.extend(gone.iter().filter(|id| !noted.contains(id)).cloned());
         }
         let groups = groups::leave_groups(&self.s.groups, &gone);
         if groups != *self.s.groups {
@@ -495,7 +568,7 @@ impl Tx<'_> {
                 }
             }
         }
-        for w in &windows {
+        for (w, _) in windows {
             if let Some(active) = self
                 .s
                 .windows
@@ -1077,5 +1150,49 @@ impl Tx<'_> {
                 win.active_tab_ids.insert(profile, replacement);
             }
         }
+    }
+}
+
+fn remove_closed_rows(tabs: &mut Vec<TabId>, first: usize, later: &[usize]) {
+    let end = later.last().copied().unwrap_or(first) + 1;
+    if end - first == later.len() + 1 {
+        tabs.drain(first..end);
+        return;
+    }
+    let mut at = 0;
+    let mut removed = std::iter::once(first)
+        .chain(later.iter().copied())
+        .peekable();
+    tabs.retain(|_| {
+        let keep = removed.next_if_eq(&at).is_none();
+        at += 1;
+        keep
+    });
+}
+
+#[derive(Default)]
+struct ClosedTabPositions<'a> {
+    next: usize,
+    by_profile: HashMap<&'a ProfileId, usize>,
+    recorded: HashMap<&'a TabId, (usize, usize)>,
+}
+
+impl<'a> ClosedTabPositions<'a> {
+    fn record(
+        &mut self,
+        state: &'a BrowserState,
+        order: &'a [TabId],
+        at: usize,
+        profile: &ProfileId,
+    ) -> (usize, usize) {
+        *self.recorded.entry(&order[at]).or_insert_with(|| {
+            for id in &order[self.next..at] {
+                if let Some(tab) = state.tabs.get(id) {
+                    *self.by_profile.entry(&tab.profile_id).or_default() += 1;
+                }
+            }
+            self.next = at;
+            (at, self.by_profile.get(profile).copied().unwrap_or(0))
+        })
     }
 }

@@ -643,18 +643,18 @@ impl DesktopTransport for ApiTransport {
             _ => ARDIA_ENGINE_SURFACE_WIN32,
         };
         let mut surface = ArdiaEngineWindowSurface::new(kind, window_handle);
-        if self.backend == EngineBackend::Linux {
-            if let Some(display) = self.api.display {
-                let display = unsafe { display() };
-                if !display.is_null()
-                    && unsafe { (*display).size }
-                        >= std::mem::size_of::<crate::engine_api::ArdiaEngineDisplay>() as u32
-                    && unsafe { (*display).kind } == ARDIA_ENGINE_SURFACE_WAYLAND
-                {
-                    surface.kind = ARDIA_ENGINE_SURFACE_WAYLAND;
-                    surface.native_display = unsafe { (*display).native_display };
-                    surface.native_surface = window_handle as usize as *mut std::ffi::c_void;
-                }
+        if self.backend == EngineBackend::Linux
+            && let Some(display) = self.api.display
+        {
+            let display = unsafe { display() };
+            if !display.is_null()
+                && unsafe { (*display).size }
+                    >= std::mem::size_of::<crate::engine_api::ArdiaEngineDisplay>() as u32
+                && unsafe { (*display).kind } == ARDIA_ENGINE_SURFACE_WAYLAND
+            {
+                surface.kind = ARDIA_ENGINE_SURFACE_WAYLAND;
+                surface.native_display = unsafe { (*display).native_display };
+                surface.native_surface = window_handle as usize as *mut std::ffi::c_void;
             }
         }
         let status = catch_unwind(AssertUnwindSafe(|| unsafe { attach(&surface) }))

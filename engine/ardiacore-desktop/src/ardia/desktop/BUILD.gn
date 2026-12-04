@@ -1,8 +1,11 @@
 assert(is_linux || is_win)
 
+import("//mojo/public/tools/bindings/mojom.gni")
+
 source_set("policies") {
   sources = [
     "ac_desktop_bang_list_policy.h",
+    "ac_desktop_capture_policy.h",
     "ac_desktop_favicon_policy.h",
     "ac_desktop_gesture_router.h",
     "ac_desktop_glass_geometry.h",
@@ -55,6 +58,66 @@ source_set("platform") {
     "ac_desktop_platform.h",
   ]
   deps = [ "//base" ]
+}
+
+source_set("input_hooks") {
+  sources = [
+    "ac_desktop_input_hooks.h",
+  ]
+  public_deps = [ "//content/public/browser" ]
+}
+
+source_set("page_capture") {
+  sources = [
+    "ac_desktop_page_capture.cc",
+    "ac_desktop_page_capture.h",
+    "generated/ac_desktop_capture_scripts.h",
+  ]
+  public_deps = [
+    "//base",
+    "//skia",
+    "//ui/gfx/geometry",
+  ]
+  deps = [
+    ":policies",
+    "//chrome/common",
+    "//components/viz/common",
+    "//content/public/browser",
+    "//ui/gfx/codec",
+    "//url",
+  ]
+}
+
+mojom("page_config_mojom") {
+  sources = [ "mojom/page_config.mojom" ]
+}
+
+source_set("page_config") {
+  sources = [
+    "ac_desktop_page_script.cc",
+    "ac_desktop_page_script.h",
+  ]
+  deps = [
+    ":page_config_mojom",
+    "//base",
+    "//content/public/browser",
+    "//ipc",
+    "//mojo/public/cpp/bindings",
+  ]
+}
+
+source_set("renderer_page_config") {
+  sources = [
+    "ac_desktop_renderer_page_config.cc",
+    "ac_desktop_renderer_page_config.h",
+  ]
+  deps = [
+    ":page_config_mojom",
+    "//base",
+    "//content/public/renderer",
+    "//mojo/public/cpp/bindings",
+    "//third_party/blink/public/common",
+  ]
 }
 
 group("desktop") {

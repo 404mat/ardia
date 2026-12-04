@@ -42,12 +42,9 @@ jobs:
           path: target/debug/libardia_app_host.so
           retention-days: 3
           if-no-files-found: error
-      - name: Verify the Linux question handler and desktop input
+      - name: Test Linux control startup
+        run: cargo test --locked -p ardia-app --lib program_control::tests::linux_window_startup_keeps_control_writes_queued_until_the_launch_tail -- --exact
+      - name: Verify the desktop crates under the Linux CI keyring
         run: |
-          cargo check --locked -p gpui_linux --features wayland
-          cargo test --locked -p ardia-engine --lib
-          cargo test --locked -p ardia-app --lib bookmark_engine::tests::
-          cargo test --locked -p ardia-app --lib counted::guard::
-          cargo test --locked -p ardia-app --lib profile_deletion::tests::
-          cargo test --locked -p ardia-app --lib capture::
-          xvfb-run -a cargo test --locked -p ardia-app-host --test fake_engine
+          scripts/gpui-checks.sh --crates all fmt lint clippy
+          dbus-run-session -- bash -ec 'printf ardia-ci | gnome-keyring-daemon --unlock --components=secrets >/dev/null && exec scripts/gpui-checks.sh --crates all test'

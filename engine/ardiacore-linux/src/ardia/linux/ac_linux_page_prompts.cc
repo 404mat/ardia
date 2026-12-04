@@ -36,11 +36,16 @@ bool PageEvent(content::WebContents* contents, std::string_view name, base::Valu
 
 void StartLinuxPagePrompts(LinuxPagePromptsDelegate delegate) {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-  linux_page_prompts::Delegate() = std::move(delegate);
+  StartLinuxCredentialPrompts(std::move(delegate));
   linux_page_prompts::InstallPermissionPrompts();
+  linux_page_prompts::InstallExternalAppPrompts();
+}
+
+void StartLinuxCredentialPrompts(LinuxPagePromptsDelegate delegate) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  linux_page_prompts::Delegate() = std::move(delegate);
   linux_page_prompts::InstallPasswordPrompts();
   linux_page_prompts::InstallAutofillPrompts();
-  linux_page_prompts::InstallExternalAppPrompts();
 }
 
 bool LinuxPagePromptCallHandles(std::string_view name) {

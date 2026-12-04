@@ -13,6 +13,8 @@ class WebContents;
 
 namespace ardia_win {
 
+void CallDevToolsOp(content::WebContents* contents, const base::DictValue& args, ValueReply reply);
+
 void UnmarkEngineDevTools(content::WebContents* contents);
 
 const content::DevToolsAgentHostClient* EngineDevToolsClient(

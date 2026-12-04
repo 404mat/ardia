@@ -29,6 +29,12 @@ class PageMediaPublisher<R : Any>(
         return true
     }
 
+    fun forget(reply: R) {
+        away.forget(reply)
+        timers(Timer.Departure, away.dueAt)
+        deliver(intake.forget(reply))
+    }
+
     fun fire(timer: Timer) {
         val now = clock()
         when (timer) {
