@@ -14,7 +14,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          sparse-checkout: .github/workflows
+          sparse-checkout: |
+            .github/workflows
+            scripts/windows
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           github-token: ${{ github.token }}
@@ -40,12 +42,15 @@ jobs:
           $chrome = @(Get-ChildItem $unpacked -Filter chrome.exe -File -Recurse)
           if ($chrome.Count -ne 1) { throw "Expected one Chromium executable" }
           $folder = $chrome[0].DirectoryName
-          Copy-Item "$caseDir/app/ardia_app_host.dll" "$folder/ArdiaApp.dll"
-          New-Item -ItemType File -Path "$folder/Ardia.test-build" | Out-Null
-          $env:ARDIA_DATA_DIR = Join-Path $caseDir isolated-profile
-          $env:ARDIA_LOG = "info,ardia_app=debug,ardia_app_host=debug,gpui=debug,gpui_windows=debug"
-          $env:RUST_BACKTRACE = "1"
+          $app = Join-Path $caseDir ArdiaGPUI
           $env:ARDIA_BACKGROUND = "1"
-          New-Item -ItemType Directory -Path "$env:ARDIA_DATA_DIR/Chromium" -Force | Out-Null
-          python .github/workflows/windows-launch-5077.py $chrome[0].FullName
-          exit $LASTEXITCODE
+          $env:ARDIA_LOG = "info,ardia_app=debug,ardia_app_host=debug,gpui_windows=debug"
+          scripts/windows/assemble-gpui.ps1 -Engine $folder -AppDll "$caseDir/app/ardia_app_host.dll" -Out $app -TestBuild -LauncherName Ardia.exe
+          scripts/windows/smoke-gpui.ps1 -App $app -Out "$caseDir/results"
+      - if: always()
+        shell: pwsh
+        run: |
+          $results = Join-Path $env:RUNNER_TEMP parity-5077/results
+          foreach ($file in @("smoke-gpui.md","stderr.log","stdout.log")) {
+            if (Test-Path "$results/$file") { Get-Content "$results/$file" -Tail 55 }
+          }
