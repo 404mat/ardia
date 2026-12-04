@@ -331,6 +331,10 @@ pub fn mouse_action_for(id: &str, flags: u64) -> Box<dyn Action> {
     })
 }
 
+pub(crate) fn command_is_bindable_on(platform: Platform, id: &str) -> bool {
+    !handled_by_platform_on(platform, id) && !contexts_for(id).is_empty()
+}
+
 fn contexts_for(id: &str) -> &'static [&'static str] {
     match Command::parse_id(id) {
         Some((command, _)) if command.is_app_wide() => &[APP_CONTEXT],
@@ -371,7 +375,7 @@ fn command_bindings_on(
     let mut out = Vec::with_capacity(sources.len() * 2);
     let mut late = Vec::new();
     for source in sources {
-        if handled_by_platform_on(platform, &source.id) {
+        if !command_is_bindable_on(platform, &source.id) {
             continue;
         }
         for name in contexts_for(&source.id) {

@@ -95,12 +95,7 @@ mod tests {
                    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000) \
                    INSERT INTO urls SELECT i, 'https://example.com/' || i, 'Page ' || i, 1, 0, \
                    13300000000000000 + ((i * 2654435761) % 3000) * 1000000 FROM n;";
-        let made = std::process::Command::new("/usr/bin/sqlite3")
-            .arg(dir.path().join("History"))
-            .arg(sql)
-            .status()
-            .unwrap();
-        assert!(made.success());
+        super::super::sqlite::write_database(&dir.path().join("History"), sql);
 
         let hits = Arc::new(AtomicUsize::new(0));
         let hook_hits = Arc::clone(&hits);
