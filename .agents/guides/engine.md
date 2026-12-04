@@ -49,3 +49,7 @@ Linux x64, Windows x64, and branch engine builds run on CI via `.github/workflow
   3. After step 4, put the kept directory back at `src/out/<config>` (never `mv keep src/out`, which nests it).
   4. Restore nanosecond mtimes for every source file whose SHA-256 matches the exported `siso` state (using `git status` alone misses files Helium changed and our series reverted back to HEAD).
 - **Snapshot/fork `siso` rescue**: if a VM snapshot truncates mtimes to whole seconds or changes toolchain symlink mtimes, restore file/symlink mtimes from `siso fs export` by SHA-256, patch FUSE/ciopfs `win_toolchain` entries in the state to disk mtimes (`siso fs import`), and patch `.siso_deps` if a build already ran. Don't trust `siso -n` after a manifest regen.
+
+## Tab-owned observer lifetimes
+
+On desktop Chromium, `PopupBlockerTabHelper` is owned by `TabInterface`, not by `WebContentsUserData`. Tab destruction can delete its `UrlListManager` before `WebContentsObserver::WebContentsDestroyed`. Do not retain and dereference that helper during WebContents teardown. Re-query `PopupBlockerTabHelper::FromWebContents` before removing an observer; it returns null after the tab's unowned data is gone. Find and zoom observers have explicit source-destruction callbacks, while `ContentFaviconDriver` remains WebContents user data.
