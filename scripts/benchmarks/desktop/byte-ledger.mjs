@@ -40,6 +40,7 @@ exit(($? & 127) ? 128 + ($? & 127) : $? >> 8);
 `;
 
 const empty = () => ({ sent: 0, received: 0, packets: 0 });
+const bucketDuration = 5;
 const add = (total, row) => {
   total.sent += row.sent;
   total.received += row.received;
@@ -78,8 +79,9 @@ export function record(rows, line, window) {
   const endpoint = remoteEndpoint(line, direction);
   const peer = endpoint?.address ?? null;
   const dns = endpoint?.port === 53;
-  const key = `${pid || 0},${effective || 0},${peer ?? ""},${dns}`;
-  const row = rows.get(key) ?? { pid, effective, peer, dns, last: at, ...empty(), unreadable: 0 };
+  const offsetSeconds = Math.floor((at - window.start) / (bucketDuration * 1000)) * bucketDuration;
+  const key = `${pid || 0},${effective || 0},${peer ?? ""},${dns},${offsetSeconds}`;
+  const row = rows.get(key) ?? { pid, effective, peer, dns, offsetSeconds, last: at, ...empty(), unreadable: 0 };
   row.last = Math.max(row.last, at);
   rows.set(key, row);
   const emptyV6 = v6 && length === 0 && /next-header [^(]*\(59\)/.test(header);
@@ -186,6 +188,7 @@ export function observeHelpers(rows, command, helperPrefix, helpers, otherPids, 
 export function ledger(rows, pid, helpers) {
   const processes = { app: empty(), chromiumHelpers: empty() };
   const peers = new Map();
+  const buckets = new Map();
   const viaEffectivePid = empty();
   const dnsPort53 = { ...empty(), viaEffectivePid: empty() };
   for (const row of rows.values()) {
@@ -203,10 +206,17 @@ export function ledger(rows, pid, helpers) {
     const peer = peers.get(row.peer) ?? { address: row.peer, ...empty() };
     peers.set(row.peer, peer);
     add(peer, row);
+    const bucket = buckets.get(row.offsetSeconds) ?? { offsetSeconds: row.offsetSeconds, ...empty() };
+    buckets.set(row.offsetSeconds, bucket);
+    add(bucket, row);
   }
   const total = empty();
   for (const row of Object.values(processes)) add(total, row);
-  return { processes, total, viaEffectivePid, dnsPort53, peers: [...peers.values()].sort((a, b) => b.received - a.received || b.sent - a.sent) };
+  return {
+    processes, total, viaEffectivePid, dnsPort53,
+    peers: [...peers.values()].sort((a, b) => b.received - a.received || b.sent - a.sent),
+    timeBuckets: [...buckets.values()].sort((a, b) => a.offsetSeconds - b.offsetSeconds),
+  };
 }
 
 export function requireOnlineCapture(chromium) {
