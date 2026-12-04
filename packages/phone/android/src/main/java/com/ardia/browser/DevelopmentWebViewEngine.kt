@@ -48,7 +48,7 @@ class DevelopmentWebViewEngine(
     private val contextWrappers = WeakHashMap<MutableContextWrapper, Unit>()
     private var hostActivity: Context? = null
     private var pageContext: PageThemeContext? = null
-    private val spareWebView = SparePageWebView(mainHandler, { pageNightBinding.forNewPage() }, { contextWrappers[it] = Unit }, ::prepareProfiles)
+    private val spareWebView: SparePageWebView = SparePageWebView(mainHandler, { pageNightBinding.forNewPage() }, { contextWrappers[it] = Unit }, ::prepareProfiles)
     var onPageNightChange: ((Boolean) -> Unit)? = null
     private val pageNightBinding = PageNightBinding(
         resolve = ::currentPageContext,
