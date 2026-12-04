@@ -35,7 +35,7 @@ Engine files live in `engine/ardiacore/src/ardia/core` (macOS calls through `cra
 | Screen and tab sharing | `ardiacore_tab_media.mm` (`TabSharingDelegateFor`), `ac_desktop_capture.mm` | `components/media/ShareBar.tsx`, `SharePicker.tsx` |
 | Restore and discard | `engine/chromium/.../ac_tab_restore.cc`, `ac_tab_restore_history.cc` | `state/tabs/tabLifecycle.ts`, `state/windows/windows.ts` |
 | Permissions | `ac_permissions.mm` | `state/site/permissions.ts`, `Prompts.tsx` |
-| Page script | `ac_page_channel.mm`, `ac_page_channel_held.mm`, `renderer/ac_content_renderer_client.cc` | `packages/ardiacore/src/WebView.tsx` (`onPageMessage`) |
+| Page script | `ac_page_channel.mm`, `ac_page_channel_held.mm`, `ac_page_channel_picture_in_picture.mm`, `renderer/ac_content_renderer_client.cc` | `packages/ardiacore/src/WebView.tsx` (`onPageMessage`) |
 
 ### Call Paths and Conventions
 

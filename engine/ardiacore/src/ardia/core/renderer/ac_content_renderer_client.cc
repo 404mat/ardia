@@ -1,6 +1,7 @@
 #include "ardia/core/renderer/ac_content_renderer_client.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <string>
@@ -84,16 +85,23 @@ constexpr char kHasPictureInPictureCandidateScript[] =
 
 constexpr size_t kMaxPictureInPictureCandidates = 8;
 
-std::string PictureInPictureForUserScript(size_t candidate) {
+std::string PictureInPictureForUserScript(uint64_t search) {
   return base::StrCat(
       {"videos.sort((a, b) => (b.paused ? 0 : 1) - (a.paused ? 0 : 1) || "
        "b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight);"
-       "if (document.pictureInPictureElement === videos[0]) return true;"
-       "const video = videos[",
-       base::NumberToString(candidate),
-       "];"
-       "if (!video) return null;"
-       "return video.requestPictureInPicture().then(() => true, () => false);"});
+       "const search = ", base::NumberToString(search), ";"
+       "const held = globalThis.ardiaPictureInPictureTried;"
+       "const tried = held?.search === search ? held.videos : new WeakSet();"
+       "const entry = {search, videos: tried};"
+       "globalThis.ardiaPictureInPictureTried = entry;"
+       "const done = (opened) => (globalThis.ardiaPictureInPictureTried === "
+       "entry && delete globalThis.ardiaPictureInPictureTried, opened);"
+       "if (document.pictureInPictureElement === videos[0]) return done(true);"
+       "const video = videos.find((v) => !tried.has(v));"
+       "if (!video) return done(null);"
+       "tried.add(video);"
+       "return video.requestPictureInPicture().then(() => done(true), "
+       "() => false);"});
 }
 
 bool InOutermostPage(blink::WebLocalFrame* frame) {
@@ -304,11 +312,13 @@ class ACPageObserver : public content::RenderFrameObserver,
   void EnterPictureInPictureForUser(
       const std::string& document,
       EnterPictureInPictureForUserCallback callback) override {
-    TryPictureInPictureCandidate(document, 0, std::move(callback));
+    TryPictureInPictureCandidate(document, ++picture_in_picture_search_, 0,
+                                 std::move(callback));
   }
 
   void TryPictureInPictureCandidate(
       const std::string& document,
+      uint64_t search,
       size_t candidate,
       EnterPictureInPictureForUserCallback callback) {
     blink::WebLocalFrame* frame = render_frame()->GetWebFrame();
@@ -323,7 +333,7 @@ class ACPageObserver : public content::RenderFrameObserver,
     }
     v8::HandleScope handle_scope(frame->GetAgentGroupScheduler()->Isolate());
     const std::string script =
-        PictureInPictureScript(PictureInPictureForUserScript(candidate));
+        PictureInPictureScript(PictureInPictureForUserScript(search));
     const blink::WebScriptSource source =
         Source(script, "ardia://picture-in-picture-for-user");
     blink::ArdiaGrantPictureInPictureRequest(frame->GetDocument());
@@ -333,7 +343,7 @@ class ACPageObserver : public content::RenderFrameObserver,
         blink::mojom::EvaluationTiming::kSynchronous,
         blink::mojom::LoadEventBlockingOption::kDoNotBlock,
         base::BindOnce(&ACPageObserver::PictureInPictureCandidateTried, alive,
-                       document, candidate,
+                       document, search, candidate,
                        mojo::WrapCallbackWithDefaultInvokeIfNotRun(
                            std::move(callback), false)),
         blink::BackForwardCacheAware::kAllow,
@@ -347,12 +357,13 @@ class ACPageObserver : public content::RenderFrameObserver,
 
   void PictureInPictureCandidateTried(
       const std::string& document,
+      uint64_t search,
       size_t candidate,
       EnterPictureInPictureForUserCallback callback,
       std::optional<base::Value> result,
       base::TimeTicks) {
     if (result && result->is_bool() && !result->GetBool()) {
-      TryPictureInPictureCandidate(document, candidate + 1,
+      TryPictureInPictureCandidate(document, search, candidate + 1,
                                    std::move(callback));
       return;
     }
@@ -527,6 +538,7 @@ class ACPageObserver : public content::RenderFrameObserver,
   int page_script_id_ = -1;
   std::map<int, EvaluateCallback> evaluations_;
   int last_evaluation_ = 0;
+  uint64_t picture_in_picture_search_ = 0;
   std::string page_color_;
   bool installed_for_web_ = false;
   bool installing_ = false;

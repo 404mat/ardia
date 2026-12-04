@@ -98,7 +98,7 @@ git history.
 | Share tab, screen share | `ardiacore_tab_media.mm` (`TabSharingDelegateFor`), `ac_desktop_capture.mm` | `components/media/ShareBar.tsx`, `SharePicker.tsx` |
 | Restore, discard | `engine/chromium/…/ac_tab_restore.cc` (closed tabs), `ac_tab_restore_history.cc` (each tab's history) | `state/tabs/tabLifecycle.ts`, `state/windows/windows.ts` |
 | Permissions | `ac_permissions.mm` | `state/site/permissions.ts`, `Prompts.tsx` |
-| Page script | `ac_page_channel.mm` (+`ac_page_channel_held.mm`, messages held for a page not shown yet), `renderer/ac_content_renderer_client.cc` | `onPageMessage` (`packages/ardiacore/src/WebView.tsx`) |
+| Page script | `ac_page_channel.mm` (+`ac_page_channel_held.mm`, messages held for a page not shown yet; `ac_page_channel_picture_in_picture.mm`, the Playing now card's PiP button), `renderer/ac_content_renderer_client.cc` | `onPageMessage` (`packages/ardiacore/src/WebView.tsx`) |
 
 - **Call path:** the Mac: `crates/ardia-engine` (`commands.rs`) → `src/macos/bridge.mm` → `public/ArdiaCore.h` →
   `ardiacore_<class>.mm` or an `ac_*` export → `ac_*.mm`; events come back through `events.rs`. Linux and Windows: JS

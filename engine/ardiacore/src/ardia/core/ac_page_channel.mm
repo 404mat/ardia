@@ -3,7 +3,6 @@
 #import <Foundation/Foundation.h>
 
 #include <algorithm>
-#include <functional>
 #include <map>
 #include <string_view>
 #include <utility>
@@ -18,7 +17,6 @@
 #include "base/task/single_thread_task_runner.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/browser_context.h"
-#include "content/public/browser/media_session.h"
 #include "content/public/browser/page.h"
 #include "content/public/browser/permission_controller.h"
 #include "content/public/browser/permission_descriptor_util.h"
@@ -36,15 +34,12 @@
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_registry.h"
 #include "third_party/blink/public/common/permissions/permission_utils.h"
 #include "third_party/blink/public/mojom/permissions/permission_status.mojom.h"
-#include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom.h"
 #include "url/gurl.h"
 #include "url/origin.h"
 
 namespace ardiacore {
 
 namespace {
-
-constexpr size_t kMaxPictureInPictureChildFrames = 16;
 
 bool MayShowNotification(content::RenderFrameHost& frame) {
   return frame.GetBrowserContext()
@@ -62,14 +57,15 @@ bool MayRequestDisplayMedia(content::RenderFrameHost& frame) {
          frame.HasTransientUserActivation();
 }
 
-mojo::AssociatedRemote<mojom::ACPage> PageOf(content::RenderFrameHost* frame) {
+}
+
+mojo::AssociatedRemote<mojom::ACPage> PageChannel::PageOf(
+    content::RenderFrameHost* frame) {
   mojo::AssociatedRemote<mojom::ACPage> page;
   if (frame && frame->IsRenderFrameLive()) {
     frame->GetRemoteAssociatedInterfaces()->GetInterface(&page);
   }
   return page;
-}
-
 }
 
 void RegisterPageChannelBinders(content::RenderFrameHost& render_frame_host,
@@ -356,204 +352,6 @@ void PageChannel::Execute(const std::string& code) {
 bool PageChannel::HasFrame(const std::string& frame_id) {
   content::RenderFrameHost* frame = FindFrame(frame_id);
   return frame && frame->IsRenderFrameLive();
-}
-
-PictureInPictureRoute PageChannel::EnterPictureInPictureForClick(
-    std::optional<base::TimeTicks> click,
-    base::OnceCallback<void(bool)> element_opened) {
-  if (!click || !MainDocumentUnchangedSince(*click)) {
-    return PictureInPictureRoute::kNone;
-  }
-  if (content::ArdiaMainFrameHandlesEnterPictureInPicture(&GetWebContents())) {
-    content::MediaSession::Get(&GetWebContents())->EnterPictureInPicture();
-    return PictureInPictureRoute::kMediaSession;
-  }
-  mojom::ACPage* page = MainPage();
-  if (!page) {
-    return PictureInPictureRoute::kNone;
-  }
-  auto opened = mojo::WrapCallbackWithDefaultInvokeIfNotRun(
-      base::BindPostTaskToCurrentDefault(std::move(element_opened)), false);
-  page->PictureInPictureDocument(base::BindOnce(
-      &PageChannel::EnterPictureInPictureInDocument, weak_factory_.GetWeakPtr(),
-      GetWebContents().GetPrimaryMainFrame()->GetGlobalId(), *click,
-      std::move(opened)));
-  return PictureInPictureRoute::kElement;
-}
-
-void PageChannel::EnterPictureInPictureInDocument(
-    content::GlobalRenderFrameHostId frame,
-    base::TimeTicks click,
-    base::OnceCallback<void(bool)> opened,
-    const std::optional<std::string>& document) {
-  content::RenderFrameHost* main = GetWebContents().GetPrimaryMainFrame();
-  mojom::ACPage* page = nullptr;
-  const bool main_unchanged =
-      main->GetGlobalId() == frame && MainDocumentUnchangedSince(click);
-  if (document && main_unchanged) {
-    page = MainPage();
-  }
-  if (!page && !document && main_unchanged) {
-    EnterPictureInPictureInChildFrames(++picture_in_picture_search_,
-                                       PictureInPictureChildFrames(click), 0,
-                                       click, std::move(opened));
-    return;
-  }
-  if (!page) {
-    std::move(opened).Run(false);
-    return;
-  }
-  page->EnterPictureInPictureForUser(*document, std::move(opened));
-}
-
-bool PageChannel::ChildFrameMayEnterPictureInPicture(
-    content::RenderFrameHost* frame,
-    base::TimeTicks click) {
-  return frame && !frame->IsInPrimaryMainFrame() &&
-         !frame->IsNestedWithinFencedFrame() &&
-         frame->IsFeatureEnabled(
-             network::mojom::PermissionsPolicyFeature::kPictureInPicture) &&
-         FrameDocumentUnchangedSince(frame, click);
-}
-
-std::vector<content::GlobalRenderFrameHostId>
-PageChannel::PictureInPictureChildFrames(base::TimeTicks click) {
-  std::vector<std::pair<base::TimeTicks, content::GlobalRenderFrameHostId>>
-      playing;
-  std::vector<content::GlobalRenderFrameHostId> frames;
-  GetWebContents().GetPrimaryMainFrame()->ForEachRenderFrameHost(
-      [&](content::RenderFrameHost* frame) {
-        if (!ChildFrameMayEnterPictureInPicture(frame, click)) {
-          return;
-        }
-        auto players = playing_video_.find(frame->GetGlobalId());
-        if (players == playing_video_.end() || players->second.empty()) {
-          frames.push_back(frame->GetGlobalId());
-          return;
-        }
-        base::TimeTicks latest;
-        for (const auto& [player, since] : players->second) {
-          latest = std::max(latest, since);
-        }
-        playing.emplace_back(latest, frame->GetGlobalId());
-      });
-  std::ranges::stable_sort(playing, std::greater<>{},
-                           [](const auto& entry) { return entry.first; });
-  std::vector<content::GlobalRenderFrameHostId> ordered;
-  for (const auto& [since, frame] : playing) {
-    ordered.push_back(frame);
-  }
-  ordered.insert(ordered.end(), frames.begin(), frames.end());
-  if (ordered.size() > kMaxPictureInPictureChildFrames) {
-    ordered.resize(kMaxPictureInPictureChildFrames);
-  }
-  return ordered;
-}
-
-void PageChannel::EnterPictureInPictureInChildFrames(
-    uint64_t search,
-    std::vector<content::GlobalRenderFrameHostId> frames,
-    size_t next,
-    base::TimeTicks click,
-    base::OnceCallback<void(bool)> opened) {
-  if (search != picture_in_picture_search_) {
-    std::move(opened).Run(false);
-    return;
-  }
-  for (; next < frames.size() && MainDocumentUnchangedSince(click); ++next) {
-    content::RenderFrameHost* frame =
-        content::RenderFrameHost::FromID(frames[next]);
-    if (!ChildFrameMayEnterPictureInPicture(frame, click)) {
-      continue;
-    }
-    child_picture_in_picture_page_ = PageOf(frame);
-    if (!child_picture_in_picture_page_) {
-      continue;
-    }
-    child_picture_in_picture_page_->PictureInPictureDocument(
-        mojo::WrapCallbackWithDefaultInvokeIfNotRun(
-            base::BindPostTaskToCurrentDefault(base::BindOnce(
-                &PageChannel::EnterPictureInPictureInChildFrame,
-                weak_factory_.GetWeakPtr(), search, std::move(frames), next,
-                click, std::move(opened))),
-            std::optional<std::string>()));
-    return;
-  }
-  child_picture_in_picture_page_.reset();
-  std::move(opened).Run(false);
-}
-
-void PageChannel::EnterPictureInPictureInChildFrame(
-    uint64_t search,
-    std::vector<content::GlobalRenderFrameHostId> frames,
-    size_t index,
-    base::TimeTicks click,
-    base::OnceCallback<void(bool)> opened,
-    const std::optional<std::string>& document) {
-  content::RenderFrameHost* frame =
-      content::RenderFrameHost::FromID(frames[index]);
-  if (search != picture_in_picture_search_ || !document ||
-      !child_picture_in_picture_page_ ||
-      !MainDocumentUnchangedSince(click) ||
-      !ChildFrameMayEnterPictureInPicture(frame, click)) {
-    EnterPictureInPictureInChildFrames(search, std::move(frames), index + 1,
-                                       click, std::move(opened));
-    return;
-  }
-  child_picture_in_picture_page_->EnterPictureInPictureForUser(
-      *document,
-      mojo::WrapCallbackWithDefaultInvokeIfNotRun(
-          base::BindPostTaskToCurrentDefault(base::BindOnce(
-              &PageChannel::ChildFrameEnteredPictureInPicture,
-              weak_factory_.GetWeakPtr(), search, std::move(frames), index,
-              click, std::move(opened))),
-          false));
-}
-
-void PageChannel::ChildFrameEnteredPictureInPicture(
-    uint64_t search,
-    std::vector<content::GlobalRenderFrameHostId> frames,
-    size_t index,
-    base::TimeTicks click,
-    base::OnceCallback<void(bool)> opened,
-    bool entered) {
-  if (entered || search != picture_in_picture_search_) {
-    std::move(opened).Run(entered);
-    return;
-  }
-  EnterPictureInPictureInChildFrames(search, std::move(frames), index + 1,
-                                     click, std::move(opened));
-}
-
-void PageChannel::MediaStartedPlaying(const MediaPlayerInfo& video_type,
-                                      const content::MediaPlayerId& id) {
-  if (video_type.has_video) {
-    playing_video_[id.frame_routing_id][id.player_id] = base::TimeTicks::Now();
-  } else {
-    ForgetPlayingVideo(id);
-  }
-}
-
-void PageChannel::MediaStoppedPlaying(
-    const MediaPlayerInfo& video_type,
-    const content::MediaPlayerId& id,
-    WebContentsObserver::MediaStoppedReason reason) {
-  ForgetPlayingVideo(id);
-}
-
-void PageChannel::MediaDestroyed(const content::MediaPlayerId& id) {
-  ForgetPlayingVideo(id);
-}
-
-void PageChannel::ForgetPlayingVideo(const content::MediaPlayerId& id) {
-  auto players = playing_video_.find(id.frame_routing_id);
-  if (players == playing_video_.end()) {
-    return;
-  }
-  players->second.erase(id.player_id);
-  if (players->second.empty()) {
-    playing_video_.erase(players);
-  }
 }
 
 bool PageChannel::PageWindowDragDocumentCurrent(base::TimeTicks press) {

@@ -94,6 +94,8 @@ class PageChannel : public content::WebContentsObserver,
   friend class content::WebContentsUserData<PageChannel>;
   explicit PageChannel(content::WebContents* contents);
 
+  static mojo::AssociatedRemote<mojom::ACPage> PageOf(
+      content::RenderFrameHost* frame);
   mojom::ACPage* MainPage();
   content::RenderFrameHost* FindFrame(const std::string& frame_id);
   bool Deliver(content::RenderFrameHost& frame,
@@ -109,10 +111,15 @@ class PageChannel : public content::WebContentsObserver,
   bool FrameDocumentUnchangedSince(content::RenderFrameHost* frame,
                                    base::TimeTicks click);
   void EnterPictureInPictureInDocument(
+      uint64_t search,
       content::GlobalRenderFrameHostId frame,
       base::TimeTicks click,
       base::OnceCallback<void(bool)> opened,
       const std::optional<std::string>& document);
+  void MainDocumentEnteredPictureInPicture(uint64_t search,
+                                           base::TimeTicks click,
+                                           base::OnceCallback<void(bool)> opened,
+                                           bool entered);
   bool ChildFrameMayEnterPictureInPicture(content::RenderFrameHost* frame,
                                           base::TimeTicks click);
   std::vector<content::GlobalRenderFrameHostId> PictureInPictureChildFrames(

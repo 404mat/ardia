@@ -104,6 +104,7 @@ source_set("core") {
     "ac_page_limits.h",
     "ac_page_channel.mm",
     "ac_page_channel_held.mm",
+    "ac_page_channel_picture_in_picture.mm",
     "ac_page_script.cc",
     "ac_page_script.h",
     "ac_discard_veto.h",
