@@ -211,14 +211,16 @@ class PageLogins(
     @Volatile
     var listensForCommits: Boolean = false
 
-    fun committed(view: Any?) {
+    fun committed(view: Any?, url: String?) {
         saves.dropAsk()
-        saves.committed(view)
+        saves.committed(view, url)
     }
 
-    fun commitVisible(view: Any?) {
-        if (!listensForCommits) committed(view)
+    fun commitVisible(view: Any?, url: String?) {
+        if (!listensForCommits) committed(view, url)
     }
+
+    fun loaded() = saves.loaded()
 
     fun documentStarted() {
         if (!listensForCommits) saves.dropAsk()

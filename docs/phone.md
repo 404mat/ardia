@@ -496,14 +496,16 @@ from every other app. The user's own autofill service keeps working in Ardia's p
   nothing, and a page that retypes or rerenders the form on the username's `input` event sees both values already
   written.
 - **Saving a login.** Nothing is posted until native arms the script's instance in that document. The isolated
-  world asks with `loginSaveHello:{"t"}` once the document has a password field (at `DOMContentLoaded`, as fields
-  appear, and again at `load`) and on a trusted focus in a field whose scope holds exactly one usable password field,
+  world asks with `loginSaveHello:{"t"}` once the document shows a usable password field (at `DOMContentLoaded`, as
+  fields appear, and again at `load`) and on a trusted focus in a field whose scope holds exactly one usable password field,
   so a prefilled form submitted without a focus is still seen. Native answers `loginSaveArm` on the bridge only when
   the tab isn't private, the fill switch, Offer to Save Passwords (on until turned off) and a live sync engine are
   on, and the committed origin isn't on the never list. When any of that ends (the setting or filling turned off,
   Never for a site, sync stopped or reconnected), native posts `loginSaveDisarm` to every armed page, wipes its
   pending submission and dismisses a prompt whose sync engine or login connection is gone. An armed world watches
-  trusted form `submit`s, Enter in a password field and clicks on a submit control that has a form. A field is usable
+  trusted form `submit`s, Enter in a password field, clicks on a submit control of a form, and, for a page with no
+  form, clicks on a button-like control (a button, an `input` of type submit, button or image, or `[role=button]`)
+  while the document's formless inputs hold exactly one usable, non-empty password field. A field is usable
   when it is connected, not disabled, has client rects and its computed visibility isn't `hidden` or `collapse`;
   fields are scoped by form owner through the `HTMLFormElement.prototype.elements` getter captured at start (so an
   input named `elements` can't hide them and `form="…"` inputs count; a formless field scopes to the document's
@@ -516,11 +518,15 @@ from every other app. The user's own autofill service keeps working in Ardia's p
   over 512 JSON-escaped bytes, or holding a control, format other than the zero-width joiner, line or paragraph
   separator, surrogate, private-use or unassigned character), and allows 5 submissions per 10 s per document; a
   submission over that budget also wipes the older one. It keeps only the latest submission per tab, in a
-  `CharArray` zeroed when it is decided, replaced, after 60 s or when the tab's WebView goes. It decides on the next
-  confirmed commit of a new main-frame document within 60 s (the navigation listener's completed navigation that
+  `CharArray` zeroed when it is decided, replaced, after 60 s or when the tab's WebView goes. It decides after the
+  next confirmed commit of a new main-frame document within 60 s (the navigation listener's completed navigation that
   committed a non-error document, or `onPageCommitVisible` where the WebView has no navigation listener), or when the
   world reports the password field gone 1, 2.5 or 5 s after the submission (`loginSubmitGone`, matched to the pending
-  submission and never charged to the budget), and only while the tab is shown and the app is in front. A navigation
+  submission and never charged to the budget), and only while the tab is shown and the app is in front. After a
+  commit to the same origin it waits for that document to settle: 2 s after it finishes loading, or at most 10 s. If
+  that new document's world says it shows a usable password field again (its own `loginSaveHello`), the sign-in
+  failed: the submission is wiped and nothing is asked. A commit to another origin (a single sign-on hop) decides at
+  once. A navigation
   start or redirect only dismisses a shown prompt. Off the main thread, native reads the tab's row: its profile, or
   the selected profile when the row's profile is empty; a missing row or a failed read gives no prompt. It takes that
   profile's data owner, seals the password with the sync password key (`SyncKeys.sealPasswordChars`, deterministic)

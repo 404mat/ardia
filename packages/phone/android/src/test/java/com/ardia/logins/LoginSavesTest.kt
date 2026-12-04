@@ -82,8 +82,20 @@ class LoginSavesTest {
         fun asked(username: String = "ada", password: String = "hunter2"): PageLoginSaves.Ask? {
             hello()
             submitted(username, password)
-            saves.committed(null)
+            commit()
             return saves.ask.value
+        }
+
+        fun commit(url: String = "$shop/home") {
+            saves.committed(null, url)
+            saves.loaded()
+            settle()
+        }
+
+        fun settle() {
+            val due = timers.filter { it.first != PageLoginSaves.WINDOW_MILLIS }
+            timers.removeAll(due)
+            due.forEach { it.second() }
         }
     }
 
@@ -124,7 +136,7 @@ class LoginSavesTest {
         rig.submitted()
         assertTrue(rig.saves.holdsPassword)
         assertNull(rig.saves.ask.value)
-        rig.saves.committed(null)
+        rig.commit()
         val ask = rig.saves.ask.value!!
         assertEquals(SaveKind.SAVE, ask.kind)
         assertEquals(shop, ask.origin)
@@ -136,9 +148,26 @@ class LoginSavesTest {
         rig.saves.answer(ask, SaveAnswer.SAVE)
         assertEquals(listOf(Triple(shop, "ada", keys.sealPassword("hunter2", shop, "ada"))), rig.saved)
         assertEquals(listOf(PendingCounts.PASSWORDS_SAVE_OFFERED, PendingCounts.PASSWORDS_SAVED), rig.counted)
-        rig.saves.committed(null)
+        rig.commit()
         assertNull(rig.saves.ask.value)
-    }
+
+        val failed = Rig()
+        failed.hello()
+        failed.submitted()
+        failed.saves.committed(null, "$shop/login")
+        assertTrue(failed.saves.holdsPassword)
+        assertNull(failed.saves.ask.value)
+        failed.hello("abcdefabcdefabcdefabcdefabcdefab")
+        assertFalse(failed.saves.holdsPassword)
+        failed.saves.loaded()
+        failed.settle()
+        assertNull(failed.saves.ask.value)
+
+        val sso = Rig()
+        sso.hello()
+        sso.submitted()
+        sso.saves.committed(null, "https://sso.example/callback")
+        assertEquals(SaveKind.SAVE, sso.saves.ask.value!!.kind)
 
     @Test
     fun neverAStaleSaveAndAFailedSaveAreCountedHonestly() {
@@ -212,7 +241,7 @@ class LoginSavesTest {
         late.hello()
         late.submitted()
         late.now += PageLoginSaves.WINDOW_MILLIS + 1
-        late.saves.committed(null)
+        late.commit()
         assertNull(late.saves.ask.value)
 
         val expired = Rig()
@@ -228,7 +257,7 @@ class LoginSavesTest {
         hidden.hello()
         hidden.submitted()
         hidden.visible = false
-        hidden.saves.committed(null)
+        hidden.commit()
         assertNull(hidden.saves.ask.value)
         assertFalse(hidden.saves.holdsPassword)
     }
@@ -254,7 +283,7 @@ class LoginSavesTest {
         rig.submitted(password = "first")
         rig.submitted(password = "second")
         assertTrue(rig.sealedFrom.isEmpty())
-        rig.saves.committed(null)
+        rig.commit()
         rig.saves.answer(rig.saves.ask.value!!, SaveAnswer.SAVE)
         assertEquals(keys.sealPassword("second", shop, "ada"), rig.saved.single().third)
 
@@ -264,7 +293,7 @@ class LoginSavesTest {
         assertTrue(flood.saves.holdsPassword)
         flood.submitted(password = "right")
         assertFalse(flood.saves.holdsPassword)
-        flood.saves.committed(null)
+        flood.commit()
         assertNull(flood.saves.ask.value)
         flood.now += 10_001
         flood.submitted(password = "later")

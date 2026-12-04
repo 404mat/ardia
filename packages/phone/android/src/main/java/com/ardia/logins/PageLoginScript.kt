@@ -11,7 +11,7 @@ import androidx.webkit.WebViewFeature
 object PageLoginScript {
     class Installed(val navigationListener: Boolean)
 
-    fun install(web: WebView, attached: () -> Boolean, heard: (String?, String, Boolean, JavaScriptReplyProxy) -> Unit, navigated: (started: Boolean) -> Unit, committed: () -> Unit): Installed? = runCatching {
+    fun install(web: WebView, attached: () -> Boolean, heard: (String?, String, Boolean, JavaScriptReplyProxy) -> Unit, navigated: (started: Boolean) -> Unit, committed: (String?) -> Unit): Installed? = runCatching {
         val world = WebViewCompat.getExecutionWorld(web, WORLD)
         WebViewCompat.addWebMessageListener(web, BRIDGE, setOf("*"), world) { _, message, origin, isMainFrame, reply ->
             if (!attached() || message.type != WebMessageCompat.TYPE_STRING) return@addWebMessageListener
@@ -32,7 +32,7 @@ object PageLoginScript {
                 override fun onNavigationCompleted(navigation: Navigation) {
                     if (!attached() || navigation.isSameDocument) return
                     navigated(false)
-                    if (navigation.didCommit() && !navigation.didCommitErrorPage()) committed()
+                    if (navigation.didCommit() && !navigation.didCommitErrorPage()) committed(navigation.url)
                 }
             })
         }
@@ -148,7 +148,7 @@ object PageLoginScript {
   const disarmedMessage = "$DISARM" + JSON.stringify({ t: token });
   let askedToArm = false;
   const askToArm = () => {
-    if (armed || askedToArm || document !== page || !document.querySelector("input[type=password]")) return;
+    if (armed || askedToArm || document !== page || !Array.from(document.querySelectorAll("input[type=password]")).some(usable)) return;
     askedToArm = true;
     send("$HELLO" + JSON.stringify({ t: token }));
   };
@@ -215,10 +215,16 @@ object PageLoginScript {
     if (el && el.tagName === "INPUT" && el.type === "password") submitted(el);
   }, true);
   addEventListener("click", (e) => {
-    if (!e.isTrusted || !e.target || typeof e.target.closest !== "function") return;
-    const control = e.target.closest("button, input[type=submit]");
-    if (!control || control.type !== "submit" || !control.form) return;
-    submitted(lonePassword(inputsOf(control.form)));
+    if (!e.isTrusted || !(e.target instanceof Element)) return;
+    const control = e.target.closest("button, input[type=submit], input[type=button], input[type=image], [role=button]");
+    if (!control) return;
+    const form = control instanceof HTMLButtonElement || control instanceof HTMLInputElement ? control.form : null;
+    if (form) {
+      if (control.type === "submit" || control.type === "image") submitted(lonePassword(inputsOf(form)));
+      return;
+    }
+    const loose = lonePassword(Array.from(document.querySelectorAll("input")).filter((el) => !el.form));
+    if (loose && valueOf.get.call(loose)) submitted(loose);
   }, true);
   const stillTheBoundField = (found) => {
     if (!found || document !== page) return false;

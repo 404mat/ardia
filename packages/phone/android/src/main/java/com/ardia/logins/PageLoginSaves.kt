@@ -99,6 +99,9 @@ class PageLoginSaves(
     private var armedOrigin: String? = null
     private var armedPost: ((String) -> Unit)? = null
     private var deciding = 0L
+    private var settling: Settle? = null
+
+    private class Settle(val view: Any?)
 
     val holdsPassword: Boolean get() = pending != null
 
@@ -111,6 +114,7 @@ class PageLoginSaves(
         }
         val origin = LoginFields.pageOrigin(committedUrl(), frameOrigin) ?: return true
         LoginSubmits.hello(data)?.let { token ->
+            pending?.let { waiting -> if (token != waiting.token && origin == waiting.origin) wipe() }
             if (armedToken != token && host.eligible(origin.serialized) && runCatching { post(LoginSubmits.arm(token)) }.isSuccess) {
                 armedToken = token
                 armedOrigin = origin.serialized
@@ -140,13 +144,28 @@ class PageLoginSaves(
         decide(waiting, view)
     }
 
-    fun committed(view: Any?) {
+    fun committed(view: Any?, url: String?) {
         val waiting = pending ?: return
-        decide(waiting, view)
+        if (PageOrigin.ofUrl(url) != waiting.origin) return decide(waiting, view)
+        val settle = Settle(view)
+        settling = settle
+        later(SETTLE_MOST_MILLIS) { settled(settle) }
+    }
+
+    fun loaded() {
+        val settle = settling ?: return
+        later(SETTLE_AFTER_LOAD_MILLIS) { settled(settle) }
+    }
+
+    private fun settled(settle: Settle) {
+        if (settling !== settle) return
+        settling = null
+        pending?.let { waiting -> decide(waiting, settle.view) }
     }
 
     private fun decide(waiting: Pending, view: Any?) {
         pending = null
+        settling = null
         val origin = waiting.origin.serialized
         if (clock() - waiting.at > WINDOW_MILLIS || !visible(view) || !host.eligible(origin)) {
             waiting.password.fill('\u0000')
@@ -219,6 +238,7 @@ class PageLoginSaves(
     private fun wipe() {
         pending?.password?.fill('\u0000')
         pending = null
+        settling = null
     }
 
     private fun accepts(token: String): Boolean {
@@ -235,6 +255,8 @@ class PageLoginSaves(
 
     companion object {
         const val WINDOW_MILLIS = 60_000L
+        const val SETTLE_AFTER_LOAD_MILLIS = 2_000L
+        const val SETTLE_MOST_MILLIS = 10_000L
         private const val RATE_WINDOW_MILLIS = 10_000L
         private const val MOST_SUBMITS = 5
     }
