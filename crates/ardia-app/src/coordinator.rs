@@ -5754,6 +5754,92 @@ mod tests {
     }
 
     #[test]
+    fn secondary_windows_wait_while_the_focused_plugin_page_waits_for_discovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = std::fs::canonicalize(dir.path()).unwrap();
+        let store = Arc::new(BrowserStore::in_memory(
+            ardia_state::BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(
+                    ardia_state::persistence::session::LoadOptions::default(),
+                ),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch("unit-primary-plugin-hold"),
+        ));
+        let engine: Arc<dyn BrowserEngine> = Arc::new(ardia_engine::MockBrowserEngine::started());
+        let app = AppCoordinator::new(store, engine, CoordinatorConfig::default());
+        app.show_windows_before_tabs();
+        let service = crate::plugins::create(&app, &data, true);
+        service.begin_async_start();
+        *app.plugins.lock() = Some(Arc::clone(&service));
+        let first = app
+            .dispatch_action(Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: None,
+                url: Some("https://first.example/".into()),
+                frame: None,
+            })
+            .expect("first window")
+            .window
+            .expect("first id");
+        let focused = app
+            .dispatch_action(Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: None,
+                url: Some("ardia://demo-plugin/home".into()),
+                frame: None,
+            })
+            .expect("plugin window")
+            .window
+            .expect("plugin window id");
+        assert_eq!(app.focused_window().as_ref(), Some(&focused));
+        let plugin_tab = app
+            .store()
+            .snapshot()
+            .window(focused.as_str())
+            .and_then(|w| w.active_tab().cloned())
+            .expect("plugin tab");
+        let opened = |app: &AppCoordinator| -> Vec<WindowId> {
+            app.take_effects()
+                .into_iter()
+                .filter_map(|effect| match effect {
+                    ShellEffect::OpenBrowserWindow { window, .. } => Some(window),
+                    _ => None,
+                })
+                .collect()
+        };
+        app.start();
+        assert_eq!(opened(&app), vec![focused]);
+        for _ in 0..3 {
+            app.mark_dirty();
+            app.pump();
+            assert!(
+                opened(&app).is_empty(),
+                "a secondary window opened while the focused plugin page waited for discovery"
+            );
+        }
+        assert!(app.engine_tab(&plugin_tab).is_none());
+        assert!(
+            !app.first_window_tabs_shown
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
+
+        service.finish_discovery();
+        let mut later: Vec<WindowId> = Vec::new();
+        for _ in 0..3 {
+            app.mark_dirty();
+            app.pump();
+            later.extend(opened(&app));
+        }
+        assert!(app.engine_tab(&plugin_tab).is_some());
+        assert_eq!(later, vec![first]);
+        assert!(
+            app.first_window_tabs_shown
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
+    }
+
+    #[test]
     fn saved_plugin_page_and_queued_launch_urls_wait_for_plugin_discovery() {
         let dir = tempfile::tempdir().unwrap();
         let data = std::fs::canonicalize(dir.path()).unwrap();

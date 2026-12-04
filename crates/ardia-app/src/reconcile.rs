@@ -899,6 +899,11 @@ impl AppCoordinator {
             .active_tab()
             .and_then(|tab| live.iter().find(|(shown, _)| shown == tab))
             .map(|(_, engine_tab)| *engine_tab);
+        let tabs_shown = if active.is_some() || window.active_tab().is_none() {
+            WindowTabs::Started
+        } else {
+            WindowTabs::Waiting
+        };
         if let Some(engine_tab) = active {
             let current = self.bridge.lock().engine_active.get(&window.id).copied();
             if current != Some(engine_tab) {
@@ -979,7 +984,7 @@ impl AppCoordinator {
                 self.park_hidden_page(engine_window, engine_tab, first);
             }
         }
-        WindowTabs::Started
+        tabs_shown
     }
 
     pub(crate) fn forget_engine_profile(&self, engine_profile: EngineProfileId) -> Vec<ProfileId> {
