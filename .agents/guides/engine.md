@@ -56,6 +56,8 @@ On desktop Chromium, `PopupBlockerTabHelper` is owned by `TabInterface`, not by 
 
 The Linux app host is stopped both before browser closure and by `PostMainMessageLoopRun`. Stop must claim the stopping phase before invoking app callbacks and return immediately when already stopping or stopped. Clear browser and tab registries after the first native detach; the post-loop call cannot revisit browser-window pointers after Chromium has destroyed them.
 
+Linux hosted quit must post the app keep-alive release together with browser shutdown. When no Chromium browser remains, releasing the last keep-alive can synchronously stop the Rust app. Doing that inside an inline engine call reenters GPUI while `AsyncApp::update` owns its mutable app borrow, even if a Settings window remains open. Posting only `CloseAllBrowsersAndQuit` is insufficient. The queued quit must also check that the committed quit was not cancelled before it runs.
+
 ## GPUI Linux hosted frame geometry
 
 `LinuxHostedFrameView` must implement `RestoredMirroredFrameBorderInsets`, `GetInputInsets`, and `GetRestoredClipRegion`. Chromium's `BrowserFrameView` defaults call `NOTREACHED()` even though these methods are not pure virtual, so a successful compile does not establish a working custom frame. The Linux desktop window host queries them during geometry and DevTools updates. An embedded borderless frame returns empty frame/input insets and a rectangular clip covering its bounds. `test_gpui_hosted_frame.py` exercises these virtual calls through the actual hosted frame class; native F12 and resize verification remains necessary.
