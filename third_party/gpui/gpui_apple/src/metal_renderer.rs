@@ -2861,6 +2861,7 @@ mod tests {
                 style: Default::default(),
                 group_id: None,
                 alpha,
+                triangle: None,
             });
         }
         let bounds = scaled_bounds(8., 8., 8.);
@@ -3027,6 +3028,73 @@ mod tests {
     }
 
     #[test]
+    fn a_gradient_never_dithers_coverage_into_transparent_pixels() -> Result<()> {
+        for deep_color in [false, true] {
+            a_gradient_keeps_transparent_pixels_clear_at(deep_color)?;
+        }
+        Ok(())
+    }
+
+    fn a_gradient_keeps_transparent_pixels_clear_at(deep_color: bool) -> Result<()> {
+        let plum = gpui::hsla(0.9, 0.5, 0.7, 1.);
+        let strip = |x: f32, top: f32, bottom: f32| {
+            let bounds = scaled_bounds(x, 16., 16.);
+            gpui::Quad {
+                bounds,
+                content_mask: ContentMask { bounds },
+                background: gpui::linear_gradient(
+                    180.,
+                    gpui::linear_color_stop(plum.opacity(top), 0.),
+                    gpui::linear_color_stop(plum.opacity(bottom), 1.),
+                ),
+                ..Default::default()
+            }
+        };
+        let mut scene = Scene::default();
+        scene.insert_primitive(strip(0., 0., 0.));
+        scene.insert_primitive(strip(16., 0.0005, 0.));
+        scene.insert_primitive(strip(32., 0.5, 0.5));
+        scene.push_group(0.9);
+        scene.insert_primitive(strip(48., 0., 0.));
+        scene.pop_group();
+        scene.finish();
+
+        let mut renderer =
+            MetalRenderer::new_headless(Arc::new(Mutex::new(InstanceBufferPool::default())))?;
+        renderer.update_transparency(true);
+        renderer.set_drawable_format(drawable_pixel_format(deep_color))?;
+        let image = renderer
+            .render_scene_to_float_image(&scene, size(DevicePixels(64), DevicePixels(16)))?;
+        let quantum = if deep_color { 0.001 } else { 1. / 255. };
+        for y in 0..16 {
+            for x in 0..64 {
+                let [red, green, blue, alpha] = image.get_pixel(x, y).0;
+                let at = format!("deep color {deep_color}, at ({x}, {y})");
+                assert!(
+                    alpha >= 0.
+                        && [red, green, blue]
+                            .iter()
+                            .all(|c| *c >= 0. && *c <= alpha + quantum),
+                    "{at}: {:?} is not a valid premultiplied pixel",
+                    [red, green, blue, alpha]
+                );
+                match x / 16 {
+                    1 => assert!(
+                        alpha <= 0.0005 * 2. + 0.001,
+                        "{at}: alpha {alpha} over twice its ink"
+                    ),
+                    2 => assert!(
+                        (alpha - 0.5).abs() <= 1.5 / 255. + quantum,
+                        "{at}: alpha {alpha} strays past the dither from 0.5"
+                    ),
+                    _ => assert_eq!(alpha, 0., "{at}: a clear gradient gained coverage"),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_faded_group_composites_its_overlapping_children_once() -> Result<()> {
         for deep_color in [false, true] {
             a_faded_group_composites_once_at(deep_color)?;
@@ -3100,6 +3168,7 @@ mod tests {
             style: Default::default(),
             group_id: None,
             alpha: 1.,
+            triangle: None,
         };
         let mut scene = Scene::default();
         scene.insert_primitive(gpui::Quad {
@@ -3180,6 +3249,7 @@ mod tests {
                         style: Default::default(),
                         group_id: None,
                         alpha: 1.,
+                        triangle: None,
                     });
                 } else {
                     scene.insert_primitive(gpui::Quad {
@@ -3807,6 +3877,7 @@ mod tests {
             style: Default::default(),
             group_id: None,
             alpha: 1.,
+            triangle: None,
         });
         glass.finish();
         assert!(renderer.draw(&glass).is_some());

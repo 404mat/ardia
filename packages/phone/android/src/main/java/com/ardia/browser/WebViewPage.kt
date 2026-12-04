@@ -120,6 +120,7 @@ internal class WebViewPage(
     private var pendingVisit: VisitKind? = null
     private var lastCommitAt = Long.MIN_VALUE / 2
     private var lastCommittedUrl: String? = null
+    internal val logins = com.ardia.logins.PageLogins(engine.appContext, isPrivate, committedUrl = { lastCommittedUrl })
     private var failedUrl: String? = null
     private var titledUrl: String? = setup.url.takeIf { setup.title.isNotBlank() }
     private var findQuery = ""
@@ -551,6 +552,7 @@ internal class WebViewPage(
                 engine.mediaSettleSoon()
             }
         }
+        if (engine.supportsMessageListener && com.ardia.logins.LoginStore.isolatedWorldsSupported()) installLogins(web)
         if (engine.supportsMessageListener) {
             val mediaGeneration = media.generation
             WebViewCompat.addWebMessageListener(web, PageScripts.BRIDGE_NAME, setOf("*")) { _, message, origin, isMainFrame, reply ->
@@ -574,6 +576,11 @@ internal class WebViewPage(
                 }
             }
         }
+    }
+
+    @SuppressLint("RequiresFeature")
+    private fun installLogins(web: WebView) {
+        com.ardia.logins.PageLoginScript.install(web, { web === webView }, { data, origin, isMainFrame, reply -> logins.heard(data, origin, isMainFrame, reply, web) }, logins::navigationEvent)
     }
 
     @SuppressLint("RequiresFeature")
@@ -658,6 +665,8 @@ internal class WebViewPage(
         installedBundle = null
         web.stopLoading()
         (web.parent as? ViewGroup)?.removeView(web)
+        logins.navigated()
+        lastCommittedUrl = null
         engine.beforeDestroyWebView(web)
         web.destroy()
         webView = null
@@ -747,6 +756,7 @@ internal class WebViewPage(
 
     internal fun pageStarted(web: WebView, url: String) {
         if (web !== webView) return
+        logins.navigated()
         media.documentChanged()
         viewMoved()
         filterPageUrl = url
@@ -846,6 +856,7 @@ internal class WebViewPage(
         viewMoved()
         val previous = lastCommittedUrl
         lastCommittedUrl = url
+        if (previous == null || BrowserUrl.withoutFragment(previous) != BrowserUrl.withoutFragment(url)) logins.navigated()
         val kind = pendingVisit
         pendingVisit = null
         val now = SystemClock.elapsedRealtime()
@@ -900,6 +911,7 @@ internal class WebViewPage(
 
     internal fun failed(web: WebView, url: String, reason: NetworkFailure) {
         if (web !== webView) return
+        logins.navigated()
         processRecovery.loadFailed()
         failedUrl = url
         update {

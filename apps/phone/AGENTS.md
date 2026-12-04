@@ -41,6 +41,7 @@ On Android, missing on iPhone:
 
 | Feature | iPhone today |
 |---|---|
+| Sync through Google Drive (#6549) | iCloud Drive sync |
 | The page's own player kept by the mini player while embedded frames crowd its 8-frame and 16-token bounds (#6377) | the entry updated longest ago is dropped, main frame or not |
 
 Waiting on the owner (the other phone may have no way to match):
@@ -60,3 +61,5 @@ These are decided and are not gaps:
 - Liquid Glass is drawn differently on each phone; the look is the same.
 - Control Center controls on iPhone are Quick Settings tiles on Android.
 - Full Page screenshots on iPhone is Capture more on Android.
+- Synced passwords fill only in Ardia's own tabs, including private tabs, on both iPhone and Android
+  (owner, 2026-12-03).
