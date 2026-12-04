@@ -717,6 +717,12 @@ impl TestAppContext {
         self.test_window(window).take_woken_native_views()
     }
 
+    #[allow(missing_docs)]
+    pub fn set_refuses_native_view_wakes(&self, window: AnyWindowHandle, refuses: bool) {
+        self.test_window(window)
+            .set_refuses_native_view_wakes(refuses);
+    }
+
     /// Returns a stream of notifications whenever the Entity is updated.
     pub fn notifications<T: 'static>(
         &mut self,

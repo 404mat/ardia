@@ -284,6 +284,7 @@ struct Recorded {
     tab_pictures: HashMap<TabId, Arc<gpui::RenderImage>>,
     media_access: HashMap<TabId, crate::host_data::MediaCapture>,
     remembered_pictures: Vec<TabId>,
+    finished_tab_switches: Vec<(WindowId, TabId)>,
     switcher_keys_up: bool,
     launch_cards: std::collections::HashSet<TabId>,
     user_zooms: Vec<(WindowId, TabId)>,
@@ -407,6 +408,10 @@ impl MockUiHost {
 
     pub fn remembered_pictures(&self) -> Vec<TabId> {
         self.recorded.lock().remembered_pictures.clone()
+    }
+
+    pub fn take_finished_tab_switches(&self) -> Vec<(WindowId, TabId)> {
+        std::mem::take(&mut self.recorded.lock().finished_tab_switches)
     }
 
     pub fn close_menu(&self, keys_up: bool) {
@@ -998,6 +1003,13 @@ impl UiHost for MockUiHost {
             .lock()
             .remembered_pictures
             .push(tab_id.clone());
+    }
+
+    fn finish_tab_switch(&self, window_id: &WindowId, tab_id: &TabId) {
+        self.recorded
+            .lock()
+            .finished_tab_switches
+            .push((window_id.clone(), tab_id.clone()));
     }
 
     fn capture_shown(&self, _window_id: &WindowId) -> Option<crate::window::capture::CaptureShown> {

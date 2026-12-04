@@ -2810,11 +2810,13 @@ impl PlatformWindow for MacWindow {
         native_views::set_corner_radius(&self.0, id, radii);
     }
 
-    fn wake_native_view_behind(&self, id: gpui::NativeViewId, behind: gpui::NativeViewId) {
-        if native_views::wake_behind(&self.0, id, behind) {
+    fn wake_native_view_behind(&self, id: gpui::NativeViewId, behind: gpui::NativeViewId) -> bool {
+        let woken = native_views::wake_behind(&self.0, id, behind);
+        if woken {
             self.0.lock().commit_display_after =
                 Some(std::time::Instant::now() + WAKE_COMMIT_YIELD);
         }
+        woken
     }
 
     // GPUI calls this without waking the frame waker when a window only needs

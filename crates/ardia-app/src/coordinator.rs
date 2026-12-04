@@ -243,6 +243,7 @@ pub struct Bridge {
     pub engine_active: HashMap<WindowId, EngineTabId>,
     pub deferred_activate: HashMap<WindowId, (EngineWindowId, EngineTabId, TabId, u64)>,
     pub deferred_activate_seq: u64,
+    pub released_tab_switches: HashMap<WindowId, TabId>,
     pub strip_follow: crate::strip_follow::StripFollow,
     pub window_profiles: HashMap<WindowId, ProfileId>,
     pub applied: HashMap<TabId, Applied>,
@@ -4933,10 +4934,11 @@ impl UiHost for AppCoordinator {
         self.remember_picture(tab_id);
     }
 
-    fn finish_tab_switch(&self, window_id: &WindowId) {
+    fn finish_tab_switch(&self, window_id: &WindowId, tab_id: &TabId) {
         let window_id = window_id.clone();
+        let tab_id = tab_id.clone();
         self.post(move |coordinator| {
-            coordinator.flush_deferred_activate(&window_id, None);
+            coordinator.release_tab_switch(&window_id, &tab_id);
         });
     }
 

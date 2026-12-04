@@ -731,9 +731,12 @@ impl BrowserWindowView {
                 ardia_telemetry::counts::count("window_pages_shown_this_turn");
                 window.draw_this_turn();
                 self.switch_hold = self.begin_switch_hold(before, &shown_now, cx);
-                self.wake_switch_hold_page(window, cx);
+                let woken = self.wake_switch_hold_page(window, cx);
                 if self.switch_hold.is_none() {
-                    self.host.finish_tab_switch(&self.window_id);
+                    self.finish_active_tab_switch();
+                } else if !woken {
+                    ardia_telemetry::counts::count("tab_switch_page_wakes_refused");
+                    self.release_tab_switch();
                 }
             }
         }
@@ -3302,16 +3305,36 @@ impl BrowserWindowView {
         Some(hold)
     }
 
-    fn wake_switch_hold_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn finish_active_tab_switch(&self) {
+        if let Some(tab) = self
+            .state
+            .window(self.window_id.as_str())
+            .and_then(|browser| browser.active_tab())
+        {
+            self.host.finish_tab_switch(&self.window_id, tab);
+        }
+    }
+
+    fn release_tab_switch(&mut self) {
+        let Some(hold) = self.switch_hold.as_mut() else {
+            return;
+        };
+        if hold.release() {
+            let incoming = hold.incoming.clone();
+            self.host.finish_tab_switch(&self.window_id, &incoming);
+        }
+    }
+
+    fn wake_switch_hold_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some((outgoing, incoming)) = self
             .switch_hold
             .as_ref()
             .map(|hold| (hold.outgoing.clone(), hold.incoming.clone()))
         else {
-            return;
+            return false;
         };
         let Some(outgoing_view) = self.natives.view_of(&outgoing, self.gpui_window, cx) else {
-            return;
+            return false;
         };
         let incoming_view = self
             .natives
@@ -3324,9 +3347,9 @@ impl BrowserWindowView {
                 self.natives
                     .attach(&incoming, false, handle, self.look.p.card, window, cx)
             });
-        if let Some(incoming_view) = incoming_view {
-            window.wake_native_view_behind(&incoming_view, &outgoing_view);
-        }
+        incoming_view.is_some_and(|incoming_view| {
+            window.wake_native_view_behind(&incoming_view, &outgoing_view)
+        })
     }
 
     fn settle_switch_hold(&mut self, window: &mut Window) -> Option<(TabId, TabId)> {
@@ -3334,7 +3357,7 @@ impl BrowserWindowView {
         let hold = self.switch_hold.as_ref()?;
         if self.shown_page_ids().as_slice() != [hold.incoming.clone()] {
             self.switch_hold = None;
-            self.host.finish_tab_switch(&self.window_id);
+            self.finish_active_tab_switch();
             return None;
         }
         let now = crate::sidebar::motion_clock::now();
@@ -3347,8 +3370,13 @@ impl BrowserWindowView {
         }
         match settled {
             Settled::Holding => {
+                let held = (hold.outgoing.clone(), hold.incoming.clone());
+                if hold.due_for_release(now) {
+                    ardia_telemetry::counts::count("tab_switch_engine_released_at_deadline");
+                    self.release_tab_switch();
+                }
                 window.request_animation_frame();
-                return Some((hold.outgoing.clone(), hold.incoming.clone()));
+                return Some(held);
             }
             Settled::Drawn => {
                 ardia_telemetry::counts::count("tab_switch_pages_held_until_drawn");
@@ -3362,8 +3390,11 @@ impl BrowserWindowView {
             }
             Settled::Gone => {}
         }
+        let unreleased = (!hold.released()).then(|| hold.incoming.clone());
         self.switch_hold = None;
-        self.host.finish_tab_switch(&self.window_id);
+        if let Some(incoming) = unreleased {
+            self.host.finish_tab_switch(&self.window_id, &incoming);
+        }
         None
     }
 

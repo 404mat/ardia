@@ -771,7 +771,7 @@ pub trait UiHost: Send + Sync + 'static {
 
     fn remember_tab_picture(&self, _tab_id: &TabId) {}
 
-    fn finish_tab_switch(&self, _window_id: &WindowId) {}
+    fn finish_tab_switch(&self, _window_id: &WindowId, _tab_id: &TabId) {}
 
     fn capture_shown(&self, _window_id: &WindowId) -> Option<crate::window::capture::CaptureShown> {
         None

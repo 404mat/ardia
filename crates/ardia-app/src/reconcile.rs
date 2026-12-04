@@ -16,7 +16,8 @@ use crate::coordinator::{AppCoordinator, Applied, HostedWindow, ShellEffect};
 
 const PROFILE_ATTEMPTS: u32 = 3;
 const WINDOW_ATTEMPTS: u32 = 2;
-const DEFERRED_ACTIVATE_DEADLINE: std::time::Duration = std::time::Duration::from_millis(40);
+const DEFERRED_ACTIVATE_DEADLINE: std::time::Duration =
+    ardia_ui::window::switch_hold::SWITCH_ACTIVATE_AFTER;
 
 pub(crate) enum ExpectedProfile {
     Regular(String),
@@ -686,6 +687,7 @@ impl AppCoordinator {
                     .insert(engine_window, crate::counted::token());
                 bridge.engine_active.remove(&window);
                 bridge.deferred_activate.remove(&window);
+                bridge.released_tab_switches.remove(&window);
                 bridge.strip_follow.forget(&window);
                 bridge.shown.remove(&window);
                 bridge.window_profiles.remove(&window);
@@ -788,14 +790,16 @@ impl AppCoordinator {
             .and_then(|tab| live.iter().find(|(shown, _)| shown == tab))
             .map(|(_, engine_tab)| *engine_tab);
         if let Some(engine_tab) = active {
-            let (current, already_deferred) = {
-                let bridge = self.bridge.lock();
+            let (current, already_deferred, released_early) = {
+                let mut bridge = self.bridge.lock();
+                let released = bridge.released_tab_switches.remove(&window.id);
                 (
                     bridge.engine_active.get(&window.id).copied(),
                     bridge
                         .deferred_activate
                         .get(&window.id)
                         .is_some_and(|(_, pending, _, _)| *pending == engine_tab),
+                    released.is_some_and(|tab| window.active_tab() == Some(&tab)),
                 )
             };
             if current == Some(engine_tab) {
@@ -806,6 +810,7 @@ impl AppCoordinator {
                 }
                 let now = std::time::Instant::now();
                 let defer_for_wake = cfg!(target_os = "macos")
+                    && !released_early
                     && current.is_some()
                     && self.gpui_window(&window.id).is_some()
                     && window.active_tab().is_some_and(|tab| {
@@ -932,6 +937,23 @@ impl AppCoordinator {
                 log::debug!("{window_id} couldn't show its tab: {problem}")
             }
         }
+    }
+
+    pub(crate) fn release_tab_switch(&self, window_id: &WindowId, tab_id: &TabId) {
+        {
+            let mut bridge = self.bridge.lock();
+            match bridge.deferred_activate.get(window_id) {
+                Some((_, _, pending, _)) if pending == tab_id => {}
+                Some(_) => return,
+                None => {
+                    bridge
+                        .released_tab_switches
+                        .insert(window_id.clone(), tab_id.clone());
+                    return;
+                }
+            }
+        }
+        self.flush_deferred_activate(window_id, None);
     }
 
     pub(crate) fn flush_deferred_activate(&self, window_id: &WindowId, expected_seq: Option<u64>) {
@@ -2511,6 +2533,94 @@ mod little_frame_tests {
         assert!(dark[1].r < light[0].r);
         app.reconcile();
         assert_eq!(colors(), dark);
+    }
+
+    #[test]
+    fn a_released_tab_switch_shows_its_deferred_tab_and_an_early_release_is_spent_by_reconcile() {
+        use ardia_engine::mock::MockCall;
+
+        let (app, engine) = coordinator_with_mock();
+        let window = app.store().snapshot().window_order[0].clone();
+        let first = app
+            .store()
+            .snapshot()
+            .window(window.as_str())
+            .and_then(|browser| browser.active_tab())
+            .cloned()
+            .expect("the window starts with a tab");
+        let second = app
+            .dispatch_action(Action::NewTab {
+                window: window.clone(),
+                tab: ardia_state::actions::NewTab {
+                    url: Some("https://second.example/".into()),
+                    ..Default::default()
+                },
+            })
+            .unwrap()
+            .tab
+            .unwrap();
+        app.pump();
+        let engine_window = app.engine_window(&window).expect("bound window");
+        let first_engine = app.engine_tab(&first).expect("bound first tab");
+        assert_eq!(
+            app.bridge.lock().engine_active.get(&window).copied(),
+            app.engine_tab(&second)
+        );
+
+        app.store()
+            .dispatch(Action::ActivateTab { tab: first.clone() })
+            .unwrap();
+        app.bridge.lock().deferred_activate.insert(
+            window.clone(),
+            (engine_window, first_engine, first.clone(), 1),
+        );
+        let activations = || {
+            engine
+                .calls()
+                .into_iter()
+                .filter(|call| {
+                    matches!(
+                        call,
+                        MockCall::Window(id, ardia_engine::WindowCommand::ActivateTab { tab })
+                            if *id == engine_window && *tab == first_engine
+                    )
+                })
+                .count()
+        };
+        let before = activations();
+
+        app.release_tab_switch(&window, &second);
+        assert_eq!(
+            activations(),
+            before,
+            "a release for an older switch leaves the pending one alone"
+        );
+        assert!(app.bridge.lock().deferred_activate.contains_key(&window));
+
+        app.release_tab_switch(&window, &first);
+        assert_eq!(
+            activations(),
+            before + 1,
+            "the release shows the deferred tab at once"
+        );
+        assert!(!app.bridge.lock().deferred_activate.contains_key(&window));
+        assert_eq!(
+            app.bridge.lock().engine_active.get(&window).copied(),
+            Some(first_engine)
+        );
+
+        app.release_tab_switch(&window, &first);
+        assert_eq!(
+            app.bridge.lock().released_tab_switches.get(&window),
+            Some(&first),
+            "a release that arrives before its deferral is remembered"
+        );
+        app.reconcile();
+        assert_eq!(
+            app.bridge.lock().released_tab_switches.get(&window),
+            None,
+            "reconcile spends the early release"
+        );
     }
 
     #[cfg(target_os = "macos")]

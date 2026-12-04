@@ -4,7 +4,7 @@ use gpui::{AppContext as _, NativeViewId, TestAppContext};
 
 use super::support::Browser;
 use crate::host::UiHost;
-use crate::window::switch_hold::SWITCH_HOLD_MAX;
+use crate::window::switch_hold::{SWITCH_ACTIVATE_AFTER, SWITCH_HOLD_MAX};
 
 fn handle_of(raw: usize) -> ardia_engine::NativeViewHandle {
     ardia_engine::NativeViewHandle(raw as *mut std::ffi::c_void)
@@ -291,5 +291,93 @@ fn window_title_waits_for_switch_hold_to_settle(cx: &mut TestAppContext) {
         before_title,
         "window title updates as soon as switch hold settles"
     );
+    crate::sidebar::motion_clock::run_freely();
+}
+
+#[gpui::test]
+fn a_refused_wake_releases_the_engine_switch_at_once_and_still_holds(cx: &mut TestAppContext) {
+    let (browser, first, second) = two_pages(cx);
+    let first_view = view_id(&browser, cx, &first);
+    let second_view = view_id(&browser, cx, &second);
+    browser.act(cx, Action::ActivateTab { tab: first.clone() });
+    browser.redraw(cx);
+    let _ = browser.host.take_finished_tab_switches();
+    cx.set_refuses_native_view_wakes(browser.handle.into(), true);
+
+    browser.host.set_page_frame(second.clone(), cold(71));
+    browser.act(
+        cx,
+        Action::ActivateTab {
+            tab: second.clone(),
+        },
+    );
+    assert_eq!(
+        browser.host.take_finished_tab_switches(),
+        vec![(browser.window.clone(), second.clone())],
+        "a page that couldn't be woken behind the outgoing one is shown by the engine at once, not after a timer"
+    );
+    assert_eq!(
+        painted(&browser, cx),
+        [(second_view, 0.0), (first_view, 1.0)],
+        "the outgoing page stays up until the new one draws"
+    );
+
+    browser.host.set_page_frame(second.clone(), drawn(72));
+    assert_eq!(painted(&browser, cx), [(second_view, 1.0)]);
+    assert_eq!(
+        browser.host.take_finished_tab_switches(),
+        Vec::new(),
+        "a hold releases the engine switch once"
+    );
+    cx.set_refuses_native_view_wakes(browser.handle.into(), false);
+    crate::sidebar::motion_clock::run_freely();
+}
+
+#[gpui::test]
+fn a_woken_page_that_has_not_drawn_releases_the_engine_switch_from_the_frame_at_its_deadline(
+    cx: &mut TestAppContext,
+) {
+    let (browser, first, second) = two_pages(cx);
+    let first_view = view_id(&browser, cx, &first);
+    let second_view = view_id(&browser, cx, &second);
+    browser.act(cx, Action::ActivateTab { tab: first.clone() });
+    browser.redraw(cx);
+    let _ = browser.host.take_finished_tab_switches();
+
+    browser.host.set_page_frame(second.clone(), cold(81));
+    browser.act(
+        cx,
+        Action::ActivateTab {
+            tab: second.clone(),
+        },
+    );
+    assert_eq!(
+        cx.take_woken_native_views(browser.handle.into()),
+        vec![(second_view, first_view)]
+    );
+    assert_eq!(
+        painted(&browser, cx),
+        [(second_view, 0.0), (first_view, 1.0)]
+    );
+    assert_eq!(
+        browser.host.take_finished_tab_switches(),
+        Vec::new(),
+        "a woken page gets its chance to draw before the engine switches"
+    );
+
+    crate::sidebar::motion_clock::advance(SWITCH_ACTIVATE_AFTER);
+    assert_eq!(
+        painted(&browser, cx),
+        [(second_view, 0.0), (first_view, 1.0)]
+    );
+    assert_eq!(
+        browser.host.take_finished_tab_switches(),
+        vec![(browser.window.clone(), second.clone())],
+        "the first frame past the deadline releases the engine switch without waiting on a timer"
+    );
+
+    browser.host.set_page_frame(second.clone(), drawn(82));
+    assert_eq!(painted(&browser, cx), [(second_view, 1.0)]);
+    assert_eq!(browser.host.take_finished_tab_switches(), Vec::new());
     crate::sidebar::motion_clock::run_freely();
 }

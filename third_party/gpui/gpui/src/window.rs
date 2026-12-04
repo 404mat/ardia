@@ -3689,9 +3689,9 @@ impl Window {
     }
 
     #[allow(missing_docs)]
-    pub fn wake_native_view_behind(&self, view: &NativeView, behind: &NativeView) {
+    pub fn wake_native_view_behind(&self, view: &NativeView, behind: &NativeView) -> bool {
         self.platform_window
-            .wake_native_view_behind(view.id(), behind.id());
+            .wake_native_view_behind(view.id(), behind.id())
     }
 
     /// Schedule a frame to be drawn on the next animation frame.
