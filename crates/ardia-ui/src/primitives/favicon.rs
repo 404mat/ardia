@@ -112,6 +112,7 @@ const LENIENT_BASE64: base64::engine::GeneralPurpose = base64::engine::GeneralPu
 );
 
 const GZIP_MAGIC: [u8; 2] = [0x1f, 0x8b];
+const MAX_SVG_NODES: usize = 4096;
 
 thread_local! {
     static SVG_RENDERER: gpui::SvgRenderer = gpui::SvgRenderer::new(Arc::new(()));
@@ -197,10 +198,38 @@ fn svg_size(bytes: &[u8]) -> Option<(f32, f32)> {
         },
         ..usvg::Options::default()
     };
-    let size = usvg::Tree::from_data(bytes, &options).ok()?.size();
+    let tree = usvg::Tree::from_data(bytes, &options).ok()?;
+    if !tree.patterns().is_empty() || !tree.filters().is_empty() {
+        return None;
+    }
+    let mut left = MAX_SVG_NODES;
+    if !within_node_budget(tree.root(), &mut left) {
+        return None;
+    }
+    let size = tree.size();
     let (width, height) = (size.width(), size.height());
     (width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0)
         .then_some((width, height))
+}
+
+fn within_node_budget(group: &usvg::Group, left: &mut usize) -> bool {
+    for node in group.children() {
+        let Some(rest) = left.checked_sub(1) else {
+            return false;
+        };
+        *left = rest;
+        if let usvg::Node::Group(inner) = node
+            && !within_node_budget(inner, left)
+        {
+            return false;
+        }
+        let mut fits = true;
+        node.subroots(|subroot| fits = fits && within_node_budget(subroot, left));
+        if !fits {
+            return false;
+        }
+    }
+    true
 }
 
 fn svg_raster(bytes: &[u8], side: u32) -> Option<image::RgbaImage> {
@@ -742,6 +771,45 @@ mod tests {
         assert_eq!(image.format, ImageFormat::Png);
         let shown = image::load_from_memory(&image.bytes).expect("a png");
         (shown.width(), shown.height())
+    }
+
+    fn svg_uri(svg: &str) -> String {
+        format!(
+            "data:image/svg+xml,{}",
+            svg.replace('<', "%3C")
+                .replace('>', "%3E")
+                .replace('#', "%23")
+        )
+    }
+
+    #[test]
+    fn svgs_whose_paint_needs_an_offscreen_surface_are_refused_before_rendering() {
+        for svg in [
+            "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><defs><pattern id='p' width='100000' height='100000' patternUnits='userSpaceOnUse' patternTransform='scale(1000)'><rect width='100000' height='100000' fill='#e33'/></pattern></defs><rect width='16' height='16' fill='url(#p)'/></svg>",
+            "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><defs><pattern id='p' width='4' height='4' patternUnits='userSpaceOnUse'><rect width='2' height='2' fill='#e33'/></pattern><mask id='m'><rect width='16' height='16' fill='url(#p)'/></mask></defs><rect width='16' height='16' fill='#e33' mask='url(#m)'/></svg>",
+            "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><defs><filter id='f' x='-100000' y='-100000' width='200000' height='200000' filterUnits='userSpaceOnUse'><feGaussianBlur stdDeviation='1'/></filter></defs><rect width='16' height='16' fill='#e33' filter='url(#f)'/></svg>",
+        ] {
+            assert!(svg_size(svg.as_bytes()).is_none(), "{svg}");
+            let uri = svg_uri(svg);
+            assert!(decode_data_uri(&uri).is_none(), "{svg}");
+            assert_eq!(
+                favicon_of("https://example.com", Some(&uri), None, "example.com"),
+                Favicon::Letter('E'),
+                "{svg}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_svg_with_too_many_nodes_is_refused_and_masks_and_clips_still_render() {
+        let crowded = format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'>{}</svg>",
+            "<rect width='1' height='1' fill='#e33'/>".repeat(MAX_SVG_NODES + 1)
+        );
+        assert!(svg_size(crowded.as_bytes()).is_none());
+        let clipped = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><defs><clipPath id='c'><circle cx='8' cy='8' r='7'/></clipPath><mask id='m'><rect width='16' height='16' fill='#fff'/></mask></defs><rect width='16' height='16' fill='#e33' clip-path='url(#c)' mask='url(#m)'/></svg>";
+        let image = decode_data_uri(&svg_uri(clipped)).expect("a clipped svg");
+        assert_eq!(shown_side(&image), (DATA_URI_SIDE, DATA_URI_SIDE));
     }
 
     #[test]

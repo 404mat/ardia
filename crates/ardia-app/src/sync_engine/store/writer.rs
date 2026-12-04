@@ -38,6 +38,7 @@ pub const UBIQUITOUS_DIR: &str = "sync_store_ubiquitous_dir";
 pub const DAMAGED: &str = "sync_store_damaged";
 pub const OVERSIZED_WRITES: &str = "sync_store_oversized_writes";
 pub const OVERSIZED_OPENS: &str = "sync_store_oversized_opens";
+pub const COMPACTED_TO_FIT: &str = "sync_store_compacted_to_fit";
 
 #[derive(Default)]
 struct Dirty {
@@ -717,7 +718,7 @@ impl SyncStore {
         Ok(())
     }
 
-    pub fn commit(&mut self, base: HeadId, txn: Txn) -> Result<HeadId, CommitError> {
+    pub fn commit(&mut self, base: HeadId, mut txn: Txn) -> Result<HeadId, CommitError> {
         let consent = counts::consent_in_scope();
         self.writable(base)?;
         if txn.is_empty() && self.acks_queued.is_empty() {
@@ -756,16 +757,38 @@ impl SyncStore {
         };
         let body = (!txn.entries.is_empty() || clock.is_some()).then(|| FrameBody {
             clock,
-            entries: txn.entries,
+            entries: std::mem::take(&mut txn.entries),
         });
-        let sealing = match (&body, &self.keys) {
-            (Some(body), Some(keys)) => Some((body, keys.as_ref())),
-            (Some(_), None) => return Err(CommitError::Locked),
-            (None, _) => None,
-        };
-        let measured = encoded_len(&header, sealing.map(|(body, _)| body));
+        if body.is_some() && self.keys.is_none() {
+            return Err(CommitError::Locked);
+        }
+        let measured = encoded_len(&header, body.as_ref());
         let loaded = measured.map(|len| self.snapshot_bytes + self.bytes + len);
+        let cap = loaded_state_cap(self.fs.as_ref());
+        let over = loaded.is_some_and(|len| len > cap);
+        let fits_after_compaction = || {
+            let (_, compacted) = self.measured_compaction();
+            compacted
+                .zip(measured)
+                .is_some_and(|(snapshot, step)| snapshot.saturating_add(step) <= cap)
+        };
+        if over && self.head.id.n > 0 && fits_after_compaction() {
+            let compacted = match self.compact(base) {
+                Ok(id) => Some(id),
+                Err(CommitError::Unsynced(_)) => Some(self.head.id),
+                Err(CommitError::Io(problem)) => return Err(CommitError::Io(problem)),
+                Err(_) => None,
+            };
+            if let Some(id) = compacted {
+                counts::add_for(consent.as_ref(), COMPACTED_TO_FIT, 1);
+                if let Some(body) = body {
+                    txn.entries = body.entries;
+                }
+                return self.commit(id, txn);
+            }
+        }
         self.readable_back(consent.as_ref(), "the saved state with this step", loaded)?;
+        let sealing = body.as_ref().zip(self.keys.as_deref());
         let encoded = encode(&header, generation, n, sealing)
             .ok_or_else(|| CommitError::Io("the step couldn't be sealed".into()))?;
         debug_assert_eq!(Some(encoded.bytes.len() as u64), measured);
@@ -1089,18 +1112,10 @@ impl SyncStore {
             || (self.head.id.n > 0 && now - self.compacted_at >= COMPACT_EVERY_MS)
     }
 
-    pub fn compact(&mut self, base: HeadId) -> Result<HeadId, CommitError> {
-        self.writable(base)?;
-        if self.head.locked {
-            return Err(CommitError::Locked);
-        }
-        if self.head.setup.is_some() && self.keys.is_none() {
-            return Err(CommitError::Locked);
-        }
-        let head = self.head.clone();
-        let generation = head.id.generation + 1;
+    fn measured_compaction(&self) -> (SnapshotHeader, Option<u64>) {
+        let head = &self.head;
         let header = snapshot_header(
-            generation,
+            head.id.generation + 1,
             head.setup.as_ref(),
             head.device.as_ref(),
             &head.doc,
@@ -1113,6 +1128,20 @@ impl SyncStore {
             &head.sgens,
             head.clock.as_deref(),
         );
+        (header, measured)
+    }
+
+    pub fn compact(&mut self, base: HeadId) -> Result<HeadId, CommitError> {
+        self.writable(base)?;
+        if self.head.locked {
+            return Err(CommitError::Locked);
+        }
+        if self.head.setup.is_some() && self.keys.is_none() {
+            return Err(CommitError::Locked);
+        }
+        let head = self.head.clone();
+        let generation = head.id.generation + 1;
+        let (header, measured) = self.measured_compaction();
         let consent = counts::consent_in_scope();
         self.readable_back(consent.as_ref(), "the new state", measured)?;
         one_link_per_sync_id(&head.doc).map_err(CommitError::Invalid)?;

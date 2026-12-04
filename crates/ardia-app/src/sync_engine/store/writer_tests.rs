@@ -1849,7 +1849,7 @@ fn store_with_steps(dir: &Path, steps: usize) -> u64 {
 
 #[test]
 fn an_already_oversized_snapshot_on_disk_pauses_sync_without_being_read_or_deleted() {
-    let _started = crate::telemetry::test_client::start(true);
+    let _started = crate::telemetry::test_client::start_isolated(true);
     oversized_opens_counted();
     let at = tempfile::tempdir().unwrap();
     let generation = store_with_steps(at.path(), 1);
@@ -1882,7 +1882,7 @@ fn an_already_oversized_snapshot_on_disk_pauses_sync_without_being_read_or_delet
 
 #[test]
 fn a_legacy_check_of_an_oversized_head_after_open_counts_nothing_more() {
-    let _started = crate::telemetry::test_client::start(true);
+    let _started = crate::telemetry::test_client::start_isolated(true);
     oversized_opens_counted();
     let at = tempfile::tempdir().unwrap();
     let generation = store_with_steps(at.path(), 1);
@@ -1905,7 +1905,7 @@ fn a_legacy_check_of_an_oversized_head_after_open_counts_nothing_more() {
 
 #[test]
 fn an_oversized_step_after_an_unreadable_one_is_probed_by_size_not_read() {
-    let _started = crate::telemetry::test_client::start(true);
+    let _started = crate::telemetry::test_client::start_isolated(true);
     let at = tempfile::tempdir().unwrap();
     let generation = store_with_steps(at.path(), 3);
     let dir = store_root(at.path()).join(gen_dir(generation));
@@ -1928,7 +1928,7 @@ fn an_oversized_step_after_an_unreadable_one_is_probed_by_size_not_read() {
 
 #[test]
 fn an_oversized_current_is_refused_from_its_size() {
-    let _started = crate::telemetry::test_client::start(true);
+    let _started = crate::telemetry::test_client::start_isolated(true);
     oversized_opens_counted();
     let at = tempfile::tempdir().unwrap();
     store_with_steps(at.path(), 1);
@@ -1956,13 +1956,22 @@ fn an_oversized_current_is_refused_from_its_size() {
     assert_eq!(oversized_opens_counted(), 0);
 }
 
+fn head_generation_bytes(data: &Path, generation: u64) -> u64 {
+    let dir = store_root(data).join(gen_dir(generation));
+    RealFs
+        .list(&dir)
+        .unwrap()
+        .iter()
+        .map(|name| std::fs::metadata(dir.join(name)).unwrap().len())
+        .sum()
+}
+
 #[test]
-fn steps_stop_once_the_saved_chain_would_pass_what_a_launch_loads() {
-    let _started = crate::telemetry::test_client::start(true);
+fn steps_stop_once_the_saved_state_itself_would_pass_what_a_launch_loads() {
+    let _started = crate::telemetry::test_client::start_isolated(true);
     oversized_writes_counted();
     let at = tempfile::tempdir().unwrap();
     let (fs, mut store) = small_reads_at(at.path());
-    let generation = store.head().id.generation;
     let mut landed = store.head().clone();
     let mut refused = None;
     for step in 0..256 {
@@ -1979,16 +1988,10 @@ fn steps_stop_once_the_saved_chain_would_pass_what_a_launch_loads() {
         matches!(refused, Some(CommitError::Io(_))),
         "steps kept landing past the cap: {refused:?}"
     );
-    assert_eq!(oversized_writes_counted(), 1);
+    assert!(oversized_writes_counted() >= 1);
     assert_eq!(store.head().id, landed.id);
-    assert_eq!(store.head().id.generation, generation);
-    let dir = store_root(at.path()).join(gen_dir(generation));
-    let on_disk: u64 = RealFs
-        .list(&dir)
-        .unwrap()
-        .iter()
-        .map(|name| std::fs::metadata(dir.join(name)).unwrap().len())
-        .sum();
+    let generation = landed.id.generation;
+    let on_disk = head_generation_bytes(at.path(), generation);
     assert!(on_disk <= SMALL_CAP, "{on_disk} bytes saved");
     drop(store);
     for _ in 0..3 {
@@ -1997,6 +2000,38 @@ fn steps_stop_once_the_saved_chain_would_pass_what_a_launch_loads() {
         assert!(again.head().same_contents(&landed));
         assert!(commit_scope(&mut again, "late", &bulky_scope("late", 1)).is_err());
     }
+}
+
+#[test]
+fn a_chain_near_the_cap_compacts_and_the_step_lands() {
+    let _started = crate::telemetry::test_client::start_isolated(true);
+    oversized_writes_counted();
+    let at = tempfile::tempdir().unwrap();
+    let (fs, mut store) = small_reads_at(at.path());
+    let first = store.head().id.generation;
+    for step in 0..8 {
+        commit_scope(&mut store, "a", &bulky_scope(&format!("a{step}"), 1)).unwrap();
+    }
+    drop(store);
+    let mut store = SyncStore::open(at.path(), fs.clone()).unwrap();
+    store.unlock(keys()).unwrap();
+    for step in 8..48 {
+        commit_scope(&mut store, "a", &bulky_scope(&format!("a{step}"), 1))
+            .unwrap_or_else(|problem| panic!("step {step} was refused: {problem:?}"));
+        let generation = store.head().id.generation;
+        let on_disk = head_generation_bytes(at.path(), generation);
+        assert!(on_disk <= SMALL_CAP, "step {step}: {on_disk} bytes saved");
+    }
+    let landed = store.head().clone();
+    assert!(landed.id.generation > first);
+    let counted = ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
+    let count = |name: &str| counted.get(name).and_then(Value::as_u64).unwrap_or(0);
+    assert!(count(super::writer::COMPACTED_TO_FIT) >= 1, "{counted:?}");
+    assert_eq!(count(OVERSIZED_WRITES), 0, "{counted:?}");
+    drop(store);
+    let mut again = SyncStore::open(at.path(), fs).unwrap();
+    again.unlock(keys()).unwrap();
+    assert!(again.head().same_contents(&landed));
 }
 
 #[test]
