@@ -71,42 +71,50 @@ test("groupAlive counts a group whose only members are exited but unreaped as go
 test("groupAlive returns true when the process-group leader is a zombie but a child member is still alive in the same group", { skip: process.platform === "win32" && "no process groups on Windows" }, async (t) => {
   const script = [
     "$| = 1;",
-    "pipe(my $r, my $w) or die qq(pipe: $!\\n);",
+    "pipe(my $lr, my $lw) or die qq(pipe l: $!\\n);",
+    "pipe(my $gr, my $gw) or die qq(pipe g: $!\\n);",
     "my $leader = fork // die qq(fork leader: $!\\n);",
     "unless ($leader) {",
-    "  setpgrp(0, 0) or die qq(setpgrp: $!\\n);",
-    "  my $member = fork // die qq(fork member: $!\\n);",
-    "  unless ($member) {",
-    "    close $r;",
-    "    close STDOUT;",
-    "    print $w qq($$\\n);",
-    "    close $w;",
-    "    <STDIN>;",
-    "    exit 0;",
-    "  }",
-    "  close $w;",
-    "  close $r;",
+    "  close $lr; close $gw; close STDIN; close STDOUT;",
+    "  setpgrp(0, 0) or die qq(setpgrp leader: $!\\n);",
+    "  print $lw qq(ok\\n); close $lw;",
+    "  <$gr>; close $gr;",
     "  exit 0;",
     "}",
-    "close $w;",
-    "my $member = <$r>;",
-    "close $r;",
-    "chomp $member;",
+    "close $lw; close $gr;",
+    "my $lok = <$lr>; close $lr;",
+    "unless (defined $lok && $lok eq qq(ok\\n)) { close $gw; waitpid $leader, 0; die qq(leader failed\\n); }",
+    "pipe(my $mr, my $mw) or die qq(pipe m: $!\\n);",
+    "pipe(my $sr, my $sw) or die qq(pipe s: $!\\n);",
+    "my $member = fork // die qq(fork member: $!\\n);",
+    "unless ($member) {",
+    "  close $gw; close $mr; close $sw; close STDIN; close STDOUT;",
+    "  setpgrp(0, $leader) or die qq(setpgrp member: $!\\n);",
+    "  print $mw qq(ok\\n); close $mw;",
+    "  <$sr>; close $sr;",
+    "  exit 0;",
+    "}",
+    "close $mw; close $sr;",
+    "my $mok = <$mr>; close $mr;",
+    "unless (defined $mok && $mok eq qq(ok\\n)) { close $gw; close $sw; waitpid $member, 0; waitpid $leader, 0; die qq(member failed\\n); }",
+    "close $gw;",
     "print qq($leader $member\\n);",
-    "<STDIN>;",
+    "my $cmd = <STDIN>;",
+    "close $sw;",
+    "waitpid $member, 0;",
+    "if (defined $cmd) { print qq(reaped\\n); 1 while defined <STDIN>; }",
     "waitpid $leader, 0;",
   ].join(" ");
   const parent = spawn("perl", ["-e", script], { stdio: ["pipe", "pipe", "inherit"] });
-  let memberPid = null;
+  parent.stdin.on("error", () => {});
   t.after(async () => {
-    if (memberPid) {
-      try { process.kill(memberPid, "SIGKILL"); } catch {}
-    }
     parent.stdin.end();
     if (parent.exitCode === null && parent.signalCode === null) {
       await new Promise((resolve) => {
         const timer = setTimeout(() => {
-          try { parent.kill("SIGKILL"); } catch {}
+          if (parent.exitCode === null && parent.signalCode === null) {
+            try { parent.kill("SIGKILL"); } catch {}
+          }
           resolve();
         }, 5000);
         parent.once("exit", () => {
@@ -116,16 +124,33 @@ test("groupAlive returns true when the process-group leader is a zombie but a ch
       });
     }
   });
-  const [leader, member] = await new Promise((resolve, reject) => {
-    let printed = "";
+  const nextLine = (() => {
+    let buffer = "";
+    let failure = null;
+    const queued = [];
+    const waiters = [];
+    const failAll = (error) => {
+      failure ??= error;
+      while (waiters.length) waiters.shift().reject(error);
+    };
     parent.stdout.on("data", (chunk) => {
-      printed += chunk;
-      if (printed.includes("\n")) resolve(printed.trim().split(/\s+/).map(Number));
+      buffer += chunk;
+      for (let cut = buffer.indexOf("\n"); cut !== -1; cut = buffer.indexOf("\n")) {
+        const line = buffer.slice(0, cut);
+        buffer = buffer.slice(cut + 1);
+        if (waiters.length) waiters.shift().resolve(line);
+        else queued.push(line);
+      }
     });
-    parent.once("error", reject);
-    parent.once("exit", (code) => reject(new Error(`perl exited ${code} before printing pids`)));
-  });
-  memberPid = member;
+    parent.once("error", failAll);
+    parent.once("exit", (code, signal) => failAll(new Error(`perl exited (${code ?? signal}) unexpectedly`)));
+    return () => {
+      if (queued.length) return Promise.resolve(queued.shift());
+      if (failure) return Promise.reject(failure);
+      return new Promise((resolve, reject) => waiters.push({ resolve, reject }));
+    };
+  })();
+  const [leader, member] = (await nextLine()).trim().split(/\s+/).map(Number);
   if (processTableHidden()) {
     assert.equal(groupAlive(leader), true);
     return;
@@ -143,8 +168,8 @@ test("groupAlive returns true when the process-group leader is a zombie but a ch
   assert.equal(memberInfo?.pgid, leader);
   assert.equal(memberInfo?.state.startsWith("Z"), false, `expected live member, got ${JSON.stringify(memberInfo)}`);
   assert.equal(groupAlive(leader), true);
-  process.kill(member, "SIGKILL");
-  for (const end = Date.now() + 5000; Date.now() < end && groupAlive(leader); ) await new Promise((r) => setTimeout(r, 20));
+  parent.stdin.write("stop\n");
+  assert.equal((await nextLine()).trim(), "reaped");
   assert.notEqual(signalState(-leader), "gone");
   assert.equal(groupAlive(leader), false);
 });
