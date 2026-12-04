@@ -1010,6 +1010,17 @@ impl SyncStore {
                     device: device.clone(),
                 });
             }
+            if let Some(account) = self
+                .head
+                .doc
+                .folder
+                .as_deref()
+                .and_then(ardia_ui::sync_api::google_drive_account)
+            {
+                effects.push(Effect::ForgetDrive {
+                    account: account.to_owned(),
+                });
+            }
             let data_dir = self.root.parent().unwrap_or(&self.root).to_path_buf();
             if migrate::sealed_legacy_left(self.fs.as_ref(), &data_dir) {
                 self.writable(base)?;
@@ -1105,6 +1116,18 @@ impl SyncStore {
                 let _ = self.fs.remove_dir_all(&self.root.join(&name));
             }
         }
+    }
+
+    pub fn pending_drive_cleanup(&self) -> Option<&str> {
+        self.head
+            .effects
+            .iter()
+            .find_map(|item| match &item.effect {
+                Effect::ForgetDrive { account } if !self.acks_queued.contains(&item.id) => {
+                    Some(account.as_str())
+                }
+                _ => None,
+            })
     }
 
     pub fn run_effects(&mut self, outside: &dyn Outside, at_launch: bool) -> usize {

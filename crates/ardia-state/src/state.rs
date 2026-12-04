@@ -101,19 +101,22 @@ fn sanitized_splits(splits: IndexMap<SplitId, SplitView>, tabs: &TabMap) -> (Spl
     let mut out = SplitMap::new();
     for (id, view) in splits {
         let before = panes(view.pane_count());
-        let first = view
-            .tab_ids()
+        let listed = view.tab_ids();
+        let first = listed
             .first()
             .and_then(|t| tabs.get(t))
             .map(|t| t.profile_id.clone());
-        let gone: HashSet<TabId> = view
-            .tab_ids()
-            .into_iter()
+        let mut once: HashSet<&TabId> = HashSet::new();
+        let repeated: HashSet<&TabId> = listed.iter().filter(|t| !once.insert(*t)).collect();
+        let gone: HashSet<TabId> = listed
+            .iter()
             .filter(|t| {
-                !tabs.get(t).is_some_and(|tab| {
+                !tabs.get(*t).is_some_and(|tab| {
                     tab.window_id == view.window_id && Some(&tab.profile_id) == first.as_ref()
-                }) || used.contains(t)
+                }) || used.contains(*t)
+                    || repeated.contains(t)
             })
+            .cloned()
             .collect();
         let fixed = if gone.is_empty() {
             view
