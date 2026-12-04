@@ -118,6 +118,9 @@ internal class WebViewPage(
         }
     }
     private var pendingVisit: VisitKind? = null
+    private var coverNavigationUrl: String? = null
+
+    internal fun hasPendingCoverNavigation(web: WebView): Boolean = web === webView && coverNavigationUrl != null
     private var lastCommitAt = Long.MIN_VALUE / 2
     private var lastCommittedUrl: String? = null
     internal val logins = com.ardia.logins.PageLogins(engine.appContext, isPrivate, committedUrl = { lastCommittedUrl })
@@ -251,6 +254,7 @@ internal class WebViewPage(
     }
 
     override fun stop() {
+        coverNavigationUrl = null
         webView?.stopLoading()
     }
 
@@ -646,6 +650,7 @@ internal class WebViewPage(
     }
 
     private fun tearDown(web: WebView) {
+        coverNavigationUrl = null
         media.ended()
         mutableRequest.value?.dismiss()
         mutableRequest.value = null
@@ -681,6 +686,11 @@ internal class WebViewPage(
     }
 
     internal fun prepareNavigation(web: WebView, url: String) {
+        if (web === webView) {
+            val current = web.url
+            val next = BrowserUrl.withoutFragment(url)
+            if (current == url || current?.let(BrowserUrl::withoutFragment) != next) coverNavigationUrl = next
+        }
         filterPageUrl = url
         installNightShade(web, url)
         installFilterScripts(web, url)
@@ -757,6 +767,7 @@ internal class WebViewPage(
 
     internal fun pageStarted(web: WebView, url: String) {
         if (web !== webView) return
+        coverNavigationUrl = BrowserUrl.withoutFragment(url)
         logins.navigated()
         media.documentChanged()
         viewMoved()
@@ -819,6 +830,7 @@ internal class WebViewPage(
 
     internal fun pageFinished(web: WebView, url: String) {
         if (web !== webView) return
+        if (coverNavigationUrl == BrowserUrl.withoutFragment(url)) coverNavigationUrl = null
         processRecovery.loadFinished(SystemClock.elapsedRealtime())?.let { mutableEvents.tryEmit(PageEvent.ProcessEnded(it)) }
         progressThrottle.reset()
         answeredSignIns.clear()
@@ -912,6 +924,7 @@ internal class WebViewPage(
 
     internal fun failed(web: WebView, url: String, reason: NetworkFailure) {
         if (web !== webView) return
+        if (coverNavigationUrl == BrowserUrl.withoutFragment(url)) coverNavigationUrl = null
         logins.navigated()
         processRecovery.loadFailed()
         failedUrl = url

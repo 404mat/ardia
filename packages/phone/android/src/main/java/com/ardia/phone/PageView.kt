@@ -20,6 +20,7 @@ import com.ardia.browser.PageColors
 import com.ardia.browser.PageState
 import com.ardia.browser.ErrorPages
 import com.ardia.browser.PageTone
+import com.ardia.browser.WebViewPage
 import com.ardia.browsing.PageDocument
 import com.ardia.browsing.PagePinch
 import com.ardia.browsing.SwipeDirection
@@ -207,9 +208,10 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
 
     private fun blankWhileLoading(): Boolean {
         val opened = page ?: return false
-        if (!opened.state.value.isLoading || cover.nativeId == null || cover.handedOver) return false
+        if (cover.nativeId == null || cover.handedOver || opened.state.value.failure != null) return false
         val web = PageDrawnWatch.webViewIn(host) ?: return false
-        if (!PageCapture.isDrawable(web)) return false
+        if (!opened.state.value.isLoading && (opened as? WebViewPage)?.hasPendingCoverNavigation(web) != true) return false
+        if (!PageCapture.isDrawable(web)) return true
         val probeHeight = (BLANK_PROBE_WIDTH * web.height / web.width.toFloat()).roundToInt().coerceAtLeast(1)
         val probe = PageCapture.drawView(web, Rect(0, 0, web.width, web.height), BLANK_PROBE_WIDTH, probeHeight)
         return try {
