@@ -361,7 +361,7 @@ export function MaterialSheet({ open, onDismiss, onTapAway, onBack, onHidden, ex
       {searching ? <Animated.View style={[styles.searchBody, searchBody]}>{children}</Animated.View> : children}
     </Animated.View>
   );
-  const dockedBarFill = dockedBarReserved ? (dockedBarColor ?? (searching ? scheme.surfaceContainerHigh : undefined)) : undefined;
+  const dockedBarFill = dockedBarReserved ? (dockedBarColor ?? (searching ? scheme.surfaceContainerHighest : undefined)) : undefined;
   return (
     <View style={StyleSheet.absoluteFill} pointerEvents={open ? "box-none" : "none"} collapsable={false} importantForAccessibility={open ? "auto" : "no-hide-descendants"} accessibilityElementsHidden={!open}>
       <Animated.View testID="materialScrim" style={[StyleSheet.absoluteFill, scrim]}>
