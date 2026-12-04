@@ -114,7 +114,7 @@ fn action_title(toast: &Toast, action: &str) -> &'static str {
 
 static NEXT_TOAST: AtomicU64 = AtomicU64::new(1);
 
-pub const UNDO_CLEAR_ACTION: &str = "undoClearTabs";
+pub const UNDO_CLEAR_ACTION: &str = ardia_state::windows::UNDO_CLEAR_TOAST_ACTION;
 
 pub const CONFIG_PROBLEMS_ACTION: &str = "configProblems.dismiss";
 
@@ -141,6 +141,19 @@ pub fn undo_still_possible(
         return crate::sidebar::clean_up_upsell::can_undo(state, arg);
     }
     true
+}
+
+pub fn forget_withdrawn(state: &BrowserState) {
+    forget_withdrawn_unless(|id| {
+        state
+            .windows
+            .values()
+            .any(|window| window.chrome.toasts.iter().any(|toast| toast.id == id))
+    });
+}
+
+fn forget_withdrawn_unless(queued: impl Fn(u64) -> bool) {
+    WITHDRAWN.with(|withdrawn| withdrawn.borrow_mut().retain(|id| queued(*id)));
 }
 
 pub fn still_shown(
@@ -184,6 +197,18 @@ pub fn shown_toasts<'a>(
         .toasts
         .iter()
         .filter(move |toast| still_shown(state, &window.id, toast))
+}
+
+pub fn note_stacked_arrivals(live: &[u64], seen: &mut std::collections::HashSet<u64>) -> usize {
+    let mut showing = live.iter().any(|id| seen.contains(id));
+    let mut stacked = 0;
+    for id in live {
+        if seen.insert(*id) && showing {
+            stacked += 1;
+        }
+        showing = true;
+    }
+    stacked
 }
 
 pub fn opened_tab(toast: &Toast) -> Option<&str> {
@@ -894,17 +919,15 @@ impl ToastStack {
         })
     }
 
-    fn leaving_this_toast(&self, toast: &Toast) -> bool {
-        self.leaving
-            .get(&toast.id)
-            .is_some_and(|leave| leave.created_at == toast.created_at)
+    pub fn leave_still_due(&self, toast: &Toast, hold: &ToastHold) -> bool {
+        self.leaving_still_matches(toast, hold.deadline(&self.as_shown(toast)))
     }
 
-    pub fn finished_leaving(&self, shown: &[&Toast], now_ms: i64) -> Vec<u64> {
+    pub fn finished_leaving(&self, shown: &[&Toast], hold: &ToastHold, now_ms: i64) -> Vec<u64> {
         shown
             .iter()
             .filter(|toast| {
-                self.leaving_this_toast(toast)
+                self.leave_still_due(toast, hold)
                     && self
                         .leaving_since(toast.id)
                         .is_some_and(|start| now_ms >= start + toast_motion::LEAVE_MS)
@@ -1053,6 +1076,50 @@ mod tests {
     }
 
     #[test]
+    fn a_toast_whose_deadline_moved_while_it_rose_out_is_not_ended_by_the_render() {
+        let toast = timed(9, 1_000, 3_600, None);
+        let mut stack = ToastStack::default();
+        let hold = ToastHold::default();
+        stack.note_painted(&[&toast], 1_000, false);
+        let deadline = hold.deadline(&stack.as_shown(&toast)).expect("a deadline");
+        stack.start_leaving(&toast, deadline, deadline);
+        let end = deadline + toast_motion::LEAVE_MS;
+        assert_eq!(stack.finished_leaving(&[&toast], &hold, end), vec![9]);
+        let moved = Toast {
+            expires_at: Some(6_000),
+            ..toast.clone()
+        };
+        assert!(
+            stack.finished_leaving(&[&moved], &hold, end).is_empty(),
+            "a deadline that moved during the rise-out keeps the toast, as the leave timer does"
+        );
+    }
+
+    #[test]
+    fn a_withdrawn_toast_is_forgotten_once_it_has_left_the_queue() {
+        WITHDRAWN.with(|withdrawn| withdrawn.borrow_mut().extend([31, 32]));
+        forget_withdrawn_unless(|id| id == 31);
+        assert!(
+            WITHDRAWN.with(|withdrawn| withdrawn.borrow().contains(&31)),
+            "kept while it is still queued or leaving, so nothing brings it back"
+        );
+        assert!(!WITHDRAWN.with(|withdrawn| withdrawn.borrow().contains(&32)));
+    }
+
+    #[test]
+    fn toasts_arriving_together_count_as_stacked_after_the_first() {
+        let mut seen = std::collections::HashSet::new();
+        assert_eq!(
+            note_stacked_arrivals(&[1, 2], &mut seen),
+            1,
+            "the second of two toasts arriving at once joins the first"
+        );
+        assert_eq!(note_stacked_arrivals(&[1, 2, 3], &mut seen), 1);
+        let mut fresh = std::collections::HashSet::new();
+        assert_eq!(note_stacked_arrivals(&[4], &mut fresh), 0);
+    }
+
+    #[test]
     fn hovering_a_two_button_toast_holds_it_and_leaving_restarts_the_full_hold() {
         let busy = timed(7, 1_000, 21_000, Some("busyTab:7"));
         let mut hold = ToastHold::default();
@@ -1128,7 +1195,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fourth_toast_pushing_the_oldest_out_slides_up_with_the_rest() {
+    fn a_fourth_toast_pushing_the_oldest_out_keeps_the_slide_offsets_a_slot_apart() {
         let start = Instant::now();
         let mut stack = ToastStack::default();
         let height = |id| Some(if id == 1 { 52.0 } else { 32.0 });
@@ -1144,7 +1211,7 @@ mod tests {
             let top = |index: f32, id: u64| index * slot + stack.offset(id, at);
             assert!(
                 top(2.0, 4) - top(1.0, 3) >= slot - 0.01,
-                "the newcomer never overlaps the toast above it at step {step}"
+                "the stack's slide offsets keep the newcomer a slot below the toast above at step {step} (its own drop-in is not checked here)"
             );
         }
     }

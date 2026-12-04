@@ -1029,6 +1029,7 @@ impl BrowserWindowView {
         toasts: &std::collections::VecDeque<ardia_state::windows::Toast>,
         cx: &mut Context<Self>,
     ) {
+        crate::popovers::toast::forget_withdrawn(&self.state);
         let (live, withdrawn): (
             Vec<&ardia_state::windows::Toast>,
             Vec<&ardia_state::windows::Toast>,
@@ -1049,11 +1050,9 @@ impl BrowserWindowView {
             });
         }
         let alive = |id: u64| live.iter().any(|toast| toast.id == id);
-        let joined_a_stack = live.iter().any(|toast| self.toast_seen.contains(&toast.id));
-        for toast in &live {
-            if self.toast_seen.insert(toast.id) && joined_a_stack {
-                ardia_telemetry::counts::count("toasts_stacked");
-            }
+        let live_ids: Vec<u64> = live.iter().map(|toast| toast.id).collect();
+        for _ in 0..crate::popovers::toast::note_stacked_arrivals(&live_ids, &mut self.toast_seen) {
+            ardia_telemetry::counts::count("toasts_stacked");
         }
         self.toast_seen.retain(|id| alive(*id));
         self.toast_timers.retain(|id, _| alive(*id));
@@ -1150,11 +1149,7 @@ impl BrowserWindowView {
         let Some(toast) = toasts.iter().find(|toast| toast.id == id) else {
             return;
         };
-        let deadline = self
-            .ui
-            .toast_hold
-            .deadline(&self.toast_stack.as_shown(toast));
-        if self.toast_stack.leaving_still_matches(toast, deadline) {
+        if self.toast_stack.leave_still_due(toast, &self.ui.toast_hold) {
             self.host.dispatch(Action::DismissToast { window, id });
         } else {
             self.toast_stack.stop_leaving(id);
@@ -4052,7 +4047,9 @@ impl BrowserWindowView {
         let toast_motion =
             self.toast_stack
                 .moving(&shown_toasts, toasts_now, still, toasts_sliding);
-        let finished_leaving = self.toast_stack.finished_leaving(&shown_toasts, toasts_now);
+        let finished_leaving =
+            self.toast_stack
+                .finished_leaving(&shown_toasts, &self.ui.toast_hold, toasts_now);
         if !finished_leaving.is_empty() {
             let host = Arc::clone(&self.host);
             let window = self.window_id.clone();

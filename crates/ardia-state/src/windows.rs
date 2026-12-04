@@ -119,13 +119,21 @@ pub struct Toast {
 
 pub const MAX_TOASTS: usize = 3;
 pub const NEW_TAB_TOAST_ACTION: &str = "showNewTab:";
+pub const UNDO_CLEAR_TOAST_ACTION: &str = "undoClearTabs";
 
 impl Toast {
     pub fn is_twin_of(&self, other: &Toast) -> bool {
+        if self.undoes_the_last_clear() && other.undoes_the_last_clear() {
+            return true;
+        }
         self.kind == other.kind
             && self.message == other.message
             && self.icon == other.icon
             && (self.action == other.action || (self.opens_a_tab() && other.opens_a_tab()))
+    }
+
+    fn undoes_the_last_clear(&self) -> bool {
+        self.kind == ToastKind::Undo && self.action.as_deref() == Some(UNDO_CLEAR_TOAST_ACTION)
     }
 
     fn opens_a_tab(&self) -> bool {
@@ -397,6 +405,42 @@ mod tests {
             w.chrome.toasts.iter().map(|t| t.id).collect::<Vec<_>>(),
             vec![5, 6, 7],
             "two undos of different tidies both stay, so the older one can still be undone"
+        );
+    }
+
+    #[test]
+    fn a_newer_undo_clear_toast_replaces_the_older_whatever_it_says() {
+        let mut w = BrowserWindow::new(
+            WindowId::new("w"),
+            WindowKind::Main,
+            ProfileId::default_profile(),
+            0,
+        );
+        let toast = |id: u64, message: &str, icon: Option<&str>| Toast {
+            id,
+            kind: ToastKind::Undo,
+            message: message.into(),
+            action: Some(UNDO_CLEAR_TOAST_ACTION.into()),
+            icon: icon.map(str::to_owned),
+            created_at: id as i64,
+            expires_at: Some(id as i64 + 4_000),
+        };
+        w.push_toast(toast(1, "Cleared 2 Tabs", None));
+        w.push_toast(toast(2, "Cleared 1 Tab", None));
+        assert_eq!(
+            w.chrome.toasts.iter().map(|t| t.id).collect::<Vec<_>>(),
+            vec![2],
+            "Undo restores only the latest batch, so only the latest clear keeps an Undo"
+        );
+        w.push_toast(toast(3, "Removed Pin", Some("pin.slash")));
+        w.push_toast(toast(
+            4,
+            "Closed 2 Duplicate Tabs",
+            Some("square.on.square"),
+        ));
+        assert_eq!(
+            w.chrome.toasts.iter().map(|t| t.id).collect::<Vec<_>>(),
+            vec![4]
         );
     }
 
