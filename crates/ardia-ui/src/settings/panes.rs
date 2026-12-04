@@ -1931,9 +1931,10 @@ fn shortcut_sections(
             ShortcutFilter::Conflicts => !found.entry.conflicts.is_empty(),
         })
         .filter(|(_, found)| match &combo_keys {
-            Some(keys) => found.bindings.contains(keys),
-            None if words.is_empty() => true,
-            None => match shortcut_hit(&words, &found.named_lower, &found.keywords_lower) {
+            Some(keys) if found.bindings.contains(keys) => true,
+            Some(keys) if keys.modifiers != ardia_state::shortcuts::Modifiers::NONE => false,
+            _ if words.is_empty() => true,
+            _ => match shortcut_hit(&words, &found.named_lower, &found.keywords_lower) {
                 Some(ShortcutHit::Keyword) => {
                     found_by_keyword = true;
                     true
@@ -2001,7 +2002,7 @@ fn resolve_shortcuts(view: &SettingsWindowView) -> Vec<ResolvedShortcut> {
         &'static str,
         &'static str,
         Option<ardia_state::shortcuts::Shortcut>,
-        Option<String>,
+        String,
     )> = COMMANDS
         .iter()
         .filter(|spec| spec.command != Command::TabSwitcher)
@@ -2019,9 +2020,14 @@ fn resolve_shortcuts(view: &SettingsWindowView) -> Vec<ResolvedShortcut> {
         ])
         .map(|(id, title)| {
             let primary = map.primary(id).copied();
-            let shown = primary.map(|s| {
-                crate::keybindings::desktop_quit_modifiers(platform, id, s).format(platform)
-            });
+            let shown = map
+                .bindings(id)
+                .iter()
+                .map(|key| {
+                    crate::keybindings::desktop_quit_modifiers(platform, id, *key).format(platform)
+                })
+                .collect::<Vec<_>>()
+                .join(" / ");
             (id, title, primary, shown)
         })
         .collect();
@@ -2043,7 +2049,7 @@ fn resolve_shortcuts(view: &SettingsWindowView) -> Vec<ResolvedShortcut> {
                     .cloned()
                     .unwrap_or_else(|| "Commands".to_owned()),
                 submenu: path.iter().skip(1).cloned().collect::<Vec<_>>().join(" › "),
-                shown: shown.clone().unwrap_or_default(),
+                shown: shown.clone(),
                 changed: overrides.contains_key(*id)
                     || view.state.settings.mouse_shortcuts.contains_key(*id),
                 conflicts,

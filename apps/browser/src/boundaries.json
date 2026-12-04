@@ -457,6 +457,15 @@
    ]
   },
   {
+   "id": "gpui-page-script-listener:pageshow",
+   "source": "page",
+   "guard": "The shared GPUI page script repeats its existing document handshake and forces a media report only on a trusted persisted pageshow. Initial page-show events and page-created events cannot reset media routing or trigger the report. This grants no user activation and changes no autoplay policy.",
+   "detected": false,
+   "checks": [
+    "crates/ardia-engine/src/lib.rs#fn a_restored_page_reannounces_its_frames_before_refreshing_media"
+   ]
+  },
+  {
    "id": "gpui-page-script-listener:fullscreenerror",
    "source": "page",
    "guard": "crates/ardia-engine/src/page_script.js: trusted events only; sends one boolean, read through Document.prototype.hasFocus saved before page code runs",
