@@ -148,12 +148,16 @@ fn clear_stale_staging(data_dir: &Path) -> std::io::Result<()> {
 
 type Rename<'a> = &'a dyn Fn(&Path, &Path) -> std::io::Result<()>;
 
+fn marker_staging(data_dir: &Path) -> PathBuf {
+    data_dir.join(format!("{STAGING_PREFIX}marker"))
+}
+
 fn write_marker(
     data_dir: &Path,
     marker: &serde_json::Value,
     rename: Rename<'_>,
 ) -> std::io::Result<()> {
-    let staging = data_dir.join(format!("{STAGING_PREFIX}marker"));
+    let staging = marker_staging(data_dir);
     let _ = std::fs::remove_file(&staging);
     {
         let mut file = create_new(&staging)?;
@@ -209,6 +213,10 @@ impl Applied {
         step(
             format!("removing {}", data_dir.join(MARKER_FILE).display()),
             std::fs::remove_file(data_dir.join(MARKER_FILE)),
+        );
+        step(
+            format!("removing {}", marker_staging(data_dir).display()),
+            std::fs::remove_file(marker_staging(data_dir)),
         );
         for name in self.moved_in.iter().rev() {
             step(
