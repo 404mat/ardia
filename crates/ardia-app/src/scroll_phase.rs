@@ -118,11 +118,7 @@ impl ScrollPhaseGuard {
                     self.cooldown = None;
                     return PhaseAction::CancelBeforeForward(previous);
                 }
-                if self
-                    .cooldown
-                    .is_some_and(|cd| event_window.is_some_and(|win| win != cd.target.window))
-                    && let Some(cd) = self.cooldown.take()
-                {
+                if let Some(cd) = self.cooldown.take() {
                     return PhaseAction::CancelBeforeForward(cd.target);
                 }
                 PhaseAction::Pass
@@ -135,9 +131,7 @@ impl ScrollPhaseGuard {
                 if let Some(previous) = previous_active {
                     return PhaseAction::CancelBeforeForward(previous);
                 }
-                if let Some(cd) = previous_cooldown
-                    && target != Some(cd.target)
-                {
+                if let Some(cd) = previous_cooldown {
                     return PhaseAction::CancelBeforeForward(cd.target);
                 }
                 PhaseAction::Pass
@@ -1153,7 +1147,7 @@ mod tests {
     }
 
     #[test]
-    fn quick_follow_up_trackpad_gesture_on_same_view_does_not_cancel_cooldown() {
+    fn touch_within_post_ended_cooldown_ends_the_earlier_gesture_on_the_same_view_first() {
         let mut guard = ScrollPhaseGuard::default();
         assert_eq!(
             guard.on_scroll(
@@ -1170,6 +1164,83 @@ mod tests {
         );
         assert_eq!(
             guard.on_scroll(ScrollEventKind::MayBegin, None, Some(PAGE_A.window), 1.08),
+            PhaseAction::CancelBeforeForward(PAGE_A)
+        );
+        assert_eq!(guard.cooldown_target(1.08), None);
+        assert_eq!(
+            guard.on_scroll(
+                ScrollEventKind::Began,
+                Some(PAGE_A),
+                Some(PAGE_A.window),
+                1.09,
+            ),
+            PhaseAction::Pass
+        );
+        assert_eq!(guard.active(), Some(PAGE_A));
+    }
+
+    #[test]
+    fn began_without_may_begin_within_cooldown_ends_the_earlier_gesture_on_the_same_view_first() {
+        let mut guard = ScrollPhaseGuard::default();
+        guard.on_scroll(
+            ScrollEventKind::Began,
+            Some(PAGE_A),
+            Some(PAGE_A.window),
+            1.0,
+        );
+        guard.on_scroll(ScrollEventKind::Ended, None, Some(PAGE_A.window), 1.05);
+        assert_eq!(
+            guard.on_scroll(
+                ScrollEventKind::Began,
+                Some(PAGE_A),
+                Some(PAGE_A.window),
+                1.07,
+            ),
+            PhaseAction::CancelBeforeForward(PAGE_A)
+        );
+        assert_eq!(guard.active(), Some(PAGE_A));
+        assert_eq!(guard.cooldown_target(1.07), None);
+    }
+
+    #[test]
+    fn touch_during_momentum_ends_the_coasting_gesture_first() {
+        let mut guard = ScrollPhaseGuard::default();
+        guard.on_scroll(
+            ScrollEventKind::Began,
+            Some(PAGE_A),
+            Some(PAGE_A.window),
+            1.0,
+        );
+        guard.on_scroll(ScrollEventKind::Ended, None, Some(PAGE_A.window), 1.05);
+        guard.on_scroll(
+            ScrollEventKind::Momentum { ended: false },
+            None,
+            Some(PAGE_A.window),
+            1.06,
+        );
+        assert_eq!(
+            guard.on_scroll(ScrollEventKind::MayBegin, None, Some(PAGE_A.window), 1.6),
+            PhaseAction::CancelBeforeForward(PAGE_A)
+        );
+    }
+
+    #[test]
+    fn touch_after_post_ended_cooldown_expiry_passes() {
+        let mut guard = ScrollPhaseGuard::default();
+        guard.on_scroll(
+            ScrollEventKind::Began,
+            Some(PAGE_A),
+            Some(PAGE_A.window),
+            1.0,
+        );
+        guard.on_scroll(ScrollEventKind::Ended, None, Some(PAGE_A.window), 1.05);
+        assert_eq!(
+            guard.on_scroll(
+                ScrollEventKind::MayBegin,
+                None,
+                Some(PAGE_A.window),
+                1.05 + POST_END_COOLDOWN_SECS + 0.01,
+            ),
             PhaseAction::Pass
         );
         assert_eq!(
@@ -1177,7 +1248,7 @@ mod tests {
                 ScrollEventKind::Began,
                 Some(PAGE_A),
                 Some(PAGE_A.window),
-                1.09,
+                1.05 + POST_END_COOLDOWN_SECS + 0.02,
             ),
             PhaseAction::Pass
         );
