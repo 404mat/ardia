@@ -35,6 +35,7 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -125,6 +126,8 @@ internal class WebViewPage(
     private var titledUrl: String? = setup.url.takeIf { setup.title.isNotBlank() }
     private var findQuery = ""
     private var lastTouchX = 0f
+    private var pageTouched = false
+    private var lastScrolledAt = 0L
     private var lastTouchY = 0f
     internal val answeredSignIns = HashSet<String>()
     internal var lastCaptureRoute: CaptureRoute? = null
@@ -412,19 +415,46 @@ internal class WebViewPage(
         val top = Rect(0, topInset + 1, web.width, topInset + 1 + band)
         val bottomEdge = web.height - bottomInset - band - 2
         val bottom = Rect(0, bottomEdge, web.width, bottomEdge + band)
-        val route = ToneRoute.of(PageCapture.windowCopyIsTrustworthy(web))
+        val route = toneRoute(web) ?: return@withContext null
         val topPixels = sampleBand(web, top, route) ?: return@withContext null
-        if (webView !== web || ToneRoute.of(PageCapture.windowCopyIsTrustworthy(web)) != route) return@withContext null
+        if (webView !== web || currentToneRoute(web) != route) return@withContext null
         val bottomPixels = sampleBand(web, bottom, route) ?: return@withContext null
-        if (webView !== web || ToneRoute.of(PageCapture.windowCopyIsTrustworthy(web)) != route) return@withContext null
+        if (webView !== web || currentToneRoute(web) != route) return@withContext null
         val tone = PageTone(ToneSampler.dominant(topPixels), ToneSampler.dominant(bottomPixels), ToneSampler.shade(topPixels), ToneSampler.shade(bottomPixels))
         if (tone == PageTone()) null else tone
     }
 
+    private fun currentToneRoute(web: WebView): CaptureRoute? =
+        ToneRoute.of(PageCapture.windowCopyIsTrustworthy(web), pageTouched, SystemClock.uptimeMillis() - lastScrolledAt)
+
+    private suspend fun toneRoute(web: WebView): CaptureRoute? {
+        val asked = SystemClock.uptimeMillis()
+        while (true) {
+            if (webView !== web) return null
+            currentToneRoute(web)?.let { return it }
+            if (SystemClock.uptimeMillis() - asked >= ToneRoute.MOTION_WAIT_MILLIS) return null
+            delay(ToneRoute.MOTION_POLL_MILLIS)
+        }
+    }
+
     private suspend fun sampleBand(web: WebView, region: Rect, route: CaptureRoute): IntArray? {
         val picture = when (route) {
-            CaptureRoute.WindowCopy -> PageCapture.copyWindow(web, region, ToneSampler.SAMPLE_WIDTH, ToneSampler.SAMPLE_HEIGHT)
-            CaptureRoute.ViewDraw -> PageCapture.drawView(web, region, ToneSampler.SAMPLE_WIDTH, ToneSampler.SAMPLE_HEIGHT)
+            CaptureRoute.WindowCopy -> {
+                android.os.Trace.beginSection("ardia:tone window copy")
+                try {
+                    PageCapture.copyWindow(web, region, ToneSampler.SAMPLE_WIDTH, ToneSampler.SAMPLE_HEIGHT)
+                } finally {
+                    android.os.Trace.endSection()
+                }
+            }
+            CaptureRoute.ViewDraw -> {
+                android.os.Trace.beginSection("ardia:tone view draw")
+                try {
+                    PageCapture.drawView(web, region, ToneSampler.SAMPLE_WIDTH, ToneSampler.SAMPLE_HEIGHT)
+                } finally {
+                    android.os.Trace.endSection()
+                }
+            }
         } ?: return null
         return try {
             PageCapture.pixels(picture).takeUnless { CaptureCheck.isBlank(it, blackIsBlank = false) }
@@ -505,6 +535,7 @@ internal class WebViewPage(
             if (event.actionMasked == MotionEvent.ACTION_DOWN) {
                 lastTouchX = event.x
                 lastTouchY = event.y
+                pageTouched = true
                 scrollTracker.touched(event.rawY.toDouble())
                 if (isNavigatingHistory) {
                     isNavigatingHistory = false
@@ -514,7 +545,10 @@ internal class WebViewPage(
                 }
             }
             if (event.actionMasked == MotionEvent.ACTION_MOVE) scrollTracker.dragged(event.rawY.toDouble())
-            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) scrollTracker.released()
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                pageTouched = false
+                scrollTracker.released()
+            }
             false
         }
         web.setOnLongClickListener { longPressed(web) }
@@ -1104,6 +1138,7 @@ internal class WebViewPage(
 
     internal fun scrolled(web: WebView, scrollY: Int) {
         if (web !== webView) return
+        lastScrolledAt = SystemClock.uptimeMillis()
         val atTop = scrollY <= 1
         if (scrollSource != ROOT_SCROLLER) {
             scrollSource = ROOT_SCROLLER
@@ -1125,6 +1160,7 @@ internal class WebViewPage(
 
     internal fun innerScrolled(web: WebView, scroll: TouchScrollers.InnerScroll) {
         if (web !== webView) return
+        lastScrolledAt = SystemClock.uptimeMillis()
         if (isNavigatingHistory) {
             scrollSource = null
             return

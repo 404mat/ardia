@@ -23,7 +23,15 @@ internal enum class CaptureRoute {
 }
 
 internal object ToneRoute {
-    fun of(windowCopyTrustworthy: Boolean): CaptureRoute = if (windowCopyTrustworthy) CaptureRoute.WindowCopy else CaptureRoute.ViewDraw
+    const val SCROLL_SETTLE_MILLIS = 250L
+    const val MOTION_WAIT_MILLIS = 3_000L
+    const val MOTION_POLL_MILLIS = 50L
+
+    fun of(windowCopyTrustworthy: Boolean, touched: Boolean, millisSinceScroll: Long): CaptureRoute? = when {
+        windowCopyTrustworthy -> CaptureRoute.WindowCopy
+        touched || millisSinceScroll < SCROLL_SETTLE_MILLIS -> null
+        else -> CaptureRoute.ViewDraw
+    }
 }
 
 internal object PageCapture {
