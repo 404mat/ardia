@@ -81,6 +81,7 @@ export function ReaderView({ tabId, closing = false, onHidden }: { tabId: string
   const material = useDesign() === "material";
   const reduceMotion = useReduceMotion();
   const exit = useReaderExit(closing, reduceMotion, onHidden);
+  const leaving = onHidden !== undefined && closing;
   const done = useRef<ViewInstance>(null);
   const { ref: overlayRef, ...overlay } = useModalOverlay({ open: true, closing, onDismiss: closeReader, focus: material ? undefined : done, returnFocusTo: pageMenuOpener });
   const donePress = usePressStyle("text");
@@ -121,8 +122,17 @@ export function ReaderView({ tabId, closing = false, onHidden }: { tabId: string
     })),
   ];
   return (
-    <Animated.View testID="readerView" entering={reduceMotion ? riseReduced : rise} exiting={onHidden ? undefined : reduceMotion ? fallReduced : fall} pointerEvents={onHidden && closing ? "none" : undefined} style={[StyleSheet.absoluteFill, { backgroundColor: ink.background }, onHidden ? exit : null]}>
-      {onHidden && closing ? null : <SystemBarsFor lightStatus={shown === "dark"} />}
+    <Animated.View
+      testID="readerView"
+      entering={reduceMotion ? riseReduced : rise}
+      exiting={onHidden ? undefined : reduceMotion ? fallReduced : fall}
+      collapsable={false}
+      pointerEvents={leaving ? "none" : undefined}
+      accessibilityElementsHidden={leaving}
+      importantForAccessibility={leaving ? "no-hide-descendants" : "auto"}
+      style={[StyleSheet.absoluteFill, { backgroundColor: ink.background }, onHidden ? exit : null]}
+    >
+      {leaving ? null : <SystemBarsFor lightStatus={shown === "dark"} />}
       <FrostSource name={READER_FROST} style={StyleSheet.absoluteFill} pointerEvents="none" collapsable={false}>
         <View testID="readerBackdrop" style={[StyleSheet.absoluteFill, { backgroundColor: ink.background }]} />
       </FrostSource>
