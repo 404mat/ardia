@@ -49,10 +49,3 @@
      return RespondNow(Error(kOpenPopupInactiveWindow));
    }
 
-
---- a/chrome/BUILD.gn
-+++ b/chrome/BUILD.gn
-@@ -423,2 +423,3 @@
-   shared_library("chrome_dll") {
-+    ldflags = [ "/lldmap:chrome.dll.lldmap" ]
-     configs -= [ "//build/config/compiler:thinlto_optimize_default" ]
