@@ -69,6 +69,53 @@ fn updater(configured: bool) -> UpdaterState {
 }
 
 #[gpui::test]
+fn settings_search_resolves_text_chords_and_both_tab_switcher_directions(cx: &mut TestAppContext) {
+    use ardia_state::ctrl_tab_keys::{SWITCHER_BACKWARD, SWITCHER_FORWARD};
+    use ardia_state::shortcuts::Platform;
+
+    let handle = settings(cx, MockUiHost::fresh());
+    handle
+        .update(cx, |view, _, _| {
+            let platform = Platform::current();
+            let map = view.state.shortcut_map(platform);
+            let new_tab = if platform.is_mac() { "Cmd+T" } else { "Ctrl+T" };
+            let queries = [
+                ("newTab", new_tab.to_owned()),
+                (
+                    SWITCHER_FORWARD,
+                    map.primary(SWITCHER_FORWARD).unwrap().format(platform),
+                ),
+                (
+                    SWITCHER_BACKWARD,
+                    map.primary(SWITCHER_BACKWARD).unwrap().format(platform),
+                ),
+            ];
+            for (id, query) in queries {
+                view.query = query.clone();
+                view.shortcut_query = query;
+                let hits = crate::settings::panes::key_hits(view);
+                assert!(hits.iter().any(|hit| hit.id == id), "{}", view.query);
+                let rows = crate::settings::panes::shortcut_entries(view);
+                assert!(
+                    rows.iter().any(|row| row.id == id),
+                    "{}",
+                    view.shortcut_query
+                );
+                if id.starts_with("tabSwitcher:") {
+                    assert!(!hits.iter().any(|hit| hit.id == "tabSwitcher"));
+                    assert_eq!(
+                        rows.iter()
+                            .filter(|row| row.id.starts_with("tabSwitcher:"))
+                            .count(),
+                        1
+                    );
+                }
+            }
+        })
+        .expect("settings open");
+}
+
+#[gpui::test]
 fn settings_lists_and_can_clear_both_tab_switcher_shortcuts(cx: &mut TestAppContext) {
     use ardia_state::ctrl_tab_keys::{SWITCHER_BACKWARD, SWITCHER_FORWARD};
     use ardia_state::shortcuts::Platform;
