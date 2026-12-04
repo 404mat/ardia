@@ -26,7 +26,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           github-token: ${{ github.token }}
-          run-id: 47421442401
+          run-id: 47423718605
           name: parity-dev-linux-app-host
           path: ${{ runner.temp }}/parity-5077/app
       - name: Exercise Linux X11 features with synthetic data
@@ -64,7 +64,7 @@ jobs:
           mkdir -m 700 "$XDG_DATA_HOME" "$XDG_RUNTIME_DIR"
           mkdir -m 700 "$scratch/results"
           failed=0
-          for phase in reopen extensions profiles; do
+          for phase in reopen forms profiles; do
             if ! ARDIA_PARITY_PHASE="$phase" dbus-run-session -- bash -ec 'printf ardia-ci | gnome-keyring-daemon --unlock --components=secrets >/dev/null; exec xvfb-run -a -s "-screen 0 1440x1000x24" timeout 150 node scripts/linux/parity-features.mjs "$1/results/$2"' _ "$scratch" "$phase" >"$scratch/results/$phase-phase.log" 2>&1; then
               failed=1
             fi
