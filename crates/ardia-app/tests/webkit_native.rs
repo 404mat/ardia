@@ -256,6 +256,7 @@ mod macos {
             muted: false,
             inspectable: false,
             hidden_until_painted: true,
+            backdrop: None,
             generation: page::next_generation(),
             sink: Arc::new(move |tab: TabId, event: WebKitEvent| {
                 if let Ok(mut events) = sink.lock() {
@@ -533,6 +534,80 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             }
             let _: () = msg_send![&*window, close];
         }
+    }
+
+    fn backdrop_of(tab: &TabId) -> Option<[f64; 3]> {
+        let view = page::view(tab)?;
+        unsafe {
+            let web: *mut AnyObject = view.0.cast();
+            let layer: Option<Retained<AnyObject>> = msg_send![web, layer];
+            let sublayers: Option<Retained<AnyObject>> = msg_send![&*layer?, sublayers];
+            let sublayers = sublayers?;
+            let count: usize = msg_send![&*sublayers, count];
+            (0..count).find_map(|index| {
+                let sublayer: Retained<AnyObject> = msg_send![&*sublayers, objectAtIndex: index];
+                let name: Option<Retained<NSString>> = msg_send![&*sublayer, name];
+                if name?.to_string() != "ardia.unpaintedBackdrop" {
+                    return None;
+                }
+                let cg: *const objc2_core_graphics::CGColor =
+                    msg_send![&*sublayer, backgroundColor];
+                let color: Option<Retained<AnyObject>> =
+                    msg_send![class!(NSColor), colorWithCGColor: cg];
+                let color = color?;
+                let red: f64 = msg_send![&*color, redComponent];
+                let green: f64 = msg_send![&*color, greenComponent];
+                let blue: f64 = msg_send![&*color, blueComponent];
+                Some([red, green, blue])
+            })
+        }
+    }
+
+    fn a_peek_page_waits_for_its_first_paint_on_ardias_backdrop(run: &mut Run, base: &str) {
+        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let tab = TabId::new("native-peek-backdrop");
+        let backdrop = [0.2, 0.4, 0.6];
+        let mut peek = spec(&tab, format!("{base}/"), &seen);
+        peek.hidden_until_painted = false;
+        peek.backdrop = Some(backdrop);
+        let opened = page::open(peek).is_some();
+        let alpha = page::view(&tab).map(|view| unsafe {
+            let alpha: f64 = msg_send![view.0.cast::<AnyObject>(), alphaValue];
+            alpha
+        });
+        let laid = backdrop_of(&tab);
+        run.check(
+            "a Peek's page shows before its first paint, over Ardia's backdrop color",
+            opened
+                && alpha == Some(1.0)
+                && laid.is_some_and(|laid| {
+                    laid.iter()
+                        .zip(backdrop)
+                        .all(|(shown, asked)| (shown - asked).abs() < 0.01)
+                }),
+        );
+        let window = host_in_window(&tab);
+        if let Some(view) = page::view(&tab) {
+            unsafe {
+                let web: *mut AnyObject = view.0.cast();
+                let _: () = msg_send![web, _setWindowOcclusionDetectionEnabled: false];
+            }
+        }
+        run.check(
+            "the backdrop lifts once the page paints",
+            window.is_some() && wait(20, || backdrop_of(&tab).is_none()),
+        );
+        unsafe {
+            let view: *mut AnyObject =
+                page::view(&tab).map_or(std::ptr::null_mut(), |v| v.0.cast());
+            if !view.is_null() {
+                let _: () = msg_send![view, removeFromSuperview];
+            }
+            if let Some(window) = &window {
+                let _: () = msg_send![&**window, close];
+            }
+        }
+        page::close(&tab);
     }
 
     fn theme_removals_resample_the_page(run: &mut Run, base: &str) {
@@ -1937,6 +2012,7 @@ true"#,
         }
 
         theme_removals_resample_the_page(&mut run, &base);
+        a_peek_page_waits_for_its_first_paint_on_ardias_backdrop(&mut run, &base);
         let _ = std::fs::remove_dir_all(&scratch);
         eprintln!("{} passed, {} failed", run.passed, run.failures.len());
         if run.failures.is_empty() { 0 } else { 1 }

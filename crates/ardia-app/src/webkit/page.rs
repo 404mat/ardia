@@ -29,6 +29,7 @@ pub struct PageSpec {
     pub muted: bool,
     pub inspectable: bool,
     pub hidden_until_painted: bool,
+    pub backdrop: Option<[f64; 3]>,
     pub generation: u64,
     pub sink: WebKitSink,
 }
@@ -1017,7 +1018,7 @@ mod mac {
         }
 
         fn reveal_after_first_paint(&self, web: &WKWebView) {
-            if web.alphaValue() != 0.0 {
+            if web.alphaValue() != 0.0 && !has_backdrop(web) {
                 return;
             }
             if !responds(web, sel!(_doAfterNextPresentationUpdate:)) {
@@ -2050,8 +2051,76 @@ mod mac {
     }
 
     fn reveal_initial_page(web: &WKWebView) {
+        show_hidden(web);
+        lift_backdrop(web);
+    }
+
+    fn show_hidden(web: &WKWebView) {
         if web.alphaValue() == 0.0 {
             web.setAlphaValue(1.0);
+        }
+    }
+
+    const BACKDROP_LAYER: &str = "ardia.unpaintedBackdrop";
+    const LAYER_FILLS_WIDTH_AND_HEIGHT: u32 = 2 | 16;
+
+    fn lay_backdrop(web: &WKWebView, [red, green, blue]: [f64; 3]) {
+        let layer: Option<Retained<AnyObject>> = unsafe {
+            let _: () = msg_send![web, setWantsLayer: true];
+            msg_send![web, layer]
+        };
+        let Some(layer) = layer else {
+            return;
+        };
+        unsafe {
+            let color: Retained<AnyObject> = msg_send![
+                objc2::class!(NSColor),
+                colorWithSRGBRed: red,
+                green: green,
+                blue: blue,
+                alpha: 1.0f64
+            ];
+            let cg: *const objc2_core_graphics::CGColor = msg_send![&*color, CGColor];
+            let backdrop: Retained<AnyObject> = msg_send![objc2::class!(CALayer), layer];
+            let _: () = msg_send![&*backdrop, setName: &*NSString::from_str(BACKDROP_LAYER)];
+            let _: () = msg_send![&*backdrop, setBackgroundColor: cg];
+            let bounds: NSRect = msg_send![&*layer, bounds];
+            let _: () = msg_send![&*backdrop, setFrame: bounds];
+            let _: () = msg_send![&*backdrop, setAutoresizingMask: LAYER_FILLS_WIDTH_AND_HEIGHT];
+            let _: () = msg_send![&*layer, insertSublayer: &*backdrop, atIndex: 0u32];
+        }
+    }
+
+    fn backdrops(web: &WKWebView) -> Vec<Retained<AnyObject>> {
+        let layer: Option<Retained<AnyObject>> = unsafe { msg_send![web, layer] };
+        let Some(layer) = layer else {
+            return Vec::new();
+        };
+        unsafe {
+            let sublayers: Option<Retained<AnyObject>> = msg_send![&*layer, sublayers];
+            let Some(sublayers) = sublayers else {
+                return Vec::new();
+            };
+            let count: usize = msg_send![&*sublayers, count];
+            (0..count)
+                .filter_map(|index| {
+                    let sublayer: Retained<AnyObject> =
+                        msg_send![&*sublayers, objectAtIndex: index];
+                    let name: Option<Retained<NSString>> = msg_send![&*sublayer, name];
+                    name.is_some_and(|name| name.to_string() == BACKDROP_LAYER)
+                        .then_some(sublayer)
+                })
+                .collect()
+        }
+    }
+
+    fn has_backdrop(web: &WKWebView) -> bool {
+        !backdrops(web).is_empty()
+    }
+
+    fn lift_backdrop(web: &WKWebView) {
+        for backdrop in backdrops(web) {
+            let _: () = unsafe { msg_send![&*backdrop, removeFromSuperlayer] };
         }
     }
 
@@ -2096,6 +2165,9 @@ mod mac {
         let mtm = MainThreadMarker::new()?;
         let config = configuration(mtm, &spec.profile, spec.private);
         let web = make_view(mtm, &config);
+        if let Some(color) = spec.backdrop.filter(|_| !spec.url.is_empty()) {
+            lay_backdrop(&web, color);
+        }
         if spec.hidden_until_painted && !spec.url.is_empty() {
             web.setAlphaValue(0.0);
             ardia_telemetry::counts::count("tab_loading_backdrops_applied");
@@ -2595,7 +2667,7 @@ mod mac {
     }
 
     pub fn show_unpainted(tab: &TabId) {
-        with_page(tab, |page| reveal_initial_page(&page.web));
+        with_page(tab, |page| show_hidden(&page.web));
     }
 
     pub fn load(tab: &TabId, url: &str) {

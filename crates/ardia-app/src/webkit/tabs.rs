@@ -306,6 +306,14 @@ impl AppCoordinator {
                 listed.live.peek,
                 super::retiring::retired_of(tab).is_some(),
             ),
+            backdrop: Some({
+                let color = crate::reconcile::contents_background(
+                    state,
+                    &listed.window_id,
+                    self.system_dark(),
+                );
+                [color.r, color.g, color.b]
+            }),
             generation,
             sink: self.webkit_sink(generation),
         })
