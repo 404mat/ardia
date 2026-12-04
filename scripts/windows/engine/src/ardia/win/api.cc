@@ -20,6 +20,7 @@
 #include "ardia/win/extension_views.h"
 #include "ardia/win/host.h"
 #include "ardia/win/main.h"
+#include "ardia/win/media.h"
 #include "ardia/win/input.h"
 #include "ardia/win/page_script.h"
 #include "ardia/win/profiles.h"
@@ -364,6 +365,7 @@ void BeginEngineApi() {
     StartCapture();
     StartPageScripts();
     StartExtensionViews();
+    StartMediaObserver();
     ardiacore::linux_page_prompts::InstallAutofillPrompts();
   }
 }
@@ -381,6 +383,7 @@ bool BeginEngineApiStop() {
   g_ask_context = nullptr;
   Host::Get()->CancelPendingLeaves();
   if (g_v2) {
+    StopMediaObserver();
     StopExtensionViews();
     StopPageScripts();
   }
@@ -390,6 +393,7 @@ bool BeginEngineApiStop() {
 
 void FinishEngineApiStop() {
   if (g_v2) {
+    StopMediaObserver();
     StopExtensionViews();
     StopPageScripts();
   }

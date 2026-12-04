@@ -512,7 +512,10 @@ void Host::CancelPendingLeaves() {
   }
   for (const auto& contents : pending) {
     if (contents) {
-      if (auto* state = TabState::FromWebContents(contents.get())) state->CancelLeave();
+      if (auto* state = TabState::FromWebContents(contents.get())) {
+        state->CancelPictureInPicture();
+        state->CancelLeave();
+      }
     }
   }
 }

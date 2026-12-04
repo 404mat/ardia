@@ -74,6 +74,7 @@
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/devtools/chrome_devtools_manager_delegate.h"
 #include "chrome/browser/devtools/devtools_toggle_action.h"
+#include "chrome/browser/devtools/devtools_contents_resizing_strategy.h"
 #include "chrome/browser/devtools/devtools_window.h"
 #include "chrome/browser/lifetime/application_lifetime.h"
 #include "chrome/browser/lifetime/application_lifetime_desktop.h"
@@ -318,6 +319,28 @@ std::optional<int> OptionalIntArg(const base::DictValue& args,
     return CheckedInt(*value);
   }
   return std::nullopt;
+}
+
+struct CaptureBlockQuery {
+  uint64_t frame;
+  float x;
+  float y;
+  float backing;
+  int timeout;
+};
+
+std::optional<CaptureBlockQuery> ParseCaptureBlockQuery(const base::DictValue& args) {
+  const auto frame = ParseDecimalUint64(StringArg(args, "frame"));
+  const auto x = args.FindDouble("x");
+  const auto y = args.FindDouble("y");
+  const auto backing = args.FindDouble("backing");
+  const auto timeout = OptionalIntArg(args, "timeoutMs");
+  if (!frame || *frame == 0 || !x || !y || !backing || !timeout ||
+      !std::isfinite(*x) || !std::isfinite(*y) || !std::isfinite(*backing) ||
+      *x < 0 || *y < 0 || *x > 100000 || *y > 100000 ||
+      *backing <= 0 || *backing > 16 || *timeout < 1 || *timeout > 1000) return std::nullopt;
+  return CaptureBlockQuery{*frame, static_cast<float>(*x), static_cast<float>(*y),
+                           static_cast<float>(*backing), *timeout};
 }
 
 std::string KeyboardText(
@@ -1110,6 +1133,10 @@ class LinuxAppHost : public BrowserCollectionObserver,
     g_ardia_linux_before_shutdown = &StopLinuxAppHost;
     g_ardia_linux_defer_quit = []() { return TheHost().DeferQuitIfAsked(); };
     g_ardia_linux_page_host_binder = &RegisterLinuxPageHostBinder;
+    g_ardia_devtools_dock_changed = [](BrowserWindowInterface*, content::WebContents* inspected,
+                                      content::WebContents*) {
+      TheHost().DevToolsChanged(inspected);
+    };
   }
 
   bool StartLibrary(const base::FilePath& library_path) {
@@ -1170,6 +1197,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return true;
     }
 
+    negotiated_v2_ = selection.table == &V2Table();
     TheLifecycle().BeginStart(std::this_thread::get_id());
     ac_engine_set_event_sink(&LinuxAppHost::OnEngineServiceEvent, nullptr);
     InstallCredentialPrompts();
@@ -1207,6 +1235,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
 
   void StopLibrary() {
     SetScrollObserver(false);
+    g_ardia_devtools_dock_changed = nullptr;
     pip_observation_.Reset();
     for (const auto& [key, contents] : tabs_) {
       if (auto* observer = AppTabObserver::FromWebContents(contents); observer && observer->media()) {
@@ -2845,9 +2874,19 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return;
     }
     if (method == "showDevTools") {
-      DevToolsWindow::OpenDevToolsWindow(
-          contents, DevToolsToggleAction::Show(),
-          DevToolsOpenedByAction::kMainMenuOrMainShortcut);
+      const std::string panel = StringArg(args, "panel");
+      if (!panel.empty() && panel != "console" && panel != "elements") {
+        reply.SendError("unsupported DevTools panel");
+        return;
+      }
+      const auto action = panel == "console" ? DevToolsToggleAction::ShowConsolePanel() :
+                          panel == "elements" ? DevToolsToggleAction::ShowElementsPanel() : DevToolsToggleAction::Show();
+      DevToolsWindow::OpenDevToolsWindow(contents, action, DevToolsOpenedByAction::kMainMenuOrMainShortcut);
+      if (!DevToolsWindow::GetInstanceForInspectedWebContents(contents)) {
+        reply.SendError("DevTools is unavailable for this page");
+        return;
+      }
+      DevToolsChanged(contents);
       reply.SendDict(OkDict());
       return;
     }
@@ -2939,6 +2978,56 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return;
     }
     const std::string op = StringArg(args, "op");
+    if (op == "captureBlocks") {
+      const auto query = ParseCaptureBlockQuery(args);
+      if (!query) {
+        reply.SendError("invalid capture block lookup");
+        return;
+      }
+      auto done = std::make_shared<AppReply>(std::move(reply));
+      const bool accepted = CaptureService().CaptureBlocks(
+          key, query->frame, query->x, query->y, query->backing, base::Milliseconds(query->timeout),
+          base::BindOnce([](std::shared_ptr<AppReply> done,
+                            ardia::desktop_capture::Status status, base::DictValue result) {
+            if (status != ardia::desktop_capture::Status::kOk) {
+              const std::string* error = result.FindString("error");
+              done->SendError(error ? *error : "the capture block lookup was cancelled");
+            } else {
+              done->SendDict(std::move(result));
+            }
+          }, done));
+      if (!accepted) done->SendError("the capture frame or document is no longer available");
+      return;
+    }
+    if (op == "devToolsLayout") {
+      auto width = args.FindDouble("width");
+      auto height = args.FindDouble("height");
+      if (!width || !height || !std::isfinite(*width) || !std::isfinite(*height) ||
+          *width < 0 || *height < 0 || *width > 100000 || *height > 100000) {
+        reply.SendError("invalid DevTools container size");
+        return;
+      }
+      const gfx::Rect available(0, 0, static_cast<int>(std::round(*width)), static_cast<int>(std::round(*height)));
+      gfx::Rect tools;
+      gfx::Rect page = available;
+      DevToolsContentsResizingStrategy strategy;
+      if (DevToolsWindow::GetInTabWebContents(contents, &strategy)) {
+        ApplyDevToolsContentsResizingStrategy(strategy, available, &tools, &page);
+      }
+      const auto rect = [](const gfx::Rect& value) {
+        base::DictValue result;
+        result.Set("x", value.x());
+        result.Set("y", value.y());
+        result.Set("width", value.width());
+        result.Set("height", value.height());
+        return result;
+      };
+      base::DictValue result;
+      result.Set("devTools", rect(tools));
+      result.Set("page", rect(page));
+      reply.SendDict(std::move(result));
+      return;
+    }
     if (op == "enterPip" || op == "exitPictureInPicture") {
       auto* observer = AppTabObserver::FromWebContents(contents);
       LinuxPageMedia* media = observer ? observer->media() : nullptr;
@@ -3175,6 +3264,15 @@ class LinuxAppHost : public BrowserCollectionObserver,
 
   void DispatchEngineOp(const base::DictValue& args, AppReply reply) {
     const std::string op = StringArg(args, "op");
+    if (op == "captureCapabilities") {
+      base::DictValue result;
+      result.Set("version", 1);
+      result.Set("blockLookup", negotiated_v2_);
+      result.Set("forwardWheel", negotiated_v2_);
+      result.Set("pageAgent", negotiated_v2_);
+      reply.SendDict(std::move(result));
+      return;
+    }
     if (op == "setAutoPictureInPicture") {
       SetLinuxAutoPictureInPicture(args.FindBool("enabled").value_or(false));
       reply.SendDict(OkDict());
@@ -3845,6 +3943,18 @@ class LinuxAppHost : public BrowserCollectionObserver,
     }
   }
 
+  void DevToolsChanged(content::WebContents* contents) {
+    auto* observer = contents ? AppTabObserver::FromWebContents(contents) : nullptr;
+    const uint64_t parent = contents ? ParentOf(contents) : 0;
+    if (!observer || observer->key().empty() || FindTab(observer->key()) != contents || !parent) return;
+    base::DictValue data;
+    data.Set("event", "devToolsChanged");
+    data.Set("key", observer->key());
+    data.Set("windowHandle", FormatDecimalUint64(parent));
+    data.Set("open", DevToolsWindow::GetInstanceForInspectedWebContents(contents) != nullptr);
+    Emit("bridge", std::move(data));
+  }
+
   void OnEnterPictureInPicture() override {
     auto* manager = PictureInPictureWindowManager::GetInstance();
     content::WebContents* contents = manager->GetWebContents();
@@ -3899,6 +4009,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
   void* question_handler_context_ = nullptr;
   ArdiaEngineTask display_dispatch_ = nullptr;
   void* display_dispatch_context_ = nullptr;
+  bool negotiated_v2_ = false;
   bool scroll_observer_ = false;
   bool ask_before_terminating_ = false;
   bool quit_committed_ = false;
@@ -4045,6 +4156,7 @@ void AppTabObserver::SendNavigation() {
     data.Set("themeColorSource", base::Value());
   }
   Send("navigation", std::move(data));
+  if (media_) media_->ReconcileDocumentMedia();
 }
 
 void AppTabObserver::SendZoom(bool user) {

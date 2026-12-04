@@ -77,7 +77,7 @@ std::optional<bool> ActionPopup(BrowserWindowInterface& interface, const extensi
   HWND parent = contents ? Host::Get()->ParentFor(contents) : nullptr;
   if (!state || state->key().empty() || !EngineWindowAttached(parent) ||
       !Host::Get()->Shows(state->key()) ||
-      (browser->profile()->IsOffTheRecord() && !extensions::util::IsIncognitoEnabled(extension.id(), browser->profile()))) {
+      (browser->GetProfile()->IsOffTheRecord() && !extensions::util::IsIncognitoEnabled(extension.id(), browser->GetProfile()))) {
     *error = "The extension popup has no active Ardia page in this profile";
     return false;
   }
@@ -260,7 +260,7 @@ content::WebContents* OpenExtensionView(Browser* browser, HWND parent, const std
                                         const GURL& url, bool popup) {
   if (!browser || !EngineWindowAttached(parent) || !url.SchemeIs("chrome-extension") ||
       url.has_username() || url.has_password() || url.has_port()) return nullptr;
-  auto* profile = browser->profile();
+  auto* profile = browser->GetProfile();
   const auto* extension = extensions::ExtensionRegistry::Get(profile)->enabled_extensions().GetByID(std::string(url.GetHost()));
   if (!extension || (profile->IsOffTheRecord() && !extensions::util::IsIncognitoEnabled(extension->id(), profile))) return nullptr;
   auto host = popup ? extensions::ExtensionViewHostFactory::CreatePopupHost(*extension, url, browser)

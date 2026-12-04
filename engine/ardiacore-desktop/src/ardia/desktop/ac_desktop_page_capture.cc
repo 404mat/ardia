@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "ardia/desktop/ac_desktop_capture_policy.h"
+#include "ardia/desktop/generated/ac_desktop_capture_scripts.h"
 #include "base/base64.h"
 #include "base/containers/span.h"
 #include "base/functional/bind.h"
@@ -16,9 +17,11 @@
 #include "base/location.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/strings/utf_string_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
+#include "chrome/common/chrome_isolated_world_ids.h"
 #include "components/viz/common/frame_sinks/copy_output_result.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/devtools_agent_host.h"
@@ -43,6 +46,34 @@ namespace ardia::desktop_capture {
 namespace {
 
 constexpr base::TimeDelta kCaptureDeadline = base::Seconds(15);
+constexpr base::TimeDelta kGeometryDeadline = base::Milliseconds(250);
+constexpr size_t kMaxGeometryBytes = 512 * 1024;
+
+std::optional<std::string> Geometry(const base::Value& value) {
+  if (!value.is_string() || value.GetString().empty() ||
+      value.GetString().size() > kMaxGeometryBytes) return std::nullopt;
+  return value.GetString();
+}
+
+bool ValidBlocks(const base::DictValue& blocks, const gfx::SizeF& points) {
+  const auto* candidates = blocks.FindList("candidates");
+  const auto best = blocks.FindInt("best");
+  if (!candidates || candidates->size() > 12 || !best || *best < -1 ||
+      *best >= static_cast<int>(candidates->size())) return false;
+  for (const auto& value : *candidates) {
+    if (!value.is_list() || value.GetList().size() != 4) return false;
+    double box[4];
+    for (size_t i = 0; i < 4; ++i) {
+      const auto number = value.GetList()[i].GetIfDouble();
+      if (!number || !std::isfinite(*number)) return false;
+      box[i] = *number;
+    }
+    if (box[0] < 0 || box[1] < 0 || box[2] <= 0 || box[3] <= 0 ||
+        box[0] + box[2] > points.width() + 1 ||
+        box[1] + box[3] > points.height() + 1) return false;
+  }
+  return true;
+}
 
 SkBitmap Normalize(SkBitmap source) {
   SkBitmap bitmap;
@@ -121,6 +152,8 @@ class Service::Impl {
     Source source;
     SkBitmap bitmap;
     gfx::SizeF points;
+    double scale = 0;
+    std::string geometry;
   };
 
   class Watch : public content::WebContentsObserver {
@@ -197,10 +230,16 @@ class Service::Impl {
     }
     Source source;
     Done done;
+    BlocksDone blocks_done;
+    base::DictValue blocks;
     uint64_t attempt = 0;
     std::shared_ptr<Frame> pinned;
     scoped_refptr<content::DevToolsAgentHost> agent;
     gfx::SizeF points;
+    double scale = 0;
+    std::string geometry;
+    SkBitmap preview;
+    int preview_phase = 0;
     int phase = 0;
    private:
     const base::WeakPtr<Impl> owner_;
@@ -225,19 +264,21 @@ class Service::Impl {
     auto* contents = source.contents.get();
     auto* frame = source.document.AsRenderFrameHostIfValid();
     return !stopped_ && contents && !contents->IsBeingDestroyed() && frame &&
-           frame == contents->GetPrimaryMainFrame() && lookup_ &&
+           frame->IsRenderFrameLive() && frame == contents->GetPrimaryMainFrame() && lookup_ &&
            lookup_.Run(source.key) == contents;
   }
 
-  uint64_t Start(Source source, Done done) {
-    if (stopped_ || !done || frames_.size() + jobs_.size() >= kMaxJobs ||
+  uint64_t Start(Source source, Done done, BlocksDone blocks_done = BlocksDone(),
+                 base::TimeDelta timeout = kCaptureDeadline) {
+    if (stopped_ || (!done && !blocks_done) || frames_.size() + jobs_.size() >= kMaxJobs ||
         next_id_ == std::numeric_limits<uint64_t>::max()) {
       return 0;
     }
     const uint64_t id = ++next_id_;
     jobs_[id] = std::make_unique<Job>(weak_factory_.GetWeakPtr(), id, std::move(source), std::move(done));
+    jobs_[id]->blocks_done = std::move(blocks_done);
     base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
-        FROM_HERE, base::BindOnce(&Impl::TimedOut, weak_factory_.GetWeakPtr(), id), kCaptureDeadline);
+        FROM_HERE, base::BindOnce(&Impl::TimedOut, weak_factory_.GetWeakPtr(), id), timeout);
     return id;
   }
 
@@ -261,8 +302,58 @@ class Service::Impl {
     const uint64_t id = Start(std::move(*source), std::move(done));
     if (!id) return false;
     jobs_[id]->points = gfx::SizeF(points);
+    jobs_[id]->scale = scale;
+    ReadPreviewGeometry(id, 1);
+    return true;
+  }
+
+  bool ViewMatches(const Source& source, const gfx::SizeF& points, double scale) const {
+    if (!Current(source)) return false;
+    auto* view = source.contents->GetRenderWidgetHostView();
+    return view && gfx::SizeF(view->GetViewBounds().size()) == points &&
+           view->GetDeviceScaleFactor() == scale;
+  }
+
+  void ReadPreviewGeometry(uint64_t id, int phase) {
+    Job& job = *jobs_.at(id);
+    job.preview_phase = phase;
+    auto* frame = job.source.document.AsRenderFrameHostIfValid();
+    if (!frame || !Current(job.source)) return Finish(id, Status::kCancelled);
+    frame->ExecuteJavaScriptInIsolatedWorld(
+        base::UTF8ToUTF16(std::string("(") + kGeometryScript + ")()"),
+        base::BindOnce(&Impl::PreviewGeometryReady, weak_factory_.GetWeakPtr(), id, phase),
+        ISOLATED_WORLD_ID_CHROME_INTERNAL);
+    base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE, base::BindOnce(&Impl::PreviewGeometryReady, weak_factory_.GetWeakPtr(),
+                                  id, phase, base::Value()), kGeometryDeadline);
+  }
+
+  void PreviewGeometryReady(uint64_t id, int phase, base::Value result) {
+    auto found = jobs_.find(id);
+    if (found == jobs_.end() || found->second->preview_phase != phase) return;
+    Job& job = *found->second;
+    job.preview_phase = 0;
+    if (!ViewMatches(job.source, job.points, job.scale)) return Finish(id, Status::kCancelled);
+    const auto geometry = Geometry(result);
+    if (phase == 1) {
+      if (geometry) job.geometry = *geometry;
+      CopyPreview(id);
+      return;
+    }
+    if (!geometry || *geometry != job.geometry) job.geometry.clear();
+    PublishPreview(id);
+  }
+
+  void CopyPreview(uint64_t id) {
+    Job& job = *jobs_.at(id);
+    auto* view = job.source.contents->GetRenderWidgetHostView();
+    if (!view || !ViewMatches(job.source, job.points, job.scale)) {
+      return Finish(id, Status::kCancelled);
+    }
+    const int width = static_cast<int>(std::ceil(job.points.width() * job.scale));
+    const int height = static_cast<int>(std::ceil(job.points.height() * job.scale));
     view->CopyFromSurface(
-        gfx::Rect(), gfx::Size(static_cast<int>(width), static_cast<int>(height)), base::Seconds(4),
+        gfx::Rect(), gfx::Size(width, height), base::Seconds(4),
         base::BindOnce(
             [](scoped_refptr<base::SequencedTaskRunner> runner, base::WeakPtr<Impl> owner,
                uint64_t id, const content::CopyFromSurfaceResult& result) {
@@ -271,7 +362,6 @@ class Service::Impl {
               runner->PostTask(FROM_HERE, base::BindOnce(&Impl::SurfaceCopied, owner, id,
                                                         std::move(bitmap)));
             }, base::SequencedTaskRunner::GetCurrentDefault(), weak_factory_.GetWeakPtr(), id));
-    return true;
   }
 
   void SurfaceCopied(uint64_t id, std::optional<SkBitmap> bitmap) {
@@ -288,21 +378,125 @@ class Service::Impl {
   void PreviewReady(uint64_t id, SkBitmap bitmap) {
     auto found = jobs_.find(id);
     if (found == jobs_.end()) return;
-    if (!Current(found->second->source)) return Finish(id, Status::kCancelled);
+    Job& job = *found->second;
+    if (!ViewMatches(job.source, job.points, job.scale)) return Finish(id, Status::kCancelled);
     if (bitmap.drawsNothing() ||
         !ValidBitmap(bitmap.width(), bitmap.height(), bitmap.rowBytes(), bitmap.computeByteSize())) {
       return Finish(id, Status::kFailed);
     }
+    job.preview = std::move(bitmap);
+    if (!job.geometry.empty()) return ReadPreviewGeometry(id, 2);
+    PublishPreview(id);
+  }
+
+  void PublishPreview(uint64_t id) {
+    Job& job = *jobs_.at(id);
     auto frame = std::make_shared<Frame>();
-    frame->source = found->second->source;
-    frame->bitmap = bitmap;
-    frame->points = found->second->points;
+    frame->source = job.source;
+    frame->bitmap = job.preview;
+    frame->points = job.points;
+    frame->scale = job.scale;
+    frame->geometry = std::move(job.geometry);
     frames_[id] = frame;
     Image image;
     image.frame = id;
-    image.bitmap = std::move(bitmap);
+    image.bitmap = frame->bitmap;
     image.points = frame->points;
     Finish(id, Status::kOk, std::move(image));
+  }
+
+  bool PinnedCurrent(const Job& job) const {
+    if (!job.pinned || !ViewMatches(job.source, job.pinned->points, job.pinned->scale)) return false;
+    for (const auto& [id, frame] : frames_) {
+      if (frame == job.pinned) return true;
+    }
+    return false;
+  }
+
+  bool CaptureBlocks(std::string key, uint64_t frame_id, float x, float y,
+                     float backing, base::TimeDelta timeout, BlocksDone done) {
+    DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+    auto found = frames_.find(frame_id);
+    if (found == frames_.end() || found->second->source.key != key || !done ||
+        !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(backing) ||
+        x < 0 || y < 0 || backing <= 0 || backing > 16 ||
+        timeout <= base::TimeDelta() || timeout > base::Seconds(1)) return false;
+    auto frame = found->second;
+    const float lease_backing = frame->bitmap.width() / frame->points.width();
+    if (x > frame->points.width() || y > frame->points.height() ||
+        std::abs(backing - lease_backing) > 0.0001f) return false;
+    const uint64_t id = Start(frame->source, Done(), std::move(done), timeout);
+    if (!id) return false;
+    Job& job = *jobs_[id];
+    job.pinned = frame;
+    if (!PinnedCurrent(job)) {
+      PostBlocksFailure(id, Status::kCancelled, "capture frame is stale");
+      return true;
+    }
+    if (frame->geometry.empty()) {
+      PostBlocksFailure(id, Status::kFailed, "capture geometry unavailable");
+      return true;
+    }
+    base::ListValue args;
+    args.Append(frame->geometry);
+    args.Append(static_cast<double>(x));
+    args.Append(static_cast<double>(y));
+    args.Append(static_cast<double>(backing));
+    const auto json = base::WriteJson(args);
+    if (!json) {
+      PostBlocksFailure(id, Status::kFailed, "capture query unavailable");
+      return true;
+    }
+    frame->source.document.AsRenderFrameHostIfValid()->ExecuteJavaScriptInIsolatedWorld(
+        base::UTF8ToUTF16(std::string("(") + kBlockQueryScript + ")(..." + *json + ")"),
+        base::BindOnce(&Impl::BlocksReady, weak_factory_.GetWeakPtr(), id),
+        ISOLATED_WORLD_ID_CHROME_INTERNAL);
+    return true;
+  }
+
+  void PostBlocksFailure(uint64_t id, Status status, std::string error) {
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(&Impl::FinishBlocks, weak_factory_.GetWeakPtr(),
+                                  id, status, std::move(error)));
+  }
+
+  void BlocksReady(uint64_t id, base::Value result) {
+    auto found = jobs_.find(id);
+    if (found == jobs_.end()) return;
+    Job& job = *found->second;
+    if (!PinnedCurrent(job)) return FinishBlocks(id, Status::kCancelled, "capture frame is stale");
+    const auto* response = result.GetIfDict();
+    if (response && response->FindBool("stale").value_or(false)) {
+      return FinishBlocks(id, Status::kCancelled, "capture geometry changed");
+    }
+    const auto* blocks = response ? response->FindDict("blocks") : nullptr;
+    if (!blocks || !ValidBlocks(*blocks, job.pinned->points)) {
+      return FinishBlocks(id, Status::kFailed, "invalid capture blocks");
+    }
+    job.blocks.Set("candidates", blocks->FindList("candidates")->Clone());
+    job.blocks.Set("best", *blocks->FindInt("best"));
+    job.source.document.AsRenderFrameHostIfValid()->ExecuteJavaScriptInIsolatedWorld(
+        base::UTF8ToUTF16(std::string("(") + kGeometryScript + ")()"),
+        base::BindOnce(&Impl::BlocksGeometryReady, weak_factory_.GetWeakPtr(), id),
+        ISOLATED_WORLD_ID_CHROME_INTERNAL);
+  }
+
+  void BlocksGeometryReady(uint64_t id, base::Value result) {
+    auto found = jobs_.find(id);
+    if (found == jobs_.end()) return;
+    Job& job = *found->second;
+    const auto geometry = Geometry(result);
+    if (!PinnedCurrent(job) || !geometry || *geometry != job.pinned->geometry) {
+      return FinishBlocks(id, Status::kCancelled, "capture geometry changed");
+    }
+    FinishBlocks(id, Status::kOk, std::string());
+  }
+
+  void FinishBlocks(uint64_t id, Status status, std::string error) {
+    auto found = jobs_.find(id);
+    if (found == jobs_.end()) return;
+    if (!error.empty()) found->second->blocks.Set("error", std::move(error));
+    Finish(id, status);
   }
 
   bool CopyArea(uint64_t frame_id, const gfx::RectF& pixels, const gfx::SizeF& points, Done done) {
@@ -407,7 +601,15 @@ class Service::Impl {
         base::BindOnce(&Impl::Encoded, weak_factory_.GetWeakPtr(), id));
   }
 
-  void ReleaseFrame(uint64_t id) { frames_.erase(id); }
+  void ReleaseFrame(uint64_t id) {
+    auto node = frames_.extract(id);
+    if (node.empty()) return;
+    std::vector<uint64_t> ids;
+    for (const auto& [job_id, job] : jobs_) {
+      if (job->blocks_done && job->pinned == node.mapped()) ids.push_back(job_id);
+    }
+    for (uint64_t job_id : ids) Finish(job_id, Status::kCancelled);
+  }
 
   void CancelFullPage(uint64_t attempt) {
     for (const auto& [id, job] : jobs_) {
@@ -434,15 +636,30 @@ class Service::Impl {
     if (found != watches_.end() && found->second->Gone()) watches_.erase(found);
   }
 
-  void TimedOut(uint64_t id) { Finish(id, Status::kFailed); }
+  void TimedOut(uint64_t id) {
+    auto found = jobs_.find(id);
+    if (found == jobs_.end()) return;
+    if (found->second->blocks_done) return FinishBlocks(id, Status::kFailed, "timed out");
+    Finish(id, Status::kFailed);
+  }
 
   void Finish(uint64_t id, Status status, Image image = Image()) {
     auto node = jobs_.extract(id);
     if (node.empty()) return;
     Done done = std::move(node.mapped()->done);
+    BlocksDone blocks_done = std::move(node.mapped()->blocks_done);
+    base::DictValue blocks = std::move(node.mapped()->blocks);
+    if (blocks_done && status != Status::kOk) {
+      const auto* error = blocks.FindString("error");
+      const std::string message = error ? *error :
+          (status == Status::kCancelled ? "capture cancelled" : "capture failed");
+      blocks.clear();
+      blocks.Set("error", message);
+    }
     if (node.mapped()->attempt) attempts_.erase(node.mapped()->attempt);
     node.mapped().reset();
     if (done) std::move(done).Run(status, std::move(image));
+    if (blocks_done) std::move(blocks_done).Run(status, std::move(blocks));
   }
 
   void Stop() {
@@ -473,6 +690,10 @@ Service::Service(Lookup lookup, Clipboard clipboard)
 Service::~Service() = default;
 bool Service::TakeFrame(std::string key, Done done) {
   return impl_->TakeFrame(std::move(key), std::move(done));
+}
+bool Service::CaptureBlocks(std::string key, uint64_t frame, float x, float y,
+                            float backing, base::TimeDelta timeout, BlocksDone done) {
+  return impl_->CaptureBlocks(std::move(key), frame, x, y, backing, timeout, std::move(done));
 }
 bool Service::CopyArea(uint64_t frame, const gfx::RectF& pixels, const gfx::SizeF& points, Done done) {
   return impl_->CopyArea(frame, pixels, points, std::move(done));

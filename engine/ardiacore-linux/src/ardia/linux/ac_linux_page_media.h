@@ -52,6 +52,7 @@ class LinuxPageMedia : public content::WebContentsObserver,
   bool InPictureInPicture() const;
   void EnterPictureInPictureFromBrowserUi(Done done);
   void CancelPendingPictureInPicture();
+  void ReconcileDocumentMedia();
   const LinuxMediaState& state() const { return reporter_.state(); }
   bool SessionHasVideo() const { return session_.active && session_.has_video; }
   bool SessionPlaying() const { return session_.active && session_.playing; }
@@ -105,6 +106,7 @@ class LinuxPageMedia : public content::WebContentsObserver,
   mojo::Receiver<media_session::mojom::MediaSessionObserver> receiver_{this};
   Done pending_picture_in_picture_;
   content::WeakDocumentPtr pending_picture_in_picture_document_;
+  content::WeakDocumentPtr media_document_;
   uint64_t picture_in_picture_attempt_ = 0;
   base::OneShotTimer picture_in_picture_timer_;
   base::flat_map<content::MediaPlayerId, gfx::Size> video_sizes_;

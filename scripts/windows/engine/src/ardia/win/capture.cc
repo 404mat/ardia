@@ -12,6 +12,8 @@
 #include "ardia/desktop/ac_desktop_capture_policy.h"
 #include "ardia/desktop/ac_desktop_page_capture.h"
 #include "ardia/win/host.h"
+#include "ardia/win/page_script.h"
+#include "ardia/linux/ac_linux_app_core.h"
 #include "base/functional/bind.h"
 #include "third_party/skia/include/core/SkColorSpace.h"
 #include "third_party/skia/include/core/SkImageInfo.h"
@@ -200,6 +202,35 @@ void StartCapture() {
       base::BindRepeating([](std::string_view key) {
         return Host::Get()->CaptureTab(key);
       }), base::BindRepeating(&CommitClipboard));
+}
+
+base::Value CaptureCapabilities() {
+  return base::Value(base::DictValue().Set("version", 1)
+      .Set("blockLookup", g_capture && EngineUsesV2() && PageScriptAdapterAvailable()).Set("forwardWheel", EngineUsesV2())
+      .Set("pageAgent", PageScriptAdapterAvailable()));
+}
+
+void CaptureBlocks(const base::DictValue& args, ValueReply reply) {
+  auto frame = ardiacore::linux_app::ParseDecimalUint64(args.FindString("frame") ? *args.FindString("frame") : "");
+  const auto x = args.FindDouble("x"), y = args.FindDouble("y"), backing = args.FindDouble("backing");
+  const auto timeout = args.FindInt("timeoutMs");
+  const auto* key = args.FindString("key");
+  if (!g_capture || !frame || !*frame || !key || key->empty() || !x || !y || !backing || !timeout ||
+      !std::isfinite(*x) || !std::isfinite(*y) || !std::isfinite(*backing) ||
+      *x < 0 || *y < 0 || *x > 100000 || *y > 100000 || *backing <= 0 || *backing > 64 ||
+      *timeout < 1 || *timeout > 1000) {
+    return std::move(reply).Run(base::Value(Error("invalid capture block request")));
+  }
+  auto pending = std::make_shared<ValueReply>(std::move(reply));
+  const bool accepted = g_capture->CaptureBlocks(*key, *frame, static_cast<float>(*x), static_cast<float>(*y),
+      static_cast<float>(*backing), base::Milliseconds(*timeout),
+      base::BindOnce([](std::shared_ptr<ValueReply> pending, capture::Status status, base::DictValue answer) {
+        if (!*pending) return;
+        if (status == capture::Status::kCancelled) answer = Error("the capture frame is no longer current");
+        if (status == capture::Status::kFailed && !answer.contains("error")) answer = Error("capture block lookup failed");
+        std::move(*pending).Run(base::Value(std::move(answer)));
+      }, pending));
+  if (!accepted && *pending) std::move(*pending).Run(base::Value(Error("the capture frame is unavailable")));
 }
 
 void StopCapture() {

@@ -156,6 +156,13 @@ void Reporter() {
   assert(snapshot.size() == 4 && snapshot[0].first == "media" && snapshot[1].first == "nowPlaying" && snapshot[2].first == "mediaAccess" && snapshot[3].first == "pictureInPicture");
   assert(snapshot[0].second.GetDict().FindBool("muted") == true && snapshot[1].second.GetDict().Find("state")->is_none());
   assert(snapshot[2].second.GetDict().FindBool("microphone") == true && snapshot[3].second.GetDict().FindBool("active") == true);
+  const auto replay_begin = sent.size();
+  reporter.Replay();
+  assert(sent.size() == replay_begin + 4);
+  assert(sent[replay_begin].first == "media" && sent[replay_begin + 1].first == "nowPlaying");
+  assert(sent[replay_begin + 2].first == "mediaAccess" && sent[replay_begin + 3].first == "pictureInPicture");
+  assert(sent[replay_begin + 1].second.Find("state")->is_none());
+  assert(sent[replay_begin + 2].second.FindBool("microphone") == true);
   const auto before = sent.size();
   reporter.Stop();
   assert(reporter.SetAudio(false, false) && sent.size() == before && !reporter.state().audible);

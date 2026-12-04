@@ -2,10 +2,12 @@
 #define ARDIA_WIN_TAB_STATE_H_
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "ardia/win/api.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
@@ -21,6 +23,10 @@
 #include "ui/base/page_transition_types.h"
 #include "ui/base/window_open_disposition.h"
 #include "url/gurl.h"
+
+namespace ardiacore {
+class LinuxPageMedia;
+}
 
 namespace ardia_win {
 
@@ -53,6 +59,10 @@ class TabState : public content::WebContentsObserver,
   void Send(std::string_view name, base::DictValue data);
   void NoteNavigation();
   void AskBeforeLeaving(base::OnceCallback<void(bool)> reply);
+  void EnterPictureInPicture(ValueReply reply);
+  void ExitPictureInPicture(ValueReply reply);
+  void CancelPictureInPicture();
+  void NotePictureInPicture(bool active, const std::string& kind, bool left_tab);
   uint64_t document_generation() const { return document_generation_; }
 
   void DidStartNavigation(content::NavigationHandle* handle) override;
@@ -113,6 +123,7 @@ class TabState : public content::WebContentsObserver,
   void StopWatchingKeys();
   void SendMedia();
 
+  std::unique_ptr<ardiacore::LinuxPageMedia> media_;
   base::OnceCallback<void(bool)> leave_reply_;
   uint64_t document_generation_ = 0;
   uint64_t leave_generation_ = 0;
