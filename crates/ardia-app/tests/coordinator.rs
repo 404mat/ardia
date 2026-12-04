@@ -2834,6 +2834,42 @@ fn video_upscaling_follows_its_setting_into_the_engine() {
 }
 
 #[test]
+fn pip_close_pauses_video_follows_its_setting_into_the_engine() {
+    let h = Harness::new();
+    let told = |h: &Harness| {
+        h.engine
+            .calls()
+            .iter()
+            .filter_map(|call| match call {
+                MockCall::Global(
+                    ardia_engine::GlobalCommand::SetPictureInPictureClosePausesVideo { pauses },
+                ) => Some(*pauses),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(told(&h), vec![false]);
+    h.app.dispatch(Action::UpdateSettings {
+        patch: SettingsPatch::new().set("pipClosePausesVideo", true),
+        from_sync: false,
+    });
+    h.pump();
+    assert_eq!(told(&h), vec![false, true]);
+    h.app.dispatch(Action::UpdateSettings {
+        patch: SettingsPatch::new().set("showTabHoverMenu", false),
+        from_sync: false,
+    });
+    h.pump();
+    assert_eq!(told(&h), vec![false, true]);
+    h.app.dispatch(Action::UpdateSettings {
+        patch: SettingsPatch::new().set("pipClosePausesVideo", false),
+        from_sync: false,
+    });
+    h.pump();
+    assert_eq!(told(&h), vec![false, true, false]);
+}
+
+#[test]
 fn little_ardia_and_full_screen_hooks_never_touch_mock_windows() {
     use ardia_ui::UiHost;
     let h = Harness::new();

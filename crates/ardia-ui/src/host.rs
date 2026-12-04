@@ -215,12 +215,6 @@ pub trait UiHost: Send + Sync + 'static {
         false
     }
 
-    fn wake_tab_on_hover(&self, _tab_id: &TabId, _consent: Option<ardia_telemetry::Consent>) {}
-
-    fn live_pointer(&self, _window: &mut gpui::Window) -> Option<gpui::Point<gpui::Pixels>> {
-        None
-    }
-
     fn shows_mini_player(&self, _tab_id: &TabId) -> bool {
         false
     }
@@ -365,9 +359,17 @@ pub trait UiHost: Send + Sync + 'static {
         &self,
         icon: &crate::primitives::favicon::Favicon,
         look: PinnedBackdrop,
-    ) -> Option<Arc<Image>> {
+    ) -> Option<Arc<gpui::RenderImage>> {
         let _ = (icon, look);
         None
+    }
+
+    fn has_retired_backdrops(&self) -> bool {
+        false
+    }
+
+    fn take_retired_backdrops(&self) -> Vec<Arc<gpui::RenderImage>> {
+        Vec::new()
     }
 
     fn favicon_inker(&self, url: &str) -> Option<crate::primitives::favicon::FaviconInker> {

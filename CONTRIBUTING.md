@@ -221,7 +221,7 @@ issue.
 
 - **Issue first.** Every PR closes an issue. Open one (or find the existing one) describing the bug or the request
   before you open the PR, then put `Closes #<issue>` in the PR description. A PR with no linked issue fails the
-  "Linked issue" check and won't be reviewed. Take the issue first ([Claiming an issue](#claiming-an-issue)): one
+  "Land gate" check and won't be reviewed. Take the issue first ([Claiming an issue](#claiming-an-issue)): one
   person's PRs may close the same issue, but a PR for an issue someone else holds gets `already-claimed`. GitHub
   links an issue only for a PR into `main`; for a PR stacked on another PR's branch the check reads
   `Closes #<issue>` from the description itself.

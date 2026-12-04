@@ -558,15 +558,13 @@ pub fn attach(
                     if *hovered {
                         note_skipped_hover_player(&key, host.as_ref(), &id);
                     }
-                    crate::sidebar::hover_wake::pointed(&id, *hovered, &host, window, cx);
                     row_look::set_hovered(&key, id.as_str(), *hovered, redraw, window, cx)
                 },
             ))
             .tooltip(crate::primitives::controls::tooltip(
                 row_look::plain_tooltip(tab).into(),
                 c.p,
-            ))
-            .child(crate::sidebar::hover_wake::probe(&tab.id));
+            ));
     }
     let side = c.state.settings.sidebar_side;
     let calendar_preview = crate::live::views::calendar_tab(tab)
@@ -579,7 +577,6 @@ pub fn attach(
             if *hovered {
                 note_skipped_hover_player(&key, host.as_ref(), &id);
             }
-            crate::sidebar::hover_wake::pointed(&id, *hovered, &host, window, cx);
             row_look::set_hovered(&key, id.as_str(), *hovered, redraw, window, cx);
             row_hovered(&key, &id, *hovered, side, calendar_preview, window, cx)
         },
@@ -596,7 +593,6 @@ pub fn attach(
         }
     })
     .child(anchor_probe(c.window.id.as_str(), &tab.id))
-    .child(crate::sidebar::hover_wake::probe(&tab.id))
     .children(card)
 }
 

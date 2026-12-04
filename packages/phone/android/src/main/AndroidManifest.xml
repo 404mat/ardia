@@ -27,6 +27,14 @@
         </intent>
     </queries>
     <application android:usesCleartextTraffic="true">
+        <service
+            android:name="com.ardia.browser.PageMediaSessionService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaSessionService" />
+            </intent-filter>
+        </service>
         <activity
             android:name="com.ardia.phone.ChatGPTReturnActivity"
             android:exported="true"
@@ -55,10 +63,6 @@
         <receiver
             android:name="com.ardia.phone.DownloadNoticeReceiver"
             android:exported="false" />
-        <service
-            android:name="com.ardia.browser.PageSoundService"
-            android:exported="false"
-            android:foregroundServiceType="mediaPlayback" />
         <activity
             android:name="com.ardia.phone.DownloadOpenActivity"
             android:exported="false"

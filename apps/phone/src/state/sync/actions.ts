@@ -13,6 +13,7 @@ import { webHost } from "../../lib/url";
 import { applySearchEngine, feedSources } from "../search/store";
 import type { ColorChoice } from "../settings/preferences";
 import { setPreference } from "../settings/store";
+import { noteStopSyncing } from "../settings/passwords";
 import { historyCuts, withoutOwnTabs } from "../tabs/received";
 import { labTrace } from "../../platform/lab";
 import { currentTabs, openNewTab, receiveSentTabs, setIncognito, updateTabById, useTabs } from "../tabs/store";
@@ -166,7 +167,10 @@ export const changeSyncFolder = (): Promise<ConnectResult> => settled(() => sync
 
 export const pastedText = () => settled(() => pasteText(), "");
 
-export const stopSyncing = () => settled(() => sync.stopSyncing(), undefined);
+export const stopSyncing = async () => {
+  const removed = await settled(() => sync.stopSyncing(), undefined);
+  await noteStopSyncing(removed);
+};
 
 export const acknowledgeSyncReset = () => settled(() => sync.acknowledgeReset(), undefined);
 

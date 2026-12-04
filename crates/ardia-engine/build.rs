@@ -148,6 +148,7 @@ fn build_bridge(manifest: &Path, repo: &Path) {
         "UniformTypeIdentifiers",
         "QuartzCore",
         "ApplicationServices",
+        "ImageIO",
     ] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }
