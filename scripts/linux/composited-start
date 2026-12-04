@@ -5,16 +5,19 @@
   IsWindowCompositingSupported reads) and, when no compositing manager owns it, starts xcompmgr and waits until one
   does. It then runs the command with SIGINT, SIGQUIT, SIGTERM and SIGHUP at their defaults and an empty signal mask,
   passes TERM, INT and HUP on to it, and exits with its status (128 + the signal when a signal ended it).
-  Exits 70 when the display can't be opened or no compositing manager takes the selection within
-  COMPOSITED_START_SECONDS (default 10), and 71 when, while the command runs, the compositing manager it started
-  exits or the selection is released or changes owner (XFixes selection events, watched from before the first
-  check, so a compositor already on the display that restarts counts too), since the command then ran
+  Exits 70 when the display can't be opened, no compositing manager takes the selection within
+  COMPOSITED_START_SECONDS (default 10), or a compositing manager already on the display can't be watched (no
+  XFixes). Exits 71, whatever the command's own status, when the compositing manager it started exits, or the
+  selection is released or changes owner (XFixes selection events, selected before the first check, so a compositor
+  already on the display that restarts counts too), while the command runs, since the command then ran
   uncomposited. The xcompmgr it starts is stopped and reaped however the wrapper ends, a signal during startup
-  included, and no process is signalled after it has been reaped.
+  included. Signal handlers only record; the main loop forwards a signal only to a child it hasn't reaped, so no
+  process is ever signalled after it has been reaped.
 """
 
 import ctypes
 import os
+import select
 import signal
 import sys
 import time
@@ -24,6 +27,8 @@ RESET = {signal.SIGINT, signal.SIGQUIT, signal.SIGTERM, signal.SIGHUP}
 NO_COMPOSITOR = 70
 COMPOSITOR_LOST = 71
 POLL = 0.05
+SELECTION_CHANGES = 1 | 2 | 4
+XFIXES_SELECTION_NOTIFY = 0
 
 
 class Stop(Exception):
@@ -33,9 +38,11 @@ class Stop(Exception):
 
 
 class State:
-    received = None
-    child = None
-    compositor = None
+    def __init__(self):
+        self.received = None
+        self.pending = []
+        self.child = None
+        self.compositor = None
 
 
 STATE = State()
@@ -43,11 +50,11 @@ STATE = State()
 
 def on_signal(number, _frame):
     STATE.received = number
-    if STATE.child is not None:
-        try:
-            os.kill(STATE.child, number)
-        except ProcessLookupError:
-            pass
+    STATE.pending.append(number)
+
+
+def on_child(_number, _frame):
+    pass
 
 
 def stop_if_signalled():
@@ -70,8 +77,9 @@ def reap(pid, wait=False):
     return status
 
 
-SELECTION_CHANGES = 1 | 2 | 4
-XFIXES_SELECTION_NOTIFY = 0
+def forward_pending():
+    while STATE.pending and STATE.child is not None:
+        os.kill(STATE.child, STATE.pending.pop(0))
 
 
 class X11Selection:
@@ -90,7 +98,7 @@ class X11Selection:
         x.XPending.restype = ctypes.c_int
         x.XPending.argtypes = [ctypes.c_void_p]
         x.XNextEvent.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-        x.XFlush.argtypes = [ctypes.c_void_p]
+        x.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
         self.x = x
         self.display = x.XOpenDisplay(None)
         if not self.display:
@@ -100,18 +108,21 @@ class X11Selection:
         self.atom = x.XInternAtom(self.display, self.name.encode(), 0)
         self.changes = 0
         self.notify = None
+        self.unwatched = None
         try:
             fixes = ctypes.CDLL("libXfixes.so.3")
-        except OSError:
+        except OSError as problem:
+            self.unwatched = f"libXfixes can't be loaded ({problem})"
             return
         fixes.XFixesQueryExtension.restype = ctypes.c_int
         fixes.XFixesQueryExtension.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int)]
         fixes.XFixesSelectSelectionInput.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong]
         event_base, error_base = ctypes.c_int(), ctypes.c_int()
         if not fixes.XFixesQueryExtension(self.display, ctypes.byref(event_base), ctypes.byref(error_base)):
+            self.unwatched = "the X server has no XFixes extension"
             return
         fixes.XFixesSelectSelectionInput(self.display, x.XRootWindow(self.display, screen), self.atom, SELECTION_CHANGES)
-        x.XFlush(self.display)
+        x.XSync(self.display, 0)
         self.notify = event_base.value + XFIXES_SELECTION_NOTIFY
 
     def owned(self):
@@ -125,19 +136,24 @@ class X11Selection:
                 self.changes += 1
 
     def settle(self):
+        self.owned()
         self.drain()
         self.changes = 0
 
-    def changed(self):
+    def lost(self):
+        owned = self.owned()
         self.drain()
-        return self.changes > 0
+        return self.changes > 0 or not owned
 
 
 class FakeSelection:
     def __init__(self, folder):
         self.folder = folder
+        self.unwatched = None
         with open(os.path.join(folder, "screen"), encoding="utf-8") as screen:
             self.name = f"_NET_WM_CM_S{int(screen.read().strip() or 0)}"
+        if os.path.exists(os.path.join(folder, "unwatched")):
+            self.unwatched = "the fake display has no XFixes"
 
     def owned(self):
         with open(os.path.join(self.folder, "selections"), "a", encoding="utf-8") as probed:
@@ -147,8 +163,8 @@ class FakeSelection:
     def settle(self):
         pass
 
-    def changed(self):
-        return os.path.exists(os.path.join(self.folder, "changed"))
+    def lost(self):
+        return os.path.exists(os.path.join(self.folder, "changed")) or not self.owned()
 
 
 def selection():
@@ -162,20 +178,14 @@ def exit_code(status):
 
 
 def stop(pid):
-    try:
-        os.kill(pid, signal.SIGTERM)
-    except ProcessLookupError:
-        return
+    os.kill(pid, signal.SIGTERM)
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
         if reap(pid) is not None:
             return
         time.sleep(POLL)
-    try:
-        os.kill(pid, signal.SIGKILL)
-        reap(pid, wait=True)
-    except (ProcessLookupError, ChildProcessError):
-        forget(pid)
+    os.kill(pid, signal.SIGKILL)
+    reap(pid, wait=True)
 
 
 def await_compositor(owner):
@@ -204,34 +214,47 @@ def launch(command):
     return STATE.child
 
 
-def supervise(command, owner):
-    child = launch(command)
-    started = STATE.compositor
+def drain_wakeups(wake):
+    try:
+        while os.read(wake, 512):
+            pass
+    except BlockingIOError:
+        pass
+
+
+def supervise(command, owner, wake):
+    launch(command)
+    started = STATE.compositor is not None
     while True:
-        pid, status = os.waitpid(-1, 0)
-        forget(pid)
-        if pid == child:
+        child = STATE.child
+        status = reap(child)
+        if status is not None:
             code = exit_code(status)
-            lost = started is not None and (STATE.compositor is None or reap(STATE.compositor) is not None)
-            lost = lost or owner.changed() or not owner.owned()
-            if lost and code == 0:
-                print("composited-start: the compositing manager went away while the command ran, so it ran uncomposited", file=sys.stderr)
+            lost = started and (STATE.compositor is None or reap(STATE.compositor) is not None)
+            if lost or owner.lost():
+                print(f"composited-start: the compositing manager went away while the command ran (it exited {code}), so it ran uncomposited", file=sys.stderr)
                 return COMPOSITOR_LOST
             return code
-        if started is not None and pid == started:
+        if started and reap(STATE.compositor) is not None:
             print("composited-start: xcompmgr exited while the command ran, so it ran uncomposited", file=sys.stderr)
-            if STATE.child is not None:
-                stop(STATE.child)
+            stop(child)
             return COMPOSITOR_LOST
+        forward_pending()
+        select.select([wake], [], [])
+        drain_wakeups(wake)
 
 
 def main(argv):
     if not argv or argv[0] in ("-h", "--help"):
         print(__doc__.strip())
         return 64 if not argv else 0
-    STATE.received = STATE.child = STATE.compositor = None
-    for number in FORWARDED:
-        signal.signal(number, on_signal)
+    STATE.__init__()
+    wake, poke = os.pipe()
+    os.set_blocking(wake, False)
+    os.set_blocking(poke, False)
+    previous_wakeup = signal.set_wakeup_fd(poke, warn_on_full_buffer=False)
+    previous = {number: signal.signal(number, on_signal) for number in FORWARDED}
+    previous[signal.SIGCHLD] = signal.signal(signal.SIGCHLD, on_child)
     try:
         try:
             owner = selection()
@@ -239,14 +262,18 @@ def main(argv):
             print(f"composited-start: {problem}", file=sys.stderr)
             return NO_COMPOSITOR
         stop_if_signalled()
-        if not owner.owned():
+        if owner.owned():
+            if owner.unwatched is not None:
+                print(f"composited-start: can't watch the compositing manager already on {owner.name} for a restart: {owner.unwatched}", file=sys.stderr)
+                return NO_COMPOSITOR
+        else:
             try:
                 STATE.compositor = os.posix_spawnp("xcompmgr", ["xcompmgr", "-n"], os.environ, setsid=True, setsigmask=set(), setsigdef=RESET)
             except OSError as problem:
                 print(f"composited-start: can't start xcompmgr: {problem}", file=sys.stderr)
                 return NO_COMPOSITOR
             await_compositor(owner)
-        return supervise(argv, owner)
+        return supervise(argv, owner, wake)
     except Stop as stopped:
         return stopped.status
     finally:
@@ -254,6 +281,11 @@ def main(argv):
             stop(STATE.child)
         if STATE.compositor is not None:
             stop(STATE.compositor)
+        for number, handler in previous.items():
+            signal.signal(number, signal.SIG_DFL if handler is None else handler)
+        signal.set_wakeup_fd(previous_wakeup)
+        os.close(wake)
+        os.close(poke)
 
 
 if __name__ == "__main__":

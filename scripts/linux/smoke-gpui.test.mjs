@@ -779,29 +779,52 @@ test("a signal while the launcher runs reaches it, SIGINT included, and the comp
 
 const ON_PATH = (tool) => spawnSync("sh", ["-c", `command -v ${tool}`]).status === 0;
 const REAL_X = ON_PATH("xvfb-run") && ON_PATH("xcompmgr") && ON_PATH("python3");
+const NEEDS_REAL_X = { skip: !REAL_X && "needs xvfb-run, xcompmgr and python3 (the Linux workflow installs them)" };
+const SELECTION_OWNED = `import ctypes, sys
+x = ctypes.CDLL("libX11.so.6")
+x.XOpenDisplay.restype = ctypes.c_void_p
+x.XOpenDisplay.argtypes = [ctypes.c_char_p]
+x.XDefaultScreen.argtypes = [ctypes.c_void_p]
+x.XInternAtom.restype = ctypes.c_ulong
+x.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+x.XGetSelectionOwner.restype = ctypes.c_ulong
+x.XGetSelectionOwner.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+display = x.XOpenDisplay(None)
+name = ("_NET_WM_CM_S%d" % x.XDefaultScreen(display)).encode()
+sys.exit(0 if x.XGetSelectionOwner(display, x.XInternAtom(display, name, 0)) else 1)
+`;
 
-test("on a real X server the wrapper probes the default screen's selection, :N.1 and :N.01 alike", { skip: !REAL_X && "needs xvfb-run, xcompmgr and python3 (the Linux workflow installs them)" }, () => {
+function onRealX(t, script, screens = "-screen 0 640x480x24") {
+  const dir = makeTempDir(t);
+  const probe = join(dir, "selection-owned.py");
+  writeFileSync(probe, SELECTION_OWNED);
+  const run = spawnSync("xvfb-run", ["-a", "-s", screens, "sh", "-c", script, COMPOSITED_START, probe], {
+    encoding: "utf8",
+    timeout: 90000,
+    env: { ...process.env, COMPOSITED_START_SECONDS: "20" },
+  });
+  return { status: run.status, output: `${run.stdout ?? ""}${run.stderr ?? ""}` };
+}
+
+test("on a real X server the wrapper probes the default screen's selection, :N.1 and :N.01 alike", NEEDS_REAL_X, (t) => {
   for (const screen of ["1", "01"]) {
-    const run = spawnSync(
-      "xvfb-run",
-      ["-a", "-s", "-screen 0 640x480x24 -screen 1 640x480x24", "sh", "-c", `DISPLAY="\${DISPLAY%.*}.${screen}" exec "$0" sh -c 'printf "%s" "$DISPLAY"'`, COMPOSITED_START],
-      { encoding: "utf8", timeout: 60000, env: { ...process.env, COMPOSITED_START_SECONDS: "20" } },
-    );
-    assert.equal(run.status, 0, `${screen}: ${run.stderr}`);
-    assert.match(run.stdout, new RegExp(`:\\d+\\.${screen}$`));
+    const run = onRealX(t, `DISPLAY="\${DISPLAY%.*}.${screen}" exec "$0" sh -c 'python3 -I "$1" && printf "owned %s" "$DISPLAY"' sh "$1"`, "-screen 0 640x480x24 -screen 1 640x480x24");
+    assert.equal(run.status, 0, `${screen}: ${run.output}`);
+    assert.match(run.output, new RegExp(`owned :\\d+\\.${screen}`));
   }
 });
 
-test("on a real X server a compositor already running is reused, and one that restarts mid-run fails the launch", { skip: !REAL_X && "needs xvfb-run, xcompmgr and python3 (the Linux workflow installs them)" }, () => {
+test("on a real X server a compositor already running is reused, and one that restarts mid-run fails the launch", NEEDS_REAL_X, (t) => {
   const external = (launcher) =>
-    spawnSync(
-      "xvfb-run",
-      ["-a", "-s", "-screen 0 640x480x24", "sh", "-c", `xcompmgr -n & C=$!; export C; sleep 1; "$0" sh -c '${launcher}'; status=$?; kill "$C" 2>/dev/null; exit "$status"`, COMPOSITED_START],
-      { encoding: "utf8", timeout: 60000, env: { ...process.env, COMPOSITED_START_SECONDS: "20" } },
+    onRealX(
+      t,
+      `xcompmgr -n & C=$!; export C; for attempt in $(seq 1 200); do python3 -I "$1" && break; sleep 0.05; done; "$0" sh -c '${launcher}' sh "$1"; status=$?; kill "$C" 2>/dev/null; exit "$status"`,
     );
-  const steady = external('test "$(pgrep -c -x xcompmgr)" = 1');
-  assert.equal(steady.status, 0, steady.stderr);
-  const restarted = external('kill "$C"; sleep 0.5; (xcompmgr -n &); sleep 1');
-  assert.equal(restarted.status, 71, restarted.stderr);
-  assert.match(restarted.stderr, /went away while the command ran/);
+  const steady = external('test -z "$(pgrep -P "$PPID" -x xcompmgr)" && python3 -I "$1"');
+  assert.equal(steady.status, 0, steady.output);
+  const restarted = external(
+    'kill "$C"; for attempt in $(seq 1 200); do python3 -I "$1" || break; sleep 0.05; done; (xcompmgr -n &); for attempt in $(seq 1 200); do python3 -I "$1" && exit 0; sleep 0.05; done; exit 3',
+  );
+  assert.equal(restarted.status, 71, restarted.output);
+  assert.match(restarted.output, /went away while the command ran \(it exited 0\)/);
 });

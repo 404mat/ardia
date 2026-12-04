@@ -19,10 +19,11 @@ def load():
 
 
 class Recorder:
-    def __init__(self):
+    def __init__(self, after_reaping=None):
         self.events = []
         self.real_kill = os.kill
         self.real_waitpid = os.waitpid
+        self.after_reaping = after_reaping
 
     def kill(self, pid, number):
         self.events.append(('kill', pid, number))
@@ -32,6 +33,8 @@ class Recorder:
         done, status = self.real_waitpid(pid, options)
         if done > 0:
             self.events.append(('reaped', done, status))
+            if self.after_reaping is not None:
+                self.after_reaping(done)
         return done, status
 
     def signalled_after_reaping(self):
@@ -67,11 +70,11 @@ class CompositedStartTest(unittest.TestCase):
         path.write_text('#!/bin/sh\n' + body.replace('OWNED', str(self.owner)).replace('LAUNCHED', str(self.launched)) + '\n')
         path.chmod(0o755)
 
-    def run_wrapper(self, compositor, launcher):
+    def run_wrapper(self, compositor, launcher, after_reaping=None):
         self.executable(self.bin / 'xcompmgr', compositor)
         command = self.folder / 'launcher'
         self.executable(command, launcher)
-        recorder = Recorder()
+        recorder = Recorder(after_reaping)
         environment = {
             'PATH': f"{self.bin}:{os.environ.get('PATH', '')}",
             'COMPOSITED_START_FAKE_DISPLAY': str(self.display),
@@ -114,6 +117,31 @@ class CompositedStartTest(unittest.TestCase):
         self.assertEqual(len(kills), 1)
         self.assertIn(('reaped', kills[0][1]), [(event[0], event[1]) for event in recorder.events])
         self.assertEqual(recorder.signalled_after_reaping(), [])
+
+    def test_a_signal_that_lands_right_after_the_command_is_reaped_never_reaches_its_old_pid(self):
+        module = self.module
+
+        def signal_now(pid):
+            if pid == module.STATE.child or pid == module.STATE.compositor:
+                module.on_signal(signal.SIGTERM, None)
+
+        status, recorder = self.run_wrapper(': > OWNED\nexec sleep 30', 'echo $$ > LAUNCHED\nexit 0', signal_now)
+        self.assertEqual(status, 0)
+        self.assertEqual(recorder.signalled_after_reaping(), [])
+        launcher = int(self.launched.read_text())
+        self.assertNotIn(launcher, [event[1] for event in recorder.events if event[0] == 'kill'])
+
+    def test_a_compositor_already_on_the_display_that_cant_be_watched_fails_loudly(self):
+        self.owner.write_text('')
+        (self.display / 'unwatched').write_text('')
+        status, recorder = self.run_wrapper('exit 1', 'exit 0')
+        self.assertEqual(status, self.module.NO_COMPOSITOR)
+        self.assertFalse(any(event[0] == 'kill' for event in recorder.events))
+
+    def test_a_lost_compositor_fails_the_launch_even_when_the_command_failed_too(self):
+        self.owner.write_text('')
+        status, _ = self.run_wrapper('exit 1', f': > {self.display / "changed"}\nexit 9')
+        self.assertEqual(status, self.module.COMPOSITOR_LOST)
 
     def test_a_reused_compositor_that_restarts_while_the_command_runs_fails_the_launch(self):
         self.owner.write_text('')

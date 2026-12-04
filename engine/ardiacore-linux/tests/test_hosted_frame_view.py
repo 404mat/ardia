@@ -16,6 +16,7 @@ TRAPS_THE_LINUX_HOST_REACHES = (
     ('GetRestoredClipRegion', '() const'),
 )
 BUILTIN_WORDS = {'int', 'char', 'long', 'short', 'double', 'float', 'bool', 'unsigned', 'signed', 'const', 'volatile', 'auto'}
+QUALIFIER_WORDS = {'const', 'volatile', 'struct', 'class', 'enum', 'union', 'typename'}
 
 TRAP = re.compile(r'(?<![A-Za-z0-9_])NOTREACHED\s*\(')
 RAW_STRING = re.compile(r'(?<![A-Za-z0-9_])(?:u8|u|U|L)?R"([^\s()\\]{0,16})\(')
@@ -86,34 +87,66 @@ def matching(text, start, opening, closing):
     return -1
 
 
-def top_level_split(text, separator):
+def parameters_of(text):
     parts = []
     depth = 0
+    angles = 0
+    in_default = False
     start = 0
     for i, char in enumerate(text):
-        if char in '(<[{':
+        if char in '([{':
             depth += 1
-        elif char in ')>]}':
+        elif char in ')]}':
             depth -= 1
-        elif char == separator and depth == 0:
+        elif depth == 0 and not in_default and char == '<':
+            angles += 1
+        elif depth == 0 and not in_default and char == '>':
+            angles -= 1
+        elif depth == 0 and angles == 0 and char == '=':
+            in_default = True
+        elif depth == 0 and (angles == 0 or in_default) and char == ',':
             parts.append(text[start:i])
             start = i + 1
+            angles = 0
+            in_default = False
     parts.append(text[start:])
     return parts
 
 
+def without_default(parameter):
+    depth = 0
+    angles = 0
+    for i, char in enumerate(parameter):
+        if char in '([{':
+            depth += 1
+        elif char in ')]}':
+            depth -= 1
+        elif depth == 0 and char == '<':
+            angles += 1
+        elif depth == 0 and char == '>':
+            angles -= 1
+        elif depth == 0 and angles == 0 and char == '=':
+            return parameter[:i]
+    return parameter
+
+
 def parameter_type(parameter):
-    parameter = ' '.join(top_level_split(parameter, '=')[0].split())
+    parameter = ' '.join(without_default(parameter).split())
+    parameter = re.sub(r'\(\s*((?:[A-Za-z_]\w*\s*::\s*)*[*&]+)\s*[A-Za-z_]\w*\s*\)', r'(\1)', parameter)
     if parameter == 'void':
         return ''
     named = re.match(r'^(.*?[\s*&>\]])([A-Za-z_]\w*)(\s*\[[^\]]*\])?$', parameter)
-    if named and named.group(1).strip() and named.group(2) not in BUILTIN_WORDS and not named.group(1).strip().endswith('::'):
-        parameter = named.group(1) + (named.group(3) or '')
+    if named:
+        prefix = named.group(1).strip()
+        words = re.findall(r'[A-Za-z_]\w*', prefix)
+        names_a_type = any(word not in QUALIFIER_WORDS for word in words) or prefix.endswith(('*', '&', '>', ']'))
+        if prefix and names_a_type and named.group(2) not in BUILTIN_WORDS and not prefix.endswith('::'):
+            parameter = named.group(1) + (named.group(3) or '')
     return re.sub(r'\s*([*&<>,():\[\]])\s*', r'\1', parameter.strip())
 
 
 def signature(parameters, qualifiers):
-    types = [parameter_type(part) for part in top_level_split(parameters, ',')]
+    types = [parameter_type(part) for part in parameters_of(parameters)]
     listed = ','.join(kind for kind in types if kind)
     return f'({listed})' + (' const' if re.match(r'\s*const\b', qualifiers) else '')
 
@@ -289,6 +322,24 @@ class TrapParserTest(unittest.TestCase):
         self.assertEqual(signature('void', ' const'), '() const')
         self.assertEqual(signature('unsigned int', ''), '(unsigned int)')
         self.assertEqual(signature('int values[4]', ''), '(int[4])')
+
+    def test_an_unnamed_parameter_keeps_its_type(self):
+        self.assertEqual(signature('const Widget', ''), '(const Widget)')
+        self.assertNotEqual(signature('const Widget', ''), signature('const Other', ''))
+        self.assertEqual(signature('const Widget', ''), signature('const Widget w', ''))
+        self.assertEqual(signature('Widget', ''), '(Widget)')
+        self.assertEqual(signature('struct Widget', ''), '(struct Widget)')
+
+    def test_a_function_pointer_parameter_loses_only_its_name(self):
+        self.assertEqual(signature('void (*done)(int)', ''), '(void(*)(int))')
+        self.assertEqual(signature('void (*)(int)', ''), '(void(*)(int))')
+        self.assertEqual(signature('int (Widget::*method)(bool) const', ''), '(int(Widget::*)(bool)const)')
+        self.assertNotEqual(signature('void (*done)(int)', ''), signature('void (*done)(bool)', ''))
+
+    def test_a_comparison_in_a_default_value_doesnt_merge_parameters(self):
+        self.assertEqual(signature('int x = a < b, int y', ''), '(int,int)')
+        self.assertEqual(signature('bool small = width < 10, std::vector<int> sizes = {}', ''), '(bool,std::vector<int>)')
+        self.assertEqual(signature('std::map<int, bool> flags, int count = (a > b)', ''), '(std::map<int,bool>,int)')
 
     def test_a_leading_dot_float_separator_is_not_a_character_literal(self):
         text = (
