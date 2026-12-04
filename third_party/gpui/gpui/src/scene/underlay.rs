@@ -1,9 +1,10 @@
 use super::group::GroupNative;
 use super::{
     DrawOrder, LiquidGlassRegion, PaintOperation, Primitive, Quad, Scene, Shadow,
-    VisualEffectRegion,
+    SpriteAnimationId, VisualEffectRegion,
 };
 use crate::{BackgroundTag, Bounds, Corners, Point, Rgba, ScaledPixels, point};
+use smallvec::SmallVec;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Layer {
@@ -357,35 +358,312 @@ fn group_native_steps(natives: &[GroupNative], visible: Bounds<ScaledPixels>) ->
         .collect()
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) struct GlassShape {
+    visible: Bounds<ScaledPixels>,
+    outline: GlassOutline,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum GlassOutline {
+    Rounded {
+        bounds: Bounds<ScaledPixels>,
+        radius: ScaledPixels,
+    },
+    Triangle([Point<f32>; 3]),
+}
+
+impl GlassShape {
+    pub(super) fn of(region: &LiquidGlassRegion) -> Self {
+        let bounds = region.bounds;
+        let outline = match region.triangle {
+            Some(corners) => GlassOutline::Triangle(corners.map(|[u, v]| {
+                point(
+                    bounds.origin.x.0 + bounds.size.width.0 * u,
+                    bounds.origin.y.0 + bounds.size.height.0 * v,
+                )
+            })),
+            None => GlassOutline::Rounded {
+                bounds,
+                radius: region.corner_radius,
+            },
+        };
+        Self {
+            visible: region.visible_bounds(),
+            outline,
+        }
+    }
+
+    fn boxed(&self) -> Bounds<ScaledPixels> {
+        let outline = match self.outline {
+            GlassOutline::Rounded { bounds, .. } => bounds,
+            GlassOutline::Triangle(points) => {
+                let xs = points.map(|p| p.x);
+                let ys = points.map(|p| p.y);
+                let min = |values: [f32; 3]| values.into_iter().fold(f32::INFINITY, f32::min);
+                let max = |values: [f32; 3]| values.into_iter().fold(f32::NEG_INFINITY, f32::max);
+                Bounds::from_corners(
+                    point(ScaledPixels(min(xs)), ScaledPixels(min(ys))),
+                    point(ScaledPixels(max(xs)), ScaledPixels(max(ys))),
+                )
+            }
+        };
+        outline.intersect(&self.visible)
+    }
+
+    fn touches(&self, area: Bounds<ScaledPixels>) -> bool {
+        let area = area.intersect(&self.visible);
+        if area.is_empty() {
+            return false;
+        }
+        match self.outline {
+            GlassOutline::Rounded { bounds, radius } => {
+                rounded_touches(bounds, Corners::all(radius), area)
+            }
+            GlassOutline::Triangle(points) => triangle_touches(points, area),
+        }
+    }
+
+    fn within(&self, shape: Bounds<ScaledPixels>, radii: Corners<ScaledPixels>) -> bool {
+        let inside = |p: Point<f32>| rounded_holds_point(shape, radii, p);
+        match self.outline {
+            GlassOutline::Rounded { .. } => {
+                let held = self.boxed();
+                !held.is_empty()
+                    && [
+                        point(held.left().0, held.top().0),
+                        point(held.right().0, held.top().0),
+                        point(held.right().0, held.bottom().0),
+                        point(held.left().0, held.bottom().0),
+                    ]
+                    .into_iter()
+                    .all(inside)
+            }
+            GlassOutline::Triangle(points) => points.into_iter().all(inside),
+        }
+    }
+}
+
+fn clamped_radii(shape: Bounds<ScaledPixels>, radii: Corners<ScaledPixels>) -> [f32; 4] {
+    let half = (shape.size.width.0.min(shape.size.height.0) / 2.).max(0.);
+    [
+        radii.top_left,
+        radii.top_right,
+        radii.bottom_right,
+        radii.bottom_left,
+    ]
+    .map(|radius| {
+        if radius.0.is_finite() {
+            radius.0.clamp(0., half)
+        } else {
+            0.
+        }
+    })
+}
+
+fn corner_squares(
+    shape: Bounds<ScaledPixels>,
+    radii: [f32; 4],
+) -> [(f32, Point<f32>, [f32; 4]); 4] {
+    let (l, t, r, b) = (
+        shape.left().0,
+        shape.top().0,
+        shape.right().0,
+        shape.bottom().0,
+    );
+    let [tl, tr, br, bl] = radii;
+    [
+        (tl, point(l + tl, t + tl), [l, t, l + tl, t + tl]),
+        (tr, point(r - tr, t + tr), [r - tr, t, r, t + tr]),
+        (br, point(r - br, b - br), [r - br, b - br, r, b]),
+        (bl, point(l + bl, b - bl), [l, b - bl, l + bl, b]),
+    ]
+}
+
+fn rounded_touches(
+    shape: Bounds<ScaledPixels>,
+    radii: Corners<ScaledPixels>,
+    area: Bounds<ScaledPixels>,
+) -> bool {
+    if !shape.intersects(&area) {
+        return false;
+    }
+    let clipped = shape.intersect(&area);
+    let (l, t, r, b) = (
+        clipped.left().0,
+        clipped.top().0,
+        clipped.right().0,
+        clipped.bottom().0,
+    );
+    for (radius, center, [sl, st, sr, sb]) in corner_squares(shape, clamped_radii(shape, radii)) {
+        if radius > 0. && sl <= l && st <= t && r <= sr && b <= sb {
+            let dx = center.x.clamp(l, r) - center.x;
+            let dy = center.y.clamp(t, b) - center.y;
+            return dx * dx + dy * dy < radius * radius;
+        }
+    }
+    true
+}
+
+fn rounded_holds_point(
+    shape: Bounds<ScaledPixels>,
+    radii: Corners<ScaledPixels>,
+    p: Point<f32>,
+) -> bool {
+    if p.x < shape.left().0
+        || p.x > shape.right().0
+        || p.y < shape.top().0
+        || p.y > shape.bottom().0
+    {
+        return false;
+    }
+    corner_squares(shape, clamped_radii(shape, radii))
+        .into_iter()
+        .all(|(radius, center, [sl, st, sr, sb])| {
+            let in_square = sl <= p.x && p.x <= sr && st <= p.y && p.y <= sb;
+            let dx = p.x - center.x;
+            let dy = p.y - center.y;
+            !in_square || radius <= 0. || dx * dx + dy * dy <= radius * radius
+        })
+}
+
+fn triangle_touches(points: [Point<f32>; 3], area: Bounds<ScaledPixels>) -> bool {
+    let corners = [
+        point(area.left().0, area.top().0),
+        point(area.right().0, area.top().0),
+        point(area.right().0, area.bottom().0),
+        point(area.left().0, area.bottom().0),
+    ];
+    let edges = [0, 1, 2].map(|index| {
+        let from = points[index];
+        let to = points[(index + 1) % 3];
+        point(from.y - to.y, to.x - from.x)
+    });
+    [point(1., 0.), point(0., 1.)]
+        .into_iter()
+        .chain(edges)
+        .all(|axis: Point<f32>| {
+            let project = |p: &Point<f32>| p.x * axis.x + p.y * axis.y;
+            let range = |values: &mut dyn Iterator<Item = f32>| {
+                values.fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), v| {
+                    (lo.min(v), hi.max(v))
+                })
+            };
+            let (glass_lo, glass_hi) = range(&mut points.iter().map(project));
+            let (area_lo, area_hi) = range(&mut corners.iter().map(project));
+            glass_lo.max(area_lo) < glass_hi.min(area_hi)
+        })
+}
+
+fn corner_inset(radius: f32, depth: f32) -> f32 {
+    if radius <= 0. || depth >= radius {
+        return 0.;
+    }
+    let from_center = radius - depth.max(0.);
+    radius - (radius * radius - from_center * from_center).max(0.).sqrt()
+}
+
+fn rounded_cover(
+    shape: Bounds<ScaledPixels>,
+    radii: Corners<ScaledPixels>,
+) -> SmallVec<[Bounds<ScaledPixels>; 16]> {
+    let (l, t, r, b) = (
+        shape.left().0,
+        shape.top().0,
+        shape.right().0,
+        shape.bottom().0,
+    );
+    let [tl, tr, br, bl] = clamped_radii(shape, radii);
+    let mut bands = SmallVec::new();
+    if !(l.is_finite() && t.is_finite() && r.is_finite() && b.is_finite()) || r <= l || b <= t {
+        return bands;
+    }
+    let mut push = |top: f32, bottom: f32| {
+        let left = corner_inset(tl, bottom - t).max(corner_inset(bl, b - top));
+        let right = corner_inset(tr, bottom - t).max(corner_inset(br, b - top));
+        if bottom > top && r - right > l + left {
+            bands.push(Bounds::from_corners(
+                point(ScaledPixels(l + left), ScaledPixels(top)),
+                point(ScaledPixels(r - right), ScaledPixels(bottom)),
+            ));
+        }
+    };
+    let top_rows = tl.max(tr).ceil();
+    let bottom_rows = bl.max(br).ceil();
+    let rows = |from: f32, to: f32, push: &mut dyn FnMut(f32, f32)| {
+        let mut row = from;
+        while row < to {
+            push(row, (row + 1.).min(to));
+            row += 1.;
+        }
+    };
+    if top_rows + bottom_rows >= b - t {
+        rows(t, b, &mut push);
+    } else {
+        rows(t, t + top_rows, &mut push);
+        push(t + top_rows, b - bottom_rows);
+        rows(b - bottom_rows, b, &mut push);
+    }
+    bands
+}
+
+fn quad_shows_on(quad: &Quad, glass: &GlassShape) -> bool {
+    if is_invisible(quad) {
+        return false;
+    }
+    if quad.background.is_transparent() {
+        let widths = quad.border_widths;
+        let inner = Bounds::from_corners(
+            point(
+                quad.bounds.left() + widths.left,
+                quad.bounds.top() + widths.top,
+            ),
+            point(
+                quad.bounds.right() - widths.right,
+                quad.bounds.bottom() - widths.bottom,
+            ),
+        );
+        if !inner.is_empty() && glass.within(inner, quad.corner_radii) {
+            return false;
+        }
+    }
+    rounded_cover(quad.bounds, quad.corner_radii)
+        .into_iter()
+        .any(|band| glass.touches(band.intersect(&quad.content_mask.bounds)))
+}
+
 impl Scene {
-    pub(super) fn shows_paint_on(&self, shape: &[Bounds<ScaledPixels>]) -> bool {
+    pub(super) fn shows_paint_on(&self, glass: &GlassShape) -> bool {
         self.paint_operations
             .iter()
             .any(|operation| match operation {
-                PaintOperation::Primitive(primitive) => shows_on(primitive, shape),
+                PaintOperation::Primitive(primitive) => shows_on(primitive, glass),
                 _ => false,
             })
     }
 }
 
-fn shows_on(primitive: &Primitive, shape: &[Bounds<ScaledPixels>]) -> bool {
-    let bounds = primitive.clipped_bounds();
-    let touches = |part: &Bounds<ScaledPixels>| part.intersects(&bounds);
-    let on_shape = || shape.iter().any(touches);
+fn shows_on(primitive: &Primitive, glass: &GlassShape) -> bool {
+    let on_glass = || glass.touches(primitive.clipped_bounds());
     match primitive {
-        Primitive::Quad(quad) => !is_invisible(quad) && on_shape(),
+        Primitive::Quad(quad) => on_glass() && quad_shows_on(quad, glass),
         Primitive::Shadow(shadow) => {
-            !shadow.color.is_transparent() && !paints_only_a_tail(shadow) && on_shape()
+            !shadow.color.is_transparent() && !paints_only_a_tail(shadow) && on_glass()
         }
-        Primitive::Path(path) => !path.paint.color.is_transparent() && on_shape(),
-        Primitive::Underline(underline) => !underline.color.is_transparent() && on_shape(),
-        Primitive::MonochromeSprite(sprite) => !sprite.color.is_transparent() && on_shape(),
-        Primitive::SubpixelSprite(sprite) => !sprite.color.is_transparent() && on_shape(),
-        Primitive::PolychromeSprite(sprite) => sprite.opacity > 0. && on_shape(),
-        Primitive::Surface(_) => on_shape(),
+        Primitive::Path(path) => {
+            !path.paint.color.is_transparent() && on_glass() && path.fills_within(glass.boxed())
+        }
+        Primitive::Underline(underline) => !underline.color.is_transparent() && on_glass(),
+        Primitive::MonochromeSprite(sprite) if sprite.animation != SpriteAnimationId::NONE => {
+            glass.touches(sprite.content_mask.bounds)
+        }
+        Primitive::MonochromeSprite(sprite) => !sprite.color.is_transparent() && on_glass(),
+        Primitive::SubpixelSprite(sprite) => !sprite.color.is_transparent() && on_glass(),
+        Primitive::PolychromeSprite(sprite) => sprite.opacity > 0. && on_glass(),
+        Primitive::Surface(_) => on_glass(),
         Primitive::NativeView(_) => false,
         Primitive::Group(group) => {
-            group.alpha > 0. && on_shape() && group.content.borrow().shows_paint_on(shape)
+            group.alpha > 0. && on_glass() && group.content.borrow().shows_paint_on(glass)
         }
     }
 }

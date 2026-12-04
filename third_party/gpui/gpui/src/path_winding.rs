@@ -27,6 +27,7 @@
 
 use crate::{Bounds, PathCurve, PathTile, Point, ScaledPixels, point};
 use std::cell::RefCell;
+use std::sync::Arc;
 
 /// A tile lists every curve within this distance of its bounds. Any other curve
 /// is more than half a pixel away from the tile, so it cannot contribute partial winding.
@@ -237,6 +238,70 @@ fn cell_size(curves: f32, length: f32, size: Point<f32>) -> f32 {
         }
         cell_size *= 2.0;
     }
+}
+
+pub(crate) fn device_outline(curves: &[PathCurve], scale: f32) -> Arc<[PathCurve]> {
+    curves.iter().map(|curve| curve.scaled(scale)).collect()
+}
+
+pub(crate) fn moved_outline(
+    curves: &[PathCurve],
+    scale: Point<f32>,
+    translation: Point<ScaledPixels>,
+) -> Option<Arc<[PathCurve]>> {
+    if !(scale.x > 0.0 && scale.y > 0.0 && scale.x.is_finite() && scale.y.is_finite()) {
+        return None;
+    }
+    let move_point = |p: Point<f32>| {
+        point(
+            p.x * scale.x + translation.x.0,
+            p.y * scale.y + translation.y.0,
+        )
+    };
+    let scale_vector = |v: Point<f32>| point(v.x * scale.x, v.y * scale.y);
+    Some(
+        curves
+            .iter()
+            .map(|curve| PathCurve {
+                p0: move_point(curve.p0),
+                p1: move_point(curve.p1),
+                a: scale_vector(curve.a),
+                b: scale_vector(curve.b),
+                ..*curve
+            })
+            .collect(),
+    )
+}
+
+pub(crate) fn fills_within(
+    curves: &[PathCurve],
+    even_odd: bool,
+    area: Bounds<ScaledPixels>,
+) -> bool {
+    let (left, top) = (area.left().0, area.top().0);
+    let (right, bottom) = (area.right().0, area.bottom().0);
+    if !(right > left && bottom > top) {
+        return false;
+    }
+    let crosses_area = curves.iter().any(|curve| {
+        let from = top.fast_max(curve.p0.y);
+        let to = bottom.fast_min(curve.p1.y);
+        if from > to || (from == to && curve.p0.y != curve.p1.y) {
+            return false;
+        }
+        let (min_x, max_x) = curve.x_range(from, to);
+        min_x < right && max_x > left
+    });
+    if crosses_area {
+        return true;
+    }
+    let center = point((left + right) / 2.0, (top + bottom) / 2.0);
+    let winding = curves
+        .iter()
+        .filter(|curve| curve.crosses(center.y) && curve.x_at_y(center.y) < center.x)
+        .map(PathCurve::step)
+        .sum();
+    fills(winding, even_odd)
 }
 
 fn fills(winding: i32, even_odd: bool) -> bool {

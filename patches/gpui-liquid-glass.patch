@@ -8798,10 +8798,10 @@ index 1ca888b67bc592a742e6ab684e319872c91de420..f1c95454cd23f3bb25d67a6f82f3e24f
  
      /// Get the keystrokes associated with this binding
 diff --git a/third_party/gpui/gpui/src/path_builder.rs b/third_party/gpui/gpui/src/path_builder.rs
-index 0e54d0bfd3d3afa9de69891eb55e3b118c4d67e0..f7ea8b2bbd54223fb8acfcca8c19647695c051d4 100644
+index 0e54d0bfd3d3afa9de69891eb55e3b118c4d67e0..e3fcf2cf007dde6cbc8c70a18fb34c16485d5da6 100644
 --- a/third_party/gpui/gpui/src/path_builder.rs
 +++ b/third_party/gpui/gpui/src/path_builder.rs
-@@ -402,6 +402,62 @@ impl Path {
+@@ -402,8 +402,68 @@ impl Path {
          self.even_odd
      }
  
@@ -8863,12 +8863,26 @@ index 0e54d0bfd3d3afa9de69891eb55e3b118c4d67e0..f7ea8b2bbd54223fb8acfcca8c196476
 +
      /// Bin the curves into tiles in device pixels, for painting at the given
      /// display scale.
++    pub(crate) fn curves(&self) -> &[PathCurve] {
++        &self.curves
++    }
++
      pub(crate) fn bin(&self, scale: f32) -> PathTiles {
+         crate::path_winding::bin(&self.curves, self.even_odd, scale)
+     }
 diff --git a/third_party/gpui/gpui/src/path_winding.rs b/third_party/gpui/gpui/src/path_winding.rs
-index 5fe10dc197a24e57956ee0907115227922c11543..1cfabf09bbf38e04fd3cb691014f80455a90f2fc 100644
+index 5fe10dc197a24e57956ee0907115227922c11543..8275cc33bf13553149dde2a2561388abb5f1c1fc 100644
 --- a/third_party/gpui/gpui/src/path_winding.rs
 +++ b/third_party/gpui/gpui/src/path_winding.rs
-@@ -96,6 +96,68 @@ impl PathTiles {
+@@ -27,6 +27,7 @@
+ 
+ use crate::{Bounds, PathCurve, PathTile, Point, ScaledPixels, point};
+ use std::cell::RefCell;
++use std::sync::Arc;
+ 
+ /// A tile lists every curve within this distance of its bounds. Any other curve
+ /// is more than half a pixel away from the tile, so it cannot contribute partial winding.
+@@ -96,6 +97,68 @@ impl PathTiles {
                  && tile.bottom_right.y > mask.origin.y.0
          });
      }
@@ -8937,6 +8951,77 @@ index 5fe10dc197a24e57956ee0907115227922c11543..1cfabf09bbf38e04fd3cb691014f8045
  }
  
  pub(crate) fn bin(curves: &[PathCurve], even_odd: bool, scale: f32) -> PathTiles {
+@@ -177,6 +240,70 @@ fn cell_size(curves: f32, length: f32, size: Point<f32>) -> f32 {
+     }
+ }
+ 
++pub(crate) fn device_outline(curves: &[PathCurve], scale: f32) -> Arc<[PathCurve]> {
++    curves.iter().map(|curve| curve.scaled(scale)).collect()
++}
++
++pub(crate) fn moved_outline(
++    curves: &[PathCurve],
++    scale: Point<f32>,
++    translation: Point<ScaledPixels>,
++) -> Option<Arc<[PathCurve]>> {
++    if !(scale.x > 0.0 && scale.y > 0.0 && scale.x.is_finite() && scale.y.is_finite()) {
++        return None;
++    }
++    let move_point = |p: Point<f32>| {
++        point(
++            p.x * scale.x + translation.x.0,
++            p.y * scale.y + translation.y.0,
++        )
++    };
++    let scale_vector = |v: Point<f32>| point(v.x * scale.x, v.y * scale.y);
++    Some(
++        curves
++            .iter()
++            .map(|curve| PathCurve {
++                p0: move_point(curve.p0),
++                p1: move_point(curve.p1),
++                a: scale_vector(curve.a),
++                b: scale_vector(curve.b),
++                ..*curve
++            })
++            .collect(),
++    )
++}
++
++pub(crate) fn fills_within(
++    curves: &[PathCurve],
++    even_odd: bool,
++    area: Bounds<ScaledPixels>,
++) -> bool {
++    let (left, top) = (area.left().0, area.top().0);
++    let (right, bottom) = (area.right().0, area.bottom().0);
++    if !(right > left && bottom > top) {
++        return false;
++    }
++    let crosses_area = curves.iter().any(|curve| {
++        let from = top.fast_max(curve.p0.y);
++        let to = bottom.fast_min(curve.p1.y);
++        if from > to || (from == to && curve.p0.y != curve.p1.y) {
++            return false;
++        }
++        let (min_x, max_x) = curve.x_range(from, to);
++        min_x < right && max_x > left
++    });
++    if crosses_area {
++        return true;
++    }
++    let center = point((left + right) / 2.0, (top + bottom) / 2.0);
++    let winding = curves
++        .iter()
++        .filter(|curve| curve.crosses(center.y) && curve.x_at_y(center.y) < center.x)
++        .map(PathCurve::step)
++        .sum();
++    fills(winding, even_odd)
++}
++
+ fn fills(winding: i32, even_odd: bool) -> bool {
+     if even_odd {
+         winding % 2 != 0
 diff --git a/third_party/gpui/gpui/src/platform.rs b/third_party/gpui/gpui/src/platform.rs
 index ae10f6da44709b66f152f6892b28e904be5af81c..bbdf606a7e315ba1073b37d037e4d2622c832eb1 100644
 --- a/third_party/gpui/gpui/src/platform.rs
@@ -11155,7 +11240,7 @@ index 4c810f86b3248f44b937ec6f63b828f24a39d139..5c68c5b20d588f764892cca4531f3317
                              model.pinned[index] = true;
                          }
 diff --git a/third_party/gpui/gpui/src/scene.rs b/third_party/gpui/gpui/src/scene.rs
-index cccc92489295ac175a66fe1c70d728a43e973f49..7c9cb553fe142e86e972cfc45cc91d77cfb41586 100644
+index cccc92489295ac175a66fe1c70d728a43e973f49..d3dfc68343895989966ea0021677d4715159eedf 100644
 --- a/third_party/gpui/gpui/src/scene.rs
 +++ b/third_party/gpui/gpui/src/scene.rs
 @@ -6,14 +6,25 @@ use serde::{Deserialize, Serialize};
@@ -11520,7 +11605,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..7c9cb553fe142e86e972cfc45cc91d77
 +            let visible = region.visible_bounds();
 +            let frost = fallback.as_ref().or(group_frost.as_ref());
 +            let beneath = self
-+                .frost_over_group_paint(&liquid_glass_shape(&region), frost)
++                .frost_over_group_paint(&underlay::GlassShape::of(&region), frost)
 +                .or_else(|| self.fallback_beneath_group(region.alpha, visible, fallback.as_ref()));
 +            self.insert_native_into_group(beneath, |scene| {
 +                scene.insert_liquid_glass_or(region, None, None)
@@ -12194,7 +12279,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..7c9cb553fe142e86e972cfc45cc91d77
  }
  
  impl From<PaintNativeView> for Primitive {
-@@ -1208,6 +1891,101 @@ impl From<PaintNativeView> for Primitive {
+@@ -1208,6 +1891,88 @@ impl From<PaintNativeView> for Primitive {
      }
  }
  
@@ -12233,19 +12318,6 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..7c9cb553fe142e86e972cfc45cc91d77
 +    pub fn is_clipped(&self) -> bool {
 +        self.visible_bounds() != self.bounds
 +    }
-+}
-+
-+fn liquid_glass_shape(region: &LiquidGlassRegion) -> SmallVec<[Bounds<ScaledPixels>; 32]> {
-+    let visible = region.visible_bounds();
-+    let parts = match region.triangle {
-+        Some(corners) => visual_effect::triangle_cutouts(region.bounds, corners, visible),
-+        None => liquid_glass_cutouts(region.bounds, region.corner_radius),
-+    };
-+    parts
-+        .into_iter()
-+        .map(|part| part.intersect(&visible))
-+        .filter(|part| !part.is_empty())
-+        .collect()
 +}
 +
 +fn liquid_glass_cutouts(
@@ -12296,7 +12368,15 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..7c9cb553fe142e86e972cfc45cc91d77
  #[derive(Clone, Copy, Debug, PartialEq)]
  #[repr(C)]
  #[expect(missing_docs)]
-@@ -1265,7 +2043,25 @@ impl PaintedPath {
+@@ -1253,6 +2018,7 @@ pub struct PaintedPath {
+     order: DrawOrder,
+     bounds: Bounds<ScaledPixels>,
+     tiles: Rc<PathTiles>,
++    outline: Option<std::sync::Arc<[PathCurve]>>,
+     paint: PathPaint,
+ }
+ 
+@@ -1265,7 +2031,25 @@ impl PaintedPath {
          content_mask: ContentMask<Pixels>,
          color: Background,
      ) -> Self {
@@ -12323,7 +12403,29 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..7c9cb553fe142e86e972cfc45cc91d77
          let mut tiles = path.bin(scale_factor);
          tiles.retain_visible(content_mask.bounds);
          let paint = PathPaint {
-@@ -1287,6 +2083,22 @@ impl PaintedPath {
+@@ -1279,14 +2063,48 @@ impl PaintedPath {
+             order: 0,
+             bounds: tiles.painted_bounds(),
+             tiles: Rc::new(tiles),
++            outline: Some(crate::device_outline(path.curves(), scale_factor)),
+             paint,
+         }
+     }
+ 
++    pub(crate) fn fills_within(&self, area: Bounds<ScaledPixels>) -> bool {
++        let area = area
++            .intersect(&self.bounds)
++            .intersect(&self.paint.content_mask.bounds);
++        if area.is_empty() {
++            return false;
++        }
++        match &self.outline {
++            Some(curves) => crate::fills_within(curves, self.paint.even_odd.as_bool(), area),
++            None => true,
++        }
++    }
++
+     pub fn tile_count(&self) -> usize {
          self.tiles.tiles().len()
      }
  
@@ -12340,13 +12442,17 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..7c9cb553fe142e86e972cfc45cc91d77
 +        self.paint.bounds = tiles.bounds();
 +        self.paint.content_mask = content_mask;
 +        self.tiles = Rc::new(tiles);
++        self.outline = self
++            .outline
++            .as_deref()
++            .and_then(|curves| crate::moved_outline(curves, scale, translation));
 +        self
 +    }
 +
      pub fn append_to(
          &self,
          paints: &mut Vec<PathPaint>,
-@@ -1353,14 +2165,13 @@ mod tests {
+@@ -1353,14 +2171,13 @@ mod tests {
          let mut scene = Scene::default();
          scene.push_layer();
          scene.insert_primitive(quad(0.));
@@ -12368,7 +12474,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..7c9cb553fe142e86e972cfc45cc91d77
          scene.insert_primitive(quad(0.));
          // A quad beside the view shares nothing with it, so it isn't held back.
          scene.insert_primitive(quad(20.));
-@@ -1373,13 +2184,14 @@ mod tests {
+@@ -1373,13 +2190,14 @@ mod tests {
  
      #[test]
      fn a_native_view_painted_twice_is_kept_where_it_was_painted_first() {
@@ -12390,7 +12496,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..7c9cb553fe142e86e972cfc45cc91d77
          };
          let first_hitbox = HitboxId::placeholder();
          let second_hitbox = first_hitbox.next();
-@@ -1427,6 +2239,199 @@ mod tests {
+@@ -1427,6 +2245,199 @@ mod tests {
          assert_eq!(batch_labels(&mut scene), ["underlines (1)", "quads (1)"]);
      }
  
@@ -12590,7 +12696,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..7c9cb553fe142e86e972cfc45cc91d77
      #[test]
      fn nested_layers_are_drawn_above_their_parents() {
          // A layer has one draw order, so what it paints after a nested layer
-@@ -1472,4 +2477,113 @@ mod tests {
+@@ -1472,4 +2483,113 @@ mod tests {
          scene.pop_layer();
          assert_eq!(batch_labels(&mut scene), ["underlines (1)", "quads (1)"]);
      }
@@ -12706,13 +12812,13 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..7c9cb553fe142e86e972cfc45cc91d77
  }
 diff --git a/third_party/gpui/gpui/src/scene/group.rs b/third_party/gpui/gpui/src/scene/group.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..002ca547e27d31548ba02dcb22061a5f10bd4e25
+index 0000000000000000000000000000000000000000..0063cd5c40a2405d35be2cbcfc2eba1ad908eaeb
 --- /dev/null
 +++ b/third_party/gpui/gpui/src/scene/group.rs
-@@ -0,0 +1,1565 @@
+@@ -0,0 +1,1711 @@
 +use std::{cell::RefCell, mem, rc::Rc};
 +
-+use super::underlay::fold_underlay;
++use super::underlay::{GlassShape, fold_underlay};
 +use super::{
 +    Bounds, ContentMask, DrawOrder, HitboxId, LiquidGlassRegion, NativeViewId, PaintNativeView,
 +    PaintOperation, Primitive, PrimitiveBatch, PrimitiveKind, ScaledPixels, Scene,
@@ -12918,13 +13024,13 @@ index 0000000000000000000000000000000000000000..002ca547e27d31548ba02dcb22061a5f
 +
 +    pub(super) fn frost_over_group_paint(
 +        &self,
-+        shape: &[Bounds<ScaledPixels>],
++        glass: &GlassShape,
 +        fallback: Option<&Vec<Primitive>>,
 +    ) -> Option<Vec<Primitive>> {
 +        let fallback = fallback?;
 +        self.open_groups
 +            .iter()
-+            .any(|open| open.scene.shows_paint_on(shape))
++            .any(|open| open.scene.shows_paint_on(glass))
 +            .then(|| fallback.clone())
 +    }
 +
@@ -13752,13 +13858,19 @@ index 0000000000000000000000000000000000000000..002ca547e27d31548ba02dcb22061a5f
 +        }
 +    }
 +
-+    fn lifted_after(paint: impl Fn(&mut Scene)) -> bool {
++    fn lifted_with(glass: LiquidGlassRegion, paint: impl Fn(&mut Scene)) -> bool {
 +        let mut scene = Scene::default();
 +        scene.push_group(0.5);
 +        paint(&mut scene);
 +        scene.insert_liquid_glass_with_fallback(
-+            rounded_glass(),
-+            vec![Primitive::Quad(opaque(10., 10.))],
++            glass,
++            vec![Primitive::Quad(quad_at(
++                glass.bounds.origin.x.0,
++                glass.bounds.origin.y.0,
++                glass.bounds.size.width.0,
++                glass.bounds.size.height.0,
++                crate::red(),
++            ))],
 +        );
 +        scene.pop_group();
 +        scene.finish();
@@ -13766,6 +13878,146 @@ index 0000000000000000000000000000000000000000..002ca547e27d31548ba02dcb22061a5f
 +            .liquid_glass_regions
 +            .iter()
 +            .any(|region| region.id == 7)
++    }
++
++    fn lifted_after(paint: impl Fn(&mut Scene)) -> bool {
++        lifted_with(rounded_glass(), paint)
++    }
++
++    fn glass_in(x: f32, y: f32, width: f32, height: f32) -> LiquidGlassRegion {
++        let bounds = Bounds {
++            origin: point(ScaledPixels(x), ScaledPixels(y)),
++            size: size(ScaledPixels(width), ScaledPixels(height)),
++        };
++        LiquidGlassRegion {
++            bounds,
++            content_mask: bounds,
++            ..glass(0.)
++        }
++    }
++
++    fn tip_glass() -> LiquidGlassRegion {
++        LiquidGlassRegion {
++            triangle: Some([[0.5, 0.], [1., 1.], [0., 1.]]),
++            ..glass(10.)
++        }
++    }
++
++    fn upper_left_half(scene: &mut Scene) {
++        let mut half = crate::PathBuilder::fill();
++        half.move_to(point(px(0.), px(0.)));
++        half.line_to(point(px(200.), px(0.)));
++        half.line_to(point(px(0.), px(200.)));
++        half.close();
++        let mask = ContentMask {
++            bounds: Bounds {
++                origin: point(px(0.), px(0.)),
++                size: size(px(400.), px(400.)),
++            },
++        };
++        scene.insert_primitive(crate::PaintedPath::new(
++            half.build().expect("a triangle"),
++            1.,
++            mask,
++            crate::red().into(),
++        ));
++    }
++
++    fn rounded_card(scene: &mut Scene) {
++        scene.insert_primitive(crate::Quad {
++            corner_radii: crate::Corners::all(ScaledPixels(20.)),
++            ..quad_at(0., 0., 40., 40., crate::red())
++        });
++    }
++
++    #[test]
++    fn paint_on_a_round_rim_or_a_triangle_tip_frosts_the_glass() {
++        let rim = || quad_at(14., 0., 2., 1., crate::red());
++        assert!(!lifted_after(|scene| scene.insert_primitive(rim())));
++        assert!(!lifted_with(tip_glass(), |scene| {
++            scene.insert_primitive(rim())
++        }));
++        assert!(lifted_with(tip_glass(), |scene| {
++            scene.insert_primitive(quad_at(10., 0., 2., 1., crate::red()))
++        }));
++    }
++
++    #[test]
++    fn a_glass_in_the_empty_part_of_a_path_or_rounded_quad_stays_native() {
++        assert!(lifted_with(glass_in(170., 170., 15., 15.), upper_left_half));
++        assert!(!lifted_with(glass_in(20., 20., 10., 10.), upper_left_half));
++        assert!(lifted_with(glass_in(0., 0., 3., 3.), rounded_card));
++        assert!(!lifted_with(glass_in(18., 18., 4., 4.), rounded_card));
++    }
++
++    #[test]
++    fn a_sprite_that_animates_under_a_fading_glass_frosts_it() {
++        let clip = square(0., 40.);
++        let sprite = crate::MonochromeSprite {
++            order: 0,
++            animation: crate::scene::SpriteAnimationId::NONE,
++            tile: crate::AtlasTile {
++                texture_id: crate::AtlasTextureId {
++                    index: 0,
++                    kind: crate::AtlasTextureKind::Monochrome,
++                },
++                tile_id: crate::TileId(0),
++                padding: 0,
++                bounds: Bounds {
++                    origin: point(crate::DevicePixels(0), crate::DevicePixels(0)),
++                    size: size(crate::DevicePixels(4), crate::DevicePixels(4)),
++                },
++            },
++            bounds: square(0., 4.),
++            content_mask: ContentMask { bounds: clip },
++            color: crate::red(),
++            transformation: crate::TransformationMatrix::unit(),
++        };
++        let lifted = |animated: bool| {
++            lifted_with(glass(25.), |scene| {
++                if animated {
++                    let slide = crate::TimedTransformation::new(std::time::Duration::from_secs(1))
++                        .to(crate::Transformation::translate(point(px(25.), px(0.))));
++                    scene.insert_animated_sprite(
++                        sprite,
++                        crate::SpriteAnimation::new(slide, point(px(2.), px(2.)), 1.),
++                    );
++                } else {
++                    scene.insert_primitive(sprite);
++                }
++            })
++        };
++        assert!(
++            lifted(false),
++            "a still sprite beside the glass leaves it native"
++        );
++        assert!(
++            !lifted(true),
++            "a sprite that can slide anywhere in its clip may end under the glass"
++        );
++    }
++
++    #[test]
++    fn a_glass_inserted_while_its_layer_is_still_queued_sees_the_paint_before_it() {
++        let lifted = |paint: crate::Quad| {
++            let mut scene = Scene::default();
++            scene.push_group(0.5);
++            scene.push_layer();
++            scene.insert_primitive(paint);
++            scene.insert_liquid_glass_with_fallback(
++                rounded_glass(),
++                vec![Primitive::Quad(opaque(10., 10.))],
++            );
++            scene.pop_layer();
++            scene.pop_group();
++            scene.finish();
++            scene
++                .liquid_glass_regions
++                .iter()
++                .any(|region| region.id == 7)
++        };
++        assert!(!lifted(quad_at(14., 4., 2., 2., crate::red())));
++        assert!(lifted(quad_at(10., 0., 1., 1., crate::red())));
 +    }
 +
 +    #[test]
@@ -16386,16 +16638,17 @@ index 0000000000000000000000000000000000000000..162824f5f1a0049b99fbc6b5371dc712
 +}
 diff --git a/third_party/gpui/gpui/src/scene/underlay.rs b/third_party/gpui/gpui/src/scene/underlay.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..204f69cee961c8f198382dda97da69841b5a682f
+index 0000000000000000000000000000000000000000..2d75240b28171a4b0e286478e5aae69c44ffada4
 --- /dev/null
 +++ b/third_party/gpui/gpui/src/scene/underlay.rs
-@@ -0,0 +1,980 @@
+@@ -0,0 +1,1258 @@
 +use super::group::GroupNative;
 +use super::{
 +    DrawOrder, LiquidGlassRegion, PaintOperation, Primitive, Quad, Scene, Shadow,
-+    VisualEffectRegion,
++    SpriteAnimationId, VisualEffectRegion,
 +};
 +use crate::{BackgroundTag, Bounds, Corners, Point, Rgba, ScaledPixels, point};
++use smallvec::SmallVec;
 +
 +#[derive(Clone, Copy, Debug, PartialEq)]
 +pub(super) enum Layer {
@@ -16749,35 +17002,312 @@ index 0000000000000000000000000000000000000000..204f69cee961c8f198382dda97da6984
 +        .collect()
 +}
 +
++#[derive(Clone, Copy, Debug)]
++pub(super) struct GlassShape {
++    visible: Bounds<ScaledPixels>,
++    outline: GlassOutline,
++}
++
++#[derive(Clone, Copy, Debug)]
++enum GlassOutline {
++    Rounded {
++        bounds: Bounds<ScaledPixels>,
++        radius: ScaledPixels,
++    },
++    Triangle([Point<f32>; 3]),
++}
++
++impl GlassShape {
++    pub(super) fn of(region: &LiquidGlassRegion) -> Self {
++        let bounds = region.bounds;
++        let outline = match region.triangle {
++            Some(corners) => GlassOutline::Triangle(corners.map(|[u, v]| {
++                point(
++                    bounds.origin.x.0 + bounds.size.width.0 * u,
++                    bounds.origin.y.0 + bounds.size.height.0 * v,
++                )
++            })),
++            None => GlassOutline::Rounded {
++                bounds,
++                radius: region.corner_radius,
++            },
++        };
++        Self {
++            visible: region.visible_bounds(),
++            outline,
++        }
++    }
++
++    fn boxed(&self) -> Bounds<ScaledPixels> {
++        let outline = match self.outline {
++            GlassOutline::Rounded { bounds, .. } => bounds,
++            GlassOutline::Triangle(points) => {
++                let xs = points.map(|p| p.x);
++                let ys = points.map(|p| p.y);
++                let min = |values: [f32; 3]| values.into_iter().fold(f32::INFINITY, f32::min);
++                let max = |values: [f32; 3]| values.into_iter().fold(f32::NEG_INFINITY, f32::max);
++                Bounds::from_corners(
++                    point(ScaledPixels(min(xs)), ScaledPixels(min(ys))),
++                    point(ScaledPixels(max(xs)), ScaledPixels(max(ys))),
++                )
++            }
++        };
++        outline.intersect(&self.visible)
++    }
++
++    fn touches(&self, area: Bounds<ScaledPixels>) -> bool {
++        let area = area.intersect(&self.visible);
++        if area.is_empty() {
++            return false;
++        }
++        match self.outline {
++            GlassOutline::Rounded { bounds, radius } => {
++                rounded_touches(bounds, Corners::all(radius), area)
++            }
++            GlassOutline::Triangle(points) => triangle_touches(points, area),
++        }
++    }
++
++    fn within(&self, shape: Bounds<ScaledPixels>, radii: Corners<ScaledPixels>) -> bool {
++        let inside = |p: Point<f32>| rounded_holds_point(shape, radii, p);
++        match self.outline {
++            GlassOutline::Rounded { .. } => {
++                let held = self.boxed();
++                !held.is_empty()
++                    && [
++                        point(held.left().0, held.top().0),
++                        point(held.right().0, held.top().0),
++                        point(held.right().0, held.bottom().0),
++                        point(held.left().0, held.bottom().0),
++                    ]
++                    .into_iter()
++                    .all(inside)
++            }
++            GlassOutline::Triangle(points) => points.into_iter().all(inside),
++        }
++    }
++}
++
++fn clamped_radii(shape: Bounds<ScaledPixels>, radii: Corners<ScaledPixels>) -> [f32; 4] {
++    let half = (shape.size.width.0.min(shape.size.height.0) / 2.).max(0.);
++    [
++        radii.top_left,
++        radii.top_right,
++        radii.bottom_right,
++        radii.bottom_left,
++    ]
++    .map(|radius| {
++        if radius.0.is_finite() {
++            radius.0.clamp(0., half)
++        } else {
++            0.
++        }
++    })
++}
++
++fn corner_squares(
++    shape: Bounds<ScaledPixels>,
++    radii: [f32; 4],
++) -> [(f32, Point<f32>, [f32; 4]); 4] {
++    let (l, t, r, b) = (
++        shape.left().0,
++        shape.top().0,
++        shape.right().0,
++        shape.bottom().0,
++    );
++    let [tl, tr, br, bl] = radii;
++    [
++        (tl, point(l + tl, t + tl), [l, t, l + tl, t + tl]),
++        (tr, point(r - tr, t + tr), [r - tr, t, r, t + tr]),
++        (br, point(r - br, b - br), [r - br, b - br, r, b]),
++        (bl, point(l + bl, b - bl), [l, b - bl, l + bl, b]),
++    ]
++}
++
++fn rounded_touches(
++    shape: Bounds<ScaledPixels>,
++    radii: Corners<ScaledPixels>,
++    area: Bounds<ScaledPixels>,
++) -> bool {
++    if !shape.intersects(&area) {
++        return false;
++    }
++    let clipped = shape.intersect(&area);
++    let (l, t, r, b) = (
++        clipped.left().0,
++        clipped.top().0,
++        clipped.right().0,
++        clipped.bottom().0,
++    );
++    for (radius, center, [sl, st, sr, sb]) in corner_squares(shape, clamped_radii(shape, radii)) {
++        if radius > 0. && sl <= l && st <= t && r <= sr && b <= sb {
++            let dx = center.x.clamp(l, r) - center.x;
++            let dy = center.y.clamp(t, b) - center.y;
++            return dx * dx + dy * dy < radius * radius;
++        }
++    }
++    true
++}
++
++fn rounded_holds_point(
++    shape: Bounds<ScaledPixels>,
++    radii: Corners<ScaledPixels>,
++    p: Point<f32>,
++) -> bool {
++    if p.x < shape.left().0
++        || p.x > shape.right().0
++        || p.y < shape.top().0
++        || p.y > shape.bottom().0
++    {
++        return false;
++    }
++    corner_squares(shape, clamped_radii(shape, radii))
++        .into_iter()
++        .all(|(radius, center, [sl, st, sr, sb])| {
++            let in_square = sl <= p.x && p.x <= sr && st <= p.y && p.y <= sb;
++            let dx = p.x - center.x;
++            let dy = p.y - center.y;
++            !in_square || radius <= 0. || dx * dx + dy * dy <= radius * radius
++        })
++}
++
++fn triangle_touches(points: [Point<f32>; 3], area: Bounds<ScaledPixels>) -> bool {
++    let corners = [
++        point(area.left().0, area.top().0),
++        point(area.right().0, area.top().0),
++        point(area.right().0, area.bottom().0),
++        point(area.left().0, area.bottom().0),
++    ];
++    let edges = [0, 1, 2].map(|index| {
++        let from = points[index];
++        let to = points[(index + 1) % 3];
++        point(from.y - to.y, to.x - from.x)
++    });
++    [point(1., 0.), point(0., 1.)]
++        .into_iter()
++        .chain(edges)
++        .all(|axis: Point<f32>| {
++            let project = |p: &Point<f32>| p.x * axis.x + p.y * axis.y;
++            let range = |values: &mut dyn Iterator<Item = f32>| {
++                values.fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), v| {
++                    (lo.min(v), hi.max(v))
++                })
++            };
++            let (glass_lo, glass_hi) = range(&mut points.iter().map(project));
++            let (area_lo, area_hi) = range(&mut corners.iter().map(project));
++            glass_lo.max(area_lo) < glass_hi.min(area_hi)
++        })
++}
++
++fn corner_inset(radius: f32, depth: f32) -> f32 {
++    if radius <= 0. || depth >= radius {
++        return 0.;
++    }
++    let from_center = radius - depth.max(0.);
++    radius - (radius * radius - from_center * from_center).max(0.).sqrt()
++}
++
++fn rounded_cover(
++    shape: Bounds<ScaledPixels>,
++    radii: Corners<ScaledPixels>,
++) -> SmallVec<[Bounds<ScaledPixels>; 16]> {
++    let (l, t, r, b) = (
++        shape.left().0,
++        shape.top().0,
++        shape.right().0,
++        shape.bottom().0,
++    );
++    let [tl, tr, br, bl] = clamped_radii(shape, radii);
++    let mut bands = SmallVec::new();
++    if !(l.is_finite() && t.is_finite() && r.is_finite() && b.is_finite()) || r <= l || b <= t {
++        return bands;
++    }
++    let mut push = |top: f32, bottom: f32| {
++        let left = corner_inset(tl, bottom - t).max(corner_inset(bl, b - top));
++        let right = corner_inset(tr, bottom - t).max(corner_inset(br, b - top));
++        if bottom > top && r - right > l + left {
++            bands.push(Bounds::from_corners(
++                point(ScaledPixels(l + left), ScaledPixels(top)),
++                point(ScaledPixels(r - right), ScaledPixels(bottom)),
++            ));
++        }
++    };
++    let top_rows = tl.max(tr).ceil();
++    let bottom_rows = bl.max(br).ceil();
++    let rows = |from: f32, to: f32, push: &mut dyn FnMut(f32, f32)| {
++        let mut row = from;
++        while row < to {
++            push(row, (row + 1.).min(to));
++            row += 1.;
++        }
++    };
++    if top_rows + bottom_rows >= b - t {
++        rows(t, b, &mut push);
++    } else {
++        rows(t, t + top_rows, &mut push);
++        push(t + top_rows, b - bottom_rows);
++        rows(b - bottom_rows, b, &mut push);
++    }
++    bands
++}
++
++fn quad_shows_on(quad: &Quad, glass: &GlassShape) -> bool {
++    if is_invisible(quad) {
++        return false;
++    }
++    if quad.background.is_transparent() {
++        let widths = quad.border_widths;
++        let inner = Bounds::from_corners(
++            point(
++                quad.bounds.left() + widths.left,
++                quad.bounds.top() + widths.top,
++            ),
++            point(
++                quad.bounds.right() - widths.right,
++                quad.bounds.bottom() - widths.bottom,
++            ),
++        );
++        if !inner.is_empty() && glass.within(inner, quad.corner_radii) {
++            return false;
++        }
++    }
++    rounded_cover(quad.bounds, quad.corner_radii)
++        .into_iter()
++        .any(|band| glass.touches(band.intersect(&quad.content_mask.bounds)))
++}
++
 +impl Scene {
-+    pub(super) fn shows_paint_on(&self, shape: &[Bounds<ScaledPixels>]) -> bool {
++    pub(super) fn shows_paint_on(&self, glass: &GlassShape) -> bool {
 +        self.paint_operations
 +            .iter()
 +            .any(|operation| match operation {
-+                PaintOperation::Primitive(primitive) => shows_on(primitive, shape),
++                PaintOperation::Primitive(primitive) => shows_on(primitive, glass),
 +                _ => false,
 +            })
 +    }
 +}
 +
-+fn shows_on(primitive: &Primitive, shape: &[Bounds<ScaledPixels>]) -> bool {
-+    let bounds = primitive.clipped_bounds();
-+    let touches = |part: &Bounds<ScaledPixels>| part.intersects(&bounds);
-+    let on_shape = || shape.iter().any(touches);
++fn shows_on(primitive: &Primitive, glass: &GlassShape) -> bool {
++    let on_glass = || glass.touches(primitive.clipped_bounds());
 +    match primitive {
-+        Primitive::Quad(quad) => !is_invisible(quad) && on_shape(),
++        Primitive::Quad(quad) => on_glass() && quad_shows_on(quad, glass),
 +        Primitive::Shadow(shadow) => {
-+            !shadow.color.is_transparent() && !paints_only_a_tail(shadow) && on_shape()
++            !shadow.color.is_transparent() && !paints_only_a_tail(shadow) && on_glass()
 +        }
-+        Primitive::Path(path) => !path.paint.color.is_transparent() && on_shape(),
-+        Primitive::Underline(underline) => !underline.color.is_transparent() && on_shape(),
-+        Primitive::MonochromeSprite(sprite) => !sprite.color.is_transparent() && on_shape(),
-+        Primitive::SubpixelSprite(sprite) => !sprite.color.is_transparent() && on_shape(),
-+        Primitive::PolychromeSprite(sprite) => sprite.opacity > 0. && on_shape(),
-+        Primitive::Surface(_) => on_shape(),
++        Primitive::Path(path) => {
++            !path.paint.color.is_transparent() && on_glass() && path.fills_within(glass.boxed())
++        }
++        Primitive::Underline(underline) => !underline.color.is_transparent() && on_glass(),
++        Primitive::MonochromeSprite(sprite) if sprite.animation != SpriteAnimationId::NONE => {
++            glass.touches(sprite.content_mask.bounds)
++        }
++        Primitive::MonochromeSprite(sprite) => !sprite.color.is_transparent() && on_glass(),
++        Primitive::SubpixelSprite(sprite) => !sprite.color.is_transparent() && on_glass(),
++        Primitive::PolychromeSprite(sprite) => sprite.opacity > 0. && on_glass(),
++        Primitive::Surface(_) => on_glass(),
 +        Primitive::NativeView(_) => false,
 +        Primitive::Group(group) => {
-+            group.alpha > 0. && on_shape() && group.content.borrow().shows_paint_on(shape)
++            group.alpha > 0. && on_glass() && group.content.borrow().shows_paint_on(glass)
 +        }
 +    }
 +}

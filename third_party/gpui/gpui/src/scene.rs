@@ -475,7 +475,7 @@ impl Scene {
             let visible = region.visible_bounds();
             let frost = fallback.as_ref().or(group_frost.as_ref());
             let beneath = self
-                .frost_over_group_paint(&liquid_glass_shape(&region), frost)
+                .frost_over_group_paint(&underlay::GlassShape::of(&region), frost)
                 .or_else(|| self.fallback_beneath_group(region.alpha, visible, fallback.as_ref()));
             self.insert_native_into_group(beneath, |scene| {
                 scene.insert_liquid_glass_or(region, None, None)
@@ -1928,19 +1928,6 @@ impl LiquidGlassRegion {
     }
 }
 
-fn liquid_glass_shape(region: &LiquidGlassRegion) -> SmallVec<[Bounds<ScaledPixels>; 32]> {
-    let visible = region.visible_bounds();
-    let parts = match region.triangle {
-        Some(corners) => visual_effect::triangle_cutouts(region.bounds, corners, visible),
-        None => liquid_glass_cutouts(region.bounds, region.corner_radius),
-    };
-    parts
-        .into_iter()
-        .map(|part| part.intersect(&visible))
-        .filter(|part| !part.is_empty())
-        .collect()
-}
-
 fn liquid_glass_cutouts(
     bounds: Bounds<ScaledPixels>,
     corner_radius: ScaledPixels,
@@ -2031,6 +2018,7 @@ pub struct PaintedPath {
     order: DrawOrder,
     bounds: Bounds<ScaledPixels>,
     tiles: Rc<PathTiles>,
+    outline: Option<std::sync::Arc<[PathCurve]>>,
     paint: PathPaint,
 }
 
@@ -2075,7 +2063,21 @@ impl PaintedPath {
             order: 0,
             bounds: tiles.painted_bounds(),
             tiles: Rc::new(tiles),
+            outline: Some(crate::device_outline(path.curves(), scale_factor)),
             paint,
+        }
+    }
+
+    pub(crate) fn fills_within(&self, area: Bounds<ScaledPixels>) -> bool {
+        let area = area
+            .intersect(&self.bounds)
+            .intersect(&self.paint.content_mask.bounds);
+        if area.is_empty() {
+            return false;
+        }
+        match &self.outline {
+            Some(curves) => crate::fills_within(curves, self.paint.even_odd.as_bool(), area),
+            None => true,
         }
     }
 
@@ -2096,6 +2098,10 @@ impl PaintedPath {
         self.paint.bounds = tiles.bounds();
         self.paint.content_mask = content_mask;
         self.tiles = Rc::new(tiles);
+        self.outline = self
+            .outline
+            .as_deref()
+            .and_then(|curves| crate::moved_outline(curves, scale, translation));
         self
     }
 
