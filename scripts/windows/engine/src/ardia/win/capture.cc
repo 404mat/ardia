@@ -13,6 +13,7 @@
 #include "ardia/desktop/ac_desktop_page_capture.h"
 #include "ardia/win/host.h"
 #include "base/functional/bind.h"
+#include "third_party/skia/include/core/SkColorSpace.h"
 #include "third_party/skia/include/core/SkImageInfo.h"
 
 namespace ardia_win {
