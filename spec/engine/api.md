@@ -180,10 +180,28 @@ typedef struct ArdiaEngineWindowSurface { uint32_t size; uint32_t kind; uint64_t
   including when a read carried events only for GPUI.
 
   Chromium and GPUI must use the same libwayland implementation. Chromium normally bundles a hidden
-  copy, while `wayland-backend` loads `libwayland-client.so.0`. The Ozone adapter compares the system
-  library's `wl_display_create_queue` symbol with its own and exposes a display only when they match.
-  A bundled build keeps `nativeDisplay` null. A coordinated system-library build is required for the
-  experimental path. Never pass a bundled display into the system library.
+  copy, while `wayland-backend` opens `libwayland-client.so.0`. For a coordinated experimental build,
+  set `ardia_use_shared_wayland_client=true` and keep `use_system_libwayland=false`. The default for
+  the new flag is false, so existing builds retain the static implementation.
+
+  The shared target compiles Chromium's DEPS-pinned Wayland client, connection, OS and utility sources
+  once, with public core protocol descriptors from the same pinned scanner and XML. It exports the
+  upstream client ABI as `libwayland-client.so.0`; the Wayland server remains bundled and static.
+  This avoids the newer system development packages required by `use_system_libwayland=true`.
+  A header-only dependency keeps hidden static utility and protocol objects out of the shared client.
+
+  Chromium links this SONAME with its normal `$ORIGIN` library path. Linux engine archives and app
+  packages copy it beside `chrome`; Rust's existing loader opens the already-loaded SONAME. No
+  `LD_LIBRARY_PATH`, preload, system installation or arbitrary library replacement is needed. The
+  optional runtime file keeps older engine archives usable and includes the new library in symbol
+  processing when present.
+
+  The Ozone adapter still compares the loaded library's `wl_display_create_queue` address with its
+  own. It also requires `ArdiaWaylandClientBuild`, exported only by the packaged client and returning
+  its compiled `WAYLAND_VERSION`, to match Ozone's compiled version. A mismatched instance, a system
+  library without this marker, or a default static build keeps `nativeDisplay` null. Never pass a
+  private display object to another library implementation. The shared build and real compositor
+  path require coordinated engine validation before the experimental flag can become a default.
 
   Shared-connection events can name another toolkit's surfaces or output bindings. Ozone tags its
   own proxies and checks that tag before reading C++ user data. GPUI ignores objects absent from its

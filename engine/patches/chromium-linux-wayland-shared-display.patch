@@ -23,16 +23,19 @@
    // of some objects that should block until they are initialized.
 --- a/ui/ozone/platform/wayland/ozone_platform_wayland.cc
 +++ b/ui/ozone/platform/wayland/ozone_platform_wayland.cc
-@@ -3,6 +3,8 @@
+@@ -3,6 +3,11 @@
  // found in the LICENSE file.
 
  #include "ui/ozone/platform/wayland/ozone_platform_wayland.h"
 +
 +#include <dlfcn.h>
++#include <wayland-client-core.h>
++#include <wayland-version.h>
++#include <cstring>
 
  #include <memory>
  #include <string>
-@@ -117,6 +119,26 @@
+@@ -117,6 +119,30 @@
    }
 
    // OzonePlatform
@@ -42,8 +45,12 @@
 +      if (!library) {
 +        return false;
 +      }
++      auto build = reinterpret_cast<const char* (*)()>(
++          dlsym(library, "ArdiaWaylandClientBuild"));
++      const char* build_id = build ? build() : nullptr;
 +      const bool same = dlsym(library, "wl_display_create_queue") ==
-+                        reinterpret_cast<void*>(&wl_display_create_queue);
++                            reinterpret_cast<void*>(&wl_display_create_queue) &&
++                        build_id && std::strcmp(build_id, WAYLAND_VERSION) == 0;
 +      dlclose(library);
 +      return same;
 +    }();

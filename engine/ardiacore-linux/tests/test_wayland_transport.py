@@ -42,6 +42,8 @@ const char* const kArdiaOzoneOutputTag[] = {"ardia-ozone-output", nullptr};
 struct WaylandSurface { static WaylandSurface* FromNativeSurface(wl_surface*); };
 struct WaylandOutput { static WaylandOutput* FromNativeOutput(wl_output*); };
 void wl_display_create_queue() {}
+#define WAYLAND_VERSION "1.26.0"
+const char* ArdiaWaylandClientBuild() { return std::getenv("WRONG_BUILD") ? "1.25.0" : WAYLAND_VERSION; }
 constexpr int RTLD_NOW = 1;
 constexpr int RTLD_LOCAL = 2;
 void* dlopen(const char* name, int) {
@@ -49,6 +51,9 @@ void* dlopen(const char* name, int) {
   return std::getenv("MISSING") ? nullptr : reinterpret_cast<void*>(2);
 }
 void* dlsym(void*, const char* name) {
+  if (std::strcmp(name, "ArdiaWaylandClientBuild") == 0) {
+    return std::getenv("NO_MARKER") ? nullptr : reinterpret_cast<void*>(&ArdiaWaylandClientBuild);
+  }
   assert(std::strcmp(name, "wl_display_create_queue") == 0);
   return std::getenv("DIFFERENT") ? reinterpret_cast<void*>(1)
                                  : reinterpret_cast<void*>(&wl_display_create_queue);
@@ -75,7 +80,7 @@ int run() {
   assert(!WaylandOutput::FromNativeOutput(&ours));
   Connection connection;
   Platform platform{&connection};
-  const bool refused = std::getenv("MISSING") || std::getenv("DIFFERENT");
+  const bool refused = std::getenv("MISSING") || std::getenv("DIFFERENT") || std::getenv("NO_MARKER") || std::getenv("WRONG_BUILD");
   assert(platform.GetSharedWaylandDisplay() == (refused ? nullptr : &connection));
   platform.connection_ = nullptr;
   assert(!platform.GetSharedWaylandDisplay());
@@ -91,10 +96,12 @@ int main() { return fixture::run(); }
             subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-Wall', '-Wextra',
                             '-Werror', '-no-pie', '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
                             str(source), '-o', str(binary)], check=True)
-            for variable in [None, 'MISSING', 'DIFFERENT']:
+            for variable in [None, 'MISSING', 'DIFFERENT', 'NO_MARKER', 'WRONG_BUILD']:
                 env = dict(os.environ)
                 env.pop('MISSING', None)
                 env.pop('DIFFERENT', None)
+                env.pop('NO_MARKER', None)
+                env.pop('WRONG_BUILD', None)
                 if variable:
                     env[variable] = '1'
                 subprocess.run([str(binary)], env=env, check=True)
