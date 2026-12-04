@@ -107,9 +107,8 @@ export function closeSuccessor(s: BrowserState, closed: string, order: string[],
   const closedTab = s.tabs[closed];
   const returnTo = closedTab?.closeReturnTo;
   const target = returnTo && !removed.has(returnTo) && order.includes(returnTo) ? s.tabs[returnTo] : undefined;
-  const candidates = target && !left.includes(target.id) ? [...left, target.id] : left;
-  const latestSeenAt = candidates
-    .filter((id) => id !== closed && !s.tabs[id]?.unseen)
+  const latestSeenAt = order
+    .filter((id) => id !== closed && !removed.has(id) && !s.tabs[id]?.unseen)
     .reduce((latest, id) => Math.max(latest, s.tabs[id]!.lastActiveAt), Number.NEGATIVE_INFINITY);
   if (
     s.settings.afterClosingTab === "previouslyActive" &&
