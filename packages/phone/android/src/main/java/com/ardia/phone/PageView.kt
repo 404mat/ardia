@@ -240,7 +240,15 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
             removeCallbacks(lookAgainForContent)
             cover.cover(value)
             drawn.reset()
+            releaseAbortedSwipeCover()
         }
+
+    private fun releaseAbortedSwipeCover() {
+        val id = cover.nativeId?.takeIf { it.startsWith(SWIPE_COVER_PREFIX) } ?: return
+        val opened = page as? WebViewPage ?: return
+        if (cover.handedOver || !opened.coverNavigationAborted.value) return
+        onPageEvent(mapOf("name" to "coverHidden", "reason" to "cap", "found" to true, "cover" to id, "document" to document.generation.toDouble()))
+    }
 
     internal fun webHost(): View = host
 
@@ -358,6 +366,7 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
             running.launch { logins.offer.collect { showLoginChip(logins, it) } }
         }
         running.launch { opened.state.collect(::sendState) }
+        if (opened is WebViewPage) running.launch { opened.coverNavigationAborted.collect { releaseAbortedSwipeCover() } }
         running.launch { sampleTone(opened) }
     }
 

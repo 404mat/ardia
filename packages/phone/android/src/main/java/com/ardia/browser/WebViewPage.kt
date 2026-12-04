@@ -127,23 +127,27 @@ internal class WebViewPage(
     private var coverNavigationEndedAt = Long.MIN_VALUE / 2
     private var listensForCoverNavigation = false
     private var legacyCoverStarted = false
+    private val mutableCoverNavigationAborted = MutableStateFlow(false)
+    internal val coverNavigationAborted = mutableCoverNavigationAborted.asStateFlow()
 
     internal fun hasPendingCoverNavigation(web: WebView): Boolean =
         web === webView && (coverNavigationUrl != null || SystemClock.uptimeMillis() - coverNavigationEndedAt < COVER_NAVIGATION_SETTLE_MILLIS)
 
     private fun beginCoverNavigation(url: String) {
+        mutableCoverNavigationAborted.value = false
         coverNavigationUrl = BrowserUrl.withoutFragment(url)
         coverNavigation = null
         coverNavigationPage = null
         legacyCoverStarted = false
     }
 
-    private fun endCoverNavigation() {
+    private fun endCoverNavigation(aborted: Boolean = false) {
         coverNavigationUrl = null
         coverNavigation = null
         coverNavigationPage = null
         coverNavigationEndedAt = SystemClock.uptimeMillis()
         legacyCoverStarted = false
+        mutableCoverNavigationAborted.value = aborted
     }
 
     @SuppressLint("RequiresFeature")
@@ -165,7 +169,7 @@ internal class WebViewPage(
             override fun onNavigationCompleted(navigation: Navigation) {
                 if (web !== webView || navigation !== coverNavigation) return
                 val committed = navigation.page.takeIf { navigation.didCommit() && !navigation.didCommitErrorPage() }
-                if (committed == null) endCoverNavigation() else coverNavigationPage = committed
+                if (committed == null) endCoverNavigation(aborted = !navigation.didCommit()) else coverNavigationPage = committed
             }
 
             override fun onPageLoadEvent(page: NavigationPage) {
@@ -318,7 +322,7 @@ internal class WebViewPage(
     }
 
     override fun stop() {
-        endCoverNavigation()
+        endCoverNavigation(aborted = true)
         webView?.stopLoading()
         update { it.copy(isLoading = false, progress = 0f) }
     }
@@ -583,7 +587,7 @@ internal class WebViewPage(
         web.webChromeClient = WebViewPageChromeClient(this)
         listensForCoverNavigation = observeCoverNavigation(web)
         web.setDownloadListener { url, userAgent, contentDisposition, mimeType, contentLength ->
-            if (web === webView && !listensForCoverNavigation && coverNavigationUrl == BrowserUrl.withoutFragment(url)) endCoverNavigation()
+            if (web === webView && !listensForCoverNavigation && coverNavigationUrl == BrowserUrl.withoutFragment(url)) endCoverNavigation(aborted = true)
             emitDownload(url, userAgent, contentDisposition, mimeType, contentLength)
         }
         web.setFindListener { ordinal, count, isDone ->
