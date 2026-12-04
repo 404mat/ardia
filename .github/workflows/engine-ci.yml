@@ -35,11 +35,12 @@ jobs:
           scratch="$RUNNER_TEMP/parity-5077"
           scripts/ci/gpui-linux-dev-packages.sh "$RUNNER_TEMP/gpui-apt"
           mkdir -p "$scratch/unpacked"
-          archives=("$scratch"/engine/*.tar.xz)
-          test "${#archives[@]}" = 1
+          shopt -s nullglob
+          archives=("$scratch"/engine/ArdiaCore-*-linux-x64.tar.xz)
+          [[ ${#archives[@]} == 1 ]] || { echo "Expected one Linux x64 runtime archive, found ${#archives[@]}"; exit 1; }
           tar -xf "${archives[0]}" -C "$scratch/unpacked"
           mapfile -t binaries < <(find "$scratch/unpacked" -type f -name chrome)
-          test "${#binaries[@]}" = 1
+          [[ ${#binaries[@]} == 1 ]] || { echo "Expected one chrome executable, found ${#binaries[@]}"; exit 1; }
           runtime=$(dirname "${binaries[0]}")
           install -m 755 "$scratch/app/libardia_app_host.so" "$runtime/libardia_app.so"
           dbus-run-session -- node scripts/linux/smoke-gpui.mjs --app "$runtime" --out "$scratch/results"
