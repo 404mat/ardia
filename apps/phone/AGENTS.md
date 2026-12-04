@@ -37,7 +37,11 @@ On iPhone, missing on Android:
 | Incognito on every phone | needs a System WebView with profiles, else it asks for a WebView update |
 | Open and archived tabs in system search (#5712) | absent |
 
-On Android, missing on iPhone: none.
+On Android, missing on iPhone:
+
+| Feature | iPhone today |
+|---|---|
+| Sync through Google Drive (#6549) | iCloud Drive sync |
 
 Waiting on the owner (the other phone may have no way to match):
 - Handoff of the current page between iPhone and Mac.
@@ -56,3 +60,5 @@ These are decided and are not gaps:
 - Liquid Glass is drawn differently on each phone; the look is the same.
 - Control Center controls on iPhone are Quick Settings tiles on Android.
 - Full Page screenshots on iPhone is Capture more on Android.
+- Synced passwords fill only in Ardia's own tabs, including private tabs, on both iPhone and Android
+  (owner, 2026-12-03).
