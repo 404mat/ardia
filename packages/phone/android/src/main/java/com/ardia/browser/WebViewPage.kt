@@ -120,7 +120,7 @@ internal class WebViewPage(
     private var pendingVisit: VisitKind? = null
     private var lastCommitAt = Long.MIN_VALUE / 2
     private var lastCommittedUrl: String? = null
-    internal val logins = com.ardia.logins.PageLogins(engine.appContext, isPrivate, committedUrl = { lastCommittedUrl })
+    internal val logins = com.ardia.logins.PageLogins(engine.appContext, isPrivate, committedUrl = { lastCommittedUrl }, tabId = id)
     private var failedUrl: String? = null
     private var titledUrl: String? = setup.url.takeIf { setup.title.isNotBlank() }
     private var findQuery = ""
@@ -665,7 +665,7 @@ internal class WebViewPage(
         installedBundle = null
         web.stopLoading()
         (web.parent as? ViewGroup)?.removeView(web)
-        logins.navigated()
+        logins.forget()
         lastCommittedUrl = null
         engine.beforeDestroyWebView(web)
         web.destroy()
@@ -757,6 +757,7 @@ internal class WebViewPage(
     internal fun pageStarted(web: WebView, url: String) {
         if (web !== webView) return
         logins.navigated()
+        logins.committed(web)
         media.documentChanged()
         viewMoved()
         filterPageUrl = url

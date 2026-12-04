@@ -57,6 +57,10 @@ interface SyncDevice {
 
     fun refreshLogins(countEvents: Boolean = true) = Unit
 
+    fun sealLogin(origin: String, username: String, password: CharArray): String? = null
+
+    fun saveLogin(origin: String, username: String, sealed: String, profileSyncId: String?): Boolean = false
+
     fun loginSession(): LoginConnection? = null
 
     fun requestStop() = Unit
@@ -451,6 +455,22 @@ class SyncService(
         val profile = profileSyncId ?: selectedProfile?.syncId ?: return false
         return try {
             current.addBookmark(url, title, profile)
+            true
+        } catch (error: Exception) {
+            false
+        }
+    }
+
+    override fun sealLogin(origin: String, username: String, password: CharArray): String? =
+        if (isEnabled && !stopRequested) engine?.sealPassword(password, origin, username) else null
+
+    @Synchronized
+    override fun saveLogin(origin: String, username: String, sealed: String, profileSyncId: String?): Boolean {
+        val current = engine ?: return false
+        if (!isEnabled) return false
+        val profile = profileSyncId ?: selectedProfile?.syncId ?: return false
+        return try {
+            current.saveLogin(origin, username, sealed, profile)
             true
         } catch (error: Exception) {
             false

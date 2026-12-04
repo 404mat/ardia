@@ -301,6 +301,24 @@ class SyncController(
 
     fun refreshLogins(countEvents: Boolean = true) = submit { device.refreshLogins(countEvents) }
 
+    val savesLogins: Boolean get() = made?.let { !it.isDemo && it.isEnabled && it.isRunning } == true
+
+    fun sealLogin(origin: String, username: String, password: CharArray): String? =
+        made?.takeIf { !closed && !it.isDemo && it.isEnabled }?.let { runCatching { it.sealLogin(origin, username, password) }.getOrNull() }
+
+    fun saveLogin(origin: String, username: String, sealed: String, profileSyncId: () -> String?, done: (Boolean) -> Unit) {
+        val task = Runnable {
+            val saved = !closed && runCatching { device.saveLogin(origin, username, sealed, runCatching(profileSyncId).getOrNull()) }.getOrDefault(false)
+            if (saved) requestCycle()
+            done(saved)
+        }
+        try {
+            executor.execute(task)
+        } catch (shutDown: RejectedExecutionException) {
+            done(false)
+        }
+    }
+
     fun selectProfile(profileSyncId: String?) = submit {
         device.selectedProfileId = profileSyncId
         publish()
