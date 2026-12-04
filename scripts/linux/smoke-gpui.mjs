@@ -33,6 +33,8 @@ Options:
   --layout-only          verify package extraction and layout only without launching Chromium
   --no-xvfb              run directly on the current DISPLAY instead of wrapping in xvfb-run
   --no-sandbox           pass --no-sandbox to Ardia
+  --compositor           start xcompmgr on the X server first, so Chromium sees a compositing desktop as it does
+                         on GNOME, KDE and XWayland (Hyprland, sway), and hosted pages take the frame-hint path
   -h, --help             show this help`;
 
 export const SOCKET_NAME = "ArdiaControl.sock";
@@ -50,6 +52,7 @@ export function parseArgs(argv) {
     layoutOnly: false,
     xvfb: true,
     noSandbox: false,
+    compositor: false,
     help: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -72,6 +75,7 @@ export function parseArgs(argv) {
     else if (flag === "--layout-only") options.layoutOnly = true;
     else if (flag === "--no-xvfb") options.xvfb = false;
     else if (flag === "--no-sandbox") options.noSandbox = true;
+    else if (flag === "--compositor") options.compositor = true;
     else if (flag === "-h" || flag === "--help") options.help = true;
     else throw new Error(`unknown argument ${flag}`);
   }
@@ -334,7 +338,14 @@ function startSmokeServer() {
   });
 }
 
-export function backtraceCommand({ debuggerPath, launcher, args, xvfb }) {
+export const COMPOSITED_START = 'xcompmgr -n & exec "$@"';
+
+export function launchCommand({ launcher, args, xvfb, compositor }) {
+  const target = compositor ? ["bash", "-c", COMPOSITED_START, "bash", launcher, ...args] : [launcher, ...args];
+  return xvfb ? ["xvfb-run", ["-a", "-s", "-screen 0 1280x1024x24", ...target]] : [target[0], target.slice(1)];
+}
+
+export function backtraceCommand({ debuggerPath, launcher, args, xvfb, compositor }) {
   const script = readFileSync(launcher).subarray(0, 2).toString("latin1") === "#!";
   const target = script ? ["bash", launcher] : [launcher];
   const gdbArgs = [
@@ -349,7 +360,7 @@ export function backtraceCommand({ debuggerPath, launcher, args, xvfb }) {
     "-ex", "x/64gx $sp",
     "--args", ...target, ...args,
   ];
-  return xvfb ? ["xvfb-run", ["-a", "-s", "-screen 0 1280x1024x24", debuggerPath, ...gdbArgs]] : [debuggerPath, gdbArgs];
+  return launchCommand({ launcher: debuggerPath, args: gdbArgs, xvfb, compositor });
 }
 
 export function crashedBeforeSocket(exitInfo) {
@@ -554,7 +565,7 @@ export async function quitOnceReady(dataDir, { signal = null, until = Date.now()
 }
 
 export function captureBacktrace(launch, debuggerPath, outRoot, deadline = 180_000, drive = null) {
-  const [command, args] = backtraceCommand({ debuggerPath, launcher: launch.launcher, args: launch.args, xvfb: launch.xvfb });
+  const [command, args] = backtraceCommand({ debuggerPath, launcher: launch.launcher, args: launch.args, xvfb: launch.xvfb, compositor: launch.compositor });
   return new Promise((resolvePromise) => {
     let text = "";
     let settled = false;
@@ -681,12 +692,9 @@ export async function runSmoke(options) {
     const ardiaArgs = ["--no-onboarding", "--ozone-platform=x11"];
     if (options.noSandbox) ardiaArgs.push("--no-sandbox");
 
-    const command = options.xvfb ? "xvfb-run" : layout.launcher;
-    const args = options.xvfb
-      ? ["-a", "-s", "-screen 0 1280x1024x24", layout.launcher, ...ardiaArgs]
-      : ardiaArgs;
+    const [command, args] = launchCommand({ launcher: layout.launcher, args: ardiaArgs, xvfb: options.xvfb, compositor: options.compositor });
 
-    launch = { launcher: layout.launcher, args: ardiaArgs, env, cwd: layout.runtime, xvfb: options.xvfb };
+    launch = { launcher: layout.launcher, args: ardiaArgs, env, cwd: layout.runtime, xvfb: options.xvfb, compositor: options.compositor };
     proc = spawn(command, args, {
       cwd: layout.runtime,
       env,

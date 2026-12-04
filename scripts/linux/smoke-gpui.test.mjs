@@ -6,7 +6,7 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { backtraceCommand, captureBacktrace, checkLayout, crashedBeforeSocket, parseArgs, parseProcStat, quitOnceReady, resolveAppLayout, runSmoke, statusReady, tabLoaded, watchProcessFamily } from "./smoke-gpui.mjs";
+import { backtraceCommand, captureBacktrace, checkLayout, COMPOSITED_START, launchCommand, crashedBeforeSocket, parseArgs, parseProcStat, quitOnceReady, resolveAppLayout, runSmoke, statusReady, tabLoaded, watchProcessFamily } from "./smoke-gpui.mjs";
 
 function makeTempDir(t, beforeRemoving = () => {}) {
   const dir = mkdtempSync(join(tmpdir(), "smoke-gpui-test-"));
@@ -94,6 +94,8 @@ test("parseArgs validates required flags and options", () => {
   assert.equal(parsed.xvfb, false);
   assert.equal(parsed.requireUbo, true);
   assert.equal(parsed.layoutOnly, true);
+  assert.equal(parsed.compositor, false);
+  assert.equal(parseArgs(["--app", "/tmp/app", "--out", "/tmp/out", "--compositor"]).compositor, true);
   assert.throws(() => parseArgs(["--out", "/tmp/out"]), /exactly one of --app and --package/);
   assert.throws(() => parseArgs(["--app", "/tmp/a", "--package", "/tmp/b.tar.xz", "--out", "/tmp/out"]), /exactly one/);
   assert.throws(() => parseArgs(["--app", "/tmp/a"]), /--out is required/);
@@ -610,4 +612,32 @@ test("a child whose readable environment lacks the run marker is never adopted",
   const family = watchProcessFamily(root, { marker: "run", table, marks, everyMs: 60_000 });
   await family.stop(200);
   assert.equal(alive(bystander.pid), true);
+});
+
+test("a composited launch starts a compositing manager on the same X server before the launcher, which keeps its arguments", (t) => {
+  const [command, args] = launchCommand({ launcher: "/opt/ardia/ardia", args: ["--no-onboarding"], xvfb: true, compositor: true });
+  assert.equal(command, "xvfb-run");
+  assert.deepEqual(args.slice(3), ["bash", "-c", COMPOSITED_START, "bash", "/opt/ardia/ardia", "--no-onboarding"]);
+  assert.deepEqual(launchCommand({ launcher: "/opt/ardia/ardia", args: ["--x"], xvfb: true, compositor: false })[1].slice(3), ["/opt/ardia/ardia", "--x"]);
+  assert.deepEqual(launchCommand({ launcher: "/opt/ardia/ardia", args: ["--x"], xvfb: false, compositor: false }), ["/opt/ardia/ardia", ["--x"]]);
+  const dir = makeTempDir(t);
+  const chrome = join(dir, "chrome");
+  writeFileSync(chrome, Buffer.from([0x7f, 0x45, 0x4c, 0x46]));
+  const [gdbCommand, gdbArgs] = backtraceCommand({ debuggerPath: "gdb", launcher: chrome, args: [], xvfb: true, compositor: true });
+  assert.equal(gdbCommand, "xvfb-run");
+  assert.deepEqual(gdbArgs.slice(3, 8), ["bash", "-c", COMPOSITED_START, "bash", "gdb"]);
+  assert.deepEqual(gdbArgs.slice(-2), ["--args", chrome]);
+
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  const started = join(dir, "compositor-started");
+  writeFileSync(join(bin, "xcompmgr"), `#!/bin/sh\necho "$@" > "${started}"\n`, { mode: 0o755 });
+  const launcher = join(dir, "launcher");
+  writeFileSync(launcher, "#!/bin/sh\nprintf '%s|' \"$@\"\n", { mode: 0o755 });
+  const [direct, directArgs] = launchCommand({ launcher, args: ["--a b", "--c"], xvfb: false, compositor: true });
+  const run = spawnSync(direct, directArgs, { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout, "--a b|--c|");
+  for (let tries = 0; tries < 200 && !existsSync(started); tries += 1) spawnSync("sleep", ["0.01"]);
+  assert.equal(readFileSync(started, "utf8").trim(), "-n");
 });
