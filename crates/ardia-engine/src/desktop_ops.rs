@@ -319,10 +319,26 @@ impl<T: DesktopTransport> DesktopEngine<T> {
     }
 
     pub(super) fn delete_profile_op(&self, profile: EngineProfileId) -> Reply<bool> {
+        let shared = Arc::downgrade(&self.shared);
+        let original = match self.shared.state.lock().profile(profile) {
+            Ok(name) => name.to_owned(),
+            Err(error) => return Reply::err(error),
+        };
         self.later(
             "profile.op",
             self.profile_target(profile, op("delete")),
-            |answer| field("delete", &answer, "deleted"),
+            move |answer| {
+                let deleted = field::<bool>("delete", &answer, "deleted")?;
+                if deleted {
+                    let shared = shared.upgrade().ok_or(EngineError::NotStarted)?;
+                    shared
+                        .state
+                        .lock()
+                        .profiles
+                        .retain(|id, name| *id != profile && !is_private_of(name, &original));
+                }
+                Ok(deleted)
+            },
         )
     }
 
@@ -1088,6 +1104,33 @@ mod tests {
             json!({ "error": "unsupported" }),
         );
         assert!(s.engine.load_profile("New").block().is_ok());
+    }
+
+    #[test]
+    fn a_confirmed_profile_deletion_invalidates_only_its_regular_and_private_handles() {
+        let s = setup(true);
+        let default = s.engine.default_profile().unwrap();
+        s.host.answers.lock().insert(
+            "profile.op offTheRecord".into(),
+            json!({"profile": "Incognito@Work"}),
+        );
+        let private = s.engine.off_the_record_profile(s.profile).block().unwrap();
+        s.host
+            .answers
+            .lock()
+            .insert("profile.op delete".into(), json!({"deleted": false}));
+        assert_eq!(s.engine.delete_profile(s.profile).block(), Ok(false));
+        assert!(s.engine.shared.state.lock().profile(s.profile).is_ok());
+        assert!(s.engine.shared.state.lock().profile(private).is_ok());
+        s.host
+            .answers
+            .lock()
+            .insert("profile.op delete".into(), json!({"deleted": true}));
+        assert_eq!(s.engine.delete_profile(s.profile).block(), Ok(true));
+        let state = s.engine.shared.state.lock();
+        assert!(state.profile(s.profile).is_err());
+        assert!(state.profile(private).is_err());
+        assert!(state.profile(default).is_ok());
     }
 
     #[test]
