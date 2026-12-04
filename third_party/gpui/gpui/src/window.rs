@@ -11810,23 +11810,58 @@ mod tests {
     }
 
     #[gpui::test]
-    fn test_a_pinned_list_that_grew_before_its_next_layout_scrolls_once_laid_out(
+    fn test_a_pinned_list_with_a_queued_layout_keeps_the_first_wheel_event(
         cx: &mut TestAppContext,
     ) {
-        let (window, mut platform_window, handle, viewport) = list_scrolling_past(cx, px(100.));
-        scroll_list(&mut platform_window, -1_000.);
-        assert_eq!(handle.offset().y, px(-100.));
-        set_content(cx, window, viewport + px(300.), None);
-        let before_layout = scroll_list(&mut platform_window, -10.);
-        assert!(
-            !before_layout.invalidated,
-            "until the grown list is laid out, the list reads as pinned at its end"
+        let mut offsets = Vec::new();
+        for range in [px(100.), px(300.)] {
+            for next_frame in [false, true] {
+                let (window, mut platform_window, handle, viewport) =
+                    list_scrolling_past(cx, px(100.));
+                scroll_list(&mut platform_window, -1_000.);
+                assert_eq!(handle.offset().y, px(-100.));
+                end_interactive_hold(cx, window);
+                let settled = window
+                    .update(cx, |_, window, _| window.pending_frame_demand())
+                    .expect("window");
+                assert!(!settled.dirty);
+                assert_eq!(settled.next_frame_callbacks, 0);
+                set_content(cx, window, viewport + range, None);
+                window
+                    .update(cx, |_, window, cx| {
+                        if next_frame {
+                            let entity = cx.entity().entity_id();
+                            window.on_next_frame(move |_, cx| cx.notify(entity));
+                        } else {
+                            cx.notify();
+                        }
+                    })
+                    .expect("queue layout");
+                let pending = window
+                    .update(cx, |_, window, _| window.pending_frame_demand())
+                    .expect("window");
+                assert_eq!(pending.dirty, !next_frame);
+                assert_eq!(pending.next_frame_callbacks, usize::from(next_frame));
+                platform_window
+                    .simulate_dispatch(PlatformInput::Scroll(ScrollEvent {
+                        position: point(px(10.), px(10.)),
+                        delta: crate::ScrollDelta::Pixels(point(px(0.), px(-10.))),
+                        ..Default::default()
+                    }))
+                    .expect("one wheel event before layout");
+                platform_window.simulate_frame_request(RequestFrameOptions {
+                    require_presentation: true,
+                    ..Default::default()
+                });
+                assert_eq!(handle.max_offset().y, range);
+                offsets.push(handle.offset().y);
+            }
+        }
+        assert_eq!(
+            offsets,
+            vec![px(-100.), px(-100.), px(-110.), px(-110.)],
+            "queued layouts preserve one wheel event within the new range and clamp it when the range stays pinned"
         );
-        assert_eq!(handle.offset().y, px(-100.));
-        set_content(cx, window, viewport + px(300.), Some(&platform_window));
-        let after_layout = scroll_list(&mut platform_window, -10.);
-        assert!(after_layout.invalidated);
-        assert_eq!(handle.offset().y, px(-110.));
     }
 
     #[gpui::test]

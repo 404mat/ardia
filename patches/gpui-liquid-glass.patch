@@ -5316,7 +5316,7 @@ index 4d9efb0bc91655788b988cf3f2b7cd72c5200432..b17f14b582b8a255de39239f63a1c069
              }
  
 diff --git a/third_party/gpui/gpui/src/elements/div.rs b/third_party/gpui/gpui/src/elements/div.rs
-index 754a975419427990e514dfdd4c53cf0b95bb6125..f135c1e460c775cf69d0fa5008b5d75ac8512e36 100644
+index 754a975419427990e514dfdd4c53cf0b95bb6125..171d629ab7b4c6f696b168a737089e6eb7a2300b 100644
 --- a/third_party/gpui/gpui/src/elements/div.rs
 +++ b/third_party/gpui/gpui/src/elements/div.rs
 @@ -89,6 +89,14 @@ impl<T: 'static> DragMoveEvent<T> {
@@ -5645,17 +5645,21 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..f135c1e460c775cf69d0fa5008b5d75a
              let hitbox = hitbox.clone();
              let current_view = window.current_view();
              window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
-@@ -3485,6 +3604,9 @@ impl Interactivity {
+@@ -3485,6 +3604,13 @@ impl Interactivity {
                              delta_x = Pixels::ZERO;
                          }
                      }
-+                    if scroll_is_settled(old_scroll_offset, point(delta_x, delta_y), scroll_max) {
++                    let layout_pending = window.invalidator.is_dirty()
++                        || !window.next_frame_callbacks.borrow().is_empty();
++                    if !layout_pending
++                        && scroll_is_settled(old_scroll_offset, point(delta_x, delta_y), scroll_max)
++                    {
 +                        return;
 +                    }
                      scroll_offset.y += delta_y;
                      scroll_offset.x += delta_x;
                      if *scroll_offset != old_scroll_offset {
-@@ -3584,35 +3706,50 @@ impl Interactivity {
+@@ -3584,35 +3710,50 @@ impl Interactivity {
              }
          }
  
@@ -5734,7 +5738,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..f135c1e460c775cf69d0fa5008b5d75a
          }
  
          if let Some(element_state) = element_state {
-@@ -3643,6 +3780,9 @@ impl Interactivity {
+@@ -3643,6 +3784,9 @@ impl Interactivity {
          if let Some(label) = &self.aria.label {
              node.set_label(label.to_string());
          }
@@ -5744,7 +5748,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..f135c1e460c775cf69d0fa5008b5d75a
          if let Some(description) = &self.aria.description {
              node.set_description(description.to_string());
          }
-@@ -3700,7 +3840,7 @@ impl Interactivity {
+@@ -3700,7 +3844,7 @@ impl Interactivity {
          if let Some(count) = self.aria.column_count {
              node.set_column_count(count);
          }
@@ -5753,7 +5757,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..f135c1e460c775cf69d0fa5008b5d75a
              node.add_action(accesskit::Action::Click);
          }
          if self.tracked_focus_handle.is_some() || self.focusable {
-@@ -3733,6 +3873,28 @@ pub struct InteractiveElementState {
+@@ -3733,6 +3877,28 @@ pub struct InteractiveElementState {
      ongoing_scroll: Option<Rc<RefCell<OngoingScroll>>>,
      pub(crate) active_tooltip: Option<Rc<RefCell<Option<ActiveTooltip>>>>,
      long_press_tooltip_active: Option<Rc<Cell<bool>>>,
@@ -5782,7 +5786,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..f135c1e460c775cf69d0fa5008b5d75a
  }
  
  /// Whether or not the element or a group that contains it is clicked by the mouse.
-@@ -4221,6 +4383,10 @@ where
+@@ -4221,6 +4387,10 @@ where
          self.element.a11y_role()
      }
  
@@ -5793,7 +5797,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..f135c1e460c775cf69d0fa5008b5d75a
      fn write_a11y_info(&self, node: &mut accesskit::Node) {
          self.element.write_a11y_info(node);
      }
-@@ -4411,6 +4577,38 @@ impl ScrollHandle {
+@@ -4411,6 +4581,38 @@ impl ScrollHandle {
          self.0.borrow().bounds
      }
  
@@ -5832,7 +5836,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..f135c1e460c775cf69d0fa5008b5d75a
      /// Get the bounds for a specific child.
      pub fn bounds_for_item(&self, ix: usize) -> Option<Bounds<Pixels>> {
          self.0.borrow().child_bounds.get(ix).cloned()
-@@ -4668,6 +4866,72 @@ mod tests {
+@@ -4668,6 +4870,72 @@ mod tests {
          }
      }
  
@@ -21144,7 +21148,7 @@ index 0000000000000000000000000000000000000000..2eefb4fe6080f64671c236b27d4941b9
 +    assert!(saw_dropped.get());
 +}
 diff --git a/third_party/gpui/gpui/src/window.rs b/third_party/gpui/gpui/src/window.rs
-index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..c028d52925dce1a9005bf0647a7926ddf3f63f2c 100644
+index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..b2a96ba1130721eb86032d4c4d3a8a1db5e89aae 100644
 --- a/third_party/gpui/gpui/src/window.rs
 +++ b/third_party/gpui/gpui/src/window.rs
 @@ -8,28 +8,30 @@ use crate::subscription::SingleSubscriberSet;
@@ -24557,7 +24561,7 @@ index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..c028d52925dce1a9005bf0647a7926dd
                  long,
                  long,
                  long,
-@@ -9326,6 +11441,444 @@ mod tests {
+@@ -9326,6 +11441,479 @@ mod tests {
          );
      }
  
@@ -24930,23 +24934,58 @@ index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..c028d52925dce1a9005bf0647a7926dd
 +    }
 +
 +    #[gpui::test]
-+    fn test_a_pinned_list_that_grew_before_its_next_layout_scrolls_once_laid_out(
++    fn test_a_pinned_list_with_a_queued_layout_keeps_the_first_wheel_event(
 +        cx: &mut TestAppContext,
 +    ) {
-+        let (window, mut platform_window, handle, viewport) = list_scrolling_past(cx, px(100.));
-+        scroll_list(&mut platform_window, -1_000.);
-+        assert_eq!(handle.offset().y, px(-100.));
-+        set_content(cx, window, viewport + px(300.), None);
-+        let before_layout = scroll_list(&mut platform_window, -10.);
-+        assert!(
-+            !before_layout.invalidated,
-+            "until the grown list is laid out, the list reads as pinned at its end"
++        let mut offsets = Vec::new();
++        for range in [px(100.), px(300.)] {
++            for next_frame in [false, true] {
++                let (window, mut platform_window, handle, viewport) =
++                    list_scrolling_past(cx, px(100.));
++                scroll_list(&mut platform_window, -1_000.);
++                assert_eq!(handle.offset().y, px(-100.));
++                end_interactive_hold(cx, window);
++                let settled = window
++                    .update(cx, |_, window, _| window.pending_frame_demand())
++                    .expect("window");
++                assert!(!settled.dirty);
++                assert_eq!(settled.next_frame_callbacks, 0);
++                set_content(cx, window, viewport + range, None);
++                window
++                    .update(cx, |_, window, cx| {
++                        if next_frame {
++                            let entity = cx.entity().entity_id();
++                            window.on_next_frame(move |_, cx| cx.notify(entity));
++                        } else {
++                            cx.notify();
++                        }
++                    })
++                    .expect("queue layout");
++                let pending = window
++                    .update(cx, |_, window, _| window.pending_frame_demand())
++                    .expect("window");
++                assert_eq!(pending.dirty, !next_frame);
++                assert_eq!(pending.next_frame_callbacks, usize::from(next_frame));
++                platform_window
++                    .simulate_dispatch(PlatformInput::Scroll(ScrollEvent {
++                        position: point(px(10.), px(10.)),
++                        delta: crate::ScrollDelta::Pixels(point(px(0.), px(-10.))),
++                        ..Default::default()
++                    }))
++                    .expect("one wheel event before layout");
++                platform_window.simulate_frame_request(RequestFrameOptions {
++                    require_presentation: true,
++                    ..Default::default()
++                });
++                assert_eq!(handle.max_offset().y, range);
++                offsets.push(handle.offset().y);
++            }
++        }
++        assert_eq!(
++            offsets,
++            vec![px(-100.), px(-100.), px(-110.), px(-110.)],
++            "queued layouts preserve one wheel event within the new range and clamp it when the range stays pinned"
 +        );
-+        assert_eq!(handle.offset().y, px(-100.));
-+        set_content(cx, window, viewport + px(300.), Some(&platform_window));
-+        let after_layout = scroll_list(&mut platform_window, -10.);
-+        assert!(after_layout.invalidated);
-+        assert_eq!(handle.offset().y, px(-110.));
 +    }
 +
 +    #[gpui::test]
@@ -25002,7 +25041,7 @@ index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..c028d52925dce1a9005bf0647a7926dd
      struct EmptyView;
  
      impl Render for EmptyView {
-@@ -9607,6 +12160,45 @@ mod tests {
+@@ -9607,6 +12195,45 @@ mod tests {
          assert_eq!(observed_appearance.get(), Some(WindowAppearance::Dark));
      }
  
@@ -25048,7 +25087,7 @@ index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..c028d52925dce1a9005bf0647a7926dd
      #[gpui::test]
      fn queued_frame_callback_wakes_a_parked_render_loop(cx: &mut TestAppContext) {
          let window = cx.add_window(|_, _| Empty);
-@@ -9746,6 +12338,64 @@ mod tests {
+@@ -9746,6 +12373,64 @@ mod tests {
          assert_eq!(child_bounds.get().size, size(px(300.), px(200.)));
      }
  
@@ -25113,7 +25152,7 @@ index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..c028d52925dce1a9005bf0647a7926dd
      struct FileDragView {
          path: PathBuf,
          observed_drag_moves: Rc<RefCell<Vec<Point<Pixels>>>>,
-@@ -10744,6 +13394,69 @@ mod tests {
+@@ -10744,6 +13429,69 @@ mod tests {
          });
      }
  
@@ -46390,20 +46429,20 @@ index 2601fc55ee14367935a091d77833540d25156e4e..854eb51e5fdd0ac38cb43e73c59ce683
          }
      }
 +}
-+
+ 
+-    fn a11y_update_window_bounds(&self) {
+-        // macOS handles window bounds tracking automatically via NSAccessibility.
 +fn window_a11y(this: &AnyObject) -> Option<(Rc<Mutex<MacWindowState>>, Rc<RefCell<A11yAdapter>>)> {
 +    let window_state = unsafe { window_state_if_set(this)? };
 +    let lock = window_state.try_lock()?;
 +    if lock.closed.load(Ordering::Acquire) {
 +        return None;
-+    }
+     }
 +    let a11y = lock.accesskit_adapter.clone()?;
 +    drop(lock);
 +    Some((window_state, a11y))
 +}
- 
--    fn a11y_update_window_bounds(&self) {
--        // macOS handles window bounds tracking automatically via NSAccessibility.
++
 +extern "C" fn accessibility_children(this: &AnyObject, _: Sel) -> *mut AnyObject {
 +    if let Some((window_state, a11y)) = window_a11y(this) {
 +        let result = a11y.try_borrow_mut().ok().map(|mut state| {
@@ -46417,7 +46456,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..854eb51e5fdd0ac38cb43e73c59ce683
 +            drain_a11y_pending(&window_state);
 +            return result;
 +        }
-     }
++    }
 +    unsafe { msg_send![super(this, class!(NSView)), accessibilityChildren] }
 +}
 +
@@ -47150,8 +47189,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..854eb51e5fdd0ac38cb43e73c59ce683
 +    LeftToCommands,
 +    Composing,
 +}
- 
--    state.as_ref().lock().event_callback = event_callback;
++
 +fn resolve_do_command(
 +    selector: &str,
 +    keystroke: DoCommandKeystroke,

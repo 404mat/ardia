@@ -3604,7 +3604,11 @@ impl Interactivity {
                             delta_x = Pixels::ZERO;
                         }
                     }
-                    if scroll_is_settled(old_scroll_offset, point(delta_x, delta_y), scroll_max) {
+                    let layout_pending = window.invalidator.is_dirty()
+                        || !window.next_frame_callbacks.borrow().is_empty();
+                    if !layout_pending
+                        && scroll_is_settled(old_scroll_offset, point(delta_x, delta_y), scroll_max)
+                    {
                         return;
                     }
                     scroll_offset.y += delta_y;

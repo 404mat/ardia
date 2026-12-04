@@ -56,6 +56,8 @@ Use `cua-driver` (install/update via `ardia skills install --auto`) from the sta
   - Run only one SCK recorder at a time, wrapped in `caffeinate -d -u -t 900` with a hard alarm/deadline (display sleep hangs `stopCapture`).
   - Always use `desktopIndependentWindow:` — never an app or display filter (leaks other windows).
 - **Locked screen**: wrap `screencapture` in `timeout 20` (hangs when locked). When locked, render views headless with `ARDIA_SHOTS=<dir> cargo test -p ardia-ui --test shots`, verify state via control socket, and explicitly list what still needs a visual check.
+- **Scroll no-op checks**: distinguish a settled fitting or pinned list from one with a queued notification or next-frame callback. Grow the content, queue each kind of layout work, deliver exactly one wheel event before presentation, and check its final position without another input. Repeat without growth to verify clamping, and preserve offsets restored beyond the previous layout's range.
+- **Motion totals**: report moving intervals separately from input that reaches a boundary. Trace cadence between active draws is not whole-scenario FPS. Keep startup outliers with their tab count and cache state, and distinguish fresh profiles from cold app or OS caches.
 - **Frame analysis**: use `.agents/skills/screen-recording-analysis/` (`scan.sh` at max native FPS + zoomed crops) whenever inspecting screen recordings or verifying animations/flickers. Homebrew `ffmpeg` lacks `drawtext`; render captions as PNGs and overlay them.
 - **Before/after proof**: record old-failing and new-passing in identical state, stitch side-by-side or sequentially with `ffmpeg`, and watch your own frames for clipped/overlapping UI or staging bugs.
 
