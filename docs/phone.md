@@ -495,26 +495,37 @@ from every other app. The user's own autofill service keeps working in Ardia's p
   (the prompt and picker stubbed): a second password field focused by the page during the prompt or the picker gets
   nothing, and a page that retypes or rerenders the form on the username's `input` event sees both values already
   written.
-- **Saving a login.** The same isolated world watches trusted form `submit`s, Enter in a password field and clicks on a
-  submit control in that field's form, only when the form (or the document) has exactly one visible password field.
-  It reads the values with the value getter it captured at start, drops empty passwords, passwords over 4,096 UTF-16
-  units and usernames over 512, and reports once per submission as `loginSubmit:{"t","s","u","p"}`
-  (`LoginSubmits.parse`). Native drops private tabs and subframes, takes the origin from the committed URL, allows 5
-  submissions per 10 s, and keeps only the latest one per tab, in a `CharArray` zeroed when it is decided, replaced,
-  after 60 s or when the tab's WebView goes. Nothing is watched unless the fill switch, Offer to Save Passwords (on
-  until turned off) and a live sync engine are on and the origin isn't on the never list. The prompt comes on the
-  tab's next commit of a new document within 60 s, or when the world reports the password field gone 1, 2.5 or 5 s
-  after the submission (`loginSubmitGone`), and only while the tab is shown and the app is in front. Native seals the
-  password with the sync password key (`SyncKeys.sealPasswordChars`, deterministic) and compares it with the mirrored
-  rows for exactly that origin: the same username and seal asks nothing, the same username with another seal asks
-  **Update Password?**, anything else (or no readable index) **Save Password?**. The dialog, in the app's style, shows
-  the origin and the username (or "No username"), with Save or Update, Not Now, and on Save only Never for This Site;
-  dismissing is Not Now, and a new navigation, a tab switch or leaving the app drops it. Save sends only the seal,
-  origin and username to `companionSaveLogin` for the tab's profile (else the selected one) and asks for a cycle; the
+- **Saving a login.** Nothing is posted until native arms the document: on a trusted focus in a field whose scope
+  holds exactly one usable password field, the isolated world sends `loginSaveHello:{"t"}`, and native answers
+  `loginSaveArm` on the bridge only when the tab isn't private, the fill switch, Offer to Save Passwords (on until
+  turned off) and a live sync engine are on, and the committed origin isn't on the never list. An armed world watches
+  trusted form `submit`s, Enter in a password field and clicks on a submit control that has a form. A field is usable
+  when it is connected, not disabled, has client rects and its computed visibility isn't `hidden` or `collapse`; fields
+  are scoped by form owner (`form.elements`, so `form="…"` inputs count; a formless field scopes to the document's
+  inputs with no form owner), and the scope must hold exactly one usable password field. The world reads values with
+  the value getter it captured at start, drops empty passwords, passwords over 4,096 UTF-8 bytes and usernames over
+  512, and reports once per submission as `loginSubmit:{"t","s","u","p"}`. Native drops private tabs and subframes,
+  takes the origin from the committed URL, checks eligibility and that the document is armed before reading the
+  password out of the message (`LoginSubmits.parse`), and allows 5 submissions per 10 s per document; a submission
+  over that budget also wipes the older one. It keeps only the latest submission per tab, in a `CharArray` zeroed when
+  it is decided, replaced, after 60 s or when the tab's WebView goes. It decides on the next confirmed commit of a new
+  main-frame document within 60 s (the navigation listener's completed navigation that committed a non-error document,
+  or `onPageCommitVisible` where the WebView has no navigation listener), or when the world reports the password field
+  gone 1, 2.5 or 5 s after the submission (`loginSubmitGone`, matched to the pending submission and never charged to
+  the budget), and only while the tab is shown and the app is in front. A navigation start or redirect only dismisses a
+  shown prompt. Off the main thread, native resolves the tab's profile (else the selected one) and its data owner,
+  seals the password with the sync password key (`SyncKeys.sealPasswordChars`, deterministic) and compares it with
+  the mirrored rows for exactly that origin and owner: the same username and seal asks nothing, the same username with
+  another seal asks **Update Password?**, anything else (or no readable index) **Save Password?**. The dialog, in the
+  app's style, shows the origin and the username (or "No username"), with Save or Update, Not Now, and on Save only
+  Never for This Site; dismissing is Not Now, and a new navigation, a tab switch or leaving the app drops it. The offer
+  is bound to the sync engine and login connection that sealed it: if either changed before Save runs, nothing is
+  saved or counted. Save sends only the seal, origin and username to `companionSaveLogin` and asks for a cycle; the
   desktop and this phone's index get it from the next view. A refused or failed save shows "Ardia couldn't save this
   password." Never adds the origin to a local list (at most 500, oldest dropped, in `ardia-logins` preferences with
-  the switch); Settings › Passwords can clear it. Neither setting syncs. The plain password never reaches React
-  Native or the companion script.
+  the switch; if the write fails it holds for this session only and isn't counted); Settings › Passwords can clear it.
+  Preference writes run one at a time. Neither setting syncs. The plain password never reaches React Native or the
+  companion script.
 - **Permission.** The device check needs `USE_BIOMETRIC` (declared in `packages/phone`'s manifest,
   `LoginsManifestTest`); without it `BiometricManager.canAuthenticate` throws, so the check fails closed.
 - **Telemetry.** `passwords_mirrored_bucket` (the index length, bucketed) and `autofill_provider_enabled` (the

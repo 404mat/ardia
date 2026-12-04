@@ -64,17 +64,18 @@ class LoginsModule : Module() {
 
         AsyncFunction("setOffersToSave") { on: Boolean ->
             val app = context
-            val saved = LoginSaveSettings.shared(app).setOffers(on)
+            val saved = LoginSaveSettings.serially { LoginSaveSettings.shared(app).setOffers(on) }
             lab("offer to save asked ${if (on) "on" else "off"}${if (saved) "" else " (not saved)"}")
             LoginStore.changed()
-            if (saved) state(app) else state(app) + ("saveFailed" to true)
+            state(app)
         }
 
         AsyncFunction("clearNeverSaved") { ->
             val app = context
-            val saved = LoginSaveSettings.shared(app).clearNever()
+            val saved = LoginSaveSettings.serially { LoginSaveSettings.shared(app).clearNever() }
+            if (!saved) lab("the never-saved sites couldn't be cleared")
             LoginStore.changed()
-            if (saved) state(app) else state(app) + ("saveFailed" to true)
+            state(app)
         }
 
         OnStartObserving("onLoginsChange") {

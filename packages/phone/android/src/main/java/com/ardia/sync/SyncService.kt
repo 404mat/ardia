@@ -57,9 +57,12 @@ interface SyncDevice {
 
     fun refreshLogins(countEvents: Boolean = true) = Unit
 
-    fun sealLogin(origin: String, username: String, password: CharArray): String? = null
+    fun prepareLogin(origin: String, username: String, password: CharArray, profileSyncId: String?): PreparedLogin? {
+        password.fill('\u0000')
+        return null
+    }
 
-    fun saveLogin(origin: String, username: String, sealed: String, profileSyncId: String?): Boolean = false
+    fun saveLogin(origin: String, username: String, prepared: PreparedLogin): Boolean? = null
 
     fun loginSession(): LoginConnection? = null
 
@@ -88,6 +91,7 @@ class SyncService(
     private var foreground = false
     private val received = ArrayList<ReceivedTab>()
     private var viewIsCurrent = false
+    @Volatile
     private var loginConnection: LoginConnection? = null
 
     @Volatile
@@ -100,6 +104,7 @@ class SyncService(
 
     override var phase: SyncPhase = SyncPhase.Off
         private set
+    @Volatile
     override var snapshot: SyncSnapshot = SyncSnapshot.empty
         private set
     override var pendingDownloads = 0
@@ -461,16 +466,27 @@ class SyncService(
         }
     }
 
-    override fun sealLogin(origin: String, username: String, password: CharArray): String? =
-        if (isEnabled && !stopRequested) engine?.sealPassword(password, origin, username) else null
+    override fun prepareLogin(origin: String, username: String, password: CharArray, profileSyncId: String?): PreparedLogin? {
+        try {
+            val current = engine ?: return null
+            if (!isEnabled || stopRequested) return null
+            val connection = loginConnection
+            val view = snapshot
+            val profileId = profileSyncId ?: view.profile(selectedProfileId)?.syncId ?: return null
+            val profile = view.profiles.firstOrNull { it.syncId == profileId } ?: return null
+            val sealed = current.sealPassword(password, origin, username) ?: return null
+            return PreparedLogin(sealed, profile.syncId, profile.loginsOwner ?: profile.syncId, current, connection)
+        } finally {
+            password.fill('\u0000')
+        }
+    }
 
     @Synchronized
-    override fun saveLogin(origin: String, username: String, sealed: String, profileSyncId: String?): Boolean {
-        val current = engine ?: return false
-        if (!isEnabled) return false
-        val profile = profileSyncId ?: selectedProfile?.syncId ?: return false
+    override fun saveLogin(origin: String, username: String, prepared: PreparedLogin): Boolean? {
+        val current = engine
+        if (current == null || current !== prepared.engine || loginConnection != prepared.connection || !isEnabled || stopRequested) return null
         return try {
-            current.saveLogin(origin, username, sealed, profile)
+            current.saveLogin(origin, username, prepared.sealed, prepared.profile)
             true
         } catch (error: Exception) {
             false

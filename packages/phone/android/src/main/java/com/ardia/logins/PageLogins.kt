@@ -62,11 +62,11 @@ class PageLogins(
     private val context: Context,
     private val isPrivate: Boolean,
     private val committedUrl: () -> String?,
-    tabId: String? = null,
     private val store: () -> LoginStore = { LoginStore.shared(context) },
     private val clock: () -> Long = SystemClock::uptimeMillis,
     private val authenticator: LoginAuthenticator = SystemLoginAuthenticator,
     private val chooser: LoginChooser = DialogLoginChooser,
+    tabId: String? = null,
 ) {
     class Offer internal constructor(
         val origin: PageOrigin,
@@ -115,7 +115,7 @@ class PageLogins(
     val holdsAuthorizedKey: Boolean get() = held != null
 
     fun heard(data: String?, frameOrigin: String, isMainFrame: Boolean, reply: JavaScriptReplyProxy, view: Any): Boolean {
-        if (saves.heard(data, frameOrigin, isMainFrame, view)) return true
+        if (saves.heard(data, frameOrigin, isMainFrame, view) { reply.postMessage(it) }) return true
         if (!LoginFields.isReport(data)) return false
         if (!isMainFrame) return true
         LoginFields.ack(data)?.let { ack ->
@@ -208,9 +208,20 @@ class PageLogins(
         clear()
     }
 
+    @Volatile
+    var listensForCommits: Boolean = false
+
     fun committed(view: Any?) {
         saves.dropAsk()
         saves.committed(view)
+    }
+
+    fun commitVisible(view: Any?) {
+        if (!listensForCommits) committed(view)
+    }
+
+    fun documentStarted() {
+        if (!listensForCommits) saves.dropAsk()
     }
 
     fun saveShown(ask: PageLoginSaves.Ask) = saves.shown(ask)
