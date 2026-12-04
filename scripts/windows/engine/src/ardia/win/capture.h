@@ -8,6 +8,8 @@ namespace ardia_win {
 const ArdiaCaptureApi* CaptureApi();
 void StartCapture();
 void StopCapture();
+base::Value CaptureCapabilities();
+void CaptureBlocks(const base::DictValue& args, ValueReply reply);
 
 }
 

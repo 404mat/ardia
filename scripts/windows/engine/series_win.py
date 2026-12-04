@@ -213,6 +213,10 @@ def layers(tree):
 
 
 def desktop_layer(tree):
+    generator = os.path.join(REPO, 'engine', 'ardiacore-desktop', 'tools', 'generate_capture_scripts.py')
+    checked = run([sys.executable, generator, '--check'], REPO)
+    if checked.returncode:
+        raise SystemExit(checked.stderr or checked.stdout or 'capture script generation check failed')
     wanted = files_under(DESKTOP_LAYER)
     target = os.path.join(tree, 'ardia', 'desktop')
     changed = 0

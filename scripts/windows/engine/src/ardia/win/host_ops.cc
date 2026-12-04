@@ -12,6 +12,8 @@
 #include "ardia/linux/ac_linux_app_core.h"
 #include "ardia/linux/ac_linux_page_prompts_internal.h"
 #include "ardia/win/ac_calls.h"
+#include "ardia/win/capture.h"
+#include "ardia/win/devtools.h"
 #include "ardia/win/icon_fetch.h"
 #include "ardia/win/extension_views.h"
 #include "ardia/win/input.h"
@@ -372,6 +374,7 @@ void Host::CallOp(const std::string& verb, base::DictValue args,
     return Fail(std::move(reply), "unsupported");
   }
   if (verb == "engine.op") {
+    if (op == "captureCapabilities") return std::move(reply).Run(CaptureCapabilities());
     if (op == "setScrollObserver") {
       auto enabled = args.FindBool("enabled");
       if (!enabled) return Fail(std::move(reply), "a boolean observer setting is required");
@@ -405,6 +408,12 @@ void Host::CallOp(const std::string& verb, base::DictValue args,
   }
   Browser* browser = BrowserOf(contents);
   if (op == "nativeView") {
+    if (args.FindInt("which").value_or(0) == 1) {
+      HWND handle = DockedDevToolsView(contents);
+      if (!handle) return std::move(reply).Run(base::Value());
+      return std::move(reply).Run(base::Value(base::DictValue().Set("handle",
+          base::NumberToString(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(handle))))));
+    }
     if (IsExtensionView(contents)) {
       HWND handle = ExtensionViewWindow(contents);
       if (args.FindInt("which").value_or(0) != 0 || !handle) return std::move(reply).Run(base::Value());
@@ -442,6 +451,7 @@ void Host::CallOp(const std::string& verb, base::DictValue args,
     return std::move(reply).Run(base::Value(base::DictValue().Set("handle",
         base::NumberToString(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(handle))))));
   }
+  if (op == "captureBlocks") return CaptureBlocks(args, std::move(reply));
   if (op == "enterPip" || op == "exitPictureInPicture") {
     auto* state = TabState::FromWebContents(contents);
     if (!state) return Fail(std::move(reply), "the page is unavailable");
@@ -527,7 +537,7 @@ void Host::CallOp(const std::string& verb, base::DictValue args,
     }
     DevToolsContentsResizingStrategy strategy;
     gfx::Rect tools, page, container(0, 0, static_cast<int>(width), static_cast<int>(height));
-    if (DevToolsWindow::GetInTabWebContents(contents, &strategy)) {
+    if (DevToolsWindow::GetInTabWebContents(contents, &strategy) && DockedDevToolsView(contents)) {
       ApplyDevToolsContentsResizingStrategy(strategy, container, &tools, &page);
     } else {
       page = container;

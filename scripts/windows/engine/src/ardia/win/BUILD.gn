@@ -83,6 +83,8 @@ source_set("win") {
     "capture.h",
     "context_menu.cc",
     "context_menu.h",
+    "devtools.cc",
+    "devtools.h",
     "external_apps.cc",
     "external_apps.h",
     "extension_views.cc",

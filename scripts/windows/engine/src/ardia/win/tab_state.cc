@@ -5,6 +5,7 @@
 #include <limits>
 
 #include "ardia/win/api.h"
+#include "ardia/win/devtools.h"
 #include "ardia/linux/ac_linux_page_media.h"
 #include "ardia/win/autoplay.h"
 #include "ardia/win/host.h"
@@ -165,6 +166,7 @@ void TabState::SendNavigation() {
     data.Set("themeColorSource", base::Value());
   }
   Send("navigation", std::move(data));
+  if (media_) media_->ReconcileDocumentMedia();
 }
 
 void TabState::SendMedia() {
@@ -417,6 +419,7 @@ void TabState::EnforceCloseDeadline(bool unload_given) {
 }
 
 void TabState::set_closed_by_host() {
+  ReleaseDevToolsView(web_contents());
   CancelPictureInPicture();
   closed_by_host_ = true;
   CancelLeave();
@@ -521,6 +524,7 @@ void TabState::BeforeUnloadFired(bool proceed) {
 }
 
 void TabState::WebContentsDestroyed() {
+  ReleaseDevToolsView(web_contents());
   media_.reset();
   ResetPageInput(web_contents());
   if (leave_reply_) {

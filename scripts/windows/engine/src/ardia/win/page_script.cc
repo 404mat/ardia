@@ -24,6 +24,8 @@ namespace ardia_win {
 
 namespace { bool g_started = false; }
 
+bool PageScriptAdapterAvailable() { return g_started; }
+
 void StartPageScripts() {
   g_started = true;
   g_ardia_linux_page_host_binder = &ardiacore::RegisterLinuxPageHostBinder;
