@@ -83,17 +83,23 @@ fn put_to_sleep(w: &mut World, tab: &TabId, discarded: bool) {
 
 #[test]
 fn closing_a_new_tab_never_wakes_a_top_app_put_to_sleep_behind_it() {
-    for discarded in [false, true] {
-        let Setup {
-            mut w,
-            window,
-            top_app,
-            regular,
-        } = top_app_in_front(true);
-        let opened = new_tab(&mut w, &window, None);
-        put_to_sleep(&mut w, &top_app, discarded);
-        w.close(&[&opened]);
-        assert_eq!(w.active(&window), regular, "discarded={discarded}");
+    for keep in [false, true] {
+        for discarded in [false, true] {
+            let Setup {
+                mut w,
+                window,
+                top_app,
+                regular,
+            } = top_app_in_front(keep);
+            let opened = new_tab(&mut w, &window, None);
+            put_to_sleep(&mut w, &top_app, discarded);
+            w.close(&[&opened]);
+            assert_eq!(
+                w.active(&window),
+                regular,
+                "keep={keep} discarded={discarded}"
+            );
+        }
     }
 }
 
