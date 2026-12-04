@@ -52,7 +52,8 @@ if [ "${device#run:}" != "$device" ]; then
   done
   started=$(date +%s)
   status=0
-  raw="$base/device-run.txt"
+  raw="$(mktemp "$base/device-run.XXXXXX")"
+  trap 'rm -f "$raw"' EXIT
   adb -s "$serial" shell am instrument -w -r ${classes:+-e class "$classes"} com.ardia.browser.test/androidx.test.runner.AndroidJUnitRunner > "$raw" 2>&1 || true
   (python3 - "$raw" <<'INSTRUMENTED'
 import re, sys
@@ -92,6 +93,7 @@ sys.exit(1 if failed or crash or total == 0 else 0)
 INSTRUMENTED
   ) || status=$?
   echo "tests took $(( $(date +%s) - started )) s"
+  [ "$status" = 0 ] || { trap - EXIT; echo "full instrumentation output: $raw" >&2; }
   exit "$status"
 fi
 branch="${ARDIA_BUILD_BRANCH:-main}"
