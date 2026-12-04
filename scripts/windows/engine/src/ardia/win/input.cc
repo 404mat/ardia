@@ -13,6 +13,7 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/time/time.h"
 #include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/render_view_host.h"
 #include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/web_contents.h"
 #include "third_party/blink/public/common/input/web_gesture_event.h"
@@ -34,7 +35,8 @@ content::RenderWidgetHost* Widget(content::WebContents* contents) {
 }
 
 content::WebContents* Page(content::RenderWidgetHost* widget) {
-  auto* contents = widget ? content::WebContents::FromRenderWidgetHost(widget) : nullptr;
+  auto* view = widget ? content::RenderViewHost::From(widget) : nullptr;
+  auto* contents = view ? content::WebContents::FromRenderViewHost(view) : nullptr;
   return contents && Widget(contents) == widget && Host::Get()->PageViewFor(contents) ? contents : nullptr;
 }
 
