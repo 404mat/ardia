@@ -54,7 +54,7 @@ jobs:
             sudo chmod 4755 /usr/lib/ardia/chrome-sandbox
           fi
           sudo apparmor_parser -r scripts/linux/ardia.apparmor
-          sudo apt-get install -y --no-install-recommends imagemagick xdotool x11-utils python3-gi python3-pil gir1.2-gtk-3.0 gdb
+          sudo apt-get install -y --no-install-recommends imagemagick xdotool x11-utils python3-gi python3-pil gir1.2-gtk-3.0 gdb tesseract-ocr
           tar -xf "$scratch"/engine/ArdiaCore-*-linux-x64-symbols.tar.xz -C "$scratch/unpacked"
           mkdir -m 700 "$scratch/cores"
           sudo sysctl -w kernel.core_pattern="$scratch/cores/core.%e.%p"
@@ -64,7 +64,7 @@ jobs:
           mkdir -m 700 "$XDG_DATA_HOME" "$XDG_RUNTIME_DIR"
           mkdir -m 700 "$scratch/results"
           failed=0
-          for phase in reopen tools capture forms ops; do
+          for phase in reopen extensions profiles; do
             if ! ARDIA_PARITY_PHASE="$phase" dbus-run-session -- bash -ec 'printf ardia-ci | gnome-keyring-daemon --unlock --components=secrets >/dev/null; exec xvfb-run -a -s "-screen 0 1440x1000x24" timeout 150 node scripts/linux/parity-features.mjs "$1/results/$2"' _ "$scratch" "$phase" >"$scratch/results/$phase-phase.log" 2>&1; then
               failed=1
             fi
