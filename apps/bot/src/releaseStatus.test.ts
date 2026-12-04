@@ -123,7 +123,9 @@ function makeGitHubMock(state: {
       const [createdFrom, createdTo] = created ? created.split("..").map((value) => Date.parse(value)) : [];
       const perPage = Number(parsed.searchParams.get("per_page") ?? "30");
       const page = Number(parsed.searchParams.get("page") ?? "1");
+      const status = parsed.searchParams.get("status");
       const workflowRuns = (state.runs[workflow] ?? [])
+        .filter((run) => status === null || run.status === status)
         .filter((run) => {
           if (createdFrom === undefined || createdTo === undefined) return true;
           const at = Date.parse(run.created_at);
@@ -1371,6 +1373,96 @@ test("restart recovery resumes a paused release whose run was retried off page 1
 
   assert.equal(channel.messages.length, 1);
   assert.equal(message.embeds[0]?.title, "iOS TestFlight Release · In Progress");
+});
+
+test("a paused release pushed off page 1 resumes when its run is retried in the same session", async () => {
+  let clock = Date.parse("2026-12-04T10:00:00Z");
+  const channel = new FakeChannel();
+  const failed: MockRun = {
+    id: 940,
+    display_title: "Upload iOS TestFlight build",
+    status: "completed",
+    conclusion: "failure",
+    created_at: "2026-12-04T09:50:00Z",
+    updated_at: "2026-12-04T10:00:30Z",
+    run_attempt: 1,
+  };
+  const state: { runs: Record<string, MockRun[]>; jobs: Record<number, MockJob[]> } = {
+    runs: { "ios-release.yml": [failed] },
+    jobs: { 940: [{ name: "release", status: "completed", conclusion: "failure", run_attempt: 1, steps: [] }] },
+  };
+  const { fetcher, calls } = makeGitHubMock(state);
+  const tracker = new ReleaseStatusTracker(async () => channel, "tok", fetcher, () => clock);
+  await tracker.poll();
+  const message = channel.messages[0]!;
+  assert.equal(message.embeds[0]?.title, "iOS TestFlight Release · Release paused");
+
+  clock += 60_000;
+  const newer = Array.from({ length: 30 }, (_, index) => ({
+    id: 6000 + index,
+    display_title: "Dry run iOS build",
+    status: "completed",
+    conclusion: "success",
+    created_at: new Date(Date.parse("2026-12-04T10:00:59Z") - index * 1_000).toISOString(),
+    updated_at: "2026-12-04T10:01:00Z",
+  }));
+  state.runs["ios-release.yml"] = [...newer, failed];
+  await tracker.poll();
+  assert.equal(message.embeds[0]?.title, "iOS TestFlight Release · Release paused");
+
+  clock += 60_000;
+  state.runs["ios-release.yml"] = [
+    ...newer,
+    { ...failed, status: "in_progress", conclusion: null, run_attempt: 2, updated_at: "2026-12-04T10:02:00Z" },
+  ];
+  state.jobs[940] = [{ name: "release", status: "in_progress", conclusion: null, run_attempt: 2, steps: [] }];
+  await tracker.poll();
+  assert.equal(message.embeds[0]?.title, "iOS TestFlight Release · In Progress");
+
+  clock += 60_000;
+  state.runs["ios-release.yml"] = [
+    ...newer,
+    { ...failed, status: "completed", conclusion: "success", run_attempt: 2, updated_at: "2026-12-04T10:03:00Z" },
+  ];
+  await tracker.poll();
+  tracker.stop();
+  assert.equal(message.embeds[0]?.title, "iOS TestFlight Release · TestFlight build ready");
+  assert.equal(channel.messages.length, 1);
+  assert.ok(calls.some(({ url }) => new URL(url).searchParams.get("status") === "in_progress"));
+});
+
+test("a paused release outside the retry window is not watched for retries", async () => {
+  let clock = Date.parse("2026-12-04T11:00:00Z");
+  const channel = new FakeChannel();
+  const failed: MockRun = {
+    id: 941,
+    display_title: "Upload iOS TestFlight build",
+    status: "completed",
+    conclusion: "failure",
+    created_at: "2026-12-04T10:55:00Z",
+    updated_at: "2026-12-04T11:00:30Z",
+  };
+  const state: { runs: Record<string, MockRun[]>; jobs: Record<number, MockJob[]> } = {
+    runs: { "ios-release.yml": [failed] },
+    jobs: { 941: [{ name: "release", status: "completed", conclusion: "failure", steps: [] }] },
+  };
+  const { fetcher, calls } = makeGitHubMock(state);
+  const tracker = new ReleaseStatusTracker(async () => channel, "tok", fetcher, () => clock);
+  await tracker.poll();
+  clock += 31 * 24 * 60 * 60 * 1_000;
+  state.runs["ios-release.yml"] = Array.from({ length: 30 }, (_, index) => ({
+    id: 7000 + index,
+    display_title: "Dry run iOS build",
+    status: "completed",
+    conclusion: "success",
+    created_at: new Date(clock - index * 1_000).toISOString(),
+    updated_at: new Date(clock).toISOString(),
+  }));
+  calls.length = 0;
+  await tracker.poll();
+  await tracker.poll();
+  tracker.stop();
+  assert.equal(calls.filter(({ url }) => new URL(url).searchParams.has("status")).length, 0);
 });
 
 test("a legacy embed is claimed only when its whole start second holds one matching run", async () => {

@@ -192,7 +192,11 @@ function resolveStages(kind: ReleaseKind, run: Run, jobs: Jobs): Array<{ label: 
   return resolved;
 }
 
-function releaseSnapshot(matched: MatchedRelease, run: Run, measured: Jobs | undefined): { embed: APIEmbed; terminal: boolean } {
+function releaseSnapshot(
+  matched: MatchedRelease,
+  run: Run,
+  measured: Jobs | undefined,
+): { embed: APIEmbed; terminal: boolean; paused: boolean } {
   const { kind, version } = matched;
   const jobs = measured ?? [];
   const published = kind.workflow === "release.yml" && jobs.some(
@@ -223,6 +227,7 @@ function releaseSnapshot(matched: MatchedRelease, run: Run, measured: Jobs | und
       footer: { text: `Ref ${runMarker(run.id)}` },
     },
     terminal,
+    paused,
   };
 }
 
@@ -263,6 +268,7 @@ interface PostedRelease {
   workflow: Workflow;
   terminal: boolean;
   completedAt?: string;
+  retryUntil?: number;
 }
 
 interface CacheEntry<T> {
@@ -273,6 +279,7 @@ interface CacheEntry<T> {
 class GitHubReleases {
   private readonly runs = new Map<Workflow, CacheEntry<Run[]>>();
   private readonly runById = new Map<number, CacheEntry<Run>>();
+  private readonly activeRuns = new Map<Workflow, CacheEntry<Run[]>>();
   private readonly jobs = new Map<number, CacheEntry<Jobs>>();
   private blockedUntil = 0;
   private consecutiveLimits = 0;
@@ -314,6 +321,15 @@ class GitHubReleases {
       workflow,
       `/actions/workflows/${workflow}/runs?event=workflow_dispatch&per_page=${LIST_PAGE_SIZE}`,
       this.runs,
+      (body) => workflowRuns.parse(body).workflow_runs,
+    );
+  }
+
+  listActive(workflow: Workflow): Promise<Run[] | undefined> {
+    return this.read(
+      workflow,
+      `/actions/workflows/${workflow}/runs?event=workflow_dispatch&status=in_progress&per_page=${LOOKUP_PAGE_SIZE}`,
+      this.activeRuns,
       (body) => workflowRuns.parse(body).workflow_runs,
     );
   }
@@ -674,7 +690,9 @@ export class ReleaseStatusTracker {
     for (const [workflow, runs] of listed) {
       const found = await this.lookUpRecoverable(workflow, runs);
       if (this.controller.signal.aborted) return;
-      recovered.set(workflow, found);
+      const retried = await this.lookUpRetried(workflow, runs);
+      if (this.controller.signal.aborted) return;
+      recovered.set(workflow, [...found, ...retried]);
     }
 
     const seen = new Set<number>();
@@ -741,6 +759,7 @@ export class ReleaseStatusTracker {
             const sameAttempt = known?.length && known.every((job) => job.run_attempt === run.run_attempt);
             const snapshot = releaseSnapshot(matched, run, sameAttempt ? known : undefined);
             await this.show(workflow, run, posted, snapshot.embed, false);
+            this.noteRetryWindow(run, snapshot.paused);
           }
           continue;
         }
@@ -750,6 +769,7 @@ export class ReleaseStatusTracker {
           totalActiveRuns++;
         }
         await this.show(workflow, run, posted, snapshot.embed, snapshot.terminal);
+        this.noteRetryWindow(run, snapshot.paused);
       }
       if (active) this.activeWorkflows.add(workflow);
       else this.activeWorkflows.delete(workflow);
@@ -757,7 +777,7 @@ export class ReleaseStatusTracker {
     this.activeRunCount = totalActiveRuns;
     if (listed.size === WORKFLOWS.length) {
       for (const [id, posted] of this.messages.entries()) {
-        if (!seen.has(id) && posted.terminal) {
+        if (!seen.has(id) && posted.terminal && !this.retryable(posted)) {
           this.messages.delete(id);
         } else {
           seen.add(id);
@@ -765,6 +785,29 @@ export class ReleaseStatusTracker {
       }
       this.api.rememberRuns(seen);
     }
+  }
+
+  private retryable(posted: PostedRelease): boolean {
+    return posted.terminal && (posted.retryUntil ?? 0) > this.now();
+  }
+
+  private noteRetryWindow(run: Run, paused: boolean): void {
+    const posted = this.messages.get(run.id);
+    if (!posted) return;
+    posted.retryUntil = paused ? Date.parse(run.created_at) + RETRY_WINDOW_MS : undefined;
+  }
+
+  private async lookUpRetried(workflow: Workflow, listed: readonly Run[]): Promise<Run[]> {
+    const listedIds = new Set(listed.map((run) => run.id));
+    const waiting = [...this.messages.entries()].some(
+      ([id, posted]) => posted.workflow === workflow && this.retryable(posted) && !listedIds.has(id),
+    );
+    if (!waiting) return [];
+    const active = await this.api.listActive(workflow);
+    return (active ?? []).filter((run) => {
+      const posted = this.messages.get(run.id);
+      return posted !== undefined && this.retryable(posted) && !listedIds.has(run.id);
+    });
   }
 
   private async lookUpRecoverable(workflow: Workflow, listed: readonly Run[]): Promise<Run[]> {
