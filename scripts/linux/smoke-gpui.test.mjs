@@ -791,3 +791,17 @@ test("on a real X server the wrapper probes the default screen's selection, :N.1
     assert.match(run.stdout, new RegExp(`:\\d+\\.${screen}$`));
   }
 });
+
+test("on a real X server a compositor already running is reused, and one that restarts mid-run fails the launch", { skip: !REAL_X && "needs xvfb-run, xcompmgr and python3 (the Linux workflow installs them)" }, () => {
+  const external = (launcher) =>
+    spawnSync(
+      "xvfb-run",
+      ["-a", "-s", "-screen 0 640x480x24", "sh", "-c", `xcompmgr -n & C=$!; export C; sleep 1; "$0" sh -c '${launcher}'; status=$?; kill "$C" 2>/dev/null; exit "$status"`, COMPOSITED_START],
+      { encoding: "utf8", timeout: 60000, env: { ...process.env, COMPOSITED_START_SECONDS: "20" } },
+    );
+  const steady = external('test "$(pgrep -c -x xcompmgr)" = 1');
+  assert.equal(steady.status, 0, steady.stderr);
+  const restarted = external('kill "$C"; sleep 0.5; (xcompmgr -n &); sleep 1');
+  assert.equal(restarted.status, 71, restarted.stderr);
+  assert.match(restarted.stderr, /went away while the command ran/);
+});

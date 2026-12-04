@@ -11,10 +11,11 @@ BASE = 'chrome/browser/ui/views/frame/browser_frame_view.cc'
 REQUIRE_TREE = 'ARDIA_REQUIRE_CHROMIUM_SRC'
 
 TRAPS_THE_LINUX_HOST_REACHES = (
-    'RestoredMirroredFrameBorderInsets',
-    'GetInputInsets',
-    'GetRestoredClipRegion',
+    ('RestoredMirroredFrameBorderInsets', '() const'),
+    ('GetInputInsets', '() const'),
+    ('GetRestoredClipRegion', '() const'),
 )
+BUILTIN_WORDS = {'int', 'char', 'long', 'short', 'double', 'float', 'bool', 'unsigned', 'signed', 'const', 'volatile', 'auto'}
 
 TRAP = re.compile(r'(?<![A-Za-z0-9_])NOTREACHED\s*\(')
 RAW_STRING = re.compile(r'(?<![A-Za-z0-9_])(?:u8|u|U|L)?R"([^\s()\\]{0,16})\(')
@@ -29,7 +30,8 @@ def digit_separator(text, i):
     while j >= 0 and text[j] in NUMBER_CHARS:
         j -= 1
     token = text[j + 1:i]
-    return bool(token) and token[0].isdigit() and (j < 0 or not (text[j].isalnum() or text[j] == '_'))
+    numeric = bool(token) and (token[0].isdigit() or (token[0] == '.' and len(token) > 1 and token[1].isdigit()))
+    return numeric and (j < 0 or not (text[j].isalnum() or text[j] == '_'))
 
 
 def code_only(text):
@@ -84,6 +86,38 @@ def matching(text, start, opening, closing):
     return -1
 
 
+def top_level_split(text, separator):
+    parts = []
+    depth = 0
+    start = 0
+    for i, char in enumerate(text):
+        if char in '(<[{':
+            depth += 1
+        elif char in ')>]}':
+            depth -= 1
+        elif char == separator and depth == 0:
+            parts.append(text[start:i])
+            start = i + 1
+    parts.append(text[start:])
+    return parts
+
+
+def parameter_type(parameter):
+    parameter = ' '.join(top_level_split(parameter, '=')[0].split())
+    if parameter == 'void':
+        return ''
+    named = re.match(r'^(.*?[\s*&>\]])([A-Za-z_]\w*)(\s*\[[^\]]*\])?$', parameter)
+    if named and named.group(1).strip() and named.group(2) not in BUILTIN_WORDS and not named.group(1).strip().endswith('::'):
+        parameter = named.group(1) + (named.group(3) or '')
+    return re.sub(r'\s*([*&<>,():\[\]])\s*', r'\1', parameter.strip())
+
+
+def signature(parameters, qualifiers):
+    types = [parameter_type(part) for part in top_level_split(parameters, ',')]
+    listed = ','.join(kind for kind in types if kind)
+    return f'({listed})' + (' const' if re.match(r'\s*const\b', qualifiers) else '')
+
+
 def definitions(text, owner):
     code = code_only(text)
     found = {}
@@ -100,19 +134,42 @@ def definitions(text, owner):
         opening = close + 1 + rest.end() - 1
         end = matching(code, opening, '{', '}')
         if end != -1:
-            found.setdefault(name, []).append(code[opening + 1:end])
+            shape = signature(code[header.end():close], code[close + 1:opening])
+            found.setdefault(name, []).append((shape, code[opening + 1:end]))
     return found
 
 
+def declared_overrides(text, name):
+    code = code_only(text)
+    shapes = set()
+    for header in re.finditer(rf'(?<![A-Za-z0-9_:~]){re.escape(name)}\s*\(', code):
+        close = matching(code, header.end() - 1, '(', ')')
+        if close == -1:
+            continue
+        rest = re.match(r'(\s*(?:const\s*)?)(?:noexcept\s*)?override\s*;', code[close + 1:])
+        if rest:
+            shapes.add(signature(code[header.end():close], rest.group(1)))
+    return shapes
+
+
+def trap_signatures(text, owner='BrowserFrameView'):
+    return sorted(
+        (name, shape)
+        for name, overloads in definitions(text, owner).items()
+        for shape, body in overloads
+        if TRAP.search(body)
+    )
+
+
 def traps(text, owner='BrowserFrameView'):
-    return sorted(name for name, bodies in definitions(text, owner).items() if any(TRAP.search(body) for body in bodies))
+    return sorted({name for name, _ in trap_signatures(text, owner)})
 
 
-def overridden(name):
-    header = code_only(HEADER.read_text())
-    declared = re.search(rf'\b{name}\([^)]*\)\s*(?:const\s*)?override;', header)
-    bodies = definitions(SOURCE.read_text(), 'LinuxHostedFrameView').get(name, [])
-    return declared is not None and bool(bodies) and not any(TRAP.search(body) for body in bodies)
+def overridden(name, shape, header=None, source=None):
+    header = HEADER.read_text() if header is None else header
+    source = SOURCE.read_text() if source is None else source
+    bodies = [body for found, body in definitions(source, 'LinuxHostedFrameView').get(name, []) if found == shape]
+    return shape in declared_overrides(header, name) and bool(bodies) and not any(TRAP.search(body) for body in bodies)
 
 
 class TrapParserTest(unittest.TestCase):
@@ -211,13 +268,51 @@ class TrapParserTest(unittest.TestCase):
         )
         self.assertEqual(traps(text), ['Measure'])
         self.assertEqual(len(definitions(text, 'BrowserFrameView')['Measure']), 2)
+        self.assertEqual(trap_signatures(text), [('Measure', '() const')])
+
+    def test_an_override_must_match_the_trapping_overloads_signature(self):
+        base = 'gfx::Insets BrowserFrameView::GetInputInsets(int edge) const {\n  NOTREACHED();\n}\n'
+        self.assertEqual(trap_signatures(base), [('GetInputInsets', '(int) const')])
+        other_header = 'class LinuxHostedFrameView {\n  gfx::Insets GetInputInsets() const override;\n};\n'
+        other_source = 'gfx::Insets LinuxHostedFrameView::GetInputInsets() const {\n  return gfx::Insets();\n}\n'
+        self.assertFalse(overridden('GetInputInsets', '(int) const', other_header, other_source))
+        matching_header = 'class LinuxHostedFrameView {\n  gfx::Insets GetInputInsets(int) const override;\n};\n'
+        matching_source = 'gfx::Insets LinuxHostedFrameView::GetInputInsets(int e) const {\n  return gfx::Insets();\n}\n'
+        self.assertTrue(overridden('GetInputInsets', '(int) const', matching_header, matching_source))
+        not_const = 'gfx::Insets LinuxHostedFrameView::GetInputInsets(int e) {\n  return gfx::Insets();\n}\n'
+        self.assertFalse(overridden('GetInputInsets', '(int) const', matching_header, not_const))
+
+    def test_parameter_names_defaults_and_spacing_dont_change_a_signature(self):
+        self.assertEqual(signature('const gfx::Rect& client_bounds', ''), '(const gfx::Rect&)')
+        self.assertEqual(signature('const gfx::Rect &bounds, bool restored = false', ' const '), '(const gfx::Rect&,bool) const')
+        self.assertEqual(signature('base::OnceCallback<void(int, bool)> done', ''), '(base::OnceCallback<void(int,bool)>)')
+        self.assertEqual(signature('void', ' const'), '() const')
+        self.assertEqual(signature('unsigned int', ''), '(unsigned int)')
+        self.assertEqual(signature('int values[4]', ''), '(int[4])')
+
+    def test_a_leading_dot_float_separator_is_not_a_character_literal(self):
+        text = (
+            "double BrowserFrameView::Ratio() const {\n"
+            "  double ratio = .1'25;\n"
+            "  if (ratio > 1) {\n"
+            "    NOTREACHED();\n"
+            "  }\n"
+            "  char unit = 'x';\n"
+            "  return ratio + unit;\n"
+            "}\n"
+            "int BrowserFrameView::After() const {\n"
+            "  return 0;\n"
+            "}\n"
+        )
+        self.assertEqual(traps(text), ['Ratio'])
+        self.assertEqual(sorted(definitions(text, 'BrowserFrameView')), ['After', 'Ratio'])
 
 
 class HostedFrameViewTest(unittest.TestCase):
     def test_the_frame_hints_a_compositing_desktop_asks_for_are_answered(self):
-        for name in TRAPS_THE_LINUX_HOST_REACHES:
+        for name, shape in TRAPS_THE_LINUX_HOST_REACHES:
             with self.subTest(name=name):
-                self.assertTrue(overridden(name), f'LinuxHostedFrameView must override {name}: BrowserFrameView traps it')
+                self.assertTrue(overridden(name, shape), f'LinuxHostedFrameView must override {name}{shape}: BrowserFrameView traps it')
 
     def test_the_hosted_page_window_is_an_unrounded_opaque_rectangle(self):
         source = SOURCE.read_text()
@@ -230,11 +325,11 @@ class HostedFrameViewTest(unittest.TestCase):
             if os.environ.get(REQUIRE_TREE) == '1':
                 self.fail(f'{REQUIRE_TREE}=1 but CHROMIUM_SRC holds no {BASE}')
             self.skipTest('set CHROMIUM_SRC to a Chromium tree to check every NOTREACHED in BrowserFrameView')
-        found = traps((tree / BASE).read_text())
+        found = trap_signatures((tree / BASE).read_text())
         self.assertTrue(found, f'no NOTREACHED virtuals found in {BASE}; the parser needs updating')
-        for name in found:
-            with self.subTest(name=name):
-                self.assertTrue(overridden(name), f'LinuxHostedFrameView must override {name}: BrowserFrameView traps it')
+        for name, shape in found:
+            with self.subTest(name=name, shape=shape):
+                self.assertTrue(overridden(name, shape), f'LinuxHostedFrameView must override {name}{shape}: BrowserFrameView traps it')
 
 
 if __name__ == '__main__':
