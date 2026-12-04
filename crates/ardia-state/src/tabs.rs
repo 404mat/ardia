@@ -93,6 +93,8 @@ pub struct Tab {
     pub id: TabId,
     pub window_id: WindowId,
     pub profile_id: ProfileId,
+    #[serde(skip)]
+    pub profile_generation: u64,
     pub url: String,
     #[serde(default, deserialize_with = "json::lenient")]
     pub title: String,
@@ -189,11 +191,13 @@ pub struct Tab {
 }
 
 pub fn same_page_key(a: &str, b: &str) -> bool {
-    let key = |url: &str| {
+    fn key(url: &str) -> &str {
         let page = url.split_once('#').map_or(url, |(page, _)| page);
-        page.strip_suffix('/').unwrap_or(page).to_owned()
-    };
-    key(a) == key(b)
+        page.strip_suffix('/').unwrap_or(page)
+    }
+    let a = key(a);
+    let b = key(b);
+    a == b || crate::omnibox::url::same_page(a, b)
 }
 
 pub fn single_line(text: &str) -> String {
@@ -255,6 +259,7 @@ impl Tab {
             id,
             window_id,
             profile_id,
+            profile_generation: 0,
             url,
             title: String::new(),
             favicon: None,
@@ -279,6 +284,13 @@ impl Tab {
             unseen: false,
             live: TabLive::default(),
             extra: Fields::new(),
+        }
+    }
+
+    pub(crate) fn move_to_profile(&mut self, profile: ProfileId) {
+        if self.profile_id != profile {
+            self.profile_id = profile;
+            self.profile_generation += 1;
         }
     }
 

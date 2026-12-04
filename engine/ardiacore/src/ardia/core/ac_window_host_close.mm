@@ -198,19 +198,44 @@ void WindowHost::CommitClose() {
 }
 
 void WindowHost::CloseWidget() {
+  FinishWidgetClose(false);
+}
+
+void WindowHost::FinishWidgetClose(bool immediate) {
   if (widget_close_allowed_) {
     return;
   }
   widget_close_allowed_ = true;
+  __attribute__((objc_precise_lifetime)) ArdiaCoreWindow* owner = owner_ref_;
+  owner_ref_ = nil;
   if (widget_) {
-    widget_->Close();
+    if (immediate) {
+      widget_->CloseNow();
+    } else {
+      widget_->Close();
+    }
   }
   std::erase(Hosts(), this);
-  ArdiaCoreWindow* owner = owner_ref_;
-  owner_ref_ = nil;
-  dispatch_async(dispatch_get_main_queue(), ^{
-    (void)owner;
-  });
+  if (!immediate) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      (void)owner;
+    });
+  }
+}
+
+void WindowHost::CloseBrowserlessWindows() {
+  std::vector<base::WeakPtr<WindowHost>> windows;
+  for (WindowHost* host : All()) {
+    if (host->browsers_.empty()) {
+      windows.push_back(host->GetWeakPtr());
+    }
+  }
+  for (const auto& host : windows) {
+    if (host && host->browsers_.empty()) {
+      host->close_state_ = CloseState::kClosing;
+      host->FinishWidgetClose(true);
+    }
+  }
 }
 
 int WindowHost::DownloadsCancelledByClose() const {
@@ -270,16 +295,11 @@ void WindowHost::BrowserWindowDestroyed(ACBrowserWindow* window) {
     if (it->second == window->browser()) {
       close_cancelled_.erase(it->second.get());
       it->second->GetTabStripModel()->RemoveObserver(this);
-      if (active_profile_ == it->first) {
-        active_profile_ = nullptr;
-      }
       browsers_.erase(it);
       break;
     }
   }
-  if (browsers_.empty() &&
-      (closing() || browser_shutdown::IsTryingToQuit())) {
-    close_state_ = CloseState::kClosing;
+  if (browsers_.empty() && closing()) {
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, base::BindOnce(&WindowHost::CloseWidget, GetWeakPtr()));
   } else if (was_asking && close_state_ == CloseState::kAsking &&

@@ -294,6 +294,7 @@ fn write_choices_each(
         key_store,
         Arc::new(super::keys::KeyState::default()),
         super::vault::ubiquity(),
+        data_dir,
     );
     let key_for = |_: &str| None;
     let handle = match store::migrate::open(data_dir, fs.clone(), &key_for) {
@@ -807,8 +808,25 @@ pub fn status(coordinator: &AppCoordinator) -> SyncStatus {
     } else {
         (SyncFolderState::Reachable, published.folder.is_some())
     };
-    let (probed_state, folder_exists) =
-        crate::sync_status::probed_folder(coordinator, published.folder.as_deref(), fallback);
+    let (probed_state, folder_exists) = if published
+        .folder
+        .as_deref()
+        .and_then(ardia_ui::sync_api::google_drive_account)
+        .is_some()
+    {
+        if published.status.data_missing {
+            (SyncFolderState::Missing, false)
+        } else if published.status.state == ardia_ui::sync_api::SyncState::Offline {
+            (
+                SyncFolderState::Unreadable(published.status.error.clone().unwrap_or_default()),
+                false,
+            )
+        } else {
+            (SyncFolderState::Reachable, true)
+        }
+    } else {
+        crate::sync_status::probed_folder(coordinator, published.folder.as_deref(), fallback)
+    };
     let folder_state = if published.enabled {
         probed_state
     } else {

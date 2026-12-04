@@ -2,7 +2,8 @@ import { makeMutable, runOnJS, runOnUI } from "react-native-reanimated";
 import { create } from "zustand";
 import { labTrace } from "../../platform/lab";
 import { pageNavigation, usePages } from "../pages/store";
-import { currentTabs } from "../tabs/store";
+import { countUsage } from "../telemetry/telemetry";
+import { currentTabs, useTabs } from "../tabs/store";
 import { findTab } from "../tabs/tabsState";
 import { pageBarPreviewShown, pageBarShown, previewPageBar } from "./deckPull";
 import { commitBarAction, holdBarAction, takeBarAction, useBrowse, whenPageCoverHidden, type BarAction } from "./store";
@@ -149,8 +150,21 @@ export const barFencedForDestination = (_shownId: string) => {
   return lifted !== "" && useDestination.getState().arriving !== lifted;
 };
 
+let heldTaps: { turn: number; since: number; counted: boolean } | null = null;
+
+function tapLeftUnanswered(turn: number, now: number): boolean {
+  if (heldTaps?.turn !== turn) {
+    heldTaps = { turn, since: now, counted: false };
+    return false;
+  }
+  if (heldTaps.counted || now - heldTaps.since < DESTINATION_HELD_MS) return false;
+  heldTaps.counted = true;
+  return true;
+}
+
 export function routeBarToDestination(shownId: string, action: BarAction): boolean {
   if (!barFencedForDestination(shownId)) return false;
+  if (tapLeftUnanswered(destination.turn.value, Date.now()) && !useTabs.getState().incognito) countUsage("bar_taps_unanswered");
   holdBarAction(destination.id.value, action, deckScope(destination.turn.value));
   return true;
 }

@@ -86,5 +86,6 @@ opt-level = 1
 opt-level = 2
 
 [profile.release]
-lto = "thin"
+opt-level = "s"
+lto = "fat"
 codegen-units = 1

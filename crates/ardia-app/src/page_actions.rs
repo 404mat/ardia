@@ -142,8 +142,8 @@ impl AppCoordinator {
         if urls.peek().is_none() {
             return;
         }
-        let target = match self.files_window(requested, private) {
-            Some(target) => target,
+        let (target, mut last) = match self.files_window(requested, private) {
+            Some(target) => (target, None),
             None if private => {
                 log::debug!("files chosen for a closed private window are dropped");
                 return;
@@ -159,7 +159,15 @@ impl AppCoordinator {
                     frame: None,
                 }) {
                     Ok(outcome) => match outcome.window {
-                        Some(window) => window,
+                        Some(window) => {
+                            let tab = outcome.tab.or_else(|| {
+                                self.store
+                                    .snapshot()
+                                    .window(window.as_str())
+                                    .and_then(|w| w.tab_ids.last().cloned())
+                            });
+                            (window, tab)
+                        }
                         None => return,
                     },
                     Err(problem) => {
@@ -169,12 +177,12 @@ impl AppCoordinator {
                 }
             }
         };
-        let mut last = None;
         for url in urls {
             match self.dispatch_action(Action::NewTab {
                 window: target.clone(),
                 tab: NewTab {
                     url: Some(url),
+                    after: last.clone(),
                     ..NewTab::default()
                 },
             }) {

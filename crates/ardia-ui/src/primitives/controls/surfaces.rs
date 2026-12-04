@@ -172,10 +172,16 @@ pub fn tooltip(
 pub const POPOVER_MATERIAL: VisualEffectMaterial = VisualEffectMaterial::Menu;
 pub const POPOVER_BORDER: f32 = 0.5;
 
-pub fn material_layer(material: VisualEffectMaterial, radius: f32, border: f32) -> VisualEffect {
+pub fn material_layer(
+    material: VisualEffectMaterial,
+    radius: f32,
+    border: f32,
+    dark: bool,
+) -> VisualEffect {
     visual_effect(material)
         .blending(VisualEffectBlending::WithinWindow)
         .state(VisualEffectState::Active)
+        .appearance(crate::primitives::theme_bridge::backdrop_appearance(dark))
         .absolute()
         .inset_0()
         .rounded(px(concentric(radius, border)))
@@ -187,7 +193,7 @@ pub fn popover_tint(dark: bool) -> Hsla {
 
 pub fn popover_material(radius: f32, p: &Palette) -> [AnyElement; 2] {
     [
-        material_layer(POPOVER_MATERIAL, radius, POPOVER_BORDER).into_any_element(),
+        material_layer(POPOVER_MATERIAL, radius, POPOVER_BORDER, p.surface_dark).into_any_element(),
         div()
             .absolute()
             .inset_0()
@@ -195,6 +201,19 @@ pub fn popover_material(radius: f32, p: &Palette) -> [AnyElement; 2] {
             .bg(popover_tint(p.surface_dark))
             .into_any_element(),
     ]
+}
+
+pub fn popover_triangle_material(corners: [[f32; 2]; 3], dark: bool) -> VisualEffect {
+    material_layer(POPOVER_MATERIAL, 0., 0., dark).triangle(corners)
+}
+
+pub fn panel_triangle_glass(corners: [[f32; 2]; 3], p: &Palette) -> impl IntoElement {
+    liquid_glass()
+        .absolute()
+        .inset_0()
+        .style(LiquidGlassStyle::Regular)
+        .tint(gpui::Rgba::from(p.glass_panel_tint))
+        .triangle(corners)
 }
 
 pub fn surface(glass: bool, radius: f32, p: &Palette) -> gpui::Div {
