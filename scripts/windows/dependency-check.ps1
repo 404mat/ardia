@@ -12,7 +12,7 @@ $windowsShips = @(
   "cfgmgr32.dll", "chakra.dll", "combase.dll", "comctl32.dll", "comdlg32.dll", "coremessaging.dll", "credui.dll",
   "crypt32.dll", "cryptui.dll", "d2d1.dll", "d3d11.dll", "d3d12.dll", "d3dcompiler_47.dll", "dbghelp.dll",
   "dcomp.dll", "dhcpcsvc.dll", "dwmapi.dll", "dwrite.dll", "dxcore.dll", "dxgi.dll", "elscore.dll", "esent.dll",
-  "gdi32.dll", "hid.dll", "icu.dll", "imm32.dll", "iphlpapi.dll", "kernel32.dll", "kernelbase.dll", "mf.dll",
+  "gdi32.dll", "hid.dll", "icu.dll", "icuin.dll", "icuuc.dll", "imm32.dll", "iphlpapi.dll", "kernel32.dll", "kernelbase.dll", "mf.dll",
   "mfplat.dll", "mfreadwrite.dll", "mmdevapi.dll", "mscms.dll", "msimg32.dll", "msvcrt.dll", "ncrypt.dll",
   "ndfapi.dll", "netapi32.dll", "ninput.dll", "ntdll.dll", "ole32.dll", "oleacc.dll", "oleaut32.dll",
   "opengl32.dll", "pdh.dll", "powrprof.dll", "profapi.dll", "propsys.dll", "psapi.dll", "rometadata.dll",
