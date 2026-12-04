@@ -530,3 +530,19 @@ test("a recorded pid that now belongs to a different process is never signalled"
   await family.stop(200);
   assert.equal(alive(bystander.pid), true);
 });
+
+test("a process group whose recorded members are all gone is never signalled, even when its number is in use", async (t) => {
+  const bystander = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore", detached: true });
+  t.after(() => bystander.kill("SIGKILL"));
+  await once(bystander, "spawn");
+  const own = Number(spawnSync("ps", ["-o", "pgid=", "-p", String(process.pid)], { encoding: "utf8" }).stdout.trim());
+  let started = "first";
+  const table = () => [
+    { pid: process.pid, ppid: 1, pgid: own, zombie: false, started: "self" },
+    { pid: bystander.pid, ppid: process.pid, pgid: bystander.pid, zombie: false, started },
+  ];
+  const family = watchProcessFamily(bystander.pid, { table, everyMs: 60_000 });
+  started = "reused";
+  await family.stop(200);
+  assert.equal(alive(bystander.pid), true);
+});

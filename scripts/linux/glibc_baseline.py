@@ -4,13 +4,30 @@ import struct
 import sys
 
 GLIBC_BASELINE = (2, 28)
+SHT_STRTAB = 3
 SHT_GNU_VERNEED = 0x6ffffffe
+VERNEED_SIZE = 16
+VERNAUX_SIZE = 16
 _NUMERIC = re.compile(r'GLIBC_(\d+)\.(\d+)(?:\.(\d+))?')
 
 
-def _text(data, offset):
-    end = data.index(b'\x00', offset)
-    return data[offset:end].decode('ascii', 'replace')
+class _Malformed(ValueError):
+    pass
+
+
+def _within(start, length, section_start, section_size):
+    if start < section_start or start + length > section_start + section_size:
+        raise _Malformed(f'{length} bytes at {start} fall outside the section at {section_start} of {section_size} bytes')
+
+
+def _text(data, strings_start, strings_size, offset):
+    if offset >= strings_size:
+        raise _Malformed(f'string offset {offset} is past the {strings_size}-byte string table')
+    start = strings_start + offset
+    end = data.find(b'\x00', start, strings_start + strings_size)
+    if end < 0:
+        raise _Malformed(f'the string at {offset} runs past the end of its string table')
+    return data[start:end].decode('ascii', 'replace')
 
 
 def version_needs(path):
@@ -23,25 +40,37 @@ def version_needs(path):
         raise ValueError(f'{path} has no section headers, so its glibc needs cannot be read')
     try:
         return list(_needs(data, shoff, shentsize, shnum))
-    except (struct.error, IndexError, ValueError) as problem:
-        raise ValueError(f'{path} has a malformed ELF version table') from problem
+    except (struct.error, _Malformed) as problem:
+        raise ValueError(f'{path} has a malformed ELF version table: {problem}') from problem
 
 
 def _needs(data, shoff, shentsize, shnum):
+    if shentsize < 64:
+        raise _Malformed(f'section headers of {shentsize} bytes are too small')
     sections = [struct.unpack_from('<IIQQQQIIQQ', data, shoff + index * shentsize) for index in range(shnum)]
-    for _, kind, _, _, offset, _, link, count, _, _ in sections:
+    for _, kind, _, _, offset, size, link, count, _, _ in sections:
         if kind != SHT_GNU_VERNEED:
             continue
-        strings = sections[link][4]
+        _within(offset, size, 0, len(data))
+        if link >= len(sections) or sections[link][1] != SHT_STRTAB:
+            raise _Malformed(f'the version table links section {link}, which is not a string table')
+        strings_start, strings_size = sections[link][4], sections[link][5]
+        _within(strings_start, strings_size, 0, len(data))
         entry = offset
-        for _ in range(count):
+        for index in range(count):
+            _within(entry, VERNEED_SIZE, offset, size)
             _, aux_count, file_name, aux, following = struct.unpack_from('<HHIII', data, entry)
-            library = _text(data, strings + file_name)
+            library = _text(data, strings_start, strings_size, file_name)
             at = entry + aux
-            for _ in range(aux_count):
+            for aux_index in range(aux_count):
+                _within(at, VERNAUX_SIZE, offset, size)
                 _, _, _, name, aux_following = struct.unpack_from('<IHHII', data, at)
-                yield library, _text(data, strings + name)
+                yield library, _text(data, strings_start, strings_size, name)
+                if aux_index < aux_count - 1 and aux_following == 0:
+                    raise _Malformed('a version requirement ends before its last auxiliary entry')
                 at += aux_following
+            if index < count - 1 and following == 0:
+                raise _Malformed('the version table ends before its last entry')
             entry += following
 
 

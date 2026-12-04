@@ -122,6 +122,22 @@ class LinuxGpuiPackageTests(unittest.TestCase):
             self.assertEqual(glibc_baseline.version_needs(app_lib),
                              [('libc.so.6', 'GLIBC_2.2.5'), ('libc.so.6', 'GLIBC_2.28')])
 
+    def test_refuses_version_table_offsets_outside_their_sections_even_inside_the_file(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = pathlib.Path(scratch)
+            cases = {
+                'short-verneed': (elf_fixture.elf_needing('GLIBC_2.2.5', 'GLIBC_2.39', verneed_size=32), 'outside the section'),
+                'short-strings': (elf_fixture.elf_needing('GLIBC_2.2.5', strings_size=1), 'past the 1-byte string table'),
+                'cut-string': (elf_fixture.elf_needing('GLIBC_2.2.5', strings_size=14), 'runs past the end of its string table'),
+                'wrong-link': (elf_fixture.elf_needing('GLIBC_2.2.5', link=2), 'not a string table'),
+            }
+            for name, (contents, reason) in cases.items():
+                with self.subTest(name):
+                    library = root / f'{name}.so'
+                    library.write_bytes(contents)
+                    with self.assertRaisesRegex(ValueError, f'malformed ELF version table: .*{reason}'):
+                        glibc_baseline.check(library)
+
     def test_gpui_sonames_are_mapped_for_deb_depends(self):
         for soname in (
             'libfontconfig.so.1',

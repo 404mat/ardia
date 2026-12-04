@@ -400,21 +400,25 @@ export function watchProcessFamily(rootPid, { marker = null, everyMs = 500, tabl
   const members = new Map();
   const groups = new Set();
   let rows = [];
+  let mine;
   let rootSeen = false;
   const note = () => {
     rows = table();
     const byPid = new Map(rows.map((row) => [row.pid, row]));
-    const mine = byPid.get(process.pid)?.pgid;
+    mine = byPid.get(process.pid)?.pgid;
     for (const [pid, started] of members) {
-      if (byPid.get(pid)?.started !== started) members.delete(pid);
+      const now = byPid.get(pid);
+      if (now?.started === started) continue;
+      members.delete(pid);
+      if (now) groups.delete(pid);
     }
     for (const group of groups) {
-      if (!rows.some((row) => row.pgid === group && !row.zombie)) groups.delete(group);
+      if (!rows.some((row) => row.pgid === group)) groups.delete(group);
     }
     const adopt = (row) => {
       if (!row || row.pid === process.pid || members.has(row.pid)) return false;
       members.set(row.pid, row.started);
-      if (row.pgid !== mine) groups.add(row.pgid);
+      if (row.pgid !== mine && row.pgid > 1) groups.add(row.pgid);
       return true;
     };
     if (!rootSeen && byPid.has(rootPid)) {
@@ -422,6 +426,9 @@ export function watchProcessFamily(rootPid, { marker = null, everyMs = 500, tabl
       adopt(byPid.get(rootPid));
     }
     for (const pid of markedPids(marker)) adopt(byPid.get(pid));
+    for (const row of rows) {
+      if (groups.has(row.pgid)) adopt(row);
+    }
     const children = new Map();
     for (const row of rows) {
       if (!children.has(row.ppid)) children.set(row.ppid, []);
@@ -441,8 +448,9 @@ export function watchProcessFamily(rootPid, { marker = null, everyMs = 500, tabl
   const livingMembers = () => rows.filter((row) => !row.zombie && members.get(row.pid) === row.started);
   const signal = (name, onlyNew) => {
     const living = livingMembers();
+    const reachable = new Set(living.map((row) => row.pgid).filter((group) => groups.has(group)));
     const targets = [
-      ...[...groups].map((group) => [-group, `g${group}`]),
+      ...[...reachable].map((group) => [-group, `g${group}`]),
       ...living.map((row) => [row.pid, `p${row.pid}@${row.started}`]),
     ];
     for (const [target, key] of targets) {
@@ -453,7 +461,7 @@ export function watchProcessFamily(rootPid, { marker = null, everyMs = 500, tabl
       } catch {}
     }
   };
-  const anyAlive = () => livingMembers().length > 0 || groups.size > 0;
+  const anyAlive = () => livingMembers().length > 0;
   return {
     note,
     async stop(graceMs = 5_000) {

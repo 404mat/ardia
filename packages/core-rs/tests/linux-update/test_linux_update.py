@@ -108,12 +108,20 @@ def passable(value):
     return True
 
 
-def packaging_module():
+def linux_script(name, module_name):
     sys.dont_write_bytecode = True
-    spec = importlib.util.spec_from_file_location('ardia_linux_package', REPO / 'scripts/linux/package.py')
+    spec = importlib.util.spec_from_file_location(module_name, REPO / 'scripts/linux' / name)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def packaging_module():
+    return linux_script('package.py', 'ardia_linux_package')
+
+
+def app_library():
+    return linux_script('elf_fixture.py', 'ardia_linux_elf_fixture').elf_needing('GLIBC_2.2.5', 'GLIBC_2.28')
 
 
 def elf(kind=2, machine=0x3e, segments=((1, 0, 120),), program_headers=None, entry=0x401000, length=None):
@@ -412,7 +420,7 @@ class PackagedVerifierTests(unittest.TestCase):
             else:
                 (output / required).write_bytes(b'runtime')
         (output / 'chrome').chmod(0o755)
-        app_lib.write_bytes(elf())
+        app_lib.write_bytes(app_library())
         return root, output, app_lib
 
     def test_package_py_checks_the_staged_copy_and_writes_nothing_when_it_fails(self):

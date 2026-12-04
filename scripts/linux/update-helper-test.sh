@@ -86,7 +86,8 @@ printf 'locale\n' > "$stub/engine/locales/en-US.pak"
 build_release() {
   local version=$1 out="$work/pkgs/$1"
   mkdir -p "$out"
-  printf 'stand-in libardia_app.so %s\n' "$version" > "$stub/libardia_app.so"
+  python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import elf_fixture; open(sys.argv[2], "wb").write(elf_fixture.elf_needing("GLIBC_2.2.5", "GLIBC_2.28") + sys.argv[3].encode())' \
+    "$root/scripts/linux" "$stub/libardia_app.so" "$version"
   python3 "$root/scripts/linux/package.py" --out "$stub/engine" --app-lib "$stub/libardia_app.so" --version "$version" \
     --destination "$out/Ardia-$version-linux-x64.tar.xz" --deb "$out/Ardia-$version-linux-x64.deb" \
     --appimage "$out/Ardia-$version-linux-x64.AppImage" "${update_verify[@]}" >/dev/null
