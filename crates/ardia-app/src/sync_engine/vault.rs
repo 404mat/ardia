@@ -301,10 +301,18 @@ impl Vault {
         if let Some(exists) = self.drive_chain_exists() {
             return exists.unwrap_or(false);
         }
+        !matches!(self.local_chain_state(), Ok(false))
+    }
+
+    pub fn local_chain_state(&self) -> std::io::Result<bool> {
         #[cfg(unix)]
-        return is_dir(&self.chain_path());
+        return Ok(is_dir(&self.chain_path()));
         #[cfg(windows)]
-        return self.open_chain().is_ok();
+        return match self.open_chain() {
+            Ok(_) => Ok(true),
+            Err(problem) if missing(&problem) => Ok(false),
+            Err(problem) => Err(problem),
+        };
     }
 
     #[cfg(windows)]
@@ -335,11 +343,12 @@ impl Vault {
             };
         }
         if !is_dir(&self.folder) {
-            ChainStatus::Unavailable
-        } else if self.chain_exists() {
-            ChainStatus::Ok
-        } else {
-            ChainStatus::Missing
+            return ChainStatus::Unavailable;
+        }
+        match self.local_chain_state() {
+            Ok(true) => ChainStatus::Ok,
+            Ok(false) => ChainStatus::Missing,
+            Err(_) => ChainStatus::Unavailable,
         }
     }
 
@@ -490,7 +499,7 @@ impl Vault {
 
     #[cfg(windows)]
     pub fn delete_chain(&self) -> std::io::Result<()> {
-        use crate::plugins::beneath::{Folder, file_identity};
+        use crate::plugins::beneath::{Folder, file_identity, is_staged_write};
         if let Some(drive) = &self.drive {
             return drive
                 .delete_chain(self.keys.chain_tag())
@@ -512,6 +521,10 @@ impl Vault {
             let id = folder.identity()?;
             for name in folder.limited_names(20_001)? {
                 let suffix = format!(".{}", vault::FILE_EXTENSION);
+                if is_staged_write(&name) {
+                    folder.delete_regular(&name)?;
+                    continue;
+                }
                 if !name.strip_suffix(&suffix).is_some_and(is_tag) {
                     return Err(std::io::ErrorKind::InvalidData.into());
                 }

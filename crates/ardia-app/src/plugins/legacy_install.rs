@@ -653,10 +653,24 @@ mod os {
 
     pub(super) fn swap_pointer(root: &Root, name: &str, target: &Path) -> bool {
         let target_text = crate::plugins::process::strip_verbatim_str(&target.to_string_lossy());
-        if root.remove_reparse_point(name).is_err() {
+        let previous = read_pointer(root, name);
+        let staged = format!(".pointer-{}", rand_tag());
+        if root.replace(&staged, target_text.as_bytes()).is_err() {
+            root.remove(&staged);
             return false;
         }
-        root.replace(name, target_text.as_bytes()).is_ok()
+        if root.remove_reparse_point(name).is_err() {
+            root.remove(&staged);
+            return false;
+        }
+        if root.rename(&staged, name).is_ok() {
+            return true;
+        }
+        root.remove(&staged);
+        if let Some(previous) = previous {
+            let _ = root.replace(name, previous.as_bytes());
+        }
+        false
     }
 
     pub(super) fn has_owned_launcher(root: &Root, version: &str, program: &str) -> bool {
@@ -678,9 +692,19 @@ mod os {
         root.names().unwrap_or_default()
     }
 
-    fn process_started(pid: u32) -> Option<u64> {
-        let handle = unsafe { proc::OpenProcess(proc::PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    pub(super) fn process_started(pid: u32) -> Option<u64> {
+        let handle = unsafe {
+            proc::OpenProcess(
+                proc::PROCESS_QUERY_LIMITED_INFORMATION | proc::PROCESS_SYNCHRONIZE,
+                0,
+                pid,
+            )
+        };
         if handle.is_null() {
+            return None;
+        }
+        if unsafe { proc::WaitForSingleObject(handle, 0) } != win::WAIT_TIMEOUT {
+            unsafe { win::CloseHandle(handle) };
             return None;
         }
         let mut creation = win::FILETIME {
@@ -694,7 +718,7 @@ mod os {
             proc::GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user)
         };
         unsafe { win::CloseHandle(handle) };
-        if ok == 0 || exit.dwLowDateTime != 0 || exit.dwHighDateTime != 0 {
+        if ok == 0 {
             return None;
         }
         let ticks = ((creation.dwHighDateTime as u64) << 32) | (creation.dwLowDateTime as u64);
@@ -793,6 +817,58 @@ mod tests;
 #[cfg(all(test, windows))]
 mod windows_tests {
     use super::*;
+
+    #[test]
+    fn a_running_process_counts_as_started_and_an_exited_one_does_not() {
+        assert!(os::process_started(std::process::id()).is_some());
+        let mut child = std::process::Command::new("cmd")
+            .args(["/c", "exit", "0"])
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        assert_eq!(os::process_started(pid), None);
+        drop(child);
+    }
+
+    #[test]
+    fn a_pointer_swap_that_cannot_write_leaves_the_old_current_in_place() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("cli-home");
+        std::fs::create_dir_all(home.join("0.6.0").join("bin")).unwrap();
+        let linked = std::process::Command::new("cmd")
+            .arg("/c")
+            .arg("mklink")
+            .arg("/J")
+            .arg(home.join("current"))
+            .arg(home.join("0.6.0"))
+            .status()
+            .unwrap();
+        assert!(linked.success());
+        let root = crate::plugins::beneath::Folder::open(&home).unwrap();
+        let before = os::read_pointer(&root, "current").unwrap();
+        let denied = std::process::Command::new("icacls")
+            .arg(&home)
+            .args(["/deny", "*S-1-1-0:(WD)"])
+            .status()
+            .unwrap();
+        assert!(denied.success());
+        let swapped = os::swap_pointer(&root, "current", &tmp.path().join("Programs").join("cli"));
+        let after = os::read_pointer(&root, "current");
+        let leftovers: Vec<String> = root
+            .names()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|name| name.starts_with(".pointer-"))
+            .collect();
+        let _ = std::process::Command::new("icacls")
+            .arg(&home)
+            .args(["/remove:d", "*S-1-1-0"])
+            .status();
+        assert!(!swapped);
+        assert_eq!(after.as_deref(), Some(before.as_str()));
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
 
     fn old_win_home(root: &Path, versions: &[&str], current: Option<&str>) -> LegacyInstall {
         let home = root.join("cli-home");

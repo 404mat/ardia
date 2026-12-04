@@ -152,13 +152,22 @@ fn bad_arguments_are_a_usage_exit() {
     assert_eq!(output.status.code(), Some(64));
     let output = Command::new(host_binary()).output().unwrap();
     assert_eq!(output.status.code(), Some(64));
+    let channel_variable = if cfg!(windows) {
+        "ARDIA_PLUGIN_HANDLE"
+    } else {
+        "ARDIA_PLUGIN_FD"
+    };
     let output = Command::new(host_binary())
         .args(["host", "--entry", "main.js"])
-        .env("ARDIA_PLUGIN_FD", "97")
+        .env(channel_variable, "97")
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(64));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("ARDIA_PLUGIN_FD 97 isn't open"));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(&format!("{channel_variable} 97 isn't open")),
+        "{stderr}"
+    );
 }
 
 #[test]

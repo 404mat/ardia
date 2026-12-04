@@ -17,6 +17,16 @@ use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 const READ_DIRECTORY: u32 = fs::FILE_LIST_DIRECTORY | fs::FILE_TRAVERSE | fs::FILE_READ_ATTRIBUTES;
 const SHARING: u32 = fs::FILE_SHARE_READ | fs::FILE_SHARE_WRITE | fs::FILE_SHARE_DELETE;
 const MAX_NAME: usize = 255;
+const STAGED_WRITE_PREFIX: &str = ".replace-";
+
+pub(crate) fn is_staged_write(name: &str) -> bool {
+    name.strip_prefix(STAGED_WRITE_PREFIX).is_some_and(|rest| {
+        rest.len() == 32
+            && rest
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    })
+}
 
 pub struct Folder {
     file: File,
@@ -108,11 +118,20 @@ fn checked_file(file: File) -> io::Result<File> {
 }
 
 fn ours(file: &File) -> bool {
+    use crate::ipc::socket::identity::{current_default_owner, current_user};
+    let accepted: Vec<Vec<u8>> = [current_user(), current_default_owner()]
+        .into_iter()
+        .flatten()
+        .collect();
+    owned_by_any(file, &accepted)
+}
+
+fn owned_by_any(file: &File, accepted: &[Vec<u8>]) -> bool {
     use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
     use windows_sys::Win32::Security::{EqualSid, OWNER_SECURITY_INFORMATION};
-    let Some(user) = crate::ipc::socket::identity::current_user() else {
+    if accepted.is_empty() {
         return false;
-    };
+    }
     let mut owner = null_mut();
     let mut descriptor = null_mut();
     let status = unsafe {
@@ -129,7 +148,9 @@ fn ours(file: &File) -> bool {
     };
     let same = status == 0
         && !owner.is_null()
-        && unsafe { EqualSid(owner, user.as_ptr().cast_mut().cast()) } != 0;
+        && accepted
+            .iter()
+            .any(|sid| unsafe { EqualSid(owner, sid.as_ptr().cast_mut().cast()) } != 0);
     if !descriptor.is_null() {
         unsafe { win::LocalFree(descriptor) };
     }
@@ -587,7 +608,7 @@ impl Folder {
         if self.metadata_at(name)?.is_some_and(|meta| !meta.is_file()) {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        let staged = format!(".replace-{}", uuid::Uuid::new_v4().simple());
+        let staged = format!("{STAGED_WRITE_PREFIX}{}", uuid::Uuid::new_v4().simple());
         let mut file = self.entry(
             &staged,
             fs::FILE_GENERIC_WRITE | fs::DELETE,
@@ -622,34 +643,34 @@ fn dispose(file: File) -> io::Result<()> {
     Ok(())
 }
 
-#[repr(C)]
-struct Rename {
-    replace: u32,
-    root: win::HANDLE,
-    bytes: u32,
-    name: [u16; MAX_NAME],
-}
-
 fn rename_entry(
     file: &File,
     folder: Option<&Folder>,
     name: &[u16],
     replace: bool,
 ) -> io::Result<()> {
-    let mut rename = Rename {
-        replace: u32::from(replace),
-        root: folder.map_or(null_mut(), |folder| folder.file.as_raw_handle()),
-        bytes: (name.len() * 2) as u32,
-        name: [0; MAX_NAME],
-    };
-    rename.name[..name.len()].copy_from_slice(name);
+    let header = std::mem::offset_of!(nt::FILE_RENAME_INFORMATION, FileName);
+    let length = name.len() * 2;
+    let bytes = (header + length).max(size_of::<nt::FILE_RENAME_INFORMATION>());
+    let mut buffer = vec![0u64; bytes.div_ceil(8)];
+    let base = buffer.as_mut_ptr().cast::<u8>();
+    let info = base.cast::<nt::FILE_RENAME_INFORMATION>();
+    unsafe {
+        std::ptr::addr_of_mut!((*info).Anonymous)
+            .cast::<u32>()
+            .write(u32::from(replace));
+        std::ptr::addr_of_mut!((*info).RootDirectory)
+            .write(folder.map_or(null_mut(), |folder| folder.file.as_raw_handle()));
+        std::ptr::addr_of_mut!((*info).FileNameLength).write(length as u32);
+        std::ptr::copy_nonoverlapping(name.as_ptr().cast::<u8>(), base.add(header), length);
+    }
     let mut status = IO_STATUS_BLOCK::default();
     nt_status(unsafe {
         nt::NtSetInformationFile(
             file.as_raw_handle(),
             &mut status,
-            (&raw const rename).cast(),
-            size_of_val(&rename) as u32,
+            buffer.as_ptr().cast(),
+            bytes as u32,
             nt::FileRenameInformation,
         )
     })
@@ -692,6 +713,38 @@ fn read_names(mut data: &[u8], strict: bool, names: &mut Vec<String>) -> io::Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_exact_staged_write_names_count_as_leftovers() {
+        let staged = format!("{STAGED_WRITE_PREFIX}{}", uuid::Uuid::new_v4().simple());
+        assert!(is_staged_write(&staged));
+        assert!(!is_staged_write(".replace-"));
+        assert!(!is_staged_write(
+            ".replace-0123456789abcdef0123456789ABCDEF"
+        ));
+        assert!(!is_staged_write(
+            ".replace-0123456789abcdef0123456789abcdef.nns"
+        ));
+        assert!(!is_staged_write("0123456789abcdef0123456789abcdef"));
+    }
+
+    #[test]
+    fn folders_this_process_creates_count_as_ours_even_when_elevated() {
+        let dir = tempfile::tempdir().unwrap();
+        let made = dir.path().join("made-here");
+        std::fs::create_dir(&made).unwrap();
+        let file = OpenOptions::new()
+            .access_mode(READ_DIRECTORY | fs::READ_CONTROL)
+            .share_mode(SHARING)
+            .custom_flags(fs::FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&made)
+            .unwrap();
+        assert!(ours(&file));
+        assert!(!owned_by_any(&file, &[]));
+        let everyone = vec![1u8, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0];
+        assert!(!owned_by_any(&file, &[everyone]));
+        Folder::open(&made).unwrap();
+    }
 
     #[test]
     fn cloud_placeholders_pass_and_every_redirecting_reparse_tag_is_refused() {

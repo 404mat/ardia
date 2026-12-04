@@ -68,7 +68,8 @@ pub mod identity {
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
     use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
     use windows_sys::Win32::Security::{
-        GetLengthSid, GetTokenInformation, IsValidSid, PSID, TOKEN_QUERY, TOKEN_USER, TokenUser,
+        GetLengthSid, GetTokenInformation, IsValidSid, PSID, TOKEN_INFORMATION_CLASS, TOKEN_OWNER,
+        TOKEN_QUERY, TOKEN_USER, TokenOwner, TokenUser,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
@@ -92,13 +93,17 @@ pub mod identity {
     }
 
     fn token_user(process: HANDLE) -> Option<Vec<u8>> {
+        token_sid(process, TokenUser)
+    }
+
+    fn token_sid(process: HANDLE, class: TOKEN_INFORMATION_CLASS) -> Option<Vec<u8>> {
         let mut token: HANDLE = null_mut();
         if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
             return None;
         }
         let token = Owned(token);
         let mut needed = 0u32;
-        unsafe { GetTokenInformation(token.0, TokenUser, null_mut(), 0, &mut needed) };
+        unsafe { GetTokenInformation(token.0, class, null_mut(), 0, &mut needed) };
         if needed == 0 || needed > 64 * 1024 {
             return None;
         }
@@ -106,7 +111,7 @@ pub mod identity {
         if unsafe {
             GetTokenInformation(
                 token.0,
-                TokenUser,
+                class,
                 buffer.as_mut_ptr().cast(),
                 needed,
                 &mut needed,
@@ -115,8 +120,11 @@ pub mod identity {
         {
             return None;
         }
-        let user = unsafe { &*(buffer.as_ptr() as *const TOKEN_USER) };
-        let sid: PSID = user.User.Sid;
+        let sid: PSID = if class == TokenOwner {
+            unsafe { &*(buffer.as_ptr() as *const TOKEN_OWNER) }.Owner
+        } else {
+            unsafe { &*(buffer.as_ptr() as *const TOKEN_USER) }.User.Sid
+        };
         if sid.is_null() || unsafe { IsValidSid(sid) } == 0 {
             return None;
         }
@@ -126,6 +134,10 @@ pub mod identity {
 
     pub fn current_user() -> Option<Vec<u8>> {
         token_user(unsafe { GetCurrentProcess() })
+    }
+
+    pub fn current_default_owner() -> Option<Vec<u8>> {
+        token_sid(unsafe { GetCurrentProcess() }, TokenOwner)
     }
 
     pub fn process_user(pid: u32) -> Option<Vec<u8>> {

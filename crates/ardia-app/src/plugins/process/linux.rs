@@ -114,50 +114,10 @@ fn find_bwrap() -> Option<OwnedFd> {
     })
 }
 
-fn pipe_closed(fd: i32) -> bool {
-    let mut poll = libc::pollfd {
-        fd,
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    let ready = unsafe { libc::poll(&mut poll, 1, 0) };
-    if ready < 0 {
-        return io::Error::last_os_error().kind() != io::ErrorKind::Interrupted;
-    }
-    ready > 0
-        && poll.revents & libc::POLLIN == 0
-        && poll.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0
-}
-
 fn logging(mut log: jail::log::LogPump, stream: OwnedFd) {
     let fd = stream.as_raw_fd();
     let _ = jail::sys::set_nonblocking(fd);
-    loop {
-        match log.drain(fd) {
-            Ok(jail::log::Drained::Closed) => break,
-            Ok(jail::log::Drained::Idle) => {
-                if jail::sys::wait_readable(fd, std::time::Instant::now() + Duration::from_secs(1))
-                    .is_err()
-                {
-                    break;
-                }
-            }
-            Ok(jail::log::Drained::Backpressure) => {
-                if pipe_closed(fd) {
-                    let _ = log.flush();
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            Ok(jail::log::Drained::Bytes(_)) => {}
-            Err(_) => {
-                if pipe_closed(fd) {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-        }
-    }
+    jail::log::pump_until_closed(&mut log, fd);
 }
 
 fn sidecar_env(launch: &Launch) -> Vec<(String, String)> {
@@ -389,9 +349,6 @@ __ardiaBridge.send(JSON.stringify({ id: 1, method: "hello" }));"#,
         let python = path(&python);
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        let accept = std::thread::spawn(move || {
-            let _ = listener.accept();
-        });
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path();
         let config = base.join("config");
@@ -470,6 +427,6 @@ __ardiaBridge.send(JSON.stringify({ id: 1, method: "hello" }));"#,
         assert_eq!(online["custom"], "yes", "{online}");
         assert_eq!(online["tcp"], "ok", "{online}");
         assert_ne!(online["unix"], "ok", "AF_UNIX must stay denied: {online}");
-        let _ = accept.join();
+        drop(listener);
     }
 }

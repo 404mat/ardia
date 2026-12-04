@@ -1330,7 +1330,8 @@ beside the application (or `../lib/ardia/ardia-plugin-launcher`; pass
 `--plugin-launcher` to `scripts/linux/package.py` to bundle it). The launcher
 reuses the plugin broker's Landlock and seccomp policy. Native sidecars also
 need a compatible bubblewrap (`ARDIA_PLUGIN_BWRAP`, `ardia-bwrap` beside the
-app, or `/usr/bin/bwrap`). Script hosts stay offline; native sidecars stay
+app, or `/usr/bin/bwrap`). A `.deb` or `.rpm` that bundles the launcher depends on
+`bubblewrap`; the tarball and AppImage use the system's `/usr/bin/bwrap`. Script hosts stay offline; native sidecars stay
 offline by default and, when granted `permissions.network`, receive IPv4/IPv6
 stream and datagram sockets with read-only resolver files while `AF_UNIX`,
 `AF_PACKET`, and raw sockets stay denied.

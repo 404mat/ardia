@@ -399,6 +399,59 @@ fn a_write_into_a_missing_chain_fails_and_never_makes_it_again() {
 
 #[cfg(windows)]
 #[test]
+fn deleting_a_chain_clears_a_write_that_was_interrupted_while_staging() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("Ardia Sync");
+    let keys = Arc::new(SyncKeys::new(&[11u8; 32][..]));
+    let scope = folder
+        .join(keys.chain_tag())
+        .join(keys.scope_tag("bookmarks"));
+    std::fs::create_dir_all(&scope).unwrap();
+    let record = keys.scope_tag("record");
+    std::fs::write(scope.join(core_vault::file_name(&record)), b"sealed").unwrap();
+    std::fs::write(
+        scope.join(format!(".replace-{}", uuid::Uuid::new_v4().simple())),
+        b"half written",
+    )
+    .unwrap();
+    let chain = folder.join(keys.chain_tag());
+    let vault = super::vault::Vault::new(&folder, keys, Arc::new(super::vault::PlainFolders));
+    vault.delete_chain().unwrap();
+    assert!(!chain.exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_chain_windows_cannot_open_is_unavailable_not_missing() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("Ardia Sync");
+    let keys = Arc::new(SyncKeys::new(&[9u8; 32][..]));
+    let chain = folder.join(keys.chain_tag());
+    std::fs::create_dir_all(&chain).unwrap();
+    let vault = super::vault::Vault::new(&folder, keys, Arc::new(super::vault::PlainFolders));
+    assert_eq!(vault.status(), super::vault::ChainStatus::Ok);
+    let denied = std::process::Command::new("icacls")
+        .arg(&chain)
+        .args(["/deny", "*S-1-1-0:(RX)"])
+        .status()
+        .unwrap();
+    assert!(denied.success());
+    let status = vault.status();
+    let exists = vault.chain_exists();
+    let state = vault.local_chain_state();
+    let _ = std::process::Command::new("icacls")
+        .arg(&chain)
+        .args(["/remove:d", "*S-1-1-0"])
+        .status();
+    assert_eq!(status, super::vault::ChainStatus::Unavailable);
+    assert!(exists);
+    assert!(state.is_err());
+    std::fs::remove_dir(&chain).unwrap();
+    assert_eq!(vault.status(), super::vault::ChainStatus::Missing);
+}
+
+#[cfg(windows)]
+#[test]
 fn making_a_new_sync_folder_on_windows_places_its_chain_and_refuses_a_second() {
     let root = tempfile::tempdir().unwrap();
     let folder = root.path().join("Ardia Sync");

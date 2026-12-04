@@ -151,8 +151,11 @@ pub(crate) fn strip_verbatim_path(path: PathBuf) -> PathBuf {
 }
 
 pub(crate) fn normalize_path(path: &str) -> String {
-    let stripped = strip_win32_verbatim(path);
-    let normalized = stripped.replace('\\', "/");
+    let normalized = if cfg!(windows) {
+        strip_win32_verbatim(path).replace('\\', "/")
+    } else {
+        path.to_owned()
+    };
     let trimmed = normalized.trim_end_matches('/');
     let out = if trimmed.is_empty() && normalized.starts_with('/') {
         "/".to_owned()
@@ -286,7 +289,18 @@ fn is_bare_program_name(first: &str, windows: bool) -> bool {
         && components.next().is_none()
 }
 
+fn is_batch_script(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
+}
+
 pub fn local_program(first: &str, plugin: &Path) -> Option<String> {
+    found_program(first, plugin).filter(|program| !(cfg!(windows) && is_batch_script(program)))
+}
+
+fn found_program(first: &str, plugin: &Path) -> Option<String> {
     let as_path = Path::new(first);
     if as_path.is_absolute() {
         return resolved(as_path);
@@ -321,7 +335,7 @@ pub fn local_program(first: &str, plugin: &Path) -> Option<String> {
         let extensions: Vec<String> = if as_path.extension().is_some() {
             vec![String::new()]
         } else {
-            vec![".exe".into(), ".cmd".into(), ".bat".into(), String::new()]
+            vec![".exe".into(), String::new()]
         };
         for dir in std::env::split_paths(&path_env) {
             for ext in &extensions {
@@ -927,6 +941,65 @@ mod portable_tests {
     use super::*;
 
     #[test]
+    fn batch_scripts_are_recognised_whatever_their_case() {
+        assert!(is_batch_script(r"C:\tools\helper.cmd"));
+        assert!(is_batch_script(r"C:\tools\HELPER.BAT"));
+        assert!(!is_batch_script(r"C:\tools\helper.exe"));
+        assert!(!is_batch_script(r"C:\tools\helper.cmd.exe"));
+        assert!(!is_batch_script("/usr/bin/batch"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_never_resolves_a_batch_script_as_a_sidecar() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugin = dir.path().join("plugin");
+        std::fs::create_dir_all(&plugin).unwrap();
+        std::fs::write(plugin.join("helper.cmd"), "@echo off\r\n").unwrap();
+        std::fs::write(plugin.join("helper.exe"), b"MZ").unwrap();
+        let script = plugin.join("helper.cmd");
+        assert_eq!(local_program(&script.to_string_lossy(), &plugin), None);
+        assert_eq!(local_program("helper.cmd", &plugin), None);
+        assert_eq!(local_program(r".\helper.cmd", &plugin), None);
+        assert!(local_program(r".\helper.exe", &plugin).is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_backslash_is_an_ordinary_file_name_character_on_unix() {
+        assert_eq!(
+            normalize_path("/home/u/.config/ardia/plugins\\x"),
+            "/home/u/.config/ardia/plugins\\x"
+        );
+        assert!(!is_inside(
+            "/home/u/.config/ardia/plugins\\x",
+            "/home/u/.config/ardia/plugins"
+        ));
+        let ok = SandboxSpec {
+            home: "/home/u".into(),
+            app_data: "/home/u/.local/share/ardia".into(),
+            config: "/home/u/.config/ardia".into(),
+            plugin: "/home/u/.config/ardia/plugins/notes".into(),
+            data: "/home/u/.local/share/ardia/PluginData/notes".into(),
+            program: "/usr/lib/ardia/ardia-plugin-host".into(),
+            network: false,
+            kind: Kind::Script,
+        };
+        assert!(ok.checked().is_ok());
+        let beside_plugins = SandboxSpec {
+            plugin: "/home/u/.config/ardia/plugins\\notes".into(),
+            ..ok.clone()
+        };
+        assert!(beside_plugins.checked().is_err());
+        let in_app = SandboxSpec {
+            plugin: "/home/u/.local/share/ardia/Scratch".into(),
+            ..ok
+        };
+        assert!(in_app.checked().is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn sandbox_spec_validation_works_across_path_styles() {
         let ok = SandboxSpec {
             home: r"C:\Users\me".into(),
@@ -951,6 +1024,7 @@ mod portable_tests {
         assert!(bad_in_app.checked().is_err());
     }
 
+    #[cfg(windows)]
     #[test]
     fn win32_verbatim_and_unc_paths_normalize_consistently() {
         assert_eq!(

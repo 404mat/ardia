@@ -929,14 +929,37 @@ fn under_system_root(path: &Path) -> bool {
     super::is_inside(&target, &root)
 }
 
-fn windows_install_folder(spec: &super::SandboxSpec, launched: &Path) -> Option<PathBuf> {
+fn install_roots() -> Vec<String> {
+    let mut roots: Vec<String> = ["PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432"]
+        .iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .map(|value| super::normalize_path(&value))
+        .collect();
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        roots.push(format!("{}/programs", super::normalize_path(&local)));
+    }
+    roots
+}
+
+fn windows_install_folder_in(
+    spec: &super::SandboxSpec,
+    launched: &Path,
+    roots: &[String],
+) -> Option<PathBuf> {
     if spec.kind == Kind::Script {
         return None;
     }
     let parent = launched.parent()?;
     let norm = super::normalize_path(&parent.to_string_lossy());
     let parts_count = norm.split('/').filter(|part| !part.is_empty()).count();
-    if parts_count < 2 {
+    let below_volume_root = if norm.starts_with("//") { 3 } else { 2 };
+    if parts_count < below_volume_root {
+        return None;
+    }
+    if !roots
+        .iter()
+        .any(|root| norm != *root && super::is_inside(&norm, root))
+    {
         return None;
     }
     let home = super::normalize_path(&spec.home);
@@ -985,18 +1008,31 @@ fn ensure_program_access(
     all_packages: sec::PSID,
     rx: u32,
 ) -> Result<(), String> {
+    ensure_program_access_in(spec, launched, sid, all_packages, rx, &install_roots())
+}
+
+fn ensure_program_access_in(
+    spec: &super::SandboxSpec,
+    launched: &Path,
+    sid: sec::PSID,
+    all_packages: sec::PSID,
+    rx: u32,
+    roots: &[String],
+) -> Result<(), String> {
     let launched_str = launched.to_string_lossy();
     if under_system_root(launched) || super::is_inside(&launched_str, &spec.plugin) {
         return Ok(());
     }
     let check_sids = [sid, all_packages];
-    if let Some(install_dir) = windows_install_folder(spec, launched) {
+    if let Some(install_dir) = windows_install_folder_in(spec, launched, roots) {
         if path_already_grants(&install_dir, &check_sids, rx)
             && path_already_grants(launched, &check_sids, rx)
         {
             return Ok(());
         }
-        if grant_sid_access(&install_dir, sid, rx, true).is_ok() {
+        if grant_sid_access(&install_dir, sid, rx, true).is_ok()
+            && path_already_grants(launched, &check_sids, rx)
+        {
             return Ok(());
         }
     }
@@ -1191,6 +1227,86 @@ mod tests {
     use super::super::{SandboxSpec, helper_environment, resolved, spawn};
     use super::*;
     use std::sync::mpsc;
+
+    fn program_spec(base: &Path) -> super::super::SandboxSpec {
+        let text = |path: PathBuf| path.to_string_lossy().into_owned();
+        super::super::SandboxSpec {
+            home: text(base.join("home")),
+            app_data: text(
+                base.join("home")
+                    .join("AppData")
+                    .join("Local")
+                    .join("Ardia"),
+            ),
+            config: text(base.join("home").join(".config").join("ardia")),
+            plugin: text(
+                base.join("home")
+                    .join(".config")
+                    .join("ardia")
+                    .join("plugins")
+                    .join("p"),
+            ),
+            data: text(
+                base.join("home")
+                    .join("AppData")
+                    .join("Local")
+                    .join("Ardia")
+                    .join("PluginData")
+                    .join("p"),
+            ),
+            program: String::new(),
+            network: false,
+            kind: Kind::Program,
+        }
+    }
+
+    #[test]
+    fn only_folders_below_an_install_root_get_a_folder_wide_grant() {
+        let spec = program_spec(Path::new(r"D:\ardia-spec"));
+        let roots = vec![super::super::normalize_path(r"D:\Programs")];
+        let folder = |program: &str| windows_install_folder_in(&spec, Path::new(program), &roots);
+        assert_eq!(
+            folder(r"D:\Programs\Vendor\helper.exe"),
+            Some(PathBuf::from(r"D:\Programs\Vendor"))
+        );
+        assert_eq!(folder(r"D:\Programs\helper.exe"), None);
+        assert_eq!(folder(r"\\server\share\helper.exe"), None);
+        assert_eq!(folder(r"\\?\UNC\server\share\helper.exe"), None);
+        assert_eq!(folder(r"\\server\share\tools\helper.exe"), None);
+        assert_eq!(folder(r"C:\Users\me\Downloads\helper.exe"), None);
+        assert_eq!(folder(r"D:\helper.exe"), None);
+        let share_roots = vec![super::super::normalize_path(r"\\server\share")];
+        assert_eq!(
+            windows_install_folder_in(&spec, Path::new(r"\\server\share\helper.exe"), &share_roots),
+            None
+        );
+    }
+
+    #[test]
+    fn a_program_whose_own_acl_blocks_inheritance_still_gets_its_grant() {
+        let dir = tempfile::tempdir().unwrap();
+        let tools = dir.path().join("tools");
+        std::fs::create_dir_all(&tools).unwrap();
+        let program = tools.join("helper.exe");
+        std::fs::write(&program, b"MZ").unwrap();
+        let blocked = std::process::Command::new("icacls")
+            .arg(&program)
+            .args(["/inheritance:r", "/grant:r", "*S-1-1-0:(F)"])
+            .status()
+            .unwrap();
+        assert!(blocked.success());
+        let sid = parse_sid("S-1-15-2-1-2-3-4-5-6-7").unwrap();
+        let all_packages = parse_sid(ALL_APPLICATION_PACKAGES).unwrap();
+        let rx = fs::FILE_GENERIC_READ | fs::FILE_GENERIC_EXECUTE;
+        let spec = program_spec(dir.path());
+        let roots = vec![super::super::normalize_path(&dir.path().to_string_lossy())];
+        assert_eq!(
+            windows_install_folder_in(&spec, &program, &roots),
+            Some(tools.clone())
+        );
+        ensure_program_access_in(&spec, &program, sid.0, all_packages.0, rx, &roots).unwrap();
+        assert!(path_already_grants(&program, &[sid.0], rx));
+    }
 
     #[test]
     fn a_sidecar_data_folder_is_labelled_low_integrity_for_everything_inside_it() {
