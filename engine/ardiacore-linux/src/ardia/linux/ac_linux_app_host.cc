@@ -682,6 +682,7 @@ class AppTabObserver
   friend class content::WebContentsUserData<AppTabObserver>;
 
   void ObserveHelpers();
+  blocked_content::PopupBlockerTabHelper* LivePopups();
   void SendNavigation();
   void CheckSecurity();
   void OnRecentlyAudibleChanged(bool was_recently_audible);
@@ -730,7 +731,8 @@ class AppTabObserver
   std::string last_security_json_;
   raw_ptr<find_in_page::FindTabHelper> find_helper_ = nullptr;
   raw_ptr<zoom::ZoomController> zoom_ = nullptr;
-  raw_ptr<blocked_content::PopupBlockerTabHelper> popups_ = nullptr;
+  raw_ptr<blocked_content::PopupBlockerTabHelper, DisableDanglingPtrDetection> popups_ =
+      nullptr;
   base::CallbackListSubscription audible_subscription_;
   base::ScopedObservation<favicon::FaviconDriver, favicon::FaviconDriverObserver>
       favicon_observation_{this};
@@ -2962,10 +2964,11 @@ void AppTabObserver::ObserveHelpers() {
       zoom_->AddObserver(this);
     }
   }
-  if (!popups_) {
-    popups_ = blocked_content::PopupBlockerTabHelper::FromWebContents(contents);
-    if (popups_) {
-      popups_->manager()->AddObserver(this);
+  if (!LivePopups()) {
+    if (auto* popups =
+            blocked_content::PopupBlockerTabHelper::FromWebContents(contents)) {
+      popups->manager()->AddObserver(this);
+      popups_ = popups;
     }
   }
   if (!audible_subscription_) {
@@ -2975,6 +2978,15 @@ void AppTabObserver::ObserveHelpers() {
                               base::Unretained(this)));
     }
   }
+}
+
+blocked_content::PopupBlockerTabHelper* AppTabObserver::LivePopups() {
+  if (popups_ && (!web_contents() ||
+                  popups_ != blocked_content::PopupBlockerTabHelper::FromWebContents(
+                                 web_contents()))) {
+    popups_ = nullptr;
+  }
+  return popups_;
 }
 
 void AppTabObserver::CheckSecurity() {
@@ -2995,7 +3007,8 @@ void AppTabObserver::OnRecentlyAudibleChanged(bool) {
 }
 
 void AppTabObserver::SendBlockedPopup(int32_t popup_id, base::DictValue popup) {
-  if (!popups_ || !popups_->GetBlockedPopupRequests().contains(popup_id)) {
+  auto* popups = LivePopups();
+  if (!popups || !popups->GetBlockedPopupRequests().contains(popup_id)) {
     return;
   }
   Send("popupBlocked", std::move(popup));
@@ -3133,10 +3146,10 @@ void AppTabObserver::DidToggleFullscreenModeForTab(bool entered_fullscreen,
 void AppTabObserver::WebContentsDestroyed() {
   audible_subscription_ = {};
   favicon_observation_.Reset();
-  if (popups_) {
-    popups_->manager()->RemoveObserver(this);
-    popups_ = nullptr;
+  if (auto* popups = LivePopups()) {
+    popups->manager()->RemoveObserver(this);
   }
+  popups_ = nullptr;
   if (zoom_) {
     zoom_->RemoveObserver(this);
     zoom_ = nullptr;
