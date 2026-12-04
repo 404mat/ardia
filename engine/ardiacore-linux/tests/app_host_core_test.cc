@@ -25,7 +25,7 @@ void TestAbiLayoutAndSelection() {
   static_assert(ARDIA_ENGINE_API_MIN_VERSION == 1);
   static_assert(ARDIA_ENGINE_API_V1_SIZE == 40);
   static_assert(ARDIA_APP_ABI_VERSION == 2);
-  static_assert(sizeof(ArdiaEngineApi) == 104);
+  static_assert(sizeof(ArdiaEngineApi) == 112);
   static_assert(offsetof(ArdiaEngineApi, setEventSink) == 8);
   static_assert(offsetof(ArdiaEngineApi, postTask) == 40);
   static_assert(offsetof(ArdiaEngineApi, watchFd) == 48);
@@ -35,6 +35,7 @@ void TestAbiLayoutAndSelection() {
   static_assert(offsetof(ArdiaEngineApi, detachWindow) == 80);
   static_assert(offsetof(ArdiaEngineApi, setQuestionHandler) == 88);
   static_assert(offsetof(ArdiaEngineApi, setDisplayDispatch) == 96);
+  static_assert(offsetof(ArdiaEngineApi, capture) == 104);
   static_assert(sizeof(ArdiaEngineDisplay) == 24);
   static_assert(sizeof(ArdiaEngineWindowSurface) == 32);
 
@@ -364,6 +365,9 @@ void TestDlopenPlugin(const char* plugin_path) {
 
   ArdiaEngineApi good = {};
   good.version = ARDIA_ENGINE_API_VERSION;
+  good.size = ARDIA_ENGINE_API_V2_SIZE;
+  assert(start(&good) == ARDIA_APP_START_OK);
+  stop();
   good.size = sizeof(ArdiaEngineApi);
   assert(start(&good) == ARDIA_APP_START_OK);
   stop();

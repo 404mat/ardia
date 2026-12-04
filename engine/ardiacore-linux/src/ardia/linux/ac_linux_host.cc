@@ -83,6 +83,7 @@
 #include "ardia/linux/ac_linux_saved_history.h"
 #include "ardia/linux/ac_linux_saved_history_engine.h"
 #include "chrome/browser/ardia/ac_tab_restore.h"
+#include "chrome/browser/ardia/ac_tab_restore_internal.h"
 #include "ardia/linux/ac_linux_launch_steps.h"
 #include "ardia/linux/ac_linux_launch_urls.h"
 #include "ardia/linux/ac_linux_link_tabs.h"
@@ -792,30 +793,7 @@ int TabId(content::WebContents* contents) {
   return sessions::SessionTabHelper::IdForTab(contents).id();
 }
 
-struct SavedNavigations {
-  int selected = 0;
-  std::vector<sessions::SerializedNavigationEntry> entries;
-};
-
-std::optional<SavedNavigations> UnpackNavigations(const std::string& state) {
-  const auto bytes = base::Base64Decode(state);
-  if (!bytes || bytes->empty()) return std::nullopt;
-  base::Pickle pickle = base::Pickle::WithUnownedBuffer(*bytes);
-  base::PickleIterator it(pickle);
-  int version = 0, selected = 0, count = 0;
-  if (!it.ReadInt(&version) || version != 1 || !it.ReadInt(&selected) || !it.ReadInt(&count) || count <= 0 ||
-      count > 1000) {
-    return std::nullopt;
-  }
-  SavedNavigations saved;
-  for (int i = 0; i < count; ++i) {
-    sessions::SerializedNavigationEntry entry;
-    if (!entry.ReadFromPickle(&it)) return std::nullopt;
-    saved.entries.push_back(std::move(entry));
-  }
-  saved.selected = std::clamp(selected, 0, count - 1);
-  return saved;
-}
+using ardia::tab_restore_internal::UnpackNavigations;
 
 void IgnoreEngineReply(void*, const char*) {}
 

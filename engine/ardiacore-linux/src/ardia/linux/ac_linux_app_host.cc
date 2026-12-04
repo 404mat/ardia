@@ -19,19 +19,26 @@
 #include <vector>
 
 #include "ardia/core/ac_hooks.h"
+#include "ardia/desktop/ac_desktop_page_capture.h"
+#include "ardia/desktop/ac_desktop_page_script.h"
 #include "ardia/core/ac_host_visibility.h"
 #include "ardia/core/ac_launch_switches.h"
 #include "ardia/linux/ac_linux_app_core.h"
 #include "ardia/linux/ac_linux_app_call.h"
 #include "ardia/linux/ac_linux_app_launch_policy.h"
 #include "ardia/linux/ac_linux_fd_watch.h"
+#include "ardia/linux/ac_linux_favicons.h"
+#include "ardia/linux/ac_linux_extension_service.h"
 #include "ardia/linux/ac_linux_hosted_frame_view.h"
 #include "ardia/linux/ac_linux_launch_config.h"
 #include "ardia/linux/ac_linux_launch_urls.h"
+#include "ardia/linux/ac_linux_page_prompts.h"
+#include "ardia/linux/ac_linux_page_channel.h"
 #include "ardia/linux/ac_linux_tab_sleep.h"
 #include "ardia/linux/ac_linux_x11_host.h"
 #include "ardia/linux/public/ardia_engine_api.h"
 #include "base/auto_reset.h"
+#include "base/base64.h"
 #include "base/callback_list.h"
 #include "base/command_line.h"
 #include "base/containers/span.h"
@@ -58,6 +65,7 @@
 #include "base/values.h"
 #include "chrome/browser/ardia/ac_engine.h"
 #include "chrome/browser/ardia/ac_sensitive_args.h"
+#include "chrome/browser/ardia/ac_tab_restore_internal.h"
 #include "chrome/browser/ardia/public/ac_engine.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/devtools/chrome_devtools_manager_delegate.h"
@@ -67,11 +75,18 @@
 #include "chrome/browser/lifetime/application_lifetime_desktop.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/delete_profile_helper.h"
+#include "chrome/browser/profiles/profile_metrics.h"
+#include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
+#include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
 #include "chrome/browser/profiles/profile_destroyer.h"
 #include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/profiles/profile_manager_observer.h"
+#include "chrome/browser/profiles/nuke_profile_directory_utils.h"
 #include "chrome/browser/resource_coordinator/lifecycle_unit_state.mojom.h"
 #include "chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h"
 #include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_tabrestore.h"
 #include "chrome/browser/ui/browser_window/public/browser_collection_observer.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/create_browser_window.h"
@@ -100,6 +115,7 @@
 #include "components/prefs/pref_service.h"
 #include "components/performance_manager/public/decorators/page_live_state_decorator.h"
 #include "components/sessions/content/session_tab_helper.h"
+#include "components/sessions/core/serialized_user_agent_override.h"
 #include "components/tabs/public/tab_interface.h"
 #include "components/version_info/version_info.h"
 #include "components/zoom/page_zoom.h"
@@ -125,12 +141,15 @@
 #include "third_party/blink/public/common/page/page_zoom.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/base/base_window.h"
+#include "ui/base/clipboard/clipboard.h"
+#include "ui/base/clipboard/scoped_clipboard_writer.h"
 #include "ui/base/mojom/window_show_state.mojom.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/base/window_open_disposition.h"
 #include "ui/events/keycodes/keyboard_codes.h"
 #include "ui/gfx/geometry/rect.h"
 #include "url/gurl.h"
+#include "url/origin.h"
 
 class BrowserFrameView;
 class BrowserView;
@@ -142,6 +161,7 @@ extern std::unique_ptr<BrowserFrameView> (*g_ardia_linux_frame_view)(
     BrowserView* browser_view);
 extern void (*g_ardia_linux_before_shutdown)();
 extern bool (*g_ardia_linux_defer_quit)();
+extern void (*g_ardia_linux_page_host_binder)(content::RenderFrameHost&, blink::AssociatedInterfaceRegistry&);
 
 namespace ardiacore {
 
@@ -479,6 +499,31 @@ base::FilePath DesktopProfilePath(ProfileManager* manager,
              : manager->user_data_dir().AppendASCII(parsed.directory);
 }
 
+std::set<base::FilePath>& DeletingDesktopProfiles() {
+  static base::NoDestructor<std::set<base::FilePath>> paths;
+  return *paths;
+}
+
+bool DesktopProfileDeleting(Profile* profile) {
+  return profile && DeletingDesktopProfiles().contains(profile->GetOriginalProfile()->GetPath());
+}
+
+Profile* LoadedDesktopProfile(std::string_view name) {
+  ProfileManager* manager =
+      g_browser_process ? g_browser_process->profile_manager() : nullptr;
+  const auto parsed = ParseDesktopProfile(name);
+  if (!manager || !parsed) {
+    return nullptr;
+  }
+  const base::FilePath path = DesktopProfilePath(manager, *parsed);
+  if (DeletingDesktopProfiles().contains(path)) return nullptr;
+  Profile* profile = manager->GetProfileByPath(path);
+  if (profile && parsed->off_the_record) {
+    profile = profile->GetPrimaryOTRProfile(false);
+  }
+  return profile && !profile->ShutdownStarted() ? profile : nullptr;
+}
+
 void ResolveDesktopProfile(std::string_view name,
                            bool create_otr_if_needed,
                            base::OnceCallback<void(Profile*)> done) {
@@ -494,6 +539,10 @@ void ResolveDesktopProfile(std::string_view name,
     return;
   }
   const base::FilePath path = DesktopProfilePath(manager, *parsed);
+  if (DeletingDesktopProfiles().contains(path)) {
+    std::move(done).Run(nullptr);
+    return;
+  }
   if (parsed->off_the_record && !create_otr_if_needed) {
     Profile* loaded = manager->GetProfileByPath(path);
     std::move(done).Run(loaded ? loaded->GetPrimaryOTRProfile(false) : nullptr);
@@ -502,6 +551,7 @@ void ResolveDesktopProfile(std::string_view name,
   auto finish = base::BindOnce(
       [](bool off_the_record, bool create_otr,
          base::OnceCallback<void(Profile*)> callback, Profile* profile) {
+        if (DesktopProfileDeleting(profile)) profile = nullptr;
         if (profile && off_the_record) {
           profile = profile->GetPrimaryOTRProfile(create_otr);
         }
@@ -653,6 +703,137 @@ class AppReply {
   std::shared_ptr<bool> inline_flag_;
 };
 
+class ProfileDeletion : public ProfileManagerObserver,
+                        public BrowserCollectionObserver {
+ public:
+  using Owned = base::RepeatingCallback<bool(Profile*)>;
+  static void Start(Profile* profile, Owned owned, AppReply reply) {
+    if (!DeletingDesktopProfiles().insert(profile->GetPath()).second) {
+      reply.SendError("this profile already has a deletion in progress");
+      return;
+    }
+    auto* request = new ProfileDeletion(profile, std::move(owned), std::move(reply));
+    request->Begin();
+  }
+  void OnProfileMarkedForPermanentDeletion(Profile* profile) override {
+    if (profile == profile_.get()) ScheduleFinish(IsProfileDirectoryMarkedForDeletion(path_), {});
+  }
+  void OnProfileManagerDestroying() override { ScheduleFinish(false, "the engine is shutting down"); }
+  void OnBrowserClosed(BrowserWindowInterface*) override { ScheduleCheck(); }
+  void OnBrowserCreated(BrowserWindowInterface*) override { ScheduleCheck(); }
+ private:
+  ProfileDeletion(Profile* profile, Owned owned, AppReply reply)
+      : path_(profile->GetPath()), profile_(profile->GetWeakPtr()), owned_(std::move(owned)),
+        reply_(std::move(reply)), keep_alive_(std::make_unique<ScopedProfileKeepAlive>(
+            profile, ProfileKeepAliveOrigin::kProfileDeletionProcess)) {}
+  void Begin() {
+    if (!profile_ || !owned_.Run(profile_.get())) {
+      ScheduleFinish(false, "this profile has a foreign or shared owner");
+      return;
+    }
+    if (IsProfileDirectoryMarkedForDeletion(path_)) {
+      ScheduleFinish(true, {});
+      return;
+    }
+    observation_.Observe(g_browser_process->profile_manager());
+    browsers_.Observe(GlobalBrowserCollection::GetInstance());
+    timeout_.Start(FROM_HERE, base::Seconds(30),
+                   base::BindOnce(&ProfileDeletion::ScheduleFinish, weak_factory_.GetWeakPtr(),
+                                  false, "the profile is still in use"));
+    chrome::CloseAllBrowsersWithProfile(
+        profile_.get(), false,
+        base::BindRepeating(&ProfileDeletion::CloseApproved, weak_factory_.GetWeakPtr()),
+        base::BindRepeating(&ProfileDeletion::CloseRefused, weak_factory_.GetWeakPtr()));
+  }
+  void CloseApproved(const base::FilePath&) {
+    if (finishing_ || close_approved_) return;
+    close_approved_ = true;
+    drain_.Start(FROM_HERE, base::Milliseconds(100),
+                 base::BindRepeating(&ProfileDeletion::Check, weak_factory_.GetWeakPtr()));
+    ScheduleCheck();
+  }
+  void CloseRefused(const base::FilePath&) { ScheduleFinish(false, "a page refused to close"); }
+  void ScheduleCheck() {
+    if (finishing_ || check_pending_) return;
+    check_pending_ = true;
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(&ProfileDeletion::Check, weak_factory_.GetWeakPtr()));
+  }
+  void Check() {
+    check_pending_ = false;
+    if (finishing_ || marking_ || !close_approved_) return;
+    if (!profile_ || !owned_.Run(profile_.get())) {
+      ScheduleFinish(false, "this profile has a foreign or shared owner");
+      return;
+    }
+    bool live_browser = false;
+    GlobalBrowserCollection::GetInstance()->ForEach([&](BrowserWindowInterface* browser) {
+      if (browser->GetProfile()->GetOriginalProfile() == profile_.get()) live_browser = true;
+      return true;
+    });
+    if (live_browser) return;
+    for (Profile* otr : profile_->GetAllOffTheRecordProfiles()) {
+      if (!ardia::UsesBrowserOwnedPrivateProfileLifetime(otr) && retiring_otr_.insert(otr).second) {
+        ProfileDestroyer::DestroyOTRProfileWhenAppropriate(otr);
+      }
+    }
+    if (profile_->HasAnyOffTheRecordProfile()) return;
+    for (const auto& [origin, count] :
+         g_browser_process->profile_manager()->GetKeepAlivesByPath(path_)) {
+      if (count > 0 && origin != ProfileKeepAliveOrigin::kWaitingForFirstBrowserWindow &&
+          !(origin == ProfileKeepAliveOrigin::kProfileDeletionProcess && count == 1)) {
+        ScheduleFinish(false, "this profile has an active background or shared owner");
+        return;
+      }
+    }
+    marking_ = true;
+    drain_.Stop();
+    browsers_.Reset();
+    const base::FilePath path = path_;
+    ProfileManager* manager = g_browser_process->profile_manager();
+    manager->GetDeleteProfileHelper().MaybeScheduleProfileForDeletion(
+        path, base::DoNothing(), ProfileMetrics::DELETE_PROFILE_SETTINGS);
+    if (profile_) manager->ClearFirstBrowserWindowKeepAlive(profile_.get());
+  }
+  void ScheduleFinish(bool deleted, std::string error) {
+    if (finishing_) return;
+    finishing_ = true;
+    timeout_.Stop();
+    drain_.Stop();
+    browsers_.Reset();
+    observation_.Reset();
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(&ProfileDeletion::Finish, weak_factory_.GetWeakPtr(),
+                                  deleted, std::move(error)));
+  }
+  void Finish(bool deleted, std::string error) {
+    if (!deleted && !marking_) DeletingDesktopProfiles().erase(path_);
+    if (!error.empty()) {
+      reply_.SendError(error);
+    } else {
+      base::DictValue result;
+      result.Set("deleted", deleted);
+      reply_.SendDict(std::move(result));
+    }
+    delete this;
+  }
+  const base::FilePath path_;
+  const base::WeakPtr<Profile> profile_;
+  const Owned owned_;
+  AppReply reply_;
+  std::unique_ptr<ScopedProfileKeepAlive> keep_alive_;
+  base::OneShotTimer timeout_;
+  base::RepeatingTimer drain_;
+  bool close_approved_ = false;
+  bool check_pending_ = false;
+  bool marking_ = false;
+  bool finishing_ = false;
+  std::set<Profile*> retiring_otr_;
+  base::ScopedObservation<ProfileManager, ProfileManagerObserver> observation_{this};
+  base::ScopedObservation<GlobalBrowserCollection, BrowserCollectionObserver> browsers_{this};
+  base::WeakPtrFactory<ProfileDeletion> weak_factory_{this};
+};
+
 class AppTabObserver
     : public content::WebContentsObserver,
       public content::WebContentsUserData<AppTabObserver>,
@@ -723,7 +904,9 @@ class AppTabObserver
   bool left_by_download_ = false;
   bool discarded_ = false;
   bool fullscreen_ = false;
+  bool page_channel_attached_ = false;
   int http_status_ = 0;
+  int document_count_ = 0;
   int64_t opening_navigation_id_ = 0;
   int opening_entry_id_ = 0;
   double pinch_scale_ = 1.0;
@@ -758,6 +941,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     g_ardia_linux_frame_view = &CreateLinuxHostedFrameView;
     g_ardia_linux_before_shutdown = &StopLinuxAppHost;
     g_ardia_linux_defer_quit = []() { return TheHost().DeferQuitIfAsked(); };
+    g_ardia_linux_page_host_binder = &RegisterLinuxPageHostBinder;
   }
 
   bool StartLibrary(const base::FilePath& library_path) {
@@ -820,6 +1004,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
 
     TheLifecycle().BeginStart(std::this_thread::get_id());
     ac_engine_set_event_sink(&LinuxAppHost::OnEngineServiceEvent, nullptr);
+    InstallCredentialPrompts();
 
     const int32_t status = CallIntoApp(start_fn, selection.table);
     if (status != ARDIA_APP_START_OK) {
@@ -858,6 +1043,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     quit_committed_ = true;
     const bool call_stop = TheLifecycle().BeginStop();
     fd_watches_.StopAll();
+    if (capture_) capture_->Stop();
     if (call_stop && stop_fn_) {
       CallIntoApp(stop_fn_);
     }
@@ -1018,6 +1204,59 @@ class LinuxAppHost : public BrowserCollectionObserver,
     std::string topic_str(topic);
     std::string json = SerializeJson(payload);
     CallIntoApp(event_sink_, event_sink_context_, topic_str.c_str(), json.c_str());
+  }
+
+  void InstallCredentialPrompts() {
+    LinuxPagePromptsDelegate delegate;
+    delegate.tab_for = base::BindRepeating(
+        [](LinuxAppHost* host, content::WebContents* contents) {
+          LinuxPromptTab result;
+          AppTabObserver* observer =
+              contents ? AppTabObserver::FromWebContents(contents) : nullptr;
+          if (!observer || observer->key().empty() ||
+              host->FindTab(observer->key()) != contents) {
+            return result;
+          }
+          Browser* browser = host->BrowserOf(contents);
+          auto found = host->hosted_.find(browser);
+          if (found == host->hosted_.end() ||
+              !host->attached_windows_.Contains(found->second.parent)) {
+            return result;
+          }
+          result.window = AppTabObserver::TabIdOf(contents);
+          result.key = observer->key();
+          result.shown = found->second.shown == observer->key() ? 1 : 0;
+          return result;
+        },
+        base::Unretained(this));
+    delegate.page_event = base::BindRepeating(
+        [](LinuxAppHost* host, content::WebContents* contents,
+           std::string_view name, base::Value data) {
+          if ((name != "passwordPrompt" && name != "autofillPrompt") ||
+              !data.is_dict()) {
+            return false;
+          }
+          AppTabObserver* observer =
+              contents ? AppTabObserver::FromWebContents(contents) : nullptr;
+          if (!observer || observer->key().empty() ||
+              host->FindTab(observer->key()) != contents) {
+            return false;
+          }
+          auto found = host->hosted_.find(host->BrowserOf(contents));
+          if (found == host->hosted_.end() ||
+              !host->attached_windows_.Contains(found->second.parent)) {
+            return false;
+          }
+          base::DictValue event;
+          event.Set("event", name);
+          event.Set("key", observer->key());
+          event.Set("windowHandle", FormatDecimalUint64(found->second.parent));
+          event.Set("prompt", std::move(data));
+          host->Emit("bridge", std::move(event));
+          return true;
+        },
+        base::Unretained(this));
+    StartLinuxCredentialPrompts(std::move(delegate));
   }
 
   std::optional<std::string> AskQuestion(const base::DictValue& question) {
@@ -1256,6 +1495,12 @@ class LinuxAppHost : public BrowserCollectionObserver,
     Emit("bridge", std::move(payload));
   }
 
+  uint64_t ParentOf(content::WebContents* contents) const {
+    auto found = hosted_.find(BrowserOf(contents));
+    return found != hosted_.end() && attached_windows_.Contains(found->second.parent)
+               ? found->second.parent : 0;
+  }
+
   void TabDestroyed(AppTabObserver* observer) {
     if (!observer || observer->key().empty()) {
       return;
@@ -1263,6 +1508,15 @@ class LinuxAppHost : public BrowserCollectionObserver,
     auto found = tabs_.find(observer->key());
     if (found != tabs_.end() && found->second == observer->web_contents()) {
       tabs_.erase(found);
+      if (!observer->closed_by_host()) {
+        base::DictValue data;
+        if (DesktopProfileDeleting(Profile::FromBrowserContext(observer->web_contents()->GetBrowserContext()))) {
+          data.Set("profileDeletion", true);
+        }
+        observer->Send("windowClose", std::move(data));
+      }
+      observer->set_closed_by_host();
+      observer->ReleaseKey();
     }
   }
 
@@ -1309,6 +1563,109 @@ class LinuxAppHost : public BrowserCollectionObserver,
     TheHost().Emit("engine", std::move(event));
   }
 
+  ardia::desktop_capture::Service& CaptureService() {
+    if (!capture_) {
+      capture_ = std::make_unique<ardia::desktop_capture::Service>(
+          base::BindRepeating(
+              [](LinuxAppHost* host, std::string_view key) {
+                return host->FindTab(std::string(key));
+              }, base::Unretained(this)),
+          base::BindRepeating([](const SkBitmap& bitmap, const gfx::SizeF&) {
+            ui::Clipboard* clipboard = ui::Clipboard::GetForCurrentThread();
+            if (!clipboard) return false;
+            const auto before = clipboard->GetSequenceNumber(ui::ClipboardBuffer::kCopyPaste);
+            {
+              ui::ScopedClipboardWriter writer(ui::ClipboardBuffer::kCopyPaste);
+              writer.WriteImage(bitmap);
+            }
+            return before != clipboard->GetSequenceNumber(ui::ClipboardBuffer::kCopyPaste);
+          }));
+    }
+    return *capture_;
+  }
+
+  static int32_t CaptureAdmission(ArdiaCaptureReply reply) {
+    if (!TheLifecycle().OnUiThread()) return ARDIA_ENGINE_ERROR_WRONG_THREAD;
+    if (!TheLifecycle().CanDeliverCallback()) return ARDIA_ENGINE_ERROR_STOPPING;
+    return reply ? ARDIA_ENGINE_OK : ARDIA_ENGINE_ERROR_BAD_ARGUMENT;
+  }
+
+  static void CaptureReply(ArdiaCaptureReply reply, void* context,
+                           ardia::desktop_capture::Status status,
+                           ardia::desktop_capture::Image image) {
+    using ardia::desktop_capture::Status;
+    if (status != Status::kOk) {
+      const auto error = status == Status::kCancelled ? ARDIA_CAPTURE_CANCELLED : ARDIA_CAPTURE_FAILED;
+      CallIntoApp(reply, context, error, nullptr);
+      return;
+    }
+    const bool png = !image.png.empty();
+    ArdiaCaptureImage result = {};
+    result.size = sizeof(result);
+    result.format = png ? ARDIA_CAPTURE_PNG : ARDIA_CAPTURE_BGRA;
+    result.frame = png ? 0 : image.frame;
+    result.width = image.bitmap.width();
+    result.height = image.bitmap.height();
+    result.stride = png ? 0 : image.bitmap.rowBytes();
+    result.pointsWidth = image.points.width();
+    result.pointsHeight = image.points.height();
+    result.bytes = png ? image.png.data()
+                       : static_cast<const uint8_t*>(image.bitmap.getPixels());
+    result.byteLength = png ? image.png.size() : image.bitmap.computeByteSize();
+    CallIntoApp(reply, context, ARDIA_ENGINE_OK, &result);
+  }
+
+  static int32_t ARDIA_CALL ApiTakeFrame(const char* key, ArdiaCaptureReply reply, void* context) {
+    const int32_t admission = CaptureAdmission(reply);
+    if (admission != ARDIA_ENGINE_OK) return admission;
+    if (!key || !*key) return ARDIA_ENGINE_ERROR_BAD_ARGUMENT;
+    return TheHost().CaptureService().TakeFrame(
+               key, base::BindOnce(&CaptureReply, reply, context))
+               ? ARDIA_ENGINE_OK : ARDIA_ENGINE_ERROR_BAD_ARGUMENT;
+  }
+
+  static int32_t ARDIA_CALL ApiCopyArea(uint64_t frame, const ArdiaCaptureRect* area,
+                                       ArdiaCaptureReply reply, void* context) {
+    const int32_t admission = CaptureAdmission(reply);
+    if (admission != ARDIA_ENGINE_OK) return admission;
+    if (!area) return ARDIA_ENGINE_ERROR_BAD_ARGUMENT;
+    return TheHost().CaptureService().CopyArea(
+               frame, gfx::RectF(area->x, area->y, area->width, area->height),
+               gfx::SizeF(area->pointsWidth, area->pointsHeight),
+               base::BindOnce(&CaptureReply, reply, context))
+               ? ARDIA_ENGINE_OK : ARDIA_ENGINE_ERROR_BAD_ARGUMENT;
+  }
+
+  static void ARDIA_CALL ApiReleaseFrame(uint64_t frame) {
+    if (TheLifecycle().OnUiThread() && TheHost().capture_) {
+      TheHost().capture_->ReleaseFrame(frame);
+    }
+  }
+
+  static int32_t ARDIA_CALL ApiCopyFullPage(const char* key, uint64_t attempt,
+                                           ArdiaCaptureReply reply, void* context) {
+    const int32_t admission = CaptureAdmission(reply);
+    if (admission != ARDIA_ENGINE_OK) return admission;
+    if (!key || !*key) return ARDIA_ENGINE_ERROR_BAD_ARGUMENT;
+    return TheHost().CaptureService().CopyFullPage(
+               key, attempt, base::BindOnce(&CaptureReply, reply, context))
+               ? ARDIA_ENGINE_OK : ARDIA_ENGINE_ERROR_BAD_ARGUMENT;
+  }
+
+  static void ARDIA_CALL ApiCancelFullPage(uint64_t attempt) {
+    if (TheLifecycle().OnUiThread() && TheHost().capture_) {
+      TheHost().capture_->CancelFullPage(attempt);
+    }
+  }
+
+  static const ArdiaCaptureApi& CaptureTable() {
+    static const ArdiaCaptureApi table = {
+        sizeof(ArdiaCaptureApi), 0, &ApiTakeFrame, &ApiCopyArea,
+        &ApiReleaseFrame, &ApiCopyFullPage, &ApiCancelFullPage,
+    };
+    return table;
+  }
+
   static const ArdiaEngineApi& V1Table() {
     static const ArdiaEngineApi kV1 = {
         1u,
@@ -1317,6 +1674,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
         &ApiHostCall,
         &ApiEngineCall,
         &ApiTestGateRefusal,
+        nullptr,
         nullptr,
         nullptr,
         nullptr,
@@ -1345,6 +1703,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
         &ApiDetachWindow,
         &ApiSetQuestionHandler,
         &ApiSetDisplayDispatch,
+        &CaptureTable(),
     };
     return kV2;
   }
@@ -1654,6 +2013,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
                         uint64_t parent,
                         const std::string& key) {
     Profile* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
+    if (DesktopProfileDeleting(profile)) return false;
     Browser* from = BrowserOf(contents);
     if (!from) {
       return false;
@@ -1781,8 +2141,8 @@ class LinuxAppHost : public BrowserCollectionObserver,
                        uint64_t parent,
                        AppReply reply,
                        Profile* profile) {
-    if (!profile) {
-      reply.SendError("profile not loaded");
+    if (!profile || DesktopProfileDeleting(profile)) {
+      reply.SendError("profile not loaded or being deleted");
       return;
     }
     if (parent != 0 && !attached_windows_.Contains(parent)) {
@@ -2288,6 +2648,88 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return;
     }
     const std::string op = StringArg(args, "op");
+    if (op == "callPage" || op == "callFrame") {
+      const std::string frame = op == "callFrame" ? StringArg(args, "frame") : std::string();
+      if (op == "callFrame" && frame.empty()) {
+        reply.SendError("frame is required");
+        return;
+      }
+      if (!LinuxPageChannel::GetOrCreate(contents)->CallPage(
+              StringArg(args, "kind"), StringArg(args, "json"), frame)) {
+        reply.SendError("the page frame is unavailable");
+      } else {
+        reply.SendDict(OkDict());
+      }
+      return;
+    }
+    if (op == "hasFrame") {
+      reply.SendValue(base::Value(LinuxPageChannel::GetOrCreate(contents)->HasFrame(StringArg(args, "frame"))));
+      return;
+    }
+    if (op == "executeExtensionAction") {
+      base::ListValue values;
+      values.Append(StringArg(args, "extensionId"));
+      reply.SendValue(base::Value(ardia::LinuxExecuteExtensionAction(contents, values)));
+      return;
+    }
+    if (op == "actionStates") {
+      const base::ListValue* ids = args.FindList("ids");
+      if (!ids || ids->size() > 256) {
+        reply.SendError("invalid extension ids");
+      } else {
+        reply.SendDict(ardia::LinuxExtensionActionStates(contents, *ids));
+      }
+      return;
+    }
+    if (op == "sidePanelUrl") {
+      const auto url = ardia::LinuxExtensionSidePanelUrl(contents, StringArg(args, "extensionId"));
+      reply.SendValue(url ? base::Value(*url) : base::Value());
+      return;
+    }
+    if (op == "passwordPrompt" || op == "autofillPrompt") {
+      for (auto& [name, value] : LinuxPagePromptSnapshot(contents)) {
+        if (name == op) {
+          reply.SendValue(value);
+          return;
+        }
+      }
+      reply.SendValue(base::Value());
+      return;
+    }
+    if (op == "resolvePasswordPrompt" || op == "resolveAutofillPrompt") {
+      base::ListValue values;
+      if (op == "resolvePasswordPrompt") {
+        values.Append(StringArg(args, "action"));
+        base::DictValue edits;
+        if (const std::string* username = args.FindString("username")) {
+          edits.Set("username", *username);
+        }
+        for (auto& [name, value] : LinuxPagePromptSnapshot(contents)) {
+          if (name == "passwordPrompt" && value.is_dict()) {
+            if (const std::string* offer = value.GetDict().FindString("offer")) {
+              edits.Set("offer", *offer);
+            }
+          }
+        }
+        values.Append(std::move(edits));
+      } else {
+        int prompt_id = 0;
+        if (!base::StringToInt(StringArg(args, "promptId"), &prompt_id) ||
+            prompt_id <= 0) {
+          reply.SendError("invalid autofill prompt id");
+          return;
+        }
+        values.Append(prompt_id);
+        values.Append(StringArg(args, "action"));
+      }
+      const std::string error = LinuxPagePromptCommand(contents, op, values);
+      if (!error.empty()) {
+        reply.SendError(error);
+      } else {
+        reply.SendDict(OkDict());
+      }
+      return;
+    }
     if (op == "nativeView") {
       const std::optional<int> which =
           args.contains("which") ? OptionalIntArg(args, "which") : std::optional<int>(0);
@@ -2379,6 +2821,16 @@ class LinuxAppHost : public BrowserCollectionObserver,
 
   void DispatchEngineOp(const base::DictValue& args, AppReply reply) {
     const std::string op = StringArg(args, "op");
+    if (op == "setPageScript") {
+      const base::Value* script = args.Find("script");
+      if (script && !script->is_string() && !script->is_none()) {
+        reply.SendError("page script must be a string or null");
+        return;
+      }
+      ardia::desktop_page::SetPageScript(StringArg(args, "script"));
+      reply.SendDict(OkDict());
+      return;
+    }
     if (op == "chromiumVersion") {
       reply.SendValue(base::Value(std::string(version_info::GetVersionNumber())));
       return;
@@ -2498,27 +2950,255 @@ class LinuxAppHost : public BrowserCollectionObserver,
     }
   }
 
+  static void BrowsingDataCleared(void* context, const char* json) {
+    std::unique_ptr<AppReply> reply(static_cast<AppReply*>(context));
+    const auto result = json ? base::JSONReader::Read(json, base::JSON_PARSE_RFC)
+                             : std::nullopt;
+    if (!result || !result->is_dict() ||
+        !result->GetDict().FindBool("ok").value_or(false)) {
+      reply->SendError("browsing data could not be cleared completely");
+      return;
+    }
+    reply->SendDict(OkDict());
+  }
+
+  bool ExclusivelyOwnsProfile(Profile* profile) const {
+    if (!profile || profile->ShutdownStarted()) return false;
+    bool owned = true;
+    GlobalBrowserCollection::GetInstance()->ForEach([&](BrowserWindowInterface* member) {
+      if (member->GetProfile()->GetOriginalProfile() != profile) return true;
+      Browser* browser = static_cast<Browser*>(member);
+      if (!hosted_.contains(browser)) {
+        owned = false;
+        return false;
+      }
+      TabStripModel* model = browser->GetTabStripModel();
+      for (int i = 0; i < model->count(); ++i) {
+        content::WebContents* contents = model->GetWebContentsAt(i);
+        AppTabObserver* observer = AppTabObserver::FromWebContents(contents);
+        if (!observer || observer->key().empty() || FindTab(observer->key()) != contents) {
+          owned = false;
+          return false;
+        }
+      }
+      return true;
+    });
+    return owned;
+  }
+
+  void RunProfileOperation(base::DictValue args, AppReply reply, Profile* profile) {
+    if (!profile || profile->ShutdownStarted()) {
+      reply.SendError("profile not loaded");
+      return;
+    }
+    const std::string op = StringArg(args, "op");
+    if (op == "clearBrowsingData") {
+      const base::ListValue* types = args.FindList("types");
+      if (!types || types->empty()) {
+        reply.SendDict(OkDict());
+        return;
+      }
+      if (profile->IsOffTheRecord()) {
+        reply.SendError("private browsing data is cleared with its session");
+        return;
+      }
+      base::DictValue input;
+      input.Set("types", types->Clone());
+      if (const base::Value* since = args.Find("sinceMs");
+          since && !since->is_none()) {
+        if (!since->is_double() && !since->is_int()) {
+          reply.SendError("invalid browsing data time");
+          return;
+        }
+        const double milliseconds = since->GetDouble();
+        if (!std::isfinite(milliseconds)) {
+          reply.SendError("invalid browsing data time");
+          return;
+        }
+        input.Set("since", milliseconds);
+      }
+      const std::string json = SerializeJson(input);
+      ac_engine_call("ac_browsing_data_clear", profile->GetPath().value().c_str(),
+                     json.c_str(), &BrowsingDataCleared,
+                     new AppReply(std::move(reply)));
+      return;
+    }
+    if (op == "fetchIcon") {
+      const auto limit = OptionalIntArg(args, "maxBytes");
+      if (!limit || *limit <= 0) {
+        reply.SendError("invalid icon size limit");
+        return;
+      }
+      FetchLinuxFavicon(
+          profile, GURL(StringArg(args, "url")),
+          base::BindOnce(
+              [](int limit, AppReply reply, base::Value image) {
+                base::DictValue result;
+                result.Set("bytes", false);
+                const std::string* uri =
+                    image.is_dict() ? image.GetDict().FindString("uri") : nullptr;
+                constexpr std::string_view prefix = "data:image/png;base64,";
+                if (uri && uri->starts_with(prefix)) {
+                  const std::string data = uri->substr(prefix.size());
+                  const auto bytes = base::Base64Decode(data);
+                  if (bytes && bytes->size() <= static_cast<size_t>(limit)) {
+                    result.Set("bytes", true);
+                    result.Set("data", data);
+                  }
+                }
+                reply.SendDict(std::move(result));
+              },
+              *limit, std::move(reply)));
+      return;
+    }
+    if (op == "delete") {
+      ProfileManager* manager = g_browser_process->profile_manager();
+      const bool allowed = profile->IsRegularProfile() &&
+          profile->GetPath() != manager->user_data_dir().Append(ProfileManager::GetInitialProfileDir());
+      if (!allowed) {
+        base::DictValue result;
+        result.Set("deleted", false);
+        reply.SendDict(std::move(result));
+      } else {
+        ProfileDeletion::Start(
+            profile, base::BindRepeating(&LinuxAppHost::ExclusivelyOwnsProfile,
+                                         weak_factory_.GetWeakPtr()), std::move(reply));
+      }
+      return;
+    }
+    reply.SendError("unsupported");
+  }
+
   void DispatchProfileOp(const base::DictValue& args, AppReply reply) {
     const std::string op = StringArg(args, "op");
     const std::string profile = StringArg(args, "profile");
+    if (op == "load") {
+      if (profile.find('@') != std::string::npos) {
+        reply.SendError("regular profile names cannot contain the private marker");
+        return;
+      }
+      ResolveDesktopProfile(
+          profile, false,
+          base::BindOnce(
+              [](std::string name, AppReply reply, Profile* loaded) {
+                if (!loaded || loaded->ShutdownStarted()) {
+                  reply.SendError("profile not loaded");
+                  return;
+                }
+                base::DictValue result;
+                result.Set("profile", name);
+                reply.SendDict(std::move(result));
+              },
+              profile, std::move(reply)));
+      return;
+    }
+    if (op == "clearBrowsingData" || op == "fetchIcon" || op == "delete") {
+      ResolveDesktopProfile(
+          profile, false,
+          base::BindOnce(&LinuxAppHost::RunProfileOperation,
+                         weak_factory_.GetWeakPtr(), args.Clone(),
+                         std::move(reply)));
+      return;
+    }
     if (op == "release") {
       ReleaseProfile(profile);
       reply.SendDict(OkDict());
       return;
     }
     if (op == "offTheRecord") {
-      base::DictValue result;
-      result.Set("profile", "@" + profile);
-      reply.SendDict(std::move(result));
+      if (profile.find('@') != std::string::npos) {
+        reply.SendError("a private profile cannot own another private profile");
+        return;
+      }
+      const std::string name = "@" + profile;
+      ResolveDesktopProfile(
+          name, true,
+          base::BindOnce(
+              [](std::string name, AppReply reply, Profile* loaded) {
+                if (!loaded || loaded->ShutdownStarted() || !loaded->IsOffTheRecord()) {
+                  reply.SendError("private profile not loaded");
+                  return;
+                }
+                base::DictValue result;
+                result.Set("profile", name);
+                reply.SendDict(std::move(result));
+              },
+              name, std::move(reply)));
       return;
     }
     reply.SendError("unsupported");
+  }
+
+  void OpenCopiedTab(const base::DictValue& args,
+                     uint64_t parent,
+                     AppReply reply) {
+    const std::string key = StringArg(args, "key");
+    Profile* profile = LoadedDesktopProfile(StringArg(args, "profile"));
+    if (!profile || key.empty() || FindTab(key) ||
+        !attached_windows_.Contains(parent)) {
+      reply.SendError("the tab or window is unavailable");
+      return;
+    }
+    const bool duplicate = StringArg(args, "op") == "duplicateTab";
+    content::WebContents* source =
+        duplicate ? FindTab(StringArg(args, "source")) : nullptr;
+    auto saved = duplicate ? std::nullopt
+                           : ardia::tab_restore_internal::UnpackNavigations(
+                                 StringArg(args, "state"));
+    if (duplicate && (!source || source->GetBrowserContext() != profile)) {
+      reply.SendError("the source belongs to another profile");
+      return;
+    }
+    if (!duplicate && !saved) {
+      reply.SendValue(base::Value());
+      return;
+    }
+    Browser* browser = NewPage(parent, profile);
+    if (!browser) {
+      reply.SendError("no browser for this profile");
+      return;
+    }
+    content::WebContents* contents = nullptr;
+    {
+      base::AutoReset<bool> creating(&creating_tab_, true);
+      TabStripModel* model = browser->GetTabStripModel();
+      if (duplicate) {
+        std::unique_ptr<content::WebContents> copy = source->Clone();
+        contents = copy.get();
+        if (contents) {
+          model->InsertWebContentsAt(model->count(), std::move(copy),
+                                    AddTabTypes::ADD_NONE);
+        }
+      } else {
+        contents = chrome::AddRestoredTab(
+            browser, saved->entries, model->count(), saved->selected,
+            std::string(), std::nullopt, false, false, base::TimeTicks::Now(),
+            base::Time::Now(), nullptr, sessions::SerializedUserAgentOverride(),
+            {}, false, std::nullopt);
+      }
+    }
+    if (!contents) {
+      hosted_.erase(browser);
+      browser->GetWindow()->Close();
+      reply.SendValue(base::Value());
+      return;
+    }
+    hosted_[browser].owner_key = key;
+    tabs_[key] = contents;
+    AppTabObserver::Bind(contents, key)->NoteNavigation();
+    base::DictValue result;
+    result.Set("tab", AppTabObserver::TabIdOf(contents));
+    reply.SendDict(std::move(result));
   }
 
   void DispatchWindowOp(const base::DictValue& args,
                         uint64_t window_handle,
                         AppReply reply) {
     const std::string op = StringArg(args, "op");
+    if (op == "duplicateTab" || op == "restoreTab") {
+      OpenCopiedTab(args, window_handle, std::move(reply));
+      return;
+    }
     if (op == "close") {
       DetachWindow(window_handle);
       reply.SendDict(OkDict());
@@ -2750,7 +3430,11 @@ class LinuxAppHost : public BrowserCollectionObserver,
           HidePage(browser, found->second, false);
         }
         if (!closed_by_host) {
-          observer->Send("windowClose", base::DictValue());
+          base::DictValue data;
+          if (DesktopProfileDeleting(Profile::FromBrowserContext(removed.contents->GetBrowserContext()))) {
+            data.Set("profileDeletion", true);
+          }
+          observer->Send("windowClose", std::move(data));
         }
         observer->set_closed_by_host();
         observer->ReleaseKey();
@@ -2807,6 +3491,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
   std::unique_ptr<ScopedKeepAlive> keep_alive_;
   scoped_refptr<base::SingleThreadTaskRunner> ui_task_runner_;
   LinuxDisplayInfo display_info_;
+  std::unique_ptr<ardia::desktop_capture::Service> capture_;
   LinuxFdWatchRegistry fd_watches_;
   AttachedWindows attached_windows_;
   std::map<Browser*, HostedBrowser> hosted_;
@@ -2825,10 +3510,17 @@ LinuxAppHost& TheHost() {
   return *host;
 }
 
+int NextCommittedDocument() {
+  static int count = 0;
+  if (count < std::numeric_limits<int>::max()) ++count;
+  return count;
+}
+
 AppTabObserver::AppTabObserver(content::WebContents* contents)
     : content::WebContentsObserver(contents),
       content::WebContentsUserData<AppTabObserver>(*contents),
-      discarded_(contents->WasDiscarded()) {}
+      discarded_(contents->WasDiscarded()),
+      document_count_(contents->GetLastCommittedURL().is_empty() ? 0 : NextCommittedDocument()) {}
 
 AppTabObserver::~AppTabObserver() = default;
 
@@ -2909,6 +3601,10 @@ void AppTabObserver::SendNavigation() {
   data.Set("canGoForward", controller.CanGoForward());
   data.Set("isLoading", contents->ShouldShowLoadingUI());
   data.Set("committedUrl", contents->GetLastCommittedURL().spec());
+  data.Set("documentCount", document_count_);
+  auto* frame = contents->GetPrimaryMainFrame();
+  const auto origin = frame ? frame->GetLastCommittedOrigin() : url::Origin();
+  data.Set("committedOrigin", origin.opaque() ? base::Value() : base::Value(origin.Serialize()));
   if (http_status_) {
     data.Set("httpStatus", http_status_);
   }
@@ -2944,6 +3640,29 @@ void AppTabObserver::ObserveHelpers() {
   content::WebContents* contents = web_contents();
   if (!contents) {
     return;
+  }
+  if (!page_channel_attached_) {
+    LinuxPageChannelHooks hooks;
+    hooks.raw = base::BindRepeating(
+        [](base::WeakPtr<AppTabObserver> observer, content::RenderFrameHost& frame,
+           const std::string& kind, const std::string& json) {
+          if (!observer || observer->key().empty()) return false;
+          const uint64_t parent = TheHost().ParentOf(observer->web_contents());
+          if (!parent) return false;
+          base::DictValue event;
+          event.Set("event", "pageMessage");
+          event.Set("key", observer->key());
+          event.Set("windowHandle", FormatDecimalUint64(parent));
+          event.Set("kind", kind);
+          event.Set("json", json);
+          event.Set("frame", LinuxPageChannel::FrameId(&frame));
+          event.Set("main", frame.IsInPrimaryMainFrame());
+          event.Set("origin", frame.GetLastCommittedOrigin().Serialize());
+          TheHost().Emit("bridge", std::move(event));
+          return true;
+        }, weak_factory_.GetWeakPtr());
+    LinuxPageChannel::GetOrCreate(contents)->Attach(std::move(hooks));
+    page_channel_attached_ = true;
   }
   if (!favicon_observation_.IsObserving()) {
     if (auto* driver = favicon::ContentFaviconDriver::FromWebContents(contents)) {
@@ -3026,6 +3745,7 @@ void AppTabObserver::DidFinishNavigation(content::NavigationHandle* handle) {
     Send("downloadNavigation", std::move(data));
   }
   if (handle->HasCommitted() && !handle->IsSameDocument()) {
+    document_count_ = NextCommittedDocument();
     const net::HttpResponseHeaders* headers = handle->GetResponseHeaders();
     http_status_ = headers ? headers->response_code() : 0;
   }
