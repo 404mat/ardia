@@ -18,7 +18,7 @@ public final class LoginSubmission {
   public var isWiped: Bool { password.isEmpty }
 
   public func passwordText() -> String? {
-    password.isEmpty ? nil : String(data: password, encoding: .utf8)
+    password.isEmpty ? nil : String(decoding: password, as: UTF8.self)
   }
 
   public func wipe() {
