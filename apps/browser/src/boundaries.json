@@ -3093,6 +3093,36 @@
   "detected": false
  },
   {
+   "id": "android-logins:synced-record",
+   "source": "sync",
+   "guard": "A desktop login reaches the Android in-app fill index only from the native sync view, never through React Native, and only while one owner (LoginStore) allows it by its rule table: the switch is on, the screen lock and this activation's key pair are ready, and the view is the current one for the confirmed sync connection. Nothing is decrypted ahead of time: the index keeps the sealed value as the desktop wrote it. LoginRows.eligible admits a row only when its origin is a canonical https origin that serializes back unchanged (the companion's fillableOrigin rule, driven by the same fixture list as companion.test.ts), its username fits 512 JSON-escaped bytes (any characters the companion emits, so no budgeted row is dropped; the picker shows hidden characters as U+FFFD and the fill message escapes them), its record id matches, and its seal is Base64 of at most 8,192 characters; at most 5,000 rows and 4 MiB of escaped origin, username and seal, in the companion's order (LoginIndexTest runs one mixed list through the companion's own viewLogins and then through Kotlin). The same checks (LoginRows.within) and the content digest run again whenever the index is read back, before a good state is trusted; a damaged index or key file under a good state is revoked and activated again. The shared hostile list runs through the guard and is checked at the index in LoginStoreTest and LoginOriginTest",
+   "checks": [
+    "packages/phone/android/src/main/java/com/ardia/logins/LoginOrigin.kt#parse",
+    "packages/phone/android/src/main/java/com/ardia/logins/LoginIndex.kt#eligible",
+    "packages/phone/android/src/main/java/com/ardia/logins/LoginIndex.kt#within",
+    "packages/phone/android/src/test/java/com/ardia/logins/LoginStoreTest.kt#hostileRecordsNeverReachTheIndex",
+    "packages/phone/android/src/test/java/com/ardia/logins/LoginIndexTest.kt#aRowIsCheckedTheSameWayOnReadAsOnWrite",
+    "packages/phone/android/src/test/java/com/ardia/logins/LoginOriginTest.kt#noHostileStringParsesUnlessItRoundTripsAsAnHttpsOrigin"
+   ],
+   "detected": false
+  },
+  {
+   "id": "android-logins:field-report",
+   "source": "frame",
+   "guard": "Android only fills inside Ardia's tabs; there is no system autofill or credential provider. The fill script and its bridge (ardiaLogins) live in an isolated JavaScript world (WebViewCompat.getExecutionWorld, JS_INJECTION_IN_FRAME_AND_WORLD), so the page's own scripts can't see, call or replace them; where the WebView has no isolated worlds the feature is off. Only the main frame of an https page reports, and native drops any report whose isMainFrame is false. A report is read only as loginField:{\"t\":<32 lowercase hex>,\"f\":<32 lowercase hex>,\"p\":<boolean>} of at most 140 characters (LoginFields.parse); the field id is minted in the isolated world and bound there to that field, never rebound, and the fill message carries it, so the world fills only the elements the user approved. Native checks the main frame, the committed origin and that the page is shown before charging the rate budget, and ignores every report while a fill is in progress; it can only ask for the native Fill password chip. The origin is never taken from the page: it is the tab's committed top-level URL parsed with the storage rule (PageOrigin.ofUrl), and the frame's origin must equal it; only logins saved for exactly that origin are offered, from an in-memory index. Navigation start, redirect, commit, error, tab switch, detach and backgrounding clear the offer and cancel a running device check; the page identity, visibility and committed origin are checked again before the picker and before dispatch, and the final dispatch runs under the store's lock, rereads the state, requires the activation the offer was made in and the picked row in that activation's index, unwraps the password key for this activation and connection only and opens that one record, so a revoke that runs before the native hand-off delivers nothing. A message already posted to the isolated world cannot be recalled: the world checks only its own token, the bound fields and the DOM, not native revocation, so a revoke after postMessage returns does not stop that one write. The isolated world writes only if the bound fields are still connected, in the same document and form, still a current-password field, visible and still focused; it sets both values before dispatching any input or change event, and acknowledges filled or refused; only a filled acknowledgement is counted. The shared hostile list runs through the parser and the origin check in LoginFieldsTest; PageLoginsWorldTest proves the isolation against a hostile page in a real WebView",
+   "checks": [
+    "packages/phone/android/src/main/java/com/ardia/logins/LoginFields.kt#parse",
+    "packages/phone/android/src/main/java/com/ardia/logins/LoginFields.kt#pageOrigin",
+    "packages/phone/android/src/main/java/com/ardia/logins/PageLogins.kt#heard",
+    "packages/phone/android/src/main/java/com/ardia/logins/PageLogins.kt#put",
+    "packages/phone/android/src/main/java/com/ardia/logins/PageLoginScript.kt#install",
+    "packages/phone/android/src/test/java/com/ardia/logins/LoginFieldsTest.kt#hostileReportsAreDropped",
+    "packages/phone/android/src/test/java/com/ardia/logins/LoginFieldsTest.kt#hostileOriginsNeverReachALogin",
+    "packages/phone/android/src/androidTest/java/com/ardia/logins/PageLoginsWorldTest.kt#aFillReachesOnlyTheIsolatedWorldAndTheReportedField"
+   ],
+   "detected": false
+  },
+  {
    "id": "rust-webkit-open-panel:ardia-app/src/webkit/file_panel.rs",
    "source": "page",
    "guard": "A WebKit page's file chooser: only the tab in front whose live page owns the delegate is answered, one panel at a time; the page's accept list is read through respondsToSelector, taken only if it is an NSArray, and only its NSString items, which accepted() trims, lowercases and maps to UTType; an automation arm answers only the eligible non-Peek, non-private tab it was staged for, and never a folder chooser",

@@ -1,4 +1,5 @@
 import { materialColorSource } from "../../lib/material/schemePick";
+import { syncLoaded } from "../sync/loaded";
 import { useDynamicScheme } from "../app/dynamicScheme";
 import { themeFixesScheme, useAppearanceDesign } from "../settings/appearance";
 import { AppState, Platform } from "react-native";
@@ -143,6 +144,7 @@ const withPasswordsLaunchFields =
 let reported = false;
 
 export async function reportLaunch(firstScreenAt: number) {
+  await syncLoaded();
   if (reported || !gate.isSharing()) return;
   reported = true;
   const send = withPasswordsLaunchFields(gate.capturingWindow(), passwordsTelemetry(await refreshPasswords(), syncData().status.isEnabled));
