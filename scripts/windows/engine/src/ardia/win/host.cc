@@ -14,6 +14,7 @@
 #include "ardia/win/autoplay.h"
 #include "ardia/win/context_menu.h"
 #include "ardia/win/frame_view.h"
+#include "ardia/win/devtools.h"
 #include "ardia/win/extension_views.h"
 #include "ardia/win/hooks.h"
 #include "ardia/win/main.h"
@@ -530,6 +531,7 @@ void Host::DetachParent(HWND parent) {
 }
 
 void Host::ParentDestroying(HWND parent) {
+  ReleaseDevToolsForParent(parent);
   CloseExtensionViewsForParent(parent);
   ForgetEngineWindow(parent);
   parents_.erase(parent);
