@@ -25,7 +25,7 @@ uint32_t ARDIA_CALL ArdiaAppAbiVersion(void) {
 }
 
 int32_t ARDIA_CALL ArdiaAppStart(const ArdiaEngineApi* engine) {
-  if (!engine || engine->version < 2 || engine->size < sizeof(ArdiaEngineApi)) {
+  if (!engine || engine->version < 2 || engine->size < ARDIA_ENGINE_API_V2_SIZE) {
     g_failure = "v2 required";
     return 1;
   }
