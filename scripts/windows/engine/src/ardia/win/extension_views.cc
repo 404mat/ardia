@@ -14,6 +14,7 @@
 #include "base/task/single_thread_task_runner.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/time/time.h"
+#include "base/timer/timer.h"
 #include "chrome/browser/extensions/extension_view.h"
 #include "chrome/browser/extensions/extension_view_host.h"
 #include "chrome/browser/extensions/extension_view_host_factory.h"
@@ -120,6 +121,7 @@ class Surface : public extensions::ExtensionView,
 
   ~Surface() override {
     weak_factory_.InvalidateWeakPtrs();
+    shown_timer_.Stop();
     if (shown_) std::move(shown_).Run(nullptr);
     widget_observation_.Reset();
     registry_.Reset();
@@ -157,6 +159,12 @@ class Surface : public extensions::ExtensionView,
   void SetShownCallback(ShowPopupCallback callback, content::WeakDocumentPtr document) {
     shown_ = std::move(callback);
     source_document_ = document;
+    shown_timer_.Start(FROM_HERE, base::Seconds(10),
+        base::BindOnce([](base::WeakPtr<Surface> surface) {
+          if (!surface) return;
+          surface->CloseSoon();
+          if (surface->shown_) std::move(surface->shown_).Run(nullptr);
+        }, weak_factory_.GetWeakPtr()));
   }
   void Focus() {
     if (view_) view_->RequestFocus();
@@ -188,8 +196,14 @@ class Surface : public extensions::ExtensionView,
   void OnLoaded() override {
     if (auto* state = TabState::FromWebContents(contents())) state->NoteNavigation();
     if (shown_) {
-      const bool valid = source_document_.AsRenderFrameHostIfValid() && EngineWindowAttached(parent_) &&
-          host_->document_element_available();
+      shown_timer_.Stop();
+      auto* source = source_document_.AsRenderFrameHostIfValid();
+      auto* page = source ? content::WebContents::FromRenderFrameHost(source) : nullptr;
+      auto* state = page ? TabState::FromWebContents(page) : nullptr;
+      const bool valid = source && page && source == page->GetPrimaryMainFrame() &&
+          source->IsActive() && state && Host::Get()->Shows(state->key()) &&
+          Host::Get()->ParentFor(page) == parent_ && EngineWindowAttached(parent_) && host_->document_element_available();
+      if (!valid) CloseSoon();
       std::move(shown_).Run(valid ? host_.get() : nullptr);
     }
   }
@@ -230,6 +244,7 @@ class Surface : public extensions::ExtensionView,
   raw_ptr<views::WebView> view_ = nullptr;
   bool closing_ = false;
   ShowPopupCallback shown_;
+  base::OneShotTimer shown_timer_;
   content::WeakDocumentPtr source_document_;
   base::ScopedObservation<extensions::ExtensionRegistry, extensions::ExtensionRegistryObserver> registry_{this};
   base::ScopedObservation<extensions::ExtensionHostRegistry, extensions::ExtensionHostRegistry::Observer> hosts_{this};
