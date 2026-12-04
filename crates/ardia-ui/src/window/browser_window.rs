@@ -111,7 +111,10 @@ pub struct BrowserWindowView {
     pub(crate) backdrop: BackdropDriver,
     pub(crate) ui: ChromeUi,
     pub(crate) dock: Motion,
-    slide_frames: Option<ardia_profile::FrameCounts>,
+    slide_frames: Option<(
+        ardia_profile::FrameCounts,
+        Option<ardia_telemetry::consent::Consent>,
+    )>,
     pub(crate) peek: Motion,
     pub(crate) peek_motion: crate::content::peek_motion::PeekDriver,
     pub(crate) capture: crate::window::capture::CaptureUi,
@@ -817,7 +820,10 @@ impl BrowserWindowView {
                     ardia_telemetry::counts::count("sidebar_slides_inactive_window");
                 }
                 self.slide_frames.get_or_insert_with(|| {
-                    ardia_profile::frame_counts(ardia_profile::FrameSlot::Main)
+                    (
+                        ardia_profile::frame_counts(ardia_profile::FrameSlot::Main),
+                        ardia_telemetry::counts::consent_in_scope(),
+                    )
                 });
             }
             self.dock.go(target, duration, curve, now);
@@ -4114,12 +4120,17 @@ impl BrowserWindowView {
         let card = layout.card;
         let page = layout.page();
         if !self.dock.running(now)
-            && let Some(start) = self.slide_frames.take()
+            && let Some((start, consent)) = self.slide_frames.take()
         {
             let slide = ardia_profile::frame_counts(ardia_profile::FrameSlot::Main).since(start);
-            ardia_telemetry::counts::add("sidebar_slide_frames", slide.frames);
-            ardia_telemetry::counts::add("sidebar_slide_late_frames", slide.late);
-            ardia_telemetry::counts::add("sidebar_slide_dropped_frames", slide.dropped);
+            let consent = consent.as_ref();
+            ardia_telemetry::counts::add_for(consent, "sidebar_slide_frames", slide.frames);
+            ardia_telemetry::counts::add_for(consent, "sidebar_slide_late_frames", slide.late);
+            ardia_telemetry::counts::add_for(
+                consent,
+                "sidebar_slide_dropped_frames",
+                slide.dropped,
+            );
         }
         let sidebar_toggle = layout.layout != EffectiveLayout::TopStrip && self.has_sidebar();
         let peek_tab = state
