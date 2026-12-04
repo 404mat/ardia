@@ -1608,11 +1608,6 @@ mod platform {
     const K_CF_NUMBER_SINT32_TYPE: isize = 3;
     const ERR_SEC_SUCCESS: i32 = 0;
 
-    #[repr(C)]
-    struct DictionaryCallBacks {
-        _opaque: [u8; 0],
-    }
-
     #[link(name = "CoreFoundation", kind = "framework")]
     unsafe extern "C" {
         fn CFRelease(cf: *const c_void);
@@ -1627,21 +1622,21 @@ mod platform {
             allocator: *const c_void,
             keys: *const *const c_void,
             values: *const *const c_void,
-            count: isize,
-            key_callbacks: *const DictionaryCallBacks,
-            value_callbacks: *const DictionaryCallBacks,
-        ) -> *const c_void;
+            num_values: isize,
+            key_callbacks: *const c_void,
+            value_callbacks: *const c_void,
+        ) -> *mut c_void;
         fn CFNumberCreate(
             allocator: *const c_void,
-            kind: isize,
-            value: *const c_void,
-        ) -> *const c_void;
+            the_type: isize,
+            value_ptr: *const c_void,
+        ) -> *mut c_void;
         fn CFDataGetLength(data: *const c_void) -> isize;
         fn CFDataGetBytePtr(data: *const c_void) -> *const u8;
         fn CFGetTypeID(object: *const c_void) -> usize;
         fn CFDataGetTypeID() -> usize;
-        static kCFTypeDictionaryKeyCallBacks: DictionaryCallBacks;
-        static kCFTypeDictionaryValueCallBacks: DictionaryCallBacks;
+        static kCFTypeDictionaryKeyCallBacks: c_void;
+        static kCFTypeDictionaryValueCallBacks: c_void;
     }
 
     #[link(name = "Security", kind = "framework")]
@@ -1803,7 +1798,7 @@ mod platform {
                 (&raw const pid).cast(),
             )
         };
-        let Some(pid_number) = owned(ERR_SEC_SUCCESS, pid_number) else {
+        let Some(pid_number) = owned(ERR_SEC_SUCCESS, pid_number.cast_const()) else {
             return false;
         };
         let keys = [unsafe { kSecGuestAttributePid }];
@@ -1818,7 +1813,7 @@ mod platform {
                 &raw const kCFTypeDictionaryValueCallBacks,
             )
         };
-        let Some(attributes) = owned(ERR_SEC_SUCCESS, attributes) else {
+        let Some(attributes) = owned(ERR_SEC_SUCCESS, attributes.cast_const()) else {
             return false;
         };
         let mut guest: *const c_void = std::ptr::null();
