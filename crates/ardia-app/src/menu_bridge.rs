@@ -63,14 +63,7 @@ fn closed_profile_filter<'a>(
         target.is_none_or(|w| w.kind == WindowKind::Incognito || w.profile_id.is_incognito());
     move |profile| {
         !profile.is_some_and(ProfileId::is_incognito)
-            && (every_profile
-                || target.is_some_and(|w| {
-                    let owner = profile
-                        .filter(|profile| state.profile(profile.as_str()).is_some())
-                        .map(ProfileId::as_str)
-                        .unwrap_or(&state.settings.default_profile_id);
-                    w.profile_id.as_str() == owner
-                }))
+            && (every_profile || target.is_some_and(|w| state.lists_closed_in(w, profile)))
     }
 }
 
@@ -82,7 +75,7 @@ pub fn recently_closed_in(
     let mut entries: Vec<(ardia_state::Millis, EntryId, String)> = Vec::new();
     for closed in state.closed.tabs.iter() {
         let profile = &closed.tab.profile_id;
-        if !listed(Some(profile)) && !window.is_some_and(|w| closed.reopens_in(w)) {
+        if !listed(Some(profile)) {
             continue;
         }
         let title = if closed.tab.title.is_empty() {

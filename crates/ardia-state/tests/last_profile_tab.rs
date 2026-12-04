@@ -2,6 +2,7 @@ mod common;
 
 use ardia_state::actions::{Action, NewTab};
 use ardia_state::ids::{ProfileId, TabId, WindowId};
+use ardia_state::model::TabPin;
 use ardia_state::windows::WindowKind;
 use common::{World, check_invariants};
 
@@ -183,4 +184,189 @@ fn a_tab_opened_in_the_background_does_not_make_its_profile_the_next_one_shown()
     assert_eq!(w.state.windows[&win].profile_id, school);
     assert_eq!(w.active(&win), school_tab);
     check_invariants(&w.state);
+}
+
+fn sleeping_pin(w: &mut World, window: &WindowId, url: &str) -> TabId {
+    let tab = w.open_tab(window, url);
+    w.act(Action::PinTabs {
+        tabs: vec![tab.clone()],
+        pin: Some(TabPin::TILE),
+    });
+    w.close(&[&tab]);
+    assert!(
+        w.state.tabs[&tab].page.is_asleep(),
+        "closing a pinned tab only puts it to sleep"
+    );
+    tab
+}
+
+fn closed_url(w: &World, url: &str) -> bool {
+    w.state.closed.tabs.iter().any(|c| c.tab.url == url)
+}
+
+#[test]
+fn reopen_after_a_blank_card_switched_the_profile_brings_back_the_page_closed_before_it() {
+    let mut w = World::new();
+    let win = w.open();
+    let personal = w.default_profile();
+    let work = profile(&mut w, "Work");
+    switch(&mut w, &win, &work);
+    w.open_tab(&win, "https://work.test/");
+    switch(&mut w, &win, &personal);
+    w.open_tab(&win, "https://personal.test/");
+    let personal_tabs = shown_tabs(&w, &win);
+    w.close(&personal_tabs.iter().collect::<Vec<_>>());
+    assert_eq!(w.state.windows[&win].profile_id, personal);
+    let blank = shown_tabs(&w, &win);
+    close_last(&mut w, blank);
+    assert_eq!(w.state.windows[&win].profile_id, work);
+
+    w.act(Action::ReopenClosed {
+        window: Some(win.clone()),
+    });
+
+    assert_eq!(w.state.windows[&win].profile_id, personal);
+    assert_eq!(w.active_url(&win), "https://personal.test/");
+    check_invariants(&w.state);
+}
+
+#[test]
+fn a_background_tab_into_a_profile_this_window_never_showed_does_not_outrank_one_it_did() {
+    let mut w = World::new();
+    let win = w.open();
+    let personal = w.default_profile();
+    let personal_tab = w.open_tab(&win, "https://personal.test/");
+    let school = profile(&mut w, "School");
+    let work = profile(&mut w, "Work");
+    switch(&mut w, &win, &work);
+    w.open_tab(&win, "https://work.test/");
+    w.act(Action::NewTab {
+        window: win.clone(),
+        tab: NewTab {
+            url: Some("https://school.test/".into()),
+            profile: Some(school),
+            background: true,
+            ..NewTab::default()
+        },
+    });
+    let work_tabs = shown_tabs(&w, &win);
+
+    close_last(&mut w, work_tabs);
+
+    assert_eq!(w.state.windows[&win].profile_id, personal);
+    assert_eq!(w.active(&win), personal_tab);
+    check_invariants(&w.state);
+}
+
+#[test]
+fn closing_the_last_open_pages_of_two_profiles_together_closes_the_window_without_waking_a_pin() {
+    let mut w = World::new();
+    let win = w.open();
+    let other = w.open();
+    w.open_tab(&other, "https://keep.test/");
+    let personal = w.default_profile();
+    let pin = sleeping_pin(&mut w, &win, "https://pin.test/");
+    let personal_page = w.open_tab(&win, "https://personal.test/");
+    let work = profile(&mut w, "Work");
+    switch(&mut w, &win, &work);
+    w.open_tab(&win, "https://work.test/");
+    let mut closing = shown_tabs(&w, &win);
+    closing.push(personal_page);
+    assert!(w.state.tabs[&pin].profile_id == personal);
+
+    close_last(&mut w, closing);
+
+    assert!(
+        !w.state.windows.contains_key(&win),
+        "only a sleeping pin is left, so the window closes"
+    );
+    assert!(
+        w.state.tabs.get(&pin).is_none_or(|t| t.page.is_asleep()),
+        "the sleeping pin is never woken"
+    );
+}
+
+#[test]
+fn two_profiles_with_only_sleeping_pins_left_close_the_window_instead_of_trading_blank_cards() {
+    let mut w = World::new();
+    let win = w.open();
+    let other = w.open();
+    w.open_tab(&other, "https://keep.test/");
+    let personal_pin = sleeping_pin(&mut w, &win, "https://personal-pin.test/");
+    let work = profile(&mut w, "Work");
+    switch(&mut w, &win, &work);
+    let work_pin = sleeping_pin(&mut w, &win, "https://work-pin.test/");
+    let blanks: Vec<TabId> = shown_tabs(&w, &win)
+        .into_iter()
+        .filter(|t| !w.state.tabs[t].is_pinned())
+        .collect();
+    assert!(!blanks.is_empty());
+
+    close_last(&mut w, blanks);
+
+    assert!(!w.state.windows.contains_key(&win));
+    for pin in [personal_pin, work_pin] {
+        assert!(w.state.tabs.get(&pin).is_none_or(|t| t.page.is_asleep()));
+    }
+}
+
+#[test]
+fn reopening_the_closed_window_keeps_undo_for_the_profile_it_left() {
+    let mut w = World::new();
+    let win = w.open();
+    let personal = w.default_profile();
+    w.open_tab(&win, "https://personal.test/");
+    let work = profile(&mut w, "Work");
+    switch(&mut w, &win, &work);
+    w.open_tab(&win, "https://video.test/");
+    let work_tabs = shown_tabs(&w, &win);
+    close_last(&mut w, work_tabs);
+    assert_eq!(w.state.windows[&win].profile_id, personal);
+    let before: Vec<WindowId> = w.state.windows.keys().cloned().collect();
+    w.act(Action::CloseWindow {
+        window: win.clone(),
+    });
+    w.act(Action::ReopenClosed { window: None });
+    let reopened = w
+        .state
+        .windows
+        .keys()
+        .find(|id| !before.contains(id) || **id == win)
+        .cloned()
+        .expect("the window is back");
+    assert_eq!(w.state.windows[&reopened].profile_id, personal);
+
+    w.act(Action::ReopenClosed {
+        window: Some(reopened.clone()),
+    });
+
+    assert_eq!(w.state.windows[&reopened].profile_id, work);
+    assert_eq!(w.active_url(&reopened), "https://video.test/");
+    check_invariants(&w.state);
+}
+
+#[test]
+fn clear_recently_closed_clears_what_reopen_and_history_offer_after_a_switch() {
+    let mut w = World::new();
+    let win = w.open();
+    w.open_tab(&win, "https://personal.test/");
+    let work = profile(&mut w, "Work");
+    switch(&mut w, &win, &work);
+    w.open_tab(&win, "https://video.test/");
+    let work_tabs = shown_tabs(&w, &win);
+    close_last(&mut w, work_tabs);
+    assert!(closed_url(&w, "https://video.test/"));
+
+    w.act(Action::ClearRecentlyClosed {
+        window: Some(win.clone()),
+    });
+
+    assert!(!closed_url(&w, "https://video.test/"));
+    assert!(
+        w.try_act(Action::ReopenClosed {
+            window: Some(win.clone()),
+        })
+        .is_err(),
+        "nothing is left to reopen in this window"
+    );
 }

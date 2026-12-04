@@ -194,15 +194,42 @@ pub struct BrowserWindow {
         deserialize_with = "json::lenient"
     )]
     pub opens_behind: Option<WindowId>,
+    #[serde(
+        default,
+        skip_serializing_if = "IndexMap::is_empty",
+        deserialize_with = "json::lenient"
+    )]
+    pub profiles_left_at: IndexMap<ProfileId, Millis>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "json::lenient_option"
+    )]
+    pub emptied_profile: Option<EmptiedProfile>,
     #[serde(skip)]
     pub chrome: WindowChrome,
     #[serde(flatten)]
     pub extra: Fields,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmptiedProfile {
+    pub profile_id: ProfileId,
+    pub showing: ProfileId,
+}
+
 pub const LEGACY_WINDOW_KEYS: [&str; 3] = ["incognito", "sidebarOpen", "chromeWindow"];
 
 impl BrowserWindow {
+    pub fn lists_closed_from(&self, profile: &ProfileId) -> bool {
+        *profile == self.profile_id
+            || self
+                .emptied_profile
+                .as_ref()
+                .is_some_and(|e| e.profile_id == *profile && e.showing == self.profile_id)
+    }
+
     pub fn new(id: WindowId, kind: WindowKind, profile_id: ProfileId, now: Millis) -> Self {
         BrowserWindow {
             id,
@@ -219,6 +246,8 @@ impl BrowserWindow {
             display: None,
             created_at: now,
             opens_behind: None,
+            profiles_left_at: IndexMap::new(),
+            emptied_profile: None,
             chrome: WindowChrome::default(),
             extra: Fields::new(),
         }

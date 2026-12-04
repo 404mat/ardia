@@ -569,6 +569,8 @@ impl Tx<'_> {
         w.maximized = entry.window.maximized;
         w.tab_layout = entry.window.tab_layout;
         w.auto_hide_tabs = entry.window.auto_hide_tabs;
+        w.profiles_left_at = entry.window.profiles_left_at.clone();
+        w.emptied_profile = entry.window.emptied_profile.clone();
         let mut made = Vec::with_capacity(entry.tabs.len());
         let tabs = Arc::make_mut(&mut self.s.tabs);
         for closed in &entry.tabs {

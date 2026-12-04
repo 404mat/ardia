@@ -219,7 +219,6 @@ impl Tx<'_> {
             pinned_tile: false,
             pin_key: tab.pin_key.clone(),
             small,
-            switched_window: false,
             extra: Default::default(),
         }
     }
@@ -609,7 +608,7 @@ impl Tx<'_> {
                 let closes = !keeps_beside_top_apps
                     && (last_closes_window || w.kind == WindowKind::LittleArdia);
                 let shows_next = closes
-                    .then(|| self.s.profile_left_after_closing(w, |t| gone.contains(t)))
+                    .then(|| self.s.profile_shown_after_closing(w, |t| gone.contains(t)))
                     .flatten();
                 if closes && kept_running && shows_next.is_none() {
                     closed_beside_top_apps += 1;
@@ -623,13 +622,12 @@ impl Tx<'_> {
                 closed_beside_top_apps,
             ));
         }
-        let mut switched = Vec::new();
+        let mut switched = 0;
         for (window, closes, shows_next) in emptied {
             match (closes, shows_next) {
-                (true, Some(profile)) => {
-                    self.land_on_awake_tab(&window, &profile, &gone);
-                    if self.switch_profile(&window, &profile).is_ok() {
-                        switched.push(window);
+                (true, Some((profile, landing))) => {
+                    if self.show_profile_left_open(&window, &profile, &landing) {
+                        switched += 1;
                     } else {
                         self.close_window(&window, false);
                     }
@@ -642,72 +640,36 @@ impl Tx<'_> {
                 }
             }
         }
-        let closed = self.remove_tabs(&regular, record);
-        for window in switched {
-            self.mark_switched_window(&closed, &window);
+        self.remove_tabs(&regular, record);
+        if switched > 0 {
             self.out
                 .counts
-                .push(("last_profile_tab_closes_show_next_profile", 1));
+                .push(("last_profile_tab_closes_show_next_profile", switched));
         }
     }
 
-    fn land_on_awake_tab(
+    fn show_profile_left_open(
         &mut self,
         window: &WindowId,
         profile: &ProfileId,
-        gone: &HashSet<&TabId>,
-    ) {
-        let Some(w) = self.s.windows.get(window).cloned() else {
-            return;
+        landing: &TabId,
+    ) -> bool {
+        let Some(emptied) = self.s.windows.get(window).map(|w| w.profile_id.clone()) else {
+            return false;
         };
-        let in_window = |id: &TabId| {
-            !gone.contains(id)
-                && self
-                    .s
-                    .tabs
-                    .get(id)
-                    .is_some_and(|t| t.window_id == *window && t.profile_id == *profile)
-        };
-        if w.active_tab_ids
-            .get(profile)
-            .is_some_and(|id| in_window(id) && !self.is_asleep(id))
-        {
-            return;
-        }
-        let awake = self.most_recent(
-            w.tab_ids
-                .iter()
-                .filter(|id| in_window(id) && !self.is_asleep(id)),
-        );
         if let Some(w) = self.window_mut(window) {
-            match awake {
-                Some(id) => {
-                    w.active_tab_ids.insert(profile.clone(), id);
-                }
-                None => {
-                    w.active_tab_ids.shift_remove(profile);
-                }
-            }
+            w.active_tab_ids.insert(profile.clone(), landing.clone());
         }
-    }
-
-    fn mark_switched_window(&mut self, closed: &[ClosedTab], window: &WindowId) {
-        let marked: HashSet<&EntryId> = closed
-            .iter()
-            .filter(|c| c.window_id == *window)
-            .map(|c| &c.id)
-            .collect();
-        if marked.is_empty() {
-            return;
+        if self.switch_profile(window, profile).is_err() {
+            return false;
         }
-        for entry in self
-            .closed_mut()
-            .tabs
-            .iter_mut()
-            .filter(|c| marked.contains(&c.id))
-        {
-            entry.switched_window = true;
+        if let Some(w) = self.window_mut(window) {
+            w.emptied_profile = Some(crate::windows::EmptiedProfile {
+                profile_id: emptied,
+                showing: profile.clone(),
+            });
         }
+        true
     }
 
     pub(super) fn clean_up_tabs(&mut self, ids: &[TabId]) {

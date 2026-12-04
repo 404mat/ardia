@@ -6,7 +6,7 @@ use crate::groups::{self, Groups, TabGroup};
 use crate::history::History;
 use crate::ids::{ProfileId, SplitId, TabId, WindowId};
 use crate::json::Fields;
-use crate::model::{EffectiveLayout, Millis, SidebarSide, TabLayout, TabPin};
+use crate::model::{EffectiveLayout, Millis, PageKind, SidebarSide, TabLayout, TabPin};
 use crate::omnibox::engines::{SearchEngine, all_engines, engine_by_id, extension_engine_id};
 use crate::omnibox::suggest::SuggestionIndex;
 use crate::omnibox::typed_redirects::{TypedRedirect, TypedRedirects};
@@ -511,33 +511,55 @@ impl BrowserState {
                 .all(|t| t.id == *tab || self.ignored_on_close(t, keep))
     }
 
-    pub(crate) fn profile_left_after_closing(
+    pub(crate) fn profile_shown_after_closing(
         &self,
         w: &BrowserWindow,
         closing: impl Fn(&TabId) -> bool,
-    ) -> Option<ProfileId> {
+    ) -> Option<(ProfileId, TabId)> {
         if w.kind != WindowKind::Main {
             return None;
         }
-        let shown_at = |profile: &ProfileId| {
-            w.active_tab_ids
-                .get(profile)
-                .filter(|id| !closing(id))
-                .and_then(|id| self.tabs.get(id))
-                .filter(|t| t.window_id == w.id && t.profile_id == *profile)
-                .map(|t| t.last_active_at)
+        let keep = self.settings.keep_top_apps_running;
+        let holds_open_page = |t: &Tab| {
+            !closing(&t.id)
+                && t.window_id == w.id
+                && t.profile_id != w.profile_id
+                && !t.profile_id.is_incognito()
+                && self.profiles.contains_key(&t.profile_id)
+                && !t.url.is_empty()
+                && !self.ignored_on_close(t, keep)
+                && !(t.page.is_asleep() && self.in_pinned_container(t.id.as_str()))
         };
-        w.tab_ids
-            .iter()
-            .filter(|id| !closing(id))
-            .filter_map(|id| self.tabs.get(id))
-            .filter(|t| {
-                t.profile_id != w.profile_id
-                    && !t.profile_id.is_incognito()
-                    && self.profiles.contains_key(&t.profile_id)
-            })
-            .max_by_key(|t| (shown_at(&t.profile_id), t.last_active_at))
-            .map(|t| t.profile_id.clone())
+        let landing = |t: &Tab| {
+            (
+                !matches!(t.page.kind, PageKind::Asleep | PageKind::Frozen { .. }),
+                w.active_tab_ids.get(&t.profile_id) == Some(&t.id),
+                t.last_active_at,
+            )
+        };
+        let mut best: IndexMap<&ProfileId, &Tab> = IndexMap::new();
+        for t in w.tab_ids.iter().filter_map(|id| self.tabs.get(id)) {
+            if !holds_open_page(t) {
+                continue;
+            }
+            match best.get(&t.profile_id) {
+                Some(b) if landing(b) >= landing(t) => {}
+                _ => {
+                    best.insert(&t.profile_id, t);
+                }
+            }
+        }
+        best.into_iter()
+            .max_by_key(|(profile, t)| (w.profiles_left_at.get(*profile), t.last_active_at))
+            .map(|(profile, t)| (profile.clone(), t.id.clone()))
+    }
+
+    pub fn lists_closed_in(&self, w: &BrowserWindow, profile: Option<&ProfileId>) -> bool {
+        let default = ProfileId::new(&self.settings.default_profile_id);
+        let owner = profile
+            .filter(|p| self.profiles.contains_key(*p))
+            .unwrap_or(&default);
+        w.lists_closed_from(owner)
     }
 
     fn pinned_items_remain_without(&self, tab: &TabId) -> bool {
@@ -906,18 +928,16 @@ impl BrowserState {
     pub fn newest_closed(&self, window: Option<&WindowId>) -> Option<ClosedEntry<'_>> {
         let target = window.and_then(|w| self.windows.get(w));
         let private = target.is_some_and(|w| w.kind == WindowKind::Incognito);
-        let shown = |profile: &ProfileId| target.is_none_or(|w| &w.profile_id == profile);
+        let listed =
+            |profile: Option<&ProfileId>| target.is_none_or(|w| self.lists_closed_in(w, profile));
         self.closed.newest(|entry| match entry {
             ClosedEntry::Tab(c) if c.tab.profile_id.is_incognito() => {
                 target.is_some_and(|w| w.id == c.window_id)
             }
-            ClosedEntry::Tab(c) => {
-                !private
-                    && (shown(&c.tab.profile_id) || target.is_some_and(|w| c.reopens_in(&w.id)))
-            }
-            ClosedEntry::Window(c) => !private && c.window.profile_id.as_ref().is_none_or(shown),
+            ClosedEntry::Tab(c) => !private && listed(Some(&c.tab.profile_id)),
+            ClosedEntry::Window(c) => !private && listed(c.window.profile_id.as_ref()),
             ClosedEntry::Group(c) => {
-                !private && c.tabs.first().is_none_or(|t| shown(&t.profile_id))
+                !private && c.tabs.first().is_none_or(|t| listed(Some(&t.profile_id)))
             }
         })
     }

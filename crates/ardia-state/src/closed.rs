@@ -102,13 +102,6 @@ pub struct ClosedTab {
         deserialize_with = "json::true_flag"
     )]
     pub small: bool,
-    #[serde(
-        default,
-        skip_serializing_if = "json::is_false",
-        serialize_with = "json::serialize_true",
-        deserialize_with = "json::true_flag"
-    )]
-    pub switched_window: bool,
     #[serde(flatten)]
     pub extra: Fields,
 }
@@ -118,10 +111,6 @@ impl ClosedTab {
         row.as_object().is_some_and(|f| {
             json::string(f.get("id")) && f.get("tab").is_some_and(TabSnapshot::row_is_valid)
         })
-    }
-
-    pub fn reopens_in(&self, window: &WindowId) -> bool {
-        self.switched_window && self.window_id == *window
     }
 }
 
@@ -157,6 +146,18 @@ pub struct ClosedWindowFrame {
         deserialize_with = "json::lenient_option"
     )]
     pub auto_hide_tabs: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "indexmap::IndexMap::is_empty",
+        deserialize_with = "json::lenient"
+    )]
+    pub profiles_left_at: indexmap::IndexMap<ProfileId, Millis>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "json::lenient_option"
+    )]
+    pub emptied_profile: Option<crate::windows::EmptiedProfile>,
     #[serde(flatten)]
     pub extra: Fields,
 }
@@ -812,13 +813,7 @@ pub fn recently_closed_to_clear(
     let Some(w) = target.filter(|w| w.kind != WindowKind::Incognito) else {
         return gone;
     };
-    let default_profile = ProfileId::new(&state.settings.default_profile_id);
-    let listed = |profile: Option<&ProfileId>| {
-        profile
-            .filter(|p| state.profiles.contains_key(*p))
-            .unwrap_or(&default_profile)
-            == &w.profile_id
-    };
+    let listed = |profile: Option<&ProfileId>| state.lists_closed_in(w, profile);
     let closed = &state.closed;
     let tabs: Vec<&ClosedTab> = closed
         .tabs
