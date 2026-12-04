@@ -16,7 +16,7 @@ $c=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationEle
 $roots=[Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children,$c)
 if($Action -in @('click','key','close')) {
  Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class FeaturePointer { [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h,int m,IntPtr w,IntPtr l); }'
- $target=@($roots | Where-Object {$_.Current.Name -like "*$Node*"})
+ $target=@($roots | Where-Object {$_.Current.Name -eq $Node})
  if($target.Count -ne 1){throw 'Expected one native utility window'}
  $h=[IntPtr]$target[0].Current.NativeWindowHandle
  if($Action -eq 'close'){

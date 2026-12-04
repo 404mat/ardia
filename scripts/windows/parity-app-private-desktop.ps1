@@ -47,11 +47,12 @@ $original=[IntPtr]::Zero
 $isolated=$false
 $state=@{privateDesktop=$false;desktop=$null;initialWindows=$null;restored=$false;runs=@()}
 $exitCode=0
-function Invoke-Proof([string]$CaseOut,[bool]$SettingsOnly) {
+function Invoke-Proof([string]$CaseOut,[bool]$SettingsOnly,[string]$Modal='') {
  $arguments=@($python,$proof,'--app',$App,'--out',$CaseOut,'--source-label',$SourceLabel)
  if($isolated){$arguments+='--visible-isolated'}
  if($SettingsOnly){$arguments+='--settings-only-shutdown'}
  else{$arguments+='--focused-prompts'}
+ if($Modal){$arguments+=@('--modal',$Modal)}
  if(-not $isolated){
   & $python @($arguments | Select-Object -Skip 1) | ForEach-Object {Write-Host $_}
   return [int]$LASTEXITCODE
@@ -101,9 +102,9 @@ try {
  }
  $cases=@(@{name='results';settings=$false},@{name='settings-shutdown';settings=$true})
  if($SettingsOnly){$cases=@(@{name='settings-shutdown';settings=$true})}
- if($FeaturesOnly){$cases=@(@{name='results';settings=$false})}
+ if($FeaturesOnly){$cases=@('escape','space','replace','tab-space','tab-enter','close','close-window') | ForEach-Object {@{name="results/$_";settings=$false;modal=$_}}}
  foreach($item in $cases){
-  $code=Invoke-Proof (Join-Path $Out $item.name) $item.settings
+  $code=Invoke-Proof (Join-Path $Out $item.name) $item.settings $item.modal
   $state.runs+=@{name=$item.name;exitCode=$code}
   if($code -ne 0){$exitCode=1}
  }

@@ -18,13 +18,14 @@ p.add_argument('--out',required=True)
 p.add_argument('--settings-only-shutdown',action='store_true')
 p.add_argument('--visible-isolated',action='store_true')
 p.add_argument('--focused-prompts',action='store_true')
+p.add_argument('--modal',choices=['escape','space','replace','tab-space','tab-enter','close','close-window'])
 p.add_argument('--source-label',default='portable-app-cc800aa82b724fd2e3ed7caf4fea25300c84faf1')
 a=p.parse_args()
 out=Path(a.out).resolve();out.mkdir(parents=True,exist_ok=True)
 data=out/'data';data.mkdir()
 root=Path(__file__).resolve().parents[2]
 windows=os.name=='nt'
-rows=[];calls=[];seq=0;connection=None;proc=None;quit_requested=False
+rows=[];calls=[];seq=0;connection=None;proc=None;quit_requested=False;a11y_objects={}
 class Blocked(Exception):pass
 
 def save(name,value):
@@ -74,6 +75,7 @@ def rpc(method,params=None):
 def key(key,window=None):
  rpc('input',{'window':window or main,'actions':[{'type':'key','key':key}]});time.sleep(.4)
 def ui(action='dump',node=None):
+ global a11y_objects
  if windows:
   command=['pwsh','-NoProfile','-File',str(root/'scripts/windows/parity-app-ui.ps1'),'-AppPid',str(proc.pid),'-Action',action]
   if node:command+=['-Node',node]
@@ -81,6 +83,16 @@ def ui(action='dump',node=None):
   if r.returncode:raise Blocked('Windows UIA unavailable: '+r.stderr[-500:])
   return json.loads(r.stdout or '[]')
  import pyatspi
+ if action=='act':
+  captured=a11y_objects.get(node)
+  if captured is None:raise Blocked('accessible object was not captured from the current owner')
+  e=captured['object']
+  if e.name!=captured['name']:raise Blocked('accessible object changed before the ordinary action')
+  save('last-accessible-action',{'name':e.name,'owner':captured['owner'],'node':node,'pid':proc.pid})
+  act=e.queryAction()
+  if not act.nActions:raise Blocked('UI node has no ordinary action')
+  if not act.doAction(0):raise Blocked('UI action refused')
+  return True
  desktop=pyatspi.Registry.getDesktop(0);nodes=[];objects={};apps=[]
  def visit(e,path,parent,window,depth=0):
   if len(nodes)>1800 or depth>25:return
@@ -91,7 +103,7 @@ def ui(action='dump',node=None):
    try:
     box=e.queryComponent().getExtents(pyatspi.DESKTOP_COORDS);bounds=[box.x,box.y,box.width,box.height]
    except Exception:pass
-   nodes.append({'id':ident,'parent':parent,'name':name,'role':role,'window':window,'enabled':True,'checked':bool(e.getState().contains(pyatspi.STATE_CHECKED)),'focused':bool(e.getState().contains(pyatspi.STATE_FOCUSED)),'bounds':bounds});objects[ident]=e
+   nodes.append({'id':ident,'parent':parent,'name':name,'role':role,'window':window,'enabled':True,'checked':bool(e.getState().contains(pyatspi.STATE_CHECKED)),'focused':bool(e.getState().contains(pyatspi.STATE_FOCUSED)),'bounds':bounds});objects[ident]={'object':e,'name':name,'owner':window}
    for i in range(e.childCount):visit(e[i],path+[i],ident,window,depth+1)
   except Exception:pass
  for i in range(desktop.childCount):
@@ -101,11 +113,7 @@ def ui(action='dump',node=None):
    if pid==proc.pid:visit(app,[i],'','')
   except Exception as e:apps.append({'error':repr(e)})
  save('accessibility-apps',apps)
- if action=='act':
-  e=objects[node];act=e.queryAction()
-  if not act.nActions:raise Blocked('UI node has no ordinary action')
-  if not act.doAction(0):raise Blocked('UI action refused')
-  return True
+ a11y_objects=objects
  return nodes
 
 def shot(name):
@@ -121,21 +129,23 @@ def pointer(window,x,y):
   r=subprocess.run(['pwsh','-NoProfile','-File',str(root/'scripts/windows/parity-app-ui.ps1'),'-AppPid',str(proc.pid),'-Action','click','-Node',window,'-X',str(x),'-Y',str(y)],capture_output=True,text=True,timeout=10)
   if r.returncode:raise Blocked(r.stderr[-500:])
  else:
-  r=subprocess.run(['xdotool','search','--onlyvisible','--pid',str(proc.pid),'--name',window],capture_output=True,text=True,timeout=5)
+  r=subprocess.run(['xdotool','search','--onlyvisible','--pid',str(proc.pid),'--name','^'+window+'$'],capture_output=True,text=True,timeout=5)
   ids=r.stdout.split()
   if not ids:raise Blocked('ordinary native utility window unavailable: '+window)
   subprocess.run(['xdotool','mousemove','--window',ids[-1],str(x),str(y),'click','1'],check=True,timeout=5)
  time.sleep(.5)
-def import_native(action):
+def window_native(title,action):
  if windows:
-  command=['pwsh','-NoProfile','-File',str(root/'scripts/windows/parity-app-ui.ps1'),'-AppPid',str(proc.pid),'-Action','close' if action=='close' else 'key','-Node','Import']
+  command=['pwsh','-NoProfile','-File',str(root/'scripts/windows/parity-app-ui.ps1'),'-AppPid',str(proc.pid),'-Action','close' if action=='close' else 'key','-Node',title]
   if action!='close':command+=['-Key',action]
   r=subprocess.run(command,capture_output=True,text=True,timeout=10)
   if r.returncode:raise Blocked(r.stderr[-500:])
  else:
-  r=subprocess.run(['xdotool','search','--onlyvisible','--pid',str(proc.pid),'--name','Import'],capture_output=True,text=True,timeout=5)
+  import re
+  r=subprocess.run(['xdotool','search','--onlyvisible','--pid',str(proc.pid),'--name','^'+re.escape(title)+'$'],capture_output=True,text=True,timeout=5)
   ids=r.stdout.split()
-  if not ids:raise Blocked('normal Import window unavailable for '+action)
+  if len(ids)!=1:raise Blocked('one exact native owner required for '+title+': '+repr(ids))
+  save('native-owner-'+action,{'title':title,'id':ids[0],'pid':proc.pid})
   if action!='close':subprocess.run(['xdotool','key','--window',ids[-1],{'escape':'Escape','tab':'Tab','space':'space','enter':'Return'}[action]],check=True,timeout=5)
   else:
    import ctypes as c
@@ -157,7 +167,9 @@ def import_native(action):
     x.XFlush(display)
    finally:x.XCloseDisplay(display)
  time.sleep(.5)
+def import_native(action):window_native('Import from Another Browser',action)
 def clear_import():
+ if not any(n['name']=='Import from Another Browser' and any(k in n['role'].lower() for k in ['frame','window']) for n in ui()):return
  try:import_native('close')
  except Blocked:pass
 def find(name,window=None):
@@ -185,19 +197,19 @@ def close_dismissal():
  rpc('settings.set',{'values':{'warnBeforeClosingWindow':True}})
  target=rpc('windows.create',{'url':'ardia://history'})['id']
  rpc('new_tab',{'window':target,'url':'ardia://bookmarks'})
- time.sleep(.5);before=rpc('windows');key('ctrl-shift-w',target)
+ time.sleep(.5);before=rpc('windows');window_native('Bookmarks','close')
  def browser_cancel():return next((n for n in ui() if n['name']=='Cancel' and 'Import' not in n['window'] and 'Settings' not in n['window']),None)
  cancel=until(browser_cancel,10);shot('03-close-warning')
  ui('act',cancel['id']);until(lambda:not browser_cancel(),10);after_cancel=rpc('windows')
  assert target in json.dumps(after_cancel),'Cancel removed the browser window'
- key('ctrl-shift-w',target);until(browser_cancel,10)
+ window_native('Bookmarks','close');until(browser_cancel,10)
  key('escape',target);until(lambda:not browser_cancel(),10);after=rpc('windows');shot('04-close-dismissed')
  assert target in json.dumps(after),'Escape removed the browser window'
  return {'before':before,'afterCancel':after_cancel,'afterEscape':after,'target':target}
 def select_profiles(browser):
  nodes=ui();checkboxes=[n for n in nodes if 'Import' in n.get('window','') and 'check' in n.get('role','').lower()]
  if browser=='firefox' and not checkboxes:
-  pointer('Import',54,256)
+  pointer('Import from Another Browser',54,256)
  for node in checkboxes:
   if 'Import' in node.get('window','') and 'check' in node.get('role','').lower() and node.get('checked') is False:
    ui('act',node['id']);time.sleep(.2)
@@ -226,7 +238,7 @@ def import_browser(browser):
  clear_import()
  key('f8');time.sleep(1);shot('05-'+browser+'-import-choose')
  try:act('Firefox' if browser=='firefox' else 'Zen')
- except Blocked:pointer('Import',200,170 if browser=='firefox' else 230)
+ except Blocked:pointer('Import from Another Browser',200,170 if browser=='firefox' else 230)
  for label in ['History','Bookmarks','Favorites','Pinned Tabs']:
   try:
    n=find(label);role=n['role'].lower()
@@ -280,7 +292,7 @@ def clash(choice):
  if len(before)<2:raise Blocked('no secondary imported profile exists for an actual name clash')
  key('f8');time.sleep(.7)
  try:act('Firefox')
- except Blocked:pointer('Import',200,170)
+ except Blocked:pointer('Import from Another Browser',200,170)
  act('Continue');time.sleep(.8);picked=False
  for attempt in range(4):
   names=[n['name'] for n in ui()]
@@ -299,7 +311,7 @@ def clash(choice):
   for expected in ['Replace this profile','Import as new profile','Replace this profile']:
    import_native('tab');current=prompt_state();focus.append(current['focused'])
    assert current['focused']==expected,'Tab did not stay inside the prompt choices'
-  owner=state['owner']['bounds'];pointer('Import',int(owner[2]-50),int(owner[3]-28))
+  owner=state['owner']['bounds'];pointer('Import from Another Browser',int(owner[2]-50),int(owner[3]-28))
   current=prompt_state();assert current['focused']=='Replace this profile','backdrop click moved keyboard focus out of the active choice'
   assert {x['id'] for x in rpc('profiles.list')}=={x['id'] for x in before},'backdrop click applied an import'
   save('prompt-focus-and-backdrop',{'focusAfterTabs':focus,'afterBackdrop':current,'profilesUnchanged':True});shot('07-import-focus-contained')
@@ -314,7 +326,7 @@ def clash(choice):
   return {'before':before,'after':after,'tabsUnchanged':True,'freshOwnerOpened':True}
  if choice=='replace':
   button=next(n for n in state['choices'] if n['name']=='Replace this profile')['bounds'];owner=state['owner']['bounds']
-  pointer('Import',int(button[0]+button[2]/2-owner[0]),int(button[1]+button[3]/2-owner[1]))
+  pointer('Import from Another Browser',int(button[0]+button[2]/2-owner[0]),int(button[1]+button[3]/2-owner[1]))
  elif choice in ['tab-space','tab-enter']:
   import_native('tab');assert prompt_state()['focused']=='Replace this profile','Tab did not focus Replace'
   import_native('space' if choice=='tab-space' else 'enter')
@@ -337,6 +349,9 @@ for browser,source in [('firefox','Firefox'),('zen','zen')]:
   with (base/'profiles.ini').open('a') as f:f.write('\n[Profile1]\nName=Synthetic Firefox secondary\nIsRelative=1\nPath=Profiles/secondary\nDefault=0\n')
 for k in ['APPDATA' if windows else 'XDG_CONFIG_HOME']:env[k]=str(out/'sources')
 seed={'version':2,'profiles':{'default':{'id':'default','name':'Personal','color':'#007AFF','createdAt':1}},'profileOrder':['default'],'windows':[{'id':'app-features-w1','profileId':'default','incognito':False,'sidebarOpen':True,'frame':[80,80,1080,720],'createdAt':1,'tabIds':[],'activeTabIds':{}}],'windowOrder':['app-features-w1'],'focusedWindowId':'app-features-w1','tabs':[],'groups':[],'splits':[],'closedTabs':[],'closedWindows':[],'closedGroups':[],'cleanedTabs':[],'settings':{'defaultProfileId':'default','onboardingCompleted':True,'cliControl':True,'restoreSession':True,'warnBeforeQuitting':False,'warnBeforeClosingWindow':False,'warnBeforeClosingLastTab':False}}
+if a.modal:
+ seed['profiles']['modal-existing']={'id':'modal-existing','name':'Synthetic Firefox secondary','color':'#007AFF','createdAt':2}
+ seed['profileOrder'].append('modal-existing')
 (data/'session.json').write_text(json.dumps(seed))
 desktop_name=None
 if windows:
@@ -379,6 +394,9 @@ try:
  except Blocked:pass
  rpc('new_tab',{'window':main,'url':'about:blank'})
  if a.settings_only_shutdown:case('settings-only-shutdown',settings_only_shutdown)
+ elif a.modal:
+  rpc('settings.set',{'values':{'shortcuts':{'importBrowserData':'f8'}}})
+  case('normal-window-Cancel-and-Escape' if a.modal=='close-window' else 'import-clash-'+a.modal,close_dismissal if a.modal=='close-window' else lambda:clash(a.modal))
  else:
   case('ordinary-shortcuts-list-and-rebind',shortcuts)
   case('synthetic-firefox-import',lambda:import_browser('firefox'))
@@ -393,7 +411,8 @@ try:
   case('close-confirmation-Escape-keeps-window',close_dismissal)
 except Exception as e:
  names=['settings-only-shutdown'] if a.settings_only_shutdown else ['ordinary-shortcuts-list-and-rebind','close-confirmation-Escape-keeps-window','synthetic-firefox-import','synthetic-zen-import','import-clash-safe-dismissal','import-clash-explicit-replace','import-clash-close-cancels-run']
- if a.focused_prompts:
+ if a.modal:names=['normal-window-Cancel-and-Escape' if a.modal=='close-window' else 'import-clash-'+a.modal]
+ elif a.focused_prompts:
   names=[n for n in names if n!='synthetic-zen-import']+['import-clash-immediate-Space-is-safe','import-clash-Tab-Space-replaces','import-clash-Tab-Enter-replaces']
  for name in names:
   if not any(r['name']==name for r in rows):rows.append({'name':name,'status':'BLOCKED','detail':'startup/control: '+repr(e)})
@@ -401,7 +420,7 @@ except Exception as e:
 finally:
  if connection:
   try:
-   if not quit_requested:rpc('quit')
+   if not quit_requested:rpc('quit');quit_requested=True
   except Exception:pass
   try:connection.close()
   except Exception:pass
@@ -410,6 +429,7 @@ finally:
   except subprocess.TimeoutExpired:
    if windows:subprocess.run(['taskkill','/PID',str(proc.pid),'/T','/F'],capture_output=True)
    else:os.killpg(proc.pid,signal.SIGKILL)
+ if proc:save('process-exit',{'pid':proc.pid,'returnCode':proc.returncode,'quitRequested':quit_requested,'rustPanic':'panicked at' in (out/'stderr.log').read_text(errors='replace')})
  favicon_pages=[];favicon_bitmaps=0
  for db in data.rglob('Favicons'):
   try:
@@ -418,7 +438,7 @@ finally:
    favicon_pages.extend(x[0] for x in mappings);favicon_bitmaps+=count
    save('favicons-'+hashlib.sha256(str(db).encode()).hexdigest()[:8],{'path':str(db),'pages':mappings,'bitmaps':count})
   except Exception as e:save('favicon-read-error',repr(e))
- expected_icons=[] if a.settings_only_shutdown else [('firefox','https://www.mozilla.example/')]+([] if a.focused_prompts else [('zen','https://chat.example/room')])
+ expected_icons=[] if a.settings_only_shutdown or a.modal else [('firefox','https://www.mozilla.example/')]+([] if a.focused_prompts else [('zen','https://chat.example/room')])
  for browser,expected in expected_icons:
   imported=any(r['name']=='synthetic-'+browser+'-import' and r['status']=='PASS' for r in rows)
   rows.append({'name':browser+'-import-favicons','status':('PASS' if expected in favicon_pages and favicon_bitmaps>0 else 'FAIL') if imported else 'BLOCKED','detail':{'expectedPage':expected,'storedPages':favicon_pages,'bitmaps':favicon_bitmaps}})
