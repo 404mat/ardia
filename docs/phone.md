@@ -6997,12 +6997,17 @@ save a new password or update a changed one, and the saved login syncs to the Ma
   **Never for This Site** (Save only) and **Not Now**. A provisional navigation, a commit, switching or parking the
   tab, backgrounding or a session change dismisses it, and the answer is acted on only if the tab and session are
   still current. Save and Update run only if the same `PhoneLoginSession`, engine and logins connection are still
-  live, call `companionSaveLogin` with only the origin, username, seal and the tab's profile, then start a cycle; the
-  companion publishes one `pws:` upsert and the mirror shows it from the next view. A refusal shows "Ardia couldn’t
-  save this password." Never adds the origin to the local `never-saved` list (at most 500, oldest dropped, never
-  synced), which **Clear Never-Saved Sites** empties; if the list can't be written the site is skipped for this
-  session only and nothing is counted. A failed Offer to Save or Clear write returns the state as it is, with no
-  flag, so the switch and the count stay as they were; a failed "off" still holds for this session and reads as off. The logins module's state returns `offersToSave` and `neverSaved`, and
+  live. They call `companionSaveLogin` with only the tab's profile, the logins owner the decision was made against,
+  the origin, the username and the seal; the companion refuses if that profile's owner has changed, records the
+  revision it saw, drops the save if any device wrote that record since, and expires a save not published within 10
+  minutes. Ardia then waits, at most 30 s, for the next completed sync cycle and counts the save only when the synced
+  view holds exactly that seal for that owner, origin and username. A refusal, a failed cycle, the timeout or another
+  value winning shows "Ardia couldn’t save this password." once. Never adds the origin to the local `never-saved`
+  list (at most 500, oldest dropped, never synced), which **Clear Never-Saved Sites** empties; if the list can't be
+  written the site is skipped for this session only and nothing is counted. A failed Clear changes nothing: the
+  stored list, the sites skipped for this session and the count all stay. A failed Offer to Save write leaves the
+  switch as it was, except a failed "off", which holds off for this session and reads as off. Neither failure sets a
+  flag in the state. The logins module's state returns `offersToSave` and `neverSaved`, and
   `setOffersToSave` and `clearNeverSaved` emit `onLoginsChange`.
 - **Bounds.** The companion and native mirror share limits: 5,000 logins, a 4 MiB aggregate budget, at most 256
   contributing owners, usernames of at most 512 JSON-escaped UTF-8 bytes and Base64 seals of at most 8 KiB. Profile
@@ -7015,8 +7020,8 @@ save a new password or update a changed one, and the saved login syncs to the Ma
   native-picker fill increments `autofill_fills_list`; cancelled or failed authentication and failed password opening
   use `autofill_auth_cancelled`, `autofill_auth_failed` and `passwords_open_failed`. No per-page password operation is
   counted in Incognito. Mirror write/removal failures use `passwords_store_failed`. Saving counts
-  `passwords_save_offered` when the prompt shows, then `passwords_saved`, `passwords_updated`, `passwords_save_never`
-  (only when the never list was written) or `passwords_save_failed`. With sync on, each launch sends
+  `passwords_save_offered` when the prompt shows, then `passwords_saved` or `passwords_updated` (only once the synced
+  view holds the saved seal), `passwords_save_never` (only when the never list was written) or `passwords_save_failed`. With sync on, each launch sends
   `passwords_mirrored_bucket` and the legacy field `autofill_provider_enabled`, which now means the local in-Ardia
   filling setting on both phones, not an OS provider. Counts contain no URLs, site names, usernames or passwords.
   `autofill_fills_suggestion` remains an existing field for the Android direct-fill path; iPhone uses its native list.

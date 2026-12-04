@@ -182,6 +182,7 @@ public enum PagePasswordFields {
       }
       return bytes;
     };
+    const refusedInUsername = /(?!\u200d)[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\p{Co}\p{Cn}]/u;
     const report = message => {
       try { postReport?.postMessage(message); } catch {}
     };
@@ -206,7 +207,7 @@ public enum PagePasswordFields {
       const password = value.get.call(field);
       const username = names.length > 0 ? value.get.call(names[names.length - 1]) : "";
       if (typeof password !== "string" || typeof username !== "string" || password.length === 0 || !password.isWellFormed() || !username.isWellFormed()) return;
-      if (encoder.encode(password).length > 4096 || escapedBytes(username) > 512) return;
+      if (encoder.encode(password).length > 4096 || escapedBytes(username) > 512 || refusedInUsername.test(username)) return;
       const now = performance.now();
       if (reported && reported.username === username && reported.password === password && now - reported.at < 2000) return;
       const sent = { username, password, at: now };
