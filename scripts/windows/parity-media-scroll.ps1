@@ -123,8 +123,6 @@ public class ArdiaNativeWindow {
 }
 public static class ArdiaNative {
  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
- [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
- [DllImport("user32.dll")] public static extern void mouse_event(uint flags,uint dx,uint dy,uint data,UIntPtr extra);
  public delegate bool Callback(IntPtr hwnd, IntPtr state);
  [StructLayout(LayoutKind.Sequential)] public struct ScreenPoint { public int X,Y; }
  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(ScreenPoint point);
