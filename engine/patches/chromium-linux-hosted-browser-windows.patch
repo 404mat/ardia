@@ -11,13 +11,14 @@
  DEFINE_USER_DATA(WindowFeatureController);
  
  WindowFeatureController::WindowFeatureController(
-@@ -166,6 +170,12 @@
+@@ -166,6 +170,13 @@
  bool WindowFeatureController::SupportsWindowFeatureImpl(
      WindowFeature feature,
      bool check_can_support) const {
 +#if BUILDFLAG(IS_LINUX)
 +  if (g_ardia_linux_hosts_normal_windows &&
-+      browser_type_ == BrowserWindowInterface::Type::TYPE_NORMAL) {
++      browser_type_ == BrowserWindowInterface::Type::TYPE_NORMAL &&
++      !(check_can_support && feature == WindowFeature::kFeatureTabStrip)) {
 +    return false;
 +  }
 +#endif

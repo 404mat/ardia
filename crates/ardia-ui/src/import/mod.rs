@@ -66,6 +66,7 @@ pub enum Stage {
 }
 
 pub struct ImportWindowView {
+    prompt_window: ardia_state::WindowId,
     pub(crate) host: Arc<dyn UiHost>,
     pub(crate) state: Arc<BrowserState>,
     pub(crate) look: Look,
@@ -120,6 +121,10 @@ impl ImportWindowView {
         host.refresh_import_browsers();
         let target = Some(state.last_active_profile());
         let mut view = ImportWindowView {
+            prompt_window: ardia_state::WindowId::new(format!(
+                "import:{}",
+                window.window_handle().window_id().as_u64()
+            )),
             emit: Emit::new(cx.weak_entity(), Self::handle),
             host,
             state,
@@ -152,7 +157,8 @@ impl ImportWindowView {
             let running = matches!(view.stage, Stage::Started { .. })
                 && !view.progress.as_ref().is_some_and(|p| p.finished);
             if running {
-                view.host.cancel_import();
+                view.host
+                    .cancel_import_in_window(view.prompt_window.clone());
             }
             view.host.forget_import_keys();
             cx.set_global(ImportWindowOpen(false));
@@ -273,9 +279,14 @@ impl ImportWindowView {
             .profiles
             .iter()
             .filter(|profile| {
-                self.source_profiles.contains(&profile.id)
-                    || (browser.by_spaces()
-                        && profile.spaces.iter().any(|s| self.spaces.contains(&s.id)))
+                if browser.by_spaces() && !profile.spaces.is_empty() {
+                    profile.spaces.iter().any(|s| {
+                        self.spaces
+                            .contains(&browser.space_selection_id(profile, s))
+                    })
+                } else {
+                    self.source_profiles.contains(&profile.id)
+                }
             })
             .cloned()
             .collect()
@@ -419,7 +430,8 @@ impl ImportWindowView {
             after_run,
         };
         self.target_menu = false;
-        self.host.run_import(plan);
+        self.host
+            .run_import_in_window(plan, self.prompt_window.clone());
         self.refresh_progress();
     }
 
@@ -669,7 +681,8 @@ impl ImportWindowView {
                 }
                 "import:cancel" => {
                     if matches!(self.stage, Stage::Started { .. }) && !self.done_ready {
-                        self.host.cancel_import();
+                        self.host
+                            .cancel_import_in_window(self.prompt_window.clone());
                     }
                     window.remove_window()
                 }
@@ -1190,10 +1203,11 @@ fn profiles_body(view: &ImportWindowView) -> gpui::AnyElement {
             .spaces()
             .into_iter()
             .map(|(profile, space)| {
+                let selection = browser.space_selection_id(profile, space);
                 select_row(
                     view,
-                    format!("import-space:{}", space.id),
-                    view.spaces.contains(&space.id),
+                    format!("import-space:{selection}"),
+                    view.spaces.contains(&selection),
                     space_icon(space, &p),
                     if space.name.is_empty() {
                         "Space".to_owned()
@@ -1201,7 +1215,7 @@ fn profiles_body(view: &ImportWindowView) -> gpui::AnyElement {
                         space.name.clone()
                     },
                     Some(space_subtitle(browser, profile, space)),
-                    command(format!("import:space:{}", space.id)),
+                    command(format!("import:space:{selection}")),
                 )
             })
             .collect();

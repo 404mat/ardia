@@ -551,7 +551,6 @@ pub struct WaylandWindowStatePtr {
     callbacks: Rc<RefCell<Callbacks>>,
     frame_loop: Rc<Cell<FrameLoop>>,
     frame_ping: Ping,
-    native_views: Rc<super::native_views::WaylandNativeViews>,
 }
 
 impl WaylandWindowState {
@@ -775,7 +774,6 @@ pub enum ImeInput {
 impl Drop for WaylandWindow {
     fn drop(&mut self) {
         self.0.frame_loop.set(FrameLoop::Parked);
-        self.0.native_views.detach_all();
 
         let mut state = self.0.state.borrow_mut();
         let surface_id = state.surface.id();
@@ -871,10 +869,6 @@ impl WaylandWindow {
             .map(|viewporter| viewporter.get_viewport(&surface, &globals.qh, ()));
 
         let frame_ping = globals.frame_ping.clone();
-        let native_views = super::native_views::WaylandNativeViews::new(
-            globals.native_host.clone(),
-            surface.id().as_ptr() as usize as u64,
-        );
         let this = Self(WaylandWindowStatePtr {
             state: Rc::new(RefCell::new(WaylandWindowState::new(
                 handle,
@@ -892,7 +886,6 @@ impl WaylandWindow {
             callbacks: Rc::new(RefCell::new(Callbacks::default())),
             frame_loop: Rc::new(Cell::new(FrameLoop::Unconfigured)),
             frame_ping,
-            native_views,
         });
 
         // Kick things off
@@ -2062,17 +2055,7 @@ impl PlatformWindow for WaylandWindow {
         self.0.callbacks.borrow_mut().button_layout_changed = Some(callback);
     }
 
-    unsafe fn attach_native_view(
-        &self,
-        id: gpui::NativeViewId,
-        view: NonNull<c_void>,
-    ) -> Option<Box<dyn std::any::Any>> {
-        self.0.native_views.attach(id, view)
-    }
-
     fn draw(&self, scene: &Scene) -> bool {
-        let scale = self.borrow().scale;
-        self.0.native_views.draw(scene, scale);
         let mut state = self.borrow_mut();
         let state = &mut *state;
         let Some(renderer) = &mut state.renderer else {

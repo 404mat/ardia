@@ -39,17 +39,6 @@
    "detected": false
   },
   {
-   "id": "linux-wayland-native-host",
-   "source": "native",
-   "guard": "Experimental shared-display startup requires matching libwayland implementations and toolkit-owned surface/output tags. Registered parent surfaces must use the engine display and match their numeric handles. Placement resolves only live owned page tokens, checks the lease and same-parent sibling, rejects retiring profiles and invalid dimensions or scale, and hides unsupported composition. Native callbacks use registry IDs rather than borrowed Rust stack pointers.",
-   "checks": [
-    "engine/ardiacore-linux/tests/test_wayland_transport.py#def test_foreign_objects_and_library_identity",
-    "engine/ardiacore-linux/tests/test_wayland_transport.py#def test_embedded_page_claim_scale_stacking_and_teardown",
-    "engine/ardiacore-linux/tests/app_host_core_test.cc#void TestWindowSurfaceAndAttachedWindows"
-   ],
-   "detected": false
-  },
-  {
    "id": "windows-gpui-page-wheel",
    "source": "frame",
    "guard": "Windows page-view tokens are strict nonzero decimal HWND values resolved only through registered Ardia tabs and attached app windows. Forwarded wheel coordinates, deltas, time and backing units are finite and bounded, phases use an allowlist, and native forwarding bypasses the synchronous question to prevent repeated delivery. Missing or malformed handled answers retain normal Chromium dispatch. History reservation requires a live registered Aura view and question handler; main-document navigation, renderer loss, destruction and shutdown release it.",
@@ -2140,6 +2129,17 @@
     "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Research/ResearchProxy.swift#private func serve",
     "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Research/ResearchPageFetcher.swift#func fetch",
     "packages/phone/ios/ArdiaKit/Tests/ArdiaBrowserTests/ResearchAddressPolicyTests.swift#redirectsToPrivateServicesReturnNoSourceText"
+   ],
+   "detected": false
+  },
+  {
+   "id": "phone-favicons:iconAddresses",
+   "source": "page",
+   "guard": "Android fetches site icons for the tab favicons, the Space tiles and the Mac tabs widget only through HttpFaviconFetcher, which runs every hop through ResearchFetch with manual redirects (max 10), no cookies, no proxy and a 1 MiB cap, and only on the public web: each hop's host must pass ResearchAddressPolicy.allowsHost, which on Android takes an IPv4 literal only in canonical dotted decimal with no trailing dot (OkHttp connects to a numeric host without asking ResearchDns, and Android reads 010.0.0.1 as 10.0.0.1 where the policy would read octal), and ResearchDns refuses a name that resolves to any non-public address, so no icon address, redirect or DNS answer reaches a private, loopback, link-local, CGNAT, ULA or metadata address. The tab favicon shows the PNG made from those checked bytes (FaviconModule returns it as a data address), so React Native's image loader never fetches the icon address itself, and a look without that image shows no icon. iPhone's loaders are not covered yet (#6321)",
+   "checks": [
+    "packages/phone/android/src/main/java/com/ardia/design/FaviconPixels.kt#suspend fun fetch",
+    "packages/phone/android/src/main/java/com/ardia/research/ResearchFetch.kt#class ResearchDns",
+    "packages/phone/android/src/test/java/com/ardia/research/ResearchAddressPolicyTest.kt#faviconsAreFetchedOnlyFromThePublicWeb"
    ],
    "detected": false
   },

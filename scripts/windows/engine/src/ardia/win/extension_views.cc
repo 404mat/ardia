@@ -23,8 +23,8 @@
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/extensions/extension_popup_types.h"
 #include "components/sessions/content/session_tab_helper.h"
+#include "content/public/browser/page.h"
 #include "content/public/browser/render_frame_host.h"
-#include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/weak_document_ptr.h"
 #include "extensions/browser/extension_host_registry.h"
@@ -63,9 +63,9 @@ uint64_t g_popup_serial = 0;
 decltype(g_ardia_open_action_popup) g_previous_popup_hook = nullptr;
 decltype(g_ardia_win_active_extension_browser) g_previous_active_hook = nullptr;
 
-std::optional<bool> ActiveExtensionBrowser(BrowserWindowInterface* interface) {
-  if (!interface || !Host::Get()->Keeps(interface)) return std::nullopt;
-  auto* browser = static_cast<Browser*>(interface);
+std::optional<bool> ActiveExtensionBrowser(BrowserWindowInterface* browser_window) {
+  if (!browser_window || !Host::Get()->Keeps(browser_window)) return std::nullopt;
+  auto* browser = static_cast<Browser*>(browser_window);
   auto* contents = browser->GetTabStripModel()->GetActiveWebContents();
   auto* state = contents ? TabState::FromWebContents(contents) : nullptr;
   auto* frame = contents ? contents->GetPrimaryMainFrame() : nullptr;
@@ -85,10 +85,10 @@ void FailPending(Browser* browser) {
       base::BindOnce(std::move(callback), nullptr));
 }
 
-std::optional<bool> ActionPopup(BrowserWindowInterface& interface, const extensions::Extension& extension,
+std::optional<bool> ActionPopup(BrowserWindowInterface& browser_window, const extensions::Extension& extension,
                                 ShowPopupCallback& callback, std::string* error) {
-  if (!Host::Get()->Keeps(&interface)) return std::nullopt;
-  auto* browser = static_cast<Browser*>(&interface);
+  if (!Host::Get()->Keeps(&browser_window)) return std::nullopt;
+  auto* browser = static_cast<Browser*>(&browser_window);
   auto* contents = browser->GetTabStripModel()->GetActiveWebContents();
   auto* state = contents ? TabState::FromWebContents(contents) : nullptr;
   HWND parent = contents ? Host::Get()->ParentFor(contents) : nullptr;
@@ -103,10 +103,12 @@ std::optional<bool> ActionPopup(BrowserWindowInterface& interface, const extensi
   Pending().emplace(browser, PendingPopup{extension.id(), parent,
       contents->GetPrimaryMainFrame()->GetWeakDocumentPtr(), std::move(callback), serial});
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(FROM_HERE,
-      base::BindOnce([](Browser* browser, uint64_t serial) {
+      base::BindOnce([](base::WeakPtr<BrowserWindowInterface> owner, uint64_t serial) {
+        if (!owner) return;
+        auto* browser = static_cast<Browser*>(owner.get());
         auto found = Pending().find(browser);
         if (found != Pending().end() && found->second.serial == serial) FailPending(browser);
-      }, browser, serial), base::Seconds(10));
+      }, browser->GetWeakPtr(), serial), base::Seconds(10));
   Emit("bridge", base::DictValue().Set("event", "extensionActionPopup").Set("key", state->key())
       .Set("windowHandle", base::NumberToString(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(parent))))
       .Set("popup", base::DictValue().Set("extensionId", extension.id())));
@@ -156,6 +158,9 @@ class Surface : public extensions::ExtensionView,
     widget_->Init(std::move(params));
     widget_observation_.Observe(widget_.get());
     auto view = std::make_unique<views::WebView>(host_->browser_context());
+    if (popup_) {
+      view->EnableSizingFromWebContents(gfx::Size(25, 25), gfx::Size(800, 600));
+    }
     view_ = view.get();
     widget_->SetContentsView(std::move(view));
     view_->SetWebContents(contents());
@@ -167,8 +172,10 @@ class Surface : public extensions::ExtensionView,
     ::SetLastError(ERROR_SUCCESS);
     HWND previous = ::SetParent(window, parent_);
     if (!previous && ::GetLastError() != ERROR_SUCCESS) return false;
-    return ::SetWindowPos(window, nullptr, 0, 0, 1, 1,
-        SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED) != FALSE;
+    if (!::SetWindowPos(window, nullptr, 0, 0, 1, 1,
+        SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED)) return false;
+    widget_->ShowInactive();
+    return ::IsWindow(window) && ::GetParent(window) == parent_;
   }
 
   void Start() { host_->CreateRendererSoon(); }
@@ -203,11 +210,7 @@ class Surface : public extensions::ExtensionView,
           .Set("width", size.width()).Set("height", size.height()));
     }
   }
-  void RenderFrameCreated(content::RenderFrameHost* frame) override {
-    if (popup_ && frame == contents()->GetPrimaryMainFrame() && frame->GetView()) {
-      frame->GetView()->EnableAutoResize(gfx::Size(25, 25), gfx::Size(800, 600));
-    }
-  }
+  void RenderFrameCreated(content::RenderFrameHost*) override {}
   bool HandleKeyboardEvent(content::WebContents*, const input::NativeWebKeyboardEvent&) override { return false; }
   void OnLoaded() override {
     if (auto* state = TabState::FromWebContents(contents())) state->NoteNavigation();

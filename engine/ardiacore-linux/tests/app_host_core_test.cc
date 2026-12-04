@@ -197,17 +197,7 @@ void TestWindowSurfaceAndAttachedWindows() {
                                &fake_display) == ARDIA_ENGINE_ERROR_BAD_ARGUMENT);
   surface.nativeDisplay = &fake_display;
   assert(ValidateWindowSurface(&surface, ARDIA_ENGINE_SURFACE_WAYLAND,
-                               &fake_display) == ARDIA_ENGINE_ERROR_BAD_ARGUMENT);
-  surface.windowHandle = reinterpret_cast<uintptr_t>(surface.nativeSurface);
-  assert(ValidateWindowSurface(&surface, ARDIA_ENGINE_SURFACE_WAYLAND,
-                               &fake_display) == ARDIA_ENGINE_OK);
-  assert(ValidateWindowSurface(&surface, ARDIA_ENGINE_SURFACE_WAYLAND,
-                               nullptr) == ARDIA_ENGINE_ERROR_UNSUPPORTED);
-  assert(ValidateWindowSurface(&surface, ARDIA_ENGINE_SURFACE_X11,
                                &fake_display) == ARDIA_ENGINE_ERROR_UNSUPPORTED);
-  surface.nativeDisplay = nullptr;
-  assert(ValidateWindowSurface(&surface, ARDIA_ENGINE_SURFACE_WAYLAND,
-                               &fake_display) == ARDIA_ENGINE_ERROR_BAD_ARGUMENT);
 
   AttachedWindows attached;
   assert(attached.Count() == 0);

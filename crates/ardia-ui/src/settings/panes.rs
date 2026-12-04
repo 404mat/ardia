@@ -1683,6 +1683,10 @@ fn menu_layout() -> &'static MenuLayout {
 }
 
 fn build_menu_paths() -> MenuLayout {
+    build_menu_paths_on(Platform::current())
+}
+
+fn build_menu_paths_on(platform: Platform) -> MenuLayout {
     use ardia_engine::menu::{Menu, MenuContext, MenuItem, dia_menu_bar};
     fn shortcut_id(id: &str, arg: Option<&str>) -> String {
         match (id, arg) {
@@ -1693,26 +1697,34 @@ fn build_menu_paths() -> MenuLayout {
         }
     }
 
-    fn walk(menu: &Menu, path: &mut Vec<String>, out: &mut HashMap<String, Vec<String>>) {
+    fn walk(
+        menu: &Menu,
+        path: &mut Vec<String>,
+        out: &mut HashMap<String, Vec<String>>,
+        platform: Platform,
+        defaults: &std::collections::HashSet<String>,
+    ) {
         path.push(menu.title.clone());
         for item in &menu.items {
             match item {
                 MenuItem::Command(command)
-                    if (!command.hidden && command.arg.is_none())
+                    if ((!command.hidden
+                        || (!platform.is_mac() && defaults.contains(&command.command)))
+                        && command.arg.is_none())
                         || command.command == Command::TabSwitcher.id() =>
                 {
                     let id = shortcut_id(&command.command, command.arg.as_deref());
-                    if menu_command_on_platform(&id) {
+                    if menu_command_on_platform(&id, platform) {
                         out.entry(id).or_insert_with(|| path.clone());
                     }
                 }
                 MenuItem::Standard(standard) if !standard.hidden && !standard.alternate => {
                     let id = format!("std:{}", standard.action);
-                    if menu_command_on_platform(&id) {
+                    if menu_command_on_platform(&id, platform) {
                         out.entry(id).or_insert_with(|| path.clone());
                     }
                 }
-                MenuItem::Submenu(menu) => walk(menu, path, out),
+                MenuItem::Submenu(menu) => walk(menu, path, out, platform, defaults),
                 _ => {}
             }
         }
@@ -1722,9 +1734,14 @@ fn build_menu_paths() -> MenuLayout {
         app_name: "Ardia".to_owned(),
         ..MenuContext::default()
     });
+    let defaults = ardia_state::shortcuts::default_sources(platform, &[])
+        .into_iter()
+        .filter(|source| !source.keys.is_empty())
+        .map(|source| source.id)
+        .collect();
     let mut out = HashMap::new();
     for menu in &bar.menus {
-        walk(menu, &mut Vec::new(), &mut out);
+        walk(menu, &mut Vec::new(), &mut out, platform, &defaults);
     }
     let order = bar.menus.iter().map(|menu| menu.title.clone()).collect();
     let mut positions = HashMap::new();
@@ -1754,18 +1771,19 @@ fn build_menu_paths() -> MenuLayout {
     (out, order, positions)
 }
 
-fn menu_command_on_platform(id: &str) -> bool {
-    cfg!(target_os = "macos")
-        || !matches!(
-            id,
-            "std:hide:"
-                | "std:hideOtherApplications:"
-                | "std:unhideAllApplications:"
-                | "std:miniaturizeAll:"
-                | "std:arrangeInFront:"
-                | "toggleJavaScriptFromAppleEvents"
-                | "togglePageEngine"
-        )
+fn menu_command_on_platform(id: &str, platform: Platform) -> bool {
+    platform.is_mac()
+        || (crate::keybindings::command_is_bindable_on(platform, id)
+            && !matches!(
+                id,
+                "std:hide:"
+                    | "std:hideOtherApplications:"
+                    | "std:unhideAllApplications:"
+                    | "std:miniaturizeAll:"
+                    | "std:arrangeInFront:"
+                    | "toggleJavaScriptFromAppleEvents"
+                    | "togglePageEngine"
+            ))
 }
 
 #[derive(Clone)]
@@ -1885,6 +1903,14 @@ fn shortcut_state(view: &SettingsWindowView) -> (Rc<Vec<ResolvedShortcut>>, Rc<S
     (resolved, shown)
 }
 
+pub(super) fn parse_shortcut_query(
+    query: &str,
+    platform: Platform,
+) -> Option<ardia_state::shortcuts::Shortcut> {
+    ardia_state::shortcuts::Shortcut::parse_glyphs(query.trim())
+        .or_else(|| ardia_state::shortcuts::Shortcut::parse_combo(query.trim(), platform))
+}
+
 fn shortcut_sections(
     resolved: &[ResolvedShortcut],
     query: &str,
@@ -1893,8 +1919,7 @@ fn shortcut_sections(
     let platform = Platform::current();
     let filter_query = query.trim().to_lowercase();
     let words: Vec<&str> = filter_query.split_whitespace().collect();
-    let combo_keys = ardia_state::shortcuts::Shortcut::parse_glyphs(query.trim())
-        .map(|combo| combo.format(platform));
+    let combo_keys = parse_shortcut_query(query, platform).map(|combo| combo.format(platform));
     let mut found_by_keyword = false;
     let indices: Vec<usize> = resolved
         .iter()
@@ -3685,11 +3710,10 @@ pub(crate) fn key_hit_list(view: &SettingsWindowView) -> Rc<Listed<KeyHit>> {
 const RESULT_ROW_ESTIMATE: f32 = 38.0;
 
 fn resolve_key_hits(view: &SettingsWindowView) -> Vec<KeyHit> {
-    let query = view.query.trim();
-    let Some(combo) = ardia_state::shortcuts::Shortcut::parse_glyphs(query) else {
+    let platform = Platform::current();
+    let Some(combo) = parse_shortcut_query(&view.query, platform) else {
         return Vec::new();
     };
-    let platform = Platform::current();
     let sources = ardia_state::shortcuts::default_sources(platform, &view.state.profile_order);
     let map =
         crate::keybindings::resolve_bindings(platform, &sources, &view.state.settings.shortcuts);
@@ -3697,19 +3721,23 @@ fn resolve_key_hits(view: &SettingsWindowView) -> Vec<KeyHit> {
     let paths = menu_paths();
     COMMANDS
         .iter()
-        .filter(|spec| {
-            map.primary(spec.command.id()).is_some_and(|primary| {
-                crate::keybindings::desktop_quit_modifiers(platform, spec.command.id(), *primary)
-                    == combo
+        .map(|spec| (spec.command.id(), spec.title))
+        .chain([
+            (SWITCHER_FORWARD, "Tab Switcher (forward)"),
+            (SWITCHER_BACKWARD, "Tab Switcher (backward)"),
+        ])
+        .filter(|(id, _)| platform.is_mac() || paths.contains_key(*id))
+        .filter(|(id, _)| {
+            map.bindings(id).iter().any(|binding| {
+                crate::keybindings::desktop_quit_modifiers(platform, id, *binding) == combo
             })
         })
-        .map(|spec| {
-            let id = spec.command.id();
+        .map(|(id, title)| {
             let mut path = vec!["Shortcuts".to_owned()];
             path.extend(paths.get(id).cloned().unwrap_or_default());
             KeyHit {
                 id,
-                title: spec.title,
+                title,
                 keys: keys.clone(),
                 path: path.join(" \u{203a} "),
             }
@@ -3944,17 +3972,56 @@ pub fn sync_section(view: &SettingsWindowView) -> AnyElement {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn desktop_shortcut_paths_keep_shared_menus_and_exclude_mac_actions() {
-        let paths = super::menu_paths();
-        assert_eq!(paths["newTab"][0], "File");
-        assert_eq!(paths["reload"][0], "View");
-        assert!(paths.contains_key("std:copy:"));
-        assert!(paths.contains_key("tabSwitcher:forward"));
-        if !cfg!(target_os = "macos") {
-            assert!(!paths.contains_key("std:hide:"));
-            assert!(!paths.contains_key("toggleJavaScriptFromAppleEvents"));
-            assert!(!paths.contains_key("togglePageEngine"));
+    fn shortcut_queries_accept_platform_text_and_preserve_mac_glyphs() {
+        use ardia_state::shortcuts::Shortcut;
+
+        for platform in [Platform::Linux, Platform::Windows] {
+            assert_eq!(
+                parse_shortcut_query("Ctrl+T", platform),
+                Shortcut::parse_glyphs("⌘T")
+            );
+            assert_eq!(
+                parse_shortcut_query("Ctrl+Shift+Tab", platform),
+                Shortcut::parse_glyphs("⇧⌘⇥")
+            );
         }
+        assert_eq!(
+            parse_shortcut_query("⌃⇥", Platform::Mac),
+            Shortcut::parse_glyphs("⌃⇥")
+        );
+        assert_eq!(
+            parse_shortcut_query("Cmd+T", Platform::Mac),
+            Shortcut::parse_glyphs("⌘T")
+        );
+        assert!(parse_shortcut_query("New Tab", Platform::Windows).is_none());
+    }
+
+    #[test]
+    fn desktop_shortcut_paths_follow_registered_commands_and_keep_hidden_defaults() {
+        for platform in [Platform::Linux, Platform::Windows] {
+            let paths = super::build_menu_paths_on(platform).0;
+            assert_eq!(paths["newTab"][0], "File");
+            assert_eq!(paths["reload"][0], "View");
+            assert_eq!(paths["caretBrowsing"][0], "View");
+            assert_eq!(paths["toggleDevTools"][0], "View");
+            assert!(paths.contains_key("tabSwitcher:forward"));
+            for id in [
+                "std:copy:",
+                "std:paste:",
+                "std:cut:",
+                "std:undo:",
+                "std:hide:",
+                "toggleJavaScriptFromAppleEvents",
+                "togglePageEngine",
+            ] {
+                assert!(!paths.contains_key(id), "{platform:?}: {id}");
+            }
+        }
+        let mac = super::build_menu_paths_on(Platform::Mac).0;
+        assert!(mac.contains_key("std:copy:"));
+        assert!(mac.contains_key("std:hide:"));
+        assert!(!mac.contains_key("caretBrowsing"));
+        assert!(!mac.contains_key("toggleDevTools"));
     }
 
     use super::*;

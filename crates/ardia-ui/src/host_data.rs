@@ -596,6 +596,10 @@ pub struct ImportBrowser {
     pub safari_access: bool,
 }
 
+pub fn import_space_selection_id(profile: &str, space: &str) -> String {
+    format!("{}:{profile}{space}", profile.len())
+}
+
 impl ImportBrowser {
     pub fn by_spaces(&self) -> bool {
         self.sidebar != ImportSidebar::None
@@ -608,6 +612,18 @@ impl ImportBrowser {
             .collect()
     }
 
+    pub fn space_selection_id(
+        &self,
+        profile: &ImportBrowserProfile,
+        space: &ImportSpace,
+    ) -> String {
+        if self.sidebar == ImportSidebar::Zen {
+            import_space_selection_id(&profile.id, &space.id)
+        } else {
+            space.id.clone()
+        }
+    }
+
     pub fn default_spaces(&self) -> Vec<String> {
         let defaults: Vec<&ImportBrowserProfile> =
             self.profiles.iter().filter(|p| p.is_default).collect();
@@ -618,7 +634,7 @@ impl ImportBrowser {
                 defaults
             };
         from.iter()
-            .flat_map(|p| p.spaces.iter().map(|s| s.id.clone()))
+            .flat_map(|p| p.spaces.iter().map(move |s| self.space_selection_id(p, s)))
             .collect()
     }
 

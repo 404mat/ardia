@@ -138,9 +138,20 @@ fn family(plan: &ImportPlan) -> Family {
 }
 
 fn spaces_wanted(plan: &ImportPlan, all: Vec<SpaceSuggestion>) -> Vec<SpaceSuggestion> {
+    let zen = definition(&plan.source_id)
+        .is_some_and(|definition| definition.sidebar == ardia_ui::host_data::ImportSidebar::Zen);
     all.into_iter()
         .filter(|space| {
-            (!plan.spaces_chosen && plan.spaces.is_empty()) || plan.spaces.contains(&space.id)
+            (!plan.spaces_chosen && plan.spaces.is_empty())
+                || if zen {
+                    plan.spaces
+                        .contains(&ardia_ui::host_data::import_space_selection_id(
+                            &space.profile_id,
+                            &space.id,
+                        ))
+                } else {
+                    plan.spaces.contains(&space.id)
+                }
         })
         .map(|mut space| {
             if !wants(plan, "pinnedTabs") {
@@ -843,12 +854,20 @@ fn dia_profile_tabs(
 pub const UNLOCK_IN_WINDOW: &str = "Open Import Browser Data to unlock it";
 
 pub fn run(coordinator: &AppCoordinator, plan: ImportPlan) {
-    run_locked(coordinator, plan, Vec::new());
+    run_locked(coordinator, plan, Vec::new(), None);
+}
+
+pub fn run_in_window(
+    coordinator: &AppCoordinator,
+    plan: ImportPlan,
+    window: ardia_state::WindowId,
+) {
+    run_locked(coordinator, plan, Vec::new(), Some(window));
 }
 
 pub fn run_without_unlocking(coordinator: &AppCoordinator, mut plan: ImportPlan) {
     if family(&plan) == Family::Firefox {
-        run_locked(coordinator, plan, Vec::new());
+        run_locked(coordinator, plan, Vec::new(), coordinator.focused_window());
         return;
     }
     plan.without_key = true;
@@ -860,10 +879,15 @@ pub fn run_without_unlocking(coordinator: &AppCoordinator, mut plan: ImportPlan)
         .collect();
     plan.kinds
         .retain(|kind| !ENCRYPTED_KINDS.contains(&kind.as_str()));
-    run_locked(coordinator, plan, locked);
+    run_locked(coordinator, plan, locked, coordinator.focused_window());
 }
 
-fn run_locked(coordinator: &AppCoordinator, plan: ImportPlan, locked: Vec<String>) {
+fn run_locked(
+    coordinator: &AppCoordinator,
+    plan: ImportPlan,
+    locked: Vec<String>,
+    window: Option<ardia_state::WindowId>,
+) {
     let cancel = Arc::new(AtomicBool::new(false));
     if let Some(previous) = coordinator
         .bridge
@@ -896,6 +920,7 @@ fn run_locked(coordinator: &AppCoordinator, plan: ImportPlan, locked: Vec<String
     }
     let nothing_to_read = plan.kinds.is_empty();
     let run = coordinator.begin_import(&plan.source_name, stages);
+    coordinator.bridge.lock().import_prompt_window = window;
     coordinator.update_import(run, |progress| {
         progress.preparing = plan.profiles.len().max(1);
         for stage in &mut progress.stages {
@@ -2952,6 +2977,43 @@ mod tests {
         assert_eq!((stage.done, stage.state), (3, StageState::Done));
     }
 
+    #[test]
+    fn zen_workspace_choices_match_both_the_profile_and_source_uuid() {
+        use ardia_ui::host_data::import_space_selection_id;
+
+        let spaces = || {
+            ["native", "flatpak"]
+                .into_iter()
+                .map(|profile| SpaceSuggestion {
+                    id: "shared-workspace".into(),
+                    profile_id: profile.into(),
+                    ..Default::default()
+                })
+                .collect::<Vec<_>>()
+        };
+        let plan = ImportPlan {
+            source_id: "zen".into(),
+            spaces: vec![import_space_selection_id("flatpak", "shared-workspace")],
+            spaces_chosen: true,
+            ..Default::default()
+        };
+        let selected = spaces_wanted(&plan, spaces());
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].profile_id, "flatpak");
+        assert_eq!(selected[0].id, "shared-workspace");
+        let legacy = ImportPlan {
+            source_id: "arc".into(),
+            spaces: vec!["shared-workspace".into()],
+            spaces_chosen: true,
+            ..Default::default()
+        };
+        assert_eq!(spaces_wanted(&legacy, spaces()).len(), 2);
+        assert_ne!(
+            import_space_selection_id("a", "bc"),
+            import_space_selection_id("ab", "c")
+        );
+    }
+
     fn arc_plan(spaces: &[&str]) -> ImportPlan {
         ImportPlan {
             source_id: "arc".into(),
@@ -3412,6 +3474,54 @@ mod tests {
                 vec![dia_group("Desk", &["https://desk.example/"])],
             ),
         ]
+    }
+
+    #[test]
+    fn cancelled_or_superseded_clash_answers_never_ask_again_or_apply_data() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let _serial = crate::telemetry::test_client::serial();
+        for superseded in [false, true] {
+            let app = coordinator(|_| {});
+            let starter = app.store().snapshot().last_active_profile();
+            made_profile(&app, "Work");
+            made_profile(&app, "Other");
+            let before = app.store().snapshot();
+            let plan = dia_tabs_into(Some(starter));
+            let mut read = alpha_then_work();
+            read.push(dia_profile_read(
+                "Other",
+                "Profile 2",
+                vec![dia_group("Keep", &["https://keep.example/"])],
+            ));
+            let cancel = Arc::new(AtomicBool::new(false));
+            let run = app.begin_import(&plan.source_name, Vec::new());
+            let origin = ardia_state::WindowId::new("import:origin");
+            {
+                let mut bridge = app.bridge.lock();
+                bridge.import_cancel = Some(Arc::clone(&cancel));
+                bridge.import_prompt_window = Some(origin.clone());
+            }
+            ardia_ui::UiHost::cancel_import_in_window(
+                &*app,
+                ardia_state::WindowId::new("import:other"),
+            );
+            assert!(!cancel.load(Ordering::Acquire));
+            app.hold_confirmations();
+            app.apply_import_after_asking(run, Arc::clone(&cancel), plan, Ok(read), None);
+            app.poll_parked();
+            assert_eq!(app.held_confirmations(), 1);
+            if superseded {
+                app.begin_import("New run", Vec::new());
+            } else {
+                ardia_ui::UiHost::cancel_import_in_window(&*app, origin);
+                assert!(cancel.load(Ordering::Acquire));
+            }
+            app.answer_held_confirmations(false);
+            app.hold_confirmations();
+            app.poll_parked();
+            assert_eq!(app.held_confirmations(), 0);
+            assert!(Arc::ptr_eq(&app.store().snapshot(), &before));
+        }
     }
 
     #[test]

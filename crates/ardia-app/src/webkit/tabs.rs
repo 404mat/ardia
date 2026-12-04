@@ -77,6 +77,8 @@ pub struct EngineOffer {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ConfirmRequest {
     pub id: u64,
+    pub import_run: Option<u64>,
+    pub requires_visible: bool,
     pub window: Option<WindowId>,
     pub title: String,
     pub message: String,
@@ -86,12 +88,16 @@ pub struct ConfirmRequest {
 }
 
 impl ConfirmRequest {
-    pub fn answered(&self, index: Option<usize>) -> bool {
+    pub fn seen_answer(&self, index: Option<usize>) -> Option<bool> {
         match index {
-            Some(0) => true,
-            Some(1) => false,
-            _ => self.unshown,
+            Some(0) => Some(true),
+            Some(1) => Some(false),
+            _ => None,
         }
+    }
+
+    pub fn answered(&self, index: Option<usize>) -> bool {
+        self.seen_answer(index).unwrap_or(self.unshown)
     }
 
     pub fn buttons(&self) -> [gpui::PromptButton; 2] {
@@ -156,6 +162,29 @@ fn queue_move(book: &mut WebKitBook, tab: &TabId, mv: SiteMove) {
     }
 }
 
+enum ConfirmationAnswer {
+    WithFallback {
+        answer: oneshot::Sender<bool>,
+        unshown: bool,
+    },
+    #[cfg(not(target_os = "macos"))]
+    Seen(oneshot::Sender<Option<bool>>),
+}
+
+impl ConfirmationAnswer {
+    fn complete(self, choice: Option<bool>) {
+        match self {
+            Self::WithFallback { answer, unshown } => {
+                let _ = answer.send(choice.unwrap_or(unshown));
+            }
+            #[cfg(not(target_os = "macos"))]
+            Self::Seen(answer) => {
+                let _ = answer.send(choice);
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct WebKitBook {
     pub offers: HashMap<TabId, EngineOffer>,
@@ -173,7 +202,7 @@ pub struct WebKitBook {
     reported_urls: HashMap<TabId, String>,
     mode_generation: u64,
     probing_video: HashSet<TabId>,
-    confirms: HashMap<u64, oneshot::Sender<bool>>,
+    confirms: HashMap<u64, ConfirmationAnswer>,
     next_confirm: u64,
     visited: HashMap<TabId, String>,
     applied_zoom: HashMap<TabId, f64>,
@@ -2003,6 +2032,8 @@ impl AppCoordinator {
     ) -> oneshot::Receiver<bool> {
         self.ask_confirmation(ConfirmRequest {
             id: 0,
+            import_run: None,
+            requires_visible: false,
             window,
             title,
             message,
@@ -2012,8 +2043,28 @@ impl AppCoordinator {
         })
     }
 
-    pub(crate) fn ask_confirmation(&self, mut request: ConfirmRequest) -> oneshot::Receiver<bool> {
+    pub(crate) fn ask_confirmation(&self, request: ConfirmRequest) -> oneshot::Receiver<bool> {
         let (answer, reply) = oneshot::channel();
+        let unshown = request.unshown;
+        self.queue_confirmation(
+            request,
+            ConfirmationAnswer::WithFallback { answer, unshown },
+        );
+        reply
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn ask_confirmation_seen(
+        &self,
+        mut request: ConfirmRequest,
+    ) -> oneshot::Receiver<Option<bool>> {
+        let (answer, reply) = oneshot::channel();
+        request.requires_visible = true;
+        self.queue_confirmation(request, ConfirmationAnswer::Seen(answer));
+        reply
+    }
+
+    fn queue_confirmation(&self, mut request: ConfirmRequest, answer: ConfirmationAnswer) {
         request.id = {
             let mut bridge = self.bridge.lock();
             bridge.webkit.next_confirm += 1;
@@ -2022,12 +2073,15 @@ impl AppCoordinator {
             id
         };
         self.effect(ShellEffect::Confirm(request));
-        reply
     }
 
     pub fn answer_confirm(&self, id: u64, confirmed: bool) {
+        self.complete_confirmation(id, Some(confirmed));
+    }
+
+    pub(crate) fn complete_confirmation(&self, id: u64, choice: Option<bool>) {
         if let Some(answer) = self.bridge.lock().webkit.confirms.remove(&id) {
-            let _ = answer.send(confirmed);
+            answer.complete(choice);
         }
     }
 

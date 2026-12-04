@@ -1,5 +1,5 @@
 name: Engine CI
-run-name: Build the Linux GPUI app host with desktop input for 5077
+run-name: Build the integrated GPUI app and verify desktop history and startup
 on:
   push:
     branches: [agent-check/parity-5077-linux-app]
@@ -42,8 +42,16 @@ jobs:
           path: target/debug/libardia_app_host.so
           retention-days: 3
           if-no-files-found: error
-      - name: Test Linux control startup
-        run: cargo test --locked -p ardia-app --lib program_control::tests::linux_window_startup_keeps_control_writes_queued_until_the_launch_tail -- --exact
+      - name: Verify history restoration and control startup
+        run: |
+          for name in reconcile::tests::a_restore_keeps_navigation_flags_received_before_the_page_was_bound reconcile::tests::a_duplicate_tags_its_own_restore_key_without_loading_over_forward_history program_control::tests::linux_window_startup_keeps_control_writes_queued_until_the_launch_tail; do
+            cargo test --locked -p ardia-app --lib "$name" -- --exact | tee "$RUNNER_TEMP/focused.log"
+            grep -q '1 passed; 0 failed' "$RUNNER_TEMP/focused.log"
+          done
+      - name: Install ast-grep for the repository lint checks
+        run: |
+          npm install --no-save --no-package-lock --prefix "$RUNNER_TEMP/ast-grep" @ast-grep/cli@0.51.3
+          echo "$RUNNER_TEMP/ast-grep/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Verify the desktop crates under the Linux CI keyring
         run: |
           scripts/gpui-checks.sh --crates all fmt lint clippy

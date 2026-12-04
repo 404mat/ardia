@@ -100,8 +100,10 @@ class Surface : public content::WebContentsObserver, public views::WidgetObserve
     ::SetLastError(ERROR_SUCCESS);
     HWND previous = ::SetParent(handle, parent_);
     if (!previous && ::GetLastError() != ERROR_SUCCESS) return false;
-    return ::SetWindowPos(handle, nullptr, 0, 0, 1, 1,
-        SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED) != FALSE;
+    if (!::SetWindowPos(handle, nullptr, 0, 0, 1, 1,
+        SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED)) return false;
+    widget_->ShowInactive();
+    return ::IsWindow(handle) && ::GetParent(handle) == parent_;
   }
   HWND window() const {
     auto* native = widget_ ? widget_->GetNativeWindow() : nullptr;
