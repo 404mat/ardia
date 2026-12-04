@@ -1,6 +1,8 @@
 name: Engine CI
-run-name: Build and test the Windows x64 GPUI app host for 5077
-on: workflow_dispatch
+run-name: Build the Windows GPUI DLL with portable shaders and verify desktop features for 5077
+on:
+  push:
+    branches: [agent-check/parity-5077-win-app]
 permissions:
   contents: read
 jobs:

@@ -125,6 +125,7 @@ impl AppCoordinator {
         let folder = folder.clone();
         let known = *engine_profile;
         let mut closing = Vec::new();
+        let mut bindings = Vec::new();
         {
             let mut bridge = self.bridge.lock();
             if bridge
@@ -154,6 +155,7 @@ impl AppCoordinator {
             for tab in tabs {
                 bridge.pending_restores.remove(&tab);
                 if let Some(id) = bridge.tabs.by_left(&tab).copied() {
+                    bindings.push((tab, id));
                     if bridge.closing_tabs.insert(id) {
                         closing.push(id);
                     }
@@ -193,6 +195,18 @@ impl AppCoordinator {
                 app.release_hidden_of_profile(id);
             }
             let removed = matches!(result, Ok(true)) && app.commit_profile_deletion(intent);
+            if !removed {
+                for (tab, id) in bindings {
+                    let retired = match engine.tab_info(id) {
+                        Ok(info) => info.closed,
+                        Err(ardia_engine::EngineError::UnknownTab(missing)) => missing == id,
+                        Err(_) => false,
+                    };
+                    if retired && app.engine_tab(&tab) == Some(id) {
+                        app.unbind_tab(&tab);
+                    }
+                }
+            }
             ardia_telemetry::counts::count(if removed {
                 "profile_data_removed"
             } else {
@@ -211,9 +225,7 @@ impl AppCoordinator {
                 Err(problem)
             };
             for id in closing {
-                if engine.tab_info(id).is_ok_and(|info| !info.closed) {
-                    app.bridge.lock().closing_tabs.remove(&id);
-                }
+                app.bridge.lock().closing_tabs.remove(&id);
             }
             let waiters = app
                 .bridge
@@ -340,6 +352,117 @@ mod tests {
         assert!(!AppCoordinator::deletion_profile_matches(
             &engine, default, "Default"
         ));
+    }
+
+    #[test]
+    fn partial_retirement_on_refusal_reopens_the_same_rows_before_retry() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let world = crate::tab_lifecycle::tests::World::new(1);
+        let app = &world.app;
+        let personal = world.engine_tab(&world.front);
+        let window = app.store.snapshot().window_order[0].clone();
+        let work = app
+            .dispatch_action(Action::CreateProfile {
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            })
+            .unwrap()
+            .profile
+            .unwrap();
+        let mut work_tabs = Vec::new();
+        for name in ["parked", "live"] {
+            let tab = app
+                .dispatch_action(Action::NewTab {
+                    window: window.clone(),
+                    tab: NewTab {
+                        profile: Some(work.clone()),
+                        url: Some(format!("https://{name}.synthetic-work.example/")),
+                        ..NewTab::default()
+                    },
+                })
+                .unwrap()
+                .tab
+                .unwrap();
+            world.pump();
+            work_tabs.push(tab);
+        }
+        let parked = &work_tabs[0];
+        let live = &work_tabs[1];
+        let parked_native = world.engine_tab(parked);
+        let live_native = world.engine_tab(live);
+        let private_window = app
+            .dispatch_action(Action::OpenWindow {
+                kind: WindowKind::Incognito,
+                profile: Some(work.clone()),
+                url: Some("https://private.synthetic-work.example/".into()),
+                frame: None,
+            })
+            .unwrap()
+            .window
+            .unwrap();
+        world.pump();
+        let private = app.store.snapshot().windows[&private_window]
+            .active_tab()
+            .unwrap()
+            .clone();
+        let private_native = world.engine_tab(&private);
+        let before = app.store.snapshot();
+        let profile = app.engine_profile(&work).unwrap();
+        world.engine.answer_profile_deletion(
+            profile,
+            Some(Err(EngineError::failed("another owner refused to close"))),
+        );
+        world.engine.gate().hold(|kind| {
+            matches!(
+                kind,
+                ardia_engine::mock_gate::HeldKind::DeleteProfile { .. }
+            )
+        });
+        let mut refused = app.request_profile_deletion(&work);
+        assert_eq!(refused.try_recv().unwrap(), None);
+        world.engine.remove_tab_losing_its_events(parked_native);
+        app.begin_restore(parked);
+        world.engine.close(private_native).unwrap();
+        world.pump();
+        assert_eq!(app.engine_tab(&private), None);
+        assert!(app.store.snapshot().tabs.contains_key(&private));
+        assert_eq!(app.engine_tab(parked), Some(parked_native));
+        world.engine.gate().stop_holding();
+        assert_eq!(world.engine.gate().release_all(), 1);
+        app.poll_parked();
+        assert!(refused.try_recv().unwrap().unwrap().is_err());
+        assert_eq!(app.engine_tab(parked), None);
+        assert_eq!(app.engine_tab(live), Some(live_native));
+        for tab in [parked, &private] {
+            let after = app.store.snapshot();
+            assert_eq!(after.tabs[tab].url, before.tabs[tab].url);
+            assert_eq!(after.tabs[tab].page, before.tabs[tab].page);
+            assert!(!app.bridge.lock().pending_restores.contains_key(tab));
+        }
+        assert!(!app.bridge.lock().closing_tabs.contains(&parked_native));
+        assert!(!app.bridge.lock().closing_tabs.contains(&live_native));
+        assert_eq!(app.resolve_profile(&work), Some(profile));
+        app.dispatch_action(Action::ActivateTab {
+            tab: parked.clone(),
+        })
+        .unwrap();
+        world.pump();
+        let reopened = world.engine_tab(parked);
+        assert_ne!(reopened, parked_native);
+        assert_ne!(world.engine_tab(&private), private_native);
+        assert_eq!(app.engine_tab(live), Some(live_native));
+        assert_eq!(
+            world.engine.tab_info(reopened).unwrap().url,
+            before.tabs[parked].url
+        );
+        world.engine.answer_profile_deletion(profile, None);
+        let mut retry = app.request_profile_deletion(&work);
+        world.pump();
+        assert_eq!(retry.try_recv().unwrap(), Some(Ok(true)));
+        assert!(!app.store.snapshot().profiles.contains_key(&work));
+        assert!(app.store.snapshot().tabs.contains_key(&world.front));
+        assert!(!world.engine.tab_info(personal).unwrap().closed);
     }
 
     #[test]
