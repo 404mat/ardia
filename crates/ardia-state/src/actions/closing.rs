@@ -69,6 +69,11 @@ impl Tx<'_> {
                 return other;
             }
         }
+        if self.s.settings.after_closing_tab == AfterClosingTab::PreviouslyActive
+            && let Some(top_app) = self.top_app_left_for(w, profile, closed, gone)
+        {
+            return Some(top_app);
+        }
         let order: Vec<&TabId> = w
             .tab_ids
             .iter()
@@ -160,6 +165,55 @@ impl Tx<'_> {
                         .max_by_key(|t| self.s.tabs[*t].last_active_at)
                         .cloned()
                 }
+            }
+        }
+    }
+
+    fn top_app_left_for(
+        &self,
+        w: &BrowserWindow,
+        profile: &ProfileId,
+        closed: &TabId,
+        gone: &HashSet<TabId>,
+    ) -> Option<TabId> {
+        let top_app_id = self.s.tabs.get(closed)?.close_return_to.as_ref()?;
+        let top_app = self.s.tabs.get(top_app_id)?;
+        let still_there = !gone.contains(top_app_id)
+            && top_app.window_id == w.id
+            && &top_app.profile_id == profile
+            && crate::pin_share::is_top_app(top_app)
+            && !self.is_asleep(top_app_id);
+        let shown_last = || {
+            w.tab_ids
+                .iter()
+                .filter(|id| *id != top_app_id && !gone.contains(*id) && !self.is_asleep(id))
+                .filter_map(|id| self.s.tabs.get(id))
+                .filter(|tab| {
+                    &tab.profile_id == profile && !tab.unseen && !self.s.hidden_empty_card(tab)
+                })
+                .all(|tab| tab.last_active_at <= top_app.last_active_at)
+        };
+        (still_there && shown_last()).then(|| top_app_id.clone())
+    }
+
+    fn forget_returns_to(&mut self, top_apps: &[TabId]) {
+        if top_apps.is_empty() {
+            return;
+        }
+        let returning: Vec<TabId> = self
+            .s
+            .tabs
+            .values()
+            .filter(|t| {
+                t.close_return_to
+                    .as_ref()
+                    .is_some_and(|to| top_apps.contains(to))
+            })
+            .map(|t| t.id.clone())
+            .collect();
+        for id in returning {
+            if let Some(t) = self.tab_mut(&id) {
+                t.close_return_to = None;
             }
         }
     }
@@ -643,6 +697,8 @@ impl Tx<'_> {
             .filter(|id| self.s.tabs.contains_key(*id))
             .cloned()
             .partition(|id| record && self.s.in_pinned_container(id.as_str()));
+        let left_top_apps = self.pinned_panes(&pinned);
+        self.forget_returns_to(&left_top_apps);
         self.close_pinned(&pinned);
         let gone: HashSet<&TabId> = regular.iter().collect();
         let keep = self.keep_top_apps();
@@ -717,6 +773,7 @@ impl Tx<'_> {
             }
         }
         self.remove_tabs(&regular, record);
+        self.forget_returns_to(&left_top_apps);
         if switched > 0 {
             self.out
                 .counts

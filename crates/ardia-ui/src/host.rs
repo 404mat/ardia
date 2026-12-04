@@ -110,6 +110,7 @@ pub trait UiHost: Send + Sync + 'static {
     fn register_gpui_window(&self, window_id: WindowId, handle: AnyWindowHandle);
     fn unregister_gpui_window(&self, window_id: WindowId);
     fn raise_window(&self, _window_id: WindowId) {}
+    fn settings_pane_shown(&self, _pane: Option<&'static str>) {}
 
     fn replace_in_page(&self, _tab_id: TabId, _query: String, _replacement: String, _all: bool) {}
 

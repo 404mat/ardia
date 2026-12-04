@@ -1,7 +1,7 @@
 package com.ardia.browser
 
 class PageMediaIntake<R : Any> {
-    data class Heard<R>(val publish: Boolean, val renewed: Boolean, val frame: PageMediaFrames.Frame<R>?, val message: PageMediaMessage? = null)
+    data class Heard<R>(val publish: Boolean, val renewed: Boolean, val frame: PageMediaFrames.Frame<R>?, val message: PageMediaMessage? = null, val resumeUntil: Long? = null)
 
     val frames = PageMediaFrames<R>()
     private val budget = PageMediaBudget<R>(frames::holds)
