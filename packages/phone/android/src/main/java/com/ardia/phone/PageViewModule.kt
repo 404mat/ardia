@@ -275,6 +275,10 @@ class PageViewModule : Module() {
 
         AsyncFunction("mediaCommand") { pageId: String, command: String, seconds: Double? -> PhonePages.mediaCommand(pageId, command, seconds) }.runOnQueue(Queues.MAIN)
 
+        Function("pictureInPictureSupported") { -> PictureInPicture.supported(context) }
+
+        AsyncFunction("setMediaSettings") { settings: Map<String, Any?> -> PhonePages.setMediaSettings(context, settings).also { PictureInPicture.settingsChanged() } }.runOnQueue(Queues.MAIN)
+
         AsyncFunction("saveState") { pageId: String -> PhonePages.saveState(pageId) }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("answerRequest") { pageId: String, requestId: String, answer: RequestAnswerRecord, promise: Promise ->

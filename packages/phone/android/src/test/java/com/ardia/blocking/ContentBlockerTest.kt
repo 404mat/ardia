@@ -43,6 +43,21 @@ class ContentBlockerTest {
     }
 
     @Test
+    fun aListRuleOverBudgetIsLeftOutReportedPerEngineAndTheRestStillBlock() = runBlocking {
+        Fixture(catalog).use { fixture ->
+            fixture.serveSamples()
+            fixture.downloader.serve("https://lists.test/easylist.txt", resource("easylist-sample.txt") + "\n/x[a-z]{0,1000}y/\n")
+            val reported = java.util.concurrent.CopyOnWriteArrayList<Int>()
+            val blocker = ContentBlocker(BlockingSettings(fixture.store), fixture.lists(), fixture.scope, onRegexRulesOverBudget = { reported += it })
+            blocker.refreshIfDue(fixture.clock.now)
+            assertEquals(1, blocker.engine.stats.regexRulesOverBudget)
+            assertEquals("each installed engine reports its distinct rules once", listOf(1), reported.distinct())
+            assertFalse(blocker.blocks("https://site.test/xabcy", "https://news.test/", false))
+            assertTrue(blocker.blocks("https://000491b06a.com/x", "https://news.test/", false))
+        }
+    }
+
+    @Test
     fun aRelaunchServesTheCachedListsWithoutTheNetwork() = runBlocking {
         Fixture(catalog).use { fixture ->
             fixture.serveSamples()
