@@ -876,12 +876,14 @@ class LinuxAppHost : public BrowserCollectionObserver,
     display_dispatch_context_ = nullptr;
     DetachAllWindows();
     StopWatchingBrowsers();
+    weak_factory_.InvalidateWeakPtrs();
     keep_alive_.reset();
     g_ardia_linux_defer_quit = nullptr;
     g_ardia_linux_before_shutdown = nullptr;
   }
 
   void StopWatchingBrowsers() {
+    TabStripModelObserver::StopObservingAll(this);
     hosted_.clear();
     foreign_.clear();
     popup_browsers_.clear();
@@ -1419,7 +1421,9 @@ class LinuxAppHost : public BrowserCollectionObserver,
     pending_terminate_attempt_.reset();
     quit_committed_ = true;
     TheLifecycle().FinishStop();
+    DetachAllWindows();
     StopWatchingBrowsers();
+    weak_factory_.InvalidateWeakPtrs();
     keep_alive_.reset();
     g_ardia_linux_defer_quit = nullptr;
     g_ardia_linux_before_shutdown = nullptr;
@@ -1793,6 +1797,10 @@ class LinuxAppHost : public BrowserCollectionObserver,
                        uint64_t parent,
                        AppReply reply,
                        Profile* profile) {
+    if (library_stopped_ || quit_committed_) {
+      reply.SendError("Ardia is quitting");
+      return;
+    }
     if (!profile) {
       reply.SendError("profile not loaded");
       return;

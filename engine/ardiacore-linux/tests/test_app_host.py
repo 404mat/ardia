@@ -315,12 +315,23 @@ Log("stop_fn_(now)", 'x', 1'000);
 
     def test_the_app_library_stops_once_and_keeps_no_browser_it_stopped_watching(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()
-        self.assertIn('if (std::exchange(library_stopped_, true)) {', host)
+
+        def body(signature):
+            start = host.index(signature)
+            return host[start:host.index('\n  }\n', start)]
+
+        self.assertIn('if (std::exchange(library_stopped_, true)) {', body('  void StopLibrary() {'))
         self.assertEqual(host.count('browser_observation_.Reset();'), 1)
-        helper = host[host.index('  void StopWatchingBrowsers() {'):]
-        helper = helper[:helper.index('\n  }\n')]
-        for cleared in ('hosted_.clear();', 'foreign_.clear();', 'popup_browsers_.clear();', 'browser_observation_.Reset();'):
-            self.assertIn(cleared, helper)
+        for stop in ('  void StopLibrary() {', '  void FailStart('):
+            steps = body(stop)
+            for call in ('DetachAllWindows();', 'StopWatchingBrowsers();', 'weak_factory_.InvalidateWeakPtrs();'):
+                self.assertIn(call, steps, stop)
+            self.assertLess(steps.index('DetachAllWindows();'), steps.index('StopWatchingBrowsers();'), stop)
+        watching = body('  void StopWatchingBrowsers() {')
+        for cleared in ('TabStripModelObserver::StopObservingAll(this);', 'hosted_.clear();', 'foreign_.clear();',
+                        'popup_browsers_.clear();', 'browser_observation_.Reset();'):
+            self.assertIn(cleared, watching)
+        self.assertIn('if (library_stopped_ || quit_committed_) {', body('  void FinishCreateTab('))
 
     def test_app_host_wires_v2_api_never_dlcloses_and_hooks_lifecycle(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()
