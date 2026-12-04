@@ -9,7 +9,7 @@ import { countRender } from "../../state/app/interactionPerf";
 import { AppState, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View, type ViewInstance } from "react-native";
 import { SheetScrollContext, SheetScrollView, sheetPullTranslation, type SheetScroll } from "../ui/Sheet";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
-import Animated, { cancelAnimation, FadeIn, FadeOut, ReduceMotion, runOnJS, runOnUI, useAnimatedProps, useAnimatedReaction, useAnimatedStyle, useDerivedValue, useSharedValue, withSpring, withTiming, type SharedValue } from "react-native-reanimated";
+import Animated, { cancelAnimation, FadeIn, FadeOut, KeyboardState, ReduceMotion, runOnJS, runOnUI, useAnimatedProps, useAnimatedReaction, useAnimatedStyle, useDerivedValue, useSharedValue, withSpring, withTiming, type SharedValue } from "react-native-reanimated";
 import type { GestureType } from "react-native-gesture-handler";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { activateRow, cancelSearch, pageCovered, submitSearch, toggleTrayIncognito } from "../../state/browse/store";
@@ -55,7 +55,7 @@ import { presentVoiceSearchFrom } from "./VoiceSearchView";
 import { commandBarMotion, commandPanelPlace, useCommandBar } from "../duo/CommandBar";
 
 const LARGE_FONT_SCALE = 1.5;
-import { rememberedKeyboardHeight, useTrayKeyboard } from "./useTrayKeyboard";
+import { rememberedKeyboardHeight, usePrepareTabPage, useTrayKeyboard } from "./useTrayKeyboard";
 import { tabSwitchCuts } from "../../state/browse/tabSwitch";
 import { useKeyboardTopFromBottom } from "./useKeyboardHeight";
 import { chromeInk, chromeLayout, nativeClassicChrome } from "../ui/tokens";
@@ -266,6 +266,7 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
   const keyboard = useTrayKeyboard();
   const arrivesAtRest = useRef(searchState().arrival === "atRest").current;
   const cutsIn = useRef(tabSwitchCuts() && !closing).current;
+  const android = Platform.OS === "android";
   const bornStandby = useRef(standby).current;
   const keepsField = useRef<boolean | null>(null);
   if (bornStandby && !standby && keepsField.current === null) keepsField.current = searchState().text === (standbyKeptText ?? "");
@@ -274,10 +275,12 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
   const [departed, setDeparted] = useState(false);
   const back = useSharedValue(0);
   const departing = useRef(false);
+  const departureLift = useSharedValue<number | null>(null);
   const beginDeparture = () => {
     if (!panel || reduceMotion || departing.current) return;
     departing.current = true;
-    runOnUI(() => {
+    if (android) departureLift.value = currentLift();
+    else runOnUI(() => {
       "worklet";
       if (heldLift.value < 0) heldLift.value = liveLift(keyboard.height.value, bottomNow.value, hasLanded.value, false);
     })();
@@ -286,7 +289,7 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
   const hasLanded = useSharedValue(arrivesAtRest || cutsIn);
   const isClosing = useSharedValue(closing);
   const dim = useSharedValue(cutsIn ? 1 : 0);
-  const pinned = useSharedValue(cutsIn);
+  const pinned = useSharedValue(cutsIn && !android);
   const floor = useSharedValue(0);
   const tabId = useSelectedTabId();
   const standbyLayout = useStandbyLayout();
@@ -295,6 +298,23 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
   const armedNow = useRef(0);
   const revealed = useSharedValue(0);
   const [furnished, setFurnished] = useState(!bornStandby);
+  const [frostReady, setFrostReady] = useState(!android);
+  useAnimatedReaction(
+    () => android && !standby && !closing && keyboard.state.value === KeyboardState.OPEN,
+    (settled, was) => {
+      if (settled && !was) runOnJS(setFrostReady)(true);
+    },
+    [android, standby, closing],
+  );
+  useEffect(() => {
+    if (!android || standby || closing || frostReady) return;
+    const deadline = setTimeout(() => {
+      const state = keyboard.state.value;
+      if (state !== KeyboardState.OPENING && state !== KeyboardState.CLOSING) setFrostReady(true);
+    }, ANDROID_TRAY_FROST_DEADLINE_MS);
+    return () => clearTimeout(deadline);
+  }, [android, standby, closing, frostReady]);
+  usePrepareTabPage(!standby && !closing, keyboard.state);
   const shownNow = useDerivedValue(() => shownForGeneration(armed.value, standbyShownEarly.value, revealed.value, deckTurn.live.value, deckTurn.appliedTurn.value));
   const revealStyle = useAnimatedStyle(() => ({ opacity: !standby || shownNow.value ? 1 : 0 }));
   const revealProps = useAnimatedProps<{ pointerEvents: "box-none" | "none"; importantForAccessibility: "auto" | "no-hide-descendants" }>(() => {
@@ -324,7 +344,7 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
       if (bornStandby && revealed.value !== armedNow.current) revealed.value = armedNow.current;
       return;
     }
-    if (cutsIn) floor.value = firstLift(keyboard.full.value, window.height);
+    if (cutsIn && !android) floor.value = firstLift(keyboard.full.value, window.height);
     traceSlice("standby ready");
     const generation = nextStandbyGeneration();
     armedNow.current = generation;
@@ -386,7 +406,11 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
   const safeBottom = insets.bottom;
   const panel = useDesign() === "redesigned";
   const keyboardRoom = useKeyboardRoom(keyboard.target, closing, standby, window.width, window.height);
-  const resting = Math.max(keyboardRoom, safeBottom);
+  const submitting = android && closing && searchState().ending === "submitted";
+  const liveResting = Math.max(keyboardRoom, safeBottom);
+  const openResting = useRef(liveResting);
+  if (!closing) openResting.current = liveResting;
+  const resting = submitting ? openResting.current : liveResting;
   const commandPlacement = useCommandBar(resting);
   const command = panel ? commandPlacement : null;
   const arcPanel = panel && command === null;
@@ -405,7 +429,10 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
   }, [arcPanel, standby]);
   const baseTrayHeight = searchTrayHeight({ commandBarMaxHeight: command?.maxHeight ?? null, placement, place, fieldHeight, fontScale: window.fontScale, rowsHeight, windowHeight: window.height, safeTop: insets.top, resting });
   const pinsBlock = usePanelPins({ closing, standby, room: arcPanel && furnished ? pinsRoom(window.height, insets.top, place, resting, baseTrayHeight) : 0 });
-  const trayHeight = baseTrayHeight + pinsBlock.height;
+  const liveTrayHeight = baseTrayHeight + pinsBlock.height;
+  const openTrayHeight = useRef(liveTrayHeight);
+  if (!closing) openTrayHeight.current = liveTrayHeight;
+  const trayHeight = submitting ? openTrayHeight.current : liveTrayHeight;
   const extend = placement === "underKeyboard" ? window.height : 0;
   const closedOnPressIn = useRef(false);
   const closeFromTouch = (): boolean => {
@@ -443,8 +470,8 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
     landing.value = landed ? 1 : 0;
     if (cutsIn) {
       dim.value = 1;
-      pinned.value = true;
-      floor.value = firstLift(keyboard.full.value, window.height);
+      pinned.value = !android;
+      if (!android) floor.value = firstLift(keyboard.full.value, window.height);
       if (searchState().arrival === "atRest") arrival.value = 1;
       if (!arrivesAtRest && searchState().arrival === "atRest") launchTrayUp();
       return;
@@ -540,6 +567,10 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
     },
   );
 
+  useLayoutEffect(() => {
+    if (submitting) beginDeparture();
+  }, [submitting]);
+
   useEffect(() => {
     if (!closing) return;
     isClosing.value = true;
@@ -611,9 +642,9 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
   };
   const currentLift = () => {
     "worklet";
-    return liftOf(heldLift.value, keyboard.height.value, keyboard.full.value, hasLanded.value, isClosing.value, pinned.value, floor.value);
+    return departureLift.value ?? liftOf(heldLift.value, keyboard.height.value, keyboard.full.value, hasLanded.value, isClosing.value, pinned.value, floor.value);
   };
-  const dimStyle = useAnimatedStyle(() => ({ opacity: dim.value * arrival.value * (1 - clampedProgress(drag.value, trayHeight + liftOf(heldLift.value, keyboard.height.value, keyboard.full.value, hasLanded.value, isClosing.value, pinned.value, floor.value))) }), [trayHeight, safeBottom]);
+  const dimStyle = useAnimatedStyle(() => ({ opacity: dim.value * arrival.value * (1 - clampedProgress(drag.value, trayHeight + currentLift())) }), [trayHeight, safeBottom]);
   const covered = useTrayCovers((state) => state.covers > 0);
   const voicePresented = useVoice((state) => state.presented);
   const trayOnTop = !closing && !covered && !voicePresented && !standby;
@@ -638,10 +669,10 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
   }, [trayOnTop]);
   const trayMotionNow = () => {
     "worklet";
-    return landing.value + keyboard.height.value + keyboard.full.value + drag.value + back.value + heldLift.value + dim.value + arrival.value;
+    return landing.value + keyboard.height.value + keyboard.full.value + drag.value + back.value + heldLift.value + (departureLift.value ?? 0) + dim.value + arrival.value;
   };
   const trayStyle = useAnimatedStyle(() => {
-    const lift = liftOf(heldLift.value, keyboard.height.value, keyboard.full.value, hasLanded.value, isClosing.value, pinned.value, floor.value);
+    const lift = currentLift();
     const rise = reduceMotion ? 1 : Math.max(landing.value, keyboardProgress(keyboard.height.value, keyboard.full.value, 0));
     if (command) return commandBarMotion(Math.max(landing.value, keyboardProgress(keyboard.height.value, keyboard.full.value, 0)), dim.value, reduceMotion, drag.value, back.value * trayBackTravel);
     return {
@@ -679,7 +710,7 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
             trayStyle,
           ]}
         >
-          <SearchPanelFace incognito={incognito} dark={theme.dark} panelRadius={panelRadius} corners={corners} waiting={standby || !furnished} frostHeight={extend > 0 ? trayHeight : undefined} />
+          <SearchPanelFace incognito={incognito} dark={theme.dark} panelRadius={panelRadius} corners={corners} waiting={standby || !furnished || !frostReady} frostHeight={extend > 0 ? trayHeight : undefined} />
           <View style={[styles.clip, panelCornerStyle(panelRadius, corners), { height: trayHeight }]}>
             <SearchPanelContext.Provider value={arcPanel}>
             <SearchPanelLastRowRadius.Provider value={lastRowBottomRadius(panelRadius, corners)}>
@@ -715,7 +746,7 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
           trayStyle,
         ]}
       >
-        {incognito ? null : furnished && !standby ? <LookFrost source={SURFACES_FROST} variant="sheet" cornerRadius={panelRadius} fill={theme.canvas} style={StyleSheet.absoluteFill} /> : <View testID="traySheetSolidFace" pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: theme.canvas, borderRadius: panelRadius }]} />}
+        {incognito ? null : furnished && !standby && frostReady ? <LookFrost source={SURFACES_FROST} variant="sheet" cornerRadius={panelRadius} fill={theme.canvas} style={StyleSheet.absoluteFill} /> : <View testID="traySheetSolidFace" pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: theme.canvas, borderRadius: panelRadius }]} />}
         <View style={{ height: trayHeight }}>
           <TrayContentContext.Provider value={measuredRows}>
             <GestureDetector gesture={dismissDrag}>
@@ -737,6 +768,7 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
 }
 
 
+const ANDROID_TRAY_FROST_DEADLINE_MS = 350;
 const STANDBY_FURNISH_AFTER_MS = 150;
 const STANDBY_FURNISH_IDLE_MS = 1000;
 

@@ -30,6 +30,7 @@ import { useMaterialTheme } from "../ui/materialTheme";
 import { MATERIAL_SEGMENT_GAP, materialBottomBar, materialDuration, materialSegmentCorners, materialShape, materialSize, materialType } from "../ui/materialTokens";
 import { SuggestionRow } from "./SuggestionRow";
 import { NewTabPins } from "./NewTabPins";
+import { usePrepareTabPage } from "./useTrayKeyboard";
 
 const SHEET_ABOVE_KEYBOARD = 340;
 const FOCUS_AFTER_ENTER_MS = 32;
@@ -54,6 +55,7 @@ export function useMaterialSheetSearch(searching: boolean): MaterialSheetSearch 
   const surface = useSurface();
   const { height, width, fontScale } = useWindowDimensions();
   const keyboard = useAnimatedKeyboard({ isStatusBarTranslucentAndroid: true, isNavigationBarTranslucentAndroid: true });
+  usePrepareTabPage(searching, keyboard.state);
   const preferred = SHEET_ABOVE_KEYBOARD + materialBottomBar.field * (fontScale - 1);
   const bodyMaxHeight = trayMaxHeight(preferred, height - insets.top, insets.bottom, materialSize.topAppBar);
   const keyboardPeak = useSharedValue(0);

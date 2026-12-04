@@ -1,7 +1,14 @@
 import { useEffect, useState } from "react";
 import { Keyboard, Platform, useWindowDimensions } from "react-native";
 import { KeyboardState, runOnJS, useAnimatedKeyboard, useAnimatedReaction, useSharedValue, type SharedValue } from "react-native-reanimated";
+import { hardwareKeyboardShown } from "@ardia/phone-native";
+import { whenIdle } from "../../lib/whenIdle";
 import { keyboardIsUp, TRAY_LIFT } from "../../lib/trayMotion";
+import { pages } from "../../platform/pages";
+import { useSearchSession } from "../../state/search/hooks";
+import { searchState } from "../../state/search/store";
+import { useIncognito } from "../../state/tabs/hooks";
+import { useTabs } from "../../state/tabs/store";
 import { keyboardTargets } from "../../platform/keyboard";
 import { currentPreferences, setPreference } from "../../state/settings/store";
 
@@ -33,7 +40,7 @@ function rememberKeyboardHeight(width: number, height: number, keyboard: number)
   setPreference("keyboardHeights", kept.join(";"));
 }
 
-export type TrayKeyboard = { height: SharedValue<number>; full: SharedValue<number>; target: number };
+export type TrayKeyboard = { height: SharedValue<number>; state: SharedValue<KeyboardState>; full: SharedValue<number>; target: number };
 
 export function useTrayKeyboard(): TrayKeyboard {
   const keyboard = useAnimatedKeyboard({ isStatusBarTranslucentAndroid: true, isNavigationBarTranslucentAndroid: true });
@@ -92,5 +99,33 @@ export function useTrayKeyboard(): TrayKeyboard {
       else if (state === KeyboardState.CLOSING) runOnJS(setTarget)(0);
     },
   );
-  return { height: keyboard.height, full, target };
+  return { height: keyboard.height, state: keyboard.state, full, target };
+}
+
+const WEB_VIEW_IDLE_DELAY_MS = 120;
+const WEB_VIEW_IDLE_TIMEOUT_MS = 1_000;
+
+export function usePrepareTabPage(enabled: boolean, state: SharedValue<KeyboardState>) {
+  const session = useSearchSession();
+  const incognito = useIncognito();
+  const [imeOpen, setImeOpen] = useState(false);
+  const prepares = Platform.OS === "android" && enabled && !incognito;
+  useAnimatedReaction(
+    () => prepares && state.value === KeyboardState.OPEN,
+    (open, was) => {
+      if (open !== was) runOnJS(setImeOpen)(open);
+    },
+    [prepares, state],
+  );
+  useEffect(() => {
+    if (!prepares || (!imeOpen && !hardwareKeyboardShown())) return;
+    return whenIdle(() => {
+      const tray = searchState();
+      const ime = state.value;
+      const settled = ime === KeyboardState.OPEN || (ime === KeyboardState.CLOSED && hardwareKeyboardShown());
+      if (settled && tray.open && tray.session === session && !tray.editsPage && !useTabs.getState().incognito) {
+        void pages.prepareNewPage()?.catch(() => undefined);
+      }
+    }, WEB_VIEW_IDLE_DELAY_MS, WEB_VIEW_IDLE_TIMEOUT_MS);
+  }, [prepares, state, imeOpen, session]);
 }

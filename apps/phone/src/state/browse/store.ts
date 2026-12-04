@@ -195,11 +195,11 @@ const show = (surface: Surface) => {
   useBrowse.setState({ surface });
 };
 
-export function openPage(url: string, origin: TabOrigin) {
+export function openPage(url: string, origin: TabOrigin, fromTray = false) {
   showPulledPage();
   takeLeavingPicture(null);
   dismissSearch("submitted");
-  const tab = openNewTab({ url, origin });
+  const tab = openNewTab({ url, origin }, fromTray && Platform.OS === "android" ? "afterFrame" : "now");
   if (origin === "search" && !tab.isPrivate) countUsage("searches");
   useBrowse.setState({ surface: "browsing", sheet: null, frozenOrder: null });
   return tab;
@@ -231,7 +231,7 @@ export function closeTabBackToOpeningApp(id: string): boolean {
 export function submitSearch(text: string): boolean {
   const target = enterTarget(text);
   if (!target) return false;
-  openPage(target.url, target.origin);
+  openPage(target.url, target.origin, true);
   return true;
 }
 
@@ -267,7 +267,7 @@ export function activateRow(row: TrayRow) {
     return;
   }
   const target = rowTarget(row);
-  if (target) openPage(target.url, target.origin);
+  if (target) openPage(target.url, target.origin, true);
 }
 
 function copyCalculation(value: string) {
@@ -1230,7 +1230,7 @@ function pageVisited(id: string, url: string, reported: string, kind: VisitKind)
   if (!tab) return;
   const title = pageNavigation(id)?.failure ? "" : reported;
   if (kind !== "restored") saveFrontTabSoon(id);
-  if (isSyncableUrl(url)) updateTabById(id, { url, title: title.trim() ? title : undefined });
+  if (isSyncableUrl(url)) updateTabById(id, { url: url === tab.url ? undefined : url, title: title.trim() ? title : undefined });
   const transition = transitions[kind];
   if (!transition || tab.isPrivate) return;
   if (warmedPages.has(id) && currentTabs().selectedId !== id) {
