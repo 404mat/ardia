@@ -860,6 +860,18 @@ test("a login saved on the phone reaches the Mac as one upsert in its owner's sc
   await phone.cycle();
   const ops = folder.logs(PHONE).flatMap((f) => f.ops).filter((op) => op.k.startsWith("pws:"));
   assert.deepEqual(ops.map((op) => [op.k, op.v]).sort(), [["pws:https://bank.example\nluke", updated], ["pws:https://shop.example\nada", saved]]);
+
+  const stale = { o: "https://shop.example", u: "zed", s: "c3RhbGUtemVk" };
+  assert.deepEqual(companionSaveLogin({ profile: P1, origin: stale.o, username: stale.u, sealed: stale.s, at: folder.now }), { saved: true });
+  folder.now += 60_000;
+  const newer = { o: "https://shop.example", u: "zed", s: "bmV3ZXItemVk" };
+  mac.put(s1, "pws:https://shop.example\nzed", newer);
+  await mac.sync();
+  folder.now += 1000;
+  await phone.cycle();
+  await mac.sync();
+  assert.deepEqual(mac.store[s1]!.get("pws:https://shop.example\nzed"), newer, "a save made before a newer record won is dropped, not published over it");
+  assert.equal(phone.state().logins!.length, 0);
 });
 
 test("pinning a page that already has a bookmark adds nothing, whether a Mac or the iPhone made it", async () => {
