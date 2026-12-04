@@ -179,7 +179,12 @@ try:
   try:connection=connect();return True
   except Exception:return False
  until(ready,120)
- rpc('hello',{'protocol':4});rpc('status');main='app-features-w1';rpc('new_tab',{'window':main,'url':'about:blank'})
+ rpc('hello',{'protocol':4});status=rpc('status');save('startup-status',status);main=status.get('focusedWindow')
+ if not main:raise Blocked('no restored ordinary browser window')
+ ui();time.sleep(.3)
+ try:act('Not now')
+ except Blocked:pass
+ rpc('new_tab',{'window':main,'url':'about:blank'})
  case('ordinary-shortcuts-list-and-rebind',shortcuts)
  case('close-confirmation-Escape-keeps-window',close_dismissal)
  case('synthetic-firefox-import',lambda:import_browser('firefox'))
