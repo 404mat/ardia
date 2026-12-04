@@ -576,9 +576,56 @@ fn a_drag_inside_the_open_strip_keeps_it_open_until_the_drag_leaves_it(cx: &mut 
             "a drag that leaves the strip starts its close delay"
         );
     });
+    cx.update_window(browser.handle.into(), |_, window, cx| {
+        window.dispatch_event(
+            gpui::MouseMoveEvent {
+                position: start,
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::none(),
+            }
+            .to_platform_input(),
+            cx,
+        );
+    })
+    .expect("the window is open");
+    crate::sidebar::tab_strip::with_peek(&browser.window, |peek| {
+        assert!(
+            peek.leave_at.is_none(),
+            "a drag that comes back before the delay ends keeps the strip open"
+        );
+        peek.tick(std::time::Instant::now() + crate::sidebar::tab_strip::PEEK_CLOSE_DELAY * 2);
+        assert!(peek.out, "the strip stays open under the returned drag");
+    });
     VisualTestContext::from_window(browser.handle.into(), cx).simulate_mouse_up(
         point(px(400.0), px(300.0)),
         MouseButton::Left,
         Modifiers::none(),
     );
+}
+
+#[gpui::test]
+fn typing_over_the_strip_then_moving_onto_the_page_starts_closing_it(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, VisualTestContext, point, px};
+
+    let browser = auto_hidden_top_strip_with_open_peek(cx);
+    let panel = browser.bounds(cx, "strip-peek").expect("the peeked strip");
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_move(panel.center(), None, Modifiers::none());
+    visual.simulate_keystrokes("x");
+    browser.redraw(cx);
+    crate::sidebar::tab_strip::with_peek(&browser.window, |peek| {
+        assert!(peek.out);
+        assert!(
+            peek.leave_at.is_none(),
+            "typing over the strip keeps it open"
+        );
+    });
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_move(point(px(400.0), px(300.0)), None, Modifiers::none());
+    crate::sidebar::tab_strip::with_peek(&browser.window, |peek| {
+        assert!(
+            peek.leave_at.is_some(),
+            "moving from the strip onto the page after typing starts its close delay"
+        );
+    });
 }

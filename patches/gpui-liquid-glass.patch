@@ -54051,7 +54051,7 @@ index 0000000000000000000000000000000000000000..72d5d1d7c3c81477c41f932895efe7c7
 +    }
 +}
 diff --git a/third_party/gpui/gpui_macos/src/window/native_views.rs b/third_party/gpui/gpui_macos/src/window/native_views.rs
-index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..044ab3c30042961ffddd118199f3614df445a2de 100644
+index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..13499ba9e419d1f9b1db68c771b6e442e729224d 100644
 --- a/third_party/gpui/gpui_macos/src/window/native_views.rs
 +++ b/third_party/gpui/gpui_macos/src/window/native_views.rs
 @@ -10,13 +10,20 @@
@@ -55087,7 +55087,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..044ab3c30042961ffddd118199f3614d
      if let Some(mut stacking) = stacking
          && stacking.front_to_back.len() > 1
      {
-@@ -498,86 +1159,714 @@ pub(super) fn apply_layout(window_state: &Rc<Mutex<MacWindowState>>, layout: Lay
+@@ -498,86 +1159,713 @@ pub(super) fn apply_layout(window_state: &Rc<Mutex<MacWindowState>>, layout: Lay
                      .iter()
                      .map(|subview| Retained::as_ptr(&subview))
                      .collect();
@@ -55274,8 +55274,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..044ab3c30042961ffddd118199f3614d
 +    let within_drift = |a: f64, b: f64| (a - b).abs() <= MAX_AUTORESIZING_DRIFT;
 +    let matches_parent = within_drift(frame.origin.x, parent_bounds.origin.x)
 +        && within_drift(frame.origin.y, parent_bounds.origin.y)
-+        && within_drift(frame.size.width, parent_bounds.size.width)
-+        && within_drift(frame.size.height, parent_bounds.size.height);
++        && frame.size == parent_bounds.size;
 +    if matches_parent {
 +        mark_full_bounds(sublayer);
 +    }
@@ -55867,7 +55866,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..044ab3c30042961ffddd118199f3614d
      /// Whether it is on screen. A view can be focused before it is shown, and
      /// stays focused when it is hidden.
      shown: bool,
-@@ -787,7 +2076,7 @@ fn window_superclass(this: &AnyObject) -> &'static AnyClass {
+@@ -787,7 +2075,7 @@ fn window_superclass(this: &AnyObject) -> &'static AnyClass {
  }
  
  /// Asks GPUI which native view, if any, a point in window coordinates reaches.
@@ -55876,7 +55875,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..044ab3c30042961ffddd118199f3614d
      window_state: &Rc<Mutex<MacWindowState>>,
      position_in_window: NSPoint,
  ) -> Option<NativeViewId> {
-@@ -796,29 +2085,92 @@ fn hit_test_native_view(
+@@ -796,29 +2084,92 @@ fn hit_test_native_view(
      if !lock.native_views.is_showing_any() {
          return None;
      }
@@ -55984,7 +55983,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..044ab3c30042961ffddd118199f3614d
              }
          }
          msg_send![super(this, class!(NSView)), hitTest: point]
-@@ -832,11 +2184,27 @@ extern "C" fn hit_test(this: &AnyObject, _: Sel, point: NSPoint) -> *mut AnyObje
+@@ -832,11 +2183,27 @@ extern "C" fn hit_test(this: &AnyObject, _: Sel, point: NSPoint) -> *mut AnyObje
  /// GPUI is also given the mouse-down, which reaches nothing behind the view but
  /// lets the window's own content notice a press outside it.
  extern "C" fn send_event(this: &AnyObject, _: Sel, event: *mut AnyObject) {
@@ -56015,7 +56014,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..044ab3c30042961ffddd118199f3614d
          };
          if let Some(key_down) = key_down_for_native_view(&window_state, this, event) {
              let key_code: u16 = msg_send![event, keyCode];
-@@ -845,8 +2213,17 @@ extern "C" fn send_event(this: &AnyObject, _: Sel, event: *mut AnyObject) {
+@@ -845,8 +2212,17 @@ extern "C" fn send_event(this: &AnyObject, _: Sel, event: *mut AnyObject) {
                  return;
              }
              note_key_taken_before_view(&window_state, key_code, false);
@@ -56034,7 +56033,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..044ab3c30042961ffddd118199f3614d
              window_state.lock().native_views.delivering_key_down = false;
              return;
          }
-@@ -870,7 +2247,7 @@ extern "C" fn send_event(this: &AnyObject, _: Sel, event: *mut AnyObject) {
+@@ -870,7 +2246,7 @@ extern "C" fn send_event(this: &AnyObject, _: Sel, event: *mut AnyObject) {
          if event_type == NSEventType::FlagsChanged {
              // The view with keyboard input is sent the change, and GPUI isn't,
              // though what GPUI draws can depend on the modifiers held.
@@ -56043,7 +56042,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..044ab3c30042961ffddd118199f3614d
              if let Some(modifiers_changed) =
                  modifiers_changed_beside_view(&window_state, this, event)
              {
-@@ -894,6 +2271,22 @@ extern "C" fn send_event(this: &AnyObject, _: Sel, event: *mut AnyObject) {
+@@ -894,6 +2270,22 @@ extern "C" fn send_event(this: &AnyObject, _: Sel, event: *mut AnyObject) {
          } else {
              None
          };
@@ -56066,7 +56065,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..044ab3c30042961ffddd118199f3614d
          if clicked.is_none() {
              let is_release = matches!(
                  event_type,
-@@ -907,29 +2300,29 @@ extern "C" fn send_event(this: &AnyObject, _: Sel, event: *mut AnyObject) {
+@@ -907,29 +2299,29 @@ extern "C" fn send_event(this: &AnyObject, _: Sel, event: *mut AnyObject) {
                      let mut lock = window_state.try_lock()?;
                      lock.native_views
                          .take_button_pressed_in_view(button)
@@ -56103,7 +56102,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..044ab3c30042961ffddd118199f3614d
          window_state.lock().native_views.clicked = None;
      }
  }
-@@ -941,7 +2334,7 @@ extern "C" fn send_event(this: &AnyObject, _: Sel, event: *mut AnyObject) {
+@@ -941,7 +2333,7 @@ extern "C" fn send_event(this: &AnyObject, _: Sel, event: *mut AnyObject) {
  ///
  /// `window` must be a live GPUI window, and the window state must be unlocked,
  /// because hit-testing calls back into the GPUI view.
@@ -56112,7 +56111,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..044ab3c30042961ffddd118199f3614d
      window_state: &Rc<Mutex<MacWindowState>>,
      window: &AnyObject,
      position_in_window: NSPoint,
-@@ -993,7 +2386,8 @@ fn update_pointer_over_view(window_state: &Rc<Mutex<MacWindowState>>, position_i
+@@ -993,7 +2385,8 @@ fn update_pointer_over_view(window_state: &Rc<Mutex<MacWindowState>>, position_i
  pub(super) fn scene_drawn(state: &mut MacWindowState, scene: &Scene) {
      let views = &mut state.native_views;
      // A scene that shows no view can only take the pointer off one.
@@ -56122,7 +56121,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..044ab3c30042961ffddd118199f3614d
  }
  
  /// Looks again for whether the pointer is over a native view, if a scene was
-@@ -1027,19 +2421,35 @@ pub(super) fn native_view_sets_cursor(state: &MacWindowState) -> bool {
+@@ -1027,19 +2420,35 @@ pub(super) fn native_view_sets_cursor(state: &MacWindowState) -> bool {
  }
  
  extern "C" fn make_first_responder(this: &AnyObject, _: Sel, responder: *mut AnyObject) -> Bool {
@@ -56163,7 +56162,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..044ab3c30042961ffddd118199f3614d
          }
          let views = &lock.native_views;
          let gpui_view = lock.native_view.as_ptr();
-@@ -1060,7 +2470,7 @@ extern "C" fn make_first_responder(this: &AnyObject, _: Sel, responder: *mut Any
+@@ -1060,7 +2469,7 @@ extern "C" fn make_first_responder(this: &AnyObject, _: Sel, responder: *mut Any
              return Bool::NO;
          }
  
@@ -56172,7 +56171,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..044ab3c30042961ffddd118199f3614d
          if !accepted.as_bool() {
              return accepted;
          }
-@@ -1134,9 +2544,9 @@ unsafe fn key_down_for_native_view(
+@@ -1134,9 +2543,9 @@ unsafe fn key_down_for_native_view(
          }
          let first_responder: *mut AnyObject = msg_send![window, firstResponder];
          lock.native_views.containing(first_responder)?;
@@ -56184,7 +56183,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..044ab3c30042961ffddd118199f3614d
              PlatformInput::KeyDown(key_down) => Some(key_down),
              _ => None,
          }
-@@ -1239,14 +2649,30 @@ extern "C" fn window_perform_key_equivalent(
+@@ -1239,14 +2648,30 @@ extern "C" fn window_perform_key_equivalent(
      _: Sel,
      event: *mut AnyObject,
  ) -> Bool {
@@ -56219,7 +56218,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..044ab3c30042961ffddd118199f3614d
          };
          let delivering_key_down = window_state.lock().native_views.delivering_key_down;
          if !delivering_key_down
-@@ -1265,7 +2691,7 @@ extern "C" fn window_perform_key_equivalent(
+@@ -1265,7 +2690,7 @@ extern "C" fn window_perform_key_equivalent(
          };
          if !performed.as_bool() {
              // The rest of the window is asked next, such as a control in the titlebar.
@@ -56228,7 +56227,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..044ab3c30042961ffddd118199f3614d
          }
          window_state.lock().native_views.routing_key_equivalent = false;
          if performed.as_bool() || delivering_key_down {
-@@ -1285,7 +2711,7 @@ extern "C" fn window_perform_key_equivalent(
+@@ -1285,7 +2710,7 @@ extern "C" fn window_perform_key_equivalent(
  /// # Safety
  ///
  /// `window` must be a live GPUI window.
@@ -56237,7 +56236,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..044ab3c30042961ffddd118199f3614d
      window_state: &Rc<Mutex<MacWindowState>>,
      window: &AnyObject,
  ) -> Option<Retained<NSView>> {
-@@ -1299,14 +2725,30 @@ unsafe fn native_view_with_keyboard_input(
+@@ -1299,14 +2724,30 @@ unsafe fn native_view_with_keyboard_input(
  
  /// Gives GPUI a key press that came back up the responder chain unused.
  extern "C" fn window_key_down(this: &AnyObject, _: Sel, event: *mut AnyObject) {
@@ -56272,7 +56271,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..044ab3c30042961ffddd118199f3614d
          };
          let passed_up = window_state
              .lock()
-@@ -1347,18 +2789,13 @@ pub(super) fn gpui_view_is_focused(state: &MacWindowState) -> bool {
+@@ -1347,18 +2788,13 @@ pub(super) fn gpui_view_is_focused(state: &MacWindowState) -> bool {
  /// Tells the accessibility adapter whether the GPUI view is first responder,
  /// which the window does not report correctly while that is changing.
  fn update_accessibility_focus(window_state: &Rc<Mutex<MacWindowState>>, is_first_responder: bool) {
@@ -56295,7 +56294,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..044ab3c30042961ffddd118199f3614d
  }
  
  extern "C" fn become_first_responder(this: &AnyObject, _: Sel) -> Bool {
-@@ -1447,28 +2884,35 @@ mod tests {
+@@ -1447,28 +2883,35 @@ mod tests {
          // bottom of the content view.
          let gpui_frame = [0., 10., 400., 300.];
          let bounds = scaled(100., 40., 200., 400.);
@@ -56334,7 +56333,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..044ab3c30042961ffddd118199f3614d
          assert_eq!(hidden, None);
      }
  
-@@ -1586,6 +3030,7 @@ mod tests {
+@@ -1586,6 +3029,7 @@ mod tests {
              gpui_view: gpui_view.as_ptr(),
              front_to_back: vec![front.as_ptr(), back.as_ptr()],
              attached: vec![hidden.as_ptr(), back.as_ptr(), front.as_ptr()],
@@ -56342,7 +56341,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..044ab3c30042961ffddd118199f3614d
              current: back_to_front
                  .iter()
                  .map(|view| view.as_ptr().cast_const())
-@@ -1608,6 +3053,919 @@ mod tests {
+@@ -1608,6 +3052,919 @@ mod tests {
          );
      }
  
@@ -57262,7 +57261,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..044ab3c30042961ffddd118199f3614d
      fn focused(view: u64, shown: bool) -> Option<FocusedNativeView> {
          Some(FocusedNativeView {
              id: id(view),
-@@ -1619,4 +3977,163 @@ mod tests {
+@@ -1619,4 +3976,185 @@ mod tests {
      fn id(id: u64) -> NativeViewId {
          NativeViewId::for_test(id)
      }
@@ -57389,6 +57388,28 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..044ab3c30042961ffddd118199f3614d
 +            );
 +            let kept: NSRect = msg_send![&*trailing, frame];
 +            assert_eq!(kept, trailing_frame);
++        }
++    }
++
++    #[test]
++    fn full_size_sublayer_fit_keeps_a_two_point_trailing_margin() {
++        unsafe {
++            let root: Retained<AnyObject> = msg_send![class!(CALayer), layer];
++            let bounds = NSRect::new(NSPoint::new(0., 0.), NSSize::new(800., 600.));
++            let _: () = msg_send![&*root, setBounds: bounds];
++            let right_frame = NSRect::new(NSPoint::new(0., 0.), NSSize::new(798., 600.));
++            let right = chromium_flipped_layer(right_frame);
++            let _: () = msg_send![&*root, addSublayer: &*right];
++            let bottom_frame = NSRect::new(NSPoint::new(0., 0.), NSSize::new(800., 598.));
++            let bottom = chromium_flipped_layer(bottom_frame);
++            let _: () = msg_send![&*root, addSublayer: &*bottom];
++
++            install_full_size_sublayer_fit(&root);
++            let _: () = msg_send![&*root, layoutSublayers];
++            let kept: NSRect = msg_send![&*right, frame];
++            assert_eq!(kept, right_frame, "a 2 pt right margin is kept");
++            let kept: NSRect = msg_send![&*bottom, frame];
++            assert_eq!(kept, bottom_frame, "a 2 pt bottom margin is kept");
 +        }
 +    }
 +

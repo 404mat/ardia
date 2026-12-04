@@ -1277,8 +1277,7 @@ fn is_full_bounds_sublayer(sublayer: &AnyObject, parent_bounds: NSRect) -> bool 
     let within_drift = |a: f64, b: f64| (a - b).abs() <= MAX_AUTORESIZING_DRIFT;
     let matches_parent = within_drift(frame.origin.x, parent_bounds.origin.x)
         && within_drift(frame.origin.y, parent_bounds.origin.y)
-        && within_drift(frame.size.width, parent_bounds.size.width)
-        && within_drift(frame.size.height, parent_bounds.size.height);
+        && frame.size == parent_bounds.size;
     if matches_parent {
         mark_full_bounds(sublayer);
     }
@@ -4100,6 +4099,28 @@ mod tests {
             );
             let kept: NSRect = msg_send![&*trailing, frame];
             assert_eq!(kept, trailing_frame);
+        }
+    }
+
+    #[test]
+    fn full_size_sublayer_fit_keeps_a_two_point_trailing_margin() {
+        unsafe {
+            let root: Retained<AnyObject> = msg_send![class!(CALayer), layer];
+            let bounds = NSRect::new(NSPoint::new(0., 0.), NSSize::new(800., 600.));
+            let _: () = msg_send![&*root, setBounds: bounds];
+            let right_frame = NSRect::new(NSPoint::new(0., 0.), NSSize::new(798., 600.));
+            let right = chromium_flipped_layer(right_frame);
+            let _: () = msg_send![&*root, addSublayer: &*right];
+            let bottom_frame = NSRect::new(NSPoint::new(0., 0.), NSSize::new(800., 598.));
+            let bottom = chromium_flipped_layer(bottom_frame);
+            let _: () = msg_send![&*root, addSublayer: &*bottom];
+
+            install_full_size_sublayer_fit(&root);
+            let _: () = msg_send![&*root, layoutSublayers];
+            let kept: NSRect = msg_send![&*right, frame];
+            assert_eq!(kept, right_frame, "a 2 pt right margin is kept");
+            let kept: NSRect = msg_send![&*bottom, frame];
+            assert_eq!(kept, bottom_frame, "a 2 pt bottom margin is kept");
         }
     }
 

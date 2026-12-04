@@ -3701,11 +3701,13 @@ pub struct PeekState {
     pub leave_at: Option<std::time::Instant>,
     pub moved_at: Option<std::time::Instant>,
     pub from: f32,
+    pub leave_by_drag: bool,
 }
 
 impl PeekState {
     pub fn show(&mut self, now: std::time::Instant) {
         self.leave_at = None;
+        self.leave_by_drag = false;
         if !self.out {
             self.from = self.value(now);
             self.out = true;
@@ -3714,9 +3716,31 @@ impl PeekState {
     }
 
     pub fn leave(&mut self, now: std::time::Instant) {
-        if self.out {
+        self.leave_from(now, false);
+    }
+
+    pub fn leave_from(&mut self, now: std::time::Instant, dragging: bool) {
+        if self.out && self.leave_at.is_none() {
             self.leave_at = Some(now);
+            self.leave_by_drag = dragging;
         }
+    }
+
+    pub fn pointer_moved(&mut self, inside: bool, dragging: bool, now: std::time::Instant) -> bool {
+        if !self.out {
+            return false;
+        }
+        if !inside {
+            let starts = self.leave_at.is_none();
+            self.leave_from(now, dragging);
+            return starts;
+        }
+        let keeps = self.leave_at.is_some() && (!dragging || self.leave_by_drag);
+        if keeps {
+            self.leave_at = None;
+            self.leave_by_drag = false;
+        }
+        keeps
     }
 
     pub fn tick(&mut self, now: std::time::Instant) {
@@ -3797,13 +3821,11 @@ pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
         (p.value(now), p.running(now))
     });
     let enter_window = c.window.id.clone();
-    let edge_window = c.window.id.clone();
     let auto_hide_tabs = c.state.settings.auto_hide_tabs;
     let hold_window = c.window.id.clone();
-    let leave_window = c.window.id.clone();
     let panel_window = c.window.id.clone();
     let exit_window = c.window.id.clone();
-    let drag_window = c.window.id.clone();
+    let pointer_window = c.window.id.clone();
     let p = *c.p;
     div()
         .absolute()
@@ -3813,29 +3835,27 @@ pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
             canvas(
                 |_, _, _| {},
                 move |_, _, window, _| {
-                    window.on_mouse_event(move |_: &gpui::MouseExitEvent, phase, w, _| {
+                    window.on_mouse_event(move |_: &gpui::MouseExitEvent, phase, w, cx| {
                         if phase == gpui::DispatchPhase::Capture {
-                            with_peek(&exit_window, |p| p.leave(std::time::Instant::now()));
+                            let dragging = cx.has_active_drag();
+                            with_peek(&exit_window, |p| {
+                                p.leave_from(std::time::Instant::now(), dragging)
+                            });
                             w.refresh();
                         }
                     });
                     window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, w, cx| {
-                        if phase != gpui::DispatchPhase::Capture || !cx.has_active_drag() {
+                        if phase != gpui::DispatchPhase::Capture {
                             return;
                         }
                         let x = crate::scale::points(event.position.x);
                         let y = crate::scale::points(event.position.y);
-                        if over_peek_edge(x, y) || over_peek_panel(x, y, window_width) {
-                            return;
-                        }
-                        let started = with_peek(&drag_window, |p| {
-                            let starts = p.out && p.leave_at.is_none();
-                            if starts {
-                                p.leave(std::time::Instant::now());
-                            }
-                            starts
+                        let inside = over_peek_edge(x, y) || over_peek_panel(x, y, window_width);
+                        let dragging = event.pressed_button.is_some() || cx.has_active_drag();
+                        let changed = with_peek(&pointer_window, |p| {
+                            p.pointer_moved(inside, dragging, std::time::Instant::now())
                         });
-                        if started {
+                        if changed {
                             w.refresh();
                         }
                     });
@@ -3867,15 +3887,6 @@ pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
                     if changed {
                         w.refresh();
                     }
-                })
-                .on_hover(move |hovered, w, _| {
-                    let pointer = w.mouse_position();
-                    let x = crate::scale::points(pointer.x);
-                    let y = crate::scale::points(pointer.y);
-                    if !*hovered && !over_peek_edge(x, y) && !over_peek_panel(x, y, window_width) {
-                        with_peek(&edge_window, |p| p.leave(std::time::Instant::now()));
-                        w.refresh();
-                    }
                 }),
         )
         .when(slide > 0.0, |this| {
@@ -3901,18 +3912,6 @@ pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
                             return;
                         }
                         if reveal_peek(&hold_window).0 {
-                            w.refresh();
-                        }
-                    })
-                    .on_hover(move |hovered, w, _| {
-                        let pointer = w.mouse_position();
-                        let x = crate::scale::points(pointer.x);
-                        let y = crate::scale::points(pointer.y);
-                        if !*hovered
-                            && !over_peek_edge(x, y)
-                            && !over_peek_panel(x, y, window_width)
-                        {
-                            with_peek(&leave_window, |p| p.leave(std::time::Instant::now()));
                             w.refresh();
                         }
                     })
