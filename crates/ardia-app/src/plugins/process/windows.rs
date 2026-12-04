@@ -401,8 +401,12 @@ impl Drop for LocalSidGuard {
     }
 }
 
-fn app_container_name(plugin_name: &str) -> String {
-    let digest = Sha256::digest(plugin_name.as_bytes());
+fn app_container_name(plugin_name: &str, app_data: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(plugin_name.as_bytes());
+    hasher.update([0u8]);
+    hasher.update(super::normalize_path(app_data).to_lowercase().as_bytes());
+    let digest = hasher.finalize();
     let mut suffix = String::with_capacity(16);
     for byte in &digest[..8] {
         use std::fmt::Write;
@@ -416,8 +420,8 @@ fn app_container_name(plugin_name: &str) -> String {
     format!("Ardia.Plugin.{cleaned}.{suffix}")
 }
 
-fn ensure_app_container_sid(plugin_name: &str) -> Result<FreeSidGuard, String> {
-    let name = wide_nul(&app_container_name(plugin_name));
+fn ensure_app_container_sid(plugin_name: &str, app_data: &str) -> Result<FreeSidGuard, String> {
+    let name = wide_nul(&app_container_name(plugin_name, app_data));
     let display = wide_nul(&format!("Ardia Plugin ({plugin_name})"));
     let desc = wide_nul("Ardia sandboxed plugin container");
     let mut sid: sec::PSID = null_mut();
@@ -634,6 +638,12 @@ fn grant_sid_access(path: &Path, sid: sec::PSID, rights: u32, inherit: bool) -> 
             path.display()
         ));
     }
+    if old_dacl.is_null() {
+        if !sd.is_null() {
+            unsafe { win::LocalFree(sd) };
+        }
+        return Ok(());
+    }
     let ea = authz::EXPLICIT_ACCESS_W {
         grfAccessPermissions: rights,
         grfAccessMode: authz::GRANT_ACCESS,
@@ -772,14 +782,24 @@ fn quote_arg(arg: &str, out: &mut String) {
     out.push('"');
 }
 
-fn build_command_line(program: &str, arguments: &[String]) -> Vec<u16> {
+const COMMAND_LINE_LIMIT: usize = 32_767;
+
+fn build_command_line(program: &str, arguments: &[String]) -> Result<Vec<u16>, String> {
     let mut line = String::new();
     quote_arg(program, &mut line);
     for arg in arguments {
         line.push(' ');
         quote_arg(arg, &mut line);
     }
-    wide_nul(&line)
+    let wide = wide_nul(&line);
+    if wide.len() > COMMAND_LINE_LIMIT {
+        return Err(format!(
+            "its command line is {} characters long, over Windows' limit of {}",
+            wide.len(),
+            COMMAND_LINE_LIMIT
+        ));
+    }
+    Ok(wide)
 }
 
 fn build_environment_block(env: &[(String, String)], handle: win::HANDLE) -> Vec<u16> {
@@ -1016,10 +1036,16 @@ fn ensure_program_access_in(
     roots: &[String],
 ) -> Result<(), String> {
     let launched_str = launched.to_string_lossy();
-    if under_system_root(launched) || super::is_inside(&launched_str, &spec.plugin) {
+    if under_system_root(launched) {
         return Ok(());
     }
     let check_sids = [sid, all_packages];
+    if super::is_inside(&launched_str, &spec.plugin) {
+        if path_already_grants(launched, &check_sids, rx) {
+            return Ok(());
+        }
+        return grant_sid_access(launched, sid, rx, false);
+    }
     if let Some(install_dir) = windows_install_folder_in(spec, launched, roots) {
         if path_already_grants(&install_dir, &check_sids, rx)
             && path_already_grants(launched, &check_sids, rx)
@@ -1045,7 +1071,8 @@ pub(super) fn launch(launch: &Launch) -> Result<Spawned, String> {
     let launched_str = super::strip_win32_verbatim(&launch.launched);
     let launched_path = Path::new(&launched_str);
     let cwd_path = super::strip_verbatim_path(launch.cwd.clone());
-    let sid = ensure_app_container_sid(&launch.name)?;
+    let mut cmd_line = build_command_line(&launched_str, &launch.arguments)?;
+    let sid = ensure_app_container_sid(&launch.name, &spec.app_data)?;
     let all_packages = parse_sid(ALL_APPLICATION_PACKAGES)?;
     let rx = fs::FILE_GENERIC_READ | fs::FILE_GENERIC_EXECUTE;
     let rw = fs::FILE_GENERIC_READ | fs::FILE_GENERIC_WRITE | fs::DELETE | fs::FILE_DELETE_CHILD;
@@ -1150,7 +1177,6 @@ pub(super) fn launch(launch: &Launch) -> Result<Spawned, String> {
     startup.StartupInfo.hStdError = log_handle;
     startup.lpAttributeList = attr_list;
     let app_name = wide_nul(&launched_str);
-    let mut cmd_line = build_command_line(&launched_str, &launch.arguments);
     let cwd = wide_os_nul(cwd_path.as_os_str());
     let env_block = build_environment_block(&launch.env, client_pipe.as_raw_handle());
     let mut info: proc::PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
@@ -1415,7 +1441,155 @@ mod tests {
     }
 
     #[test]
+    fn a_command_line_over_the_windows_limit_is_refused_before_any_grant() {
+        let short = vec!["--flag".to_owned(), "with space".to_owned()];
+        assert_eq!(
+            build_command_line(r"C:\tools\helper.exe", &short).unwrap(),
+            wide_nul(r#"C:\tools\helper.exe --flag "with space""#)
+        );
+        let quoted = vec!["\"".repeat(600); 31];
+        let refused = build_command_line(r"C:\tools\helper.exe", &quoted).unwrap_err();
+        assert!(refused.contains("32767"), "{refused}");
+        let at_limit_text = "a".repeat(COMMAND_LINE_LIMIT - 1 - "helper.exe ".len());
+        assert_eq!(
+            build_command_line("helper.exe", &[at_limit_text])
+                .unwrap()
+                .len(),
+            COMMAND_LINE_LIMIT
+        );
+        let over_text = "a".repeat(COMMAND_LINE_LIMIT - "helper.exe ".len());
+        assert!(build_command_line("helper.exe", &[over_text]).is_err());
+    }
+
+    #[test]
+    fn a_launch_with_an_oversized_command_line_leaves_the_plugin_folder_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path();
+        let plugin = base.join("config").join("plugins").join("long");
+        let data = base.join("app").join("PluginData").join("long");
+        std::fs::create_dir_all(&plugin).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        let real = |p: &Path| resolved(p).unwrap();
+        let program = std::env::var("SYSTEMROOT")
+            .map(|root| format!(r"{root}\System32\whoami.exe"))
+            .unwrap();
+        let launch = Launch {
+            name: "long".into(),
+            sandbox: SandboxSpec {
+                home: real(base),
+                config: real(&base.join("config")),
+                app_data: real(&base.join("app")),
+                plugin: real(&plugin),
+                data: real(&data),
+                program: program.clone(),
+                network: false,
+                kind: Kind::Program,
+            },
+            launched: program,
+            cwd: plugin.clone(),
+            arguments: vec!["\"".repeat(600); 31],
+            env: helper_environment("long", &data),
+            log: data.join("plugin.log"),
+        };
+        let sid = ensure_app_container_sid("long", &launch.sandbox.app_data).unwrap();
+        let rx = fs::FILE_GENERIC_READ | fs::FILE_GENERIC_EXECUTE;
+        let refused = super::launch(&launch).err().unwrap();
+        assert!(refused.contains("command line"), "{refused}");
+        assert!(!path_already_grants(&plugin, &[sid.0], rx));
+        assert!(!data.join("plugin.log").exists());
+    }
+
+    #[test]
+    fn a_folder_with_a_null_dacl_keeps_it_when_a_sandbox_grant_is_added() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = dir.path().join("open");
+        std::fs::create_dir_all(&open).unwrap();
+        let wide = wide_os_nul(open.as_os_str());
+        let set = unsafe {
+            authz::SetNamedSecurityInfoW(
+                wide.as_ptr(),
+                authz::SE_FILE_OBJECT,
+                sec::DACL_SECURITY_INFORMATION | sec::UNPROTECTED_DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+            )
+        };
+        assert_eq!(set, 0);
+        let sid = parse_sid("S-1-15-2-1-2-3-4-5-6-9").unwrap();
+        let rx = fs::FILE_GENERIC_READ | fs::FILE_GENERIC_EXECUTE;
+        grant_sid_access(&open, sid.0, rx, true).unwrap();
+        let mut dacl: *mut sec::ACL = null_mut();
+        let mut sd: sec::PSECURITY_DESCRIPTOR = null_mut();
+        let read = unsafe {
+            authz::GetNamedSecurityInfoW(
+                wide.as_ptr(),
+                authz::SE_FILE_OBJECT,
+                sec::DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                &mut dacl,
+                null_mut(),
+                &mut sd,
+            )
+        };
+        assert_eq!(read, 0);
+        let still_null = dacl.is_null();
+        unsafe { win::LocalFree(sd) };
+        assert!(still_null, "the null DACL was replaced");
+        let empty = dir.path().join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        let blocked = std::process::Command::new("icacls")
+            .arg(&empty)
+            .args(["/inheritance:r"])
+            .status()
+            .unwrap();
+        assert!(blocked.success());
+        grant_sid_access(&empty, sid.0, rx, true).unwrap();
+        assert!(path_already_grants(&empty, &[sid.0], rx));
+    }
+
+    #[test]
+    fn a_plugin_local_program_that_blocks_inheritance_still_gets_its_grant() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = program_spec(dir.path());
+        let plugin = PathBuf::from(&spec.plugin);
+        std::fs::create_dir_all(plugin.join("bin")).unwrap();
+        let program = plugin.join("bin").join("helper.exe");
+        std::fs::write(&program, b"MZ").unwrap();
+        let sid = parse_sid("S-1-15-2-1-2-3-4-5-6-8").unwrap();
+        let all_packages = parse_sid(ALL_APPLICATION_PACKAGES).unwrap();
+        let rx = fs::FILE_GENERIC_READ | fs::FILE_GENERIC_EXECUTE;
+        grant_sid_access(&plugin, sid.0, rx, true).unwrap();
+        assert!(path_already_grants(&program, &[sid.0], rx));
+        let blocked = std::process::Command::new("icacls")
+            .arg(&program)
+            .args(["/inheritance:r", "/grant:r", "*S-1-1-0:(F)"])
+            .status()
+            .unwrap();
+        assert!(blocked.success());
+        assert!(!path_already_grants(&program, &[sid.0], rx));
+        ensure_program_access_in(&spec, &program, sid.0, all_packages.0, rx, &[]).unwrap();
+        assert!(path_already_grants(&program, &[sid.0], rx));
+    }
+
+    #[test]
+    fn app_container_names_differ_between_data_folders_but_not_spellings_of_one() {
+        let normal = app_container_name("notes", r"C:\Users\me\AppData\Local\Ardia");
+        let scratch = app_container_name("notes", r"C:\Users\me\ardia-scratch\data");
+        assert_ne!(normal.to_ascii_lowercase(), scratch.to_ascii_lowercase());
+        assert_eq!(
+            normal,
+            app_container_name("notes", r"\\?\c:\users\ME\AppData\Local\Ardia\")
+        );
+        assert!(scratch.len() <= 64);
+    }
+
+    #[test]
     fn app_container_names_do_not_collide_on_punctuation_case_or_long_prefix() {
+        let data = r"C:\Users\me\AppData\Local\Ardia";
+        let app_container_name = |name: &str| app_container_name(name, data);
         let hyphen = app_container_name("my-plugin");
         let underscore = app_container_name("my_plugin");
         assert_ne!(hyphen.to_ascii_lowercase(), underscore.to_ascii_lowercase());

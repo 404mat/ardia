@@ -329,6 +329,22 @@ fn is_batch_script(path: &str) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
 }
 
+const INTERPRETED_EXTENSIONS: [&str; 15] = [
+    "bat", "cmd", "ps1", "psm1", "psd1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta", "msc",
+    "py", "pyw",
+];
+
+fn needs_interpreter(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            INTERPRETED_EXTENSIONS
+                .iter()
+                .any(|known| ext.eq_ignore_ascii_case(known))
+        })
+}
+
 fn pinned_relative(first: &str, windows: bool) -> String {
     if windows {
         first.replace('\\', "/")
@@ -355,9 +371,9 @@ pub fn sidecar_program(
             format!("{first} wasn't found, or isn't a program file inside the plugin's folder")
         })?,
     };
-    if cfg!(windows) && is_batch_script(&launched) {
+    if cfg!(windows) && needs_interpreter(&launched) {
         return Err(format!(
-            "{first} is a batch script, and a sidecar has to be a program file"
+            "{first} is a script, and a sidecar has to be a program file. Name its interpreter first in sidecar.run, like [\"powershell.exe\", \"-File\", \"{first}\"]"
         ));
     }
     let program = match &checked {
@@ -579,11 +595,8 @@ impl Running {
     }
 }
 
-pub(crate) fn open_log(path: &Path) -> std::io::Result<std::fs::File> {
-    open_log_rotating(path, false)
-}
-
-fn open_log_rotating(path: &Path, rotate: bool) -> std::io::Result<std::fs::File> {
+#[cfg(any(target_os = "macos", windows))]
+fn log_folder(path: &Path) -> std::io::Result<(super::beneath::Folder, &str)> {
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -591,57 +604,125 @@ fn open_log_rotating(path: &Path, rotate: bool) -> std::io::Result<std::fs::File
     let parent = path
         .parent()
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "no log folder"))?;
-    let folder = super::beneath::Folder::open(parent)?;
-    if rotate
-        || folder
-            .regular_size(name)?
-            .is_some_and(|size| size > LOG_LIMIT)
-    {
-        let _ = folder.rename(name, &format!("{name}.1"));
+    Ok((super::beneath::Folder::open(parent)?, name))
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn rotated_log(path: &Path) -> std::io::Result<std::fs::File> {
+    let (folder, name) = log_folder(path)?;
+    match folder.rename(name, &format!("{name}.1")) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+        _ => {}
     }
     folder.append(name)
 }
 
 #[cfg(any(target_os = "macos", windows))]
+struct LogSink {
+    path: PathBuf,
+    file: Option<std::fs::File>,
+    written: u64,
+}
+
+#[cfg(any(target_os = "macos", windows))]
+impl LogSink {
+    fn open(path: &Path) -> std::io::Result<Self> {
+        let (folder, name) = log_folder(path)?;
+        let written = folder.regular_size(name)?.unwrap_or(0);
+        let mut sink = Self {
+            path: path.to_path_buf(),
+            file: None,
+            written,
+        };
+        if written > LOG_LIMIT {
+            sink.rotate();
+        } else {
+            sink.file = Some(folder.append(name)?);
+        }
+        Ok(sink)
+    }
+
+    fn rotate(&mut self) -> bool {
+        match rotated_log(&self.path) {
+            Ok(file) => {
+                self.file = Some(file);
+                self.written = 0;
+                true
+            }
+            Err(_) => {
+                self.file = None;
+                false
+            }
+        }
+    }
+
+    fn accept(&mut self, bytes: &[u8]) {
+        use std::io::Write;
+        let count = bytes.len() as u64;
+        if self.written + count > LOG_LIMIT && !self.rotate() {
+            return;
+        }
+        if self.file.is_none()
+            && let Ok((folder, name)) = log_folder(&self.path)
+            && let Ok(file) = folder.append(name)
+        {
+            self.written = file.metadata().map_or(self.written, |meta| meta.len());
+            self.file = Some(file);
+            if self.written + count > LOG_LIMIT && !self.rotate() {
+                return;
+            }
+        }
+        if let Some(file) = self.file.as_mut() {
+            if file.write_all(bytes).is_ok() {
+                self.written += count;
+            } else {
+                self.file = None;
+            }
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) fn bounded_log(path: &Path) -> std::io::Result<std::io::PipeWriter> {
-    let file = open_log(path)?;
+    let sink = LogSink::open(path)?;
     let (reader, writer) = std::io::pipe()?;
-    let path = path.to_path_buf();
     let carried = crate::counted::carried();
     std::thread::Builder::new()
         .name("plugin-log".into())
         .spawn(move || {
             let _counting = carried.enter();
-            pump_log(reader, file, &path);
+            pump_log(reader, sink);
         })?;
     Ok(writer)
 }
 
 #[cfg(any(target_os = "macos", windows))]
-fn pump_log(mut reader: std::io::PipeReader, file: std::fs::File, path: &Path) {
-    use std::io::{Read, Write};
-    let mut written = file.metadata().map_or(0, |meta| meta.len());
-    let mut file = Some(file);
+fn pump_log(mut reader: std::io::PipeReader, mut sink: LogSink) {
+    use std::io::Read;
     let mut chunk = vec![0u8; 64 << 10];
     loop {
-        let count = match reader.read(&mut chunk) {
+        match reader.read(&mut chunk) {
             Ok(0) => return,
-            Ok(count) => count,
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Ok(count) => sink.accept(&chunk[..count]),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
             Err(_) => return,
-        };
-        if written + count as u64 > LOG_LIMIT {
-            file = open_log_rotating(path, true).ok();
-            written = 0;
-        }
-        if let Some(open) = file.as_mut() {
-            if open.write_all(&chunk[..count]).is_ok() {
-                written += count as u64;
-            } else {
-                file = None;
-            }
         }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static BEFORE_REFUSED_WATCHER: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn watcher_refused() -> bool {
+    #[cfg(test)]
+    if let Some(before) = BEFORE_REFUSED_WATCHER.with(|hook| hook.borrow_mut().take()) {
+        before();
+        return true;
+    }
+    false
 }
 
 pub fn spawn(
@@ -669,14 +750,19 @@ pub fn spawn(
     let waiter = spawned.waiter;
     let drained = Arc::new(ReaderDone::default());
     let exit_drained = Arc::clone(&drained);
-    let watcher = std::thread::Builder::new()
-        .name(format!("plugin-{name}-wait"))
-        .spawn(move || {
-            let (code, signal) = waiter.wait();
-            watched.stop_writing();
-            exit_drained.wait(READER_DRAIN_GRACE);
-            on_exit(code, signal);
-        });
+    let watch = move || {
+        let (code, signal) = waiter.wait();
+        watched.stop_writing();
+        exit_drained.wait(READER_DRAIN_GRACE);
+        on_exit(code, signal);
+    };
+    let watcher = if watcher_refused() {
+        Err(std::io::Error::other("the watcher was refused"))
+    } else {
+        std::thread::Builder::new()
+            .name(format!("plugin-{name}-wait"))
+            .spawn(watch)
+    };
     if let Err(e) = watcher {
         running.close();
         running.terminate(Duration::ZERO);
@@ -801,6 +887,7 @@ mod tests {
     #[test]
     fn a_plugin_whose_channel_breaks_is_stopped() {
         let (mut child, running, ours, theirs) = sleeping_helper();
+        let channel = ours.try_clone().unwrap();
         let writer = Arc::clone(&running);
         let thread = std::thread::spawn(move || {
             writer.write_queued(platform::Writer::new(ours), Duration::from_secs(5))
@@ -809,7 +896,8 @@ mod tests {
         let mut first = String::new();
         BufReader::new(&theirs).read_line(&mut first).unwrap();
         assert_eq!(first, "{}\n");
-        drop(theirs);
+        let _held_by_a_forked_child = theirs;
+        channel.shutdown(std::net::Shutdown::Write).unwrap();
         std::thread::sleep(Duration::from_millis(50));
         assert!(running.send("{}"));
         assert!(stopped_within(&mut child, Duration::from_secs(4)));
@@ -900,25 +988,64 @@ mod tests {
         let target = dir.path().join("outside.txt");
         std::fs::write(&target, "kept").unwrap();
         std::os::unix::fs::symlink(&target, data.join("plugin.log")).unwrap();
-        assert!(open_log(&data.join("plugin.log")).is_err());
+        assert!(LogSink::open(&data.join("plugin.log")).is_err());
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "kept");
         std::fs::remove_file(data.join("plugin.log")).unwrap();
         std::fs::create_dir(data.join("plugin.log")).unwrap();
-        assert!(open_log(&data.join("plugin.log")).is_err());
+        assert!(LogSink::open(&data.join("plugin.log")).is_err());
         std::fs::remove_dir(data.join("plugin.log")).unwrap();
         let fifo = std::ffi::CString::new(data.join("plugin.log").to_str().unwrap()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
-        assert!(open_log(&data.join("plugin.log")).is_err());
+        assert!(LogSink::open(&data.join("plugin.log")).is_err());
         std::fs::remove_file(data.join("plugin.log")).unwrap();
         let linked = dir.path().join("linked");
         std::os::unix::fs::symlink(&data, &linked).unwrap();
-        assert!(open_log(&linked.join("plugin.log")).is_err());
-        let mut log = open_log(&data.join("plugin.log")).unwrap();
-        log.write_all(b"line\n").unwrap();
+        assert!(LogSink::open(&linked.join("plugin.log")).is_err());
+        let mut log = LogSink::open(&data.join("plugin.log")).unwrap();
+        log.accept(b"line\n");
         assert_eq!(
             std::fs::read_to_string(data.join("plugin.log")).unwrap(),
             "line\n"
         );
+    }
+
+    #[test]
+    fn a_log_that_cant_be_rotated_drops_output_until_it_can() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let log = data.join("plugin.log");
+        std::fs::write(&log, vec![b'a'; LOG_LIMIT as usize]).unwrap();
+        let blocked = data.join("plugin.log.1");
+        std::fs::create_dir(&blocked).unwrap();
+        std::fs::write(blocked.join("kept"), "kept").unwrap();
+        let mut sink = LogSink::open(&log).unwrap();
+        sink.accept(b"dropped while the rename fails\n");
+        sink.accept(b"still dropped\n");
+        assert_eq!(std::fs::metadata(&log).unwrap().len(), LOG_LIMIT);
+        std::fs::remove_dir_all(&blocked).unwrap();
+        sink.accept(b"kept\n");
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "kept\n");
+        assert_eq!(std::fs::metadata(&blocked).unwrap().len(), LOG_LIMIT);
+    }
+
+    #[test]
+    fn an_oversized_log_that_cant_be_rotated_still_lets_the_helper_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let log = data.join("plugin.log");
+        std::fs::write(&log, vec![b'a'; LOG_LIMIT as usize + 1]).unwrap();
+        let blocked = data.join("plugin.log.1");
+        std::fs::create_dir(&blocked).unwrap();
+        std::fs::write(blocked.join("kept"), "kept").unwrap();
+        let mut sink = LogSink::open(&log).unwrap();
+        assert!(sink.file.is_none());
+        sink.accept(b"dropped\n");
+        assert_eq!(std::fs::metadata(&log).unwrap().len(), LOG_LIMIT + 1);
+        std::fs::remove_dir_all(&blocked).unwrap();
+        sink.accept(b"kept\n");
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "kept\n");
     }
 
     fn helper(dir: &Path, script: &str) -> Launch {
@@ -1201,6 +1328,43 @@ mod portable_tests {
         assert!(!is_batch_script(r"C:\tools\helper.exe"));
         assert!(!is_batch_script(r"C:\tools\helper.cmd.exe"));
         assert!(!is_batch_script("/usr/bin/batch"));
+    }
+
+    #[test]
+    fn interpreter_only_files_are_recognised_whatever_their_case() {
+        for script in [
+            r"C:\tools\helper.ps1",
+            r"C:\tools\HELPER.VBS",
+            r"C:\tools\helper.Js",
+            r"C:\tools\helper.wsf",
+            r"C:\tools\helper.CMD",
+            r"C:\tools\helper.py",
+        ] {
+            assert!(needs_interpreter(script), "{script}");
+        }
+        for program in [
+            r"C:\tools\helper.exe",
+            r"C:\tools\helper.ps1.exe",
+            r"C:\tools\helper",
+            "/usr/bin/ps1",
+        ] {
+            assert!(!needs_interpreter(program), "{program}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_powershell_sidecar_is_refused_before_anything_is_granted() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugin = dir.path().join("plugin");
+        std::fs::create_dir_all(plugin.join("bin")).unwrap();
+        std::fs::write(plugin.join("bin").join("helper.PS1"), "Write-Output hi\r\n").unwrap();
+        let refused = sidecar_program(r"bin\helper.PS1", &plugin, |_| Ok(None)).unwrap_err();
+        assert!(refused.contains("powershell.exe"), "{refused}");
+        let verified = dir.path().join("verified").join("helper.vbs");
+        assert!(
+            sidecar_program("bin/helper.vbs", &plugin, |_| Ok(Some(verified.clone()))).is_err()
+        );
     }
 
     #[cfg(windows)]

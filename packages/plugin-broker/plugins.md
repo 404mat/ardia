@@ -1341,15 +1341,21 @@ Build the Linux launcher with
 `RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --locked --manifest-path packages/plugin-broker/Cargo.toml --target x86_64-unknown-linux-gnu --bin ardia-plugin-launcher`.
 
 The GPUI Windows x64/arm64 host looks for `ardia-plugin-host.exe` beside
-`ardia.exe` (or `ARDIA_PLUGIN_HOST`), launches helpers inside a per-plugin
-AppContainer and Job Object (`KILL_ON_JOB_CLOSE`, UI restrictions, single
+`ardia.exe` (or `ARDIA_PLUGIN_HOST`), launches helpers inside an AppContainer
+named for the plugin and Ardia's data folder (so a scratch instance never shares a
+container, or its grants, with the normal one) and a Job Object (`KILL_ON_JOB_CLOSE`, UI restrictions, single
 process for script hosts) over an overlapped duplex named pipe passed via
 `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`, and grants network capabilities only to
 native sidecars with `permissions.network`. `scripts/windows/assemble-gpui.ps1`
 (#6200) doesn't copy `ardia-plugin-host.exe` yet, so put it beside `ardia.exe` (or
 in `..\Helpers`) in the assembled directory.
 A sidecar shipped inside its plugin's folder runs with that folder's inherited read
-and execute grant, so its sibling files are readable to it. An external sidecar
+and execute grant, so its sibling files are readable to it; if the executable blocks
+inheritance, it gets its own read and execute grant. A sidecar has to be a native
+program: a script (`.bat`, `.cmd`, `.ps1`, `.vbs`, `.js`, `.wsf`, `.py` and the like,
+in any case) is refused before any grant is made, so name its interpreter first, as in
+`["powershell.exe", "-File", "bin/helper.ps1"]`. A command line over Windows' 32,767
+characters is refused before any grant too. An external sidecar
 installed below `Program Files`, `Program Files (x86)` or `%LOCALAPPDATA%\Programs`
 gets read and execute on its install folder; any other external program gets a grant
 on the executable alone, so files beside it stay unreadable unless they already grant

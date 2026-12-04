@@ -205,6 +205,28 @@ struct PageCommit {
     consent: Option<ardia_telemetry::Consent>,
 }
 
+fn take_run(state: &mut State, name: &str, run: u64) -> Vec<(String, Call)> {
+    let (gone, kept): (HashMap<String, Call>, HashMap<String, Call>) =
+        std::mem::take(&mut state.calls)
+            .into_iter()
+            .partition(|(_, c)| {
+                (c.plugin == name && c.run == run)
+                    || c.asking
+                        .as_ref()
+                        .is_some_and(|(a, r)| a == name && *r == run)
+            });
+    state.calls = kept;
+    let calls: Vec<(String, Call)> = gone.into_iter().collect();
+    hooks::note_unsent(state, &calls);
+    for mounted in state.mounted.values_mut().filter(|m| m.plugin == name) {
+        mounted.sent_run = None;
+    }
+    state
+        .subscriptions
+        .retain(|(plugin, of), _| !(plugin == name && *of == run));
+    calls
+}
+
 const MAX_LOGGED_COMMITS: usize = 5000;
 const MAX_KNOWN_DOCUMENTS: usize = 2000;
 
@@ -812,11 +834,17 @@ impl PluginService {
                 else {
                     return;
                 };
+                entry.state = ProcessState::Failed(reason);
                 if published {
                     entry.run = None;
                     entry.running = None;
+                    entry.ready = false;
+                    let calls = take_run(&mut state, name, run);
+                    drop(state);
+                    self.finish_dropped(name, calls);
+                    self.drop_waiters_asked_by(name, Some(run));
+                    self.close_hook_connections(name, Some(run));
                 }
-                entry.state = ProcessState::Failed(reason);
             }
         }
         if sidecar_ready {
@@ -864,24 +892,7 @@ impl PluginService {
                     restart = Some((entry.token, Duration::from_millis(delay)));
                 }
             }
-            let (gone, kept): (HashMap<String, Call>, HashMap<String, Call>) =
-                std::mem::take(&mut state.calls)
-                    .into_iter()
-                    .partition(|(_, c)| {
-                        (c.plugin == name && c.run == run)
-                            || c.asking
-                                .as_ref()
-                                .is_some_and(|(a, r)| a == name && *r == run)
-                    });
-            state.calls = kept;
-            let calls: Vec<(String, Call)> = gone.into_iter().collect();
-            hooks::note_unsent(&mut state, &calls);
-            for mounted in state.mounted.values_mut().filter(|m| m.plugin == name) {
-                mounted.sent_run = None;
-            }
-            state
-                .subscriptions
-                .retain(|(plugin, of), _| !(plugin == name && *of == run));
+            let calls = take_run(&mut state, name, run);
             drop(state);
             self.finish_dropped(name, calls);
             self.drop_waiters_asked_by(name, Some(run));

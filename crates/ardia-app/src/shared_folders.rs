@@ -2474,6 +2474,21 @@ pub fn add_shared_folder(
     SyncAnswer::Done
 }
 
+fn share_failed(
+    engine: &crate::sync_engine::SyncEngine,
+    window: &ardia_state::WindowId,
+    reason: String,
+) -> SyncAnswer {
+    toast(
+        engine,
+        window,
+        "Couldn’t share this folder",
+        Some(&reason),
+        "exclamationmark.icloud",
+    );
+    SyncAnswer::Failed(reason)
+}
+
 pub fn share_folder(
     engine: &crate::sync_engine::SyncEngine,
     window: &ardia_state::WindowId,
@@ -2503,7 +2518,7 @@ pub fn share_folder(
         } else {
             match resolve(&parent) {
                 Ok(found) => (found.path, Some(found.identity)),
-                Err(problem) => return SyncAnswer::Failed(problem.text()),
+                Err(problem) => return share_failed(engine, window, problem.text()),
             }
         };
         #[cfg(target_os = "macos")]
@@ -2518,16 +2533,7 @@ pub fn share_folder(
             },
         ) {
             Ok(made) => made,
-            Err(problem) => {
-                toast(
-                    engine,
-                    window,
-                    "Couldn’t share this folder",
-                    Some(&problem.text()),
-                    "exclamationmark.icloud",
-                );
-                return SyncAnswer::Failed(problem.text());
-            }
+            Err(problem) => return share_failed(engine, window, problem.text()),
         };
         match folders.bind_if_unbound(&g.profile_id, &key, &made) {
             Binding::Bound => {}

@@ -568,6 +568,45 @@ fn running(service: &PluginService, name: &str) -> u64 {
 }
 
 #[test]
+fn a_call_taken_before_the_exit_watcher_fails_to_start_is_answered_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    write_plugin(
+        dir.path(),
+        "dev",
+        DEV,
+        &[("helper.sh", "while read -r line <&3; do :; done\n")],
+    );
+    let (service, _env) = service(dir.path());
+    service.start();
+    let answered: Arc<Mutex<Option<Result<Value, String>>>> = Arc::new(Mutex::new(None));
+    let (caller, answer) = (service.clone(), answered.clone());
+    process::BEFORE_REFUSED_WATCHER.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            caller.call_plugin(
+                "dev",
+                Map::new(),
+                Duration::from_secs(60),
+                Box::new(move |outcome| {
+                    *answer.lock() = Some(outcome);
+                }),
+            );
+        }));
+    });
+    approve(&service, "dev");
+    assert!(process::BEFORE_REFUSED_WATCHER.with(|hook| hook.borrow().is_none()));
+    assert_eq!(answered.lock().take(), Some(Err("dev stopped.".to_owned())));
+    assert!(matches!(
+        service.process_state("dev"),
+        Some(ProcessState::Failed(_))
+    ));
+    std::thread::sleep(Duration::from_millis(RESTART_DELAYS_MS[0] + 500));
+    assert!(matches!(
+        service.process_state("dev"),
+        Some(ProcessState::Failed(_))
+    ));
+}
+
+#[test]
 fn a_removal_confirmed_for_one_folder_never_removes_its_replacement() {
     let dir = tempfile::tempdir().unwrap();
     write_plugin(
