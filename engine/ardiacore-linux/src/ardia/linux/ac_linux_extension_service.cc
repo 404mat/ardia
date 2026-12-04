@@ -655,7 +655,8 @@ std::string LinuxExecuteExtensionAction(content::WebContents* contents, const ba
     return "";
   const extensions::Extension* extension = Enabled(contents->GetBrowserContext(), values[0].GetString());
   auto* runner = extensions::ExtensionActionRunner::GetForWebContents(contents);
-  if (!extension || !runner) return "none";
+  if (!extension || !runner ||
+      !extensions::ExtensionActionManager::Get(contents->GetBrowserContext())->GetExtensionAction(*extension)) return "none";
   switch (runner->RunAction(extension, true)) {
     case extensions::ExtensionAction::ShowAction::kShowPopup:
       return "popup";
