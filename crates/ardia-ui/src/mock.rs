@@ -269,7 +269,6 @@ pub struct SuggestionAsk {
 pub struct Staged {
     pub video_tour: bool,
     pub ntp_extras: Option<ardia_state::ntp_extras::NtpExtras>,
-    pub new_tab_notice: Option<crate::window::page_overlays::NewTabNotice>,
     pub navigation: HashMap<TabId, Vec<crate::window::page_overlays::NavigationStep>>,
     pub program_control: Option<crate::window::page_overlays::ProgramControl>,
     pub open_at_login: Option<crate::host::LoginItemState>,
@@ -286,6 +285,7 @@ struct Recorded {
     tab_pictures: HashMap<TabId, Arc<gpui::RenderImage>>,
     media_access: HashMap<TabId, crate::host_data::MediaCapture>,
     remembered_pictures: Vec<TabId>,
+    finished_tab_switches: Vec<(WindowId, TabId)>,
     switcher_keys_up: bool,
     launch_cards: std::collections::HashSet<TabId>,
     user_zooms: Vec<(WindowId, TabId)>,
@@ -419,6 +419,10 @@ impl MockUiHost {
 
     pub fn remembered_pictures(&self) -> Vec<TabId> {
         self.recorded.lock().remembered_pictures.clone()
+    }
+
+    pub fn take_finished_tab_switches(&self) -> Vec<(WindowId, TabId)> {
+        std::mem::take(&mut self.recorded.lock().finished_tab_switches)
     }
 
     pub fn close_menu(&self, keys_up: bool) {
@@ -963,13 +967,6 @@ impl UiHost for MockUiHost {
         self.staged().ntp_extras.unwrap_or_default()
     }
 
-    fn new_tab_notice(
-        &self,
-        _window_id: &WindowId,
-    ) -> Option<crate::window::page_overlays::NewTabNotice> {
-        self.staged().new_tab_notice
-    }
-
     fn navigation_steps(
         &self,
         tab_id: &TabId,
@@ -1010,6 +1007,13 @@ impl UiHost for MockUiHost {
             .lock()
             .remembered_pictures
             .push(tab_id.clone());
+    }
+
+    fn finish_tab_switch(&self, window_id: &WindowId, tab_id: &TabId, _ticket: u64) {
+        self.recorded
+            .lock()
+            .finished_tab_switches
+            .push((window_id.clone(), tab_id.clone()));
     }
 
     fn capture_shown(&self, _window_id: &WindowId) -> Option<crate::window::capture::CaptureShown> {

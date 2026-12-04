@@ -356,9 +356,49 @@ recording: of three unpinned tabs, the two unselected close and the selected one
   A New Tab card's lift and a finished live item's check mark settle on `springs.snappy` too. Since 2026-11-19,
   pressing Reload highlights the toolbar plate while the glyph stays the same size. `springs.bouncy` stays for rare, larger moves: an unread or
   live badge appearing, import's check mark, and the sidebar's edge springing back from a resize past its limit.
-- **Toast.** Fades in place: in over `duration.base` on `curve.enter`, out over `duration.slow` on `curve.exit`
-  (`ui/Toast.tsx`). Its 10 pt rise, 0.96 scale and `springs.bouncy` arrival were removed on 2026-11-19 (the owner's
-  review of 0.2.47-nightly.6).
+- **Toast.** Every toast (Copied Current URL, New Tab Created, Undo, warnings) sits in one stack at the top centre
+  of the page, `POPOVER_MARGIN` (8 pt) under the toolbar, as in Dia (`popovers/toast.rs`, 2026-12-03, #6427). The oldest
+  is on top and a new one joins at the bottom, so nothing already shown moves when one arrives while there is room. At
+  most 3 show: when a fourth arrives the oldest leaves, and the two left and the newcomer slide up together by one
+  slot. A toast like one already shown (same text, icon and kind of action) replaces it at the bottom with a fresh
+  timer, so ⇧⌘C pressed five times shows one toast. Clear Tabs Undo toasts replace each other even when their counts
+  differ, because Undo restores only the newest clear. Each keeps its own timer. A toast drops in from 22 pt above its slot,
+  fading in over 100 ms and easing straight into place over 240 ms (quartic ease-out). Dia crosses its slot at about
+  100 ms, dips 5.5 pt past it and settles by 300 ms; we skip the dip (the motion rule for things used all day). It
+  leaves by rising 22 pt on an ease-in (cubic) while fading out over 100 ms, as Dia does, measured from a 60 fps
+  recording (2026-12-03). Once one has left, the ones under it slide up into its place over `duration.base` on
+  `curve.enter` (no overshoot), and a toast arriving during that slide moves with it. All of a toast's motion and its
+  time on screen run from the first frame that paints it, not from when it was pushed: after a ⌘-click the window is
+  busy opening the tab, and the toast still plays its whole drop-in and keeps its full time. A toast its window never
+  paints is dismissed at its original deadline instead. A redraw, a hover or an update
+  in place never restarts it. A one-line toast with no buttons is a 32 pt capsule (12 pt sides, 10 pt before the
+  icon, 6 pt icon gap, 6 pt between toasts). The 16 × 10 pt card that wraps is used for errors, toasts with buttons
+  or a second line, text over the capsule's character cap, and pages too narrow for the capsule, even when the text
+  is one line. Both use the HUD material with `toast_fill`, a hairline
+  `popover_border` and the card shadow. New Tab Created (`plus.square.on.square`, 3.5 s, held while pointed at) is
+  pressed whole: it switches to the tab, and it leaves as soon as that tab is shown or closed. Copied toasts show
+  `checkmark.circle.fill`, as Dia's do. Both icons animate after Dia's `ToastLinkCopiedIconView` and
+  `ToastTabCreatedIconView` (`popovers/toast_motion.rs`), timed from the first visible frame. Every frame shows parts
+  of the real SF Symbol raster, clipped or scaled, never a redrawn copy, so the last moving frame is the resting glyph
+  pixel for pixel (`crates/ardia-app/tests/toast_icons.rs`, at 1x and 2x, light and dark, interface scales 0.8 to
+  1.5, with the icon on a half point). The icon paints its own raster through clips (`IconElement::in_pieces`), so
+  the pieces share the resting glyph's exact placement:
+  - Copied: the filled circle (`circle.fill`) grows from a dot at 180 ms over 160 ms (quadratic ease-out, no
+    overshoot), scaled about its centre at its exact fractional size, as Dia's does over about 150 ms; eight dots
+    burst out from 380 ms and are gone by 600 ms; from 420 to 610 ms a sweep across the circle swaps `circle.fill` for
+    `checkmark.circle.fill`, so the check's cut-out appears from its short arm to the end of its long arm, paced
+    along the stroke at a steady speed. The sweep spans only the cut-out's own pixel columns plus one on each side,
+    so at 1x the cut-out is partly shown for about nine frames, under a pixel a frame. Its edge is soft: the column
+    it is crossing shows the cut-out at the fraction of that column already crossed (the extra ink `circle.fill`
+    has there, blended in one opacity group), so the check grows smoothly within a pixel.
+  - New Tab Created: the front square is revealed from its bottom centre both ways, meeting at its top-right corner
+    (80 to 310 ms); it holds; at 430 ms the plus scales in and the square behind fades in over 80 ms, and seven
+    sparkles burst from the corner and fade by 800 ms. Dia draws its own badge icon; ours keeps our glyph with Dia's
+    timing. The bands come from the front square found in the glyph's own ink and are cut on whole device pixels, so
+    they tile without seams; the right and bottom bands run out to the glyph's edge.
+
+  With Reduce Motion a toast appears in its slot and leaves at once, with the static icon. The 10 pt rise, 0.96 scale
+  and `springs.bouncy` arrival were removed on 2026-11-19 (the owner's review of 0.2.47-nightly.6).
 - **Hover.** A highlight lights in 50 ms and fades out over 200 ms, so the pointer leaves a short trail down a list:
   sidebar rows, top-strip tabs and pins, icon and text buttons, settings and list rows. The pressed colour replaces
   the hover colour at once. A row that becomes selected drops the highlight with no fade (the selected fill is
