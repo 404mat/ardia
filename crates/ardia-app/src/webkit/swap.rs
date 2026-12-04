@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use ardia_state::actions::PageUpdate;
 use ardia_state::model::PageEngine;
-use ardia_state::{Action, TabId};
+use ardia_state::{Action, BrowserState, TabId};
 use futures::FutureExt as _;
 use futures::channel::oneshot;
 use futures::future::LocalBoxFuture;
@@ -103,6 +103,16 @@ pub fn hold(tab: &TabId, update: &mut PageUpdate) -> bool {
         }
         true
     })
+}
+
+pub fn shown_in_its_window(state: &BrowserState, tab: &TabId) -> bool {
+    let Some(window) = state
+        .tab(tab.as_str())
+        .and_then(|listed| state.window(listed.window_id.as_str()))
+    else {
+        return false;
+    };
+    window.active_tab() == Some(tab) || crate::reconcile::shown_tabs(state, window).contains(tab)
 }
 
 fn timer(delay: Duration) -> oneshot::Receiver<()> {
@@ -267,18 +277,7 @@ impl AppCoordinator {
             .shown
             .values()
             .any(|shown| shown.contains(tab));
-        shown
-            || self
-                .store()
-                .snapshot()
-                .tab(tab.as_str())
-                .and_then(|t| {
-                    self.store()
-                        .snapshot()
-                        .window(t.window_id.as_str())
-                        .and_then(|w| w.active_tab().cloned())
-                })
-                .is_some_and(|active| &active == tab)
+        shown || shown_in_its_window(&self.store().snapshot(), tab)
     }
 
     pub fn watch_first_paint(self: &Arc<Self>, tab: &TabId) {
@@ -350,6 +349,128 @@ mod tests {
             Some((0, 121))
         );
         assert_eq!(scroll_from(&serde_json::json!({ "x": 0, "y": 0 })), None);
+    }
+
+    fn started(launch: &str) -> Arc<AppCoordinator> {
+        let store = Arc::new(ardia_state::BrowserStore::in_memory(
+            BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(Default::default()),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch(launch),
+        ));
+        let app = AppCoordinator::new(
+            store,
+            Arc::new(ardia_engine::MockBrowserEngine::started()),
+            crate::coordinator::CoordinatorConfig {
+                scratch: true,
+                ..Default::default()
+            },
+        );
+        app.set_waker(|| {});
+        app.start();
+        settle(&app);
+        app
+    }
+
+    fn settle(app: &AppCoordinator) {
+        for _ in 0..12 {
+            if app.pump().rounds == 0 {
+                break;
+            }
+        }
+    }
+
+    fn opened(app: &AppCoordinator, url: &str) -> TabId {
+        let window = app.store().snapshot().window_order[0].clone();
+        let tab = app
+            .dispatch_action(Action::NewTab {
+                window,
+                tab: ardia_state::NewTab {
+                    url: Some(url.into()),
+                    ..ardia_state::NewTab::default()
+                },
+            })
+            .expect("a tab")
+            .tab
+            .expect("a tab id");
+        settle(app);
+        tab
+    }
+
+    fn swap_keeps_its_old_page(app: &AppCoordinator, tab: &TabId) -> bool {
+        assert!(app.engine_tab(tab).is_some(), "{tab} has a Chromium page");
+        with_swaps(|swaps| {
+            swaps.live.insert(
+                tab.clone(),
+                Swap {
+                    id: u64::MAX,
+                    to: PageEngine::Webkit,
+                    scroll: None,
+                    zoom: false,
+                    started: Instant::now(),
+                    watching: false,
+                    visible: false,
+                    held: Held::default(),
+                    consent: None,
+                },
+            )
+        });
+        app.retire_for_swap(tab);
+        app.settle_retiring();
+        let kept = super::super::retiring::retired_of(tab).is_some();
+        app.drop_swap(tab, None);
+        kept
+    }
+
+    #[test]
+    fn a_peek_keeps_its_old_chromium_page_until_webkit_paints() {
+        let app = started("swap-peek");
+        let source = opened(&app, "https://source.example/");
+        let window = app.store().snapshot().window_order[0].clone();
+        app.dispatch_action(Action::OpenPeek {
+            window,
+            url: "https://t.co/redirect".into(),
+            source: Some(source),
+        })
+        .expect("a peek");
+        settle(&app);
+        let peek = app
+            .store()
+            .snapshot()
+            .tabs
+            .values()
+            .find(|t| t.live.peek)
+            .map(|t| t.id.clone())
+            .expect("the peek's tab");
+        assert!(shown_in_its_window(&app.store().snapshot(), &peek));
+        assert!(swap_keeps_its_old_page(&app, &peek));
+    }
+
+    #[test]
+    fn a_split_pane_behind_the_active_tab_keeps_its_old_chromium_page() {
+        let app = started("swap-split");
+        let left = opened(&app, "https://left.example/");
+        let right = opened(&app, "https://right.example/");
+        app.dispatch_action(Action::SplitTabs {
+            tabs: vec![left.clone(), right.clone()],
+            orientation: ardia_state::model::Orientation::Horizontal,
+        })
+        .expect("a split");
+        app.dispatch_action(Action::ActivateTab { tab: left })
+            .expect("left is active");
+        settle(&app);
+        assert!(shown_in_its_window(&app.store().snapshot(), &right));
+        assert!(swap_keeps_its_old_page(&app, &right));
+    }
+
+    #[test]
+    fn a_background_tab_lets_its_old_page_go() {
+        let app = started("swap-background");
+        let hidden = opened(&app, "https://hidden.example/");
+        opened(&app, "https://front.example/");
+        assert!(!shown_in_its_window(&app.store().snapshot(), &hidden));
+        assert!(!swap_keeps_its_old_page(&app, &hidden));
     }
 
     #[test]

@@ -51,6 +51,10 @@ pub fn hold_decision(
     }
 }
 
+pub fn hides_until_painted(peek: bool, old_page_held: bool) -> bool {
+    !peek || old_page_held
+}
+
 pub fn web_view_visible(url: &str, new_tab_shown: bool) -> bool {
     !new_tab_shown && !url.is_empty() && !url.to_ascii_lowercase().starts_with("ardia://newtab")
 }
@@ -146,6 +150,9 @@ impl AppCoordinator {
             }
         }
         if let Some(listed) = self.store().snapshot().tab(tab.as_str()) {
+            if !hides_until_painted(listed.live.peek, false) {
+                page::show_unpainted(tab);
+            }
             self.touch(listed.window_id.clone());
         }
         self.mark_dirty();
@@ -197,6 +204,14 @@ mod tests {
         assert!(!web_view_visible("https://example.com/", true));
         assert!(!web_view_visible("", false));
         assert!(!web_view_visible("ARDIA://newtab", false));
+    }
+
+    #[test]
+    fn a_peek_page_hides_before_its_first_paint_only_behind_a_held_old_page() {
+        assert!(hides_until_painted(false, false));
+        assert!(hides_until_painted(false, true));
+        assert!(hides_until_painted(true, true));
+        assert!(!hides_until_painted(true, false));
     }
 
     #[test]

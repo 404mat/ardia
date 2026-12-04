@@ -255,6 +255,7 @@ mod macos {
             zoom: 1.0,
             muted: false,
             inspectable: false,
+            hidden_until_painted: true,
             generation: page::next_generation(),
             sink: Arc::new(move |tab: TabId, event: WebKitEvent| {
                 if let Ok(mut events) = sink.lock() {

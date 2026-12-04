@@ -302,6 +302,10 @@ impl AppCoordinator {
             zoom: listed.zoom,
             muted: listed.muted,
             inspectable: true,
+            hidden_until_painted: super::retiring::hides_until_painted(
+                listed.live.peek,
+                super::retiring::retired_of(tab).is_some(),
+            ),
             generation,
             sink: self.webkit_sink(generation),
         })

@@ -28,6 +28,7 @@ pub struct PageSpec {
     pub zoom: f64,
     pub muted: bool,
     pub inspectable: bool,
+    pub hidden_until_painted: bool,
     pub generation: u64,
     pub sink: WebKitSink,
 }
@@ -2095,7 +2096,7 @@ mod mac {
         let mtm = MainThreadMarker::new()?;
         let config = configuration(mtm, &spec.profile, spec.private);
         let web = make_view(mtm, &config);
-        if !spec.url.is_empty() {
+        if spec.hidden_until_painted && !spec.url.is_empty() {
             web.setAlphaValue(0.0);
             ardia_telemetry::counts::count("tab_loading_backdrops_applied");
         }
@@ -2593,6 +2594,10 @@ mod mac {
         }
     }
 
+    pub fn show_unpainted(tab: &TabId) {
+        with_page(tab, |page| reveal_initial_page(&page.web));
+    }
+
     pub fn load(tab: &TabId, url: &str) {
         with_page(tab, |page| start_loading(&page.web, url));
     }
@@ -3077,7 +3082,9 @@ pub use mac::{
     web_of,
 };
 #[cfg(target_os = "macos")]
-pub use mac::{clear_browsing_data, hold_retiring, release_retiring, retiring_view};
+pub use mac::{
+    clear_browsing_data, hold_retiring, release_retiring, retiring_view, show_unpainted,
+};
 #[cfg(target_os = "macos")]
 pub use mac::{
     committed_document, document_count, exit_fullscreen, focus_fullscreen_window,
@@ -3110,6 +3117,10 @@ mod stub {
     }
 
     pub fn release_retiring(tab: &TabId) {
+        let _ = tab;
+    }
+
+    pub fn show_unpainted(tab: &TabId) {
         let _ = tab;
     }
 
