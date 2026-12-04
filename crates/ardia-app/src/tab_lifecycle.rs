@@ -858,7 +858,7 @@ impl LifecycleTicker {
         let system = crate::system_state::current();
         let now = ardia_state::store::now_ms();
         let state = coordinator.store().snapshot();
-        coordinator.note_seen_since_wake(wake.take_seen(), &state, now);
+        coordinator.note_seen_since_wake(wake, &state, now);
         let busy = coordinator.begin_busy_tick(&state, now).map(|generation| {
             let readings = crate::child_cpu::sample();
             (readings, now, generation)
@@ -893,7 +893,7 @@ impl LifecycleTicker {
             };
             let state = coordinator.store().snapshot();
             let now = ardia_state::store::now_ms();
-            coordinator.note_seen_since_wake(wake.take_seen(), &state, now);
+            coordinator.note_seen_since_wake(wake, &state, now);
             coordinator.note_profiles_in_use(&state, now);
             drop(state);
             drop(coordinator);
@@ -928,19 +928,13 @@ impl AppCoordinator {
         )
     }
 
-    fn note_seen_since_wake(&self, seen: SeenSinceWake, state: &BrowserState, now: Millis) {
-        if seen.profiles.is_empty() && seen.heard.is_empty() {
-            return;
-        }
-        let watch_profiles = crate::idle_profiles::profile_unload_delay(&state.settings).is_some()
-            && !seen.profiles.is_empty();
-        let in_use = watch_profiles.then(|| {
-            let mut in_use = crate::idle_profiles::profiles_in_use(state);
-            in_use.extend(seen.profiles);
-            in_use
-        });
+    fn note_seen_since_wake(&self, wake: &LifecycleWake, state: &BrowserState, now: Millis) {
+        let watch_profiles = crate::idle_profiles::profile_unload_delay(&state.settings).is_some();
         let mut bridge = self.bridge.lock();
-        if let Some(in_use) = in_use {
+        let seen = wake.take_seen();
+        if watch_profiles && !seen.profiles.is_empty() {
+            let mut in_use = crate::idle_profiles::shown_engine_profiles(state);
+            in_use.extend(seen.profiles);
             bridge.lifecycle.profiles.idle.note_shown(&in_use, now);
         }
         bridge.lifecycle.note_heard(&seen.heard, now);
@@ -1094,7 +1088,7 @@ impl AppCoordinator {
         self.mark_dirty();
     }
 
-    pub(crate) fn push_memory_saver_for_bound_profile(&self) {
+    pub(crate) fn push_memory_saver_afresh(&self) {
         self.bridge.lock().lifecycle.memory_saver_lookup_misses = 0;
         self.push_memory_saver();
     }
@@ -1108,8 +1102,17 @@ impl AppCoordinator {
         let request = memory_saver_request(&state.settings);
         {
             let mut bridge = self.bridge.lock();
-            if bridge.lifecycle.memory_saver_sent.as_ref() == Some(&request) {
-                bridge.lifecycle.memory_saver_retry_at = None;
+            let book = &mut bridge.lifecycle;
+            if book.memory_saver_sent.as_ref() == Some(&request) {
+                book.memory_saver_retry_at = None;
+                book.memory_saver_lookup_misses = 0;
+                return;
+            }
+            let backing_off = book.memory_saver_lookup_misses > 0
+                && book
+                    .memory_saver_retry_at
+                    .is_none_or(|at| ardia_state::store::now_ms() < at);
+            if backing_off {
                 return;
             }
         }
@@ -1164,7 +1167,7 @@ impl AppCoordinator {
     }
 
     pub(crate) fn note_lifecycle_settings(&self) {
-        self.push_memory_saver();
+        self.push_memory_saver_afresh();
         self.note_busy_settings(&self.store().snapshot());
         let when = self.store().snapshot().settings.battery_saver_when;
         let changed = {
@@ -1548,7 +1551,7 @@ impl AppCoordinator {
     ) {
         let state = self.store().snapshot();
         let wake = Arc::clone(&self.bridge.lock().lifecycle.wake_signal);
-        self.note_seen_since_wake(wake.take_seen(), &state, now);
+        self.note_seen_since_wake(&wake, &state, now);
         let playing: HashSet<TabId> = {
             let bridge = self.bridge.lock();
             state
@@ -4032,9 +4035,7 @@ pub(crate) mod tests {
             !crate::idle_profiles::shown_engine_profiles(&state).contains(&work_folder),
             "the visit is over before the worker reads state"
         );
-        world
-            .app
-            .note_seen_since_wake(wake.take_seen(), &state, now);
+        world.app.note_seen_since_wake(&wake, &state, now);
         world.app.note_profiles_in_use(&state, now);
         assert!(
             !world
@@ -4067,9 +4068,7 @@ pub(crate) mod tests {
         }
         let now = ardia_state::store::now_ms();
         let state = world.app.store().snapshot();
-        world
-            .app
-            .note_seen_since_wake(wake.take_seen(), &state, now);
+        world.app.note_seen_since_wake(&wake, &state, now);
         assert_eq!(
             world
                 .app
@@ -4084,10 +4083,86 @@ pub(crate) mod tests {
         );
     }
 
+    fn private_wake(world: &World) -> std::sync::Arc<LifecycleWake> {
+        let wake = std::sync::Arc::new(LifecycleWake::default());
+        world.app.bridge.lock().lifecycle.wake_signal = std::sync::Arc::clone(&wake);
+        wake
+    }
+
+    fn fail_front_folder_lookup(world: &World) {
+        let state = world.app.store().snapshot();
+        let profile = state
+            .tab(world.front.as_str())
+            .expect("front")
+            .profile_id
+            .clone();
+        let engine_profile = world.app.engine_profile(&profile).expect("bound profile");
+        world.engine.fail_profile_info(
+            engine_profile,
+            Some(ardia_engine::EngineError::bad_argument(
+                "folder lookup failed",
+            )),
+        );
+        world.app.bridge.lock().profile_paths.clear();
+    }
+
+    #[test]
+    fn lifecycle_ticks_leave_a_backed_off_or_exhausted_memory_saver_lookup_alone() {
+        let world = World::new(1);
+        let _wake = private_wake(&world);
+        fail_front_folder_lookup(&world);
+        world.app.bridge.lock().lifecycle.memory_saver_sent = None;
+        world.app.push_memory_saver();
+        let (misses, retry_at) = {
+            let bridge = world.app.bridge.lock();
+            (
+                bridge.lifecycle.memory_saver_lookup_misses,
+                bridge.lifecycle.memory_saver_retry_at,
+            )
+        };
+        assert_eq!(misses, 1);
+        assert!(retry_at.is_some());
+        let system = crate::system_state::current();
+        world
+            .app
+            .lifecycle_tick_at(system, None, ardia_state::store::now_ms());
+        {
+            let bridge = world.app.bridge.lock();
+            assert_eq!(
+                bridge.lifecycle.memory_saver_lookup_misses, 1,
+                "a tick before the backoff ends must not try the lookup again"
+            );
+            assert_eq!(bridge.lifecycle.memory_saver_retry_at, retry_at);
+        }
+        {
+            let mut bridge = world.app.bridge.lock();
+            bridge.lifecycle.memory_saver_lookup_misses = MEMORY_SAVER_LOOKUP_ATTEMPTS + 1;
+            bridge.lifecycle.memory_saver_retry_at = None;
+        }
+        world
+            .app
+            .lifecycle_tick_at(system, None, ardia_state::store::now_ms());
+        {
+            let bridge = world.app.bridge.lock();
+            assert_eq!(
+                bridge.lifecycle.memory_saver_lookup_misses,
+                MEMORY_SAVER_LOOKUP_ATTEMPTS + 1,
+                "after the cap, ticks must stop trying the lookup"
+            );
+            assert_eq!(bridge.lifecycle.memory_saver_retry_at, None);
+        }
+        world.app.push_memory_saver_afresh();
+        assert_eq!(
+            world.app.bridge.lock().lifecycle.memory_saver_lookup_misses,
+            1,
+            "a settings change or newly bound profile starts the lookups over"
+        );
+    }
+
     #[test]
     fn a_main_thread_tick_folds_in_what_the_store_showed_since_the_last_wake() {
         let world = World::new(1);
-        let wake = std::sync::Arc::clone(&world.app.bridge.lock().lifecycle.wake_signal);
+        let wake = private_wake(&world);
         let _store_watch = world
             .app
             .subscribe_lifecycle_store(std::sync::Arc::clone(&wake));
@@ -4136,10 +4211,16 @@ pub(crate) mod tests {
             )),
         );
         world.app.bridge.lock().profile_paths.clear();
-        let wake = std::sync::Arc::clone(&world.app.bridge.lock().lifecycle.wake_signal);
+        let wake = private_wake(&world);
         let mut waits = Vec::new();
         for _ in 0..MEMORY_SAVER_LOOKUP_ATTEMPTS + 2 {
-            world.app.bridge.lock().lifecycle.memory_saver_sent = None;
+            {
+                let mut bridge = world.app.bridge.lock();
+                bridge.lifecycle.memory_saver_sent = None;
+                if bridge.lifecycle.memory_saver_retry_at.is_some() {
+                    bridge.lifecycle.memory_saver_retry_at = Some(0);
+                }
+            }
             let before = ardia_state::store::now_ms();
             wake.wait(Some(Duration::ZERO));
             world.app.push_memory_saver();
@@ -4165,7 +4246,7 @@ pub(crate) mod tests {
         );
 
         world.engine.fail_profile_info(engine_profile, None);
-        world.app.push_memory_saver_for_bound_profile();
+        world.app.push_memory_saver_afresh();
         assert_eq!(
             world.app.bridge.lock().lifecycle.memory_saver_lookup_misses,
             0

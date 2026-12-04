@@ -1276,7 +1276,7 @@ impl AppCoordinator {
                 self.page_icons_profile_opened();
                 #[cfg(target_os = "macos")]
                 self.fetch_extensions(profile);
-                self.push_memory_saver_for_bound_profile();
+                self.push_memory_saver_afresh();
                 return Some(id);
             }
             self.note_profile_reopening(&wanted);
@@ -1494,7 +1494,7 @@ impl AppCoordinator {
                     self.fetch_extensions(profile);
                 }
                 if !profile.is_incognito() {
-                    self.push_memory_saver_for_bound_profile();
+                    self.push_memory_saver_afresh();
                 }
                 self.mark_dirty();
                 self.note_profile_loaded(profile);
