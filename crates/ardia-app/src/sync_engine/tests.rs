@@ -110,6 +110,22 @@ fn add_tab(mac: &Mac, url: &str) -> ardia_state::TabId {
 }
 
 #[test]
+#[cfg(windows)]
+fn turning_sync_on_stays_refused_on_windows_until_its_phrase_can_be_shown() {
+    let folder = tempfile::tempdir().unwrap();
+    let a = mac("Windows PC");
+    assert_eq!(
+        a.engine.turn_on(&folder.path().to_string_lossy()),
+        Err(super::TurnOnError::Folder(
+            super::SYNC_FOLDERS_UNSUPPORTED.to_owned()
+        ))
+    );
+    assert!(!a.engine.enabled());
+    assert!(a.engine.recovery_words().is_none());
+    assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
+}
+
+#[test]
 #[cfg(unix)]
 fn two_macs_pair_through_a_temporary_folder_and_send_a_tab() {
     let folder = tempfile::tempdir().unwrap();
