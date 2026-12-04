@@ -269,7 +269,8 @@ content::WebContents* OpenExtensionView(Browser* browser, HWND parent, const std
   auto surface = std::make_unique<Surface>(browser, parent, key, popup, std::move(host));
   if (!surface->Init()) return nullptr;
   auto* contents = surface->contents();
-  sessions::SessionTabHelper::CreateForWebContents(contents);
+  sessions::SessionTabHelper::CreateForWebContents(
+      contents, sessions::SessionTabHelper::DelegateLookup{});
   auto pending = Pending().find(browser);
   if (popup && pending != Pending().end() && pending->second.extension == extension->id()) {
     surface->SetShownCallback(std::move(pending->second.callback), pending->second.document);
