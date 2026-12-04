@@ -1458,6 +1458,7 @@
    "sync_folder_unavailable",
    "sync_join_waits",
    "sync_mark_saves_refused",
+   "sync_open_tabs_clean_ups_kept_local",
    "sync_open_tabs_closed",
    "sync_open_tabs_cycle_max",
    "sync_open_tabs_mass_close_sends",
