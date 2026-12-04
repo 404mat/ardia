@@ -2333,13 +2333,17 @@ class LinuxAppHost : public BrowserCollectionObserver,
     }
     if (content::WebContents* shown = FindTab(hosted.shown)) {
       ResetPageInput(shown);
-      const auto document = shown->GetPrimaryMainFrame()->GetWeakDocumentPtr();
-      DepartWhenLinuxPageHidden(shown, base::BindOnce([](content::WeakDocumentPtr document) {
-        content::RenderFrameHost* frame = document.AsRenderFrameHostIfValid();
-        content::WebContents* contents = frame ? content::WebContents::FromRenderFrameHost(frame) : nullptr;
-        if (!contents || !frame->GetPage().IsPrimary()) return;
-        if (auto* helper = AutoPictureInPictureTabHelper::FromWebContents(contents)) helper->OnTabActivatedChanged(false);
-      }, document));
+      content::RenderFrameHost* frame = shown->GetPrimaryMainFrame();
+      if (frame && TheLifecycle().CanDeliverCallback() &&
+          !DesktopProfileDeleting(Profile::FromBrowserContext(shown->GetBrowserContext()))) {
+        DepartWhenLinuxPageHidden(shown, base::BindOnce([](content::WeakDocumentPtr document) {
+          content::RenderFrameHost* frame = document.AsRenderFrameHostIfValid();
+          content::WebContents* contents = frame ? content::WebContents::FromRenderFrameHost(frame) : nullptr;
+          if (!contents || !frame->GetPage().IsPrimary() || !TheLifecycle().CanDeliverCallback() ||
+              DesktopProfileDeleting(Profile::FromBrowserContext(contents->GetBrowserContext()))) return;
+          if (auto* helper = AutoPictureInPictureTabHelper::FromWebContents(contents)) helper->OnTabActivatedChanged(false);
+        }, frame->GetWeakDocumentPtr()));
+      }
       NoteTabShownByHost(shown, false);
       performance_manager::PageLiveStateDecorator::SetIsActiveTab(shown, false);
       if (ExclusiveAccessManager* manager = ExclusiveAccessManager::From(browser)) {
