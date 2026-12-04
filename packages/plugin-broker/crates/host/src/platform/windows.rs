@@ -630,15 +630,17 @@ pub fn read_entry(relative: &str) -> Result<String, String> {
 pub mod stderr_io {
     use std::ffi::c_void;
     use std::ptr::{null, null_mut};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+    use std::sync::OnceLock;
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE, INVALID_HANDLE_VALUE,
+    };
     use windows_sys::Win32::Storage::FileSystem::{GetFileType, WriteFile, FILE_TYPE_PIPE};
     use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE};
     use windows_sys::Win32::System::Pipes::{
         SetNamedPipeHandleState, PIPE_NOWAIT, PIPE_READMODE_BYTE,
     };
     use windows_sys::Win32::System::Threading::{
-        CreateThread, WaitForSingleObject, STACK_SIZE_PARAM_IS_A_RESERVATION,
+        CreateThread, GetCurrentProcess, WaitForSingleObject, STACK_SIZE_PARAM_IS_A_RESERVATION,
     };
 
     pub fn make_nonblocking() -> bool {
@@ -662,8 +664,12 @@ pub mod stderr_io {
         }
     }
 
-    static LAST_WORDS_HANDLE: AtomicUsize = AtomicUsize::new(0);
-    static LAST_WORDS_LENGTH: AtomicUsize = AtomicUsize::new(0);
+    struct LastWords {
+        handle: usize,
+        message: &'static str,
+    }
+
+    static LAST_WORDS: OnceLock<LastWords> = OnceLock::new();
     const LAST_WORDS_WAIT_MS: u32 = 200;
 
     pub fn last_words(message: &'static str) {
@@ -675,19 +681,42 @@ pub mod stderr_io {
     }
 
     pub(crate) fn last_words_on(handle: HANDLE, message: &'static str) {
-        LAST_WORDS_HANDLE.store(handle as usize, Ordering::Release);
-        LAST_WORDS_LENGTH.store(message.len(), Ordering::Release);
+        let process = unsafe { GetCurrentProcess() };
+        let mut owned: HANDLE = null_mut();
+        if unsafe {
+            DuplicateHandle(
+                process,
+                handle,
+                process,
+                &mut owned,
+                0,
+                0,
+                DUPLICATE_SAME_ACCESS,
+            )
+        } == 0
+        {
+            return;
+        }
+        let words = LastWords {
+            handle: owned as usize,
+            message,
+        };
+        if LAST_WORDS.set(words).is_err() {
+            unsafe { CloseHandle(owned) };
+            return;
+        }
         let speaker = unsafe {
             CreateThread(
                 null(),
                 64 << 10,
                 Some(speak),
-                message.as_ptr().cast(),
+                null(),
                 STACK_SIZE_PARAM_IS_A_RESERVATION,
                 null_mut(),
             )
         };
         if speaker.is_null() {
+            unsafe { CloseHandle(owned) };
             return;
         }
         unsafe {
@@ -696,24 +725,30 @@ pub mod stderr_io {
         }
     }
 
-    unsafe extern "system" fn speak(message: *mut c_void) -> u32 {
-        let handle = LAST_WORDS_HANDLE.load(Ordering::Acquire) as HANDLE;
-        let length = LAST_WORDS_LENGTH.load(Ordering::Acquire);
-        let message = unsafe { std::slice::from_raw_parts(message.cast::<u8>(), length) };
+    unsafe extern "system" fn speak(_: *mut c_void) -> u32 {
+        let Some(words) = LAST_WORDS.get() else {
+            return 0;
+        };
+        let handle = words.handle as HANDLE;
+        speak_to(handle, words.message.as_bytes());
+        unsafe { CloseHandle(handle) };
+        0
+    }
+
+    fn speak_to(handle: HANDLE, message: &[u8]) {
         if unsafe { GetFileType(handle) } == FILE_TYPE_PIPE {
             let mode = PIPE_READMODE_BYTE | PIPE_NOWAIT;
             if unsafe { SetNamedPipeHandleState(handle, &mode, null(), null()) } == 0 {
-                return 0;
+                return;
             }
         }
         for part in [crate::stderr::LAST_WORDS_PREFIX, message, b"\n"] {
             let mut written = 0u32;
             let length = part.len().min(u32::MAX as usize) as u32;
             if unsafe { WriteFile(handle, part.as_ptr(), length, &mut written, null_mut()) } == 0 {
-                return 0;
+                return;
             }
         }
-        0
     }
 }
 
@@ -807,20 +842,26 @@ mod tests {
         let (reader, mut writer) = std::io::pipe().unwrap();
         let handle = writer.as_raw_handle() as usize;
         let (writing, stuck) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        let flooding = std::thread::spawn(move || {
             let _ = writing.send(());
             let _ = writer.write_all(&vec![b'x'; 4 << 20]);
         });
         stuck.recv().unwrap();
         std::thread::sleep(Duration::from_millis(300));
-        let started = std::time::Instant::now();
-        stderr_io::last_words_on(handle as win::HANDLE, "over its limit");
-        let took = started.elapsed();
-        assert!(
-            took < Duration::from_secs(2),
-            "the last words waited {took:?} behind a stuck log write"
-        );
+        let (spoke, returned) = std::sync::mpsc::channel();
+        let speaking = std::thread::spawn(move || {
+            let started = std::time::Instant::now();
+            stderr_io::last_words_on(handle as win::HANDLE, "over its limit");
+            let _ = spoke.send(started.elapsed());
+        });
+        let took = returned.recv_timeout(Duration::from_secs(2));
         drop(reader);
+        flooding.join().unwrap();
+        speaking.join().unwrap();
+        assert!(
+            took.is_ok(),
+            "the last words were still waiting behind a stuck log write after 2 s"
+        );
     }
 
     #[test]
