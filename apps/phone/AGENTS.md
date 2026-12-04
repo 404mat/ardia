@@ -41,6 +41,7 @@ On Android, missing on iPhone:
 
 | Feature | iPhone today |
 |---|---|
+| Sync through Google Drive (#6549) | iCloud Drive sync |
 | Site icons fetched only from the public web (#6321) | favicons, Space tiles and the Mac tabs widget follow redirects to any address |
 
 Waiting on the owner (the other phone may have no way to match):
@@ -60,3 +61,5 @@ These are decided and are not gaps:
 - Liquid Glass is drawn differently on each phone; the look is the same.
 - Control Center controls on iPhone are Quick Settings tiles on Android.
 - Full Page screenshots on iPhone is Capture more on Android.
+- Synced passwords fill only in Ardia's own tabs, including private tabs, on both iPhone and Android
+  (owner, 2026-12-03).

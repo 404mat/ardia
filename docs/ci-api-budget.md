@@ -20,6 +20,14 @@ No workflow uses a GitHub App token of its own. When the budget runs out, every 
 | `Land gate` (`.github/land/gate.cjs`) | a PR event, a PR workflow or another app's check finishing | 0, or 1 when its verdict changes | 2: the PRs on the head, then the PR with its checks and closing issues (more past 100 checks or with several PRs on the head, plus 1 for a stacked PR's `Closes` references) |
 | `Land gate` sweep | every 15 minutes | 1 per changed verdict | 1 per 20 PRs updated in the last 3 days, plus 1 per distinct set of `Closes` references among stacked PRs |
 | PR shepherd (`.github/land/shepherd.cjs`) | every 5 minutes | 4 for the board, plus writes that change something and up to 10 flake log reads | 1 per 20 PRs updated in the last 3 days, plus 1 for landed bases and 1 per distinct set of `Closes` references among stacked PRs |
+| Land nudge (`.github/land/nudge.cjs`) | `pull_request_target` | 0 while the board is under 5 minutes old (it reads `generatedAt` from an anonymous `git fetch` of `pr-board`); when it's older, at most 1 list of recent shepherd runs and 1 shepherd dispatch per nudge, with no retries | 0 |
+
+The schedules are best-effort: GitHub drops scheduled runs on this repository, and in one 48-hour stretch the
+shepherd's 5-minute cron and the sweep's 15-minute cron ran twice each (#6553). The Land nudge backs up the shepherd
+only. Its cost is bounded by the rate of pull request events, and its `land-nudge` concurrency group collapses a
+burst to one running nudge and one pending; a dispatch happens only when no shepherd run started in the last 5 minutes.
+With no pull request events the board can still age. The sweep stays schedule-only: the gate already re-runs on pull
+request, workflow run and check run events.
 
 ## Keeping it low
 - Read what the event already holds (`github.event.pull_request`: labels, author, association) before calling the API.

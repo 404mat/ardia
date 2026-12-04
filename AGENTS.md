@@ -152,8 +152,9 @@ For the architecture and the test tooling, read `docs/agent-brief.md`.
   cleanly at a rate limit; dispatch it with `dry_run` to see what it would do.
 - **Add your PR to the merge queue yourself.** Nothing merges unless its author labels it `land`. Add the label only
   when the PR is truly done: CI green, every review thread resolved, its Codex or Opus round and any real-input check
-  it depends on finished, and no owner decision pending. The queue then merges it once it's green, reviewed by
-  Greptile and conflict-free; `hold` still overrides. A queue that merged everything green once merged #5586 in the
+  it depends on finished, and no owner decision pending. Auto-merge stays off (owner's decision, 2026-12-04), so
+  once the Land gate is green (reviewed by Greptile, conflict-free, no `hold`), the PR's agent merges it by hand
+  with `gh pr merge <pr> --squash`; never merge one whose gate isn't green. A queue that merged everything green once merged #5586 in the
   middle of its Codex round.
 - **Merging.** The owner's own PRs (`mantrakp04`) may merge on local verification without waiting for GitHub CI,
   when the owner says so or in a full send; run CI's checks for what changed locally first, then watch the merged
@@ -182,13 +183,13 @@ For the architecture and the test tooling, read `docs/agent-brief.md`.
   - **Never wait on a busy Mac.** If local is blocked (every cargo slot busy for 60 s, on battery, under 30 GB free, or
     the Mac unreachable), run it on CI: `scripts/agent/run` does that by itself (`--ci` forces it, `--artifact` brings a
     build back) on the Agent check workflow, which only reads caches, and a passing CI `gpui-checks` run counts for the push guard.
-  - **Land with auto-merge, read PRs from the board, never poll GitHub.** Every agent shares one GitHub token (5,000 REST
+  - **Land by hand on a green gate, read PRs from the board, never poll GitHub.** Every agent shares one GitHub token (5,000 REST
     calls an hour), and per-agent polling ran it dry four times on 2026-11-30, blocking every push, merge and reply.
     Once a PR is truly done (the bar in "Add your PR to the merge queue yourself"), run `scripts/agent/land <pr>`: it
-    adds the `land` label and queues auto-merge, and GitHub merges it server-side when its Land gate is green and its
-    threads are resolved. Then run `scripts/agent/land --watch <pr> --deadline 3600` with `run_in_background` instead
-    of ending the turn "waiting on CI". It reads the PR board (the `pr-board` branch, no API quota) and exits when the
-    PR lands or needs you, saying why. A hold is the `hold` label, never a list on a Mac (`docs/landing.md`).
+    adds the `land` label (auto-merge stays off, so it queues nothing). Then run
+    `scripts/agent/land --watch <pr> --deadline 3600` with `run_in_background` instead of ending the turn "waiting on
+    CI". It reads the PR board (the `pr-board` branch, no API quota) and exits when the PR lands or needs you, saying
+    why; "it's green: merge it by hand" means run the `gh pr merge <pr> --squash` it names. A hold is the `hold` label, never a list on a Mac (`docs/landing.md`).
     `scripts/agent/ci-status --run <id> --wait` still covers one Actions run (#5454). `scripts/agent/gh-app-token` gives
     agents their own token once the ardia-agents App exists (#5613).
   - **`mbp1` is also the owner's working Mac.** Build and test there too while it's on AC power (not on battery),
@@ -238,8 +239,8 @@ For the architecture and the test tooling, read `docs/agent-brief.md`.
   code. AI ships as a first-party plugin on the plugin host (#2462, #2463), off until the user enables it, and
   whatever it needs from the browser becomes a public extension point any plugin can use, never a private hook.
   Dia's AI rows in `docs/dia-feature-parity.md` stay ⏸ until the plugin ships them.
-  The phone app has two exceptions, documented in `docs/phone.md`. Browse for Me uses the phone's model, cited
-  excerpts, or the user's connected ChatGPT plan; its Talk to Me voice is Phonon, on device (owner approved). Pinch to Summarize reads the open page. iPhone uses Apple
+  The phone app has two exceptions, documented in `docs/phone.md`. Browse for Me uses the phone's model or the
+  user's connected ChatGPT plan; its Talk to Me voice is Phonon, on device (owner approved). Pinch to Summarize reads the open page. iPhone uses Apple
   Intelligence or excerpts on-device. Android uses Gemini Nano or excerpts on-device by default, and can use
   the user's connected ChatGPT plan when they choose it in Pinch to Summarize settings.
 
