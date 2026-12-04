@@ -18,6 +18,8 @@ Verifies a packaged Linux GPUI Ardia build end to end under Xvfb:
      - new_tab + list_tabs against a loopback HTTP server (title "Ardia GPUI Smoke", loading=false)
      - quit (quitting=true, clean exit code 0)
   4. Checks scratch-data/logs/launch.log for app start failures.
+  When Ardia dies from a signal before opening its socket, it runs once more under gdb
+  and writes the backtrace to crash-backtrace.log beside smoke-gpui.md.
 
 Options:
   --app DIR              an extracted package root or runtime directory
@@ -304,6 +306,37 @@ function startSmokeServer() {
   });
 }
 
+export function backtraceCommand({ debuggerPath, launcher, args, xvfb }) {
+  const script = readFileSync(launcher).subarray(0, 2).toString("latin1") === "#!";
+  const target = script ? ["bash", launcher] : [launcher];
+  const gdbArgs = [
+    "-q", "-batch", "-nx",
+    "-ex", "set pagination off",
+    "-ex", "set confirm off",
+    "-ex", "handle SIGPIPE SIGUSR1 SIGUSR2 nostop noprint pass",
+    "-ex", "run",
+    "-ex", "bt 60",
+    "-ex", "x/3i $pc",
+    "--args", ...target, ...args,
+  ];
+  return xvfb ? ["xvfb-run", ["-a", "-s", "-screen 0 1280x1024x24", debuggerPath, ...gdbArgs]] : [debuggerPath, gdbArgs];
+}
+
+export function crashedBeforeSocket(exitInfo) {
+  return Boolean(exitInfo && (exitInfo.signal || (exitInfo.code ?? 0) > 128));
+}
+
+export function captureBacktrace(launch, debuggerPath, outRoot) {
+  const [command, args] = backtraceCommand({ debuggerPath, launcher: launch.launcher, args: launch.args, xvfb: launch.xvfb });
+  const res = spawnSync(command, args, { cwd: launch.cwd, env: launch.env, encoding: "utf8", timeout: 180_000, maxBuffer: 32 * 1024 * 1024 });
+  if (res.error?.code === "ENOENT") return [`INFO  no backtrace: ${res.error.path ?? command} is not installed`];
+  const text = `${res.stdout ?? ""}${res.stderr ?? ""}`;
+  writeFileSync(join(outRoot, "crash-backtrace.log"), text, "utf8");
+  const frames = text.split(/\r?\n/).filter((line) => /^#\d+\s/.test(line)).slice(0, 15);
+  if (!frames.length) return [`INFO  ${debuggerPath} caught no frames of the early exit; its output is in crash-backtrace.log`];
+  return ["INFO  backtrace of the early exit (crash-backtrace.log):", ...frames.map((frame) => `INFO    ${frame.trim()}`)];
+}
+
 function waitTick(ms) {
   return new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
 }
@@ -321,6 +354,7 @@ export async function runSmoke(options) {
   let stdoutText = "";
   let stderrText = "";
   let exitInfo = null;
+  let launch = null;
   const stdoutPath = join(outRoot, "stdout.log");
   const stderrPath = join(outRoot, "stderr.log");
   const summaryPath = join(outRoot, "smoke-gpui.md");
@@ -354,6 +388,7 @@ export async function runSmoke(options) {
       ? ["-a", "-s", "-screen 0 1280x1024x24", layout.launcher, ...ardiaArgs]
       : ardiaArgs;
 
+    launch = { launcher: layout.launcher, args: ardiaArgs, env, cwd: layout.runtime, xvfb: options.xvfb };
     proc = spawn(command, args, {
       cwd: layout.runtime,
       env,
@@ -460,6 +495,9 @@ export async function runSmoke(options) {
     return { ok: true, results };
   } catch (error) {
     results.push(`FAIL  ${error.message}`);
+    if (launch && !client && crashedBeforeSocket(exitInfo)) {
+      results.push(...captureBacktrace(launch, options.debugger ?? "gdb", outRoot));
+    }
     throw error;
   } finally {
     if (client) client.close();

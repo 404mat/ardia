@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { checkLayout, parseArgs, resolveAppLayout, runSmoke } from "./smoke-gpui.mjs";
+import { backtraceCommand, checkLayout, crashedBeforeSocket, parseArgs, resolveAppLayout, runSmoke } from "./smoke-gpui.mjs";
 
 function makeTempDir(t) {
   const dir = mkdtempSync(join(tmpdir(), "smoke-gpui-test-"));
@@ -126,4 +126,55 @@ server.listen(join(dataDir, "ArdiaControl.sock"));
   assert.match(summary, /hello -> Ardia 0\.2\.50-nightly\.9 \(protocol 4\)/);
   assert.match(summary, /title='Ardia GPUI Smoke'/);
   assert.match(summary, /quit -> exited cleanly with code 0/);
+});
+
+function crashingApp(dir) {
+  const runtime = join(dir, "app/lib/ardia");
+  mkdirSync(runtime, { recursive: true });
+  writeFileSync(join(runtime, "libardia_app.so"), "so");
+  writeFileSync(join(runtime, "chrome"), "#!/usr/bin/env node\nprocess.exit(132);\n", "utf8");
+  chmodSync(join(runtime, "chrome"), 0o755);
+  return join(dir, "app");
+}
+
+function crashOptions(app, out, debuggerPath) {
+  return { app, pkg: null, out, expectedVersion: null, timeoutSeconds: 15, requireUbo: false, layoutOnly: false, xvfb: false, noSandbox: false, debugger: debuggerPath };
+}
+
+test("an early crash runs Ardia once more under the debugger and keeps its backtrace", async (t) => {
+  const dir = makeTempDir(t);
+  const out = join(dir, "out");
+  const fakeGdb = join(dir, "gdb");
+  writeFileSync(fakeGdb, "#!/bin/sh\necho 'Program received signal SIGILL, Illegal instruction.'\necho '#0  0x00005555 in ardia::linux::LinuxAppHost::StartLibrary ()'\necho '#1  0x00005556 in ardia::StartLinuxAppHost ()'\nexit 1\n", "utf8");
+  chmodSync(fakeGdb, 0o755);
+  await assert.rejects(runSmoke(crashOptions(crashingApp(dir), out, fakeGdb)), /exited early \(code=132/);
+  const summary = readFileSync(join(out, "smoke-gpui.md"), "utf8");
+  assert.match(summary, /INFO  backtrace of the early exit \(crash-backtrace\.log\)/);
+  assert.match(summary, /INFO    #0  0x00005555 in ardia::linux::LinuxAppHost::StartLibrary \(\)/);
+  assert.match(readFileSync(join(out, "crash-backtrace.log"), "utf8"), /SIGILL/);
+});
+
+test("an early crash without a debugger says so instead of failing the report", async (t) => {
+  const dir = makeTempDir(t);
+  const out = join(dir, "out");
+  await assert.rejects(runSmoke(crashOptions(crashingApp(dir), out, join(dir, "no-such-gdb"))), /exited early \(code=132/);
+  assert.match(readFileSync(join(out, "smoke-gpui.md"), "utf8"), /INFO  no backtrace: .*no-such-gdb is not installed/);
+});
+
+test("the debugger runs a launcher script through bash and wraps in xvfb-run when asked", (t) => {
+  const dir = makeTempDir(t);
+  const script = join(dir, "ardia");
+  writeFileSync(script, "#!/usr/bin/env bash\nexec chrome\n");
+  const [command, args] = backtraceCommand({ debuggerPath: "gdb", launcher: script, args: ["--no-onboarding"], xvfb: true });
+  assert.equal(command, "xvfb-run");
+  assert.deepEqual(args.slice(-4), ["--args", "bash", script, "--no-onboarding"]);
+  assert.ok(args.includes("gdb") && args.includes("bt 60"));
+  const binary = join(dir, "chrome");
+  writeFileSync(binary, Buffer.from([0x7f, 0x45, 0x4c, 0x46]));
+  const [direct, directArgs] = backtraceCommand({ debuggerPath: "gdb", launcher: binary, args: [], xvfb: false });
+  assert.equal(direct, "gdb");
+  assert.deepEqual(directArgs.slice(-2), ["--args", binary]);
+  assert.equal(crashedBeforeSocket({ code: 132, signal: null }), true);
+  assert.equal(crashedBeforeSocket({ code: null, signal: "SIGILL" }), true);
+  assert.equal(crashedBeforeSocket({ code: 1, signal: null }), false);
 });
