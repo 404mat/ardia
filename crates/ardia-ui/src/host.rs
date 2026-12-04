@@ -110,6 +110,7 @@ pub trait UiHost: Send + Sync + 'static {
     fn register_gpui_window(&self, window_id: WindowId, handle: AnyWindowHandle);
     fn unregister_gpui_window(&self, window_id: WindowId);
     fn raise_window(&self, _window_id: WindowId) {}
+    fn settings_pane_shown(&self, _pane: Option<&'static str>) {}
 
     fn replace_in_page(&self, _tab_id: TabId, _query: String, _replacement: String, _all: bool) {}
 
@@ -287,8 +288,14 @@ pub trait UiHost: Send + Sync + 'static {
     fn refresh_import_browsers(&self) {}
 
     fn run_import(&self, _plan: crate::host_data::ImportPlan) {}
+    fn run_import_in_window(&self, plan: crate::host_data::ImportPlan, _window: WindowId) {
+        self.run_import(plan);
+    }
 
     fn cancel_import(&self) {}
+    fn cancel_import_in_window(&self, _window: WindowId) {
+        self.cancel_import();
+    }
 
     fn forget_import_keys(&self) {}
 

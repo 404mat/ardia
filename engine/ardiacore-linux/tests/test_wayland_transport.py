@@ -42,20 +42,25 @@ const char* const kArdiaOzoneOutputTag[] = {"ardia-ozone-output", nullptr};
 struct WaylandSurface { static WaylandSurface* FromNativeSurface(wl_surface*); };
 struct WaylandOutput { static WaylandOutput* FromNativeOutput(wl_output*); };
 void wl_display_create_queue() {}
+void fixture_queue_implementation() {}
 #define WAYLAND_VERSION "1.26.0"
+char ArdiaWaylandClientBuildVersion[] = WAYLAND_VERSION;
+const char other_marker[] = WAYLAND_VERSION;
+constexpr void* RTLD_DEFAULT = nullptr;
 constexpr int RTLD_NOW = 1;
 constexpr int RTLD_LOCAL = 2;
 void* dlopen(const char* name, int) {
   assert(std::strcmp(name, "libwayland-client.so.0") == 0);
   return std::getenv("MISSING") ? nullptr : reinterpret_cast<void*>(2);
 }
-void* dlsym(void*, const char* name) {
+void* dlsym(void* handle, const char* name) {
   if (std::strcmp(name, "ArdiaWaylandClientBuildVersion") == 0) {
-    return std::getenv("NO_MARKER") ? nullptr : const_cast<char*>(std::getenv("WRONG_BUILD") ? "1.25.0" : WAYLAND_VERSION);
+    return std::getenv("NO_MARKER") ? nullptr : std::getenv("OTHER_MARKER") ? const_cast<char*>(other_marker) : ArdiaWaylandClientBuildVersion;
   }
   assert(std::strcmp(name, "wl_display_create_queue") == 0);
-  return std::getenv("DIFFERENT") ? reinterpret_cast<void*>(1)
-                                 : reinterpret_cast<void*>(&wl_display_create_queue);
+  if (handle == RTLD_DEFAULT && std::getenv("NO_DEFAULT")) return nullptr;
+  return handle == RTLD_DEFAULT && std::getenv("DIFFERENT") ? reinterpret_cast<void*>(1)
+                                 : reinterpret_cast<void*>(&fixture_queue_implementation);
 }
 int dlclose(void*) { return 0; }
 struct Connection { void* shared_display() { return this; } };
@@ -77,9 +82,10 @@ int run() {
   assert(WaylandOutput::FromNativeOutput(&our_output) == &output);
   assert(!WaylandSurface::FromNativeSurface(&our_output));
   assert(!WaylandOutput::FromNativeOutput(&ours));
+  if (std::getenv("WRONG_BUILD")) std::memcpy(ArdiaWaylandClientBuildVersion, "1.25.0", 7);
   Connection connection;
   Platform platform{&connection};
-  const bool refused = std::getenv("MISSING") || std::getenv("DIFFERENT") || std::getenv("NO_MARKER") || std::getenv("WRONG_BUILD");
+  const bool refused = std::getenv("STATIC_BUILD") || std::getenv("MISSING") || std::getenv("DIFFERENT") || std::getenv("NO_MARKER") || std::getenv("WRONG_BUILD") || std::getenv("OTHER_MARKER") || std::getenv("NO_DEFAULT");
   assert(platform.GetSharedWaylandDisplay() == (refused ? nullptr : &connection));
   platform.connection_ = nullptr;
   assert(!platform.GetSharedWaylandDisplay());
@@ -92,18 +98,21 @@ int main() { return fixture::run(); }
             source = Path(folder) / 'fixture.cc'
             binary = Path(folder) / 'fixture'
             source.write_text(fixture)
-            subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-Wall', '-Wextra',
-                            '-Werror', '-no-pie', '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
-                            str(source), '-o', str(binary)], check=True)
-            for variable in [None, 'MISSING', 'DIFFERENT', 'NO_MARKER', 'WRONG_BUILD']:
-                env = dict(os.environ)
-                env.pop('MISSING', None)
-                env.pop('DIFFERENT', None)
-                env.pop('NO_MARKER', None)
-                env.pop('WRONG_BUILD', None)
-                if variable:
-                    env[variable] = '1'
-                subprocess.run([str(binary)], env=env, check=True)
+            variables = ['MISSING', 'DIFFERENT', 'NO_MARKER', 'WRONG_BUILD', 'OTHER_MARKER', 'NO_DEFAULT']
+            for shared in [False, True]:
+                subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-Wall', '-Wextra',
+                                '-Werror', '-no-pie', '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
+                                *(['-DARDIA_USE_SHARED_WAYLAND_CLIENT'] if shared else []),
+                                str(source), '-o', str(binary)], check=True)
+                for variable in [None, *variables]:
+                    env = dict(os.environ)
+                    for key in [*variables, 'STATIC_BUILD']:
+                        env.pop(key, None)
+                    if not shared:
+                        env['STATIC_BUILD'] = '1'
+                    if variable:
+                        env[variable] = '1'
+                    subprocess.run([str(binary)], env=env, check=True)
 
 
     def test_embedded_page_claim_scale_stacking_and_teardown(self):

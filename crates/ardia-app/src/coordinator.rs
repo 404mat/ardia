@@ -328,6 +328,7 @@ pub struct Bridge {
     pub import: Option<ImportProgress>,
     pub import_runs: u64,
     pub import_groups_made: usize,
+    pub import_prompt_window: Option<WindowId>,
     pub import_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     pub import_browsers: Option<Vec<ardia_ui::host_data::ImportBrowser>>,
     pub sync_status: SyncStatus,
@@ -5762,8 +5763,19 @@ impl UiHost for AppCoordinator {
         crate::import::run_plan(self, plan);
     }
 
+    fn run_import_in_window(&self, plan: ardia_ui::host_data::ImportPlan, window: WindowId) {
+        crate::import_run::run_in_window(self, plan, window);
+    }
+
     fn cancel_import(&self) {
         self.abort_import();
+    }
+
+    fn cancel_import_in_window(&self, window: WindowId) {
+        let owns_run = self.bridge.lock().import_prompt_window.as_ref() == Some(&window);
+        if owns_run {
+            self.abort_import();
+        }
     }
 
     fn forget_import_keys(&self) {
@@ -5882,6 +5894,10 @@ impl UiHost for AppCoordinator {
 
     fn raise_window(&self, window_id: WindowId) {
         self.effect(ShellEffect::FocusWindow { window: window_id });
+    }
+
+    fn settings_pane_shown(&self, pane: Option<&'static str>) {
+        crate::webui_pages::settings_shown(pane);
     }
 
     fn unregister_gpui_window(&self, window_id: WindowId) {

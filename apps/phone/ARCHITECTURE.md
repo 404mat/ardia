@@ -5215,9 +5215,9 @@ titles and phrases that post links instead.
 - **Lock Screen and Control Center.** The app adds no `MPRemoteCommandCenter` handlers or `MPNowPlayingInfoCenter`
   info of its own: WebKit's Media Session support is expected to publish Now Playing for the playing web view and to
   route lock-screen play, pause and the site's next and previous tracks to the page, and two publishers would fight.
-  Not yet seen: the simulator shows no Now Playing, so this is the first real-iPhone check (tester checklist, Media); if
-  WebKit shows nothing there, the fallback is a bridge from `WebMedia`'s reports to `MPNowPlayingInfoCenter` and its
-  commands to `PageMediaCommand`.
+  On iPhone Duo with iOS 27.1 at `a3cc894627`, the media fixture in both top-level and iframe playback showed
+  Now Playing metadata and progress, but no Play or Pause buttons. Safari on the same fixture also showed no
+  playback buttons. Physical-iPhone system resume remains unverified; the ten-minute retention is confirmed in source.
 - **The mini player beside the collapsed pill** (#4845). When the browsing bar folds into its address pill on
   scroll, the mini player folds with it into a compact capsule on the pill's row: artwork and play/pause, at the pill's
   height and glass. A tap on it opens the playing tab; its play/pause works as the full player's.
@@ -5394,7 +5394,7 @@ titles and phrases that post links instead.
         posting `sound:1` over nothing) starts nothing.
       - **What the controls show.** The page media records (`PageMediaNowPlaying`, the mini player's own) give the
         title, artwork, position, rate and track buttons, each with the playback id the script gives an element (renewed
-        when its source empties). While Heard the controls show a playing record whose page sounds, and when none has
+        on each page play session and when its source empties). While Heard the controls show a playing record whose page sounds, and when none has
         one (a detached `new Audio()`, a frame the media script doesn't pick) the sounding page by its tab title and
         host as a bare item, playing, so media3 keeps the foreground. Through the grace the playlist stays non-empty:
         the item that was sounding, shown paused where its playback stopped (its own paused or ended report once that arrives,
@@ -5403,27 +5403,38 @@ titles and phrases that post links instead.
         on the page ends that tail unless that same playback reports playing after it began, so scrubbing it while paused
         doesn't bring its card back),
         so media3 keeps the notification and the foreground for the 30 s;
-        Down empties it and the service stops.
-      - **No Play after a pause.** The controls offer Pause and Stop, and skip, next and previous for an identified
-        playing record; nothing from them starts playback. Play from the system media controls after a pause is
-        #6269 and waits on page-media document identity (#6336).
-        Every record carries its frame's token and the script's playback id, and skip, the track buttons and
-        the record's own Pause name both, so they reach that frame's playback or do nothing (two frames may number
-        their playbacks the same). A bare item offers Pause and Stop only. A page start retires every frame token the page knew
-        (the newest 64), so a late message carrying one is refused. That is best effort, not a document identity: a
-        previous document's late message still gets through with a token native never saw, with one its frame dropped
-        (gone, replaced or evicted) before the navigation, or once 64 newer tokens pushed its out. Such a record then
-        stays shown for that tab while it is live, until another report or event replaces it or the tab is discarded:
-        the keeper's hold on it lapses, but neither the frames nor the mini player's shelf expire a displayed record. The
-        fix, identity from the reply proxy a message arrives on, is #6336. A page restored from the back/forward cache keeps its retired token and isn't
-        heard; WebView 124 and 157 reloaded such pages instead. A page start also clears the page's sound report and
-        drops whatever the controls show for that page: a page that unloads while playing ends its record a moment
-        before its sound goes quiet, and in that gap the controls fall back to a bare item with the tab's old title,
-        which the grace would otherwise keep for 30 s.
+        Down empties it and the service stops unless a checked pause or Play confirmation still holds it.
+      - **Play after a system Pause** (#6269). Only the controls' own Pause can offer Play. Native captures the
+        displayed frame and playback before the broad sound pause. The page must observe that exact playing element
+        become paused, and return a sanitized receipt for that element. Native keeps this receipt independently of
+        the page's picked element and the most recently reporting frame, and commits accepted receipts to the frame
+        cache. Confirmation and later display therefore do not depend on an ordinary media report arriving. A page pause, Stop, a bare item, a duplicate Pause and an
+        ended track cannot create an offer. Metadata reports can preserve its original request, never rebuild it.
+        Navigation and document admission (#6530), frame retirement, source replacement, replay, seeking, an independent
+        Play attempt even when its promise rejects, PiP, Stop and Keep playing off withdraw it. Commands name the
+        frame token, playback and request. Every new page play session renews the element's playback id.
+      - **Bounded confirmation.** System Pause and Play each have three seconds. Play stays paused in Media3's
+        placeholder while its promise is pending. The page acknowledges the outcome, then native confirms an accepted
+        Play and the page acknowledges receiving that confirmation. Without it the page cancels even a promise
+        that already succeeded. After sending the confirmation reply, the renderer retains one weak rollback receipt
+        for that original request and attempted session, so a reply dropped or received after the native deadline
+        remains cancellable without affecting a later independent play. Rollback is an intentional pause: it marks
+        the request and clears only that element's leave recovery before pausing, so recovery cannot restart it. A timeout cancels the
+        operation as well as its waiter. Late promises cannot restart it or pause a newer user-started session.
+        A tentative playback gets a fresh identity and remains suppressed from the controls and foreground service
+        after cancellation until rollback or a fresh independent play. Commands-only changes immediately republish the buttons. The Android transport and sound script run
+        together in `page-media-script.test.mjs`; `PageMediaControlTest`, `PageMediaPlayerTest` and
+        `PageMediaBackgroundTest` cover native offers, the real Media3 placeholder and the service policy.
+      - **Ten minutes.** A verified offer has one fixed ten-minute deadline, matching iPhone. Native uses elapsed time
+        through sleep and rechecks on return and every command. Its audio timers stay running and its video remains
+        parked and visible to Chromium, within the keeper's two paused slots. After the sound's thirty-second grace,
+        the session stays in the background with Play, without foreground promotion. A pending Play has only its
+        three-second confirmation hold. Invalidation or expiry withdraws the offer and releases these holds. Android
+        may still kill the background process; resumption after process death remains unsupported.
       - **The service itself.** A media3 `MediaSessionService` (`PageMediaSessionService`, `androidx.media3:media3-session`
         1.9.1) with a `SimpleBasePlayer` (`PageMediaPlayer`) is the only foreground service (#5889's
         `PageSoundService` is gone). It runs only with Keep playing on, starts only while Ardia is in front and the
-        hold is Heard (never from the background), and stops when the hold is Down or the setting goes off
+        hold is Heard (never from the background), and stops when the hold is Down without an eligible offer or pending confirmation, or the setting goes off
         (`PageMediaBackground`). The rule keeps no belief about the service: it reads two facts the service owns,
         whether an instance exists (set in `onCreate`, cleared in `onDestroy`) and whether it is in the foreground
         (media3's `isPlaybackOngoing()`), and is woken on creation, destruction, a refused foreground and every
@@ -5434,7 +5445,13 @@ titles and phrases that post links instead.
         calls `startForegroundService` and `startForeground` together. A service swiped from Recents (media3 pauses
         and stops) is started again the next time Ardia is in front with sound. The player offers `COMMAND_RELEASE`
         in every state, since media3's `release()` does nothing without it; the service logs the hub's watcher count
-        on each start.
+        on each start. `onUpdateNotification` also guards the Android 12/12L pre-command foreground request:
+        a paused or pending Play cannot promote a background instance. A confirmed playing item needs the sound
+        hold's foreground eligibility; an already foreground instance may finish the sound grace.
+        `PageMediaNotificationProvider` preserves artwork but routes matching late images through the guarded
+        notification refresh, avoiding Media3's internal asynchronous foreground update. Retired, pending and private
+        items cannot refresh a notification through an old image callback. Checked system
+        Play failures and deadlines use the existing consent-gated `media_resumes_refused` count, without identity or text.
       - **One Pause.** The controls' Pause and media3's `onTaskRemoved` (it pauses the player) send `sound:pause` to
         every frame that said it sounds, which pauses every audible player, those outside the document and in shadow
         trees included, and pause the shown record, which goes first. The same message closes the page media script's 4 s leave window
@@ -5444,7 +5461,8 @@ titles and phrases that post links instead.
       - **Timers.** One rule, `WebViewLifecyclePause`: with Keep playing on, page timers keep running while Android lists
         a player and through the 30 s grace; with it on or off, while a held video's view is live and while anything
         else holds them. A page that starts a navigation ends its media records at once, so a held video's window is
-        released without waiting for its claim to lapse.
+        released without waiting for its claim to lapse. A verified system Pause also keeps audio timers running
+        and its video visible until its fixed ten-minute deadline; ordinary pauses keep the sound grace only.
       - **Count.** `media_kept_playing_background` once, 5 s after leaving, only when the service is in the
         foreground and the hold is Heard, and never while any private tab is live (the device's player list can't
         say whose a player is), with the consent window read when it happens (`PendingCounts.counter`).
@@ -5489,6 +5507,13 @@ titles and phrases that post links instead.
         itself, `auto_pip_refused` when Android didn't float one it was offered as the person left Ardia (below 12,
         `enterPictureInPictureMode` said no; from 12, Ardia stopped after `onUserLeaveHint` without floating; a screen
         lock is not counted), `pip_returned_to_tab`, and the `auto_pip` launch field.
+    - **Floating controls follow the element.** A stable per-element id is separate from each play session id.
+      PiP commands address the bound page, frame, element and window atomically in the renderer, so Play followed
+      immediately by Skip or Pause does not wait for a new playback report. Replacing the element or frame
+      invalidates that target. A Started exit retains one deferred-close target; the renderer records that window's
+      current play session when exit is deferred, so a late close cannot pause a newer independent play. Expand
+      consumes the deferred target without pausing. Floating-window generations and distinct PendingIntents prevent
+      an old window's actions from controlling a replacement. `PageMediaFloatTargetTest` covers the binding.
     - **Not built:** playback resumption after Ardia's process dies (no media button receiver and no
       `onPlaybackResumption`), so a Bluetooth play after that does nothing.
     - **Not shown on the emulator:** OEM battery managers, streaming during deep Doze, unplugging headphones,

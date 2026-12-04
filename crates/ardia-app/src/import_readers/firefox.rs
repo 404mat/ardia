@@ -601,7 +601,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let places = dir.path().join("places.sqlite");
         let mut sql = String::from(
-            "CREATE TABLE moz_bookmarks(id INTEGER, type INTEGER, parent INTEGER, position INTEGER, \
+            "BEGIN; CREATE TABLE moz_bookmarks(id INTEGER, type INTEGER, parent INTEGER, position INTEGER, \
              title TEXT, fk INTEGER, dateAdded INTEGER, guid TEXT);\
              CREATE TABLE moz_places(id INTEGER, url TEXT);\
              INSERT INTO moz_places VALUES (1, 'https://deep.example/');\
@@ -617,13 +617,10 @@ mod tests {
                 ));
             }
         }
-        sql.push_str("INSERT INTO moz_bookmarks VALUES (100, 1, 15, 0, 'Deep', 1, 0, 'deep');");
-        let made = std::process::Command::new("/usr/bin/sqlite3")
-            .arg(&places)
-            .arg(&sql)
-            .status()
-            .unwrap();
-        assert!(made.success());
+        sql.push_str(
+            "INSERT INTO moz_bookmarks VALUES (100, 1, 15, 0, 'Deep', 1, 0, 'deep'); COMMIT;",
+        );
+        super::super::sqlite::write_database(&places, &sql);
         let (done, answer) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let _ = done.send(bookmarks(&places).map(|tree| tree.link_count()));

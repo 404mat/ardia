@@ -35,11 +35,23 @@
 
  #include <memory>
  #include <string>
-@@ -117,6 +119,29 @@
+@@ -78,6 +83,10 @@
+ #include "ui/ozone/platform/wayland/common/drm_render_node_path_finder.h"
+ #endif
+
++#if defined(ARDIA_USE_SHARED_WAYLAND_CLIENT)
++extern "C" const char ArdiaWaylandClientBuildVersion[];
++#endif
++
+ namespace ui {
+
+ namespace {
+@@ -117,6 +126,35 @@
    }
 
    // OzonePlatform
 +  void* GetSharedWaylandDisplay() override {
++#if defined(ARDIA_USE_SHARED_WAYLAND_CLIENT)
 +    static const bool same_library = [] {
 +      void* library = dlopen("libwayland-client.so.0", RTLD_NOW | RTLD_LOCAL);
 +      if (!library) {
@@ -47,13 +59,18 @@
 +      }
 +      const char* build_id = static_cast<const char*>(
 +          dlsym(library, "ArdiaWaylandClientBuildVersion"));
-+      const bool same = dlsym(library, "wl_display_create_queue") ==
-+                            reinterpret_cast<void*>(&wl_display_create_queue) &&
-+                        build_id && std::strcmp(build_id, WAYLAND_VERSION) == 0;
++      void* bound_queue = dlsym(RTLD_DEFAULT, "wl_display_create_queue");
++      const bool same = bound_queue &&
++                        dlsym(library, "wl_display_create_queue") == bound_queue &&
++                        build_id == ArdiaWaylandClientBuildVersion &&
++                        std::strcmp(build_id, WAYLAND_VERSION) == 0;
 +      dlclose(library);
 +      return same;
 +    }();
 +    return same_library && connection_ ? connection_->shared_display() : nullptr;
++#else
++    return nullptr;
++#endif
 +  }
 +
 +  void SetSharedWaylandDispatch(base::RepeatingClosure dispatch) override {

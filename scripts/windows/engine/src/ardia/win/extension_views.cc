@@ -23,6 +23,7 @@
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/extensions/extension_popup_types.h"
 #include "components/sessions/content/session_tab_helper.h"
+#include "content/public/browser/page.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
@@ -42,6 +43,8 @@
 extern std::optional<bool> (*g_ardia_open_action_popup)(BrowserWindowInterface&, const extensions::Extension&,
                                                        ShowPopupCallback&, std::string*);
 
+extern std::optional<bool> (*g_ardia_win_active_extension_browser)(BrowserWindowInterface*);
+
 namespace ardia_win {
 namespace {
 
@@ -59,6 +62,20 @@ std::map<Browser*, PendingPopup>& Pending() {
 }
 uint64_t g_popup_serial = 0;
 decltype(g_ardia_open_action_popup) g_previous_popup_hook = nullptr;
+decltype(g_ardia_win_active_extension_browser) g_previous_active_hook = nullptr;
+
+std::optional<bool> ActiveExtensionBrowser(BrowserWindowInterface* browser_window) {
+  if (!browser_window || !Host::Get()->Keeps(browser_window)) return std::nullopt;
+  auto* browser = static_cast<Browser*>(browser_window);
+  auto* contents = browser->GetTabStripModel()->GetActiveWebContents();
+  auto* state = contents ? TabState::FromWebContents(contents) : nullptr;
+  auto* frame = contents ? contents->GetPrimaryMainFrame() : nullptr;
+  HWND parent = contents ? Host::Get()->ParentFor(contents) : nullptr;
+  return contents && !contents->IsBeingDestroyed() && frame && frame->IsRenderFrameLive() &&
+      frame->IsActive() && frame->GetPage().IsPrimary() && state && !state->key().empty() &&
+      Host::Get()->Shows(state->key()) && Host::Get()->PageViewFor(contents) != 0 &&
+      EngineWindowAttached(parent) && ::IsWindowVisible(parent) && ::GetForegroundWindow() == parent;
+}
 
 void FailPending(Browser* browser) {
   auto found = Pending().find(browser);
@@ -69,10 +86,10 @@ void FailPending(Browser* browser) {
       base::BindOnce(std::move(callback), nullptr));
 }
 
-std::optional<bool> ActionPopup(BrowserWindowInterface& interface, const extensions::Extension& extension,
+std::optional<bool> ActionPopup(BrowserWindowInterface& browser_window, const extensions::Extension& extension,
                                 ShowPopupCallback& callback, std::string* error) {
-  if (!Host::Get()->Keeps(&interface)) return std::nullopt;
-  auto* browser = static_cast<Browser*>(&interface);
+  if (!Host::Get()->Keeps(&browser_window)) return std::nullopt;
+  auto* browser = static_cast<Browser*>(&browser_window);
   auto* contents = browser->GetTabStripModel()->GetActiveWebContents();
   auto* state = contents ? TabState::FromWebContents(contents) : nullptr;
   HWND parent = contents ? Host::Get()->ParentFor(contents) : nullptr;
@@ -87,10 +104,12 @@ std::optional<bool> ActionPopup(BrowserWindowInterface& interface, const extensi
   Pending().emplace(browser, PendingPopup{extension.id(), parent,
       contents->GetPrimaryMainFrame()->GetWeakDocumentPtr(), std::move(callback), serial});
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(FROM_HERE,
-      base::BindOnce([](Browser* browser, uint64_t serial) {
+      base::BindOnce([](base::WeakPtr<BrowserWindowInterface> owner, uint64_t serial) {
+        if (!owner) return;
+        auto* browser = static_cast<Browser*>(owner.get());
         auto found = Pending().find(browser);
         if (found != Pending().end() && found->second.serial == serial) FailPending(browser);
-      }, browser, serial), base::Seconds(10));
+      }, browser->GetWeakPtr(), serial), base::Seconds(10));
   Emit("bridge", base::DictValue().Set("event", "extensionActionPopup").Set("key", state->key())
       .Set("windowHandle", base::NumberToString(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(parent))))
       .Set("popup", base::DictValue().Set("extensionId", extension.id())));
@@ -151,8 +170,10 @@ class Surface : public extensions::ExtensionView,
     ::SetLastError(ERROR_SUCCESS);
     HWND previous = ::SetParent(window, parent_);
     if (!previous && ::GetLastError() != ERROR_SUCCESS) return false;
-    return ::SetWindowPos(window, nullptr, 0, 0, 1, 1,
-        SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED) != FALSE;
+    if (!::SetWindowPos(window, nullptr, 0, 0, 1, 1,
+        SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED)) return false;
+    widget_->ShowInactive();
+    return ::IsWindow(window) && ::GetParent(window) == parent_;
   }
 
   void Start() { host_->CreateRendererSoon(); }
@@ -263,9 +284,14 @@ void StartExtensionViews() {
   if (g_ardia_open_action_popup == &ActionPopup) return;
   g_previous_popup_hook = g_ardia_open_action_popup;
   g_ardia_open_action_popup = &ActionPopup;
+  g_previous_active_hook = g_ardia_win_active_extension_browser;
+  g_ardia_win_active_extension_browser = &ActiveExtensionBrowser;
 }
 
 void StopExtensionViews() {
+  if (g_ardia_win_active_extension_browser == &ActiveExtensionBrowser) {
+    g_ardia_win_active_extension_browser = g_previous_active_hook;
+  }
   if (g_ardia_open_action_popup == &ActionPopup) g_ardia_open_action_popup = g_previous_popup_hook;
   while (!Pending().empty()) FailPending(Pending().begin()->first);
   Surfaces().clear();

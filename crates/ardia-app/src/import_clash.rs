@@ -124,9 +124,20 @@ fn applying_with<R>(chosen: HashMap<String, ProfileId>, run: impl FnOnce() -> R)
 }
 
 impl AppCoordinator {
-    pub(crate) fn ask_import_as_new(&self) -> oneshot::Receiver<bool> {
-        self.ask_in_window_unless_unshown(
-            &WindowId::new(ardia_ui::host::SETTINGS_WINDOW_ID),
+    fn import_asking_is_live(&self, run: u64, cancel: &AtomicBool) -> bool {
+        !cancel.load(Ordering::Acquire)
+            && self
+                .import_progress()
+                .is_some_and(|progress| progress.run == run && !progress.finished)
+    }
+
+    pub(crate) fn ask_import_as_new(
+        &self,
+        window: &WindowId,
+        run: Option<u64>,
+    ) -> oneshot::Receiver<bool> {
+        self.ask_in_window_for_import(
+            window,
             ardia_ui::Confirmation {
                 title: CLASH_TITLE.into(),
                 message: CLASH_MESSAGE.into(),
@@ -135,6 +146,7 @@ impl AppCoordinator {
             },
             CLASH_REPLACE,
             true,
+            run,
         )
     }
 
@@ -146,6 +158,15 @@ impl AppCoordinator {
         read: Result<Vec<ReadProfile>, String>,
         consent: Option<ardia_telemetry::Consent>,
     ) {
+        if !self.import_asking_is_live(run, &cancel) {
+            return;
+        }
+        let window = self
+            .bridge
+            .lock()
+            .import_prompt_window
+            .clone()
+            .unwrap_or_else(|| WindowId::new(ardia_ui::host::SETTINGS_WINDOW_ID));
         let zen = crate::import::definition(&plan.source_id)
             .is_some_and(|d| d.sidebar == ardia_ui::host_data::ImportSidebar::Zen);
         let state = self.store().snapshot();
@@ -168,9 +189,19 @@ impl AppCoordinator {
                 let Some(app) = me.upgrade() else {
                     return;
                 };
-                let reply = app.ask_import_as_new();
+                if !app.import_asking_is_live(run, &cancel) {
+                    return;
+                }
+                let reply = app.ask_import_as_new(&window, Some(run));
                 drop(app);
                 let as_new = reply.await.unwrap_or(true);
+                let Some(app) = me.upgrade() else {
+                    return;
+                };
+                if !app.import_asking_is_live(run, &cancel) {
+                    return;
+                }
+                drop(app);
                 ardia_telemetry::counts::add_for(
                     consent.as_ref(),
                     "import_profile_clashes_asked",
@@ -188,7 +219,7 @@ impl AppCoordinator {
             let Some(app) = me.upgrade() else {
                 return;
             };
-            if cancel.load(Ordering::Acquire) {
+            if !app.import_asking_is_live(run, &cancel) {
                 return;
             }
             let target = still_open(&app.store().snapshot(), target);

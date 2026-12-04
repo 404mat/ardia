@@ -196,14 +196,22 @@ typedef struct ArdiaEngineWindowSurface { uint32_t size; uint32_t kind; uint64_t
   optional runtime file keeps older engine archives usable and includes the new library in symbol
   processing when present.
 
-  The Ozone adapter still compares the loaded library's `wl_display_create_queue` address with its
-  own. It also requires the constant data symbol `ArdiaWaylandClientBuildVersion`, exported only by
-  the packaged client and containing its compiled `WAYLAND_VERSION`, to match Ozone's compiled
-  version. Read this marker as data: calling a `dlsym` accessor traps in Chromium's `cfi-icall`
-  checks before GPUI starts. A mismatched instance, a system
-  library without this marker, or a default static build keeps `nativeDisplay` null. Never pass a
-  private display object to another library implementation. The shared build and real compositor
-  path require coordinated engine validation before the experimental flag can become a default.
+  Only the shared-client GN build defines `ARDIA_USE_SHARED_WAYLAND_CLIENT`; a static build
+  always keeps `nativeDisplay` null. Ozone binds the constant data symbol
+  `ArdiaWaylandClientBuildVersion` at link time and requires its address to equal the marker
+  found through the loaded SONAME handle, with the compiled `WAYLAND_VERSION` also agreeing.
+  The handle's `wl_display_create_queue` symbol must equal the `RTLD_DEFAULT` symbol used by
+  the engine's ELF binding. This rejects marker or queue preemption and another library instance
+  with the same SONAME. Chromium's Linux PIC build avoids a copy relocation for the data anchor.
+  The relocated ELF fixture checks that property and rejects duplicate markers and preempted symbols.
+
+  Read the version marker as data: calling a `dlsym` accessor traps in Chromium's `cfi-icall`
+  checks before GPUI starts. Do not compare a callable symbol with `&wl_display_create_queue`:
+  CFI can turn that expression into a local jump-table veneer whose address differs from the
+  shared implementation. No CFI setting changes are needed for the data and loader lookups.
+  Never pass a private display object to another library implementation. The shared build and
+  real compositor path require coordinated engine validation before the experimental flag can
+  become a default.
 
   Shared-connection events can name another toolkit's surfaces or output bindings. Ozone tags its
   own proxies and checks that tag before reading C++ user data. GPUI ignores objects absent from its

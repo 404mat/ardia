@@ -169,8 +169,7 @@ class Service::Impl {
     void WebContentsDestroyed() override {
       content::WebContents* contents = web_contents();
       owner_->Invalidate(contents);
-      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE, base::BindOnce(&Impl::RemoveWatch, owner_->weak_factory_.GetWeakPtr(), contents));
+      owner_->ScheduleWatchRemoval();
     }
    private:
     Impl* const owner_;
@@ -631,9 +630,16 @@ class Service::Impl {
     for (uint64_t id : ids) Finish(id, Status::kCancelled);
   }
 
-  void RemoveWatch(content::WebContents* contents) {
-    auto found = watches_.find(contents);
-    if (found != watches_.end() && found->second->Gone()) watches_.erase(found);
+  void ScheduleWatchRemoval() {
+    if (watch_removal_scheduled_) return;
+    watch_removal_scheduled_ = true;
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(&Impl::RemoveGoneWatches, weak_factory_.GetWeakPtr()));
+  }
+
+  void RemoveGoneWatches() {
+    watch_removal_scheduled_ = false;
+    std::erase_if(watches_, [](const auto& item) { return item.second->Gone(); });
   }
 
   void TimedOut(uint64_t id) {
@@ -677,6 +683,7 @@ class Service::Impl {
   const Lookup lookup_;
   const Clipboard clipboard_;
   bool stopped_ = false;
+  bool watch_removal_scheduled_ = false;
   uint64_t next_id_ = 0;
   std::map<uint64_t, std::shared_ptr<Frame>> frames_;
   std::map<uint64_t, std::unique_ptr<Job>> jobs_;

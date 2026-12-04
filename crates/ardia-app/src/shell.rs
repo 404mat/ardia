@@ -311,11 +311,27 @@ impl Shell {
                 }
             }
             ShellEffect::Confirm(request) => {
+                if request.import_run.is_some_and(|run| {
+                    !self
+                        .coordinator
+                        .import_progress()
+                        .is_some_and(|progress| progress.run == run && !progress.finished)
+                }) {
+                    self.coordinator.answer_confirm(request.id, request.unshown);
+                    return;
+                }
                 let coordinator = self.coordinator.clone();
                 let shown = match request.window.as_ref() {
                     Some(window) if window.as_str() == ardia_ui::host::SETTINGS_WINDOW_ID => {
                         self.utility.get(&UtilityWindowKind::Settings).copied()
                     }
+                    Some(window) if window.as_str().starts_with("import:") => self
+                        .utility
+                        .get(&UtilityWindowKind::Import)
+                        .copied()
+                        .filter(|handle| {
+                            window.as_str() == format!("import:{}", handle.window_id().as_u64())
+                        }),
                     Some(window) => self.coordinator.gpui_window(window),
                     None => cx.active_window(),
                 };
@@ -1124,10 +1140,14 @@ pub fn install(
     cx.spawn(async move |cx| {
         if opened_first {
             cx.background_executor().timer(FIRST_FRAME_TURN).await;
+            #[cfg(target_os = "linux")]
+            cx.update(|_| coordinator.control_windows_initialized());
         }
         loop {
             if cx.update(|cx| shell.run_pump(cx)) {
                 cx.background_executor().timer(FIRST_FRAME_TURN).await;
+                #[cfg(target_os = "linux")]
+                cx.update(|_| coordinator.control_windows_initialized());
                 continue;
             }
             if wakes.next().await.is_none() {
@@ -1638,10 +1658,11 @@ mod tests {
 
     #[cfg(not(target_os = "macos"))]
     #[gpui::test]
-    fn import_clashes_prompt_in_live_settings_and_default_safely_when_closed(
+    fn import_clashes_prompt_in_the_originating_utility_and_default_safely_when_closed(
         cx: &mut gpui::TestAppContext,
     ) {
         use ardia_engine::{BrowserEngine, MockBrowserEngine};
+        use ardia_state::WindowId;
         use std::sync::Arc;
         let _scope = crate::control_scope::ControlScope::isolated();
         let store = Arc::new(ardia_state::BrowserStore::in_memory(
@@ -1659,40 +1680,67 @@ mod tests {
         app.pump();
         app.take_effects();
         let mut shell = super::Shell::new(app.clone(), super::ShellMode::Standalone);
-        cx.update(|cx| shell.open_utility(ardia_ui::UtilityWindowKind::Settings, cx));
-        let settings = shell.utility[&ardia_ui::UtilityWindowKind::Settings];
-        let mut reply = app.ask_import_as_new();
-        cx.update(|cx| {
-            shell.apply_effects(cx);
-        });
-        assert!(cx.has_pending_prompt());
-        cx.simulate_prompt_answer(crate::import_clash::CLASH_REPLACE);
-        cx.run_until_parked();
-        app.poll_parked();
-        assert_eq!(reply.try_recv().unwrap(), Some(false));
+        for kind in [
+            ardia_ui::UtilityWindowKind::Settings,
+            ardia_ui::UtilityWindowKind::Import,
+        ] {
+            cx.update(|cx| cx.reset_prompt_builder());
+            cx.update(|cx| shell.open_utility(ardia_ui::UtilityWindowKind::Settings, cx));
+            cx.update(|cx| shell.open_utility(kind, cx));
+            let handle = shell.utility[&kind];
+            let origin = if kind == ardia_ui::UtilityWindowKind::Import {
+                WindowId::new(format!("import:{}", handle.window_id().as_u64()))
+            } else {
+                WindowId::new(ardia_ui::host::SETTINGS_WINDOW_ID)
+            };
+            let mut reply = app.ask_import_as_new(&origin, None);
+            cx.update(|cx| {
+                shell.apply_effects(cx);
+            });
+            assert!(cx.has_pending_prompt());
+            cx.simulate_prompt_answer(crate::import_clash::CLASH_REPLACE);
+            cx.run_until_parked();
+            app.poll_parked();
+            assert_eq!(reply.try_recv().unwrap(), Some(false));
 
-        cx.update(|cx| cx.set_prompt_builder(gpui::fallback_prompt_renderer));
-        let mut reply = app.ask_import_as_new();
-        cx.update(|cx| {
-            shell.apply_effects(cx);
-        });
-        cx.run_until_parked();
-        cx.simulate_keystrokes(settings, "escape");
-        cx.run_until_parked();
-        app.poll_parked();
-        assert_eq!(reply.try_recv().unwrap(), Some(true));
+            cx.update(|cx| cx.set_prompt_builder(gpui::fallback_prompt_renderer));
+            let mut reply = app.ask_import_as_new(&origin, None);
+            cx.update(|cx| {
+                shell.apply_effects(cx);
+            });
+            cx.run_until_parked();
+            cx.simulate_keystrokes(handle, "escape");
+            cx.run_until_parked();
+            app.poll_parked();
+            assert_eq!(reply.try_recv().unwrap(), Some(true));
 
-        cx.update(|cx| {
-            settings
-                .update(cx, |_, window, _| window.remove_window())
-                .unwrap()
-        });
-        let mut reply = app.ask_import_as_new();
+            cx.update(|cx| {
+                handle
+                    .update(cx, |_, window, _| window.remove_window())
+                    .unwrap()
+            });
+            if kind == ardia_ui::UtilityWindowKind::Import {
+                cx.update(|cx| shell.open_utility(kind, cx));
+            }
+            let mut reply = app.ask_import_as_new(&origin, None);
+            cx.update(|cx| {
+                shell.apply_effects(cx);
+            });
+            cx.run_until_parked();
+            app.poll_parked();
+            assert_eq!(reply.try_recv().unwrap(), Some(true));
+        }
+        let run = app.begin_import("Cancelled", Vec::new());
+        let mut reply = app.ask_import_as_new(
+            &WindowId::new(ardia_ui::host::SETTINGS_WINDOW_ID),
+            Some(run),
+        );
+        app.begin_import("Replacement", Vec::new());
         cx.update(|cx| {
             shell.apply_effects(cx);
         });
-        cx.run_until_parked();
         app.poll_parked();
+        assert!(!cx.has_pending_prompt());
         assert_eq!(reply.try_recv().unwrap(), Some(true));
     }
 
