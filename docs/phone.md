@@ -299,6 +299,211 @@ says what happened, and no tab or removed visit is lost or shows up twice.
   with the Compose app's CameraX and ZXing code and hands the text to `sync.connect`; expo-camera and its ML Kit are
   gone (00b9064e9). It asks for the camera again once a one-time grant has expired (d8460729e).
 
+## Passwords on Android
+
+The desktop's saved passwords fill in Ardia's own tabs on Android, private tabs included, after the fingerprint, face
+or screen lock (#5701). The owner decided the scope on 2026-12-01: **Android fills only inside Ardia.** Ardia is not a
+system autofill service or Credential Manager provider and never appears in the system picker, because Android has
+one autofill slot and an Ardia service that answers only Ardia would take the user's Google or Bitwarden autofill away
+from every other app. The user's own autofill service keeps working in Ardia's pages; nothing sets
+`importantForAutofill` to no on the WebView.
+
+- **The switch.** Settings › Passwords › Fill Passwords from Your Desktop, off by default (`LoginStore.switchedOn`,
+  the `ardia-logins` preferences). Shown only where sync is offered and on. It needs a WebView with isolated JavaScript
+  worlds (`JS_INJECTION_IN_FRAME_AND_WORLD`); without one the row says the feature isn't supported and nothing is
+  kept. Turning it on needs a screen lock the device check can prove (Android 11+: `BIOMETRIC_STRONG |
+  DEVICE_CREDENTIAL`; Android 10: a strong biometric); without one the switch stays off and the row asks for one.
+  `ArdiaLogins.setEnabled(on)` is Android's; `openProviderSettings` does nothing there. The switch is the saved
+  preference and nothing else (`LoginSwitch`): whether this phone can fill at all is its own input. Both `commit()`
+  results are checked. An off that can't be saved still reads off in this process (`offNotSaved`), revokes, tells JS,
+  and is saved again on every state read and on returning to the foreground; an on that can't be saved stays off and
+  says so. When cleanup can't delete the files or the key pair (`leftOnPhone`), Settings › Passwords shows "Passwords
+  Are Still on This Phone" with a Remove Passwords row that retries the cleanup (`ArdiaLogins.removeFromPhone`), and
+  after Stop Syncing, when the Passwords page is gone, the Sync page shows the same notice and row. Remove Passwords
+  also turns the switch off (the notice says so), so a successful cleanup isn't followed by the passwords being fetched
+  again. When the device check can't be asked right now (`BIOMETRIC_ERROR_HW_UNAVAILABLE`), the row says to try again
+  later (`lockUnavailable`) instead of asking for a screen lock the phone already has.
+- **What the phone keeps.** Nothing is decrypted or copied ahead of time. The phone keeps the sealed records the
+  current view lists, plus one way to open them, in one directory of credential-encrypted storage
+  (`noBackupFilesDir/Logins`, `LoginFiles`):
+  - `index`: the eligible logins (record id, owner, profile name, origin, username and the sealed value as the
+    desktop wrote it) with the activation and connection they belong to. It holds no password in the clear, and the
+    sync replica on the phone already stores the same seals. Rows are charged as the companion charges them
+    (`logins.ts`): origin, username and seal by their JSON-escaped bytes (quote, backslash and slash 2; control
+    characters, U+2028/2029 and lone surrogates 6), at most 5,000 rows and 4 MiB, a username of at most 512 escaped
+    bytes, a Base64 seal of at most 8,192 characters, an owner of at most 128 escaped bytes, a profile name of at
+    most 384 escaped bytes. The file is read back capped at the companion's `MOST_INDEX_BYTES` (4 MiB + 5,000 × 640 +
+    1,024), so any list the companion emits fits, and each row is checked again as on write. A row is eligible exactly
+    when the companion would emit it: any owner the desktop writes (a short sync id), any username of at most 512 escaped bytes (hidden characters
+    included; the picker shows them as U+FFFD), so no row the companion budgeted is dropped
+    (`LoginIndexTest.aMixedListIsEligibleExactlyAsTheCompanionEmitsIt` runs one list through the companion's own
+    `viewLogins` and then through Kotlin). Lone surrogates are written as `\u` escapes, which cost the 6 bytes they are
+    charged. Record ids, row digests and the key binding hash each string's UTF-16 code units, so two usernames that
+    differ only by a lone surrogate stay two rows (`LoginIndexTest.usernamesThatDifferOnlyByALoneSurrogateStayTwoRows`)
+    (`LoginStoreTest.theWorstCaseListTheCompanionCanEmitFitsTheIndexAndReadsBack`). Files are opened without
+    following links, must be regular files, and their size is taken from the open channel.
+  - `key`: the sync core's `password-key` (the HKDF-derived key `SyncKeys` opens seals with), wrapped with RSA-OAEP
+    (SHA-256, MGF1 with SHA-1, stated on both sides as `SyncKeys.KEY_WRAP_PARAMETERS`) by the public half of a Keystore
+    key pair. The wrapped plaintext is the 32-byte key followed by a 32-byte binding (a hash of the activation and the
+    connection id), and a fill refuses anything that isn't exactly that. `SyncKeys.wrapPasswordKey` is the only place
+    that sees the raw key on the way in; callers get the wrapped bytes.
+  - `state`: the activation (a random id), the connection (id and transition) and the digest of the index content. It
+    is written last. Missing, unreadable or malformed means no offers and no fills. A good `state` is trusted only
+    after the set it commits checks out, once per process: `index` parses, belongs to this activation and connection
+    and matches the digest, and `key` is well formed (a 256-byte wrap) and belongs to the same activation and
+    connection. A damaged set is revoked, and the next view activates again
+    (`LoginStoreTest.aDamagedIndexOrKeyFileUnderAGoodStateIsRevokedAndTheSameViewActivatesAgain`).
+
+  The Keystore key pair (`KeystoreLoginKeys`, alias `Ardia Logins Key/<activation>`, RSA-2048) needs the user for
+  every use of its private key: Android 11+ `BIOMETRIC_STRONG | DEVICE_CREDENTIAL` through a `BiometricPrompt`
+  `CryptoObject`, Android 10 a strong biometric. A new fingerprint does not invalidate it on 11+ (the screen lock stays
+  a way in); removing the screen lock does, and that is a revoke. On Android 15+ it also needs the device unlocked
+  (`setUnlockedDeviceRequired`); on 12–14 that is left off, because before Android 15's Keystore rework such keys stay
+  sealed after an unlock that doesn't release the keyguard's keys (a class 2 face unlock, Smart Lock), so a fill could
+  fail right after a valid device check.
+- **No refresh path.** Any change in the eligible set is a new activation: revoke, then a new activation id, a new
+  key pair, wrap the key, write `key`, then `index`, then `state`. A view whose digest equals the one in `state`
+  changes nothing. A crash before `state` is written leaves nothing fillable, and the next pass starts over. A failed
+  activation means no passwords until the next successful pass, never the previous list.
+- **Who decides.** One owner, `LoginStore`, makes every decision under one in-process lock, by one rule table
+  (`LoginRules.decide`, tested row by row in `LoginStoreTest.theRuleTableDecidesEveryInput`), the same shape as the
+  iPhone's:
+  - switch: `on` or `off`, the saved preference only;
+  - capability: `ready` (sync offered and a WebView with isolated worlds), `notReady`, or `unknown` when a probe
+    throws (a WebView feature probe that throws is `unknown`, never `notReady`);
+  - lock and key: `ready`, `notReady` or `unknown` (a screen lock the device check can prove, and this activation's
+    key pair present and not invalidated; a read that throws, and `BIOMETRIC_ERROR_HW_UNAVAILABLE`, are `unknown`;
+    `DeviceConditions` maps the platform's answers and is tested as built, not with injected readiness);
+  - connection: unconfirmed at launch until the sync service names one, then the current sync connection's id (the
+    device id) with a transition (`LoginConnection`), or none while sync is off, stopping, resetting or switching;
+  - view: `unread` (no current view from this connection yet, including the startup cache) or `current`;
+  - the store: `none` (no `state`, or a malformed one), `unreadable`, `damaged` (its committed set doesn't check
+    out), or bound to the connection id in `state`.
+
+  | Connection | Store | Switch | Capability | Lock and key | View | Decision |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | unconfirmed | any | any | any | any | any | hold: offer nothing, delete nothing |
+  | none | any | any | any | any | any | revoke |
+  | set | bound to another connection, or damaged | any | any | any | any | revoke |
+  | set | any | off | any | any | any | revoke |
+  | set | any | on | notReady | any | any | revoke |
+  | set | any | on | any | notReady | any | revoke |
+  | set | any | on | unknown | ready or unknown | any | hold: change nothing |
+  | set | unreadable | on | ready | any but notReady | any | hold: change nothing |
+  | set | any | on | ready | unknown | any | hold: change nothing |
+  | set | none, with leftovers (files or key pairs) | on | ready | ready | any | revoke |
+  | set | none, or bound to it | on | ready | ready | unread | hold |
+  | set | bound to it, same digest | on | ready | ready | current | hold |
+  | set | none, or bound to it with another digest | on | ready | ready | current | activate |
+
+  After a revoke the same pass decides again, so a new connection with a current view activates at once. The
+  observation itself revokes: a pass, a foreground check or a report that finds the switch off or the lock gone
+  revokes there, it doesn't wait for another sample. A transient read error never deletes. Going to hold with nothing
+  published tells JS once, so Settings never keeps an old count.
+
+  **Transitions.** Every change of where sync reads from goes through the store's transition counter, under the
+  store's lock. Ending a connection (`endConnection`) bumps it and revokes in one step; naming a connection
+  (`session`) is accepted only if it carries the current transition. Stop Syncing asks the sync service to stop and
+  then ends the connection at once, off the main thread, before it waits for the sync thread; it runs beside the
+  sync queue on purpose, so a long cycle can't delay the revoke, and it is safe there because every later publish is
+  checked against the counter in the same locked step. Connect, Change Folder and Start Over read the counter before
+  they read the stop flag, and end the connection only if the counter hasn't moved (`endConnection(after = seen)`);
+  otherwise they stop and change nothing. App start names its connection with the counter it read first. So a task
+  that began before a Stop can neither revoke a newer session nor publish its own
+  (`LoginStoreTest.aSessionNamedBeforeAStopIsRefusedEvenWithTheSameId`,
+  `SyncServiceLoginsTest.aStopThatLandsAfterConnectReadTheStopFlagRefusesConnectsRevokeAndItsSession`). Connect and
+  Change Folder check the phrase and the folder before anything ends: a folder without this sync, or with another
+  one, leaves the working logins offered (`SyncServiceLoginsTest.aFolderThatIsntThisSyncLeavesTheWorkingLoginsOffered`).
+  Inside the transition, Change Folder reads the new folder again before anything is saved or released, keeps the old
+  storage and grant until that read succeeds, and puts the old storage back if saving fails
+  (`SyncServiceLoginsTest.aChainThatDisappearsBetweenTheCheckAndTheMoveLeavesTheOldFolderInPlace`). Once asked, Stop
+  Syncing runs to the end even if its caller is cancelled, so the stop flag it sets is always cleared
+  (`SyncLoginsTest.aStopWhoseCallerIsCancelledWhileItRevokesStillRunsToTheEnd`). If Change Folder fails after its
+  revoke, the old engine keeps its storage, forgets the view it last sent
+  (`companionForgetView`) and gets a new connection, so its next cycle re-emits and re-activates
+  (`SyncService.afterFolderChange`). Checked in `SyncService`: `start`, `connect`, `changeFolder`, `acknowledgeReset`,
+  `stopSyncing`, `startOver` and `resetFromElsewhere`. Every
+  pass captures the generation before it reads the view and is dropped if a revoke moved it meanwhile; the switch,
+  lock and key are read under the lock, never before. A sync cycle carries the login connection it started under,
+  and only a cycle of the current connection that delivered a view ends the wait for one. The companion sends a view
+  only when it differs from the last it sent, so Change Folder (same engine, new storage) makes it forget the last one
+  (`companionForgetView`) before the first cycle on the new storage, and that cycle always sends a view; a new engine
+  (connect, Start Over, app start) starts with empty memory. Every sync
+  transition and every cycle run one at a time on the sync thread, so no cycle is in flight across a transition.
+- **Revoke** runs under the lock: forget what is offered, delete every `Ardia Logins Key/…` alias (after which the
+  wrapped key is useless whatever the files say), delete `state`, `key`, `index` and anything else in the directory,
+  fsync the directory; that also removes a stranded `.partial`, and every activation starts with a revoke. Every
+  step's result is checked; an error is not taken for "missing". A revoke that can't finish returns failure, is
+  counted (`passwords_store_failed`) and Settings shows "Passwords Are Still on This Phone" with its retry until one
+  succeeds; it is also retried at app start, on returning to the foreground and on every pass. Revoke waits for the
+  lock, however long, and never times out: there is one process, so it returns only after a fill or an activation in
+  flight has finished or been refused, and nothing fills or publishes after it returns
+  (`aRevokeWaitsForAFillInFlightHowEverLongAndTheFillIsRefusedAfterIt`, `anActivationInFlightCantPublishAfterRevokeReturns`).
+  It is never called on the main thread. What holds the lock is short and waits on nothing: a fill's final step (read,
+  unwrap, open, post to the WebView) and an activation (key pair, wrap, three writes). Counts are queued with the
+  consent window of the moment they happened and sent after the lock is released, never inside it. A revoke that finds no
+  alias and no file changes nothing and tells JS nothing, unless it ends an offer or a failure: Settings reads the
+  state on every change and that read reconciles, so a revoke that always announced itself fed itself (found on the
+  emulator after Stop Syncing: a thousand revokes in ten seconds). A revoke that fails again after a failure likewise
+  tells JS nothing new and isn't counted again; only the change from done to failed, or failed to done, is announced
+  (found the same way when cleanup was forced to fail: 3,794 failed retries in 40 seconds).
+- **Filling.** On tap, `BiometricPrompt` authorizes this activation's private key (outside the lock). Then, under the
+  lock and inside one synchronous function that owns the key bytes from unwrap to wipe (`LoginStore.dispatch`): reread
+  `state`, require the activation the offer was made in, require the picked row still in that activation's index,
+  read `key`, unwrap and check the binding, open that one sealed record with the password key, check its origin and
+  username, recheck the page, hand it to the isolated world, wipe the password and the key. A pick is valid only for
+  the activation it was made in, and only with a key authorized for that activation. A key file that is gone or
+  malformed, a wrap that won't unwrap or is bound elsewhere, or a seal that won't open is counted then
+  (`passwords_open_failed`), tells the user the fill didn't work, and marks the activation bad: it is revoked and the
+  same view activates again. The backoff is per activation: an activation that came from a rebuild and never filled
+  isn't rebuilt again for 10 minutes, so a phone that keeps failing doesn't loop, while an activation that filled
+  gets its own rebuild. A state file that is gone or malformed at fill time takes the same path; one that can't be
+  read right now changes nothing. A row whose seal isn't a well-formed password envelope (version byte, nonce, tag)
+  stays in the index, as the companion budgets it, but is never offered. A key that needs the user again changes
+  nothing, including when the platform wraps that error (an auth-per-use RSA key fails at `doFinal` with
+  `IllegalBlockSizeException`, caused by a Keystore error that requires user authentication).
+- **Plainly:** a password already handed to the page cannot be recalled. During a fill the app briefly holds a key
+  that can open any synced password; it lives inside one function and is wiped. Android's sync already derives that
+  key in the app process, so this adds only the fill path.
+- **Filling.** The fill script (`PageLoginScript`) and its `ardiaLogins` bridge live in an isolated JavaScript world,
+  so the page's scripts can't see the bridge, replace the prototypes it uses or read its messages. It runs only in the
+  main frame of an https page; native also drops a report whose `isMainFrame` is false. A focused login field is
+  reported as `loginField:{"t":<the document's random token>,"f":<a fresh field id>,"p":<password field>}`. The field
+  id is minted in the isolated world for each report and bound there, weakly, to that password field, its username
+  field and form; a later report never rebinds an id. The offer, the prompt, the picker and the fill message all carry
+  it, and the world fills only the elements bound to it. Native checks the main frame, the committed origin and that
+  the page is shown and in front before a report is charged to the rate budget; a report from a hidden or background
+  page, or any report while a fill is in progress, is ignored, and with the switch off a report starts no
+  reconciliation. Native takes the origin itself: the tab's
+  committed URL parsed with the storage rule (`PageOrigin.ofUrl`). When the published index holds logins for exactly that
+  origin, the page view shows a native **Fill password** chip (a button, 48 dp) with no username. Navigation start,
+  redirect, commit and error, a tab switch, detaching the view and leaving the app clear the chip and cancel a running
+  device check. On tap: `BiometricPrompt` (its subtitle is the serialized origin, port included), then a picker
+  (username · profile) in the app's dialog style when there are several; the page identity, its visibility and the
+  committed origin are checked again before the picker and before the hand-off. The offer carries the activation it
+  was made in; if the list changed before the tap, the chip is offered again with the current list instead of
+  prompting. The authorized key is dropped when the picker is dismissed and when the activation changes, which also
+  cancels a fill in progress. In the isolated world the values are written only if the bound fields are still
+  connected, in the same document and form, still a current-password field (and a username field), visible and still
+  focused, and the username field must be a text, email or tel input; both values are set first and only then are
+  `input` and `change` dispatched, so no page handler runs between the check and the last write. Every write runs in
+  a `try` whose `finally` clears the fill flag and always answers, so a write that throws (a username swapped to a
+  file input) refuses and the script keeps listening. A report while the switch is off spends no rate budget; the
+  dedupe key includes the field id; the offer counts what the picker will show (at most 50); a late activation
+  notice can't clear a newer offer; and after the lock recovers, a focus report reconciles and re-offers. The world answers `loginFilled` or `loginFillRefused`; only `loginFilled`
+  counts as a fill. `PageLoginsWorldTest` proves this in a real WebView against hostile pages, on the real fill path
+  (the prompt and picker stubbed): a second password field focused by the page during the prompt or the picker gets
+  nothing, and a page that retypes or rerenders the form on the username's `input` event sees both values already
+  written. There is no save or update prompt; the phone never writes a `pws:` record.
+- **Permission.** The device check needs `USE_BIOMETRIC` (declared in `packages/phone`'s manifest,
+  `LoginsManifestTest`); without it `BiometricManager.canAuthenticate` throws, so the check fails closed.
+- **Telemetry.** `passwords_mirrored_bucket` (the index length, bucketed) and `autofill_provider_enabled` (the
+  switch) on `app_launched`, only while sync is on; daily counts `autofill_fills_suggestion` (one login, filled from
+  the chip), `autofill_fills_list` (picked from several), `autofill_auth_cancelled` (the user cancelled),
+  `autofill_auth_failed` (the platform refused or failed), `passwords_open_failed` (counted at fill time),
+  `passwords_store_failed` (an activation or a revoke that couldn't finish). Never a site, username or per-site count.
+- **Limits.** The page's own scripts on that origin can read the filled fields after the fill, as with any fill.
+
 ## System entry points on Android
 
 The Expo app has the Compose app's entry points, beside the iPhone's:
@@ -2876,7 +3081,7 @@ Events (service `ardia-phone`, `$lib` `ardia-phone-telemetry`, tags `app: phone`
 | Event | Fields | When |
 | --- | --- | --- |
 | `sharing_turned_on` | `source` (settings, onboarding) | turning sharing on |
-| `app_launched` | `legacy_import` (imported, started_fresh, none), `legacy_import_failures` (failed tries before the app opened), `look_mode` (full, no_blur, no_motion, neither: the look this launch shows, after the look's budget and the system's Reduce Motion and Reduce Transparency), `interface_style` (glass, classic), `mac_interface_style` (glass, classic, none: the synced Mac's style, none without sync; #4986) and `color_scheme` (match_mac, system, light, dark): the redesign's Appearance choices, and `material_colors` (wallpaper, profile, fallback, not_material): where Android's Material design took its colours, from the wallpaper, from a picked profile colour, or from Ardia's own palette on phones that give none; not_material on iPhone and in the original design, `material_inks_fixed` (with `material_colors` wallpaper: how many text roles of the wallpaper palette, light and dark together, failed 4.5:1 against their fill and were pushed toward black or white; 0 otherwise), and `color_choice` (match_mac, preset, custom): the colour row's choice, and `glass_render` (lens, frost, solid, classic, native, none): the best glass this phone can draw this launch, not what each surface drew (a surface can still draw less: on Android 12, which reports `frost`, the page bar keeps the solid page mode, and `glass_unsourced` counts glass left with nothing to blur): the Liquid Glass lens and rim (Android 13+, any iPhone with Metal), plain frost (Android 12 or `ArdiaFlatGlass`) or without blur (below Android 12, over the look budget or with the look off), and otherwise Classic (Classic or Reduce Transparency), Apple's own glass (`native`, iPhone builds before #3950), or none in Material You, and `page_border` (flag) and `page_corner_radius` (0 to 24): the saved Settings › Appearance › Page values (set on a full-screen iPad), sent on every layout, the defaults true and 16 when nothing was saved, `glass_clarity` ("0" to "1" in tenths): the saved Settings › Appearance › Glass Clarity, "0.5" when nothing was saved, and `auto_pip`, `background_play`, `mini_player`, `mini_player_every_space` (flags) and `media_skip_seconds` (10, 15, 30): the Settings › Picture in Picture values, the defaults true, true, true, false and 15 when nothing was saved, sent only where the engine reports media (both phones since #5790, `auto_pip` on Android since #5791; the schema marks them `onlyWhereOffered`), `setting_app_icon` (the app icon in use, the Mac's fourteen ids; only where the phone offers a choice) | each launch with sharing on |
+| `app_launched` | `legacy_import` (imported, started_fresh, none), `legacy_import_failures` (failed tries before the app opened), `look_mode` (full, no_blur, no_motion, neither: the look this launch shows, after the look's budget and the system's Reduce Motion and Reduce Transparency), `interface_style` (glass, classic), `mac_interface_style` (glass, classic, none: the synced Mac's style, none without sync; #4986) and `color_scheme` (match_mac, system, light, dark): the redesign's Appearance choices, and `material_colors` (wallpaper, profile, fallback, not_material): where Android's Material design took its colours, from the wallpaper, from a picked profile colour, or from Ardia's own palette on phones that give none; not_material on iPhone and in the original design, `material_inks_fixed` (with `material_colors` wallpaper: how many text roles of the wallpaper palette, light and dark together, failed 4.5:1 against their fill and were pushed toward black or white; 0 otherwise), and `color_choice` (match_mac, preset, custom): the colour row's choice, and `glass_render` (lens, frost, solid, classic, native, none): the best glass this phone can draw this launch, not what each surface drew (a surface can still draw less: on Android 12, which reports `frost`, the page bar keeps the solid page mode, and `glass_unsourced` counts glass left with nothing to blur): the Liquid Glass lens and rim (Android 13+, any iPhone with Metal), plain frost (Android 12 or `ArdiaFlatGlass`) or without blur (below Android 12, over the look budget or with the look off), and otherwise Classic (Classic or Reduce Transparency), Apple's own glass (`native`, iPhone builds before #3950), or none in Material You, and `page_border` (flag) and `page_corner_radius` (0 to 24): the saved Settings › Appearance › Page values (set on a full-screen iPad), sent on every layout, the defaults true and 16 when nothing was saved, `glass_clarity` ("0" to "1" in tenths): the saved Settings › Appearance › Glass Clarity, "0.5" when nothing was saved, and `auto_pip`, `background_play`, `mini_player`, `mini_player_every_space` (flags) and `media_skip_seconds` (10, 15, 30): the Settings › Picture in Picture values, the defaults true, true, true, false and 15 when nothing was saved, sent only where the engine reports media (both phones since #5790, `auto_pip` on Android since #5791; the schema marks them `onlyWhereOffered`), `setting_app_icon` (the app icon in use, the Mac's fourteen ids; only where the phone offers a choice), `passwords_mirrored_bucket` (none, up to 10, up to 100, up to 1,000, or more) and `autofill_provider_enabled` (the app-owned filling switch, not a system AutoFill provider), both only while sync is on and password filling is supported | each launch with sharing on |
 | `perf_launch` | `launch_ms`, `js_ms` | each launch, once the module gives the process start (`ArdiaPhoneSystem.processStartedAt()`, epoch ms) |
 | `perf_backdrop` | `backdrop_ms` | each launch on iPhone, once the native launch backdrop has shown (`system.launchBackdropShownAt()`, epoch ms on the process start's clock) |
 | `perf_launch_tray` | `tray_ms` | each launch with Auto-Open Keyboard on, once the launch tray is up (process start on `ArdiaPhoneSystem.processStartedAt()`'s clock) |
@@ -6657,9 +6862,102 @@ active and resigns. Keys, the phrase's entropy and sealed bytes stay in Swift; o
   `e -l objc -- (void)[[BGTaskScheduler sharedScheduler] _simulateLaunchForTaskWithIdentifier:@"com.ardia.browser.ios.sync"]`,
   continue, and look for the Mac's latest send in `Application Support/PhoneSync/inbox.json`.
 
-**What ArdiaSync does** (it was `docs/ios.md`'s, and holds for the Expo app, which runs the same service). The iPhone
-is a device in the Mac's chain: its own device id, its own logs, the same file format. A Mac that has never heard of
-the iPhone reads its files.
+#### Passwords on iPhone
+
+The iPhone fills synced Mac passwords only inside Ardia (#5700). Turn on **Fill Passwords from Your Mac** in
+Settings › Passwords, focus a username or current-password field, and choose **Fill Password** in the page menu.
+Ardia lists the logins for that exact HTTPS origin and asks for Face ID or the passcode before opening the chosen
+password. Normal and Incognito tabs use the same native path with their existing separate WebView data stores.
+There is no credential-provider extension or system AutoFill setting to enable, and the phone never writes a
+password back to sync. There is no save or update flow.
+
+- **Storage.** The existing sealed mirror and sync lifecycle remain. `LoginFiles.shared` uses the app's private
+  `Application Support/Ardia/InAppLogins` directory for `index`, `off`, `enabled` and `vault.lock`.
+  `enabled` is an atomic local preference, off unless explicitly enabled. It is not synced. The index has complete
+  file protection, is excluded from backup, and is replaced by writing a temporary file, syncing it and renaming it.
+  Stranded temporary files are removed during activation and revoke. Reads use `O_NOFOLLOW`, require a regular file
+  within the byte bound and verify the index's digest, activation, connection and AES-GCM seal.
+- **Keychain.** The default app Keychain holds only this vault's `state` and `key` accounts under the dedicated service
+  `com.ardia.browser.ios.in-app-logins`. Both are nonsynchronizing and
+  `kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly`. The key also requires `SecAccessControl(.userPresence)`.
+  State binds the activation, connection, serial, canonical content digest, index-file digest and `indexKey`.
+  The index is sealed under `indexKey`; its password values remain sealed under the sync core's `password_key`,
+  derived natively by `PasswordKey.derive`. Neither is a plaintext password cache. Revoke attempts the exact state
+  and key deletions, never a group-wide deletion that could remove unrelated account or sync credentials.
+- **Production cutover.** The retired extension design had no supported signed release. This app-private service and
+  directory are a fresh production store, not a claim that old shared-group test data was deleted. Reset scratch
+  installs from that design before verification. The credential-provider target, entitlement, shared login Keychain
+  group and provider archive checker are removed. The existing App Group stays for Share, Open and Widgets. The
+  main app carries `NSFaceIDUsageDescription`; default-browser and passkey signing are separate features.
+- **Publication and removal.** `LoginsDriver` supplies the app-owned enable state to `LoginsPublisher`'s existing rule
+  table. No connection or an off setting revokes; a malformed or mismatched state revokes; a transient unreadable
+  state or a folder not yet read holds. A current view activates only without an old state. Any eligible-set change
+  revokes before creating a new activation, so a pick from the old view becomes stale. An unchanged view does nothing.
+  Activation adds the key, writes the index and adds state last under `VaultLock`; failure revokes before releasing.
+  Turning filling off or choosing Remove Passwords first disables the live session, then revokes, so refresh cannot
+  immediately republish it. Failed preference writes keep filling off in the running process, report the existing
+  save/off failure flag and retry saving off. Failed removal keeps the "Passwords Are Still on This iPhone" notice
+  with its retry in Sync settings. Revoke retries until cleanup settles.
+- **Sync transitions.** Stop Syncing, reset and connection replacement drop the live logins connection before awaiting
+  revoke. Change Folder only publishes after a cycle of the new connection has read its folder. The in-memory view
+  and the companion's last emitted view are cleared at a connection change. Transitions run serially in
+  `SyncService`; cycles pause during a transition. A transition whose 120-second deadline expires loses its
+  task-local `SyncLease`, its engine is disowned and detached by identity, and saved metadata is reopened once the
+  queue settles. Local writes and removals reject a revoked lease even if a suspended body later returns. Demo mode
+  revokes. These guards are independent of the password picker.
+- **Page binding.** `PageViewPasswords` captures the initiating host, its window scene, the shown-tab generation,
+  navigation generation, committed document, live WebView, exact canonical origin and `PhoneLoginSession`.
+  It requires an attached, visible, unparked page at rest, a committed secure network document, protected data,
+  no provisional load or failure, and the same live driver, connection and setting. Synthetic `loadHtml` documents
+  with an HTTPS base are ineligible. Switching away and back, navigation, host replacement, backgrounding or a
+  session change invalidates an attempt before dispatch.
+- **Field binding.** `PagePasswordFields` installs a fixed script only in the main frame of its dedicated
+  `WKContentWorld`, `ArdiaPasswordFields`. Structured `callAsyncJavaScript` arguments carry a one-shot nonce and,
+  only at commit, the selected credentials. Preflight captures the document, selected field, one unambiguous editable
+  username/password pair and their form owner and destination. Commit consumes that binding, checks HTTPS and exact
+  `location.origin` and effective origin, and requires the same connected, visible, editable nodes, form, destination
+  and unchanged values. New-password and one-time-code fields, hidden or replaced fields, cross-origin frames,
+  ambiguous forms and downgraded or cross-origin form destinations are refused. Documents with more than 2,000
+  inputs or form-destination overrides are refused. `pagehide` clears the binding.
+  The script writes through the native input setter, sends input/change events and never submits the form.
+- **Authentication and handoff.** A native picker uses `LoginPicker.rows` for the exact origin, including its
+  nondefault port, with at most 500 rows and a search capped at 200 characters. One attempt-scoped `LAContext`
+  evaluates `.deviceOwnerAuthentication`; the same authenticated
+  context reads the key with additional interaction disabled. `LoginsFill.complete` reopens the shelf and checks
+  the pick's activation, key tag and row under the vault lock. The main-actor fill uses a no-wait lock acquisition,
+  rechecks its native target and live session in the synchronous delivery closure, and directly dispatches the fixed
+  WebKit commit script. It releases the lock before awaiting the renderer. Duplicate attempts and automatic resend
+  after a timeout or missing acknowledgement are refused. The context is invalidated on every exit.
+- **Dispatch boundary.** Revocation, navigation or cancellation observed before dispatch prevents handoff. A WebKit
+  call already dispatched cannot be recalled if a revoke or tab switch arrives before its callback. Its isolated-world
+  binding confines mutation to the original document and fields; the callback is not an undo operation. A successful
+  dispatch is not counted as a fill: the renderer must confirm the expected values were written. After a fill, the
+  authorized page can read its own fields as it can when the person types them. Password strings and copies made by
+  WebKit cannot be wiped; the native opener wipes its decoded buffers and key bytes. No password or username passes
+  through React Native's logins API, which takes a page ID and returns a boolean or status flags and a count.
+- **Bounds.** The companion and native mirror share limits: 5,000 logins, a 4 MiB aggregate budget, at most 256
+  contributing owners, usernames of at most 512 JSON-escaped UTF-8 bytes and Base64 seals of at most 8 KiB. Profile
+  names fit 192 UTF-8 and 384 escaped bytes. Each row adds at most 640 bytes and the file adds 1,024 header/framing
+  bytes, for a maximum index of `4 MiB + 5,000 × 640 + 1,024`. `LoginRecords` and `SyncLoginsParityTests` keep these
+  bounds aligned with the shipped companion. Only canonical HTTPS origins pass both sides' guards; an HTTP login,
+  subdomain or different nondefault port never matches another saved origin. Malformed, passwordless and over-budget
+  rows are not offered.
+- **Counts.** The app uses consent-gated `PendingCounts`, sampled for the operation's sharing window. A confirmed
+  native-picker fill increments `autofill_fills_list`; cancelled or failed authentication and failed password opening
+  use `autofill_auth_cancelled`, `autofill_auth_failed` and `passwords_open_failed`. No per-page password operation is
+  counted in Incognito. Mirror write/removal failures use `passwords_store_failed`. With sync on, each launch sends
+  `passwords_mirrored_bucket` and the legacy field `autofill_provider_enabled`, which now means the local in-Ardia
+  filling setting on both phones, not an OS provider. Counts contain no URLs, site names, usernames or passwords.
+  `autofill_fills_suggestion` remains an existing field for the Android direct-fill path; iPhone uses its native list.
+- **Verification.** Run the password and sync-logins suites through `scripts/agent/run` on a Mac, including the
+  opener vectors, hostile origins and bounds, state/key/activation checks, revoke and connection transitions.
+  Verify scoped Keychain deletion in the running app as well. Run the phone's node tests and typecheck as its CI does.
+  A simulator proof must also exercise the
+  page-menu action with system AutoFill providers off, normal and Incognito server-accepted logins, cancellation,
+  changed documents/fields, wrong origins and form destinations, and revoke before dispatch. See
+  `docs/testing.md` › iPhone password filling. Simulator Keychain ACL behavior and simulated Face ID do not establish
+  signed-install or hardware enforcement; report those separately.
+
 - **Folder.** iCloud Drive › Ardia Sync, the Mac's default. iOS gives an app no path into iCloud Drive without a
   container entitlement, and the Mac writes there without one, so the iPhone asks for the folder once with the system
   folder picker and keeps a security-scoped bookmark. Picking iCloud Drive itself works too: the app looks for Ardia
@@ -6681,7 +6979,8 @@ the iPhone reads its files.
   kind of record today's Macs write and a kind no build knows yet.
 - **What it reads.** Device names, profiles (`prof:`, `pth:`), the search engine settings (`set:searchEngine`,
   `set:customSearchUrl`, `set:customSearchEngines`), the look (`set:interfaceStyle`, `set:appearance`), and per
-  profile the other devices' tabs, pinned tabs and groups, bookmarks and history.
+  profile the other devices' tabs, pinned tabs and groups, bookmarks and history, and the Mac's saved logins (`pws:`),
+  still sealed: only native code opens them for filling inside Ardia (Passwords on iPhone, above).
 - **Devices.** Settings › Sync lists the other devices by name, with no time: a device writes only when its own data
   changes, so the newest file from an idle Mac can be hours old. The list is ordered by each device's newest change.
 - **Cycle.** On launch, on returning to the foreground, every 15 s in the foreground, 3 s after a local change, on
