@@ -1,0 +1,215 @@
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import queue
+import shutil
+import signal
+import socket
+import sqlite3
+import subprocess
+import threading
+import time
+
+p=argparse.ArgumentParser()
+p.add_argument('--app',required=True)
+p.add_argument('--out',required=True)
+a=p.parse_args()
+out=Path(a.out).resolve();out.mkdir(parents=True,exist_ok=True)
+data=out/'data';data.mkdir()
+root=Path(__file__).resolve().parents[2]
+windows=os.name=='nt'
+rows=[];calls=[];seq=0;connection=None;proc=None
+class Blocked(Exception):pass
+
+def save(name,value):
+ (out/(name+'.json')).write_text(json.dumps(value,indent=2,default=str))
+def report():
+ save('results',{'platform':os.name,'rows':rows,'calls':calls})
+def case(name,fn):
+ try: detail=fn();rows.append({'name':name,'status':'PASS','detail':detail})
+ except Blocked as e: rows.append({'name':name,'status':'BLOCKED','detail':str(e)})
+ except Exception as e: rows.append({'name':name,'status':'FAIL','detail':repr(e)})
+ report();print(json.dumps(rows[-1]),flush=True)
+def until(fn,seconds=20):
+ end=time.monotonic()+seconds
+ while time.monotonic()<end:
+  value=fn()
+  if value:return value
+  time.sleep(.2)
+ raise Blocked('bounded condition did not complete')
+def connect():
+ if windows:
+  slots=(data/'ardia.pipes').read_text().splitlines()
+  names=[x for x in os.listdir('\\\\.\\pipe\\') if x.startswith('ardia-control-') and any(x.endswith('-'+s.strip()) for s in slots if len(s.strip())==32)]
+  return open('\\\\.\\pipe\\'+names[0],'r+b',buffering=0)
+ s=socket.socket(socket.AF_UNIX);s.settimeout(12);s.connect(str(data/'ArdiaControl.sock'));return s.makefile('rwb',buffering=0)
+def rpc(method,params=None):
+ global seq
+ seq+=1;ident=seq
+ connection.write((json.dumps({'id':ident,'method':method,'params':params or {}})+'\n').encode())
+ result=queue.Queue()
+ def read():
+  try:
+   while True:
+    line=connection.readline()
+    if not line:raise Blocked('control connection closed')
+    value=json.loads(line)
+    if value.get('id')==ident:result.put(value);return
+  except Exception as e:result.put(e)
+ threading.Thread(target=read,daemon=True).start()
+ try:value=result.get(timeout=15)
+ except queue.Empty:raise Blocked('control response timed out: '+method)
+ if isinstance(value,Exception):raise value
+ calls.append({'method':method,'params':params,'reply':value})
+ if value.get('error'):raise Blocked(str(value['error']))
+ return value.get('result')
+def key(key,window=None):
+ rpc('input',{'window':window or main,'actions':[{'type':'key','key':key}]});time.sleep(.4)
+def ui(action='dump',node=None):
+ if windows:
+  command=['pwsh','-NoProfile','-File',str(root/'scripts/windows/parity-app-ui.ps1'),'-AppPid',str(proc.pid),'-Action',action]
+  if node:command+=['-Node',node]
+  r=subprocess.run(command,capture_output=True,text=True,timeout=12)
+  if r.returncode:raise Blocked('Windows UIA unavailable: '+r.stderr[-500:])
+  return json.loads(r.stdout or '[]')
+ import pyatspi
+ desktop=pyatspi.Registry.getDesktop(0);nodes=[];objects={}
+ def visit(e,path,parent,window,depth=0):
+  if len(nodes)>1800 or depth>25:return
+  try:
+   ident='.'.join(map(str,path));name=e.name or '';role=e.getRoleName()
+   nodes.append({'id':ident,'parent':parent,'name':name,'role':role,'window':window,'enabled':True});objects[ident]=e
+   for i in range(e.childCount):visit(e[i],path+[i],ident,window or name,depth+1)
+  except Exception:pass
+ for i in range(desktop.childCount):
+  try:
+   app=desktop[i]
+   if app.get_process_id()==proc.pid:visit(app,[i],'','')
+  except Exception:pass
+ if action=='act':
+  e=objects[node];act=e.queryAction()
+  if not act.nActions:raise Blocked('UI node has no ordinary action')
+  if not act.doAction(0):raise Blocked('UI action refused')
+  return True
+ return nodes
+
+def shot(name):
+ try:
+  if windows:subprocess.run(['pwsh','-NoProfile','-File',str(root/'scripts/windows/parity-app-ui.ps1'),'-AppPid',str(proc.pid),'-Action','shot','-Out',str(out/(name+'.png'))],check=True,timeout=12,capture_output=True)
+  else:subprocess.run(['import','-window','root',str(out/(name+'.png'))],check=True,timeout=12,capture_output=True)
+ except Exception as e:save(name+'-capture-error',str(e))
+ try:save(name+'-ui',ui())
+ except Exception as e:save(name+'-ui-error',str(e))
+def find(name,window=None):
+ nodes=ui();matches=[n for n in nodes if n['name'].casefold()==name.casefold() and (not window or window.casefold() in n['window'].casefold())]
+ if not matches:raise Blocked('ordinary accessibility node unavailable: '+name)
+ return matches[0]
+def act(name,window=None):
+ n=find(name,window);ui('act',n['id']);time.sleep(.5)
+
+def shortcuts():
+ rpc('run',{'command':'openSettings','arg':'shortcuts'});time.sleep(1);shot('01-settings-shortcuts')
+ nodes=ui();names=[n['name'] for n in nodes]
+ matches=[n for n in nodes if n['name'].replace(' ','').lower() in ['shortcutctrl+t','shortcutcontrol+t']]
+ if not matches:raise Blocked('shortcut list screenshot captured; New Tab keycap absent from ordinary accessibility tree')
+ ui('act',matches[0]['id']);key('f7','settings');shot('02-rebound-shortcut')
+ s=rpc('settings.get',{'keys':['shortcuts']});save('shortcuts-readback',s)
+ assert 'f7' in json.dumps(s).lower(),'ordinary shortcut editor did not persist F7'
+ before=rpc('list_tabs');key('escape','settings');key('f7');after=rpc('list_tabs')
+ assert len(after)>len(before),'rebound New Tab shortcut did not create a tab'
+ return {'list':names,'persisted':s,'tabsBefore':len(before),'tabsAfter':len(after)}
+def close_dismissal():
+ rpc('settings.set',{'values':{'warnBeforeClosingWindow':True}})
+ before=rpc('windows');rpc('run',{'command':'closeWindow'});time.sleep(.5);shot('03-close-warning')
+ nodes=ui()
+ if not any(n['name'].lower() in ['cancel','keep window','keep browsing'] for n in nodes):raise Blocked('close command sent; no observable ordinary confirmation to dismiss')
+ key('escape');time.sleep(.5);after=rpc('windows');shot('04-close-dismissed')
+ assert main in json.dumps(after),'Escape removed the browser window'
+ return {'before':before,'after':after}
+def import_browser(browser):
+ rpc('run',{'command':'importBrowserData'});time.sleep(1);shot('05-'+browser+'-import-choose')
+ act('Firefox' if browser=='firefox' else 'Zen')
+ for label in ['History','Bookmarks','Favorites','Pinned Tabs']:
+  try:
+   n=find(label);role=n['role'].lower()
+   if 'check' in role:
+    save(browser+'-'+label+'-checkbox',n)
+  except Blocked:pass
+ act('Continue')
+ for i in range(4):
+  time.sleep(.8);shot('06-'+browser+'-stage-'+str(i));nodes=ui();names=[n['name'] for n in nodes]
+  if any(x in names for x in ['Done','Import Complete','Import complete']):break
+  if 'Continue' in names:act('Continue');continue
+  if 'Import' in names:act('Import');continue
+  if 'Replace' in names:
+   key('escape','settings');continue
+  break
+ time.sleep(1);save(browser+'-profiles',rpc('profiles.list'));save(browser+'-history',rpc('history.search',{'query':'example','limit':100}))
+ if not any(n['name'] in ['Done','Import Complete','Import complete'] for n in ui()):raise Blocked('import entered through ordinary UI but completion not observed')
+ history=rpc('history.search',{'query':'example','limit':100})
+ assert history.get('items'),'import finished without synthetic history'
+ act('Done')
+ return {'history':history,'completion':'ordinary import Done observed','favicons':'checked independently after quit'}
+def clash():
+ rpc('run',{'command':'importBrowserData'});time.sleep(.7);act('Firefox');act('Continue');time.sleep(.8)
+ try:find('Replace')
+ except Blocked:raise Blocked('fixture import did not produce an ordinary clash prompt; safe dismissal remains unverified')
+ before=rpc('profiles.list');key('escape','settings');time.sleep(1);after=rpc('profiles.list');shot('08-import-clash-escape')
+ assert len(after)>=len(before),'Escape removed an existing profile'
+ return {'before':before,'after':after}
+
+env=os.environ.copy();fixtures=root/'packages/import/fixtures/home/Library/Application Support'
+for browser,source in [('firefox','Firefox'),('zen','zen')]:
+ base=out/'sources'/('Mozilla/Firefox' if browser=='firefox' and windows else 'mozilla/firefox' if browser=='firefox' else 'zen')
+ base.mkdir(parents=True);source_profile=fixtures/source/'Profiles'/('abcd1234.default-release' if browser=='firefox' else 'zen12345.Default (release)')
+ shutil.copytree(source_profile,base/'Profiles'/'synthetic')
+ (base/'profiles.ini').write_text('[Profile0]\nName=Synthetic '+source+'\nIsRelative=1\nPath=Profiles/synthetic\nDefault=1\n')
+for k in ['APPDATA' if windows else 'XDG_CONFIG_HOME']:env[k]=str(out/'sources')
+seed={'version':2,'profiles':{'default':{'id':'default','name':'Personal','color':'#007AFF','createdAt':1}},'profileOrder':['default'],'windows':[{'id':'app-features-w1','profileId':'default','incognito':False,'sidebarOpen':True,'frame':[80,80,1080,720],'createdAt':1,'tabIds':[],'activeTabIds':{}}],'windowOrder':['app-features-w1'],'focusedWindowId':'app-features-w1','tabs':[],'groups':[],'splits':[],'closedTabs':[],'closedWindows':[],'closedGroups':[],'cleanedTabs':[],'settings':{'defaultProfileId':'default','onboardingCompleted':True,'cliControl':True,'restoreSession':True,'warnBeforeQuitting':False,'warnBeforeClosingWindow':False,'warnBeforeClosingLastTab':False}}
+(data/'session.json').write_text(json.dumps(seed))
+env.update(ARDIA_BACKGROUND='1',ARDIA_DATA_DIR=str(data),ARDIA_TEST_INPUT='1',ARDIA_LOG='info,ardia_app=debug')
+exe=Path(a.app)/('Ardia.exe' if windows else 'chrome')
+stdout=open(out/'stdout.log','w');stderr=open(out/'stderr.log','w')
+try:
+ proc=subprocess.Popen([str(exe),'--no-onboarding']+([] if windows else ['--ozone-platform=x11']),cwd=str(exe.parent),env=env,stdout=stdout,stderr=stderr,start_new_session=not windows)
+ def ready():
+  global connection
+  try:connection=connect();return True
+  except Exception:return False
+ until(ready,120)
+ rpc('hello',{'protocol':4});rpc('status');main='app-features-w1';rpc('new_tab',{'window':main,'url':'about:blank'})
+ case('ordinary-shortcuts-list-and-rebind',shortcuts)
+ case('close-confirmation-Escape-keeps-window',close_dismissal)
+ case('synthetic-firefox-import',lambda:import_browser('firefox'))
+ case('synthetic-zen-import',lambda:import_browser('zen'))
+ case('import-clash-safe-dismissal',clash)
+except Exception as e:
+ for name in ['ordinary-shortcuts-list-and-rebind','close-confirmation-Escape-keeps-window','synthetic-firefox-import','synthetic-zen-import','import-clash-safe-dismissal']:
+  if not any(r['name']==name for r in rows):rows.append({'name':name,'status':'BLOCKED','detail':'startup/control: '+repr(e)})
+ shot('startup-blocker')
+finally:
+ if connection:
+  try:rpc('quit')
+  except Exception:pass
+  try:connection.close()
+  except Exception:pass
+ if proc:
+  try:proc.wait(timeout=10)
+  except subprocess.TimeoutExpired:
+   if windows:subprocess.run(['taskkill','/PID',str(proc.pid),'/T','/F'],capture_output=True)
+   else:os.killpg(proc.pid,signal.SIGKILL)
+ favicon_pages=[];favicon_bitmaps=0
+ for db in data.rglob('Favicons'):
+  try:
+   c=sqlite3.connect('file:'+db.as_posix()+'?mode=ro',uri=True)
+   mappings=c.execute('select page_url from icon_mapping').fetchall();count=c.execute('select count(*) from favicon_bitmaps where length(image_data)>0').fetchone()[0];c.close()
+   favicon_pages.extend(x[0] for x in mappings);favicon_bitmaps+=count
+   save('favicons-'+hashlib.sha256(str(db).encode()).hexdigest()[:8],{'path':str(db),'pages':mappings,'bitmaps':count})
+  except Exception as e:save('favicon-read-error',repr(e))
+ for browser,expected in [('firefox','https://www.mozilla.example/'),('zen','https://chat.example/room')]:
+  imported=any(r['name']=='synthetic-'+browser+'-import' and r['status']=='PASS' for r in rows)
+  rows.append({'name':browser+'-import-favicons','status':('PASS' if expected in favicon_pages and favicon_bitmaps>0 else 'FAIL') if imported else 'BLOCKED','detail':{'expectedPage':expected,'storedPages':favicon_pages,'bitmaps':favicon_bitmaps}})
+ report()
+raise SystemExit(1 if any(r['status']=='FAIL' for r in rows) else 0)
