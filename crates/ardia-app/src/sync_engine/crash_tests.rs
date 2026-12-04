@@ -1009,6 +1009,46 @@ fn a_new_setup_never_starts_from_the_previous_setups_records() {
 }
 
 #[test]
+fn a_phrase_for_a_vanished_sync_folder_is_unavailable_not_empty() {
+    let _quiet = crate::telemetry::test_client::quiet_unless_counting();
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().to_string_lossy().into_owned();
+    let a_dir = tempfile::tempdir().unwrap();
+    let a = engine_on(
+        a_dir.path(),
+        store_of(fresh_state(), "vanished-a"),
+        Arc::new(RealFs),
+        Box::new(FileKeyStore::new(a_dir.path())),
+        "Mac A",
+    );
+    a.turn_on(&path).unwrap();
+    let words = a.recovery_words().unwrap().join(" ");
+    let b_dir = tempfile::tempdir().unwrap();
+    let b = engine_on(
+        b_dir.path(),
+        store_of(fresh_state(), "vanished-b"),
+        Arc::new(RealFs),
+        Box::new(FileKeyStore::new(b_dir.path())),
+        "Mac B",
+    );
+    let gone = folder
+        .path()
+        .join("unplugged-drive")
+        .to_string_lossy()
+        .into_owned();
+    assert!(matches!(
+        b.enter_phrase(&gone, &words),
+        Err(ardia_ui::sync_api::PhraseProblem::Unavailable)
+    ));
+    let empty = tempfile::tempdir().unwrap();
+    assert!(matches!(
+        b.enter_phrase(&empty.path().to_string_lossy(), &words),
+        Err(ardia_ui::sync_api::PhraseProblem::NoData)
+    ));
+    assert!(!b.enabled());
+}
+
+#[test]
 fn a_join_that_cant_save_its_setup_keeps_the_previous_state_and_forgets_the_key() {
     let _quiet = crate::telemetry::test_client::quiet_unless_counting();
     let folder = tempfile::tempdir().unwrap();

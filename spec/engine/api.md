@@ -215,6 +215,11 @@ typedef struct ArdiaEngineWindowSurface { uint32_t size; uint32_t kind; uint64_t
   real compositor path require coordinated engine validation before the experimental flag can
   become a default.
 
+  Registering a shared display dispatch starts Ozone's existing event reader before a native
+  window exists. Waiting for its first window dispatcher would deadlock GPUI's asynchronous
+  registry bootstrap, which must finish before GPUI can create that window. Clearing the shared
+  callback leaves the reader running under Ozone's existing lifetime.
+
   Shared-connection events can name another toolkit's surfaces or output bindings. Ozone tags its
   own proxies and checks that tag before reading C++ user data. GPUI ignores objects absent from its
   own window and output maps. A `SharedWaylandDisplay` may only be constructed from a live display

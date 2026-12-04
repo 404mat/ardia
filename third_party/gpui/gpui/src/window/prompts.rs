@@ -5,7 +5,7 @@ use futures::channel::oneshot;
 use crate::{
     AnyView, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, ParentElement, PromptButton, PromptLevel, Render,
-    StatefulInteractiveElement, Styled, div, opaque_grey, white,
+    StatefulInteractiveElement, Styled, div, opaque_grey, px, white,
 };
 
 use super::Window;
@@ -103,9 +103,14 @@ pub struct FallbackPromptRenderer {
 }
 
 impl Render for FallbackPromptRenderer {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let cancel = self.actions.iter().position(PromptButton::is_cancel);
+        let viewport = window.viewport_size();
         let prompt = div()
+            .id("fallback-prompt")
+            .role(accesskit::Role::Dialog)
+            .aria_label(self.message.clone())
+            .debug_selector(|| "fallback-prompt".into())
             .cursor_default()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(move |_, event: &crate::KeyDownEvent, _, cx| {
@@ -116,42 +121,70 @@ impl Render for FallbackPromptRenderer {
                     cx.stop_propagation();
                 }
             }))
-            .w_72()
+            .w((viewport.width - px(32.)).max(px(0.)).min(px(480.)))
+            .max_h((viewport.height - px(32.)).max(px(0.)))
             .bg(white())
             .rounded_lg()
             .overflow_hidden()
-            .p_3()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
             .child(
                 div()
+                    .id("fallback-prompt-body")
                     .w_full()
+                    .min_h_0()
+                    .flex_shrink_1()
+                    .overflow_y_scroll()
                     .flex()
-                    .flex_row()
-                    .justify_around()
-                    .child(div().overflow_hidden().child(self.message.clone())),
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("fallback-prompt-title")
+                            .role(accesskit::Role::Label)
+                            .aria_label(self.message.clone())
+                            .w_full()
+                            .flex_none()
+                            .whitespace_normal()
+                            .child(self.message.clone()),
+                    )
+                    .children(self.detail.clone().map(|detail| {
+                        div()
+                            .id("fallback-prompt-detail")
+                            .role(accesskit::Role::Label)
+                            .aria_label(detail.clone())
+                            .debug_selector(|| "fallback-prompt-detail".into())
+                            .w_full()
+                            .flex_none()
+                            .whitespace_normal()
+                            .text_sm()
+                            .child(detail)
+                    })),
             )
-            .children(self.detail.clone().map(|detail| {
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_row()
-                    .justify_around()
-                    .text_sm()
-                    .mb_2()
-                    .child(div().child(detail))
-            }))
             .children(self.actions.iter().enumerate().map(|(ix, action)| {
                 div()
+                    .id(ix)
+                    .role(accesskit::Role::Button)
+                    .aria_label(action.label().clone())
+                    .aria_pressable()
+                    .accessibility_id(format!("prompt-action-{ix}"))
+                    .debug_selector(move || format!("prompt-action-{ix}"))
+                    .w_full()
+                    .flex_none()
                     .flex()
                     .flex_row()
-                    .justify_around()
+                    .justify_center()
                     .border_1()
                     .border_color(opaque_grey(0.2, 0.5))
-                    .mt_1()
+                    .px_3()
+                    .py_2()
                     .rounded_xs()
                     .cursor_pointer()
                     .text_sm()
+                    .whitespace_normal()
                     .child(action.label().clone())
-                    .id(ix)
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.emit(PromptResponse(ix));
                         cx.stop_propagation();

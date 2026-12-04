@@ -26,10 +26,13 @@ class WaylandTransport(unittest.TestCase):
         surface = added_body(additions, 'WaylandSurface* WaylandSurface::FromNativeSurface')
         output = added_body(additions, 'WaylandOutput* WaylandOutput::FromNativeOutput')
         display = added_body(additions, 'void* GetSharedWaylandDisplay() override').replace(' override', '')
+        watcher = added_body(additions, 'void WaylandEventWatcher::SetSharedDisplayDispatch')
         fixture = r'''
 #include <cassert>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
+#include <utility>
 namespace fixture {
 struct wl_proxy { const char* const* tag; void* data; };
 using wl_surface = wl_proxy;
@@ -64,11 +67,33 @@ void* dlsym(void* handle, const char* name) {
 }
 int dlclose(void*) { return 0; }
 struct Connection { void* shared_display() { return this; } };
+namespace base { using RepeatingClosure = std::function<void()>; }
+struct WaylandEventWatcher {
+  base::RepeatingClosure shared_display_dispatch_;
+  bool watching = false;
+  int starts = 0;
+  void StartProcessingEvents() { if (!watching) { watching = true; ++starts; } }
+  void SetSharedDisplayDispatch(base::RepeatingClosure dispatch);
+  void ReadCompositor() { if (watching && shared_display_dispatch_) shared_display_dispatch_(); }
+};
 '''
-        fixture += surface + '\n' + output + '\n'
+        fixture += surface + '\n' + output + '\n' + watcher + '\n'
         fixture += 'struct Platform { Connection* connection_; ' + display + ' };\n'
         fixture += r'''
 int run() {
+  WaylandEventWatcher watcher;
+  watcher.SetSharedDisplayDispatch({});
+  assert(!watcher.watching);
+  int registry_replies = 0;
+  watcher.SetSharedDisplayDispatch([&] { ++registry_replies; });
+  watcher.ReadCompositor();
+  assert(registry_replies == 1 && watcher.starts == 1);
+  watcher.SetSharedDisplayDispatch([&] { registry_replies += 2; });
+  watcher.ReadCompositor();
+  assert(registry_replies == 3 && watcher.starts == 1);
+  watcher.SetSharedDisplayDispatch({});
+  watcher.ReadCompositor();
+  assert(watcher.watching && watcher.starts == 1 && registry_replies == 3);
   assert(!WaylandSurface::FromNativeSurface(nullptr));
   assert(!WaylandOutput::FromNativeOutput(nullptr));
   wl_proxy foreign{nullptr, reinterpret_cast<void*>(1)};
