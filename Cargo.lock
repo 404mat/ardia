@@ -286,6 +286,7 @@ dependencies = [
  "anyhow",
  "ardia-engine",
  "ardia-import-core",
+ "ardia-plugin-jail",
  "ardia-profile",
  "ardia-state",
  "ardia-telemetry",
@@ -413,6 +414,13 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "ardia-plugin-jail"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

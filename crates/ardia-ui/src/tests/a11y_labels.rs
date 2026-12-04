@@ -90,6 +90,77 @@ fn press(cx: &mut TestAppContext, window: AnyWindowHandle, node: NodeId) {
     cx.run_until_parked();
 }
 
+#[gpui::test]
+fn fallback_confirmation_wraps_and_exposes_the_actual_safe_and_replace_choices(
+    cx: &mut TestAppContext,
+) {
+    const MESSAGE: &str = "Import this data as a new profile to avoid data loss. If you replace a profile, your passwords, cookies, and payment info will be replaced, while your bookmarks and history will be combined.";
+    cx.update(|cx| cx.set_prompt_builder(gpui::fallback_prompt_renderer));
+    let handle = cx.add_window(|_, _| gpui::Empty);
+    let mut answer = handle
+        .update(cx, |_, window, cx| {
+            window.resize(gpui::size(gpui::px(640.), gpui::px(600.)));
+            window.prompt(
+                gpui::PromptLevel::Warning,
+                "Import as new profile?",
+                Some(MESSAGE),
+                &[
+                    gpui::PromptButton::cancel("Import as new profile"),
+                    gpui::PromptButton::new("Replace this profile"),
+                ],
+                cx,
+            )
+        })
+        .unwrap();
+    let tree = spoken(cx, handle.into());
+    assert_spoken(
+        &tree,
+        &[
+            (Role::Dialog, "Import as new profile?"),
+            (Role::Label, MESSAGE),
+            (Role::Button, "Import as new profile"),
+            (Role::Button, "Replace this profile"),
+        ],
+    );
+    handle
+        .update(cx, |_, window, _| {
+            let card = window.debug_bounds("fallback-prompt").unwrap();
+            let detail = window.debug_bounds("fallback-prompt-detail").unwrap();
+            assert!(detail.size.height > gpui::px(32.));
+            assert!(card.contains(&detail.origin));
+            assert!(card.contains(&detail.bottom_right()));
+            for index in 0..2 {
+                let button = window
+                    .debug_bounds(&format!("prompt-action-{index}"))
+                    .unwrap();
+                assert!(card.contains(&button.origin));
+                assert!(card.contains(&button.bottom_right()));
+            }
+        })
+        .unwrap();
+    let replace = find(&tree, Role::Button, "Replace this profile");
+    assert!(replace.presses);
+    press(cx, handle.into(), replace.node);
+    assert_eq!(answer.try_recv().unwrap(), Some(1));
+    let mut answer = handle
+        .update(cx, |_, window, cx| {
+            window.prompt(
+                gpui::PromptLevel::Warning,
+                "Import as new profile?",
+                Some(MESSAGE),
+                &[
+                    gpui::PromptButton::cancel("Import as new profile"),
+                    gpui::PromptButton::new("Replace this profile"),
+                ],
+                cx,
+            )
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.simulate_keystrokes(handle.into(), "escape");
+    assert_eq!(answer.try_recv().unwrap(), Some(0));
+}
+
 fn titled(browser: &Browser, cx: &mut TestAppContext, url: &str, title: &str) -> TabId {
     let tab = browser.new_tab(cx, url);
     browser.act(

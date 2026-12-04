@@ -11,6 +11,7 @@ Current desktop benchmarks live in `scripts/benchmarks/desktop/`. The table also
 | File | Bench | What it is |
 |---|---|---|
 | `native-bench.mjs` | native | Launch, idle CPU and wakeups, memory, tab and window latency, throttling, on a Release app in hidden instances. Its header maps every section and output row to the function that measures it. |
+| `byte-ledger.mjs` | native | IP bytes sent and received by a fresh hidden GPUI instance during desktop startup or startup with one HTTPS page. See [Desktop network bytes](#desktop-network-bytes). |
 | `native-summary.mjs`, `gate-verdict.mjs`, `gate.sh` | native | The rows native-bench prints, the release gate's pooled verdict over its rounds, and the script that runs the whole gate under one perflab lock (below). |
 | `bench-sweep.mjs` | native, JS | Stops the app instances a gate's jobs launched with `open` (outside every process group, so no signal to a bench reaches them), found only by `ARDIA_DATA_DIR` or `HOME` in their environment naming a path inside the gate's own folders, never by executable or pid. The owner's Ardia never matches. |
 | `template-cache.mjs`, `template-state.mjs`, `ubo-cache.mjs` | native, cross-browser | The data folder every run copies: what a finished one must hold (uBO's saved engine, the startup components), and the cache that keeps it between rounds and gates, keyed by the app's build and code, uBO's version, the bench bundle and the page port. |
@@ -57,6 +58,75 @@ Each bench drives the app through files in the instance's `ARDIA_DATA_DIR`:
 | `telemetry.json`, `bench-offline` | native-bench `newtabkey`, `navigate` | the phase: diagnostics sharing on (the app times journeys only then) and the file that makes `bench-offline.js` guard `fetch` |
 | `dev-eval.js` → `dev-eval-result.json` | js-bench, render-bench | the dev harness (`src/components/dev/devHarness.ts`) |
 | `perf-probe` | js-bench, render-bench | the seed. Its contents turn on the probe's options: `selectors`, `renders`, `listeners` |
+
+## Desktop network bytes
+
+Run the desktop byte ledger on macOS with a [hidden scratch GPUI build](../../../.agents/guides/verification.md#driving-a-hidden-gpui-build), Node 22.1 or newer and Python 3.9 or newer. The ledger uses Apple tcpdump through `sudo -n /usr/bin/perl`. If needed, run `sudo -v` in the same terminal. Use the active physical `en*` interface from `route -n get default`. A VPN route cannot be used for this benchmark.
+
+### Repeat a baseline
+
+```sh
+control_url=https://raw.githubusercontent.com/ardia-browser/ardia/17112c6a77b78e659257f83b093eb24b43a36239/Cargo.lock
+node scripts/benchmarks/desktop/byte-ledger/run-pairs.mjs \
+  --out "$scratch_root" --app "$scratch_app" --interface en1 \
+  --revision "$app_commit" --url "$control_url" --pairs 12 --min-accepted 10 --seconds 30
+```
+
+The runner alternates blank and HTTPS launches with fresh profiles. Use the same host, interface, app setup and window across a comparison. The commit-pinned control document is 210,767 bytes with SHA-256 `6b0bc759a8300fb5950cce80811ca8f65aca3d221bacb55fe117c9e9520760d0`. Check it with `curl -fsSL "$control_url" | shasum -a 256`. Startup downloads and transport can still vary. A live URL measures what the deployment serves during the run.
+
+Use 12 attempts with at least 10 accepted pairs to start a same-host comparison. Set both counts before measuring. The runner skips document or traffic misses after verified teardown and publishes only when it reaches `--min-accepted`. It stops on capture, attribution or cleanup errors. The `private/` directory keeps the original reports and profiles. A completed series publishes only redacted records and outcomes in `share/`. `series.json` lists accepted pair numbers and rejection reasons. `pair-accounting.json` compares adjacent accepted pairs with matching URLhaus mirror, encoding and body size. A `count` of zero means no pair matched.
+
+For one capture, run `node scripts/benchmarks/desktop/byte-ledger.mjs` with the same app, output directory, interface, revision and seconds arguments. Include `--url` for the HTTPS scenario and `--net-log` to record Chromium response bytes. Supply the final URL if the document redirects.
+
+### Coverage
+
+The capture starts at launch and counts IP bytes and packets by process, remote address and five-second interval. It includes IP headers, ACKs and retransmissions visible at the capture point. The kernel must report zero drops. The ledger requires at least 1 KiB of attributed Chromium IP traffic each way and a completed document load for HTTPS. It keeps no packet capture. Raw report JSON contains remote addresses, and raw NetLog can include request URLs.
+
+The ledger counts the app and observed direct Chromium helpers, including other processes when pktap supplies an attributed effective PID. It samples process ownership about every 250 ms and rejects observed PID reuse and packets after a helper's last verified sample. The timestamp is taken before reading the process table, so packets from a disappearing helper can be rejected while the last sample is being read. Helpers that exit before sampling and shared daemon traffic without app attribution can go uncounted. The `dnsPort53` and `viaEffectivePid` fields are subsets. Link-layer overhead and segmentation offload can make physical link totals differ.
+
+NetLog counts Chromium URL-request response bytes, which cannot be assigned one-for-one to the IP totals. The app quits after capture. Use dedicated scenarios for exit beacons, telemetry uploads, file-provider sync, updates, engine downloads and phone traffic.
+
+### Pinned startup baseline
+
+The M6 Mini ran GPUI 0.3.0 from main commit `17112c6a77b78e659257f83b093eb24b43a36239` with engine `3745e112235d`, macOS 27.2.1 (`26B131`) and `en1`. The scratch executable matched the CI build after removing signatures from copies. This baseline used driver SHA-256 `9d241c8d463a43cefc7a099ecf4189c9c5a546eb72ae27ec67ccbfccb229f7ac`. The current driver retains the byte totals and adds stricter acceptance checks. [Source build](https://github.com/ardia-browser/ardia/actions/runs/47222218871)
+
+| Pinned 30-second launch | Runs | Sent IP bytes, median (range) | Received IP bytes, median (range) |
+| --- | ---: | ---: | ---: |
+| Blank | 11 | 54,870 (28,507 to 70,649) | 3,769,299 (2,884,808 to 4,266,879) |
+| HTTPS | 11 | 58,479 (46,552 to 70,811) | 4,258,486 (3,696,714 to 4,329,556) |
+
+Eleven pairs passed the capture checks and 7 shared the URLhaus mirror, encoding and body size. The paired HTTPS increase had a median of 11,666 received IP bytes (-72,585 to 936,196). The most divergent pair included 809,618 additional logged response bytes from other uBlock Origin downloads. The reported range is the observed spread on this host. The rejected attempt had no request to the pinned document in NetLog.
+
+### Measurement sensitivity
+
+In three interleaved pairs, the ledger measured 51,335 and 50,968 gzip response bytes for two commit-pinned versions of Cargo.lock. Every pair showed the same 367-byte difference at the document level. The pinned document in the baseline is 210,767 bytes after decoding and 51,335 bytes in the captured gzip response. Use NetLog response counts for a document-sized change. For whole-startup IP bytes, report the run-to-run spread and compare the matched pairs. A difference inside the measured spread needs more repetitions or a quieter workload before calling it a regression.
+
+The archived ardia.dev runs are the first live startup snapshot. They used driver commit `249943899569ab9826dbbeea893dc67a60166ce5`. The packet counting rules are the same as in the pinned baseline. The newer driver adds stricter failure reporting and teardown.
+
+### Replay the evidence
+
+[Download the figure and its embedded evidence](https://github.com/user-attachments/assets/7257c148-9f22-4bda-bf0d-dc81012b6a68). SHA-256 `bfe79ada6812d6c3219f78d293e2ded7bd97bb19adf21e4e11d0f727d46e8758`. Its files include the redacted captures, retained NetLog events, executable identity proofs, and tables by encoding, DNS coverage, 30-to-45-second tails and redacted failure traces. The hosted M5 Max validation used five accepted 45-second pairs and a separately built executable from the same source. Its live page responses differed from the Mini's. [Hosted run](https://github.com/ardia-browser/ardia/actions/runs/47245820246)
+
+Save the download as `ardia-6485-byte-ledger.svg`. From the repo root, extract the files and replay them with the checked-in tools.
+
+```sh
+python3 - <<'PY'
+import json
+from pathlib import Path
+from xml.etree import ElementTree
+
+source = ElementTree.parse("ardia-6485-byte-ledger.svg")
+metadata = source.find("{http://www.w3.org/2000/svg}metadata")
+directory = Path("ardia-byte-ledger-proof").resolve()
+for name, content in json.loads(metadata.text).items():
+    output = (directory / name).resolve()
+    if not output.is_relative_to(directory):
+        raise ValueError(name)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(content, encoding="utf-8")
+PY
+node ardia-byte-ledger-proof/verify-byte-ledger.mjs scripts/benchmarks/desktop/byte-ledger
+```
 
 ## Gating a release
 
