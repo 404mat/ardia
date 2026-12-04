@@ -255,7 +255,7 @@ final class PageLoginSaves {
   }
 
   private func save(_ offer: Offer, seal: SyncService.LoginSeal, updating: Bool) async {
-    let saved = await PhoneLogins.shared.save(seal, origin: offer.origin, username: offer.username, profileSyncId: offer.profile, session: offer.session)
+    let saved = await PhoneLogins.shared.save(seal, owner: offer.owner, origin: offer.origin, username: offer.username, profileSyncId: offer.profile, session: offer.session)
     if saved {
       PendingCounts.add(updating ? PendingCounts.passwordsUpdated : PendingCounts.passwordsSaved, sampledWindow: offer.sampledWindow)
       return

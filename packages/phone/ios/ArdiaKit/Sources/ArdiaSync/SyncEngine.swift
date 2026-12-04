@@ -251,10 +251,10 @@ public actor SyncEngine {
     return try host.keys.sealPassword(password, origin: origin, username: username)
   }
 
-  public func saveLogin(origin: String, username: String, sealed: String, profileSyncId: String) throws {
+  public func saveLogin(owner: String, origin: String, username: String, sealed: String, profileSyncId: String) throws {
     try checkLive()
     try load()
-    try mutate("companionSaveLogin", LoginInput(profile: profileSyncId, origin: origin, username: username, sealed: sealed))
+    try mutate("companionSaveLogin", LoginInput(profile: profileSyncId, owner: owner, origin: origin, username: username, sealed: sealed, at: now().millisecondsSince1970))
   }
 
   @discardableResult
@@ -465,9 +465,11 @@ private struct BookmarkInput: Encodable {
 
 private struct LoginInput: Encodable {
   var profile: String
+  var owner: String
   var origin: String
   var username: String
   var sealed: String
+  var at: Double
 }
 
 private struct RemovalsInput: Encodable {

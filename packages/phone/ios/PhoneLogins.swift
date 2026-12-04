@@ -245,8 +245,7 @@ final class PhoneLogins {
   }
 
   func clearNeverSaved() async -> State {
-    try? files?.setNeverSaved([])
-    neverThisSession = []
+    if (try? files?.setNeverSaved([])) != nil { neverThisSession = [] }
     PageLoginSaves.shared.eligibilityChanged()
     return await currentState()
   }
@@ -287,9 +286,9 @@ final class PhoneLogins {
     return isCurrent(asked) ? sealed : nil
   }
 
-  func save(_ seal: SyncService.LoginSeal, origin: String, username: String, profileSyncId: String, session asked: PhoneLoginSession) async -> Bool {
+  func save(_ seal: SyncService.LoginSeal, owner: String, origin: String, username: String, profileSyncId: String, session asked: PhoneLoginSession) async -> Bool {
     guard isCurrent(asked), let service = driver?.service else { return false }
-    return await service.saveLogin(seal, origin: origin, username: username, profileSyncId: profileSyncId)
+    return await service.saveLogin(seal, owner: owner, origin: origin, username: username, profileSyncId: profileSyncId)
   }
 
   private func readSavePreferences() {
