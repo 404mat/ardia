@@ -360,11 +360,19 @@ struct StartupEnvironment {
 impl LinuxPlatform {
     /// Creates the platform, headless until `run` connects it in its initial mode.
     pub(crate) fn new(allowed_modes: WindowingModes) -> Self {
-        let startup = StartupEnvironment {
-            #[cfg(feature = "wayland")]
-            activation_token: crate::linux::take_startup_activation_token_from_environment(),
-            #[cfg(feature = "wayland")]
-            wayland_socket: crate::linux::take_wayland_socket_from_environment(),
+        Self::new_with_environment(allowed_modes, true)
+    }
+
+    fn new_with_environment(allowed_modes: WindowingModes, take_environment: bool) -> Self {
+        let startup = if take_environment {
+            StartupEnvironment {
+                #[cfg(feature = "wayland")]
+                activation_token: crate::linux::take_startup_activation_token_from_environment(),
+                #[cfg(feature = "wayland")]
+                wayland_socket: crate::linux::take_wayland_socket_from_environment(),
+            }
+        } else {
+            StartupEnvironment::default()
         };
         let event_loop = EventLoop::try_new().expect("failed to create Linux event loop");
         let (common, main_receiver, power_receiver) = LinuxCommon::new(event_loop.get_signal());
@@ -402,7 +410,12 @@ impl LinuxPlatform {
             None
         };
         let platform = Rc::new_cyclic(|this| {
-            let mut platform = Self::new(WindowingModes::X11 | WindowingModes::HEADLESS);
+            let modes = if shared_wayland.is_some() {
+                WindowingModes::WAYLAND
+            } else {
+                WindowingModes::X11
+            };
+            let mut platform = Self::new_with_environment(modes | WindowingModes::HEADLESS, false);
             platform.common.borrow_mut().host_driven = true;
             let event_loop = platform.event_loop.borrow_mut().take();
             let fd = event_loop
@@ -857,6 +870,16 @@ impl LinuxPlatform {
 
     /// Validates a requested switch, then leaves it for the event loop to apply.
     fn request_mode(&self, mode: WindowingRequest) -> Task<anyhow::Result<()>> {
+        #[cfg(feature = "wayland")]
+        if self
+            .attached
+            .as_ref()
+            .is_some_and(|attached| attached.wayland.borrow().is_some())
+        {
+            return Task::ready(Err(anyhow!(
+                "the engine owns the shared Wayland connection"
+            )));
+        }
         if self.pending_mode.borrow().is_some() {
             return Task::ready(Err(anyhow!(
                 "a display mode transition is already in progress"
