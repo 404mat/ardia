@@ -425,10 +425,18 @@ mod platform {
         let _: () = unsafe { msg_send![&*app, setApplicationIconImage: shown] };
     }
 
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum BundleKind {
+        App,
+        AlertHelper,
+        #[cfg(test)]
+        Unregistered,
+    }
+
     struct BundleDisk {
         path: PathBuf,
         written_key: String,
-        reregisters: bool,
+        kind: BundleKind,
     }
 
     #[link(name = "CoreServices", kind = "framework")]
@@ -436,14 +444,17 @@ mod platform {
         fn LSRegisterURL(url: *const c_void, update: u8) -> i32;
     }
 
-    fn reregister(path: &std::path::Path) -> bool {
+    fn register_with_launch_services(path: &std::path::Path) -> bool {
         let url = objc2_foundation::NSURL::fileURLWithPath_isDirectory(
             &NSString::from_str(&path.to_string_lossy()),
             true,
         );
         let status = unsafe { LSRegisterURL(Retained::as_ptr(&url).cast(), 1) };
         if status != 0 {
-            log::debug!("[app-icon] LaunchServices didn't take the helper's icon: {status}");
+            log::debug!(
+                "[app-icon] LaunchServices didn't take the icon of {}: {status}",
+                path.display()
+            );
         }
         status == 0
     }
@@ -547,20 +558,29 @@ mod platform {
                 let done: Bool = unsafe {
                     msg_send![&*workspace, setIcon: shown, forFile: &*path, options: 0usize]
                 };
-                if self.reregisters {
-                    if done.as_bool() {
-                        ardia_telemetry::counts::count("app_icon_alert_helper_writes");
-                        if !reregister(&self.path) {
-                            ardia_telemetry::counts::count(
-                                "app_icon_alert_helper_refresh_failures",
-                            );
-                        }
+                if self.kind == BundleKind::AlertHelper {
+                    ardia_telemetry::counts::count(if done.as_bool() {
+                        "app_icon_alert_helper_writes"
                     } else {
-                        ardia_telemetry::counts::count("app_icon_alert_helper_write_failures");
-                    }
+                        "app_icon_alert_helper_write_failures"
+                    });
                 }
                 done.as_bool()
             })
+        }
+
+        fn reregister(&self) -> bool {
+            let failure = match self.kind {
+                BundleKind::App => "app_icon_bundle_refresh_failures",
+                BundleKind::AlertHelper => "app_icon_alert_helper_refresh_failures",
+                #[cfg(test)]
+                BundleKind::Unregistered => return true,
+            };
+            let registered = register_with_launch_services(&self.path);
+            if !registered {
+                ardia_telemetry::counts::count(failure);
+            }
+            registered
         }
     }
 
@@ -572,7 +592,7 @@ mod platform {
                     BundleIconWriter::new(Arc::new(BundleDisk {
                         path,
                         written_key: WRITTEN_KEY.to_owned(),
-                        reregisters: false,
+                        kind: BundleKind::App,
                     }))
                 })
             })
@@ -590,7 +610,7 @@ mod platform {
                     BundleIconWriter::new(Arc::new(BundleDisk {
                         written_key: crate::bundle_icon::helper_written_key(&path),
                         path,
-                        reregisters: true,
+                        kind: BundleKind::AlertHelper,
                     }))
                 })
                 .collect()
@@ -762,7 +782,7 @@ mod platform {
         BundleIconWriter::new(Arc::new(BundleDisk {
             path,
             written_key,
-            reregisters: false,
+            kind: BundleKind::Unregistered,
         }))
     }
 
