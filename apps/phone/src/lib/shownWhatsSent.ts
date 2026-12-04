@@ -10,6 +10,8 @@ const IPHONE_ONLY_FIELDS = ["perf_backdrop", "page_blanks_recovered", "browse_fo
 
 const ANDROID_ONLY_FIELDS = ["app_update_checks", "material_inks_fixed", "page_summaries_chatgpt", "start_logo_taps", "gemini_nano_not_offered", "glass_plates_pulled", "scroll_capture_started", "standby_icons_uncached"];
 
+const SYNC_ONLY_FIELDS = ["passwords_mirrored_bucket", "autofill_fills_suggestion"];
+
 const shownOn = (os: string, item: SentItem) => (item.os === undefined || item.os === (os === "ios" ? "ios" : "android")) && !(os === "ios" ? ANDROID_ONLY_FIELDS : IPHONE_ONLY_FIELDS).some((field) => item.fields.includes(field));
 
 function shownItem(item: SentItem, offersSync: boolean): SentItem {
@@ -22,7 +24,7 @@ function shownItem(item: SentItem, offersSync: boolean): SentItem {
 export function shownWhatsSent(os: string, offersSync: boolean): { title: string; items: SentItem[] }[] {
   return PHONE_WHATS_SENT.map((section) => ({
     title: section.title,
-    items: section.items.filter((item) => shownOn(os, item)).map((item) => shownItem(item, offersSync)),
+    items: section.items.filter((item) => shownOn(os, item) && (offersSync || !SYNC_ONLY_FIELDS.some((field) => item.fields.includes(field)))).map((item) => shownItem(item, offersSync)),
   }));
 }
 
