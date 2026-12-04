@@ -39,6 +39,17 @@
    "detected": false
   },
   {
+   "id": "linux-wayland-native-host",
+   "source": "native",
+   "guard": "Experimental shared-display startup requires matching libwayland implementations and toolkit-owned surface/output tags. Registered parent surfaces must use the engine display and match their numeric handles. Placement resolves only live owned page tokens, checks the lease and same-parent sibling, rejects retiring profiles and invalid dimensions or scale, and hides unsupported composition. Native callbacks use registry IDs rather than borrowed Rust stack pointers.",
+   "checks": [
+    "engine/ardiacore-linux/tests/test_wayland_transport.py#def test_foreign_objects_and_library_identity",
+    "engine/ardiacore-linux/tests/test_wayland_transport.py#def test_embedded_page_claim_scale_stacking_and_teardown",
+    "engine/ardiacore-linux/tests/app_host_core_test.cc#void TestWindowSurfaceAndAttachedWindows"
+   ],
+   "detected": false
+  },
+  {
    "id": "windows-gpui-page-wheel",
    "source": "frame",
    "guard": "Windows page-view tokens are strict nonzero decimal HWND values resolved only through registered Ardia tabs and attached app windows. Forwarded wheel coordinates, deltas, time and backing units are finite and bounded, phases use an allowlist, and native forwarding bypasses the synchronous question to prevent repeated delivery. Missing or malformed handled answers retain normal Chromium dispatch. History reservation requires a live registered Aura view and question handler; main-document navigation, renderer loss, destruction and shutdown release it.",
@@ -59,6 +70,17 @@
     "scripts/windows/engine/src/ardia/win/host_ops.cc#std::vector<base::WeakPtr<content::WebContents>> Host::ProfilePages"
    ],
    "detected": false
+  },
+  {
+   "id": "desktop-capture-block-query",
+   "source": "frame",
+   "guard": "Overlay availability requires a negotiated version-one block lookup, wheel and page-agent contract plus binary viewport capture support. Lookup carries the displayed native frame lease and bounded page coordinates, never caller code. Native pins the original tab/document and validates viewport and scroll geometry around its fixed isolated query. App keeps at most twelve finite positive rectangles and accepts a reply only for the current preview, scroll generation and capture session. Missing capabilities disable the overlay in mixed binaries.",
+   "checks": [
+    "crates/ardia-engine/src/desktop_ops.rs#capture_overlay_requires_viewport_and_the_complete_versioned_contract",
+    "crates/ardia-app/src/capture/sessions.rs#block_answers_belong_to_the_current_preview_scroll_and_session",
+    "crates/ardia-app/src/capture/lookup.rs#a_hostile_reply_is_cut_down_to_what_makes_sense",
+    "crates/ardia-app/tests/capture_target/target.test.mjs"
+   ]
   },
   {
    "id": "desktop-binary-capture-image",
