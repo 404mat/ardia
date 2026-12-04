@@ -39,17 +39,6 @@
    "detected": false
   },
   {
-   "id": "linux-wayland-native-host",
-   "source": "native",
-   "guard": "Experimental shared-display startup requires matching libwayland implementations and toolkit-owned surface/output tags. Registered parent surfaces must use the engine display and match their numeric handles. Placement resolves only live owned page tokens, checks the lease and same-parent sibling, rejects retiring profiles and invalid dimensions or scale, and hides unsupported composition. Native callbacks use registry IDs rather than borrowed Rust stack pointers.",
-   "checks": [
-    "engine/ardiacore-linux/tests/test_wayland_transport.py#def test_foreign_objects_and_library_identity",
-    "engine/ardiacore-linux/tests/test_wayland_transport.py#def test_embedded_page_claim_scale_stacking_and_teardown",
-    "engine/ardiacore-linux/tests/app_host_core_test.cc#void TestWindowSurfaceAndAttachedWindows"
-   ],
-   "detected": false
-  },
-  {
    "id": "windows-gpui-page-wheel",
    "source": "frame",
    "guard": "Windows page-view tokens are strict nonzero decimal HWND values resolved only through registered Ardia tabs and attached app windows. Forwarded wheel coordinates, deltas, time and backing units are finite and bounded, phases use an allowlist, and native forwarding bypasses the synchronous question to prevent repeated delivery. Missing or malformed handled answers retain normal Chromium dispatch. History reservation requires a live registered Aura view and question handler; main-document navigation, renderer loss, destruction and shutdown release it.",
@@ -454,6 +443,15 @@
    "detected": false,
    "checks": [
     "crates/ardia-app/src/capture/lookup.rs#pub fn parse_blocks"
+   ]
+  },
+  {
+   "id": "gpui-page-script-listener:pageshow",
+   "source": "page",
+   "guard": "The shared GPUI page script repeats its existing document handshake and forces a media report only on a trusted persisted pageshow. Initial page-show events and page-created events cannot reset media routing or trigger the report. This grants no user activation and changes no autoplay policy.",
+   "detected": false,
+   "checks": [
+    "crates/ardia-engine/src/lib.rs#fn a_restored_page_reannounces_its_frames_before_refreshing_media"
    ]
   },
   {

@@ -13,8 +13,6 @@ use ardia_engine::engine_api::{
 
 #[cfg(target_os = "linux")]
 mod host_loop;
-#[cfg(target_os = "linux")]
-mod wayland_views;
 
 pub const START_REFUSED: i32 = 1;
 pub const START_PANICKED: i32 = 2;

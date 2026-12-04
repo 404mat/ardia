@@ -4417,6 +4417,26 @@ impl BrowserWindowView {
         let card = layout.card;
         let page = layout.page();
         let sidebar_toggle = layout.layout != EffectiveLayout::TopStrip && self.has_sidebar();
+        let site_layer = active.as_ref().and_then(|tab| {
+            crate::site::render::page_layer(
+                &chrome,
+                &self.site,
+                page,
+                tab,
+                sidebar_toggle,
+                is_new_tab_page(Some(tab)),
+            )
+        });
+        let portable_site_layer = self.host.tracks_page_slots() && site_layer.is_some();
+        let popup_body = popup_body.filter(|_| !portable_site_layer);
+        let side_panel_body = side_panel_body.filter(|_| !portable_site_layer);
+        let site_layer = site_layer.map(|layer| {
+            if portable_site_layer {
+                deferred(layer).with_priority(3).into_any_element()
+            } else {
+                layer
+            }
+        });
         let page_slots = PageSlots::collect(&self.host, &self.window_id, window, cx);
         let peek_tab = state
             .shown_peek(self.window_id.as_str())
@@ -4637,7 +4657,12 @@ impl BrowserWindowView {
                 if portable_prompt {
                     div().into_any_element()
                 } else {
-                    self.page_content(&chrome, page, &natives, page_slots.as_ref())
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .when(portable_site_layer, |this| this.invisible())
+                        .child(self.page_content(&chrome, page, &natives, page_slots.as_ref()))
+                        .into_any_element()
                 },
             ))
             .children(
@@ -4706,19 +4731,7 @@ impl BrowserWindowView {
                     Some(replace),
                 )
             }))
-            .when_some(
-                active.as_ref().and_then(|tab| {
-                    crate::site::render::page_layer(
-                        &chrome,
-                        &self.site,
-                        page,
-                        tab,
-                        sidebar_toggle,
-                        is_new_tab_page(Some(tab)),
-                    )
-                }),
-                |this, prompts| this.child(prompts),
-            )
+            .children(site_layer)
             .when_some(visible_peek_tab, |this, tab| {
                 let peek_corners = SlotCorners {
                     top: layout.frame.radius,
@@ -4757,6 +4770,11 @@ impl BrowserWindowView {
                         peek_page_of(page, peek_lift),
                     )
                 });
+                let body = div()
+                    .size_full()
+                    .when(portable_site_layer, |this| this.invisible())
+                    .child(body)
+                    .into_any_element();
                 this.child(peek_overlay(&chrome, tab, body, shown))
             })
             .children(sidebar_edge)
