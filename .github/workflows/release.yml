@@ -506,6 +506,10 @@ jobs:
             [ -f "$windows/Ardia.build.json" ] || { echo "::error::$windows has no Ardia.build.json"; exit 1; }
             stamped=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$windows/Ardia.build.json") || { echo "::error::$windows/Ardia.build.json doesn't read"; exit 1; }
             [ "$stamped" = "$VERSION" ] || { echo "::error::the Windows installers are Ardia $stamped, not $VERSION"; exit 1; }
+            for file in "Ardia-$VERSION-windows-x64-setup.exe" "Ardia-$VERSION-windows-arm64-setup.exe" "Ardia-$VERSION-windows-source.tar.xz"; do
+              awk -v name="$file" 'NF { lines++; named = ($0 ~ /^[0-9a-f]{64} [ *]/ && substr($0, 67) == name) } END { exit !(lines == 1 && named) }' "$windows/$file.sha256" \
+                || { echo "::error::$file.sha256 isn't one checksum line naming $file, so v$VERSION isn't tagged"; exit 1; }
+            done
             (cd "$windows" && shasum -a 256 -c --quiet "Ardia-$VERSION-windows-x64-setup.exe.sha256" "Ardia-$VERSION-windows-arm64-setup.exe.sha256" "Ardia-$VERSION-windows-source.tar.xz.sha256") || { echo "::error::the Windows files don't match their .sha256 files, so v$VERSION isn't tagged"; exit 1; }
             echo "- Windows: x64 and arm64 installers with the engine's source" >> "$GITHUB_STEP_SUMMARY"
           fi

@@ -398,7 +398,7 @@ procedure KeepOwnership(Path: String; Failed: TStringList);
 var
   I: Integer;
   Lines: TArrayOfString;
-  Pending: String;
+  Pending, Earlier: String;
 begin
   if Failed.Count = 0 then Exit;
   SetArrayLength(Lines, Failed.Count);
@@ -408,6 +408,8 @@ begin
   Pending := Failed[0];
   for I := 1 to Failed.Count - 1 do
     Pending := Pending + #0 + Failed[I];
+  if RegQueryMultiStringValue(HKCU, PendingOwnKey, PendingOwnValue, Earlier) and (Earlier <> '') then
+    Pending := Earlier + #0 + Pending;
   if RegWriteMultiStringValue(HKCU, PendingOwnKey, PendingOwnValue, Pending) then
     Log('Own files: ' + Path + ' could not record the files left behind, so the next install retries them from ' + PendingOwnKey)
   else
@@ -463,12 +465,12 @@ begin
 #endif
 end;
 
-procedure RemoveRetiredShell(Folder: String);
+procedure RemoveRetiredShell(Folder: String; Failed: TStringList);
 var
   Entry: String;
   Entries, WebUiOwned: TArrayOfString;
   WebUiListed: Boolean;
-  Removed, Failed, Kept: TStringList;
+  Removed, Kept: TStringList;
   I: Integer;
 begin
   WebUiListed := ReadManifest(Folder, 'ardia-webui-files.txt', WebUiOwned);
@@ -479,7 +481,6 @@ begin
     Exit;
   end;
   Removed := TStringList.Create;
-  Failed := TStringList.Create;
   Kept := TStringList.Create;
   try
     ReadKeptFiles(Kept);
@@ -505,20 +506,20 @@ begin
     RemoveEmptyFolders(Folder, Removed);
   finally
     Removed.Free;
-    Failed.Free;
     Kept.Free;
   end;
   if DirExists(Folder + '\ardia-ui') and not IsReparsePoint(Folder + '\ardia-ui') and not RemoveDir(Folder + '\ardia-ui') then
     Log('Retired shell: ardia-ui still holds files no earlier install recorded, so it stays');
 end;
 
-procedure RemoveStaleOwnFiles(Folder: String);
+function RemoveStaleOwnFiles(Folder: String; Failed: TStringList): Boolean;
 var
   Manifest, Entry: String;
   Current: TArrayOfString;
-  Kept, Removed, Failed: TStringList;
+  Kept, Removed: TStringList;
   I: Integer;
 begin
+  Result := False;
   if not PreviousOwnFound then Exit;
   Manifest := 'ardia-{#Shell}-files.txt';
   if not ReadManifest(Folder, Manifest, Current) then
@@ -528,7 +529,6 @@ begin
   end;
   Kept := TStringList.Create;
   Removed := TStringList.Create;
-  Failed := TStringList.Create;
   try
     for I := 0 to GetArrayLength(Current) - 1 do
       Kept.Add(Trim(Current[I]));
@@ -539,12 +539,10 @@ begin
         RemoveOwnedFile(Folder, Entry, Removed, Failed);
     end;
     RemoveEmptyFolders(Folder, Removed);
-    RegDeleteValue(HKCU, PendingOwnKey, PendingOwnValue);
-    KeepOwnership(Folder + '\' + Manifest, Failed);
+    Result := True;
   finally
     Kept.Free;
     Removed.Free;
-    Failed.Free;
   end;
 end;
 
@@ -561,6 +559,8 @@ end;
 procedure RemoveFilesNoLongerShipped;
 var
   Folder: String;
+  Failed: TStringList;
+  StaleChecked: Boolean;
 begin
   Folder := ExpandConstant('{app}');
   if not FileExists(Folder + '\{#ShellMarker}') then
@@ -573,8 +573,16 @@ begin
     Log('Owned files: ' + Folder + ' is a link, so no file is removed');
     Exit;
   end;
-  RemoveStaleOwnFiles(Folder);
-  RemoveRetiredShell(Folder);
+  Failed := TStringList.Create;
+  try
+    StaleChecked := RemoveStaleOwnFiles(Folder, Failed);
+    RemoveRetiredShell(Folder, Failed);
+    if StaleChecked then
+      RegDeleteValue(HKCU, PendingOwnKey, PendingOwnValue);
+    KeepOwnership(Folder + '\ardia-{#Shell}-files.txt', Failed);
+  finally
+    Failed.Free;
+  end;
 end;
 
 #endif

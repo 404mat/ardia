@@ -33,10 +33,14 @@ fn launch_config_with(
     engine_reads_env_data_dir: bool,
 ) -> LaunchConfig {
     let args: Vec<OsString> = args.into_iter().collect();
-    let env_names_data_dir =
-        engine_reads_env_data_dir && env(cli::DATA_DIR_ENV).is_some_and(|dir| !dir.is_empty());
-    let args = if env_names_data_dir {
-        without_data_dir_flag(args)
+    let args = if engine_reads_env_data_dir {
+        let kept = without_data_dir_flag(args.clone());
+        if kept.len() != args.len() {
+            log::warn!(
+                "--data-dir is ignored: this engine opens the folder ARDIA_DATA_DIR names, or the installed one"
+            );
+        }
+        kept
     } else {
         args
     };
@@ -252,7 +256,7 @@ mod tests {
     }
 
     #[test]
-    fn the_engine_s_env_folder_wins_over_the_flag_where_the_engine_reads_the_env() {
+    fn where_the_engine_reads_only_the_env_the_flag_never_picks_the_folder() {
         let both = args(&["ardia", "--data-dir", "/tmp/flag-folder", "--background"]);
         let hosted = launch_config_with(both.clone(), &env_with_data_dir, true);
         assert_eq!(
@@ -274,6 +278,16 @@ mod tests {
             inline.data_dir,
             std::path::PathBuf::from("/tmp/engine-folder")
         );
+        let env_without_data_dir = |name: &str| (name == "HOME").then(|| "/Users/x".to_owned());
+        let flag_only = launch_config_with(
+            args(&["ardia", "--data-dir", "/tmp/flag-folder"]),
+            &env_without_data_dir,
+            true,
+        );
+        let installed = launch_config_with(args(&["ardia"]), &env_without_data_dir, true);
+        assert_eq!(flag_only.data_dir, installed.data_dir);
+        assert!(!flag_only.scratch);
+        assert!(!flag_only.data_dir_from_env);
         let elsewhere = launch_config_with(both, &env_with_data_dir, false);
         assert_eq!(
             elsewhere.data_dir,

@@ -149,6 +149,26 @@ try {
   $count = @(Get-ChildItem -LiteralPath $folder -Recurse -File).Count
   Write-Host "installer-check: installed Ardia $($installed.DisplayVersion), $count files in $folder"
 
+  $legacyAsset = "ardia-ui\locked-asset.js"
+  $legacyPath = Join-Path $folder $legacyAsset
+  New-Item -ItemType Directory -Force -Path (Split-Path -Parent $legacyPath) | Out-Null
+  [System.IO.File]::WriteAllText($legacyPath, "legacy")
+  [System.IO.File]::WriteAllText((Join-Path $folder "ardia-webui-files.txt"), "$legacyAsset`r`n", (New-Object System.Text.UTF8Encoding $true))
+  $lock = [System.IO.File]::Open($legacyPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::None)
+  try {
+    Invoke-Quietly (Resolve-Path -LiteralPath $Setup).Path "the upgrade over a locked legacy asset"
+  } finally {
+    $lock.Dispose()
+  }
+  if (-not (Test-Path -LiteralPath $legacyPath -PathType Leaf)) { throw "the upgrade removed $legacyAsset while it was locked" }
+  $owned = @(Get-Content -LiteralPath (Join-Path $folder $GpuiLayout.Manifest) | ForEach-Object { $_.Trim() })
+  $pending = @((Get-ItemProperty -LiteralPath "HKCU:\Software\Ardia\PendingOwnFiles" -ErrorAction SilentlyContinue).($folder.ToLowerInvariant()))
+  if (-not ($owned -contains $legacyAsset) -and -not ($pending -contains $legacyAsset)) { throw "the upgrade lost the retry record for the locked $legacyAsset" }
+  Invoke-Quietly (Resolve-Path -LiteralPath $Setup).Path "the upgrade after the legacy asset unlocked"
+  if (Test-Path -LiteralPath $legacyPath) { throw "the next upgrade didn't remove $legacyAsset once it unlocked" }
+  if (Test-Path -LiteralPath (Join-Path $folder "ardia-ui")) { throw "the next upgrade left the emptied ardia-ui folder" }
+  Write-Host "installer-check: a locked legacy asset keeps its retry record and goes with the next upgrade"
+
   Invoke-Quietly (Join-Path $folder "unins000.exe") "the uninstaller"
   $deadline = (Get-Date).AddSeconds(30)
   while ((Get-Date) -lt $deadline -and ((Test-Path -LiteralPath $folder) -or (Test-Path -LiteralPath $entry))) { Start-Sleep -Milliseconds 500 }
