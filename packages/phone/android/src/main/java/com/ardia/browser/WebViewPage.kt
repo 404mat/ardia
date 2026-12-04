@@ -218,12 +218,19 @@ internal class WebViewPage(
 
     override val isLive: Boolean get() = webView != null
 
+    private fun sizeLikeShownPage(web: WebView) {
+        val (width, height) = engine.pageSize ?: return
+        if (web.parent != null || width <= 0 || height <= 0) return
+        web.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+        web.layout(0, 0, width, height)
+    }
+
     override fun makeLive() {
         if (webView != null || released) return
         if (!processRecovery.loadsWhenMadeLive(isShownNow())) return
         val web = engine.createWebView(isPrivate)
         configure(web)
-        engine.sizeLikeShownPage(web)
+        sizeLikeShownPage(web)
         webView = web
         mutableView.value = web
         viewMoved()

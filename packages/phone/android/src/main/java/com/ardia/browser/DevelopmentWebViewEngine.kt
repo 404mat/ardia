@@ -529,18 +529,12 @@ class DevelopmentWebViewEngine(
 
     internal fun hostActivity(): Activity? = hostActivity as? Activity
 
-    private var pageSize: Pair<Int, Int>? = null
+    internal var pageSize: Pair<Int, Int>? = null
+        private set
     private var parking: android.widget.FrameLayout? = null
 
     internal fun notePageSize(view: android.view.View, width: Int, height: Int) {
         if (width > 0 && height > 0 && view.parent !== parking) pageSize = width to height
-    }
-
-    internal fun sizeLikeShownPage(web: WebView) {
-        val (width, height) = pageSize ?: return
-        if (web.parent != null || width <= 0 || height <= 0) return
-        web.measure(android.view.View.MeasureSpec.makeMeasureSpec(width, android.view.View.MeasureSpec.EXACTLY), android.view.View.MeasureSpec.makeMeasureSpec(height, android.view.View.MeasureSpec.EXACTLY))
-        web.layout(0, 0, width, height)
     }
 
     internal suspend fun <T> parked(web: WebView, draw: suspend () -> T?): T? {
