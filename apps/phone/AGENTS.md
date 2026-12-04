@@ -54,7 +54,8 @@ These are decided and are not gaps:
 - Control Center controls on iPhone are Quick Settings tiles on Android.
 - Full Page screenshots on iPhone is Capture more on Android.
 - Page Zoom scales the whole page on iPhone and only the text on Android (`pageZoomScalesTextOnly`, #5711).
-  WebView has no page-zoom call. The three attempts and their failures are in [the phone docs](../../docs/phone.md#the-page-view).
+  WebView has no equivalent to `WKWebView.pageZoom`. The three attempts and their failures are in
+  [the phone docs](../../docs/phone.md#the-page-view).
 - Clearing cookies and cache on Android clears all time. History follows the chosen range. The WebView APIs are
   listed in [the phone docs](../../docs/phone.md#the-page-view).
 - Incognito on Android requires System WebView profile support (`MULTI_PROFILE`, added in WebView 119).

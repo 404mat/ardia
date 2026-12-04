@@ -61,8 +61,8 @@ forward.
 - Handle: `loadUrl`, `goBack`, `goForward`, `reload`, `stopLoading`. `closePage(pageId)` ends a page.
 
 **Page Zoom.** iPhone scales text, images and layout with `WKWebView.pageZoom`. Android keeps the per-site
-level as text zoom (`WebViewPage.applyZoom`, `pageZoomScalesTextOnly`). WebView has no page-zoom call (#5711).
-Three ways to scale the whole page were tried:
+level as text zoom (`WebViewPage.applyZoom`, `pageZoomScalesTextOnly`). WebView has pinch zoom and a viewport
+zoom API (`zoomBy`), but no equivalent to `WKWebView.pageZoom` (#5711). Three ways to scale the whole page were tried:
 
 - Rewriting the viewport meta fought pages that set or restored their own viewport.
 - `useWideViewPort = false` with `setInitialScale` broke Capture more, and wide pages fell back to text zoom.
