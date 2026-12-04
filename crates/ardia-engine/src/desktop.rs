@@ -996,6 +996,7 @@ struct DesktopShared {
     waiting_confirmations: Mutex<std::collections::VecDeque<EngineEvent>>,
     rejected: AtomicU64,
     scroll_observer: std::sync::atomic::AtomicBool,
+    capture_capabilities: crate::CaptureCapabilities,
 }
 
 fn chromium_tab_id(answer: &Value) -> Option<i32> {
@@ -1817,6 +1818,13 @@ impl<T: DesktopTransport> DesktopEngine<T> {
             waiting_confirmations: Mutex::new(std::collections::VecDeque::new()),
             rejected: AtomicU64::new(0),
             scroll_observer: std::sync::atomic::AtomicBool::new(false),
+            capture_capabilities: transport
+                .capture_api()
+                .map(|api| crate::CaptureCapabilities {
+                    viewport: api.viewport(),
+                    full_page: api.full_page(),
+                })
+                .unwrap_or_default(),
         });
         let weak: Weak<DesktopShared> = Arc::downgrade(&shared);
         transport.install_sink(Arc::new(move |topic, payload| {
@@ -1885,6 +1893,7 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         }
         {
             let mut state = self.shared.state.lock();
+            state.started = false;
             state.keys.clear();
             state.tabs.clear();
             for window in state.windows.values_mut() {
