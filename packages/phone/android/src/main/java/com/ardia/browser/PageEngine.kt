@@ -68,6 +68,8 @@ interface Page : AutoCloseable {
 
     suspend fun sampleTone(topInset: Int, bottomInset: Int): PageTone?
 
+    suspend fun awaitToneSettled(): Boolean = true
+
     fun saveState(): ByteArray?
 
     companion object {

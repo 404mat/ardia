@@ -126,7 +126,7 @@ function DrawnPageMenu({ tabId, model, open, onHidden, onToneCoverage }: PageMen
   const design = useDesign();
   const redesigned = design === "redesigned";
   const ink = usePageMenuInk();
-  const toneHidden = useMenuToneCoverage(open, onToneCoverage);
+  const toneHidden = useMenuToneCoverage(open, design === "material" && docked ? undefined : onToneCoverage);
   const hidden = () => {
     toneHidden();
     onHidden(opening);
@@ -141,7 +141,7 @@ function DrawnPageMenu({ tabId, model, open, onHidden, onToneCoverage }: PageMen
   ) : null;
   const tappedAway = isPrivate ? undefined : () => countUsage("page_menu_tapped_away");
   if (design === "material" && docked) {
-    return <DockedPageMenu tabId={tabId} tab={tab} model={model} page={page} open={open} onHidden={hidden} onTranslate={translate}>{confirmation}</DockedPageMenu>;
+    return <DockedPageMenu tabId={tabId} tab={tab} model={model} page={page} open={open} onHidden={hidden} onTranslate={translate} onToneCoverage={onToneCoverage}>{confirmation}</DockedPageMenu>;
   }
   if (redesigned) {
     return (
@@ -173,7 +173,7 @@ function DrawnPageMenu({ tabId, model, open, onHidden, onToneCoverage }: PageMen
 
 const SHEET_MENU_EDGES = { top: concentricRadius(menuLayout.sheetRadius, pageMenuCards.padding), bottom: pageMenuCards.groupRadius } as const;
 
-function DockedPageMenu({ tabId, tab, model, page, open, onHidden, onTranslate, children }: { tabId: string; tab: BrowserTab | null; model: MenuModel; page: MenuPage; open: boolean; onHidden: () => void; onTranslate: () => void; children: ReactNode }) {
+function DockedPageMenu({ tabId, tab, model, page, open, onHidden, onTranslate, onToneCoverage, children }: { tabId: string; tab: BrowserTab | null; model: MenuModel; page: MenuPage; open: boolean; onHidden: () => void; onTranslate: () => void; onToneCoverage?: MenuToneCoverage; children: ReactNode }) {
   const { height } = useWindowDimensions();
   const { top, bottom } = useSafeAreaInsets();
   const { scheme: sheetScheme, dark: sheetDark } = useMaterialTheme();
@@ -187,6 +187,12 @@ function DockedPageMenu({ tabId, tab, model, page, open, onHidden, onTranslate, 
   const [keepsSearch, setKeepsSearch] = useState(false);
   const searching = startsSearch || (!open && keepsSearch && searchFromMenu);
   const search = useMaterialSheetSearch(searching);
+  const sheetOpen = searching ? searchOpen : open;
+  const toneHidden = useMenuToneCoverage(sheetOpen, onToneCoverage);
+  const hidden = () => {
+    toneHidden();
+    onHidden();
+  };
   useEffect(() => {
     if (startsSearch || open) setKeepsSearch(startsSearch);
   }, [startsSearch, open]);
@@ -201,10 +207,10 @@ function DockedPageMenu({ tabId, tab, model, page, open, onHidden, onTranslate, 
   const compactMaxHeight = listHeight + materialSize.touchTarget + addressHeight + bottom;
   return (
     <MaterialSheet
-      open={searching ? searchOpen : open}
+      open={sheetOpen}
       onDismiss={searching ? cancelSearch : closePageMenu}
       onBack={!searching && page === "siteSettings" ? closeMenuSubpage : undefined}
-      onHidden={onHidden}
+      onHidden={hidden}
       search={searching ? search : undefined}
       expandableList={{ scrollY, compactMaxHeight, onExpand: searching ? countSearchExpansion : tab?.isPrivate ? undefined : countPageMenuExpansion }}
       dockedBar={tab ? (spread) => searching ? <MaterialSearchField key={session} open={searchOpen} dockedMenu spread={spread} /> : <DockedMainPageMenuBar tab={tab} model={model} spread={spread} /> : undefined}

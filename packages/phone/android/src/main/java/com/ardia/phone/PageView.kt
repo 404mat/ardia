@@ -34,6 +34,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collectLatest
@@ -65,7 +66,7 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
     var title: String? = null
     var isPrivate: Boolean = false
     var savedState: String? = null
-    private val toneResamples = MutableStateFlow(0L to false)
+    private val toneResamples = MutableStateFlow(0L)
     private var toneSampleRevision = 0L
     private val countDiscardedTone = PendingCounts.counter(context, "page_tone_samples_discarded")
     var toneSamplingPaused = false
@@ -73,14 +74,14 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
             if (field == value) return
             field = value
             toneSampleRevision += 1
-            toneResamples.value = toneSampleRevision to !value
+            toneResamples.value = toneSampleRevision
         }
     var toneInsets: Pair<Double, Double> = 0.0 to 0.0
         set(value) {
             if (field == value) return
             field = value
             toneSampleRevision += 1
-            toneResamples.value = toneSampleRevision to false
+            toneResamples.value = toneSampleRevision
         }
     var obscuredInsets: Pair<Double, Double> = 0.0 to 0.0
     var bottomInsetTransitionMs = 0
@@ -477,6 +478,8 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
         if (host.isLayoutRequested || host.measuredWidth != width || host.measuredHeight != pageHeight || host.width != width || host.height != pageHeight || host.top != bands.top || host.bottom != bands.top + pageHeight) {
             host.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(pageHeight, MeasureSpec.EXACTLY))
             host.layout(0, bands.top, width, bands.top + pageHeight)
+            toneSampleRevision += 1
+            toneResamples.value = toneSampleRevision
         }
         gestures.layout(width, height, bands.top)
         layOutSummary(width, height, bands)
@@ -517,43 +520,36 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
 
     private suspend fun sampleTone(page: Page) {
         val changes = page.state.map { Triple(it.isLoading, it.scrollDirection, it.isScrolledToTop) }.distinctUntilChanged()
-        var observed = toneResamples.value.first
-        combine(changes, toneResamples) { state, request -> state to request }.collectLatest { (state, request) ->
-            val (requestedRevision, resumeRequested) = request
-            val resumed = requestedRevision != observed && resumeRequested
-            observed = requestedRevision
-            if (state.first) return@collectLatest
+        combine(changes, toneResamples) { state, _ -> state }.collectLatest { (loading, _, _) ->
+            if (loading) return@collectLatest
             if (toneSamplingPaused) {
                 if (!isPrivate) countDiscardedTone()
                 return@collectLatest
             }
-            val attempts = if (resumed) TONE_SAMPLE_ATTEMPTS else 1
-            repeat(attempts) { attempt ->
+            withTimeoutOrNull(TONE_SAMPLE_BUDGET_MILLIS) {
                 delay(TONE_SETTLE_MILLIS)
-                if (toneSamplingPaused) {
-                    if (!isPrivate) countDiscardedTone()
-                    return@collectLatest
+                repeat(2) { attempt ->
+                    if (attempt > 0 && !page.awaitToneSettled()) return@withTimeoutOrNull
+                    if (toneSamplingPaused) return@withTimeoutOrNull
+                    val revision = toneSampleRevision
+                    val frame = bands()
+                    val density = resources.displayMetrics.density
+                    val (top, bottom) = PageBands.toneOffsets((toneInsets.first * density).roundToInt() to (toneInsets.second * density).roundToInt(), frame)
+                    val taken = page.sampleTone(top, bottom)
+                    val stale = toneSamplingPaused || revision != toneSampleRevision || frame != bands()
+                    if (stale || taken == null) {
+                        if (!isPrivate) countDiscardedTone()
+                        if (toneSamplingPaused) return@withTimeoutOrNull
+                        if (attempt == 0) return@repeat
+                    }
+                    toneSampledSinceBind = true
+                    if (!stale && taken != null) {
+                        sampled = taken.over(sampled.takeIf { sampledDocument == document.generation })
+                        sampledDocument = document.generation
+                    }
+                    sendTone(page.state.value)
+                    return@withTimeoutOrNull
                 }
-                val revision = toneSampleRevision
-                val frame = bands()
-                val density = resources.displayMetrics.density
-                val (top, bottom) = PageBands.toneOffsets((toneInsets.first * density).roundToInt() to (toneInsets.second * density).roundToInt(), frame)
-                val taken = page.sampleTone(top, bottom)
-                if (toneSamplingPaused || revision != toneSampleRevision || frame != bands()) {
-                    if (!isPrivate) countDiscardedTone()
-                    return@repeat
-                }
-                if (taken == null) {
-                    if (!isPrivate) countDiscardedTone()
-                    if (attempt + 1 < attempts) return@repeat
-                }
-                toneSampledSinceBind = true
-                if (taken != null) {
-                    sampled = taken.over(sampled.takeIf { sampledDocument == document.generation })
-                    sampledDocument = document.generation
-                }
-                sendTone(page.state.value)
-                return@collectLatest
             }
         }
     }
@@ -760,7 +756,7 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
 
     private companion object {
         const val TONE_SETTLE_MILLIS = 250L
-        const val TONE_SAMPLE_ATTEMPTS = 3
+        const val TONE_SAMPLE_BUDGET_MILLIS = 3_500L
         const val SUMMARY_EXIT_MILLIS = 300L
         const val SUMMARY_ELEVATION_DP = 16f
         const val LOGIN_CHIP_HEIGHT_DP = 48f
