@@ -94,7 +94,7 @@ if($Slice -eq 'extensions') {
  [IO.File]::WriteAllText("$extensionDir/launch.html",'<html><body style="margin:0;background:#e6b92f"><button id="popup" style="width:180px;height:70px">Open popup</button><button id="panel" style="width:180px;height:70px">Open side panel</button><script src="launch.js"></script></body></html>',$utf8)
  [IO.File]::WriteAllText("$extensionDir/launch.js",("const report=(what)=>fetch('$script:origin/extension-report?from='+encodeURIComponent(what));document.querySelector('#popup').onclick=()=>chrome.action.openPopup().then(()=>report('popup-accepted')).catch(e=>report('popup-error:'+e.message));document.querySelector('#panel').onclick=()=>chrome.windows.getCurrent().then(w=>chrome.sidePanel.open({windowId:w.id})).then(()=>report('panel-accepted')).catch(e=>report('panel-error:'+e.message));report('launch-loaded');"),$utf8)
  [IO.File]::WriteAllText("$extensionDir/popup.html",'<html><body style="margin:0;width:300px;height:220px;background:#eb3687;font:24px sans-serif">Windows 5077 popup<script src="popup.js"></script></body></html>',$utf8)
- [IO.File]::WriteAllText("$extensionDir/popup.js",("const report=(what)=>fetch('$script:origin/extension-report?from='+what);report('popup-loaded');setTimeout(()=>{document.body.style.width='420px';document.body.style.height='280px';report('popup-resized');},1500);setTimeout(()=>{report('popup-closing');window.close();},11000);"),$utf8)
+ [IO.File]::WriteAllText("$extensionDir/popup.js",("const report=(what)=>fetch('$script:origin/extension-report?from='+what);report('popup-loaded');setTimeout(()=>{document.body.style.width='420px';document.body.style.height='280px';report('popup-resized');},1500);setTimeout(async()=>{await report('popup-closing');window.close();},11000);"),$utf8)
  [IO.File]::WriteAllText("$extensionDir/panel.html",'<html><body style="margin:0;background:#32cf77;font:24px sans-serif">Windows 5077 side panel<script src="panel.js"></script></body></html>',$utf8)
  [IO.File]::WriteAllText("$extensionDir/panel.js",("fetch('$script:origin/extension-report?from=panel-loaded');"),$utf8)
 }
@@ -589,6 +589,7 @@ try {
   Assert (@($script:hits|Where-Object {$_.from -eq 'popup-closing'}).Count -gt 0) 'popup did not execute normal window.close'
   $views=@($open|Where-Object {$_.kind -eq 'Chrome_RenderWidgetHostHWND' -and $_.visible -and $_.handle -notin $before.handle})
   Assert ($views.Count -gt 0) 'popup page loaded without a distinct visible native render HWND'
+  Assert (@($views|Where-Object {$_.width -ge 410 -and $_.width -le 440 -and $_.height -ge 270 -and $_.height -le 300}).Count -gt 0) 'the native popup did not reach its requested 420 by 280 size at 96 DPI'
   Assert (@($closed|Where-Object {$_.handle -in $views.handle -and $_.visible}).Count -eq 0) 'popup native HWND remained visible after normal close'
   'normal native click -> action.openPopup; colored document loaded, resized and closed its native view'
  }
