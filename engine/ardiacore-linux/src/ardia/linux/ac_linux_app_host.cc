@@ -77,6 +77,8 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/delete_profile_helper.h"
 #include "chrome/browser/profiles/profile_metrics.h"
+#include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
+#include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
 #include "chrome/browser/profiles/profile_destroyer.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profile_manager_observer.h"
@@ -497,6 +499,15 @@ base::FilePath DesktopProfilePath(ProfileManager* manager,
              : manager->user_data_dir().AppendASCII(parsed.directory);
 }
 
+std::set<base::FilePath>& DeletingDesktopProfiles() {
+  static base::NoDestructor<std::set<base::FilePath>> paths;
+  return *paths;
+}
+
+bool DesktopProfileDeleting(Profile* profile) {
+  return profile && DeletingDesktopProfiles().contains(profile->GetOriginalProfile()->GetPath());
+}
+
 Profile* LoadedDesktopProfile(std::string_view name) {
   ProfileManager* manager =
       g_browser_process ? g_browser_process->profile_manager() : nullptr;
@@ -504,7 +515,9 @@ Profile* LoadedDesktopProfile(std::string_view name) {
   if (!manager || !parsed) {
     return nullptr;
   }
-  Profile* profile = manager->GetProfileByPath(DesktopProfilePath(manager, *parsed));
+  const base::FilePath path = DesktopProfilePath(manager, *parsed);
+  if (DeletingDesktopProfiles().contains(path)) return nullptr;
+  Profile* profile = manager->GetProfileByPath(path);
   if (profile && parsed->off_the_record) {
     profile = profile->GetPrimaryOTRProfile(false);
   }
@@ -526,6 +539,10 @@ void ResolveDesktopProfile(std::string_view name,
     return;
   }
   const base::FilePath path = DesktopProfilePath(manager, *parsed);
+  if (DeletingDesktopProfiles().contains(path)) {
+    std::move(done).Run(nullptr);
+    return;
+  }
   if (parsed->off_the_record && !create_otr_if_needed) {
     Profile* loaded = manager->GetProfileByPath(path);
     std::move(done).Run(loaded ? loaded->GetPrimaryOTRProfile(false) : nullptr);
@@ -534,6 +551,7 @@ void ResolveDesktopProfile(std::string_view name,
   auto finish = base::BindOnce(
       [](bool off_the_record, bool create_otr,
          base::OnceCallback<void(Profile*)> callback, Profile* profile) {
+        if (DesktopProfileDeleting(profile)) profile = nullptr;
         if (profile && off_the_record) {
           profile = profile->GetPrimaryOTRProfile(create_otr);
         }
@@ -685,55 +703,134 @@ class AppReply {
   std::shared_ptr<bool> inline_flag_;
 };
 
-class ProfileDeletion : public ProfileManagerObserver {
+class ProfileDeletion : public ProfileManagerObserver,
+                        public BrowserCollectionObserver {
  public:
-  static void Start(Profile* profile, AppReply reply) {
-    auto* request = new ProfileDeletion(profile->GetPath(), std::move(reply));
-    request->Begin(profile);
-  }
-  void OnProfileMarkedForPermanentDeletion(Profile* profile) override {
-    if (profile && profile->GetPath() == path_) ScheduleFinish(IsProfileDirectoryMarkedForDeletion(path_));
-  }
-  void OnProfileManagerDestroying() override { ScheduleFinish(false); }
- private:
-  ProfileDeletion(base::FilePath path, AppReply reply)
-      : path_(std::move(path)), reply_(std::move(reply)) {}
-  void Begin(Profile* profile) {
-    if (IsProfileDirectoryMarkedForDeletion(path_)) {
-      ScheduleFinish(true);
+  using Owned = base::RepeatingCallback<bool(Profile*)>;
+  static void Start(Profile* profile, Owned owned, AppReply reply) {
+    if (!DeletingDesktopProfiles().insert(profile->GetPath()).second) {
+      reply.SendError("this profile already has a deletion in progress");
       return;
     }
-    ProfileManager* manager = g_browser_process->profile_manager();
-    observation_.Observe(manager);
+    auto* request = new ProfileDeletion(profile, std::move(owned), std::move(reply));
+    request->Begin();
+  }
+  void OnProfileMarkedForPermanentDeletion(Profile* profile) override {
+    if (profile == profile_.get()) ScheduleFinish(IsProfileDirectoryMarkedForDeletion(path_), {});
+  }
+  void OnProfileManagerDestroying() override { ScheduleFinish(false, "the engine is shutting down"); }
+  void OnBrowserClosed(BrowserWindowInterface*) override { ScheduleCheck(); }
+  void OnBrowserCreated(BrowserWindowInterface*) override { ScheduleCheck(); }
+ private:
+  ProfileDeletion(Profile* profile, Owned owned, AppReply reply)
+      : path_(profile->GetPath()), profile_(profile->GetWeakPtr()), owned_(std::move(owned)),
+        reply_(std::move(reply)), keep_alive_(std::make_unique<ScopedProfileKeepAlive>(
+            profile, ProfileKeepAliveOrigin::kProfileDeletionProcess)) {}
+  void Begin() {
+    if (!profile_ || !owned_.Run(profile_.get())) {
+      ScheduleFinish(false, "this profile has a foreign or shared owner");
+      return;
+    }
+    if (IsProfileDirectoryMarkedForDeletion(path_)) {
+      ScheduleFinish(true, {});
+      return;
+    }
+    observation_.Observe(g_browser_process->profile_manager());
+    browsers_.Observe(GlobalBrowserCollection::GetInstance());
     timeout_.Start(FROM_HERE, base::Seconds(30),
-                   base::BindOnce(&ProfileDeletion::Finish, base::Unretained(this), false));
-    base::WeakPtr<Profile> weak = profile->GetWeakPtr();
+                   base::BindOnce(&ProfileDeletion::ScheduleFinish, weak_factory_.GetWeakPtr(),
+                                  false, "the profile is still in use"));
+    chrome::CloseAllBrowsersWithProfile(
+        profile_.get(), false,
+        base::BindRepeating(&ProfileDeletion::CloseApproved, weak_factory_.GetWeakPtr()),
+        base::BindRepeating(&ProfileDeletion::CloseRefused, weak_factory_.GetWeakPtr()));
+  }
+  void CloseApproved(const base::FilePath&) {
+    if (finishing_ || close_approved_) return;
+    close_approved_ = true;
+    drain_.Start(FROM_HERE, base::Milliseconds(100),
+                 base::BindRepeating(&ProfileDeletion::Check, weak_factory_.GetWeakPtr()));
+    ScheduleCheck();
+  }
+  void CloseRefused(const base::FilePath&) { ScheduleFinish(false, "a page refused to close"); }
+  void ScheduleCheck() {
+    if (finishing_ || check_pending_) return;
+    check_pending_ = true;
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(&ProfileDeletion::Check, weak_factory_.GetWeakPtr()));
+  }
+  void Check() {
+    check_pending_ = false;
+    if (finishing_ || marking_ || !close_approved_) return;
+    if (!profile_ || !owned_.Run(profile_.get())) {
+      ScheduleFinish(false, "this profile has a foreign or shared owner");
+      return;
+    }
+    bool live_browser = false;
+    GlobalBrowserCollection::GetInstance()->ForEach([&](BrowserWindowInterface* browser) {
+      if (browser->GetProfile()->GetOriginalProfile() == profile_.get()) live_browser = true;
+      return true;
+    });
+    if (live_browser) return;
+    for (Profile* otr : profile_->GetAllOffTheRecordProfiles()) {
+      if (!ardia::UsesBrowserOwnedPrivateProfileLifetime(otr) && retiring_otr_.insert(otr).second) {
+        ProfileDestroyer::DestroyOTRProfileWhenAppropriate(otr);
+      }
+    }
+    if (profile_->HasAnyOffTheRecordProfile()) return;
+    for (const auto& [origin, count] :
+         g_browser_process->profile_manager()->GetKeepAlivesByPath(path_)) {
+      if (count > 0 && origin != ProfileKeepAliveOrigin::kWaitingForFirstBrowserWindow &&
+          !(origin == ProfileKeepAliveOrigin::kProfileDeletionProcess && count == 1)) {
+        ScheduleFinish(false, "this profile has an active background or shared owner");
+        return;
+      }
+    }
+    marking_ = true;
+    drain_.Stop();
+    browsers_.Reset();
     const base::FilePath path = path_;
+    ProfileManager* manager = g_browser_process->profile_manager();
     manager->GetDeleteProfileHelper().MaybeScheduleProfileForDeletion(
         path, base::DoNothing(), ProfileMetrics::DELETE_PROFILE_SETTINGS);
-    if (weak) manager->ClearFirstBrowserWindowKeepAlive(weak.get());
+    if (profile_) manager->ClearFirstBrowserWindowKeepAlive(profile_.get());
   }
-  void ScheduleFinish(bool deleted) {
+  void ScheduleFinish(bool deleted, std::string error) {
     if (finishing_) return;
     finishing_ = true;
     timeout_.Stop();
+    drain_.Stop();
+    browsers_.Reset();
     observation_.Reset();
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(&ProfileDeletion::Finish, weak_factory_.GetWeakPtr(), deleted));
+        FROM_HERE, base::BindOnce(&ProfileDeletion::Finish, weak_factory_.GetWeakPtr(),
+                                  deleted, std::move(error)));
   }
-  void Finish(bool deleted) {
-    timeout_.Stop();
-    observation_.Reset();
-    base::DictValue result;
-    result.Set("deleted", deleted);
-    reply_.SendDict(std::move(result));
+  void Finish(bool deleted, std::string error) {
+    if (!deleted && !marking_) DeletingDesktopProfiles().erase(path_);
+    if (!error.empty()) {
+      reply_.SendError(error);
+    } else {
+      base::DictValue result;
+      result.Set("deleted", deleted);
+      reply_.SendDict(std::move(result));
+    }
     delete this;
   }
   const base::FilePath path_;
+  const base::WeakPtr<Profile> profile_;
+  const Owned owned_;
   AppReply reply_;
+  std::unique_ptr<ScopedProfileKeepAlive> keep_alive_;
   base::OneShotTimer timeout_;
+  base::RepeatingTimer drain_;
+  bool close_approved_ = false;
+  bool check_pending_ = false;
+  bool marking_ = false;
   bool finishing_ = false;
+  std::set<Profile*> retiring_otr_;
   base::ScopedObservation<ProfileManager, ProfileManagerObserver> observation_{this};
+  base::ScopedObservation<GlobalBrowserCollection, BrowserCollectionObserver> browsers_{this};
   base::WeakPtrFactory<ProfileDeletion> weak_factory_{this};
 };
 
@@ -1908,6 +2005,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
                         uint64_t parent,
                         const std::string& key) {
     Profile* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
+    if (DesktopProfileDeleting(profile)) return false;
     Browser* from = BrowserOf(contents);
     if (!from) {
       return false;
@@ -2035,8 +2133,8 @@ class LinuxAppHost : public BrowserCollectionObserver,
                        uint64_t parent,
                        AppReply reply,
                        Profile* profile) {
-    if (!profile) {
-      reply.SendError("profile not loaded");
+    if (!profile || DesktopProfileDeleting(profile)) {
+      reply.SendError("profile not loaded or being deleted");
       return;
     }
     if (parent != 0 && !attached_windows_.Contains(parent)) {
@@ -2856,6 +2954,30 @@ class LinuxAppHost : public BrowserCollectionObserver,
     reply->SendDict(OkDict());
   }
 
+  bool ExclusivelyOwnsProfile(Profile* profile) const {
+    if (!profile || profile->ShutdownStarted()) return false;
+    bool owned = true;
+    GlobalBrowserCollection::GetInstance()->ForEach([&](BrowserWindowInterface* member) {
+      if (member->GetProfile()->GetOriginalProfile() != profile) return true;
+      Browser* browser = static_cast<Browser*>(member);
+      if (!hosted_.contains(browser)) {
+        owned = false;
+        return false;
+      }
+      TabStripModel* model = browser->GetTabStripModel();
+      for (int i = 0; i < model->count(); ++i) {
+        content::WebContents* contents = model->GetWebContentsAt(i);
+        AppTabObserver* observer = AppTabObserver::FromWebContents(contents);
+        if (!observer || observer->key().empty() || FindTab(observer->key()) != contents) {
+          owned = false;
+          return false;
+        }
+      }
+      return true;
+    });
+    return owned;
+  }
+
   void RunProfileOperation(base::DictValue args, AppReply reply, Profile* profile) {
     if (!profile || profile->ShutdownStarted()) {
       reply.SendError("profile not loaded");
@@ -2923,23 +3045,16 @@ class LinuxAppHost : public BrowserCollectionObserver,
     }
     if (op == "delete") {
       ProfileManager* manager = g_browser_process->profile_manager();
-      bool live_contents = false;
-      GlobalBrowserCollection::GetInstance()->ForEach(
-          [&](BrowserWindowInterface* browser) {
-            if (browser->GetProfile() == profile && browser->GetTabStripModel()->count() > 0) {
-              live_contents = true;
-            }
-            return true;
-          });
       const bool allowed = profile->IsRegularProfile() &&
-          !profile->HasAnyOffTheRecordProfile() && !live_contents &&
           profile->GetPath() != manager->user_data_dir().Append(ProfileManager::GetInitialProfileDir());
       if (!allowed) {
         base::DictValue result;
         result.Set("deleted", false);
         reply.SendDict(std::move(result));
       } else {
-        ProfileDeletion::Start(profile, std::move(reply));
+        ProfileDeletion::Start(
+            profile, base::BindRepeating(&LinuxAppHost::ExclusivelyOwnsProfile,
+                                         weak_factory_.GetWeakPtr()), std::move(reply));
       }
       return;
     }
