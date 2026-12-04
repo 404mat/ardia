@@ -4963,7 +4963,7 @@
   "name": "devtools.batch",
   "area": "devtools",
   "mutates": true,
-  "description": "Send up to 64 DevTools commands on one session and answer every result in order; runs one after another and stops at the first error by default, or up to 8 in parallel when parallel is true (which implies stopOnError false); results share one 1 MiB reply, and a result that doesn't fit comes back as an over_budget error and stops the batch from sending more",
+  "description": "Send up to 64 DevTools commands on one session and answer every result in order; runs one after another and stops at the first error by default, or up to 8 in parallel when parallel is true (which implies stopOnError false); results share one 1 MiB reply, and a result that doesn't fit (or that the engine refuses as too large) comes back as an over_budget error and stops the batch from sending more, though commands already running in parallel still finish",
   "params": {
    "type": "object",
    "properties": {

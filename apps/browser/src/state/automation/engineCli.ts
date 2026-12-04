@@ -99,9 +99,11 @@ export function ownedSession(connection: number, session: number): SocketSession
 
 export async function sendOn(connection: number, send: { session: number; method: string; params?: Record<string, unknown>; sessionId?: string; timeoutMs?: number }) {
   ownedSession(connection, send.session);
-  return await controlDevToolsSend({ ...send, owner: ownerOf(connection) }).catch((error: unknown) => {
+  const reply = await controlDevToolsSend({ ...send, owner: ownerOf(connection) }).catch((error: unknown) => {
     throw engineFailure(error);
   });
+  if ("refused" in reply) throw new OpError("reply_too_large", reply.message);
+  return reply;
 }
 
 export async function detachSession(connection: number, session: number) {
@@ -139,9 +141,13 @@ export const engineInspectionOpener: TransportOpener = async (tabId) => {
     for (const listener of [...closedListeners]) listener();
   });
   return {
-    send: async (method, params) => (await controlDevToolsSend({ session: opened.session, owner, method, params }).catch((error: unknown) => {
-      throw engineFailure(error);
-    })).result,
+    send: async (method, params) => {
+      const reply = await controlDevToolsSend({ session: opened.session, owner, method, params }).catch((error: unknown) => {
+        throw engineFailure(error);
+      });
+      if ("refused" in reply) throw new OpError("reply_too_large", reply.message);
+      return reply.result;
+    },
     onEvent: (listener) => {
       listeners.add(listener);
       return () => void listeners.delete(listener);

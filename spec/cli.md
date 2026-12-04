@@ -124,12 +124,19 @@ reaches Ardia two ways (`spec/automation.md`, `spec/control-socket.md`):
     typing and comparing `frameId` and `documentId` (a new document in the same frame gets a new id) detects a change:
     a mismatch means focus or the document moved. Matching samples don't prove nothing happened in between, since focus
     can leave and come back while the keys are delivered. A frame the policy won't let DevTools inspect is refused.
-  - `Ardia.pageScriptId {}` → `{scriptId}`: the V8 `scriptId` (as a string, or `null` when none is installed) of Ardia's
-    internal main-world `page_script.js` on the tab's primary main frame, reported by the renderer over
-    `ACPageHost::NotePageScript` after commit and post-prerender activation (and cleared when the main-world context is
-    released). The CLI uses it to ignore Ardia's own injected listeners during `DOMDebugger.getEventListeners` checks
-    without leaking anything into page JS. A main frame the policy won't let DevTools inspect is refused. macOS only
-    for now: other platforms return method-not-found until their renderer reports the id.
+  - `Ardia.pageScriptId {documentId?}` → `{scriptId, documentId}`: the V8 `scriptId` (as a string, or `null` when none
+    is installed) of Ardia's internal main-world `page_script.js` on the tab's primary main frame, reported by the
+    renderer over `ACPageHost::NotePageScript` after commit and post-prerender activation (and cleared when the
+    main-world context is released), and `documentId`, the browser's own id for the main frame's current document
+    (`null` when the frame isn't live). Every note names the document it was reported for, and the browser drops a
+    note for any document other than the frame's current, active one, so a note still in flight from the previous page
+    never lands on the next. To pin a script id and a listener lookup to one document, read `pageScriptId`, run
+    `DOMDebugger.getEventListeners`, then call `pageScriptId` again with the `documentId` from the first reply: the
+    call fails with "the page's document changed since documentId was read" when the main frame moved to another
+    document in between, and a `documentId` that isn't a string is refused. The CLI uses it to ignore Ardia's own
+    injected listeners during `DOMDebugger.getEventListeners` checks without leaking anything into page JS. A main
+    frame the policy won't let DevTools inspect is refused. macOS only for now: other platforms return
+    method-not-found until their renderer reports the id.
   - `Ardia.setLeanMode {enabled}` → `{enabled}`: toggles per-tab lean mode (macOS; returns method-not-found on other
     platforms so clients fall back) via a session-scoped RAII lease on the tab's `WebContents` (released automatically
     when the session detaches, the token connection closes or its approval ends). While active,

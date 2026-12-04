@@ -1387,7 +1387,7 @@ fn a_parallel_batch_stops_sending_once_its_reply_budget_runs_out_and_keeps_every
     let r = running();
     let window = r.main_window();
     let tab = r.open(&window, "https://budget.example");
-    let sent = big_batch_engine(&r, 34, 200 * 1024);
+    let sent = big_batch_engine(&r, 34, 190 * 1024);
     let tab_id = tab.to_string();
     let batch = r.talk(move |c| {
         c.call("devtools.attach", json!({ "tab": tab_id }));
@@ -1432,6 +1432,101 @@ fn a_serial_batch_stops_at_the_first_result_over_its_reply_budget() {
     assert_batch_kept_its_indexes(&batch, 4, 3);
 }
 
+fn refusing_batch_engine(r: &Running, session: i64, refused: &'static str) -> Arc<AtomicUsize> {
+    let sent = Arc::new(AtomicUsize::new(0));
+    let counted = sent.clone();
+    r.engine
+        .set_service_handler("ac_cli_devtools_open", move |_, _| {
+            Ok(json!({ "session": session, "targetId": "TARGET_REFUSED" }))
+        });
+    r.engine
+        .set_service_handler("ac_cli_devtools_send", move |_, args| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            if args["method"] == refused {
+                return Ok(json!({
+                    "refused": "reply_too_large",
+                    "message": "the reply is over the most a socket line carries; ask for less"
+                }));
+            }
+            Ok(json!({ "result": { "echo": args["method"].clone() } }))
+        });
+    r.engine
+        .set_service_handler("ac_cli_devtools_close", |_, _| {
+            Ok(json!({ "closed": true }))
+        });
+    sent
+}
+
+fn assert_refusal_stopped_the_batch(batch: &Value, sent: usize, refused_at: usize) {
+    let results = batch["result"]["results"].as_array().unwrap();
+    assert_eq!(results.len(), sent, "{batch}");
+    for (index, entry) in results.iter().enumerate() {
+        if index == refused_at {
+            assert_eq!(entry["error"]["code"], "over_budget", "{entry}");
+        } else {
+            assert_eq!(entry["result"]["echo"], format!("Step.n{index}"), "{entry}");
+        }
+    }
+    assert_eq!(batch["result"]["overBudget"], true, "{batch}");
+    assert_eq!(batch["result"]["stopped"], true, "{batch}");
+}
+
+#[test]
+fn an_engine_refusal_of_a_too_large_reply_stops_a_parallel_batch() {
+    let r = running();
+    let window = r.main_window();
+    let tab = r.open(&window, "https://refused.example");
+    let sent = refusing_batch_engine(&r, 36, "Step.n0");
+    let tab_id = tab.to_string();
+    let (batch, single) = r.talk(move |c| {
+        c.call("devtools.attach", json!({ "tab": tab_id }));
+        let commands: Vec<Value> = (0..40)
+            .map(|step| json!({ "method": format!("Step.n{step}") }))
+            .collect();
+        let batch = c.call(
+            "devtools.batch",
+            json!({ "session": 36, "parallel": true, "commands": commands }),
+        );
+        let single = c.call(
+            "devtools.send",
+            json!({ "session": 36, "method": "Step.n0" }),
+        );
+        c.call("devtools.detach", json!({ "session": 36 }));
+        (batch, single)
+    });
+    let sent = sent.load(Ordering::SeqCst) - 1;
+    assert!(
+        sent < 40,
+        "commands after the refusal were never sent: {sent}"
+    );
+    assert_refusal_stopped_the_batch(&batch, sent, 0);
+    assert_eq!(single["error"]["code"], "reply_too_large", "{single}");
+    assert!(single.get("result").is_none(), "{single}");
+}
+
+#[test]
+fn an_engine_refusal_of_a_too_large_reply_stops_a_serial_batch_that_keeps_going_on_errors() {
+    let r = running();
+    let window = r.main_window();
+    let tab = r.open(&window, "https://refused-serial.example");
+    let sent = refusing_batch_engine(&r, 37, "Step.n2");
+    let tab_id = tab.to_string();
+    let batch = r.talk(move |c| {
+        c.call("devtools.attach", json!({ "tab": tab_id }));
+        let commands: Vec<Value> = (0..10)
+            .map(|step| json!({ "method": format!("Step.n{step}") }))
+            .collect();
+        let batch = c.call(
+            "devtools.batch",
+            json!({ "session": 37, "stopOnError": false, "commands": commands }),
+        );
+        c.call("devtools.detach", json!({ "session": 37 }));
+        batch
+    });
+    assert_eq!(sent.load(Ordering::SeqCst), 3);
+    assert_refusal_stopped_the_batch(&batch, 3, 2);
+}
+
 #[test]
 fn a_too_long_line_is_refused_only_after_the_replies_already_in_flight() {
     let r = running();
@@ -1474,7 +1569,10 @@ fn a_too_long_line_is_refused_only_after_the_replies_already_in_flight() {
         let mut refused = String::new();
         c.reader.read_line(&mut refused).unwrap();
         let mut ended = String::new();
-        let ended_bytes = c.reader.read_line(&mut ended).unwrap_or(0);
+        let ended_bytes = c
+            .reader
+            .read_line(&mut ended)
+            .expect("the connection closes instead of timing out");
         (
             early_read.err().map(|e| e.kind()),
             shot,

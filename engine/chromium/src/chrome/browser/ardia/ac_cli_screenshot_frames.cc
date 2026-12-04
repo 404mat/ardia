@@ -74,8 +74,9 @@ ScreenshotFrameTracker::ScreenshotFrameTracker(content::WebContents* contents)
 
 ScreenshotFrameTracker::~ScreenshotFrameTracker() = default;
 
-bool ScreenshotFrameTracker::CanReuseCommittedFrame() {
-  return copied_generation_ == generation_ &&
+bool ScreenshotFrameTracker::CanReuseCommittedFrame(
+    const ScreenshotGeometry& now) {
+  return copied_generation_ == generation_ && copied_geometry_.Matches(now) &&
          presented_generation_ == generation_ &&
          !HasCrossProcessFrame(web_contents());
 }
@@ -106,9 +107,12 @@ void ScreenshotFrameTracker::Presented(uint64_t requested_generation,
   }
 }
 
-void ScreenshotFrameTracker::MarkCopiedFreshFrame(uint64_t started_generation) {
+void ScreenshotFrameTracker::MarkCopiedFreshFrame(
+    uint64_t started_generation,
+    const ScreenshotGeometry& copied) {
   if (started_generation == generation_) {
     copied_generation_ = generation_;
+    copied_geometry_ = copied;
   }
 }
 

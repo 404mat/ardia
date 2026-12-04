@@ -113,6 +113,8 @@ if (!is_win) {
     "ac_cli_screenshot.cc",
     "ac_cli_screenshot.h",
     "ac_cli_screenshot_args.cc",
+    "ac_cli_screenshot_budget.cc",
+    "ac_cli_screenshot_budget.h",
     "ac_cli_screenshot_encode.cc",
     "ac_cli_screenshot_frames.cc",
     "ac_cli_screenshot_frames.h",

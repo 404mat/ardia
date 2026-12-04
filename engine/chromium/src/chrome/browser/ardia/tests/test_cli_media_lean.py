@@ -29,9 +29,14 @@ SANITIZED = [
 
 def function_from_patch(patch, signature):
     lines = patch.read_text().splitlines()
-    start = lines.index(signature)
-    end = lines.index("+}", start)
-    return "\n".join(line[1:] for line in lines[start : end + 1]) + "\n"
+    body = []
+    for line in lines[lines.index(signature) :]:
+        if line.startswith("-"):
+            continue
+        body.append(line[1:])
+        if line[1:] == "}":
+            return "\n".join(body) + "\n"
+    raise ValueError(f"{signature} never closes in {patch.name}")
 
 
 def presentation_reply_from_patch():
@@ -39,7 +44,14 @@ def presentation_reply_from_patch():
 
 
 def popup_offset_from_patch():
-    return function_from_patch(POPUP_PATCH, "+gfx::Vector2d ArdiaSecondaryCopyOffset(const gfx::Rect& source_dips,")
+    return "".join(
+        function_from_patch(POPUP_PATCH, signature)
+        for signature in (
+            "+gfx::Vector2dF ArdiaSecondaryCopyScale(const gfx::Rect& source_dips,",
+            "+gfx::Vector2d ArdiaSecondaryCopyOffset(const gfx::Rect& source_dips,",
+            "+gfx::RectF ArdiaSecondaryDestRect(const gfx::Rect& source_dips,",
+        )
+    )
 
 
 def build_and_run(test, sources, includes, passed):
@@ -70,6 +82,7 @@ class CliMediaLeanTests(unittest.TestCase):
             [
                 ROOT / "ac_cli_screenshot.cc",
                 ROOT / "ac_cli_screenshot_args.cc",
+                ROOT / "ac_cli_screenshot_budget.cc",
                 ROOT / "ac_cli_screenshot_encode.cc",
                 ROOT / "ac_cli_screenshot_frames.cc",
                 ROOT / "ac_cli_devtools_sessions.cc",

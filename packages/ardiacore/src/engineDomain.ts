@@ -150,7 +150,7 @@ export type CliEngineTotals = Record<
 
 export type CliDevToolsOpened = { session: number; targetId: string; scope: "full" | "inspect" };
 
-export type CliDevToolsReply = { result: Record<string, unknown>; offscreen?: boolean };
+export type CliDevToolsReply = { result: Record<string, unknown>; offscreen?: boolean } | { refused: "reply_too_large"; message: string };
 
 export type CliDevToolsEvent = { session: number; method?: string; params?: Record<string, unknown>; sessionId?: string; cut?: boolean; bytes?: number; dropped?: number; droppedByHost?: number; closed?: string };
 

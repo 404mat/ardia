@@ -763,7 +763,7 @@ index 48c14d1d4ae379280d285c635b5d68f34c4d8193..ec5028e097efce638e72784c3646978e
    for (auto* tracing : protocol::TracingHandler::ForAgentHost(this)) {
      tracing->ReadyToCommitNavigation(request);
    }
-@@ -1248,4 +1268,24 @@
+@@ -1248,4 +1268,25 @@
    });
  }
  
@@ -782,9 +782,10 @@ index 48c14d1d4ae379280d285c635b5d68f34c4d8193..ec5028e097efce638e72784c3646978e
 +
 +bool ArdiaIsCurrentDocument(RenderFrameHost* frame,
 +                            const base::UnguessableToken& document) {
-+  return frame && static_cast<RenderFrameHostImpl*>(frame)
-+                          ->GetDocumentToken()
-+                          .value() == document;
++  return frame && frame->IsActive() &&
++         static_cast<RenderFrameHostImpl*>(frame)
++                 ->GetDocumentToken()
++                 .value() == document;
 +}
 +
  }  // namespace content

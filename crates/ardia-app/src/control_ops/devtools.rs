@@ -14,11 +14,28 @@ use crate::ipc::ControlError;
 pub const MAX_BATCH: usize = 64;
 const MAX_PARALLEL_BATCH: usize = 8;
 const BATCH_ENVELOPE_BYTES: usize = 4 * 1024;
-const DROPPED_ENTRY_BYTES: usize = 256;
+const DROPPED_ENTRY_BYTES: usize = 384;
 pub const BATCH_REPLY_BYTES: usize = crate::control_protocol::LINE_BYTE_LIMIT
     - BATCH_ENVELOPE_BYTES
     - MAX_BATCH * DROPPED_ENTRY_BYTES;
-const OVER_BUDGET: &str = "This command ran, but its result didn't fit in the batch's 1 MiB reply, so it was left out and no later commands were sent; send it on its own or ask for less.";
+const OVER_BUDGET: &str = "This command ran, but its result didn't fit in the batch's 1 MiB reply, so it was left out; the batch sent no command after this one, though commands already running in parallel still finished. Send it on its own or ask for less.";
+const REPLY_TOO_LARGE: &str = "reply_too_large";
+const TOO_LARGE_IN_BATCH: &str = "This command ran, but its result was over the most a socket line carries, so it was left out; the batch sent no command after this one, though commands already running in parallel still finished. Ask for less.";
+
+enum BatchFailure {
+    Failed(String),
+    TooLarge,
+}
+
+fn size_refusal(reply: &Value) -> Option<String> {
+    (reply.get("refused").and_then(Value::as_str) == Some(REPLY_TOO_LARGE)).then(|| {
+        reply
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("The reply is over the most a socket line carries; ask for less.")
+            .to_owned()
+    })
+}
 
 static EPOCH: PerScope<u64> = PerScope::new();
 
@@ -283,7 +300,15 @@ fn send(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
     let args = send_args(connection, session, &command, params.get("timeoutMs"));
     let reply = devtools_send(engine.as_ref(), &owned.profile, &args, write);
     c.spawn(async move {
-        done(reply.await.map_err(engine_failure));
+        done(
+            reply
+                .await
+                .map_err(engine_failure)
+                .and_then(|reply| match size_refusal(&reply) {
+                    Some(message) => Err(ControlError::new(REPLY_TOO_LARGE, message)),
+                    None => Ok(reply),
+                }),
+        );
     });
 }
 
@@ -333,10 +358,13 @@ fn batch_mode(params: &Value) -> Result<(bool, bool), ControlError> {
     Ok((parallel, stop_on_error))
 }
 
-fn batch_entry(outcome: Result<Value, String>) -> Value {
+fn batch_entry(outcome: Result<Value, BatchFailure>) -> Value {
     match outcome {
         Ok(reply) => reply,
-        Err(message) => json!({ "error": { "message": message } }),
+        Err(BatchFailure::Failed(message)) => json!({ "error": { "message": message } }),
+        Err(BatchFailure::TooLarge) => {
+            json!({ "error": { "code": "over_budget", "message": TOO_LARGE_IN_BATCH } })
+        }
     }
 }
 
@@ -354,6 +382,9 @@ impl BatchBudget {
     }
 
     fn admit(&mut self, entry: Value) -> Value {
+        if entry["error"]["code"] == "over_budget" {
+            self.exhausted = true;
+        }
         let size = entry.to_string().len() + 1;
         if size <= self.left {
             self.left -= size;
@@ -370,12 +401,17 @@ async fn batch_send(
     session: i64,
     command: &Command,
     write: crate::request_ticket::WriteToken,
-) -> Result<Value, String> {
-    let owned = owned_session(connection, session).map_err(|problem| problem.message)?;
+) -> Result<Value, BatchFailure> {
+    let owned = owned_session(connection, session)
+        .map_err(|problem| BatchFailure::Failed(problem.message))?;
     let args = send_args(connection, session, command, None);
-    devtools_send(engine, &owned.profile, &args, write)
+    let reply = devtools_send(engine, &owned.profile, &args, write)
         .await
-        .map_err(|problem| problem.to_string())
+        .map_err(|problem| BatchFailure::Failed(problem.to_string()))?;
+    match size_refusal(&reply) {
+        Some(_) => Err(BatchFailure::TooLarge),
+        None => Ok(reply),
+    }
 }
 
 fn batch(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
@@ -792,7 +828,7 @@ pub const METHODS: &[SocketMethod] = &[
     SocketMethod {
         name: "devtools.batch",
         mutates: true,
-        description: "Send up to 64 DevTools commands on one session and answer every result in order; runs one after another and stops at the first error by default, or up to 8 in parallel when parallel is true (which implies stopOnError false); results share one 1 MiB reply, and a result that doesn't fit comes back as an over_budget error and stops the batch from sending more",
+        description: "Send up to 64 DevTools commands on one session and answer every result in order; runs one after another and stops at the first error by default, or up to 8 in parallel when parallel is true (which implies stopOnError false); results share one 1 MiB reply, and a result that doesn't fit (or that the engine refuses as too large) comes back as an over_budget error and stops the batch from sending more, though commands already running in parallel still finish",
         params: || {
             json!({ "type": "object", "properties": {
                 "session": session_param(),
@@ -891,6 +927,11 @@ mod tests {
         );
         let dropped = BatchBudget::new().admit(json!({ "result": "x".repeat(BATCH_REPLY_BYTES) }));
         assert!(dropped.to_string().len() < DROPPED_ENTRY_BYTES, "{dropped}");
+        let refused = batch_entry(Err(BatchFailure::TooLarge));
+        assert!(refused.to_string().len() < DROPPED_ENTRY_BYTES, "{refused}");
+        let mut stopped = BatchBudget::new();
+        assert_eq!(stopped.admit(refused.clone()), refused);
+        assert!(stopped.exhausted);
         let mut budget = BatchBudget::new();
         let small = json!({ "result": { "ok": true } });
         assert_eq!(budget.admit(small.clone()), small);

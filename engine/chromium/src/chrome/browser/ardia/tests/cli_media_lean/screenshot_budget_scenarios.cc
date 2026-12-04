@@ -174,6 +174,8 @@ void TestDroppedCopyCallbackCannotStrandASlot() {
   wc.view.dsf = 1.0;
   wc.view.view_bounds = gfx::Rect(0, 0, 800, 600);
   wc.visibility = content::Visibility::VISIBLE;
+  const int64_t one_copy =
+      ardia::ScreenshotReservationBytes(gfx::Size(800, 600));
 
   {
     std::vector<CopyDone> stranded;
@@ -191,10 +193,11 @@ void TestDroppedCopyCallbackCannotStrandASlot() {
     Drain();
     CHECK(results.size() == 1);
     CHECK(!results[0].has_value());
-    CHECK(ardia::ScreenshotSlotsInUseForTesting() == 1);
-    base::OneShotTimer::AdvanceAndRun(kCopyWatchdog);
+    CHECK(ardia::ScreenshotSlotsInUseForTesting() == 0);
+    CHECK(ardia::ScreenshotBytesInFlightForTesting() == one_copy);
+    base::OneShotTimer::AdvanceAndRun(base::Seconds(24));
     Drain();
-    ExpectIdle();
+    CHECK(ardia::ScreenshotBytesInFlightForTesting() == one_copy);
     Copy(std::move(stranded[0]), 800, 600);
     CHECK(results.size() == 1);
     ExpectIdle();
@@ -224,6 +227,7 @@ void TestDroppedCopyCallbackCannotStrandASlot() {
     CHECK(results.empty());
     base::OneShotTimer::AdvanceAndRun(kCopyWatchdog);
     Drain();
+    CHECK(ardia::ScreenshotBytesInFlightForTesting() == 4 * one_copy);
     CHECK(main_rfh.visual_callbacks.size() == 4);
     CommitFrames(main_rfh);
     CHECK(results.size() == 4);
@@ -233,13 +237,80 @@ void TestDroppedCopyCallbackCannotStrandASlot() {
     for (const ShotResult& result : results) {
       CHECK(result.has_value());
     }
-    ExpectIdle();
-    for (auto& done : stranded) {
-      Copy(std::move(done), 800, 600);
-    }
+    CHECK(ardia::ScreenshotSlotsInUseForTesting() == 0);
+    CHECK(ardia::ScreenshotBytesInFlightForTesting() == 4 * one_copy);
+    Copy(std::move(stranded[0]), 800, 600);
+    stranded.erase(stranded.begin());
+    CHECK(ardia::ScreenshotBytesInFlightForTesting() == 3 * one_copy);
+    stranded.clear();
+    Drain();
     CHECK(results.size() == 5);
     ExpectIdle();
   }
   wc.view.async_copy_handler = nullptr;
+  base::OneShotTimer::ClearAll();
+}
+
+void TestAResizedRetryNeverWaitsBehindTheBytesItHeld() {
+  content::RenderFrameHost a_rfh;
+  a_rfh.token = "MAIN_RESIZED_A";
+  content::WebContents a;
+  a.main_frame = &a_rfh;
+  a.view.dsf = 1.0;
+  a.view.view_bounds = gfx::Rect(0, 0, 7500, 4800);
+  a.visibility = content::Visibility::VISIBLE;
+  content::RenderFrameHost b_rfh;
+  b_rfh.token = "MAIN_RESIZED_B";
+  content::WebContents b;
+  b.main_frame = &b_rfh;
+  b.view.dsf = 1.0;
+  b.view.view_bounds = gfx::Rect(0, 0, 8000, 5000);
+  b.visibility = content::Visibility::VISIBLE;
+  std::vector<CopyDone> a_copies;
+  std::vector<CopyDone> b_copies;
+  a.view.async_copy_handler = [&](const gfx::Rect&, const gfx::Size&,
+                                  CopyDone done) {
+    a_copies.push_back(std::move(done));
+  };
+  b.view.async_copy_handler = [&](const gfx::Rect&, const gfx::Size&,
+                                  CopyDone done) {
+    b_copies.push_back(std::move(done));
+  };
+
+  std::vector<ShotResult> a_results;
+  std::vector<ShotResult> b_results;
+  ardia::CaptureTabScreenshot(&a, ardia::ScreenshotOptions(),
+                              base::BindOnce(&Record, &a_results));
+  CommitFrames(a_rfh);
+  CHECK(a_copies.size() == 1);
+  CHECK(ardia::ScreenshotBytesInFlightForTesting() ==
+        ardia::ScreenshotReservationBytes(gfx::Size(7500, 4800)));
+  ardia::CaptureTabScreenshot(&b, ardia::ScreenshotOptions(),
+                              base::BindOnce(&Record, &b_results));
+  CommitFrames(b_rfh);
+  CHECK(b_copies.empty());
+
+  CopyDone failed = std::move(a_copies[0]);
+  a_copies.clear();
+  std::move(failed).Run(base::unexpected(
+      content::CopyFromSurfaceError::kVizSentEmptyBitmap));
+  Drain();
+  CHECK(b_copies.size() == 1);
+  CHECK(ardia::ScreenshotBytesInFlightForTesting() ==
+        ardia::kScreenshotBytesInFlight);
+
+  a.view.view_bounds = gfx::Rect(0, 0, 8000, 5000);
+  CommitFrames(a_rfh);
+  CHECK(a_copies.empty());
+  Copy(std::move(b_copies[0]), 8000, 5000);
+  b_copies.clear();
+  CHECK(b_results.size() == 1 && b_results[0].has_value());
+  CHECK(a_copies.size() == 1);
+  Copy(std::move(a_copies[0]), 8000, 5000);
+  a_copies.clear();
+  CHECK(a_results.size() == 1 && a_results[0].has_value());
+  ExpectIdle();
+  a.view.async_copy_handler = nullptr;
+  b.view.async_copy_handler = nullptr;
   base::OneShotTimer::ClearAll();
 }

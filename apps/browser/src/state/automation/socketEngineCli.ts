@@ -1,7 +1,7 @@
 import type { JsonSchema } from "../../lib/jsonSchema";
 import { PLATFORM_FEATURES } from "../../lib/platformFeatures";
 import { controlClick, controlHitTest, controlScreenshot, controlSnapshot, controlWaitSettled } from "../../platform/control";
-import { MAX_BATCH, MAX_PARALLEL_BATCH, runBatch, type BatchEntry } from "./devToolsBatch";
+import { MAX_BATCH, MAX_PARALLEL_BATCH, runBatch, TOO_LARGE_IN_BATCH, type BatchEntry } from "./devToolsBatch";
 import { attachSession, detachSession, engineFailure, ownerOf, sendOn, sessionsOf } from "./engineCli";
 import type { MethodSpec, SocketCall } from "./socketCatalog";
 import { bool, int, obj, oneOf, TAB, text } from "./socketSchema";
@@ -81,11 +81,12 @@ async function batch(params: Record<string, unknown>, call: SocketCall) {
       try {
         return await sendOn(call.connection, { session, ...command });
       } catch (error) {
-        return { error: { message: engineFailure(error).message } };
+        const failure = engineFailure(error);
+        if (failure.code === "reply_too_large") return { error: { code: "over_budget", message: TOO_LARGE_IN_BATCH } };
+        return { error: { message: failure.message } };
       }
     },
   });
-  call.stillServing();
   return reply;
 }
 
@@ -212,7 +213,7 @@ const DEVTOOLS_SESSION_METHODS: MethodSpec[] = [
   {
     name: "devtools.batch",
     mutates: true,
-    description: `Send up to ${MAX_BATCH} DevTools commands on one session and answer every result in order; runs one after another and stops at the first error by default, or up to ${MAX_PARALLEL_BATCH} in parallel when parallel is true (which implies stopOnError false); results share one 1 MiB reply, and a result that doesn't fit comes back as an over_budget error and stops the batch from sending more`,
+    description: `Send up to ${MAX_BATCH} DevTools commands on one session and answer every result in order; runs one after another and stops at the first error by default, or up to ${MAX_PARALLEL_BATCH} in parallel when parallel is true (which implies stopOnError false); results share one 1 MiB reply, and a result that doesn't fit (or that the engine refuses as too large) comes back as an over_budget error and stops the batch from sending more, though commands already running in parallel still finish`,
     params: obj(
       {
         session: SESSION,

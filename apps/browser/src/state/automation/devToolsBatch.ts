@@ -3,10 +3,12 @@ import { LINE_BYTE_LIMIT } from "./socketLimits";
 export const MAX_BATCH = 64;
 export const MAX_PARALLEL_BATCH = 8;
 export const BATCH_ENVELOPE_BYTES = 4 * 1024;
-export const DROPPED_ENTRY_BYTES = 256;
+export const DROPPED_ENTRY_BYTES = 384;
 export const BATCH_REPLY_BYTES = LINE_BYTE_LIMIT - BATCH_ENVELOPE_BYTES - MAX_BATCH * DROPPED_ENTRY_BYTES;
 export const OVER_BUDGET =
-  "This command ran, but its result didn't fit in the batch's 1 MiB reply, so it was left out and no later commands were sent; send it on its own or ask for less.";
+  "This command ran, but its result didn't fit in the batch's 1 MiB reply, so it was left out; the batch sent no command after this one, though commands already running in parallel still finished. Send it on its own or ask for less.";
+export const TOO_LARGE_IN_BATCH =
+  "This command ran, but its result was over the most a socket line carries, so it was left out; the batch sent no command after this one, though commands already running in parallel still finished. Ask for less.";
 
 export type BatchEntry = { result: Record<string, unknown>; offscreen?: boolean } | { error: { message: string; code?: string } };
 
@@ -26,6 +28,7 @@ export class BatchBudget {
   exhausted = false;
 
   admit(entry: BatchEntry): BatchEntry {
+    if ("error" in entry && entry.error.code === "over_budget") this.exhausted = true;
     const size = utf8.encode(JSON.stringify(entry)).length + 1;
     if (size <= this.left) {
       this.left -= size;

@@ -205,6 +205,56 @@ void TestFrameReadyAloneNeverMakesAFrameReusable() {
   base::OneShotTimer::ClearAll();
 }
 
+void TestReuseNeedsTheGeometryItsFrameWasCopiedAt() {
+  content::RenderFrameHost main_rfh;
+  main_rfh.token = "MAIN_REUSE_GEOMETRY";
+  content::WebContents wc;
+  wc.main_frame = &main_rfh;
+  wc.view.view_bounds = gfx::Rect(0, 0, 800, 600);
+  std::vector<CopyDone> pending;
+  wc.view.async_copy_handler = [&](const gfx::Rect&, const gfx::Size&,
+                                   CopyDone cb) {
+    pending.push_back(std::move(cb));
+  };
+  ardia::ScreenshotOptions fresh;
+  ardia::ScreenshotOptions reuse;
+  reuse.fresh_frame = false;
+  int ok = 0;
+  auto finish = [&](int width, int height) {
+    CHECK(pending.size() == 1);
+    FinishCopy(std::move(pending[0]), width, height);
+    pending.clear();
+  };
+
+  ardia::CaptureTabScreenshot(&wc, fresh, base::BindOnce(&CountShot, &ok));
+  CommitNextFrame(main_rfh);
+  finish(800, 600);
+  ardia::CaptureTabScreenshot(&wc, reuse, base::BindOnce(&CountShot, &ok));
+  CHECK(main_rfh.visual_callbacks.empty());
+  finish(800, 600);
+  CHECK(ok == 2);
+
+  wc.view.view_bounds = gfx::Rect(0, 0, 1000, 700);
+  ardia::CaptureTabScreenshot(&wc, reuse, base::BindOnce(&CountShot, &ok));
+  CHECK(main_rfh.visual_callbacks.size() == 1);
+  CHECK(pending.empty());
+  CommitNextFrame(main_rfh);
+  finish(1000, 700);
+  ardia::CaptureTabScreenshot(&wc, reuse, base::BindOnce(&CountShot, &ok));
+  CHECK(main_rfh.visual_callbacks.empty());
+  finish(1000, 700);
+  CHECK(ok == 4);
+
+  wc.view.dsf = 2.0;
+  ardia::CaptureTabScreenshot(&wc, reuse, base::BindOnce(&CountShot, &ok));
+  CHECK(main_rfh.visual_callbacks.size() == 1);
+  CHECK(pending.empty());
+  CommitNextFrame(main_rfh);
+  finish(2000, 1400);
+  CHECK(ok == 5);
+  base::OneShotTimer::ClearAll();
+}
+
 void PresentHeldFrames(content::RenderFrameHost& frame,
                        const gfx::PresentationFeedback& feedback) {
   auto held = std::move(frame.widget.presentations);
@@ -464,6 +514,67 @@ void TestOffscreenCdpScreenshotKeepsTheQueueCap() {
   CHECK(fillers == 28);
 
   CHECK(ardia::CdpSession::Forwarded().empty());
+
+  {
+    const std::string over_cap = "the reply is 1200000" +
+                                 std::string(ardia::kCdpReplyOverCap) +
+                                 "; ask for less";
+    ardia::CdpSession::NextError() = over_cap;
+    std::optional<base::DictValue> sent;
+    std::optional<std::string> failed;
+    ardia::ArgsCall call;
+    call.args_.Set("owner", std::string("cdp-owner"))
+        .Set("session", *session)
+        .Set("method", std::string("DOM.getDocument"));
+    call.reply_.on_ok = [&](base::DictValue value) { sent = std::move(value); };
+    call.reply_.on_err = [&](std::string error) { failed = std::move(error); };
+    ac_cli_devtools_send(call);
+    base::SequencedTaskRunner::GetCurrentDefault()->Drain();
+    CHECK(!failed.has_value());
+    CHECK(sent.has_value());
+    CHECK(*sent->FindString("refused") == "reply_too_large");
+    CHECK(*sent->FindString("message") == over_cap);
+    CHECK(!sent->Find("result"));
+  }
+  {
+    ardia::CdpSession::NextError() = std::string("No node with given id");
+    std::optional<base::DictValue> sent;
+    std::optional<std::string> failed;
+    ardia::ArgsCall call;
+    call.args_.Set("owner", std::string("cdp-owner"))
+        .Set("session", *session)
+        .Set("method", std::string("DOM.describeNode"));
+    call.reply_.on_ok = [&](base::DictValue value) { sent = std::move(value); };
+    call.reply_.on_err = [&](std::string error) { failed = std::move(error); };
+    ac_cli_devtools_send(call);
+    base::SequencedTaskRunner::GetCurrentDefault()->Drain();
+    CHECK(!sent.has_value());
+    CHECK(failed == std::string("No node with given id"));
+  }
+  {
+    gfx::WebpCodec::ResetCalls();
+    gfx::WebpCodec::override_encode = [](const SkBitmap&, int, int)
+        -> std::optional<std::vector<uint8_t>> {
+      return std::vector<uint8_t>(2 * 1024 * 1024, 0x42);
+    };
+    std::optional<base::DictValue> sent;
+    std::optional<std::string> failed;
+    ardia::ArgsCall call;
+    call.args_.Set("owner", std::string("cdp-owner"))
+        .Set("session", *session)
+        .Set("method", std::string("Page.captureScreenshot"))
+        .Set("params", base::DictValue().Set("format", std::string("webp")));
+    call.reply_.on_ok = [&](base::DictValue value) { sent = std::move(value); };
+    call.reply_.on_err = [&](std::string error) { failed = std::move(error); };
+    ac_cli_devtools_send(call);
+    CommitNextFrame(main_rfh);
+    CHECK(!failed.has_value());
+    CHECK(sent.has_value());
+    CHECK(*sent->FindString("refused") == "reply_too_large");
+    CHECK(*sent->FindString("message") == ardia::kScreenshotTooBig);
+    gfx::WebpCodec::ResetCalls();
+  }
+  ardia::CdpSession::Forwarded().clear();
   CHECK(ardia::ScreenshotFailureIsFinal(ardia::kScreenshotTooBig));
   CHECK(!ardia::ScreenshotFailureIsFinal("the tab lost its page view"));
   ardia::CloseAllCliDevToolsSessions();
@@ -837,10 +948,13 @@ void TestScreenshotMaxEdgeAndFreshFrame() {
               &succeeded, &cancelled));
     }
     CHECK(pending_copies.size() == 4);
+    const int64_t one_copy = ardia::ScreenshotReservationBytes(gfx::Size(512, 320));
+    CHECK(ardia::ScreenshotBytesInFlightForTesting() == 4 * one_copy);
     ardia::CancelCliOps("cancel-active");
     base::SequencedTaskRunner::GetCurrentDefault()->Drain();
     CHECK(cancelled == 1);
-    CHECK(pending_copies.size() == 4);
+    CHECK(pending_copies.size() == 5);
+    CHECK(ardia::ScreenshotBytesInFlightForTesting() == 5 * one_copy);
     auto first = std::move(pending_copies[0]);
     pending_copies.erase(pending_copies.begin());
     {
@@ -850,6 +964,7 @@ void TestScreenshotMaxEdgeAndFreshFrame() {
     }
     base::SequencedTaskRunner::GetCurrentDefault()->Drain();
     CHECK(pending_copies.size() == 4);
+    CHECK(ardia::ScreenshotBytesInFlightForTesting() == 4 * one_copy);
     while (!pending_copies.empty()) {
       auto batch = std::move(pending_copies);
       pending_copies.clear();
@@ -860,9 +975,10 @@ void TestScreenshotMaxEdgeAndFreshFrame() {
       }
       base::SequencedTaskRunner::GetCurrentDefault()->Drain();
     }
-    CHECK(peak_inflight == 4);
+    CHECK(peak_inflight == 5);
     CHECK(succeeded == 4);
     CHECK(cancelled == 1);
+    CHECK(ardia::ScreenshotBytesInFlightForTesting() == 0);
     view.async_copy_handler = nullptr;
   }
 
@@ -1157,12 +1273,14 @@ void TestFastWebpEncode() {
 void TestConcurrentMaxSizeScreenshotsShareOneBudget();
 void TestSmallScreenshotsRunBesideEachOtherWithinTheBudget();
 void TestDroppedCopyCallbackCannotStrandASlot();
+void TestAResizedRetryNeverWaitsBehindTheBytesItHeld();
 
 int main() {
   TestScreenshotMaxEdgeAndFreshFrame();
   TestScreenshotWebpQueueCapAndDeadline();
   TestFastWebpEncode();
   TestFrameReadyAloneNeverMakesAFrameReusable();
+  TestReuseNeedsTheGeometryItsFrameWasCopiedAt();
   TestCrossProcessFrameForcesAFreshCapture();
   TestCopyBeforePresentationNeverEnablesReuse();
   TestDiscardedPresentationNeverEnablesReuse();
@@ -1170,6 +1288,7 @@ int main() {
   TestConcurrentMaxSizeScreenshotsShareOneBudget();
   TestSmallScreenshotsRunBesideEachOtherWithinTheBudget();
   TestDroppedCopyCallbackCannotStrandASlot();
+  TestAResizedRetryNeverWaitsBehindTheBytesItHeld();
   std::printf("cli media lean scenarios passed\n");
   return 0;
 }

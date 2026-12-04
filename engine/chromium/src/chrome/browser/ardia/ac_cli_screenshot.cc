@@ -19,6 +19,7 @@
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "chrome/browser/ardia/ac_cli_ops.h"
+#include "chrome/browser/ardia/ac_cli_screenshot_budget.h"
 #include "chrome/browser/ardia/ac_cli_screenshot_frames.h"
 #include "chrome/browser/ardia/ac_engine.h"
 #include "components/viz/common/frame_sinks/copy_output_result.h"
@@ -50,11 +51,6 @@ size_t& ActiveScreenshots() {
   return active;
 }
 
-int64_t& ReservedScreenshotBytes() {
-  static int64_t reserved = 0;
-  return reserved;
-}
-
 std::deque<base::WeakPtr<ScreenshotJob>>& QueuedScreenshots() {
   static base::NoDestructor<std::deque<base::WeakPtr<ScreenshotJob>>> queue;
   return *queue;
@@ -73,13 +69,10 @@ std::deque<BudgetWaiter>& BudgetWaiters() {
 void PumpScreenshotQueue();
 void PumpBudgetWaiters();
 
-void ReleaseScreenshotSlot(int64_t bytes) {
+void ReleaseScreenshotSlot() {
   if (ActiveScreenshots() > 0) {
     --ActiveScreenshots();
   }
-  ReservedScreenshotBytes() =
-      std::max<int64_t>(0, ReservedScreenshotBytes() - bytes);
-  PumpBudgetWaiters();
   PumpScreenshotQueue();
 }
 
@@ -91,32 +84,12 @@ class ScreenshotSlot {
   }
 
   ~ScreenshotSlot() {
-    runner_->PostTask(FROM_HERE,
-                      base::BindOnce(&ReleaseScreenshotSlot, bytes_));
-  }
-
-  int64_t bytes() const { return bytes_; }
-
-  bool Reserve(int64_t bytes) {
-    const int64_t others = ReservedScreenshotBytes() - bytes_;
-    if (bytes > bytes_ && others + bytes > kScreenshotBytesInFlight) {
-      return false;
-    }
-    ReservedScreenshotBytes() = others + bytes;
-    bytes_ = bytes;
-    return true;
+    runner_->PostTask(FROM_HERE, base::BindOnce(&ReleaseScreenshotSlot));
   }
 
  private:
   scoped_refptr<base::SequencedTaskRunner> runner_;
-  int64_t bytes_ = 0;
 };
-
-using CopyLease = std::shared_ptr<std::shared_ptr<ScreenshotSlot>>;
-
-void ExpireCopyLease(CopyLease lease) {
-  lease->reset();
-}
 
 const char* CopyErrorName(content::CopyFromSurfaceError error) {
   switch (error) {
@@ -139,6 +112,7 @@ const char* CopyErrorName(content::CopyFromSurfaceError error) {
 
 base::expected<std::string, std::string> Encode(
     [[maybe_unused]] std::shared_ptr<ScreenshotSlot> slot,
+    [[maybe_unused]] ScreenshotReservation reservation,
     SkBitmap bitmap,
     ScreenshotFormat format,
     int quality,
@@ -181,7 +155,9 @@ class ScreenshotJob : public content::WebContentsObserver {
     slot_ = std::move(slot);
   }
 
-  bool TakeBudget(int64_t bytes) { return slot_ && slot_->Reserve(bytes); }
+  void GrantBudget(ScreenshotReservation granted) {
+    granted_ = std::move(granted);
+  }
 
   void BudgetGranted() {
     queue_timer_.Stop();
@@ -252,7 +228,7 @@ class ScreenshotJob : public content::WebContentsObserver {
     }
     capture_ = contents->IncrementCapturerCount(gfx::Size(), true, false, false);
     if (!options_.fresh_frame) {
-      if (!hidden_ && tracker.CanReuseCommittedFrame()) {
+      if (!hidden_ && tracker.CanReuseCommittedFrame(Geometry(view))) {
         instant_attempted_ = true;
         start_generation_ = tracker.generation();
         Copy();
@@ -295,6 +271,13 @@ class ScreenshotJob : public content::WebContentsObserver {
     frame_committed_ = frame_committed_ || committed;
     fresh_generation_ = committed ? started_generation : 0;
     Copy();
+  }
+
+  ScreenshotGeometry Geometry(content::RenderWidgetHostView* view) {
+    return ScreenshotGeometry{
+        view->GetViewBounds().size(), view->GetDeviceScaleFactor(),
+        blink::ZoomLevelToZoomFactor(
+            content::HostZoomMap::GetZoomLevel(web_contents()))};
   }
 
   std::optional<std::string> Refusal() {
@@ -344,32 +327,26 @@ class ScreenshotJob : public content::WebContentsObserver {
     downscaled_ = options_.max_edge > 0 &&
                   (output.width() < natural.width() ||
                    output.height() < natural.height());
-    const int64_t bytes = ScreenshotReservationBytes(output);
-    if (!ReserveBudget(bytes)) {
-      BudgetWaiters().push_back({weak_factory_.GetWeakPtr(), bytes});
-      queue_timer_.Start(
-          FROM_HERE, kQueueDeadline,
-          base::BindOnce(&ScreenshotJob::Fail, weak_factory_.GetWeakPtr(),
-                         std::string(kScreenshotQueueTimedOut)));
+    ScreenshotReservation reservation =
+        TakeReservation(ScreenshotReservationBytes(output));
+    if (!reservation) {
       return;
     }
+    copied_geometry_ = ScreenshotGeometry{view_size,
+                                          view->GetDeviceScaleFactor(), zoom};
     const uint64_t attempt = ++copy_attempt_;
     copy_pending_ = true;
-    auto lease = std::make_shared<std::shared_ptr<ScreenshotSlot>>(slot_);
-    runner_->PostDelayedTask(FROM_HERE,
-                             base::BindOnce(&ExpireCopyLease, lease),
-                             kCopyWatchdog);
     copy_timer_.Start(
         FROM_HERE, kCopyWatchdog,
         base::BindOnce(&ScreenshotJob::Copied, weak_factory_.GetWeakPtr(),
-                       attempt, std::optional<SkBitmap>(),
-                       std::string("timeout")));
+                       attempt, ScreenshotReservation(),
+                       std::optional<SkBitmap>(), std::string("timeout")));
     view->CopyFromSurface(
         source, output, kCopyDeadline,
         base::BindOnce(
             [](scoped_refptr<base::SequencedTaskRunner> runner,
                base::WeakPtr<ScreenshotJob> job, uint64_t attempt,
-               CopyLease lease,
+               ScreenshotReservation reservation,
                const content::CopyFromSurfaceResult& result) {
               std::optional<SkBitmap> bitmap;
               std::string error;
@@ -381,24 +358,28 @@ class ScreenshotJob : public content::WebContentsObserver {
               runner->PostTask(
                   FROM_HERE,
                   base::BindOnce(&ScreenshotJob::Copied, job, attempt,
-                                 std::move(bitmap), error));
-              lease->reset();
+                                 std::move(reservation), std::move(bitmap),
+                                 error));
             },
-            runner_, weak_factory_.GetWeakPtr(), attempt, std::move(lease)));
+            runner_, weak_factory_.GetWeakPtr(), attempt,
+            std::move(reservation)));
   }
 
-  bool ReserveBudget(int64_t bytes) {
-    if (!slot_ || (bytes > slot_->bytes() && !BudgetWaiters().empty())) {
-      return false;
+  ScreenshotReservation TakeReservation(int64_t bytes) {
+    ScreenshotReservation granted = std::move(granted_);
+    if (granted && granted->bytes() >= bytes) {
+      return granted;
     }
-    const int64_t held = slot_->bytes();
-    if (!slot_->Reserve(bytes)) {
-      return false;
+    granted.reset();
+    if (BudgetWaiters().empty() && ScreenshotBytes::Fit(bytes)) {
+      return ScreenshotBytes::Reserve(bytes, &PumpBudgetWaiters);
     }
-    if (bytes < held) {
-      PumpBudgetWaiters();
-    }
-    return true;
+    BudgetWaiters().push_back({weak_factory_.GetWeakPtr(), bytes});
+    queue_timer_.Start(
+        FROM_HERE, kQueueDeadline,
+        base::BindOnce(&ScreenshotJob::Fail, weak_factory_.GetWeakPtr(),
+                       std::string(kScreenshotQueueTimedOut)));
+    return nullptr;
   }
 
   void PolicyChanged() {
@@ -412,6 +393,7 @@ class ScreenshotJob : public content::WebContentsObserver {
   }
 
   void Copied(uint64_t attempt,
+              ScreenshotReservation reservation,
               std::optional<SkBitmap> bitmap,
               std::string error) {
     if (!copy_pending_ || attempt != copy_attempt_) {
@@ -425,6 +407,7 @@ class ScreenshotJob : public content::WebContentsObserver {
         instant_attempted_ && !frame_committed_ &&
         (!tracker || tracker->generation() != start_generation_);
     if (!bitmap || bitmap->drawsNothing() || instant_stale) {
+      reservation.reset();
       if (instant_attempted_) {
         instant_attempted_ = false;
         ++CliCounts().screenshots_instant_fallbacks;
@@ -452,7 +435,8 @@ class ScreenshotJob : public content::WebContentsObserver {
         FROM_HERE,
         {base::TaskPriority::USER_VISIBLE,
          base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
-        base::BindOnce(&Encode, slot_, std::move(*bitmap),
+        base::BindOnce(&Encode, slot_, std::move(reservation),
+                       std::move(*bitmap),
                        options_.format, options_.quality,
                        options_.max_encoded_bytes),
         base::BindOnce(&ScreenshotJob::Encoded, weak_factory_.GetWeakPtr()));
@@ -465,7 +449,7 @@ class ScreenshotJob : public content::WebContentsObserver {
       return;
     }
     ScreenshotFrameTracker::For(contents).MarkCopiedFreshFrame(
-        fresh_generation_);
+        fresh_generation_, copied_geometry_);
   }
 
   void Encoded(base::expected<std::string, std::string> data) {
@@ -507,6 +491,7 @@ class ScreenshotJob : public content::WebContentsObserver {
     Observe(nullptr);
     capture_.RunAndReset();
     slot_.reset();
+    granted_.reset();
     runner_->PostTask(FROM_HERE,
                       base::BindOnce(std::move(done), std::move(outcome)));
     runner_->DeleteSoon(FROM_HERE, this);
@@ -531,6 +516,8 @@ class ScreenshotJob : public content::WebContentsObserver {
   uint64_t fresh_generation_ = 0;
   uint64_t frame_request_id_ = 0;
   std::shared_ptr<ScreenshotSlot> slot_;
+  ScreenshotReservation granted_;
+  ScreenshotGeometry copied_geometry_;
   int op_id_ = 0;
   std::unique_ptr<CliPolicyWatch> policy_;
   int width_ = 0;
@@ -558,12 +545,14 @@ void PumpBudgetWaiters() {
   auto runner = base::SequencedTaskRunner::GetCurrentDefault();
   while (!waiters.empty()) {
     BudgetWaiter& next = waiters.front();
-    if (next.job && !next.job->TakeBudget(next.bytes)) {
+    if (next.job && !ScreenshotBytes::Fit(next.bytes)) {
       return;
     }
     base::WeakPtr<ScreenshotJob> job = std::move(next.job);
+    const int64_t bytes = next.bytes;
     waiters.pop_front();
     if (job) {
+      job->GrantBudget(ScreenshotBytes::Reserve(bytes, &PumpBudgetWaiters));
       runner->PostTask(FROM_HERE,
                        base::BindOnce(&ScreenshotJob::BudgetGranted, job));
     }
@@ -573,7 +562,7 @@ void PumpBudgetWaiters() {
 }
 
 int64_t ScreenshotBytesInFlightForTesting() {
-  return ReservedScreenshotBytes();
+  return ScreenshotBytes::InFlight();
 }
 
 size_t ScreenshotSlotsInUseForTesting() {

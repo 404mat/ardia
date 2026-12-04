@@ -237,6 +237,10 @@ Outcome ReadPageScriptId(const base::DictValue& params,
           UnknownParam(params, {"documentId"})) {
     return base::unexpected(*unknown);
   }
+  const base::Value* raw_expected = params.Find("documentId");
+  if (raw_expected && !raw_expected->is_string()) {
+    return base::unexpected("ardia: documentId must be a string");
+  }
   const std::string* expected = params.FindString("documentId");
   content::RenderFrameHost* frame = contents->GetPrimaryMainFrame();
   if (!frame || !frame->IsRenderFrameLive()) {

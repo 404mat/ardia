@@ -28,6 +28,33 @@ class Vector2d {
   int y_;
 };
 
+class Vector2dF {
+ public:
+  Vector2dF(float x, float y) : x_(x), y_(y) {}
+  float x() const { return x_; }
+  float y() const { return y_; }
+
+ private:
+  float x_;
+  float y_;
+};
+
+class RectF {
+ public:
+  RectF(float x, float y, float width, float height)
+      : x_(x), y_(y), width_(width), height_(height) {}
+  float x() const { return x_; }
+  float y() const { return y_; }
+  float width() const { return width_; }
+  float height() const { return height_; }
+
+ private:
+  float x_;
+  float y_;
+  float width_;
+  float height_;
+};
+
 class Point {
  public:
   Point(int x, int y) : x_(x), y_(y) {}
@@ -173,6 +200,20 @@ int main() {
   ExpectPlaced(clip, straddling_clip, clipped_thumb, retina);
   const Popup above_view{-40, -30, 400, 300};
   ExpectPlaced(whole, above_view, whole_thumb, retina);
+
+  const gfx::Rect unbounded(300, 200, 240, 180);
+  const gfx::RectF clipped_dest =
+      gfx::ArdiaSecondaryDestRect(clip, unbounded, clipped_thumb, retina);
+  CHECK(clipped_dest.x() == 25 && clipped_dest.y() == 25);
+  CHECK(clipped_dest.width() == 120 && clipped_dest.height() == 90);
+  const gfx::RectF inside_dest = gfx::ArdiaSecondaryDestRect(
+      inside_popup, unbounded, inside_thumb, retina);
+  CHECK(inside_dest.x() == -25 && inside_dest.y() == -30);
+  CHECK(inside_dest.width() == 120 && inside_dest.height() == 90);
+  const gfx::RectF natural_dest =
+      gfx::ArdiaSecondaryDestRect(whole, unbounded, gfx::Size(), retina);
+  CHECK(natural_dest.x() == 600 && natural_dest.y() == 400);
+  CHECK(natural_dest.width() == 480 && natural_dest.height() == 360);
 
   std::printf("popup copy offset scenarios passed\n");
   return 0;

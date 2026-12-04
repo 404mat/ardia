@@ -8,6 +8,7 @@
 
 #include "base/memory/weak_ptr.h"
 #include "content/public/browser/web_contents_observer.h"
+#include "ui/gfx/geometry/size.h"
 
 namespace content {
 class WebContents;
@@ -16,6 +17,18 @@ class WebContents;
 namespace ardia {
 
 class CliPolicyWatch;
+
+struct ScreenshotGeometry {
+  gfx::Size view_size;
+  double device_scale = 0;
+  double zoom = 0;
+
+  bool Matches(const ScreenshotGeometry& other) const {
+    return view_size.width() == other.view_size.width() &&
+           view_size.height() == other.view_size.height() &&
+           device_scale == other.device_scale && zoom == other.zoom;
+  }
+};
 
 bool HasCrossProcessFrame(content::WebContents* contents);
 
@@ -30,9 +43,10 @@ class ScreenshotFrameTracker : public content::WebContentsObserver {
   ~ScreenshotFrameTracker() override;
 
   uint64_t generation() const { return generation_; }
-  bool CanReuseCommittedFrame();
+  bool CanReuseCommittedFrame(const ScreenshotGeometry& now);
   void WatchPresentation();
-  void MarkCopiedFreshFrame(uint64_t started_generation);
+  void MarkCopiedFreshFrame(uint64_t started_generation,
+                            const ScreenshotGeometry& copied);
   void MarkDirty();
 
   void DidStartNavigation(content::NavigationHandle*) override;
@@ -52,6 +66,7 @@ class ScreenshotFrameTracker : public content::WebContentsObserver {
   uint64_t copied_generation_ = 0;
   uint64_t presented_generation_ = 0;
   uint64_t presentation_requested_generation_ = 0;
+  ScreenshotGeometry copied_geometry_;
   std::unique_ptr<CliPolicyWatch> policy_;
   base::WeakPtrFactory<ScreenshotFrameTracker> weak_factory_{this};
 };
