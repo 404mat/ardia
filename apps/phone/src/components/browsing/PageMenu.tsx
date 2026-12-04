@@ -94,7 +94,7 @@ function ArmedPageMenu({ tabId, open }: PageMenuProps) {
 }
 
 export function PageMenu(props: PageMenuProps) {
-  if (usesSystemPageMenu(useDesign())) return <SystemPageMenu tabId={props.tabId} open={props.open} onPresentation={(event) => pageMenuPresentation(event)} />;
+  if (usesSystemPageMenu(useDesign())) return <SystemPageMenu tabId={props.tabId} open={props.open} onPresentation={pageMenuPresentation} />;
   return <ColdPageMenu {...props} />;
 }
 

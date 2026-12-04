@@ -8,13 +8,13 @@ import { setDuoSidebarShown } from "../../state/browse/duoSidebar";
 import { useSurface } from "../../state/browse/hooks";
 import { consumeDeckEntrance, deckEntered, leaveDeck, pageLaidOut, pageLayoutLeft, useBrowse } from "../../state/browse/store";
 import { closePageMenu } from "../../state/page/actions";
-import { useFindOpen, useMenuOpen, useReaderTabId } from "../../state/page/hooks";
+import { useFindOpen, useMenuOpen, useMenuShowing, useReaderTabId } from "../../state/page/hooks";
 import { useSearchOpen } from "../../state/search/hooks";
 import { usePreferences } from "../../state/settings/hooks";
 import { useIncognito, useSelectedTab } from "../../state/tabs/hooks";
 import { currentTabs } from "../../state/tabs/store";
 import type { BrowserTab } from "../../state/tabs/tabModels";
-import { LookBackdrop, shadowCss, smoothCorners, tabsCurve, usePresence, useReduceMotion, useTheme } from "../ui";
+import { LookBackdrop, shadowCss, smoothCorners, tabsCurve, useReduceMotion, useTheme } from "../ui";
 import { FindBar } from "../browsing/FindBar";
 import { PageCover } from "../browsing/PageCover";
 import { PageProgressLine } from "../browsing/PageProgressLine";
@@ -171,13 +171,13 @@ function PageOverlays({ tab, width, height }: { tab: BrowserTab; width: number; 
   const finding = useFindOpen();
   const readerId = useReaderTabId();
   const reader = useLeavingReader(readerId === tab.id ? tab.id : null);
-  const menu = usePresence(menuOpen);
+  const menuMounted = useMenuShowing();
   useEffect(() => closePageMenu, [tab.id]);
   return (
     <>
       {finding ? <FindBar tabId={tab.id} /> : null}
       <PressMenu width={width} height={height} />
-      {menu.mounted ? <PageMenu tabId={tab.id} open={menuOpen} onHidden={menu.hidden} /> : null}
+      {menuMounted ? <PageMenu tabId={tab.id} open={menuOpen} /> : null}
       {reader.shown ? <ReaderView tabId={reader.shown} closing={reader.closing} /> : null}
       <PageRequestHost tabId={tab.id} />
     </>
