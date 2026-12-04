@@ -235,17 +235,30 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
     internal var swipeCoverGeneration = 0L
         private set
 
-    internal val swipeCoverInFront: Boolean
-        get() = cover.nativeId?.startsWith(SWIPE_COVER_PREFIX) == true && !cover.handedOver
+    private var coverFreeWindowGeneration = 0L
+
+    internal val swipeCoverBlocksWindowCopy: Boolean
+        get() = coverFreeWindowGeneration != swipeCoverGeneration
+
+    private fun waitForCoverFreeWindow() {
+        if (!isAttachedToWindow || cover.nativeId?.startsWith(SWIPE_COVER_PREFIX) == true || !swipeCoverBlocksWindowCopy) return
+        val generation = swipeCoverGeneration
+        viewTreeObserver.registerFrameCommitCallback {
+            if (swipeCoverGeneration == generation) coverFreeWindowGeneration = generation
+        }
+        invalidate()
+    }
 
     var coverNativeId: String?
         get() = cover.nativeId
         set(value) {
             if (value == cover.nativeId) return
-            if (value?.startsWith(SWIPE_COVER_PREFIX) == true || cover.nativeId?.startsWith(SWIPE_COVER_PREFIX) == true) swipeCoverGeneration++
+            val changesSwipeCover = value?.startsWith(SWIPE_COVER_PREFIX) == true || cover.nativeId?.startsWith(SWIPE_COVER_PREFIX) == true
+            if (changesSwipeCover) swipeCoverGeneration++
             countedBlankCover = false
             removeCallbacks(lookAgainForContent)
             cover.cover(value)
+            if (changesSwipeCover) waitForCoverFreeWindow()
             drawn.reset()
             releaseAbortedSwipeCover()
         }
@@ -409,6 +422,7 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        waitForCoverFreeWindow()
         page?.id?.let(PhonePages::activate)
         (page as? com.ardia.browser.WebViewPage)?.logins?.show(this)
         page?.view?.value?.let { web -> if (web.parent !== host && (web.parent == null || PhonePages.parksMedia(web))) show(web) }

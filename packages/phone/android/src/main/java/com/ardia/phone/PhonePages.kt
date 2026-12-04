@@ -320,18 +320,19 @@ object PhonePages {
             Triple(visuals.generation(pageId), view, framesOf(pageId, view))
         }
         val coverAtStart = shown?.swipeCoverGeneration
-        if (windowCopy && shown?.swipeCoverInFront == true) return null
+        val allowWindowCopy = windowCopy && shown?.swipeCoverBlocksWindowCopy != true
         val started = android.os.SystemClock.uptimeMillis()
         val (viewAtStart, viewIdentity) = kotlinx.coroutines.withContext(Dispatchers.Main.immediate) { (page as? WebViewPage).let { it?.viewVersion to (it?.viewIdentity ?: 0) } }
         val cookie = snapshotCookies++
         android.os.Trace.beginAsyncSection("ardia:snapshot", cookie)
         val drawn = try {
-            page.snapshot(maxWidth, windowCopy)
+            page.snapshot(maxWidth, allowWindowCopy)
         } finally {
             android.os.Trace.endAsyncSection("ardia:snapshot", cookie)
         } ?: return null
+        val route = (page as? WebViewPage)?.lastCaptureRoute
         val viewSettled = kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
-            if (windowCopy && (views[pageId]?.get() !== shown || shown?.swipeCoverGeneration != coverAtStart || shown?.swipeCoverInFront == true)) return@withContext null
+            if (route == CaptureRoute.WindowCopy && (views[pageId]?.get() !== shown || shown?.swipeCoverGeneration != coverAtStart || shown?.swipeCoverBlocksWindowCopy == true)) return@withContext null
             val web = page as? WebViewPage
             val still = web != null && web.viewVersion == viewAtStart && web.viewIdentity == viewIdentity
             if (still) web?.whenViewMoves { moved -> scope.launch { send(pageId, "page.viewMoved", "view" to moved.toDouble(), "viewId" to viewIdentity.toDouble()) } }
@@ -342,7 +343,6 @@ object PhonePages {
             return null
         }
         val captured = android.os.SystemClock.uptimeMillis()
-        val route = (page as? WebViewPage)?.lastCaptureRoute
         val web = page.view.value
         val insets = covered ?: shown?.croppedToneInsets()
         val bare = if (route == CaptureRoute.WindowCopy && web != null && web.width > 0 && insets != null) withoutCovered(drawn, web.width, web.resources.displayMetrics.density, insets) else drawn
