@@ -735,6 +735,7 @@ impl AppCoordinator {
                 if finished_pending {
                     self.finish_webkit_load(&tab);
                 }
+                self.drop_app_link_asks_of_left_document(&tab, true);
                 self.note_document(&tab, PageEngine::Webkit);
                 self.note_document_committed_for_file_arms();
                 crate::control_events::note_webkit_commit(&tab);

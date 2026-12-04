@@ -1142,6 +1142,7 @@ impl AppCoordinator {
             EngineEvent::DocumentCommitted { tab } => {
                 self.note_document_committed_for_file_arms();
                 if let Some(tab) = self.state_tab(tab) {
+                    self.drop_app_link_asks_of_left_document(&tab, false);
                     self.capture_document_committed(&tab);
                 }
             }

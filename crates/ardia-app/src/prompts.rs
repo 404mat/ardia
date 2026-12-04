@@ -347,18 +347,22 @@ impl PromptBook {
     pub fn forget_requests_of(
         &mut self,
         tab: &TabId,
-        asked_by_page: impl Fn(&str) -> bool,
+        asked_by_page: impl Fn(&str, RequestKind) -> bool,
     ) -> Vec<(String, RequestKind)> {
         let dropped: Vec<(String, RequestKind)> = self
             .requests
             .iter()
-            .filter(|(id, (owner, _))| owner == tab && asked_by_page(id))
+            .filter(|(id, (owner, kind))| owner == tab && asked_by_page(id, *kind))
             .map(|(id, (_, kind))| (id.clone(), *kind))
             .collect();
         for (id, _) in &dropped {
             self.requests.remove(id);
         }
-        self.remove_where(tab, |entry| entry.request_id().is_some_and(&asked_by_page));
+        self.remove_where(tab, |entry| {
+            entry
+                .request_id()
+                .is_some_and(|id| dropped.iter().any(|(gone, _)| gone == id))
+        });
         dropped
     }
 

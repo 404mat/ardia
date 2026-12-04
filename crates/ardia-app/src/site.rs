@@ -865,15 +865,28 @@ impl AppCoordinator {
     }
 
     pub(crate) fn drop_page_requests(&self, tab: &TabId, webkit: bool) {
-        let dropped = self
-            .bridge
-            .lock()
-            .prompts
-            .forget_requests_of(tab, |id| id.starts_with("wk-") == webkit);
+        self.drop_requests_where(tab, "site_prompts_dropped_with_page", |id, _| {
+            id.starts_with("wk-") == webkit
+        });
+    }
+
+    pub(crate) fn drop_app_link_asks_of_left_document(&self, tab: &TabId, webkit: bool) {
+        self.drop_requests_where(tab, "app_link_asks_dropped_on_navigation", |id, kind| {
+            kind == RequestKind::ExternalApp && id.starts_with("wk-") == webkit
+        });
+    }
+
+    fn drop_requests_where(
+        &self,
+        tab: &TabId,
+        counter: &'static str,
+        which: impl Fn(&str, RequestKind) -> bool,
+    ) {
+        let dropped = self.bridge.lock().prompts.forget_requests_of(tab, which);
         if dropped.is_empty() {
             return;
         }
-        ardia_telemetry::counts::add("site_prompts_dropped_with_page", dropped.len() as u64);
+        ardia_telemetry::counts::add(counter, dropped.len() as u64);
         let engine = self.engine();
         for (id, kind) in &dropped {
             match kind {
@@ -940,6 +953,34 @@ mod tests {
         assert_eq!(field("external_app_prompts"), 1);
         assert_eq!(field("external_app_requests_without_app"), 2);
         drop(started);
+    }
+
+    #[test]
+    fn an_app_link_ask_leaves_when_its_tab_commits_another_document() {
+        let world = crate::tab_lifecycle::tests::World::new(1);
+        let tab = world.hidden[0].clone();
+        let page = world.engine_tab(&tab);
+        world.engine.emit(EngineEvent::ExternalAppRequest {
+            tab: page,
+            request: json!({ "id": "x-left", "app": "Zoom", "title": "Open Zoom?" }),
+        });
+        world.pump();
+        let asks = |world: &crate::tab_lifecycle::tests::World| {
+            world
+                .app
+                .site_page_for(&tab)
+                .and_then(|page| page.external_app)
+        };
+        assert!(asks(&world).is_some());
+        world
+            .engine
+            .emit(EngineEvent::DocumentCommitted { tab: page });
+        world.pump();
+        assert_eq!(world.app.engine_tab(&tab), Some(page));
+        assert!(
+            asks(&world).is_none(),
+            "the next document in the same tab doesn't inherit the ask"
+        );
     }
 
     #[test]
