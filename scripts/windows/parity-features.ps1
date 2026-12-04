@@ -282,6 +282,8 @@ function Case([string]$name,[scriptblock]$body) {
   captureArea=@('startup-and-native-page-host','capture-area-and-native-paste','clean-quit-before-restore')
   capture=@('startup-and-native-page-host','site-data-clearing','native-full-page-capture-and-paste','capture-area-and-native-paste','capture-cancel-and-same-origin-reload','clean-quit-before-restore')
   profiles=@('startup-and-native-page-host','duplicate-tab','restore-in-initially-unloaded-profile-prepare','clean-quit-before-restore','restore-in-initially-unloaded-profile','delete-synthetic-profile-confirmation','final-clean-quit')
+  plainHistory=@('startup-and-native-page-host','restore forward history','clean-quit-before-restore')
+  copyHistory=@('startup-and-native-page-host','restore forward history','clean-quit-before-restore')
   extensions=@('startup-and-native-page-host','synthetic-extension-popup','synthetic-extension-side-panel','clean-quit-before-restore')
  }
  if($Slice -ne 'full' -and $name -notin $allowed[$Slice]){return}
@@ -422,6 +424,40 @@ try {
   Write-Json 'visible-page-pixels' @{sampledFixturePixels=$green;stride=8;expectedColor='d6e8df'}
   Assert ($green -gt 50) 'the ordinary page child did not paint the loopback fixture block on the desktop' 
   "real GPUI root $($root.handle), dpi $($root.dpi), local page loaded"
+ }
+ Case 'restore forward history' {
+  $tested=$script:tab
+  Rpc 'tabs.navigate' @{tab=$tested;url="$script:origin/history-b"}|Out-Null
+  Wait-Tab $tested 'history-b'|Out-Null
+  if ($Slice -eq 'copyHistory') {
+   $copy=Rpc 'tabs.duplicate' @{tab=$tested}
+   $tested=$copy.id
+   Assert ([bool]$tested) 'duplicate had no tab id'
+   Wait-Tab $tested 'history-b'|Out-Null
+  }
+  Rpc 'tabs.back' @{tab=$tested}|Out-Null
+  Wait-Tab $tested 'seed-primary'|Out-Null
+  Wait-Frames 1000
+  $before=Rpc 'tabs.get' @{tab=$tested}
+  Write-Json 'history-before-close' $before
+  Assert $before.canGoForward 'page had no forward entry before closing'
+  Rpc 'close_tab' @{tab=$tested}|Out-Null
+  $entry=@(Rpc 'closed.list' @{window=$script:window})|Where-Object {$_.url -eq "$script:origin/seed-primary"}|Select-Object -First 1
+  Assert ([bool]$entry.id) 'closed entry disappeared'
+  $restored=Rpc 'closed.restore' @{window=$script:window;id=$entry.id}
+  Write-Json 'closed-restore-reply' $restored
+  $tabRow=$restored.tabs[0]
+  $reopened=if($tabRow -is [string]){$tabRow}else{$tabRow.id}
+  Assert ([bool]$reopened) 'restore had no tab id'
+  Wait-Tab $reopened 'seed-primary'|Out-Null
+  Wait-Frames 1000
+  $after=Rpc 'tabs.get' @{tab=$reopened}
+  Write-Json 'history-after-reopen' $after
+  Assert $after.canGoForward 'the reopened tab lost its forward entry'
+  Rpc 'tabs.forward' @{tab=$reopened}|Out-Null
+  Wait-Tab $reopened 'history-b'|Out-Null
+  Capture-Window 'reopened-forward'
+  'closed tab reopened at the first entry and advanced to the second fixture page'
  }
  Case 'duplicate-tab' {
   Assert ([bool]$script:tab) 'primary tab missing'

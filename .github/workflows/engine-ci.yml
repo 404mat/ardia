@@ -33,7 +33,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           github-token: ${{ github.token }}
-          run-id: 47415794953
+          run-id: 47433898906
           name: parity-dev-windows-app-host
           path: ${{ runner.temp }}/ardia-5077-windows/app
       - name: Exercise the normal GPUI app with synthetic local fixtures
@@ -55,7 +55,7 @@ jobs:
           New-Item -ItemType Directory -Path "$caseDir/results" -Force | Out-Null
           Get-FileHash "$app/chrome.dll","$app/ArdiaApp.dll","$app/Ardia.exe" -Algorithm SHA256 | ConvertTo-Json | Set-Content "$caseDir/results/artifact-hashes.json"
           $failed = $false
-          foreach ($slice in @('extensions')) {
+          foreach ($slice in @('plainHistory','copyHistory')) {
             & pwsh -NoLogo -NoProfile -File scripts/windows/parity-features.ps1 -App $app -Out "$caseDir/results/$slice" -Slice $slice
             if ($LASTEXITCODE) { $failed = $true }
           }
