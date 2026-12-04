@@ -631,7 +631,7 @@ fn cmd_w_closes_a_window_whose_profiles_hold_only_running_top_apps() {
         from_sync: false,
     });
     let work = profile(&mut w, "Work");
-    for (index, profile) in [None, Some(work.clone())].into_iter().enumerate() {
+    for (index, profile) in [None, Some(work)].into_iter().enumerate() {
         if let Some(profile) = profile {
             switch(&mut w, &win, &profile);
         }
