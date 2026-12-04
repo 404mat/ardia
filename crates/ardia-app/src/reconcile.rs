@@ -4339,11 +4339,7 @@ mod tests {
             .fail_shows
             .lock()
             .push_back("failure after the quit was cancelled".into());
-        app.page_slots(
-            window.clone(),
-            vec![(tab.clone(), after_cancel)],
-            Vec::new(),
-        );
+        app.page_slots(window.clone(), vec![(tab, after_cancel)], Vec::new());
         pump_all();
         let deadline = Instant::now() + Duration::from_secs(2);
         while Instant::now() < deadline && show_calls().len() < shown_before_quit + 3 {

@@ -643,11 +643,7 @@ mod tests {
         let menu = PageHole::new(Rect::new(300.0, 200.0, 200.0, 300.0), 10.0);
         assert_eq!(
             holes_by_tab(&frames, &[(1, scrim), (2, menu)]),
-            vec![
-                (main.clone(), scrim),
-                (main.clone(), menu),
-                (peek.clone(), menu)
-            ]
+            vec![(main.clone(), scrim), (main, menu), (peek, menu)]
         );
         assert!(holes_by_tab(&frames, &[(0, menu)]).is_empty());
     }
