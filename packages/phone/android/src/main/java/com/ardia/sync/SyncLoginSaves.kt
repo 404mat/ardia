@@ -51,7 +51,27 @@ object SyncLoginWork {
         }
     }
 
-    fun confirm(cycles: CycleCount, before: Long, stopped: () -> Boolean, holds: () -> Boolean, done: (Boolean) -> Unit) {
-        Thread({ done(cycles.endsAfter(before, CONFIRM_MS, stopped) && holds()) }, "ardia-sync-login-confirm").start()
+    class Cycles(
+        val executor: java.util.concurrent.Executor,
+        val count: CycleCount,
+        val closed: () -> Boolean,
+        val device: () -> SyncDevice,
+        val request: () -> Unit,
+        val snapshot: () -> SyncSnapshot,
+    )
+
+    fun save(cycles: Cycles, origin: String, username: String, prepared: PreparedLogin, done: (Boolean?) -> Unit) {
+        val task = Runnable {
+            val queued = if (cycles.closed()) null else runCatching { cycles.device().saveLogin(origin, username, prepared) }.getOrDefault(false)
+            if (queued != true) return@Runnable done(queued)
+            val before = cycles.count.now()
+            cycles.request()
+            Thread({ done(cycles.count.endsAfter(before, CONFIRM_MS, cycles.closed) && cycles.snapshot().holdsLogin(prepared, origin, username)) }, "ardia-sync-login-confirm").start()
+        }
+        try {
+            cycles.executor.execute(task)
+        } catch (shutDown: RejectedExecutionException) {
+            done(null)
+        }
     }
 }

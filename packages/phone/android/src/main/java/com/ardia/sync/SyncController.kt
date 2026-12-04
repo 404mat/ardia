@@ -312,20 +312,8 @@ class SyncController(
     fun prepareLogin(origin: String, username: String, password: CharArray, tab: () -> TabProfile?, done: (PreparedLogin?) -> Unit) =
         SyncLoginWork.prepare(made?.takeIf { !closed && !it.isDemo && it.isEnabled }, origin, username, password, tab, done)
 
-    fun saveLogin(origin: String, username: String, prepared: PreparedLogin, done: (Boolean?) -> Unit) {
-        val task = Runnable {
-            val queued = if (closed) null else runCatching { device.saveLogin(origin, username, prepared) }.getOrDefault(false)
-            if (queued != true) return@Runnable done(queued)
-            val before = cycleCount.now()
-            requestCycle()
-            SyncLoginWork.confirm(cycleCount, before, { closed }, { snapshot.value.holdsLogin(prepared, origin, username) }, done)
-        }
-        try {
-            executor.execute(task)
-        } catch (shutDown: RejectedExecutionException) {
-            done(null)
-        }
-    }
+    fun saveLogin(origin: String, username: String, prepared: PreparedLogin, done: (Boolean?) -> Unit) =
+        SyncLoginWork.save(SyncLoginWork.Cycles(executor, cycleCount, { closed }, { device }, ::requestCycle) { snapshot.value }, origin, username, prepared, done)
 
     fun selectProfile(profileSyncId: String?) = submit {
         device.selectedProfileId = profileSyncId
@@ -376,11 +364,7 @@ class SyncController(
         done
     }
 
-    private fun cycle() = try {
-        cycleOnce()
-    } finally {
-        cycleCount.ended()
-    }
+    private fun cycle() = try { cycleOnce() } finally { cycleCount.ended() }
 
     private fun cycleOnce() {
         cancelDebounce()
