@@ -35,7 +35,7 @@
 
  #include <memory>
  #include <string>
-@@ -117,6 +119,30 @@
+@@ -117,6 +119,29 @@
    }
 
    // OzonePlatform
@@ -45,9 +45,8 @@
 +      if (!library) {
 +        return false;
 +      }
-+      auto build = reinterpret_cast<const char* (*)()>(
-+          dlsym(library, "ArdiaWaylandClientBuild"));
-+      const char* build_id = build ? build() : nullptr;
++      const char* build_id = static_cast<const char*>(
++          dlsym(library, "ArdiaWaylandClientBuildVersion"));
 +      const bool same = dlsym(library, "wl_display_create_queue") ==
 +                            reinterpret_cast<void*>(&wl_display_create_queue) &&
 +                        build_id && std::strcmp(build_id, WAYLAND_VERSION) == 0;

@@ -130,3 +130,4 @@ chromium-win-app-user-model-id.patch
 chromium-win-companion-fullscreen.patch
 chromium-win-gpui-page-script.patch
 chromium-win-gpui-docked-devtools.patch
+chromium-win-active-extension-window.patch

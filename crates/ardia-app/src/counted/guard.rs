@@ -126,6 +126,7 @@ const REVIEWED: &[(&str, &str)] = &[
     ("scroll_phase.rs install block", "per-event"),
     ("scroll_phase.rs install block", "per-event"),
     ("scroll_phase.rs install block", "per-event"),
+    ("scroll_phase.rs install block", "per-event"),
     ("scroll_zoom.rs install block", "per-event"),
     (
         "settings_services.rs choose_unpacked_extension thread",

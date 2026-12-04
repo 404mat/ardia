@@ -197,8 +197,10 @@ typedef struct ArdiaEngineWindowSurface { uint32_t size; uint32_t kind; uint64_t
   processing when present.
 
   The Ozone adapter still compares the loaded library's `wl_display_create_queue` address with its
-  own. It also requires `ArdiaWaylandClientBuild`, exported only by the packaged client and returning
-  its compiled `WAYLAND_VERSION`, to match Ozone's compiled version. A mismatched instance, a system
+  own. It also requires the constant data symbol `ArdiaWaylandClientBuildVersion`, exported only by
+  the packaged client and containing its compiled `WAYLAND_VERSION`, to match Ozone's compiled
+  version. Read this marker as data: calling a `dlsym` accessor traps in Chromium's `cfi-icall`
+  checks before GPUI starts. A mismatched instance, a system
   library without this marker, or a default static build keeps `nativeDisplay` null. Never pass a
   private display object to another library implementation. The shared build and real compositor
   path require coordinated engine validation before the experimental flag can become a default.
