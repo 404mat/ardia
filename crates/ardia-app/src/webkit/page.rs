@@ -1070,6 +1070,7 @@ mod mac {
             self.ivars().committed_document.set(next);
             *self.ivars().committed_origin.borrow_mut() =
                 crate::webkit::site_settings::origin_of(&url);
+            forget_external_asks_for_delegate(self);
             if let Some(tab) = self.ivars().tab.borrow().as_ref() {
                 crate::webkit::services::forget_frames(tab);
                 drop_capture_requests(tab);
@@ -2348,6 +2349,7 @@ mod mac {
         cancel_history_save(&page.delegate);
         save_history_now(&page.delegate);
         forget_safety(&page.delegate);
+        forget_external_asks_for_delegate(&page.delegate);
         ardia_ui::window::native_views::set_held_elsewhere(handle_of(&page.web), false);
         ardia_ui::window::native_views::page_retired(handle_of(&page.web));
         if let Some(tab) = page.delegate.ivars().tab.borrow().as_ref() {
@@ -2686,6 +2688,7 @@ mod mac {
 
     pub fn hold_retiring(tab: &TabId) -> Option<NativeViewHandle> {
         let page = PAGES.with(|pages| pages.borrow_mut().remove(tab))?;
+        forget_external_asks_for_delegate(&page.delegate);
         *page.delegate.ivars().sink.borrow_mut() = None;
         let handle = handle_of(&page.web);
         if let Some(old) = RETIRING.with(|r| r.borrow_mut().insert(tab.clone(), page)) {
@@ -3444,8 +3447,13 @@ pub use stub::*;
 
 #[cfg(target_os = "macos")]
 pub use mac::{
-    capture_history, close_main_pump, copy_history, flush_history, history_saved_by,
-    keep_copied_history, open_blocked, resolve_external, set_history_dir,
+    capture_history, close_main_pump, copy_history, flush_history, forget_external_asks,
+    history_saved_by, keep_copied_history, open_blocked, resolve_external, set_history_dir,
+};
+
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use mac::{
+    has_external_grant_for_test, has_pending_external_for_test, seed_external_ask_for_test,
 };
 
 #[cfg(not(target_os = "macos"))]
@@ -3455,6 +3463,9 @@ pub fn open_blocked(_: &TabId, _: &str, _: bool) -> bool {
 
 #[cfg(not(target_os = "macos"))]
 pub fn resolve_external(_: &str, _: bool, _: bool) {}
+
+#[cfg(not(target_os = "macos"))]
+pub fn forget_external_asks(_: &TabId) {}
 
 #[cfg(not(target_os = "macos"))]
 pub fn set_history_dir(_: Option<PathBuf>) {}
