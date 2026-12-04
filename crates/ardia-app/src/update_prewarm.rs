@@ -251,6 +251,7 @@ type InstallCallback = Box<dyn FnOnce(InstallOutcome) + Send>;
 struct PendingSlot {
     cancelled: AtomicBool,
     callback: Mutex<Option<InstallCallback>>,
+    hold_ran_out_for: std::sync::OnceLock<String>,
 }
 
 impl PendingSlot {
@@ -258,11 +259,23 @@ impl PendingSlot {
         Self {
             cancelled: AtomicBool::new(false),
             callback: Mutex::new(Some(callback)),
+            hold_ran_out_for: std::sync::OnceLock::new(),
         }
     }
 
     fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Acquire)
+    }
+
+    fn mark_hold_ran_out(&self, version: &str) {
+        let _ = self.hold_ran_out_for.set(version.to_owned());
+    }
+
+    fn holds_install_of(&self, version: &str) -> bool {
+        self.hold_ran_out_for
+            .get()
+            .is_some_and(|held| held == version)
+            && self.is_waiting()
     }
 
     fn is_waiting(&self) -> bool {
@@ -910,6 +923,11 @@ impl State {
                 .proceeding
                 .iter()
                 .any(|(queued, slot)| queued == version && slot.is_waiting())
+            || self
+                .after_run
+                .iter()
+                .chain(&self.detached)
+                .any(|slot| slot.holds_install_of(version))
     }
 }
 
@@ -1109,6 +1127,7 @@ impl Prewarmer {
             match stopping {
                 Some(attempt) => {
                     attempt.request_stop();
+                    slot.mark_hold_ran_out(version);
                     state.untrack(&slot);
                     state.after_run.push(Arc::clone(&slot));
                     (true, None)
@@ -2834,6 +2853,47 @@ sleep 0.2
             rx.recv_timeout(Duration::from_secs(2)).unwrap(),
             InstallOutcome::Reject
         );
+    }
+
+    #[test]
+    fn no_replacement_prewarm_starts_while_a_timed_out_install_waits_on_its_build() {
+        let prewarmer = fresh_prewarmer();
+        let (slot, _rx) = recording_slot();
+        prewarmer.state.lock().scanning.push(Arc::clone(&slot));
+        let running = Attempt::unstarted("146".into());
+        assert!(
+            prewarmer
+                .claim(&parked_copy(), Arc::clone(&running), guard(None, None))
+                .is_some()
+        );
+        prewarmer.install_hold_ran_out("146", Arc::clone(&slot), Duration::from_secs(30));
+        assert!(running.is_stopped());
+        let replacement = StagedCopy {
+            bundle: PathBuf::from("/tmp/Ardia-replacement.app"),
+            ..parked_copy()
+        };
+        assert!(
+            prewarmer
+                .claim(
+                    &replacement,
+                    Attempt::unstarted("146".into()),
+                    guard(None, None)
+                )
+                .is_none(),
+            "a replacement prewarm would still be running when the fallback tells Sparkle to proceed"
+        );
+        slot.cancel();
+        assert!(
+            prewarmer
+                .claim(
+                    &replacement,
+                    Attempt::unstarted("146".into()),
+                    guard(None, None)
+                )
+                .is_some(),
+            "once the install is dismissed, the build can be prewarmed again"
+        );
+        prewarmer.stop();
     }
 
     #[test]
