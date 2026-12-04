@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import { Pressable, ScrollView, StyleSheet, useWindowDimensions, View, type PressableAndroidRippleConfig, type PressableStateCallbackType, type StyleProp, type ViewStyle } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { useMenuTitle } from "../../state/page/hooks";
@@ -35,6 +35,8 @@ export function AddressButton({ testID, label, hint, onPress, lineHeight, lines,
   const { fontScale } = useWindowDimensions();
   const maxHeight = Math.ceil(lineHeight * Math.max(1, fontScale) * lines);
   const [overflows, setOverflows] = useState(false);
+  const measured = useRef({ content: 0, viewport: 0 });
+  const measureOverflow = () => setOverflows(measured.current.content > (measured.current.viewport || maxHeight) + 1);
   const scrollsAddress = useMemo(() => Gesture.Native().disallowInterruption(true).shouldCancelWhenOutside(false).enabled(overflows), [overflows]);
   const framePressStyle = usePressStyle(pressKind ?? "text", { style });
   const textPressStyle = usePressStyle(pressKind ?? "text", { style: styles.textPress });
@@ -49,7 +51,14 @@ export function AddressButton({ testID, label, hint, onPress, lineHeight, lines,
         bounces={false}
         overScrollMode="never"
         showsVerticalScrollIndicator={overflows}
-        onContentSizeChange={(_, height) => setOverflows(height > maxHeight + 1)}
+        onLayout={(event) => {
+          measured.current.viewport = event.nativeEvent.layout.height;
+          measureOverflow();
+        }}
+        onContentSizeChange={(_, height) => {
+          measured.current.content = height;
+          measureOverflow();
+        }}
       >
         <Pressable testID={`${testID}Text`} accessible={false} importantForAccessibility="no" android_ripple={ripple} onPress={onPress} style={pressKind ? textPressStyle : styles.textPress}>
           {children}
