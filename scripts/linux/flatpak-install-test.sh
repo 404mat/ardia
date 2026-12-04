@@ -78,7 +78,7 @@ done
 echo "ok   desktop entries and icon exported, links open in $app"
 flatpak run --command=sh "$app" -c "test -f /app/lib/ardia/chrome-sandbox && test ! -u /app/lib/ardia/chrome-sandbox && test -f /app/etc/cobalt.ini && test -x /app/bin/zypak-wrapper.sh" || fail "the Flatpak lacks cobalt.ini, zypak or a plain chrome-sandbox for zypak to stand in for"
 permissions=$(flatpak info --user --show-permissions "$app")
-for want in shared=network shared=ipc sockets=wayland sockets=fallback-x11 sockets=pulseaudio devices=all filesystems=xdg-download; do
+for want in shared=network shared=ipc sockets=wayland sockets=x11 sockets=pulseaudio devices=all filesystems=xdg-download; do
   values=$(grep "^${want%%=*}=" <<<"$permissions" | cut -d= -f2-)
   [[ ";$values" == *";${want#*=};"* ]] || fail "the permissions lack $want: $permissions"
 done
