@@ -15,9 +15,13 @@ class GpuiObserverTeardownTests(unittest.TestCase):
     def test_tab_owned_popup_helper_can_die_before_web_contents(self):
         source = HOST.read_text()
         teardown = method(source, 'void AppTabObserver::WebContentsDestroyed()').replace('AppTabObserver::', '')
+        teardown += '\n' + method(source, 'void AppTabObserver::SendBlockedPopup(').replace('AppTabObserver::', '')
         fixture = r'''
 #include <cassert>
+#include <cstdint>
 #include <utility>
+#include <map>
+namespace base { struct DictValue {}; }
 struct AppTabObserver;
 struct WebContents {};
 namespace blocked_content {
@@ -27,6 +31,7 @@ struct PopupBlockerTabHelper {
   inline static PopupBlockerTabHelper* current = nullptr;
   static PopupBlockerTabHelper* FromWebContents(WebContents*) { return current; }
   PopupBlockerTabHelper* manager() { assert(live); return this; }
+  std::map<int, int> GetBlockedPopupRequests() { assert(live); return {{1, 1}}; }
   void RemoveObserver(AppTabObserver*) { assert(live); ++removals; }
 };
 }
@@ -50,6 +55,8 @@ struct AppTabObserver {
   blocked_content::PopupBlockerTabHelper* popups_ = nullptr;
   Source* zoom_ = nullptr;
   Source* find_helper_ = nullptr;
+  int sent = 0;
+  void Send(const char*, base::DictValue) { ++sent; }
   WebContents* web_contents() { return &contents; }
   ARDIA_TEARDOWN
 };
@@ -61,6 +68,8 @@ int main() {
   live.zoom_ = &zoom;
   live.find_helper_ = &find;
   blocked_content::PopupBlockerTabHelper::current = &helper;
+  live.SendBlockedPopup(1, {});
+  assert(live.sent == 1);
   live.WebContentsDestroyed();
   assert(helper.removals == 1 && zoom.removals == 1 && find.removals == 1);
   assert(!live.zoom_ && !live.find_helper_);
@@ -68,6 +77,8 @@ int main() {
   tab_ended_first.popups_ = &helper;
   blocked_content::PopupBlockerTabHelper::current = nullptr;
   helper.live = false;
+  tab_ended_first.SendBlockedPopup(1, {});
+  assert(tab_ended_first.sent == 0);
   tab_ended_first.WebContentsDestroyed();
   assert(helper.removals == 1 && !tab_ended_first.observing_popups_);
   assert(TheHost().destroyed == 2);

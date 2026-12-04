@@ -541,12 +541,29 @@ void LinuxExtensionSurfaces::Invoke(const std::string& method, const base::DictV
   Fail(std::move(done), "ERR_UNKNOWN_CALL", "Unknown extension view operation");
 }
 
-void LinuxExtensionSurfaces::Create(const base::DictValue& args, Profile* profile, uint64_t generation, Done done) {
+void LinuxExtensionSurfaces::CreateNative(const base::DictValue& args, Profile* profile, Done done) {
+  Create(args, profile, 1, std::move(done), true);
+}
+
+content::WebContents* LinuxExtensionSurfaces::NativeContents(int id) const {
+  auto found = surfaces_.find(id);
+  return found == surfaces_.end() ? nullptr : found->second->contents();
+}
+
+void LinuxExtensionSurfaces::PlaceNative(int id, const gfx::Rect& bounds, bool visible) {
+  auto found = surfaces_.find(id);
+  if (found != surfaces_.end()) found->second->Place(bounds, visible, std::nullopt);
+}
+
+void LinuxExtensionSurfaces::Create(const base::DictValue& args, Profile* profile, uint64_t generation, Done done,
+                                    bool native) {
   ext::SurfaceRequest request;
   if (const auto invalid = ext::ValidateSurfaceRequest(args, &request); !invalid.empty())
     return Fail(std::move(done), "ERR_EXTENSION_VIEW_REQUEST", invalid);
   std::string code;
-  Profile* owner = browser_ ? LinuxExtensionViewProfile(profile, *args.FindString("profile"), &code) : nullptr;
+  Profile* owner = native ? (browser_ && browser_->GetProfile() == profile && profile &&
+                              !profile->ShutdownStarted() ? profile : nullptr)
+                          : browser_ ? LinuxExtensionViewProfile(profile, *args.FindString("profile"), &code) : nullptr;
   if (!owner) {
     return Fail(std::move(done), code.empty() ? "ERR_WINDOW_CLOSED" : code,
                 code == "ERR_PROFILE_ENDING" ? "This private session is closing"

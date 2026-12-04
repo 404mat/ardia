@@ -28,6 +28,17 @@
  },
  "rows": [
   {
+   "id": "linux-gpui-extension-views",
+   "source": "frame",
+   "guard": "GPUI extension surfaces use Chromium ExtensionViewHostFactory through LinuxExtensionSurfaces. Native creation requires the exact source browser profile, enabled extension, valid chrome-extension URL and incognito eligibility, with four surfaces per attached app window. Programmatic popup callbacks pin the source document and expire. Native close tasks carry a surface generation, and ordinary page commands and script evaluation are refused for extension views. App-window, source-browser, extension unload and renderer loss retire the owned surface.",
+   "checks": [
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_extension_views.cc#void LinuxExtensionSurfaces::Create",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_app_host.cc#void OpenExtensionView",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_app_host.cc#void CloseExtensionSurfaceIfCurrent"
+   ],
+   "detected": false
+  },
+  {
    "id": "linux-wayland-native-host",
    "source": "native",
    "guard": "Experimental shared-display startup requires matching libwayland implementations and toolkit-owned surface/output tags. Registered parent surfaces must use the engine display and match their numeric handles. Placement resolves only live owned page tokens, checks the lease and same-parent sibling, rejects retiring profiles and invalid dimensions or scale, and hides unsupported composition. Native callbacks use registry IDs rather than borrowed Rust stack pointers.",
