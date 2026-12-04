@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
-usage='usage: scripts/linux/release.sh <version> [--engine exact|nearest|<dir>] [--app-lib <path>] [--plugin-host <path>] [--ubo-dir <dir>] [--update-verify <path>] [--out <dir>] [--update-key <pem>] [--allow-dirty] [--skip-smoke]
+usage='usage: scripts/linux/release.sh <version> [--engine exact|nearest|<dir>] [--app-lib <path>] [--plugin-host <path>] [--plugin-launcher <path>] [--ubo-dir <dir>] [--update-verify <path>] [--out <dir>] [--update-key <pem>] [--allow-dirty] [--skip-smoke]
 
 Builds the Linux x64 GPUI release of Ardia <version> (a -nightly.<n> version is
 a nightly), the Linux counterpart of scripts/release.sh: it fetches the engine,
 builds libardia_app.so from crates/ardia-app-host with ARDIA_RELEASE_VERSION,
-optionally bundles ardia-plugin-host when present, fetches the pinned ardia CLI,
+optionally bundles ardia-plugin-host when present, builds the static
+ardia-plugin-launcher that runs desktop plugins, fetches the pinned ardia CLI,
 builds lib/ardia/ardia-update-verify (scripts/linux/update-verify.sh), prepares
 uBlock Origin via crates/ardia-app/resources/ubo.sh, packages
 Ardia-<version>-linux-x64.tar.xz with lib/ardia/VERSION and the CLI, and the
@@ -23,6 +24,7 @@ manifest Ardia-<version>-linux-update.txt (scripts/linux/sign-update.mjs).
   --engine DIR         an engine dir or Chromium out dir, read only
   --app-lib FILE       prebuilt libardia_app_host.so (default: build crates/ardia-app-host)
   --plugin-host FILE   prebuilt ardia-plugin-host (default: build when present)
+  --plugin-launcher FILE prebuilt static ardia-plugin-launcher (default: build it)
   --ubo-dir DIR        prepared uBlock Origin directory (default: scripts/linux/fetch-ubo.sh)
   --update-verify FILE prebuilt ardia-update-verify (default: scripts/linux/update-verify.sh)
   --out DIR            where the assets go (default dist/<version>/linux)
@@ -38,6 +40,7 @@ version=""
 engine_mode=exact
 app_lib=""
 plugin_host=""
+plugin_launcher=""
 ubo_dir=""
 update_verify=""
 out=""
@@ -50,6 +53,7 @@ while [ $# -gt 0 ]; do
     --engine) [ $# -ge 2 ] || die "--engine needs exact, nearest or a directory"; engine_mode=$2; shift 2 ;;
     --app-lib) [ $# -ge 2 ] || die "--app-lib needs a file"; app_lib=$2; shift 2 ;;
     --plugin-host) [ $# -ge 2 ] || die "--plugin-host needs a file"; plugin_host=$2; shift 2 ;;
+    --plugin-launcher) [ $# -ge 2 ] || die "--plugin-launcher needs a file"; plugin_launcher=$2; shift 2 ;;
     --ubo-dir) [ $# -ge 2 ] || die "--ubo-dir needs a directory"; ubo_dir=$2; shift 2 ;;
     --update-verify) [ $# -ge 2 ] || die "--update-verify needs a file"; update_verify=$2; shift 2 ;;
     --out) [ $# -ge 2 ] || die "--out needs a directory"; out=$2; shift 2 ;;
@@ -72,6 +76,10 @@ fi
 if [ -n "$plugin_host" ]; then
   [ -x "$plugin_host" ] || die "no executable plugin host at $plugin_host"
   plugin_host=$(cd "$(dirname "$plugin_host")" && pwd -P)/$(basename "$plugin_host")
+fi
+if [ -n "$plugin_launcher" ]; then
+  [ -x "$plugin_launcher" ] || die "no executable plugin launcher at $plugin_launcher"
+  plugin_launcher=$(cd "$(dirname "$plugin_launcher")" && pwd -P)/$(basename "$plugin_launcher")
 fi
 if [ -n "$ubo_dir" ]; then
   [ -d "$ubo_dir" ] || die "no uBlock Origin directory at $ubo_dir"
@@ -110,7 +118,7 @@ node scripts/lib/release-note.mjs "$notes" headline >/dev/null \
 
 release_output_entry() {
   case $1 in
-    provenance.txt|.ardia-linux-release|app-lib-build.log|plugin-host-build.log|update-verify.log|ubo.log|rpm-build.log|flatpak-build.log|smoke|smoke-deb|smoke-rpm|smoke-appimage) return 0 ;;
+    provenance.txt|.ardia-linux-release|app-lib-build.log|plugin-host-build.log|plugin-launcher-build.log|update-verify.log|ubo.log|rpm-build.log|flatpak-build.log|smoke|smoke-deb|smoke-rpm|smoke-appimage) return 0 ;;
     Ardia-*-linux-x64.tar.xz|Ardia-*-linux-x64.tar.xz.sha256) return 0 ;;
     Ardia-*-linux-x64.deb|Ardia-*-linux-x64.deb.sha256|Ardia-*-linux-x64.AppImage|Ardia-*-linux-x64.AppImage.sha256) return 0 ;;
     Ardia-*-linux-x64.rpm|Ardia-*-linux-x64.rpm.sha256|Ardia-*-linux-x64.flatpak|Ardia-*-linux-x64.flatpak.sha256) return 0 ;;
@@ -194,6 +202,13 @@ if [ -z "$plugin_host" ] && [ -f "$root/packages/plugin-broker/crates/host/Cargo
   fi
 fi
 
+if [ -z "$plugin_launcher" ]; then
+  echo "==> Plugin launcher (packages/plugin-broker)"
+  plugin_launcher=$(scripts/linux/build-gpui.sh plugin-launcher 2>"$out/plugin-launcher-build.log") \
+    || { tail -20 "$out/plugin-launcher-build.log" >&2; die "building ardia-plugin-launcher failed ($out/plugin-launcher-build.log)"; }
+  [ -x "$plugin_launcher" ] || die "the build left no $plugin_launcher"
+fi
+
 echo "==> ardia command (pinned in apps/browser/official-plugins.json)"
 python3 -I scripts/release/official-plugins.py ${OFFICIAL_PLUGINS_FROM:+--from "$OFFICIAL_PLUGINS_FROM"} linux-cli "$version" "$out/$cli_name" \
   || die "the pinned ardia command couldn't be fetched and verified"
@@ -218,6 +233,7 @@ package_args=(
   --version "$version"
   --cli "$out/$cli_name"
   --update-verify "$update_verify"
+  --plugin-launcher "$plugin_launcher"
   --destination "$out/$package_name"
   --deb "$out/$deb_name"
   --appimage "$out/$appimage_name"
@@ -274,6 +290,7 @@ write_provenance() {
     if [ -n "$plugin_host" ]; then
       echo "plugin host $(sha256sum "$plugin_host" | cut -d' ' -f1)  ardia-plugin-host"
     fi
+    echo "plugin launcher $(sha256sum "$plugin_launcher" | cut -d' ' -f1)  ardia-plugin-launcher"
     echo "package $(cut -d' ' -f1 "$out/$package_name.sha256")  $package_name"
     echo "deb $(cut -d' ' -f1 "$out/$deb_name.sha256")  $deb_name"
     if [ -z "$rpm_dropped" ]; then

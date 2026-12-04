@@ -90,6 +90,104 @@ fn press(cx: &mut TestAppContext, window: AnyWindowHandle, node: NodeId) {
     cx.run_until_parked();
 }
 
+#[gpui::test]
+fn fallback_confirmation_wraps_and_exposes_the_actual_safe_and_replace_choices(
+    cx: &mut TestAppContext,
+) {
+    const MESSAGE: &str = "Import this data as a new profile to avoid data loss. If you replace a profile, your passwords, cookies, and payment info will be replaced, while your bookmarks and history will be combined.";
+    cx.update(|cx| cx.set_prompt_builder(gpui::fallback_prompt_renderer));
+    let dimensions = gpui::size(gpui::px(640.), gpui::px(600.));
+    let handle = cx.open_window(dimensions, |_, _| gpui::Empty);
+    let mut answer = handle
+        .update(cx, |_, window, cx| {
+            assert_eq!(window.viewport_size(), dimensions);
+            window.prompt(
+                gpui::PromptLevel::Warning,
+                "Import as new profile?",
+                Some(MESSAGE),
+                &[
+                    gpui::PromptButton::cancel("Import as new profile"),
+                    gpui::PromptButton::new("Replace this profile"),
+                ],
+                cx,
+            )
+        })
+        .unwrap();
+    let tree = spoken(cx, handle.into());
+    assert_spoken(
+        &tree,
+        &[
+            (Role::Dialog, "Import as new profile?"),
+            (Role::Label, MESSAGE),
+            (Role::Button, "Import as new profile"),
+            (Role::Button, "Replace this profile"),
+        ],
+    );
+    handle
+        .update(cx, |_, window, _| {
+            let card = window.debug_bounds("fallback-prompt").unwrap();
+            let detail = window.debug_bounds("fallback-prompt-detail").unwrap();
+            assert!(detail.size.height > gpui::px(32.));
+            assert!(card.contains(&detail.origin));
+            assert!(card.contains(&detail.bottom_right()));
+            for index in 0..2 {
+                let button = window
+                    .debug_bounds(&format!("prompt-action-{index}"))
+                    .unwrap();
+                assert!(card.contains(&button.origin));
+                assert!(card.contains(&button.bottom_right()));
+            }
+        })
+        .unwrap();
+    let replace = find(&tree, Role::Button, "Replace this profile");
+    assert!(replace.presses);
+    press(cx, handle.into(), replace.node);
+    assert_eq!(answer.try_recv().unwrap(), Some(1));
+    for (navigation, key, expected) in [
+        ("", "space", 0),
+        ("tab", "enter", 1),
+        ("shift-tab", "space", 1),
+        ("tab", "escape", 0),
+    ] {
+        let mut answer = handle
+            .update(cx, |_, window, cx| {
+                let answer = window.prompt(
+                    gpui::PromptLevel::Warning,
+                    "Import as new profile?",
+                    Some(MESSAGE),
+                    &[
+                        gpui::PromptButton::cancel("Import as new profile"),
+                        gpui::PromptButton::new("Replace this profile"),
+                    ],
+                    cx,
+                );
+                window.draw(cx).clear(cx);
+                answer
+            })
+            .unwrap();
+        if !navigation.is_empty() {
+            cx.simulate_keystrokes(handle.into(), navigation);
+            handle
+                .update(cx, |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+        }
+        cx.simulate_keystrokes(handle.into(), key);
+        handle
+            .update(cx, |_, window, cx| {
+                use gpui::InputEvent as _;
+                let keystroke = gpui::Keystroke::parse_with_os(key, cx.platform_info().os).unwrap();
+                window.dispatch_event(gpui::KeyUpEvent { keystroke }.to_platform_input(), cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            answer.try_recv().unwrap(),
+            Some(expected),
+            "{navigation} {key}"
+        );
+    }
+}
+
 fn titled(browser: &Browser, cx: &mut TestAppContext, url: &str, title: &str) -> TabId {
     let tab = browser.new_tab(cx, url);
     browser.act(

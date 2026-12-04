@@ -2063,6 +2063,11 @@
     if (config.fieldProvider !== undefined) handlers.fieldProvider(config.fieldProvider);
   };
   send("hello", { top: isTop, url: location.href });
+  addEventListener("pageshow", guard((e) => {
+    if (!e.isTrusted || !e.persisted) return;
+    send("hello", { top: isTop, url: location.href });
+    refreshNowPlaying();
+  }));
   const documentGetter = (name) => {
     const descriptor = Object.getOwnPropertyDescriptor(Document.prototype, name);
     return descriptor && descriptor.get;

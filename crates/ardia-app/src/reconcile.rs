@@ -158,7 +158,11 @@ pub(crate) enum ExpectedProfile {
     },
 }
 
-fn contents_background(state: &BrowserState, window: &WindowId, system_dark: bool) -> Rgba {
+pub(crate) fn contents_background(
+    state: &BrowserState,
+    window: &WindowId,
+    system_dark: bool,
+) -> Rgba {
     let treatment = state.theme(window.as_str(), system_dark, false).treatment();
     let base = if treatment.dark {
         ardia_theme::RgbaColor::rgb8(36, 36, 36)
