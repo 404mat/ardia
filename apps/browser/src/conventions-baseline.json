@@ -47,7 +47,7 @@
   },
   "file-names": {},
   "bare-sleep": {
-    ".claude/skills/release/scripts/smoke.sh": 2,
+    ".agents/skills/release/scripts/smoke.sh": 2,
     "apps/phone/scripts/corex-build": 1,
     "apps/phone/scripts/corex-test": 1,
     "apps/phone/scripts/ios-update-launch-check": 2,
