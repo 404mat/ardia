@@ -196,11 +196,12 @@ public static class PrecisionPad {
   [FieldOffset(0)] public uint type;
   [FieldOffset(8)] public Info info;
  }
+ [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
  [DllImport("user32.dll",SetLastError=true)] public static extern IntPtr CreateSyntheticPointerDevice2(ref Creation parameters);
  [DllImport("user32.dll",SetLastError=true)] public static extern bool InjectSyntheticPointerInput(IntPtr device,[In] Contact[] contacts,uint count);
  [DllImport("user32.dll")] public static extern void DestroySyntheticPointerDevice(IntPtr device);
  public static IntPtr Create() {
-  Creation p=new Creation {type=5,maxCount=2,feedback=3,monitor=IntPtr.Zero,width=12000,height=8000,options=1};
+  Creation p=new Creation {type=5,maxCount=2,feedback=3,monitor=IntPtr.Zero,width=12000,height=8000,options=3};
   return CreateSyntheticPointerDevice2(ref p);
  }
  public static int Frame(IntPtr device,int displacement,uint flags) {
@@ -482,8 +483,11 @@ try {
   [ArdiaNative]::SetForegroundWindow([IntPtr]$root.handle)|Out-Null
   [ArdiaNative]::SetCursorPos([int]($page.left+$point.x),[int]($page.top+$point.y))|Out-Null
   Wait-Frames 250
+  $hit=[ArdiaNative]::WindowFromPoint([ArdiaNative+ScreenPoint]@{X=[int]($page.left+$point.x);Y=[int]($page.top+$point.y)})
+  Write-Json "$label-target" @{foreground=[PrecisionPad]::GetForegroundWindow().ToInt64();root=$root;page=$page;hit=$hit.ToInt64();point=$point}
   $device=[PrecisionPad]::Create()
   Assert ($device -ne [IntPtr]::Zero) "ordinary precision touchpad creation failed: $([Runtime.InteropServices.Marshal]::GetLastWin32Error())"
+  Wait-Frames 700
   $frames=[Collections.Generic.List[object]]::new()
   $before=@{state=(Latest);tab=(Rpc 'tabs.get' @{tab=$script:tab})}
   try {
@@ -498,7 +502,7 @@ try {
    $frames.Add(@{phase=if($cancel){'cancel-up'}else{'up'};error=[PrecisionPad]::Frame($device,($direction*$distance),$flags)})
    Wait-Frames 1100
    $after=@{state=(Latest);tab=(Rpc 'tabs.get' @{tab=$script:tab});status=(Rpc 'status')}
-   $script:gestures.Add(@{label=$label;target=$target;direction=$direction;distanceHimetric=$distance;cancel=$cancel;api='CreateSyntheticPointerDevice2 options=SDCO_PHYSICAL_SIZE, InjectSyntheticPointerInput PT_TOUCHPAD';infoBytes=[Runtime.InteropServices.Marshal]::SizeOf([type][PrecisionPad+Info]);contactBytes=[Runtime.InteropServices.Marshal]::SizeOf([type][PrecisionPad+Contact]);frames=$frames;before=$before;after=$after})
+   $script:gestures.Add(@{label=$label;target=$target;direction=$direction;distanceHimetric=$distance;cancel=$cancel;api='CreateSyntheticPointerDevice2 options=SDCO_PHYSICAL_SIZE|SDCO_TOUCHPAD_GESTURE_ONLY, InjectSyntheticPointerInput PT_TOUCHPAD';infoBytes=[Runtime.InteropServices.Marshal]::SizeOf([type][PrecisionPad+Info]);contactBytes=[Runtime.InteropServices.Marshal]::SizeOf([type][PrecisionPad+Contact]);frames=$frames;before=$before;after=$after})
    Write-Json 'gestures' $script:gestures
    Capture-Window $label
    Assert (@($frames|Where-Object {$_.error -ne 0}).Count -eq 0) 'an ordinary touchpad contact injection failed'
