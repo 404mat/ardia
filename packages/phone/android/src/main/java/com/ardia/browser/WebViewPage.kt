@@ -416,7 +416,7 @@ internal class WebViewPage(
         val topPixels = sampleBand(web, top, route) ?: return@withContext null
         if (webView !== web || ToneRoute.of(PageCapture.windowCopyIsTrustworthy(web)) != route) return@withContext null
         val bottomPixels = sampleBand(web, bottom, route) ?: return@withContext null
-        if (webView !== web) return@withContext null
+        if (webView !== web || ToneRoute.of(PageCapture.windowCopyIsTrustworthy(web)) != route) return@withContext null
         val tone = PageTone(ToneSampler.dominant(topPixels), ToneSampler.dominant(bottomPixels), ToneSampler.shade(topPixels), ToneSampler.shade(bottomPixels))
         if (tone == PageTone()) null else tone
     }
