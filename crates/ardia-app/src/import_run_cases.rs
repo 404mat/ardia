@@ -42,6 +42,40 @@ fn plan_for(source: &str, path: &str, kinds: &[&str]) -> ImportPlan {
     }
 }
 
+#[test]
+fn desktop_firefox_and_zen_read_bookmarks_history_tabs_and_favicons() {
+    for (source, folder) in [
+        (
+            "firefox",
+            "home/Library/Application Support/Firefox/Profiles/abcd1234.default-release",
+        ),
+        (
+            "zen",
+            "home/Library/Application Support/zen/Profiles/zen12345.Default (release)",
+        ),
+    ] {
+        let plan = plan_for(source, folder, &["bookmarks", "history", "tabs"]);
+        let places = fixture(folder).join("places.sqlite");
+        let before = std::fs::read(&places).unwrap();
+        let read = read_plan(&plan, None, &AtomicBool::new(false)).unwrap();
+        assert_eq!(read.len(), 1);
+        let profile = &read[0];
+        assert!(profile.bookmarks.as_ref().unwrap().as_ref().is_ok());
+        assert!(
+            !profile
+                .history
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(!profile.tabs.as_ref().unwrap().as_ref().unwrap().is_empty());
+        assert!(!profile.favicons.is_empty());
+        assert_eq!(std::fs::read(&places).unwrap(), before);
+    }
+}
+
 fn chrome(kinds: &[&str]) -> ImportPlan {
     plan_for(
         "chrome",
