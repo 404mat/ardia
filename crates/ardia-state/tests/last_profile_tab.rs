@@ -1,6 +1,6 @@
 mod common;
 
-use ardia_state::actions::Action;
+use ardia_state::actions::{Action, NewTab};
 use ardia_state::ids::{ProfileId, TabId, WindowId};
 use ardia_state::windows::WindowKind;
 use common::{World, check_invariants};
@@ -117,4 +117,70 @@ fn a_window_with_only_one_profile_still_closes_with_its_last_tab() {
             .values()
             .any(|x| x.id == other && x.kind == WindowKind::Main)
     );
+}
+
+#[test]
+fn reopen_closed_tab_undoes_the_close_that_switched_the_profile() {
+    let mut w = World::new();
+    let win = w.open();
+    let personal = w.default_profile();
+    let older = w.open_tab(&win, "https://older-personal.test/");
+    w.open_tab(&win, "https://personal.test/");
+    w.close(&[&older]);
+    let work = profile(&mut w, "Work");
+    switch(&mut w, &win, &work);
+    w.open_tab(&win, "https://video.test/");
+    let work_tabs = shown_tabs(&w, &win);
+    close_last(&mut w, work_tabs);
+    assert_eq!(w.state.windows[&win].profile_id, personal);
+
+    w.act(Action::ReopenClosed {
+        window: Some(win.clone()),
+    });
+
+    assert_eq!(
+        w.state.windows[&win].profile_id, work,
+        "the first Reopen Closed Tab goes back to the profile the close left"
+    );
+    assert_eq!(w.active_url(&win), "https://video.test/");
+    assert!(
+        w.state
+            .closed
+            .tabs
+            .iter()
+            .any(|c| c.tab.url == "https://older-personal.test/"),
+        "the older close is still waiting its turn"
+    );
+    check_invariants(&w.state);
+}
+
+#[test]
+fn a_tab_opened_in_the_background_does_not_make_its_profile_the_next_one_shown() {
+    let mut w = World::new();
+    let win = w.open();
+    let personal = w.default_profile();
+    w.open_tab(&win, "https://personal.test/");
+    let school = profile(&mut w, "School");
+    let work = profile(&mut w, "Work");
+    switch(&mut w, &win, &school);
+    let school_tab = w.open_tab(&win, "https://school.test/");
+    switch(&mut w, &win, &work);
+    w.open_tab(&win, "https://work.test/");
+    w.act(Action::NewTab {
+        window: win.clone(),
+        tab: NewTab {
+            url: Some("https://background.test/".into()),
+            profile: Some(personal.clone()),
+            background: true,
+            ..NewTab::default()
+        },
+    });
+    assert_eq!(w.state.windows[&win].profile_id, work);
+    let work_tabs = shown_tabs(&w, &win);
+
+    close_last(&mut w, work_tabs);
+
+    assert_eq!(w.state.windows[&win].profile_id, school);
+    assert_eq!(w.active(&win), school_tab);
+    check_invariants(&w.state);
 }

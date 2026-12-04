@@ -102,6 +102,13 @@ pub struct ClosedTab {
         deserialize_with = "json::true_flag"
     )]
     pub small: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "json::is_false",
+        serialize_with = "json::serialize_true",
+        deserialize_with = "json::true_flag"
+    )]
+    pub switched_window: bool,
     #[serde(flatten)]
     pub extra: Fields,
 }
@@ -111,6 +118,10 @@ impl ClosedTab {
         row.as_object().is_some_and(|f| {
             json::string(f.get("id")) && f.get("tab").is_some_and(TabSnapshot::row_is_valid)
         })
+    }
+
+    pub fn reopens_in(&self, window: &WindowId) -> bool {
+        self.switched_window && self.window_id == *window
     }
 }
 

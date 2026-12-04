@@ -219,6 +219,7 @@ impl Tx<'_> {
             pinned_tile: false,
             pin_key: tab.pin_key.clone(),
             small,
+            switched_window: false,
             extra: Default::default(),
         }
     }
@@ -625,17 +626,38 @@ impl Tx<'_> {
                 }
             }
         }
-        self.remove_tabs(&regular, record);
+        let closed = self.remove_tabs(&regular, record);
         for (window, profile) in switches {
             match self.switch_profile(&window, &profile) {
-                Ok(()) => self
-                    .out
-                    .counts
-                    .push(("last_profile_tab_closes_show_next_profile", 1)),
+                Ok(()) => {
+                    self.mark_switched_window(&closed, &window);
+                    self.out
+                        .counts
+                        .push(("last_profile_tab_closes_show_next_profile", 1));
+                }
                 Err(_) => {
                     self.close_window(&window, false);
                 }
             }
+        }
+    }
+
+    fn mark_switched_window(&mut self, closed: &[ClosedTab], window: &WindowId) {
+        let marked: HashSet<&EntryId> = closed
+            .iter()
+            .filter(|c| c.window_id == *window)
+            .map(|c| &c.id)
+            .collect();
+        if marked.is_empty() {
+            return;
+        }
+        for entry in self
+            .closed_mut()
+            .tabs
+            .iter_mut()
+            .filter(|c| marked.contains(&c.id))
+        {
+            entry.switched_window = true;
         }
     }
 

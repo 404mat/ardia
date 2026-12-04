@@ -82,7 +82,7 @@ pub fn recently_closed_in(
     let mut entries: Vec<(ardia_state::Millis, EntryId, String)> = Vec::new();
     for closed in state.closed.tabs.iter() {
         let profile = &closed.tab.profile_id;
-        if !listed(Some(profile)) {
+        if !listed(Some(profile)) && !window.is_some_and(|w| closed.reopens_in(w)) {
             continue;
         }
         let title = if closed.tab.title.is_empty() {
@@ -1667,6 +1667,94 @@ mod tests {
         assert_eq!(profile_neighbor(&state, &first, 1), Some(second.clone()));
         assert_eq!(profile_neighbor(&state, &first, -1), Some(second.clone()));
         assert_eq!(profile_neighbor(&state, &second, 1), Some(first));
+    }
+
+    #[test]
+    fn history_lists_the_tab_whose_close_switched_the_window_to_another_profile() {
+        let mut state = BrowserState::from_session(
+            ardia_state::persistence::session::SessionData::fresh(Default::default()),
+            1,
+        );
+        let ids = ardia_state::ids::IdGen::with_launch("menu-switch");
+        let mut now = 1;
+        let mut act = |state: &mut BrowserState, action: Action| {
+            now += 1_000;
+            state.apply(action, now, &ids).expect("the action applies")
+        };
+        let window = act(
+            &mut state,
+            Action::OpenWindow {
+                kind: WindowKind::Main,
+                profile: None,
+                url: None,
+                frame: None,
+            },
+        )
+        .window
+        .expect("a window");
+        let personal = state.windows[&window].profile_id.clone();
+        act(
+            &mut state,
+            Action::NewTab {
+                window: window.clone(),
+                tab: ardia_state::NewTab {
+                    url: Some("https://personal.example/".into()),
+                    ..ardia_state::NewTab::default()
+                },
+            },
+        );
+        let work = act(
+            &mut state,
+            Action::CreateProfile {
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            },
+        )
+        .profile
+        .expect("a profile");
+        act(
+            &mut state,
+            Action::SwitchProfile {
+                window: window.clone(),
+                profile: work,
+            },
+        );
+        act(
+            &mut state,
+            Action::NewTab {
+                window: window.clone(),
+                tab: ardia_state::NewTab {
+                    url: Some("https://video.example/".into()),
+                    ..ardia_state::NewTab::default()
+                },
+            },
+        );
+        let work_tabs: Vec<TabId> = state
+            .view_tabs(window.as_str(), None)
+            .iter()
+            .map(|t| t.id.clone())
+            .collect();
+        act(
+            &mut state,
+            Action::CloseTabs {
+                tabs: work_tabs,
+                last_closes_window: true,
+            },
+        );
+        assert_eq!(state.windows[&window].profile_id, personal);
+        let video = state
+            .closed
+            .tabs
+            .iter()
+            .find(|c| c.tab.url == "https://video.example/")
+            .map(|c| c.id.clone())
+            .expect("the closed video");
+        assert!(
+            recently_closed_in(&state, Some(&window))
+                .iter()
+                .any(|(id, _)| *id == video)
+        );
     }
 
     fn routed_app() -> std::sync::Arc<crate::AppCoordinator> {

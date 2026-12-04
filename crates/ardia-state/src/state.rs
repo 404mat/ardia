@@ -519,6 +519,14 @@ impl BrowserState {
         if w.kind != WindowKind::Main {
             return None;
         }
+        let shown_at = |profile: &ProfileId| {
+            w.active_tab_ids
+                .get(profile)
+                .filter(|id| !closing(id))
+                .and_then(|id| self.tabs.get(id))
+                .filter(|t| t.window_id == w.id && t.profile_id == *profile)
+                .map(|t| t.last_active_at)
+        };
         w.tab_ids
             .iter()
             .filter(|id| !closing(id))
@@ -528,7 +536,7 @@ impl BrowserState {
                     && !t.profile_id.is_incognito()
                     && self.profiles.contains_key(&t.profile_id)
             })
-            .max_by_key(|t| t.last_active_at)
+            .max_by_key(|t| (shown_at(&t.profile_id), t.last_active_at))
             .map(|t| t.profile_id.clone())
     }
 
@@ -903,7 +911,10 @@ impl BrowserState {
             ClosedEntry::Tab(c) if c.tab.profile_id.is_incognito() => {
                 target.is_some_and(|w| w.id == c.window_id)
             }
-            ClosedEntry::Tab(c) => !private && shown(&c.tab.profile_id),
+            ClosedEntry::Tab(c) => {
+                !private
+                    && (shown(&c.tab.profile_id) || target.is_some_and(|w| c.reopens_in(&w.id)))
+            }
             ClosedEntry::Window(c) => !private && c.window.profile_id.as_ref().is_none_or(shown),
             ClosedEntry::Group(c) => {
                 !private && c.tabs.first().is_none_or(|t| shown(&t.profile_id))
