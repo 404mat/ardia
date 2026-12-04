@@ -2107,6 +2107,46 @@ fn a_step_that_fits_only_once_its_queued_acks_fold_into_the_snapshot_compacts_an
 }
 
 #[test]
+fn an_ack_only_flush_that_fits_as_a_snapshot_alone_compacts_and_writes_no_step() {
+    let _started = crate::telemetry::test_client::start_isolated(true);
+    let probe = tempfile::tempdir().unwrap();
+    let (_probe_fs, mut probed) = acked_chain_at(probe.path());
+    let base = probed.head().id;
+    let compacted = probed.compact(base).unwrap();
+    let exact = head_generation_bytes(probe.path(), compacted.generation);
+    let at = tempfile::tempdir().unwrap();
+    let (fs, mut store) = acked_chain_at(at.path());
+    let before = store.head().clone();
+    assert!(head_generation_bytes(at.path(), before.id.generation) > exact);
+    fs.lower_to(exact);
+    let flushed = store
+        .flush_acks()
+        .unwrap_or_else(|problem| panic!("refused at the exact fit {exact}: {problem:?}"))
+        .expect("the acks were flushed");
+    assert_eq!(flushed.generation, before.id.generation + 1);
+    assert_eq!(flushed.n, 0, "no step was written after the acks folded in");
+    assert!(store.acks_queued().is_empty());
+    assert_eq!(head_generation_bytes(at.path(), flushed.generation), exact);
+    assert!(store.head().effects.len() < before.effects.len());
+    let landed = store.head().clone();
+    let tight = tempfile::tempdir().unwrap();
+    let (tight_fs, mut refused) = acked_chain_at(tight.path());
+    let kept = refused.head().id;
+    tight_fs.lower_to(exact - 1);
+    assert!(refused.flush_acks().is_err());
+    assert_eq!(refused.head().id, kept, "nothing was rewritten");
+    assert!(
+        !store_root(tight.path())
+            .join(gen_dir(kept.generation + 1))
+            .exists()
+    );
+    drop(store);
+    let mut again = SyncStore::open(at.path(), fs).unwrap();
+    again.unlock(keys()).unwrap();
+    assert!(again.head().same_contents(&landed));
+}
+
+#[test]
 fn a_snapshot_the_store_would_refuse_to_load_is_never_written() {
     use super::durable::MAX_LOADED_STATE;
     assert_eq!(super::writer::loaded_state_cap(&RealFs), MAX_LOADED_STATE);

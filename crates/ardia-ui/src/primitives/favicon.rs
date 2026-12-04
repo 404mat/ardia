@@ -113,6 +113,8 @@ const LENIENT_BASE64: base64::engine::GeneralPurpose = base64::engine::GeneralPu
 
 const GZIP_MAGIC: [u8; 2] = [0x1f, 0x8b];
 pub const MAX_SVG_NODES: u32 = 4096;
+pub const MAX_SVG_STOPS: u32 = 64;
+pub const MAX_SVG_STOP_COPIES: u32 = 8192;
 const REFUSED_SVG_ELEMENTS: [&str; 10] = [
     "clipPath",
     "filter",
@@ -213,10 +215,17 @@ fn flat_svg_tree(bytes: &[u8]) -> Option<usvg::Tree> {
         },
     )
     .ok()?;
-    let refused = document
-        .descendants()
-        .any(|node| node.is_element() && REFUSED_SVG_ELEMENTS.contains(&node.tag_name().name()));
-    if refused {
+    let mut elements: u32 = 0;
+    let mut stops: u32 = 0;
+    for node in document.descendants().filter(|node| node.is_element()) {
+        let name = node.tag_name().name();
+        if REFUSED_SVG_ELEMENTS.contains(&name) {
+            return None;
+        }
+        elements += 1;
+        stops += u32::from(name == "stop");
+    }
+    if stops > MAX_SVG_STOPS || stops.saturating_mul(elements) > MAX_SVG_STOP_COPIES {
         return None;
     }
     let options = usvg::Options {
@@ -280,14 +289,7 @@ pub fn svg_raster(bytes: &[u8], side: u32) -> Option<image::RgbaImage> {
         ),
         &mut pixmap.as_mut(),
     );
-    let rgba: Vec<u8> = pixmap
-        .pixels()
-        .iter()
-        .flat_map(|pixel| {
-            let color = pixel.demultiply();
-            [color.red(), color.green(), color.blue(), color.alpha()]
-        })
-        .collect();
+    let rgba = pixmap.take_demultiplied();
     if rgba.iter().skip(3).step_by(4).all(|alpha| *alpha == 0) {
         return None;
     }
@@ -887,6 +889,32 @@ mod tests {
         ] {
             refused_before_rendering(&svg);
         }
+    }
+
+    fn gradient_svg(stops: usize, shapes: usize) -> String {
+        let stops = (0..stops)
+            .map(|i| {
+                format!(
+                    "<stop offset='{}' stop-color='#e33'/>",
+                    i as f32 / stops as f32
+                )
+            })
+            .collect::<String>();
+        let shapes = "<rect width='16' height='16' fill='url(#g)'/>".repeat(shapes);
+        format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><defs><linearGradient id='g'>{stops}</linearGradient></defs>{shapes}</svg>"
+        )
+    }
+
+    #[test]
+    fn gradient_stops_copied_into_every_shape_are_capped_before_the_tree_is_built() {
+        let copied = gradient_svg(2000, 2000);
+        assert!(copied.matches('<').count() < MAX_SVG_NODES as usize);
+        assert!(flat_svg_tree(copied.as_bytes()).is_none());
+        assert!(svg_raster(copied.as_bytes(), DATA_URI_SIDE).is_none());
+        assert!(flat_svg_tree(gradient_svg(MAX_SVG_STOPS as usize + 1, 1).as_bytes()).is_none());
+        let ordinary = gradient_svg(16, 400);
+        assert!(svg_raster(ordinary.as_bytes(), DATA_URI_SIDE).is_some());
     }
 
     #[test]

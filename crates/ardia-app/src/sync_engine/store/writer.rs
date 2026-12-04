@@ -752,6 +752,7 @@ impl SyncStore {
             self.owed_on_confirm.extend(txn.owed);
             return self.finish(None);
         }
+        let acks_only = txn.is_empty();
         self.check_entries(&txn)?;
         if let Some(doc) = &txn.doc {
             one_link_per_sync_id(doc).map_err(CommitError::Invalid)?;
@@ -783,8 +784,12 @@ impl SyncStore {
         let over = loaded.is_some_and(|len| len > cap);
         let fits_after_compaction = || {
             let (_, compacted) = self.measured_compaction();
-            let next = step_header(&txn, generation + 1, 1, hash_hex(b""), Vec::new());
-            let step = encoded_len(&next, body.as_ref());
+            let step = if acks_only {
+                Some(0)
+            } else {
+                let next = step_header(&txn, generation + 1, 1, hash_hex(b""), Vec::new());
+                encoded_len(&next, body.as_ref())
+            };
             compacted
                 .zip(step)
                 .is_some_and(|(snapshot, step)| snapshot.saturating_add(step) <= cap)
