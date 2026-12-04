@@ -324,9 +324,17 @@ if [[ $skip_build -eq 0 ]]; then
   slot=()
   [[ -z "${CI:-}" && -x "$repo/scripts/agent/locked" ]] && slot=("$repo/scripts/agent/locked" cargo --wait 1500 --)
   host_flags=(build -p ardia-plugin-host)
-  [[ $release -eq 1 ]] && host_flags+=(--release)
+  host_env=(CARGO_TARGET_DIR="$target_dir")
+  if [[ $release -eq 1 ]]; then
+    host_flags+=(--release)
+    host_env+=(
+      CARGO_PROFILE_RELEASE_OPT_LEVEL="${CARGO_PROFILE_RELEASE_OPT_LEVEL:-s}"
+      CARGO_PROFILE_RELEASE_LTO="${CARGO_PROFILE_RELEASE_LTO:-fat}"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS="${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-1}"
+    )
+  fi
   run ${slot[@]+"${slot[@]}"} env CARGO_TARGET_DIR="$target_dir" cargo "${cargo_flags[@]}" --manifest-path "$repo/Cargo.toml"
-  run ${slot[@]+"${slot[@]}"} env CARGO_TARGET_DIR="$target_dir" cargo "${host_flags[@]}" --manifest-path "$repo/packages/plugin-broker/Cargo.toml"
+  run ${slot[@]+"${slot[@]}"} env "${host_env[@]}" cargo "${host_flags[@]}" --manifest-path "$repo/packages/plugin-broker/Cargo.toml"
 fi
 if [[ $dry -eq 0 && ! -x "$binary" ]]; then
   fail "$binary isn't built; drop --skip-build"

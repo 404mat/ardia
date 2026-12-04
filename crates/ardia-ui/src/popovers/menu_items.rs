@@ -83,9 +83,11 @@ fn copy_items(tabs: &[&Tab], titles: (&str, &str), shortcuts: [Option<String>; 2
 }
 
 fn away_from_pin(tab: &Tab) -> bool {
-    tab.pinned_url
-        .as_deref()
-        .is_some_and(|pinned| !tab.url.is_empty() && clean_url(pinned) != clean_url(&tab.url))
+    tab.pinned_url.as_deref().is_some_and(|pinned| {
+        !pinned.is_empty()
+            && !tab.url.is_empty()
+            && !crate::sidebar::away_title::same_page(&clean_url(&tab.url), &clean_url(pinned))
+    })
 }
 
 fn pinned_section_title(state: &BrowserState, tab: &Tab) -> String {

@@ -612,7 +612,7 @@ fragment RulePull on PullRequest {
                 status
                 conclusion
                 startedAt
-                checkSuite { app { slug } workflowRun { workflow { name } } }
+                checkSuite { app { slug } workflowRun { event workflow { name } } }
               }
               ... on StatusContext { context state createdAt }
             }
@@ -701,6 +701,8 @@ mutation VouchMinimize($id: ID!, $classifier: ReportedContentClassifiers!) {
   minimizeComment(input: { subjectId: $id, classifier: $classifier }) { minimizedComment { isMinimized } }
 }`;
 
+const RETIRED_CHECK_WORKFLOWS = new Map([["Linked issue", "pull_request_target"]]);
+
 function nodesOf(connection) {
   return (connection && connection.nodes) || [];
 }
@@ -723,8 +725,12 @@ function latestChecks(checks) {
 function rollupChecks(commit) {
   const contexts = nodesOf(commit && commit.statusCheckRollup && commit.statusCheckRollup.contexts);
   const ownStatus = (node) => node.__typename === "StatusContext" && node.context === BUG_FIX_STATUS_CONTEXT;
+  const retired = (node) => {
+    const run = node.__typename === "CheckRun" && node.checkSuite && node.checkSuite.workflowRun;
+    return Boolean(run && run.workflow && RETIRED_CHECK_WORKFLOWS.get(run.workflow.name) === run.event);
+  };
   return latestChecks(
-    contexts.filter((node) => !ownStatus(node)).map((node) => {
+    contexts.filter((node) => !ownStatus(node) && !retired(node)).map((node) => {
       if (node.__typename === "StatusContext") {
         return { key: `status:${node.context}`, name: node.context, conclusion: node.state, startedAt: node.createdAt };
       }
