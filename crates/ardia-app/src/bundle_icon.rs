@@ -55,6 +55,20 @@ pub enum Refresh {
     Current,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Registration {
+    Registered,
+    Refused,
+    Skipped,
+}
+
+pub fn refresh_after(registration: Registration) -> Refresh {
+    match registration {
+        Registration::Registered => Refresh::Current,
+        Registration::Refused | Registration::Skipped => Refresh::Pending,
+    }
+}
+
 pub fn reregisters(
     step: Step,
     changed: bool,
@@ -96,7 +110,7 @@ pub fn still_names(path: &Path, expected: Option<BundleIdentity>) -> bool {
     expected.is_some() && bundle_identity(path) == expected
 }
 
-pub fn registers_with_launch_services(scratch: bool) -> bool {
+pub fn bundle_changes_allowed(scratch: bool) -> bool {
     !scratch
 }
 
@@ -138,6 +152,10 @@ pub fn helper_written_key(helper: &Path) -> String {
         .unwrap_or("helper");
     let slug: String = name.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
     format!("{WRITTEN_KEY}.{slug}")
+}
+
+pub fn refresh_pending_key(written_key: &str) -> String {
+    format!("{written_key}.RefreshPending")
 }
 
 pub fn custom_icon_path(bundle: &Path) -> PathBuf {
@@ -428,9 +446,13 @@ pub trait IconDisk: Send + Sync {
     }
     fn writable(&self) -> bool;
     fn set_icon(&self, id: Option<&str>) -> bool;
-    fn reregister(&self) -> bool {
-        true
+    fn reregister(&self) -> Registration {
+        Registration::Registered
     }
+    fn refresh_pending(&self) -> bool {
+        false
+    }
+    fn set_refresh_pending(&self, _pending: bool) {}
 }
 
 #[derive(Default)]
@@ -640,15 +662,19 @@ impl BundleIconWriter {
         };
         let changed = step != Step::Keep && (ok || cleared_damaged);
         let mut refresh = self.refresh.lock().unwrap_or_else(|p| p.into_inner());
-        if changed {
+        if *refresh == Refresh::Unknown && self.disk.refresh_pending() {
             *refresh = Refresh::Pending;
         }
+        if changed {
+            *refresh = Refresh::Pending;
+            self.disk.set_refresh_pending(true);
+        }
         if reregisters(step, changed, writable, &disk, shown, *refresh) {
-            *refresh = if self.disk.reregister() {
-                Refresh::Current
-            } else {
-                Refresh::Pending
-            };
+            let before = *refresh;
+            *refresh = refresh_after(self.disk.reregister());
+            if *refresh != before {
+                self.disk.set_refresh_pending(*refresh == Refresh::Pending);
+            }
         }
         if !ok && can_write {
             if cleared_damaged {
@@ -752,6 +778,10 @@ mod tests {
         writable: bool,
         reregistered: std::sync::atomic::AtomicUsize,
         refuses_registration: std::sync::atomic::AtomicBool,
+        skips_registration: std::sync::atomic::AtomicBool,
+        registrations: std::sync::atomic::AtomicUsize,
+        refusals: std::sync::atomic::AtomicUsize,
+        pending: Mutex<bool>,
     }
 
     impl IconDisk for FakeDisk {
@@ -775,9 +805,23 @@ mod tests {
             *self.icon.lock().unwrap() = id.map(str::to_owned);
             true
         }
-        fn reregister(&self) -> bool {
+        fn reregister(&self) -> Registration {
             self.reregistered.fetch_add(1, Ordering::SeqCst);
-            !self.refuses_registration.load(Ordering::SeqCst)
+            if self.skips_registration.load(Ordering::SeqCst) {
+                Registration::Skipped
+            } else if self.refuses_registration.load(Ordering::SeqCst) {
+                self.refusals.fetch_add(1, Ordering::SeqCst);
+                Registration::Refused
+            } else {
+                self.registrations.fetch_add(1, Ordering::SeqCst);
+                Registration::Registered
+            }
+        }
+        fn refresh_pending(&self) -> bool {
+            *self.pending.lock().unwrap()
+        }
+        fn set_refresh_pending(&self, pending: bool) {
+            *self.pending.lock().unwrap() = pending;
         }
     }
 
@@ -788,7 +832,80 @@ mod tests {
             writable,
             reregistered: std::sync::atomic::AtomicUsize::new(0),
             refuses_registration: std::sync::atomic::AtomicBool::new(false),
+            skips_registration: std::sync::atomic::AtomicBool::new(false),
+            registrations: std::sync::atomic::AtomicUsize::new(0),
+            refusals: std::sync::atomic::AtomicUsize::new(0),
+            pending: Mutex::new(false),
         })
+    }
+
+    fn sync(writer: &BundleIconWriter, shown: &str, chosen: bool) -> Option<Step> {
+        let t = writer.ticket(chosen);
+        writer.sync_now(t, shown).map(|s| s.step)
+    }
+
+    #[test]
+    fn a_refused_clear_is_retried_on_the_next_launch_and_only_once() {
+        let disk = fake(None, true);
+        let first = BundleIconWriter::new(disk.clone());
+        assert_eq!(sync(&first, "flat", true), Some(Step::Write));
+        assert!(!*disk.pending.lock().unwrap());
+
+        disk.refuses_registration.store(true, Ordering::SeqCst);
+        assert_eq!(sync(&first, "default", true), Some(Step::Clear));
+        assert_eq!(*disk.icon.lock().unwrap(), None);
+        assert!(*disk.pending.lock().unwrap());
+        assert_eq!(reregistered(&disk), 2);
+
+        disk.refuses_registration.store(false, Ordering::SeqCst);
+        let second = BundleIconWriter::new(disk.clone());
+        assert_eq!(sync(&second, "default", false), Some(Step::Keep));
+        assert_eq!(reregistered(&disk), 3);
+        assert!(!*disk.pending.lock().unwrap());
+
+        let third = BundleIconWriter::new(disk.clone());
+        assert_eq!(sync(&third, "default", false), Some(Step::Keep));
+        assert_eq!(reregistered(&disk), 3);
+    }
+
+    #[test]
+    fn a_pick_before_registration_is_enabled_registers_once_it_is() {
+        let disk = fake(None, true);
+        disk.skips_registration.store(true, Ordering::SeqCst);
+        let writer = BundleIconWriter::new(disk.clone());
+        assert_eq!(sync(&writer, "flat", true), Some(Step::Write));
+        assert_eq!(disk.registrations.load(Ordering::SeqCst), 0);
+        assert!(*disk.pending.lock().unwrap());
+
+        disk.skips_registration.store(false, Ordering::SeqCst);
+        assert_eq!(sync(&writer, "flat", false), Some(Step::Keep));
+        assert_eq!(disk.registrations.load(Ordering::SeqCst), 1);
+        assert_eq!(disk.refusals.load(Ordering::SeqCst), 0);
+        assert!(!*disk.pending.lock().unwrap());
+
+        assert_eq!(sync(&writer, "flat", false), Some(Step::Keep));
+        assert_eq!(disk.registrations.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn each_bundle_keeps_its_own_pending_refresh_marker() {
+        assert_eq!(
+            refresh_pending_key(WRITTEN_KEY),
+            "ACAppIconWritten.RefreshPending"
+        );
+        let helper = helper_written_key(Path::new("Chromium Helper (Alerts).app"));
+        assert_eq!(
+            refresh_pending_key(&helper),
+            "ACAppIconWritten.ChromiumHelperAlerts.RefreshPending"
+        );
+        assert_ne!(refresh_pending_key(WRITTEN_KEY), helper);
+    }
+
+    #[test]
+    fn registration_answers_map_to_refresh_states() {
+        assert_eq!(refresh_after(Registration::Registered), Refresh::Current);
+        assert_eq!(refresh_after(Registration::Refused), Refresh::Pending);
+        assert_eq!(refresh_after(Registration::Skipped), Refresh::Pending);
     }
 
     fn reregistered(disk: &FakeDisk) -> usize {
@@ -1119,9 +1236,9 @@ mod tests {
                 *self.probe.lock().unwrap() = IconProbe::None;
                 true
             }
-            fn reregister(&self) -> bool {
+            fn reregister(&self) -> Registration {
                 self.reregistered.fetch_add(1, Ordering::SeqCst);
-                true
+                Registration::Registered
             }
         }
 
@@ -1173,9 +1290,9 @@ mod tests {
     }
 
     #[test]
-    fn scratch_instances_never_register_with_launch_services() {
-        assert!(registers_with_launch_services(false));
-        assert!(!registers_with_launch_services(true));
+    fn scratch_instances_never_change_or_register_the_installed_bundle() {
+        assert!(bundle_changes_allowed(false));
+        assert!(!bundle_changes_allowed(true));
     }
 
     #[test]

@@ -297,13 +297,19 @@ pub fn set(id: &str, apply: bool) {
     platform::announce(canonical);
 }
 
+static SCRATCH_INSTANCE: AtomicBool = AtomicBool::new(false);
 static REGISTERS_WITH_LAUNCH_SERVICES: AtomicBool = AtomicBool::new(false);
 
-pub fn restore(scratch: bool) {
-    REGISTERS_WITH_LAUNCH_SERVICES.store(
-        crate::bundle_icon::registers_with_launch_services(scratch),
-        Ordering::Relaxed,
-    );
+pub fn note_instance(scratch: bool) {
+    SCRATCH_INSTANCE.store(scratch, Ordering::Relaxed);
+}
+
+fn changes_the_bundle() -> bool {
+    crate::bundle_icon::bundle_changes_allowed(SCRATCH_INSTANCE.load(Ordering::Relaxed))
+}
+
+pub fn restore() {
+    REGISTERS_WITH_LAUNCH_SERVICES.store(changes_the_bundle(), Ordering::Relaxed);
     platform::note_launch();
     platform::watch_icon_style();
     invalidate_current_cache();
@@ -336,7 +342,9 @@ mod platform {
     use objc2_foundation::{NSArray, NSData, NSPoint, NSRect, NSSize, NSString};
 
     use super::{DEFAULTS_KEY, PREVIEW_PIXELS, VARIANTS};
-    use crate::bundle_icon::{BundleIconWriter, BundleIdentity, IconDisk, IconProbe, WRITTEN_KEY};
+    use crate::bundle_icon::{
+        BundleIconWriter, BundleIdentity, IconDisk, IconProbe, Registration, WRITTEN_KEY,
+    };
 
     fn defaults() -> Option<Retained<AnyObject>> {
         unsafe { msg_send![class!(NSUserDefaults), standardUserDefaults] }
@@ -447,6 +455,16 @@ mod platform {
     }
 
     impl BundleDisk {
+        fn pending_key(&self) -> Option<Retained<NSString>> {
+            #[cfg(test)]
+            if self.kind == BundleKind::Unregistered {
+                return None;
+            }
+            Some(NSString::from_str(
+                &crate::bundle_icon::refresh_pending_key(&self.written_key),
+            ))
+        }
+
         fn new(path: PathBuf, written_key: String, kind: BundleKind) -> Self {
             BundleDisk {
                 identity: crate::bundle_icon::bundle_identity(&path),
@@ -587,28 +605,52 @@ mod platform {
             })
         }
 
-        fn reregister(&self) -> bool {
+        fn reregister(&self) -> Registration {
             let failure = match self.kind {
                 BundleKind::App => "app_icon_bundle_refresh_failures",
                 BundleKind::AlertHelper => "app_icon_alert_helper_refresh_failures",
                 #[cfg(test)]
-                BundleKind::Unregistered => return true,
+                BundleKind::Unregistered => return Registration::Registered,
             };
             if !super::REGISTERS_WITH_LAUNCH_SERVICES.load(Ordering::Relaxed) {
-                return true;
+                return Registration::Skipped;
             }
             if !crate::bundle_icon::still_names(&self.path, self.identity) {
                 log::debug!(
                     "[app-icon] {} is no longer the bundle Ardia started from; not registering it",
                     self.path.display()
                 );
-                return false;
+                return Registration::Skipped;
             }
-            let registered = register_with_launch_services(&self.path);
-            if !registered {
+            if register_with_launch_services(&self.path) {
+                Registration::Registered
+            } else {
                 ardia_telemetry::counts::count(failure);
+                Registration::Refused
             }
-            registered
+        }
+
+        fn refresh_pending(&self) -> bool {
+            autoreleasepool(|_| {
+                let (Some(defaults), Some(key)) = (defaults(), self.pending_key()) else {
+                    return false;
+                };
+                let pending: Bool = unsafe { msg_send![&*defaults, boolForKey: &*key] };
+                pending.as_bool()
+            })
+        }
+
+        fn set_refresh_pending(&self, pending: bool) {
+            autoreleasepool(|_| {
+                let (Some(defaults), Some(key)) = (defaults(), self.pending_key()) else {
+                    return;
+                };
+                if pending {
+                    let _: () = unsafe { msg_send![&*defaults, setBool: Bool::YES, forKey: &*key] };
+                } else {
+                    let _: () = unsafe { msg_send![&*defaults, removeObjectForKey: &*key] };
+                }
+            });
         }
     }
 
@@ -766,6 +808,9 @@ mod platform {
             let image = image_of(id);
             set_app_icon(image.as_deref());
             APPLIED_CUSTOM_ICON.store(image.is_some(), Ordering::Relaxed);
+        }
+        if !super::changes_the_bundle() {
+            return;
         }
         if let Some(writer) = writer() {
             writer.sync(id, chosen);
