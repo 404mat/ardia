@@ -1,0 +1,256 @@
+--- a/ui/ozone/public/ozone_platform.h
++++ b/ui/ozone/public/ozone_platform.h
+@@ -382,6 +382,9 @@
+
+   virtual void DumpState(std::ostream& out) const {}
+
++  virtual void* GetSharedWaylandDisplay() { return nullptr; }
++  virtual void SetSharedWaylandDispatch(base::RepeatingClosure dispatch) {}
++
+  protected:
+   bool has_initialized_ui() const { return initialized_ui_; }
+   bool has_initialized_gpu() const { return initialized_gpu_; }
+--- a/ui/ozone/platform/wayland/host/wayland_connection.h
++++ b/ui/ozone/platform/wayland/host/wayland_connection.h
+@@ -83,6 +83,8 @@
+
+   // Immediately flushes the Wayland display.
+   void Flush();
++
++  wl_display* shared_display() const { return display_.get(); }
+
+   // Calls wl_display_roundtrip_queue. Might be required during initialization
+   // of some objects that should block until they are initialized.
+--- a/ui/ozone/platform/wayland/ozone_platform_wayland.cc
++++ b/ui/ozone/platform/wayland/ozone_platform_wayland.cc
+@@ -3,6 +3,8 @@
+ // found in the LICENSE file.
+
+ #include "ui/ozone/platform/wayland/ozone_platform_wayland.h"
++
++#include <dlfcn.h>
+
+ #include <memory>
+ #include <string>
+@@ -117,6 +119,26 @@
+   }
+
+   // OzonePlatform
++  void* GetSharedWaylandDisplay() override {
++    static const bool same_library = [] {
++      void* library = dlopen("libwayland-client.so.0", RTLD_NOW | RTLD_LOCAL);
++      if (!library) {
++        return false;
++      }
++      const bool same = dlsym(library, "wl_display_create_queue") ==
++                        reinterpret_cast<void*>(&wl_display_create_queue);
++      dlclose(library);
++      return same;
++    }();
++    return same_library && connection_ ? connection_->shared_display() : nullptr;
++  }
++
++  void SetSharedWaylandDispatch(base::RepeatingClosure dispatch) override {
++    if (connection_ && connection_->event_source()) {
++      connection_->event_source()->SetSharedDisplayDispatch(std::move(dispatch));
++    }
++  }
++
+   SurfaceFactoryOzone* GetSurfaceFactoryOzone() override {
+     return surface_factory_.get();
+   }
+--- a/ui/ozone/platform/wayland/host/wayland_event_source.h
++++ b/ui/ozone/platform/wayland/host/wayland_event_source.h
+@@ -89,6 +89,7 @@
+   // Forwards the call to WaylandEventWatcher, which calls
+   // wl_display_roundtrip_queue.
+   void RoundTripQueue();
++  void SetSharedDisplayDispatch(base::RepeatingClosure dispatch);
+
+   void DumpState(std::ostream& out) const;
+
+--- a/ui/ozone/platform/wayland/host/wayland_event_source.cc
++++ b/ui/ozone/platform/wayland/host/wayland_event_source.cc
+@@ -498,6 +498,10 @@
+     pointer_scroll_data_->dy = offset.y();
+   }
+   pointer_scroll_data_->is_high_resolution = is_high_resolution;
++}
++
++void WaylandEventSource::SetSharedDisplayDispatch(base::RepeatingClosure dispatch) {
++  event_watcher_->SetSharedDisplayDispatch(std::move(dispatch));
+ }
+
+ void WaylandEventSource::RoundTripQueue() {
+--- a/ui/events/platform/wayland/wayland_event_watcher.h
++++ b/ui/events/platform/wayland/wayland_event_watcher.h
+@@ -67,6 +67,7 @@
+   // Calls wl_display_roundtrip_queue. Might be required during initialization
+   // of some objects that should block until they are initialized.
+   void RoundTripQueue();
++  void SetSharedDisplayDispatch(base::RepeatingClosure dispatch);
+
+  protected:
+   WaylandEventWatcher(wl_display* display,
+@@ -113,6 +114,7 @@
+   bool prepared_ = false;
+
+   base::OnceCallback<void()> shutdown_cb_;
++  base::RepeatingClosure shared_display_dispatch_;
+
+   // Use threaded polling to support --in-process-gpu with EGL wayland backend.
+   bool use_threaded_polling_ = false;
+--- a/ui/events/platform/wayland/wayland_event_watcher.cc
++++ b/ui/events/platform/wayland/wayland_event_watcher.cc
+@@ -196,7 +196,12 @@
+     // details.
+     WlDisplayCancelRead();
+   }
+-  wl_display_roundtrip_queue(display_, event_queue_);
++  if (wl_display_roundtrip_queue(display_, event_queue_) >= 0) {
++    auto dispatch = shared_display_dispatch_;
++    if (dispatch) {
++      dispatch.Run();
++    }
++  }
+ }
+
+ void WaylandEventWatcher::StopProcessingEvents() {
+@@ -287,6 +292,10 @@
+   }
+ }
+
++void WaylandEventWatcher::SetSharedDisplayDispatch(base::RepeatingClosure dispatch) {
++  shared_display_dispatch_ = std::move(dispatch);
++}
++
+ void WaylandEventWatcher::WlDisplayDispatchPendingQueueInternal(
+     base::WaitableEvent* event) {
+   // wl_display_dispatch_queue_pending may block if dispatching events results
+@@ -299,6 +308,11 @@
+   // browser as this is an unrecoverable error.
+   if (wl_display_dispatch_queue_pending(display_, event_queue_) < 0) {
+     WlDisplayCheckForErrors();
++    return;
++  }
++  auto dispatch = shared_display_dispatch_;
++  if (dispatch) {
++    dispatch.Run();
+   }
+ }
+
+--- a/ui/ozone/platform/wayland/host/wayland_surface.h
++++ b/ui/ozone/platform/wayland/host/wayland_surface.h
+@@ -45,6 +45,7 @@
+ // Wrapper of a wl_surface, owned by a WaylandWindow or a WlSubsurface.
+ class WaylandSurface {
+  public:
++  static WaylandSurface* FromNativeSurface(wl_surface* surface);
+   using ExplicitReleaseCallback =
+       base::OnceCallback<void(wl_buffer*, base::ScopedFD)>;
+
+--- a/ui/ozone/platform/wayland/host/wayland_surface.cc
++++ b/ui/ozone/platform/wayland/host/wayland_surface.cc
+@@ -86,8 +86,17 @@
+ }
+
+ const wl_fixed_t kMinusOne = wl_fixed_from_int(-1);
++const char* const kArdiaOzoneSurfaceTag[] = {"ardia-ozone-surface", nullptr};
+
+ }  // namespace
++
++WaylandSurface* WaylandSurface::FromNativeSurface(wl_surface* surface) {
++  auto* proxy = reinterpret_cast<wl_proxy*>(surface);
++  if (!proxy || wl_proxy_get_tag(proxy) != kArdiaOzoneSurfaceTag) {
++    return nullptr;
++  }
++  return static_cast<WaylandSurface*>(wl_proxy_get_user_data(proxy));
++}
+
+ WaylandSurface::WaylandSurface(WaylandConnection* connection,
+                                WaylandWindow* root_window)
+@@ -118,6 +127,7 @@
+ bool WaylandSurface::Initialize() {
+   if (!surface_)
+     return false;
++  wl_proxy_set_tag(reinterpret_cast<wl_proxy*>(surface_.get()), kArdiaOzoneSurfaceTag);
+
+   static constexpr wl_surface_listener kSurfaceListener = {
+       .enter = &OnEnter,
+@@ -853,8 +863,10 @@
+     return;
+   }
+
+-  auto* wayland_output =
+-      static_cast<WaylandOutput*>(wl_output_get_user_data(output));
++  auto* wayland_output = WaylandOutput::FromNativeOutput(output);
++  if (!wayland_output) {
++    return;
++  }
+
+   DCHECK_NE(self->connection_->wayland_output_manager()->GetOutput(
+                 wayland_output->output_id()),
+@@ -884,8 +896,10 @@
+     return;
+   }
+
+-  auto* wayland_output =
+-      static_cast<WaylandOutput*>(wl_output_get_user_data(output));
++  auto* wayland_output = WaylandOutput::FromNativeOutput(output);
++  if (!wayland_output) {
++    return;
++  }
+   self->RemoveEnteredOutput(wayland_output->output_id());
+ }
+
+--- a/ui/ozone/platform/wayland/common/wayland_util.cc
++++ b/ui/ozone/platform/wayland/common/wayland_util.cc
+@@ -273,8 +273,7 @@
+ ui::WaylandWindow* RootWindowFromWlSurface(wl_surface* surface) {
+   if (!surface)
+     return nullptr;
+-  auto* wayland_surface = static_cast<ui::WaylandSurface*>(
+-      wl_proxy_get_user_data(reinterpret_cast<wl_proxy*>(surface)));
++  auto* wayland_surface = ui::WaylandSurface::FromNativeSurface(surface);
+   if (!wayland_surface)
+     return nullptr;
+   return wayland_surface->root_window();
+--- a/ui/ozone/platform/wayland/host/wayland_output.h
++++ b/ui/ozone/platform/wayland/host/wayland_output.h
+@@ -34,6 +34,7 @@
+   using Id = uint32_t;
+
+   static constexpr char kInterfaceName[] = "wl_output";
++  static WaylandOutput* FromNativeOutput(wl_output* output);
+
+   static void Instantiate(WaylandConnection* connection,
+                           wl_registry* registry,
+--- a/ui/ozone/platform/wayland/host/wayland_output.cc
++++ b/ui/ozone/platform/wayland/host/wayland_output.cc
+@@ -18,6 +18,18 @@
+ #include "ui/ozone/platform/wayland/host/xdg_output.h"
+
+ namespace ui {
++namespace {
++const char* const kArdiaOzoneOutputTag[] = {"ardia-ozone-output", nullptr};
++}
++
++WaylandOutput* WaylandOutput::FromNativeOutput(wl_output* output) {
++  auto* proxy = reinterpret_cast<wl_proxy*>(output);
++  if (!proxy || wl_proxy_get_tag(proxy) != kArdiaOzoneOutputTag) {
++    return nullptr;
++  }
++  return static_cast<WaylandOutput*>(wl_output_get_user_data(output));
++}
++
+
+ namespace {
+ constexpr uint32_t kMinVersion = 2;
+@@ -114,6 +126,7 @@
+                              wl_output* output,
+                              WaylandConnection* connection)
+     : output_id_(output_id), output_(output), connection_(connection) {
++  wl_proxy_set_tag(reinterpret_cast<wl_proxy*>(output_.get()), kArdiaOzoneOutputTag);
+   wl_output_set_user_data(output_.get(), this);
+ }
+

@@ -1,5 +1,5 @@
 name: Engine CI
-run-name: Compile the Linux x64 desktop engine for 5077
+run-name: Compile experimental Wayland page attachment for 5077
 on:
   push:
     branches: [agent-check/parity-5077-linux-compile]
@@ -27,7 +27,9 @@ jobs:
           current=$(python3 -I scripts/engine/ci/plan.py --generation-only --only linux-x64)
           scripts/engine/ci/tree.sh warm --platform linux-x64 --root "$TREE_ROOT" --generation "${current#value=}"
       - name: Compile against the Linux x64 tree
-        run: scripts/engine/ci/tree.sh build --platform linux-x64 --root "$TREE_ROOT" --budget-minutes 25
+        run: |
+          sed -i 's/_gn_args+=(enable_cdm_host_verification=false/_gn_args+=(use_system_libwayland=true enable_cdm_host_verification=false/' engine/patches/build/gn_defines.sh
+          scripts/engine/ci/tree.sh build --platform linux-x64 --root "$TREE_ROOT" --budget-minutes 25
       - name: Package the test engine
         run: scripts/engine/ci/tree.sh package --platform linux-x64 --root "$TREE_ROOT" --dest "$RUNNER_TEMP/engine"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
