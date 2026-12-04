@@ -64,15 +64,36 @@ diff --git a/third_party/blink/renderer/modules/picture_in_picture/html_video_el
  #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
  #include "third_party/blink/renderer/core/dom/document.h"
  #include "third_party/blink/renderer/core/dom/dom_exception.h"
-@@ -12,6 +14,7 @@
+@@ -12,7 +14,12 @@
  #include "third_party/blink/renderer/core/frame/picture_in_picture_controller.h"
  #include "third_party/blink/renderer/core/html/media/html_video_element.h"
  #include "third_party/blink/renderer/modules/picture_in_picture/picture_in_picture_window.h"
 +#include "third_party/blink/renderer/platform/bindings/dom_wrapper_world.h"
++#include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_map.h"
++#include "third_party/blink/renderer/platform/heap/disallow_new_wrapper.h"
++#include "third_party/blink/renderer/platform/heap/persistent.h"
  #include "third_party/blink/renderer/platform/wtf/functional.h"
++#include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
  
  namespace blink {
-@@ -46,7 +49,8 @@
+ 
+@@ -38,6 +45,15 @@
+ const char kAutoPipAndroid[] = "The video is currently in auto-pip mode.";
+ const char kDocumentPip[] = "The video is currently in document pip mode.";
+ 
++using RequestedPlayers = HeapHashMap<WeakMember<Document>, int>;
++
++RequestedPlayers& UserAgentRequestedPlayers() {
++  using Holder = DisallowNewWrapper<RequestedPlayers>;
++  DEFINE_STATIC_LOCAL(Persistent<Holder>, holder,
++                      (MakeGarbageCollected<Holder>()));
++  return holder->Value();
++}
++
+ }  // namespace
+ 
+ // static
+@@ -46,10 +62,16 @@
      ScriptState* script_state,
      HTMLVideoElement& element,
      ExceptionState& exception_state) {
@@ -82,7 +103,15 @@ diff --git a/third_party/blink/renderer/modules/picture_in_picture/html_video_el
    if (exception_state.HadException())
      return EmptyPromise();
  
-@@ -72,6 +76,7 @@
++  if (script_state->World().IsIsolatedWorld() && element.GetWebMediaPlayer()) {
++    UserAgentRequestedPlayers().Set(&element.GetDocument(),
++                                    element.GetWebMediaPlayer()->GetPlayerId());
++  }
++
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<PictureInPictureWindow>>(
+           script_state, exception_state.GetContext());
+@@ -72,6 +94,7 @@
  // static
  void HTMLVideoElementPictureInPicture::CheckIfPictureInPictureIsAllowed(
      HTMLVideoElement& element,
@@ -90,7 +119,7 @@ diff --git a/third_party/blink/renderer/modules/picture_in_picture/html_video_el
      ExceptionState& exception_state) {
    Document& document = element.GetDocument();
    PictureInPictureController& controller =
-@@ -94,6 +99,9 @@
+@@ -94,6 +117,9 @@
        exception_state.ThrowSecurityError(kFeaturePolicyBlocked);
        return;
      case Status::kDisabledByAttribute:
@@ -100,7 +129,7 @@ diff --git a/third_party/blink/renderer/modules/picture_in_picture/html_video_el
        exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
                                          kDisablePictureInPicturePresent);
        return;
-@@ -136,4 +144,31 @@
+@@ -136,4 +162,36 @@
    }
  }
  
@@ -120,15 +149,20 @@ diff --git a/third_party/blink/renderer/modules/picture_in_picture/html_video_el
 +  }
 +}
 +
-+BLINK_EXPORT int ArdiaPictureInPicturePlayerId(
++BLINK_EXPORT int ArdiaTakePictureInPictureRequestPlayer(
 +    const WebDocument& web_document) {
 +  Document* document = web_document;
-+  auto* video = document ? DynamicTo<HTMLVideoElement>(
-+                               PictureInPictureController::From(*document)
-+                                   .PictureInPictureElement())
-+                         : nullptr;
-+  WebMediaPlayer* player = video ? video->GetWebMediaPlayer() : nullptr;
-+  return player ? player->GetPlayerId() : -1;
++  if (!document) {
++    return -1;
++  }
++  RequestedPlayers& players = UserAgentRequestedPlayers();
++  auto it = players.find(document);
++  if (it == players.end()) {
++    return -1;
++  }
++  const int player = it->value;
++  players.erase(it);
++  return player;
 +}
 +
  }  // namespace blink

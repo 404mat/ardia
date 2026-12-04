@@ -62,7 +62,8 @@ BLINK_EXPORT void ArdiaGrantPictureInPictureRequest(
     const WebDocument& document);
 BLINK_EXPORT void ArdiaRevokePictureInPictureRequest(
     const WebDocument& document);
-BLINK_EXPORT int ArdiaPictureInPicturePlayerId(const WebDocument& document);
+BLINK_EXPORT int ArdiaTakePictureInPictureRequestPlayer(
+    const WebDocument& document);
 }
 
 namespace ardiacore {
@@ -320,6 +321,7 @@ class ACPageObserver : public content::RenderFrameObserver,
     const std::string script = PictureInPictureForUserScript(search);
     const blink::WebScriptSource source =
         Source(script, "ardia://picture-in-picture-for-user");
+    blink::ArdiaTakePictureInPictureRequestPlayer(frame->GetDocument());
     blink::ArdiaGrantPictureInPictureRequest(frame->GetDocument());
     frame->RequestExecuteScript(
         ISOLATED_WORLD_ID_CHROME_INTERNAL, base::span_from_ref(source),
@@ -353,7 +355,7 @@ class ACPageObserver : public content::RenderFrameObserver,
     }
     const int player =
         result && result->is_bool() && result->GetBool()
-            ? blink::ArdiaPictureInPicturePlayerId(
+            ? blink::ArdiaTakePictureInPictureRequestPlayer(
                   render_frame()->GetWebFrame()->GetDocument())
             : -1;
     std::move(callback).Run(player >= 0 ? std::optional<int32_t>(player)

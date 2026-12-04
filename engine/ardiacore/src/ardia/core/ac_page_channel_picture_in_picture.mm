@@ -24,7 +24,7 @@ namespace ardiacore {
 namespace {
 
 constexpr size_t kMaxPictureInPictureChildFrames = 16;
-constexpr base::TimeDelta kChildFrameProbeDeadline = base::Seconds(2);
+constexpr base::TimeDelta kChildFrameDeadline = base::Seconds(2);
 
 }
 
@@ -96,7 +96,7 @@ bool PageChannel::NotePictureInPictureOpenedIn(
 }
 
 void PageChannel::CancelPictureInPictureSearches() {
-  pending_child_probe_ = 0;
+  pending_child_attempt_ = 0;
   if (child_picture_in_picture_page_) {
     child_picture_in_picture_page_->CancelPictureInPictureForUser();
     child_picture_in_picture_page_.reset();
@@ -224,29 +224,46 @@ void PageChannel::EnterPictureInPictureInChildFrames(
         mojo::WrapCallbackWithDefaultInvokeIfNotRun(
             base::BindPostTaskToCurrentDefault(base::BindOnce(
                 &PageChannel::EnterPictureInPictureInChildFrame,
-                weak_factory_.GetWeakPtr(), search, std::move(frames), next,
-                click, std::move(opened))),
+                weak_factory_.GetWeakPtr(), search, ArmChildFrameDeadline(),
+                std::move(frames), next, click, std::move(opened))),
             std::optional<std::string>()));
-    pending_child_probe_ = ++child_probes_;
-    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
-        FROM_HERE,
-        base::BindOnce(&PageChannel::ChildFrameProbeTimedOut,
-                       weak_factory_.GetWeakPtr(), pending_child_probe_),
-        kChildFrameProbeDeadline);
     return;
   }
+  pending_child_attempt_ = 0;
   child_picture_in_picture_page_.reset();
   std::move(opened).Run(false);
 }
 
+uint64_t PageChannel::ArmChildFrameDeadline() {
+  pending_child_attempt_ = ++child_attempts_;
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+      FROM_HERE,
+      base::BindOnce(&PageChannel::ChildFrameAttemptTimedOut,
+                     weak_factory_.GetWeakPtr(), pending_child_attempt_),
+      kChildFrameDeadline);
+  return pending_child_attempt_;
+}
+
+void PageChannel::ChildFrameAttemptTimedOut(uint64_t attempt) {
+  if (attempt != pending_child_attempt_ || !child_picture_in_picture_page_) {
+    return;
+  }
+  child_picture_in_picture_page_->CancelPictureInPictureForUser();
+  child_picture_in_picture_page_.reset();
+}
+
 void PageChannel::EnterPictureInPictureInChildFrame(
     uint64_t search,
+    uint64_t attempt,
     std::vector<content::GlobalRenderFrameHostId> frames,
     size_t index,
     base::TimeTicks click,
     base::OnceCallback<void(bool)> opened,
     const std::optional<std::string>& document) {
-  pending_child_probe_ = 0;
+  if (attempt != pending_child_attempt_) {
+    std::move(opened).Run(false);
+    return;
+  }
   content::RenderFrameHost* frame =
       content::RenderFrameHost::FromID(frames[index]);
   if (search != picture_in_picture_search_ || !document ||
@@ -262,29 +279,25 @@ void PageChannel::EnterPictureInPictureInChildFrame(
       mojo::WrapCallbackWithDefaultInvokeIfNotRun(
           base::BindPostTaskToCurrentDefault(base::BindOnce(
               &PageChannel::ChildFrameEnteredPictureInPicture,
-              weak_factory_.GetWeakPtr(), search, std::move(frames), index,
-              click, std::move(opened))),
+              weak_factory_.GetWeakPtr(), search, ArmChildFrameDeadline(),
+              std::move(frames), index, click, std::move(opened))),
           std::optional<int32_t>()));
-}
-
-void PageChannel::ChildFrameProbeTimedOut(uint64_t probe) {
-  if (probe == pending_child_probe_) {
-    pending_child_probe_ = 0;
-    child_picture_in_picture_page_.reset();
-  }
 }
 
 void PageChannel::ChildFrameEnteredPictureInPicture(
     uint64_t search,
+    uint64_t attempt,
     std::vector<content::GlobalRenderFrameHostId> frames,
     size_t index,
     base::TimeTicks click,
     base::OnceCallback<void(bool)> opened,
     std::optional<int32_t> player) {
-  if (search != picture_in_picture_search_) {
+  if (attempt != pending_child_attempt_ ||
+      search != picture_in_picture_search_) {
     std::move(opened).Run(false);
     return;
   }
+  pending_child_attempt_ = 0;
   if (player) {
     std::move(opened).Run(NotePictureInPictureOpenedIn(frames[index], player));
     return;

@@ -37,7 +37,6 @@ std::string PictureInPictureForUserScript(uint64_t search) {
        "globalThis.ardiaPictureInPictureTried = entry;"
        "const done = (opened) => (globalThis.ardiaPictureInPictureTried === "
        "entry && delete globalThis.ardiaPictureInPictureTried, opened);"
-       "if (document.pictureInPictureElement === videos[0]) return done(true);"
        "const video = videos.find((v) => !tried.has(v));"
        "if (!video) return done(null);"
        "tried.add(video);"

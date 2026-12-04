@@ -120,7 +120,8 @@ class PageChannel : public content::WebContentsObserver,
   bool PictureInPictureStillOpen(uint64_t search, base::TimeTicks click);
   bool NotePictureInPictureOpenedIn(content::GlobalRenderFrameHostId frame,
                                     std::optional<int32_t> player);
-  void ChildFrameProbeTimedOut(uint64_t probe);
+  uint64_t ArmChildFrameDeadline();
+  void ChildFrameAttemptTimedOut(uint64_t attempt);
   void MainDocumentEnteredPictureInPicture(uint64_t search,
                                            base::TimeTicks click,
                                            base::OnceCallback<void(bool)> opened,
@@ -137,6 +138,7 @@ class PageChannel : public content::WebContentsObserver,
       base::OnceCallback<void(bool)> opened);
   void EnterPictureInPictureInChildFrame(
       uint64_t search,
+      uint64_t attempt,
       std::vector<content::GlobalRenderFrameHostId> frames,
       size_t index,
       base::TimeTicks click,
@@ -144,6 +146,7 @@ class PageChannel : public content::WebContentsObserver,
       const std::optional<std::string>& document);
   void ChildFrameEnteredPictureInPicture(
       uint64_t search,
+      uint64_t attempt,
       std::vector<content::GlobalRenderFrameHostId> frames,
       size_t index,
       base::TimeTicks click,
@@ -165,8 +168,8 @@ class PageChannel : public content::WebContentsObserver,
   uint64_t picture_in_picture_search_ = 0;
   content::GlobalRenderFrameHostId picture_in_picture_opened_in_;
   std::optional<content::MediaPlayerId> picture_in_picture_player_;
-  uint64_t child_probes_ = 0;
-  uint64_t pending_child_probe_ = 0;
+  uint64_t child_attempts_ = 0;
+  uint64_t pending_child_attempt_ = 0;
   std::map<content::GlobalRenderFrameHostId, std::map<int, base::TimeTicks>>
       playing_video_;
   content::GlobalRenderFrameHostId main_page_frame_;
