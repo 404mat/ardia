@@ -1257,14 +1257,6 @@ impl Tx<'_> {
     }
 }
 
-impl BrowserState {
-    pub fn numbered_tab(&self, window: &WindowId, index: Option<usize>) -> Option<TabId> {
-        let mut scratch = self.clone();
-        let ids = IdGen::with_launch("");
-        Tx::new(&mut scratch, 0, &ids).numbered_pick(window, index)
-    }
-}
-
 #[derive(Clone)]
 enum NumberedEntry {
     Tab(TabId),

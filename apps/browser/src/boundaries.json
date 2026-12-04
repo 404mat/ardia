@@ -4,6 +4,7 @@
   "frame": "any frame, including cross-origin and sandboxed iframes",
   "main-world": "a value returned from script evaluated in the page's main world, which the page can rewrite (Chromium evaluates there; WebKit uses an isolated world)",
   "sync": "a record from another device that holds the sync key",
+  "sync-drive": "Google Drive metadata, sealed media, upload confirmations, OAuth replies and local OAuth redirects for sync",
   "other-app": "another app on this Mac, through an opened URL, an Apple Event, a notification, or an input event posted while it is in front",
   "plugin": "an approved plugin, within its manifest's permissions",
   "socket": "a same-user process on the control socket while Settings > Advanced > Let programs control Ardia is on",
@@ -13,6 +14,7 @@
   "extension": "a Chrome extension the user installed, through its manifest read from its install folder",
   "release-list": "GitHub's public API, read unauthenticated by the Android app: the repo's android-v release tags and each release's details, which anyone on the network path or a GitHub outage could make malformed",
   "voice-files": "the Talk to Me voice files a lab build names with ArdiaTalkToMeModels (the checked download later), copied into the app's private store before Phonon's Rust parsers read them",
+  "voice-download": "the Talk to Me voice pack Android downloads from the pinned GitHub release address (or a lab build's ArdiaTalkToMeVoiceUrl), with every server it is redirected to, and the ZIP's entries",
   "filter-list": "a filter list the phone downloaded from its publisher's address (uBlock Origin's own lists, the other catalog lists, or one the user added) or read back from its compiled cache, which a mistaken or compromised publisher could fill with any text"
  },
  "customEvents": {
@@ -344,6 +346,15 @@
    "id": "page-script-listener:pause",
    "source": "page",
    "guard": "media state only"
+  },
+  {
+   "id": "gpui-capture-block-lookup",
+   "source": "page",
+   "guard": "crates/ardia-app/src/capture/lookup.rs: the block lookup runs in a DevTools isolated world, so the page's scripts can't rewrite what it reads; parse_blocks keeps at most 12 boxes of four finite numbers under 100,000 points with a positive size, and a best index only among the boxes it kept; anything else answers no blocks",
+   "detected": false,
+   "checks": [
+    "crates/ardia-app/src/capture/lookup.rs#pub fn parse_blocks"
+   ]
   },
   {
    "id": "gpui-page-script-listener:fullscreenerror",
@@ -2038,6 +2049,16 @@
    "detected": false
   },
   {
+   "id": "phone-page:sound",
+   "source": "frame",
+   "guard": "Android's page sound report, which with the device's own list of active audio players decides when the media session service (PageMediaSessionService, through PageMediaBackground) is up. Bridge messages from any frame are read only with the sound: prefix and change state only when the rest is exactly 1 or 0; anything else is dropped. 1 marks the frame sounding and 0 marks it quiet. A report alone starts nothing: the service starts, only with Keep playing in the background on and Ardia in front, only while a page reports sound and AudioManager lists an active player on the device, so a page that claims sound with nothing playing (a false claim, a stream that never starts or stalls, a player with no audio track) gets no notification, and after real sound the service outlives it by one 30 s grace that nothing a page reports can stretch (SoundHold, SoundHoldTest). That list covers every app and hides the owner, so while another app plays, a page's claim is taken on its own word; then it has to keep claiming, gains only what a page playing a quiet tone gets, and the media controls name it and offer Pause. State is kept per frame reply handle in a map capped at 64 frames, each with the time of its last 1. The page script counts a player as sound while it is unpaused, not ended, without an error, unmuted and above zero volume, in the document or in a shadow tree a script attached. A sounding frame repeats 1 every 5 s and says 0 on pagehide; a frame that has not said 1 for 90 s of real time, sleep included, is forgotten, so a document that went away without saying 0 cannot hold a place under the cap. Which tabs are spared from discarding is the mini player's business (phone-page-media:android-ardiaMedia), not this report's. The background-play count is skipped whenever a private tab is live, since the device's player could be its own. Messages that are not strings are never read (a binary message used to throw in the listener). Native only ever sends sound:pause on this channel, to frames that said 1, when the media controls' Pause is pressed, media3 pauses on task removal or Ardia is left with Keep playing off (after depart), and the page script pauses what it counted as audible and answers 0. Nothing the system media controls send starts playback on either channel, and they offer no Play after a pause (#6269); the native orders that play are the automatic recovery (returned, which resumes only what that frame's own departure paused, and the leave window, which undoes only a pause nobody asked for) and the mini player's play command, a tap in Ardia (phone-page-media:android-ardiaMedia). The page media script's Android transport also reads sound:pause, only that exact string, and closes its leave window in that frame, so the frames that get the pause are the frames that drop their recovery. A sounding page with no playing media record is shown by its tab's own title and host, never anything the reporting frame sends, so a frame inside the page plays under the page's name. The shared hostile list runs through the guard in PageSoundTest",
+   "checks": [
+    "packages/phone/android/src/main/java/com/ardia/browser/PageSound.kt#fun heard",
+    "packages/phone/android/src/test/java/com/ardia/browser/PageSoundTest.kt#everySharedHostileValueLeavesThePageQuiet"
+   ],
+   "detected": false
+  },
+  {
    "id": "phone-page:scrollCapture",
    "source": "page",
    "guard": "Android's system screenshot asks the page view for Capture more through View.setScrollCaptureCallback; the callback is a Java adapter (PageScrollCallback) that hands every system argument on as nullable, because Android's ScrollCaptureConnection can pass a null signal or session to a tile request and Kotlin's non-null parameter check crashed the app on it, and PageScrollCapture answers a request without its session or area with an empty rect. The search offers the page only when PageView.capturableWebView finds a bound, non-private page on an http(s) address with no page summary over it, fully opaque, unscaled, filling at least half the window and frontmost at its centre by React Native's own touch hit test, and only when the read-only ZOOMED probe answers exactly 0 within 400 ms; anything else answers an empty rect, so private tabs (which on Android 13+ carry no FLAG_SECURE) and covered or zoomed pages give no Capture more. The page's size comes only from the WebView (contentHeight times scale): ScrollCapturePlan.pageHeight takes a finite value no smaller than one screen and bounded, ScrollCapturePlan.scrollFor leaves tiles inside the screen that was taken unscrolled and clamps every other scroll to the page, and ScrollCapturePlan.tile draws only rows that are both inside the page and on screen at the scroll the view reports, in long arithmetic so no system-sent area can overflow. The session marks the document with a token on window under a per-session Symbol.for key and treats it as the same document exactly while that token is there: every scroll runs in the same script as the check (SCROLL sets scrollTop with scroll-behavior forced to auto on the scrolling and root elements, never through the page's window.scrollTo; MARK refuses a pinch-zoomed page before marking it), HIDE_FIXED (which walks open shadow roots too) and SHOW_FIXED check it the same way and keep each changed element and its original style attribute in a list under the token, never a DOM attribute, so a page can't plant a marker that makes cleanup touch its own elements; a missing token ends the session as failed and cleanup leaves the new document's scroll alone; every script waits at most 2 s and its answer is used only as an integer. JS counts the native outcome only through scrollCaptureCount, a fixed map that the shared hostile list maps to nothing. Nothing is published without a check right at the present: the host must still offer the same page and OWNS must still find the token, after every wait and for a repeated tile too, or the tile answers empty and the session ends and restores the page; syncAndDraw's lost-surface, stopped-context and dropped-frame flags are refused (ScrollCapturePlan.presented), with one retry",
@@ -2095,7 +2116,7 @@
   {
    "id": "phone-page-media:android-ardiaMedia",
    "source": "main-world",
-   "guard": "Android: the shared page media script (ArdiaShared/Scripts/PageMedia/ardia-page-media.js, with PageMediaScript.transport) posts over the ardiaPage listener from every frame, and the page itself can post on that bridge too, so every field is the page's own claim. Only messages with the ardiaMedia: prefix are read, at most 16,384 characters after it; each message is applied on arrival within a per-page budget (PageMediaBudget): each of the 8 frames holding media may send 20 in any second, all frames holding none share another 20, a frame's first media report has 10 of its own that hellos can't use (classed before parsing by the fixed {\"type\":\"media\",\"token\": head, reading at most 17 characters, PageMediaMessage.firstReportToken), and an asked frame answers on a single-use ticket, 2 a second; a message over budget is dropped before it is parsed, so a page costs at most 192 parses a second, an idle flood never spends a player's budget, and a media frame that lost a message, or up to 16 frames whose first report was refused, are asked to report again by their token once the budget frees (2 asks a second); the pages.media event is coalesced to at most ten a second per page with a trailing send (PageMediaEvents); when the 16 known frames are full, a frame with nothing playing or paused gives way before one that has. PageMediaMessage.parse reads one JSON object and takes only the media, hello and gone types with a 6 to 16 character lowercase token and a known state; titles and artists are one 200-character line without control, format (bar a joining ZWJ), separator, surrogate, private-use or unassigned characters; artwork is only a plain https address of printable ASCII with a host and no credentials; durations are clamped to a week, positions to the duration, rates to 16 and play counts to a million, and flags must be real booleans; Picture in Picture is always reported false. A message is tied to its page by the WebView whose listener heard it and to its frame by that frame's own reply proxy, never by anything it says: each frame holds one current token, a frame can't report, replace or remove a token another frame holds, and a page keeps at most 8 reporting and 16 known frames. What a page claims keeps it live only within bounds (PageMediaKeeper): the newest two playing pages, each for a minute that only a further report renews (native asks the page to report again every 20 s), the two most recently paused for 10 minutes, and under memory pressure only the newest playing one; a play from the mini player parks a video's WebView for at most 3 s unless a playing report confirms it. Commands go back only to the reporting frame's own proxy as a JSON object native builds from the checked token, a fixed command name (play, pause, skip, previous, next, report; previous and next only when that frame said the site offers them) and an offered skip length of 10, 15 or 30 seconds. The shared hostile list runs through the parser into the pages.media event in PageMediaMessageTest",
+   "guard": "Android: the shared page media script (ArdiaShared/Scripts/PageMedia/ardia-page-media.js, with PageMediaScript.transport) posts over the ardiaPage listener from every frame, and the page itself can post on that bridge too, so every field is the page's own claim. Only messages with the ardiaMedia: prefix are read, at most 16,384 characters after it; each message is applied on arrival within a per-page budget (PageMediaBudget): each of the 8 frames holding media may send 20 in any second, all frames holding none share another 20, a frame's first media report has 10 of its own that hellos can't use (classed before parsing by the fixed {\"type\":\"media\",\"token\": head, reading at most 17 characters, PageMediaMessage.firstReportToken), and an asked frame answers on a single-use ticket, 2 a second; a message over budget is dropped before it is parsed, so a page costs at most 192 parses a second, an idle flood never spends a player's budget, and a media frame that lost a message, or up to 16 frames whose first report was refused, are asked to report again by their token once the budget frees (2 asks a second); the pages.media event is coalesced to at most ten a second per page with a trailing send (PageMediaEvents); when the 16 known frames are full, a frame with nothing playing or paused gives way before one that has. PageMediaMessage.parse reads one JSON object and takes only the media, hello, gone, left, undone and answer types with a 6 to 16 character lowercase token and a known state; keepsPlaying is a real boolean or dropped; left takes only the held, resumed or refused outcome and an optional departure that counts only as an exact whole number from 1 to 2^31-1 (else 0); undone takes its generation (1 to 2^31-1) and resumed and refused as whole counts from 0 to 1000 and is dropped when neither counts; answer takes its asked number (1 or more) and value (0 to 1000) through the same whole-count reader; a left, undone or answer message counts only from the frame that holds its token and only against an operation native issued to that frame (PageMediaAway): an answer only matches the depart native asked and is ignored after 500 ms or after Ardia is back, a left counts only for the frame native sent leave in this departure and only when it echoes that departure's number, an undone only for the generation native asked that frame (by frame and token) to undo, a message carrying a token the previous documents were known to hold is refused (PageMediaIntake keeps up to 64 retired tokens), which is best effort and not a document identity: a previous document's late message still gets through with a token native never saw, with one its frame dropped (gone, replaced or evicted) before the navigation, or once 64 newer tokens have pushed its out, and its record then stays shown for that tab while it is live, until another report or event replaces it or the tab is discarded (the keeper's hold lapses, the displayed record doesn't; #6336); a page restored from the back/forward cache keeps its retired token and is not heard (WebView reloaded it on 124 and 157), each outcome at most once a departure and every record dropped when the document changes, so an unsolicited message counts nothing and no comparison on a page-chosen generation can wrap; titles and artists are one 200-character line without control, format (bar a joining ZWJ), separator, surrogate, private-use or unassigned characters; artwork is only a plain https address of printable ASCII with a host and no credentials; durations are clamped to a week, positions to the duration, rates to 16 and play counts to a million, and flags must be real booleans, ended counts only as a real true on a paused report, and playback is an exact whole number from 1 to 2^31-1 or 0; a command for the shown record names its frame token and playback and reaches only that frame, where the script refuses it for another playback; canPictureInPicture and inPictureInPicture are native's own (PictureInPicture.marked), never the page's claim, a video's aspect reaches the Picture in Picture window only through PageMediaFloat.aspect, held inside 1:2.39 to 2.39:1 (checked at that sink in PageMediaMessageTest), isFullscreen (a real boolean: the picked element in WebKit's or the element full screen) only decides whether the page can float (only while its published record is a video in full screen and Ardia hosts that page's full-screen view), and a video's aspect only shapes the window, never whether it floats: one outside that range is dropped to 0 by the parser and the window falls back to 16:9, and the window's play, pause and skip name that record's frame and playback, as the session's do. A message is tied to its page by the WebView whose listener heard it and to its frame by that frame's own reply proxy, never by anything it says: each frame holds one current token, a frame can't report, replace or remove a token another frame holds, and a page keeps at most 8 reporting and 16 known frames. What a page claims keeps it live only within bounds (PageMediaKeeper): the newest two playing pages, each for a minute that only a further report renews (native asks the page to report again every 20 s), the two most recently paused for 10 minutes, and under memory pressure only the newest playing one; a play from the mini player parks a video's WebView for at most 3 s unless a playing report confirms it. Commands go back only to the reporting frame's own proxy as a JSON object native builds from the checked token, a fixed command name (play, pause, skip, previous, next, report, leave, depart, returned, keepPlaying, sync; previous and next only when that frame said the site offers them), an offered skip length of 10, 15 or 30 seconds, and integers native made: the departure generation, Ardia's uptime clock and an asked number. Six animation frames after returned, unless another leave came first, the script on its own seeks at most one video, the latest one the controls' Pause paused while Ardia was away, 1 ms from where it is then, once, and only while it is then paused, not ended, unclaimed, in the document, with a finite duration, and with its position and the target in one seekable range short of the duration; its play, playing, emptied, removal or pagehide drops it. It never plays, so a page that rewrites those values can only cancel that seek or move it by 1 ms within the element's own range. The media session's notification, lock screen and Bluetooth controls show an Incognito tab as Playing in Incognito with no site, title or artwork (PageMediaSessionView), every item's media id is an opaque counter rather than the page id (PageMediaSessionHub), and the session service is not exported and accepts only Ardia's own uid and controllers media3 marks trusted (PageMediaControllers). The shared hostile list runs through the parser into the pages.media event in PageMediaMessageTest",
    "checks": [
     "packages/phone/android/src/main/java/com/ardia/browser/PageMediaMessage.kt#fun parse",
     "packages/phone/android/src/main/java/com/ardia/browser/PageMediaMessage.kt#fun cleanText",
@@ -2107,6 +2128,11 @@
     "packages/phone/android/src/main/java/com/ardia/browser/PageMediaKeeper.kt#fun kept",
     "packages/phone/android/src/main/java/com/ardia/browser/PageMedia.kt#fun heard",
     "packages/phone/android/src/test/java/com/ardia/browser/PageMediaMessageTest.kt#everySharedHostileValueReachesTheMediaEventCleanOrNotAtAll",
+    "packages/phone/android/src/test/java/com/ardia/browser/PageMediaMessageTest.kt#everySharedHostileValueInTheLeaveAndDepartureMessagesSettlesCleanOrNotAtAll",
+    "packages/phone/android/src/test/java/com/ardia/browser/PageMediaAwayTest.kt#aMessageNamingAnotherFramesTokenIsIgnored",
+    "packages/phone/android/src/test/java/com/ardia/browser/PageMediaAwayTest.kt#aLateRefusalFromAnEarlierDepartureOrFromAnotherFrameWithTheSameTokenCountsNothing",
+    "packages/phone/android/src/test/java/com/ardia/browser/PageMediaAwayTest.kt#anAnswerFromAnotherFrameOrAfterReturningCountsNothing",
+    "packages/phone/android/src/main/java/com/ardia/browser/PageMediaAway.kt#fun answered",
     "packages/phone/android/src/test/java/com/ardia/browser/PageMediaFramesTest.kt#commandsGoToTheFrameWhoseMediaThePageShows",
     "packages/phone/android/src/test/java/com/ardia/browser/PageMediaFramesTest.kt#aFrameCanOnlySpeakForItself",
     "packages/phone/android/src/test/java/com/ardia/browser/PageMediaIntakeTest.kt#aPageAtEveryBudgetParsesAtMostTheWorstCaseInAnySecond",
@@ -3011,6 +3037,92 @@
    ],
    "detected": false
   },
+ {
+  "id": "phone-sync:loginMirror",
+  "source": "sync",
+  "guard": "A desktop sealed pws record reaching the iPhone's app-private password mirror. The companion read-only view validates canonical HTTPS origins, record keys, bounded usernames/seals/owners and escaped-byte budgets. LoginIndex accepts only a bounded regular no-follow file whose authenticated content, activation, connection and digest match the device-only Keychain state. The new in-app vault service owns exactly state and key accounts; deleting them cannot delete unrelated app credentials. The password key requires user presence and is never synchronized. LoginsPublisher's existing rule table, epochs and locks activate a current view, hold transient unavailable reads, and revoke denied/off/disconnected or replaced state. The app-owned persisted opt-in replaces OS provider lookup, invalidates pending attempts immediately, and prevents refresh after opt-out or Remove Passwords. Keychain state/key cleanup, off markers and failed-delete retries retain the reviewed fail-closed behavior. All sync transitions use the existing serial queue, leases and connection serials; a late or timed-out transition cannot publish for a replaced connection. Stop Syncing revokes before deleting sync state; Change Folder clears read-side scopes and file cursors, retaining only queued app writes, and persists folder identity before granting access. A fresh accepted snapshot and its offered-content digest bind both picker rows and the locked handoff to the current folder. Disabled consent removes the enable marker instead of allocating a replacement file. Index, off marker, lock and opt-in are in one private Application Support directory excluded from backup; no credential-provider extension or shared login access group participates.",
+  "checks": [
+   "packages/sync/src/companion/logins.ts#fillableOrigin",
+   "packages/sync/src/companion/logins.ts#viewLogins",
+   "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/LoginOrigin.swift#fillable",
+   "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/LoginRecords.swift#offered",
+   "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/LoginRecords.swift#isSeal",
+   "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/LoginIndex.swift#open",
+   "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/LoginsRules.swift#decide",
+   "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/LoginsPublisher.swift#revoke",
+   "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/LoginsPublisher.swift#deny",
+   "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/KeychainLoginStore.swift#deleteAll",
+   "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/KeychainLoginStore.swift#kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly",
+   "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/VaultLock.swift#held",
+   "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/RegularFile.swift#RegularFile",
+   "packages/phone/ios/ArdiaKit/Sources/ArdiaSync/SyncService.swift#dropLoginsConnection",
+   "packages/phone/ios/ArdiaKit/Sources/ArdiaSync/SyncService.swift#loginsView",
+   "packages/phone/ios/ArdiaKit/Sources/ArdiaSync/LoginsDriver.swift#LoginsDriver",
+   "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/LoginRecords.swift#escapedBytes",
+   "packages/sync/src/companion/logins.ts#escapedBytes",
+   "packages/phone/ios/ArdiaKit/Sources/ArdiaSync/SyncService.swift#folderGeneration",
+   "packages/phone/ios/ArdiaKit/Sources/ArdiaSync/SyncService.swift#enqueue",
+   "packages/phone/ios/PhoneLogins.swift#providerState",
+   "packages/phone/ios/ArdiaKit/Tests/ArdiaSyncTests/SyncLoginsTransitionTests.swift#round7_blocker1_aConnectPausedBeforeItForgetsARetiredEngineCanNeverDeleteALaterConnectsState",
+   "packages/phone/ios/ArdiaKit/Tests/ArdiaSyncTests/SyncLoginsTransitionTests.swift#round7_blocker2b_aDeletionSeenByADiscardedOldFolderCycleStillShowsAfterChangeFolderToACopy",
+   "packages/phone/ios/ArdiaKit/Tests/ArdiaPasswordsTests/LoginsRulesTests.swift#round5_everyInputCombinationDecidesByTheFirstTableRowThatMatches",
+   "packages/phone/ios/ArdiaKit/Tests/ArdiaPasswordsTests/LoginRecordTests.swift#round6_blocker4_theWorstListAtTheLimitsFitsTheIndexFile",
+   "packages/phone/ios/ArdiaKit/Tests/ArdiaPasswordsTests/PublisherTests.swift#round6_blocker1_aRevokeThatCantTakeTheLockDeniesAtOnceAndStaysPendingUntilALockedPass",
+   "packages/phone/ios/ArdiaKit/Tests/ArdiaSyncTests/SyncLoginsParityTests.swift#round6_blocker4_theNativeChargeAndNumbersMatchTheShippedCompanion",
+   "packages/phone/ios/ArdiaKit/Tests/ArdiaPasswordsTests/LoginOriginTests.swift#noSharedHostileInputBecomesAnOrigin",
+   "packages/phone/ios/ArdiaKit/Tests/ArdiaSyncTests/SyncLoginsParityTests.swift#theNativeOriginRuleMatchesTheShippedCompanionBundle"
+  ],
+  "detected": false
+ },
+ {
+  "id": "phone-passwords:pageFill",
+  "source": "page",
+  "guard": "An explicit Fill Password action in Ardia's shown network page, normal or private. A native session binds the live opted-in driver and sync connection, shown-tab generation, host/window/scene, WebView identity, navigation and committed document. Synthetic HTML, loading/failing/insecure pages and background or replaced hosts are refused. A dedicated main-frame WKContentWorld captures an expiring one-use nonce and original document, focused username/current-password nodes, form owner, values and same-origin form action; prepare and commit require both location.origin and globalThis.origin to equal the native canonical HTTPS origin. Detached, hidden, disabled, readonly, replaced, ambiguous, new-password and cross-frame targets are refused. Native picker metadata comes only from the exact-origin encrypted mirror. One LAContext authenticates device ownership and unlocks the device-only Keychain key. Immediately before synchronous WebKit dispatch, the live session and target are rechecked inside LoginsFill.complete's nonwaiting vault lock. The renderer consumes the nonce and validates the original nodes, document, primary action and submit overrides before any write, preflights native value normalization on detached inputs, with structured arguments and no plaintext in React Native, page-world scripts, telemetry or replies. Dispatch is irreversible; later revocation cannot recall it, but it remains confined to the original authorized document and fields. Success is counted only on a boolean DOM acknowledgement, and private attempts never count.",
+  "checks": [
+   "packages/phone/ios/PageViewPasswords.swift#fillPassword",
+   "packages/phone/ios/PageViewPasswords.swift#current",
+   "packages/phone/ios/PhoneLogins.swift#session",
+   "packages/phone/ios/PhoneLogins.swift#dispatch",
+   "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/PagePasswordFields.swift#prepare",
+   "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/PagePasswordFields.swift#commit",
+   "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/WebTab.swift#loadHTML",
+   "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/RequestedOrigin.swift#canonical",
+   "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/LoginsFill.swift#complete",
+   "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/KeychainLoginStore.swift#deleteAll",
+   "packages/phone/ios/ArdiaKit/Tests/ArdiaPasswordsTests/DestinationFillTests.swift#theHandoffRefusesEveryOtherDestination"
+  ],
+  "detected": false
+ },
+  {
+   "id": "android-logins:synced-record",
+   "source": "sync",
+   "guard": "A desktop login reaches the Android in-app fill index only from the native sync view, never through React Native, and only while one owner (LoginStore) allows it by its rule table: the switch is on, the screen lock and this activation's key pair are ready, and the view is the current one for the confirmed sync connection. Nothing is decrypted ahead of time: the index keeps the sealed value as the desktop wrote it. LoginRows.eligible admits a row only when its origin is a canonical https origin that serializes back unchanged (the companion's fillableOrigin rule, driven by the same fixture list as companion.test.ts), its username fits 512 JSON-escaped bytes (any characters the companion emits, so no budgeted row is dropped; the picker shows hidden characters as U+FFFD and the fill message escapes them), its record id matches, and its seal is Base64 of at most 8,192 characters; at most 5,000 rows and 4 MiB of escaped origin, username and seal, in the companion's order (LoginIndexTest runs one mixed list through the companion's own viewLogins and then through Kotlin). The same checks (LoginRows.within) and the content digest run again whenever the index is read back, before a good state is trusted; a damaged index or key file under a good state is revoked and activated again. The shared hostile list runs through the guard and is checked at the index in LoginStoreTest and LoginOriginTest",
+   "checks": [
+    "packages/phone/android/src/main/java/com/ardia/logins/LoginOrigin.kt#parse",
+    "packages/phone/android/src/main/java/com/ardia/logins/LoginIndex.kt#eligible",
+    "packages/phone/android/src/main/java/com/ardia/logins/LoginIndex.kt#within",
+    "packages/phone/android/src/test/java/com/ardia/logins/LoginStoreTest.kt#hostileRecordsNeverReachTheIndex",
+    "packages/phone/android/src/test/java/com/ardia/logins/LoginIndexTest.kt#aRowIsCheckedTheSameWayOnReadAsOnWrite",
+    "packages/phone/android/src/test/java/com/ardia/logins/LoginOriginTest.kt#noHostileStringParsesUnlessItRoundTripsAsAnHttpsOrigin"
+   ],
+   "detected": false
+  },
+  {
+   "id": "android-logins:field-report",
+   "source": "frame",
+   "guard": "Android only fills inside Ardia's tabs; there is no system autofill or credential provider. The fill script and its bridge (ardiaLogins) live in an isolated JavaScript world (WebViewCompat.getExecutionWorld, JS_INJECTION_IN_FRAME_AND_WORLD), so the page's own scripts can't see, call or replace them; where the WebView has no isolated worlds the feature is off. Only the main frame of an https page reports, and native drops any report whose isMainFrame is false. A report is read only as loginField:{\"t\":<32 lowercase hex>,\"f\":<32 lowercase hex>,\"p\":<boolean>} of at most 140 characters (LoginFields.parse); the field id is minted in the isolated world and bound there to that field, never rebound, and the fill message carries it, so the world fills only the elements the user approved. Native checks the main frame, the committed origin and that the page is shown before charging the rate budget, and ignores every report while a fill is in progress; it can only ask for the native Fill password chip. The origin is never taken from the page: it is the tab's committed top-level URL parsed with the storage rule (PageOrigin.ofUrl), and the frame's origin must equal it; only logins saved for exactly that origin are offered, from an in-memory index. Navigation start, redirect, commit, error, tab switch, detach and backgrounding clear the offer and cancel a running device check; the page identity, visibility and committed origin are checked again before the picker and before dispatch, and the final dispatch runs under the store's lock, rereads the state, requires the activation the offer was made in and the picked row in that activation's index, unwraps the password key for this activation and connection only and opens that one record, so a revoke that runs before the native hand-off delivers nothing. A message already posted to the isolated world cannot be recalled: the world checks only its own token, the bound fields and the DOM, not native revocation, so a revoke after postMessage returns does not stop that one write. The isolated world writes only if the bound fields are still connected, in the same document and form, still a current-password field, visible and still focused; it sets both values before dispatching any input or change event, and acknowledges filled or refused; only a filled acknowledgement is counted. The shared hostile list runs through the parser and the origin check in LoginFieldsTest; PageLoginsWorldTest proves the isolation against a hostile page in a real WebView",
+   "checks": [
+    "packages/phone/android/src/main/java/com/ardia/logins/LoginFields.kt#parse",
+    "packages/phone/android/src/main/java/com/ardia/logins/LoginFields.kt#pageOrigin",
+    "packages/phone/android/src/main/java/com/ardia/logins/PageLogins.kt#heard",
+    "packages/phone/android/src/main/java/com/ardia/logins/PageLogins.kt#put",
+    "packages/phone/android/src/main/java/com/ardia/logins/PageLoginScript.kt#install",
+    "packages/phone/android/src/test/java/com/ardia/logins/LoginFieldsTest.kt#hostileReportsAreDropped",
+    "packages/phone/android/src/test/java/com/ardia/logins/LoginFieldsTest.kt#hostileOriginsNeverReachALogin",
+    "packages/phone/android/src/androidTest/java/com/ardia/logins/PageLoginsWorldTest.kt#aFillReachesOnlyTheIsolatedWorldAndTheReportedField"
+   ],
+   "detected": false
+  },
   {
    "id": "rust-webkit-open-panel:ardia-app/src/webkit/file_panel.rs",
    "source": "page",
@@ -3040,6 +3152,22 @@
     "packages/phone/android/src/test/java/com/ardia/blocking/ScriptletReviewTest.kt#eachSharedHostileValueIsRefusedOrReachesThePageAsData",
     "packages/phone/android/src/main/java/com/ardia/blocking/CompiledListFile.kt#if (id != expectedId) return null",
     "packages/phone/ios/ArdiaKit/Tests/ArdiaBrowserTests/ScriptletTests.swift#hostileArgumentTextStaysDataInThePageScript"
+   ],
+   "detected": false
+  },
+  {
+   "id": "phone-blocking:listRegex",
+   "source": "filter-list",
+   "guard": "Android compiles a filter list's /regex/ network rules with RE2J, whose matching runs with an explicit stack and a step budget per request (MeteredRegex). ListRegex.check takes a rule only when it is 1 to 8,192 characters with no \\Q or \\E, then parses it with RE2J's own parser (ArdiaRegexCosts, in RE2J's package, with the same flags Pattern.compile uses) and walks the parsed tree with an explicit stack, before anything is simplified or compiled, to get two numbers: the depth the simplified tree will have, where x{n,m} with m > n nests its optional copies 2(m - n) - 1 levels below x, plus one level when n > 0 for the leading copies (x{n,} counts 2 levels, x* x+ x? and each group 1), and the expansion, the nodes the compiler will visit with every repeat multiplied out. A rule deeper than 1,536 or expanding past 16,384 is left out as over budget, so the hand-written scan that once read \\p{L}{0,1000} as shallow is gone and a nested-repeat rule worth a billion visits is refused in microseconds. RE2J's parser, simplifier and compiler recurse over that tree, so all list parsing and engine building runs on one blocking worker thread with an explicit 32 MB stack (BlockingWorker, #6236: Android 11 overflowed a 1 MB worker at every cold start), and a StackOverflowError while a rule is parsed, measured or compiled is still caught as the backstop and counted as over budget. Each installed engine reports the distinct rules it left out (blocker_regex_rules_over_budget, keyed by rule across lines, lists and the compiled cache); the parser marks them REGEX_OVER_BUDGET when the list is read. The compiled cache carries ListRegex.POLICY, a fingerprint of these budgets and the check's version, so a cache written under another policy is parsed again instead of reused. A compiled program over 4,096 instructions is refused. RegexCostTest checks the numbers against RE2J's real simplified tree; RegexEquivalenceTest keeps every default-list rule",
+   "checks": [
+    "packages/phone/android/src/main/java/com/ardia/blocking/ListSafety.kt#fun check(source: String, matchCase: Boolean): Checked",
+    "packages/phone/android/src/main/java/com/google/re2j/ArdiaRegexCost.kt#fun of(root: Regexp): ArdiaRegexCost",
+    "packages/phone/android/src/main/java/com/ardia/blocking/ListSafety.kt#catch (overflow: StackOverflowError)",
+    "packages/phone/android/src/main/java/com/ardia/blocking/BlockingWorker.kt#Thread(null, task, \"blocking-worker\", STACK_BYTES)",
+    "packages/phone/android/src/main/java/com/ardia/blocking/NetworkMatcher.kt#ListRegex.check(filter.pattern, filter.matchCase)",
+    "packages/phone/android/src/main/java/com/ardia/blocking/FilterParser.kt#ListRegex.check(body.substring(1, body.length - 1), matchCase)",
+    "packages/phone/android/src/test/java/com/google/re2j/RegexCostTest.kt#ourNumbersAreNeverBelowRe2jsOwnTree",
+    "packages/phone/android/src/test/java/com/ardia/blocking/RegexEquivalenceTest.kt#everyDefaultListRegexRuleRunsAndOnlyBacktrackingFeaturesAreRefused"
    ],
    "detected": false
   },
@@ -3095,7 +3223,7 @@
   {
    "id": "phone-talk:voiceFolder",
    "source": "voice-files",
-   "guard": "Android's Talk to Me never loads a voice folder in place. TalkVoiceFolder.installFrom takes a source folder only inside the app's own files or external files folder (canonical path) holding exactly the pinned files and folders at their pinned sizes, with no links and nothing else (TalkVoiceFolder.check), then, holding the store's lock, copies each pinned file, opened from the canonical folder that passed the check without following links, into a new incoming folder in the app's private store, hashing exactly the bytes it writes and refusing any file that is longer, shorter or hashes differently from config.json, tokenizer.json, model.q8.gguf and the six voices of iPhone's voices.tsv (TalkVoiceFolder.install); only a complete copy is moved into place, by one rename, with a marker naming the pinned set. Phonon.load itself takes any folder; its one caller, TalkLab (and the download after it), loads only the folder of the lease install or use returns, which no cleanup removes while it is open, so nothing that changes the source after the hash reaches the parsers. A staged copy is reused only when its marker matches the pinned set and its layout and sizes still do (TalkVoiceFolder.staged). Voice names are taken only from that list (TalkVoiceFolder.voiceName); text, paths and names reach the native shim as UTF-8 with NUL replaced (Phonon.plain), and the shim refuses a NUL, overlapping or re-entrant calls, and a callback on another thread. The shared hostile list runs through the folder check, the install and the voice names in TalkVoiceFolderTest",
+   "guard": "Android's Talk to Me never loads a voice folder in place. TalkVoiceFolder.installFrom takes a source folder only inside the app's own files or external files folder (canonical path) holding exactly the pinned files and folders at their pinned sizes and nothing else (TalkVoiceFolder.check). Links are handled by three separate guarantees: the layout check refuses any link it finds when it looks; the copy then opens each pinned file from the canonical folder that passed the check with NOFOLLOW_LINKS, which covers the file's own name only, not a folder above it swapped after the check; and the SHA-256 of exactly the bytes written into a new incoming folder in the app's private store must match the pin, refusing any file that is longer, shorter or different from config.json, tokenizer.json, model.q8.gguf and the six voices of iPhone's voices.tsv (TalkVoiceFolder.install), so whatever was read, the staged copy holds only the pinned bytes. Only a complete copy is moved into place, by one rename under the store's lock, with a marker naming the pinned set. Phonon.load itself takes any folder; its callers, TalkLab and the download, loads only the folder of the lease install or use returns, which no cleanup removes while it is open, so nothing that changes the source after the hash reaches the parsers. A staged copy is reused only when its marker matches the pinned set and its layout and sizes still do (TalkVoiceFolder.staged). Voice names are taken only from that list (TalkVoiceFolder.voiceName); text, paths and names reach the native shim as UTF-8 with NUL replaced (Phonon.plain), and the shim refuses a NUL, overlapping or re-entrant calls, and a callback on another thread. The shared hostile list runs through the folder check, the install and the voice names in TalkVoiceFolderTest",
    "checks": [
     "packages/phone/android/src/main/java/com/ardia/talk/TalkVoiceFolder.kt#fun check",
     "packages/phone/android/src/main/java/com/ardia/talk/TalkVoiceFolder.kt#fun install",
@@ -3108,6 +3236,120 @@
     "packages/phone/android/src/test/java/com/ardia/talk/TalkVoiceFolderTest.kt#everySharedHostileValueIsRefusedAsAFolderAndAVoice",
     "packages/phone/android/src/test/java/com/ardia/talk/TalkVoiceFolderTest.kt#theStagedCopyHoldsTheBytesThatWereHashedAndALaterLoadReadsNothing",
     "packages/phone/android/src/test/java/com/ardia/talk/TalkVoiceFolderTest.kt#bytesThatDifferFromThePinsAreRefusedAndLeaveNothingStaged"
+   ],
+   "detected": false
+  },
+  {
+   "id": "phone-talk:voiceDownload",
+   "source": "voice-download",
+   "guard": "TalkVoiceDownload follows at most five redirects by hand, each resolved against the last address and refused unless it is https (plain http only when the pinned address itself is a lab address on http), has a host and no login, with a Location of at most 4,096 characters and no control characters and a resolved address of at most 4,096 characters; only a 200 is read. A Content-Length other than the pinned size fails before reading, the body is read at most one byte past the pinned size and hashed as it is written, and anything but exactly the pinned size and SHA-256 deletes the file and fails. A network error and any other failure are told apart (Problem.Offline against the rest), so the setting says which. Room for the pack, the unpacked voice and 32 MB is checked before the first request.",
+   "checks": [
+    "packages/phone/android/src/main/java/com/ardia/talk/TalkVoiceDownload.kt#private fun redirected",
+    "packages/phone/android/src/main/java/com/ardia/talk/TalkVoiceDownload.kt#private fun receive",
+    "packages/phone/android/src/main/java/com/ardia/talk/TalkVoiceDownload.kt#fun fetch",
+    "packages/phone/android/src/test/java/com/ardia/talk/TalkVoiceDownloadTest.kt#redirectsAwayFromHttpsOrBeyondTheLimitAreRefused",
+    "packages/phone/android/src/test/java/com/ardia/talk/TalkVoiceDownloadTest.kt#aBodyOfTheWrongSizeIsRefusedAndLeavesNothing",
+    "packages/phone/android/src/test/java/com/ardia/talk/TalkVoiceDownloadTest.kt#aBodyWithTheWrongHashIsRefused"
+   ],
+   "detected": false
+  },
+  {
+   "id": "phone-talk:voicePack",
+   "source": "voice-download",
+   "guard": "The downloaded ZIP is opened only after its size and SHA-256 match the pin. Its central directory must list exactly the pinned entries, each once, by exact name (so no path that leaves the folder, no absolute path, no folder and nothing extra), each declaring its pinned size and packed stored or deflated. An entry's link or permission metadata isn't read: every entry is written as an ordinary file of the bytes it inflates to. TalkVoiceFolder.install copies each entry into a new incoming folder in 1 MiB reads, refusing it as soon as a read takes it past its pinned size (so it reads at most one read past the pin), hashing it against its pin and publishing only a complete copy with one rename under the store's lock. Any failure leaves no archive and no staged voice. The shared hostile strings are tried as entry names in TalkVoiceDownloadTest.",
+   "checks": [
+    "packages/phone/android/src/main/java/com/ardia/talk/TalkVoiceDownload.kt#private fun entriesOf",
+    "packages/phone/android/src/main/java/com/ardia/talk/TalkVoiceDownload.kt#private fun unpack",
+    "packages/phone/android/src/main/java/com/ardia/talk/TalkVoiceFolder.kt#fun install",
+    "packages/phone/android/src/test/java/com/ardia/talk/TalkVoiceDownloadTest.kt#anArchiveThatIsntExactlyThePinnedEntriesIsRefused",
+    "packages/phone/android/src/test/java/com/ardia/talk/TalkVoiceDownloadTest.kt#theSharedHostileStringsAsEntryNamesAreRefused"
+   ],
+   "detected": false
+  },
+  {
+   "id": "android-sync-drive:listing",
+   "source": "sync-drive",
+   "guard": "Drive entry names must match the requested prefix or exact name, the known sync namespace and binary MIME. IDs, sizes, timestamps and page tokens are checked. Incomplete pages abort the listing before it reaches the vault or deletion.",
+   "checks": [
+    "packages/phone/android/src/main/java/com/ardia/sync/GoogleDriveClient.kt#fun list",
+    "packages/phone/android/src/main/java/com/ardia/sync/GoogleDriveClient.kt#fun validId",
+    "packages/phone/android/src/main/java/com/ardia/sync/GoogleDriveClient.kt#fun validName"
+   ],
+   "detected": false
+  },
+  {
+   "id": "android-sync-drive:media",
+   "source": "sync-drive",
+   "guard": "Downloads are bounded by the listed size and the transport cap. The vault authenticates each duplicate against the logical chain, scope and file ID before using it.",
+   "checks": [
+    "packages/phone/android/src/main/java/com/ardia/sync/GoogleDriveClient.kt#fun download",
+    "packages/phone/android/src/main/java/com/ardia/sync/GoogleDriveSyncStorage.kt#fun <T> readOpened",
+    "packages/phone/android/src/main/java/com/ardia/sync/core/SyncVault.kt#storage.readOpened"
+   ],
+   "detected": false
+  },
+  {
+   "id": "android-sync-drive:upload",
+   "source": "sync-drive",
+   "guard": "A conflicting create confirms the pre-generated ID, exact name, size and checksum using the fixed HTTPS Drive API.",
+   "checks": [
+    "packages/phone/android/src/main/java/com/ardia/sync/GoogleDriveClient.kt#fun confirm",
+    "packages/phone/android/src/main/java/com/ardia/sync/GoogleDriveClient.kt#fun create"
+   ],
+   "detected": false
+  },
+  {
+   "id": "android-sync-drive:authorization",
+   "source": "sync-drive",
+   "guard": "The requested scope must be granted. Drive about returns a bounded account ID, and silent renewal verifies that ID against saved sync metadata before using the token.",
+   "checks": [
+    "packages/phone/android/src/main/java/com/ardia/sync/GoogleDriveAuthorization.kt#fun credential",
+    "packages/phone/android/src/main/java/com/ardia/sync/GoogleDriveAuthorization.kt#fun verify",
+    "packages/phone/android/src/main/java/com/ardia/sync/GoogleDriveAuthorization.kt#fun token",
+    "packages/phone/android/src/main/java/com/ardia/sync/GoogleDriveClient.kt#fun accountId"
+   ],
+   "detected": false
+  },
+  {
+   "id": "mac-sync-drive:listing",
+   "source": "sync-drive",
+   "guard": "Drive listings must complete within the byte, page and cycle bounds. Entries must match the requested sync prefix or name, MIME, and ID, size and timestamp rules before they can reach the vault or deletion.",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/drive.rs#fn list",
+    "crates/ardia-app/src/sync_engine/drive.rs#fn checked",
+    "crates/ardia-app/src/sync_engine/drive.rs#fn valid_name"
+   ],
+   "detected": false
+  },
+  {
+   "id": "mac-sync-drive:media",
+   "source": "sync-drive",
+   "guard": "The download is bounded by its declared size and the transport cap. Each candidate must authenticate against the logical scope and file ID before merge.",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/drive.rs#fn download",
+    "crates/ardia-app/src/sync_engine/vault.rs#fn open_drive_copies"
+   ],
+   "detected": false
+  },
+  {
+   "id": "mac-sync-drive:upload",
+   "source": "sync-drive",
+   "guard": "A conflicting write is checked against the fixed HTTPS Drive API by ID, name, size and checksum.",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/drive.rs#fn create",
+    "crates/ardia-app/src/sync_engine/drive.rs#fn confirm"
+   ],
+   "detected": false
+  },
+  {
+   "id": "mac-sync-drive:authorization",
+   "source": "sync-drive",
+   "guard": "The loopback callback accepts bounded requests to its own host and path with the matching state. PKCE binds the code exchange and the token is accepted only for the required scope and verified Drive account.",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/drive/oauth.rs#fn callback",
+    "crates/ardia-app/src/sync_engine/drive/oauth.rs#fn exchange",
+    "crates/ardia-app/src/sync_engine/drive/oauth.rs#fn read_account",
+    "crates/ardia-app/src/sync_engine/drive/oauth.rs#fn token"
    ],
    "detected": false
   }

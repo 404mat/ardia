@@ -2575,6 +2575,9 @@ mod mac {
 
     pub fn zoom_step(tab: &TabId, direction: i32) {
         with_page(tab, |page| {
+            if direction == 0 {
+                let _: () = unsafe { msg_send![&*page.web, setMagnification: 1.0f64] };
+            }
             let next = next_zoom(unsafe { page.web.pageZoom() }, direction);
             apply_zoom(page, next);
         });
