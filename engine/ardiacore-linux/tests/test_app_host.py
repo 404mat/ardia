@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 import tempfile
@@ -119,6 +120,28 @@ class LinuxAppHostTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(result.stdout, 'ok\n')
 
+    def test_every_call_into_the_app_library_skips_cfi(self):
+        helper = (LINUX / 'ac_linux_app_call.h').read_text()
+        self.assertIn('[[clang::no_sanitize("cfi-icall")]]', helper)
+        self.assertIn('CallIntoApp(Function function', helper)
+        app_types = r'(?:ArdiaEngine(?:Reply|EventSink|Task|FdReady|Ask)|ArdiaApp\w+Function)'
+        for name in ('ac_linux_app_host.cc', 'ac_linux_app_core.cc', 'ac_linux_fd_watch.cc'):
+            source = (LINUX / name).read_text()
+            pointers = set(re.findall(app_types + r'\s+(\w+)\s*[=;,)]', source))
+            pointers |= set(re.findall(r'auto\s+(\w+)\s*=\s*reinterpret_cast<' + app_types + '>', source))
+            pointers |= {'abi_version_fn', 'start_fn', 'stop_fn_', 'failure_text_fn_', 'event_sink_'} & set(re.findall(r'\w+', source))
+            self.assertTrue(pointers or name == 'ac_linux_app_core.cc', name)
+            for pointer in sorted(pointers):
+                for match in re.finditer(r'(?<![\w.>:])' + re.escape(pointer) + r'\s*\(', source):
+                    line = source.count('\n', 0, match.start()) + 1
+                    before = source[source.rfind('\n', 0, match.start()) + 1:match.start()]
+                    if source[:match.start()].rstrip().endswith((':', ',')):
+                        continue
+                    if re.search(r'[\w>*&]\s+$', before) and not re.search(r'\b(?:return|else|co_return)\s+$', before):
+                        continue
+                    self.fail(f'{name}:{line} calls the app pointer {pointer} directly; '
+                              'call it through CallIntoApp so cfi-icall does not trap on a pointer from dlsym')
+
     def test_app_host_wires_v2_api_never_dlcloses_and_hooks_lifecycle(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()
         self.assertIn('dlopen(library_path.value().c_str(), RTLD_NOW | RTLD_LOCAL)', host)
@@ -145,7 +168,7 @@ class LinuxAppHostTests(unittest.TestCase):
             '&ApiSetDisplayDispatch',
         ):
             self.assertIn(slot, host)
-        self.assertIn('stop_fn_()', host)
+        self.assertIn('CallIntoApp(stop_fn_)', host)
         self.assertIn('blocked_content::UrlListManager::Observer', host)
         self.assertNotIn('PopupBlockerTabHelper::Observer', host)
         self.assertIn('#include "chrome/browser/lifetime/application_lifetime.h"', host)
