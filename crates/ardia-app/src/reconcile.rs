@@ -1515,6 +1515,7 @@ impl AppCoordinator {
                 self.page_icons_profile_opened();
                 #[cfg(target_os = "macos")]
                 self.fetch_extensions(profile);
+                self.push_memory_saver_afresh();
                 return Some(id);
             }
             self.note_profile_reopening(&wanted);
@@ -1583,7 +1584,11 @@ impl AppCoordinator {
         Some(info.path)
     }
 
-    fn release_if_unreferenced_folder(&self, folder: &str, engine_profile: EngineProfileId) {
+    pub(crate) fn release_if_unreferenced_folder(
+        &self,
+        folder: &str,
+        engine_profile: EngineProfileId,
+    ) {
         if !crate::idle_profiles::unloadable(folder) {
             return;
         }
@@ -1604,17 +1609,20 @@ impl AppCoordinator {
             .keys()
             .any(|other| canonical_profile_folder(&state, other) == folder);
         if still_mapped {
-            let mut bridge = self.bridge.lock();
-            bridge
-                .lifecycle
-                .profiles
-                .orphaned
-                .insert(folder.to_owned(), engine_profile);
-            bridge
-                .lifecycle
-                .profiles
-                .had_pages
-                .insert(folder.to_owned());
+            {
+                let mut bridge = self.bridge.lock();
+                bridge
+                    .lifecycle
+                    .profiles
+                    .orphaned
+                    .insert(folder.to_owned(), engine_profile);
+                bridge
+                    .lifecycle
+                    .profiles
+                    .had_pages
+                    .insert(folder.to_owned());
+            }
+            self.wake_lifecycle();
             return;
         }
         let engine = self.engine().filter(|engine| engine.is_started());
@@ -1723,6 +1731,9 @@ impl AppCoordinator {
                 #[cfg(target_os = "macos")]
                 if !profile.is_incognito() {
                     self.fetch_extensions(profile);
+                }
+                if !profile.is_incognito() {
+                    self.push_memory_saver_afresh();
                 }
                 self.mark_dirty();
                 self.note_profile_loaded(profile);
