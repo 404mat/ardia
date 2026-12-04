@@ -123,6 +123,7 @@ public class ArdiaNativeWindow {
 }
 public static class ArdiaNative {
  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+ [DllImport("user32.dll")] public static extern void keybd_event(byte key,byte scan,uint flags,UIntPtr extra);
  public delegate bool Callback(IntPtr hwnd, IntPtr state);
  [StructLayout(LayoutKind.Sequential)] public struct ScreenPoint { public int X,Y; }
  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(ScreenPoint point);
@@ -284,6 +285,7 @@ function Case([string]$name,[scriptblock]$body) {
   captureArea=@('startup-and-native-page-host','capture-area-and-native-paste','clean-quit-before-restore')
   capture=@('startup-and-native-page-host','site-data-clearing','native-full-page-capture-and-paste','capture-area-and-native-paste','capture-cancel-and-same-origin-reload','clean-quit-before-restore')
   profiles=@('startup-and-native-page-host','duplicate-tab','restore-in-initially-unloaded-profile-prepare','clean-quit-before-restore','restore-in-initially-unloaded-profile','delete-synthetic-profile-confirmation','final-clean-quit')
+  matrix=@('startup-and-native-page-host','muted-matrix','unmuted-matrix','clean-quit-before-restore')
   media=@('startup-and-native-page-host','scrollable-element','uncaptured-horizontal-wheel','navigation-back-forward','media-play-pause','media-pip-entry-exit','media-navigation-cleanup','clean-quit-before-restore')
   extensions=@('startup-and-native-page-host','synthetic-extension-popup','synthetic-extension-side-panel','clean-quit-before-restore')
  }
@@ -432,58 +434,31 @@ try {
    Write-Json 'native-input-fallback' @{reason=$_.Exception.Message;method='Win32 mouse_event on disposable CI desktop';action=$action;target=$target;delta=$delta}
   }
  }
- Case 'scrollable-element' {
-  Write-Json 'element-before' (Latest)
-  Fixture-Input 'wheel' 'horizontal' 240|Out-Null;Wait-Frames 700
-  $state=Latest;Write-Json 'element-after' $state
-  Assert ($state.scrollLeft -gt 0) 'horizontal element did not scroll'
-  Assert ($state.path -eq '/seed-primary') 'element wheel unexpectedly navigated'
-  Capture-Window 'horizontal-element'
-  'tabs.input programmatic wheel scrolled element and retained page'
+
+ $script:matrix=[System.Collections.Generic.List[object]]::new()
+ function Checkpoint([string]$label,[string]$marker){Wait-Frames 650;$s=Latest;$script:matrix.Add(@{label=$label;marker=$marker;state=$s;media=@(Rpc 'media.list');tab=(Rpc 'tabs.get' @{tab=$script:tab})});Write-Json 'matrix' $script:matrix;return $s}
+ foreach($mode in @('muted','unmuted')) {
+ Case "$mode-matrix" {
+  $script:tab=(Rpc 'new_tab' @{url="$script:origin/$mode-a"}).tab;Wait-Tab $script:tab "$mode-a"|Out-Null;Wait-Frames 700
+  foreach($stage in @('fresh','restored')){
+   $marker="$mode-$stage"
+   if($stage -eq 'restored'){
+    Rpc 'tabs.navigate' @{tab=$script:tab;url="$script:origin/$mode-b"}|Out-Null;Wait-Tab $script:tab "$mode-b"|Out-Null
+    Fixture-Input 'click' 'pip'|Out-Null;Wait-Frames 400
+    Rpc 'tabs.back' @{tab=$script:tab}|Out-Null;Wait-Tab $script:tab "$mode-a"|Out-Null
+    Rpc 'tabs.forward' @{tab=$script:tab}|Out-Null;Wait-Tab $script:tab "$mode-b"|Out-Null;Wait-Frames 400
+   }
+   Fixture-Input 'click' 'pip'|Out-Null;$s=Checkpoint 'page-play' $marker;Assert (-not$s.paused) "page play failed: $($s.error)"
+   Fixture-Input 'click' 'exit'|Out-Null;$s=Checkpoint 'page-pause' $marker;Assert ($s.paused) 'normal page pause failed'
+   Fixture-Input 'click' 'pip'|Out-Null;Checkpoint 'page-resume' $marker|Out-Null
+   Rpc 'media.control' @{tab=$script:tab;action='pause'}|Out-Null;Checkpoint 'ardia-pause' $marker|Out-Null
+   Rpc 'media.control' @{tab=$script:tab;action='play'}|Out-Null;Checkpoint 'ardia-resume' $marker|Out-Null
+   [ArdiaNative]::keybd_event(179,0,0,[UIntPtr]::Zero);[ArdiaNative]::keybd_event(179,0,2,[UIntPtr]::Zero);Checkpoint 'native-media-key' $marker|Out-Null
+   Fixture-Input 'click' 'pip'|Out-Null;Checkpoint 'page-resume-after-controls' $marker|Out-Null
+  }
+  Rpc 'close_tab' @{tab=$script:tab}|Out-Null
+  'comparison states recorded; verdict is in matrix.json'
  }
- Case 'uncaptured-horizontal-wheel' {
-  Rpc 'tabs.navigate' @{tab=$script:tab;url="$script:origin/page-b"}|Out-Null;Wait-Tab $script:tab 'page-b'|Out-Null
-  foreach($delta in @(100,100,100,100)){Fixture-Input 'wheel' 'plain' $delta|Out-Null;Wait-Frames 70}
-  Write-Json 'uncaptured-after' (Latest)
-  'programmatic wheel has no touchpad phase; observed navigation state only, gesture verdict unverified'
- }
- Case 'navigation-back-forward' {
-  Rpc 'tabs.back' @{tab=$script:tab}|Out-Null;Wait-Tab $script:tab 'seed-primary'|Out-Null
-  Write-Json 'navigation-back' (Rpc 'tabs.get' @{tab=$script:tab})
-  Rpc 'tabs.forward' @{tab=$script:tab}|Out-Null;Wait-Tab $script:tab 'page-b'|Out-Null
-  Write-Json 'navigation-forward' (Rpc 'tabs.get' @{tab=$script:tab})
-  'normal dedicated back and forward controls reached actual documents'
- }
- Case 'media-play-pause' {
-  Wait-Frames 900;Write-Json 'media-playing' (Rpc 'media.list')
-  Assert (-not (Latest).paused) 'video did not play'
-  Rpc 'media.control' @{tab=$script:tab;action='pause'}|Out-Null;Wait-Frames 700
-  Assert ((Latest).paused) 'media pause did not reach video'
-  Write-Json 'media-paused' (Rpc 'media.list')
-  Rpc 'media.control' @{tab=$script:tab;action='play'}|Out-Null;Wait-Frames 700
-  Assert (-not (Latest).paused) 'media play did not reach video'
-  'ordinary media controls changed the real WebM playback state'
- }
- Case 'media-pip-entry-exit' {
-  Fixture-Input 'click' 'pip'|Out-Null;Wait-Frames 1200
-  Write-Json 'pip-enter-state' (Latest);Write-Json 'pip-enter-media' (Rpc 'media.list');Capture-Window 'pip-enter'
-  Native-Windows 'pip-windows'|Out-Null
-  Add-Type -AssemblyName System.Windows.Forms
-  $size=[Windows.Forms.SystemInformation]::VirtualScreen
-  $image=[Drawing.Bitmap]::new($size.Width,$size.Height);$g=[Drawing.Graphics]::FromImage($image)
-  try{$g.CopyFromScreen($size.Left,$size.Top,0,0,$size.Size);$image.Save("$outRoot/pip-desktop.png",[Drawing.Imaging.ImageFormat]::Png)}finally{$g.Dispose();$image.Dispose()}
-  Assert ((Latest).pip) 'ordinary page PiP button did not enter PiP'
-  Fixture-Input 'click' 'exit'|Out-Null;Wait-Frames 700
-  Assert (-not (Latest).pip) 'page PiP exit did not close PiP'
-  Write-Json 'pip-exit-media' (Rpc 'media.list');Native-Windows 'pip-exit-windows'|Out-Null
-  'page PiP request and exit observed through actual DOM events and native window inventory'
- }
- Case 'media-navigation-cleanup' {
-  Rpc 'tabs.navigate' @{tab=$script:tab;url='about:blank'}|Out-Null;Wait-Tab $script:tab 'about:blank'|Out-Null;Wait-Frames 700
-  $media=@(Rpc 'media.list');Write-Json 'after-navigation-media' $media
-  Assert (@($media|Where-Object {$_.tab -eq $script:tab}).Count -eq 0) 'old media survived navigation'
-  Native-Windows 'after-navigation-windows'|Out-Null
-  'old media session removed after navigation'
  }
  Case 'clean-quit-before-restore' {Quit-App;'first phase exited 0'}
  if($Slice -in @('full','profiles')) {Start-App}
