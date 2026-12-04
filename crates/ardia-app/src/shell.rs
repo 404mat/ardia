@@ -1124,10 +1124,14 @@ pub fn install(
     cx.spawn(async move |cx| {
         if opened_first {
             cx.background_executor().timer(FIRST_FRAME_TURN).await;
+            #[cfg(target_os = "linux")]
+            cx.update(|_| coordinator.control_windows_initialized());
         }
         loop {
             if cx.update(|cx| shell.run_pump(cx)) {
                 cx.background_executor().timer(FIRST_FRAME_TURN).await;
+                #[cfg(target_os = "linux")]
+                cx.update(|_| coordinator.control_windows_initialized());
                 continue;
             }
             if wakes.next().await.is_none() {
