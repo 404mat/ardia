@@ -117,6 +117,7 @@ class PageChannel : public content::WebContentsObserver,
       base::OnceCallback<void(bool)> opened,
       const std::optional<std::string>& document);
   void CancelPictureInPictureSearches();
+  bool PictureInPictureStillOpen(uint64_t search, base::TimeTicks click);
   void MainDocumentEnteredPictureInPicture(uint64_t search,
                                            base::TimeTicks click,
                                            base::OnceCallback<void(bool)> opened,
@@ -159,6 +160,7 @@ class PageChannel : public content::WebContentsObserver,
   mojo::AssociatedRemote<mojom::ACPage> main_page_;
   mojo::AssociatedRemote<mojom::ACPage> child_picture_in_picture_page_;
   uint64_t picture_in_picture_search_ = 0;
+  content::GlobalRenderFrameHostId picture_in_picture_opened_in_;
   std::map<content::GlobalRenderFrameHostId, std::map<int, base::TimeTicks>>
       playing_video_;
   content::GlobalRenderFrameHostId main_page_frame_;

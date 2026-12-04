@@ -29,6 +29,7 @@ PictureInPictureRoute PageChannel::EnterPictureInPictureForClick(
     std::optional<base::TimeTicks> click,
     base::OnceCallback<void(bool)> element_opened) {
   const uint64_t search = ++picture_in_picture_search_;
+  picture_in_picture_opened_in_ = content::GlobalRenderFrameHostId();
   CancelPictureInPictureSearches();
   if (!click || !MainDocumentUnchangedSince(*click)) {
     return PictureInPictureRoute::kNone;
@@ -44,18 +45,32 @@ PictureInPictureRoute PageChannel::EnterPictureInPictureForClick(
   auto opened = mojo::WrapCallbackWithDefaultInvokeIfNotRun(
       base::BindPostTaskToCurrentDefault(base::BindOnce(
           [](base::WeakPtr<PageChannel> channel, uint64_t search,
+             base::TimeTicks click,
              base::OnceCallback<void(bool)> element_opened, bool entered) {
             std::move(element_opened)
                 .Run(entered && channel &&
-                     channel->picture_in_picture_search_ == search);
+                     channel->PictureInPictureStillOpen(search, click));
           },
-          weak_factory_.GetWeakPtr(), search, std::move(element_opened))),
+          weak_factory_.GetWeakPtr(), search, *click,
+          std::move(element_opened))),
       false);
   page->PictureInPictureDocument(base::BindOnce(
       &PageChannel::EnterPictureInPictureInDocument, weak_factory_.GetWeakPtr(),
       search, GetWebContents().GetPrimaryMainFrame()->GetGlobalId(), *click,
       std::move(opened)));
   return PictureInPictureRoute::kElement;
+}
+
+bool PageChannel::PictureInPictureStillOpen(uint64_t search,
+                                            base::TimeTicks click) {
+  content::RenderFrameHost* frame =
+      content::RenderFrameHost::FromID(picture_in_picture_opened_in_);
+  return search == picture_in_picture_search_ && frame &&
+         content::WebContents::FromRenderFrameHost(frame) ==
+             &GetWebContents() &&
+         MainDocumentUnchangedSince(click) &&
+         FrameDocumentUnchangedSince(frame, click) &&
+         GetWebContents().HasPictureInPictureVideo();
 }
 
 void PageChannel::CancelPictureInPictureSearches() {
@@ -105,8 +120,14 @@ void PageChannel::MainDocumentEnteredPictureInPicture(
     std::move(opened).Run(false);
     return;
   }
-  if (entered || !MainDocumentUnchangedSince(click)) {
-    std::move(opened).Run(entered);
+  if (entered) {
+    picture_in_picture_opened_in_ =
+        GetWebContents().GetPrimaryMainFrame()->GetGlobalId();
+    std::move(opened).Run(true);
+    return;
+  }
+  if (!MainDocumentUnchangedSince(click)) {
+    std::move(opened).Run(false);
     return;
   }
   EnterPictureInPictureInChildFrames(search, PictureInPictureChildFrames(click),
@@ -224,8 +245,13 @@ void PageChannel::ChildFrameEnteredPictureInPicture(
     base::TimeTicks click,
     base::OnceCallback<void(bool)> opened,
     bool entered) {
-  if (search != picture_in_picture_search_ || entered) {
-    std::move(opened).Run(search == picture_in_picture_search_ && entered);
+  if (search != picture_in_picture_search_) {
+    std::move(opened).Run(false);
+    return;
+  }
+  if (entered) {
+    picture_in_picture_opened_in_ = frames[index];
+    std::move(opened).Run(true);
     return;
   }
   EnterPictureInPictureInChildFrames(search, std::move(frames), index + 1,
