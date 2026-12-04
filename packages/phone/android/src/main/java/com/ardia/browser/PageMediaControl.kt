@@ -8,116 +8,167 @@ internal class PageMediaControl<R : Any>(
     private val post: (R, String) -> Boolean,
     private val elapsed: () -> Long = clock,
 ) {
-    private data class Target<R>(val reply: R, val token: String, val playback: Int)
-    private class Run<R>(val target: Target<R>, val request: Int, val play: Boolean, val due: Long, val completed: (Boolean) -> Unit) {
-        var pauseSeen = false
+    private sealed class State<R : Any>(val frame: PageMediaFrames.Frame<R>, val request: Int, val until: Long)
+    private class Asked<R : Any>(frame: PageMediaFrames.Frame<R>, request: Int, val play: Boolean, until: Long, val completed: (Boolean) -> Unit) : State<R>(frame, request, until) {
+        var proposed: PageMediaFrames.Frame<R>? = null
     }
-    private class Offer<R>(val target: Target<R>, val request: Int, val until: Long)
+    private class Offer<R : Any>(frame: PageMediaFrames.Frame<R>, request: Int, until: Long) : State<R>(frame, request, until)
+    private class Warm<R : Any>(frame: PageMediaFrames.Frame<R>, request: Int, until: Long) : State<R>(frame, request, until)
+    private data class Owner<R>(val reply: R, val token: String)
 
     private var sequence = 0
-    private var run: Run<R>? = null
-    private var offer: Offer<R>? = null
-    private var warm: Offer<R>? = null
+    private var state: State<R>? = null
+    private val retired = HashMap<Owner<R>, Int>()
+    private val confirmed = HashMap<Owner<R>, Int>()
+    private val latest = HashMap<Owner<R>, Int>()
+    private var quarantined = false
 
-    val dueAt: Long? get() = listOfNotNull(run?.due, offer?.until, warm?.until).minOrNull()?.let { clock() + (it - elapsed()).coerceAtLeast(0) }
+    val soundSuppressed: Boolean get() = quarantined || playingPending
+    var revision = 0
+        private set
 
-    val playingPending: Boolean get() = run?.play == true
+    val dueAt: Long? get() = state?.until?.let { clock() + (it - elapsed()).coerceAtLeast(0) }
+    val playingPending: Boolean get() = (state as? Asked)?.play == true
 
-    fun holdUntil(frame: PageMediaFrames.Frame<R>?): Long? = listOfNotNull(offer?.takeIf { it.target == frame?.target() }?.until, run?.takeIf { it.play && it.target == frame?.target() }?.due, warm?.takeIf { it.target == frame?.target() }?.until).maxOrNull()?.takeIf { elapsed() < it }?.let { clock() + it - elapsed() }
+    fun view(best: PageMediaFrames.Frame<R>?): PageMediaFrames.Frame<R>? = state?.let {
+        if (it is Asked && !it.play) best else it.frame
+    } ?: best?.let { if (suppressed(it)) it.with(it.report.copy(state = PageMediaState.Paused)) else it }
 
-    fun until(frame: PageMediaFrames.Frame<R>?): Long? = offer?.takeIf { it.target == frame?.target() && elapsed() < it.until }?.let { clock() + it.until - elapsed() }
+    fun suppressed(frame: PageMediaFrames.Frame<R>?): Boolean {
+        frame ?: return false
+        val owner = Owner(frame.reply, frame.report.token)
+        if (confirmed[owner] == frame.report.playback) return false
+        return frame.report.systemPlay > 0 || retired[owner]?.let { frame.report.playback <= it } == true
+    }
+
+    val holdUntil: Long? get() = state?.takeIf { (it !is Asked || it.play) && elapsed() < it.until }?.let { clock() + it.until - elapsed() }
+    val resumeUntil: Long? get() = (state as? Offer)?.takeIf { elapsed() < it.until }?.let { clock() + it.until - elapsed() }
 
     fun start(frame: PageMediaFrames.Frame<R>?, play: Boolean, completed: (Boolean) -> Unit): Boolean {
         expire()
-        val target = frame?.target()
-        val previous = offer
-        if (frame == null || target == null || target.playback == 0 || (!play && frame.report.state != PageMediaState.Playing) || (play && previous?.target != target)) {
-            clear()
+        val offered = state as? Offer
+        val selected = if (play) offered?.frame?.takeIf { same(it, frame) } else frame
+        if (selected == null || selected.report.playback == 0 || (!play && selected.report.state != PageMediaState.Playing)) {
+            if (offered != null && same(offered.frame, frame)) clear()
             completed(false)
             return false
         }
-        if (play) offer = null
-        clear()
+        if (play) state = null else clear()
         sequence = if (sequence >= Int.MAX_VALUE - 1) 1 else sequence + 1
-        val next = Run(target, sequence, play, elapsed() + COMMAND_MILLIS, completed)
-        run = next
-        val order = JSONObject().put("token", target.token).put("name", if (play) "systemPlay" else "systemPause")
-            .put("stamp", target.playback).put("request", next.request).put("deadline", wallClock().toLong() + COMMAND_MILLIS)
-        if (!post(target.reply, PageMediaScript.PREFIX + order)) {
+        val asked = Asked(selected, sequence, play, elapsed() + COMMAND_MILLIS, completed)
+        state = asked
+        if (play) quarantined = true
+        revision++
+        if (!send(asked, if (play) "systemPlay" else "systemPause", wallClock().toLong() + COMMAND_MILLIS)) {
             clear()
             return false
         }
         return true
     }
 
-    fun heard(reply: R, message: PageMediaMessage, best: PageMediaFrames.Frame<R>?) {
+    fun heard(reply: R, message: PageMediaMessage) {
         expire()
         when (message) {
             is PageMediaMessage.Report -> {
                 val report = message.report
-                val active = run
-                if (active != null && active.target.reply == reply) {
-                    if (report.token != active.target.token || report.playback != active.target.playback || report.ended || report.state == PageMediaState.None) clear()
-                    else if (!active.play && report.state == PageMediaState.Paused && report.systemPause == active.request) active.pauseSeen = true
+                val frame = PageMediaFrames.Frame(report, reply, clock(), wallClock(), clock(), wallClock(), null)
+                val owner = Owner(reply, report.token)
+                val newer = report.playback > (latest[owner] ?: 0)
+                latest[owner] = maxOf(latest[owner] ?: 0, report.playback)
+                if (report.systemPlay > 0) retire(frame)
+                if (report.state == PageMediaState.Playing && report.systemPlay == 0 && newer && !suppressed(frame)) {
+                    clear()
+                    confirmed.remove(owner)
+                    if (quarantined) { quarantined = false; revision++ }
                 }
-                val held = offer
-                if (held != null && (held.target != best?.target() || (held.target.reply == reply && (report.token != held.target.token || report.playback != held.target.playback || report.state != PageMediaState.Paused || report.ended || report.systemPause != held.request)))) clear()
+            }
+            is PageMediaMessage.ControlGone -> {
+                val active = state
+                if (active != null && matches(active, reply, message.token, message.request, message.playback)) clear(sendCancellation = false)
             }
             is PageMediaMessage.ControlAnswer -> {
-                val active = run ?: return
-                if (active.target.reply != reply || active.target.token != message.token || active.target.playback != message.playback || active.request != message.request) return
-                run = null
-                val accepted = message.accepted && best != null && best.target() == active.target && (if (active.play) best.report.state == PageMediaState.Playing else active.pauseSeen && best.report.state == PageMediaState.Paused && best.report.systemPause == active.request && !best.report.ended)
-                if (accepted && active.play) {
-                    val body = JSONObject().put("token", active.target.token).put("name", "confirmSystem").put("request", active.request).put("stamp", active.target.playback)
-                    post(active.target.reply, PageMediaScript.PREFIX + body)
-                    warm = Offer(active.target, active.request, active.due)
+                val active = state as? Asked ?: return
+                if (!matches(active, reply, message.token, message.request, message.playback)) return
+                val report = message.receipt
+                if (!message.accepted || report == null || report.ended || report.playback <= 0) { clear(); return }
+                val receipt = active.frame.with(report)
+                if (!active.play) {
+                    if (message.confirmed || report.state != PageMediaState.Paused || report.playback != active.frame.report.playback || report.systemPause != active.request) { clear(); return }
+                    state = Offer(receipt, active.request, active.until - COMMAND_MILLIS + PAUSE_MILLIS)
+                    revision++
+                    active.completed(true)
+                } else if (!message.confirmed) {
+                    if (report.state != PageMediaState.Playing || report.playback == active.frame.report.playback) { clear(); return }
+                    retire(receipt)
+                    active.proposed = receipt
+                    revision++
+                    if (!send(active, "confirmSystem")) clear()
+                } else {
+                    val proposed = active.proposed ?: return
+                    if (report.state != PageMediaState.Playing || report.playback != proposed.report.playback) { clear(); return }
+                    confirmed[Owner(reply, message.token)] = report.playback
+                    quarantined = false
+                    state = Warm(receipt, active.request, active.until)
+                    revision++
+                    active.completed(true)
                 }
-                if (accepted && !active.play) offer = Offer(active.target, active.request, active.due - COMMAND_MILLIS + PAUSE_MILLIS)
-                if (!accepted) cancel(active.target, active.request)
-                active.completed(accepted)
             }
-            is PageMediaMessage.Gone -> if (offer?.target?.reply == reply || run?.target?.reply == reply) clear()
             else -> Unit
         }
-        if (offer?.let { it.target != best?.target() } == true) clear()
     }
 
-    fun reconcile(best: PageMediaFrames.Frame<R>?) {
-        if (run?.let { it.target != best?.target() } == true || offer?.let { it.target != best?.target() } == true) clear()
-        if (warm?.let { it.target != best?.target() } == true) warm = null
+    fun reconcile(owns: (R, String) -> Boolean) {
+        if (state?.let { !owns(it.frame.reply, it.frame.report.token) } == true) clear()
+        for (records in listOf(retired, confirmed, latest)) records.keys.removeAll { !owns(it.reply, it.token) }
     }
 
     fun forget(reply: R) {
-        if (offer?.target?.reply == reply || run?.target?.reply == reply) clear()
+        if (state?.frame?.reply == reply) clear()
+        retired.keys.removeAll { it.reply == reply }
+        confirmed.keys.removeAll { it.reply == reply }
+        latest.keys.removeAll { it.reply == reply }
     }
 
     fun expire() {
-        if (warm?.let { elapsed() >= it.until } == true) warm = null
-        if (run?.let { elapsed() >= it.due } == true || offer?.let { elapsed() >= it.until } == true) clear()
+        if (state?.let { elapsed() >= it.until } == true) clear()
     }
 
     fun clearFor(token: String, playback: Int) {
-        val targets = listOfNotNull(run?.target, offer?.target, warm?.target)
-        if (targets.any { it.token == token && it.playback == playback }) clear()
+        if (state?.let { it.frame.report.token == token && it.frame.report.playback == playback } == true) clear()
     }
 
-    fun clear() {
-        val pending = run
-        val held = offer
-        run = null
-        offer = null
-        warm = null
-        pending?.let { cancel(it.target, it.request); it.completed(false) }
-        held?.let { cancel(it.target, it.request) }
+    fun resetDocument() {
+        clear()
+        retired.clear()
+        confirmed.clear()
+        latest.clear()
+        quarantined = false
     }
 
-    private fun cancel(target: Target<R>, request: Int) {
-        val body = JSONObject().put("token", target.token).put("name", "cancelSystem").put("request", request).put("stamp", target.playback)
-        post(target.reply, PageMediaScript.PREFIX + body)
+    fun clear(sendCancellation: Boolean = true) {
+        val active = state ?: return
+        state = null
+        revision++
+        if (active is Asked) active.proposed?.let(::retire)
+        if (sendCancellation && active !is Warm) send(active, "cancelSystem")
+        if (active is Asked) active.completed(false)
     }
 
-    private fun PageMediaFrames.Frame<R>.target() = Target(reply, report.token, report.playback)
+    private fun retire(frame: PageMediaFrames.Frame<R>) {
+        val owner = Owner(frame.reply, frame.report.token)
+        val prior = retired[owner] ?: 0
+        if (frame.report.playback > prior) { retired[owner] = frame.report.playback; revision++ }
+    }
+
+    private fun send(active: State<R>, name: String, deadline: Long? = null): Boolean {
+        val body = JSONObject().put("token", active.frame.report.token).put("name", name).put("request", active.request).put("stamp", active.frame.report.playback)
+        if (deadline != null) body.put("deadline", deadline)
+        return post(active.frame.reply, PageMediaScript.PREFIX + body)
+    }
+
+    private fun same(first: PageMediaFrames.Frame<R>, second: PageMediaFrames.Frame<R>?): Boolean = second != null && first.reply == second.reply && first.report.token == second.report.token && first.report.playback == second.report.playback
+    private fun matches(active: State<R>, reply: R, token: String, request: Int, playback: Int): Boolean = active.frame.reply == reply && active.frame.report.token == token && active.request == request && active.frame.report.playback == playback
+    private fun PageMediaFrames.Frame<R>.with(report: PageMediaReport) = PageMediaFrames.Frame(report, reply, clock(), wallClock(), startedAt, startedWallMs, if (report.state == PageMediaState.Paused) clock() else null)
 
     companion object {
         const val COMMAND_MILLIS = 3_000L

@@ -218,6 +218,19 @@ class PageMediaBackgroundTest {
         assertNull(bench.item)
     }
 
+    @Test
+    fun anInvalidatedReceiptCannotSurviveInTheSoundGraceSnapshot() {
+        val bench = Bench()
+        bench.heard("music")
+        bench.media("music", "playing")
+        bench.media("music", "paused", resumeUntil = 600_000)
+        bench.lingering()
+        assertTrue(offersPlay(bench.item!!))
+        bench.media("music", "paused", playback = 8)
+        assertNull(bench.item?.resumeUntil)
+        assertFalse(offersPlay(bench.item!!))
+    }
+
     private fun offersPlay(item: PageMediaSessionItem): Boolean = androidx.media3.common.Player.COMMAND_PLAY_PAUSE in PageMediaPlayerCommands.of(PageMediaSessionView.of(item, 15, { "" }, { "" }, 0.0))
 
     @Test

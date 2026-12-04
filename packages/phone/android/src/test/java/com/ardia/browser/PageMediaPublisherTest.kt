@@ -22,11 +22,12 @@ class PageMediaPublisherTest {
         val posted = ArrayList<Triple<Long, String, String>>()
         val claimed = ArrayList<PageMediaIntake.Heard<*>>()
 
-        fun publisher(pageId: String): PageMediaPublisher<String> {
+        fun publisher(pageId: String, keepsPlaying: Boolean = false): PageMediaPublisher<String> {
             val index = publishers.size
             return PageMediaPublisher<String>(
                 pageId = pageId,
                 isPrivate = false,
+                keepsPlaying = { keepsPlaying },
                 clock = { now },
                 wallClock = { now.toDouble() },
                 timers = { timer, at -> if (at == null) due.remove(index to timer) else due[index to timer] = at },
@@ -49,6 +50,33 @@ class PageMediaPublisherTest {
                 now += 1
             }
         }
+    }
+
+    @Test
+    fun theExactReceiptSurvivesADecoyAndConfirmationClearsTheQueuedPendingEventImmediately() {
+        val bench = Bench()
+        val page = bench.publisher("page", keepsPlaying = true)
+        fun heard(body: String, owner: String = "player") = page.heard(PageMediaScript.PREFIX + body, owner, page.currentGeneration)
+        heard("""{"type":"media","token":"frame123","state":"playing","playback":1}""")
+        page.systemCommand("systemPause", 1, "frame123") { }
+        heard("""{"type":"controlAnswer","token":"frame123","request":1,"playback":1,"accepted":true,"receipt":{"state":"paused","playback":1,"systemPause":1,"position":5}}""")
+        assertTrue(bench.emitted.last().second["resumeUntil"] != null)
+        heard("""{"type":"media","token":"decoy123","state":"paused","playback":30}""", "decoy")
+        bench.runUntil(200)
+        assertEquals("frame123", bench.emitted.last().second["frame"])
+        assertEquals(1, bench.emitted.last().second["playback"])
+        val answered = ArrayList<Boolean>()
+        page.systemCommand("systemPlay", 1, "frame123", answered::add)
+        heard("""{"type":"media","token":"frame123","state":"playing","playback":2,"systemPlay":2}""")
+        heard("""{"type":"controlAnswer","token":"frame123","request":2,"playback":1,"accepted":true,"receipt":{"state":"playing","playback":2,"systemPlay":2}}""")
+        assertTrue(answered.isEmpty())
+        assertEquals(true, bench.emitted.last().second["controlPending"])
+        heard("""{"type":"controlConfirmed","token":"frame123","request":2,"playback":1,"accepted":true,"receipt":{"state":"playing","playback":2}}""")
+        assertEquals(listOf(true), answered)
+        assertEquals(false, bench.emitted.last().second["controlPending"])
+        assertEquals("playing", bench.emitted.last().second["state"])
+        bench.runUntil(400)
+        assertEquals(false, bench.emitted.last().second["controlPending"])
     }
 
     @Test

@@ -199,6 +199,7 @@ function page({ keepsPlaying = true, android = false, sound = false } = {}) {
     }
   } });
   let timerIds = 0;
+  vm.runInContext(android ? androidBody : scriptFor(keepsPlaying), context);
   if (sound) {
     const source = soundSource.split('val script: String = """\n')[1].split('\n""".trim()')[0]
       .replaceAll("$PREFIX", "sound:").replaceAll("$QUIET", "0").replaceAll("$SOUNDING", "1").replaceAll("$PAUSE", "pause")
@@ -206,7 +207,6 @@ function page({ keepsPlaying = true, android = false, sound = false } = {}) {
     assert.doesNotMatch(source, /\$/);
     vm.runInContext(source, context);
   }
-  vm.runInContext(android ? androidBody : scriptFor(keepsPlaying), context);
   const flush = (ms = 0) => {
     const end = clock + ms;
     for (let guard = 0; guard < 10_000; guard += 1) {
@@ -238,7 +238,7 @@ function page({ keepsPlaying = true, android = false, sound = false } = {}) {
   const leave = () => {
     window.dispatchEvent(new Event("pagehide"));
   };
-  return { Media, Video, Event, flush, sent, posted, deliver, deliverRaw, command, now: () => clock, wait, mediaSession, show, hide, leave, tap: (name = "pointerdown", isTrusted = true) => window.dispatchEvent(new Event(name, { isTrusted })), remove: (element, removedNode = element) => { element.isConnected = false; mutationObservers.forEach((one) => one.callback([{ removedNodes: [removedNode] }])); }, observers: () => mutationObservers.length, pendingTimers: () => timers.length };
+  return { restore: () => window.dispatchEvent(new Event("pageshow", { persisted: true })), Media, Video, Event, flush, sent, posted, deliver, deliverRaw, command, now: () => clock, wait, mediaSession, show, hide, leave, tap: (name = "pointerdown", isTrusted = true) => window.dispatchEvent(new Event(name, { isTrusted })), remove: (element, removedNode = element) => { element.isConnected = false; mutationObservers.forEach((one) => one.callback([{ removedNodes: [removedNode] }])); }, observers: () => mutationObservers.length, pendingTimers: () => timers.length };
 }
 
 async function retained(refs) {
@@ -1855,4 +1855,115 @@ test("a successful page Play without native confirmation is cancelled at the ori
   confirmed.order("confirmSystem", 2);
   confirmed.flush(3000);
   assert.equal(confirmed.media.paused, false);
+});
+
+test("the built-in browser Play control works after a rejected checked Play", async () => {
+  const one = systemPlayback();
+  one.pause();
+  one.media.refuses = true;
+  one.order("systemPlay", 2);
+  await new Promise(setImmediate);
+  one.media.refuses = false;
+  one.media.stopped = false;
+  one.media.dispatchEvent(new one.Event("play"));
+  one.media.dispatchEvent(new one.Event("playing"));
+  one.flush();
+  assert.equal(one.media.paused, false);
+  assert.equal(one.report().state, "playing");
+});
+
+test("a timed-out Play loses its guard once its real promise settles, so browser controls can start again", async () => {
+  const one = systemPlayback();
+  one.pause();
+  one.media.defer = true;
+  one.order("systemPlay", 2);
+  one.flush(3000);
+  one.media.accept();
+  await new Promise(setImmediate);
+  assert.equal(one.media.paused, true);
+  one.media.stopped = false;
+  one.media.dispatchEvent(new one.Event("play"));
+  one.media.dispatchEvent(new one.Event("playing"));
+  one.flush();
+  assert.equal(one.media.paused, false);
+});
+
+
+test("two playing elements keep the exact targeted Pause receipt while the broad pause stops both", () => {
+  const one = systemPlayback();
+  const other = new one.Media();
+  other.play();
+  one.flush();
+  const targeted = one.report().playback;
+  one.pause();
+  const answer = one.sent.find((body) => body.type === "controlAnswer" && body.request === 1);
+  assert.equal(answer.accepted, true);
+  assert.equal(answer.receipt.playback, targeted);
+  assert.equal(answer.receipt.systemPause, 1);
+  assert.equal(one.media.paused, true);
+  assert.equal(other.paused, true);
+  one.order("systemPlay", 2, { stamp: targeted });
+  assert.equal(other.paused, false);
+  assert.equal(one.media.paused, true);
+});
+
+test("a stale system command cannot withdraw the live exact Pause receipt", () => {
+  const one = systemPlayback();
+  one.pause();
+  const playback = one.report().playback;
+  one.order("systemPause", 7, { stamp: playback + 100 });
+  one.order("systemPlay", 8, { stamp: playback + 100 });
+  one.order("cancelSystem", 1, { stamp: playback + 100 });
+  one.order("report", 9);
+  one.flush();
+  assert.equal(one.report().systemPause, 1);
+});
+
+test("formerly attached audio loses its offer when removed while deliberately detached audio remains controllable", () => {
+  const attached = systemPlayback();
+  attached.pause();
+  attached.remove(attached.media);
+  attached.order("systemPlay", 2);
+  assert.equal(attached.media.paused, true);
+  const detached = systemPlayback();
+  const audio = new detached.Media();
+  audio.isConnected = false;
+  audio.play();
+  detached.flush();
+  detached.pause();
+  assert.equal(detached.sent.filter((body) => body.type === "controlAnswer").at(-1).accepted, true);
+  detached.order("systemPlay", 2);
+  assert.equal(audio.paused, false);
+});
+
+test("a newer independent page play and mini-player play own their identity before cancelling a pending checked Play", async () => {
+  for (const start of ["page", "mini", "pip"]) {
+    const one = systemPlayback();
+    one.pause();
+    one.media.defer = true;
+    one.order("systemPlay", 2);
+    const late = one.media.accept;
+    one.media.defer = false;
+    if (start === "page") await one.media.play();
+    else if (start === "mini") one.order("play", 10);
+    else { one.order("pictureInPicture", 10); one.flush(); one.order("play", 11); }
+    one.flush();
+    assert.equal(one.media.paused, false, start);
+    late();
+    await new Promise(setImmediate);
+    one.flush();
+    assert.equal(one.media.paused, false, start);
+  }
+});
+
+test("a restored history document cannot reuse its former system Pause receipt", () => {
+  const one = systemPlayback();
+  one.pause();
+  const playback = one.report().playback;
+  one.leave();
+  one.restore();
+  one.flush();
+  one.order("systemPlay", 2, { stamp: playback });
+  assert.equal(one.media.paused, true);
+  assert.equal(one.sent.filter((body) => body.type === "controlAnswer" && body.request === 2).at(-1).accepted, false);
 });

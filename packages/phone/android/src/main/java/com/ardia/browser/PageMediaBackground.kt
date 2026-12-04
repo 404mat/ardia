@@ -118,7 +118,7 @@ internal class PageMediaBackground(
         if (sound == SoundHold.State.Heard && !sameEpisode) episodeAt = elapsed()
         when (sound) {
             SoundHold.State.Heard -> {
-                val sounding = soundingPages()
+                val sounding = soundingPages().filter { nowPlaying.of(it.pageId)?.controlSuppressed != true }
                 val heard = sounding.map { it.pageId }.toSet()
                 val playing = nowPlaying.front { it.playing && it.pageId in heard } ?: sounding.firstOrNull()?.let(::plain)
                 val keepsItsRecord = sameEpisode && playing?.bare == true && shownPlaying?.let { !it.bare && it.pageId == playing.pageId } == true
@@ -127,7 +127,7 @@ internal class PageMediaBackground(
                 return playing
             }
             SoundHold.State.Lingering -> {
-                val kept = shownPlaying?.let { if (it.playing) stopped(it).also { frozen -> shownPlaying = frozen } else it } ?: return null
+                val kept = shownPlaying?.let { if (it.playing) stopped(it).also { frozen -> shownPlaying = frozen } else it.copy(resumeUntil = null, controlUntil = null, controlPending = false) } ?: return null
                 val identity = if (kept.bare) tail?.takeIf { it.pageId == kept.pageId && playedAt[it.pageId]?.let { played -> played.at > episodeAt && played.of(it) } == true } else kept
                 val report = nowPlaying.of(kept.pageId)?.takeIf { identity != null && !it.playing && it.frame == identity.frame && it.playback == identity.playback } ?: return kept
                 shownPlaying = report
@@ -162,11 +162,12 @@ internal class PageMediaBackground(
             shownPlaying = null
             tail = null
         }
-        session(if (keeps) shown(sound) else null, settings().skipSeconds)
+        val item = if (keeps) shown(sound) else null
+        session(item, settings().skipSeconds)
         when {
-            !keeps || (sound == SoundHold.State.Down && retained == null) -> if (state.exists) ask(PageMediaServiceOrder.Stop, now)
+            !keeps || item == null || (sound == SoundHold.State.Down && retained == null) -> if (state.exists) ask(PageMediaServiceOrder.Stop, now)
             sound == SoundHold.State.Down && state.foreground -> wakeAt = ask(PageMediaServiceOrder.Demote, now)
-            sound == SoundHold.State.Heard && inFront && retained?.controlPending != true ->
+            sound == SoundHold.State.Heard && inFront && item?.playing == true ->
                 wakeAt = if (!state.exists) ask(PageMediaServiceOrder.Start, now) else if (!state.foreground) ask(PageMediaServiceOrder.Promote, now) else null
         }
         val expires = retained?.let { it.controlUntil ?: it.resumeUntil }

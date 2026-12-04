@@ -27,6 +27,7 @@ data class PageMediaReport(
     val isFullscreen: Boolean = false,
     val aspect: Double = 0.0,
     val systemPause: Int = 0,
+    val systemPlay: Int = 0,
 )
 
 enum class PageMediaLeaveOutcome(val wire: String) {
@@ -52,7 +53,9 @@ sealed interface PageMediaMessage {
 
     data class Answer(override val token: String, val asked: Int, val value: Int) : PageMediaMessage
 
-    data class ControlAnswer(override val token: String, val request: Int, val playback: Int, val accepted: Boolean) : PageMediaMessage
+    data class ControlAnswer(override val token: String, val request: Int, val playback: Int, val accepted: Boolean, val receipt: PageMediaReport? = null, val confirmed: Boolean = false) : PageMediaMessage
+
+    data class ControlGone(override val token: String, val request: Int, val playback: Int) : PageMediaMessage
 
     companion object {
         const val LONGEST_MESSAGE = 16_384
@@ -91,11 +94,16 @@ sealed interface PageMediaMessage {
                 "left" -> PageMediaLeaveOutcome.entries.firstOrNull { it.wire == fields.opt("outcome") }?.let { Left(token, it, exactCount(fields.opt("departure"))) }
                 "undone" -> undone(token, fields)
                 "answer" -> answer(token, fields)
-                "controlAnswer" -> {
+                "controlAnswer", "controlConfirmed" -> {
                     val request = exactCount(fields.opt("request"))
                     val playback = exactCount(fields.opt("playback"))
                     if (request == 0 || playback == 0 || fields.opt("accepted") !is Boolean) null
-                    else ControlAnswer(token, request, playback, fields.opt("accepted") == true)
+                    else ControlAnswer(token, request, playback, fields.opt("accepted") == true, fields.optJSONObject("receipt")?.let { report(token, it) }, fields.opt("type") == "controlConfirmed")
+                }
+                "controlGone" -> {
+                    val request = exactCount(fields.opt("request"))
+                    val playback = exactCount(fields.opt("playback"))
+                    if (request == 0 || playback == 0) null else ControlGone(token, request, playback)
                 }
                 else -> null
             }
@@ -148,6 +156,7 @@ sealed interface PageMediaMessage {
                 playback = exactCount(fields.opt("playback")),
                 isFullscreen = flag(fields.opt("isFullscreen")),
                 systemPause = exactCount(fields.opt("systemPause")),
+                systemPlay = exactCount(fields.opt("systemPlay")),
                 aspect = (finite(fields.opt("aspect")) ?: 0.0).takeIf { it >= NARROWEST_ASPECT && it <= WIDEST_ASPECT } ?: 0.0,
             )
         }

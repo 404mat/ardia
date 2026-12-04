@@ -22,6 +22,7 @@ data class PageMediaSessionItem(
     val resumeUntil: Long? = null,
     val controlUntil: Long? = null,
     val controlPending: Boolean = false,
+    val controlSuppressed: Boolean = false,
 )
 
 class PageMediaNowPlaying {
@@ -73,6 +74,7 @@ class PageMediaNowPlaying {
             resumeUntil = (payload["resumeUntil"] as? Number)?.toLong(),
             controlUntil = (payload["controlUntil"] as? Number)?.toLong(),
             controlPending = payload["controlPending"] == true,
+            controlSuppressed = payload["controlSuppressed"] == true,
         )
     }
 }

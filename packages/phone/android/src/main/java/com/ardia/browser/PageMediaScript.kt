@@ -39,7 +39,7 @@ object PageMediaScript {
       if (!order || typeof order !== "object") return;
       const value = command(order.token, order.name, order.seconds, order.stamp, order.clock, undefined, order.request, order.deadline);
       if (typeof order.request === "number" && order.name !== "cancelSystem" && order.name !== "confirmSystem") {
-        const reply = (settled) => post(prefix + stringify({ type: "controlAnswer", token: order.token, request: order.request, playback: order.stamp, accepted: settled === true }));
+        const reply = (settled) => post(prefix + stringify({ type: "controlAnswer", token: order.token, request: order.request, playback: order.stamp, accepted: settled === true || !!(settled && settled.accepted === true), receipt: settled && settled.receipt }));
         if (value && typeof value.then === "function") value.then(reply, () => reply(false));
         else reply(value);
         return;

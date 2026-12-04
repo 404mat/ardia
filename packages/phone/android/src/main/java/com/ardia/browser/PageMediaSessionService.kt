@@ -16,6 +16,7 @@ class PageMediaSessionService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
+        setMediaNotificationProvider(PageMediaNotificationProvider(this, ::triggerNotificationUpdate))
         val builder = MediaSession.Builder(this, PageMediaPlayer(mainLooper)).setId(SESSION_ID).setCallback(ownAndTrustedOnly)
         packageManager.getLaunchIntentForPackage(packageName)?.let { launch ->
             builder.setSessionActivity(PendingIntent.getActivity(this, 0, launch, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))

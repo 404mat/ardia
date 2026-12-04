@@ -5406,16 +5406,19 @@ titles and phrases that post links instead.
         Down empties it and the service stops unless a checked pause or Play confirmation still holds it.
       - **Play after a system Pause** (#6269). Only the controls' own Pause can offer Play. Native captures the
         displayed frame and playback before the broad sound pause. The page must observe that exact playing element
-        become paused, and acknowledge the native request. A page pause, Stop, a bare item, a duplicate Pause and an
+        become paused, and return a sanitized receipt for that element. Native keeps this receipt independently of
+        the page's picked element and the most recently reporting frame. A page pause, Stop, a bare item, a duplicate Pause and an
         ended track cannot create an offer. Metadata reports can preserve its original request, never rebuild it.
         Navigation and document admission (#6530), frame retirement, source replacement, replay, seeking, an independent
         Play attempt even when its promise rejects, PiP, Stop and Keep playing off withdraw it. Commands name the
         frame token, playback and request. Every new page play session renews the element's playback id.
       - **Bounded confirmation.** System Pause and Play each have three seconds. Play stays paused in Media3's
         placeholder while its promise is pending. The page acknowledges the outcome, then native confirms an accepted
-        Play; without that confirmation the page cancels even a promise that already succeeded. A timeout cancels the
+        Play and the page acknowledges receiving that confirmation. Without it the page cancels even a promise
+        that already succeeded. A timeout cancels the
         operation as well as its waiter. Late promises cannot restart it or pause a newer user-started session.
-        Commands-only changes immediately republish the available buttons. The Android transport and sound script run
+        A tentative playback gets a fresh identity and remains suppressed from the controls and foreground service
+        after cancellation until rollback or a fresh independent play. Commands-only changes immediately republish the buttons. The Android transport and sound script run
         together in `page-media-script.test.mjs`; `PageMediaControlTest`, `PageMediaPlayerTest` and
         `PageMediaBackgroundTest` cover native offers, the real Media3 placeholder and the service policy.
       - **Ten minutes.** A verified offer has one fixed ten-minute deadline, matching iPhone. Native uses elapsed time
@@ -5440,7 +5443,10 @@ titles and phrases that post links instead.
         in every state, since media3's `release()` does nothing without it; the service logs the hub's watcher count
         on each start. `onUpdateNotification` also guards the Android 12/12L pre-command foreground request:
         a paused or pending Play cannot promote a background instance. A confirmed playing item needs the sound
-        hold's foreground eligibility; an already foreground instance may finish the sound grace. Checked system
+        hold's foreground eligibility; an already foreground instance may finish the sound grace.
+        `PageMediaNotificationProvider` preserves artwork but routes matching late images through the guarded
+        notification refresh, avoiding Media3's internal asynchronous foreground update. Retired, pending and private
+        items cannot refresh a notification through an old image callback. Checked system
         Play failures and deadlines use the existing consent-gated `media_resumes_refused` count, without identity or text.
       - **One Pause.** The controls' Pause and media3's `onTaskRemoved` (it pauses the player) send `sound:pause` to
         every frame that said it sounds, which pauses every audible player, those outside the document and in shadow

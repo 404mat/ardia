@@ -46,7 +46,7 @@ class PageMediaFrames<R : Any> {
                 remember(owner, message.report.token)
                 take(owner, message.report, now, wallMs)
             }
-            is PageMediaMessage.Left, is PageMediaMessage.Undone, is PageMediaMessage.Answer, is PageMediaMessage.ControlAnswer -> Unit
+            is PageMediaMessage.Left, is PageMediaMessage.Undone, is PageMediaMessage.Answer, is PageMediaMessage.ControlAnswer, is PageMediaMessage.ControlGone -> Unit
         }
     }
 
@@ -128,6 +128,8 @@ class PageMediaFrames<R : Any> {
             frames.remove(idle.key)
         }
     }
+
+    fun frame(token: String): Frame<R>? = frames.values.firstOrNull { it.report.token == token }
 
     fun best(): Frame<R>? = frames.values.maxWithOrNull(
         compareBy<Frame<R>> { it.report.state == PageMediaState.Playing }
