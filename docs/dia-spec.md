@@ -381,11 +381,12 @@ recording: of three unpinned tabs, the two unselected close and the selected one
   the pieces share the resting glyph's exact placement:
   - Copied: the filled circle (`circle.fill`) grows from a dot at 180 ms over 160 ms (quadratic ease-out, no
     overshoot), scaled about its centre at its exact fractional size, as Dia's does over about 150 ms; eight dots
-    burst out from 380 ms and are gone by 600 ms; from 430 to 600 ms a sweep across the circle swaps `circle.fill` for
+    burst out from 380 ms and are gone by 600 ms; from 420 to 610 ms a sweep across the circle swaps `circle.fill` for
     `checkmark.circle.fill`, so the check's cut-out appears from its short arm to the end of its long arm, paced
-    along the stroke. The sweep's edge is soft: the pixel column it is crossing shows the cut-out at the fraction of
-    that column already crossed (the extra ink `circle.fill` has there, blended in one opacity group), so the check
-    grows smoothly within a pixel instead of a column at a time.
+    along the stroke at a steady speed. The sweep spans only the cut-out's own pixel columns plus one on each side,
+    so at 1x the cut-out is partly shown for about nine frames, under a pixel a frame. Its edge is soft: the column
+    it is crossing shows the cut-out at the fraction of that column already crossed (the extra ink `circle.fill`
+    has there, blended in one opacity group), so the check grows smoothly within a pixel.
   - New Tab Created: the front square is revealed from its bottom centre both ways, meeting at its top-right corner
     (80 to 310 ms); it holds; at 430 ms the plus scales in and the square behind fades in over 80 ms, and seven
     sparkles burst from the corner and fade by 800 ms. Dia draws its own badge icon; ours keeps our glyph with Dia's

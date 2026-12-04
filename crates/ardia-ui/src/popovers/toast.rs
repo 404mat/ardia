@@ -620,9 +620,11 @@ fn copied_layers(symbol: SharedString, fallback: Icon, color: Hsla, age: f32) ->
     let glyph = if frame.check >= 1.0 {
         glyph
     } else {
-        glyph.in_pieces(Rc::new(move |placed| {
-            toast_motion::copied_pieces(placed, frame)
-        }))
+        glyph
+            .over_glyph(toast_motion::COPIED_DISC)
+            .in_pieces(Rc::new(move |placed| {
+                toast_motion::copied_pieces(placed, frame)
+            }))
     };
     vec![
         layer(glyph),

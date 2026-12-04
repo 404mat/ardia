@@ -272,38 +272,69 @@ impl InkGained {
                 .chunks(self.wide.max(1))
                 .any(|row| row[from..to].iter().any(|&alpha| alpha > 0))
     }
+
+    pub fn ink_columns(&self) -> Option<(usize, usize)> {
+        let inked = |column: usize| self.any_in_columns(column, column + 1);
+        let first = (0..self.wide).find(|&column| inked(column))?;
+        let last = (0..self.wide).rev().find(|&column| inked(column))?;
+        Some((first, last))
+    }
 }
 
-type GainedCache = HashMap<(usize, usize), Option<Arc<InkGained>>>;
+pub struct KeyedCache<K, V> {
+    entries: HashMap<K, V>,
+    limit: usize,
+}
 
-pub fn ink_gained_image(
-    cover: &Arc<SymbolMask>,
-    under: &Arc<SymbolMask>,
+impl<K: std::hash::Hash + Eq + Clone, V: Clone> KeyedCache<K, V> {
+    pub fn new(limit: usize) -> Self {
+        KeyedCache {
+            entries: HashMap::new(),
+            limit: limit.max(1),
+        }
+    }
+
+    pub fn get(&self, key: &K) -> Option<V> {
+        self.entries.get(key).cloned()
+    }
+
+    pub fn insert(&mut self, key: K, value: V) {
+        if self.entries.len() >= self.limit && !self.entries.contains_key(&key) {
+            self.entries.clear();
+        }
+        self.entries.insert(key, value);
+    }
+}
+
+type GainedCache = KeyedCache<(MaskKey, MaskKey), Option<Arc<InkGained>>>;
+
+pub fn ink_gained_for(
+    cover: &SymbolRaster<'_>,
+    under: &SymbolRaster<'_>,
+    fit: f32,
 ) -> Option<Arc<InkGained>> {
     static GAINED: OnceLock<Mutex<GainedCache>> = OnceLock::new();
-    let cache = GAINED.get_or_init(Default::default);
-    let key = (Arc::as_ptr(cover) as usize, Arc::as_ptr(under) as usize);
+    let cache = GAINED.get_or_init(|| Mutex::new(KeyedCache::new(MASK_LIMIT)));
+    let key = (MaskKey::fitted(cover, fit)?, MaskKey::fitted(under, fit)?);
     if let Some(found) = cache.lock().get(&key) {
-        return found.clone();
+        return found;
     }
-    let gained = ink_gained(cover, under).and_then(|alpha| {
+    let cover_mask = cached_symbol_mask(cover, fit)?;
+    let under_mask = cached_symbol_mask(under, fit)?;
+    let gained = ink_gained(&cover_mask, &under_mask).and_then(|alpha| {
         let mask = SymbolMask {
             alpha: alpha.clone(),
-            ..(**cover).clone()
+            ..(*cover_mask).clone()
         };
         tinted(&mask, packed_rgba(gpui::white())).map(|glyph| {
             Arc::new(InkGained {
                 image: glyph.image,
                 alpha,
-                wide: cover.pixels_wide as usize,
+                wide: cover_mask.pixels_wide as usize,
             })
         })
     });
-    let mut cache = cache.lock();
-    if cache.len() >= MASK_LIMIT {
-        cache.clear();
-    }
-    cache.insert(key, gained.clone());
+    cache.lock().insert(key, gained.clone());
     gained
 }
 
@@ -529,6 +560,56 @@ pub fn ink_offset(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_keyed_cache_starts_over_and_never_answers_for_another_key() {
+        let raster = |name: &'static str, scale: f32| SymbolRaster {
+            name,
+            point_size: 15.0,
+            weight: SymbolWeight::Regular,
+            scale,
+        };
+        let key = |name: &'static str, scale: f32| {
+            MaskKey::fitted(&raster(name, scale), 1.0).expect("a key")
+        };
+        let mut cache = KeyedCache::new(2);
+        cache.insert(key("circle.fill", 1.0), "circle at 1x");
+        cache.insert(key("circle.fill", 2.0), "circle at 2x");
+        assert_eq!(cache.get(&key("circle.fill", 1.0)), Some("circle at 1x"));
+        cache.insert(key("checkmark.circle.fill", 1.0), "check at 1x");
+        assert_eq!(cache.get(&key("circle.fill", 1.0)), None, "it started over");
+        assert_eq!(cache.get(&key("circle.fill", 2.0)), None);
+        assert_eq!(
+            cache.get(&key("checkmark.circle.fill", 1.0)),
+            Some("check at 1x")
+        );
+        cache.insert(key("circle.fill", 2.0), "circle at 2x again");
+        assert_eq!(
+            cache.get(&key("circle.fill", 2.0)),
+            Some("circle at 2x again")
+        );
+        cache.insert(key("circle.fill", 2.0), "replaced in place");
+        assert_eq!(
+            cache.get(&key("checkmark.circle.fill", 1.0)),
+            Some("check at 1x")
+        );
+        assert_eq!(
+            cache.get(&key("circle.fill", 2.0)),
+            Some("replaced in place")
+        );
+    }
+
+    #[test]
+    fn the_columns_holding_gained_ink_are_found() {
+        let gained = InkGained {
+            image: Arc::new(RenderImage::new([Frame::new(RgbaImage::new(1, 1))])),
+            alpha: vec![0, 0, 5, 0, 9, 0, 0, 0, 0, 0, 0, 0],
+            wide: 6,
+        };
+        assert_eq!(gained.ink_columns(), Some((2, 4)));
+        assert!(gained.any_in_columns(4, 5));
+        assert!(!gained.any_in_columns(5, 6));
+    }
 
     #[test]
     fn the_ink_one_glyph_gains_over_another_fills_only_what_it_lacks() {

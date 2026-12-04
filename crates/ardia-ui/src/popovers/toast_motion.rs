@@ -14,8 +14,8 @@ pub const COPIED_CIRCLE_AT: f32 = 180.0;
 pub const COPIED_CIRCLE_MS: f32 = 160.0;
 pub const COPIED_DOTS_AT: f32 = 380.0;
 pub const COPIED_DOTS_MS: f32 = 220.0;
-pub const COPIED_CHECK_AT: f32 = 430.0;
-pub const COPIED_CHECK_MS: f32 = 170.0;
+pub const COPIED_CHECK_AT: f32 = 420.0;
+pub const COPIED_CHECK_MS: f32 = 190.0;
 pub const COPIED_DOTS: usize = 8;
 pub const COPIED_SETTLED: f32 = 640.0;
 
@@ -100,7 +100,7 @@ pub struct CopiedFrame {
 
 pub fn copied_frame(age_ms: f32) -> CopiedFrame {
     let circle = ease_out_quad(progress(age_ms, COPIED_CIRCLE_AT, COPIED_CIRCLE_MS));
-    let check = Curve::Move.ease(progress(age_ms, COPIED_CHECK_AT, COPIED_CHECK_MS));
+    let check = progress(age_ms, COPIED_CHECK_AT, COPIED_CHECK_MS);
     let burst = progress(age_ms, COPIED_DOTS_AT, COPIED_DOTS_MS);
     CopiedFrame {
         circle,
@@ -178,13 +178,22 @@ const CHECK_HOLE_X: (f32, f32) = (-0.32, 0.32);
 pub const NEW_TAB_SPARKLE_AT: (f32, f32) = (0.47, -0.21);
 const NEW_TAB_RING: f32 = 18.0 / 118.0;
 
-pub fn copied_sweep_offset(check: f32) -> f32 {
-    let (from, to) = CHECK_HOLE_X;
+pub fn copied_sweep_along(check: f32) -> f32 {
     let start = CHECK[0].0;
     let end = CHECK[CHECK.len() - 1].0;
     let tip = partial(&CHECK, check).last().map_or(start, |tip| tip.0);
-    let along = ((tip - start) / (end - start)).clamp(0.0, 1.0);
-    from + (to - from) * along
+    ((tip - start) / (end - start)).clamp(0.0, 1.0)
+}
+
+pub fn copied_sweep_offset(check: f32) -> f32 {
+    let (from, to) = CHECK_HOLE_X;
+    from + (to - from) * copied_sweep_along(check)
+}
+
+pub fn copied_sweep_edge(check: f32, (first, last): (usize, usize)) -> f32 {
+    let from = first as f32 - 1.0;
+    let to = last as f32 + 2.0;
+    from + (to - from) * copied_sweep_along(check)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -377,9 +386,20 @@ pub fn copied_pieces(placed: &PlacedGlyph, frame: CopiedFrame) -> Vec<GlyphPiece
         }];
     }
     let scale = placed.scale_factor.max(f32::MIN_POSITIVE);
-    let edge =
-        f32::from(placed.bounds.center().x) + copied_sweep_offset(frame.check) * placed.point;
-    let (column, covered) = sweep_column(edge * scale);
+    let edge = match placed
+        .gained
+        .as_ref()
+        .and_then(|gained| gained.ink_columns())
+    {
+        Some(columns) => {
+            f32::from(placed.bounds.origin.x) * scale + copied_sweep_edge(frame.check, columns)
+        }
+        None => {
+            (f32::from(placed.bounds.center().x) + copied_sweep_offset(frame.check) * placed.point)
+                * scale
+        }
+    };
+    let (column, covered) = sweep_column(edge);
     let (column_left, column_right) = (px(column / scale), px((column + 1.0) / scale));
     let (top, bottom) = (area.origin.y, area.bottom_right().y);
     vec![
@@ -389,7 +409,7 @@ pub fn copied_pieces(placed: &PlacedGlyph, frame: CopiedFrame) -> Vec<GlyphPiece
             1.0,
         ),
         GlyphPiece {
-            over: Some((COPIED_DISC, 1.0 - covered)),
+            over: Some(1.0 - covered),
             ..piece(
                 Bounds::from_corners(point(column_left, top), point(column_right, bottom)),
                 1.0,
@@ -593,7 +613,7 @@ mod tests {
     }
 
     #[test]
-    fn the_copied_circle_grows_a_little_every_frame_and_the_wipe_edge_moves_within_a_pixel() {
+    fn the_copied_circle_grows_a_little_every_frame() {
         let frame = 1000.0 / 60.0;
         let mut previous = 0.0;
         let mut ms = COPIED_CIRCLE_AT;
@@ -615,6 +635,45 @@ mod tests {
                     && COPIED_CIRCLE_AT + COPIED_CIRCLE_MS <= COPIED_DOTS_AT
             )
         };
+    }
+
+    #[test]
+    fn the_check_takes_eight_frames_or_more_to_cross_its_hole_a_pixel_at_most_a_frame() {
+        let hole = (4, 11);
+        let frame = 1000.0 / 60.0;
+        let edge = |ms: f32| copied_sweep_edge(copied_frame(ms).check, hole);
+        assert_eq!(
+            edge(COPIED_CHECK_AT),
+            3.0,
+            "it starts a pixel left of the hole"
+        );
+        assert_eq!(
+            edge(COPIED_CHECK_AT + COPIED_CHECK_MS),
+            13.0,
+            "and ends a pixel past it"
+        );
+        for phase in 0..17 {
+            let mut ms = COPIED_CHECK_AT - frame + phase as f32;
+            let mut previous = edge(ms);
+            let mut partly = 0;
+            while ms <= COPIED_CHECK_AT + COPIED_CHECK_MS + frame {
+                ms += frame;
+                let now = edge(ms);
+                assert!(
+                    now - previous <= 1.0,
+                    "the edge moves at most a pixel a frame: {previous} to {now} at {ms} ms"
+                );
+                if now > hole.0 as f32 && now < (hole.1 + 1) as f32 {
+                    partly += 1;
+                }
+                previous = now;
+            }
+            assert!(
+                partly >= 8,
+                "the hole is partly shown for {partly} frames at phase {phase}"
+            );
+        }
+        const { assert!(COPIED_CHECK_AT + COPIED_CHECK_MS <= COPIED_SETTLED) };
         assert_eq!(sweep_column(12.0), (12.0, 0.0));
         let (column, covered) = sweep_column(12.25);
         assert_eq!(column, 12.0);

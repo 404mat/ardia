@@ -326,6 +326,7 @@ fn the_copied_check_reveal_blends_between_the_disc_and_the_check_without_a_seam(
         let disc = stage.at(Some((IconMotion::Copied, disc_age)));
         let empty = stage.at(Some((IconMotion::Copied, 0.0)));
         let mut age = start + 2.5;
+        let mut softest = 0u8;
         while age < start + toast_motion::COPIED_CHECK_MS {
             let shown = stage.at(Some((IconMotion::Copied, age)));
             let mut off = Vec::new();
@@ -344,12 +345,30 @@ fn the_copied_check_reveal_blends_between_the_disc_and_the_check_without_a_seam(
                 if !between {
                     off.push((x, y));
                 }
+                let inside = pixel
+                    .0
+                    .iter()
+                    .zip(a.0.iter().zip(b.0.iter()))
+                    .map(|(v, (p, q))| v.abs_diff(*p).min(v.abs_diff(*q)))
+                    .max()
+                    .unwrap_or(0);
+                if a.0
+                    .iter()
+                    .zip(b.0.iter())
+                    .any(|(p, q)| p.abs_diff(*q) >= 60)
+                {
+                    softest = softest.max(inside);
+                }
             }
             assert!(
                 off.is_empty(),
                 "{tag} at {age} ms: every pixel lies between the disc and the check, off at {off:?}"
             );
-            age += 7.0;
+            age += 1.0;
         }
+        assert!(
+            softest >= 20,
+            "{tag}: the wipe's edge is soft, a cut-out pixel shows partway between disc and check (best {softest})"
+        );
     }
 }

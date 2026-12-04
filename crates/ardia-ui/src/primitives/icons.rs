@@ -1,8 +1,8 @@
 use crate::icon_picker::symbols::SymbolWeight;
 pub use crate::primitives::symbol_glyphs::symbol_fit;
 use crate::primitives::symbol_glyphs::{
-    SymbolGlyph, SymbolMask, SymbolRaster, cached_symbol_mask, drawn_symbol_name,
-    fitted_symbol_glyph, glyph_bounds, ink_gained_image,
+    InkGained, SymbolGlyph, SymbolMask, SymbolRaster, cached_symbol_mask, drawn_symbol_name,
+    fitted_symbol_glyph, glyph_bounds, ink_gained_for,
 };
 use crate::scale::px;
 use std::rc::Rc;
@@ -194,6 +194,7 @@ pub struct IconElement {
     spin: Option<Duration>,
     fit: Option<(f32, f32)>,
     pieces: Option<GlyphPieces>,
+    under: Option<&'static str>,
 }
 
 pub struct PlacedGlyph {
@@ -201,6 +202,7 @@ pub struct PlacedGlyph {
     pub scale_factor: f32,
     pub point: f32,
     pub mask: Option<Arc<SymbolMask>>,
+    pub gained: Option<Arc<InkGained>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -209,7 +211,7 @@ pub struct GlyphPiece {
     pub opacity: f32,
     pub scale: f32,
     pub glyph: Option<&'static str>,
-    pub over: Option<(&'static str, f32)>,
+    pub over: Option<f32>,
 }
 
 impl GlyphPiece {
@@ -253,6 +255,7 @@ pub fn icon(icon: Icon, side: f32, color: impl Into<Hsla>) -> IconElement {
         spin: None,
         fit: None,
         pieces: None,
+        under: None,
     }
 }
 
@@ -298,6 +301,11 @@ impl IconElement {
         self
     }
 
+    pub fn over_glyph(mut self, under: &'static str) -> Self {
+        self.under = Some(under);
+        self
+    }
+
     fn paint_pieces(
         &self,
         pieces: &GlyphPieces,
@@ -321,14 +329,9 @@ impl IconElement {
                 scale,
             }
         }
-        let mask = self.symbol_raster_name().and_then(|name| {
-            cached_symbol_mask(&raster(&name, point_size, weight, scale_factor), fit)
-        });
-        let shown = pieces(&PlacedGlyph {
-            bounds: placed,
-            scale_factor,
-            point: f32::from(self.size),
-            mask: mask.clone(),
+        let own_name = self.symbol_raster_name();
+        let mask = own_name.as_ref().and_then(|name| {
+            cached_symbol_mask(&raster(name, point_size, weight, scale_factor), fit)
         });
         let other = |name: &str| {
             let drawn = drawn_symbol_name(name);
@@ -342,6 +345,22 @@ impl IconElement {
                 (other.image, at)
             })
         };
+        let gained = self.under.and_then(|under| {
+            other(under)?;
+            let under = drawn_symbol_name(under);
+            ink_gained_for(
+                &raster(own_name.as_deref()?, point_size, weight, scale_factor),
+                &raster(&under, point_size, weight, scale_factor),
+                fit,
+            )
+        });
+        let shown = pieces(&PlacedGlyph {
+            bounds: placed,
+            scale_factor,
+            point: f32::from(self.size),
+            mask,
+            gained: gained.clone(),
+        });
         for piece in shown {
             if piece.opacity <= 0.0 || piece.scale <= 0.0 || piece.clip.is_empty() {
                 continue;
@@ -353,12 +372,8 @@ impl IconElement {
             let Some((image, at)) = base else {
                 continue;
             };
-            let over = piece.over.and_then(|(name, share)| {
-                let under = cached_symbol_mask(
-                    &raster(&drawn_symbol_name(name), point_size, weight, scale_factor),
-                    fit,
-                )?;
-                let gained = ink_gained_image(mask.as_ref()?, &under)?;
+            let over = piece.over.and_then(|share| {
+                let gained = gained.as_ref()?;
                 let column = |x: Pixels| {
                     (f32::from(x - at.origin.x) * scale_factor).round().max(0.0) as usize
                 };
