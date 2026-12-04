@@ -79,3 +79,13 @@ test("a sidecar copied from another package fails even when it checks out", (t) 
   assert.notEqual(run.status, 0);
   assert.match(run.stderr, /AppImage\.sha256 isn't one checksum line naming/);
 });
+
+test("a sidecar with a blank line beside its checksum is refused", (t) => {
+  const dir = build(t);
+  const tarball = `Ardia-${version}-linux-x64.tar.xz`;
+  const sidecar = join(dir, `${tarball}.sha256`);
+  writeFileSync(sidecar, `${readFileSync(sidecar, "utf8")}\n`);
+  const run = check(dir);
+  assert.notEqual(run.status, 0);
+  assert.match(run.stderr, /tar\.xz\.sha256 isn't one checksum line naming/);
+});
