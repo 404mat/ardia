@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import { forgetRunningDownloads, noteDownloadEnded, noteDownloadsReported, noteDownloadStarted, useRunningDownloads } from "./running.ts";
-import { forgetDownloadOutcomes, forgetPrivateFailures, markFailuresSeen, noteDownloadFailed, noteDownloadSucceeded, useDownloadOutcomes } from "./outcomes.ts";
+import { forgetDownloadOutcomes, forgetFailedDownload, forgetFailuresOfLink, forgetPrivateFailures, markFailuresSeen, noteDownloadFailed, noteDownloadSucceeded, onFailuresForgotten, useDownloadOutcomes } from "./outcomes.ts";
 import { anyPrivate, cancelDownloadLabel, combinedProgress, DOWNLOAD_CHECK_MS, DOWNLOAD_INDICATOR_DELAY_MS, downloadHeaders, downloadSlot, failedDownloadsLabel, indicatorLabel, indicatorSlop, KEPT_FAILED_DOWNLOADS, rowFraction, runningDetail, slotAnnouncement, slotLabel } from "./runningRules.ts";
 
 const row = (bytes: number, total: number | null, fraction: number | null = null) => ({ bytes, total, fraction });
@@ -135,6 +135,30 @@ test("the last download finishing shows the check for 1.5 s, but not when one fa
     forgetDownloadOutcomes();
     mock.timers.reset();
   }
+});
+
+test("a failure Ardia stops showing takes its notification with it, but one only trimmed off a full list keeps it", () => {
+  forgetDownloadOutcomes();
+  const forgotten: string[][] = [];
+  const stop = onFailuresForgotten((ids) => forgotten.push([...ids]));
+  noteDownloadFailed(failure("retried"));
+  forgetFailedDownload("retried");
+  noteDownloadFailed(failure("again"));
+  forgetFailuresOfLink({ url: "https://files.example/a.pdf", fileName: "again.pdf", isPrivate: false });
+  noteDownloadFailed(failure("first"));
+  noteDownloadFailed({ ...failure("second"), fileName: "first.pdf" });
+  noteDownloadFailed(failure("incognito", false, true));
+  forgetPrivateFailures();
+  noteDownloadFailed(failure("cleared"));
+  forgetDownloadOutcomes();
+  assert.deepEqual(forgotten, [["retried"], ["again"], ["first"], ["incognito"], ["cleared", "second"]]);
+  forgotten.length = 0;
+  for (let index = 0; index < KEPT_FAILED_DOWNLOADS + 2; index++) noteDownloadFailed({ ...failure(String(index)), fileName: `${index}.pdf` });
+  forgetFailedDownload("missing");
+  assert.deepEqual(forgotten, []);
+  stop();
+  forgetDownloadOutcomes();
+  assert.deepEqual(forgotten, []);
 });
 
 test("failed downloads are kept newest first, at most a session's handful, and one id once", () => {

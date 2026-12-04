@@ -225,7 +225,13 @@ public final class DownloadNotifications: NSObject {
     return step < 0 ? .init(bytes: 0, total: nil) : .init(bytes: step, total: DownloadNotices.progressSteps)
   }
 
-  private static func identifier(_ id: String) -> String { "ardia-download-\(id)" }
+  nonisolated private static func identifier(_ id: String) -> String { "ardia-download-\(id)" }
+
+  nonisolated public static func dismiss(_ downloadIDs: [String]) {
+    let identifiers = downloadIDs.filter { !$0.isEmpty }.map(identifier)
+    guard !identifiers.isEmpty else { return }
+    UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: identifiers)
+  }
 
   private static func inode(_ url: URL) -> UInt64? {
     (try? FileManager.default.attributesOfItem(atPath: url.path(percentEncoded: false))[.systemFileNumber] as? NSNumber)?.uint64Value

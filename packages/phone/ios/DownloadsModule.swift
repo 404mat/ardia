@@ -153,6 +153,10 @@ public final class DownloadsModule: Module {
       await DownloadNotifications.openNotified(id)
     }
 
+    AsyncFunction("dismissNotices") { (ids: [String]) in
+      DownloadNotifications.dismiss(ids)
+    }
+
     AsyncFunction("askForDownloadNotifications") { () async -> Bool in
       await DownloadNotifications.askOnce()
     }

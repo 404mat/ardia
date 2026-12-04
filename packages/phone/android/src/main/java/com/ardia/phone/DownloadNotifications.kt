@@ -80,6 +80,10 @@ class DownloadNotifications(private val context: Context) {
         postSummary()
     }
 
+    fun dismiss(id: Long) = synchronized(this) {
+        if (!running.containsKey(id)) cancel(id)
+    }
+
     fun endPrivateSession(session: String?) = synchronized(this) {
         val ending = (running.values.filter { it.isPrivate && (session == null || it.privateSession == session) }.map { it.id } +
             finishedPrivate.filter { session == null || it.value == session }.keys).toSet()

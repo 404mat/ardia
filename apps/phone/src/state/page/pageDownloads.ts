@@ -4,7 +4,7 @@ import { pages, type PageEngineEvent } from "../../platform/pages";
 import { loadDownloads, openLibrary, useLibrary } from "../library/store";
 import { settled } from "../pages/store";
 import { noteDownloadEnded, noteDownloadsReported, noteDownloadStarted, useRunningDownloads } from "../downloads/running";
-import { forgetDownloadOutcomes, forgetFailedDownload, forgetFailuresOfLink, noteDownloadFailed, noteDownloadStopped, noteDownloadSucceeded, useDownloadOutcomes } from "../downloads/outcomes";
+import { forgetDownloadOutcomes, forgetFailedDownload, forgetFailuresOfLink, noteDownloadFailed, noteDownloadStopped, noteDownloadSucceeded, onFailuresForgotten, useDownloadOutcomes } from "../downloads/outcomes";
 import { anyPrivate, downloadSlot, slotAnnouncement, type FailedDownload } from "../downloads/runningRules";
 import { currentTabs, useTabs } from "../tabs/store";
 import { findTab } from "../tabs/tabsState";
@@ -38,6 +38,8 @@ const retryKey = (pageId: string, url: string) => `${pageId} ${url}`;
 const quietly = (call: () => Promise<unknown>) => void settled(call, undefined);
 
 const browsingPrivately = () => useTabs.getState().incognito;
+
+onFailuresForgotten((ids) => quietly(() => downloads.dismissNotices(ids)));
 
 const downloadsShowing = () => {
   const { open, section } = useLibrary.getState();
