@@ -1019,6 +1019,7 @@ impl Prewarmer {
         true
     }
 
+    #[cfg(test)]
     fn park_install(
         &'static self,
         version: &str,
@@ -1028,6 +1029,7 @@ impl Prewarmer {
         self.park_install_with(version, hold, PROCEED_AFTER_TEARDOWN, install)
     }
 
+    #[cfg(test)]
     fn park_install_with(
         &'static self,
         version: &str,
@@ -2203,9 +2205,8 @@ sleep 0.2
             Some(tool)
         ));
         let (tx, rx) = std::sync::mpsc::channel();
-        let seen = marker.clone();
         let _hold = prewarmer.park_install("146", Duration::from_secs(20), move |outcome| {
-            let _ = tx.send((outcome, seen.exists()));
+            let _ = tx.send((outcome, marker.exists()));
         });
         let (outcome, unregistered) = rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(outcome, InstallOutcome::Proceed);
