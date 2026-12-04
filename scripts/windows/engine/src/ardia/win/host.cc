@@ -462,6 +462,7 @@ void Host::CloseBrowsersOf(Profile* profile) {
     Browser* browser = static_cast<Browser*>(weak.get());
     auto hosted = hosted_.find(browser);
     if (hosted != hosted_.end()) {
+      retiring_browsers_.insert(browser);
       Hide(browser, hosted->second);
       hosted_.erase(hosted);
     }
@@ -599,6 +600,10 @@ void Host::CreateTab(base::DictValue args, HWND parent, Reply reply) {
     TabEvents::Attach(existing);
   }
   if (existing) {
+    if (ProfilePathUnavailable(Profile::FromBrowserContext(existing->GetBrowserContext())->GetOriginalProfile()->GetPath())) {
+      std::move(reply).Run(Error("the profile is being deleted"));
+      return;
+    }
     if (!PlaceTab(existing, parent)) {
       std::move(reply).Run(Error("the tab could not move to this window"));
       return;
@@ -761,9 +766,9 @@ base::DictValue Host::CloseTab(const base::DictValue& args) {
   if (!contents) {
     return Ok();
   }
-  if (TabState* state = TabState::FromWebContents(contents)) {
-    state->set_closed_by_host();
-  }
+  TabState* closing_state = TabState::FromWebContents(contents);
+  const bool leave_approved = closing_state && closing_state->TakeLeaveApproval();
+  if (closing_state) closing_state->set_closed_by_host();
   Browser* browser = BrowserOf(contents);
   auto found = browser ? hosted_.find(browser) : hosted_.end();
   if (found != hosted_.end() && found->second.shown == key) {
@@ -788,7 +793,7 @@ base::DictValue Host::CloseTab(const base::DictValue& args) {
   if (state && !browser_shutdown::HasShutdownStarted() &&
       contents->NeedToFireBeforeUnloadOrUnloadEvents()) {
     state->CloseAfterUnloadHandlers(
-        browser_shutdown::IsTryingToQuit() ||
+        leave_approved || browser_shutdown::IsTryingToQuit() ||
         UnloadController::From(browser)->is_attempting_to_close_browser());
     return Ok();
   }
@@ -1785,6 +1790,7 @@ void Host::OnBrowserClosed(BrowserWindowInterface* browser) {
   hosted_.erase(closed);
   foreign_.erase(closed);
   popup_browsers_.erase(closed);
+  retiring_browsers_.erase(closed);
 }
 
 void Host::OnMouseEvent(ui::MouseEvent* event) {

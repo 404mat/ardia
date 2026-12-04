@@ -409,9 +409,21 @@ void TabState::ReleaseKey() {
 
 void TabState::CancelLeave() {
   ++leave_generation_;
+  leave_approved_until_ = base::TimeTicks();
   if (leave_reply_) {
     std::move(leave_reply_).Run(false);
   }
+}
+
+bool TabState::HasLeaveApproval() const {
+  return approved_document_ == document_generation_ &&
+      leave_approved_until_ > base::TimeTicks::Now();
+}
+
+bool TabState::TakeLeaveApproval() {
+  const bool approved = HasLeaveApproval();
+  leave_approved_until_ = base::TimeTicks();
+  return approved;
 }
 
 void TabState::AskBeforeLeaving(base::OnceCallback<void(bool)> reply) {
@@ -432,6 +444,8 @@ void TabState::AskBeforeLeaving(base::OnceCallback<void(bool)> reply) {
 
 void TabState::BeforeUnloadFired(bool proceed) {
   if (leave_reply_) {
+    approved_document_ = document_generation_;
+    leave_approved_until_ = proceed ? base::TimeTicks::Now() + base::Seconds(60) : base::TimeTicks();
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, base::BindOnce(
             [](base::WeakPtr<TabState> state, uint64_t generation,

@@ -68,6 +68,9 @@ class Host : public TabStripModelObserver,
   bool AttachParent(HWND parent);
   void DetachParent(HWND parent);
   void CancelPendingLeaves();
+  bool ProfileHasForeignOwners(Profile* original) const;
+  std::vector<base::WeakPtr<content::WebContents>> ProfilePages(Profile* original) const;
+  void CloseProfilePage(content::WebContents* contents);
   void ParentMoved(HWND parent);
   void ParentActivated(HWND parent);
   bool HandOverWindowCommand(HWND window, WPARAM command, LPARAM point);
@@ -169,6 +172,7 @@ class Host : public TabStripModelObserver,
 
   std::map<Browser*, Hosted> hosted_;
   std::set<Browser*> popup_browsers_;
+  std::set<Browser*> retiring_browsers_;
   struct Opening {
     raw_ptr<Browser> browser = nullptr;
     bool popup = false;

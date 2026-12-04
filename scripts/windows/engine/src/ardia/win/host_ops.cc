@@ -37,6 +37,7 @@
 #include "chrome/browser/profiles/profile_metrics.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/browser_tabrestore.h"
 #include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
@@ -127,6 +128,44 @@ base::DictValue Rect(const gfx::Rect& rect) {
 
 }
 
+bool Host::ProfileHasForeignOwners(Profile* original) const {
+  bool foreign = false;
+  GlobalBrowserCollection::GetInstance()->ForEach([&](BrowserWindowInterface* browser) {
+    if (browser->GetProfile()->GetOriginalProfile() == original && !Keeps(browser) &&
+        !retiring_browsers_.contains(static_cast<Browser*>(browser))) foreign = true;
+    return true;
+  });
+  return foreign;
+}
+
+std::vector<base::WeakPtr<content::WebContents>> Host::ProfilePages(Profile* original) const {
+  std::vector<base::WeakPtr<content::WebContents>> pages;
+  for (const auto& [browser, hosted] : hosted_) {
+    if (browser->GetProfile()->GetOriginalProfile() != original) continue;
+    auto* model = browser->GetTabStripModel();
+    for (int index = 0; index < model->count(); ++index) {
+      pages.push_back(model->GetWebContentsAt(index)->GetWeakPtr());
+    }
+  }
+  return pages;
+}
+
+void Host::CloseProfilePage(content::WebContents* contents) {
+  if (!contents) return;
+  if (auto* state = TabState::FromWebContents(contents)) {
+    if (state->closing_after_unload()) return;
+    if (!state->key().empty()) {
+      CloseTab(base::DictValue().Set("key", state->key()));
+      return;
+    }
+  }
+  if (auto* browser = BrowserOf(contents)) {
+    auto* model = browser->GetTabStripModel();
+    const int index = model->GetIndexOfWebContents(contents);
+    if (index != TabStripModel::kNoTab) model->CloseWebContentsAt(index, TabCloseTypes::CLOSE_NONE);
+  }
+}
+
 content::WebContents* Host::CaptureTab(std::string_view key) const {
   auto* contents = Find(std::string(key));
   auto* state = contents ? TabState::FromWebContents(contents) : nullptr;
@@ -214,19 +253,7 @@ void Host::CallOp(const std::string& verb, base::DictValue args,
       if (profile->GetPath() == manager->user_data_dir().Append(ProfileManager::GetInitialProfileDir())) {
         return std::move(reply).Run(base::Value(base::DictValue().Set("deleted", false)));
       }
-      for (const auto& [key, contents] : tabs_) {
-        if (contents && contents->GetBrowserContext() == profile) {
-          return Fail(std::move(reply), "close the profile's tabs before deleting it");
-        }
-      }
-      if (!profile->GetAllOffTheRecordProfiles().empty()) {
-        return Fail(std::move(reply), "close the profile's private sessions before deleting it");
-      }
-      const base::FilePath path = profile->GetPath();
-      ForgetProfile(profile);
-      return DeleteProfilePath(path, base::BindOnce([](ValueReply reply, bool deleted) {
-        std::move(reply).Run(base::Value(base::DictValue().Set("deleted", deleted)));
-      }, std::move(reply)));
+      return DeleteProfilePath(profile->GetPath(), DictReply(std::move(reply)));
     }
     return Fail(std::move(reply), "unsupported");
   }
