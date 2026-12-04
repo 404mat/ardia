@@ -57,9 +57,10 @@ TYPE_KEYWORDS = {'void', 'bool', 'char', 'char8_t', 'char16_t', 'char32_t', 'wch
                  'consteval', 'constinit', 'thread_local', 'register', 'virtual', 'explicit', 'friend', 'mutable',
                  'typedef', 'struct', 'class', 'enum', 'union', 'typename'}
 CONSTRUCTOR_PREFIX = re.compile(r'(?:^|[;{}]|(?<!:):|template\s*<[^;{}]*>|\b(?:explicit|constexpr|inline))\s*$')
-TEMPLATE_ARGUMENTS = re.compile(r'(?<=[\w:])<((?:[\w:\s,*]|&(?!&))*)>')
+TEMPLATE_ARGUMENTS = re.compile(r'(?<=[\w:])<((?:[\w:\s,*]|&(?!&)|(?<=\w)&&(?=\s*[,>]))*)>')
+TEMPLATE_EXPRESSION_KEYWORDS = NON_TYPE_KEYWORDS - {'true', 'false', 'nullptr'}
 DECLARATION_SUFFIX = re.compile(
-    r'\s*(?:;|\{|->|\[\[|=(?!=)|(?:const|volatile|noexcept|override|final|requires|try)\b)')
+    r'\s*(?:&&?\s*)?(?:;|\{|->|\[\[|=(?!=)|(?:const|volatile|noexcept|override|final|requires|try)\b)')
 DECLARATION_SCOPE = re.compile(r'(?:\b(?:struct|class|union|namespace)\b[^;{}()]*|extern\s*"C"\s*)$')
 
 
@@ -163,7 +164,7 @@ def is_member_initializer_name(source, position):
 def without_template_arguments(text):
     while True:
         stripped = TEMPLATE_ARGUMENTS.sub(
-            lambda match: match.group(0) if set(re.findall(r'\w+', match.group(1))) & NON_TYPE_KEYWORDS else '', text)
+            lambda match: match.group(0) if set(re.findall(r'\w+', match.group(1))) & TEMPLATE_EXPRESSION_KEYWORDS else '', text)
         if stripped == text:
             return text
         text = stripped
@@ -398,6 +399,27 @@ struct Host {
 };
 """
         self.assertEqual(direct_app_calls(source), [5, 6, 7, 8, 9])
+
+    def test_the_cfi_guard_accepts_rvalue_and_literal_template_arguments_and_ref_qualifiers(self):
+        source = """
+struct Host {
+  ArdiaAppStopFunction stop_fn_ = nullptr;
+  ArdiaAppAbiVersionFunction abi_version_fn = nullptr;
+  Foo<Bar&&>* abi_version_fn();
+  std::bool_constant<true> abi_version_fn();
+  std::array<int, 4> abi_version_fn();
+  int abi_version_fn() &;
+  int abi_version_fn() &&;
+  void Mask(int mask) { abi_version_fn() & mask; }
+  void Both(bool ok) { abi_version_fn() && ok; }
+  void And(int low, int high) { low < high and high > abi_version_fn(); }
+  void Logical(int low, int high) { low < high && high > abi_version_fn(); }
+  void Chained(int low, int high) { low < high > abi_version_fn(); }
+  void Attached(int low, int high) { low<high&& high> abi_version_fn(); }
+  int abi_version_fn() const& noexcept;
+};
+"""
+        self.assertEqual(direct_app_calls(source), [10, 11, 12, 13, 14, 15])
 
     def test_app_host_wires_v2_api_never_dlcloses_and_hooks_lifecycle(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()
