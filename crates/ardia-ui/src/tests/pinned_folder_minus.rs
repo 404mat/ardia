@@ -2,6 +2,9 @@ use ardia_state::{Action, GroupId, TabId};
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 
 use super::support::Browser;
+use crate::sidebar::motion_clock;
+
+const FRAME: std::time::Duration = std::time::Duration::from_micros(16_667);
 
 struct Folder {
     browser: Browser,
@@ -51,14 +54,15 @@ impl Folder {
         let mut visual = VisualTestContext::from_window(self.browser.handle.into(), cx);
         visual.simulate_mouse_move(header.center(), None, Modifiers::none());
         visual.run_until_parked();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        if !motion_clock::stepped() {
+            motion_clock::step_by_hand();
+        }
+        let mut frames = 0;
         while self.browser.bounds(cx, "group-close").is_none() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "hovering the folder header shows its minus"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(8));
+            assert!(frames < 60, "hovering the folder header shows its minus");
+            motion_clock::advance(FRAME);
             self.browser.redraw(cx);
+            frames += 1;
         }
         self.browser.click(cx, "group-close");
         self.browser.settle_rows(cx);
