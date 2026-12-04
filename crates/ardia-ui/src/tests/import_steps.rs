@@ -267,6 +267,44 @@ fn arc() -> ImportBrowser {
 }
 
 #[gpui::test]
+fn copied_zen_workspaces_are_selected_only_in_their_own_profile(cx: &mut TestAppContext) {
+    use crate::host_data::{ImportSidebar, import_space_selection_id};
+
+    let mut browser = arc();
+    browser.id = "zen".into();
+    browser.name = "Zen".into();
+    browser.sidebar = ImportSidebar::Zen;
+    browser.needs_keychain = false;
+    let mut native = browser.profiles.remove(0);
+    native.id = "native".into();
+    native.spaces.truncate(1);
+    let mut flatpak = native.clone();
+    flatpak.id = "flatpak".into();
+    browser.profiles = vec![native, flatpak];
+    let native = import_space_selection_id("native", "home");
+    let flatpak = import_space_selection_id("flatpak", "home");
+    assert_ne!(native, flatpak);
+    assert_eq!(
+        browser.default_spaces(),
+        vec![native.clone(), flatpak.clone()]
+    );
+    let (host, handle) = open(cx, browser);
+    click(cx, handle, "import-start");
+    assert_eq!(stage(cx, handle), Stage::Profiles);
+    let mut visual = VisualTestContext::from_window(handle.into(), cx);
+    for selection in ["import-space:6:nativehome", "import-space:7:flatpakhome"] {
+        assert!(visual.debug_bounds(selection).is_some());
+    }
+    send(cx, handle, &format!("import:space:{native}"));
+    click(cx, handle, "import-start");
+    let plan = last_plan(&host);
+    assert_eq!(plan.spaces, vec![flatpak]);
+    assert_eq!(plan.profiles.len(), 1);
+    assert_eq!(plan.profiles[0].id, "flatpak");
+    assert_eq!(plan.profiles[0].spaces[0].id, "home");
+}
+
+#[gpui::test]
 fn arc_spaces_are_picked_and_carried_in_the_plan(cx: &mut TestAppContext) {
     let (host, handle) = open(cx, arc());
     let mut visual = VisualTestContext::from_window(handle.into(), cx);
