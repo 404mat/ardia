@@ -35,7 +35,7 @@ jobs:
           scratch="$RUNNER_TEMP/parity-5077-wayland"
           mkdir -p "$scratch/results" "$scratch/unpacked"
           scripts/ci/gpui-linux-dev-packages.sh "$scratch/apt"
-          sudo apt-get install -y --no-install-recommends sway grim wayland-utils python3-pil
+          sudo apt-get install -y --no-install-recommends sway grim wayland-utils python3-pil gdb
           sha256sum "$scratch"/engine/* "$scratch"/app/* > "$scratch/results/artifact-sha256.txt"
           dpkg-query -W sway grim libwlroots12t64 libwayland-client0 mesa-vulkan-drivers > "$scratch/results/environment.txt" 2>&1 || true
           shopt -s nullglob
@@ -61,12 +61,22 @@ jobs:
           readelf -d /usr/lib/ardia/chrome > "$scratch/results/chrome-dynamic.txt"
           readelf -d /usr/lib/ardia/libwayland-client.so.0 > "$scratch/results/wayland-dynamic.txt"
           ldd /usr/lib/ardia/chrome > "$scratch/results/chrome-libraries.txt"
+          tar -xf "$scratch"/engine/ArdiaCore-*-linux-x64-symbols.tar.xz -C "$scratch/unpacked"
+          mkdir -m 700 "$scratch/cores"
+          sudo sysctl -w kernel.core_pattern="$scratch/cores/core.%e.%p"
+          ulimit -c unlimited
+          export RUST_BACKTRACE=full
           export XDG_DATA_HOME="$scratch/xdg-data" XDG_RUNTIME_DIR="$scratch/xdg-runtime" XDG_CONFIG_HOME="$scratch/xdg-config"
           mkdir -m 700 "$XDG_DATA_HOME" "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME"
           dbus-run-session -- bash -ec 'printf ardia-ci | gnome-keyring-daemon --unlock --components=secrets >"$1/results/keyring.log" 2>&1; exec timeout 240 node scripts/linux/wayland-smoke.mjs "$1/results"' _ "$scratch" > "$scratch/results/harness.log" 2>&1
       - if: always()
         run: |
           scratch="$RUNNER_TEMP/parity-5077-wayland"
+          for dump in "$scratch"/cores/core.chrome.*; do
+            if test -f "$dump"; then
+              timeout 100 gdb -nx -batch -iex "set debug-file-directory $scratch/unpacked/ardiacore-linux-x64-symbols:/usr/lib/debug" -ex 'set print frame-arguments none' -ex 'info sharedlibrary' -ex 'info registers rip' -ex 'x/12i $pc-12' -ex 'thread apply all bt 40' /usr/lib/ardia/chrome "$dump" >"$scratch/results/$(basename "$dump").backtrace.log" 2>&1 || true
+            fi
+          done
           for report in results.json harness.log app.stdout.log; do
             if test -f "$scratch/results/$report"; then tail -c 16000 "$scratch/results/$report"; fi
           done
