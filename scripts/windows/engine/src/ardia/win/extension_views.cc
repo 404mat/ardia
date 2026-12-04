@@ -104,10 +104,12 @@ std::optional<bool> ActionPopup(BrowserWindowInterface& browser_window, const ex
   Pending().emplace(browser, PendingPopup{extension.id(), parent,
       contents->GetPrimaryMainFrame()->GetWeakDocumentPtr(), std::move(callback), serial});
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(FROM_HERE,
-      base::BindOnce([](Browser* browser, uint64_t serial) {
+      base::BindOnce([](base::WeakPtr<BrowserWindowInterface> owner, uint64_t serial) {
+        if (!owner) return;
+        auto* browser = static_cast<Browser*>(owner.get());
         auto found = Pending().find(browser);
         if (found != Pending().end() && found->second.serial == serial) FailPending(browser);
-      }, browser, serial), base::Seconds(10));
+      }, browser->GetWeakPtr(), serial), base::Seconds(10));
   Emit("bridge", base::DictValue().Set("event", "extensionActionPopup").Set("key", state->key())
       .Set("windowHandle", base::NumberToString(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(parent))))
       .Set("popup", base::DictValue().Set("extensionId", extension.id())));
@@ -168,8 +170,10 @@ class Surface : public extensions::ExtensionView,
     ::SetLastError(ERROR_SUCCESS);
     HWND previous = ::SetParent(window, parent_);
     if (!previous && ::GetLastError() != ERROR_SUCCESS) return false;
-    return ::SetWindowPos(window, nullptr, 0, 0, 1, 1,
-        SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED) != FALSE;
+    if (!::SetWindowPos(window, nullptr, 0, 0, 1, 1,
+        SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED)) return false;
+    widget_->ShowInactive();
+    return ::IsWindow(window) && ::GetParent(window) == parent_;
   }
 
   void Start() { host_->CreateRendererSoon(); }
