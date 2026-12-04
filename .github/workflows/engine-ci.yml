@@ -247,6 +247,35 @@ jobs:
           scripts/engine/ci/mac_tree.sh keys --parts "$MAC_PARTS" | grep -qx 'complete=true' || { echo "::error::the Mac tree's seed hasn't finished"; exit 1; }
           python3 -I scripts/engine/ci/artifact_store.py fetch-parts --index "$MAC_PARTS/index.json" --parts "$MAC_PARTS"
       - run: scripts/engine/ci/mac_tree.sh unpack --root "$TREE_ROOT_MAC" --parts "$MAC_PARTS"
+      - name: Capture the two new policy inputs from the verified baseline
+        run: |
+          python3 - <<'PYCI'
+          import hashlib
+          import os
+          import pathlib
+          import shutil
+          import subprocess
+          root = pathlib.Path(os.environ["TREE_ROOT_MAC"])
+          src = root / "chromium_git/chromium/src"
+          base = root / "series-base"
+          expected = {
+              "chrome/browser/performance_manager/public/user_tuning/battery_saver_mode_manager.h": "3d1f6141f7294e0a0114df80e86420b778fd948bbaec16691eac617a04eac693",
+              "chrome/browser/performance_manager/user_tuning/battery_saver_mode_manager.cc": "30ea88508bd57cbe5077e14c4fad7e6a25e82b8590d9585b3fcb55505b4acd90",
+          }
+          for rel, digest in expected.items():
+              actual = hashlib.sha256((src / rel).read_bytes()).hexdigest()
+              print(f"baseline {rel}: {actual}", flush=True)
+              if actual != digest:
+                  raise SystemExit(f"baseline input mismatch: {rel}")
+          patch = pathlib.Path("engine/patches/chromium-battery-saver-full-rate-on-input.patch").resolve()
+          subprocess.run(["git", "apply", "--check", str(patch)], cwd=src, check=True)
+          for rel in expected:
+              dest = base / rel
+              if dest.exists() and dest.read_bytes() != (src / rel).read_bytes():
+                  raise SystemExit(f"existing base input differs: {rel}")
+              dest.parent.mkdir(parents=True, exist_ok=True)
+              shutil.copyfile(src / rel, dest)
+          PYCI
       - run: scripts/engine/ci/tree.sh build --platform mac-arm64 --root "$TREE_ROOT_MAC" --budget-minutes 90
       - run: scripts/engine/ci/tree.sh package --platform mac-arm64 --root "$TREE_ROOT_MAC" --dest "$RUNNER_TEMP/engine"
       - if: github.event_name == 'pull_request'
