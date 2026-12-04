@@ -3763,17 +3763,21 @@ impl BrowserWindowView {
             .map(traffic_light_origin)
             .unwrap_or_else(|| tucked_traffic_lights(ardia_theme::layout::lights::CENTER[1]));
         self.backdrop.place_lights(origin, window);
-        if self.switch_hold.is_none() {
-            let title = self
-                .active_tab()
-                .map(|tab| tab.display_title())
-                .unwrap_or_else(|| "Ardia".to_owned());
-            if title != self.title {
-                window.set_window_title(&title);
-                self.title = title;
-            }
-        }
         fading
+    }
+
+    fn sync_window_title(&mut self, window: &mut Window) {
+        if self.switch_hold.is_some() {
+            return;
+        }
+        let title = self
+            .active_tab()
+            .map(|tab| tab.display_title())
+            .unwrap_or_else(|| "Ardia".to_owned());
+        if title != self.title {
+            window.set_window_title(&title);
+            self.title = title;
+        }
     }
 
     fn profile_slide(&mut self, now: Instant) -> bool {
@@ -3999,6 +4003,7 @@ impl BrowserWindowView {
         self.drive_peek(&layout, peek_page_of(layout.page(), peek_lift), window, cx);
         let sidebar_edge = self.sync_sidebar_edge(&layout, window, cx);
         let natives = self.attach_natives(&layout, window, cx);
+        self.sync_window_title(window);
         crate::content::pane_drag::forget_unless_shown(&self.shown_split_panes(), window, cx);
         self.settle_pending_page_focus(window, cx);
         let popup = self.host.extension_popup(&self.window_id);
