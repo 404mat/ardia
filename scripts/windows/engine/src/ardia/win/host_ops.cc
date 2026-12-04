@@ -13,6 +13,7 @@
 #include "ardia/linux/ac_linux_page_prompts_internal.h"
 #include "ardia/win/ac_calls.h"
 #include "ardia/win/icon_fetch.h"
+#include "ardia/win/extension_views.h"
 #include "ardia/win/input.h"
 #include "ardia/win/page_script.h"
 #include "ardia/desktop/ac_desktop_page_script.h"
@@ -143,7 +144,7 @@ bool Host::ProfileHasForeignOwners(Profile* original) const {
 }
 
 std::vector<base::WeakPtr<content::WebContents>> Host::ProfilePages(Profile* original) const {
-  std::vector<base::WeakPtr<content::WebContents>> pages;
+  auto pages = ExtensionProfileViews(original);
   for (const auto& [browser, hosted] : hosted_) {
     if (browser->GetProfile()->GetOriginalProfile() != original) continue;
     auto* model = browser->GetTabStripModel();
@@ -183,6 +184,10 @@ content::WebContents* Host::CaptureTab(std::string_view key) const {
 }
 
 uint64_t Host::PageViewFor(content::WebContents* contents) const {
+  if (IsExtensionView(contents)) {
+    return EngineWindowAttached(ExtensionViewParent(contents))
+        ? static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ExtensionViewWindow(contents))) : 0;
+  }
   auto* state = contents ? TabState::FromWebContents(contents) : nullptr;
   auto* browser = contents ? BrowserOf(contents) : nullptr;
   auto found = hosted_.find(browser);
@@ -194,15 +199,15 @@ uint64_t Host::PageViewFor(content::WebContents* contents) const {
 
 content::WebContents* Host::PageForView(uint64_t view) const {
   if (!view) return nullptr;
-  for (const auto& [browser, placement] : hosted_) {
-    if (!placement.app_owned_placement) continue;
-    auto* contents = CaptureTab(placement.native_key);
+  for (const auto& [key, tab] : tabs_) {
+    auto* contents = CaptureTab(key);
     if (contents && PageViewFor(contents) == view) return contents;
   }
   return nullptr;
 }
 
 HWND Host::ParentFor(content::WebContents* contents) const {
+  if (IsExtensionView(contents)) return ExtensionViewParent(contents);
   auto found = hosted_.find(BrowserOf(contents));
   return found == hosted_.end() ? nullptr : found->second.parent;
 }
@@ -288,7 +293,30 @@ void Host::CallOp(const std::string& verb, base::DictValue args,
   }
   if (verb == "window.op") {
     if (op == "openExtensionView") {
-      return Fail(std::move(reply), "unsupported");
+      const std::string key = Text(args, "key");
+      const std::string name = Text(args, "profile");
+      const std::string kind = Text(args, "kind");
+      if (key.empty() || Find(key) || (kind != "popup" && kind != "sidePanel")) {
+        return Fail(std::move(reply), "invalid extension view request");
+      }
+      auto* profile = LoadedProfile(name);
+      if (!profile || ProfilePathUnavailable(profile->GetOriginalProfile()->GetPath())) {
+        return Fail(std::move(reply), "the extension profile is unavailable");
+      }
+      Browser* browser = nullptr;
+      for (const auto& [candidate, placement] : hosted_) {
+        if (placement.parent == window && candidate->profile() == profile) {
+          browser = candidate;
+          break;
+        }
+      }
+      auto* view = OpenExtensionView(browser, window, key, GURL(Text(args, "url")), kind == "popup");
+      if (!view) return Fail(std::move(reply), "the extension view could not open in this profile");
+      tabs_[key] = view;
+      TabState::Bind(view, key)->NoteNavigation();
+      TabEvents::Attach(view);
+      StartExtensionView(view);
+      return std::move(reply).Run(base::Value(base::DictValue().Set("tab", TabState::IdOf(view))));
     }
     if (op == "duplicateTab" || op == "restoreTab") {
       const std::string key = Text(args, "key");
@@ -308,7 +336,7 @@ void Host::CallOp(const std::string& verb, base::DictValue args,
       content::WebContents* restored = nullptr;
       if (op == "duplicateTab") {
         content::WebContents* source = Find(Text(args, "source"));
-        if (!source || source->GetBrowserContext() != profile) {
+        if (!source || IsExtensionView(source) || source->GetBrowserContext() != profile) {
           return Fail(std::move(reply), "duplicate tabs only within the same profile");
         }
         contents = source->Clone();
@@ -377,6 +405,12 @@ void Host::CallOp(const std::string& verb, base::DictValue args,
   }
   Browser* browser = BrowserOf(contents);
   if (op == "nativeView") {
+    if (IsExtensionView(contents)) {
+      HWND handle = ExtensionViewWindow(contents);
+      if (args.FindInt("which").value_or(0) != 0 || !handle) return std::move(reply).Run(base::Value());
+      return std::move(reply).Run(base::Value(base::DictValue().Set("handle",
+          base::NumberToString(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(handle))))));
+    }
     if (args.FindInt("which").value_or(0) != 0 || !browser) {
       return std::move(reply).Run(base::Value());
     }

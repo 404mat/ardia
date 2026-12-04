@@ -80,6 +80,8 @@ source_set("win") {
     "context_menu.h",
     "external_apps.cc",
     "external_apps.h",
+    "extension_views.cc",
+    "extension_views.h",
     "frame_view.cc",
     "frame_view.h",
     "hooks.h",

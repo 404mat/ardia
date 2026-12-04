@@ -14,6 +14,7 @@
 #include "ardia/win/autoplay.h"
 #include "ardia/win/context_menu.h"
 #include "ardia/win/frame_view.h"
+#include "ardia/win/extension_views.h"
 #include "ardia/win/hooks.h"
 #include "ardia/win/main.h"
 #include "ardia/win/page_links.h"
@@ -526,6 +527,7 @@ void Host::DetachParent(HWND parent) {
 }
 
 void Host::ParentDestroying(HWND parent) {
+  CloseExtensionViewsForParent(parent);
   ForgetEngineWindow(parent);
   parents_.erase(parent);
   for (auto& entry : hosted_) {
@@ -687,6 +689,11 @@ base::DictValue Host::ShowTab(const base::DictValue& args, HWND parent) {
   if (!contents) {
     return Error("no such tab");
   }
+  if (IsExtensionView(contents)) {
+    if (ExtensionViewParent(contents) != parent) return Error("extension views cannot move between windows");
+    ardiacore::NoteTabShownByHost(contents, args.FindBool("visible").value_or(true));
+    return Ok();
+  }
   Browser* browser = BrowserOf(contents);
   auto found = hosted_.find(browser);
   if (found == hosted_.end()) {
@@ -779,6 +786,14 @@ base::DictValue Host::CloseTab(const base::DictValue& args) {
   if (state) {
     state->ReleaseKey();
   }
+  if (IsExtensionView(contents)) {
+    if (state && !state->closing_after_unload() && contents->NeedToFireBeforeUnloadOrUnloadEvents()) {
+      state->CloseAfterUnloadHandlers(leave_approved);
+    } else if (!state || !state->closing_after_unload()) {
+      CloseExtensionView(contents);
+    }
+    return Ok();
+  }
   if (!browser) {
     return Ok();
   }
@@ -806,6 +821,7 @@ base::DictValue Host::CloseTab(const base::DictValue& args) {
 }
 
 void Host::DeleteClosedTab(content::WebContents* contents) {
+  if (CloseExtensionView(contents)) return;
   Browser* browser = contents ? BrowserOf(contents) : nullptr;
   if (!browser) {
     return;
@@ -904,6 +920,13 @@ std::optional<base::DictValue> Host::CallTab(content::WebContents* contents,
     return MoveWindowForTest(contents, args);
   }
   if (method == "loadUrl") {
+    if (IsExtensionView(contents)) {
+      const GURL target(Text(args, "url"));
+      const GURL current = contents->GetVisibleURL();
+      if (!target.SchemeIs("chrome-extension") || target.GetHost() != current.GetHost()) {
+        return Error("extension views can navigate only within their extension");
+      }
+    }
     bool user_initiated = args.FindBool("userInitiated").value_or(false);
     content::NavigationController::LoadURLParams params(
         GURL(Text(args, "url")));
@@ -940,6 +963,7 @@ std::optional<base::DictValue> Host::CallTab(content::WebContents* contents,
   } else if (method == "setMuted") {
     contents->SetAudioMuted(args.FindBool("muted").value_or(false));
   } else if (method == "focus") {
+    if (FocusExtensionView(contents)) return Ok();
     Browser* browser = BrowserOf(contents);
     HWND window = browser ? WindowOf(browser) : nullptr;
     if (browser && window && ::IsWindowVisible(window)) {
@@ -1304,6 +1328,10 @@ void Host::ApplyWantedKeyboard(HWND parent) {
 
 std::string Host::KeyboardPage() const {
   HWND focus = ::GetFocus();
+  for (const auto& [key, contents] : tabs_) {
+    HWND window = ExtensionViewWindow(contents);
+    if (window && focus && (focus == window || ::IsChild(window, focus))) return key;
+  }
   for (const auto& entry : hosted_) {
     HWND window = WindowOf(entry.first);
     if (window && focus && (focus == window || ::IsChild(window, focus))) {
@@ -1517,6 +1545,7 @@ bool Host::OpensLivePage(const content::WebContents* contents) const {
 }
 
 bool Host::Shows(const std::string& key) const {
+  if (HWND view = ExtensionViewWindow(Find(key))) return ::IsWindowVisible(view) != FALSE;
   for (const auto& entry : hosted_) {
     if (entry.second.shown == key) {
       return true;
@@ -1787,6 +1816,7 @@ void Host::OnBrowserCreated(BrowserWindowInterface* browser) {
 
 void Host::OnBrowserClosed(BrowserWindowInterface* browser) {
   Browser* closed = static_cast<Browser*>(browser);
+  CloseExtensionViewsForBrowser(closed);
   hosted_.erase(closed);
   foreign_.erase(closed);
   popup_browsers_.erase(closed);
