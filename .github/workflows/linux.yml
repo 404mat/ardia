@@ -107,7 +107,7 @@ jobs:
           RELEASE_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          project=$(sed -n 's/^ARDIA_VERSION=//p' version.env | head -1 | tr -d '\r')
+          project=$(sed -n 's/^ARDIA_VERSION=//p' version.env | awk 'NR == 1' | tr -d '\r')
           version="${RELEASE_VERSION:-$project}"
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-z]+\.[0-9]+)?$ ]] || { echo "::error::'$version' isn't a Linux release version"; exit 1; }
           build=$(git rev-list --count HEAD)
