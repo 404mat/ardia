@@ -172,7 +172,8 @@ class MacosCasesTest(unittest.TestCase):
                 self.assertEqual(gpui.owner("ardia-ui", "ardia_ui", test), "macos")
 
     def test_a_portable_ui_test_stays_in_the_ui_lane(self):
-        self.assertEqual(gpui.owner("ardia-ui", "ardia_ui", "tests::strip_reveal::any"), "ui")
+        test = "tests::strip_reveal::opening_a_wide_group_reveals_the_selected_member_not_the_group_start"
+        self.assertEqual(gpui.owner("ardia-ui", "ardia_ui", test), "ui")
 
 
 if __name__ == "__main__":
