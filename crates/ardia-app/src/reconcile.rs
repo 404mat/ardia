@@ -759,6 +759,9 @@ impl AppCoordinator {
         }
         let mut bridge = self.bridge.lock();
         bridge.forget_closed_tabs(|tab| state.tab(tab.as_str()).is_some());
+        bridge
+            .tab_pictures
+            .release_unpainted(!state.windows.is_empty());
         bridge.pending_restores.retain(|tab, _| {
             state
                 .tab(tab.as_str())
@@ -2774,6 +2777,7 @@ impl crate::coordinator::Bridge {
         self.hard_reload_on_bind.retain(|tab| open(tab));
         self.site.keep_tabs(&open);
         self.typed_redirects.keep_tabs(&open);
+        self.tab_pictures.retain_open(&open);
     }
 }
 
