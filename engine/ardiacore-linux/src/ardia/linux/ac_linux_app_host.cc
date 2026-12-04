@@ -41,7 +41,6 @@
 #include "base/base64.h"
 #include "base/callback_list.h"
 #include "base/command_line.h"
-#include "base/compiler_specific.h"
 #include "base/containers/span.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
@@ -1582,14 +1581,13 @@ class LinuxAppHost : public BrowserCollectionObserver,
     return reply ? ARDIA_ENGINE_OK : ARDIA_ENGINE_ERROR_BAD_ARGUMENT;
   }
 
-  NO_SANITIZE("cfi-icall")
   static void CaptureReply(ArdiaCaptureReply reply, void* context,
                            ardia::desktop_capture::Status status,
                            ardia::desktop_capture::Image image) {
     using ardia::desktop_capture::Status;
     if (status != Status::kOk) {
-      reply(context, status == Status::kCancelled ? ARDIA_CAPTURE_CANCELLED
-                                                 : ARDIA_CAPTURE_FAILED, nullptr);
+      const auto error = status == Status::kCancelled ? ARDIA_CAPTURE_CANCELLED : ARDIA_CAPTURE_FAILED;
+      CallIntoApp(reply, context, error, nullptr);
       return;
     }
     const bool png = !image.png.empty();
@@ -1605,7 +1603,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     result.bytes = png ? image.png.data()
                        : static_cast<const uint8_t*>(image.bitmap.getPixels());
     result.byteLength = png ? image.png.size() : image.bitmap.computeByteSize();
-    reply(context, ARDIA_ENGINE_OK, &result);
+    CallIntoApp(reply, context, ARDIA_ENGINE_OK, &result);
   }
 
   static int32_t ARDIA_CALL ApiTakeFrame(const char* key, ArdiaCaptureReply reply, void* context) {
