@@ -67,7 +67,7 @@ pub trait UiHost: Send + Sync + 'static {
         &self,
         _window: WindowId,
         _frames: Vec<(TabId, ardia_engine::Rect)>,
-        _holes: Vec<ardia_engine::PageHole>,
+        _holes: Vec<(TabId, ardia_engine::PageHole)>,
     ) {
     }
     fn devtools_layout(
@@ -783,6 +783,10 @@ pub trait UiHost: Send + Sync + 'static {
     fn remember_tab_picture(&self, _tab_id: &TabId) {}
 
     fn has_retired_tab_pictures(&self) -> bool {
+        false
+    }
+
+    fn take_page_press(&self, _window: &WindowId) -> bool {
         false
     }
 

@@ -344,6 +344,7 @@ impl RenderOnce for Dialog {
                     .absolute()
                     .inset_0()
                     .bg(p.scrim.opacity(appear))
+                    .child(crate::content::web_slot::page_cover())
                     .when_some(dismiss.filter(|_| closes), |this, dismiss| {
                         this.on_click(move |_, window, cx| dismiss(window, cx))
                     }),

@@ -149,6 +149,9 @@ impl Render for TooltipView {
                     .flex()
                     .items_center()
                     .rounded(px(NATIVE_TOOLTIP_RADIUS))
+                    .when(shown, |this| {
+                        this.child(crate::content::web_slot::page_hole(NATIVE_TOOLTIP_RADIUS))
+                    })
                     .bg(self.fill)
                     .text_size(px(NATIVE_TOOLTIP_TEXT))
                     .text_color(self.color)

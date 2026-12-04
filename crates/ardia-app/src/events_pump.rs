@@ -451,6 +451,28 @@ impl AppCoordinator {
         self.bridge.lock().tabs.by_right(&tab).cloned()
     }
 
+    pub(crate) fn note_page_press(&self, payload: &serde_json::Value) {
+        let Some(tab) = payload
+            .get("tab")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(EngineTabId::from_raw)
+            .and_then(|tab| self.state_tab(tab))
+        else {
+            return;
+        };
+        let Some(window) = self
+            .store
+            .snapshot()
+            .tab(tab.as_str())
+            .map(|tab| tab.window_id.clone())
+        else {
+            return;
+        };
+        self.bridge.lock().page_presses.insert(window);
+        self.signal
+            .emit(ardia_ui::host_data::HostTopics::PAGE_PRESSED);
+    }
+
     pub(crate) fn state_window(&self, window: EngineWindowId) -> Option<WindowId> {
         self.bridge.lock().windows.by_right(&window).cloned()
     }
@@ -1053,6 +1075,7 @@ impl AppCoordinator {
                 ardia_engine::ServiceTopic::EngineCounts => {
                     crate::telemetry_events::note_engine_counts(&service.payload)
                 }
+                ardia_engine::ServiceTopic::PagePressed => self.note_page_press(&service.payload),
                 _ => log::debug!("engine service event {}", service.topic),
             },
             EngineEvent::ExtensionActionPopup { tab, popup } => {

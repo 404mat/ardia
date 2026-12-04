@@ -348,7 +348,8 @@ impl BrowserWindowView {
                 | HostTopics::SITE
                 | HostTopics::UPDATES
                 | HostTopics::PICTURES
-                | HostTopics::MENU_CLOSED,
+                | HostTopics::MENU_CLOSED
+                | HostTopics::PAGE_PRESSED,
             window,
             cx,
             Self::on_host_data,
@@ -582,6 +583,14 @@ impl BrowserWindowView {
     }
 
     fn on_host_data(&mut self, topics: HostTopics, window: &mut Window, cx: &mut Context<Self>) {
+        if topics.contains(HostTopics::PAGE_PRESSED)
+            && self.host.take_page_press(&self.window_id)
+            && self.overlay_was_occluding
+            && !self.removed
+        {
+            ardia_telemetry::counts::count("overlays_closed_by_page_press");
+            self.handle(Msg::CloseOverlays, window, cx);
+        }
         let switcher_open = crate::sidebar::tab_switcher::is_open(self.window_id.as_str());
         if topics.contains(HostTopics::MENU_CLOSED)
             && switcher_open
@@ -591,7 +600,8 @@ impl BrowserWindowView {
             ardia_telemetry::counts::count("tab_switcher_menu_releases");
             self.run_command(crate::sidebar::tab_switcher::COMMIT_ID, window, cx);
         }
-        let switcher_only = HostTopics::PICTURES | HostTopics::MENU_CLOSED;
+        let switcher_only =
+            HostTopics::PICTURES | HostTopics::MENU_CLOSED | HostTopics::PAGE_PRESSED;
         let retired_pictures =
             topics.contains(HostTopics::PICTURES) && self.host.has_retired_tab_pictures();
         if !switcher_open

@@ -249,8 +249,8 @@ pub struct Bridge {
     pub(crate) page_notes: crate::page_notifications::Book,
     pub shown: HashMap<WindowId, Vec<TabId>>,
     pub(crate) page_slots: HashMap<WindowId, Vec<(TabId, Rect)>>,
-    pub(crate) page_holes: HashMap<WindowId, Vec<ardia_engine::PageHole>>,
-    pub(crate) cut_holes: HashMap<WindowId, HashMap<EngineTabId, Vec<ardia_engine::PageHole>>>,
+    pub(crate) page_holes: HashMap<WindowId, Vec<(TabId, ardia_engine::PageHole)>>,
+    pub(crate) page_presses: HashSet<WindowId>,
     pub(crate) placed_slots:
         HashMap<WindowId, HashMap<EngineTabId, crate::reconcile::SlotPlacement>>,
     pub(crate) page_slot_retries: HashMap<WindowId, std::time::Instant>,
@@ -4369,11 +4369,19 @@ impl UiHost for AppCoordinator {
         &self,
         window: WindowId,
         frames: Vec<(TabId, Rect)>,
-        holes: Vec<ardia_engine::PageHole>,
+        holes: Vec<(TabId, ardia_engine::PageHole)>,
     ) {
         if self.is_shutting_down() || self.store.snapshot().window(window.as_str()).is_none() {
             return;
         }
+        let holes = if self
+            .engine()
+            .is_some_and(|engine| engine.backend() == ardia_engine::EngineBackend::Windows)
+        {
+            holes
+        } else {
+            Vec::new()
+        };
         let mut bridge = self.bridge.lock();
         let same_holes = bridge
             .page_holes
@@ -5406,6 +5414,10 @@ impl UiHost for AppCoordinator {
 
     fn has_retired_tab_pictures(&self) -> bool {
         self.has_retired_pictures()
+    }
+
+    fn take_page_press(&self, window: &WindowId) -> bool {
+        self.bridge.lock().page_presses.remove(window)
     }
 
     fn take_retired_tab_pictures(&self) -> Vec<Arc<gpui::RenderImage>> {

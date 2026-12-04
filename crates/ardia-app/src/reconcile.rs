@@ -83,13 +83,54 @@ fn is_still_opening(problem: &EngineError) -> bool {
     matches!(problem, EngineError::Failed(message) if message.contains("still opening"))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SlotTarget {
+    pub(crate) frame: Rect,
+    pub(crate) cut: u64,
+}
+
+impl SlotTarget {
+    pub(crate) fn new(frame: Rect, holes: &[ardia_engine::PageHole]) -> Self {
+        Self {
+            frame,
+            cut: cut_key(holes),
+        }
+    }
+}
+
+impl From<Rect> for SlotTarget {
+    fn from(frame: Rect) -> Self {
+        Self { frame, cut: 0 }
+    }
+}
+
+pub(crate) fn cut_key(holes: &[ardia_engine::PageHole]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    if holes.is_empty() {
+        return 0;
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for hole in holes {
+        for value in [
+            hole.frame.x,
+            hole.frame.y,
+            hole.frame.width,
+            hole.frame.height,
+            hole.radius,
+        ] {
+            value.to_bits().hash(&mut hasher);
+        }
+    }
+    hasher.finish().max(1)
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) enum SlotPlacement {
     #[default]
     Hidden,
-    Placed(Rect),
+    Placed(SlotTarget),
     Pending {
-        target: Option<Rect>,
+        target: Option<SlotTarget>,
         attempts: u32,
         retry_at: Instant,
     },
@@ -115,13 +156,13 @@ impl SlotPlacement {
 
     pub(crate) fn try_update(
         &mut self,
-        target: Option<Rect>,
+        target: Option<SlotTarget>,
         now: Instant,
         apply: impl FnOnce(Option<Rect>) -> Result<(), EngineError>,
     ) -> Option<Result<(), EngineError>> {
         let attempts = match *self {
             Self::Hidden if target.is_none() => return None,
-            Self::Placed(frame) if target == Some(frame) => return None,
+            Self::Placed(placed) if target == Some(placed) => return None,
             Self::Pending {
                 target: pending,
                 attempts,
@@ -134,9 +175,9 @@ impl SlotPlacement {
             }
             _ => 0,
         };
-        let outcome = apply(target);
+        let outcome = apply(target.map(|target| target.frame));
         *self = match (&outcome, target) {
-            (Ok(()), Some(frame)) => Self::Placed(frame),
+            (Ok(()), Some(placed)) => Self::Placed(placed),
             (Ok(()), None) => Self::Hidden,
             (Err(problem), _) if problem.is_gone() || is_still_opening(problem) => Self::Hidden,
             (Err(_), _) => Self::Pending {
@@ -912,13 +953,12 @@ impl AppCoordinator {
         engine: &dyn BrowserEngine,
     ) {
         let now = self.clock_now();
-        let (frames, mut placed, holes, mut cut) = {
+        let (frames, mut placed, holes) = {
             let bridge = self.bridge.lock();
             (
                 bridge.page_slots.get(window).cloned().unwrap_or_default(),
                 bridge.placed_slots.get(window).cloned().unwrap_or_default(),
                 bridge.page_holes.get(window).cloned().unwrap_or_default(),
-                bridge.cut_holes.get(window).cloned().unwrap_or_default(),
             )
         };
         let wanted: HashMap<_, _> = frames
@@ -938,7 +978,6 @@ impl AppCoordinator {
             let Some(placement) = placed.get_mut(&tab) else {
                 continue;
             };
-            cut.remove(&tab);
             match placement.try_update(None, now, |frame| {
                 engine.set_tab_slot(engine_window, tab, frame, &[])
             }) {
@@ -958,40 +997,23 @@ impl AppCoordinator {
                 placed.remove(&tab);
             }
         }
-        for &(_, tab) in live {
+        for (state_tab, tab) in live {
+            let tab = *tab;
             let Some(frame) = wanted.get(&tab).copied() else {
                 continue;
             };
+            let tab_holes: Vec<ardia_engine::PageHole> = holes
+                .iter()
+                .filter(|(cut, _)| cut == state_tab)
+                .map(|(_, hole)| *hole)
+                .collect();
             let mut placement = placed.get(&tab).copied().unwrap_or_default();
             let was_visible = placement.is_visible();
-            let applied = placement.try_update(Some(frame), now, |frame| {
-                engine.set_tab_slot(engine_window, tab, frame, &holes)
-            });
-            let applied = match applied {
-                None if placement.is_visible()
-                    && cut
-                        .get(&tab)
-                        .map_or(!holes.is_empty(), |sent| sent != &holes) =>
-                {
-                    Some(
-                        engine
-                            .set_tab_slot(engine_window, tab, Some(frame), &holes)
-                            .map(|()| true),
-                    )
-                }
-                None => None,
-                Some(result) => Some(result.map(|()| false)),
-            };
-            if matches!(applied, Some(Ok(_))) {
-                if holes.is_empty() {
-                    cut.remove(&tab);
-                } else {
-                    cut.insert(tab, holes.clone());
-                }
-            }
-            match applied {
-                Some(Ok(true)) => {}
-                Some(Ok(false)) => {
+            let target = SlotTarget::new(frame, &tab_holes);
+            match placement.try_update(Some(target), now, |frame| {
+                engine.set_tab_slot(engine_window, tab, frame, &tab_holes)
+            }) {
+                Some(Ok(())) => {
                     if !was_visible {
                         self.touch(window.clone());
                     }
@@ -1014,17 +1036,11 @@ impl AppCoordinator {
             }
         }
         let next_retry = placed.values().filter_map(SlotPlacement::retry_at).min();
-        cut.retain(|tab, _| placed.get(tab).is_some_and(SlotPlacement::is_visible));
         let mut bridge = self.bridge.lock();
         if placed.is_empty() {
             bridge.placed_slots.remove(window);
         } else {
             bridge.placed_slots.insert(window.clone(), placed);
-        }
-        if cut.is_empty() {
-            bridge.cut_holes.remove(window);
-        } else {
-            bridge.cut_holes.insert(window.clone(), cut);
         }
         if next_retry.is_none() {
             bridge.page_slot_retries.remove(window);
@@ -1121,7 +1137,6 @@ impl AppCoordinator {
                 bridge.shown.remove(&window);
                 bridge.page_slots.remove(&window);
                 bridge.page_holes.remove(&window);
-                bridge.cut_holes.remove(&window);
                 bridge.placed_slots.remove(&window);
                 bridge.page_slot_retries.remove(&window);
                 bridge.window_profiles.remove(&window);
@@ -3808,7 +3823,7 @@ mod tests {
         let now = Instant::now();
         let frame = Rect::new(240.0, 45.0, 700.0, 560.0);
         assert_eq!(
-            placement.try_update(Some(frame), now, |_| Ok(())),
+            placement.try_update(Some(frame.into()), now, |_| Ok(())),
             Some(Ok(()))
         );
 
@@ -3819,7 +3834,7 @@ mod tests {
         );
         assert!(!placement.is_visible());
         assert_eq!(
-            placement.try_update(Some(frame), now, |requested| {
+            placement.try_update(Some(frame.into()), now, |requested| {
                 assert_eq!(requested, Some(frame));
                 Ok(())
             }),
@@ -3836,18 +3851,18 @@ mod tests {
         let error = EngineError::failed("show applied without acknowledgment");
         for _ in 0..PAGE_SLOT_ATTEMPTS {
             assert_eq!(
-                placement.try_update(Some(frame), now, |_| Err(error.clone())),
+                placement.try_update(Some(frame.into()), now, |_| Err(error.clone())),
                 Some(Err(error.clone()))
             );
             assert_eq!(
-                placement.try_update(Some(frame), now, |_| unreachable!()),
+                placement.try_update(Some(frame.into()), now, |_| unreachable!()),
                 None
             );
             now += PAGE_SLOT_RETRY_DELAY;
         }
         assert!(!placement.needs_retry());
         assert_eq!(
-            placement.try_update(Some(frame), now, |_| unreachable!()),
+            placement.try_update(Some(frame.into()), now, |_| unreachable!()),
             None
         );
         assert_eq!(
@@ -3863,7 +3878,7 @@ mod tests {
     #[test]
     fn page_slot_retries_an_unacknowledged_hide_without_a_layout_change() {
         let frame = Rect::new(240.0, 45.0, 700.0, 560.0);
-        let mut placement = SlotPlacement::Placed(frame);
+        let mut placement = SlotPlacement::Placed(frame.into());
         let now = Instant::now();
         let error = EngineError::failed("temporary hide failure");
         assert_eq!(
@@ -3886,7 +3901,7 @@ mod tests {
         let opening = EngineError::failed("that tab is still opening");
         for _ in 0..(PAGE_SLOT_ATTEMPTS + 2) {
             assert_eq!(
-                placement.try_update(Some(frame), now, |_| Err(opening.clone())),
+                placement.try_update(Some(frame.into()), now, |_| Err(opening.clone())),
                 Some(Err(opening.clone()))
             );
             assert!(!placement.needs_retry());
@@ -3895,179 +3910,341 @@ mod tests {
         let error = EngineError::failed("temporary placement failure");
         for _ in 0..(PAGE_SLOT_ATTEMPTS - 1) {
             assert_eq!(
-                placement.try_update(Some(frame), now, |_| Err(error.clone())),
+                placement.try_update(Some(frame.into()), now, |_| Err(error.clone())),
                 Some(Err(error.clone()))
             );
             assert!(placement.needs_retry());
             now += PAGE_SLOT_RETRY_DELAY;
         }
         assert_eq!(
-            placement.try_update(Some(frame), now, |requested| {
+            placement.try_update(Some(frame.into()), now, |requested| {
                 assert_eq!(requested, Some(frame));
                 Ok(())
             }),
             Some(Ok(()))
         );
-        assert_eq!(placement, SlotPlacement::Placed(frame));
+        assert_eq!(placement, SlotPlacement::Placed(frame.into()));
     }
 
-    #[test]
-    fn desktop_reconcile_retries_failed_placements_and_restores_after_failed_hide() {
-        use ardia_engine::NativeWindowHandle;
-        use ardia_engine::desktop::{DesktopEngine, DesktopTransport, Done, Sink};
-        use ardia_engine::services::{SecretValue, ServiceArgs, ServiceName};
-        use ardia_ui::UiHost;
-        use parking_lot::Mutex;
-        use std::sync::atomic::AtomicUsize;
+    struct SlotTransport {
+        backend: EngineBackend,
+        calls: parking_lot::Mutex<Vec<(String, Value)>>,
+        fail_shows: parking_lot::Mutex<std::collections::VecDeque<String>>,
+        next_tab: std::sync::atomic::AtomicUsize,
+    }
 
-        struct SlotTransport {
-            calls: Mutex<Vec<(String, Value)>>,
-            fail_shows: Mutex<std::collections::VecDeque<String>>,
-            next_tab: AtomicUsize,
+    impl ardia_engine::desktop::DesktopTransport for SlotTransport {
+        fn backend(&self) -> EngineBackend {
+            self.backend
         }
-
-        impl DesktopTransport for SlotTransport {
-            fn backend(&self) -> EngineBackend {
-                EngineBackend::Linux
-            }
-            fn has_host_calls(&self) -> bool {
-                true
-            }
-            fn host_call(&self, verb: &str, args: &Value, _window: u64, done: Done) {
-                self.calls.lock().push((verb.to_owned(), args.clone()));
-                let reply = match verb {
-                    "tab.create" => json!({
-                        "tab": self.next_tab.fetch_add(1, Ordering::Relaxed) + 1
-                    }),
-                    "tab.show" => match self.fail_shows.lock().pop_front() {
-                        Some(error) => json!({ "error": error }),
-                        None => json!({ "ok": true }),
-                    },
-                    _ => json!({ "ok": true }),
-                };
-                done(Ok(reply));
-            }
-            fn engine_call(
-                &self,
-                _name: &ServiceName,
-                _profile: &str,
-                _args: ServiceArgs,
-            ) -> Reply<Value> {
-                Reply::ready(Ok(json!({})))
-            }
-            fn engine_call_secret(
-                &self,
-                _name: &ServiceName,
-                _profile: &str,
-                _args: ServiceArgs,
-            ) -> Reply<SecretValue> {
-                Reply::ready(Ok(SecretValue::new(json!({}))))
-            }
-            fn install_sink(&self, _sink: Sink) -> ardia_engine::EngineResult<()> {
-                Ok(())
-            }
-            fn abandon_host_calls(&self) {}
-            fn cancel_service_calls(&self) {}
+        fn has_host_calls(&self) -> bool {
+            true
         }
-
-        let transport = Arc::new(SlotTransport {
-            calls: Mutex::new(Vec::new()),
-            fail_shows: Mutex::new(std::collections::VecDeque::new()),
-            next_tab: AtomicUsize::new(0),
-        });
-        struct SharedTransport(Arc<SlotTransport>);
-        impl DesktopTransport for SharedTransport {
-            fn backend(&self) -> EngineBackend {
-                self.0.backend()
-            }
-            fn has_host_calls(&self) -> bool {
-                self.0.has_host_calls()
-            }
-            fn host_call(&self, verb: &str, args: &Value, window: u64, done: Done) {
-                self.0.host_call(verb, args, window, done);
-            }
-            fn engine_call(
-                &self,
-                name: &ServiceName,
-                profile: &str,
-                args: ServiceArgs,
-            ) -> Reply<Value> {
-                self.0.engine_call(name, profile, args)
-            }
-            fn engine_call_secret(
-                &self,
-                name: &ServiceName,
-                profile: &str,
-                args: ServiceArgs,
-            ) -> Reply<SecretValue> {
-                self.0.engine_call_secret(name, profile, args)
-            }
-            fn install_sink(&self, sink: Sink) -> ardia_engine::EngineResult<()> {
-                self.0.install_sink(sink)
-            }
-            fn abandon_host_calls(&self) {
-                self.0.abandon_host_calls();
-            }
-            fn cancel_service_calls(&self) {
-                self.0.cancel_service_calls();
-            }
+        fn host_call(
+            &self,
+            verb: &str,
+            args: &Value,
+            _window: u64,
+            done: ardia_engine::desktop::Done,
+        ) {
+            self.calls.lock().push((verb.to_owned(), args.clone()));
+            let reply = match verb {
+                "tab.create" => json!({
+                    "tab": self.next_tab.fetch_add(1, Ordering::Relaxed) + 1
+                }),
+                "tab.show" => match self.fail_shows.lock().pop_front() {
+                    Some(error) => json!({ "error": error }),
+                    None => json!({ "ok": true }),
+                },
+                _ => json!({ "ok": true }),
+            };
+            done(Ok(reply));
         }
+        fn engine_call(
+            &self,
+            _name: &ardia_engine::services::ServiceName,
+            _profile: &str,
+            _args: ardia_engine::services::ServiceArgs,
+        ) -> Reply<Value> {
+            Reply::ready(Ok(json!({})))
+        }
+        fn engine_call_secret(
+            &self,
+            _name: &ardia_engine::services::ServiceName,
+            _profile: &str,
+            _args: ardia_engine::services::ServiceArgs,
+        ) -> Reply<ardia_engine::services::SecretValue> {
+            Reply::ready(Ok(ardia_engine::services::SecretValue::new(json!({}))))
+        }
+        fn install_sink(
+            &self,
+            _sink: ardia_engine::desktop::Sink,
+        ) -> ardia_engine::EngineResult<()> {
+            Ok(())
+        }
+        fn abandon_host_calls(&self) {}
+        fn cancel_service_calls(&self) {}
+    }
 
-        #[allow(clippy::arc_with_non_send_sync)]
-        let engine: Arc<dyn BrowserEngine> =
-            Arc::new(DesktopEngine::new(SharedTransport(transport.clone())).unwrap());
-        engine.run_with_args(&[]).unwrap();
-        let store = Arc::new(ardia_state::BrowserStore::in_memory(
-            BrowserState::from_session(
-                ardia_state::persistence::session::SessionData::fresh(Default::default()),
-                1_795_000_000_000,
-            ),
-            ardia_state::ids::IdGen::with_launch("slot-reconcile"),
-        ));
-        let app = AppCoordinator::new(
-            store,
-            engine,
-            crate::coordinator::CoordinatorConfig {
-                scratch: true,
-                ..Default::default()
-            },
-        );
-        app.set_waker(|| {});
-        app.start();
-        let window = app.store().snapshot().window_order[0].clone();
-        let frame = Rect::new(240.0, 45.0, 700.0, 560.0);
-        app.attach_app_window(
-            &window,
-            NativeWindowHandle(std::ptr::dangling_mut::<std::ffi::c_void>()),
-            frame,
-        );
-        let tab = app
-            .dispatch_action(Action::NewTab {
-                window: window.clone(),
-                tab: ardia_state::actions::NewTab {
-                    url: Some("https://slot-reconcile.test/".into()),
+    struct SharedTransport(Arc<SlotTransport>);
+
+    impl ardia_engine::desktop::DesktopTransport for SharedTransport {
+        fn backend(&self) -> EngineBackend {
+            self.0.backend()
+        }
+        fn has_host_calls(&self) -> bool {
+            self.0.has_host_calls()
+        }
+        fn host_call(
+            &self,
+            verb: &str,
+            args: &Value,
+            window: u64,
+            done: ardia_engine::desktop::Done,
+        ) {
+            self.0.host_call(verb, args, window, done);
+        }
+        fn engine_call(
+            &self,
+            name: &ardia_engine::services::ServiceName,
+            profile: &str,
+            args: ardia_engine::services::ServiceArgs,
+        ) -> Reply<Value> {
+            self.0.engine_call(name, profile, args)
+        }
+        fn engine_call_secret(
+            &self,
+            name: &ardia_engine::services::ServiceName,
+            profile: &str,
+            args: ardia_engine::services::ServiceArgs,
+        ) -> Reply<ardia_engine::services::SecretValue> {
+            self.0.engine_call_secret(name, profile, args)
+        }
+        fn install_sink(
+            &self,
+            sink: ardia_engine::desktop::Sink,
+        ) -> ardia_engine::EngineResult<()> {
+            self.0.install_sink(sink)
+        }
+        fn abandon_host_calls(&self) {
+            self.0.abandon_host_calls();
+        }
+        fn cancel_service_calls(&self) {
+            self.0.cancel_service_calls();
+        }
+    }
+
+    struct SlotApp {
+        app: Arc<AppCoordinator>,
+        transport: Arc<SlotTransport>,
+        window: WindowId,
+        tab: TabId,
+        frame: Rect,
+    }
+
+    impl SlotApp {
+        fn new(backend: EngineBackend) -> Self {
+            use ardia_engine::NativeWindowHandle;
+            use ardia_engine::desktop::DesktopEngine;
+            let transport = Arc::new(SlotTransport {
+                backend,
+                calls: parking_lot::Mutex::new(Vec::new()),
+                fail_shows: parking_lot::Mutex::new(std::collections::VecDeque::new()),
+                next_tab: std::sync::atomic::AtomicUsize::new(0),
+            });
+            #[allow(clippy::arc_with_non_send_sync)]
+            let engine: Arc<dyn BrowserEngine> =
+                Arc::new(DesktopEngine::new(SharedTransport(transport.clone())).unwrap());
+            engine.run_with_args(&[]).unwrap();
+            let store = Arc::new(ardia_state::BrowserStore::in_memory(
+                BrowserState::from_session(
+                    ardia_state::persistence::session::SessionData::fresh(Default::default()),
+                    1_795_000_000_000,
+                ),
+                ardia_state::ids::IdGen::with_launch("slot-reconcile"),
+            ));
+            let app = AppCoordinator::new(
+                store,
+                engine,
+                crate::coordinator::CoordinatorConfig {
+                    scratch: true,
                     ..Default::default()
                 },
-            })
-            .unwrap()
-            .tab
-            .unwrap();
-        let pump_all = || {
+            );
+            app.set_waker(|| {});
+            app.start();
+            let window = app.store().snapshot().window_order[0].clone();
+            let frame = Rect::new(240.0, 45.0, 700.0, 560.0);
+            app.attach_app_window(
+                &window,
+                NativeWindowHandle(std::ptr::dangling_mut::<std::ffi::c_void>()),
+                frame,
+            );
+            let tab = app
+                .dispatch_action(Action::NewTab {
+                    window: window.clone(),
+                    tab: ardia_state::actions::NewTab {
+                        url: Some("https://slot-reconcile.test/".into()),
+                        ..Default::default()
+                    },
+                })
+                .unwrap()
+                .tab
+                .unwrap();
+            Self {
+                app,
+                transport,
+                window,
+                tab,
+                frame,
+            }
+        }
+
+        fn pump_all(&self) {
             for _ in 0..8 {
-                if app.pump().rounds == 0 {
+                if self.app.pump().rounds == 0 {
                     break;
                 }
             }
-        };
-        let show_calls = || {
-            transport
+        }
+
+        fn show_calls(&self) -> Vec<Value> {
+            self.transport
                 .calls
                 .lock()
                 .iter()
                 .filter(|(verb, _)| verb == "tab.show")
                 .map(|(_, args)| args.clone())
-                .collect::<Vec<_>>()
-        };
+                .collect()
+        }
+
+        fn slots(&self, holes: Vec<ardia_engine::PageHole>) {
+            use ardia_ui::UiHost;
+            self.app.page_slots(
+                self.window.clone(),
+                vec![(self.tab.clone(), self.frame)],
+                holes
+                    .into_iter()
+                    .map(|hole| (self.tab.clone(), hole))
+                    .collect(),
+            );
+            self.pump_all();
+        }
+
+        fn retried(&self, shows: usize) {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline && self.show_calls().len() < shows {
+                std::thread::sleep(Duration::from_millis(10));
+                self.pump_all();
+            }
+        }
+    }
+
+    #[test]
+    fn windows_page_slots_cut_holes_and_retry_a_failed_hole_update() {
+        let h = SlotApp::new(EngineBackend::Windows);
+        let menu = ardia_engine::PageHole::new(Rect::new(300.0, 200.0, 240.0, 320.0), 12.0);
+        let moved = ardia_engine::PageHole::new(Rect::new(320.0, 220.0, 240.0, 320.0), 12.0);
+        h.slots(Vec::new());
+        assert_eq!(h.show_calls().len(), 1);
+        h.slots(vec![menu]);
+        let shows = h.show_calls();
+        assert_eq!(shows.len(), 2, "a menu over the page re-places it");
+        assert_eq!(
+            shows[1]["holes"],
+            json!([[300.0, 200.0, 240.0, 320.0, 12.0]])
+        );
+        assert_eq!(shows[1]["width"], json!(700.0));
+        h.slots(vec![menu]);
+        assert_eq!(h.show_calls().len(), 2, "an unchanged hole sends nothing");
+
+        h.transport
+            .fail_shows
+            .lock()
+            .push_back("hole update failed".into());
+        h.slots(vec![moved]);
+        assert_eq!(h.show_calls().len(), 3);
+        assert!(
+            h.app
+                .bridge
+                .lock()
+                .page_slot_retries
+                .contains_key(&h.window)
+        );
+        h.retried(4);
+        let shows = h.show_calls();
+        assert_eq!(shows.len(), 4, "a failed hole update is retried");
+        assert_eq!(
+            shows[3]["holes"],
+            json!([[320.0, 220.0, 240.0, 320.0, 12.0]])
+        );
+        assert!(
+            !h.app
+                .bridge
+                .lock()
+                .page_slot_retries
+                .contains_key(&h.window)
+        );
+
+        h.transport
+            .fail_shows
+            .lock()
+            .push_back("applied without acknowledgment".into());
+        h.slots(vec![menu]);
+        assert_eq!(h.show_calls().len(), 5);
+        h.slots(Vec::new());
+        let shows = h.show_calls();
+        assert_eq!(
+            shows.len(),
+            6,
+            "closing the menu restores the page even when its hole was never acknowledged"
+        );
+        assert!(shows[5].get("holes").is_none());
+        assert_eq!(shows[5]["visible"], json!(true));
+    }
+
+    #[test]
+    fn linux_page_slots_ignore_holes_its_engine_cannot_cut() {
+        let h = SlotApp::new(EngineBackend::Linux);
+        h.slots(Vec::new());
+        assert_eq!(h.show_calls().len(), 1);
+        h.slots(vec![ardia_engine::PageHole::new(
+            Rect::new(300.0, 200.0, 240.0, 320.0),
+            12.0,
+        )]);
+        assert_eq!(
+            h.show_calls().len(),
+            1,
+            "a hole-only change places nothing on Linux"
+        );
+        assert!(!h.app.bridge.lock().page_holes.contains_key(&h.window));
+    }
+
+    #[test]
+    fn hole_keys_tell_cut_shapes_apart_and_keep_no_holes_at_zero() {
+        let menu = ardia_engine::PageHole::new(Rect::new(300.0, 200.0, 240.0, 320.0), 12.0);
+        let square = ardia_engine::PageHole::new(Rect::new(300.0, 200.0, 240.0, 320.0), 0.0);
+        assert_eq!(cut_key(&[]), 0);
+        assert_ne!(cut_key(&[menu]), 0);
+        assert_ne!(cut_key(&[menu]), cut_key(&[square]));
+        assert_eq!(cut_key(&[menu]), cut_key(&[menu]));
+        let frame = Rect::new(1.0, 2.0, 3.0, 4.0);
+        assert_eq!(SlotTarget::from(frame), SlotTarget::new(frame, &[]));
+    }
+
+    #[test]
+    fn desktop_reconcile_retries_failed_placements_and_restores_after_failed_hide() {
+        use ardia_ui::UiHost;
+        let harness = SlotApp::new(EngineBackend::Linux);
+        let (app, transport, window, tab, frame) = (
+            &harness.app,
+            &harness.transport,
+            harness.window.clone(),
+            harness.tab.clone(),
+            harness.frame,
+        );
+        let pump_all = || harness.pump_all();
+        let show_calls = || harness.show_calls();
 
         app.page_slots(window.clone(), vec![(tab.clone(), frame)], Vec::new());
         pump_all();
@@ -4177,39 +4354,6 @@ mod tests {
         assert_eq!(shows.len(), shown_before_quit + 3);
         assert_eq!(shows[shown_before_quit + 2]["width"], json!(780.0));
         assert!(!app.bridge.lock().page_slot_retries.contains_key(&window));
-
-        let menu = ardia_engine::PageHole::new(Rect::new(300.0, 200.0, 240.0, 320.0), 12.0);
-        let placed = show_calls().len();
-        app.page_slots(
-            window.clone(),
-            vec![(tab.clone(), after_cancel)],
-            vec![menu],
-        );
-        pump_all();
-        let shows = show_calls();
-        assert_eq!(shows.len(), placed + 1, "a menu over the page re-places it");
-        assert_eq!(
-            shows[placed]["holes"],
-            json!([[300.0, 200.0, 240.0, 320.0, 12.0]])
-        );
-        assert_eq!(shows[placed]["width"], json!(780.0));
-        app.page_slots(
-            window.clone(),
-            vec![(tab.clone(), after_cancel)],
-            vec![menu],
-        );
-        pump_all();
-        assert_eq!(
-            show_calls().len(),
-            placed + 1,
-            "an unchanged hole sends nothing"
-        );
-        app.page_slots(window.clone(), vec![(tab, after_cancel)], Vec::new());
-        pump_all();
-        let shows = show_calls();
-        assert_eq!(shows.len(), placed + 2, "a closed menu gives the page back");
-        assert!(shows[placed + 1].get("holes").is_none());
-        assert!(!app.bridge.lock().cut_holes.contains_key(&window));
     }
 
     #[test]

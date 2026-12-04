@@ -1011,6 +1011,7 @@ pub enum ServiceTopic {
     CliControl,
     CliDevTools,
     EngineCounts,
+    PagePressed,
     Other,
 }
 
@@ -1029,6 +1030,7 @@ impl ServiceEvent {
             "cliControl" => ServiceTopic::CliControl,
             "cliDevTools" => ServiceTopic::CliDevTools,
             "engine.counts" => ServiceTopic::EngineCounts,
+            "tab.pagePress" => ServiceTopic::PagePressed,
             _ => ServiceTopic::Other,
         }
     }
