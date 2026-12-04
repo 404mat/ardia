@@ -109,15 +109,15 @@ def precedes_constructor_body(code, index):
 
 
 def statement_before(code, position):
-    start = position
-    while True:
-        mark = max(code.rfind(character, 0, start) for character in ';{}')
-        opening = opening_of(code, mark) if mark >= 0 and code[mark] == '}' else -1
-        braced = (re.search(r'\w\s*$', code[max(opening - 80, 0):max(opening, 0)]) and ';' not in code[opening:mark]
-                  and re.match(r'\s*,', code[mark + 1:position]))
-        if mark < 0 or code[mark] != '}' or not braced:
-            return code[mark + 1:position]
-        start = opening
+    index = position - 1
+    while index >= 0 and code[index] not in ';{':
+        opening = opening_of(code, index) if code[index] in ')}' else index
+        braced = (re.search(r'\w\s*$', code[max(opening - 80, 0):max(opening, 0)]) and ';' not in code[opening:index]
+                  and re.match(r'\s*,', code[index + 1:position]))
+        if opening < 0 or (code[index] == '}' and not braced):
+            break
+        index = opening - 1
+    return code[index + 1:position]
 
 
 def direct_app_calls(source):
@@ -287,6 +287,10 @@ ArdiaEngineTask task_ = nullptr;
 Entry(ArdiaEngineTask task) : fd_{0}, task_(task) {}
 Entry(ArdiaEngineTask task) : fd_{Fd{0}}, task_(task) {}
 Entry(ArdiaEngineTask task) : fd_{Fd{RawFd{0}}}, task_(task) {}
+Entry(ArdiaEngineTask task) : fd_(Fd{RawFd{0}}), task_(task) {}
+Entry(ArdiaEngineTask task) : fd_{Fd(0)}, task_(task) {}
+Entry(ArdiaEngineTask task) : fd_(Fd{Raw(Wrap{0})}), size_{Size(Fd{1})},
+      task_(task) {}
 Entry(ArdiaEngineTask task) : task_(task), fd_{Fd{RawFd{0}}} {}
 Entry(ArdiaEngineTask task) : size_(Size(Wrap(Raw(1)))), task_(task), fd_(Fd(Raw(Wrap(0)))) {}
 void Guarded(ArdiaEngineTask task) { if (task) (void)CallIntoApp(task, nullptr); }
