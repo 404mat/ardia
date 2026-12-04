@@ -719,7 +719,13 @@ class ProfileDeletion : public ProfileManagerObserver,
     if (profile == profile_.get()) ScheduleFinish(IsProfileDirectoryMarkedForDeletion(path_), {});
   }
   void OnProfileManagerDestroying() override { ScheduleFinish(false, "the engine is shutting down"); }
-  void OnBrowserClosed(BrowserWindowInterface*) override { ScheduleCheck(); }
+  void OnBrowserClosed(BrowserWindowInterface* browser) override {
+    if (active_browser_.get() == browser) {
+      active_browser_ = {};
+      close_cancelled_ = {};
+    }
+    ScheduleCheck();
+  }
   void OnBrowserCreated(BrowserWindowInterface*) override { ScheduleCheck(); }
  private:
   ProfileDeletion(Profile* profile, Owned owned, AppReply reply)
@@ -738,21 +744,78 @@ class ProfileDeletion : public ProfileManagerObserver,
     observation_.Observe(g_browser_process->profile_manager());
     browsers_.Observe(GlobalBrowserCollection::GetInstance());
     timeout_.Start(FROM_HERE, base::Seconds(30),
-                   base::BindOnce(&ProfileDeletion::ScheduleFinish, weak_factory_.GetWeakPtr(),
-                                  false, "the profile is still in use"));
-    chrome::CloseAllBrowsersWithProfile(
-        profile_.get(), false,
-        base::BindRepeating(&ProfileDeletion::CloseApproved, weak_factory_.GetWeakPtr()),
-        base::BindRepeating(&ProfileDeletion::CloseRefused, weak_factory_.GetWeakPtr()));
+                   base::BindOnce(&ProfileDeletion::RetirementTimedOut, weak_factory_.GetWeakPtr()));
+    GlobalBrowserCollection::GetInstance()->ForEach([&](BrowserWindowInterface* browser) {
+      if (browser->GetProfile()->GetOriginalProfile() == profile_.get()) targets_.push_back(browser->GetWeakPtr());
+      return true;
+    });
+    ConfirmClose();
   }
-  void CloseApproved(const base::FilePath&) {
-    if (finishing_ || close_approved_) return;
-    close_approved_ = true;
-    drain_.Start(FROM_HERE, base::Milliseconds(100),
-                 base::BindRepeating(&ProfileDeletion::Check, weak_factory_.GetWeakPtr()));
+  void RetirementTimedOut() {
+    if (!close_approved_ && !marking_) ScheduleFinish(false, "the profile is still in use");
+  }
+  void BeforeUnloadAnswered(bool approved) {
+    if (finishing_) return;
+    waiting_beforeunload_ = false;
+    if (!approved) {
+      ScheduleFinish(false, "a page refused to close");
+      return;
+    }
     ScheduleCheck();
   }
-  void CloseRefused(const base::FilePath&) { ScheduleFinish(false, "a page refused to close"); }
+  void ConfirmClose() {
+    if (finishing_ || waiting_beforeunload_) return;
+    if (!profile_ || !owned_.Run(profile_.get())) {
+      ScheduleFinish(false, "this profile has a foreign or shared owner");
+      return;
+    }
+    for (const auto& target : targets_) {
+      if (!target) continue;
+      if (target->GetProfile()->GetOriginalProfile() != profile_.get()) {
+        ScheduleFinish(false, "the profile owner changed");
+        return;
+      }
+      waiting_beforeunload_ = true;
+      if (UnloadController::From(target.get())->RunBeforeUnloadForShutdown(
+              false, base::BindRepeating(&ProfileDeletion::BeforeUnloadAnswered,
+                                         weak_factory_.GetWeakPtr()))) return;
+      waiting_beforeunload_ = false;
+      if (finishing_) return;
+    }
+    close_approved_ = true;
+    timeout_.Stop();
+    drain_.Start(FROM_HERE, base::Milliseconds(100),
+                 base::BindRepeating(&ProfileDeletion::Check, weak_factory_.GetWeakPtr()));
+    CloseNext();
+  }
+  void CloseCancelled(BrowserWindowInterface*, BrowserWindowInterface::ClosingStatus status) {
+    if (status == BrowserWindowInterface::ClosingStatus::kDeniedByUser ||
+        status == BrowserWindowInterface::ClosingStatus::kDeniedByPolicy) {
+      ScheduleFinish(false, "a page refused to close");
+    }
+  }
+  void CloseNext() {
+    if (finishing_ || active_browser_) return;
+    if (!profile_ || !owned_.Run(profile_.get())) {
+      ScheduleFinish(false, "this profile has a foreign or shared owner");
+      return;
+    }
+    while (next_target_ < targets_.size()) {
+      auto target = targets_[next_target_++];
+      if (!target) continue;
+      if (target->GetProfile()->GetOriginalProfile() != profile_.get() ||
+          !owned_.Run(profile_.get())) {
+        ScheduleFinish(false, "the profile owner changed");
+        return;
+      }
+      active_browser_ = target;
+      close_cancelled_ = UnloadController::From(target.get())->RegisterBrowserCloseCancelled(
+          base::BindRepeating(&ProfileDeletion::CloseCancelled, weak_factory_.GetWeakPtr()));
+      target->GetWindow()->Close();
+      return;
+    }
+    ScheduleCheck();
+  }
   void ScheduleCheck() {
     if (finishing_ || check_pending_) return;
     check_pending_ = true;
@@ -761,9 +824,18 @@ class ProfileDeletion : public ProfileManagerObserver,
   }
   void Check() {
     check_pending_ = false;
-    if (finishing_ || marking_ || !close_approved_) return;
+    if (finishing_ || marking_ || (close_approved_ && active_browser_)) return;
     if (!profile_ || !owned_.Run(profile_.get())) {
       ScheduleFinish(false, "this profile has a foreign or shared owner");
+      return;
+    }
+    if (!close_approved_) {
+      ConfirmClose();
+      return;
+    }
+    if (active_browser_) return;
+    if (next_target_ < targets_.size()) {
+      CloseNext();
       return;
     }
     bool live_browser = false;
@@ -787,6 +859,7 @@ class ProfileDeletion : public ProfileManagerObserver,
       }
     }
     marking_ = true;
+    timeout_.Stop();
     drain_.Stop();
     browsers_.Reset();
     const base::FilePath path = path_;
@@ -798,6 +871,10 @@ class ProfileDeletion : public ProfileManagerObserver,
   void ScheduleFinish(bool deleted, std::string error) {
     if (finishing_) return;
     finishing_ = true;
+    for (const auto& target : targets_) {
+      if (target) UnloadController::From(target.get())->ResetBeforeUnloadForShutdown();
+    }
+    close_cancelled_ = {};
     timeout_.Stop();
     drain_.Stop();
     browsers_.Reset();
@@ -824,6 +901,11 @@ class ProfileDeletion : public ProfileManagerObserver,
   std::unique_ptr<ScopedProfileKeepAlive> keep_alive_;
   base::OneShotTimer timeout_;
   base::RepeatingTimer drain_;
+  std::vector<base::WeakPtr<BrowserWindowInterface>> targets_;
+  base::WeakPtr<BrowserWindowInterface> active_browser_;
+  base::CallbackListSubscription close_cancelled_;
+  size_t next_target_ = 0;
+  bool waiting_beforeunload_ = false;
   bool close_approved_ = false;
   bool check_pending_ = false;
   bool marking_ = false;
@@ -2964,6 +3046,13 @@ class LinuxAppHost : public BrowserCollectionObserver,
 
   bool ExclusivelyOwnsProfile(Profile* profile) const {
     if (!profile || profile->ShutdownStarted()) return false;
+    for (const auto& [origin, count] :
+         g_browser_process->profile_manager()->GetKeepAlivesByPath(profile->GetPath())) {
+      if (count > 0 && origin != ProfileKeepAliveOrigin::kBrowserWindow &&
+          origin != ProfileKeepAliveOrigin::kOffTheRecordProfile &&
+          origin != ProfileKeepAliveOrigin::kWaitingForFirstBrowserWindow &&
+          !(origin == ProfileKeepAliveOrigin::kProfileDeletionProcess && count == 1)) return false;
+    }
     bool owned = true;
     GlobalBrowserCollection::GetInstance()->ForEach([&](BrowserWindowInterface* member) {
       if (member->GetProfile()->GetOriginalProfile() != profile) return true;
@@ -3061,8 +3150,9 @@ class LinuxAppHost : public BrowserCollectionObserver,
         reply.SendDict(std::move(result));
       } else {
         ProfileDeletion::Start(
-            profile, base::BindRepeating(&LinuxAppHost::ExclusivelyOwnsProfile,
-                                         weak_factory_.GetWeakPtr()), std::move(reply));
+            profile, base::BindRepeating([](base::WeakPtr<LinuxAppHost> host, Profile* target) {
+              return host && host->ExclusivelyOwnsProfile(target);
+            }, weak_factory_.GetWeakPtr()), std::move(reply));
       }
       return;
     }

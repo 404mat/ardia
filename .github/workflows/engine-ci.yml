@@ -1,6 +1,8 @@
 name: Engine CI
 run-name: Compile the Linux x64 desktop engine for 5077
-on: workflow_dispatch
+on:
+  push:
+    branches: [agent-check/parity-5077-linux-compile]
 permissions:
   contents: read
 jobs:

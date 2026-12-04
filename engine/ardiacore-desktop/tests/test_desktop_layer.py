@@ -13,7 +13,7 @@ DESKTOP = SOURCE / 'ardia' / 'desktop'
 LINUX = REPO / 'engine/ardiacore-linux/src/ardia/linux'
 WIN = REPO / 'scripts/windows/engine/src/ardia/win'
 CHROMIUM_HEADERS = ('ac_desktop_document_reducer.h', 'ac_desktop_platform.h', 'ac_desktop_tab_policy.h',
-                    'ac_desktop_page_capture.h')
+                    'ac_desktop_page_capture.h', 'ac_desktop_input_hooks.h')
 FORBIDDEN_INCLUDE = re.compile(r'#include [<"](unistd\.h|fcntl\.h|sys/|windows\.h|dwmapi\.h|gtk|gio/|glib|dbus/|ui/ozone|ui/gtk|'
                                r'wayland|X11/|ardia/linux/|ardia/win/|libsecret|base/posix/|base/win/)')
 
