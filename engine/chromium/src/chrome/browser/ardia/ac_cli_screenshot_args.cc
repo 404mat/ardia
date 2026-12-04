@@ -22,7 +22,6 @@ namespace {
 
 constexpr int kMinMaxEdge = 64;
 constexpr int kMaxSide = 8192;
-constexpr int64_t kMaxPixels = 40'000'000;
 constexpr size_t kMaxCliEncodedBytes = 960 * 1024;
 
 std::optional<ScreenshotFormat> ParseScreenshotFormat(
@@ -82,16 +81,21 @@ gfx::Size ComputeScreenshotOutputSize(gfx::Size source,
     }
   }
   if (output.width() > kMaxSide || output.height() > kMaxSide ||
-      static_cast<int64_t>(output.width()) * output.height() > kMaxPixels) {
+      static_cast<int64_t>(output.width()) * output.height() > kMaxScreenshotPixels) {
     const double shrink = std::min(
         {static_cast<double>(kMaxSide) / output.width(),
          static_cast<double>(kMaxSide) / output.height(),
-         std::sqrt(static_cast<double>(kMaxPixels) /
+         std::sqrt(static_cast<double>(kMaxScreenshotPixels) /
                    (static_cast<double>(output.width()) * output.height()))});
     output = gfx::ToFlooredSize(gfx::ScaleSize(gfx::SizeF(output), shrink));
   }
   output.SetToMax(gfx::Size(1, 1));
   return output;
+}
+
+int64_t ScreenshotReservationBytes(gfx::Size output) {
+  return static_cast<int64_t>(output.width()) * output.height() *
+         kScreenshotBytesPerPixel;
 }
 
 bool TabDrawsOnScreen(content::WebContents* contents) {

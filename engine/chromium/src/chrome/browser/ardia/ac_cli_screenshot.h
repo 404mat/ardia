@@ -4,6 +4,7 @@
 #define CHROME_BROWSER_ARDIA_AC_CLI_SCREENSHOT_H_
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -11,6 +12,7 @@
 #include "base/functional/callback.h"
 #include "base/types/expected.h"
 #include "base/values.h"
+#include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/gfx/geometry/rect_f.h"
 #include "ui/gfx/geometry/size.h"
 
@@ -27,6 +29,11 @@ inline constexpr char kScreenshotQueueFull[] = "too many screenshots in flight";
 inline constexpr char kScreenshotQueueTimedOut[] =
     "timed out waiting for a screenshot slot";
 inline constexpr char kScreenshotCancelled[] = "cancelled";
+
+inline constexpr int64_t kMaxScreenshotPixels = 40'000'000;
+inline constexpr int64_t kScreenshotBytesPerPixel = 8;
+inline constexpr int64_t kScreenshotBytesInFlight =
+    kMaxScreenshotPixels * kScreenshotBytesPerPixel;
 
 enum class ScreenshotFormat {
   kPng,
@@ -56,6 +63,20 @@ using ScreenshotDone =
 void CaptureTabScreenshot(content::WebContents* contents,
                           ScreenshotOptions options,
                           ScreenshotDone done);
+
+const char* ScreenshotFormatName(ScreenshotFormat format);
+
+base::expected<std::string, std::string> EncodeScreenshot(
+    const SkBitmap& bitmap,
+    ScreenshotFormat format,
+    int quality,
+    size_t max_encoded);
+
+int64_t ScreenshotReservationBytes(gfx::Size output);
+
+int64_t ScreenshotBytesInFlightForTesting();
+
+size_t ScreenshotSlotsInUseForTesting();
 
 bool ScreenshotFailureIsFinal(std::string_view error);
 

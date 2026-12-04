@@ -2,8 +2,9 @@ import type { SecretFree } from "@ardia/core";
 import { noteSocketLineShrunk } from "../telemetry/cliCounts";
 import type { ConsentToken } from "../telemetry/client";
 import { isFields } from "../../lib/decode";
+import { LINE_BYTE_LIMIT } from "./socketLimits";
 
-export const LINE_BYTE_LIMIT = 1024 * 1024;
+export { LINE_BYTE_LIMIT };
 export const PAGE_BYTE_BUDGET = 512 * 1024;
 export const CLIPPED_STRING_CHARS = 32 * 1024;
 

@@ -211,11 +211,13 @@ class ACPageObserver : public content::RenderFrameObserver,
     if (world_id != content::ISOLATED_WORLD_ID_GLOBAL) {
       return;
     }
-    if (page_script_.Released() && host_.is_bound()) {
+    if (std::optional<blink::DocumentToken> reported =
+            page_script_.Released();
+        reported && host_.is_bound()) {
       blink::WebLocalFrame* frame = render_frame()->GetWebFrame();
       if (frame && frame->IsOutermostMainFrame() &&
           !frame->GetDocument().IsPrerendering()) {
-        host_->NotePageScript(0);
+        host_->NotePageScript(*reported, 0);
       }
     }
     receive_.Reset();
@@ -501,7 +503,8 @@ class ACPageObserver : public content::RenderFrameObserver,
     if (!host_.is_bound()) {
       render_frame()->GetRemoteAssociatedInterfaces()->GetInterface(&host_);
     }
-    host_->NotePageScript(page_script_.Take());
+    auto [reported, script_id] = page_script_.Take();
+    host_->NotePageScript(reported, script_id);
   }
 
   void Answer(int id, std::optional<std::string> json) {

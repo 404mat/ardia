@@ -1,7 +1,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use ardia_app::control_ops::offscreen::CLOSE_AFTER;
@@ -1334,6 +1334,102 @@ fn a_parallel_batch_runs_eight_commands_at_once_and_answers_in_request_order() {
             "{batch}"
         );
     }
+}
+
+fn big_batch_engine(r: &Running, session: i64, bytes: usize) -> Arc<AtomicUsize> {
+    let sent = Arc::new(AtomicUsize::new(0));
+    let counted = sent.clone();
+    r.engine
+        .set_service_handler("ac_cli_devtools_open", move |_, _| {
+            Ok(json!({ "session": session, "targetId": "TARGET_BIG" }))
+        });
+    r.engine
+        .set_service_handler("ac_cli_devtools_send", move |_, args| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Ok(json!({ "result": { "echo": args["method"].clone(), "blob": "x".repeat(bytes) } }))
+        });
+    r.engine
+        .set_service_handler("ac_cli_devtools_close", |_, _| {
+            Ok(json!({ "closed": true }))
+        });
+    sent
+}
+
+fn assert_batch_kept_its_indexes(batch: &Value, sent: usize, kept: usize) {
+    let results = batch["result"]["results"].as_array().unwrap();
+    assert_eq!(
+        results.len(),
+        sent,
+        "every dispatched command keeps its slot"
+    );
+    let mut fitted = 0;
+    for (index, entry) in results.iter().enumerate() {
+        if entry.get("result").is_some() {
+            assert_eq!(entry["result"]["echo"], format!("Step.n{index}"));
+            fitted += 1;
+        } else {
+            assert_eq!(entry["error"]["code"], "over_budget", "{entry}");
+        }
+    }
+    assert_eq!(fitted, kept);
+    assert_eq!(batch["result"]["completed"], kept);
+    assert_eq!(batch["result"]["overBudget"], true);
+    assert_eq!(batch["result"]["stopped"], true);
+    assert!(
+        batch["result"].get("oversized").is_none(),
+        "the reply was not shrunk"
+    );
+    assert!(batch.to_string().len() < ardia_app::control_protocol::LINE_BYTE_LIMIT);
+}
+
+#[test]
+fn a_parallel_batch_stops_sending_once_its_reply_budget_runs_out_and_keeps_every_sent_index() {
+    let r = running();
+    let window = r.main_window();
+    let tab = r.open(&window, "https://budget.example");
+    let sent = big_batch_engine(&r, 34, 200 * 1024);
+    let tab_id = tab.to_string();
+    let batch = r.talk(move |c| {
+        c.call("devtools.attach", json!({ "tab": tab_id }));
+        let commands: Vec<Value> = (0..40)
+            .map(|step| json!({ "method": format!("Step.n{step}") }))
+            .collect();
+        let batch = c.call(
+            "devtools.batch",
+            json!({ "session": 34, "parallel": true, "commands": commands }),
+        );
+        c.call("devtools.detach", json!({ "session": 34 }));
+        batch
+    });
+    let sent = sent.load(Ordering::SeqCst);
+    assert!(
+        sent < 40,
+        "commands after the budget ran out were never sent: {sent}"
+    );
+    assert_batch_kept_its_indexes(&batch, sent, 5);
+}
+
+#[test]
+fn a_serial_batch_stops_at_the_first_result_over_its_reply_budget() {
+    let r = running();
+    let window = r.main_window();
+    let tab = r.open(&window, "https://budget-serial.example");
+    let sent = big_batch_engine(&r, 35, 300 * 1024);
+    let tab_id = tab.to_string();
+    let batch = r.talk(move |c| {
+        c.call("devtools.attach", json!({ "tab": tab_id }));
+        let commands: Vec<Value> = (0..10)
+            .map(|step| json!({ "method": format!("Step.n{step}") }))
+            .collect();
+        let batch = c.call(
+            "devtools.batch",
+            json!({ "session": 35, "stopOnError": false, "commands": commands }),
+        );
+        c.call("devtools.detach", json!({ "session": 35 }));
+        batch
+    });
+    assert_eq!(sent.load(Ordering::SeqCst), 4);
+    assert_batch_kept_its_indexes(&batch, 4, 3);
 }
 
 #[test]

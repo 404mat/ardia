@@ -21,6 +21,7 @@
 #include "build/build_config.h"
 #include "chrome/browser/ardia/ac_cli_console_ring.h"
 #include "chrome/browser/ardia/ac_cli_hit_probe.h"
+#include "chrome/browser/ardia/ac_cli_page_script_id.h"
 #include "chrome/browser/devtools/devtools_availability_checker.h"
 #include "chrome/browser/profiles/profile.h"
 #include "content/public/browser/document_user_data.h"
@@ -232,25 +233,21 @@ Outcome ReadFocusedFrameOrigin(const base::DictValue& params,
 #if BUILDFLAG(IS_MAC)
 Outcome ReadPageScriptId(const base::DictValue& params,
                          content::WebContents* contents) {
-  if (std::optional<std::string> unknown = UnknownParam(params, {})) {
+  if (std::optional<std::string> unknown =
+          UnknownParam(params, {"documentId"})) {
     return base::unexpected(*unknown);
   }
-  base::DictValue out;
+  const std::string* expected = params.FindString("documentId");
   content::RenderFrameHost* frame = contents->GetPrimaryMainFrame();
   if (!frame || !frame->IsRenderFrameLive()) {
-    out.Set("scriptId", base::Value());
-    return out;
+    return PageScriptIdReply(std::nullopt, std::nullopt, expected);
   }
   if (!FrameInspectable(frame)) {
     return base::unexpected("ardia: DevTools can't inspect the main frame");
   }
-  DocumentIdentity* doc = DocumentIdentity::GetForCurrentDocument(frame);
-  if (doc && doc->page_script_id()) {
-    out.Set("scriptId", base::NumberToString(*doc->page_script_id()));
-  } else {
-    out.Set("scriptId", base::Value());
-  }
-  return out;
+  DocumentIdentity* doc = DocumentIdentity::GetOrCreateForCurrentDocument(frame);
+  return PageScriptIdReply(doc->token().ToString(), doc->page_script_id(),
+                           expected);
 }
 #endif
 

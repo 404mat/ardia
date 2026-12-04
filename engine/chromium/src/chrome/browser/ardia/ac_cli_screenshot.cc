@@ -9,7 +9,6 @@
 #include <utility>
 #include <vector>
 
-#include "base/base64.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/location.h"
@@ -31,9 +30,6 @@
 #include "content/public/browser/web_contents_observer.h"
 #include "third_party/blink/public/common/page/page_zoom.h"
 #include "third_party/skia/include/core/SkBitmap.h"
-#include "ui/gfx/codec/jpeg_codec.h"
-#include "ui/gfx/codec/png_codec.h"
-#include "ui/gfx/codec/webp_codec.h"
 #include "ui/gfx/geometry/rect_conversions.h"
 #include "ui/gfx/geometry/size_conversions.h"
 
@@ -42,6 +38,7 @@ namespace {
 
 constexpr base::TimeDelta kFrameWait = base::Milliseconds(1500);
 constexpr base::TimeDelta kCopyDeadline = base::Seconds(4);
+constexpr base::TimeDelta kCopyWatchdog = kCopyDeadline + base::Seconds(2);
 constexpr base::TimeDelta kQueueDeadline = base::Seconds(10);
 constexpr size_t kMaxActiveScreenshots = 4;
 constexpr size_t kMaxQueuedScreenshots = 16;
@@ -53,17 +50,36 @@ size_t& ActiveScreenshots() {
   return active;
 }
 
+int64_t& ReservedScreenshotBytes() {
+  static int64_t reserved = 0;
+  return reserved;
+}
+
 std::deque<base::WeakPtr<ScreenshotJob>>& QueuedScreenshots() {
   static base::NoDestructor<std::deque<base::WeakPtr<ScreenshotJob>>> queue;
   return *queue;
 }
 
-void PumpScreenshotQueue();
+struct BudgetWaiter {
+  base::WeakPtr<ScreenshotJob> job;
+  int64_t bytes = 0;
+};
 
-void ReleaseActiveScreenshotSlot() {
+std::deque<BudgetWaiter>& BudgetWaiters() {
+  static base::NoDestructor<std::deque<BudgetWaiter>> waiters;
+  return *waiters;
+}
+
+void PumpScreenshotQueue();
+void PumpBudgetWaiters();
+
+void ReleaseScreenshotSlot(int64_t bytes) {
   if (ActiveScreenshots() > 0) {
     --ActiveScreenshots();
   }
+  ReservedScreenshotBytes() =
+      std::max<int64_t>(0, ReservedScreenshotBytes() - bytes);
+  PumpBudgetWaiters();
   PumpScreenshotQueue();
 }
 
@@ -75,12 +91,32 @@ class ScreenshotSlot {
   }
 
   ~ScreenshotSlot() {
-    runner_->PostTask(FROM_HERE, base::BindOnce(&ReleaseActiveScreenshotSlot));
+    runner_->PostTask(FROM_HERE,
+                      base::BindOnce(&ReleaseScreenshotSlot, bytes_));
+  }
+
+  int64_t bytes() const { return bytes_; }
+
+  bool Reserve(int64_t bytes) {
+    const int64_t others = ReservedScreenshotBytes() - bytes_;
+    if (bytes > bytes_ && others + bytes > kScreenshotBytesInFlight) {
+      return false;
+    }
+    ReservedScreenshotBytes() = others + bytes;
+    bytes_ = bytes;
+    return true;
   }
 
  private:
   scoped_refptr<base::SequencedTaskRunner> runner_;
+  int64_t bytes_ = 0;
 };
+
+using CopyLease = std::shared_ptr<std::shared_ptr<ScreenshotSlot>>;
+
+void ExpireCopyLease(CopyLease lease) {
+  lease->reset();
+}
 
 const char* CopyErrorName(content::CopyFromSurfaceError error) {
   switch (error) {
@@ -101,58 +137,18 @@ const char* CopyErrorName(content::CopyFromSurfaceError error) {
   return "unknown";
 }
 
-const char* FormatName(ScreenshotFormat format) {
-  switch (format) {
-    case ScreenshotFormat::kPng:
-      return "png";
-    case ScreenshotFormat::kJpeg:
-      return "jpeg";
-    case ScreenshotFormat::kWebp:
-      return "webp";
-  }
-  return "jpeg";
-}
-
 base::expected<std::string, std::string> Encode(
     [[maybe_unused]] std::shared_ptr<ScreenshotSlot> slot,
     SkBitmap bitmap,
     ScreenshotFormat format,
     int quality,
     size_t max_encoded) {
-  std::optional<std::vector<uint8_t>> bytes;
-  switch (format) {
-    case ScreenshotFormat::kPng:
-      bytes = gfx::PNGCodec::FastEncodeBGRASkBitmap(bitmap, true);
-      break;
-    case ScreenshotFormat::kJpeg:
-      bytes = gfx::JPEGCodec::Encode(bitmap, quality);
-      break;
-    case ScreenshotFormat::kWebp: {
-      const int method = quality >= 100 ? 0 : 2;
-      bytes = gfx::WebpCodec::Encode(bitmap, quality, method);
-      if (bytes && (bytes->size() + 2) / 3 * 4 > max_encoded && quality < 100) {
-        if (auto smaller = gfx::WebpCodec::Encode(bitmap, quality, 3);
-            smaller && smaller->size() < bytes->size()) {
-          bytes = std::move(smaller);
-        }
-      }
-      break;
-    }
-  }
-  if (!bytes) {
-    return base::unexpected("the screenshot couldn't be encoded");
-  }
-  if ((bytes->size() + 2) / 3 * 4 > max_encoded) {
-    return base::unexpected(kScreenshotTooBig);
-  }
-  return base::ok(base::Base64Encode(*bytes));
+  return EncodeScreenshot(bitmap, format, quality, max_encoded);
 }
 
 void PruneDeadQueuedScreenshots() {
-  auto& queue = QueuedScreenshots();
-  std::erase_if(queue, [](const base::WeakPtr<ScreenshotJob>& job) {
-    return !job;
-  });
+  std::erase_if(QueuedScreenshots(),
+                [](const base::WeakPtr<ScreenshotJob>& job) { return !job; });
 }
 
 class ScreenshotJob : public content::WebContentsObserver {
@@ -183,6 +179,15 @@ class ScreenshotJob : public content::WebContentsObserver {
 
   void AcquireSlotForQueue(std::shared_ptr<ScreenshotSlot> slot) {
     slot_ = std::move(slot);
+  }
+
+  bool TakeBudget(int64_t bytes) { return slot_ && slot_->Reserve(bytes); }
+
+  void BudgetGranted() {
+    queue_timer_.Stop();
+    if (done_) {
+      Copy();
+    }
   }
 
  private:
@@ -339,12 +344,32 @@ class ScreenshotJob : public content::WebContentsObserver {
     downscaled_ = options_.max_edge > 0 &&
                   (output.width() < natural.width() ||
                    output.height() < natural.height());
+    const int64_t bytes = ScreenshotReservationBytes(output);
+    if (!ReserveBudget(bytes)) {
+      BudgetWaiters().push_back({weak_factory_.GetWeakPtr(), bytes});
+      queue_timer_.Start(
+          FROM_HERE, kQueueDeadline,
+          base::BindOnce(&ScreenshotJob::Fail, weak_factory_.GetWeakPtr(),
+                         std::string(kScreenshotQueueTimedOut)));
+      return;
+    }
+    const uint64_t attempt = ++copy_attempt_;
+    copy_pending_ = true;
+    auto lease = std::make_shared<std::shared_ptr<ScreenshotSlot>>(slot_);
+    runner_->PostDelayedTask(FROM_HERE,
+                             base::BindOnce(&ExpireCopyLease, lease),
+                             kCopyWatchdog);
+    copy_timer_.Start(
+        FROM_HERE, kCopyWatchdog,
+        base::BindOnce(&ScreenshotJob::Copied, weak_factory_.GetWeakPtr(),
+                       attempt, std::optional<SkBitmap>(),
+                       std::string("timeout")));
     view->CopyFromSurface(
         source, output, kCopyDeadline,
         base::BindOnce(
             [](scoped_refptr<base::SequencedTaskRunner> runner,
-               base::WeakPtr<ScreenshotJob> job,
-               std::shared_ptr<ScreenshotSlot> slot,
+               base::WeakPtr<ScreenshotJob> job, uint64_t attempt,
+               CopyLease lease,
                const content::CopyFromSurfaceResult& result) {
               std::optional<SkBitmap> bitmap;
               std::string error;
@@ -355,10 +380,25 @@ class ScreenshotJob : public content::WebContentsObserver {
               }
               runner->PostTask(
                   FROM_HERE,
-                  base::BindOnce(&ScreenshotJob::Copied, job, std::move(slot),
+                  base::BindOnce(&ScreenshotJob::Copied, job, attempt,
                                  std::move(bitmap), error));
+              lease->reset();
             },
-            runner_, weak_factory_.GetWeakPtr(), slot_));
+            runner_, weak_factory_.GetWeakPtr(), attempt, std::move(lease)));
+  }
+
+  bool ReserveBudget(int64_t bytes) {
+    if (!slot_ || (bytes > slot_->bytes() && !BudgetWaiters().empty())) {
+      return false;
+    }
+    const int64_t held = slot_->bytes();
+    if (!slot_->Reserve(bytes)) {
+      return false;
+    }
+    if (bytes < held) {
+      PumpBudgetWaiters();
+    }
+    return true;
   }
 
   void PolicyChanged() {
@@ -371,9 +411,14 @@ class ScreenshotJob : public content::WebContentsObserver {
     }
   }
 
-  void Copied(std::shared_ptr<ScreenshotSlot> slot,
+  void Copied(uint64_t attempt,
               std::optional<SkBitmap> bitmap,
               std::string error) {
+    if (!copy_pending_ || attempt != copy_attempt_) {
+      return;
+    }
+    copy_pending_ = false;
+    copy_timer_.Stop();
     ScreenshotFrameTracker* tracker =
         ScreenshotFrameTracker::Find(web_contents());
     const bool instant_stale =
@@ -407,7 +452,7 @@ class ScreenshotJob : public content::WebContentsObserver {
         FROM_HERE,
         {base::TaskPriority::USER_VISIBLE,
          base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
-        base::BindOnce(&Encode, std::move(slot), std::move(*bitmap),
+        base::BindOnce(&Encode, slot_, std::move(*bitmap),
                        options_.format, options_.quality,
                        options_.max_encoded_bytes),
         base::BindOnce(&ScreenshotJob::Encoded, weak_factory_.GetWeakPtr()));
@@ -432,7 +477,7 @@ class ScreenshotJob : public content::WebContentsObserver {
     }
     base::DictValue out;
     out.Set("data", std::move(*data));
-    out.Set("format", FormatName(options_.format));
+    out.Set("format", ScreenshotFormatName(options_.format));
     out.Set("width", width_);
     out.Set("height", height_);
     out.Set("hidden", hidden_);
@@ -454,7 +499,9 @@ class ScreenshotJob : public content::WebContentsObserver {
     }
     ScreenshotDone done = std::move(done_);
     waiting_frame_ = false;
+    copy_pending_ = false;
     frame_timer_.Stop();
+    copy_timer_.Stop();
     queue_timer_.Stop();
     weak_factory_.InvalidateWeakPtrs();
     Observe(nullptr);
@@ -471,7 +518,10 @@ class ScreenshotJob : public content::WebContentsObserver {
   base::ScopedClosureRunner capture_;
   base::OneShotTimer frame_timer_;
   base::OneShotTimer queue_timer_;
+  base::OneShotTimer copy_timer_;
   bool waiting_frame_ = false;
+  bool copy_pending_ = false;
+  uint64_t copy_attempt_ = 0;
   bool frame_committed_ = false;
   bool retried_ = false;
   bool hidden_ = false;
@@ -503,6 +553,31 @@ void PumpScreenshotQueue() {
   }
 }
 
+void PumpBudgetWaiters() {
+  auto& waiters = BudgetWaiters();
+  auto runner = base::SequencedTaskRunner::GetCurrentDefault();
+  while (!waiters.empty()) {
+    BudgetWaiter& next = waiters.front();
+    if (next.job && !next.job->TakeBudget(next.bytes)) {
+      return;
+    }
+    base::WeakPtr<ScreenshotJob> job = std::move(next.job);
+    waiters.pop_front();
+    if (job) {
+      runner->PostTask(FROM_HERE,
+                       base::BindOnce(&ScreenshotJob::BudgetGranted, job));
+    }
+  }
+}
+
+}
+
+int64_t ScreenshotBytesInFlightForTesting() {
+  return ReservedScreenshotBytes();
+}
+
+size_t ScreenshotSlotsInUseForTesting() {
+  return ActiveScreenshots();
 }
 
 bool ScreenshotFailureIsFinal(std::string_view error) {

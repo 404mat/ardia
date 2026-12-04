@@ -238,10 +238,11 @@ fn screenshot(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
             "x": clip["x"], "y": clip["y"], "width": clip["width"], "height": clip["height"],
         });
     }
-    if let Some(edge) = params.get("maxEdge").and_then(Value::as_f64) {
-        if edge.is_finite() && edge.fract() == 0.0 {
-            params["maxEdge"] = json!(edge as i64);
-        }
+    if let Some(edge) = params.get("maxEdge").and_then(Value::as_f64)
+        && edge.is_finite()
+        && edge.fract() == 0.0
+    {
+        params["maxEdge"] = json!(edge as i64);
     }
     forward(
         c,

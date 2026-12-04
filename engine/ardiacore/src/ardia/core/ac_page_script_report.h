@@ -26,22 +26,22 @@ class PageScriptReport {
     return pending_ && committed_ == document;
   }
 
-  int32_t Take() {
-    const int32_t script_id = pending_->second;
+  std::pair<Document, int32_t> Take() {
+    std::pair<Document, int32_t> taken = *pending_;
     pending_.reset();
-    reported_ = true;
-    return script_id;
+    reported_ = taken.first;
+    return taken;
   }
 
-  bool Released() {
+  std::optional<Document> Released() {
     pending_.reset();
-    return std::exchange(reported_, false);
+    return std::exchange(reported_, std::nullopt);
   }
 
  private:
   std::optional<std::pair<Document, int32_t>> pending_;
   std::optional<Document> committed_;
-  bool reported_ = false;
+  std::optional<Document> reported_;
 };
 
 }

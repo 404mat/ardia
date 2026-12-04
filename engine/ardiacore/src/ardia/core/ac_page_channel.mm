@@ -230,11 +230,13 @@ void PageChannel::Post(const std::string& kind, const std::string& json) {
   }
 }
 
-void PageChannel::NotePageScript(int32_t script_id) {
+void PageChannel::NotePageScript(const blink::DocumentToken& document,
+                                 int32_t script_id) {
   content::RenderFrameHost& frame = receivers_.CurrentTargetFrame();
   if (frame.GetParentOrOuterDocument() ||
       frame.IsInLifecycleState(
-          content::RenderFrameHost::LifecycleState::kPrerendering)) {
+          content::RenderFrameHost::LifecycleState::kPrerendering) ||
+      !content::ArdiaIsCurrentDocument(&frame, document.value())) {
     return;
   }
   ardia::SetDocumentPageScriptId(&frame, script_id);

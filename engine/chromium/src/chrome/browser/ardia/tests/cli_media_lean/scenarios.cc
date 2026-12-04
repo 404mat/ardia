@@ -1154,6 +1154,10 @@ void TestFastWebpEncode() {
 
 }
 
+void TestConcurrentMaxSizeScreenshotsShareOneBudget();
+void TestSmallScreenshotsRunBesideEachOtherWithinTheBudget();
+void TestDroppedCopyCallbackCannotStrandASlot();
+
 int main() {
   TestScreenshotMaxEdgeAndFreshFrame();
   TestScreenshotWebpQueueCapAndDeadline();
@@ -1163,6 +1167,9 @@ int main() {
   TestCopyBeforePresentationNeverEnablesReuse();
   TestDiscardedPresentationNeverEnablesReuse();
   TestOffscreenCdpScreenshotKeepsTheQueueCap();
+  TestConcurrentMaxSizeScreenshotsShareOneBudget();
+  TestSmallScreenshotsRunBesideEachOtherWithinTheBudget();
+  TestDroppedCopyCallbackCannotStrandASlot();
   std::printf("cli media lean scenarios passed\n");
   return 0;
 }

@@ -10,6 +10,7 @@ ROOT = TESTS.parent
 STUBS = TESTS / "cli_media_lean"
 ARDIACORE = ROOT.parents[4] / "ardiacore" / "src"
 PRESENTATION_PATCH = ROOT.parents[4] / "patches" / "chromium-widget-presentation-callback.patch"
+POPUP_PATCH = ROOT.parents[4] / "patches" / "chromium-copy-popup-output-scale.patch"
 SANITIZED = [
     "clang++",
     "-std=c++20",
@@ -26,11 +27,19 @@ SANITIZED = [
 ]
 
 
-def presentation_reply_from_patch():
-    lines = PRESENTATION_PATCH.read_text().splitlines()
-    start = lines.index("+void ReportForcedRedrawPresentation(")
+def function_from_patch(patch, signature):
+    lines = patch.read_text().splitlines()
+    start = lines.index(signature)
     end = lines.index("+}", start)
     return "\n".join(line[1:] for line in lines[start : end + 1]) + "\n"
+
+
+def presentation_reply_from_patch():
+    return function_from_patch(PRESENTATION_PATCH, "+void ReportForcedRedrawPresentation(")
+
+
+def popup_offset_from_patch():
+    return function_from_patch(POPUP_PATCH, "+gfx::Vector2d ArdiaSecondaryCopyOffset(const gfx::Rect& source_dips,")
 
 
 def build_and_run(test, sources, includes, passed):
@@ -39,6 +48,7 @@ def build_and_run(test, sources, includes, passed):
         generated = pathlib.Path(directory) / "generated"
         generated.mkdir()
         (generated / "widget_base_presentation_reply_from_patch.inc").write_text(presentation_reply_from_patch())
+        (generated / "rwhv_secondary_copy_offset_from_patch.inc").write_text(popup_offset_from_patch())
         flags = [flag for include in [*includes, generated] for flag in ("-I", str(include))]
         compiled = subprocess.run(
             [*SANITIZED, *flags, *map(str, sources), "-o", str(executable)],
@@ -60,9 +70,11 @@ class CliMediaLeanTests(unittest.TestCase):
             [
                 ROOT / "ac_cli_screenshot.cc",
                 ROOT / "ac_cli_screenshot_args.cc",
+                ROOT / "ac_cli_screenshot_encode.cc",
                 ROOT / "ac_cli_screenshot_frames.cc",
                 ROOT / "ac_cli_devtools_sessions.cc",
                 STUBS / "scenarios.cc",
+                STUBS / "screenshot_budget_scenarios.cc",
             ],
             [STUBS, ROOT.parents[2]],
             "cli media lean scenarios passed",
@@ -76,11 +88,19 @@ class CliMediaLeanTests(unittest.TestCase):
             "lean mode scenarios passed",
         )
 
+    def test_popup_lands_where_viz_copies_it_under_clip_and_max_edge(self):
+        build_and_run(
+            self,
+            [STUBS / "popup_copy_offset_scenarios.cc"],
+            [],
+            "popup copy offset scenarios passed",
+        )
+
     def test_page_script_report_waits_for_commit_and_clears_on_release(self):
         build_and_run(
             self,
             [STUBS / "page_script_report_scenarios.cc"],
-            [ARDIACORE],
+            [ARDIACORE, STUBS, ROOT.parents[2]],
             "page script report scenarios passed",
         )
 

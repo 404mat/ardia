@@ -13,6 +13,12 @@ use crate::ipc::ControlError;
 
 pub const MAX_BATCH: usize = 64;
 const MAX_PARALLEL_BATCH: usize = 8;
+const BATCH_ENVELOPE_BYTES: usize = 4 * 1024;
+const DROPPED_ENTRY_BYTES: usize = 256;
+pub const BATCH_REPLY_BYTES: usize = crate::control_protocol::LINE_BYTE_LIMIT
+    - BATCH_ENVELOPE_BYTES
+    - MAX_BATCH * DROPPED_ENTRY_BYTES;
+const OVER_BUDGET: &str = "This command ran, but its result didn't fit in the batch's 1 MiB reply, so it was left out and no later commands were sent; send it on its own or ask for less.";
 
 static EPOCH: PerScope<u64> = PerScope::new();
 
@@ -334,6 +340,30 @@ fn batch_entry(outcome: Result<Value, String>) -> Value {
     }
 }
 
+struct BatchBudget {
+    left: usize,
+    exhausted: bool,
+}
+
+impl BatchBudget {
+    fn new() -> Self {
+        Self {
+            left: BATCH_REPLY_BYTES,
+            exhausted: false,
+        }
+    }
+
+    fn admit(&mut self, entry: Value) -> Value {
+        let size = entry.to_string().len() + 1;
+        if size <= self.left {
+            self.left -= size;
+            return entry;
+        }
+        self.exhausted = true;
+        json!({ "error": { "code": "over_budget", "message": OVER_BUDGET } })
+    }
+}
+
 async fn batch_send(
     engine: &dyn ardia_engine::BrowserEngine,
     connection: u64,
@@ -365,6 +395,7 @@ fn batch(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
     c.spawn(async move {
         let total = commands.len();
         let mut results = Vec::new();
+        let mut budget = BatchBudget::new();
         if parallel {
             if let Err(problem) = serving
                 .still()
@@ -374,20 +405,35 @@ fn batch(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
             }
             let serving = &serving;
             let engine = engine.as_ref();
+            let halted = std::cell::Cell::new(false);
+            let halted = &halted;
             let mut outcomes: Vec<Option<Value>> = vec![None; total];
             let mut finished = futures::stream::iter(commands.iter().enumerate())
-                .map(|(index, command)| async move {
-                    let write = serving
-                        .still()
-                        .and_then(|_| crate::request_ticket::admit_write())
-                        .ok()?;
-                    let outcome = batch_send(engine, connection, session, command, write).await;
-                    Some((index, batch_entry(outcome)))
+                .map(|(index, command)| {
+                    let write = if halted.get() {
+                        None
+                    } else {
+                        let admitted = serving
+                            .still()
+                            .and_then(|_| crate::request_ticket::admit_write());
+                        halted.set(admitted.is_err());
+                        admitted.ok()
+                    };
+                    async move {
+                        let write = write?;
+                        Some((
+                            index,
+                            batch_send(engine, connection, session, command, write).await,
+                        ))
+                    }
                 })
                 .buffer_unordered(MAX_PARALLEL_BATCH);
             while let Some(outcome) = finished.next().await {
-                if let Some((index, entry)) = outcome {
-                    outcomes[index] = Some(entry);
+                if let Some((index, outcome)) = outcome {
+                    outcomes[index] = Some(budget.admit(batch_entry(outcome)));
+                    if budget.exhausted {
+                        halted.set(true);
+                    }
                 }
             }
             results.extend(outcomes.into_iter().map_while(|entry| entry));
@@ -404,17 +450,20 @@ fn batch(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
                 let outcome =
                     batch_send(engine.as_ref(), connection, session, command, write).await;
                 let failed = outcome.is_err();
-                results.push(batch_entry(outcome));
-                if failed && stop_on_error {
+                results.push(budget.admit(batch_entry(outcome)));
+                if budget.exhausted || (failed && stop_on_error) {
                     break;
                 }
             }
         }
         let completed = results.iter().filter(|r| r.get("result").is_some()).count();
         let stopped = results.len() < total;
-        done(Ok(
-            json!({ "results": results, "completed": completed, "stopped": stopped }),
-        ))
+        done(Ok(json!({
+            "results": results,
+            "completed": completed,
+            "stopped": stopped,
+            "overBudget": budget.exhausted,
+        })))
     });
 }
 
@@ -743,7 +792,7 @@ pub const METHODS: &[SocketMethod] = &[
     SocketMethod {
         name: "devtools.batch",
         mutates: true,
-        description: "Send up to 64 DevTools commands on one session and answer every result in order; runs one after another and stops at the first error by default, or up to 8 in parallel when parallel is true (which implies stopOnError false)",
+        description: "Send up to 64 DevTools commands on one session and answer every result in order; runs one after another and stops at the first error by default, or up to 8 in parallel when parallel is true (which implies stopOnError false); results share one 1 MiB reply, and a result that doesn't fit comes back as an over_budget error and stops the batch from sending more",
         params: || {
             json!({ "type": "object", "properties": {
                 "session": session_param(),
@@ -752,7 +801,7 @@ pub const METHODS: &[SocketMethod] = &[
                 "parallel": { "type": "boolean", "description": "Run up to 8 commands in parallel on this session and answer in order; implies stopOnError false (default false)" }
             }, "required": ["session", "commands"], "additionalProperties": false })
         },
-        result: "{results: [{result} | {error}], completed, stopped}",
+        result: "{results: [{result} | {error}], completed, stopped, overBudget}",
         run: Run::Later(batch),
         wait: SEND_WAIT,
     },
@@ -840,6 +889,22 @@ mod tests {
             not_object.as_deref(),
             Some("commands[0] must be {method, params?, sessionId?}.")
         );
+        let dropped = BatchBudget::new().admit(json!({ "result": "x".repeat(BATCH_REPLY_BYTES) }));
+        assert!(dropped.to_string().len() < DROPPED_ENTRY_BYTES, "{dropped}");
+        let mut budget = BatchBudget::new();
+        let small = json!({ "result": { "ok": true } });
+        assert_eq!(budget.admit(small.clone()), small);
+        assert!(!budget.exhausted);
+        let big = json!({ "result": "x".repeat(BATCH_REPLY_BYTES) });
+        assert_eq!(budget.admit(big)["error"]["code"], "over_budget");
+        assert!(budget.exhausted);
+        assert_eq!(budget.admit(small.clone()), small);
+        const {
+            assert!(
+                BATCH_REPLY_BYTES + MAX_BATCH * DROPPED_ENTRY_BYTES + BATCH_ENVELOPE_BYTES
+                    <= crate::control_protocol::LINE_BYTE_LIMIT
+            )
+        };
         assert_eq!(batch_mode(&json!({})).ok(), Some((false, true)));
         assert_eq!(
             batch_mode(&json!({ "parallel": true })).ok(),

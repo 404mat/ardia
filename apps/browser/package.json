@@ -3,6 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "scripts": {
+    "test": "node --no-warnings --import ../../scripts/ci/tsx-test-loader.mjs --test src/state/automation/devToolsBatch.test.mjs",
     "typecheck": "tsrs -p ."
   },
   "dependencies": {
