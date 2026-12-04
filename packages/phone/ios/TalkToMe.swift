@@ -422,6 +422,7 @@ final class TalkToMe {
     } onFailure: { error in
       NSLog("TALKTOME audio route %@: %@", output == .earpiece ? "earpiece" : "speaker", error.localizedDescription)
       speaker?.pause()
+      BrowseForMeHost.shared.countTalkToMe("route_failed")
     }
   }
 
