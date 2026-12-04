@@ -3,7 +3,7 @@ import type { BrowserState } from "../browser/store";
 import { leaveGroups } from "../groups/groups";
 import { withShownTab } from "../groups/shownTabs";
 import { byRecentUse, inPinnedContainer, makeTab, navigationTo, newId, pinKeyOf, TILE_PIN, viewTabIds, without } from "../browser/model";
-import { closeSuccessor, forgetOpeners, insertionIndex, sleepsNow } from "./openers";
+import { closeSuccessor, forgetOpeners, insertionIndex, pinnedPanesOf, sleepsNow, withoutReturnsTo } from "./openers";
 import { onUrlChange, pruneSelection } from "../pins/organize";
 import { isClosedPin } from "../pins/tabCleanup";
 import { adoptedPage, ASLEEP, frozenOn, hasOwnOrSharedPage, hasPage, isAsleep, isLazy, loadedPage, needsPage, withWake, wokenPage } from "./pageSession";
@@ -117,14 +117,6 @@ function withoutTopApps(s: BrowserState, ids: string[]): string[] {
   return others.length ? others : ids;
 }
 
-function withoutReturnsTo(s: BrowserState, closing: string[]): BrowserState {
-  const returning = Object.values(s.tabs).filter((t) => t.closeReturnTo && closing.includes(t.closeReturnTo));
-  if (!returning.length) return s;
-  let tabs = s.tabs;
-  for (const { closeReturnTo: _, ...t } of returning) tabs = withEntry(tabs, t.id, t);
-  return { ...s, tabs };
-}
-
 export function closingTabs(s: BrowserState, ids: string[], { lastClosesWindow = false, keepTopApps = s.settings.keepTopAppsRunning, unrecorded = false, userClose }: CloseOptions = {}): [BrowserState, string[]] {
   let next = s;
   for (const id of ids) {
@@ -132,7 +124,8 @@ export function closingTabs(s: BrowserState, ids: string[], { lastClosesWindow =
     if (source) next = withoutPeek(next, source);
   }
   const asked = ids.filter((id) => next.tabs[id]);
-  next = withoutReturnsTo(next, asked);
+  const leftTopApps = pinnedPanesOf(next, asked);
+  next = withoutReturnsTo(next, leftTopApps);
   next = unloadPinnedTabs(next, asked, keepTopApps, userClose);
   const gone = asked.filter((id) => !inPinnedContainer(next, id));
   const goneIds = new Set(gone);
@@ -147,7 +140,7 @@ export function closingTabs(s: BrowserState, ids: string[], { lastClosesWindow =
     else closedWindows.add(w.id);
   }
   const removed = gone.filter((id) => !closedWindows.has(next.tabs[id]!.windowId));
-  return [withoutReturnsTo(removeTabs(next, removed, !unrecorded, userClose), asked), [...closedWindows]];
+  return [withoutReturnsTo(removeTabs(next, removed, !unrecorded, userClose), leftTopApps), [...closedWindows]];
 }
 
 function pinnedInsertionIndex(s: BrowserState, w: BrowserWindow): number {

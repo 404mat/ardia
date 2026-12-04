@@ -3,7 +3,7 @@ import type { BrowserState } from "../browser/store";
 import { withShownTab } from "../groups/shownTabs";
 import { inPinnedContainer } from "../browser/model";
 import { groupOf, pinnedChildGroup } from "../pins/tabGrouping";
-import { splitOf, splitTabIds, splitTabIdsOf } from "../splits/splits";
+import { splitOf, splitTabIds, splitTabIdsOf, withPinnedPanes } from "../splits/splits";
 import type { BrowserWindow, Tab } from "../browser/types";
 import { holderOfPage, isAsleep } from "./pageSession";
 import { isSleeping } from "./sleepingTabs";
@@ -104,13 +104,13 @@ export function switchKeepsOpeners(s: BrowserState, from: string, to: string): b
 function topAppLeftFor(s: BrowserState, closed: string, order: string[], removed: ReadonlySet<string>): string | undefined {
   const closedTab = s.tabs[closed];
   const topApp = closedTab?.closeReturnTo ? s.tabs[closedTab.closeReturnTo] : undefined;
-  if (s.settings.afterClosingTab !== "previouslyActive" || !topApp || removed.has(topApp.id) || !order.includes(topApp.id)) return undefined;
+  if (s.settings.afterClosingTab !== "previouslyActive" || !topApp || removed.has(topApp.id)) return undefined;
   if (topApp.pin?.as !== "tile" || isAsleep(topApp) || topApp.windowId !== closedTab!.windowId || topApp.profileId !== closedTab!.profileId) return undefined;
-  const shownLast = order.every((id) => id === topApp.id || id === closed || removed.has(id) || s.tabs[id]!.unseen || s.tabs[id]!.lastActiveAt <= topApp.lastActiveAt);
+  const shownLast = order.every((id) => id === topApp.id || id === closed || removed.has(id) || s.tabs[id]!.unseen || isAsleep(s.tabs[id]) || s.tabs[id]!.lastActiveAt <= topApp.lastActiveAt);
   return shownLast ? topApp.id : undefined;
 }
 
-export function closeSuccessor(s: BrowserState, closed: string, order: string[], left: string[], removed: ReadonlySet<string> = new Set()): string | undefined {
+export function closeSuccessor(s: BrowserState, closed: string, order: string[], left: string[], removed: ReadonlySet<string>): string | undefined {
   const topApp = topAppLeftFor(s, closed, order, removed);
   if (topApp) return topApp;
   const at = order.indexOf(closed);
@@ -121,4 +121,18 @@ export function closeSuccessor(s: BrowserState, closed: string, order: string[],
   const seen = pool.filter((id) => !s.tabs[id]!.unseen);
   if (!seen.length) return pool[0];
   return seen.reduce((best, id) => (s.tabs[id]!.lastActiveAt > s.tabs[best]!.lastActiveAt ? id : best));
+}
+
+export const pinnedPanesOf = (s: BrowserState, ids: string[]) => new Set(withPinnedPanes(s, ids.filter((id) => inPinnedContainer(s, id))));
+
+export function withoutReturnsTo(s: BrowserState, left: ReadonlySet<string>): BrowserState {
+  if (!left.size) return s;
+  let tabs: BrowserState["tabs"] | undefined;
+  for (const t of Object.values(s.tabs)) {
+    if (!t.closeReturnTo || !left.has(t.closeReturnTo)) continue;
+    const { closeReturnTo: _, ...kept } = t;
+    tabs ??= { ...s.tabs };
+    tabs[t.id] = kept;
+  }
+  return tabs ? { ...s, tabs } : s;
 }

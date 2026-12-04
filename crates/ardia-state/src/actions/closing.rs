@@ -188,7 +188,7 @@ impl Tx<'_> {
                 .iter()
                 .filter(|id| *id != top_app_id && !gone.contains(*id))
                 .filter_map(|id| self.s.tabs.get(id))
-                .filter(|tab| &tab.profile_id == profile && !tab.unseen)
+                .filter(|tab| &tab.profile_id == profile && !tab.unseen && !tab.is_unloaded())
                 .all(|tab| tab.last_active_at <= top_app.last_active_at)
         };
         (still_there && shown_last()).then(|| top_app_id.clone())
@@ -695,7 +695,8 @@ impl Tx<'_> {
             .filter(|id| self.s.tabs.contains_key(*id))
             .cloned()
             .partition(|id| record && self.s.in_pinned_container(id.as_str()));
-        self.forget_returns_to(&pinned);
+        let left_top_apps = self.pinned_panes(&pinned);
+        self.forget_returns_to(&left_top_apps);
         self.close_pinned(&pinned);
         let gone: HashSet<&TabId> = regular.iter().collect();
         let keep = self.keep_top_apps();
@@ -770,7 +771,7 @@ impl Tx<'_> {
             }
         }
         self.remove_tabs(&regular, record);
-        self.forget_returns_to(&pinned);
+        self.forget_returns_to(&left_top_apps);
         if switched > 0 {
             self.out
                 .counts

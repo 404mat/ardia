@@ -2,7 +2,7 @@ mod common;
 
 use ardia_state::actions::{Action, NewTab};
 use ardia_state::ids::{TabId, WindowId};
-use ardia_state::model::{PageKind, TabPin};
+use ardia_state::model::{Orientation, PageKind, TabPin};
 use ardia_state::settings::{AfterClosingTab, SettingsPatch};
 use common::{World, check_invariants};
 use std::sync::Arc;
@@ -217,4 +217,133 @@ fn a_closed_top_app_is_not_reopened_by_closing_an_older_tab_opened_over_it() {
     assert_ne!(w.active(&window), top_app);
     assert!([older, regular].contains(&landed));
     check_invariants(&w.state);
+}
+
+#[test]
+fn closing_the_only_new_tab_beside_a_top_app_goes_back_to_it() {
+    for keep in [false, true] {
+        for url in [None, Some("https://typed.test/")] {
+            let mut w = World::new();
+            let window = w.open();
+            let initial = w.order(&window)[0].clone();
+            w.act(Action::UpdateSettings {
+                patch: SettingsPatch::new()
+                    .set("afterClosingTab", AfterClosingTab::PreviouslyActive)
+                    .set("keepTopAppsRunning", keep),
+                from_sync: false,
+            });
+            let top_app = w.open_tab(&window, "https://top-app.test/");
+            w.act(Action::SetPin {
+                tab: top_app.clone(),
+                pin: Some(TabPin::TILE),
+            });
+            w.close(&[&initial]);
+            activate(&mut w, &top_app);
+            let opened = new_tab(&mut w, &window, url);
+            let leaves_empty = w.state.leaves_empty_window(&opened);
+            w.act(Action::CloseTabs {
+                tabs: vec![opened],
+                last_closes_window: !leaves_empty,
+            });
+            assert_eq!(w.active(&window), top_app, "keep={keep} url={url:?}");
+            check_invariants(&w.state);
+        }
+    }
+}
+
+#[test]
+fn closing_a_top_app_split_through_its_other_pane_forgets_the_way_back() {
+    let Setup {
+        mut w,
+        window,
+        top_app,
+        regular,
+    } = top_app_in_front(true);
+    let row = w.open_tab(&window, "https://row.test/");
+    w.act(Action::SetPin {
+        tab: row.clone(),
+        pin: Some(TabPin::Row),
+    });
+    w.act(Action::SplitTabs {
+        tabs: vec![top_app.clone(), row.clone()],
+        orientation: Orientation::Horizontal,
+    });
+    activate(&mut w, &top_app);
+    let opened = new_tab(&mut w, &window, Some("https://opened.test/"));
+    activate(&mut w, &top_app);
+    w.close(&[&row]);
+    assert_eq!(w.active(&window), opened);
+    w.close(&[&opened]);
+    assert_eq!(w.active(&window), regular);
+    check_invariants(&w.state);
+}
+
+#[test]
+fn a_top_app_shown_in_another_window_meanwhile_is_still_the_way_back() {
+    let Setup {
+        mut w,
+        window,
+        top_app,
+        ..
+    } = top_app_in_front(true);
+    let opened = new_tab(&mut w, &window, Some("https://opened.test/"));
+    let other = w.open();
+    let mirrored = w
+        .order(&other)
+        .into_iter()
+        .find(|id| w.state.tabs[id].pin_key() == w.state.tabs[&top_app].pin_key())
+        .expect("the Top App's copy in the other window");
+    activate(&mut w, &mirrored);
+    activate(&mut w, &opened);
+    let local = w
+        .order(&window)
+        .into_iter()
+        .find(|id| w.state.tabs[id].pin_key() == w.state.tabs[&top_app].pin_key())
+        .expect("the Top App in this window");
+    assert_eq!(w.state.tabs[&opened].close_return_to, Some(local));
+}
+
+#[test]
+fn a_top_app_pinned_in_another_window_does_not_block_the_way_back() {
+    let Setup {
+        mut w,
+        window,
+        top_app,
+        ..
+    } = top_app_in_front(true);
+    let opened = new_tab(&mut w, &window, Some("https://opened.test/"));
+    let other = w.open();
+    let elsewhere = w.open_tab(&other, "https://elsewhere.test/");
+    w.act(Action::SetPin {
+        tab: elsewhere,
+        pin: Some(TabPin::TILE),
+    });
+    activate(&mut w, &opened);
+    w.close(&[&opened]);
+    assert_eq!(w.active(&window), top_app);
+    check_invariants(&w.state);
+}
+
+#[test]
+fn closing_a_top_app_with_the_tab_opened_over_it_does_not_land_on_the_top_app() {
+    for top_app_first in [true, false] {
+        let Setup {
+            mut w,
+            window,
+            top_app,
+            ..
+        } = top_app_in_front(true);
+        let opened = new_tab(&mut w, &window, Some("https://opened.test/"));
+        let tabs = if top_app_first {
+            vec![top_app.clone(), opened]
+        } else {
+            vec![opened, top_app.clone()]
+        };
+        w.act(Action::CloseTabs {
+            tabs,
+            last_closes_window: false,
+        });
+        assert_ne!(w.active(&window), top_app, "top_app_first={top_app_first}");
+        check_invariants(&w.state);
+    }
 }
