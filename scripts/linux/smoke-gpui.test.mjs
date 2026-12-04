@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { inflateSync } from "node:zlib";
-import { FIELD_BOX, PAGE_COLOR, FIELD_COLOR, SMOKE_PAGE, TYPED_TEXT, VIRTUAL_POINTER_MANAGER, backtraceCommand, captureBacktrace, checkLayout, checkWaylandMappings, crashedBeforeSocket, displayLaunch, encodePng, findPage, holdVirtualPointer, libwaylandPaths, PAINT_MIN_PIXELS, paintVerdict, parseArgs, parsePpm, parseProcStat, quitOnceReady, resolveAppLayout, runSmoke, sampleScreenWithX11, startSway, statusReady, swayConfig, swayEnv, tabLoaded, waitForPaint, watchProcessFamily, xDisplayOf, COMPOSITED_START, launchCommand } from "./smoke-gpui.mjs";
+import { FIELD_BOX, PAGE_COLOR, FIELD_COLOR, SMOKE_PAGE, TYPED_TEXT, VIRTUAL_POINTER_MANAGER, backtraceCommand, captureBacktrace, checkLayout, checkWaylandMappings, crashedBeforeSocket, displayLaunch, encodePng, findPage, holdVirtualPointer, libwaylandPaths, PAINT_MIN_PIXELS, paintVerdict, parseArgs, parsePpm, parseProcStat, quitOnceReady, resolveAppLayout, RPM_REPOSITORY_FILES, runSmoke, sampleScreenWithX11, startSway, statusReady, swayConfig, swayEnv, tabLoaded, waitForPaint, watchProcessFamily, xDisplayOf, COMPOSITED_START, launchCommand } from "./smoke-gpui.mjs";
 
 const paintedScreen = () => ({ width: 1280, height: 1024, matched: PAINT_MIN_PIXELS + 1 });
 const blankScreen = () => ({ width: 1280, height: 1024, matched: 0 });
@@ -603,6 +603,25 @@ test("a tab is only loaded once list_tabs says loading is false", () => {
   assert.equal(tabLoaded({ url, title: "Ardia GPUI Smoke" }, url, 1), false);
   assert.equal(tabLoaded({ url, title: "Ardia GPUI Smoke", loading: 0 }, url, 1), false);
   assert.equal(tabLoaded({ url, title: "Ardia GPUI Smoke", loading: false }, url, 1), true);
+});
+
+test("an .rpm without its dnf or zypper repository file fails the layout check", (t) => {
+  const root = makeTempDir(t);
+  const runtime = join(root, "usr/lib/ardia");
+  mkdirSync(runtime, { recursive: true });
+  writeFileSync(join(runtime, "ardia"), "bin Ardia hand-off: bin");
+  writeFileSync(join(runtime, "chrome"), '#!/bin/sh\nexec "$(dirname -- "$(readlink -f -- "$0")")/ardia" "$@"\n');
+  chmodSync(join(runtime, "chrome"), 0o755);
+  writeFileSync(join(runtime, "libardia_app.so"), "so");
+  writeFileSync(join(runtime, "ardia-launch"), "#!/bin/sh\n");
+  chmodSync(join(runtime, "ardia-launch"), 0o755);
+  const packaged = { format: "rpm", root, runtime, launcher: join(runtime, "ardia-launch") };
+  for (const repository of RPM_REPOSITORY_FILES) {
+    assert.throws(() => checkLayout(packaged), new RegExp(`no /${repository.replaceAll(".", "\\.")}`));
+    mkdirSync(join(root, repository, ".."), { recursive: true });
+    writeFileSync(join(root, repository), "[ardia]\n");
+  }
+  assert.equal(checkLayout(packaged).hasUbo, false);
 });
 
 test("a package without the ardia binary or its launcher fails the layout check while a raw app directory keeps the chrome fallback", (t) => {

@@ -13,7 +13,8 @@ import { deflateSync } from "node:zlib";
 const USAGE = `usage: node scripts/linux/smoke-gpui.mjs (--app DIR | --package FILE) --out DIR [options]
 
 Verifies a packaged Linux GPUI Ardia build end to end under Xvfb, or natively on a headless sway with --wayland:
-  1. Checks the layout (the ardia browser binary, chrome in a raw build, libardia_app.so, optional Resources/Extensions/ublock, no retired ardia-ui).
+  1. Checks the layout (the ardia browser binary, chrome in a raw build, libardia_app.so, optional Resources/Extensions/ublock, no retired ardia-ui,
+     and for an .rpm its dnf and zypper repository files).
   2. Launches Ardia with ARDIA_BACKGROUND=1 and a scratch ARDIA_DATA_DIR under xvfb-run.
   3. Connects to <data_dir>/ArdiaControl.sock and verifies:
      - hello (protocol 4, app Ardia, optional --expected-version)
@@ -241,6 +242,8 @@ export function resolveAppLayout(appDir) {
   throw new Error(`'${appDir}' has no chrome, lib/ardia/ardia or usr/lib/ardia/ardia`);
 }
 
+export const RPM_REPOSITORY_FILES = ["etc/yum.repos.d/ardia.repo", "etc/zypp/repos.d/ardia.repo"];
+
 export function checkLayout(layout, { requireUbo = false } = {}) {
   const found = layout.format === "dir" ? browserIn(layout.runtime) : null;
   const browserName = found ? basename(found) : PACKAGED_BROWSER;
@@ -254,6 +257,12 @@ export function checkLayout(layout, { requireUbo = false } = {}) {
   if (existsSync(legacyUi)) throw new Error(`'${layout.runtime}' still contains retired ardia-ui`);
   if (layout.format === "tar.xz" && !existsSync(join(layout.root, "install.sh"))) {
     throw new Error(`'${layout.root}' has no install.sh`);
+  }
+  if (layout.format === "rpm") {
+    for (const repository of RPM_REPOSITORY_FILES) {
+      const path = join(layout.root, repository);
+      if (!existsSync(path) || !statSync(path).isFile()) throw new Error(`the rpm package has no /${repository}, which subscribes it to Ardia's repository`);
+    }
   }
   if (layout.format !== "dir") {
     if (!existsSync(layout.launcher) || !statSync(layout.launcher).isFile()) {
