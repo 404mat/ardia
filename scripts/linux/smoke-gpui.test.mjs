@@ -332,3 +332,46 @@ test("a backtrace written right before the debugger exits is read in full", asyn
   assert.equal(frames.length, 15, lines.slice(0, 3).join("\n"));
   assert.match(frames.at(-1), /#14  0x14 in frame14 \(\)/);
 });
+
+test("a child a process starts in a new session from its SIGTERM handler is stopped too", async (t) => {
+  const dir = makeTempDir(t);
+  const runtime = join(dir, "app/lib/ardia");
+  const out = join(dir, "out");
+  const ready = join(dir, "ready");
+  const childPidFile = join(dir, "term-child.pid");
+  const spawner = join(dir, "term-spawner.pl");
+  mkdirSync(runtime, { recursive: true });
+  writeFileSync(join(runtime, "libardia_app.so"), "so");
+  writeFileSync(
+    spawner,
+    [
+      "use POSIX;",
+      "my ($ready, $pid_file, @child) = @ARGV;",
+      "$SIG{TERM} = sub {",
+      "  my $pid = fork();",
+      "  if (defined $pid && $pid == 0) { POSIX::setsid(); exec @child; }",
+      "  open(my $out, '>', $pid_file); print $out $pid; close $out;",
+      "  exit 0;",
+      "};",
+      "open(my $signal, '>', $ready); print $signal \"ready\\n\"; close $signal;",
+      "sleep 60 while 1;",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  writeFileSync(
+    join(runtime, "chrome"),
+    `#!/bin/sh\nmkfifo "${ready}"\nperl "${spawner}" "${ready}" "${childPidFile}" "${process.execPath}" -e "setTimeout(() => {}, 60000)" &\nread line < "${ready}"\nexit 132\n`,
+    "utf8",
+  );
+  chmodSync(join(runtime, "chrome"), 0o755);
+  t.after(() => {
+    try {
+      process.kill(Number(readFileSync(childPidFile, "utf8")), "SIGKILL");
+    } catch {}
+  });
+  await assert.rejects(runSmoke(crashOptions(join(dir, "app"), out, join(dir, "no-gdb"))), /exited early \(code=132/);
+  const child = Number(readFileSync(childPidFile, "utf8"));
+  assert.ok(child > 0);
+  assert.equal(alive(child), false, `the child ${child} started from a SIGTERM handler outlived the smoke`);
+});

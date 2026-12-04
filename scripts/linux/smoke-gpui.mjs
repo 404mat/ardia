@@ -418,15 +418,13 @@ export function watchProcessFamily(rootPid, { marker = null, everyMs = 500 } = {
   note();
   const timer = setInterval(note, everyMs);
   timer.unref();
-  const signal = (name) => {
-    for (const group of groups) {
+  const signalled = new Set();
+  const signal = (name, onlyNew) => {
+    for (const [target, key] of [...[...groups].map((group) => [-group, `g${group}`]), ...[...pids].map((pid) => [pid, `p${pid}`])]) {
+      if (onlyNew && signalled.has(key)) continue;
+      signalled.add(key);
       try {
-        process.kill(-group, name);
-      } catch {}
-    }
-    for (const pid of pids) {
-      try {
-        process.kill(pid, name);
+        process.kill(target, name);
       } catch {}
     }
   };
@@ -435,15 +433,15 @@ export function watchProcessFamily(rootPid, { marker = null, everyMs = 500 } = {
     note,
     async stop(graceMs = 5_000) {
       clearInterval(timer);
-      note();
-      if (!anyAlive()) return;
-      signal("SIGTERM");
       const soft = Date.now() + graceMs;
-      while (anyAlive() && Date.now() < soft) await waitTick(100);
-      if (!anyAlive()) return;
-      signal("SIGKILL");
-      const hard = Date.now() + 2_000;
-      while (anyAlive() && Date.now() < hard) await waitTick(50);
+      const hard = soft + 2_000;
+      for (;;) {
+        note();
+        if (!anyAlive() || Date.now() > hard) return;
+        if (Date.now() < soft) signal("SIGTERM", true);
+        else signal("SIGKILL", false);
+        await waitTick(Date.now() < soft ? 100 : 50);
+      }
     },
   };
 }
