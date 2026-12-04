@@ -56,7 +56,8 @@ struct OneShotTimer {
   void Stop() { callback = {}; }
 };
 using RepeatingTimer = OneShotTimer;
-struct CallbackListSubscription {};
+using CancelCallback = std::function<void(const FilePath&)>;
+struct CallbackListSubscription { std::shared_ptr<CancelCallback> registered; };
 template<class Source, class Observer> struct ScopedObservation {
   Source* source = nullptr;
   Observer* observer;
@@ -123,6 +124,12 @@ struct GlobalBrowserCollection {
 enum class ProfileKeepAliveOrigin { kProfileDeletionProcess, kWaitingForFirstBrowserWindow, kForeign };
 struct ScopedProfileKeepAlive { ScopedProfileKeepAlive(Profile*, ProfileKeepAliveOrigin) {} };
 namespace ProfileMetrics { constexpr int DELETE_PROFILE_SETTINGS = 1; }
+inline std::weak_ptr<base::CancelCallback> cancellation;
+inline base::CallbackListSubscription AddProfileDeletionCancelledCallback(base::CancelCallback callback) {
+  auto registered = std::make_shared<base::CancelCallback>(std::move(callback));
+  cancellation = registered;
+  return {registered};
+}
 inline std::set<base::FilePath> marked;
 inline bool IsProfileDirectoryMarkedForDeletion(const base::FilePath& path) { return marked.contains(path); }
 std::set<base::FilePath>& DeletingDesktopProfiles() { static std::set<base::FilePath> deleting; return deleting; }
@@ -239,4 +246,14 @@ int main() {
   base::Drain();
   assert(shared.calls == 1 && !shared.error.empty() && process.manager.marks == 1);
   assert(DeletingDesktopProfiles().empty());
+  process.manager.keepalives.clear();
+  Result rejected_after_handoff;
+  ProfileDeletion::Start(&profile, [&](Profile*) { return exclusive; }, {&rejected_after_handoff});
+  base::Drain();
+  assert(!cancellation.expired());
+  (*cancellation.lock())("Another");
+  assert(rejected_after_handoff.calls == 0 && DeletingDesktopProfiles().contains("Work"));
+  (*cancellation.lock())("Work");
+  base::Drain();
+  assert(rejected_after_handoff.calls == 1 && !rejected_after_handoff.deleted && DeletingDesktopProfiles().empty());
 }

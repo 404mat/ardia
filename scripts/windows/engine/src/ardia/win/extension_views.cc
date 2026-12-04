@@ -195,7 +195,7 @@ class Surface : public extensions::ExtensionView,
   bool HandleKeyboardEvent(content::WebContents*, const input::NativeWebKeyboardEvent&) override { return false; }
   void OnLoaded() override {
     if (auto* state = TabState::FromWebContents(contents())) state->NoteNavigation();
-    if (shown_) {
+    if (shown_timer_.IsRunning()) {
       shown_timer_.Stop();
       auto* source = source_document_.AsRenderFrameHostIfValid();
       auto* page = source ? content::WebContents::FromRenderFrameHost(source) : nullptr;
@@ -204,7 +204,7 @@ class Surface : public extensions::ExtensionView,
           source->IsActive() && state && Host::Get()->Shows(state->key()) &&
           Host::Get()->ParentFor(page) == parent_ && EngineWindowAttached(parent_) && host_->document_element_available();
       if (!valid) CloseSoon();
-      std::move(shown_).Run(valid ? host_.get() : nullptr);
+      if (shown_) std::move(shown_).Run(valid ? host_.get() : nullptr);
     }
   }
   void OnExtensionUnloaded(content::BrowserContext*, const extensions::Extension* extension,

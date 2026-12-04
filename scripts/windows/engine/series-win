@@ -37,6 +37,7 @@ take chromium-linux-devtools-open-tab.patch
 take chromium-linux-background-windows.patch
 take chromium-linux-companion-browsers.patch
 take chromium-desktop-page-input.patch
+take chromium-desktop-profile-deletion-cancelled.patch
 take chromium-linux-page-agent.patch
 take chromium-linux-page-prompts.patch
 take chromium-linux-navigation-hold-hook.patch

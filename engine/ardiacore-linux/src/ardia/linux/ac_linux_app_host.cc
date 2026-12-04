@@ -861,7 +861,8 @@ class AppExtensionSurface : public views::WidgetObserver {
     if (!id_ || !contents() || !window()) return false;
     sessions::SessionTabHelper::CreateForWebContents(
         contents(), sessions::SessionTabHelper::DelegateLookup{});
-    surfaces_->PlaceNative(id_, gfx::Rect(0, 0, 1, 1), true);
+    visible_ = true;
+    surfaces_->PlaceNative(id_, gfx::Rect(0, 0, 1, 1), visible_);
     return true;
   }
   content::WebContents* contents() const { return surfaces_ ? surfaces_->NativeContents(id_) : nullptr; }
@@ -929,6 +930,11 @@ class ProfileDeletion : public ProfileManagerObserver,
     }
     auto* request = new ProfileDeletion(profile, std::move(owned), std::move(reply));
     request->Begin();
+  }
+  void OnDeletionCancelled(const base::FilePath& path) {
+    if (!marking_ || path != path_) return;
+    marking_ = false;
+    ScheduleFinish(false, "Chromium cancelled the profile deletion");
   }
   void OnProfileMarkedForPermanentDeletion(Profile* profile) override {
     if (profile == profile_.get()) ScheduleFinish(IsProfileDirectoryMarkedForDeletion(path_), {});
@@ -1077,6 +1083,8 @@ class ProfileDeletion : public ProfileManagerObserver,
     timeout_.Stop();
     drain_.Stop();
     browsers_.Reset();
+    deletion_cancelled_ = AddProfileDeletionCancelledCallback(
+        base::BindRepeating(&ProfileDeletion::OnDeletionCancelled, weak_factory_.GetWeakPtr()));
     const base::FilePath path = path_;
     ProfileManager* manager = g_browser_process->profile_manager();
     manager->GetDeleteProfileHelper().MaybeScheduleProfileForDeletion(
@@ -1086,6 +1094,7 @@ class ProfileDeletion : public ProfileManagerObserver,
   void ScheduleFinish(bool deleted, std::string error) {
     if (finishing_) return;
     finishing_ = true;
+    deletion_cancelled_ = {};
     for (const auto& target : targets_) {
       if (target) UnloadController::From(target.get())->ResetBeforeUnloadForShutdown();
     }
@@ -1119,6 +1128,7 @@ class ProfileDeletion : public ProfileManagerObserver,
   std::vector<base::WeakPtr<BrowserWindowInterface>> targets_;
   base::WeakPtr<BrowserWindowInterface> active_browser_;
   base::CallbackListSubscription close_cancelled_;
+  base::CallbackListSubscription deletion_cancelled_;
   size_t next_target_ = 0;
   bool waiting_beforeunload_ = false;
   bool close_approved_ = false;
@@ -4022,7 +4032,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
             base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE,
                 base::BindOnce(&LinuxAppHost::CloseExtensionSurfaceIfCurrent, host, key, serial));
           }
-          std::move(done).Run(current ? popup : nullptr);
+          if (done) std::move(done).Run(current ? popup : nullptr);
         }, weak_factory_.GetWeakPtr(), parent, key, serial, pending.document, std::move(pending.callback));
         break;
       }

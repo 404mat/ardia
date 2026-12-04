@@ -23,6 +23,7 @@ class ProfileDeletionTests(unittest.TestCase):
         source = SOURCE.read_text()
         methods = '\n'.join(method(source, signature) for signature in (
             '  void OnProfileMarkedForPermanentDeletion(',
+            '  void OnDeletionCancelled(',
             '  void OnProfileManagerDestroying()',
             '  void Finish(',
             '  void TryFinishDeletion()',
@@ -46,6 +47,12 @@ struct ProfileManagerObserver {
   virtual void OnProfileManagerDestroying() {}
 };
 namespace base {
+using FilePath = int;
+using CallbackListSubscription = std::shared_ptr<std::function<void(const FilePath&)>>;
+template<class T> T* Unretained(T* p) { return p; }
+template<class F, class T> auto BindRepeating(F fn, T* p) {
+  return [fn, p](const FilePath& path) { std::invoke(fn, p, path); };
+}
 struct DictValue {
   bool deleted = false;
   auto& Set(const char*, bool value) { deleted = value; return *this; }
@@ -53,6 +60,12 @@ struct DictValue {
 template<class Function, class Argument> auto BindOnce(Function function, Argument argument) {
   return [function, argument](Profile* profile) { function(argument, profile); };
 }
+}
+std::weak_ptr<std::function<void(const base::FilePath&)>> cancellation;
+base::CallbackListSubscription AddProfileDeletionCancelledCallback(std::function<void(const base::FilePath&)> fn) {
+  auto registered = std::make_shared<decltype(fn)>(std::move(fn));
+  cancellation = registered;
+  return registered;
 }
 struct Reply {
   std::function<void(base::DictValue)> callback;
@@ -108,6 +121,7 @@ class ProfileDeletion : public ProfileManagerObserver, public std::enable_shared
  public:
   int path_ = 17;
   Reply reply_;
+  base::CallbackListSubscription deletion_cancelled_;
   std::shared_ptr<ProfileDeletion> pending_mark_;
   std::shared_ptr<Profile> original_;
   NoObservation observation_;
@@ -123,7 +137,7 @@ int main() {
     Marked().clear();
     DeletingProfiles().clear();
   };
-  for (int mode : {0, 1, 2}) {
+  for (int mode : {0, 1, 2, 3}) {
     reset();
     manager.helper.mode = mode;
     int replies = 0;
@@ -134,6 +148,13 @@ int main() {
     request->RequestDeletion();
     if (mode == 0) {
       assert(replies == 1 && deleted && !DeletingProfiles().contains(17));
+    } else if (mode == 3) {
+      manager.helper.callback = {};
+      assert(!cancellation.expired());
+      (*cancellation.lock())(99);
+      assert(replies == 0 && DeletingProfiles().contains(17));
+      (*cancellation.lock())(17);
+      assert(replies == 1 && !deleted && !DeletingProfiles().contains(17) && cancellation.expired());
     } else {
       assert(replies == 0 && DeletingProfiles().contains(17));
       std::weak_ptr<ProfileDeletion> alive = request;
