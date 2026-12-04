@@ -2068,19 +2068,6 @@ impl PaintedPath {
         }
     }
 
-    pub(crate) fn fills_within(&self, area: Bounds<ScaledPixels>) -> bool {
-        let area = area
-            .intersect(&self.bounds)
-            .intersect(&self.paint.content_mask.bounds);
-        if area.is_empty() {
-            return false;
-        }
-        match &self.outline {
-            Some(curves) => crate::fills_within(curves, self.paint.even_odd.as_bool(), area),
-            None => true,
-        }
-    }
-
     pub fn tile_count(&self) -> usize {
         self.tiles.tiles().len()
     }

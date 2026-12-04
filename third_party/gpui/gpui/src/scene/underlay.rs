@@ -1,6 +1,6 @@
 use super::group::GroupNative;
 use super::{
-    DrawOrder, LiquidGlassRegion, PaintOperation, Primitive, Quad, Scene, Shadow,
+    DrawOrder, LiquidGlassRegion, PaintOperation, PaintedPath, Primitive, Quad, Scene, Shadow,
     SpriteAnimationId, VisualEffectRegion,
 };
 use crate::{BackgroundTag, Bounds, Corners, Point, Rgba, ScaledPixels, point};
@@ -424,8 +424,7 @@ impl GlassShape {
         }
     }
 
-    fn within(&self, shape: Bounds<ScaledPixels>, radii: Corners<ScaledPixels>) -> bool {
-        let inside = |p: Point<f32>| rounded_holds_point(shape, radii, p);
+    fn within(&self, inside: impl Fn(Point<f32>) -> bool) -> bool {
         match self.outline {
             GlassOutline::Rounded { .. } => {
                 let held = self.boxed();
@@ -441,6 +440,66 @@ impl GlassShape {
             }
             GlassOutline::Triangle(points) => points.into_iter().all(inside),
         }
+    }
+
+    fn span_at(&self, y: f32) -> Option<(f32, f32)> {
+        if y < self.visible.top().0 || y > self.visible.bottom().0 {
+            return None;
+        }
+        let (from, to) = match self.outline {
+            GlassOutline::Rounded { bounds, radius } => {
+                let (top, bottom) = (bounds.top().0, bounds.bottom().0);
+                if y < top || y > bottom {
+                    return None;
+                }
+                let [radius, ..] = clamped_radii(bounds, Corners::all(radius));
+                let depth = (y - top).min(bottom - y);
+                let inset = corner_inset(radius, depth);
+                (bounds.left().0 + inset, bounds.right().0 - inset)
+            }
+            GlassOutline::Triangle(points) => {
+                let mut xs = [0, 1, 2].into_iter().flat_map(|index| {
+                    let (a, b) = (points[index], points[(index + 1) % 3]);
+                    let (low, high) = (a.y.min(b.y), a.y.max(b.y));
+                    if y < low || y > high {
+                        [None, None]
+                    } else if a.y == b.y {
+                        [Some(a.x), Some(b.x)]
+                    } else {
+                        [Some(a.x + (y - a.y) * (b.x - a.x) / (b.y - a.y)), None]
+                    }
+                });
+                let (from, to) =
+                    xs.try_fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), x| {
+                        Some(match x {
+                            Some(x) => (lo.min(x), hi.max(x)),
+                            None => (lo, hi),
+                        })
+                    })?;
+                (from, to)
+            }
+        };
+        let (from, to) = (
+            from.max(self.visible.left().0),
+            to.min(self.visible.right().0),
+        );
+        (from < to).then_some((from, to))
+    }
+
+    fn rows(&self, within: Bounds<ScaledPixels>) -> impl Iterator<Item = f32> {
+        let area = self.boxed().intersect(&within);
+        let (top, bottom) = (area.top().0, area.bottom().0);
+        let first = top.floor();
+        let count = if area.is_empty() || !(bottom - first).is_finite() {
+            0
+        } else {
+            (bottom.ceil() - first).max(0.) as usize
+        };
+        (0..count).map(move |row| {
+            let from = (first + row as f32).max(top);
+            let to = (first + row as f32 + 1.).min(bottom);
+            (from + to) / 2.
+        })
     }
 }
 
@@ -505,26 +564,79 @@ fn rounded_touches(
     true
 }
 
-fn rounded_holds_point(
-    shape: Bounds<ScaledPixels>,
-    radii: Corners<ScaledPixels>,
-    p: Point<f32>,
-) -> bool {
-    if p.x < shape.left().0
-        || p.x > shape.right().0
-        || p.y < shape.top().0
-        || p.y > shape.bottom().0
-    {
+fn inner_holds_point(quad: &Quad, p: Point<f32>) -> bool {
+    let shape = quad.bounds;
+    let widths = quad.border_widths;
+    let (l, t, r, b) = (
+        shape.left().0,
+        shape.top().0,
+        shape.right().0,
+        shape.bottom().0,
+    );
+    let (wl, wt, wr, wb) = (
+        widths.left.0.max(0.),
+        widths.top.0.max(0.),
+        widths.right.0.max(0.),
+        widths.bottom.0.max(0.),
+    );
+    if p.x < l + wl || p.x > r - wr || p.y < t + wt || p.y > b - wb {
         return false;
     }
-    corner_squares(shape, clamped_radii(shape, radii))
-        .into_iter()
-        .all(|(radius, center, [sl, st, sr, sb])| {
-            let in_square = sl <= p.x && p.x <= sr && st <= p.y && p.y <= sb;
-            let dx = p.x - center.x;
-            let dy = p.y - center.y;
-            !in_square || radius <= 0. || dx * dx + dy * dy <= radius * radius
-        })
+    let [tl, tr, br, bl] = clamped_radii(shape, quad.corner_radii);
+    [
+        (
+            point(l + tl, t + tl),
+            tl - wl,
+            tl - wt,
+            p.x < l + tl && p.y < t + tl,
+        ),
+        (
+            point(r - tr, t + tr),
+            tr - wr,
+            tr - wt,
+            p.x > r - tr && p.y < t + tr,
+        ),
+        (
+            point(r - br, b - br),
+            br - wr,
+            br - wb,
+            p.x > r - br && p.y > b - br,
+        ),
+        (
+            point(l + bl, b - bl),
+            bl - wl,
+            bl - wb,
+            p.x < l + bl && p.y > b - bl,
+        ),
+    ]
+    .into_iter()
+    .all(|(center, rx, ry, in_corner)| {
+        if !in_corner || rx <= 0. || ry <= 0. {
+            return true;
+        }
+        let dx = (p.x - center.x) / rx;
+        let dy = (p.y - center.y) / ry;
+        dx * dx + dy * dy <= 1.
+    })
+}
+
+fn path_shows_on(path: &PaintedPath, glass: &GlassShape) -> bool {
+    let mask = path.bounds.intersect(&path.paint.content_mask.bounds);
+    let Some(curves) = path.outline.as_deref() else {
+        return glass.touches(mask);
+    };
+    let even_odd = path.paint.even_odd.as_bool();
+    let (left, right) = (mask.left().0, mask.right().0);
+    glass.rows(mask).any(|y| {
+        let Some((from, to)) = glass.span_at(y) else {
+            return false;
+        };
+        let (from, to) = (from.max(left), to.min(right));
+        from < to
+            && crate::filled_spans(curves, even_odd, y)
+                .into_iter()
+                .any(|(start, end)| start < to && end > from)
+    })
 }
 
 fn triangle_touches(points: [Point<f32>; 3], area: Bounds<ScaledPixels>) -> bool {
@@ -623,7 +735,7 @@ fn quad_shows_on(quad: &Quad, glass: &GlassShape) -> bool {
                 quad.bounds.bottom() - widths.bottom,
             ),
         );
-        if !inner.is_empty() && glass.within(inner, quad.corner_radii) {
+        if !inner.is_empty() && glass.within(|p| inner_holds_point(quad, p)) {
             return false;
         }
     }
@@ -651,7 +763,7 @@ fn shows_on(primitive: &Primitive, glass: &GlassShape) -> bool {
             !shadow.color.is_transparent() && !paints_only_a_tail(shadow) && on_glass()
         }
         Primitive::Path(path) => {
-            !path.paint.color.is_transparent() && on_glass() && path.fills_within(glass.boxed())
+            !path.paint.color.is_transparent() && on_glass() && path_shows_on(path, glass)
         }
         Primitive::Underline(underline) => !underline.color.is_transparent() && on_glass(),
         Primitive::MonochromeSprite(sprite) if sprite.animation != SpriteAnimationId::NONE => {

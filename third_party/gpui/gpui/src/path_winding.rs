@@ -273,35 +273,30 @@ pub(crate) fn moved_outline(
     )
 }
 
-pub(crate) fn fills_within(
-    curves: &[PathCurve],
-    even_odd: bool,
-    area: Bounds<ScaledPixels>,
-) -> bool {
-    let (left, top) = (area.left().0, area.top().0);
-    let (right, bottom) = (area.right().0, area.bottom().0);
-    if !(right > left && bottom > top) {
-        return false;
-    }
-    let crosses_area = curves.iter().any(|curve| {
-        let from = top.fast_max(curve.p0.y);
-        let to = bottom.fast_min(curve.p1.y);
-        if from > to || (from == to && curve.p0.y != curve.p1.y) {
-            return false;
-        }
-        let (min_x, max_x) = curve.x_range(from, to);
-        min_x < right && max_x > left
-    });
-    if crosses_area {
-        return true;
-    }
-    let center = point((left + right) / 2.0, (top + bottom) / 2.0);
-    let winding = curves
+pub(crate) fn filled_spans(curves: &[PathCurve], even_odd: bool, y: f32) -> Vec<(f32, f32)> {
+    let mut crossings = curves
         .iter()
-        .filter(|curve| curve.crosses(center.y) && curve.x_at_y(center.y) < center.x)
-        .map(PathCurve::step)
-        .sum();
-    fills(winding, even_odd)
+        .filter(|curve| curve.crosses(y))
+        .map(|curve| (curve.x_at_y(y), curve.step()))
+        .collect::<Vec<_>>();
+    crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut spans = Vec::new();
+    let mut winding = 0;
+    let mut start = None;
+    for (x, step) in crossings {
+        winding += step;
+        match (start, fills(winding, even_odd)) {
+            (None, true) => start = Some(x),
+            (Some(from), false) => {
+                if x > from {
+                    spans.push((from, x));
+                }
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    spans
 }
 
 fn fills(winding: i32, even_odd: bool) -> bool {

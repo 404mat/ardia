@@ -1179,6 +1179,93 @@ mod tests {
         );
     }
 
+    fn insert_path(scene: &mut Scene, rule: crate::FillRule, contours: &[&[(f32, f32)]]) {
+        let mut builder =
+            crate::PathBuilder::fill().with_style(crate::PathStyle::Fill(crate::FillOptions {
+                fill_rule: rule,
+            }));
+        for contour in contours {
+            let [first, rest @ ..] = *contour else {
+                continue;
+            };
+            builder.move_to(point(px(first.0), px(first.1)));
+            for (x, y) in rest {
+                builder.line_to(point(px(*x), px(*y)));
+            }
+            builder.close();
+        }
+        let mask = ContentMask {
+            bounds: Bounds {
+                origin: point(px(0.), px(0.)),
+                size: size(px(400.), px(400.)),
+            },
+        };
+        scene.insert_primitive(crate::PaintedPath::new(
+            builder.build().expect("a path"),
+            1.,
+            mask,
+            crate::red().into(),
+        ));
+    }
+
+    #[test]
+    fn a_path_in_a_round_glass_corner_cutout_leaves_it_native() {
+        let circle = LiquidGlassRegion {
+            corner_radius: ScaledPixels(50.),
+            ..glass_in(0., 0., 100., 100.)
+        };
+        assert!(lifted_with(circle, |scene| insert_path(
+            scene,
+            crate::FillRule::NonZero,
+            &[&[(0., 0.), (20., 0.), (0., 20.)]],
+        )));
+        assert!(!lifted_with(circle, |scene| insert_path(
+            scene,
+            crate::FillRule::NonZero,
+            &[&[(40., 40.), (60., 40.), (40., 60.)]],
+        )));
+    }
+
+    #[test]
+    fn contours_whose_fills_cancel_leave_a_fading_glass_native() {
+        let square = |x: f32| [(x, 0.), (x + 40., 0.), (x + 40., 40.), (x, 40.)];
+        let reversed = |x: f32| [(x, 0.), (x, 40.), (x + 40., 40.), (x + 40., 0.)];
+        let over_cancelled = glass_in(10., 10., 20., 20.);
+        let over_kept = glass_in(110., 10., 20., 20.);
+        let even_odd = |scene: &mut Scene| {
+            insert_path(
+                scene,
+                crate::FillRule::EvenOdd,
+                &[&square(0.), &square(0.), &square(100.)],
+            )
+        };
+        let nonzero = |scene: &mut Scene| {
+            insert_path(
+                scene,
+                crate::FillRule::NonZero,
+                &[&square(0.), &reversed(0.), &square(100.)],
+            )
+        };
+        assert!(lifted_with(over_cancelled, even_odd));
+        assert!(!lifted_with(over_kept, even_odd));
+        assert!(lifted_with(over_cancelled, nonzero));
+        assert!(!lifted_with(over_kept, nonzero));
+    }
+
+    #[test]
+    fn a_glass_in_a_rounded_borders_opening_stays_native() {
+        let ring = |scene: &mut Scene| {
+            scene.insert_primitive(crate::Quad {
+                border_color: crate::red(),
+                border_widths: crate::Edges::all(ScaledPixels(10.)),
+                corner_radii: crate::Corners::all(ScaledPixels(40.)),
+                ..quad_at(0., 0., 100., 100., Hsla::transparent_black())
+            })
+        };
+        assert!(lifted_with(glass_in(20., 20., 1., 1.), ring));
+        assert!(!lifted_with(glass_in(4., 50., 2., 2.), ring));
+    }
+
     #[test]
     fn a_glass_inserted_while_its_layer_is_still_queued_sees_the_paint_before_it() {
         let lifted = |paint: crate::Quad| {
