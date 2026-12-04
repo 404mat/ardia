@@ -282,11 +282,10 @@ impl Shell {
             }
             ShellEffect::Confirm(request) => {
                 let coordinator = self.coordinator.clone();
-                let shown = request
-                    .window
-                    .as_ref()
-                    .and_then(|window| self.coordinator.gpui_window(window))
-                    .or_else(|| cx.active_window());
+                let shown = match request.window.as_ref() {
+                    Some(window) => self.coordinator.gpui_window(window),
+                    None => cx.active_window(),
+                };
                 let prompt = shown.and_then(|handle| {
                     handle
                         .update(cx, |_, window, cx| {
@@ -294,7 +293,7 @@ impl Shell {
                                 gpui::PromptLevel::Warning,
                                 &request.title,
                                 Some(&request.message),
-                                &[request.confirm.as_str(), request.cancel.as_str()],
+                                &request.buttons(),
                                 cx,
                             )
                         })
@@ -305,12 +304,12 @@ impl Shell {
                 match prompt {
                     Some(prompt) => cx
                         .spawn(async move |_| {
-                            let chose = prompt.await.is_ok_and(|choice| choice == 0);
+                            let chose = request.answered(prompt.await.ok());
                             let _counting = carried.enter();
                             coordinator.answer_confirm(id, chose)
                         })
                         .detach(),
-                    None => coordinator.answer_confirm(id, false),
+                    None => coordinator.answer_confirm(id, request.answered(None)),
                 }
             }
             ShellEffect::ConfirmCloseWithDownloads {
