@@ -15,6 +15,7 @@
 #include "ardia/linux/ac_linux_app_core.h"
 #include "ardia/linux/ac_linux_page_prompts_internal.h"
 #include "ardia/win/ac_calls.h"
+#include "ardia/win/capture.h"
 #include "ardia/win/host.h"
 #include "ardia/win/main.h"
 #include "ardia/win/profiles.h"
@@ -295,7 +296,7 @@ const ArdiaEngineApi kApiV1 = {
 const ArdiaEngineApi kApiV2 = {
     ARDIA_ENGINE_API_VERSION, sizeof(ArdiaEngineApi), &SetEventSink, &HostCall,
     &EngineCall, &TestGateDecision, &PostTask, nullptr, nullptr, &Display,
-    &AttachWindow, &DetachWindow, nullptr, nullptr, nullptr};
+    &AttachWindow, &DetachWindow, nullptr, nullptr, CaptureApi()};
 
 }
 
@@ -312,6 +313,7 @@ void BeginEngineApi() {
   }
   g_lifecycle.BeginStart(std::this_thread::get_id());
   if (g_v2) {
+    StartCapture();
     ardiacore::linux_page_prompts::InstallAutofillPrompts();
   }
 }
@@ -324,10 +326,12 @@ void FinishEngineApiStart(bool started) {
 }
 
 bool BeginEngineApiStop() {
+  StopCapture();
   return g_lifecycle.BeginStop();
 }
 
 void FinishEngineApiStop() {
+  StopCapture();
   g_lifecycle.FinishStop();
   g_sink = nullptr;
   g_sink_context = nullptr;
@@ -336,6 +340,13 @@ void FinishEngineApiStop() {
   }
   std::lock_guard<std::mutex> lock(g_runner_mutex);
   g_runner = nullptr;
+}
+
+int32_t EngineApiStatus() {
+  if (!g_lifecycle.OnUiThread()) {
+    return ARDIA_ENGINE_ERROR_WRONG_THREAD;
+  }
+  return g_lifecycle.CanDeliverCallback() ? ARDIA_ENGINE_OK : ARDIA_ENGINE_ERROR_STOPPING;
 }
 
 bool EngineUsesV2() {

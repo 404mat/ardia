@@ -121,6 +121,13 @@ base::DictValue Rect(const gfx::Rect& rect) {
 
 }
 
+content::WebContents* Host::CaptureTab(std::string_view key) const {
+  auto* contents = Find(std::string(key));
+  auto* state = contents ? TabState::FromWebContents(contents) : nullptr;
+  return state && !state->closed_by_host() && EngineWindowAttached(ParentFor(contents))
+      ? contents : nullptr;
+}
+
 HWND Host::ParentFor(content::WebContents* contents) const {
   auto found = hosted_.find(BrowserOf(contents));
   return found == hosted_.end() ? nullptr : found->second.parent;

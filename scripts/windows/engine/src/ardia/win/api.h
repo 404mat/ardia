@@ -21,6 +21,7 @@ bool BeginEngineApiStop();
 void FinishEngineApiStop();
 bool EngineWindowAttached(HWND window);
 bool EngineUsesV2();
+int32_t EngineApiStatus();
 void ForgetEngineWindow(HWND window);
 
 void WatchEngineEvents();
