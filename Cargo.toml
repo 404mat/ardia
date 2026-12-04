@@ -6,6 +6,7 @@ members = [
   "crates/ardia-engine",
   "crates/ardia-ui",
   "crates/ardia-app",
+  "crates/ardia-app-host",
   "crates/ardia-telemetry",
   "crates/ardia-profile",
   "third_party/gpui/gpui",
@@ -85,5 +86,6 @@ opt-level = 1
 opt-level = 2
 
 [profile.release]
-lto = "thin"
+opt-level = "s"
+lto = "fat"
 codegen-units = 1

@@ -91,12 +91,19 @@ class PageViewModule : Module() {
         }
 
         OnActivityEntersBackground {
-            PhonePages.leftForeground()
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                PhonePages.leftForeground()
+            } else {
+                android.os.Handler(android.os.Looper.getMainLooper()).post { if (!PhonePages.hostIsResumed()) PhonePages.leftForeground() }
+            }
         }
 
         OnActivityDestroys {
             PhonePages.permissionAsks.lost()
-            appContext.currentActivity?.let(PhonePages::detach)
+            appContext.currentActivity?.let { activity ->
+                val main = android.os.Handler(android.os.Looper.getMainLooper())
+                ForegroundAttach.dispatch(android.os.Looper.myLooper() == android.os.Looper.getMainLooper(), main::post) { PhonePages.detach(activity) }
+            }
         }
 
         OnActivityResult { _, payload ->
@@ -266,6 +273,12 @@ class PageViewModule : Module() {
 
         AsyncFunction("setShownPage") { pageId: String? -> PhonePages.setShownPage(pageId) }.runOnQueue(Queues.MAIN)
 
+        AsyncFunction("mediaCommand") { pageId: String, command: String, seconds: Double? -> PhonePages.mediaCommand(pageId, command, seconds) }.runOnQueue(Queues.MAIN)
+
+        Function("pictureInPictureSupported") { -> PictureInPicture.supported(context) }
+
+        AsyncFunction("setMediaSettings") { settings: Map<String, Any?> -> PhonePages.setMediaSettings(context, settings).also { PictureInPicture.settingsChanged() } }.runOnQueue(Queues.MAIN)
+
         AsyncFunction("saveState") { pageId: String -> PhonePages.saveState(pageId) }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("answerRequest") { pageId: String, requestId: String, answer: RequestAnswerRecord, promise: Promise ->
@@ -427,6 +440,7 @@ class PageViewModule : Module() {
             Prop("bottomInsetTransitionMs") { view: PageView, millis: Int? -> view.bottomInsetTransitionMs = (millis ?: 0).coerceIn(0, 300) }
 
             Prop("summaryBottomInset") { view: PageView, inset: Double? -> view.summaryBottomInset = (inset ?: 0.0).coerceAtLeast(0.0) }
+            Prop("floatingBottomRoom") { view: PageView, room: Double? -> view.floatingBottomRoom = (room ?: 0.0).coerceAtLeast(0.0) }
 
             Prop("obscuredInsets") { view: PageView, insets: List<Double>? ->
                 view.obscuredInsets = insets?.takeIf { it.size == 2 }?.let { it[0].coerceAtLeast(0.0) to it[1].coerceAtLeast(0.0) } ?: (0.0 to 0.0)

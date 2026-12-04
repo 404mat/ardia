@@ -1,10 +1,12 @@
 import { AppState, Platform } from "react-native";
+import { downloads } from "../../platform/downloads";
 import { addLinkListener, initialLink, type SystemLink } from "../../platform/links";
 import { forgetTabFromAnotherApp, openPage, openPageFromAnotherApp, openSpaces, openTab, reopenArchived, searchFor, showDeck, useBrowse } from "../browse/store";
 import { readPreferences, writePreference } from "../store/browserDatabase";
 import { browserDatabase } from "../store/database";
 import { useOnboarding } from "../onboarding/store";
 import { closeFind, closePageMenu, closeReader } from "../page/actions";
+import { openDownloadsAlone } from "../page/pageDownloads";
 import { settled } from "../pages/store";
 import { dismissSearch, presentSearch, searchState } from "../search/store";
 import { closeSettings, openSettings } from "../settings/nav";
@@ -94,6 +96,9 @@ async function run(link: IncomingLink, expired: () => boolean = () => false) {
       void showDeck();
       return;
     }
+    case "previewFile":
+      if (!(await settled(() => downloads.openNotified(action.id), false)) && !expired()) openDownloadsAlone();
+      return;
     case "none":
       return;
   }

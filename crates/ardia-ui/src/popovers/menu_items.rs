@@ -16,7 +16,6 @@ use crate::popovers::context_menu::{MenuEntry, MenuItem, sections};
 use crate::popovers::tab_menu_extras::{TabExtras, pip_entries, unread_entries};
 use crate::primitives::icons::Icon;
 use crate::primitives::theme_bridge::hsla;
-use crate::settings::rows::Pane;
 use crate::sidebar::group_list::group_tint;
 
 fn store(action: Action) -> Msg {
@@ -84,9 +83,11 @@ fn copy_items(tabs: &[&Tab], titles: (&str, &str), shortcuts: [Option<String>; 2
 }
 
 fn away_from_pin(tab: &Tab) -> bool {
-    tab.pinned_url
-        .as_deref()
-        .is_some_and(|pinned| !tab.url.is_empty() && clean_url(pinned) != clean_url(&tab.url))
+    tab.pinned_url.as_deref().is_some_and(|pinned| {
+        !pinned.is_empty()
+            && !tab.url.is_empty()
+            && !crate::sidebar::away_title::same_page(&clean_url(&tab.url), &clean_url(pinned))
+    })
 }
 
 fn pinned_section_title(state: &BrowserState, tab: &Tab) -> String {
@@ -96,7 +97,7 @@ fn pinned_section_title(state: &BrowserState, tab: &Tab) -> String {
     format!("Pinned in {name}")
 }
 
-fn window_title(state: &BrowserState, window: &BrowserWindow) -> String {
+pub fn window_title(state: &BrowserState, window: &BrowserWindow) -> String {
     let name = state
         .profile(window.profile_id.as_str())
         .map_or_else(|| "Profile".to_owned(), |p| p.name.clone());
@@ -1066,6 +1067,7 @@ pub fn tab_menu_full(
             .icon(Icon::Copy)
             .msg(store(Action::DuplicateTab {
                 tab: tab.id.clone(),
+                background: false,
             }))
             .entry(),
     );
@@ -1226,7 +1228,12 @@ pub fn multi_tab_menu(
             with_msgs(
                 MenuItem::new("duplicate", format!("Duplicate {n} Tabs")).icon(Icon::Copy),
                 ids.iter()
-                    .map(|tab| store(Action::DuplicateTab { tab: tab.clone() }))
+                    .map(|tab| {
+                        store(Action::DuplicateTab {
+                            tab: tab.clone(),
+                            background: false,
+                        })
+                    })
                     .collect(),
             ),
         ],
@@ -1660,7 +1667,9 @@ pub fn profile_menu(state: &BrowserState, window: &BrowserWindow) -> Vec<MenuEnt
     out.push(
         MenuItem::new("edit", "Manage Profiles…")
             .icon(Icon::Gear)
-            .msg(Msg::SettingsAt(Pane::Profiles))
+            .msg(Msg::SettingsTo(
+                crate::settings::SettingsDestination::profile(window.profile_id.clone()),
+            ))
             .entry(),
     );
     out

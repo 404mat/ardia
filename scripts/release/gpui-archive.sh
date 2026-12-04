@@ -5,7 +5,7 @@ usage="usage: GPUI_TREE=<port checkout> scripts/release/gpui-archive.sh <dist> <
   Builds the GPUI app (crates/ardia-app) with the port's scripts/build-gpui-macos.sh and lays it out as
   <dist>/Ardia.xcarchive, the archive the React Native build makes: Ardia.app as com.ardia.browser with the
   executable Ardia, the release version and build number, Sparkle.framework and the update keys, and
-  dSYMs/Ardia.app.dSYM. The sign phase (export-sign.sh, verify.sh) takes it unchanged.
+  dSYMs/Ardia.app.dSYM plus dSYMs/ArdiaPluginHost.dSYM. The sign phase (export-sign.sh, verify.sh) takes it unchanged.
   GPUI_TREE defaults to this checkout; GPUI_SKIP_BUILD=1 packages the binaries already in the target dir;
   SPARKLE_TARBALL names a local copy of the pinned Sparkle tarball instead of downloading it."
 dist="${1:?$usage}"
@@ -20,8 +20,8 @@ min_macos="${7:?$usage}"
 sparkle_version=2.9.6
 sparkle_sha=52bf9e88cdd972fc0c81501377a880e90d47031bd8ca5462488f843e2609e192
 gpui="$(cd "${GPUI_TREE:-$root}" && pwd -P)"
-rn_plist="$macos/Ardia-macOS/Info.plist"
-rn_entitlements="$macos/Ardia-macOS/Ardia.entitlements"
+release_plist="$root/crates/ardia-app/resources/release/Info.plist"
+release_entitlements="$root/crates/ardia-app/resources/release/Ardia.entitlements"
 port_entitlements="$gpui/crates/ardia-app/resources/Ardia.entitlements"
 archive="$dist/Ardia.xcarchive"
 app="$archive/Products/Applications/Ardia.app"
@@ -34,7 +34,7 @@ trap 'rm -rf "$work"' EXIT
 
 echo "==> GPUI port"
 port_commit="$(git -C "$gpui" rev-parse HEAD 2>/dev/null || echo unknown)"
-port_dirty="$(git -C "$gpui" status --porcelain -- crates Cargo.toml Cargo.lock engine third_party 2>/dev/null | head -5 || true)"
+port_dirty="$(git -C "$gpui" status --porcelain -- version.env crates Cargo.toml Cargo.lock engine third_party 2>/dev/null | awk 'NR <= 5' || true)"
 echo "port $gpui at $port_commit${port_dirty:+ + uncommitted changes}"
 if [ -n "$port_dirty" ] && [ "${GPUI_ALLOW_DIRTY:-0}" != 1 ]; then
   echo "$port_dirty" >&2
@@ -42,21 +42,21 @@ if [ -n "$port_dirty" ] && [ "${GPUI_ALLOW_DIRTY:-0}" != 1 ]; then
 fi
 cmp -s "$gpui/apps/browser/official-plugins.json" "$root/apps/browser/official-plugins.json" \
   || die "the port's apps/browser/official-plugins.json (compiled into the GPUI app) isn't this release's pin"
-python3 -I - "$port_entitlements" "$rn_entitlements" <<'PY' || die "the port's entitlements ask for something the release doesn't sign with (above)"
+python3 -I - "$port_entitlements" "$release_entitlements" <<'PY' || die "the port's entitlements ask for something the release doesn't sign with (above)"
 import plistlib, sys
 port, *release = (plistlib.load(open(path, "rb")) for path in sys.argv[1:])
 granted = {key for doc in release for key in doc}
 missing = sorted(set(port) - granted)
 if missing:
-    sys.exit("error: the React Native app isn't signed with these, so the GPUI app can't ask for them: " + ", ".join(missing))
+    sys.exit("error: the release isn't signed with these (crates/ardia-app/resources/release/Ardia.entitlements), so the GPUI app can't ask for them: " + ", ".join(missing))
 PY
 
 echo "==> Build the GPUI app (release)"
-build_args=(--release --framework "$framework" --out "$work/out")
+build_args=(--release --brand release --framework "$framework" --out "$work/out")
 [ "${GPUI_SKIP_BUILD:-0}" = 1 ] && build_args+=(--skip-build)
 (cd "$gpui" && ARDIA_RELEASE_VERSION="$version" CARGO_TARGET_DIR="$target" CARGO_PROFILE_RELEASE_DEBUG=line-tables-only \
   CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=packed "$gpui/scripts/build-gpui-macos.sh" "${build_args[@]}") > "$dist/gpui-build.log" 2>&1 \
-  || { grep -E -A12 "^(error|warning: unused)" "$dist/gpui-build.log" | head -80 >&2; tail -15 "$dist/gpui-build.log" >&2; die "the GPUI app didn't build ($dist/gpui-build.log)"; }
+  || { grep -E -A12 "^(error|warning: unused)" "$dist/gpui-build.log" | awk 'NR <= 80' >&2; tail -15 "$dist/gpui-build.log" >&2; die "the GPUI app didn't build ($dist/gpui-build.log)"; }
 built="$work/out/Ardia.app"
 [ -x "$built/Contents/MacOS/ardia" ] || die "build-gpui-macos.sh made no Contents/MacOS/ardia"
 [ -x "$built/Contents/Helpers/ardia-plugin-host" ] || die "build-gpui-macos.sh made no Contents/Helpers/ardia-plugin-host"
@@ -100,18 +100,18 @@ set_string LSMinimumSystemVersion "$min_macos"
 set_string ACUpdateChannel "$channel"
 set_string ArdiaMacApp gpui
 set_string ArdiaGpuiCommit "$port_commit"
-python3 -I - "$rn_plist" "$plist" SUFeedURL SUPublicEDKey SUEnableAutomaticChecks SUAutomaticallyUpdate \
+python3 -I - "$release_plist" "$plist" SUFeedURL SUPublicEDKey SUEnableAutomaticChecks SUAutomaticallyUpdate \
   SUScheduledCheckInterval ACReleaseNotesURL ACFeedbackURL ACFeedbackEmail ACVideoTourURL \
-  NSCalendarsFullAccessUsageDescription CFBundleLocalizations <<'PY' || die "the update and app keys didn't carry over from the React Native Info.plist (above)"
+  NSCalendarsFullAccessUsageDescription CFBundleLocalizations <<'PY' || die "the update and app keys didn't carry over from crates/ardia-app/resources/release/Info.plist (above)"
 import plistlib, sys
 source_path, target_path, *keys = sys.argv[1:]
 source = plistlib.load(open(source_path, "rb"))
 target = plistlib.load(open(target_path, "rb"))
 for key in keys:
     if key not in source:
-        sys.exit(f"error: the React Native Info.plist has no {key}")
+        sys.exit(f"error: the release Info.plist has no {key}")
     if "$(" in repr(source[key]):
-        sys.exit(f"error: {key} in the React Native Info.plist is a build setting ({source[key]!r})")
+        sys.exit(f"error: {key} in the release Info.plist is a build setting ({source[key]!r})")
     target[key] = source[key]
 with open(target_path, "wb") as handle:
     plistlib.dump(target, handle)
@@ -128,9 +128,40 @@ dsym="$archive/dSYMs/Ardia.app.dSYM"
 ditto "$dsym_src" "$dsym"
 mv "$dsym/Contents/Resources/DWARF/ardia" "$dsym/Contents/Resources/DWARF/Ardia"
 plutil -replace CFBundleIdentifier -string com.apple.xcode.dsym.com.ardia.browser "$dsym/Contents/Info.plist" 2>/dev/null || true
+host_dsym_src=""
+for candidate in "$target/release/ardia-plugin-host.dSYM" "$target/release/ardia_plugin_host.dSYM"; do
+  if [ -d "$candidate" ]; then
+    host_dsym_src="$candidate"
+    break
+  fi
+done
+if [ -z "$host_dsym_src" ]; then
+  dsymutil "$target/release/ardia-plugin-host" -o "$work/ardia-plugin-host.dSYM" > "$dist/dsymutil-plugin-host.log" 2>&1 \
+    || die "no ardia-plugin-host.dSYM and dsymutil failed ($dist/dsymutil-plugin-host.log)"
+  host_dsym_src="$work/ardia-plugin-host.dSYM"
+fi
+host_dsym="$archive/dSYMs/ArdiaPluginHost.dSYM"
+ditto "$host_dsym_src" "$host_dsym"
+host_dwarf_src=""
+for candidate in "$host_dsym/Contents/Resources/DWARF/ardia-plugin-host" "$host_dsym/Contents/Resources/DWARF/ardia_plugin_host"; do
+  if [ -f "$candidate" ]; then
+    host_dwarf_src="$candidate"
+    break
+  fi
+done
+[ -n "$host_dwarf_src" ] || die "no DWARF binary inside $host_dsym"
+mv "$host_dwarf_src" "$host_dsym/Contents/Resources/DWARF/ArdiaPluginHost"
+plutil -replace CFBundleIdentifier -string com.apple.xcode.dsym.com.ardia.browser.plugin-host "$host_dsym/Contents/Info.plist" 2>/dev/null || true
+codesign --remove-signature "$app/Contents/MacOS/Ardia" 2>/dev/null || true
+codesign --remove-signature "$app/Contents/Helpers/ArdiaPluginHost" 2>/dev/null || true
+strip "$app/Contents/MacOS/Ardia" || die "strip failed on Contents/MacOS/Ardia"
+strip "$app/Contents/Helpers/ArdiaPluginHost" || die "strip failed on Contents/Helpers/ArdiaPluginHost"
 binary_uuids="$(dwarfdump --uuid "$app/Contents/MacOS/Ardia" | awk '{ print $2 }' | sort)"
 dsym_uuids="$(dwarfdump --uuid "$dsym/Contents/Resources/DWARF/Ardia" | awk '{ print $2 }' | sort)"
 [ -n "$binary_uuids" ] && [ "$binary_uuids" = "$dsym_uuids" ] || die "the dSYM ($dsym_uuids) isn't the executable's ($binary_uuids)"
+host_binary_uuids="$(dwarfdump --uuid "$app/Contents/Helpers/ArdiaPluginHost" | awk '{ print $2 }' | sort)"
+host_dsym_uuids="$(dwarfdump --uuid "$host_dsym/Contents/Resources/DWARF/ArdiaPluginHost" | awk '{ print $2 }' | sort)"
+[ -n "$host_binary_uuids" ] && [ "$host_binary_uuids" = "$host_dsym_uuids" ] || die "the helper dSYM ($host_dsym_uuids) isn't ArdiaPluginHost's ($host_binary_uuids)"
 
 echo "==> Sign ad hoc (the sign phase signs it Developer ID)"
 codesign --force --sign - "$app/Contents/Helpers/ArdiaPluginHost"

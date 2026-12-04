@@ -49,7 +49,7 @@ import { useSearchFromDockedMenu, useSearchOpen, useSearchSession } from "../../
 import { cancelSearch } from "../../state/browse/store";
 import { useTab } from "../../state/tabs/hooks";
 import type { BrowserTab } from "../../state/tabs/tabModels";
-import { ConfirmDialog, FloatingMenu, font, iconRoles, MaterialIconButton, menuLayout, PressInPlace, shape, Sheet, smoothCorners, space, stroke, Symbol, tabsMotion, ToggleRow as SharedToggleRow, useDesign, usePressStyle, useTheme, type SymbolName } from "../ui";
+import { concentricRadius, ConfirmDialog, FloatingMenu, font, iconRoles, MaterialIconButton, menuLayout, PressInPlace, shape, Sheet, smoothCorners, space, stroke, Symbol, tabsMotion, ToggleRow as SharedToggleRow, useDesign, usePressStyle, useTheme, type SymbolName } from "../ui";
 import { MaterialPageMenu, MaterialPageMenuItems, MaterialSiteSettingsContent, MaterialSiteSettingsHeader } from "./MaterialPageMenu";
 import { countSearchExpansion, MaterialSearchField, MaterialSearchResults, useMaterialSheetSearch } from "../search/MaterialSearchView";
 import { barAddress } from "./FloatingBar";
@@ -63,6 +63,7 @@ import { MaterialSheet, useMaterialRipple } from "../ui/MaterialSurfaces";
 import { materialBottomBar, materialShape, materialSize, materialType } from "../ui/materialTokens";
 import { syncOffered } from "../../state/sync/offer";
 import { usePageSummariesEnabled } from "../../state/pageSummary/enabled";
+import { fillCurrentPassword, usePasswordFillOffered } from "../../state/page/passwords";
 
 const PAGE_MENU_LIST_HEIGHT_RATIO = 0.52;
 const countPageMenuExpansion = () => countUsage("site_settings_sheet_expanded");
@@ -145,7 +146,7 @@ function DrawnPageMenu({ tabId, model, open, onHidden }: PageMenuProps & { model
         {confirmation}
         <LayoutAnimationConfig skipEntering>
           <Animated.View key={page} entering={FadeIn.duration(tabsMotion.surfaceFade)} exiting={FadeOut.duration(tabsMotion.surfaceFade)} style={styles.subpageSwap}>
-            {page === "siteSettings" ? <MenuSiteSettings /> : <PageMenuWords tabId={tabId} model={model} onTranslate={translate} showing={opening} />}
+            {page === "siteSettings" ? <MenuSiteSettings /> : <PageMenuWords tabId={tabId} model={model} onTranslate={translate} showing={opening} edges={SHEET_MENU_EDGES} />}
           </Animated.View>
         </LayoutAnimationConfig>
       </Sheet>
@@ -166,6 +167,8 @@ function DrawnPageMenu({ tabId, model, open, onHidden }: PageMenuProps & { model
     </Sheet>
   );
 }
+
+const SHEET_MENU_EDGES = { top: concentricRadius(menuLayout.sheetRadius, pageMenuCards.padding), bottom: pageMenuCards.groupRadius } as const;
 
 function DockedPageMenu({ tabId, tab, model, page, open, onHidden, onTranslate, children }: { tabId: string; tab: BrowserTab | null; model: MenuModel; page: MenuPage; open: boolean; onHidden: () => void; onTranslate: () => void; children: ReactNode }) {
   const { height } = useWindowDimensions();
@@ -285,6 +288,7 @@ function MenuMain({ tabId, model, onTranslate }: { tabId: string; model: MenuMod
   const { fontScale } = useWindowDimensions();
   const large = fontScale >= copy().menuLargeTextScale;
   const offersSummary = usePageSummariesEnabled() && canSummarizePages();
+  const offersPasswords = usePasswordFillOffered(tabId);
   return (
     <ScrollView contentContainerStyle={styles.column} bounces={false}>
       <NavigationCapsule tabId={tabId} />
@@ -302,7 +306,8 @@ function MenuMain({ tabId, model, onTranslate }: { tabId: string; model: MenuMod
         </View>
       )}
       <Group>
-        <Row icon="textMagnifyingglass" title="Find on Page" enabled={model.find} divider={offersSummary || model.pageRows} onPress={showFind} />
+        <Row icon="textMagnifyingglass" title="Find on Page" enabled={model.find} divider={offersPasswords || offersSummary || model.pageRows} onPress={showFind} />
+        {offersPasswords ? <Row icon="lockFill" title="Fill Password" enabled divider={offersSummary || model.pageRows} onPress={fillCurrentPassword} /> : null}
         {offersSummary ? <Row icon="sparkles" title="Summarize Page" enabled={model.summarize} divider={model.pageRows} onPress={summarizeCurrentPage} /> : null}
         {model.pageRows ? <SendRow tabId={tabId} enabled={model.isWebPage} /> : null}
         {model.pageRows ? <Row icon="translate" title={model.translateTitle} enabled={model.translate} divider={canPrintPages()} onPress={onTranslate} /> : null}

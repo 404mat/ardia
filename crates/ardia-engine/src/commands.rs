@@ -293,6 +293,9 @@ pub enum GlobalCommand {
     SetAutoPictureInPicture {
         enabled: bool,
     },
+    SetPictureInPictureClosePausesVideo {
+        pauses: bool,
+    },
     SetVideoUpscaling {
         enabled: bool,
     },
@@ -307,6 +310,8 @@ pub enum GlobalCommand {
     AskBeforeTerminating,
     AnswerTerminate {
         quit: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attempt: Option<String>,
     },
 }
 

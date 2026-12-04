@@ -85,7 +85,8 @@ class WindowHost : public TabStripModelObserver,
   static WindowHost* ForContents(content::WebContents* contents);
 
   Browser* BrowserFor(Profile* profile);
-  bool AdmitsTabsFor(Profile* profile) const;
+  enum class TabAdmission { kReady, kBusy, kRefused };
+  TabAdmission AdmitTabsFor(Profile* profile) const;
   static bool LetsTabsGo(BrowserWindowInterface* browser,
                          content::WebContents* contents);
   Browser* ExistingBrowserFor(Profile* profile) const;
@@ -93,8 +94,9 @@ class WindowHost : public TabStripModelObserver,
   bool HasTabAskingBeforeLeaving() const;
   static bool AnyTabAskingBeforeLeaving();
   static void ResumeClosesAfterLeaveAsk();
+  static void CloseBrowserlessWindows();
   void SetActiveProfile(Profile* profile);
-  Profile* active_profile() const { return active_profile_; }
+  Profile* active_profile() const { return active_profile_.get(); }
   void NoteHostActivated(Browser* browser);
   bool IsUsersWindow();
   void RequestActivation(Browser* browser);
@@ -156,6 +158,7 @@ class WindowHost : public TabStripModelObserver,
   void CancelClose();
   void CommitClose();
   void CloseWidget();
+  void FinishWidgetClose(bool immediate);
   int DownloadsCancelledByClose() const;
 
   __weak ArdiaCoreWindow* owner_;
@@ -165,7 +168,7 @@ class WindowHost : public TabStripModelObserver,
   NSView* __strong host_view_;
   std::map<Profile*, raw_ptr<Browser>> browsers_;
   std::map<const Browser*, base::CallbackListSubscription> close_cancelled_;
-  raw_ptr<Profile> active_profile_ = nullptr;
+  base::WeakPtr<Profile> active_profile_;
   CloseState close_state_ = CloseState::kOpen;
   raw_ptr<Browser> asking_ = nullptr;
   bool waiting_for_leave_ask_ = false;
@@ -273,6 +276,9 @@ class ACWebContentsDelegate : public BrowserWebContentsDelegate {
       const blink::mojom::WindowFeatures& window_features,
       bool user_gesture,
       bool* was_blocked) override;
+  void RunFileChooser(content::RenderFrameHost* render_frame_host,
+                      scoped_refptr<content::FileSelectListener> listener,
+                      const blink::mojom::FileChooserParams& params) override;
 
  private:
   base::WeakPtr<WindowHost> host_;

@@ -171,9 +171,8 @@ function fakeGithub({
   repoLabels = vouch.LABEL_SPECS.map(({ name }) => ({ name })),
   runs = {},
   androidRuns = {},
-  linuxRuns = {},
-  windowsRuns = {},
-  macRuns = {},
+  linuxEngineRuns = {},
+  gpuiRuns = {},
   jobs = {},
   currentList = FILES.list,
   defaultBranch = "main",
@@ -249,7 +248,7 @@ function fakeGithub({
     },
     actions: {
       listWorkflowRuns: record("actions.listWorkflowRuns", ({ head_sha, workflow_id }) => {
-        const found = ({ "ios.yml": runs, "android.yml": androidRuns, "linux.yml": linuxRuns, "windows.yml": windowsRuns, "mac.yml": macRuns }[workflow_id] || {})[head_sha] || [];
+        const found = ({ "ios.yml": runs, "android.yml": androidRuns, "linux-engine-fixtures.yml": linuxEngineRuns, "gpui.yml": gpuiRuns }[workflow_id] || {})[head_sha] || [];
         return { data: { workflow_runs: typeof found === "function" ? found() : found } };
       }),
       listJobsForWorkflowRun: record("actions.listJobsForWorkflowRun", ({ run_id }) => ({ data: jobs[run_id] || [] })),
@@ -651,21 +650,16 @@ test("the run-ci label waits for a run that is still deciding, then starts its s
   assert.deepEqual(github.named("actions.reRunWorkflow").map((call) => call.params.run_id), [900]);
 });
 
-test("a Windows build waiting at the gate starts with the iPhone one", async () => {
-  const windowsWaiting = [
+test("a Linux engine fixture run waiting at the gate starts with the iPhone one", async () => {
+  const linuxWaiting = [
     { name: "gate", conclusion: "success" },
-    { name: "javascript", conclusion: "skipped" },
-    { name: "app", conclusion: "skipped" },
-    { name: "arm64-app", conclusion: "skipped" },
-    { name: "x64", conclusion: "skipped" },
-    { name: "x64-gate", conclusion: "skipped" },
-    { name: "arm64", conclusion: "skipped" },
-    { name: "arm64-gate", conclusion: "skipped" },
+    { name: "checks (scripts)", conclusion: "skipped" },
+    { name: "checks (engine fixtures)", conclusion: "skipped" },
   ];
   const github = fakeGithub({
     runs: { s9: [runOf(9, 900)] },
-    windowsRuns: { s9: [runOf(9, 960)] },
-    jobs: { 900: GATE_SKIPPED, 960: windowsWaiting },
+    linuxEngineRuns: { s9: [runOf(9, 960)] },
+    jobs: { 900: GATE_SKIPPED, 960: linuxWaiting },
   });
   await invoke("run", {
     github,
@@ -681,7 +675,7 @@ test("a fork build that ran, with its route job skipped, is not started again", 
   const github = fakeGithub({
     runs: { s9: [runOf(9, 900)] },
     androidRuns: { s9: [runOf(9, 950)] },
-    linuxRuns: { s9: [runOf(9, 970)] },
+    linuxEngineRuns: { s9: [runOf(9, 970)] },
     jobs: { 900: GATE_SKIPPED, 950: built, 970: waiting },
   });
   await invoke("run", {
@@ -696,8 +690,8 @@ test("the run-ci label re-runs the skipped build of every gated workflow", async
   const github = fakeGithub({
     runs: { s9: [runOf(9, 900)] },
     androidRuns: { s9: [runOf(9, 950)] },
-    linuxRuns: { s9: [runOf(9, 970)] },
-    macRuns: { s9: [runOf(9, 990)] },
+    linuxEngineRuns: { s9: [runOf(9, 970)] },
+    gpuiRuns: { s9: [runOf(9, 990)] },
     jobs: { 900: GATE_SKIPPED, 950: GATE_SKIPPED, 970: GATE_SKIPPED, 990: [{ name: "gate", conclusion: "success" }, { name: "compile (Debug)", conclusion: "skipped" }] },
   });
   await invoke("run", {
@@ -992,7 +986,7 @@ test("a review bot's block in the description is not the author's media", () => 
   assert.ok(vouch.hasMedia(`${greptile}\n\n${coderabbit}\n\n${SHOT}`));
 });
 
-test("closing references use linked-issue.yml's rule", () => {
+test("closing references use the Land gate's rule", () => {
   assert.deepEqual(vouch.closingIssueNumbers("Closes #12, fixes: #3\nResolved #12\nFIXED #40"), [3, 12, 40]);
   assert.deepEqual(vouch.closingIssueNumbers("prefixes #5 and closes#6 and refs #7 and fix\n#8"), []);
 });
@@ -1248,12 +1242,24 @@ test("an unknown mergeable state is asked again, and when it stays unknown the l
   assert.deepEqual(ruleWrites(cleanGithub)[0], ["add", 92, READY]);
 });
 
+test("a failed check the retired Linked issue workflow left on a head never keeps a pull request incomplete, since nothing can re-run it", async () => {
+  const left = (event) => ({ __typename: "CheckRun", name: "linked-issue", status: "COMPLETED", conclusion: "FAILURE", startedAt: "2026-11-15T01:00:00Z", checkSuite: { workflowRun: { event, workflow: { name: "Linked issue" } } } });
+  const retired = fresh(94, "stranger", { checks: [left("pull_request_target")] });
+  const github = fakeGithub({ pulls: [retired], issues: [BUG] });
+  await event(github, "edited", retired);
+  assert.deepEqual(ruleWrites(github)[0], ["add", 94, READY]);
+  const live = fresh(95, "stranger", { checks: [left("pull_request")] });
+  const other = fakeGithub({ pulls: [live], issues: [BUG] });
+  await event(other, "edited", live);
+  assert.deepEqual(ruleWrites(other)[0], ["add", 95, INCOMPLETE]);
+});
+
 test("open bot review threads and failing head checks keep a pull request incomplete", async () => {
   const pull = fresh(93, "stranger", {
     threads: [{ by: "coderabbitai[bot]" }, { by: "alice" }],
     checks: [
-      { __typename: "CheckRun", name: "linked-issue", status: "COMPLETED", conclusion: "FAILURE", startedAt: "2026-11-15T01:00:00Z", checkSuite: { workflowRun: { workflow: { name: "Linked issue" } } } },
-      { __typename: "CheckRun", name: "linked-issue", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-11-15T02:00:00Z", checkSuite: { workflowRun: { workflow: { name: "Linked issue" } } } },
+      { __typename: "CheckRun", name: "conventions", status: "COMPLETED", conclusion: "FAILURE", startedAt: "2026-11-15T01:00:00Z", checkSuite: { workflowRun: { event: "pull_request", workflow: { name: "Conventions" } } } },
+      { __typename: "CheckRun", name: "conventions", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-11-15T02:00:00Z", checkSuite: { workflowRun: { event: "pull_request", workflow: { name: "Conventions" } } } },
       { __typename: "CheckRun", name: "app", status: "IN_PROGRESS", conclusion: null, startedAt: "2026-11-15T02:00:00Z" },
     ],
   });

@@ -13,8 +13,8 @@ import { floatingBarClearance, floatingPillClearance, materialPillClearance, pag
 import { IDLE_TOAST_TOUCH, toastTouchDown, toastTouchDrag, toastTouchMove, toastTouchUp, type ToastTouch } from "../../state/toasts/touch";
 import { FLOATING_BAR_PLACE, floatingBarCenter } from "../../lib/deckGeometry";
 import { activatesToast, dismissesToast, toastAnnouncement, toastDragReturn, toastSemantics } from "../../state/toasts/semantics";
-import { dismissToast, holdToast, tapToast, type Toast, type ToastAction, type ToastIcon, type ToastTile } from "../../state/toasts/store";
-import { browseLayout, chromeLayout, font, PlateSymbol, PlateText, press, space, stroke, SurfaceInkProvider, Symbol, tabsMotion, toastLayout, toastMotion, useDesign, useSurfaceInk, useTheme, type SymbolName, useReduceMotion } from "../ui";
+import { dismissToast, holdToast, noteToastRoom, tapToast, type Toast, type ToastAction, type ToastIcon, type ToastTile } from "../../state/toasts/store";
+import { browseLayout, chromeLayout, concentricRadius, font, PlateSymbol, PlateText, press, space, stroke, SurfaceInkProvider, Symbol, tabsMotion, toastLayout, toastMotion, useDesign, useSurfaceInk, useTheme, type SymbolName, useReduceMotion } from "../ui";
 import { toastGesture, toastTileInk } from "./toastTokens";
 import { materialBarPill, materialBottomBar } from "../ui/materialTokens";
 import { IncognitoLook, rolesFor } from "../ui/theme";
@@ -158,6 +158,13 @@ function useShownToast(reduceMotion: boolean) {
 function ToastView({ spot }: { spot: ToastSpot }) {
   const reduceMotion = useReduceMotion();
   const { toast, card, appear, departing } = useShownToast(reduceMotion);
+  const [height, setHeight] = useState(0);
+  useLayoutEffect(() => {
+    if (Platform.OS === "android") noteToastRoom(card ? height + spot.gap : 0);
+    return () => {
+      if (Platform.OS === "android") noteToastRoom(0);
+    };
+  }, [card?.id, height, spot.gap]);
   const drag = useSharedValue(0);
   const pressed = useSharedValue(0);
   const actionable = useSharedValue(false);
@@ -197,6 +204,7 @@ function ToastView({ spot }: { spot: ToastSpot }) {
       <GestureDetector gesture={gesture}>
         <Animated.View
           testID="toast"
+          onLayout={(event) => setHeight(event.nativeEvent.layout.height)}
           collapsable={false}
           accessible={live}
           importantForAccessibility={live ? "yes" : "no-hide-descendants"}
@@ -406,7 +414,7 @@ const styles = StyleSheet.create({
     borderCurve: "continuous",
     overflow: "hidden",
   },
-  tile: { width: toastLayout.tile, height: toastLayout.tile, borderRadius: toastLayout.tileRadius, borderCurve: "continuous", alignItems: "center", justifyContent: "center" },
+  tile: { width: toastLayout.tile, height: toastLayout.tile, borderRadius: concentricRadius(toastLayout.radius, toastLayout.leadingPadding), borderCurve: "continuous", alignItems: "center", justifyContent: "center" },
   lines: { flex: 1, minWidth: 0, gap: toastLayout.textGap },
   title: { fontWeight: "600" },
   detail: { fontWeight: "400" },

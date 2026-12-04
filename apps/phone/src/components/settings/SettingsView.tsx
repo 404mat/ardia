@@ -6,6 +6,7 @@ import { FilterListDetailPage, FilterListsPage, MyFiltersPage, TrustedSitesPage 
 import { AboutPage, ClearDataPage, LicensesPage } from "./DataPages";
 import { AppearancePage } from "./AppearancePage";
 import { ThemePage } from "./ThemePage";
+import { AppIconPage } from "./AppIconPage";
 import { SettingsRoot } from "./SettingsRoot";
 import { SearchEnginePage, SiteSettingsPage } from "./SitePages";
 import { SyncConnect } from "../sync/SyncConnect";
@@ -16,12 +17,14 @@ import { useTabs } from "../../state/tabs/store";
 import { setConnectPhrase } from "../../state/sync/connectDraft";
 import { SyncPage } from "../sync/SyncPage";
 import { DefaultBrowserPage } from "./DefaultBrowserPage";
+import { PasswordsPage } from "./PasswordsPage";
 import { WhatsSentPage } from "./WhatsSentPage";
 import { popSettings, pushSettings, settingsRouteKey } from "../../state/settings/nav";
 import { ExpoSettingsStack } from "./ExpoSettingsStack";
 import { BrowseForMePage } from "./BrowseForMePage";
+import { TalkToMeNoticesPage } from "./TalkToMeSettings";
 import { PageSummaryPage } from "./PageSummaryPage";
-import { ExperimentalPane, GeneralPane, SearchPane, TabsPane } from "./SettingsPanes";
+import { ExperimentalPane, GeneralPane, PictureInPicturePane, SearchPane, TabsPane } from "./SettingsPanes";
 import { DesignProvider, rolesFor, settingsBarInk, SheetHiddenContext, useDesign, useTheme } from "../ui";
 import { SettingsFormColorsContext } from "./SettingsKit";
 import { SettingsPageOpenedContext } from "./settingsOpened";
@@ -39,6 +42,8 @@ export function SettingsPageFor({ route }: { route: SettingsRoute }) {
       return <AppearancePage />;
     case "theme":
       return <ThemePage />;
+    case "appIcon":
+      return <AppIconPage />;
     case "searchEngine":
       return <SearchEnginePage />;
     case "siteSettings":
@@ -57,6 +62,8 @@ export function SettingsPageFor({ route }: { route: SettingsRoute }) {
       return <SyncPage />;
     case "defaultBrowser":
       return <DefaultBrowserPage />;
+    case "passwords":
+      return <PasswordsPage />;
     case "syncConnect":
       return <SyncConnect onClose={popSettings} onConnected={popSettings} />;
     case "syncWords":
@@ -80,6 +87,8 @@ export function SettingsPageFor({ route }: { route: SettingsRoute }) {
       return <AboutPage />;
     case "licenses":
       return <LicensesPage />;
+    case "talkToMeNotices":
+      return <TalkToMeNoticesPage />;
     case "whatsSent":
       return <WhatsSentPage />;
     case "browseForMe":
@@ -87,7 +96,7 @@ export function SettingsPageFor({ route }: { route: SettingsRoute }) {
     case "pageSummary":
       return <PageSummaryPage />;
     case "pictureInPicture":
-      return null;
+      return <PictureInPicturePane />;
   }
 }
 

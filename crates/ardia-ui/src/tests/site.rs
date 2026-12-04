@@ -409,6 +409,51 @@ fn selection_search_bar_appears_after_its_delay(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn scrolling_over_the_selection_search_bar_dismisses_it(cx: &mut TestAppContext) {
+    let (browser, tab) = web_browser(cx);
+    browser.host.set_page_selection(
+        tab,
+        Some(PageSelection {
+            text: "rust gpui".into(),
+            rect: SelectionRect {
+                x: 200.0,
+                y: 200.0,
+                width: 80.0,
+                height: 16.0,
+            },
+        }),
+    );
+    send(&browser, cx, Msg::Site(SiteMsg::SelectionChanged));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    browser.redraw(cx);
+    let bar = browser.bounds(cx, "selection-bar").expect("the bar shows");
+    let tabs = browser.tab_count();
+    {
+        let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
+        for _ in 0..5 {
+            visual.simulate_event(gpui::ScrollEvent {
+                position: bar.center(),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(40.))),
+                ..Default::default()
+            });
+            visual.run_until_parked();
+        }
+    }
+    browser.redraw(cx);
+    assert!(
+        browser.bounds(cx, "selection-bar").is_none(),
+        "a scroll over the bar hides it"
+    );
+    assert!(
+        answers(&browser).contains(&SiteAnswer::DismissSelection),
+        "the app drops the page's selection too, so the bar doesn't return"
+    );
+    assert_eq!(browser.tab_count(), tabs, "the scroll doesn't search");
+}
+
+#[gpui::test]
 fn translate_rows_answer_and_open_the_language_menu(cx: &mut TestAppContext) {
     let (browser, tab) = web_browser(cx);
     browser.host.set_site_panel(
@@ -473,6 +518,40 @@ fn zoom_bubble_opens_with_the_address_field_in_the_sidebar(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn a_zoom_reset_at_100_percent_still_reaches_the_page(cx: &mut TestAppContext) {
+    let (browser, tab) = web_browser(cx);
+    let resets = |browser: &Browser| {
+        browser
+            .host
+            .calls()
+            .into_iter()
+            .filter(|call| {
+                *call
+                    == HostCall::ZoomStep {
+                        tab: tab.clone(),
+                        direction: 0,
+                    }
+            })
+            .count()
+    };
+    assert_eq!(browser.state().tab(tab.as_str()).expect("tab").zoom, 1.0);
+    browser.keys(cx, "cmd-0");
+    assert_eq!(
+        resets(&browser),
+        1,
+        "⌘0 at 100% still resets the page, which is what clears a trackpad pinch"
+    );
+    send(&browser, cx, Msg::TogglePopover(Popover::SiteControls));
+    browser.click(cx, "site-more");
+    browser.click(cx, "site-zoom-reset");
+    assert_eq!(
+        resets(&browser),
+        2,
+        "Site Controls' Reset at 100% resets the page too"
+    );
+}
+
+#[gpui::test]
 fn a_menu_zoom_handed_to_the_window_zooms_once_and_shows_the_bubble(cx: &mut TestAppContext) {
     let (browser, tab) = web_browser(cx);
     let zooms = |browser: &Browser| {
@@ -480,7 +559,7 @@ fn a_menu_zoom_handed_to_the_window_zooms_once_and_shows_the_bubble(cx: &mut Tes
             .host
             .calls()
             .into_iter()
-            .filter(|call| matches!(call, HostCall::Zoom { tab: t, .. } if *t == tab))
+            .filter(|call| matches!(call, HostCall::ZoomStep { tab: t, .. } if *t == tab))
             .count()
     };
     let before = zooms(&browser);

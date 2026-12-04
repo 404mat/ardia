@@ -893,3 +893,500 @@ fn extension_profile_pages_count_each_open_and_the_ones_sent_to_another_window()
     let fields = ardia_telemetry::counts::take(on.as_ref());
     assert_eq!(field(&fields, "extension_profile_page_opens"), 0);
 }
+
+#[test]
+fn arc_full_multi_space_import_reuses_single_main_window_and_skips_private_or_small_windows() {
+    let app = coordinator(|engine| {
+        engine.set_service_handler("ac_history_import", |_, _| Ok(json!({ "ok": true })));
+        engine.set_service_handler("ac_bookmarks_apply", |_, _| Ok(json!({ "skipped": 0 })));
+    });
+    let main_window = app.store().snapshot().window_order[0].clone();
+    let _incognito = app
+        .dispatch_action(ardia_state::Action::OpenWindow {
+            kind: ardia_state::windows::WindowKind::Incognito,
+            profile: None,
+            url: None,
+            frame: None,
+        })
+        .expect("incognito window")
+        .window
+        .expect("incognito id");
+    let _little = app
+        .dispatch_action(ardia_state::Action::OpenWindow {
+            kind: ardia_state::windows::WindowKind::LittleArdia,
+            profile: None,
+            url: None,
+            frame: None,
+        })
+        .expect("little window")
+        .window
+        .expect("little id");
+    app.pump();
+    let windows_before = app.store().snapshot().window_order.len();
+    let make_space = |i: usize, profile_id: &str| SpaceSuggestion {
+        id: format!("S-{i}"),
+        name: format!("Space {i}"),
+        profile_id: profile_id.into(),
+        pinned: vec![
+            PinNode {
+                title: format!("Pin {i}"),
+                url: Some(format!("https://pin-{i}.example/")),
+                ..PinNode::default()
+            },
+            PinNode {
+                title: format!("Folder {i}"),
+                children: vec![PinNode {
+                    title: format!("Nested {i}"),
+                    url: Some(format!("https://nested-{i}.example/")),
+                    ..PinNode::default()
+                }],
+                ..PinNode::default()
+            },
+        ],
+        tabs: vec![ImportedTab {
+            url: format!("https://today-{i}.example/"),
+            title: format!("Today {i}"),
+            ..ImportedTab::default()
+        }],
+        ..SpaceSuggestion::default()
+    };
+    let read = vec![
+        ReadProfile {
+            name: "Default".into(),
+            spaces: Some(Ok(vec![
+                make_space(0, "Default"),
+                make_space(1, "Default"),
+                make_space(2, "Default"),
+            ])),
+            favorites: Some(Ok(vec![ImportedTab {
+                url: "https://fav-default.example/".into(),
+                title: "Fav".into(),
+                pinned: true,
+                ..ImportedTab::default()
+            }])),
+            history: Some(Ok(vec![
+                HistoryEntry {
+                    url: "https://h1.example/".into(),
+                    title: "H1".into(),
+                    visits: 1,
+                    last_visit_ms: 1_700_000_000_000.0,
+                },
+                HistoryEntry {
+                    url: "https://inf.example/".into(),
+                    title: "Inf".into(),
+                    visits: 1,
+                    last_visit_ms: f64::INFINITY,
+                },
+            ])),
+            ..ReadProfile::default()
+        },
+        ReadProfile {
+            name: "Work Profile".into(),
+            spaces: Some(Ok(vec![
+                make_space(3, "Profile 1"),
+                make_space(4, "Profile 1"),
+                make_space(5, "Profile 1"),
+            ])),
+            favorites: Some(Ok(vec![ImportedTab {
+                url: "https://fav-work.example/".into(),
+                title: "Fav Work".into(),
+                pinned: true,
+                ..ImportedTab::default()
+            }])),
+            ..ReadProfile::default()
+        },
+    ];
+    let plan = ImportPlan {
+        source_id: "arc".into(),
+        source_name: "Arc".into(),
+        kinds: vec![
+            "tabs".into(),
+            "spaces".into(),
+            "pinnedTabs".into(),
+            "favorites".into(),
+            "history".into(),
+        ],
+        ..Default::default()
+    };
+    apply(&app, plan, read);
+    let state = app.store().snapshot();
+    assert_eq!(state.window_order.len(), windows_before);
+    assert_eq!(state.profile_order.len(), 6);
+    assert_eq!(stage(&app, "history").done, 1);
+    let imported_tabs: Vec<_> = state
+        .tabs
+        .values()
+        .filter(|t| t.url.ends_with(".example/"))
+        .collect();
+    assert_eq!(imported_tabs.len(), 20);
+    assert!(
+        imported_tabs
+            .iter()
+            .all(|t| t.window_id == main_window && !t.profile_id.is_incognito())
+    );
+}
+
+#[test]
+fn open_folder_tree_dedupes_against_open_tabs_instead_of_pinned_tabs() {
+    let app = coordinator(|_| {});
+    let profile = app.store().snapshot().last_active_profile();
+    let pinned = IncomingTab {
+        url: "https://shared.example/".into(),
+        title: "Shared".into(),
+        custom_title: None,
+        pin: Some(ardia_state::model::TabPin::Row),
+        split_id: None,
+    };
+    assert_eq!(
+        app.import_tab_list(&profile, &[pinned], None, false).len(),
+        1
+    );
+    let open = IncomingTab {
+        url: "https://open.example/".into(),
+        title: "Open".into(),
+        custom_title: None,
+        pin: None,
+        split_id: None,
+    };
+    assert_eq!(app.import_tab_list(&profile, &[open], None, false).len(), 1);
+    let folder = PinNode {
+        title: "Open Group".into(),
+        children: vec![
+            PinNode {
+                title: "Shared".into(),
+                url: Some("https://shared.example/".into()),
+                ..PinNode::default()
+            },
+            PinNode {
+                title: "Open".into(),
+                url: Some("https://open.example/".into()),
+                ..PinNode::default()
+            },
+        ],
+        ..PinNode::default()
+    };
+    let mut skipped = 0;
+    let (tabs, groups) = app.import_folder_tree(&profile, &folder, false, &mut skipped);
+    assert_eq!((tabs, groups, skipped), (1, 1, 0));
+    let state = app.store().snapshot();
+    let group = state
+        .groups
+        .values()
+        .find(|g| g.name == "Open Group")
+        .expect("open group created");
+    assert!(!group.pinned);
+    assert_eq!(group.tab_ids.len(), 1);
+    assert_eq!(
+        state.tab(group.tab_ids[0].as_str()).unwrap().url,
+        "https://shared.example/"
+    );
+}
+
+#[test]
+fn store_pages_open_in_requested_profile_within_single_main_window() {
+    let app = coordinator(|_| {});
+    let work = app
+        .dispatch_action(ardia_state::Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .expect("work profile")
+        .profile
+        .expect("work id");
+    let url =
+        "https://chromewebstore.google.com/detail/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned();
+    app.open_store_pages(&work, std::slice::from_ref(&url));
+    let state = app.store().snapshot();
+    assert_eq!(state.window_order.len(), 1);
+    let opened = state
+        .tabs
+        .values()
+        .find(|t| t.url == url)
+        .expect("store page opened");
+    assert_eq!(opened.profile_id, work);
+}
+
+#[test]
+fn pinned_folder_dedupes_same_url_across_nested_folders() {
+    let app = coordinator(|_| {});
+    let profile = app.store().snapshot().last_active_profile();
+    let folder = PinNode {
+        title: "Outer".into(),
+        children: vec![
+            PinNode {
+                title: "Same".into(),
+                url: Some("https://dup.example/".into()),
+                ..PinNode::default()
+            },
+            PinNode {
+                title: "Inner".into(),
+                children: vec![
+                    PinNode {
+                        title: "Same Again".into(),
+                        url: Some("https://dup.example/#frag".into()),
+                        ..PinNode::default()
+                    },
+                    PinNode {
+                        title: "Unique".into(),
+                        url: Some("https://unique.example/".into()),
+                        ..PinNode::default()
+                    },
+                ],
+                ..PinNode::default()
+            },
+        ],
+        ..PinNode::default()
+    };
+    let mut skipped = 0;
+    let (tabs, groups) = app.import_folder_tree(&profile, &folder, true, &mut skipped);
+    assert_eq!((tabs, groups, skipped), (2, 2, 0));
+    let state = app.store().snapshot();
+    assert_eq!(
+        state
+            .tabs
+            .values()
+            .filter(|t| t.url.starts_with("https://dup.example/"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn store_pages_open_a_main_window_instead_of_using_little_ardia() {
+    let app = coordinator(|_| {});
+    let profile = app.store().snapshot().last_active_profile();
+    let initial = app.store().snapshot().window_order[0].clone();
+    let little = app
+        .dispatch_action(ardia_state::Action::OpenWindow {
+            kind: ardia_state::windows::WindowKind::LittleArdia,
+            profile: None,
+            url: None,
+            frame: None,
+        })
+        .expect("little window")
+        .window
+        .expect("little id");
+    let _ = app.dispatch_action(ardia_state::Action::CloseWindow { window: initial });
+    app.pump();
+    let url =
+        "https://chromewebstore.google.com/detail/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned();
+    app.open_store_pages(&profile, std::slice::from_ref(&url));
+    let state = app.store().snapshot();
+    let opened = state
+        .tabs
+        .values()
+        .find(|t| t.url == url)
+        .expect("store page opened");
+    assert_ne!(opened.window_id, little);
+    assert_eq!(
+        state.window(opened.window_id.as_str()).unwrap().kind,
+        ardia_state::windows::WindowKind::Main
+    );
+}
+
+#[test]
+fn import_space_preserves_interleaved_pins_and_folders_across_positions() {
+    for (label, position, active_setup) in [
+        ("top", "top", "plain"),
+        ("next-group", "nextToCurrent", "group"),
+        ("next-split", "nextToCurrent", "split"),
+        ("bottom", "bottom", "plain"),
+    ] {
+        let app = coordinator(|_| {});
+        let _ = app.dispatch_action(ardia_state::Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new()
+                .set("newTabPosition", serde_json::json!(position)),
+            from_sync: false,
+        });
+        let profile = app.store().snapshot().last_active_profile();
+        let win = app.store().snapshot().window_order[0].clone();
+        let seed_a = app
+            .dispatch_action(ardia_state::Action::NewTab {
+                window: win.clone(),
+                tab: ardia_state::actions::NewTab {
+                    url: Some("https://seed-a.example/".into()),
+                    profile: Some(profile.clone()),
+                    ..Default::default()
+                },
+            })
+            .expect("seed a")
+            .tab
+            .expect("seed a id");
+        let seed_b = app
+            .dispatch_action(ardia_state::Action::NewTab {
+                window: win.clone(),
+                tab: ardia_state::actions::NewTab {
+                    url: Some("https://seed-b.example/".into()),
+                    profile: Some(profile.clone()),
+                    ..Default::default()
+                },
+            })
+            .expect("seed b")
+            .tab
+            .expect("seed b id");
+        match active_setup {
+            "group" => {
+                let _ = app.dispatch_action(ardia_state::Action::GroupTabs {
+                    tabs: vec![seed_a.clone(), seed_b],
+                    name: "Existing".into(),
+                    pinned: false,
+                });
+                let _ = app.dispatch_action(ardia_state::Action::ActivateTab { tab: seed_a });
+            }
+            "split" => {
+                let _ = app.dispatch_action(ardia_state::Action::SplitTabs {
+                    tabs: vec![seed_a.clone(), seed_b],
+                    orientation: ardia_state::model::Orientation::Horizontal,
+                });
+                let _ = app.dispatch_action(ardia_state::Action::ActivateTab { tab: seed_a });
+            }
+            _ => {}
+        }
+
+        let pin_link = |title: &str, url: &str| crate::import_readers::PinNode {
+            title: title.into(),
+            url: Some(url.into()),
+            ..Default::default()
+        };
+        let open_tab = |title: &str, url: &str| crate::import_readers::ImportedTab {
+            title: title.into(),
+            url: url.into(),
+            ..Default::default()
+        };
+        let space = crate::import_readers::SpaceSuggestion {
+            id: "sp-1".into(),
+            name: "Main".into(),
+            favorites: vec![
+                open_tab("Fav 1", "https://fav1.example/"),
+                open_tab("Fav 2", "https://fav2.example/"),
+            ],
+            pinned: vec![
+                crate::import_readers::PinNode {
+                    title: "Folder 1".into(),
+                    children: vec![
+                        pin_link("A1", "https://a1.example/"),
+                        pin_link("A2", "https://a2.example/"),
+                        pin_link("A3", "https://a3.example/"),
+                    ],
+                    ..Default::default()
+                },
+                pin_link("Row 1", "https://row1.example/"),
+                crate::import_readers::PinNode {
+                    title: "Folder 2".into(),
+                    children: vec![
+                        pin_link("B1", "https://b1.example/"),
+                        crate::import_readers::PinNode {
+                            title: "Sub".into(),
+                            children: vec![
+                                pin_link("S1", "https://s1.example/"),
+                                pin_link("S2", "https://s2.example/"),
+                            ],
+                            ..Default::default()
+                        },
+                        pin_link("B2", "https://b2.example/"),
+                    ],
+                    ..Default::default()
+                },
+                pin_link("Row 2", "https://row2.example/"),
+            ],
+            open_groups: vec![
+                crate::import_readers::PinNode {
+                    title: "Open 1".into(),
+                    children: vec![
+                        pin_link("OG1A", "https://og1a.example/"),
+                        pin_link("OG1B", "https://og1b.example/"),
+                    ],
+                    ..Default::default()
+                },
+                crate::import_readers::PinNode {
+                    title: "Open 2".into(),
+                    children: vec![
+                        pin_link("OG2A", "https://og2a.example/"),
+                        pin_link("OG2B", "https://og2b.example/"),
+                    ],
+                    ..Default::default()
+                },
+            ],
+            tabs: vec![
+                open_tab("Open A", "https://open-a.example/"),
+                open_tab("Open B", "https://open-b.example/"),
+                open_tab("Open C", "https://open-c.example/"),
+            ],
+            ..Default::default()
+        };
+
+        let (count, skipped) = app.import_space(&profile, &space);
+        assert_eq!((count, skipped), (18, 0), "case={label}");
+
+        let state = app.store().snapshot();
+        let w = &state.windows[&win];
+        let imported_urls: Vec<&str> = w
+            .tab_ids
+            .iter()
+            .filter_map(|id| state.tabs.get(id))
+            .filter(|t| {
+                t.profile_id == profile && !t.url.is_empty() && !t.url.starts_with("https://seed-")
+            })
+            .map(|t| t.url.as_str())
+            .collect();
+        assert_eq!(
+            imported_urls,
+            vec![
+                "https://fav1.example/",
+                "https://fav2.example/",
+                "https://a1.example/",
+                "https://a2.example/",
+                "https://a3.example/",
+                "https://row1.example/",
+                "https://b1.example/",
+                "https://s1.example/",
+                "https://s2.example/",
+                "https://b2.example/",
+                "https://row2.example/",
+                "https://og1a.example/",
+                "https://og1b.example/",
+                "https://og2a.example/",
+                "https://og2b.example/",
+                "https://open-a.example/",
+                "https://open-b.example/",
+                "https://open-c.example/",
+            ],
+            "interleaved pins, folders, and open tabs must keep exact order for case={label}"
+        );
+    }
+}
+
+#[test]
+fn open_store_pages_preserves_order_with_new_tab_position_top() {
+    let app = coordinator(|_| {});
+    let _ = app.dispatch_action(ardia_state::Action::UpdateSettings {
+        patch: ardia_state::settings::SettingsPatch::new()
+            .set("newTabPosition", serde_json::json!("top")),
+        from_sync: false,
+    });
+    let profile = app.store().snapshot().last_active_profile();
+    let urls = vec![
+        "https://store-a.example/".to_owned(),
+        "https://store-b.example/".to_owned(),
+        "https://store-c.example/".to_owned(),
+    ];
+    app.open_store_pages(&profile, &urls);
+    let state = app.store().snapshot();
+    let win = &state.windows[&state.window_order[0]];
+    let opened: Vec<&str> = win
+        .tab_ids
+        .iter()
+        .filter_map(|id| state.tabs.get(id))
+        .filter(|t| !t.url.is_empty())
+        .map(|t| t.url.as_str())
+        .collect();
+    assert_eq!(
+        opened,
+        vec![
+            "https://store-a.example/",
+            "https://store-b.example/",
+            "https://store-c.example/",
+        ]
+    );
+}

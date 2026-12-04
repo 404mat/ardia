@@ -116,7 +116,7 @@ class FilterLists(
     val catalog: FilterListCatalog = FilterListCatalog.bundled,
     private val clock: () -> Long = System::currentTimeMillis,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
-    private val workDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val workDispatcher: CoroutineDispatcher = BlockingWorker.dispatcher,
     val budget: ListBudget = ListBudget(),
 ) {
     private val serial = Dispatchers.Default.limitedParallelism(1)
@@ -442,7 +442,7 @@ class FilterLists(
             val source = sourceFile(id)
             val size = source.length()
             val modified = source.lastModified()
-            var list = if (limit.maxRulesPerList > 0) CompiledListFile.read(compiledFile(id), size, modified, limit) else null
+            var list = if (limit.maxRulesPerList > 0) CompiledListFile.read(compiledFile(id), id, size, modified, limit) else null
             if (list != null) {
                 reused++
             } else {

@@ -10,6 +10,7 @@ import { beginInteraction, countRender, INTERACTION_WINDOW_MS, interactionPerfEn
 import { Keyboard, Platform, StyleSheet, useWindowDimensions, View, type ViewInstance } from "react-native";
 import type { Rect } from "../../lib/menuPlace";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
+import { DeckPark } from "@ardia/phone-native";
 import Animated, { cancelAnimation, Easing, ReduceMotion, runOnJS, runOnUI, useAnimatedProps, useAnimatedReaction, useAnimatedStyle, useDerivedValue, useSharedValue, withSpring, withTiming, type SharedValue } from "react-native-reanimated";
 import { countUsage } from "../../state/telemetry/telemetry";
 import { haptics } from "../../state/app/haptics";
@@ -351,6 +352,7 @@ export const TabDeck = memo(function TabDeck() {
   const spacesOpener = useRef<(() => void) | null>(null);
   const searchOpener = useRef<(() => void) | null>(null);
   const restsPosed = cutsAway && pulls;
+  const handsPageBar = cutsAway && redesigned;
   const phoneTurn = usePhoneTurn((s) => s.generation);
   const deckRevision = deckRevisionOf(incognito, shownSpace);
   useLayoutEffect(() => {
@@ -791,7 +793,7 @@ export const TabDeck = memo(function TabDeck() {
     if (reduceMotion || deckAwaitsEntrance()) {
       scaleProgress.value = 0;
       positionProgress.value = 0;
-      liftDestination(cardId);
+      if (handsPageBar) liftDestination(cardId);
       runOnJS(openPosedCard)(cardId, claimed.token, lift);
       return;
     }
@@ -804,7 +806,7 @@ export const TabDeck = memo(function TabDeck() {
         return;
       }
       positionProgress.value = 0;
-      liftDestination(cardId);
+      if (handsPageBar) liftDestination(cardId);
       runOnJS(openPosedCard)(cardId, claimed.token, lift);
     };
     positionProgress.value = withSpring(0, { ...DECK_PULL_SPRING.grow, reduceMotion: ReduceMotion.Never });
@@ -1271,7 +1273,7 @@ export const TabDeck = memo(function TabDeck() {
         const touch = e.allTouches[0];
         if (!touch) return;
         tapFrom.value = { x: touch.x, y: touch.y };
-        if (!cutsAway || grid || deckCommandPending() || deckPhase.value === DECK_PHASE.closing) return;
+        if (!handsPageBar || grid || deckCommandPending() || deckPhase.value === DECK_PHASE.closing) return;
         const pressed = deckCardAt(g, count, scroll.value, touch.x, touch.y, anchor, DECK_MOUNT_REACH);
         const pressedId = pressed >= 0 ? orderIds.value[pressed] : undefined;
         if (pressedId !== undefined) runOnJS(pressDestination)(pressedId);
@@ -1393,7 +1395,7 @@ export const TabDeck = memo(function TabDeck() {
     <MenuFloorProvider value={deckBarTop}>
     <IncognitoLook value={privateLook}>
     <GlassPrivacy value={glassPrivately}>
-    <Animated.View
+    <ParkedDeck
       testID="tabDeck"
       style={[StyleSheet.absoluteFill, shown ? null : pulls ? styles.parked : styles.hidden, handOverStyle]}
       pointerEvents={shown ? "auto" : "none"} collapsable={false}
@@ -1622,7 +1624,7 @@ export const TabDeck = memo(function TabDeck() {
       ) : null}
       {cardMenu && order.includes(cardMenu.id) ? <CardMenuAt items={cardMenuItems(order.indexOf(cardMenu.id))} privately={tabs.get(cardMenu.id)?.isPrivate === true} at={cardMenu} control={cardMenu.control} floor={deckBarTop} screen={{ width, height }} onDismiss={dismissCardMenu} /> : null}
       {confirmation ? <ConfirmSheet confirmation={confirmation} onClose={() => setConfirmation(null)} /> : null}
-    </Animated.View>
+    </ParkedDeck>
     </GlassPrivacy>
     </IncognitoLook>
     </MenuFloorProvider>
@@ -1690,6 +1692,7 @@ const HANDOVER_CAP_MS = 250;
 const DRAWN_CAP_MS = 200;
 const COVER_LOST_MS = DRAWN_CAP_MS + 300;
 const HANDED_OVER_AWAY = 100_000;
+const ParkedDeck = Animated.createAnimatedComponent(DeckPark);
 const CARD_LANDED = 0.02;
 const DECK_SCREEN_CORNER = iPhoneOr(() => DECK.displayCornerRadius, () => screenCornerRadius(DECK.displayCornerRadius));
 const CHROME_BACK: MotionCurve = { type: "timing", durationMs: 0 };

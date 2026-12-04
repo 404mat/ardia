@@ -6,18 +6,22 @@ use crate::primitives::a11y::Accessible;
 use crate::primitives::tokens::Curve;
 use crate::scale::px;
 use ardia_engine::DownloadCommand;
-use ardia_state::Action;
 use ardia_state::downloads::{Download, DownloadState};
 use ardia_state::windows::Popover;
+use ardia_state::{Action, WindowId};
 use ardia_theme::layout::panel;
 use gpui::{
-    AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, prelude::*,
+    AnyElement, FontWeight, IntoElement, ParentElement, Pixels, Point, SharedString, Styled, div,
+    prelude::*,
 };
-use gpui::{Hsla, PathBuilder, canvas};
+use gpui::{PathBuilder, canvas};
 
 use crate::msg::{MenuTarget, Msg};
 use crate::popovers::context_menu::{MenuEntry, MenuItem, sections};
-use crate::primitives::controls::{IconButton, popover, progress_bar, separator};
+use crate::primitives::controls::{
+    IconButton, panel_triangle_glass, popover, popover_tint, popover_triangle_material,
+    progress_bar, separator,
+};
 use crate::primitives::glass_states::{GlassBacking, GlassStates, stateful_glass_in};
 use crate::primitives::icons::{Icon, icon};
 use crate::primitives::virtual_list::{self, VirtualItem, virtual_list};
@@ -36,6 +40,62 @@ const TEXT_BUTTON_PAD: f32 = 8.0;
 const INK_INSET: f32 = panel::INSET + 1.0;
 const PAD_TOP: f32 = INK_INSET - 7.5;
 const PAD_BOTTOM: f32 = INK_INSET - 12.0;
+
+thread_local! {
+    static PRESSED_AWAY: std::cell::RefCell<Option<(WindowId, Point<Pixels>)>> =
+        const { std::cell::RefCell::new(None) };
+    static CLICK_CLOSED_PANEL: std::cell::RefCell<Option<WindowId>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn note_pressed_away(window: &WindowId, event: &gpui::MouseDownEvent) {
+    let pressed =
+        (event.button == gpui::MouseButton::Left).then(|| (window.clone(), event.position));
+    PRESSED_AWAY.with(|cell| *cell.borrow_mut() = pressed);
+}
+
+pub fn note_button_press(window: &WindowId, event: &gpui::MouseDownEvent) {
+    let closed_here = PRESSED_AWAY.with(|cell| {
+        cell.borrow_mut().take().is_some_and(|(closed, pressed)| {
+            event.button == gpui::MouseButton::Left
+                && &closed == window
+                && pressed == event.position
+        })
+    });
+    CLICK_CLOSED_PANEL.with(|cell| *cell.borrow_mut() = closed_here.then(|| window.clone()));
+}
+
+pub fn click_closed_panel(window: &WindowId) -> bool {
+    CLICK_CLOSED_PANEL.with(|cell| {
+        cell.borrow_mut()
+            .take()
+            .is_some_and(|closed| &closed == window)
+    })
+}
+
+fn closes_on_press_away(
+    c: &Chrome,
+    enabled: bool,
+    panel: gpui::Stateful<gpui::Div>,
+) -> gpui::Stateful<gpui::Div> {
+    if !enabled {
+        return panel;
+    }
+    let emit = c.emit.clone();
+    let window_id = c.window.id.clone();
+    panel.on_mouse_down_out(move |event, window, cx| {
+        note_pressed_away(&window_id, event);
+        emit.send(Msg::Count("downloads_panel_press_closes"), window, cx);
+        emit.send(
+            Msg::Store(Action::SetPopover {
+                window: window_id.clone(),
+                popover: None,
+            }),
+            window,
+            cx,
+        );
+    })
+}
 
 pub fn human_bytes(bytes: f64) -> String {
     if !bytes.is_finite() || bytes < 0.0 {
@@ -196,6 +256,10 @@ fn row(c: &Chrome, download: &Download) -> AnyElement {
     };
     div()
         .id(SharedString::from(format!("download:{id}")))
+        .debug_selector({
+            let id = id.clone();
+            move || format!("download-row-{id}")
+        })
         .a11y(crate::primitives::a11y::Role::Group, name.clone())
         .group(group.clone())
         .h(px(ROW))
@@ -714,40 +778,91 @@ pub fn flight(c: &Chrome, motion: &Motion, now: Instant) -> Option<AnyElement> {
     )
 }
 
-fn arrow(fill: Hsla, edge: Hsla, up: bool, x: f32) -> impl IntoElement {
+pub const ARROW_OVERLAP: f32 = 0.5;
+pub const ARROW_GLASS_PAD: f32 = 6.0;
+
+pub fn arrow_corners(up: bool) -> [[f32; 2]; 3] {
+    let (tip, base) = if up { (0.0, 1.0) } else { (1.0, 0.0) };
+    [[0.0, base], [0.5, tip], [1.0, base]]
+}
+
+pub fn padded_arrow_corners(up: bool) -> [[f32; 2]; 3] {
+    let (width, height, pad) = (ARROW_WIDTH, ARROW_HEIGHT + ARROW_OVERLAP, ARROW_GLASS_PAD);
+    arrow_corners(up).map(|[u, v]| {
+        [
+            (pad + u * width) / (width + 2.0 * pad),
+            (pad + v * height) / (height + 2.0 * pad),
+        ]
+    })
+}
+
+fn triangle_paint(
+    corners: [[f32; 2]; 3],
+    fill: gpui::Hsla,
+    rim: Option<gpui::Hsla>,
+) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
-            let o = bounds.origin;
-            let unit = |dx: f32, dy: f32| gpui::point(o.x + px(dx), o.y + px(dy));
-            let (tip, base) = if up {
-                (0.0, ARROW_HEIGHT + 0.5)
-            } else {
-                (ARROW_HEIGHT, -0.5)
+            let at = |[u, v]: [f32; 2]| {
+                gpui::point(
+                    bounds.origin.x + bounds.size.width * u,
+                    bounds.origin.y + bounds.size.height * v,
+                )
             };
             let mut builder = PathBuilder::fill();
-            builder.move_to(unit(0.0, base));
-            builder.line_to(unit(ARROW_WIDTH / 2.0, tip));
-            builder.line_to(unit(ARROW_WIDTH, base));
+            builder.move_to(at(corners[0]));
+            builder.line_to(at(corners[1]));
+            builder.line_to(at(corners[2]));
             builder.close();
             if let Ok(path) = builder.build() {
                 window.paint_path(path, fill);
             }
-            let mut rim = PathBuilder::stroke(px(0.5));
-            rim.move_to(unit(0.0, base));
-            rim.line_to(unit(ARROW_WIDTH / 2.0, tip));
-            rim.line_to(unit(ARROW_WIDTH, base));
-            if let Ok(path) = rim.build() {
-                window.paint_path(path, edge);
+            let Some(rim) = rim else {
+                return;
+            };
+            let mut edge = PathBuilder::stroke(px(0.5));
+            edge.move_to(at(corners[0]));
+            edge.line_to(at(corners[1]));
+            edge.line_to(at(corners[2]));
+            if let Ok(path) = edge.build() {
+                window.paint_path(path, rim);
             }
         },
     )
     .absolute()
-    .left(px(x - ARROW_WIDTH / 2.0))
-    .when(up, |this| this.top(px(-ARROW_HEIGHT)))
-    .when(!up, |this| this.bottom(px(-ARROW_HEIGHT)))
-    .w(px(ARROW_WIDTH))
-    .h(px(ARROW_HEIGHT))
+    .inset_0()
+}
+
+fn arrow(glass: bool, p: &crate::look::Palette, up: bool, x: f32) -> impl IntoElement {
+    let corners = arrow_corners(up);
+    div()
+        .absolute()
+        .left(px(x - ARROW_WIDTH / 2.0))
+        .when(up, |this| this.top(px(-ARROW_HEIGHT)))
+        .when(!up, |this| this.bottom(px(-ARROW_HEIGHT)))
+        .w(px(ARROW_WIDTH))
+        .h(px(ARROW_HEIGHT + ARROW_OVERLAP))
+        .when(glass, |this| {
+            this.child(
+                div()
+                    .absolute()
+                    .left(px(-ARROW_GLASS_PAD))
+                    .top(px(-ARROW_GLASS_PAD))
+                    .w(px(ARROW_WIDTH + 2.0 * ARROW_GLASS_PAD))
+                    .h(px(ARROW_HEIGHT + ARROW_OVERLAP + 2.0 * ARROW_GLASS_PAD))
+                    .child(panel_triangle_glass(padded_arrow_corners(up), p)),
+            )
+        })
+        .when(!glass, |this| {
+            this.child(triangle_paint(corners, p.popover_fill, None))
+                .child(popover_triangle_material(corners, p.surface_dark))
+                .child(triangle_paint(
+                    corners,
+                    popover_tint(p.surface_dark),
+                    Some(p.popover_border),
+                ))
+        })
 }
 
 pub const SHRUNK: f32 = 0.94;
@@ -763,7 +878,7 @@ pub fn scale_about(scale: f32, origin: (f32, f32), size: (f32, f32)) -> (f32, f3
     )
 }
 
-pub fn downloads(c: &Chrome, appear: f32) -> AnyElement {
+pub fn downloads(c: &Chrome, appear: f32, closes_on_outside_press: bool) -> AnyElement {
     let p = c.p;
     let placed = placement_for(c);
     let upward = placed.bottom.is_some();
@@ -795,7 +910,12 @@ pub fn downloads(c: &Chrome, appear: f32) -> AnyElement {
         ),
         (placed.width, height),
     );
-    popover("downloads-popover", c.look.glass, placed.width, p)
+    let panel = closes_on_press_away(
+        c,
+        closes_on_outside_press,
+        popover("downloads-popover", c.look.glass, placed.width, p),
+    );
+    panel
         .debug_selector(|| "downloads-popover".into())
         .absolute()
         .left(px(placed.left + dx))
@@ -808,16 +928,7 @@ pub fn downloads(c: &Chrome, appear: f32) -> AnyElement {
             this.bottom(px(bottom + clearance - shift - dy))
         })
         .when(button_rect(c).is_some(), |this| {
-            this.child(arrow(
-                if c.look.glass {
-                    p.popover_fill.opacity(0.9)
-                } else {
-                    p.popover_fill
-                },
-                p.popover_border,
-                !upward,
-                arrow_x,
-            ))
+            this.child(arrow(c.look.glass, p, !upward, arrow_x))
         })
         .py(px(0.))
         .pt(px(PAD_TOP))
@@ -1175,7 +1286,14 @@ mod tests {
         assert_eq!(titles(&held)[..2], ["Keep", "Discard"]);
         assert_eq!(
             titles(&download(DownloadState::Finished))[..2],
-            ["Open", "Show in Finder"]
+            [
+                "Open",
+                if cfg!(target_os = "macos") {
+                    "Show in Finder"
+                } else {
+                    "Show in File Explorer"
+                }
+            ]
         );
     }
 
@@ -1349,5 +1467,50 @@ mod tests {
             "opening the panel shows the file that arrived"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn the_recent_downloads_popover_renders_newest_download_above_older_ones(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let browser = crate::tests::support::Browser::open(cx);
+        for (id, start_time) in [("oldest", 1_000.0), ("newer", 2_000.0), ("newest", 3_000.0)] {
+            let mut d = download(DownloadState::Finished);
+            d.id = ardia_state::DownloadId::new(id);
+            d.filename = format!("{id}.zip");
+            d.url = format!("https://files.example/{id}.zip");
+            d.path = format!("/nowhere/{id}.zip");
+            d.start_time = Some(start_time);
+            browser.act(
+                cx,
+                Action::UpsertDownload {
+                    download: Box::new(d),
+                },
+            );
+        }
+        browser.act(
+            cx,
+            Action::SetPopover {
+                window: browser.window.clone(),
+                popover: Some(Popover::Downloads),
+            },
+        );
+        browser.redraw(cx);
+        let newest = browser
+            .bounds(cx, "download-row-newest")
+            .expect("newest popover row");
+        let newer = browser
+            .bounds(cx, "download-row-newer")
+            .expect("newer popover row");
+        let oldest = browser
+            .bounds(cx, "download-row-oldest")
+            .expect("oldest popover row");
+        assert!(
+            newest.top() < newer.top() && newer.top() < oldest.top(),
+            "newest ({:?}) < newer ({:?}) < oldest ({:?})",
+            newest.top(),
+            newer.top(),
+            oldest.top()
+        );
     }
 }

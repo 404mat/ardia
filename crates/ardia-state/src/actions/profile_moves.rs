@@ -43,13 +43,7 @@ impl Tx<'_> {
             }
         }
         for window in &windows {
-            let unvisited = !self.s.windows[window]
-                .tab_ids
-                .iter()
-                .any(|t| self.s.tabs.get(t).is_some_and(|t| &t.profile_id == profile));
-            if unvisited {
-                self.adopt_parked_pins(window, profile);
-            }
+            self.adopt_parked_pins(window, profile);
         }
     }
 
@@ -82,7 +76,7 @@ impl Tx<'_> {
             .or(old_index.map(|i| i.min(w.tab_ids.len())))
             .unwrap_or(w.tab_ids.len());
         let mut moved = (*tab).clone();
-        moved.profile_id = profile.clone();
+        moved.move_to_profile(profile.clone());
         moved.page = if tab.page.has_page() && !tab.url.is_empty() {
             TabPage::loaded_at(&tab.url)
         } else if tab.page.has_page() || matches!(tab.page.kind, PageKind::Frozen { .. }) {

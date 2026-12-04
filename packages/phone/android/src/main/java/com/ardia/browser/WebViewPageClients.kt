@@ -44,6 +44,7 @@ internal class WebViewPageClient(private val page: WebViewPage) : WebViewClient(
         val isMainFrame = request.isForMainFrame
         val uri = request.url
         if (isMainFrame) {
+            page.scriptletsBeforeMainFrameRequest(view, uri.toString())
             page.filterPageUrl = uri.toString()
             page.startDocumentRequests()
             page.noteRequest(uri.scheme, uri.host)
@@ -55,7 +56,7 @@ internal class WebViewPageClient(private val page: WebViewPage) : WebViewClient(
         val filter = page.engine.filterFor(page.isPrivate) ?: return null
         val requestUrl = uri.toString()
         val blocked = try {
-            filter.blocks(requestUrl, if (isMainFrame) requestUrl else page.filterPageUrl, isMainFrame)
+            filter.blocks(requestUrl, if (isMainFrame) requestUrl else page.filterPageUrl, isMainFrame, request.requestHeaders?.get("Accept"))
         } catch (error: RuntimeException) {
             false
         }
@@ -74,6 +75,7 @@ internal class WebViewPageClient(private val page: WebViewPage) : WebViewClient(
 
     override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
         if (!request.isForMainFrame) return
+        page.logins.navigated()
         if (error.errorCode == ERROR_UNSUPPORTED_SCHEME || error.description?.contains("ERR_ABORTED") == true) return
         page.failed(view, request.url.toString(), NetworkFailure.fromWebViewError(error.errorCode, page.engine.isOnline()))
     }
@@ -252,7 +254,7 @@ internal class WebViewPageChromeClient(private val page: WebViewPage) : WebChrom
             callback.onCustomViewHidden()
             return
         }
-        page.mutableFullscreen.value = FullscreenVideo(view) {
+        page.mutableFullscreen.value = heldFullscreenVideo(page.webViewOrNull, view) {
             if (page.mutableFullscreen.value?.view === view) {
                 page.mutableFullscreen.value = null
                 callback.onCustomViewHidden()

@@ -64,6 +64,11 @@ class SystemModule : Module() {
             PhoneExits.take(context)
         }
 
+        Function("passkeyEntitled") {
+            val context = appContext.reactContext ?: return@Function null
+            com.ardia.browser.PagePasskeys.entitled(context)
+        }
+
         Function("takePendingCounts") {
             val context = appContext.reactContext ?: return@Function emptyMap<String, Int>()
             PendingCounts.take(context)
@@ -103,6 +108,12 @@ class SystemModule : Module() {
         }
 
         Function("processStartedAt") { ProcessStart.epochMillis() }
+
+        Function("launchInterfaceDrawn") {
+            LaunchSplash.interfaceDrawn()
+            val decor = appContext.currentActivity?.window?.decorView
+            decor?.post { decor.invalidate() }
+        }
 
         Function("restoredValue") { key: String -> RestorableState.get(key) }
 

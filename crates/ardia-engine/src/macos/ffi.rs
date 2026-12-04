@@ -123,6 +123,19 @@ unsafe extern "C" {
         out_json: *mut *mut c_char,
     ) -> Status;
     pub fn ardia_bridge_tab_async(tab: u64, json: *const c_char, request: u64) -> Status;
+    pub fn ardia_bridge_capture_copy(frame: u64, json: *const c_char, request: u64) -> Status;
+    pub fn ardia_bridge_capture_copy_image(
+        bytes: *const u8,
+        length: usize,
+        points_width: f64,
+        points_height: f64,
+        job: u64,
+        request: u64,
+    ) -> Status;
+    pub fn ardia_bridge_capture_begin_copy(tab: u64, job: u64) -> Status;
+    pub fn ardia_bridge_capture_cancel_copy(job: u64) -> Status;
+    pub fn ardia_bridge_capture_copy_is_live(job: u64) -> Status;
+    pub fn ardia_bridge_capture_release(frame: u64) -> Status;
     pub fn ardia_bridge_tab_view(tab: u64, which: u32, out_view: *mut *mut c_void) -> Status;
     pub fn ardia_bridge_tab_password(
         tab: u64,
@@ -147,6 +160,11 @@ unsafe extern "C" {
         out_index: *mut i64,
     ) -> Status;
     pub fn ardia_bridge_page_view(view: *mut c_void, query: u32, out_answer: *mut bool) -> Status;
+    pub fn ardia_bridge_page_frame(
+        view: *mut c_void,
+        out_mark: *mut u64,
+        out_widget_hidden: *mut bool,
+    ) -> Status;
     pub fn ardia_bridge_set_scroll_observer(enabled: bool) -> Status;
     pub fn ardia_bridge_retain(object: *mut c_void);
     pub fn ardia_bridge_release(object: *mut c_void);
@@ -166,6 +184,7 @@ unsafe extern "C" {
     ) -> Status;
     pub fn ardia_bridge_dock_menu_install(json: *const c_char) -> Status;
     pub fn ardia_bridge_alert(json: *const c_char, window: *mut c_void, request: u64) -> Status;
+    pub fn ardia_bridge_alert_take_away(request: u64) -> Status;
     pub fn ardia_bridge_alert_describe(json: *const c_char, out_json: *mut *mut c_char) -> Status;
     pub fn ardia_bridge_file_panel(
         json: *const c_char,
@@ -184,6 +203,7 @@ unsafe extern "C" {
     pub fn ardia_bridge_install_app_events(urls: bool, reopen: bool) -> Status;
     pub fn ardia_bridge_ask_before_terminating() -> Status;
     pub fn ardia_bridge_set_terminate_check_seconds(seconds: f64) -> Status;
+    pub fn ardia_bridge_answer_terminate(quit: bool, asked: u64) -> Status;
     pub fn ardia_bridge_set_handoff(
         window: *mut c_void,
         url: *const c_char,

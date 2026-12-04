@@ -193,6 +193,7 @@ impl BrowserWindowView {
         self.sidebar_edge.peek.pointer_at_edge()
             || self.ui.peek_hover
             || self.sidebar_edge.empty.shown
+            || (self.panel.is_open() && self.panel.variant == crate::omnibox::Variant::Dropdown)
             || self.peek_holders().hold()
     }
 
@@ -484,6 +485,7 @@ impl BrowserWindowView {
                 note_sidebar_peek(
                     self.peek.value(now) > 0.0,
                     self.state.settings.auto_hide_tabs,
+                    self.look.treatment.custom.is_some(),
                 );
             }
             self.peek.go(
@@ -528,8 +530,11 @@ impl BrowserWindowView {
     }
 }
 
-fn note_sidebar_peek(bounce: bool, auto_hide_tabs: bool) {
+fn note_sidebar_peek(bounce: bool, auto_hide_tabs: bool, theme_colours: bool) {
     ardia_telemetry::counts::count("sidebar_peeks");
+    if theme_colours {
+        ardia_telemetry::counts::count("hover_sidebar_theme_colours");
+    }
     if bounce {
         ardia_telemetry::counts::count("sidebar_peek_bounces");
     }
