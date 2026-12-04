@@ -30,6 +30,7 @@ PictureInPictureRoute PageChannel::EnterPictureInPictureForClick(
     base::OnceCallback<void(bool)> element_opened) {
   const uint64_t search = ++picture_in_picture_search_;
   picture_in_picture_opened_in_ = content::GlobalRenderFrameHostId();
+  picture_in_picture_player_.reset();
   CancelPictureInPictureSearches();
   if (!click || !MainDocumentUnchangedSince(*click)) {
     return PictureInPictureRoute::kNone;
@@ -65,12 +66,27 @@ bool PageChannel::PictureInPictureStillOpen(uint64_t search,
                                             base::TimeTicks click) {
   content::RenderFrameHost* frame =
       content::RenderFrameHost::FromID(picture_in_picture_opened_in_);
-  return search == picture_in_picture_search_ && frame &&
+  return search == picture_in_picture_search_ && frame && frame->IsActive() &&
          content::WebContents::FromRenderFrameHost(frame) ==
              &GetWebContents() &&
          MainDocumentUnchangedSince(click) &&
          FrameDocumentUnchangedSince(frame, click) &&
-         GetWebContents().HasPictureInPictureVideo();
+         GetWebContents().HasPictureInPictureVideo() &&
+         picture_in_picture_player_ &&
+         content::ArdiaPictureInPicturePlayer(&GetWebContents()) ==
+             picture_in_picture_player_;
+}
+
+bool PageChannel::NotePictureInPictureOpenedIn(
+    content::GlobalRenderFrameHostId frame) {
+  std::optional<content::MediaPlayerId> player =
+      content::ArdiaPictureInPicturePlayer(&GetWebContents());
+  if (!player || player->frame_routing_id != frame) {
+    return false;
+  }
+  picture_in_picture_opened_in_ = frame;
+  picture_in_picture_player_ = player;
+  return true;
 }
 
 void PageChannel::CancelPictureInPictureSearches() {
@@ -121,9 +137,8 @@ void PageChannel::MainDocumentEnteredPictureInPicture(
     return;
   }
   if (entered) {
-    picture_in_picture_opened_in_ =
-        GetWebContents().GetPrimaryMainFrame()->GetGlobalId();
-    std::move(opened).Run(true);
+    std::move(opened).Run(NotePictureInPictureOpenedIn(
+        GetWebContents().GetPrimaryMainFrame()->GetGlobalId()));
     return;
   }
   if (!MainDocumentUnchangedSince(click)) {
@@ -250,8 +265,7 @@ void PageChannel::ChildFrameEnteredPictureInPicture(
     return;
   }
   if (entered) {
-    picture_in_picture_opened_in_ = frames[index];
-    std::move(opened).Run(true);
+    std::move(opened).Run(NotePictureInPictureOpenedIn(frames[index]));
     return;
   }
   EnterPictureInPictureInChildFrames(search, std::move(frames), index + 1,

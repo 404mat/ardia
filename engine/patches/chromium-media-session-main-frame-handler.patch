@@ -1,16 +1,17 @@
 diff --git a/content/browser/media/session/media_session_impl.cc b/content/browser/media/session/media_session_impl.cc
 --- a/content/browser/media/session/media_session_impl.cc
 +++ b/content/browser/media/session/media_session_impl.cc
-@@ -53,6 +53,8 @@
- #if BUILDFLAG(IS_ANDROID)
+@@ -54,6 +54,9 @@
  #include "content/browser/media/session/media_session_android.h"
  #endif  // BUILDFLAG(IS_ANDROID)
-+
-+#include "ardia/core/ac_content_hooks.h"  // nogncheck
  
++#include "ardia/core/ac_content_hooks.h"  // nogncheck
++#include "content/browser/picture_in_picture/picture_in_picture_session.h"
++
  namespace content {
  
-@@ -2414,5 +2416,13 @@
+ using blink::mojom::MediaSessionPlaybackState;
+@@ -2436,5 +2439,24 @@
  PAGE_USER_DATA_KEY_IMPL(MediaSessionImpl::PageData);
  
  WEB_CONTENTS_USER_DATA_KEY_IMPL(MediaSessionImpl);
@@ -21,6 +22,17 @@ diff --git a/content/browser/media/session/media_session_impl.cc b/content/brows
 +         session->ShouldRouteAction(
 +             media_session::mojom::MediaSessionAction::kEnterPictureInPicture) &&
 +         session->GetRoutedFrame() == contents->GetPrimaryMainFrame();
++}
++
++std::optional<MediaPlayerId> ArdiaPictureInPicturePlayer(
++    WebContents* contents) {
++  VideoPictureInPictureWindowControllerImpl* controller =
++      contents
++          ? VideoPictureInPictureWindowControllerImpl::FromWebContents(contents)
++          : nullptr;
++  PictureInPictureSession* session =
++      controller ? controller->active_session_for_testing() : nullptr;
++  return session ? session->player_id() : std::nullopt;
 +}
  
  }  // namespace content

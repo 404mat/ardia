@@ -4,10 +4,12 @@
 #include <stddef.h>
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 
 #include "base/functional/callback_forward.h"
+#include "content/public/browser/media_player_id.h"
 #include "extensions/common/extension_id.h"
 
 class GURL;
@@ -29,6 +31,8 @@ bool ArdiaHasAccessedInitialMainDocument(WebContents* contents);
 bool ArdiaIsVisiblyCapturedByOthers(WebContents* contents);
 
 bool ArdiaMainFrameHandlesEnterPictureInPicture(WebContents* contents);
+
+std::optional<MediaPlayerId> ArdiaPictureInPicturePlayer(WebContents* contents);
 
 DevToolsAgentHost* ArdiaDevToolsAgentHostForId(const std::string& id);
 }
