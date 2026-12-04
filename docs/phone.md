@@ -6943,8 +6943,8 @@ save a new password or update a changed one, and the saved login syncs to the Ma
   document start. The world posts `{kind:"submit",field,username,password}` once per 2 s for the same values to the
   `ardiaLoginReport` handler registered for that world only, then checks the field 1 s, 2.5 s and 5 s later and posts
   `{kind:"gone",field}` if it was removed or hidden. `SubmissionReport.parse` drops anything else, empty or
-  over-4,096 passwords and usernames over 512. `PageLoginSaves` takes the origin from the committed URL with the fill's
-  `RequestedOrigin.canonical`, ignores Incognito, synthetic, failed and hidden tabs and origins on the never list,
+  over-4,096 passwords and usernames over 512. `PageLoginSaves` takes the origin from the URL recorded at the tab's latest commit with the fill's
+  `RequestedOrigin.canonical`, requires the sending frame's security origin to match it, ignores Incognito, synthetic, failed and hidden tabs and origins on the never list,
   charges at most 5 reports per 10 s per tab and keeps only the latest submission per tab in a `LoginSubmission` whose
   bytes are zeroed when decided or replaced, after 60 s, on tab close, when protected data goes away and on deinit.
   The tab's next committed document within 60 s, or a `gone` report on the same document, prompts while that tab is

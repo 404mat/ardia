@@ -5,7 +5,7 @@ import WebKit
 public enum PagePasswordFields {
   public static let world = WKContentWorld.world(name: "ArdiaPasswordFields")
   public static let reportHandler = "ardiaLoginReport"
-  public static var onReport: (@MainActor (WKWebView, Any) -> Void)?
+  public static var onReport: (@MainActor (_ webView: WKWebView, _ sender: String, _ body: Any) -> Void)?
   private static let reporting = NSHashTable<WKUserContentController>.weakObjects()
 
   public static func install(on controller: WKUserContentController) {
@@ -209,8 +209,9 @@ public enum PagePasswordFields {
 @MainActor
 final class PageLoginReports: NSObject, WKScriptMessageHandler {
   func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-    guard message.frameInfo.isMainFrame, message.world.name == PagePasswordFields.world.name, let webView = message.webView else { return }
-    PagePasswordFields.onReport?(webView, message.body)
+    let sender = message.frameInfo.securityOrigin
+    guard message.frameInfo.isMainFrame, message.world.name == PagePasswordFields.world.name, let webView = message.webView, sender.protocol == "https" else { return }
+    PagePasswordFields.onReport?(webView, "https://\(sender.host)\(sender.port == 0 ? "" : ":\(sender.port)")", message.body)
   }
 }
 

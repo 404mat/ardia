@@ -9,7 +9,7 @@ final class PageLoginSaves {
   static let keep: TimeInterval = 60
 
   private struct Pending {
-    var submission: LoginSubmission
+    let submission: LoginSubmission
     let origin: String
     weak var webView: WKWebView?
     let document: Int
@@ -40,6 +40,7 @@ final class PageLoginSaves {
   private let started = ContinuousClock.now
   private var pending: [UUID: Pending] = [:]
   private var budgets: [UUID: SaveOffer.Budget] = [:]
+  private var documents: [UUID: (document: Int, url: String?)] = [:]
   private var expiries: [UUID: Task<Void, Never>] = [:]
   private var offering: Offer?
   private var observers: [NSObjectProtocol] = []
@@ -57,13 +58,14 @@ final class PageLoginSaves {
   }
 
   func start(_ engine: WebEngine) {
-    PagePasswordFields.onReport = { webView, body in PageLoginSaves.shared.heard(webView, body) }
+    PagePasswordFields.onReport = { webView, sender, body in PageLoginSaves.shared.heard(webView, sender: sender, body) }
     engine.onDocumentCommit = { tabID in PageLoginSaves.shared.committed(tabID) }
   }
 
   func forget(_ tabID: UUID) {
     drop(tabID)
     budgets[tabID] = nil
+    documents[tabID] = nil
     if offering?.tabID == tabID { dropOffer() }
   }
 
@@ -72,29 +74,30 @@ final class PageLoginSaves {
     return Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
   }
 
-  private func heard(_ webView: WKWebView, _ body: Any) {
+  private func heard(_ webView: WKWebView, sender: String, _ body: Any) {
     switch SubmissionReport.parse(body) {
     case .submitted(let submission)?:
-      if !hold(submission, from: webView) { submission.wipe() }
+      if !hold(submission, from: webView, sender: sender) { submission.wipe() }
     case .gone(let field)?:
-      heardGone(field, from: webView)
+      heardGone(field, from: webView, sender: sender)
     case nil:
       return
     }
   }
 
-  private func watched(_ webView: WKWebView) -> (page: WebTab, origin: String)? {
+  private func watched(_ webView: WKWebView, sender: String) -> (page: WebTab, origin: String)? {
     guard let (pageID, page) = PhonePages.shared.page(showing: webView), let host = PageView.host(of: pageID), !page.isPrivate, !host.isPrivate,
-          page.webView === webView, PhonePages.shared.engine.shownTabID == page.id, page.hasCommittedLoad, !page.isSyntheticDocument, page.failure == nil,
-          let origin = SaveOffer.watchedOrigin(isPrivate: page.isPrivate, committedURL: webView.url?.absoluteString, loginsLive: PhoneLogins.shared.savesLogins,
+          page.webView === webView, PhonePages.shared.engine.shownTabID == page.id, !page.isSyntheticDocument, page.failure == nil,
+          let committed = documents[page.id], committed.document == page.committedDocuments, committed.document > 0,
+          let origin = SaveOffer.watchedOrigin(isPrivate: page.isPrivate, committedURL: committed.url, loginsLive: PhoneLogins.shared.savesLogins,
                                                offersToSave: PhoneLogins.shared.offersToSave, neverSaved: PhoneLogins.shared.neverSaved()),
-          budgets[page.id, default: SaveOffer.Budget()].charge(at: now())
+          RequestedOrigin.canonical(sender) == origin, budgets[page.id, default: SaveOffer.Budget()].charge(at: now())
     else { return nil }
     return (page, origin)
   }
 
-  private func hold(_ submission: LoginSubmission, from webView: WKWebView) -> Bool {
-    guard let (page, origin) = watched(webView) else { return false }
+  private func hold(_ submission: LoginSubmission, from webView: WKWebView, sender: String) -> Bool {
+    guard let (page, origin) = watched(webView, sender: sender) else { return false }
     let tabID = page.id
     drop(tabID)
     let consent = UsageConsent.state()
@@ -107,8 +110,8 @@ final class PageLoginSaves {
     return true
   }
 
-  private func heardGone(_ field: String, from webView: WKWebView) {
-    guard let (page, origin) = watched(webView), let entry = pending[page.id], entry.submission.field == field,
+  private func heardGone(_ field: String, from webView: WKWebView, sender: String) {
+    guard let (page, origin) = watched(webView, sender: sender), let entry = pending[page.id], entry.submission.field == field,
           entry.document == page.committedDocuments, entry.origin == origin
     else { return }
     offer(page.id)
@@ -116,7 +119,9 @@ final class PageLoginSaves {
 
   private func committed(_ tabID: UUID) {
     if offering?.tabID == tabID { dropOffer() }
-    guard let entry = pending[tabID], let page = PhonePages.shared.engine.existingWebTab(tabID), page.committedDocuments > entry.document else { return }
+    guard let page = PhonePages.shared.engine.existingWebTab(tabID) else { return }
+    documents[tabID] = (page.committedDocuments, page.webView?.url?.absoluteString)
+    guard let entry = pending[tabID], page.committedDocuments > entry.document else { return }
     offer(tabID)
   }
 
