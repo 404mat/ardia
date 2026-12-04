@@ -28,15 +28,73 @@ diff --git a/third_party/blink/renderer/core/html/media/html_video_element.cc b/
 diff --git a/third_party/blink/renderer/modules/document_picture_in_picture/picture_in_picture_controller_impl.cc b/third_party/blink/renderer/modules/document_picture_in_picture/picture_in_picture_controller_impl.cc
 --- a/third_party/blink/renderer/modules/document_picture_in_picture/picture_in_picture_controller_impl.cc
 +++ b/third_party/blink/renderer/modules/document_picture_in_picture/picture_in_picture_controller_impl.cc
-@@ -32,6 +32,7 @@
+@@ -20,6 +20,7 @@
+ #include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_core.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_throw_dom_exception.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_document_picture_in_picture_options.h"
++#include "third_party/blink/renderer/bindings/modules/v8/v8_picture_in_picture_window.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/core/dom/dom_exception.h"
+ #include "third_party/blink/renderer/core/dom/events/event.h"
+@@ -32,11 +33,16 @@
  #include "third_party/blink/renderer/modules/document_picture_in_picture/document_picture_in_picture.h"
  #include "third_party/blink/renderer/modules/document_picture_in_picture/document_picture_in_picture_event.h"
  #include "third_party/blink/renderer/modules/picture_in_picture/picture_in_picture_event.h"
 +#include "third_party/blink/renderer/platform/bindings/dom_wrapper_world.h"
++#include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_map.h"
++#include "third_party/blink/renderer/platform/heap/disallow_new_wrapper.h"
  #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
++#include "third_party/blink/renderer/platform/heap/persistent.h"
  #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
  #include "third_party/blink/renderer/platform/weborigin/scheme_registry.h"
-@@ -244,8 +245,13 @@
+ #include "third_party/blink/renderer/platform/widget/frame_widget.h"
+ #include "third_party/blink/renderer/platform/wtf/functional.h"
++#include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
+ 
+ namespace blink {
+ 
+@@ -45,8 +51,26 @@
+ bool ShouldShowPlayPauseButton(const HTMLVideoElement& element) {
+   return element.GetLoadType() != WebMediaPlayer::kLoadTypeMediaStream &&
+          element.duration() != std::numeric_limits<double>::infinity();
++}
++
++using RequestPlayers =
++    HeapHashMap<WeakMember<ScriptPromiseResolver<PictureInPictureWindow>>, int>;
++using WindowPlayers = HeapHashMap<WeakMember<PictureInPictureWindow>, int>;
++
++RequestPlayers& PlayersOfRequests() {
++  using Holder = DisallowNewWrapper<RequestPlayers>;
++  DEFINE_STATIC_LOCAL(Persistent<Holder>, holder,
++                      (MakeGarbageCollected<Holder>()));
++  return holder->Value();
+ }
+ 
++WindowPlayers& PlayersOfWindows() {
++  using Holder = DisallowNewWrapper<WindowPlayers>;
++  DEFINE_STATIC_LOCAL(Persistent<Holder>, holder,
++                      (MakeGarbageCollected<Holder>()));
++  return holder->Value();
++}
++
+ }  // namespace
+ 
+ // static
+@@ -206,8 +230,12 @@
+     video_bounds = video_element->BoundsInWidget();
+   }
+ 
++  const int player_id = video_element->GetWebMediaPlayer()->GetPlayerId();
++  if (resolver) {
++    PlayersOfRequests().Set(resolver, player_id);
++  }
+   picture_in_picture_service_->StartSession(
+-      video_element->GetWebMediaPlayer()->GetPlayerId(),
++      player_id,
+       std::move(media_player_remote),
+       video_element->GetWebMediaPlayer()->GetSurfaceId().value(),
+       video_element->GetWebMediaPlayer()->NaturalSize(),
+@@ -244,8 +272,13 @@
    picture_in_picture_session_.Bind(
        std::move(session_remote),
        element->GetDocument().GetTaskRunner(TaskType::kMediaElementEvent));
@@ -52,49 +110,59 @@ diff --git a/third_party/blink/renderer/modules/document_picture_in_picture/pict
      if (resolver &&
          IsInParallelAlgorithmRunnable(resolver->GetExecutionContext(),
                                        resolver->GetScriptState())) {
+@@ -283,8 +316,14 @@
+       event_type_names::kEnterpictureinpicture,
+       WrapPersistent(picture_in_picture_window_.Get())));
+ 
+-  if (resolver)
++  if (resolver) {
++    auto request = PlayersOfRequests().find(resolver);
++    if (request != PlayersOfRequests().end()) {
++      PlayersOfWindows().Set(picture_in_picture_window_, request->value);
++      PlayersOfRequests().erase(request);
++    }
+     resolver->Resolve(picture_in_picture_window_);
++  }
+ 
+   // Unregister the video frame sink from the element since it will be moved
+   // to be the child of the PiP window frame sink.
+@@ -683,4 +722,16 @@
+   return picture_in_picture_request_token_.ConsumeIfActive();
+ }
+ 
++BLINK_EXPORT int ArdiaPictureInPictureWindowPlayer(
++    v8::Isolate* isolate,
++    v8::Local<v8::Value> value) {
++  PictureInPictureWindow* window =
++      V8PictureInPictureWindow::ToWrappable(isolate, value);
++  if (!window) {
++    return -1;
++  }
++  auto it = PlayersOfWindows().find(window);
++  return it == PlayersOfWindows().end() ? -1 : it->value;
++}
++
+ }  // namespace blink
 diff --git a/third_party/blink/renderer/modules/picture_in_picture/html_video_element_picture_in_picture.cc b/third_party/blink/renderer/modules/picture_in_picture/html_video_element_picture_in_picture.cc
 --- a/third_party/blink/renderer/modules/picture_in_picture/html_video_element_picture_in_picture.cc
 +++ b/third_party/blink/renderer/modules/picture_in_picture/html_video_element_picture_in_picture.cc
-@@ -4,6 +4,9 @@
+@@ -4,6 +4,7 @@
  
  #include "third_party/blink/renderer/modules/picture_in_picture/html_video_element_picture_in_picture.h"
  
-+#include "third_party/blink/public/platform/web_media_player.h"
 +#include "third_party/blink/public/web/web_document.h"
-+#include "third_party/blink/public/web/web_node.h"
  #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
  #include "third_party/blink/renderer/core/dom/document.h"
  #include "third_party/blink/renderer/core/dom/dom_exception.h"
-@@ -12,7 +15,12 @@
+@@ -12,6 +13,7 @@
  #include "third_party/blink/renderer/core/frame/picture_in_picture_controller.h"
  #include "third_party/blink/renderer/core/html/media/html_video_element.h"
  #include "third_party/blink/renderer/modules/picture_in_picture/picture_in_picture_window.h"
 +#include "third_party/blink/renderer/platform/bindings/dom_wrapper_world.h"
-+#include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_map.h"
-+#include "third_party/blink/renderer/platform/heap/disallow_new_wrapper.h"
-+#include "third_party/blink/renderer/platform/heap/persistent.h"
  #include "third_party/blink/renderer/platform/wtf/functional.h"
-+#include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
  
  namespace blink {
- 
-@@ -38,6 +46,15 @@
- const char kAutoPipAndroid[] = "The video is currently in auto-pip mode.";
- const char kDocumentPip[] = "The video is currently in document pip mode.";
- 
-+using RequestedPlayers = HeapHashMap<WeakMember<HTMLVideoElement>, int>;
-+
-+RequestedPlayers& UserAgentRequestedPlayers() {
-+  using Holder = DisallowNewWrapper<RequestedPlayers>;
-+  DEFINE_STATIC_LOCAL(Persistent<Holder>, holder,
-+                      (MakeGarbageCollected<Holder>()));
-+  return holder->Value();
-+}
-+
- }  // namespace
- 
- // static
-@@ -46,10 +63,16 @@
+@@ -46,7 +48,8 @@
      ScriptState* script_state,
      HTMLVideoElement& element,
      ExceptionState& exception_state) {
@@ -104,15 +172,7 @@ diff --git a/third_party/blink/renderer/modules/picture_in_picture/html_video_el
    if (exception_state.HadException())
      return EmptyPromise();
  
-+  if (script_state->World().IsIsolatedWorld() && element.GetWebMediaPlayer()) {
-+    UserAgentRequestedPlayers().Set(&element,
-+                                    element.GetWebMediaPlayer()->GetPlayerId());
-+  }
-+
-   auto* resolver =
-       MakeGarbageCollected<ScriptPromiseResolver<PictureInPictureWindow>>(
-           script_state, exception_state.GetContext());
-@@ -72,6 +95,7 @@
+@@ -72,6 +75,7 @@
  // static
  void HTMLVideoElementPictureInPicture::CheckIfPictureInPictureIsAllowed(
      HTMLVideoElement& element,
@@ -120,7 +180,7 @@ diff --git a/third_party/blink/renderer/modules/picture_in_picture/html_video_el
      ExceptionState& exception_state) {
    Document& document = element.GetDocument();
    PictureInPictureController& controller =
-@@ -94,6 +118,9 @@
+@@ -94,6 +98,9 @@
        exception_state.ThrowSecurityError(kFeaturePolicyBlocked);
        return;
      case Status::kDisabledByAttribute:
@@ -130,7 +190,7 @@ diff --git a/third_party/blink/renderer/modules/picture_in_picture/html_video_el
        exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
                                          kDisablePictureInPicturePresent);
        return;
-@@ -136,4 +163,37 @@
+@@ -136,4 +143,20 @@
    }
  }
  
@@ -148,23 +208,6 @@ diff --git a/third_party/blink/renderer/modules/picture_in_picture/html_video_el
 +    PictureInPictureController::From(*document)
 +        .ConsumePictureInPictureRequestToken();
 +  }
-+}
-+
-+BLINK_EXPORT int ArdiaTakePictureInPictureRequestPlayer(
-+    const WebNode& web_video) {
-+  Node* node = web_video;
-+  auto* video = DynamicTo<HTMLVideoElement>(node);
-+  if (!video) {
-+    return -1;
-+  }
-+  RequestedPlayers& players = UserAgentRequestedPlayers();
-+  auto it = players.find(video);
-+  if (it == players.end()) {
-+    return -1;
-+  }
-+  const int player = it->value;
-+  players.erase(it);
-+  return player;
 +}
 +
  }  // namespace blink

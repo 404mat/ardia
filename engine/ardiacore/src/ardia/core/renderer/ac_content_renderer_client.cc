@@ -279,14 +279,15 @@ class ACPageObserver : public content::RenderFrameObserver,
     blink::WebLocalFrame* frame = render_frame()->GetWebFrame();
     v8::Isolate* isolate = frame->GetAgentGroupScheduler()->Isolate();
     v8::HandleScope handle_scope(isolate);
-    v8::Local<v8::Value> video = frame->ExecuteScriptInIsolatedWorldAndReturnValue(
-        ISOLATED_WORLD_ID_CHROME_INTERNAL,
-        Source(TakeOpenedPictureInPictureVideoScript(search),
-               "ardia://picture-in-picture-opened"),
-        blink::BackForwardCacheAware::kAllow);
-    return video.IsEmpty() ? -1
-                           : blink::ArdiaTakePictureInPictureRequestPlayer(
-                                 blink::WebNode::FromV8Value(isolate, video));
+    v8::Local<v8::Value> window =
+        frame->ExecuteScriptInIsolatedWorldAndReturnValue(
+            ISOLATED_WORLD_ID_CHROME_INTERNAL,
+            Source(TakeOpenedPictureInPictureWindowScript(search),
+                   "ardia://picture-in-picture-opened"),
+            blink::BackForwardCacheAware::kAllow);
+    return window.IsEmpty()
+               ? -1
+               : blink::ArdiaPictureInPictureWindowPlayer(isolate, window);
   }
 
   void ForgetPictureInPictureTries(std::optional<uint64_t> search) {

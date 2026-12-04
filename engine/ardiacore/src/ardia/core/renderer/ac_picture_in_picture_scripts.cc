@@ -40,23 +40,24 @@ std::string PictureInPictureForUserScript(uint64_t search) {
        "const video = videos.find((v) => !tried.has(v));"
        "if (!video) return done(null);"
        "tried.add(video);"
-       "return video.requestPictureInPicture().then(() => {"
+       "return video.requestPictureInPicture().then((window) => {"
+       "if (globalThis.ardiaPictureInPictureTried !== entry) return false;"
        "(globalThis.ardiaPictureInPictureOpened ??= new Map()).set(search, "
-       "video);"
+       "window);"
        "return done(document.pictureInPictureElement === video);"
        "}, () => false);"}));
 }
 
-std::string TakeOpenedPictureInPictureVideoScript(uint64_t search) {
+std::string TakeOpenedPictureInPictureWindowScript(uint64_t search) {
   return base::StrCat(
       {"(() => {"
        "const opened = globalThis.ardiaPictureInPictureOpened;"
        "const search = ",
        base::NumberToString(search),
        ";"
-       "const video = opened?.get(search) ?? null;"
+       "const window = opened?.get(search) ?? null;"
        "opened?.delete(search);"
-       "return video;"
+       "return window;"
        "})()"});
 }
 
