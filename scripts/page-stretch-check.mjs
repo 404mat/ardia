@@ -143,10 +143,10 @@ try {
     const png = join(data, `${name}.png`);
     const shot = await page.send("Page.captureScreenshot", { format: "png", fromSurface: true }, { timeout: 15000 });
     writeFileSync(png, Buffer.from(shot.data, "base64"));
-    const width = await page.eval("innerWidth");
-    const row = bandRow(png, width * 0.75);
+    const { width, scale } = await page.eval("({ width: innerWidth, scale: devicePixelRatio })");
+    const row = bandRow(png, width * 0.75 * scale);
     unlinkSync(png);
-    return row;
+    return row === null ? null : Math.round(row / scale);
   };
   const settle = async (name, rest, ms) => {
     let row = null;

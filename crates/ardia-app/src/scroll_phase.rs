@@ -163,11 +163,16 @@ impl ScrollPhaseGuard {
             }
             ScrollEventKind::Ended => {
                 if self
+                    .superseded_momentum_window
+                    .is_some_and(|window| matches_window(window, event_window))
+                {
+                    self.superseded_momentum_window = None;
+                }
+                if self
                     .active
                     .is_some_and(|active| matches_window(active.window, event_window))
                     && let Some(ended) = self.active.take()
                 {
-                    self.superseded_momentum_window = None;
                     self.cooldown = Some(CooldownScroll {
                         target: ended,
                         until: now + POST_END_COOLDOWN_SECS,
@@ -2120,5 +2125,59 @@ mod tests {
             PhaseAction::Pass
         );
         assert_eq!(guard.cooldown_target(1.03), Some(PAGE_A));
+    }
+
+    #[test]
+    fn momentum_of_an_untracked_gesture_after_a_page_retouch_reaches_its_view() {
+        let mut guard = ScrollPhaseGuard::default();
+        guard.on_scroll(
+            ScrollEventKind::Began,
+            Some(PAGE_A),
+            Some(PAGE_A.window),
+            1.0,
+        );
+        guard.on_scroll(ScrollEventKind::Ended, None, Some(PAGE_A.window), 1.05);
+        assert_eq!(
+            guard.on_scroll(ScrollEventKind::MayBegin, None, Some(PAGE_A.window), 1.08),
+            PhaseAction::CancelBeforeForward(PAGE_A)
+        );
+        assert_eq!(
+            guard.on_scroll(ScrollEventKind::Began, None, Some(PAGE_A.window), 1.09),
+            PhaseAction::Pass
+        );
+        assert_eq!(
+            guard.on_scroll(
+                ScrollEventKind::Momentum { ended: false },
+                None,
+                Some(PAGE_A.window),
+                1.10,
+            ),
+            PhaseAction::Swallow
+        );
+        guard.on_scroll(ScrollEventKind::Changed, None, Some(PAGE_A.window), 1.11);
+        assert_eq!(
+            guard.on_scroll(ScrollEventKind::Ended, None, Some(PAGE_A.window), 1.15),
+            PhaseAction::Pass
+        );
+        for at in [1.16, 1.17] {
+            assert_eq!(
+                guard.on_scroll(
+                    ScrollEventKind::Momentum { ended: false },
+                    None,
+                    Some(PAGE_A.window),
+                    at,
+                ),
+                PhaseAction::Pass
+            );
+        }
+        assert_eq!(
+            guard.on_scroll(
+                ScrollEventKind::Momentum { ended: true },
+                None,
+                Some(PAGE_A.window),
+                1.18,
+            ),
+            PhaseAction::Pass
+        );
     }
 }

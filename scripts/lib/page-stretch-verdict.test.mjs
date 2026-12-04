@@ -25,6 +25,7 @@ test("an iframe that lost part of its second scroll fails even when the page spr
 test("a round whose second scroll came after the hold, never arrived, or followed no stretch is not exercised", () => {
   for (const measured of [
     { ...clean, gapMs: 101 },
+    { ...clean, gapMs: -10 },
     { ...clean, gapMs: null },
     { ...clean, innerWheels: 0, innerScrolledPx: 0 },
     { ...clean, heldPx: -2 },
