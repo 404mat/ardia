@@ -345,6 +345,8 @@ export function backtraceCommand({ debuggerPath, launcher, args, xvfb }) {
     "-ex", "run",
     "-ex", "bt 60",
     "-ex", "x/3i $pc",
+    "-ex", "info registers",
+    "-ex", "x/64gx $sp",
     "--args", ...target, ...args,
   ];
   return xvfb ? ["xvfb-run", ["-a", "-s", "-screen 0 1280x1024x24", debuggerPath, ...gdbArgs]] : [debuggerPath, gdbArgs];
@@ -407,13 +409,10 @@ export function watchProcessFamily(rootPid, { marker = null, everyMs = 500, tabl
     const byPid = new Map(rows.map((row) => [row.pid, row]));
     mine = byPid.get(process.pid)?.pgid;
     for (const [pid, started] of members) {
-      const now = byPid.get(pid);
-      if (now?.started === started) continue;
-      members.delete(pid);
-      if (now) groups.delete(pid);
+      if (byPid.get(pid)?.started !== started) members.delete(pid);
     }
     for (const group of groups) {
-      if (!rows.some((row) => row.pgid === group)) groups.delete(group);
+      if (!rows.some((row) => row.pgid === group && members.get(row.pid) === row.started)) groups.delete(group);
     }
     const adopt = (row) => {
       if (!row || row.pid === process.pid || members.has(row.pid)) return false;

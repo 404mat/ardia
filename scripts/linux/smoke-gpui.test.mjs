@@ -196,7 +196,7 @@ test("the debugger runs a launcher script through bash and wraps in xvfb-run whe
   const [command, args] = backtraceCommand({ debuggerPath: "gdb", launcher: script, args: ["--no-onboarding"], xvfb: true });
   assert.equal(command, "xvfb-run");
   assert.deepEqual(args.slice(-4), ["--args", "bash", script, "--no-onboarding"]);
-  assert.ok(args.includes("gdb") && args.includes("bt 60"));
+  assert.ok(args.includes("gdb") && args.includes("bt 60") && args.includes("info registers") && args.includes("x/64gx $sp"));
   const binary = join(dir, "chrome");
   writeFileSync(binary, Buffer.from([0x7f, 0x45, 0x4c, 0x46]));
   const [direct, directArgs] = backtraceCommand({ debuggerPath: "gdb", launcher: binary, args: [], xvfb: false });
@@ -275,13 +275,13 @@ function alive(pid) {
 }
 
 test("a launcher that dies leaves no child of its process group running", async (t) => {
-  const dir = makeTempDir(t);
+  const dir = makeTempDir(t, (folder) => killRecorded(join(folder, "child.pid")));
   const runtime = join(dir, "app/lib/ardia");
   const out = join(dir, "out");
   const pidFile = join(dir, "child.pid");
   mkdirSync(runtime, { recursive: true });
   writeFileSync(join(runtime, "libardia_app.so"), "so");
-  writeFileSync(join(runtime, "chrome"), `#!/bin/sh\nsleep 60 &\necho $! > "${pidFile}"\nexit 132\n`, "utf8");
+  writeFileSync(join(runtime, "chrome"), `#!/bin/sh\n"${process.execPath}" -e "setTimeout(() => {}, 60000)" &\necho $! > "${pidFile}"\nexit 132\n`, "utf8");
   chmodSync(join(runtime, "chrome"), 0o755);
   await assert.rejects(runSmoke(crashOptions(join(dir, "app"), out, join(dir, "no-gdb"))), /exited early \(code=132/);
   const child = Number(readFileSync(pidFile, "utf8"));
@@ -354,34 +354,39 @@ test("a backtrace written right before the debugger exits is read in full", asyn
 });
 
 test("a child a process starts in a new session from its SIGTERM handler is stopped too", async (t) => {
-  const dir = makeTempDir(t, (folder) => killRecorded(join(folder, "term-child.pid")));
+  const dir = makeTempDir(t, (folder) => {
+    killRecorded(join(folder, "term-child.pid"));
+    killRecorded(join(folder, "term-spawner.pid"));
+  });
   const runtime = join(dir, "app/lib/ardia");
   const out = join(dir, "out");
   const ready = join(dir, "ready");
   const childPidFile = join(dir, "term-child.pid");
-  const spawner = join(dir, "term-spawner.pl");
+  const spawnerPidFile = join(dir, "term-spawner.pid");
+  const spawner = join(dir, "term-spawner.mjs");
   mkdirSync(runtime, { recursive: true });
   writeFileSync(join(runtime, "libardia_app.so"), "so");
   writeFileSync(
     spawner,
     [
-      "use POSIX;",
-      "my ($ready, $pid_file, @child) = @ARGV;",
-      "$SIG{TERM} = sub {",
-      "  my $pid = fork();",
-      "  if (defined $pid && $pid == 0) { POSIX::setsid(); exec @child; }",
-      "  open(my $out, '>', $pid_file); print $out $pid; close $out;",
-      "  exit 0;",
-      "};",
-      "open(my $signal, '>', $ready); print $signal \"ready\\n\"; close $signal;",
-      "sleep 60 while 1;",
+      'import { spawn } from "node:child_process";',
+      'import { writeFileSync } from "node:fs";',
+      "const [ready, pidFile] = process.argv.slice(2);",
+      'process.on("SIGTERM", () => {',
+      '  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { detached: true, stdio: "ignore" });',
+      "  writeFileSync(pidFile, String(child.pid));",
+      "  child.unref();",
+      "  process.exit(0);",
+      "});",
+      'writeFileSync(ready, "ready\\n");',
+      "setInterval(() => {}, 60000);",
       "",
     ].join("\n"),
     "utf8",
   );
   writeFileSync(
     join(runtime, "chrome"),
-    `#!/bin/sh\nmkfifo "${ready}"\nperl "${spawner}" "${ready}" "${childPidFile}" "${process.execPath}" -e "setTimeout(() => {}, 60000)" &\nread line < "${ready}"\nexit 132\n`,
+    `#!/bin/sh\nmkfifo "${ready}"\n"${process.execPath}" "${spawner}" "${ready}" "${childPidFile}" &\necho $! > "${spawnerPidFile}"\nread line < "${ready}"\nexit 132\n`,
     "utf8",
   );
   chmodSync(join(runtime, "chrome"), 0o755);
@@ -543,6 +548,25 @@ test("a process group whose recorded members are all gone is never signalled, ev
   ];
   const family = watchProcessFamily(bystander.pid, { table, everyMs: 60_000 });
   started = "reused";
+  await family.stop(200);
+  assert.equal(alive(bystander.pid), true);
+});
+
+test("a process group is dropped once no tracked member is left in it, so a reused group number is never adopted", async (t) => {
+  const bystander = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore", detached: true });
+  t.after(() => bystander.kill("SIGKILL"));
+  await once(bystander, "spawn");
+  const own = Number(spawnSync("ps", ["-o", "pgid=", "-p", String(process.pid)], { encoding: "utf8" }).stdout.trim());
+  const group = bystander.pid;
+  const self = { pid: process.pid, ppid: 1, pgid: own, zombie: false, started: "self" };
+  const leader = { pid: group, ppid: process.pid, pgid: group, zombie: false, started: "leader" };
+  const child = { pid: 4_000_001, ppid: group, pgid: group, zombie: false, started: "child" };
+  const stranger = { pid: group, ppid: 1, pgid: group, zombie: false, started: "stranger" };
+  const snapshots = [[self, leader, child], [self, child], [self, stranger]];
+  let poll = 0;
+  const table = () => snapshots[Math.min(poll++, snapshots.length - 1)];
+  const family = watchProcessFamily(group, { table, everyMs: 60_000 });
+  family.note();
   await family.stop(200);
   assert.equal(alive(bystander.pid), true);
 });

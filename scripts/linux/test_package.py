@@ -130,6 +130,10 @@ class LinuxGpuiPackageTests(unittest.TestCase):
                 'short-strings': (elf_fixture.elf_needing('GLIBC_2.2.5', strings_size=1), 'past the 1-byte string table'),
                 'cut-string': (elf_fixture.elf_needing('GLIBC_2.2.5', strings_size=14), 'runs past the end of its string table'),
                 'wrong-link': (elf_fixture.elf_needing('GLIBC_2.2.5', link=2), 'not a string table'),
+                'aux-inside-header': (elf_fixture.elf_needing('GLIBC_2.39', first_aux=0), 'first auxiliary entry 0 bytes in, inside itself'),
+                'aux-chain-goes-on': (elf_fixture.elf_needing('GLIBC_2.2.5', last_aux_next=16, verneed_size=48), 'last auxiliary entry links 16 bytes on'),
+                'aux-chain-runs-out': (elf_fixture.elf_needing('GLIBC_2.2.5', last_aux_next=16), 'last auxiliary entry links 16 bytes on'),
+                'need-chain-goes-on': (elf_fixture.elf_needing('GLIBC_2.2.5', verneed_next=64), 'last version requirement links 64 bytes on'),
             }
             for name, (contents, reason) in cases.items():
                 with self.subTest(name):

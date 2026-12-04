@@ -61,17 +61,24 @@ def _needs(data, shoff, shentsize, shnum):
             _within(entry, VERNEED_SIZE, offset, size)
             _, aux_count, file_name, aux, following = struct.unpack_from('<HHIII', data, entry)
             library = _text(data, strings_start, strings_size, file_name)
+            if aux_count and aux < VERNEED_SIZE:
+                raise _Malformed(f'a version requirement puts its first auxiliary entry {aux} bytes in, inside itself')
             at = entry + aux
             for aux_index in range(aux_count):
                 _within(at, VERNAUX_SIZE, offset, size)
                 _, _, _, name, aux_following = struct.unpack_from('<IHHII', data, at)
                 yield library, _text(data, strings_start, strings_size, name)
-                if aux_index < aux_count - 1 and aux_following == 0:
-                    raise _Malformed('a version requirement ends before its last auxiliary entry')
+                _check_link(aux_following, aux_index == aux_count - 1, VERNAUX_SIZE, 'auxiliary entry')
                 at += aux_following
-            if index < count - 1 and following == 0:
-                raise _Malformed('the version table ends before its last entry')
+            _check_link(following, index == count - 1, VERNEED_SIZE, 'version requirement')
             entry += following
+
+
+def _check_link(following, last, record_size, what):
+    if last and following != 0:
+        raise _Malformed(f'the last {what} links {following} bytes on instead of ending the chain')
+    if not last and following < record_size:
+        raise _Malformed(f'a {what} links {following} bytes on, inside itself')
 
 
 def dotted(version):

@@ -8,15 +8,15 @@ def _section(kind, offset, size, link=0, info=0, align=1):
     return struct.pack('<IIQQQQIIQQ', 0, kind, 0, 0, offset, size, link, info, align, 0)
 
 
-def elf_needing(*versions, library='libc.so.6', verneed_size=None, strings_size=None, link=1):
+def elf_needing(*versions, library='libc.so.6', verneed_size=None, strings_size=None, link=1, first_aux=16, last_aux_next=0, verneed_next=0):
     strings = b'\x00' + library.encode() + b'\x00'
     names = []
     for version in versions:
         names.append(len(strings))
         strings += version.encode() + b'\x00'
-    verneed = struct.pack('<HHIII', 1, len(versions), 1, 16, 0)
+    verneed = struct.pack('<HHIII', 1, len(versions), 1, first_aux, verneed_next)
     for index, name in enumerate(names):
-        following = 0 if index == len(names) - 1 else 16
+        following = last_aux_next if index == len(names) - 1 else 16
         verneed += struct.pack('<IHHII', 0, 0, index + 2, name, following)
     strings_at = 64
     verneed_at = strings_at + len(strings)
