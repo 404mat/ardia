@@ -1,5 +1,5 @@
 import { assignPositions } from "../order.ts";
-import { hlcWall, type HLC } from "../hlc.ts";
+import { hlcWall } from "../hlc.ts";
 import { visible } from "../scope.ts";
 import type { BookmarkValue, DeviceTabs, HistoryValue, SendRecord } from "../records.ts";
 import type { Adapter, ScopeState } from "../scopeState.ts";
@@ -24,7 +24,7 @@ export type BookmarkOp =
   | { scope: string; op: "add"; key: string; value: Omit<BookmarkValue, "pos"> & { pos?: string } }
   | { scope: string; op: "remove"; key: string };
 export type LoginValue = { o: string; u: string; s: string };
-export type PendingLogin = { scope: string; key: string; value: LoginValue; at: number };
+export type PendingLogin = { scope: string; key: string; value: LoginValue; seen: string | null; at: number };
 
 export const isWebUrl = (url: string) => /^https?:\/\//i.test(url);
 
@@ -226,9 +226,7 @@ export function loginsAdapter(ctx: LoginContext): Adapter {
       const settled = new Set<string>();
       for (const l of ctx.saves()) {
         if (l.scope !== ctx.scope) continue;
-        const record = remote(l.key);
-        const won = stamp(l.key) as HLC | undefined;
-        if (sameLogin(record, l.value) || (record !== undefined && won !== undefined && hlcWall(won) > l.at)) settled.add(l.key);
+        if (sameLogin(remote(l.key), l.value) || (stamp(l.key) ?? null) !== l.seen) settled.add(l.key);
         else values.set(l.key, l.value);
       }
       if (settled.size) ctx.drop(ctx.scope, settled);

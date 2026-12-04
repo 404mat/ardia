@@ -841,14 +841,15 @@ test("a login saved on the phone reaches the Mac as one upsert in its owner's sc
   await phone.cycle();
   const saved = { o: "https://shop.example", u: "ada", s: "c2VhbGVkLWFkYQ==" };
   const updated = { o: "https://bank.example", u: "luke", s: "dXBkYXRlZC1sdWtl" };
-  assert.deepEqual(companionSaveLogin({ profile: P1, origin: saved.o, username: saved.u, sealed: "c3RhbGU=" }), { saved: true });
-  assert.deepEqual(companionSaveLogin({ profile: P1, origin: saved.o, username: saved.u, sealed: saved.s }), { saved: true });
-  assert.deepEqual(companionSaveLogin({ profile: P1, origin: updated.o, username: updated.u, sealed: updated.s }), { saved: true });
+  assert.deepEqual(companionSaveLogin({ profile: P1, owner: P1, origin: saved.o, username: saved.u, sealed: "c3RhbGU=" }), { saved: true });
+  assert.deepEqual(companionSaveLogin({ profile: P1, owner: P1, origin: saved.o, username: saved.u, sealed: saved.s }), { saved: true });
+  assert.deepEqual(companionSaveLogin({ profile: P1, owner: P1, origin: updated.o, username: updated.u, sealed: updated.s }), { saved: true });
   const rejected: [string, string, string][] = [["http://plain.example", "ada", saved.s], ["https://path.example/login", "ada", saved.s], [saved.o, "x".repeat(LONGEST_USERNAME + 1), saved.s], [saved.o, "ada", "not a seal"], [saved.o, "ada", ""]];
   for (const [origin, username, sealed] of rejected) {
-    assert.deepEqual(companionSaveLogin({ profile: P1, origin, username, sealed }), { saved: false, refused: true });
+    assert.deepEqual(companionSaveLogin({ profile: P1, owner: P1, origin, username, sealed }), { saved: false, refused: true });
   }
-  assert.deepEqual(companionSaveLogin({ profile: "gone", origin: saved.o, username: saved.u, sealed: saved.s }), { saved: false, refused: true });
+  assert.deepEqual(companionSaveLogin({ profile: P3, owner: P3, origin: saved.o, username: saved.u, sealed: saved.s }), { saved: false, refused: true }, "a profile whose data another owns is refused for an owner the phone decided against");
+  assert.deepEqual(companionSaveLogin({ profile: "gone", owner: "gone", origin: saved.o, username: saved.u, sealed: saved.s }), { saved: false, refused: true });
   folder.now += 1000;
   await phone.cycle();
   await mac.sync();
@@ -862,7 +863,7 @@ test("a login saved on the phone reaches the Mac as one upsert in its owner's sc
   assert.deepEqual(ops.map((op) => [op.k, op.v]).sort(), [["pws:https://bank.example\nluke", updated], ["pws:https://shop.example\nada", saved]]);
 
   const stale = { o: "https://shop.example", u: "zed", s: "c3RhbGUtemVk" };
-  assert.deepEqual(companionSaveLogin({ profile: P1, origin: stale.o, username: stale.u, sealed: stale.s, at: folder.now }), { saved: true });
+  assert.deepEqual(companionSaveLogin({ profile: P1, owner: P1, origin: stale.o, username: stale.u, sealed: stale.s, at: folder.now }), { saved: true });
   folder.now += 60_000;
   const newer = { o: "https://shop.example", u: "zed", s: "bmV3ZXItemVk" };
   mac.put(s1, "pws:https://shop.example\nzed", newer);

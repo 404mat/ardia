@@ -1563,7 +1563,7 @@ const { syncScope, visible } = __require("packages/sync/src/scope.ts");
 const { emptyScope } = __require("packages/sync/src/scopeState.ts");
 const { bookmarksAdapter, loginsAdapter, deviceAdapter, deviceTabsAdapter, historyAdapter, historyExpired, HISTORY_WINDOW_MS, isWebUrl, sendsAdapter, SEND_LIFETIME_MS, DAY_MS } = __require("packages/sync/src/companion/adapters.ts");
 const { fromLegacyUrl } = __require("packages/sync/src/companion/legacy.ts");
-const { escapedBytes, fillableOrigin, isSeal, LONGEST_USERNAME, MOST_PENDING_LOGINS } = __require("packages/sync/src/companion/logins.ts");
+const { escapedBytes, fillableOrigin, isSeal, LOGIN_SAVE_LIFETIME_MS, LONGEST_USERNAME, MOST_PENDING_LOGINS } = __require("packages/sync/src/companion/logins.ts");
 const { buildView, dataOwner, defaultProfileId, liveProfiles } = __require("packages/sync/src/companion/view.ts");
 const { host, loaded, save, viewIsNew } = __require("packages/sync/src/companion/state.ts");
 
@@ -1683,8 +1683,7 @@ async function runCompanionCycle(input            )                       {
     const ids = new Set(profiles.keys());
     const fallback = defaultProfileId(profiles);
     const owner = new Map([...ids].map((id) => [id, dataOwner(app, id)]));
-    const ownerScopes = new Set([...owner.values()].map(profileScope));
-    if (c.pulled[APP]) c.logins = (c.logins ?? []).filter((l) => ownerScopes.has(l.scope));
+    c.logins = (c.logins ?? []).filter((l) => now() - l.at < LOGIN_SAVE_LIFETIME_MS);
     const tabsOf = new Map                    ();
     for (const t of input.tabs ?? []) {
       const p = profileOf(app, ids, fallback, t.p);
@@ -1894,19 +1893,21 @@ function companionRemoveBookmark(input                                  ) {
   return { saved: save(true) };
 }
 
-function companionSaveLogin(input                                                                                    ) {
+function companionSaveLogin(input                                                                                                   ) {
   const c = loaded();
   if (!isLive(input.profile)) return refused;
-  const { origin, username, sealed } = input;
-  if (typeof origin !== "string" || typeof username !== "string" || typeof sealed !== "string") return refused;
+  const { owner, origin, username, sealed } = input;
+  if (typeof owner !== "string" || typeof origin !== "string" || typeof username !== "string" || typeof sealed !== "string") return refused;
   if (!fillableOrigin(origin) || escapedBytes(username) > LONGEST_USERNAME || !isSeal(sealed)) return refused;
   const scope = scopeFor(input.profile);
+  if (scope !== profileScope(owner)) return refused;
   const key = `pws:${origin}\n${username}`;
   const others = (c.logins ?? []).filter((l) => l.scope !== scope || l.key !== key);
   if (others.length >= MOST_PENDING_LOGINS) return refused;
   const previous = c.logins;
   const at = typeof input.at === "number" && Number.isFinite(input.at) ? input.at : Date.now();
-  c.logins = [...others, { scope, key, value: { o: origin, u: username, s: sealed }, at }];
+  const seen = c.scopes[scope]?.records[key]?.h ?? null;
+  c.logins = [...others, { scope, key, value: { o: origin, u: username, s: sealed }, seen, at }];
   let saved = false;
   try {
     saved = save(true);
@@ -1959,7 +1960,7 @@ const SAME_VISIT_MS = 1;
                                                                                                    
                                                  
                                                              
-                                                                                         
+                                                                                                              
 
 const isWebUrl = (url        ) => /^https?:\/\//i.test(url);
 
@@ -2161,9 +2162,7 @@ function loginsAdapter(ctx              )          {
       const settled = new Set        ();
       for (const l of ctx.saves()) {
         if (l.scope !== ctx.scope) continue;
-        const record = remote(l.key);
-        const won = stamp(l.key)                   ;
-        if (sameLogin(record, l.value) || (record !== undefined && won !== undefined && hlcWall(won) > l.at)) settled.add(l.key);
+        if (sameLogin(remote(l.key), l.value) || (stamp(l.key) ?? null) !== l.seen) settled.add(l.key);
         else values.set(l.key, l.value);
       }
       if (settled.size) ctx.drop(ctx.scope, settled);
@@ -2296,6 +2295,7 @@ __define("packages/sync/src/companion/logins.ts", function (exports, __require) 
   __export(exports, "isSeal", () => isSeal);
   __export(exports, "fillableOrigin", () => fillableOrigin);
   __export(exports, "MOST_PENDING_LOGINS", () => MOST_PENDING_LOGINS);
+  __export(exports, "LOGIN_SAVE_LIFETIME_MS", () => LOGIN_SAVE_LIFETIME_MS);
   __export(exports, "viewLogins", () => viewLogins);
 const { visible } = __require("packages/sync/src/scope.ts");
                                                    
@@ -2363,6 +2363,7 @@ function ownerLogins(scope                        )              {
 }
 
 const MOST_PENDING_LOGINS = 64;
+const LOGIN_SAVE_LIFETIME_MS = 10 * 60_000;
 
 function viewLogins(owners          , scopes                            )             {
   let count = 0;
