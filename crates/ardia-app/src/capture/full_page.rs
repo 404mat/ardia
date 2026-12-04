@@ -296,7 +296,6 @@ impl AppCoordinator {
     }
 
     #[cfg(target_os = "macos")]
-
     fn full_page_decoded(
         &self,
         tab: &TabId,
