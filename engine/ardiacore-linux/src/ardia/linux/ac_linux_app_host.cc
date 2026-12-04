@@ -862,7 +862,8 @@ class AppExtensionSurface : public views::WidgetObserver {
           if (self && okay && value.is_dict()) self->id_ = value.GetDict().FindInt("id").value_or(0);
         }, weak_factory_.GetWeakPtr()));
     if (!id_ || !contents() || !window()) return false;
-    sessions::SessionTabHelper::CreateForWebContents(contents());
+    sessions::SessionTabHelper::CreateForWebContents(
+        contents(), sessions::SessionTabHelper::DelegateLookup{});
     surfaces_->PlaceNative(id_, gfx::Rect(0, 0, 1, 1), true);
     return true;
   }
@@ -3020,7 +3021,6 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return;
     }
     if (method == "focus") {
-      Browser* browser = BrowserOf(contents);
       const uint32_t page_xid = NativePageWindow(contents);
       if (page_xid != 0 && !BackgroundInstance()) {
         FocusX11PageWindow(page_xid);
@@ -4029,8 +4029,8 @@ class LinuxAppHost : public BrowserCollectionObserver,
     const uint64_t parent = contents ? ParentOf(contents) : 0;
     if (!observer || observer->key().empty() || !parent || !contents->GetPrimaryMainFrame() ||
         !PageOfWidget(contents->GetRenderWidgetHostView() ? contents->GetRenderWidgetHostView()->GetRenderWidgetHost() : nullptr) ||
-        DesktopProfileDeleting(browser->profile()) ||
-        (browser->profile()->IsOffTheRecord() && !extensions::util::IsIncognitoEnabled(extension.id(), browser->profile()))) {
+        DesktopProfileDeleting(browser->GetProfile()) ||
+        (browser->GetProfile()->IsOffTheRecord() && !extensions::util::IsIncognitoEnabled(extension.id(), browser->GetProfile()))) {
       *error = "the popup has no active Ardia page in this profile";
       return false;
     }
