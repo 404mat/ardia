@@ -324,6 +324,7 @@ pub struct Bridge {
     pub replace_notes: HashMap<TabId, ardia_ui::host::ReplaceNote>,
     pub pin_handoffs: crate::pin_handoff::Handoffs,
     pub tab_pictures: crate::tab_pictures::TabPictures,
+    pub capture: crate::capture::Captures,
     pub webkit: crate::webkit::tabs::WebKitBook,
     pub lifecycle: crate::tab_lifecycle::LifecycleBook,
     pub typed_redirects: crate::typed_redirects::TypedRedirectWatch,
@@ -1164,7 +1165,14 @@ impl AppCoordinator {
         let intent = Intent::of(&action, self);
         let retry_hint = self.profile_retried_by(&action);
         let counted = dispatched_counts(&action);
+        let promoting = match &action {
+            Action::PromoteLittleArdia { window } => Some(window.clone()),
+            _ => None,
+        };
         let outcome = self.store.dispatch(action)?;
+        if let Some(window) = promoting.as_ref() {
+            crate::little_handoff::promoted(window);
+        }
         self.prune_hard_reloads();
         let retry_profile = self.resolved_retry_profile(retry_hint, &outcome);
         if let Some(profile) = retry_profile {
@@ -1180,6 +1188,11 @@ impl AppCoordinator {
             self.reconcile();
         } else {
             self.mark_dirty();
+        }
+        if promoting.is_some()
+            && let Some(window) = outcome.window.clone()
+        {
+            self.effect(ShellEffect::FocusWindow { window });
         }
         Ok(outcome)
     }
@@ -3969,6 +3982,7 @@ impl UiHost for AppCoordinator {
             || self.password_app_toast_command(command)
             || self.busy_toast_command(command)
             || self.quote_link_command(command)
+            || self.capture_toast_command(command)
     }
 
     fn toast_copied_url(&self, tab: TabId, message: String) -> bool {
@@ -4077,8 +4091,16 @@ impl UiHost for AppCoordinator {
         &self,
         icon: &ardia_ui::primitives::favicon::Favicon,
         look: ardia_ui::host::PinnedBackdrop,
-    ) -> Option<Arc<gpui::Image>> {
+    ) -> Option<Arc<gpui::RenderImage>> {
         AppCoordinator::pinned_backdrop(self, icon, look)
+    }
+
+    fn has_retired_backdrops(&self) -> bool {
+        AppCoordinator::has_retired_backdrops(self)
+    }
+
+    fn take_retired_backdrops(&self) -> Vec<Arc<gpui::RenderImage>> {
+        AppCoordinator::take_retired_backdrops(self)
     }
 
     fn favicon_inker(&self, url: &str) -> Option<ardia_ui::primitives::favicon::FaviconInker> {
@@ -4573,17 +4595,6 @@ impl UiHost for AppCoordinator {
         self.dismiss_media_player(&tab_id);
     }
 
-    fn live_pointer(&self, window: &mut gpui::Window) -> Option<gpui::Point<gpui::Pixels>> {
-        crate::hover_wake::live_pointer_in(window)
-    }
-
-    fn wake_tab_on_hover(&self, tab_id: &TabId, consent: Option<ardia_telemetry::Consent>) {
-        let tab = tab_id.clone();
-        self.post(move |me| {
-            me.wake_on_hover(&tab, consent, ardia_state::store::now_ms());
-        });
-    }
-
     fn shows_mini_player(&self, tab_id: &TabId) -> bool {
         self.shows_mini_player_for(tab_id)
     }
@@ -4927,6 +4938,51 @@ impl UiHost for AppCoordinator {
         self.post(move |coordinator| {
             coordinator.flush_deferred_activate(&window_id, None);
         });
+    }
+
+    fn capture_shown(
+        &self,
+        window_id: &WindowId,
+    ) -> Option<ardia_ui::window::capture::CaptureShown> {
+        self.capture_shown_in(window_id)
+    }
+
+    fn start_capture(&self, window_id: &WindowId, tab_id: &TabId) -> bool {
+        self.start_capture_in(window_id, tab_id)
+    }
+
+    fn end_capture(&self, window_id: &WindowId) {
+        self.end_capture_in(window_id);
+    }
+
+    fn capture_area(
+        &self,
+        window_id: &WindowId,
+        frame: u64,
+        area: ardia_ui::window::capture::CaptureRect,
+    ) -> bool {
+        self.copy_shown_capture_in(window_id, frame, area, crate::capture::OF_AREAS)
+    }
+
+    fn capture_scrolled(&self, window_id: &WindowId) {
+        self.capture_scrolled_in(window_id);
+    }
+
+    fn refresh_capture(&self, window_id: &WindowId) {
+        self.refresh_capture_in(window_id);
+    }
+
+    fn capture_lookup(&self, window_id: &WindowId, ask: u64, point: (f32, f32)) {
+        self.capture_lookup_in(window_id, ask, point);
+    }
+
+    fn capture_block(
+        &self,
+        window_id: &WindowId,
+        frame: u64,
+        block: ardia_ui::window::capture::CaptureRect,
+    ) -> bool {
+        self.copy_shown_capture_in(window_id, frame, block, crate::capture::OF_BLOCKS)
     }
 
     fn switcher_keys_held(&self, binding: ardia_state::shortcuts::Modifiers) -> bool {
@@ -5383,6 +5439,7 @@ impl UiHost for AppCoordinator {
     }
 
     fn unregister_gpui_window(&self, window_id: WindowId) {
+        self.end_capture_in(&window_id);
         let removed = self.bridge.lock().gpui.remove(&window_id).is_some();
         if !removed || self.config.hosts_native_windows || self.is_shutting_down() {
             return;

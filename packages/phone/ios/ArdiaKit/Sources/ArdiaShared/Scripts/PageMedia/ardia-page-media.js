@@ -80,12 +80,34 @@
   let holdVersion = 0;
   let holdWhy = "";
   let leaving = null;
+  const playbackIds = new WeakMap();
+  let playbacks = 0;
+  const playbackOf = (element) => {
+    if (!element) return 0;
+    if (!playbackIds.has(element)) { playbacks = playbacks >= 2147483646 ? 1 : playbacks + 1; playbackIds.set(element, playbacks); }
+    return playbackIds.get(element);
+  };
+  const otherPlayback = (element, stamp) => generationOf(stamp) > 0 && generationOf(stamp) !== playbackOf(element);
   let departed = null;
   const ASKED_PAUSE_MS = 1000;
   const CAUGHT_PAUSE_MS = 2000;
   const askedPause = new WeakMap();
   let sessionPauseAt = -Infinity;
   let unaskedPause = null;
+  const engine = transport.claimsHiddenPauses === true && typeof WeakRef === "function" ? { claims: new WeakMap(), era: 0, pausedHere: new WeakSet(), unasked: new WeakMap(), refs: new Set(), watching: false, away: false, turn: 0, mark: null } : null;
+  const claimed = (element) => !!engine && engine.claims.get(element) === engine.era, unclaim = (element) => { if (engine) engine.claims.delete(element); }, releaseClaims = () => { if (engine) engine.era += 1; };
+  const noteUnasked = (element, paused) => {
+    const ref = engine && engine.unasked.get(element);
+    if (ref && !paused) { engine.refs.delete(ref); engine.unasked.delete(element); }
+    if (!engine || !paused || ref) return;
+    engine.refs.forEach((one) => { if (!one.deref()) engine.refs.delete(one); }); const made = new WeakRef(element); engine.unasked.set(element, made); engine.refs.add(made);
+  };
+  const unmark = (one) => { if (engine && engine.mark && engine.mark.deref() === one) engine.mark = null; }, removed = (node) => { unclaim(node); unmark(node); if (node && typeof node.querySelectorAll === "function") node.querySelectorAll("audio, video").forEach((one) => { unclaim(one); unmark(one); }); };
+  const watchRemovals = () => { if (!engine.watching && typeof MutationObserver === "function") try { new MutationObserver((records) => records.forEach((record) => record.removedNodes.forEach(removed))).observe(document, { childList: true, subtree: true }); engine.watching = true; } catch (_) {} }, claim = (element) => { engine.claims.set(element, engine.era); watchRemovals(); };
+  const engineHeld = (one) => !!engine && !isPlaying(one) && !isEnded(one) && !engine.pausedHere.has(one) && (engine.unasked.has(one) || (playingNow.has(one) && Date.now() - (askedPause.get(one) ?? -Infinity) > ASKED_PAUSE_MS));
+  const RETURN_SETTLE_FRAMES = 6, repaintTarget = (one) => { const at = Number(read(elementTime, one, NaN)), duration = Number(read(elementDuration, one, NaN)), ranges = one.seekable; if (!isFinite(at) || !isFinite(duration)) return NaN; for (let index = 0; index < ranges.length; index += 1) { const start = ranges.start(index), end = Math.min(ranges.end(index), duration); if (start <= at && at <= end) return at + 0.001 < end ? at + 0.001 : at - 0.001 >= start ? at - 0.001 : NaN; } return NaN; };
+  const repaint = (turn, frames) => { if (frames > 0 && typeof requestAnimationFrame === "function") return requestAnimationFrame(() => repaint(turn, frames - 1)); if (engine.turn !== turn) return; const one = engine.mark && engine.mark.deref(); engine.mark = null; try { const to = one && one.isConnected && !claimed(one) && isPaused(one) && !isEnded(one) ? repaintTarget(one) : NaN; if (isFinite(to)) elementTime.set.call(one, to); } catch (_) {} };
+  if (engine) ["pointerdown", "keydown", "click"].forEach((name) => window.addEventListener(name, (event) => { if (event.isTrusted) releaseClaims(); }, true));
   let autoFloat = null;
   let nativeLead = -Infinity;
   const PROOF_MARGIN_MS = 5;
@@ -184,6 +206,7 @@
     }
   };
 
+  const fullscreenHolds = (element) => { try { const shown = document.fullscreenElement; return !!shown && (shown === element || shown.contains(element)); } catch (_) { return false; } }; document.addEventListener("fullscreenchange", () => schedule(), true);
   const inPictureInPicture = (element) => {
     try {
       if (element.webkitPresentationMode === "picture-in-picture") return true;
@@ -216,9 +239,11 @@
       body.rate = Number(read(elementRate, element, 1)) || 0;
       body.canPrevious = actions.has("previoustrack");
       body.canNext = actions.has("nexttrack");
+      body.playback = playbackOf(element);
       body.canPictureInPicture = canPictureInPicture(element);
       body.inPictureInPicture = inPictureInPicture(element);
-      body.isFullscreen = element.webkitDisplayingFullscreen === true;
+      body.isFullscreen = element.webkitDisplayingFullscreen === true || fullscreenHolds(element); if (body.hasVideo) { try { body.aspect = Number(element.videoWidth) / Number(element.videoHeight) || 0; } catch (_) { body.aspect = 0; } }
+      body.ended = isEnded(element);
     }
     const rounded = body.position;
     body.position = Math.round(rounded || 0);
@@ -259,11 +284,12 @@
   }
 
   const RESUME_RETRIES_MS = [60, 150, 400];
+  const leftFor = (trip, outcome) => trip.departure > 0 ? { type: "left", token, outcome, departure: trip.departure } : { type: "left", token, outcome };
   const resume = (element, attempt) => {
     const trip = leaving;
-    if (!element || !trip || trip.element !== element || trip.resumed || trip.resuming || !isPaused(element)) return;
+    if (!element || !trip || trip.element !== element || trip.resumed || trip.resuming || !isPaused(element) || isEnded(element)) return;
     if (attempt > 0 && Date.now() >= trip.until) {
-      send({ type: "left", token, outcome: "refused" });
+      send(leftFor(trip, "refused"));
       return;
     }
     trip.resuming = true;
@@ -273,12 +299,12 @@
       recovering.delete(element);
       const wait = RESUME_RETRIES_MS[attempt];
       if (wait !== undefined && leaving === trip && Date.now() < trip.until) setTimeout(() => resume(element, attempt + 1), wait);
-      else send({ type: "left", token, outcome: "refused" });
+      else send(leftFor(trip, "refused"));
     };
     let answer;
     try { answer = originalPlay.call(element); } catch (_) { answer = null; }
     if (answer && typeof answer.then === "function") {
-      answer.then(() => { trip.resuming = false; trip.resumed = true; send({ type: "left", token, outcome: "resumed" }); }, failed);
+      answer.then(() => { trip.resuming = false; trip.resumed = true; send(leftFor(trip, "resumed")); }, failed);
     } else if (answer === null) {
       failed();
     } else {
@@ -318,8 +344,16 @@
       if (isPlaying(element)) playingNow.add(element);
       else playingNow.delete(element);
       trimRecent();
-      if (kind === "play" && departed) departed.elements.delete(element);
-      if (kind === "pause" && Date.now() - Math.max(askedPause.get(element) ?? -Infinity, sessionPauseAt) > ASKED_PAUSE_MS) unaskedPause = { element, at: Date.now() };
+      if (kind === "play" && claimed(element)) {
+        unclaim(element);
+        askedPause.set(element, Date.now());
+        try { originalPause.call(element); } catch (_) {}
+      } else if (kind === "play" && departed) departed.elements.delete(element);
+      if (kind === "play" && engine) { engine.pausedHere.delete(element); noteUnasked(element, false); }
+      if (kind === "emptied") unclaim(element); if (kind === "play" || kind === "playing" || kind === "emptied") unmark(element);
+      const unaskedNow = kind === "pause" && Date.now() - Math.max(askedPause.get(element) ?? -Infinity, sessionPauseAt) > ASKED_PAUSE_MS;
+      if (unaskedNow) unaskedPause = { element, at: Date.now() };
+      if (kind === "pause") noteUnasked(element, unaskedNow);
       if (kind === "webkitpresentationmodechanged" || kind === "enterpictureinpicture" || kind === "leavepictureinpicture" || kind === "webkitbeginfullscreen" || kind === "webkitendfullscreen") notePresentation(element);
       if ((kind === "webkitpresentationmodechanged" || kind === "enterpictureinpicture") && autoFloat && autoFloat.element === element && autoFloat.returnedUntil > -Infinity && inPictureInPicture(element)) {
         const late = autoFloat.returnedUntil > hereNow();
@@ -333,10 +367,11 @@
       } else if (kind === "volumechange" && isPlaying(element) && hasAudio(element) && !heard.has(element)) {
         heard.add(element);
         started(element);
-      } else if (kind === "pause" && leaving && leaving.element === element && !leaving.resumed && Date.now() < leaving.until) {
+      } else if (kind === "pause" && leaving && leaving.element === element && !leaving.resumed && Date.now() < leaving.until && !isEnded(element)) {
         queueMicrotask(() => resume(element, 0));
-      } else if (kind === "emptied" && !element.currentSrc) {
-        forgetElement(element);
+      } else if (kind === "emptied") {
+        playbackIds.delete(element);
+        if (!element.currentSrc) forgetElement(element);
       }
       schedule();
     };
@@ -358,6 +393,7 @@
   };
   Media.prototype.play = function () {
     if (this instanceof Media) listen(this);
+    unclaim(this);
     return originalPlay.apply(this, arguments);
   };
 
@@ -402,7 +438,7 @@
   const playingOrLeaving = () => {
     const element = pick();
     if (isPlaying(element)) return true;
-    return !!(leaving && leaving.element === element && !leaving.resumed && Date.now() < leaving.until);
+    return !!(leaving && leaving.element === element && !leaving.resumed && Date.now() < leaving.until && !isEnded(element));
   };
   const onVisibility = (event) => {
     if (event.target !== document) return;
@@ -423,7 +459,7 @@
     }
   };
   window.addEventListener("visibilitychange", onVisibility, true);
-  window.addEventListener("pagehide", () => { unhold(); leaving = null; departed = null; autoFloat = null; lastSent = ""; send({ type: "media", token, state: "none", plays, keepsPlaying }); send({ type: "gone", token }); }, true);
+  window.addEventListener("pagehide", () => { unhold(); leaving = null; departed = null; releaseClaims(); if (engine) engine.mark = null; autoFloat = null; lastSent = ""; send({ type: "media", token, state: "none", plays, keepsPlaying }); send({ type: "gone", token }); }, true);
   window.addEventListener("pageshow", (event) => { if (event.persisted) { send({ type: "hello", token, keepsPlaying }); schedule(); } }, true);
   window.addEventListener("webkitvisibilitychange", (event) => { if (held) event.stopImmediatePropagation(); }, true);
 
@@ -436,8 +472,9 @@
         const playing = isPlaying(element);
         const askedSince = !!unaskedPause && Math.max(askedPause.get(unaskedPause.element) ?? -Infinity, sessionPauseAt) >= unaskedPause.at;
         const caught = !playing && keepsPlaying && !!element && !!unaskedPause && !askedSince && unaskedPause.element === element && Date.now() - unaskedPause.at < CAUGHT_PAUSE_MS && !isEnded(element);
-        leaving = (playing || caught) && keepsPlaying ? { element, until: Date.now() + 4000, resumed: false } : null;
+        leaving = (playing || caught) && keepsPlaying ? { element, until: Date.now() + 4000, resumed: false, departure: generationOf(stamp) } : null;
         if (caught) resume(element, 0);
+        if (engine) { engine.away = true; engine.turn += 1; }
         lastSent = "";
         schedule();
         return playing || caught;
@@ -449,6 +486,7 @@
         departed = null;
         leaving = null;
         if (held && !reallyHidden()) unhold();
+        if (engine) { engine.away = false; engine.turn += 1; if (engine.mark) repaint(engine.turn, RETURN_SETTLE_FRAMES); }
         if (autoFloat && undo > 0 && autoFloat.generation === undo) {
           if (inPictureInPicture(autoFloat.element)) {
             const floating = autoFloat.element;
@@ -476,6 +514,7 @@
       case "keepPlaying":
         keepsPlaying = Number(seconds) === 1;
         if (!keepsPlaying) { leaving = null; release(); }
+        if (keepsPlaying) releaseClaims();
         return true;
       case "depart": {
         const generation = generationOf(stamp);
@@ -484,18 +523,21 @@
         const flags = Number(seconds) || 0;
         const spared = flags & 1 ? element : null;
         const everyOne = new Set(playingNow);
+        if (engine) engine.refs.forEach((ref) => { const one = ref.deref(); if (one) everyOne.add(one); else engine.refs.delete(ref); });
         try { document.querySelectorAll("audio, video").forEach((one) => everyOne.add(one)); } catch (_) {}
         let paused = 0;
         everyOne.forEach((one) => {
+          if (engine && !(flags & 4 && fullscreenHolds(one)) && !isPlaying(one) && !isEnded(one) && !engine.pausedHere.has(one) && (engine.unasked.has(one) || (playingNow.has(one) && Date.now() - (askedPause.get(one) ?? -Infinity) > ASKED_PAUSE_MS))) claim(one);
           if (!isPlaying(one)) { playingNow.delete(one); return; }
-          if (one === spared || inPictureInPicture(one) || (flags & 2 && one.webkitDisplayingFullscreen === true)) return;
-          try { originalPause.call(one); paused += 1; departed.elements.set(one, ranAt); } catch (_) {}
+          if (one === spared || inPictureInPicture(one) || (flags & 2 && one.webkitDisplayingFullscreen === true) || (flags & 4 && fullscreenHolds(one))) return;
+          try { originalPause.call(one); paused += 1; departed.elements.set(one, ranAt); if (engine) engine.pausedHere.add(one); } catch (_) {}
         });
         leaving = null;
         return paused;
       }
       case "previous":
       case "next": {
+        if (otherPlayback(element, stamp)) return false;
         const handler = actions.get(name === "previous" ? "previoustrack" : "nexttrack");
         if (!handler) return false;
         try { handler.call(navigator.mediaSession, { action: name === "previous" ? "previoustrack" : "nexttrack" }); } catch (_) {}
@@ -505,6 +547,7 @@
     if (!element) { lastSent = ""; schedule(); return false; }
     switch (name) {
       case "play": {
+        if (otherPlayback(element, stamp)) return false; else unclaim(element);
         const refused = () => { lastSent = ""; schedule(); };
         let answer;
         try { answer = originalPlay.call(element); } catch (_) { refused(); return false; }
@@ -512,12 +555,16 @@
         return true;
       }
       case "pause":
+        if (otherPlayback(element, stamp)) return false;
         leaving = null;
+        const alreadyPaused = !!engine && !!element && isPaused(element) && !isEnded(element);
         if (element) askedPause.set(element, Date.now());
         if (departed) departed.elements.delete(element);
         try { originalPause.call(element); } catch (_) {}
+        if (alreadyPaused) claim(element); else if (engine && engine.away && element) { engine.mark = new WeakRef(element); watchRemovals(); }
         return true;
       case "skip": {
+        if (otherPlayback(element, stamp)) return false;
         const step = Number(seconds);
         if (!isFinite(step) || Math.abs(step) > 30) return false;
         const duration = Number(read(elementDuration, element, 0));
@@ -547,5 +594,6 @@
     return false;
   };
   transport.listen(command);
+  if (typeof transport.soundPaused === "function") transport.soundPaused(() => { leaving = null; if (engine) [...playingNow, ...[...engine.refs].map((ref) => ref.deref())].forEach((one) => { if (one && engineHeld(one)) claim(one); }); });
   send({ type: "hello", token, keepsPlaying });
 })();

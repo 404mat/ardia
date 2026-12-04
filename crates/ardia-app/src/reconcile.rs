@@ -195,6 +195,7 @@ impl AppCoordinator {
         self.apply_tab_settings(&state, &engine);
         self.apply_auto_pip_for(&state, &engine);
         self.apply_video_upscaling(state.settings.video_upscaling, &engine);
+        self.apply_pip_close_pauses_video(state.settings.pip_close_pauses_video, &engine);
         self.sync_global_hotkey();
         self.apply_command_scroll_zoom(state.settings.command_scroll_zoom);
         self.apply_page_scroll_bars(state.settings.page_scroll_bars);
@@ -2175,6 +2176,7 @@ impl AppCoordinator {
         if engine_tab.is_some() {
             self.clear_page_media(tab);
         }
+        self.end_captures_of_tab(tab);
         if let Some(engine_tab) = engine_tab {
             self.cancel_scroll_for_engine_tab(engine_tab);
             self.drop_tab_held_prompts(engine_tab);
@@ -2309,6 +2311,7 @@ impl AppCoordinator {
 
 impl AppCoordinator {
     pub(crate) fn forget_closed_window(&self, window: &WindowId) {
+        self.end_capture_in(window);
         crate::little_handoff::closed(window);
         self.close_popup(window);
         self.shut_side_panel(window);

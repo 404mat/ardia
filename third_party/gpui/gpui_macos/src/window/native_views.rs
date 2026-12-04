@@ -3063,6 +3063,7 @@ mod tests {
             appearance: gpui::BackdropAppearance::Dark,
             layers: None,
             alpha: 0.5,
+            triangle: None,
         });
         scene.insert_primitive(gpui::Quad {
             bounds: Bounds {
@@ -3085,6 +3086,7 @@ mod tests {
             style: gpui::LiquidGlassStyle::Regular,
             group_id: None,
             alpha: 1.,
+            triangle: None,
         });
         scene.finish();
 
@@ -3146,6 +3148,7 @@ mod tests {
             style: gpui::LiquidGlassStyle::Regular,
             group_id: Some(9),
             alpha: 1.,
+            triangle: None,
         };
         let mut scene = Scene::default();
         scene.liquid_glass_regions = vec![glass(1, 1, 0.), glass(2, 3, 400.)];
@@ -3162,6 +3165,7 @@ mod tests {
             appearance: gpui::BackdropAppearance::System,
             layers: None,
             alpha: 1.,
+            triangle: None,
         }];
         scene
     }
