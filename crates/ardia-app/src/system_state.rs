@@ -33,6 +33,22 @@ pub struct SystemState {
     pub physical_memory: u64,
 }
 
+pub const LOW_POWER_TEST_KEY: &str = "lowPowerMode";
+
+pub fn low_power_forced(scratch: bool, test: Option<&str>) -> bool {
+    let test_instance = scratch && !crate::control_peer::signed_for_distribution();
+    test.filter(|_| test_instance)
+        .and_then(|text| crate::control_peer::test_value(text, LOW_POWER_TEST_KEY))
+        .is_some_and(|value| crate::control_peer::truthy(&value))
+}
+
+pub fn read_for(scratch: bool) -> SystemState {
+    let mut state = read();
+    let test = std::env::var(crate::control_peer::TEST_ENV).ok();
+    state.low_power_mode |= low_power_forced(scratch, test.as_deref());
+    state
+}
+
 pub fn read() -> SystemState {
     #[cfg(target_os = "macos")]
     {
@@ -211,6 +227,20 @@ mod tests {
         assert_eq!(MemoryPressure::from_level(2), MemoryPressure::Warning);
         assert_eq!(MemoryPressure::from_level(4), MemoryPressure::Critical);
         assert_eq!(MemoryPressure::from_level(-3), MemoryPressure::Normal);
+    }
+
+    #[test]
+    fn only_a_scratch_test_instance_can_fake_low_power_mode() {
+        let test_build = !crate::control_peer::signed_for_distribution();
+        assert_eq!(low_power_forced(true, Some("lowPowerMode")), test_build);
+        assert_eq!(
+            low_power_forced(true, Some("appMenu, lowPowerMode=1")),
+            test_build
+        );
+        assert!(!low_power_forced(true, Some("lowPowerMode=0")));
+        assert!(!low_power_forced(true, Some("appMenu")));
+        assert!(!low_power_forced(true, None));
+        assert!(!low_power_forced(false, Some("lowPowerMode")));
     }
 
     #[cfg(target_os = "macos")]

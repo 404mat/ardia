@@ -741,7 +741,7 @@ impl AppCoordinator {
         if !fresh {
             return;
         }
-        let system = crate::system_state::read();
+        let system = crate::system_state::read_for(self.config.scratch);
         self.bridge.lock().lifecycle.system = Some(system);
         self.push_memory_saver();
         self.update_battery_saver(false, true);
@@ -759,7 +759,7 @@ impl AppCoordinator {
                     if coordinator.is_shutting_down() {
                         continue;
                     }
-                    let system = crate::system_state::read();
+                    let system = crate::system_state::read_for(coordinator.config.scratch);
                     let now = ardia_state::store::now_ms();
                     let state = coordinator.store().snapshot();
                     let busy = coordinator.begin_busy_tick(&state, now).map(|generation| {
@@ -944,8 +944,17 @@ impl AppCoordinator {
                 &json!({ "mode": if on { "on" } else { "off" } }).to_string(),
             );
             self.spawn(async move {
-                if let Err(problem) = reply.await {
-                    log::debug!("Battery Saver didn't switch: {problem}");
+                match reply.await {
+                    Ok(answer) => {
+                        log::info!("Battery Saver {}: {answer}", if on { "on" } else { "off" });
+                        if on && answer.get("active").and_then(Value::as_bool) == Some(true) {
+                            ardia_telemetry::counts::count("battery_saver_on");
+                        }
+                    }
+                    Err(problem) => {
+                        ardia_telemetry::counts::count("battery_saver_switch_failed");
+                        log::debug!("Battery Saver didn't switch: {problem}");
+                    }
                 }
             });
         }

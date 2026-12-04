@@ -7,13 +7,16 @@
 //
 //     --arm <label>=<app>[,K=V][,battery]
 //                        repeatable: an app and extra environment for it (ARDIA_SWITCHES=…, ...); battery
-//                        turns Chrome's Battery Saver on, as Ardia does on battery or in Low Power Mode, and needs a copy
-//                        with the bench channel (native-bench.mjs --only prepare)
+//                        launches it as if macOS Low Power Mode were on (ARDIA_TEST=lowPowerMode), so Ardia turns
+//                        Chrome's Battery Saver on as it does in Low Power Mode, and fails unless the engine says it's on
 //     --reps <n>         gestures per case (default 3)
 //     --rounds <n>       default 1; odd rounds run the arms in reverse order
 //     --cases <a,b>      case ids or page names (default all; --list prints them)
 //     --port <n>         CDP port (default 9561); --page-port <n> (default 9571)
 //     --list             print the cases and exit
+//     --min-draw-ratio <r>
+//                        exit 1 when a scroll case's median compositor draw rate (drawHz) for any arm is under r times
+//                        the display rate (0.9 with a battery arm checks that Battery Saver never caps page scrolling)
 //
 // Input: trackpad, fingers and wheel gestures are CGEvent scroll-wheel events posted to the instance's pid and window
 // (acperf postscroll: phases, then momentum events, at 120 events/s unless the case says 90 or 60; wheel is 12 notches
@@ -22,7 +25,7 @@
 // track/hold presses the mouse on a scroller's scrollbar track below its thumb for 3 s without moving it (acperf
 // postmouse), so the scrollbar pages on with no further input events. panes has two panes kept in step by a scroll
 // handler that also dirties layout, so each frame has two scroll events with layout dirty between them. keys are CDP key events (3 Page Down, then a held Down arrow; a hidden instance's page never has the key window's
-// focus for posted keys), so they skip AppKit: Battery Saver's input hold, which watches NSEvents, doesn't see them.
+// focus for posted keys), so they skip AppKit.
 // Each gesture starts from the top, 1.5 s after the last.
 // idle is no input for 3 s on a page that draws in rAF (what a video or an idle animation costs).
 // Per gesture, from its first event to the last scroll event: from the trace, the renderer's compositor draws
@@ -64,6 +67,7 @@ const { values: opt } = parseArgs({
     port: { type: "string", default: "9561" },
     "page-port": { type: "string", default: "9571" },
     list: { type: "boolean" },
+    "min-draw-ratio": { type: "string" },
     help: { type: "boolean", short: "h" },
   },
 });
@@ -189,24 +193,14 @@ async function traceStop(b) {
   return Array.isArray(j) ? j : j.traceEvents;
 }
 
-async function benchCommand(data, body, timeout = 20000) {
-  const id = `sf${Date.now()}`;
-  writeFileSync(join(data, "bench-cmd.js"), `// ${id}\n${body}`);
-  for (const end = Date.now() + timeout; Date.now() < end; await sleep(100)) {
-    try {
-      const r = JSON.parse(readFileSync(join(data, "bench-result.json"), "utf8"));
-      if (r.id === id) {
-        if (r.error) throw new Error(r.error);
-        return r.result;
-      }
-    } catch (e) {
-      if (!(e instanceof SyntaxError) && e.code !== "ENOENT") throw e;
-    }
+const batterySaverLines = (inst) => [...inst.output().matchAll(/Battery Saver (on|off): (\{.*\})/g)].map((m) => ({ on: m[1] === "on", ...JSON.parse(m[2]) }));
+async function batterySaverOn(inst, timeout = 15000) {
+  for (const end = Date.now() + timeout; Date.now() < end; await sleep(250)) {
+    const last = batterySaverLines(inst).at(-1);
+    if (last?.on && last.active) return last;
   }
-  throw new Error("the bench channel never answered: battery arms need a copy from native-bench.mjs --only prepare");
+  throw new Error(`Battery Saver didn't turn on: ${JSON.stringify(batterySaverLines(inst))}`);
 }
-const batterySaver = (data, mode) =>
-  benchCommand(data, `return globalThis.expo.modules.ArdiaEngine.call("batterySaver", "", ${JSON.stringify(JSON.stringify(mode ? { mode } : {}))}).then(JSON.parse).catch((e) => ({ error: e.message }));`);
 
 async function keys(d) {
   const press = (key, code, autoRepeat, type) => d.send("Input.dispatchKeyEvent", { type, key, code: key, windowsVirtualKeyCode: code, autoRepeat });
@@ -287,7 +281,7 @@ try {
   for (let round = 0; round < +opt.rounds; round++) {
     for (const arm of round % 2 ? [...arms].reverse() : arms) {
       const data = join(out, `data-${arm.label}`);
-      const inst = await launch(arm.app, { data, port, js: "none", ready: false, fresh: true, onboarded: true, env: arm.env });
+      const inst = await launch(arm.app, { data, port, js: "none", ready: false, fresh: true, onboarded: true, env: arm.env, ...(arm.battery ? { test: "lowPowerMode" } : {}) });
       try {
         let b = null;
         for (const end = Date.now() + 60000; !b && Date.now() < end; await sleep(200)) b = await inst.browser().catch(() => null);
@@ -297,11 +291,7 @@ try {
         for (const end = Date.now() + 20000; !target && Date.now() < end; await sleep(150)) target = (await inst.targets()).find((t) => t.id === targetId);
         const d = await devtools(target);
         await sleep(3000);
-        if (arm.battery) {
-          await sleep(5000);
-          const state = await batterySaver(data, "on");
-          if (!state.active) throw new Error(`Battery Saver didn't turn on: ${JSON.stringify(state)}`);
-        }
+        if (arm.battery) await batterySaverOn(inst);
         for (const c of cases) {
           await d.send("Page.navigate", { url: `http://127.0.0.1:${pagePort}/${c.page}` });
           const ready = c.pdf
@@ -343,8 +333,8 @@ try {
             done.push({ mark, now0, idle: c.src === "idle", res: await d.eval("__probe.stop()") });
           }
           const events = await traceStop(b);
-          const saver = arm.battery ? await batterySaver(data) : null;
-          if (saver && !saver.active) throw new Error(`Battery Saver turned off during ${c.id}: ${JSON.stringify(saver)}`);
+          const saver = arm.battery ? batterySaverLines(inst).at(-1) : null;
+          if (saver && !(saver.on && saver.active)) throw new Error(`Battery Saver turned off during ${c.id}: ${JSON.stringify(saver)}`);
           for (const rep of done)
             for (const found of c.pdf ? pdfRates(events, rep, refreshMs) : [analyse(events, rep, refreshMs)]) {
               const row = { round, arm: arm.label, case: c.id, ...found };
@@ -373,3 +363,16 @@ for (const c of cases)
       if (rows.length) console.log([(role ? `${c.id}:${role}` : c.id).padEnd(20), arm.label.padEnd(12), String(rows.length), ...cols.map((k) => String(median(rows.map((r) => r[k])) ?? "-").padStart(9))].join(" "));
     }
 for (const r of results.filter((r) => r.error && cases.some((c) => c.pdf && c.id === r.case))) console.log(`${r.case} ${r.arm} ${r.role ?? "frames"}: ${r.error}`);
+if (opt["min-draw-ratio"]) {
+  const floor = +opt["min-draw-ratio"] * (+screen.maxHz || 60);
+  const slow = [];
+  for (const c of cases.filter((c) => !c.pdf && c.src !== "idle"))
+    for (const arm of arms) {
+      const hz = median(results.filter((r) => r.case === c.id && r.arm === arm.label && !r.error).map((r) => r.drawHz));
+      if (hz === null || hz < floor) slow.push(`${c.id} ${arm.label}: ${hz ?? "no draws"} Hz`);
+    }
+  if (slow.length) {
+    console.log(`draws under ${floor.toFixed(1)} Hz:\n  ${slow.join("\n  ")}`);
+    process.exitCode = 1;
+  }
+}
