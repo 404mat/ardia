@@ -210,6 +210,29 @@ pub fn key_name(key: Key) -> Option<String> {
     })
 }
 
+pub fn primary_modifier_on(platform: Platform, modifiers: &gpui::Modifiers) -> bool {
+    if platform.is_mac() {
+        modifiers.platform
+    } else {
+        modifiers.control
+    }
+}
+
+pub fn pressed_modifiers_on(platform: Platform, pressed: &gpui::Modifiers) -> Modifiers {
+    let (control, command) = if platform.is_mac() {
+        (pressed.control, pressed.platform)
+    } else {
+        (pressed.platform, pressed.control)
+    };
+    Modifiers {
+        control,
+        option: pressed.alt,
+        shift: pressed.shift,
+        command,
+        function: pressed.function,
+    }
+}
+
 pub fn keystroke(shortcut: &Shortcut) -> Option<String> {
     keystroke_on(Platform::current(), shortcut)
 }
@@ -692,6 +715,29 @@ mod tests {
         }
         assert_eq!(key_name(Key::Function(12)).as_deref(), Some("f12"));
         assert_eq!(key_name(Key::Function(30)), None);
+    }
+
+    #[test]
+    fn ctrl_is_the_primary_modifier_off_the_mac_and_command_on_it() {
+        let ctrl = gpui::Modifiers::control();
+        let win = gpui::Modifiers::command();
+        assert!(primary_modifier_on(Platform::Mac, &win));
+        assert!(!primary_modifier_on(Platform::Mac, &ctrl));
+        for platform in [Platform::Windows, Platform::Linux] {
+            assert!(primary_modifier_on(platform, &ctrl), "{platform:?}");
+            assert!(!primary_modifier_on(platform, &win), "{platform:?}");
+            let held = pressed_modifiers_on(
+                platform,
+                &gpui::Modifiers {
+                    control: true,
+                    shift: true,
+                    ..gpui::Modifiers::none()
+                },
+            );
+            assert!(held.command && held.shift && !held.control, "{platform:?}");
+        }
+        let mac = pressed_modifiers_on(Platform::Mac, &ctrl);
+        assert!(mac.control && !mac.command);
     }
 
     #[test]

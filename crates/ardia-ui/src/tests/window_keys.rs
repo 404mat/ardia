@@ -1188,3 +1188,65 @@ fn ctrl_comma_opens_settings_and_ctrl_t_opens_the_command_bar_on_windows_and_lin
         "Ctrl+T opens the command bar for a new tab"
     );
 }
+
+#[gpui::test]
+#[cfg(not(target_os = "macos"))]
+fn ctrl_n_from_the_command_bar_opens_a_new_window_on_windows_and_linux(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let before = browser.state().window_order.len();
+    cx.simulate_keystrokes(browser.handle.into(), "ctrl-l");
+    cx.run_until_parked();
+    assert!(browser.view(cx, |view| view.panel().is_open()));
+    cx.simulate_keystrokes(browser.handle.into(), "ctrl-n");
+    cx.run_until_parked();
+    assert_eq!(
+        browser.state().window_order.len(),
+        before + 1,
+        "Ctrl+N opens a new window, as in other browsers on Windows and Linux"
+    );
+}
+
+#[gpui::test]
+#[cfg(not(target_os = "macos"))]
+fn the_ctrl_tab_switcher_stays_open_through_shift_and_commits_when_ctrl_goes_up(
+    cx: &mut TestAppContext,
+) {
+    let browser = Browser::open(cx);
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set("tabSwitcherOrder", "inOrder"),
+            from_sync: false,
+        },
+    );
+    let first = browser.active();
+    for i in 0..3 {
+        browser.new_tab(cx, &format!("https://switch{i}.example/"));
+    }
+    browser.act(cx, Action::ActivateTab { tab: first.clone() });
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_modifiers_change(Modifiers::control());
+    cx.simulate_keystrokes(browser.handle.into(), "ctrl-tab");
+    cx.run_until_parked();
+    let window = browser.window.as_str().to_owned();
+    assert!(crate::sidebar::tab_switcher::is_open(&window));
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_modifiers_change(Modifiers {
+        control: true,
+        shift: true,
+        ..Modifiers::none()
+    });
+    visual.run_until_parked();
+    assert!(
+        crate::sidebar::tab_switcher::is_open(&window),
+        "Shift with Ctrl still held keeps the switcher open"
+    );
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_modifiers_change(Modifiers::none());
+    visual.run_until_parked();
+    assert!(
+        !crate::sidebar::tab_switcher::is_open(&window),
+        "releasing Ctrl takes the pick"
+    );
+    assert_ne!(browser.active(), first, "the picked tab is shown");
+}

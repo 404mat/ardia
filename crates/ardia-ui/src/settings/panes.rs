@@ -411,6 +411,10 @@ pub fn ctrl_tab_summary(settings: &Settings) -> String {
 
 pub const SWITCH_TABS_KEY: &str = "\u{2303}Tab";
 
+pub fn switch_tabs_key(platform: Platform) -> String {
+    crate::settings::rows::keys_for(SWITCH_TABS_KEY, platform)
+}
+
 pub fn ctrl_tab_is_custom(view: &SettingsWindowView) -> bool {
     let map = view.state.shortcut_map(Platform::current());
     ardia_state::ctrl_tab_keys::ctrl_tab_keys(&map)
@@ -442,7 +446,8 @@ fn custom_ctrl_tab_note(view: &SettingsWindowView) -> Option<AnyElement> {
     };
     let restored = keys::ctrl_tab_combos(&map)
         .map(|combos| keys::ctrl_tab_overrides(&view.state.settings.shortcuts, combos, &map));
-    let mut use_ctrl_tab = PushButton::new("ctrl-tab-use", format!("Use {SWITCH_TABS_KEY}"), &p);
+    let switch_key = switch_tabs_key(platform);
+    let mut use_ctrl_tab = PushButton::new("ctrl-tab-use", format!("Use {switch_key}"), &p);
     use_ctrl_tab = match restored {
         Some(shortcuts) => {
             let emit = view.emit.clone();
@@ -471,7 +476,7 @@ fn custom_ctrl_tab_note(view: &SettingsWindowView) -> Option<AnyElement> {
                     .line_height(px(crate::primitives::tokens::line_height::caption()))
                     .text_color(p.text_secondary)
                     .child(format!(
-                        "{SWITCH_TABS_KEY} is set to something else in Shortcuts, so these apply to the Tab Switcher's own keys."
+                        "{switch_key} is set to something else in Shortcuts, so these apply to the Tab Switcher's own keys."
                     )),
             )
             .child(
@@ -3926,6 +3931,13 @@ pub fn sync_section(view: &SettingsWindowView) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_switching_tabs_note_names_the_platforms_key() {
+        assert_eq!(super::switch_tabs_key(Platform::Mac), "\u{2303}Tab");
+        assert_eq!(super::switch_tabs_key(Platform::Windows), "Ctrl+Tab");
+        assert_eq!(super::switch_tabs_key(Platform::Linux), "Ctrl+Tab");
+    }
+
     use super::*;
 
     #[test]
