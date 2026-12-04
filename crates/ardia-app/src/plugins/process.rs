@@ -376,6 +376,12 @@ fn pinned_relative(first: &str, windows: bool) -> String {
     }
 }
 
+pub fn sidecar_in_plugin(first: &str) -> Option<PathBuf> {
+    let local = !Path::new(first).is_absolute()
+        && (first.contains('/') || (cfg!(windows) && first.contains('\\')));
+    local.then(|| PathBuf::from(pinned_relative(first, cfg!(windows))))
+}
+
 pub fn sidecar_program(
     first: &str,
     folder: &Path,
@@ -471,6 +477,7 @@ pub struct Launch {
     pub log: PathBuf,
     pub plugin_identity: Option<String>,
     pub plugin_folder: Option<Arc<std::fs::File>>,
+    pub sidecar_in_plugin: Option<PathBuf>,
 }
 
 pub fn helper_environment(name: &str, data: &Path) -> Vec<(String, String)> {
@@ -1120,6 +1127,7 @@ mod tests {
             log: data.join("plugin.log"),
             plugin_identity: None,
             plugin_folder: None,
+            sidecar_in_plugin: None,
         }
     }
 

@@ -568,6 +568,42 @@ fn running(service: &PluginService, name: &str) -> u64 {
 }
 
 #[test]
+fn a_sidecar_named_inside_its_folder_reaches_the_launcher_as_plugin_relative() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    write_plugin(
+        dir.path(),
+        "tool",
+        r#"{"manifest":2,"name":"tool","title":"Tool","icon":"hammer","sidecar":{"run":["bin/tool","--flag"]}}"#,
+        &[("bin/tool", "#!/bin/sh\n")],
+    );
+    let tool = dir.path().join("config/plugins/tool/bin/tool");
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_plugin(
+        dir.path(),
+        "outside",
+        r#"{"manifest":2,"name":"outside","title":"Outside","icon":"hammer","sidecar":{"run":["/bin/sh","helper.sh"]}}"#,
+        &[("helper.sh", "exit 0\n")],
+    );
+    let (service, _env) = service(dir.path());
+    service.start();
+    let spec_of = |name: &str| {
+        let listing = service.state.lock().listings[name].clone();
+        let manifest = listing.read.manifest.clone().expect("a readable manifest");
+        let hash = listing.hash.clone().unwrap();
+        service.launch_spec(&listing, &manifest, &hash).unwrap()
+    };
+    let inside = spec_of("tool");
+    assert_eq!(
+        inside.sidecar_in_plugin.as_deref(),
+        Some(std::path::Path::new("bin/tool"))
+    );
+    assert_eq!(inside.arguments, vec!["--flag".to_owned()]);
+    let outside = spec_of("outside");
+    assert_eq!(outside.sidecar_in_plugin, None);
+}
+
+#[test]
 fn an_official_entry_goes_to_the_host_with_the_digest_it_was_verified_against() {
     let digest = "ab".repeat(32);
     assert_eq!(

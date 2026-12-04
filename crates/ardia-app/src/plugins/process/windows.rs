@@ -1492,6 +1492,7 @@ mod tests {
             log: data.join("plugin.log"),
             plugin_identity: None,
             plugin_folder: None,
+            sidecar_in_plugin: None,
         };
         let sid = ensure_app_container_sid("long", &launch.sandbox.app_data).unwrap();
         let rx = fs::FILE_GENERIC_READ | fs::FILE_GENERIC_EXECUTE;
@@ -1725,6 +1726,7 @@ __ardiaBridge.send(JSON.stringify({ id: 1, method: "hello" }));"#,
             log: data.join("plugin.log"),
             plugin_identity: None,
             plugin_folder: None,
+            sidecar_in_plugin: None,
         };
         let (lines, input) = mpsc::channel();
         let (exit, exited) = mpsc::channel();

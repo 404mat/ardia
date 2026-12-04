@@ -762,6 +762,12 @@ impl PluginService {
             .data_folder(&listing.name)
             .map(process::strip_verbatim_path)
             .ok_or("its data folder couldn't be made")?;
+        let sidecar_in_plugin = manifest
+            .main
+            .is_none()
+            .then_some(manifest.sidecar.as_ref())
+            .flatten()
+            .and_then(|sidecar| process::sidecar_in_plugin(&sidecar.run[0]));
         let resolve = |p: &std::path::Path| {
             process::resolved(p)
                 .unwrap_or_else(|| process::strip_verbatim_str(&p.to_string_lossy()))
@@ -833,6 +839,7 @@ impl PluginService {
             log: data.join("plugin.log"),
             plugin_identity: listing.identity.clone(),
             plugin_folder: Some(Arc::new(pinned)),
+            sidecar_in_plugin,
         })
     }
 

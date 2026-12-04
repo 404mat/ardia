@@ -111,13 +111,14 @@ fn store_beneath(parent: &Option<OwnedFd>, name: &str) -> io::Result<Option<Owne
         libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW,
         jail::sys::RESOLVE_BENEATH
             | jail::sys::RESOLVE_NO_SYMLINKS
-            | jail::sys::RESOLVE_NO_MAGICLINKS,
+            | jail::sys::RESOLVE_NO_MAGICLINKS
+            | jail::sys::RESOLVE_NO_XDEV,
     ) {
         Ok(fd) => Ok(Some(fd)),
         Err(error)
             if matches!(
                 error.raw_os_error(),
-                Some(libc::ENOENT | libc::ELOOP | libc::ENOTDIR)
+                Some(libc::ENOENT | libc::ELOOP | libc::ENOTDIR | libc::EXDEV)
             ) =>
         {
             Ok(None)
@@ -126,29 +127,17 @@ fn store_beneath(parent: &Option<OwnedFd>, name: &str) -> io::Result<Option<Owne
     }
 }
 
-fn linked_plugin(store: &OwnedFd, name: &str) -> io::Result<Option<OwnedFd>> {
-    let entry = match jail::sys::openat2(
-        store.as_raw_fd(),
-        Path::new(name),
-        libc::O_PATH | libc::O_NOFOLLOW,
-        jail::sys::RESOLVE_BENEATH
-            | jail::sys::RESOLVE_NO_SYMLINKS
-            | jail::sys::RESOLVE_NO_MAGICLINKS,
-    ) {
-        Ok(fd) => fd,
-        Err(error) if error.raw_os_error() == Some(libc::ENOENT) => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    if jail::sys::fstat(entry.as_raw_fd())?.st_mode & libc::S_IFMT != libc::S_IFLNK {
-        return Ok(None);
-    }
-    jail::sys::openat(
-        store.as_raw_fd(),
-        Path::new(name),
+fn listed_plugin(settings: &OwnedFd, name: &str) -> io::Result<Option<OwnedFd>> {
+    match jail::sys::openat(
+        settings.as_raw_fd(),
+        &Path::new("plugins").join(name),
         libc::O_PATH | libc::O_DIRECTORY,
         0,
-    )
-    .map(Some)
+    ) {
+        Ok(fd) => Ok(Some(fd)),
+        Err(error) if error.raw_os_error() == Some(libc::ENOENT) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 fn find_bwrap() -> Option<OwnedFd> {
@@ -218,7 +207,7 @@ pub(super) fn launch(launch: &Launch) -> Result<Spawned, String> {
         .map_err(setup)?;
     let user_store = store_beneath(&settings, "plugins").map_err(setup)?;
     let official_store = store_beneath(&app_data, "OfficialPlugins").map_err(setup)?;
-    let linked_store = user_store
+    let listing_root = settings
         .as_ref()
         .map(OwnedFd::try_clone)
         .transpose()
@@ -240,8 +229,8 @@ pub(super) fn launch(launch: &Launch) -> Result<Spawned, String> {
         in_a_store |= jail::roots::strictly_contains(store.as_raw_fd(), plugin_dir.as_raw_fd())
             .map_err(setup)?;
     }
-    let linked = match &linked_store {
-        Some(store) if !in_a_store => linked_plugin(store, &launch.name).map_err(setup)?,
+    let linked = match &listing_root {
+        Some(config) if !in_a_store => listed_plugin(config, &launch.name).map_err(setup)?,
         _ => None,
     };
     if let Some(linked) = &linked
@@ -263,12 +252,12 @@ pub(super) fn launch(launch: &Launch) -> Result<Spawned, String> {
             }
         }
         Kind::Program => {
-            let program = match Path::new(&launch.launched).strip_prefix(&spec.plugin) {
-                Ok(relative) => {
+            let program = match launch.sidecar_in_plugin.as_deref() {
+                Some(relative) => {
                     Program::resolve_beneath(plugin_dir.as_raw_fd(), relative, &config.forbidden)
                         .map_err(setup)?
                 }
-                Err(_) => {
+                None => {
                     let file = held(&launch.launched, libc::O_PATH).map_err(setup)?;
                     Program::resolve(file, &config.forbidden).map_err(setup)?
                 }
@@ -380,6 +369,98 @@ mod tests {
     }
 
     #[test]
+    fn a_plugins_folder_linked_to_a_dotfiles_repo_still_runs_its_plugins() {
+        notes_host_round_trip(Layout::LinkedStore);
+    }
+
+    #[test]
+    fn the_host_runs_an_entry_whose_bytes_match_its_digest() {
+        notes_host_round_trip(Layout::DigestMatches);
+    }
+
+    #[test]
+    fn the_host_refuses_an_entry_whose_bytes_dont_match_its_digest() {
+        notes_host_round_trip(Layout::DigestDiffers);
+    }
+
+    const STORE_INNER: &str = "ARDIA_PLUGIN_STORE_INNER";
+
+    #[test]
+    fn a_plugin_store_bound_from_elsewhere_is_not_a_store() {
+        let unshare = Path::new("/usr/bin/unshare");
+        let required = std::env::var_os("ARDIA_REQUIRE_PLUGIN_LAUNCHER").is_some();
+        let usable = unshare.is_file()
+            && std::process::Command::new(unshare)
+                .args(["-rm", "true"])
+                .status()
+                .is_ok_and(|status| status.success());
+        if !usable {
+            assert!(
+                !required,
+                "this test needs unshare -rm, which this runner refused"
+            );
+            return;
+        }
+        let output = std::process::Command::new(unshare)
+            .arg("-rm")
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "plugins::process::linux::tests::inside_a_namespace_a_bound_store_is_not_a_store",
+                "--nocapture",
+            ])
+            .env(STORE_INNER, "1")
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.status.success(), "{text}");
+        assert!(text.contains("1 passed"), "{text}");
+    }
+
+    #[test]
+    fn inside_a_namespace_a_bound_store_is_not_a_store() {
+        use std::os::unix::ffi::OsStrExt;
+        if std::env::var_os(STORE_INNER).is_none() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(tmp.path()).unwrap();
+        let config = base.join("config");
+        let store = config.join("plugins");
+        let private = base.join("app/Profiles/Default");
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::create_dir_all(private.join("notes")).unwrap();
+        let plain = base.join("plain");
+        std::fs::create_dir_all(plain.join("plugins")).unwrap();
+        let held = |path: &Path| Some(directory(path.to_str().unwrap()).unwrap());
+        assert!(
+            store_beneath(&held(&plain), "plugins").unwrap().is_some(),
+            "an ordinary plugins folder is a store"
+        );
+        let source = std::ffi::CString::new(private.as_os_str().as_bytes()).unwrap();
+        let target = std::ffi::CString::new(store.as_os_str().as_bytes()).unwrap();
+        let bound = unsafe {
+            libc::mount(
+                source.as_ptr(),
+                target.as_ptr(),
+                std::ptr::null(),
+                libc::MS_BIND,
+                std::ptr::null(),
+            )
+        };
+        assert_eq!(bound, 0, "{}", io::Error::last_os_error());
+        assert!(store.join("notes").is_dir());
+        assert!(
+            store_beneath(&held(&config), "plugins").unwrap().is_none(),
+            "a plugins folder bound from elsewhere must not count as a store"
+        );
+    }
+
+    #[test]
     fn a_plugin_sidecar_runs_from_the_approved_folder_even_after_its_path_is_reused() {
         let Some(_) = super::super::host_binary() else {
             assert!(std::env::var_os("ARDIA_REQUIRE_PLUGIN_LAUNCHER").is_none());
@@ -439,6 +520,7 @@ mod tests {
             log: data.join("plugin.log"),
             plugin_identity: approved,
             plugin_folder: Some(Arc::new(pinned)),
+            sidecar_in_plugin: super::super::sidecar_in_plugin("bin/helper"),
         };
         let (lines, input) = mpsc::channel();
         let running = spawn(
@@ -466,12 +548,37 @@ mod tests {
         ReplacedAfterApproval,
         MovedAfterApproval,
         RedirectedStore,
+        LinkedStore,
+        DigestMatches,
+        DigestDiffers,
     }
 
     const APPROVED_MAIN: &[u8] = br#"__ardiaBridge.onLine(line => __ardiaBridge.send(line));
 __ardiaBridge.send(JSON.stringify({ id: 1, method: "hello" }));"#;
     const IMPOSTOR_MAIN: &[u8] =
         br#"__ardiaBridge.send(JSON.stringify({ id: 1, method: "impostor" }));"#;
+
+    fn digest_of(bytes: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    fn host_arguments(layout: Layout) -> Vec<String> {
+        let mut arguments = vec!["host".into(), "--entry".into(), "main.js".into()];
+        let digest = match layout {
+            Layout::DigestMatches => Some(digest_of(APPROVED_MAIN)),
+            Layout::DigestDiffers => Some(digest_of(IMPOSTOR_MAIN)),
+            _ => None,
+        };
+        if let Some(digest) = digest {
+            arguments.push("--entry-sha256".into());
+            arguments.push(digest);
+        }
+        arguments
+    }
 
     fn notes_host_round_trip(layout: Layout) {
         let Some(exe) = super::super::host_binary() else {
@@ -485,7 +592,14 @@ __ardiaBridge.send(JSON.stringify({ id: 1, method: "hello" }));"#;
         let app = base.join("app");
         let data = app.join("PluginData/notes");
         let linked = matches!(layout, Layout::Linked | Layout::ReplacedAfterApproval);
-        let plugin = if layout == Layout::RedirectedStore {
+        let plugin = if layout == Layout::LinkedStore {
+            let dotfiles = base.join("dotfiles/ardia-plugins");
+            std::fs::create_dir_all(dotfiles.join("notes")).unwrap();
+            std::fs::create_dir_all(dotfiles.join("other")).unwrap();
+            std::fs::create_dir_all(&config).unwrap();
+            std::os::unix::fs::symlink(&dotfiles, config.join("plugins")).unwrap();
+            std::fs::canonicalize(&listed).unwrap()
+        } else if layout == Layout::RedirectedStore {
             let elsewhere = app.join("Profiles/Default");
             std::fs::create_dir_all(elsewhere.join("notes")).unwrap();
             std::fs::create_dir_all(&config).unwrap();
@@ -514,7 +628,12 @@ __ardiaBridge.send(JSON.stringify({ id: 1, method: "hello" }));"#;
                 Some(base.join("dotfiles/ardia-plugins/notes-approved"))
             }
             Layout::MovedAfterApproval => Some(config.join("plugins/notes-approved")),
-            Layout::Listed | Layout::Linked | Layout::RedirectedStore => None,
+            Layout::Listed
+            | Layout::Linked
+            | Layout::RedirectedStore
+            | Layout::LinkedStore
+            | Layout::DigestMatches
+            | Layout::DigestDiffers => None,
         };
         if let Some(moved_to) = &moved_to {
             std::fs::rename(&plugin, moved_to).unwrap();
@@ -537,11 +656,12 @@ __ardiaBridge.send(JSON.stringify({ id: 1, method: "hello" }));"#;
             },
             launched: path(&exe),
             cwd: plugin,
-            arguments: vec!["host".into(), "--entry".into(), "main.js".into()],
+            arguments: host_arguments(layout),
             env: Vec::new(),
             log: data.join("plugin.log"),
             plugin_identity: approved,
             plugin_folder: Some(Arc::new(pinned)),
+            sidecar_in_plugin: None,
         };
         let (lines, input) = mpsc::channel();
         let (exit, exited) = mpsc::channel();
@@ -565,6 +685,13 @@ __ardiaBridge.send(JSON.stringify({ id: 1, method: "hello" }));"#;
                 .err()
                 .expect("a plugin from a redirected store must not start");
             assert!(refused.contains("Ardia's data or settings"), "{refused}");
+            return;
+        }
+        if layout == Layout::DigestDiffers {
+            let refused = started
+                .err()
+                .expect("the host must refuse an entry that fails its digest");
+            assert!(refused.contains("doesn't match the download"), "{refused}");
             return;
         }
         let running = started.unwrap();
@@ -665,6 +792,7 @@ __ardiaBridge.send(JSON.stringify({ id: 1, method: "hello" }));"#;
                 log: data.join("plugin.log"),
                 plugin_identity: None,
                 plugin_folder: None,
+                sidecar_in_plugin: None,
             };
             let _ = &exe;
             let (lines, input) = mpsc::channel();
