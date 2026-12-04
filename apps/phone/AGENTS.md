@@ -31,10 +31,7 @@ On iPhone, missing on Android:
 | Feature | Android today |
 |---|---|
 | Sync with the Mac: synced tabs, Spaces, Send to Your Mac, the Mac's tabs widget (#5710) | built, but off in release builds (`SyncOffer.kt`, lab builds only) |
-| Play from the system media controls after a pause (#6269) | Pause, Stop, skip, next and previous while something plays; the controls leave 30 s after the sound stops |
-| Page Zoom that scales the whole page (#5711) | scales text only (`pageZoomScalesTextOnly`) |
-| Clearing cookies and cache for a time range | all time only; history follows the range |
-| Incognito on every phone | needs a System WebView with profiles, else it asks for a WebView update |
+| Play from the system media controls after a pause (#6269) | Pause, Stop, skip, next and previous while something plays; the controls leave 30 s after the sound stops. Play waits on page-media document identity (#6336). |
 | Open and archived tabs in system search (#5712) | absent |
 
 On Android, missing on iPhone: none.
@@ -56,3 +53,9 @@ These are decided and are not gaps:
 - Liquid Glass is drawn differently on each phone; the look is the same.
 - Control Center controls on iPhone are Quick Settings tiles on Android.
 - Full Page screenshots on iPhone is Capture more on Android.
+- Page Zoom scales the whole page on iPhone and only the text on Android (`pageZoomScalesTextOnly`, #5711).
+  WebView has no page-zoom call. The three attempts and their failures are in [the phone docs](../../docs/phone.md#the-page-view).
+- Clearing cookies and cache on Android clears all time. History follows the chosen range. The WebView APIs are
+  listed in [the phone docs](../../docs/phone.md#the-page-view).
+- Incognito on Android requires System WebView profile support (`MULTI_PROFILE`, added in WebView 119).
+  On older WebViews, Ardia asks for a WebView update.
