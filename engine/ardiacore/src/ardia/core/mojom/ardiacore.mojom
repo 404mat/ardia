@@ -13,7 +13,7 @@ interface ACPage {
   Execute(string code);
   Evaluate(string code) => (string? json);
   PictureInPictureDocument() => (string? document);
-  EnterPictureInPictureForUser(string document) => (bool opened);
+  EnterPictureInPictureForUser(string document) => (int32? player_id);
   CancelPictureInPictureForUser();
   SetPageColor(string color);
   PageWindowDragHit(string hit_test) => (bool eligible);

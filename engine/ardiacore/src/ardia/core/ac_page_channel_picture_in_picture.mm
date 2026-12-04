@@ -10,6 +10,8 @@
 
 #include "base/functional/bind.h"
 #include "base/task/bind_post_task.h"
+#include "base/task/single_thread_task_runner.h"
+#include "base/time/time.h"
 #include "content/public/browser/media_session.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
@@ -22,19 +24,20 @@ namespace ardiacore {
 namespace {
 
 constexpr size_t kMaxPictureInPictureChildFrames = 16;
+constexpr base::TimeDelta kChildFrameProbeDeadline = base::Seconds(2);
 
 }
 
 PictureInPictureRoute PageChannel::EnterPictureInPictureForClick(
     std::optional<base::TimeTicks> click,
     base::OnceCallback<void(bool)> element_opened) {
+  if (!click || !MainDocumentUnchangedSince(*click)) {
+    return PictureInPictureRoute::kNone;
+  }
   const uint64_t search = ++picture_in_picture_search_;
   picture_in_picture_opened_in_ = content::GlobalRenderFrameHostId();
   picture_in_picture_player_.reset();
   CancelPictureInPictureSearches();
-  if (!click || !MainDocumentUnchangedSince(*click)) {
-    return PictureInPictureRoute::kNone;
-  }
   if (content::ArdiaMainFrameHandlesEnterPictureInPicture(&GetWebContents())) {
     content::MediaSession::Get(&GetWebContents())->EnterPictureInPicture();
     return PictureInPictureRoute::kMediaSession;
@@ -78,18 +81,22 @@ bool PageChannel::PictureInPictureStillOpen(uint64_t search,
 }
 
 bool PageChannel::NotePictureInPictureOpenedIn(
-    content::GlobalRenderFrameHostId frame) {
-  std::optional<content::MediaPlayerId> player =
-      content::ArdiaPictureInPicturePlayer(&GetWebContents());
-  if (!player || player->frame_routing_id != frame) {
+    content::GlobalRenderFrameHostId frame,
+    std::optional<int32_t> player) {
+  if (!player) {
+    return false;
+  }
+  const content::MediaPlayerId opened(frame, *player);
+  if (content::ArdiaPictureInPicturePlayer(&GetWebContents()) != opened) {
     return false;
   }
   picture_in_picture_opened_in_ = frame;
-  picture_in_picture_player_ = player;
+  picture_in_picture_player_ = opened;
   return true;
 }
 
 void PageChannel::CancelPictureInPictureSearches() {
+  pending_child_probe_ = 0;
   if (child_picture_in_picture_page_) {
     child_picture_in_picture_page_->CancelPictureInPictureForUser();
     child_picture_in_picture_page_.reset();
@@ -124,21 +131,21 @@ void PageChannel::EnterPictureInPictureInDocument(
                          &PageChannel::MainDocumentEnteredPictureInPicture,
                          weak_factory_.GetWeakPtr(), search, click,
                          std::move(opened))),
-                     false));
+                     std::optional<int32_t>()));
 }
 
 void PageChannel::MainDocumentEnteredPictureInPicture(
     uint64_t search,
     base::TimeTicks click,
     base::OnceCallback<void(bool)> opened,
-    bool entered) {
+    std::optional<int32_t> player) {
   if (search != picture_in_picture_search_) {
     std::move(opened).Run(false);
     return;
   }
-  if (entered) {
+  if (player) {
     std::move(opened).Run(NotePictureInPictureOpenedIn(
-        GetWebContents().GetPrimaryMainFrame()->GetGlobalId()));
+        GetWebContents().GetPrimaryMainFrame()->GetGlobalId(), player));
     return;
   }
   if (!MainDocumentUnchangedSince(click)) {
@@ -220,6 +227,12 @@ void PageChannel::EnterPictureInPictureInChildFrames(
                 weak_factory_.GetWeakPtr(), search, std::move(frames), next,
                 click, std::move(opened))),
             std::optional<std::string>()));
+    pending_child_probe_ = ++child_probes_;
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE,
+        base::BindOnce(&PageChannel::ChildFrameProbeTimedOut,
+                       weak_factory_.GetWeakPtr(), pending_child_probe_),
+        kChildFrameProbeDeadline);
     return;
   }
   child_picture_in_picture_page_.reset();
@@ -233,6 +246,7 @@ void PageChannel::EnterPictureInPictureInChildFrame(
     base::TimeTicks click,
     base::OnceCallback<void(bool)> opened,
     const std::optional<std::string>& document) {
+  pending_child_probe_ = 0;
   content::RenderFrameHost* frame =
       content::RenderFrameHost::FromID(frames[index]);
   if (search != picture_in_picture_search_ || !document ||
@@ -250,7 +264,14 @@ void PageChannel::EnterPictureInPictureInChildFrame(
               &PageChannel::ChildFrameEnteredPictureInPicture,
               weak_factory_.GetWeakPtr(), search, std::move(frames), index,
               click, std::move(opened))),
-          false));
+          std::optional<int32_t>()));
+}
+
+void PageChannel::ChildFrameProbeTimedOut(uint64_t probe) {
+  if (probe == pending_child_probe_) {
+    pending_child_probe_ = 0;
+    child_picture_in_picture_page_.reset();
+  }
 }
 
 void PageChannel::ChildFrameEnteredPictureInPicture(
@@ -259,13 +280,13 @@ void PageChannel::ChildFrameEnteredPictureInPicture(
     size_t index,
     base::TimeTicks click,
     base::OnceCallback<void(bool)> opened,
-    bool entered) {
+    std::optional<int32_t> player) {
   if (search != picture_in_picture_search_) {
     std::move(opened).Run(false);
     return;
   }
-  if (entered) {
-    std::move(opened).Run(NotePictureInPictureOpenedIn(frames[index]));
+  if (player) {
+    std::move(opened).Run(NotePictureInPictureOpenedIn(frames[index], player));
     return;
   }
   EnterPictureInPictureInChildFrames(search, std::move(frames), index + 1,

@@ -41,7 +41,8 @@ std::string PictureInPictureForUserScript(uint64_t search) {
        "const video = videos.find((v) => !tried.has(v));"
        "if (!video) return done(null);"
        "tried.add(video);"
-       "return video.requestPictureInPicture().then(() => done(true), "
+       "return video.requestPictureInPicture().then("
+       "() => done(document.pictureInPictureElement === video), "
        "() => false);"}));
 }
 

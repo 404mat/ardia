@@ -62,6 +62,7 @@ BLINK_EXPORT void ArdiaGrantPictureInPictureRequest(
     const WebDocument& document);
 BLINK_EXPORT void ArdiaRevokePictureInPictureRequest(
     const WebDocument& document);
+BLINK_EXPORT int ArdiaPictureInPicturePlayerId(const WebDocument& document);
 }
 
 namespace ardiacore {
@@ -312,7 +313,7 @@ class ACPageObserver : public content::RenderFrameObserver,
       if (alive) {
         ForgetPictureInPictureTries(search);
       }
-      std::move(callback).Run(false);
+      std::move(callback).Run(std::nullopt);
       return;
     }
     v8::HandleScope handle_scope(frame->GetAgentGroupScheduler()->Isolate());
@@ -328,7 +329,7 @@ class ACPageObserver : public content::RenderFrameObserver,
         base::BindOnce(&ACPageObserver::PictureInPictureCandidateTried, alive,
                        document, search, candidate,
                        mojo::WrapCallbackWithDefaultInvokeIfNotRun(
-                           std::move(callback), false)),
+                           std::move(callback), std::nullopt)),
         blink::BackForwardCacheAware::kAllow,
         blink::mojom::WantResultOption::kWantResult,
         blink::mojom::PromiseResultOption::kAwait, blink::WebString());
@@ -350,7 +351,13 @@ class ACPageObserver : public content::RenderFrameObserver,
                                    std::move(callback));
       return;
     }
-    std::move(callback).Run(result && result->is_bool() && result->GetBool());
+    const int player =
+        result && result->is_bool() && result->GetBool()
+            ? blink::ArdiaPictureInPicturePlayerId(
+                  render_frame()->GetWebFrame()->GetDocument())
+            : -1;
+    std::move(callback).Run(player >= 0 ? std::optional<int32_t>(player)
+                                        : std::nullopt);
   }
 
   void Evaluate(const std::string& code, EvaluateCallback callback) override {
