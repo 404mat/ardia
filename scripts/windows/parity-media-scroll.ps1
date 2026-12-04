@@ -435,6 +435,7 @@ try {
   }
  }
 
+ Rpc 'close_tab' @{tab=$script:tab}|Out-Null
  $script:matrix=[System.Collections.Generic.List[object]]::new()
  function Checkpoint([string]$label,[string]$marker){Wait-Frames 650;$s=Latest;$script:matrix.Add(@{label=$label;marker=$marker;state=$s;media=@(Rpc 'media.list');tab=(Rpc 'tabs.get' @{tab=$script:tab})});Write-Json 'matrix' $script:matrix;return $s}
  foreach($mode in @('muted','unmuted')) {
