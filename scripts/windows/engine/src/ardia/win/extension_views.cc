@@ -25,7 +25,6 @@
 #include "components/sessions/content/session_tab_helper.h"
 #include "content/public/browser/page.h"
 #include "content/public/browser/render_frame_host.h"
-#include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/weak_document_ptr.h"
 #include "extensions/browser/extension_host_registry.h"
@@ -159,6 +158,9 @@ class Surface : public extensions::ExtensionView,
     widget_->Init(std::move(params));
     widget_observation_.Observe(widget_.get());
     auto view = std::make_unique<views::WebView>(host_->browser_context());
+    if (popup_) {
+      view->EnableSizingFromWebContents(gfx::Size(25, 25), gfx::Size(800, 600));
+    }
     view_ = view.get();
     widget_->SetContentsView(std::move(view));
     view_->SetWebContents(contents());
@@ -208,11 +210,7 @@ class Surface : public extensions::ExtensionView,
           .Set("width", size.width()).Set("height", size.height()));
     }
   }
-  void RenderFrameCreated(content::RenderFrameHost* frame) override {
-    if (popup_ && frame == contents()->GetPrimaryMainFrame() && frame->GetView()) {
-      frame->GetView()->EnableAutoResize(gfx::Size(25, 25), gfx::Size(800, 600));
-    }
-  }
+  void RenderFrameCreated(content::RenderFrameHost*) override {}
   bool HandleKeyboardEvent(content::WebContents*, const input::NativeWebKeyboardEvent&) override { return false; }
   void OnLoaded() override {
     if (auto* state = TabState::FromWebContents(contents())) state->NoteNavigation();
