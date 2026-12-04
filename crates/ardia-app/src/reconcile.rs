@@ -3478,10 +3478,10 @@ mod tests {
         assert_eq!(shows[0]["visible"], json!(true));
         assert_eq!(shows[0]["width"], json!(700.0));
         assert_eq!(shows[0]["height"], json!(560.0));
-        assert_eq!(
-            app.bridge.lock().engine_active.get(&window).copied(),
-            app.engine_tab(&tab)
-        );
+        let live_tab = app.engine_tab(&tab);
+        assert!(live_tab.is_some());
+        let active = app.bridge.lock().engine_active.get(&window).copied();
+        assert_eq!(active, live_tab);
     }
 
     #[test]
