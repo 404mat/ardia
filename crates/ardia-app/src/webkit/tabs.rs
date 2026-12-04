@@ -13,7 +13,7 @@ use ardia_state::engines::{
 use ardia_state::model::PageEngine;
 use ardia_state::settings::{EngineMode, SettingsPatch};
 use ardia_state::tabs::FindState;
-use ardia_state::windows::{Toast, ToastKind};
+use ardia_state::windows::ToastKind;
 use ardia_state::{Action, BrowserState, ProfileId, TabId, WindowId};
 use ardia_telemetry::Consent;
 use ardia_ui::host::HostTabView;
@@ -433,6 +433,10 @@ impl AppCoordinator {
             book.pending_moves.retain(|tab, _| open(tab));
             book.last_moved.retain(|tab, _| open(tab));
         }
+        page::keep_copied_history(|tab| {
+            state.tab(tab.as_str()).is_some()
+                && tab_engine(state, tab.as_str()) == PageEngine::Webkit
+        });
         self.end_closed_private_sessions(state);
         let shown = webkit_shown_tabs(state);
         for tab in live {
@@ -787,6 +791,7 @@ impl AppCoordinator {
                             ..PageUpdate::default()
                         },
                     });
+                    self.wake_lifecycle();
                 }
             }
             WebKitEvent::Fullscreen(on) => {
@@ -1266,7 +1271,9 @@ impl AppCoordinator {
                 if Instant::now() + OPENER_RETRY > until {
                     return OpenerState::Unknown;
                 }
-                let _ = pause(OPENER_RETRY).await;
+                if pause(OPENER_RETRY).await.is_err() {
+                    return OpenerState::Unknown;
+                }
             }
         }
         .boxed_local()
@@ -1650,17 +1657,16 @@ impl AppCoordinator {
             return;
         }
         telemetry::note_engine_mode_video_notice(false);
+        let mut toast = ardia_ui::popovers::toast::toast(
+            chromium_mode_toast(site),
+            ToastKind::Info,
+            Some(OPEN_SETTINGS),
+            ardia_state::store::now_ms(),
+        );
+        toast.icon = Some("play.rectangle".into());
         self.dispatch_quietly(Action::PushToast {
             window: listed.window_id.clone(),
-            toast: Toast {
-                id: 0,
-                kind: ToastKind::Info,
-                message: chromium_mode_toast(site),
-                action: Some(OPEN_SETTINGS.into()),
-                icon: Some("play.rectangle".into()),
-                created_at: ardia_state::Millis::default(),
-                expires_at: None,
-            },
+            toast,
         });
     }
 

@@ -864,8 +864,13 @@ impl Tx<'_> {
             .get(&window)
             .and_then(|w| w.tab_ids.iter().position(|t| t == id))
             .map(|i| i + 1);
+        let page_holder = crate::pin_share::holder_of_page(Some(&*tab))
+            .and_then(|holder| self.s.tabs.get(holder))
+            .cloned()
+            .unwrap_or_else(|| tab.clone());
         let snapshot = TabSnapshot {
             pin: None,
+            engine: page_holder.engine,
             ..tab.snapshot()
         };
         let new = self.new_tab(
@@ -883,6 +888,7 @@ impl Tx<'_> {
             } else {
                 let mut copied = TabPage::ADOPTED;
                 copied.request(&requested);
+                copied.made_by = page_holder.page.adopted_from();
                 copied
             };
         }
@@ -1169,14 +1175,11 @@ impl Tx<'_> {
     pub(super) fn cycle(&mut self, window: &WindowId, delta: i32) -> Result<(), ActionError> {
         let w = self.require_window(window)?;
         let active = w.active_tab().cloned();
-        let eligible = |t: &Tab| {
-            Some(&t.id) == active.as_ref()
-                || (!t.page.is_asleep() && !crate::pin_share::is_page_unloaded(self.s, &t.id))
-        };
+        let eligible = |_: &Tab| true;
         let rows: Vec<TabId> = self
             .numbered_tabs(window, &eligible)
             .into_iter()
-            .filter(|t| self.s.tabs.get(t).is_some_and(|t| eligible(t)))
+            .filter(|t| self.s.tabs.contains_key(t))
             .collect();
         let owners = self.collapsed_owners(window);
         let newest = |group: &GroupId| {
@@ -1225,6 +1228,11 @@ impl Tx<'_> {
         } as usize;
         let next = stops[next].clone();
         if Some(&next) != active.as_ref() {
+            if self.s.tabs.get(&next).is_some_and(|t| {
+                t.page.is_asleep() || crate::pin_share::is_page_unloaded(self.s, &t.id)
+            }) {
+                self.out.counts.push(("tab_steps_to_unloaded", 1));
+            }
             self.switch_to(&next);
         }
         Ok(())
@@ -1248,14 +1256,6 @@ impl Tx<'_> {
             Some(i) => view.get(i).cloned(),
             None => view.last().cloned(),
         }
-    }
-}
-
-impl BrowserState {
-    pub fn numbered_tab(&self, window: &WindowId, index: Option<usize>) -> Option<TabId> {
-        let mut scratch = self.clone();
-        let ids = IdGen::with_launch("");
-        Tx::new(&mut scratch, 0, &ids).numbered_pick(window, index)
     }
 }
 
