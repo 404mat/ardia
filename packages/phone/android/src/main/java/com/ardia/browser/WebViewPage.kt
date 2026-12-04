@@ -425,7 +425,7 @@ internal class WebViewPage(
     }
 
     private fun currentToneRoute(web: WebView): CaptureRoute? =
-        ToneRoute.of(PageCapture.windowCopyIsTrustworthy(web), pageTouched, SystemClock.uptimeMillis() - lastScrolledAt)
+        CaptureRoute.ViewDraw
 
     private suspend fun toneRoute(web: WebView): CaptureRoute? {
         val asked = SystemClock.uptimeMillis()
