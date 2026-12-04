@@ -74,6 +74,7 @@
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/devtools/chrome_devtools_manager_delegate.h"
 #include "chrome/browser/devtools/devtools_toggle_action.h"
+#include "chrome/browser/devtools/devtools_contents_resizing_strategy.h"
 #include "chrome/browser/devtools/devtools_window.h"
 #include "chrome/browser/lifetime/application_lifetime.h"
 #include "chrome/browser/lifetime/application_lifetime_desktop.h"
@@ -1110,6 +1111,10 @@ class LinuxAppHost : public BrowserCollectionObserver,
     g_ardia_linux_before_shutdown = &StopLinuxAppHost;
     g_ardia_linux_defer_quit = []() { return TheHost().DeferQuitIfAsked(); };
     g_ardia_linux_page_host_binder = &RegisterLinuxPageHostBinder;
+    g_ardia_devtools_dock_changed = [](BrowserWindowInterface*, content::WebContents* inspected,
+                                      content::WebContents*) {
+      TheHost().DevToolsChanged(inspected);
+    };
   }
 
   bool StartLibrary(const base::FilePath& library_path) {
@@ -1207,6 +1212,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
 
   void StopLibrary() {
     SetScrollObserver(false);
+    g_ardia_devtools_dock_changed = nullptr;
     pip_observation_.Reset();
     for (const auto& [key, contents] : tabs_) {
       if (auto* observer = AppTabObserver::FromWebContents(contents); observer && observer->media()) {
@@ -2845,9 +2851,19 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return;
     }
     if (method == "showDevTools") {
-      DevToolsWindow::OpenDevToolsWindow(
-          contents, DevToolsToggleAction::Show(),
-          DevToolsOpenedByAction::kMainMenuOrMainShortcut);
+      const std::string panel = StringArg(args, "panel");
+      if (!panel.empty() && panel != "console" && panel != "elements") {
+        reply.SendError("unsupported DevTools panel");
+        return;
+      }
+      const auto action = panel == "console" ? DevToolsToggleAction::ShowConsolePanel() :
+                          panel == "elements" ? DevToolsToggleAction::ShowElementsPanel() : DevToolsToggleAction::Show();
+      DevToolsWindow::OpenDevToolsWindow(contents, action, DevToolsOpenedByAction::kMainMenuOrMainShortcut);
+      if (!DevToolsWindow::GetInstanceForInspectedWebContents(contents)) {
+        reply.SendError("DevTools is unavailable for this page");
+        return;
+      }
+      DevToolsChanged(contents);
       reply.SendDict(OkDict());
       return;
     }
@@ -2939,6 +2955,35 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return;
     }
     const std::string op = StringArg(args, "op");
+    if (op == "devToolsLayout") {
+      auto width = args.FindDouble("width");
+      auto height = args.FindDouble("height");
+      if (!width || !height || !std::isfinite(*width) || !std::isfinite(*height) ||
+          *width < 0 || *height < 0 || *width > 100000 || *height > 100000) {
+        reply.SendError("invalid DevTools container size");
+        return;
+      }
+      const gfx::Rect available(0, 0, static_cast<int>(std::round(*width)), static_cast<int>(std::round(*height)));
+      gfx::Rect tools;
+      gfx::Rect page = available;
+      DevToolsContentsResizingStrategy strategy;
+      if (DevToolsWindow::GetInTabWebContents(contents, &strategy)) {
+        ApplyDevToolsContentsResizingStrategy(strategy, available, &tools, &page);
+      }
+      const auto rect = [](const gfx::Rect& value) {
+        base::DictValue result;
+        result.Set("x", value.x());
+        result.Set("y", value.y());
+        result.Set("width", value.width());
+        result.Set("height", value.height());
+        return result;
+      };
+      base::DictValue result;
+      result.Set("devTools", rect(tools));
+      result.Set("page", rect(page));
+      reply.SendDict(std::move(result));
+      return;
+    }
     if (op == "enterPip" || op == "exitPictureInPicture") {
       auto* observer = AppTabObserver::FromWebContents(contents);
       LinuxPageMedia* media = observer ? observer->media() : nullptr;
@@ -3843,6 +3888,18 @@ class LinuxAppHost : public BrowserCollectionObserver,
         }
       }
     }
+  }
+
+  void DevToolsChanged(content::WebContents* contents) {
+    auto* observer = contents ? AppTabObserver::FromWebContents(contents) : nullptr;
+    const uint64_t parent = contents ? ParentOf(contents) : 0;
+    if (!observer || observer->key().empty() || FindTab(observer->key()) != contents || !parent) return;
+    base::DictValue data;
+    data.Set("event", "devToolsChanged");
+    data.Set("key", observer->key());
+    data.Set("windowHandle", FormatDecimalUint64(parent));
+    data.Set("open", DevToolsWindow::GetInstanceForInspectedWebContents(contents) != nullptr);
+    Emit("bridge", std::move(data));
   }
 
   void OnEnterPictureInPicture() override {
