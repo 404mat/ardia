@@ -438,11 +438,18 @@ impl AppCoordinator {
             | "forceReload" | "stop" | "copyUrl" | "copyUrlAsMarkdown" | "share" | "toggleMute"
             | "findInPage" | "zoomIn" | "zoomOut" | "zoomReset" | "devTools" | "toggleDevTools"
             | "viewSource" | "print" | "savePage" => tab.is_some(),
+            "capture" | "captureFullPage" => tab.is_some_and(|t| {
+                crate::capture::captures_page(&t.url) && self.engine_tab(&t.id).is_some()
+            }),
             "back" => tab.is_some_and(|t| t.live.can_go_back),
             "forward" => tab.is_some_and(|t| t.live.can_go_forward),
-            "returnToPinnedUrl" => {
-                tab.is_some_and(|t| t.pinned_url.as_deref().is_some_and(|home| home != t.url))
-            }
+            "returnToPinnedUrl" => tab.is_some_and(|t| {
+                t.pinned_url.as_deref().is_some_and(|home| {
+                    !home.is_empty()
+                        && !t.url.is_empty()
+                        && !ardia_state::tabs::same_page_key(&t.url, home)
+                })
+            }),
             "toggleReader" => tab.is_some_and(|t| {
                 let reader = self.reader_status_of(&t.id);
                 reader.active || reader.available
@@ -600,5 +607,78 @@ mod popup_tests {
                 "GPUI close_popover must not block while PluginService::state is held"
             );
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn return_to_pinned_url_menu_command_uses_alias_aware_same_page() {
+        let store = std::sync::Arc::new(ardia_state::BrowserStore::in_memory(
+            ardia_state::BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(
+                    ardia_state::persistence::session::LoadOptions::default(),
+                ),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch("pin-menu"),
+        ));
+        let engine: std::sync::Arc<dyn ardia_engine::BrowserEngine> =
+            std::sync::Arc::new(ardia_engine::MockBrowserEngine::started());
+        let app = AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
+        app.set_waker(|| {});
+        app.start();
+        let window = app
+            .store()
+            .snapshot()
+            .window_order
+            .first()
+            .cloned()
+            .expect("window");
+        let pinned = app
+            .dispatch_action(ardia_state::Action::NewTab {
+                window: window.clone(),
+                tab: ardia_state::actions::NewTab {
+                    url: Some("ardia://flags".into()),
+                    pin: Some(ardia_state::model::TabPin::TILE),
+                    ..ardia_state::actions::NewTab::default()
+                },
+            })
+            .unwrap()
+            .tab
+            .expect("pinned tab");
+        app.dispatch_action(ardia_state::Action::UpdatePage {
+            tab: pinned.clone(),
+            update: ardia_state::actions::PageUpdate {
+                url: Some("chrome://flags/".into()),
+                ..ardia_state::actions::PageUpdate::default()
+            },
+        })
+        .unwrap();
+        let marks = crate::menu_marks::MenuMarks::default();
+        assert!(!app.command_enabled_in(
+            &app.store().snapshot(),
+            Some(&window),
+            &marks,
+            "returnToPinnedUrl",
+            None,
+        ));
+        app.dispatch_action(ardia_state::Action::UpdatePage {
+            tab: pinned,
+            update: ardia_state::actions::PageUpdate {
+                url: Some("chrome://settings/cookies".into()),
+                ..ardia_state::actions::PageUpdate::default()
+            },
+        })
+        .unwrap();
+        assert!(app.command_enabled_in(
+            &app.store().snapshot(),
+            Some(&window),
+            &marks,
+            "returnToPinnedUrl",
+            None,
+        ));
     }
 }

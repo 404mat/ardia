@@ -298,7 +298,7 @@ writeDocument(DOC, versionedJson(data, VERSION));
   `.macos`, `.ios`, `.windows`, `.linux`, `.win`, `.mac`, `.desktop`, `.web`, `.native`. The site demo
   (`packages/demo`) resolves `.web.*` first.
 - At most 400 lines per TS/TSX file (`apps/browser/src`, `packages/*/src`), 600 per native file (`crates/**/*.rs`,
-  `packages/phone`, `engine/ardiacore/src`, `engine/chromium/src`). Tests, fixtures and generated files (`packages/core/src/bangList.ts`,
+  `packages/phone` for iPhone's Swift and Android's Kotlin and Java alike, `engine/ardiacore/src`, `engine/chromium/src`). Tests, fixtures and generated files (`packages/core/src/bangList.ts`,
   `packages/demo/src/shims/web/symbols/data.ts`, `apps/browser/src/lib/emojiData.ts` from `apps/browser/scripts/emoji-data.mjs`)
   are exempt, and so is `packages/ardiacore/ios/page_script.js`: it is
   injected as one closure into every frame, and its helpers share builtins captured before page code runs, so

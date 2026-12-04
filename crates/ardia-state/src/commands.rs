@@ -22,6 +22,8 @@ string_enum!(Command {
     FindPrevious = "findPrevious",
     HideElement = "hideElement",
     ShowHiddenElements = "showHiddenElements",
+    Capture = "capture",
+    CaptureFullPage = "captureFullPage",
     SetAppearance = "setAppearance",
     Reload = "reload",
     ForceReload = "forceReload",
@@ -453,6 +455,14 @@ pub const COMMANDS: &[CommandSpec] = &[
         .bar("Show Hidden Elements on This Site")
         .symbol("eye")
         .keys(&["⇧⌘U"])
+        .page(),
+    spec(Command::Capture, "Capture…")
+        .bar("Capture Part of Page")
+        .symbol("camera.viewfinder")
+        .keys(&["⇧⌘2", "⌘@"])
+        .page(),
+    spec(Command::CaptureFullPage, "Capture Full Page")
+        .symbol("camera.viewfinder")
         .page(),
     spec(Command::SetAppearance, "Appearance").chooses("appearance", APPEARANCE),
     spec(Command::Reload, "Refresh")

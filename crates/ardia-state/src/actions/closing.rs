@@ -541,6 +541,15 @@ impl Tx<'_> {
         }
     }
 
+    pub(super) fn close_tabs_closed_elsewhere(&mut self, ids: &[TabId]) {
+        let regular: Vec<TabId> = ids
+            .iter()
+            .filter(|id| self.s.tabs.contains_key(*id) && !self.s.in_pinned_container(id.as_str()))
+            .cloned()
+            .collect();
+        self.close_tabs_recording(&regular, false, true);
+    }
+
     pub(super) fn close_tabs_recording(
         &mut self,
         ids: &[TabId],

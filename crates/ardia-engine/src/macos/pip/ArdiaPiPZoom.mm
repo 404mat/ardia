@@ -45,6 +45,7 @@ using namespace ardia_pip;
   BOOL _pinchUnfocused;
   BOOL _pinchFromOtherApp;
   NSInteger _pinchSession;
+  ardia_pip_zoom::CornerBend _cornerBend;
 }
 
 static CALayer *LayerHostIn(CALayer *layer) {
@@ -232,7 +233,9 @@ static __weak ArdiaPiPZoom *gEdgeResizing;
   panel.animationBehavior = NSWindowAnimationBehaviorNone;
   NSView *content = panel.contentView;
   content.wantsLayer = YES;
-  const CGFloat radius = [controller cornerRadius];
+  CALayer *videoClip = window.contentView.layer;
+  const CGFloat radius = videoClip ? (videoClip.presentationLayer ?: videoClip).cornerRadius : [controller cornerRadius];
+  const CGFloat targetRadius = videoClip ? videoClip.cornerRadius : radius;
   CALayer *card = [CALayer layer];
   card.anchorPoint = CGPointZero;
   card.shadowColor = NSColor.blackColor.CGColor;
@@ -242,10 +245,7 @@ static __weak ArdiaPiPZoom *gEdgeResizing;
   CALayer *clip = [CALayer layer];
   clip.anchorPoint = CGPointZero;
   clip.cornerRadius = radius;
-  clip.cornerCurve = kCACornerCurveCircular;
-  clip.masksToBounds = YES;
-  clip.borderWidth = 1;
-  clip.borderColor = [NSColor colorWithWhite:1 alpha:kRimAlpha].CGColor;
+  StyleVideoClip(clip);
   CALayer *outer = CopyGeometry(source.superlayer.superlayer), *inner = CopyGeometry(source.superlayer);
   CALayer *host = [[hostClass alloc] init];
   [host setValue:context forKey:@"contextId"];
@@ -277,6 +277,7 @@ static __weak ArdiaPiPZoom *gEdgeResizing;
   _standInWidth = NSWidth(window.frame);
   _pinchTarget = window.frame;
   _shown = window.frame;
+  _cornerBend.start(radius, targetRadius, CACurrentMediaTime(), kCornerBendDuration);
   [self place:_shown];
   [panel orderWindow:NSWindowAbove relativeTo:window.windowNumber];
   _hiddenAlpha = window.alphaValue;
@@ -286,6 +287,17 @@ static __weak ArdiaPiPZoom *gEdgeResizing;
   [_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
 }
 
+- (CGFloat)targetCornerRadius {
+  CALayer *videoClip = _window.contentView.layer;
+  if (videoClip) return videoClip.cornerRadius;
+  return [[ArdiaPiPController forWindow:_window] cornerRadius];
+}
+
+- (BOOL)stepCornerAt:(CFTimeInterval)now {
+  _cornerBend.aim([self targetCornerRadius], now, kCornerBendDuration);
+  return _cornerBend.advance(now);
+}
+
 - (void)place:(NSRect)frame {
   if (!ardia_pip_zoom::Finite({NSMinX(frame), NSMinY(frame), NSWidth(frame), NSHeight(frame)}) || NSWidth(frame) < 1) return;
   const CGRect local = CGRectMake(NSMinX(frame) - NSMinX(_stage), NSMinY(frame) - NSMinY(_stage), NSWidth(frame), NSHeight(frame));
@@ -293,6 +305,7 @@ static __weak ArdiaPiPZoom *gEdgeResizing;
   [CATransaction setDisableActions:YES];
   _card.frame = local;
   _clip.frame = CGRectMake(0, 0, local.size.width, local.size.height);
+  _clip.cornerRadius = _cornerBend.current;
   CGPathRef outline = CGPathCreateWithRoundedRect(_clip.bounds, _clip.cornerRadius, _clip.cornerRadius, nullptr);
   _card.shadowPath = outline;
   CGPathRelease(outline);
@@ -317,15 +330,19 @@ static __weak ArdiaPiPZoom *gEdgeResizing;
   const CFTimeInterval now = link.timestamp;
   const double dt = _tickedAt > 0 ? MIN(now - _tickedAt, 0.05) : 1.0 / 120;
   _tickedAt = now;
+  const BOOL cornerMoved = [self stepCornerAt:now];
   if (_handingOff) {
     [self place:_shown];
     const double drawn = _source.superlayer.superlayer.bounds.size.width;
     const double since = now - _releasedAt;
-    const BOOL caughtUp = fabs(drawn - NSWidth(_pinchTarget)) < 1;
+    const BOOL caughtUp = fabs(drawn - NSWidth(_pinchTarget)) < 1 && _cornerBend.settled();
     if ((caughtUp && since > ardia_pip_zoom::kHandOffLinger) || since > ardia_pip_zoom::kHandOffTimeout) [self finishHandOff:!caughtUp];
     return;
   }
-  if (NSEqualRects(_shown, _pinchTarget)) return;
+  if (NSEqualRects(_shown, _pinchTarget)) {
+    if (cornerMoved) [self place:_shown];
+    return;
+  }
   const double follow = _follow > 0 ? 1 - std::exp(-dt / _follow) : 1;
   NSRect next = NSMakeRect(NSMinX(_shown) + (NSMinX(_pinchTarget) - NSMinX(_shown)) * follow,
                            NSMinY(_shown) + (NSMinY(_pinchTarget) - NSMinY(_shown)) * follow,
@@ -366,6 +383,7 @@ static __weak ArdiaPiPZoom *gEdgeResizing;
   _width = NSWidth(target);
   _handingOff = YES;
   _releasedAt = _tickedAt > 0 ? _tickedAt : CACurrentMediaTime();
+  _cornerBend.aim([self targetCornerRadius], _releasedAt, kCornerBendDuration);
 }
 
 - (void)gestureEnded:(BOOL)timedOut {

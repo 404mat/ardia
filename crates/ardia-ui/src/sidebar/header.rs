@@ -129,6 +129,27 @@ pub fn window_drag(this: gpui::Div) -> gpui::Div {
     })
 }
 
+pub fn frame_drag_strips(
+    strips: Vec<crate::window::layout::FrameDragStrip>,
+) -> Vec<gpui::AnyElement> {
+    strips
+        .into_iter()
+        .map(|strip| {
+            let id = strip.id;
+            window_drag(div())
+                .id(id)
+                .debug_selector(move || id.into())
+                .window_control_area(gpui::WindowControlArea::Drag)
+                .absolute()
+                .left(px(strip.rect.x))
+                .top(px(strip.rect.y))
+                .w(px(strip.rect.w))
+                .h(px(strip.rect.h))
+                .into_any_element()
+        })
+        .collect()
+}
+
 struct ByFit {
     text: SharedString,
     room: f32,
@@ -438,7 +459,7 @@ fn header_tools(c: &Chrome) -> Vec<AnyElement> {
     let plate = TOOLS_PLATE.min(step);
     let y = lights::ARC_CENTER[1];
     let place = |center| NavPlace {
-        left: center - plate / 2.0 - sidebar::INSET,
+        left: center - plate / 2.0,
         top: y - plate / 2.0,
         button: plate,
         radius: TOOLS_RADIUS,
@@ -533,8 +554,10 @@ pub fn header(c: &Chrome) -> AnyElement {
     let downloads_here = has_downloads(c) && !downloads_in_footer(c);
     let base = window_drag(div())
         .id("sidebar-header")
+        .debug_selector(|| "sidebar-header".into())
         .flex_none()
         .relative()
+        .mx(px(-sidebar::INSET))
         .h(px(c.layout.header))
         .on_mouse_down(MouseButton::Right, {
             let emit = c.emit.clone();
@@ -562,8 +585,8 @@ pub fn header(c: &Chrome) -> AnyElement {
     );
     let update = crate::sidebar::update_button::update_button(c, fit);
     let room = buttons_room - crate::sidebar::update_button::slot(c, fit);
-    base.pl(px(INDICATOR_X - sidebar::INSET))
-        .pr(px(HEADER_RIGHT - sidebar::INSET))
+    base.pl(px(INDICATOR_X))
+        .pr(px(HEADER_RIGHT))
         .pt(px(lights_y(c) - INDICATOR_HEIGHT / 2.0))
         .flex()
         .items_start()

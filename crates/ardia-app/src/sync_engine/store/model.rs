@@ -175,6 +175,9 @@ pub enum Effect {
         folder: String,
         device: String,
     },
+    ForgetDrive {
+        account: String,
+    },
     ForgetKey {
         device: String,
     },

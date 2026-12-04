@@ -1,4 +1,5 @@
 use crate::model::PageEngine;
+use crate::omnibox::url::about_page;
 use crate::settings::{EngineMode, Settings};
 use crate::state::BrowserState;
 use crate::tabs::Tab;
@@ -119,6 +120,7 @@ pub fn chromium_only(url: &str) -> bool {
     ]
     .iter()
     .any(|scheme| starts_with_ignore_case(url, scheme))
+        || about_page(url).is_some()
 }
 
 pub fn web_store_page(url: &str) -> bool {
@@ -498,8 +500,37 @@ mod tests {
 
     #[test]
     fn chromium_pages_and_the_web_store_never_switch() {
-        assert!(needs_chromium("chrome://settings"));
-        assert!(needs_chromium("ardia://newtab"));
+        let mut webkit = settings();
+        webkit.engine_mode = EngineMode::Webkit;
+        for url in [
+            "chrome://settings",
+            "ardia://settings/cookies",
+            "ardia://newtab",
+            "ardia://flags",
+            "about:flags",
+            "about:version",
+            "about:settings",
+            "view-source:chrome://version",
+            "view-source:ardia://version",
+            "devtools://devtools/bundled/inspector.html",
+            "chrome-extension://abcdefghijklmnopabcdefghijklmnop/page.html",
+        ] {
+            assert!(needs_chromium(url), "{url}");
+            assert_eq!(engine_for_url(&webkit, url), PageEngine::Chromium, "{url}");
+        }
+        for url in [
+            "about:blank",
+            "about:blank/",
+            "about:blank/#foo",
+            "ABOUT:BLANK#empty",
+            "ABOUT:BLANK/#foo",
+            "about:srcdoc",
+            "about:srcdoc/",
+            "about:srcdoc/#foo",
+        ] {
+            assert!(!needs_chromium(url), "{url}");
+            assert_eq!(engine_for_url(&webkit, url), PageEngine::Webkit, "{url}");
+        }
         assert!(needs_chromium("https://chromewebstore.google.com/detail/x"));
         assert!(!needs_chromium(
             "https://chromewebstore.google.com.evil.com/"
