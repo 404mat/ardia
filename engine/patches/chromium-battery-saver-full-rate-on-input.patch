@@ -29,7 +29,7 @@
  #include "base/values.h"
  #include "components/performance_manager/freezing/freezing_policy.h"
  #include "components/performance_manager/performance_manager_impl.h"
-@@ -88,17 +89,66 @@
+@@ -88,17 +89,68 @@
            FrameThrottlingDelegate {
   public:
    void StartThrottlingAllFrameSinks() override {
@@ -61,14 +61,19 @@
 +      held_for_input_ = true;
 +      content::StopThrottlingAllFrameSinks();
 +    }
-+    input_hold_.Start(
-+        FROM_HERE, base::Seconds(1),
-+        base::BindOnce(&FrameThrottlingDelegateImpl::ResumeThrottling,
-+                       base::Unretained(this)));
++    if (!input_in_progress_) {
++      input_hold_.Start(
++          FROM_HERE, base::Seconds(1),
++          base::BindOnce(&FrameThrottlingDelegateImpl::ResumeThrottling,
++                         base::Unretained(this)));
++    }
 +  }
 +
 +  void SetFullFrameRateInputInProgress(bool in_progress) override {
 +    input_in_progress_ = in_progress;
++    if (in_progress) {
++      input_hold_.Stop();
++    }
 +    HoldFullFrameRateForInput();
 +  }
 +
@@ -83,9 +88,6 @@
 +  }
 +
 +  void ResumeThrottling() {
-+    if (input_in_progress_) {
-+      return;
-+    }
 +    held_for_input_ = false;
 +    if (throttling_wanted_) {
 +      StartThrottlingAtMaxRate();
@@ -99,7 +101,7 @@
  };
  
  class ChildProcessTuningDelegateImpl
-@@ -559,6 +609,15 @@
+@@ -559,6 +611,15 @@
           battery_saver_provider_->IsBatterySaverActive();
  }
  
