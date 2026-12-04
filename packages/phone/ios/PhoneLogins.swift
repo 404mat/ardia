@@ -241,18 +241,14 @@ final class PhoneLogins {
     let saved = (try? files?.setOffersToSave(on)) != nil
     offersOffThisSession = !saved && !on
     PageLoginSaves.shared.eligibilityChanged()
-    var result = await currentState()
-    if !saved { result.saveFailed = true }
-    return result
+    return await currentState()
   }
 
   func clearNeverSaved() async -> State {
-    let saved = (try? files?.setNeverSaved([])) != nil
+    try? files?.setNeverSaved([])
     neverThisSession = []
     PageLoginSaves.shared.eligibilityChanged()
-    var result = await currentState()
-    if !saved { result.saveFailed = true }
-    return result
+    return await currentState()
   }
 
   func neverSave(_ origin: String) async -> Bool {

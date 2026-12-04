@@ -6968,8 +6968,8 @@ save a new password or update a changed one, and the saved login syncs to the Ma
   companion publishes one `pws:` upsert and the mirror shows it from the next view. A refusal shows "Ardia couldn’t
   save this password." Never adds the origin to the local `never-saved` list (at most 500, oldest dropped, never
   synced), which **Clear Never-Saved Sites** empties; if the list can't be written the site is skipped for this
-  session only and nothing is counted. A failed Offer to Save or Clear write answers with `saveFailed` (a failed "off"
-  still holds for this session). The logins module's state returns `offersToSave` and `neverSaved`, and
+  session only and nothing is counted. A failed Offer to Save or Clear write returns the state as it is, with no
+  flag, so the switch and the count stay as they were; a failed "off" still holds for this session and reads as off. The logins module's state returns `offersToSave` and `neverSaved`, and
   `setOffersToSave` and `clearNeverSaved` emit `onLoginsChange`.
 - **Bounds.** The companion and native mirror share limits: 5,000 logins, a 4 MiB aggregate budget, at most 256
   contributing owners, usernames of at most 512 JSON-escaped UTF-8 bytes and Base64 seals of at most 8 KiB. Profile
