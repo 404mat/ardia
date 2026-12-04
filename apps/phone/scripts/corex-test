@@ -211,42 +211,85 @@ esac
 runGradle() {
   (cd "$src/apps/phone/android" && ARDIA_LAB=1 EXPO_PUBLIC_ARDIA_LAB=true flock -w 540 /tmp/ardia-android-gradle.lock ./gradlew -PardiaLab=true --no-daemon -Pkotlin.compiler.execution.strategy=in-process "$@" --max-workers=4 --console=plain -q >> "$base/test.log" 2>&1)
 }
-summarize() {
-  python3 - "$1" ${results[@]+"${results[@]}"} <<'SUMMARY'
-import glob, sys
+collectRun() {
+  python3 - "$1" ${results[@]+"${results[@]}"} <<'COLLECT'
+import glob, json, os, sys
 import xml.etree.ElementTree as ET
 stats_path, folders = sys.argv[1], sys.argv[2:]
-total = failed = skipped = 0
-for path in sorted(p for folder in folders for p in glob.glob(folder + "/**/TEST-*.xml", recursive=True)):
-    text = open(path, encoding="utf-8", errors="replace").read()
-    root = ET.fromstring(text)
-    suites = [root] if root.tag == "testsuite" else list(root.findall("testsuite"))
-    tests = sum(int(suite.get("tests", 0)) for suite in suites)
-    failures = sum(int(suite.get("failures", 0)) for suite in suites)
-    errors = sum(int(suite.get("errors", 0)) for suite in suites)
-    skips = sum(int(suite.get("skipped", 0)) for suite in suites)
-    total += tests
-    failed += failures + errors
-    skipped += skips
-    name = path.rsplit("TEST-", 1)[1][:-4].replace("com.ardia.phone.", "")
-    passed = tests - failures - errors - skips
-    print(f"{name}: {passed}/{tests}" + (f" ({skips} skipped)" if skips else ""))
-    for case in root.iter("testcase"):
-        for issue in case:
-            if issue.tag in ("failure", "error"):
-                msg = issue.get("message") or next((line.strip() for line in (issue.text or "").splitlines() if line.strip()), "")
-                print(f"  FAILED {case.get('name', '')}: {msg[:400]}")
+state = {"suites": {}}
+if os.path.exists(stats_path) and os.path.getsize(stats_path) > 0:
+    with open(stats_path, encoding="utf-8") as fh:
+        state = json.load(fh)
+run_total = 0
+for folder in folders:
+    for path in sorted(glob.glob(folder + "/**/TEST-*.xml", recursive=True)):
+        text = open(path, encoding="utf-8", errors="replace").read()
+        root = ET.fromstring(text)
+        suites = [root] if root.tag == "testsuite" else list(root.findall("testsuite"))
+        tests = sum(int(suite.get("tests", 0)) for suite in suites)
+        run_total += tests
+        display = path.rsplit("TEST-", 1)[1][:-4].replace("com.ardia.phone.", "")
+        suite_key = f"{folder}\t{display}"
+        xml_cases = list(root.iter("testcase"))
+        if not xml_cases and tests == 0:
+            continue
+        entry = state["suites"].setdefault(suite_key, {"display": display, "cases": {}})
+        seen = {}
+        for case in xml_cases:
+            classname = case.get("classname", "")
+            case_name = case.get("name", "")
+            occ = seen.get((classname, case_name), 0)
+            seen[(classname, case_name)] = occ + 1
+            case_key = f"{classname}\t{case_name}\t{occ}"
+            outcome = "passed"
+            msg = ""
+            for issue in case:
+                if issue.tag in ("failure", "error"):
+                    outcome = "failed"
+                    msg = (issue.get("message") or next((line.strip() for line in (issue.text or "").splitlines() if line.strip()), ""))[:400]
+                    break
+                if issue.tag == "skipped":
+                    outcome = "skipped"
+            prev = entry["cases"].get(case_key)
+            if prev and prev["state"] == "failed":
+                continue
+            if outcome == "failed" or not prev or (prev["state"] == "skipped" and outcome == "passed"):
+                entry["cases"][case_key] = {"name": case_name, "state": outcome, "message": msg}
 with open(stats_path, "w", encoding="utf-8") as fh:
-    fh.write(f"{total} {failed} {skipped}\n")
+    json.dump(state, fh)
+print(run_total)
+COLLECT
+}
+printSummary() {
+  python3 - "$1" <<'SUMMARY'
+import json, os, sys
+stats_path = sys.argv[1]
+state = {"suites": {}}
+if os.path.exists(stats_path) and os.path.getsize(stats_path) > 0:
+    with open(stats_path, encoding="utf-8") as fh:
+        state = json.load(fh)
+total = failed = skipped = 0
+for _, entry in sorted(state["suites"].items(), key=lambda item: (item[1]["display"], item[0])):
+    cases = list(entry["cases"].values())
+    suite_total = len(cases)
+    suite_failed = sum(1 for c in cases if c["state"] == "failed")
+    suite_skipped = sum(1 for c in cases if c["state"] == "skipped")
+    suite_passed = suite_total - suite_failed - suite_skipped
+    total += suite_total
+    failed += suite_failed
+    skipped += suite_skipped
+    print(f"{entry['display']}: {suite_passed}/{suite_total}" + (f" ({suite_skipped} skipped)" if suite_skipped else ""))
+    for c in cases:
+        if c["state"] == "failed":
+            print(f"  FAILED {c['name']}: {c['message']}")
+print(f"{total - failed - skipped} of {total} passed" + (f", {skipped} skipped" if skipped else ""))
+sys.exit(1 if failed else 0)
 SUMMARY
 }
 statsFile="$(mktemp "$base/test-stats.XXXXXX")"
 : > "$base/test.log"
 started=$(date +%s)
 status=0
-total=0
-failed=0
-skipped=0
 missed=()
 if [ "$mode" = "" ] && [ ${#uniqueNames[@]} -gt 0 ]; then
   for name in "${uniqueNames[@]}"; do
@@ -257,11 +300,7 @@ if [ "$mode" = "" ] && [ ${#uniqueNames[@]} -gt 0 ]; then
     rm -rf ${results[@]+"${results[@]}"}
     runStatus=0
     runGradle "${gradleArgs[@]}" || runStatus=$?
-    summarize "$statsFile"
-    read -r runTotal runFailed runSkipped < "$statsFile"
-    total=$(( total + runTotal ))
-    failed=$(( failed + runFailed ))
-    skipped=$(( skipped + runSkipped ))
+    runTotal="$(collectRun "$statsFile")"
     if [ "$runStatus" != "0" ]; then
       status=1
     elif [ "$runTotal" = "0" ]; then
@@ -273,11 +312,7 @@ else
   rm -rf ${results[@]+"${results[@]}"}
   runStatus=0
   runGradle "${tasks[@]}" ${deviceArgs[@]+"${deviceArgs[@]}"} || runStatus=$?
-  summarize "$statsFile"
-  read -r runTotal runFailed runSkipped < "$statsFile"
-  total=$(( total + runTotal ))
-  failed=$(( failed + runFailed ))
-  skipped=$(( skipped + runSkipped ))
+  runTotal="$(collectRun "$statsFile")"
   if [ "$runStatus" != "0" ]; then
     status=1
   elif [ "$mode" = "device" ] && [ ${#uniqueNames[@]} -gt 0 ] && [ "$runTotal" = "0" ]; then
@@ -285,14 +320,7 @@ else
     status=1
   fi
 fi
-if [ "$failed" -gt 0 ]; then
-  status=1
-fi
-if [ "$skipped" -gt 0 ]; then
-  echo "$(( total - failed - skipped )) of $total passed, $skipped skipped"
-else
-  echo "$(( total - failed )) of $total passed"
-fi
+printSummary "$statsFile" || status=1
 if [ ${#missed[@]} -gt 0 ]; then
   missedList="$(printf '%s, ' "${missed[@]}")"
   echo "no test matched ${missedList%, }"

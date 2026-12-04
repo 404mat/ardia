@@ -399,6 +399,71 @@ test("multi-filter runs trust Gradle per filter for child-only JUnit suites and 
   assert.match(singleUnmatched.stdout, /no test matched com\.ardia\.NoSuchTest/);
 });
 
+test("overlapping filters deduplicate testcase counts and keep failures sticky", (t) => {
+  const { commit, runCorex } = createFixture(t);
+  const overlapPass = runCorex([commit, "FooTest", "FooTest.works"], {
+    spec: {
+      byFilter: {
+        FooTest: {
+          files: {
+            "packages/phone/android/build/test-results/testDebugUnitTest/TEST-com.ardia.FooTest.xml":
+              xmlSuite("com.ardia.FooTest", [
+                { name: "works", classname: "com.ardia.FooTest" },
+                { name: "other", classname: "com.ardia.FooTest" },
+              ]),
+          },
+        },
+        "FooTest.works": {
+          files: {
+            "packages/phone/android/build/test-results/testDebugUnitTest/TEST-com.ardia.FooTest.xml":
+              xmlSuite("com.ardia.FooTest", [
+                { name: "works", classname: "com.ardia.FooTest" },
+              ]),
+          },
+        },
+      },
+    },
+  });
+  assert.equal(overlapPass.status, 0, overlapPass.stdout + overlapPass.stderr);
+  assert.equal(overlapPass.gradleInvocations.length, 2);
+  assert.equal((overlapPass.stdout.match(/com\.ardia\.FooTest:/g) || []).length, 1);
+  assert.match(overlapPass.stdout, /com\.ardia\.FooTest: 2\/2/);
+  assert.match(overlapPass.stdout, /2 of 2 passed/);
+
+  const overlapStickyFailure = runCorex([commit, "FooTest", "FooTest.works"], {
+    spec: {
+      byFilter: {
+        FooTest: {
+          exit: 1,
+          files: {
+            "packages/phone/android/build/test-results/testDebugUnitTest/TEST-com.ardia.FooTest.xml":
+              xmlSuite(
+                "com.ardia.FooTest",
+                [
+                  { name: "works", classname: "com.ardia.FooTest", failure: "trace", message: "boom" },
+                  { name: "other", classname: "com.ardia.FooTest" },
+                ],
+                { failures: 1 }
+              ),
+          },
+        },
+        "FooTest.works": {
+          files: {
+            "packages/phone/android/build/test-results/testDebugUnitTest/TEST-com.ardia.FooTest.xml":
+              xmlSuite("com.ardia.FooTest", [
+                { name: "works", classname: "com.ardia.FooTest" },
+              ]),
+          },
+        },
+      },
+    },
+  });
+  assert.equal(overlapStickyFailure.status, 1, overlapStickyFailure.stdout + overlapStickyFailure.stderr);
+  assert.match(overlapStickyFailure.stdout, /com\.ardia\.FooTest: 1\/2/);
+  assert.match(overlapStickyFailure.stdout, /FAILED works: boom/);
+  assert.match(overlapStickyFailure.stdout, /1 of 2 passed/);
+});
+
 test("test failures and compile errors stay distinct from unmatched filters across multi-filter runs", (t) => {
   const { commit, runCorex } = createFixture(t);
   const failingAndMissed = runCorex([commit, "BrokenTest", "MissingTest"], {
