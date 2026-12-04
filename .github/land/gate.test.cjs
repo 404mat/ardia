@@ -737,7 +737,7 @@ const NUDGE_BOARD_RUN = [
   'git -c init.defaultBranch=board init -q "$dir"',
   'generated_at=""',
   'if GIT_TERMINAL_PROMPT=0 timeout 60 git -C "$dir" -c credential.helper= fetch -q --depth=1 --no-tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" refs/heads/pr-board; then',
-  '  generated_at=$(git -C "$dir" show FETCH_HEAD:board.json | jq -r \'.generatedAt | strings | select(test("^[0-9][0-9TZ:.+-]{0,39}$"))\' 2>/dev/null) || generated_at=""',
+  '  generated_at=$(git -C "$dir" show FETCH_HEAD:board.json | jq -n -r \'input | .generatedAt | strings | select(test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[0-9TZ:.+-]{0,20}$"))\' 2>/dev/null) || generated_at=""',
   "fi",
   'echo "generated_at=$generated_at" >> "$GITHUB_OUTPUT"',
   "",

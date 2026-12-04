@@ -76,6 +76,30 @@ test("a missing or unreadable generatedAt counts as stale", async () => {
   }
 });
 
+test("a generatedAt that scripts/agent/land can't read counts as stale, and one it can is read the way land reads it", async () => {
+  for (const boardGeneratedAt of ["2026-12-04T11:59Z", "2026-12-04 11:59:00Z", "2026-12-04"]) {
+    const github = fakeGithub();
+    assert.equal((await nudgeWith(boardGeneratedAt, github)).action, "dispatched", boardGeneratedAt);
+  }
+  for (const boardGeneratedAt of ["2026-12-04T11:58:00Z", "2026-12-04T11:58:00.123Z", "2026-12-04T11:58:00+05:00"]) {
+    const github = fakeGithub();
+    assert.equal((await nudgeWith(boardGeneratedAt, github)).action, "fresh", boardGeneratedAt);
+    assert.deepEqual(github.calls, [], boardGeneratedAt);
+  }
+});
+
+test("the board step reads only the first JSON value and only a full timestamp", () => {
+  const job = land().jobs.nudge;
+  const filter = /jq -n -r '([^']+)'/.exec(job.steps.find(({ id }) => id === "board").run)[1];
+  const read = (input) => require("node:child_process").spawnSync("jq", ["-n", "-r", filter], { input, encoding: "utf8" });
+  if (read("{}").error) return;
+  assert.equal(read('{"generatedAt":"2026-12-04T11:58:00.000Z"}').stdout, "2026-12-04T11:58:00.000Z\n");
+  assert.equal(read('{"generatedAt":"2026-12-04T11:58:00.000Z"}\n{"generatedAt":"2026-12-04T11:59:00.000Z"}').stdout, "2026-12-04T11:58:00.000Z\n");
+  for (const input of ['{"generatedAt":"2026-12-04T11:58Z"}', '{"generatedAt":"2026-12-04T11:58:00Z\\nx=1"}', '{"generatedAt":5}', "[]", "not json"]) {
+    assert.equal(read(input).stdout, "", input);
+  }
+});
+
 test("a board generated more than 5 minutes in the future counts as stale", async () => {
   const core = fakeCore();
   const result = await nudgeWith(generatedAgo(-60), fakeGithub(), core);

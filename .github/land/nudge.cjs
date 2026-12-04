@@ -1,9 +1,11 @@
 const FRESH_MS = 5 * 60 * 1000;
 const SHEPHERD_WORKFLOW = "pr-shepherd.yml";
 
+const LAND_STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/;
+
 function boardAgeMs(boardGeneratedAt, now) {
-  if (typeof boardGeneratedAt !== "string" || !boardGeneratedAt.trim()) return null;
-  const generated = Date.parse(boardGeneratedAt);
+  if (typeof boardGeneratedAt !== "string" || !LAND_STAMP.test(boardGeneratedAt)) return null;
+  const generated = Date.parse(`${boardGeneratedAt.slice(0, 19)}Z`);
   return Number.isFinite(generated) ? now - generated : null;
 }
 
