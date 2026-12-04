@@ -159,24 +159,6 @@ internal class DownloadedFilesTest {
     }
 
     @Test
-    fun deletingAnEarlierLaunchsFileKeepsTheNoticeANewDownloadNowOwns() {
-        val manager = context.getSystemService(NotificationManager::class.java)
-        val reused = 9001L
-        val key = DownloadNotices.noticeId(reused)
-        val earlierLaunch = DownloadNotifications(context) { true }
-        earlierLaunch.started(reused, PageDownload("https://files.example/report.pdf", "report.pdf", null, 128, null, null, null, false, null), "t0")
-        earlierLaunch.finished(reused, DownloadOutcome.Finished("report.pdf", Uri.parse(uri(1))))
-        val staleCompletion = manager.activeNotifications.single { it.tag == DownloadNotices.TAG && it.id == key }.notification
-
-        PhonePages.downloadNotices(context).started(reused, PageDownload("https://files.example/photo.jpg", "photo.jpg", null, 128, null, null, null, false, null), "t0")
-        manager.notify(DownloadNotices.TAG, key, staleCompletion)
-
-        assertTrue(DownloadedFiles.delete(context, uri(1)))
-        assertTrue(manager.activeNotifications.any { it.tag == DownloadNotices.TAG && it.id == key })
-        PhonePages.downloadNotices(context).finished(reused, DownloadOutcome.Failed("photo.jpg", DownloadFailure.Network))
-    }
-
-    @Test
     fun kindsFollowTheTypeAndTheNameWhenTheTypeIsMissing() {
         assertEquals("image", DownloadedFiles.kind("image/png", "a.bin"))
         assertEquals("video", DownloadedFiles.kind(null, "clip.MP4"))

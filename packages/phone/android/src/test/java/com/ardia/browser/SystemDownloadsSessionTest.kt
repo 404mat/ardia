@@ -51,6 +51,16 @@ class SystemDownloadsSessionTest {
     }
 
     @Test
+    fun aLaunchsDownloadIdsStartPastTheLaunchTimeSoTheyNeverRepeatAnEarlierLaunchs() {
+        val launched = System.currentTimeMillis()
+        val downloads = SystemDownloads(RuntimeEnvironment.getApplication(), sessions = EndingEngine())
+        val first = downloads.start(download("s1")) as DownloadStart.Started
+        val second = downloads.start(download("s1")) as DownloadStart.Started
+        assertTrue(first.id > launched)
+        assertEquals(first.id + 1, second.id)
+    }
+
+    @Test
     fun onlyTheLastSessionsAreRemembered() {
         val engine = EndingEngine()
         val downloads = SystemDownloads(RuntimeEnvironment.getApplication(), sessions = engine)
