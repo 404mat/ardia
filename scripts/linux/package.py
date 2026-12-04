@@ -14,16 +14,17 @@ import tempfile
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import glibc_baseline
 import linux_formats
 import runtime_files
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
-BRIDGE = REPO / 'engine/ardiacore-linux/content-blocker'
-BRIDGE_SCRIPTS = ('js/vapi.js', 'js/vapi-common.js', 'js/vapi-client.js')
 CLI_INSTALLER = REPO / 'apps/cli/install.sh'
-UBO_SEED = REPO / 'scripts/linux/ubo-seed.mjs'
 UPDATE_HELPER = REPO / 'scripts/linux/ardia-update'
 UPDATE_KEY = REPO / 'scripts/linux/linux-update.pem'
+APP_LIBRARY_NAME = 'libardia_app.so'
+PLUGIN_HOST_NAME = 'ardia-plugin-host'
+LEGACY_UI_DIR = 'ardia-ui'
 UPDATE_VERIFY_TARGET = 'x86_64-unknown-linux-musl'
 ELF_IDENT_64_LE_V1 = b'\x7fELF\x02\x01\x01'
 ELF_HEADER_BYTES = 64
@@ -42,11 +43,24 @@ def check_content_blocker(source):
     if not manifest_path.is_file():
         raise ValueError(f'no uBlock Origin manifest at {manifest_path}')
     manifest = json.loads(manifest_path.read_text())
-    if not isinstance(manifest.get('key'), str) or manifest.get('manifest_version') != 2:
-        raise ValueError('the content blocker is not the keyed uBlock Origin build from scripts/linux/fetch-ubo.sh')
-    missing = [name for name in BRIDGE_SCRIPTS if not (source / name).is_file()]
-    if missing:
-        raise ValueError('the content blocker lacks ' + ', '.join(missing))
+    key = manifest.get('key')
+    if not isinstance(key, str) or not key or manifest.get('manifest_version') != 2:
+        raise ValueError('the content blocker is not the keyed uBlock Origin build from crates/ardia-app/resources/ubo.sh')
+
+
+def write_ublock_fingerprint(extension_root, destination):
+    lines = []
+    for path in sorted(extension_root.rglob('*')):
+        if not path.is_file() or path.is_symlink():
+            continue
+        rel = path.relative_to(extension_root).as_posix()
+        if rel == '_metadata' or rel.startswith('_metadata/'):
+            continue
+        lines.append(f'{sha256_of(path)}  ./{rel}\n')
+    digest = hashlib.sha256(''.join(lines).encode('utf-8')).hexdigest()
+    destination.write_text(f'{digest}\n', encoding='utf-8')
+    destination.chmod(0o644)
+    return digest
 
 
 def check_version(version):
@@ -166,12 +180,7 @@ def normalize_modes(root):
         path.chmod(0o755 if path.is_dir() or path.stat().st_mode & 0o111 else 0o644)
 
 
-def seed_content_blocker(runtime, blocker):
-    subprocess.run(['node', str(UBO_SEED), '--chrome', str(runtime / 'chrome'), '--ui', str(runtime / 'ardia-ui'), '--blocker', str(blocker)],
-                   check=True, stdout=subprocess.DEVNULL)
-
-
-def package(output, ui, destination, content_blocker=None, version=None, cli=None, deb=None, appimage=None, ubo_seed=False, update_verify=None, rpm=None, xz_level=6):
+def package(output, app_lib, destination, content_blocker=None, version=None, cli=None, deb=None, appimage=None, update_verify=None, rpm=None, plugin_host=None, xz_level=6):
     if version is not None:
         check_version(version)
     if deb is not None:
@@ -192,8 +201,15 @@ def package(output, ui, destination, content_blocker=None, version=None, cli=Non
     missing = runtime_files.missing(output)
     if missing:
         raise ValueError('missing Linux build outputs: ' + ', '.join(missing))
-    if not (ui / 'index.html').is_file():
-        raise ValueError(f'no UI bundle at {ui}/index.html')
+    if (output / LEGACY_UI_DIR).exists():
+        raise ValueError(f'refusing to package retired {LEGACY_UI_DIR} from {output}')
+    if not app_lib.is_file() or app_lib.stat().st_size == 0:
+        raise ValueError(f'no GPUI app library at {app_lib}')
+    if plugin_host is not None and (not plugin_host.is_file() or not os.access(plugin_host, os.X_OK)):
+        raise ValueError(f'no executable ardia-plugin-host at {plugin_host}')
+    glibc_baseline.check(app_lib)
+    if plugin_host is not None:
+        glibc_baseline.check(plugin_host)
     if not os.access(output / 'chrome', os.X_OK):
         raise ValueError('chrome is not executable')
     for path in (destination, deb, appimage, rpm):
@@ -207,6 +223,11 @@ def package(output, ui, destination, content_blocker=None, version=None, cli=Non
         runtime_files.copy(output, runtime)
         if (runtime / 'chrome_sandbox').is_file():
             (runtime / 'chrome_sandbox').rename(runtime / 'chrome-sandbox')
+        shutil.copyfile(app_lib, runtime / APP_LIBRARY_NAME)
+        (runtime / APP_LIBRARY_NAME).chmod(0o755)
+        if plugin_host is not None:
+            shutil.copyfile(plugin_host, runtime / PLUGIN_HOST_NAME)
+            (runtime / PLUGIN_HOST_NAME).chmod(0o755)
         shutil.copyfile(pathlib.Path(__file__).resolve().parent / 'ardia-launch', runtime / 'ardia-launch')
         (runtime / 'ardia-launch').chmod(0o755)
         shutil.copyfile(UPDATE_HELPER, runtime / 'ardia-update')
@@ -216,7 +237,6 @@ def package(output, ui, destination, content_blocker=None, version=None, cli=Non
             (runtime / 'ardia-update-verify').chmod(0o755)
         shutil.copyfile(UPDATE_KEY, runtime / 'linux-update.pem')
         (runtime / 'linux-update.pem').chmod(0o644)
-        shutil.copytree(ui, runtime / 'ardia-ui')
         if version is not None:
             (runtime / 'VERSION').write_text(version + '\n')
             (runtime / 'VERSION').chmod(0o644)
@@ -224,12 +244,10 @@ def package(output, ui, destination, content_blocker=None, version=None, cli=Non
             add_cli(runtime, cli, cli_digest)
         if content_blocker is not None:
             check_content_blocker(content_blocker)
-            blocker = runtime / 'extensions/ublock'
+            extensions = runtime / 'Resources/Extensions'
+            blocker = extensions / 'ublock'
             shutil.copytree(content_blocker, blocker, ignore=shutil.ignore_patterns('_metadata'))
-            for path in sorted(BRIDGE.iterdir()):
-                shutil.copy2(path, blocker / path.name)
-            if ubo_seed:
-                seed_content_blocker(runtime, blocker)
+            write_ublock_fingerprint(blocker, extensions / 'ublock.fingerprint')
         launcher = root / 'bin/ardia'
         launcher.parent.mkdir()
         launcher.write_text('#!/usr/bin/env sh\nardia_bin_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\nexec "$ardia_bin_dir/../lib/ardia/ardia-launch" "$@"\n')
@@ -290,17 +308,17 @@ def write_archive(root, destination, xz_level=6):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--out', type=pathlib.Path, required=True)
-    parser.add_argument('--ui', type=pathlib.Path, required=True)
+    parser.add_argument('--app-lib', type=pathlib.Path, required=True, help='the libardia_app_host.so library built from crates/ardia-app-host, bundled as lib/ardia/libardia_app.so')
+    parser.add_argument('--plugin-host', type=pathlib.Path, help='optional ardia-plugin-host executable to bundle in lib/ardia/ardia-plugin-host')
     parser.add_argument('--destination', type=pathlib.Path, required=True)
     parser.add_argument('--xz-level', type=int, choices=range(10), default=6)
-    parser.add_argument('--content-blocker', type=pathlib.Path)
+    parser.add_argument('--content-blocker', type=pathlib.Path, help='prepared uBlock Origin directory from crates/ardia-app/resources/ubo.sh, bundled in lib/ardia/Resources/Extensions/ublock')
     parser.add_argument('--version', help='the Ardia version, written to lib/ardia/VERSION')
     parser.add_argument('--cli', type=pathlib.Path, help=f'the ardia-cli-<version>-{CLI_PLATFORM}.tar.gz to bundle in lib/ardia/cli (needs --version)')
     parser.add_argument('--deb', type=pathlib.Path, help='also build a .deb at this path (dpkg-deb and readelf; needs --version)')
     parser.add_argument('--appimage', type=pathlib.Path, help='also build an AppImage at this path (a pinned type 2 runtime and mksquashfs)')
     parser.add_argument('--update-verify', type=pathlib.Path, help=f'the {UPDATE_VERIFY_TARGET} ardia-update-verify to bundle in lib/ardia, as scripts/linux/update-verify.sh builds it (without it the package never updates itself)')
     parser.add_argument('--rpm', type=pathlib.Path, help='also build an .rpm at this path (rpmbuild; needs --version)')
-    parser.add_argument('--no-ubo-seed', action='store_true', help="don't seed the content blocker (by default package.py runs the staged chrome once to save uBlock Origin's compiled engine, so a new profile filters from its first page)")
     args = parser.parse_args()
     if args.cli is not None and args.version is None:
         parser.error('--cli needs --version')
@@ -313,11 +331,12 @@ def main():
         deb = args.deb.resolve() if args.deb else None
         appimage = args.appimage.resolve() if args.appimage else None
         update_verify = args.update_verify.resolve() if args.update_verify else None
+        plugin_host = args.plugin_host.resolve() if args.plugin_host else None
         if update_verify is None:
             print('package.py: no --update-verify, so this package has no lib/ardia/ardia-update-verify and its kind is "unsupported noVerifier": it never updates itself', file=sys.stderr)
         rpm = args.rpm.resolve() if args.rpm else None
-        print(package(args.out.resolve(), args.ui.resolve(), args.destination.resolve(), blocker, args.version, cli, deb, appimage, ubo_seed=not args.no_ubo_seed,
-                      update_verify=update_verify, rpm=rpm, xz_level=args.xz_level))
+        print(package(args.out.resolve(), args.app_lib.resolve(), args.destination.resolve(), blocker, args.version, cli, deb, appimage,
+                      update_verify=update_verify, rpm=rpm, plugin_host=plugin_host, xz_level=args.xz_level))
     except (ValueError, OSError, json.JSONDecodeError, subprocess.CalledProcessError) as error:
         parser.error(str(error))
 

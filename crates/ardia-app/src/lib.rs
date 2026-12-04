@@ -102,6 +102,7 @@ pub mod menu_marks;
 pub mod menu_swatch;
 pub mod menu_test;
 pub mod menu_tracking;
+pub mod mouse_gestures;
 pub mod mouse_shortcuts;
 #[cfg(unix)]
 pub mod native_messaging;
@@ -198,6 +199,7 @@ pub use coordinator::{
 };
 pub mod synthetic_input;
 pub mod update_cadence;
+pub mod update_prewarm;
 pub mod updater;
 pub mod window_frames;
 pub mod window_occlusion;
