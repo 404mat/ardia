@@ -220,7 +220,7 @@ fn a_closed_top_app_is_not_reopened_by_closing_an_older_tab_opened_over_it() {
 }
 
 #[test]
-fn closing_the_only_new_tab_beside_a_top_app_goes_back_to_it() {
+fn closing_a_new_tab_beside_a_top_app_and_a_blank_tab_goes_back_to_it() {
     for keep in [false, true] {
         for url in [None, Some("https://typed.test/")] {
             let mut w = World::new();
@@ -388,4 +388,41 @@ fn closing_a_new_tab_never_takes_a_top_app_page_frozen_onto_another_window() {
     };
     w.close(&[&opened]);
     assert_eq!(w.active(&window), regular);
+}
+
+fn set_page_kind(w: &mut World, tab: &TabId, kind: PageKind) {
+    let tabs = Arc::make_mut(&mut w.state.tabs);
+    Arc::make_mut(tabs.get_mut(tab).expect("the tab")).page.kind = kind;
+}
+
+#[test]
+fn closing_a_new_tab_goes_back_to_a_top_app_still_loading_behind_it() {
+    let Setup {
+        mut w,
+        window,
+        top_app,
+        ..
+    } = top_app_in_front(true);
+    let opened = new_tab(&mut w, &window, None);
+    set_page_kind(&mut w, &top_app, PageKind::Idle);
+    w.close(&[&opened]);
+    assert_eq!(w.active(&window), top_app);
+}
+
+#[test]
+fn a_frozen_tab_used_later_does_not_block_the_way_back() {
+    let Setup {
+        mut w,
+        window,
+        top_app,
+        regular,
+    } = top_app_in_front(true);
+    let opened = new_tab(&mut w, &window, None);
+    let frozen = w.open_tab(&window, "https://frozen.test/");
+    activate(&mut w, &opened);
+    set_page_kind(&mut w, &frozen, PageKind::Frozen { holder: regular });
+    let tabs = Arc::make_mut(&mut w.state.tabs);
+    Arc::make_mut(tabs.get_mut(&frozen).expect("the frozen tab")).last_active_at += 1_000_000;
+    w.close(&[&opened]);
+    assert_eq!(w.active(&window), top_app);
 }

@@ -182,13 +182,16 @@ impl Tx<'_> {
             && top_app.window_id == w.id
             && &top_app.profile_id == profile
             && crate::pin_share::is_top_app(top_app)
-            && top_app.holds_page();
+            && !top_app.is_unloaded()
+            && !matches!(top_app.page.kind, PageKind::Frozen { .. });
         let shown_last = || {
             w.tab_ids
                 .iter()
-                .filter(|id| *id != top_app_id && !gone.contains(*id))
+                .filter(|id| *id != top_app_id && !gone.contains(*id) && !self.is_asleep(id))
                 .filter_map(|id| self.s.tabs.get(id))
-                .filter(|tab| &tab.profile_id == profile && !tab.unseen && !tab.is_unloaded())
+                .filter(|tab| {
+                    &tab.profile_id == profile && !tab.unseen && !self.s.hidden_empty_card(tab)
+                })
                 .all(|tab| tab.last_active_at <= top_app.last_active_at)
         };
         (still_there && shown_last()).then(|| top_app_id.clone())
