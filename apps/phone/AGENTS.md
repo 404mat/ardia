@@ -33,7 +33,11 @@ On iPhone, missing on Android:
 | Sync with the Mac: synced tabs, Spaces, Send to Your Mac, the Mac's tabs widget (#5710) | built, but off in release builds (`SyncOffer.kt`, lab builds only) |
 | Play from the system media controls after a pause (#6269) | Pause, Stop, skip, next and previous while something plays; the controls leave 30 s after the sound stops. Play waits on page-media document identity (#6336). |
 
-On Android, missing on iPhone: none.
+On Android, missing on iPhone:
+
+| Feature | iPhone today |
+|---|---|
+| Sync through Google Drive (#6549) | iCloud Drive sync |
 
 Waiting on the owner (the other phone may have no way to match):
 - Handoff of the current page between iPhone and Mac.
@@ -61,3 +65,5 @@ These are decided and are not gaps:
   On older WebViews, Ardia asks for a WebView update.
 - iPhone puts open and archived tabs in Spotlight (#5712). We found no documented way for a sideloaded app to put
   those tabs in Pixel system search on Android 15 or 16. See [System entry points on Android](../../docs/phone.md#system-entry-points-on-android).
+- Synced passwords fill only in Ardia's own tabs, including private tabs, on both iPhone and Android
+  (owner, 2026-12-03).
