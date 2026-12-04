@@ -73,6 +73,7 @@ use std::{
 };
 
 mod backdrop;
+mod commit_request;
 mod composited_groups;
 mod deferred_presents;
 mod drawable_parking;
@@ -685,7 +686,7 @@ struct MacWindowState {
     in_frame_callback: bool,
     frame_drawable_discarded: bool,
     last_present_deferred: bool,
-    draws_with_next_commit: bool,
+    commit_request: commit_request::CommitRequest,
     input_latency_callback: Option<Box<dyn FnMut(InputLatencySample)>>,
     input_latency_delivery: Option<InputLatencyDelivery>,
     event_callback: Option<Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>>,
@@ -731,8 +732,6 @@ struct MacWindowState {
     activated_least_once: bool,
     closed: Arc<AtomicBool>,
     in_display_layer: bool,
-    deferred_needs_display: bool,
-    commit_display_after: Option<std::time::Instant>,
     accesskit_adapter: Option<Rc<RefCell<A11yAdapter>>>,
     pending_a11y_updates: VecDeque<accesskit::TreeUpdate>,
     pending_a11y_focus: Option<bool>,
@@ -1376,7 +1375,7 @@ impl MacWindow {
                 in_frame_callback: false,
                 frame_drawable_discarded: false,
                 last_present_deferred: false,
-                draws_with_next_commit: false,
+                commit_request: commit_request::CommitRequest::default(),
                 input_latency_callback: None,
                 input_latency_delivery: None,
                 event_callback: None,
@@ -1420,8 +1419,6 @@ impl MacWindow {
                 activated_least_once: false,
                 closed: Arc::new(AtomicBool::new(false)),
                 in_display_layer: false,
-                deferred_needs_display: false,
-                commit_display_after: None,
                 accesskit_adapter: None,
                 pending_a11y_updates: VecDeque::new(),
                 pending_a11y_focus: None,
@@ -2813,8 +2810,10 @@ impl PlatformWindow for MacWindow {
     fn wake_native_view_behind(&self, id: gpui::NativeViewId, behind: gpui::NativeViewId) -> bool {
         let woken = native_views::wake_behind(&self.0, id, behind);
         if woken {
-            self.0.lock().commit_display_after =
-                Some(std::time::Instant::now() + WAKE_COMMIT_YIELD);
+            self.0
+                .lock()
+                .commit_request
+                .yield_until(std::time::Instant::now() + WAKE_COMMIT_YIELD);
         }
         woken
     }
@@ -2832,11 +2831,9 @@ impl PlatformWindow for MacWindow {
         if lock.closed.load(Ordering::Acquire) {
             return;
         }
-        lock.draws_with_next_commit = true;
-        if lock.deferred_needs_display {
+        if !lock.commit_request.request() {
             return;
         }
-        lock.deferred_needs_display = true;
         if lock.in_display_layer {
             let executor = lock.foreground_executor.clone();
             let closed = lock.closed.clone();
@@ -4225,7 +4222,7 @@ fn present_unparked_frame(window_state: &Rc<Mutex<MacWindowState>>) {
     let Some(mut callback) = lock.request_frame_callback.take() else {
         return;
     };
-    lock.draws_with_next_commit = false;
+    lock.commit_request.take();
     lock.stop_display_link();
     lock.renderer.set_presents_with_transaction(true);
     drop(lock);
@@ -4573,7 +4570,7 @@ extern "C" fn display_layer(this: &AnyObject, _: Sel, _: *mut AnyObject) {
         return;
     }
     if let Some(mut callback) = lock.request_frame_callback.take() {
-        let requested = std::mem::take(&mut lock.draws_with_next_commit);
+        let requested = lock.commit_request.take();
         lock.in_display_layer = true;
         lock.renderer.set_presents_with_transaction(true);
         lock.stop_display_link();
@@ -4704,28 +4701,20 @@ extern "C" fn commit_display_before_waiting(
     };
     let action = {
         let mut lock = state.lock();
-        if lock.closed.load(Ordering::Acquire) || !lock.draws_with_next_commit {
-            lock.deferred_needs_display = false;
-            lock.commit_display_after = None;
-            return;
-        }
-        if let Some(after) = lock.commit_display_after {
-            let now = std::time::Instant::now();
-            if after > now {
-                let remaining = after.saturating_duration_since(now);
+        let closed = lock.closed.load(Ordering::Acquire);
+        match lock
+            .commit_request
+            .before_waiting(closed, std::time::Instant::now())
+        {
+            commit_request::BeforeWaiting::Idle => return,
+            commit_request::BeforeWaiting::Commit => Ok(lock.native_view.as_ptr()),
+            commit_request::BeforeWaiting::YieldFor(remaining) => {
                 let foreground = lock.foreground_executor.clone();
                 let background = lock.background_executor.clone();
                 let closed = lock.closed.clone();
                 let weak_state = Rc::downgrade(&state);
                 Err((foreground, background, closed, weak_state, remaining))
-            } else {
-                lock.commit_display_after = None;
-                lock.deferred_needs_display = false;
-                Ok(lock.native_view.as_ptr())
             }
-        } else {
-            lock.deferred_needs_display = false;
-            Ok(lock.native_view.as_ptr())
         }
     };
     match action {
@@ -4779,8 +4768,8 @@ fn schedule_commit_display(window_state: &Rc<Mutex<MacWindowState>>) {
     if !scheduled {
         let view = {
             let mut lock = window_state.lock();
-            lock.deferred_needs_display = false;
-            if lock.closed.load(Ordering::Acquire) || !lock.draws_with_next_commit {
+            let closed = lock.closed.load(Ordering::Acquire);
+            if !lock.commit_request.observer_failed(closed) {
                 return;
             }
             lock.native_view.as_ptr()
@@ -4808,7 +4797,7 @@ extern "C" fn step(view: *mut c_void) {
     let mut lock = window_state.lock();
 
     if let Some(mut callback) = lock.request_frame_callback.take() {
-        let requested = std::mem::take(&mut lock.draws_with_next_commit);
+        let requested = lock.commit_request.take();
         let signal = match &lock.frame_source {
             FrameSource::DisplayLink(Some(frame_source)) => frame_source.take_signal(),
             _ => None,
@@ -4859,7 +4848,7 @@ fn metal_frame(
     let Some(mut callback) = lock.request_frame_callback.take() else {
         return;
     };
-    let requested = std::mem::take(&mut lock.draws_with_next_commit);
+    let requested = lock.commit_request.take();
     metal_frames.watch_presentation(update);
     lock.in_frame_callback = true;
     lock.frame_drawable_discarded = false;
@@ -4881,7 +4870,14 @@ fn metal_frame(
     lock.request_frame_callback = Some(callback);
     let used_drawable = !discarded && lock.renderer.set_frame_drawable(None).is_none();
     metal_frames.end_frame(used_drawable);
+    let recommit = requested
+        && !used_drawable
+        && !lock.closed.load(Ordering::Acquire)
+        && lock.commit_request.request();
     drop(lock);
+    if recommit {
+        schedule_commit_display(window_state);
+    }
     native_views::check_pointer_after_frame(window_state);
 }
 

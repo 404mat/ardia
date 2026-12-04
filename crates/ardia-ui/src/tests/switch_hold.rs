@@ -424,7 +424,7 @@ fn closing_the_outgoing_page_during_a_hold_shows_and_releases_the_incoming_page(
         .snapshot()
         .tab(second.as_str())
         .map(|tab| tab.display_title());
-    let visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
+    let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
     assert_eq!(
         visual.window_title(),
         second_title,
@@ -468,5 +468,61 @@ fn sync_store_leaves_a_progress_tick_to_its_scoped_store_batch(cx: &mut TestAppC
 
     cx.run_until_parked();
     assert!(!std::sync::Arc::ptr_eq(&before, &applied(&browser, cx)));
+    crate::sidebar::motion_clock::run_freely();
+}
+
+#[gpui::test]
+fn reselecting_a_woken_page_that_has_not_drawn_still_holds_the_outgoing_page(
+    cx: &mut TestAppContext,
+) {
+    let (browser, first, second) = two_pages(cx);
+    let first_view = view_id(&browser, cx, &first);
+    let second_view = view_id(&browser, cx, &second);
+    let third = browser.new_tab(cx, "https://third.example/c");
+    browser
+        .host
+        .set_native_views(third.clone(), Some(handle_of(0x4100_0300)), None);
+    browser.act(cx, Action::ActivateTab { tab: first.clone() });
+    browser.redraw(cx);
+    let _ = cx.take_woken_native_views(browser.handle.into());
+
+    browser.host.set_page_frame(second.clone(), cold(101));
+    browser.act(
+        cx,
+        Action::ActivateTab {
+            tab: second.clone(),
+        },
+    );
+    assert_eq!(
+        cx.take_woken_native_views(browser.handle.into()),
+        vec![(second_view, first_view)]
+    );
+    browser.host.set_page_frame(
+        second.clone(),
+        Some(PageFrame {
+            mark: 101,
+            widget_hidden: false,
+        }),
+    );
+
+    browser.host.set_page_frame(third.clone(), drawn(102));
+    browser.act(cx, Action::ActivateTab { tab: third.clone() });
+    browser.redraw(cx);
+    let third_view = view_id(&browser, cx, &third);
+
+    browser.act(
+        cx,
+        Action::ActivateTab {
+            tab: second.clone(),
+        },
+    );
+    assert_eq!(
+        painted(&browser, cx),
+        [(second_view, 0.0), (third_view, 1.0)],
+        "a woken page whose container is up but hasn't drawn is held like a cold one"
+    );
+
+    browser.host.set_page_frame(second.clone(), drawn(103));
+    assert_eq!(painted(&browser, cx), [(second_view, 1.0)]);
     crate::sidebar::motion_clock::run_freely();
 }

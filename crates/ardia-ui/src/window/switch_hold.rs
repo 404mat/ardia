@@ -92,6 +92,10 @@ impl SwitchHold {
         Self { ticket, ..self }
     }
 
+    pub fn mark(&self) -> u64 {
+        self.mark
+    }
+
     pub fn ticket(&self) -> u64 {
         self.ticket
     }

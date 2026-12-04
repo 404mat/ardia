@@ -47,11 +47,12 @@ fn spend_tab_switch(
     bridge: &mut crate::coordinator::Bridge,
     window_id: &WindowId,
     shown: Option<&TabId>,
+    latest: Option<&TabId>,
 ) {
     if bridge
         .tab_switches
         .get(window_id)
-        .is_some_and(|open| Some(&open.tab) == shown)
+        .is_some_and(|open| Some(&open.tab) == shown || Some(&open.tab) != latest)
     {
         bridge.tab_switches.remove(window_id);
     }
@@ -839,9 +840,15 @@ impl AppCoordinator {
                 )
             };
             if current == Some(engine_tab) {
+                let latest = self.latest_active_tab(&window.id);
                 let mut bridge = self.bridge.lock();
                 bridge.deferred_activate.remove(&window.id);
-                spend_tab_switch(&mut bridge, &window.id, window.active_tab());
+                spend_tab_switch(
+                    &mut bridge,
+                    &window.id,
+                    window.active_tab(),
+                    latest.as_ref(),
+                );
             } else if !already_deferred {
                 if let Some(previous) = current {
                     self.cancel_scroll_for_engine_tab(previous);
@@ -957,7 +964,13 @@ impl AppCoordinator {
                             .switched(window_id, left, tab.clone(), now);
                     }
                 }
-                spend_tab_switch(&mut self.bridge.lock(), window_id, active_tab);
+                let latest = self.latest_active_tab(window_id);
+                spend_tab_switch(
+                    &mut self.bridge.lock(),
+                    window_id,
+                    active_tab,
+                    latest.as_ref(),
+                );
                 if let Some(tab) = active_tab {
                     self.note_front_tab(window_id, tab);
                 }
@@ -969,13 +982,16 @@ impl AppCoordinator {
         }
     }
 
-    pub(crate) fn tab_switch_ticket_for(&self, window_id: &WindowId, tab_id: &TabId) -> u64 {
-        let latest = self.store().snapshot();
-        if latest
+    fn latest_active_tab(&self, window_id: &WindowId) -> Option<TabId> {
+        self.store()
+            .snapshot()
             .window(window_id.as_str())
             .and_then(|window| window.active_tab())
-            != Some(tab_id)
-        {
+            .cloned()
+    }
+
+    pub(crate) fn tab_switch_ticket_for(&self, window_id: &WindowId, tab_id: &TabId) -> u64 {
+        if self.latest_active_tab(window_id).as_ref() != Some(tab_id) {
             return 0;
         }
         let mut bridge = self.bridge.lock();

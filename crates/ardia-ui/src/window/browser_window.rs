@@ -142,6 +142,7 @@ pub struct BrowserWindowView {
     gpui_window: gpui::WindowId,
     focus_watch: HashMap<usize, Subscription>,
     switch_hold: Option<crate::window::switch_hold::SwitchHold>,
+    warmed_pages: HashMap<TabId, u64>,
     last_bar: Option<CommandBarState>,
     find_tab: Option<TabId>,
     replace_drafts: crate::content::find_bar::ReplaceDrafts,
@@ -415,6 +416,7 @@ impl BrowserWindowView {
             gpui_window: window.window_handle().window_id(),
             focus_watch: HashMap::new(),
             switch_hold: None,
+            warmed_pages: HashMap::new(),
             last_bar: None,
             find_tab: None,
             replace_drafts: Default::default(),
@@ -871,6 +873,8 @@ impl BrowserWindowView {
             cx,
         );
         self.drop_switch_hold_without_outgoing(cx);
+        self.warmed_pages
+            .retain(|tab, _| state.tab(tab.as_str()).is_some_and(|t| t.window_id == own));
         let attached: Vec<usize> = self
             .natives
             .attached()
@@ -3298,7 +3302,15 @@ impl BrowserWindowView {
         let outgoing_has_page = before
             .first()
             .is_some_and(|tab| self.natives.view_of(tab, self.gpui_window, cx).is_some());
-        let incoming_frame = shown_now.first().and_then(|tab| self.host.page_frame(tab));
+        let incoming_frame = shown_now.first().and_then(|tab| {
+            self.host.page_frame(tab).map(|frame| {
+                let warmed = self.warmed_pages.get(tab) == Some(&frame.mark);
+                ardia_engine::PageFrame {
+                    widget_hidden: frame.widget_hidden || warmed,
+                    ..frame
+                }
+            })
+        });
         let hold = crate::window::switch_hold::begin(
             &before,
             shown_now,
@@ -3376,9 +3388,13 @@ impl BrowserWindowView {
                 self.natives
                     .attach(&incoming, false, handle, self.look.p.card, window, cx)
             });
-        incoming_view.is_some_and(|incoming_view| {
+        let woken = incoming_view.is_some_and(|incoming_view| {
             window.wake_native_view_behind(&incoming_view, &outgoing_view)
-        })
+        });
+        if let Some(hold) = self.switch_hold.as_ref().filter(|_| woken) {
+            self.warmed_pages.insert(hold.incoming.clone(), hold.mark());
+        }
+        woken
     }
 
     fn settle_switch_hold(&mut self, window: &mut Window) -> Option<(TabId, TabId)> {
@@ -3420,6 +3436,7 @@ impl BrowserWindowView {
             Settled::Gone => {}
         }
         let unreleased = (!hold.released()).then(|| (hold.incoming.clone(), hold.ticket()));
+        self.warmed_pages.remove(&hold.incoming);
         self.switch_hold = None;
         if let Some((incoming, ticket)) = unreleased {
             self.host
