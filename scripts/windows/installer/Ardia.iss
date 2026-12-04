@@ -472,12 +472,15 @@ function RemoveRetiredShell(Folder: String; Failed: TStringList): Boolean;
 var
   Entry: String;
   Entries, WebUiOwned: TArrayOfString;
-  WebUiListed: Boolean;
+  WebUiListed, WebUiUnread: Boolean;
   Removed, Kept: TStringList;
   I: Integer;
 begin
   Result := False;
   WebUiListed := ReadManifest(Folder, 'ardia-webui-files.txt', WebUiOwned);
+  WebUiUnread := FileExists(Folder + '\ardia-webui-files.txt') and not WebUiListed;
+  if WebUiUnread then
+    Log('Retired shell: ardia-webui-files.txt could not be read, so it stays for the next install');
   ExtractTemporaryFile('retired-shell.txt');
   if not LoadStringsFromFile(ExpandConstant('{tmp}\retired-shell.txt'), Entries) then
   begin
@@ -510,7 +513,7 @@ begin
           RemoveOwnedFile(Folder, Entry, Removed, Failed);
       end;
     RemoveEmptyFolders(Folder, Removed);
-    Result := True;
+    Result := not WebUiUnread;
   finally
     Removed.Free;
     Kept.Free;
