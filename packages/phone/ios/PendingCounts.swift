@@ -47,6 +47,7 @@ enum PendingCounts {
   static let glassDozeMisses = "glass_doze_misses"
   static let pageBlanksRecovered = "page_blanks_recovered"
   static let launchLooksStale = "launch_looks_stale"
+  static let pageSwipesOverlapped = "page_swipes_overlapped"
   private static let suite = "ardia-pending-counts"
   private static let defaults = UserDefaults(suiteName: suite) ?? .standard
 
