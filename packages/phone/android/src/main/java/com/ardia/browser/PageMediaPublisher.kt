@@ -9,10 +9,13 @@ class PageMediaPublisher<R : Any>(
     private val post: (reply: R, message: String) -> Boolean,
     private val heardBy: (pageId: String, heard: PageMediaIntake.Heard<*>) -> Unit,
     private val emit: (Map<String, Any?>) -> Unit,
+    private val keepsPlaying: () -> Boolean = { false },
+    private val documentStarting: () -> Unit = { },
 ) {
-    enum class Timer { Settle, AskAgain, Event }
+    enum class Timer { Settle, AskAgain, Event, Departure }
 
     private val intake = PageMediaIntake<R>()
+    private val away = PageMediaAway(intake.frames)
     private val events = PageMediaEvents<Map<String, Any?>>()
     private var generation = 0
     private var shownState: Any? = PageMediaState.None.wire
@@ -38,15 +41,36 @@ class PageMediaPublisher<R : Any>(
                 events.due(now)?.let(::show)
                 timers(Timer.Event, events.dueAt)
             }
+            Timer.Departure -> run(away.answersDue(now))
         }
     }
+
+    val isAway: Boolean get() = away.isAway
+
+    fun leave(departure: Int, keepsPlaying: Boolean, spares: (R) -> Int = { 0 }): Boolean {
+        val step = away.leave(departure, keepsPlaying, spares, clock(), clock())
+        run(step)
+        return step.orders.isNotEmpty()
+    }
+
+    fun returned() = run(away.returned(clock()))
+
+    fun settingChanged(keepsPlaying: Boolean) = run(away.settingChanged(keepsPlaying, clock()))
+
+    private fun run(step: PageMediaAway.Step<R>) {
+        for (order in step.orders) post(order.reply, order.message)
+        for (outcome in step.outcomes) emit(outcomeEvent(outcome))
+        timers(Timer.Departure, away.dueAt)
+    }
+
+    fun outcomeEvent(outcome: PageMediaAway.Outcome): Map<String, Any?> = mapOf("name" to WEB_VIDEO_EVENT, "outcome" to outcome.wire, "isPrivate" to isPrivate)
 
     fun transferring() {
         intake.frames.transferring(clock() + TRANSFER_MS)
     }
 
-    fun command(name: String, seconds: Double?): Boolean {
-        val order = intake.frames.order(name, seconds) ?: return false
+    fun command(name: String, seconds: Double?, playback: Int? = null, frame: String? = null): Boolean {
+        val order = intake.frames.order(name, seconds, playback, frame) ?: return false
         intake.answerExpected(clock() + ANSWER_WINDOW_MS)
         return post(order.reply, order.message)
     }
@@ -58,6 +82,12 @@ class PageMediaPublisher<R : Any>(
 
     fun ended() {
         generation += 1
+        documentChanged()
+    }
+
+    fun documentChanged() {
+        documentStarting()
+        away.forget()
         events.clear()
         for (timer in Timer.values()) timers(timer, null)
         val heard = intake.end()
@@ -73,6 +103,10 @@ class PageMediaPublisher<R : Any>(
     private fun deliver(result: PageMediaIntake.Heard<R>?) {
         scheduleIntake()
         result ?: return
+        result.message?.let { message ->
+            val owner = intake.frames.ownerOf(message.token)
+            if (owner != null) run(if (message is PageMediaMessage.Answer) away.answered(owner, message) else away.heard(owner, message, keepsPlaying(), clock()))
+        }
         if (!result.publish && !result.renewed) return
         heardBy(pageId, result)
         if (!result.publish) return
@@ -87,6 +121,7 @@ class PageMediaPublisher<R : Any>(
 
     companion object {
         const val EVENT = "pages.media"
+        const val WEB_VIDEO_EVENT = "pages.webVideo"
         const val ANSWER_WINDOW_MS = 3_000L
         const val TRANSFER_MS = 600L
 
@@ -108,8 +143,13 @@ class PageMediaPublisher<R : Any>(
                 "startedAt" to frame.startedWallMs,
                 "canPrevious" to report.canPrevious,
                 "canNext" to report.canNext,
+                "playback" to report.playback,
+                "frame" to report.token,
+                "ended" to report.ended,
                 "canPictureInPicture" to false,
                 "inPictureInPicture" to false,
+                "isFullscreen" to report.isFullscreen,
+                "aspect" to report.aspect,
             )
         }
     }
