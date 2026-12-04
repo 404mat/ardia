@@ -188,18 +188,21 @@ void TestFrameReadyAloneNeverMakesAFrameReusable() {
   ardia::CaptureTabScreenshot(&wc, reuse, base::BindOnce(&CountShot, &ok));
   CHECK(main_rfh.visual_callbacks.size() == 1);
   CommitNextFrame(main_rfh);
+  CHECK(pending.size() == 1);
   FinishCopy(std::move(pending[0]), 800, 600);
   pending.clear();
   CHECK(ok == 5);
 
   ardia::CaptureTabScreenshot(&wc, reuse, base::BindOnce(&CountShot, &ok));
   CHECK(main_rfh.visual_callbacks.empty());
+  CHECK(pending.size() == 1);
   FinishCopy(std::move(pending[0]), 800, 600);
   pending.clear();
   wc.NotifyDidFinishNavigation(&subframe_nav);
   ardia::CaptureTabScreenshot(&wc, reuse, base::BindOnce(&CountShot, &ok));
   CHECK(main_rfh.visual_callbacks.size() == 1);
   CommitNextFrame(main_rfh);
+  CHECK(pending.size() == 1);
   FinishCopy(std::move(pending[0]), 800, 600);
   CHECK(ok == 7);
   base::OneShotTimer::ClearAll();
@@ -574,8 +577,10 @@ void TestOffscreenCdpScreenshotKeepsTheQueueCap() {
     base::SequencedTaskRunner::GetCurrentDefault()->Drain();
     CHECK(!failed.has_value());
     CHECK(sent.has_value());
-    CHECK(*sent->FindString("refused") == "reply_too_large");
-    CHECK(*sent->FindString("message") == over_cap);
+    CHECK(sent->FindString("refused") &&
+          *sent->FindString("refused") == "reply_too_large");
+    CHECK(sent->FindString("message") &&
+          *sent->FindString("message") == over_cap);
     CHECK(!sent->Find("result"));
   }
   {
@@ -593,28 +598,45 @@ void TestOffscreenCdpScreenshotKeepsTheQueueCap() {
     CHECK(!sent.has_value());
     CHECK(failed == std::string("No node with given id"));
   }
-  {
+  auto send_webp_shot = [&](size_t encoded_bytes, std::optional<base::DictValue>* sent,
+                            std::optional<std::string>* failed) {
     gfx::WebpCodec::ResetCalls();
-    gfx::WebpCodec::override_encode = [](const SkBitmap&, int, int)
+    gfx::WebpCodec::override_encode = [encoded_bytes](const SkBitmap&, int, int)
         -> std::optional<std::vector<uint8_t>> {
-      return std::vector<uint8_t>(2 * 1024 * 1024, 0x42);
+      return std::vector<uint8_t>(encoded_bytes, 0x42);
     };
-    std::optional<base::DictValue> sent;
-    std::optional<std::string> failed;
     ardia::ArgsCall call;
     call.args_.Set("owner", std::string("cdp-owner"))
         .Set("session", *session)
         .Set("method", std::string("Page.captureScreenshot"))
         .Set("params", base::DictValue().Set("format", std::string("webp")));
-    call.reply_.on_ok = [&](base::DictValue value) { sent = std::move(value); };
-    call.reply_.on_err = [&](std::string error) { failed = std::move(error); };
+    call.reply_.on_ok = [sent](base::DictValue value) { *sent = std::move(value); };
+    call.reply_.on_err = [failed](std::string error) { *failed = std::move(error); };
     ac_cli_devtools_send(call);
     CommitNextFrame(main_rfh);
+    gfx::WebpCodec::ResetCalls();
+  };
+  for (size_t encoded : {size_t{2 * 1024 * 1024}, size_t{700 * 1024}}) {
+    std::optional<base::DictValue> sent;
+    std::optional<std::string> failed;
+    send_webp_shot(encoded, &sent, &failed);
     CHECK(!failed.has_value());
     CHECK(sent.has_value());
-    CHECK(*sent->FindString("refused") == "reply_too_large");
-    CHECK(*sent->FindString("message") == ardia::kScreenshotTooBig);
-    gfx::WebpCodec::ResetCalls();
+    CHECK(sent->FindString("refused") &&
+          *sent->FindString("refused") == "reply_too_large");
+    CHECK(sent->FindString("message") &&
+          *sent->FindString("message") == ardia::kScreenshotTooBig);
+  }
+  {
+    std::optional<base::DictValue> sent;
+    std::optional<std::string> failed;
+    send_webp_shot(650 * 1024, &sent, &failed);
+    CHECK(!failed.has_value());
+    CHECK(sent.has_value());
+    CHECK(sent->FindBool("offscreen") == true);
+    const base::DictValue* result = sent->FindDict("result");
+    CHECK(result && result->FindString("data"));
+    CHECK(result->FindString("data")->size() <= 900 * 1024 - 1024);
   }
   ardia::CdpSession::Forwarded().clear();
   CHECK(ardia::ScreenshotFailureIsFinal(ardia::kScreenshotTooBig));
@@ -1169,7 +1191,7 @@ void TestScreenshotWebpQueueCapAndDeadline() {
       base::SequencedTaskRunner::GetCurrentDefault()->Drain();
       CHECK(attempts == 3);
       CHECK(got.has_value());
-      CHECK(*got->FindString("format") == "webp");
+      CHECK(got->FindString("format") && *got->FindString("format") == "webp");
       wc.view.copy_handler = nullptr;
     }
 
@@ -1317,6 +1339,7 @@ void TestSmallScreenshotsRunBesideEachOtherWithinTheBudget();
 void TestDroppedCopyCallbackCannotStrandASlot();
 void TestAResizedRetryNeverWaitsBehindTheBytesItHeld();
 void TestAQueuedReuseThatWasResizedAsksForAFreshFrame();
+void TestADeadWaiterAtTheHeadNeverStallsTheQueue();
 
 int main() {
   TestScreenshotMaxEdgeAndFreshFrame();
@@ -1334,6 +1357,7 @@ int main() {
   TestDroppedCopyCallbackCannotStrandASlot();
   TestAResizedRetryNeverWaitsBehindTheBytesItHeld();
   TestAQueuedReuseThatWasResizedAsksForAFreshFrame();
+  TestADeadWaiterAtTheHeadNeverStallsTheQueue();
   std::printf("cli media lean scenarios passed\n");
   return 0;
 }

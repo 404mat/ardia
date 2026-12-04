@@ -34,7 +34,7 @@ constexpr size_t kMaxSessionsPerOwner = 8;
 constexpr size_t kMaxSocketEventBytes = 900 * 1024;
 constexpr size_t kMaxInspectEventBytes = 16 * 1024 * 1024;
 constexpr int kMaxTimeoutMs = 120000;
-constexpr size_t kMaxSocketScreenshotBytes = 960 * 1024;
+constexpr size_t kMaxSocketScreenshotBytes = kMaxSocketEventBytes - 1024;
 constexpr char kReplyTooLarge[] = "reply_too_large";
 
 constexpr std::array<std::string_view, 18> kInspectionMethods = {

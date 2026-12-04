@@ -161,6 +161,9 @@ void TestSmallScreenshotsRunBesideEachOtherWithinTheBudget() {
     Copy(std::move(done), 3200, 2000);
   }
   CHECK(results.size() == 4);
+  for (const ShotResult& result : results) {
+    CHECK(result.has_value());
+  }
   ExpectIdle();
   wc.view.async_copy_handler = nullptr;
   base::OneShotTimer::ClearAll();
@@ -268,8 +271,10 @@ void TestAResizedRetryNeverWaitsBehindTheBytesItHeld() {
   b.visibility = content::Visibility::VISIBLE;
   std::vector<CopyDone> a_copies;
   std::vector<CopyDone> b_copies;
-  a.view.async_copy_handler = [&](const gfx::Rect&, const gfx::Size&,
+  std::vector<gfx::Size> a_requested;
+  a.view.async_copy_handler = [&](const gfx::Rect&, const gfx::Size& output,
                                   CopyDone done) {
+    a_requested.push_back(output);
     a_copies.push_back(std::move(done));
   };
   b.view.async_copy_handler = [&](const gfx::Rect&, const gfx::Size&,
@@ -306,6 +311,9 @@ void TestAResizedRetryNeverWaitsBehindTheBytesItHeld() {
   b_copies.clear();
   CHECK(b_results.size() == 1 && b_results[0].has_value());
   CHECK(a_copies.size() == 1);
+  CHECK(a_requested.size() == 2);
+  CHECK(a_requested[0].width() == 7500 && a_requested[0].height() == 4800);
+  CHECK(a_requested[1].width() == 8000 && a_requested[1].height() == 5000);
   Copy(std::move(a_copies[0]), 8000, 5000);
   a_copies.clear();
   CHECK(a_results.size() == 1 && a_results[0].has_value());
@@ -376,5 +384,58 @@ void TestAQueuedReuseThatWasResizedAsksForAFreshFrame() {
   CHECK(b_results[2]->FindBool("freshFrame") == true);
   ExpectIdle();
   a.view.async_copy_handler = nullptr;
+  base::OneShotTimer::ClearAll();
+}
+
+void TestADeadWaiterAtTheHeadNeverStallsTheQueue() {
+  auto tab = [](content::RenderFrameHost& rfh, content::WebContents& wc,
+                const char* token, int width, int height,
+                std::vector<CopyDone>* copies) {
+    rfh.token = token;
+    wc.main_frame = &rfh;
+    wc.view.dsf = 1.0;
+    wc.view.view_bounds = gfx::Rect(0, 0, width, height);
+    wc.visibility = content::Visibility::VISIBLE;
+    wc.view.async_copy_handler = [copies](const gfx::Rect&, const gfx::Size&,
+                                          CopyDone done) {
+      copies->push_back(std::move(done));
+    };
+  };
+  content::RenderFrameHost b_rfh, a_rfh, c_rfh;
+  content::WebContents b, a, c;
+  std::vector<CopyDone> b_copies, a_copies, c_copies;
+  tab(b_rfh, b, "MAIN_STALLED_HOLDER", 5000, 4000, &b_copies);
+  tab(a_rfh, a, "MAIN_DEAD_HEAD", 8000, 5000, &a_copies);
+  tab(c_rfh, c, "MAIN_BEHIND_HEAD", 4000, 2500, &c_copies);
+  std::vector<ShotResult> b_results, a_results, c_results;
+
+  ardia::CaptureTabScreenshot(&b, ardia::ScreenshotOptions(),
+                              base::BindOnce(&Record, &b_results));
+  CommitFrames(b_rfh);
+  CHECK(b_copies.size() == 1);
+  ardia::ScreenshotOptions head;
+  head.owner = "dead-head";
+  ardia::CaptureTabScreenshot(&a, head, base::BindOnce(&Record, &a_results));
+  CommitFrames(a_rfh);
+  ardia::CaptureTabScreenshot(&c, ardia::ScreenshotOptions(),
+                              base::BindOnce(&Record, &c_results));
+  CommitFrames(c_rfh);
+  CHECK(a_copies.empty());
+  CHECK(c_copies.empty());
+
+  ardia::CancelCliOps("dead-head");
+  Drain();
+  CHECK(a_results.size() == 1 && !a_results[0].has_value());
+  CHECK(c_copies.size() == 1);
+  Copy(std::move(c_copies[0]), 4000, 2500);
+  c_copies.clear();
+  CHECK(c_results.size() == 1 && c_results[0].has_value());
+  Copy(std::move(b_copies[0]), 5000, 4000);
+  b_copies.clear();
+  CHECK(b_results.size() == 1 && b_results[0].has_value());
+  ExpectIdle();
+  b.view.async_copy_handler = nullptr;
+  a.view.async_copy_handler = nullptr;
+  c.view.async_copy_handler = nullptr;
   base::OneShotTimer::ClearAll();
 }

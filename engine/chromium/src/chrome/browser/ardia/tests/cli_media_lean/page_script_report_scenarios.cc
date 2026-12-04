@@ -95,12 +95,15 @@ void TheReplyCarriesItsDocumentAndRefusesAnother() {
   const std::string doc = "11111111-2222-3333-4444-555555555555";
   auto plain = ardia::PageScriptIdReply(doc, 17, nullptr);
   CHECK(plain.has_value());
-  CHECK(*plain->FindString("documentId") == doc);
-  CHECK(*plain->FindString("scriptId") == "17");
+  CHECK(plain->FindString("documentId") &&
+        *plain->FindString("documentId") == doc);
+  CHECK(plain->FindString("scriptId") &&
+        *plain->FindString("scriptId") == "17");
 
   auto same = ardia::PageScriptIdReply(doc, 17, &doc);
   CHECK(same.has_value());
-  CHECK(*same->FindString("scriptId") == "17");
+  CHECK(same->FindString("scriptId") &&
+        *same->FindString("scriptId") == "17");
 
   const std::string earlier = "99999999-2222-3333-4444-555555555555";
   auto moved = ardia::PageScriptIdReply(doc, 17, &earlier);

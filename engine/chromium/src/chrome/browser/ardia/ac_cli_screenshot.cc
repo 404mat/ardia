@@ -502,6 +502,7 @@ class ScreenshotJob : public content::WebContentsObserver {
     capture_.RunAndReset();
     slot_.reset();
     granted_.reset();
+    PumpBudgetWaiters();
     runner_->PostTask(FROM_HERE,
                       base::BindOnce(std::move(done), std::move(outcome)));
     runner_->DeleteSoon(FROM_HERE, this);
