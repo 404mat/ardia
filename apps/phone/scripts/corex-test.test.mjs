@@ -81,20 +81,30 @@ sys.exit(0)
 
   const gradlew = `#!/usr/bin/env python3
 import json, os, pathlib, sys
+argv = sys.argv[1:]
 args_path = os.environ.get("COREX_TEST_GRADLE_ARGS")
 if args_path:
-    pathlib.Path(args_path).write_text(json.dumps(sys.argv[1:]), encoding="utf-8")
+    with open(args_path, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(argv) + "\\n")
 spec_path = os.environ.get("COREX_TEST_FIXTURE_SPEC")
 if spec_path:
     spec = json.loads(pathlib.Path(spec_path).read_text(encoding="utf-8"))
+    chosen = spec
+    if "byFilter" in spec:
+        filter_val = None
+        for idx, arg in enumerate(argv):
+            if arg == "--tests" and idx + 1 < len(argv):
+                filter_val = argv[idx + 1]
+                break
+        chosen = spec["byFilter"].get(filter_val, {})
     repo_root = pathlib.Path.cwd().parents[2]
-    for rel, content in spec.get("files", {}).items():
+    for rel, content in chosen.get("files", {}).items():
         dest = repo_root / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(content, encoding="utf-8")
-    if spec.get("log"):
-        sys.stdout.write(spec["log"])
-    sys.exit(spec.get("exit", 0))
+    if chosen.get("log"):
+        sys.stdout.write(chosen["log"])
+    sys.exit(chosen.get("exit", 0))
 sys.exit(0)
 `;
 
@@ -126,7 +136,7 @@ sys.exit(0)
   git(root, ["clone", origin, src]);
 
   function runCorex(args, { spec = null, extraEnv = {} } = {}) {
-    const gradleArgsPath = join(root, `gradle-args-${Math.random().toString(16).slice(2)}.json`);
+    const gradleArgsPath = join(root, `gradle-args-${Math.random().toString(16).slice(2)}.jsonl`);
     const specPath = spec ? join(root, `spec-${Math.random().toString(16).slice(2)}.json`) : null;
     if (specPath) writeFileSync(specPath, JSON.stringify(spec));
     const env = {
@@ -139,14 +149,20 @@ sys.exit(0)
       ...extraEnv,
     };
     const result = spawnSync("/bin/bash", [script, ...args], { env, encoding: "utf8" });
-    const gradleArgs = existsSync(gradleArgsPath) ? JSON.parse(readFileSync(gradleArgsPath, "utf8")) : null;
-    return { ...result, gradleArgs };
+    const gradleInvocations = existsSync(gradleArgsPath)
+      ? readFileSync(gradleArgsPath, "utf8")
+          .trim()
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => JSON.parse(line))
+      : [];
+    return { ...result, gradleInvocations };
   }
 
   return { root, home, base, src, bin, cgroup, commit, runCorex };
 }
 
-function xmlSuite(name, cases, { failures = 0, errors = 0, extra = "", tests = cases.length } = {}) {
+function xmlSuite(name, cases, { failures = 0, errors = 0, skipped = 0, extra = "", tests = cases.length } = {}) {
   const body = cases
     .map((c) => {
       if (c.failure) {
@@ -155,10 +171,30 @@ function xmlSuite(name, cases, { failures = 0, errors = 0, extra = "", tests = c
           : `${c.message !== undefined ? `message="${c.message}" ` : ""}type="${c.type || "AssertionError"}"`;
         return `  <testcase name="${c.name}" classname="${c.classname}" time="0.001"><failure ${attrs}>${c.failure}</failure></testcase>`;
       }
+      if (c.skipped) {
+        return `  <testcase name="${c.name}" classname="${c.classname}" time="0.000"><skipped/></testcase>`;
+      }
       return `  <testcase name="${c.name}" classname="${c.classname}" time="0.001"/>`;
     })
     .join("\n");
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<testsuite name="${name}" tests="${tests}" skipped="0" failures="${failures}" errors="${errors}">\n${body}\n${extra}</testsuite>\n`;
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<testsuite name="${name}" tests="${tests}" skipped="${skipped}" failures="${failures}" errors="${errors}">\n${body}\n${extra}</testsuite>\n`;
+}
+
+function taskSlice(argv, filter) {
+  const expected = filter
+    ? [
+        ":ardia-phone-native:testDebugUnitTest", "--rerun", "--tests", filter,
+        ":app:testDebugUnitTest", "--rerun", "--tests", filter,
+        ":ardia-design:testDebugUnitTest", "--rerun", "--tests", filter,
+      ]
+    : [
+        ":ardia-phone-native:testDebugUnitTest",
+        ":app:testDebugUnitTest",
+        ":ardia-design:testDebugUnitTest",
+      ];
+  const start = argv.indexOf(":ardia-phone-native:testDebugUnitTest");
+  assert.notEqual(start, -1, JSON.stringify(argv));
+  assert.deepEqual(argv.slice(start, start + expected.length), expected);
 }
 
 test("--device-build rejects test filters before touching Gradle", (t) => {
@@ -171,7 +207,7 @@ test("--device-build rejects test filters before touching Gradle", (t) => {
     const res = runCorex(args);
     assert.equal(res.status, 64, `${args.join(" ")}: ${res.stdout}${res.stderr}`);
     assert.match(res.stderr, /--device-build.*does not take test filters/);
-    assert.equal(res.gradleArgs, null);
+    assert.deepEqual(res.gradleInvocations, []);
   }
 });
 
@@ -185,8 +221,9 @@ test("--device-build without filters compiles the test app and copies the APK", 
     },
   });
   assert.equal(res.status, 0, res.stdout + res.stderr);
-  assert.ok(res.gradleArgs.includes(":ardia-phone-native:assembleDebugAndroidTest"));
-  assert.ok(!res.gradleArgs.includes("--tests"));
+  assert.equal(res.gradleInvocations.length, 1);
+  assert.ok(res.gradleInvocations[0].includes(":ardia-phone-native:assembleDebugAndroidTest"));
+  assert.ok(!res.gradleInvocations[0].includes("--tests"));
   assert.equal(readFileSync(join(base, "device-tests.apk"), "utf8"), "fake-apk-bytes");
   assert.match(res.stdout, /test app: .*device-tests\.apk/);
 });
@@ -219,159 +256,203 @@ test("argument validation rejects missing, switch-like, or empty values, conflic
   }
 });
 
-test("unit test mode forwards every filter to all three test tasks", (t) => {
+test("unfiltered unit test run invokes Gradle once across all three tasks and counts skipped tests", (t) => {
   const { commit, runCorex } = createFixture(t);
-  const f1 = "com.ardia.blocking.MatcherTest";
-  const f2 = "ShareSheetTest";
-  const f3 = "ProfileLookTest.the window tint matches the Mac for every profile color";
-  const res = runCorex([commit, f1, "--tests", f2, f3], {
+  const res = runCorex([commit], {
     spec: {
-      files: {
-        "packages/phone/android/build/test-results/testDebugUnitTest/TEST-com.ardia.blocking.MatcherTest.xml":
-          xmlSuite("com.ardia.blocking.MatcherTest", [{ name: "matches", classname: "com.ardia.blocking.MatcherTest" }]),
-        "apps/phone/android/app/build/test-results/testDebugUnitTest/TEST-com.ardia.browser.android.ShareSheetTest.xml":
-          xmlSuite("com.ardia.browser.android.ShareSheetTest", [{ name: "shares", classname: "com.ardia.browser.android.ShareSheetTest" }]),
-        "apps/phone/android/ardia-design/build/test-results/testDebugUnitTest/TEST-com.ardia.design.ProfileLookTest.xml":
-          xmlSuite("com.ardia.design.ProfileLookTest", [
-            { name: "the window tint matches the Mac for every profile color", classname: "com.ardia.design.ProfileLookTest" },
-          ]),
-      },
-    },
-  });
-  assert.equal(res.status, 0, res.stdout + res.stderr);
-  assert.match(res.stdout, /3 of 3 passed/);
-  const expectedSlice = [
-    ":ardia-phone-native:testDebugUnitTest", "--tests", f1, "--tests", f2, "--tests", f3,
-    ":app:testDebugUnitTest", "--tests", f1, "--tests", f2, "--tests", f3,
-    ":ardia-design:testDebugUnitTest", "--tests", f1, "--tests", f2, "--tests", f3,
-  ];
-  const start = res.gradleArgs.indexOf(":ardia-phone-native:testDebugUnitTest");
-  assert.notEqual(start, -1);
-  assert.deepEqual(res.gradleArgs.slice(start, start + expectedSlice.length), expectedSlice);
-});
-
-test("unmatched filters fail non-zero and name each unmatched filter", (t) => {
-  const { commit, runCorex } = createFixture(t);
-  const emptyRun = runCorex([commit, "com.ardia.NoSuchTest"], { spec: { files: {} } });
-  assert.equal(emptyRun.status, 1, emptyRun.stdout + emptyRun.stderr);
-  assert.match(emptyRun.stdout, /0 of 0 passed/);
-  assert.match(emptyRun.stdout, /no test matched com\.ardia\.NoSuchTest/);
-
-  const mixedRun = runCorex(
-    [commit, "MatcherTest", "com.ardia", "MatcherTest.param", "matchertest", "OnlyInSysOutTest", "--", "com.ardia"],
-    {
-      spec: {
-        files: {
-          "packages/phone/android/build/test-results/testDebugUnitTest/TEST-com.ardia.blocking.MatcherTest.xml":
-            xmlSuite(
-              "com.ardia.blocking.MatcherTest",
-              [{ name: "param[1]", classname: "com.ardia.blocking.MatcherTest" }],
-              { extra: "<system-out><![CDATA[OnlyInSysOutTest]]></system-out>\n" }
-            ),
-        },
-      },
-    }
-  );
-  assert.equal(mixedRun.status, 1, mixedRun.stdout + mixedRun.stderr);
-  assert.match(mixedRun.stdout, /no test matched com\.ardia, MatcherTest\.param, matchertest, OnlyInSysOutTest, --/);
-});
-
-test("XML matcher handles testsuite-named suites, single-filter child-only suites, nested $ classes, wildcards, and failures", (t) => {
-  const { commit, runCorex } = createFixture(t);
-  const suiteAndNestedSpec = {
-    files: {
-      "packages/phone/android/build/test-results/testDebugUnitTest/TEST-com.ardia.suite.AllBrowserSuite.xml":
-        xmlSuite("com.ardia.suite.AllBrowserSuite", [
-          { name: "alpha", classname: "com.ardia.suite.ChildA" },
-          { name: "beta", classname: "com.ardia.suite.ChildB" },
-        ]),
-      "packages/phone/android/build/test-results/testDebugUnitTest/TEST-com.ardia.suite.EmptySuite.xml":
-        xmlSuite("com.ardia.suite.EmptySuite", [], { tests: 0 }),
-      "packages/phone/android/build/test-results/testDebugUnitTest/TEST-com.ardia.outer.OuterTest$InnerTest.xml":
-        xmlSuite("com.ardia.outer.OuterTest$InnerTest", [
-          { name: "works", classname: "com.ardia.outer.OuterTest$InnerTest" },
-        ]),
-      "packages/phone/android/build/test-results/testDebugUnitTest/TEST-com.ardia.blocking.MatcherTest.xml":
-        xmlSuite("com.ardia.blocking.MatcherTest", [
-          { name: "param[1]", classname: "com.ardia.blocking.MatcherTest" },
-          { name: "a &amp; b", classname: "com.ardia.blocking.MatcherTest" },
-        ]),
-    },
-  };
-
-  const passRes = runCorex(
-    [
-      commit,
-      "AllBrowserSuite",
-      "com.ardia.suite.AllBrowserSuite",
-      "*BrowserSuite",
-      "ChildA.alpha",
-      "OuterTest$InnerTest",
-      "OuterTest$InnerTest.works",
-      "com.ardia.outer.OuterTest$InnerTest.works",
-      "OuterTest",
-      "com.ardia.*",
-      "*Matcher*",
-      "MatcherTest.param*",
-      "MatcherTest.a & b",
-    ],
-    { spec: suiteAndNestedSpec }
-  );
-  assert.equal(passRes.status, 0, passRes.stdout + passRes.stderr);
-
-  const failRes = runCorex(
-    [
-      commit,
-      "OuterTest$InnerTest.works",
-      "OuterTest.InnerTest",
-      "OuterTest.InnerTest.works",
-      "com.ardia.outer.OuterTest.InnerTest.works",
-      "EmptySuite",
-      "AllBrowserSuite.alpha",
-      "OuterTest.works",
-    ],
-    { spec: suiteAndNestedSpec }
-  );
-  assert.equal(failRes.status, 1, failRes.stdout + failRes.stderr);
-  assert.match(
-    failRes.stdout,
-    /no test matched OuterTest\.InnerTest, OuterTest\.InnerTest\.works, com\.ardia\.outer\.OuterTest\.InnerTest\.works, EmptySuite, AllBrowserSuite\.alpha, OuterTest\.works/
-  );
-
-  const singleFilterChildOnlySuite = runCorex([commit, "com.ardia.suite.ChildOnlySuite"], {
-    spec: {
-      files: {
-        "packages/phone/android/build/test-results/testDebugUnitTest/TEST-com.ardia.suite.ChildA.xml":
-          xmlSuite("com.ardia.suite.ChildA", [{ name: "alpha", classname: "com.ardia.suite.ChildA" }]),
-      },
-    },
-  });
-  assert.equal(singleFilterChildOnlySuite.status, 0, singleFilterChildOnlySuite.stdout + singleFilterChildOnlySuite.stderr);
-
-  const failingTestRes = runCorex([commit, "MatcherTest"], {
-    spec: {
-      exit: 1,
       files: {
         "packages/phone/android/build/test-results/testDebugUnitTest/TEST-com.ardia.blocking.MatcherTest.xml":
           xmlSuite(
             "com.ardia.blocking.MatcherTest",
             [
-              { name: "breaksWithAttrOrder", classname: "com.ardia.blocking.MatcherTest", failure: "trace", message: "expected &lt;1&gt; but was &lt;2&gt;", typeFirst: true },
-              { name: "breaksBodyOnly", classname: "com.ardia.blocking.MatcherTest", failure: "java.lang.IllegalStateException: boom\n\tat Foo.bar(Foo.kt:1)", message: undefined },
+              { name: "matches", classname: "com.ardia.blocking.MatcherTest" },
+              { name: "ignored", classname: "com.ardia.blocking.MatcherTest", skipped: true },
             ],
-            { failures: 2 }
+            { skipped: 1 }
           ),
       },
     },
   });
-  assert.equal(failingTestRes.status, 1);
-  assert.match(failingTestRes.stdout, /FAILED breaksWithAttrOrder: expected <1> but was <2>/);
-  assert.match(failingTestRes.stdout, /FAILED breaksBodyOnly: java\.lang\.IllegalStateException: boom/);
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.equal(res.gradleInvocations.length, 1);
+  taskSlice(res.gradleInvocations[0], null);
+  assert.ok(!res.gradleInvocations[0].includes("--tests"));
+  assert.ok(!res.gradleInvocations[0].includes("--rerun"));
+  assert.match(res.stdout, /1 of 2 passed, 1 skipped/);
 });
 
-test("--device joins multiple filters into one runner argument and fails when 0 tests run", (t) => {
+test("filtered unit test mode invokes Gradle once per unique filter with --rerun and --tests on every task", (t) => {
   const { commit, runCorex } = createFixture(t);
-  const passRes = runCorex([commit, "--device", "SER123", "com.ardia.A", "--tests", "com.ardia.B"], {
+  const f1 = "com.ardia.blocking.MatcherTest";
+  const f2 = "ShareSheetTest";
+  const f3 = "ProfileLookTest.the window tint matches the Mac for every profile color";
+
+  const singleRes = runCorex([commit, f1], {
+    spec: {
+      byFilter: {
+        [f1]: {
+          files: {
+            "packages/phone/android/build/test-results/testDebugUnitTest/TEST-com.ardia.blocking.MatcherTest.xml":
+              xmlSuite("com.ardia.blocking.MatcherTest", [{ name: "matches", classname: "com.ardia.blocking.MatcherTest" }]),
+          },
+        },
+      },
+    },
+  });
+  assert.equal(singleRes.status, 0, singleRes.stdout + singleRes.stderr);
+  assert.equal(singleRes.gradleInvocations.length, 1);
+  taskSlice(singleRes.gradleInvocations[0], f1);
+  assert.match(singleRes.stdout, /1 of 1 passed/);
+
+  const multiRes = runCorex([commit, f1, "--tests", f2, f3, f1], {
+    spec: {
+      byFilter: {
+        [f1]: {
+          files: {
+            "packages/phone/android/build/test-results/testDebugUnitTest/TEST-com.ardia.blocking.MatcherTest.xml":
+              xmlSuite("com.ardia.blocking.MatcherTest", [{ name: "matches", classname: "com.ardia.blocking.MatcherTest" }]),
+          },
+        },
+        [f2]: {
+          files: {
+            "apps/phone/android/app/build/test-results/testDebugUnitTest/TEST-com.ardia.browser.android.ShareSheetTest.xml":
+              xmlSuite("com.ardia.browser.android.ShareSheetTest", [{ name: "shares", classname: "com.ardia.browser.android.ShareSheetTest" }]),
+          },
+        },
+        [f3]: {
+          files: {
+            "apps/phone/android/ardia-design/build/test-results/testDebugUnitTest/TEST-com.ardia.design.ProfileLookTest.xml":
+              xmlSuite("com.ardia.design.ProfileLookTest", [
+                { name: "the window tint matches the Mac for every profile color", classname: "com.ardia.design.ProfileLookTest" },
+              ]),
+          },
+        },
+      },
+    },
+  });
+  assert.equal(multiRes.status, 0, multiRes.stdout + multiRes.stderr);
+  assert.equal(multiRes.gradleInvocations.length, 3);
+  taskSlice(multiRes.gradleInvocations[0], f1);
+  taskSlice(multiRes.gradleInvocations[1], f2);
+  taskSlice(multiRes.gradleInvocations[2], f3);
+  assert.match(multiRes.stdout, /3 of 3 passed/);
+});
+
+test("multi-filter runs trust Gradle per filter for child-only JUnit suites and fail unmatched filters", (t) => {
+  const { commit, runCorex } = createFixture(t);
+  const childOnlySuite = "com.ardia.suite.ChildOnlySuite";
+  const nestedDollar = "OuterTest$InnerTest.works";
+  const nestedDotted = "OuterTest.InnerTest.works";
+  const missing = "com.ardia.NoSuchTest";
+
+  const bothValid = runCorex([commit, childOnlySuite, nestedDollar], {
+    spec: {
+      byFilter: {
+        [childOnlySuite]: {
+          files: {
+            "packages/phone/android/build/test-results/testDebugUnitTest/TEST-com.ardia.suite.ChildA.xml":
+              xmlSuite("com.ardia.suite.ChildA", [
+                { name: "alpha", classname: "com.ardia.suite.ChildA" },
+                { name: "beta", classname: "com.ardia.suite.ChildA" },
+              ]),
+          },
+        },
+        [nestedDollar]: {
+          files: {
+            "packages/phone/android/build/test-results/testDebugUnitTest/TEST-com.ardia.outer.OuterTest$InnerTest.xml":
+              xmlSuite("com.ardia.outer.OuterTest$InnerTest", [
+                { name: "works", classname: "com.ardia.outer.OuterTest$InnerTest" },
+              ]),
+          },
+        },
+      },
+    },
+  });
+  assert.equal(bothValid.status, 0, bothValid.stdout + bothValid.stderr);
+  assert.equal(bothValid.gradleInvocations.length, 2);
+  assert.match(bothValid.stdout, /com\.ardia\.suite\.ChildA: 2\/2/);
+  assert.match(bothValid.stdout, /com\.ardia\.outer\.OuterTest\$InnerTest: 1\/1/);
+  assert.match(bothValid.stdout, /3 of 3 passed/);
+
+  const suitePlusUnmatched = runCorex([commit, childOnlySuite, nestedDotted, missing, missing], {
+    spec: {
+      byFilter: {
+        [childOnlySuite]: {
+          files: {
+            "packages/phone/android/build/test-results/testDebugUnitTest/TEST-com.ardia.suite.ChildA.xml":
+              xmlSuite("com.ardia.suite.ChildA", [{ name: "alpha", classname: "com.ardia.suite.ChildA" }]),
+          },
+        },
+        [nestedDotted]: { files: {} },
+        [missing]: { files: {} },
+      },
+    },
+  });
+  assert.equal(suitePlusUnmatched.status, 1, suitePlusUnmatched.stdout + suitePlusUnmatched.stderr);
+  assert.equal(suitePlusUnmatched.gradleInvocations.length, 3);
+  assert.match(suitePlusUnmatched.stdout, /1 of 1 passed/);
+  assert.match(suitePlusUnmatched.stdout, /no test matched OuterTest\.InnerTest\.works, com\.ardia\.NoSuchTest/);
+
+  const singleUnmatched = runCorex([commit, missing], { spec: { byFilter: { [missing]: { files: {} } } } });
+  assert.equal(singleUnmatched.status, 1, singleUnmatched.stdout + singleUnmatched.stderr);
+  assert.match(singleUnmatched.stdout, /0 of 0 passed/);
+  assert.match(singleUnmatched.stdout, /no test matched com\.ardia\.NoSuchTest/);
+});
+
+test("test failures and compile errors stay distinct from unmatched filters across multi-filter runs", (t) => {
+  const { commit, runCorex } = createFixture(t);
+  const failingAndMissed = runCorex([commit, "BrokenTest", "MissingTest"], {
+    spec: {
+      byFilter: {
+        BrokenTest: {
+          exit: 1,
+          files: {
+            "packages/phone/android/build/test-results/testDebugUnitTest/TEST-com.ardia.blocking.BrokenTest.xml":
+              xmlSuite(
+                "com.ardia.blocking.BrokenTest",
+                [
+                  { name: "breaksWithAttrOrder", classname: "com.ardia.blocking.BrokenTest", failure: "trace", message: "expected &lt;1&gt; but was &lt;2&gt;", typeFirst: true },
+                  { name: "breaksBodyOnly", classname: "com.ardia.blocking.BrokenTest", failure: "java.lang.IllegalStateException: boom\n\tat Foo.bar(Foo.kt:1)", message: undefined },
+                ],
+                { failures: 2 }
+              ),
+          },
+        },
+        MissingTest: { files: {} },
+      },
+    },
+  });
+  assert.equal(failingAndMissed.status, 1);
+  assert.match(failingAndMissed.stdout, /FAILED breaksWithAttrOrder: expected <1> but was <2>/);
+  assert.match(failingAndMissed.stdout, /FAILED breaksBodyOnly: java\.lang\.IllegalStateException: boom/);
+  assert.match(failingAndMissed.stdout, /no test matched MissingTest$/m);
+  assert.doesNotMatch(failingAndMissed.stdout, /no test matched.*BrokenTest/);
+
+  const compileError = runCorex([commit, "CompileBrokenTest", "HealthyTest"], {
+    spec: {
+      byFilter: {
+        CompileBrokenTest: {
+          exit: 1,
+          log: "e: file:///Foo.kt:1:1 Unresolved reference\n",
+          files: {},
+        },
+        HealthyTest: {
+          files: {
+            "packages/phone/android/build/test-results/testDebugUnitTest/TEST-com.ardia.HealthyTest.xml":
+              xmlSuite("com.ardia.HealthyTest", [{ name: "ok", classname: "com.ardia.HealthyTest" }]),
+          },
+        },
+      },
+    },
+  });
+  assert.equal(compileError.status, 1);
+  assert.doesNotMatch(compileError.stdout, /no test matched/);
+  assert.match(compileError.stderr, /e: file:\/\/\/Foo\.kt:1:1 Unresolved reference/);
+});
+
+test("--device joins deduplicated filters into one runner argument and fails when 0 tests run", (t) => {
+  const { commit, runCorex } = createFixture(t);
+  const passRes = runCorex([commit, "--device", "SER123", "com.ardia.A", "--tests", "com.ardia.B", "com.ardia.A"], {
     spec: {
       files: {
         "packages/phone/android/build/outputs/androidTest-results/connected/TEST-SER123.xml":
@@ -380,9 +461,10 @@ test("--device joins multiple filters into one runner argument and fails when 0 
     },
   });
   assert.equal(passRes.status, 0, passRes.stdout + passRes.stderr);
-  assert.ok(passRes.gradleArgs.includes(":ardia-phone-native:connectedDebugAndroidTest"));
-  assert.ok(passRes.gradleArgs.includes("-Pandroid.testInstrumentationRunnerArguments.class=com.ardia.A,com.ardia.B"));
-  assert.ok(!passRes.gradleArgs.includes("--tests"));
+  assert.equal(passRes.gradleInvocations.length, 1);
+  assert.ok(passRes.gradleInvocations[0].includes(":ardia-phone-native:connectedDebugAndroidTest"));
+  assert.ok(passRes.gradleInvocations[0].includes("-Pandroid.testInstrumentationRunnerArguments.class=com.ardia.A,com.ardia.B"));
+  assert.ok(!passRes.gradleInvocations[0].includes("--tests"));
 
   const zeroRes = runCorex([commit, "--device", "SER123", "com.ardia.Missing"], { spec: { files: {} } });
   assert.equal(zeroRes.status, 1);

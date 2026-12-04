@@ -159,7 +159,9 @@ while [ -n "$(others)" ] || [ "$(spare)" -lt 6 ]; do
   sleep 30
 done
 
+statsFile=""
 reset() {
+  [ -n "$statsFile" ] && rm -f "$statsFile"
   git -C "$src" reset --quiet --hard
   git -C "$src" clean -ffdq
 }
@@ -181,6 +183,17 @@ export PATH="$base/pnpm-$pinned/node_modules/.bin:$PATH"
 export TMPDIR="$base/tmp"
 export GRADLE_OPTS="${GRADLE_OPTS:-} -Djava.net.preferIPv4Stack=true"
 (cd "$src/apps/phone" && pnpm install --frozen-lockfile --reporter=silent)
+uniqueNames=()
+for name in ${names[@]+"${names[@]}"}; do
+  seen=0
+  for existing in ${uniqueNames[@]+"${uniqueNames[@]}"}; do
+    if [ "$existing" = "$name" ]; then
+      seen=1
+      break
+    fi
+  done
+  [ "$seen" = "0" ] && uniqueNames+=("$name")
+done
 results=("$src/packages/phone/android/build/test-results/testDebugUnitTest" "$src/apps/phone/android/app/build/test-results/testDebugUnitTest" "$src/apps/phone/android/ardia-design/build/test-results/testDebugUnitTest")
 tasks=(:ardia-phone-native:testDebugUnitTest :app:testDebugUnitTest :ardia-design:testDebugUnitTest)
 deviceArgs=()
@@ -192,54 +205,18 @@ case "$mode" in
     export ANDROID_SERIAL="$serial"
     results=("$src/packages/phone/android/build/outputs/androidTest-results/connected")
     tasks=(:ardia-phone-native:connectedDebugAndroidTest)
-    [ ${#names[@]} -eq 0 ] || deviceArgs=("-Pandroid.testInstrumentationRunnerArguments.class=$(IFS=,; printf '%s' "${names[*]}")")
+    [ ${#uniqueNames[@]} -eq 0 ] || deviceArgs=("-Pandroid.testInstrumentationRunnerArguments.class=$(IFS=,; printf '%s' "${uniqueNames[*]}")")
     ;;
 esac
-gradleArgs=()
-for task in "${tasks[@]}"; do
-  gradleArgs+=("$task")
-  [ -n "$mode" ] && continue
-  for name in ${names[@]+"${names[@]}"}; do
-    gradleArgs+=(--tests "$name")
-  done
-done
-rm -rf ${results[@]+"${results[@]}"}
-started=$(date +%s)
-status=0
-(cd "$src/apps/phone/android" && ARDIA_LAB=1 EXPO_PUBLIC_ARDIA_LAB=true flock -w 540 /tmp/ardia-android-gradle.lock ./gradlew -PardiaLab=true --no-daemon -Pkotlin.compiler.execution.strategy=in-process "${gradleArgs[@]}" ${deviceArgs[@]+"${deviceArgs[@]}"} --max-workers=4 --console=plain -q > "$base/test.log" 2>&1) || status=$?
-check=""
-if [ "$status" = "0" ] && [ ${#names[@]} -gt 0 ]; then
-  case "$mode" in
-    "") check=each ;;
-    device) check=total ;;
-  esac
-fi
-python3 - "$check" ${#names[@]} ${names[@]+"${names[@]}"} ${results[@]+"${results[@]}"} <<'SUMMARY' || status=1
-import glob, re, sys
+runGradle() {
+  (cd "$src/apps/phone/android" && ARDIA_LAB=1 EXPO_PUBLIC_ARDIA_LAB=true flock -w 540 /tmp/ardia-android-gradle.lock ./gradlew -PardiaLab=true --no-daemon -Pkotlin.compiler.execution.strategy=in-process "$@" --max-workers=4 --console=plain -q >> "$base/test.log" 2>&1)
+}
+summarize() {
+  python3 - "$1" ${results[@]+"${results[@]}"} <<'SUMMARY'
+import glob, sys
 import xml.etree.ElementTree as ET
-check, count = sys.argv[1], int(sys.argv[2])
-filters, folders = sys.argv[3:3 + count], sys.argv[3 + count:]
-def class_targets(owner, simple, include_enclosing):
-    pkg, sep, cls = owner.rpartition(".")
-    targets = [cls if simple else owner]
-    if include_enclosing and "$" in cls:
-        parts = cls.split("$")
-        for i in range(1, len(parts)):
-            enclosing = "$".join(parts[:i])
-            targets.append(enclosing if simple else f"{pkg}{sep}{enclosing}")
-    return targets
-def selects(pattern, owner, method=None):
-    if not pattern or not owner:
-        return False
-    regex = ".*".join(map(re.escape, pattern.split("*")))
-    simple = pattern[:1].isupper()
-    if any(re.fullmatch(regex, target, re.DOTALL) for target in class_targets(owner, simple, True)):
-        return True
-    if method:
-        return any(re.fullmatch(regex, f"{target}.{method}", re.DOTALL) for target in class_targets(owner, simple, False))
-    return False
-total = failed = 0
-matched = set()
+stats_path, folders = sys.argv[1], sys.argv[2:]
+total = failed = skipped = 0
 for path in sorted(p for folder in folders for p in glob.glob(folder + "/**/TEST-*.xml", recursive=True)):
     text = open(path, encoding="utf-8", errors="replace").read()
     root = ET.fromstring(text)
@@ -247,31 +224,80 @@ for path in sorted(p for folder in folders for p in glob.glob(folder + "/**/TEST
     tests = sum(int(suite.get("tests", 0)) for suite in suites)
     failures = sum(int(suite.get("failures", 0)) for suite in suites)
     errors = sum(int(suite.get("errors", 0)) for suite in suites)
+    skips = sum(int(suite.get("skipped", 0)) for suite in suites)
     total += tests
     failed += failures + errors
+    skipped += skips
     name = path.rsplit("TEST-", 1)[1][:-4].replace("com.ardia.phone.", "")
-    print(f"{name}: {tests - failures - errors}/{tests}")
-    for suite in root.iter("testsuite"):
-        if suite.find(".//testcase") is not None:
-            matched.update(f for f in filters if selects(f, suite.get("name", "")))
+    passed = tests - failures - errors - skips
+    print(f"{name}: {passed}/{tests}" + (f" ({skips} skipped)" if skips else ""))
     for case in root.iter("testcase"):
-        matched.update(f for f in filters if selects(f, case.get("classname", ""), case.get("name", "")))
         for issue in case:
             if issue.tag in ("failure", "error"):
                 msg = issue.get("message") or next((line.strip() for line in (issue.text or "").splitlines() if line.strip()), "")
                 print(f"  FAILED {case.get('name', '')}: {msg[:400]}")
-print(f"{total - failed} of {total} passed")
-unique_filters = list(dict.fromkeys(filters))
-if check == "each" and len(unique_filters) > 1:
-    missed = [f for f in unique_filters if f not in matched]
-elif check in ("each", "total") and total == 0:
-    missed = unique_filters
-else:
-    missed = []
-if missed:
-    print("no test matched " + ", ".join(missed))
-    sys.exit(1)
+with open(stats_path, "w", encoding="utf-8") as fh:
+    fh.write(f"{total} {failed} {skipped}\n")
 SUMMARY
+}
+statsFile="$(mktemp "$base/test-stats.XXXXXX")"
+: > "$base/test.log"
+started=$(date +%s)
+status=0
+total=0
+failed=0
+skipped=0
+missed=()
+if [ "$mode" = "" ] && [ ${#uniqueNames[@]} -gt 0 ]; then
+  for name in "${uniqueNames[@]}"; do
+    gradleArgs=()
+    for task in "${tasks[@]}"; do
+      gradleArgs+=("$task" --rerun --tests "$name")
+    done
+    rm -rf ${results[@]+"${results[@]}"}
+    runStatus=0
+    runGradle "${gradleArgs[@]}" || runStatus=$?
+    summarize "$statsFile"
+    read -r runTotal runFailed runSkipped < "$statsFile"
+    total=$(( total + runTotal ))
+    failed=$(( failed + runFailed ))
+    skipped=$(( skipped + runSkipped ))
+    if [ "$runStatus" != "0" ]; then
+      status=1
+    elif [ "$runTotal" = "0" ]; then
+      missed+=("$name")
+      status=1
+    fi
+  done
+else
+  rm -rf ${results[@]+"${results[@]}"}
+  runStatus=0
+  runGradle "${tasks[@]}" ${deviceArgs[@]+"${deviceArgs[@]}"} || runStatus=$?
+  summarize "$statsFile"
+  read -r runTotal runFailed runSkipped < "$statsFile"
+  total=$(( total + runTotal ))
+  failed=$(( failed + runFailed ))
+  skipped=$(( skipped + runSkipped ))
+  if [ "$runStatus" != "0" ]; then
+    status=1
+  elif [ "$mode" = "device" ] && [ ${#uniqueNames[@]} -gt 0 ] && [ "$runTotal" = "0" ]; then
+    missed=("${uniqueNames[@]}")
+    status=1
+  fi
+fi
+if [ "$failed" -gt 0 ]; then
+  status=1
+fi
+if [ "$skipped" -gt 0 ]; then
+  echo "$(( total - failed - skipped )) of $total passed, $skipped skipped"
+else
+  echo "$(( total - failed )) of $total passed"
+fi
+if [ ${#missed[@]} -gt 0 ]; then
+  missedList="$(printf '%s, ' "${missed[@]}")"
+  echo "no test matched ${missedList%, }"
+  status=1
+fi
 echo "tests took $(( $(date +%s) - started )) s"
 if [ "$mode" = "build" ] && [ "$status" = "0" ]; then
   built="$(find "$src/packages/phone/android/build/outputs/apk/androidTest" -name "*.apk" | awk 'NR == 1')"
