@@ -437,6 +437,8 @@ class PageViewModule : Module() {
                 view.toneInsets = insets?.takeIf { it.size == 2 }?.let { it[0] to it[1] } ?: (0.0 to 0.0)
             }
 
+            Prop("toneSamplingPaused") { view: PageView, paused: Boolean? -> view.toneSamplingPaused = paused == true }
+
             Prop("bottomInsetTransitionMs") { view: PageView, millis: Int? -> view.bottomInsetTransitionMs = (millis ?: 0).coerceIn(0, 300) }
 
             Prop("summaryBottomInset") { view: PageView, inset: Double? -> view.summaryBottomInset = (inset ?: 0.0).coerceAtLeast(0.0) }

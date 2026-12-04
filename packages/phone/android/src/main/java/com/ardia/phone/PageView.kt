@@ -63,7 +63,20 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
     var title: String? = null
     var isPrivate: Boolean = false
     var savedState: String? = null
+    private var toneSampleRevision = 0L
+    private val countDiscardedTone = PendingCounts.counter(context, "page_tone_samples_discarded")
+    var toneSamplingPaused = false
+        set(value) {
+            if (field == value) return
+            field = value
+            toneSampleRevision += 1
+        }
     var toneInsets: Pair<Double, Double> = 0.0 to 0.0
+        set(value) {
+            if (field == value) return
+            field = value
+            toneSampleRevision += 1
+        }
     var obscuredInsets: Pair<Double, Double> = 0.0 to 0.0
     var bottomInsetTransitionMs = 0
     var summaryBottomInset: Double = 0.0
@@ -501,9 +514,16 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
         page.state.map { Triple(it.isLoading, it.scrollDirection, it.isScrolledToTop) }.distinctUntilChanged().collectLatest { (loading, _, _) ->
             if (loading) return@collectLatest
             delay(TONE_SETTLE_MILLIS)
+            if (toneSamplingPaused) return@collectLatest
+            val revision = toneSampleRevision
+            val frame = bands()
             val density = resources.displayMetrics.density
-            val (top, bottom) = PageBands.toneOffsets((toneInsets.first * density).roundToInt() to (toneInsets.second * density).roundToInt(), bands())
+            val (top, bottom) = PageBands.toneOffsets((toneInsets.first * density).roundToInt() to (toneInsets.second * density).roundToInt(), frame)
             val taken = page.sampleTone(top, bottom)
+            if (toneSamplingPaused || revision != toneSampleRevision || frame != bands()) {
+                if (!isPrivate) countDiscardedTone()
+                return@collectLatest
+            }
             toneSampledSinceBind = true
             if (taken != null) {
                 sampled = taken.over(sampled.takeIf { sampledDocument == document.generation })

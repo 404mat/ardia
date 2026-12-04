@@ -419,7 +419,12 @@ internal class WebViewPage(
         val top = Rect(0, topInset + 1, width, topInset + 1 + band)
         val bottomEdge = height - bottomInset - band - 2
         val bottom = Rect(0, bottomEdge, width, bottomEdge + band)
-        val unchanged = { webView === web && web.width == width && web.height == height && currentToneRoute(web) == route }
+        val origin = IntArray(2).also(web::getLocationInWindow)
+        val currentOrigin = IntArray(2)
+        val unchanged = {
+            web.getLocationInWindow(currentOrigin)
+            webView === web && web.width == width && web.height == height && currentOrigin.contentEquals(origin) && currentToneRoute(web) == route
+        }
         val topPixels = sampleBand(web, top, route) ?: return@withContext null
         if (!unchanged()) return@withContext null
         val bottomPixels = sampleBand(web, bottom, route) ?: return@withContext null
