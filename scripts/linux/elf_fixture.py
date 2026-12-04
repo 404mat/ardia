@@ -8,7 +8,7 @@ def _section(kind, offset, size, link=0, info=0, align=1):
     return struct.pack('<IIQQQQIIQQ', 0, kind, 0, 0, offset, size, link, info, align, 0)
 
 
-def elf_needing(*versions, library='libc.so.6', verneed_size=None, strings_size=None, link=1, first_aux=16, last_aux_next=0, verneed_next=0):
+def elf_needing(*versions, library='libc.so.6', verneed_size=None, strings_size=None, link=1, first_aux=16, last_aux_next=0, verneed_next=0, need_count=1):
     strings = b'\x00' + library.encode() + b'\x00'
     names = []
     for version in versions:
@@ -32,5 +32,5 @@ def elf_needing(*versions, library='libc.so.6', verneed_size=None, strings_size=
     body += bytes(sections_at - len(body))
     body += bytes(64)
     body += _section(SHT_STRTAB, strings_at, len(strings) if strings_size is None else strings_size)
-    body += _section(SHT_GNU_VERNEED, verneed_at, len(verneed) if verneed_size is None else verneed_size, link=link, info=1, align=4)
+    body += _section(SHT_GNU_VERNEED, verneed_at, len(verneed) if verneed_size is None else verneed_size, link=link, info=need_count, align=4)
     return bytes(body)

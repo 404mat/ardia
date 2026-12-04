@@ -6,7 +6,7 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { backtraceCommand, captureBacktrace, checkLayout, crashedBeforeSocket, parseArgs, quitOnceReady, resolveAppLayout, runSmoke, statusReady, tabLoaded, watchProcessFamily } from "./smoke-gpui.mjs";
+import { backtraceCommand, captureBacktrace, checkLayout, crashedBeforeSocket, parseArgs, parseProcStat, quitOnceReady, resolveAppLayout, runSmoke, statusReady, tabLoaded, watchProcessFamily } from "./smoke-gpui.mjs";
 
 function makeTempDir(t, beforeRemoving = () => {}) {
   const dir = mkdtempSync(join(tmpdir(), "smoke-gpui-test-"));
@@ -567,6 +567,47 @@ test("a process group is dropped once no tracked member is left in it, so a reus
   const table = () => snapshots[Math.min(poll++, snapshots.length - 1)];
   const family = watchProcessFamily(group, { table, everyMs: 60_000 });
   family.note();
+  await family.stop(200);
+  assert.equal(alive(bystander.pid), true);
+});
+
+test("a /proc stat line gives the parent, group, zombie state and the start time in clock ticks, whatever the command name", () => {
+  const tail = Array.from({ length: 17 }, (_, index) => String(index)).join(" ");
+  const line = (state, started) => `4321 (odd) name (x)) ${state} 77 4321 4321 0 -1 4194560 ${tail.split(" ").slice(0, 12).join(" ")} ${started} 1000 200`;
+  assert.deepEqual(parseProcStat(4321, line("S", "123456")), { pid: 4321, ppid: 77, pgid: 4321, zombie: false, started: "123456" });
+  assert.equal(parseProcStat(4321, line("Z", "123456")).zombie, true);
+  assert.equal(parseProcStat(4321, "4321 (cut"), null);
+});
+
+test("two processes started within the same second under one pid are told apart by their /proc start ticks", async (t) => {
+  const bystander = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore", detached: true });
+  t.after(() => bystander.kill("SIGKILL"));
+  await once(bystander, "spawn");
+  const own = Number(spawnSync("ps", ["-o", "pgid=", "-p", String(process.pid)], { encoding: "utf8" }).stdout.trim());
+  let started = "880001";
+  const table = () => [
+    { pid: process.pid, ppid: 1, pgid: own, zombie: false, started: "1" },
+    { pid: bystander.pid, ppid: process.pid, pgid: bystander.pid, zombie: false, started },
+  ];
+  const family = watchProcessFamily(bystander.pid, { table, everyMs: 60_000 });
+  started = "880002";
+  await family.stop(200);
+  assert.equal(alive(bystander.pid), true);
+});
+
+test("a child whose readable environment lacks the run marker is never adopted", async (t) => {
+  const bystander = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore", detached: true });
+  t.after(() => bystander.kill("SIGKILL"));
+  await once(bystander, "spawn");
+  const own = Number(spawnSync("ps", ["-o", "pgid=", "-p", String(process.pid)], { encoding: "utf8" }).stdout.trim());
+  const root = 4_000_002;
+  const table = () => [
+    { pid: process.pid, ppid: 1, pgid: own, zombie: false, started: "1" },
+    { pid: root, ppid: process.pid, pgid: root, zombie: false, started: "2" },
+    { pid: bystander.pid, ppid: root, pgid: bystander.pid, zombie: false, started: "3" },
+  ];
+  const marks = () => ({ marked: new Set([root]), unmarked: new Set([bystander.pid]) });
+  const family = watchProcessFamily(root, { marker: "run", table, marks, everyMs: 60_000 });
   await family.stop(200);
   assert.equal(alive(bystander.pid), true);
 });

@@ -57,8 +57,10 @@ def _needs(data, shoff, shentsize, shnum):
         strings_start, strings_size = sections[link][4], sections[link][5]
         _within(strings_start, strings_size, 0, len(data))
         entry = offset
+        visited = []
         for index in range(count):
             _within(entry, VERNEED_SIZE, offset, size)
+            _visit(visited, entry, VERNEED_SIZE)
             _, aux_count, file_name, aux, following = struct.unpack_from('<HHIII', data, entry)
             library = _text(data, strings_start, strings_size, file_name)
             if aux_count and aux < VERNEED_SIZE:
@@ -66,12 +68,20 @@ def _needs(data, shoff, shentsize, shnum):
             at = entry + aux
             for aux_index in range(aux_count):
                 _within(at, VERNAUX_SIZE, offset, size)
+                _visit(visited, at, VERNAUX_SIZE)
                 _, _, _, name, aux_following = struct.unpack_from('<IHHII', data, at)
                 yield library, _text(data, strings_start, strings_size, name)
                 _check_link(aux_following, aux_index == aux_count - 1, VERNAUX_SIZE, 'auxiliary entry')
                 at += aux_following
             _check_link(following, index == count - 1, VERNEED_SIZE, 'version requirement')
             entry += following
+
+
+def _visit(visited, start, length):
+    for seen_start, seen_length in visited:
+        if start < seen_start + seen_length and seen_start < start + length:
+            raise _Malformed(f'the record at {start} overlaps the one at {seen_start}')
+    visited.append((start, length))
 
 
 def _check_link(following, last, record_size, what):

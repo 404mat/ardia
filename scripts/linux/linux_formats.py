@@ -89,6 +89,70 @@ SONAME_PACKAGES = {
     'libgdk-3.so.0': 'libgtk-3-0t64 | libgtk-3-0',
     'libseccomp.so.2': 'libseccomp2',
 }
+ARCH_PKGBUILD = HERE / 'arch/PKGBUILD'
+SONAME_ARCH_PACKAGES = {
+    'libgcc_s.so.1': 'libgcc',
+    'libstdc++.so.6': 'libstdc++',
+    'libasound.so.2': 'alsa-lib',
+    'libatk-1.0.so.0': 'at-spi2-core',
+    'libatk-bridge-2.0.so.0': 'at-spi2-core',
+    'libatspi.so.0': 'at-spi2-core',
+    'libcairo.so.2': 'cairo',
+    'libcups.so.2': 'libcups',
+    'libdbus-1.so.3': 'dbus',
+    'libdrm.so.2': 'libdrm',
+    'libexpat.so.1': 'expat',
+    'libgbm.so.1': 'mesa',
+    'libgio-2.0.so.0': 'glib2',
+    'libglib-2.0.so.0': 'glib2',
+    'libgobject-2.0.so.0': 'glib2',
+    'libnspr4.so': 'nspr',
+    'libnss3.so': 'nss',
+    'libnssutil3.so': 'nss',
+    'libsmime3.so': 'nss',
+    'libpango-1.0.so.0': 'pango',
+    'libudev.so.1': 'systemd-libs',
+    'libX11.so.6': 'libx11',
+    'libX11-xcb.so.1': 'libx11',
+    'libxcb.so.1': 'libxcb',
+    'libxcb-dri3.so.0': 'libxcb',
+    'libxcb-present.so.0': 'libxcb',
+    'libxcb-randr.so.0': 'libxcb',
+    'libxcb-render.so.0': 'libxcb',
+    'libxcb-shape.so.0': 'libxcb',
+    'libxcb-shm.so.0': 'libxcb',
+    'libxcb-sync.so.1': 'libxcb',
+    'libxcb-xfixes.so.0': 'libxcb',
+    'libxcb-xinput.so.0': 'libxcb',
+    'libxcb-xkb.so.1': 'libxcb',
+    'libXcomposite.so.1': 'libxcomposite',
+    'libXcursor.so.1': 'libxcursor',
+    'libXdamage.so.1': 'libxdamage',
+    'libXext.so.6': 'libxext',
+    'libXfixes.so.3': 'libxfixes',
+    'libXi.so.6': 'libxi',
+    'libXinerama.so.1': 'libxinerama',
+    'libxkbcommon.so.0': 'libxkbcommon',
+    'libxkbcommon-x11.so.0': 'libxkbcommon-x11',
+    'libXrandr.so.2': 'libxrandr',
+    'libfontconfig.so.1': 'fontconfig',
+    'libfreetype.so.6': 'freetype2',
+    'libharfbuzz.so.0': 'harfbuzz',
+    'libpng16.so.16': 'libpng',
+    'libbrotlidec.so.1': 'brotli',
+    'libbz2.so.1.0': 'bzip2',
+    'libz.so.1': 'zlib',
+    'libzstd.so.1': 'zstd',
+    'libssl.so.3': 'openssl',
+    'libcrypto.so.3': 'openssl',
+    'libvulkan.so.1': 'vulkan-icd-loader',
+    'libwayland-client.so.0': 'wayland',
+    'libsecret-1.so.0': 'libsecret',
+    'libgtk-3.so.0': 'gtk3',
+    'libgdk-3.so.0': 'gtk3',
+    'libseccomp.so.2': 'libseccomp',
+}
+ARCH_ALWAYS = ('curl', 'openssl', 'gtk3', 'ttf-liberation', 'xdg-utils')
 DEB_LOADED_AT_RUNTIME = ('libgtk-3-0t64 | libgtk-3-0', 'libsecret-1-0', 'fonts-liberation', 'xdg-utils')
 DEB_CLI_INSTALLER = ('curl',)
 DEB_UPDATER = ('openssl',)
@@ -212,7 +276,7 @@ def numeric_version(version):
     return tuple(int(part) for part in version.split('.'))
 
 
-def deb_depends(runtime):
+def system_libraries(runtime):
     bundled = {path.name for path in runtime.rglob('*') if path.is_file() or path.is_symlink()}
     sonames = set()
     glibc = {'2.17'}
@@ -224,7 +288,11 @@ def deb_depends(runtime):
             raise ValueError(f'readelf found no libraries that {path} needs')
         sonames.update(needed)
         glibc |= glibc_versions(path)
-    system = sorted(sonames - bundled - GLIBC_SONAMES)
+    return sorted(sonames - bundled - GLIBC_SONAMES), glibc
+
+
+def deb_depends(runtime):
+    system, glibc = system_libraries(runtime)
     unknown = [name for name in system if name not in SONAME_PACKAGES]
     if unknown:
         raise ValueError('no Debian package known for ' + ', '.join(unknown) + ': add it to SONAME_PACKAGES in scripts/linux/linux_formats.py')
@@ -312,6 +380,22 @@ def build_date():
     return datetime.datetime.fromtimestamp(int(epoch) if epoch else int(time.time()), datetime.timezone.utc)
 
 
+def pkgbuild_depends(pkgbuild=ARCH_PKGBUILD):
+    match = re.search(r'^depends=\((.*?)\)', pathlib.Path(pkgbuild).read_text(), re.S | re.M)
+    if match is None:
+        raise ValueError(f'{pkgbuild} has no depends=(...)')
+    return set(re.findall(r"'([^']+)'", match.group(1)))
+
+
+def arch_missing_depends(runtime, pkgbuild=ARCH_PKGBUILD):
+    system, _ = system_libraries(runtime)
+    unknown = [name for name in system if name not in SONAME_ARCH_PACKAGES]
+    if unknown:
+        raise ValueError('no Arch package known for ' + ', '.join(unknown) + ': add it to SONAME_ARCH_PACKAGES in scripts/linux/linux_formats.py')
+    wanted = {SONAME_ARCH_PACKAGES[name] for name in system} | set(ARCH_ALWAYS)
+    return sorted(wanted - pkgbuild_depends(pkgbuild))
+
+
 def build_deb(root, destination, version):
     if shutil.which('dpkg-deb') is None:
         raise ValueError('dpkg-deb is required to build the .deb')
@@ -320,6 +404,10 @@ def build_deb(root, destination, version):
     with tempfile.TemporaryDirectory(prefix='ardia-deb-') as scratch:
         tree = pathlib.Path(scratch) / 'tree'
         usr = stage_usr(root, tree)
+        missing = arch_missing_depends(usr / 'lib/ardia')
+        if missing:
+            raise ValueError(f'{ARCH_PKGBUILD} does not depend on {", ".join(missing)}, which this build needs: '
+                             f'add them and run scripts/linux/arch/update-pkgbuild.sh --check')
         deb_docs(usr, version, date)
         normalize_usr(tree)
         control = tree / 'DEBIAN'

@@ -356,7 +356,29 @@ export function crashedBeforeSocket(exitInfo) {
   return Boolean(exitInfo && (exitInfo.signal || (exitInfo.code ?? 0) > 128));
 }
 
-export function processTable() {
+export function parseProcStat(pid, text) {
+  const close = text.lastIndexOf(")");
+  if (close < 0) return null;
+  const fields = text.slice(close + 2).trim().split(/\s+/);
+  if (fields.length < 20) return null;
+  const [ppid, pgid] = [Number(fields[1]), Number(fields[2])];
+  if (![ppid, pgid].every(Number.isInteger)) return null;
+  return { pid, ppid, pgid, zombie: fields[0] === "Z" || fields[0] === "X", started: fields[19] };
+}
+
+function procTable() {
+  const rows = [];
+  for (const name of readdirSync("/proc")) {
+    if (!/^\d+$/.test(name)) continue;
+    try {
+      const row = parseProcStat(Number(name), readFileSync(`/proc/${name}/stat`, "latin1"));
+      if (row) rows.push(row);
+    } catch {}
+  }
+  return rows;
+}
+
+function psTable() {
   const listed = spawnSync("ps", ["-A", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "stat=", "-o", "lstart="], {
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
@@ -373,32 +395,47 @@ export function processTable() {
   return rows;
 }
 
+const HAS_PROC = process.platform === "linux" && existsSync("/proc/self/stat");
+
+export function processTable() {
+  return HAS_PROC ? procTable() : psTable();
+}
+
 export const RUN_MARKER = "ARDIA_SMOKE_RUN_ID";
 
-export function markedPids(marker) {
-  if (!marker) return [];
+export function environMarks(marker) {
+  const marks = { marked: new Set(), unmarked: new Set() };
+  if (!marker) return marks;
   const needle = `${RUN_MARKER}=${marker}`;
-  const found = [];
-  if (process.platform === "linux" && existsSync("/proc")) {
+  if (HAS_PROC) {
     for (const name of readdirSync("/proc")) {
       if (!/^\d+$/.test(name) || Number(name) === process.pid) continue;
+      let environ;
       try {
-        if (readFileSync(`/proc/${name}/environ`, "latin1").split("\0").includes(needle)) found.push(Number(name));
-      } catch {}
+        environ = readFileSync(`/proc/${name}/environ`, "latin1");
+      } catch {
+        continue;
+      }
+      if (!environ) continue;
+      (environ.split("\0").includes(needle) ? marks.marked : marks.unmarked).add(Number(name));
     }
-    return found;
+    return marks;
   }
   const listed = spawnSync("ps", ["-E", "-ww", "-A", "-o", "pid=", "-o", "command="], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
-  if (listed.status !== 0) return found;
+  if (listed.status !== 0) return marks;
   for (const line of listed.stdout.split("\n")) {
     const match = /^\s*(\d+)\s(.*)$/.exec(line);
     if (!match || Number(match[1]) === process.pid) continue;
-    if (match[2].split(/\s+/).includes(needle)) found.push(Number(match[1]));
+    if (match[2].split(/\s+/).includes(needle)) marks.marked.add(Number(match[1]));
   }
-  return found;
+  return marks;
 }
 
-export function watchProcessFamily(rootPid, { marker = null, everyMs = 500, table = processTable } = {}) {
+export function markedPids(marker) {
+  return [...environMarks(marker).marked];
+}
+
+export function watchProcessFamily(rootPid, { marker = null, everyMs = 500, table = processTable, marks = environMarks } = {}) {
   const members = new Map();
   const groups = new Set();
   let rows = [];
@@ -414,17 +451,19 @@ export function watchProcessFamily(rootPid, { marker = null, everyMs = 500, tabl
     for (const group of groups) {
       if (!rows.some((row) => row.pgid === group && members.get(row.pid) === row.started)) groups.delete(group);
     }
-    const adopt = (row) => {
+    const seen = marks(marker);
+    const adopt = (row, vouched = false) => {
       if (!row || row.pid === process.pid || members.has(row.pid)) return false;
+      if (!vouched && seen.unmarked.has(row.pid)) return false;
       members.set(row.pid, row.started);
       if (row.pgid !== mine && row.pgid > 1) groups.add(row.pgid);
       return true;
     };
     if (!rootSeen && byPid.has(rootPid)) {
       rootSeen = true;
-      adopt(byPid.get(rootPid));
+      adopt(byPid.get(rootPid), true);
     }
-    for (const pid of markedPids(marker)) adopt(byPid.get(pid));
+    for (const pid of seen.marked) adopt(byPid.get(pid), true);
     for (const row of rows) {
       if (groups.has(row.pgid)) adopt(row);
     }

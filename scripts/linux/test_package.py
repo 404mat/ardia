@@ -134,6 +134,7 @@ class LinuxGpuiPackageTests(unittest.TestCase):
                 'aux-chain-goes-on': (elf_fixture.elf_needing('GLIBC_2.2.5', last_aux_next=16, verneed_size=48), 'last auxiliary entry links 16 bytes on'),
                 'aux-chain-runs-out': (elf_fixture.elf_needing('GLIBC_2.2.5', last_aux_next=16), 'last auxiliary entry links 16 bytes on'),
                 'need-chain-goes-on': (elf_fixture.elf_needing('GLIBC_2.2.5', verneed_next=64), 'last version requirement links 64 bytes on'),
+                'need-over-aux': (elf_fixture.elf_needing('GLIBC_2.2.5', verneed_next=16, need_count=2), r'record at \d+ overlaps the one at \d+'),
             }
             for name, (contents, reason) in cases.items():
                 with self.subTest(name):
@@ -155,6 +156,29 @@ class LinuxGpuiPackageTests(unittest.TestCase):
         ):
             self.assertIn(soname, linux_formats.SONAME_PACKAGES)
 
+
+    def test_every_known_soname_has_an_arch_package_and_the_pkgbuild_lists_the_gpui_ones(self):
+        self.assertEqual(set(linux_formats.SONAME_ARCH_PACKAGES), set(linux_formats.SONAME_PACKAGES))
+        declared = linux_formats.pkgbuild_depends()
+        for soname in ('libxkbcommon.so.0', 'libxkbcommon-x11.so.0', 'libX11-xcb.so.1', 'libfontconfig.so.1', 'libfreetype.so.6',
+                       'libvulkan.so.1', 'libssl.so.3', 'libwayland-client.so.0'):
+            self.assertIn(linux_formats.SONAME_ARCH_PACKAGES[soname], declared, soname)
+        self.assertLessEqual(set(linux_formats.ARCH_ALWAYS), declared)
+
+    def test_a_pkgbuild_that_misses_a_library_the_build_needs_is_reported(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = pathlib.Path(scratch)
+            pkgbuild = root / 'PKGBUILD'
+            pkgbuild.write_text("pkgname=ardia-bin\ndepends=(\n  'curl' 'gtk3' 'libxkbcommon'\n  'openssl' 'ttf-liberation' 'xdg-utils'\n)\n")
+            original = linux_formats.system_libraries
+            linux_formats.system_libraries = lambda runtime: (['libxkbcommon.so.0', 'libxkbcommon-x11.so.0'], {'2.17'})
+            try:
+                self.assertEqual(linux_formats.arch_missing_depends(root, pkgbuild), ['libxkbcommon-x11'])
+                linux_formats.system_libraries = lambda runtime: (['libmystery.so.9'], {'2.17'})
+                with self.assertRaisesRegex(ValueError, 'no Arch package known for libmystery.so.9'):
+                    linux_formats.arch_missing_depends(root, pkgbuild)
+            finally:
+                linux_formats.system_libraries = original
 
 if __name__ == '__main__':
     unittest.main()
