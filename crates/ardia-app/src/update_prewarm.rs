@@ -289,6 +289,7 @@ impl PendingSlot {
         self.callback.lock().take()
     }
 
+    #[cfg(test)]
     fn fire(&self, outcome: InstallOutcome) {
         if self.is_cancelled() {
             return;
