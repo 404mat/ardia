@@ -79,6 +79,12 @@ function page({ keepsPlaying = true, android = false } = {}) {
     get baseURI() {
       return "https://media.example/";
     }
+    get fullscreenElement() {
+      return Media.fullscreen ?? null;
+    }
+    querySelectorAll() {
+      return Media.listed ?? [];
+    }
   }
   class Media extends Target {
     constructor(duration = 120) {
@@ -216,7 +222,7 @@ function page({ keepsPlaying = true, android = false } = {}) {
   const leave = () => {
     window.dispatchEvent(new Event("pagehide"));
   };
-  return { document, Media, Video, Event, flush, sent, posted, deliver, deliverRaw, command, now: () => clock, wait, mediaSession, show, hide, leave, tap: (name = "pointerdown", isTrusted = true) => window.dispatchEvent(new Event(name, { isTrusted })), remove: (element) => { element.isConnected = false; mutationObservers.forEach((one) => one.callback([{ removedNodes: [element] }])); }, pendingTimers: () => timers.length };
+  return { Media, Video, Event, flush, sent, posted, deliver, deliverRaw, command, now: () => clock, wait, mediaSession, show, hide, leave, tap: (name = "pointerdown", isTrusted = true) => window.dispatchEvent(new Event(name, { isTrusted })), remove: (element) => { element.isConnected = false; mutationObservers.forEach((one) => one.callback([{ removedNodes: [element] }])); }, pendingTimers: () => timers.length };
 }
 
 async function retained(refs) {
@@ -1152,7 +1158,7 @@ test("on iPhone the departure pauses again only what WebKit stopped, its pause e
   one.flush();
   chosen.pause();
   one.flush();
-  one.document.querySelectorAll = () => [one.music, one.stream, idle, chosen];
+  one.Media.listed = [one.music, one.stream, idle, chosen];
   browserPauses(one, one.music);
   one.stream.stopped = true;
   one.wait(300);
@@ -1162,10 +1168,10 @@ test("on iPhone the departure pauses again only what WebKit stopped, its pause e
 });
 
 test("on iPhone an element WebKit stopped is left to WebKit's resume when the departure spares it", () => {
-  const spare = { pictureInPicture: [0, (element) => { element.webkitPresentationMode = "picture-in-picture"; }], videoFullScreen: [2, (element) => { element.webkitDisplayingFullscreen = true; }], pageFullScreen: [4, (element, one) => { one.document.fullscreenElement = element; element.contains = () => false; }] };
+  const spare = { pictureInPicture: [0, (element) => { element.webkitPresentationMode = "picture-in-picture"; }], videoFullScreen: [2, (element) => { element.webkitDisplayingFullscreen = true; }], pageFullScreen: [4, (element, one) => { one.Media.fullscreen = element; }] };
   for (const [name, [flags, apply]] of Object.entries(spare)) {
     const one = departing();
-    one.document.querySelectorAll = () => [one.music, one.stream];
+    one.Media.listed = [one.music, one.stream];
     apply(one.music, one);
     browserPauses(one, one.music);
     const seen = pausesOf(one, one.music);
@@ -1176,7 +1182,7 @@ test("on iPhone an element WebKit stopped is left to WebKit's resume when the de
   const picked = new one.Media();
   picked.play();
   one.flush();
-  one.document.querySelectorAll = () => [picked];
+  one.Media.listed = [picked];
   browserPauses(one, picked);
   const seen = pausesOf(one, picked);
   assert.equal(one.command("depart", 1, 7, one.now() + NATIVE_AHEAD), 0);
@@ -1185,7 +1191,7 @@ test("on iPhone an element WebKit stopped is left to WebKit's resume when the de
 
 test("on iPhone a new source, or a play the page then pauses, ends the record of WebKit's pause, so a later departure leaves the element alone", () => {
   const one = departing();
-  one.document.querySelectorAll = () => [one.music, one.stream];
+  one.Media.listed = [one.music, one.stream];
   browserPauses(one, one.music);
   one.music.dispatchEvent(new one.Event("emptied"));
   browserPauses(one, one.stream);
