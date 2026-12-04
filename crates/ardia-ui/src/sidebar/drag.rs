@@ -5111,7 +5111,7 @@ mod tests {
     fn dropping_a_group_in_another_profile_moves_the_group_there() {
         let home = ardia_state::ProfileId::default_profile();
         let work = ardia_state::ProfileId::new("work");
-        let incognito = ardia_state::ProfileId::incognito();
+        let incognito = ardia_state::ProfileId::incognito(&ardia_state::WindowId::new("w1"), &work);
         let group = GroupId::new("g1");
         assert!(matches!(
             cross_profile_group_drop(group.clone(), &home, &work, &DropSpot::RowsEnd).as_slice(),
