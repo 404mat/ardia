@@ -25,9 +25,22 @@ impl SharedWaylandDisplay {
         Self(display)
     }
 
+    #[cfg(feature = "wayland")]
     pub(crate) fn as_ptr(self) -> std::ptr::NonNull<std::ffi::c_void> {
         self.0
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WaylandViewPlacement {
+    pub bounds: [i32; 4],
+    pub scale: f32,
+    pub above: Option<u64>,
+}
+
+pub trait WaylandNativeView {
+    fn place(&self, placement: WaylandViewPlacement) -> anyhow::Result<()>;
+    fn hide(&self);
 }
 
 pub trait HostLoop {
@@ -43,6 +56,14 @@ pub trait HostLoop {
     fn post_task(&self, delay: Duration, task: Box<dyn FnOnce()>);
 
     fn request_quit(&self);
+
+    fn attach_wayland_view(
+        &self,
+        _parent: u64,
+        _view: u64,
+    ) -> anyhow::Result<Box<dyn WaylandNativeView>> {
+        anyhow::bail!("the host cannot attach Wayland page views")
+    }
 
     fn wayland_display(&self) -> Option<SharedWaylandDisplay> {
         None

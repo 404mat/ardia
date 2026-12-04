@@ -167,6 +167,7 @@ impl SharedWaylandConnection {
         handle: LoopHandle<'static, ()>,
         common: Rc<RefCell<LinuxCommon>>,
         environment: &GraphicalEnvironment,
+        host: Rc<dyn crate::linux::HostLoop>,
     ) -> anyhow::Result<Option<WaylandConnection>> {
         self.queue
             .as_mut()
@@ -184,6 +185,7 @@ impl SharedWaylandConnection {
                     registry,
                     self.queue.take().unwrap(),
                     true,
+                    Some(host),
                 )?;
                 self.pointer = client.pointer();
                 self.conn.display().sync(&queue.handle(), self.done.clone());

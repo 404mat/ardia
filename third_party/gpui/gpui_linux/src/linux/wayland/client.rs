@@ -267,6 +267,7 @@ pub struct Globals {
     pub system_bell: Option<xdg_system_bell_v1::XdgSystemBellV1>,
     pub executor: ForegroundExecutor,
     pub frame_ping: Ping,
+    pub native_host: Option<Rc<dyn crate::linux::HostLoop>>,
 }
 
 impl Globals {
@@ -276,6 +277,7 @@ impl Globals {
         qh: QueueHandle<WaylandClientStatePtr>,
         seat: wl_seat::WlSeat,
         frame_ping: Ping,
+        native_host: Option<Rc<dyn crate::linux::HostLoop>>,
     ) -> anyhow::Result<Self> {
         let dialog_v = XdgWmDialogV1::interface().version;
         Ok(Globals {
@@ -319,6 +321,7 @@ impl Globals {
             executor,
             qh,
             frame_ping,
+            native_host,
         })
     }
 }
@@ -1014,6 +1017,7 @@ impl WaylandConnection {
             WaylandRegistry::Owned(globals),
             event_queue,
             false,
+            None,
         )?;
         let mut pointer = WaylandClientStatePtr(Rc::downgrade(&client.0));
         event_queue
@@ -1033,6 +1037,7 @@ impl WaylandConnection {
         WaylandClientStatePtr(Rc::downgrade(&self.0))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn from_registry(
         handle: LoopHandle<'static, ()>,
         common: Rc<RefCell<LinuxCommon>>,
@@ -1042,6 +1047,7 @@ impl WaylandConnection {
         globals: WaylandRegistry,
         event_queue: wayland_client::EventQueue<WaylandClientStatePtr>,
         shared: bool,
+        native_host: Option<Rc<dyn crate::linux::HostLoop>>,
     ) -> anyhow::Result<(Self, wayland_client::EventQueue<WaylandClientStatePtr>)> {
         let qh = event_queue.handle();
         let mut seat: Option<wl_seat::WlSeat> = None;
@@ -1095,6 +1101,7 @@ impl WaylandConnection {
             qh.clone(),
             seat.clone(),
             frame_ping,
+            native_host,
         )
         .context("failed to bind required Wayland globals")?;
 

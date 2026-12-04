@@ -172,8 +172,8 @@ typedef struct ArdiaEngineWindowSurface { uint32_t size; uint32_t kind; uint64_t
   on the app side may block on the connection either: no `wl_display_roundtrip`, `wl_display_dispatch` or
   `registry_queue_init`, which all read. The app bootstraps asynchronously. It creates its registry on its own queue,
   sends a `wl_display.sync`, and carries on from the `done` callback, which arrives through the dispatch hook. GPUI's
-  Wayland client (`third_party/gpui/gpui_linux/src/linux/wayland/client.rs`) does a blocking bootstrap today, so the
-  attached mode previously used that blocking bootstrap. The experimental shared-display path now
+  Wayland client (`third_party/gpui/gpui_linux/src/linux/wayland/client.rs`) keeps its blocking bootstrap only for
+  standalone connections. The experimental shared-display path now
   waits for two asynchronous sync callbacks, first for the registry and then for bound outputs and
   seat state. It dispatches only pending events and leaves the display fd to Chromium. The engine
   invokes the dispatch hook after its normal UI-thread queue dispatch and after an Ozone roundtrip,
@@ -198,6 +198,27 @@ typedef struct ArdiaEngineWindowSurface { uint32_t size; uint32_t kind; uint64_t
   is not the engine's returns `ARDIA_ENGINE_ERROR_BAD_ARGUMENT`.
 - **Windows:** v1 engines take the `HWND` straight from `hostCall`'s `windowHandle`; `attachWindow` is optional there,
   but a v2 engine uses it to unhook its parent subclass before the window dies.
+
+The experimental `view.wayland` host verb accepts `op`, decimal-string `view` and `lease`,
+with the registered parent surface in `hostCall`'s `windowHandle`. `nativeView` returns the owned
+Ozone widget token on Wayland, not a `wl_surface *`. `attach` claims that token for one lease;
+`place` takes integer logical `x`, `y`, `width`, `height`, a finite `scale` in `(0, 16]`, and a
+same-parent decimal `above` token, or `"0"` for the parent. `hide` unmaps the page while retaining
+the lease; `detach` releases only the matching lease. Every reply is inline, and success is
+`{"ok":true}`. A late or duplicate reply cannot dereference a Rust stack context.
+
+The engine resolves tokens only against its live owned browsers, refuses retiring profiles and
+unregistered or mismatched parents, and validates sibling ownership before issuing any Wayland
+request. A page is claimed while its Ozone root surface is still roleless. It then gets only a
+`wl_subsurface` role, never an `xdg_toplevel`. Ozone owns and destroys the subsurface before the
+GPUI parent can disappear. The GPUI attachment holds a lease rather than a raw Chromium pointer,
+so page-first and parent-first teardown both fail safely.
+
+The first native-view adapter accepts only whole rectangular pages with no transform or fade.
+A crop, rounded hole or overlapping GPU paint hides that page. This is a test path for isolated
+synthetic windows. Correct clipped and rounded composition, shell overlays, keyboard shortcuts,
+IME, popups, fractional-scale transitions and a visible attached tab still require integrated
+implementation and proof before production native Wayland can be enabled.
 
 `windowHandle` is also the value every `hostCall` passes for that window, so one number names a window across the
 whole API.

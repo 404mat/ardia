@@ -1,0 +1,165 @@
+--- a/ui/platform_window/extensions/wayland_extension.h
++++ b/ui/platform_window/extensions/wayland_extension.h
+@@ -45,6 +45,12 @@
+
+ class COMPONENT_EXPORT(PLATFORM_WINDOW) WaylandToplevelExtension {
+  public:
++  virtual bool ClaimEmbeddedPage() { return false; }
++  virtual bool PlaceEmbeddedPage(void* parent, const gfx::Rect& bounds,
++                                float scale, void* above) { return false; }
++  virtual void HideEmbeddedPage() {}
++  virtual void* EmbeddedPageSurface() { return nullptr; }
++
+   // Starts a window dragging session from the owning platform window triggered
+   // by `event_source` (kMouse or kTouch) if it is not running yet. Under
+   // Wayland, window dragging is backed by a platform drag-and-drop session.
+--- a/ui/ozone/platform/wayland/host/wayland_toplevel_window.h
++++ b/ui/ozone/platform/wayland/host/wayland_toplevel_window.h
+@@ -47,6 +47,12 @@
+   WaylandToplevelWindow(const WaylandToplevelWindow&) = delete;
+   WaylandToplevelWindow& operator=(const WaylandToplevelWindow&) = delete;
+   ~WaylandToplevelWindow() override;
++
++  bool ClaimEmbeddedPage() override;
++  bool PlaceEmbeddedPage(void* parent, const gfx::Rect& bounds,
++                         float scale, void* above) override;
++  void HideEmbeddedPage() override;
++  void* EmbeddedPageSurface() override;
+
+   XdgToplevel* xdg_toplevel() const { return xdg_toplevel_.get(); }
+
+@@ -232,6 +238,10 @@
+   void TryAnnounceAppmenu();
+
+   std::unique_ptr<XdgToplevel> xdg_toplevel_;
++  bool embedded_page_ = false;
++  float embedded_scale_ = 1.0f;
++  wl::Object<wl_subsurface> embedded_subsurface_;
++  raw_ptr<wl_surface> embedded_parent_ = nullptr;
+
+   // True if it's maximized before requesting the window state change from the
+   // client.
+--- a/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
++++ b/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
+@@ -4,6 +4,7 @@
+
+ #include "ui/ozone/platform/wayland/host/wayland_toplevel_window.h"
+
++#include <cmath>
+ #include <string>
+
+ #include "base/logging.h"
+@@ -149,7 +150,70 @@
+   event_source->CancelActiveTouches(EventTimeForNow());
+ }
+
++bool WaylandToplevelWindow::ClaimEmbeddedPage() {
++  if (xdg_toplevel_) {
++    return false;
++  }
++  embedded_page_ = true;
++  return true;
++}
++
++void* WaylandToplevelWindow::EmbeddedPageSurface() {
++  return embedded_page_ ? root_surface()->surface() : nullptr;
++}
++
++bool WaylandToplevelWindow::PlaceEmbeddedPage(void* parent,
++                                             const gfx::Rect& bounds,
++                                             float scale,
++                                             void* above) {
++  auto* parent_surface = static_cast<wl_surface*>(parent);
++  if (!embedded_page_ || !parent_surface ||
++      parent_surface == root_surface()->surface() || bounds.IsEmpty() ||
++      !std::isfinite(scale) || scale <= 0.0f || scale > 16.0f ||
++      !connection()->subcompositor()) {
++    return false;
++  }
++  if (embedded_parent_ != parent_surface) {
++    HideEmbeddedPage();
++    embedded_subsurface_.reset(wl_subcompositor_get_subsurface(
++        connection()->subcompositor(), root_surface()->surface(), parent_surface));
++    if (!embedded_subsurface_) {
++      return false;
++    }
++    embedded_parent_ = parent_surface;
++    wl_subsurface_set_desync(embedded_subsurface_.get());
++  }
++  wl_subsurface_set_position(embedded_subsurface_.get(), bounds.x(), bounds.y());
++  wl_subsurface_place_above(embedded_subsurface_.get(),
++                           above ? static_cast<wl_surface*>(above) : parent_surface);
++  embedded_scale_ = scale;
++  SetWindowScale(scale);
++  SetBoundsInDIP(gfx::Rect(bounds.size()));
++  OnSurfaceConfigureEvent();
++  WaylandWindow::Show(true);
++  connection()->Flush();
++  return true;
++}
++
++void WaylandToplevelWindow::HideEmbeddedPage() {
++  if (!embedded_page_) {
++    return;
++  }
++  WaylandWindow::Hide();
++  embedded_subsurface_.reset();
++  embedded_parent_ = nullptr;
++  connection()->Flush();
++}
++
+ void WaylandToplevelWindow::Show(bool inactive) {
++  if (embedded_page_) {
++    if (embedded_subsurface_) {
++      OnSurfaceConfigureEvent();
++      WaylandWindow::Show(inactive);
++    }
++    return;
++  }
++
+   if (xdg_toplevel_) {
+     return;
+   }
+@@ -171,6 +235,11 @@
+ }
+
+ void WaylandToplevelWindow::Hide() {
++  if (embedded_page_) {
++    HideEmbeddedPage();
++    return;
++  }
++
+   if (!xdg_toplevel_) {
+     return;
+   }
+@@ -210,7 +279,7 @@
+ bool WaylandToplevelWindow::IsVisible() const {
+   // X and Windows return true if the window is minimized. For consistency, do
+   // the same.
+-  return !!xdg_toplevel_;
++  return embedded_page_ ? !!embedded_subsurface_ : !!xdg_toplevel_;
+ }
+
+ void WaylandToplevelWindow::SetTitle(const std::u16string& title) {
+@@ -482,6 +551,11 @@
+ }
+
+ void WaylandToplevelWindow::UpdateWindowScale(bool update_bounds) {
++  if (embedded_page_) {
++    SetWindowScale(embedded_scale_);
++    return;
++  }
++
+   auto old_scale = applied_state().window_scale;
+   WaylandWindow::UpdateWindowScale(update_bounds);
+   if (old_scale == applied_state().window_scale) {
+@@ -767,7 +841,8 @@
+ }
+
+ bool WaylandToplevelWindow::IsSurfaceConfigured() {
+-  return xdg_toplevel() ? xdg_toplevel()->IsConfigured() : false;
++  return embedded_page_ ? !!embedded_subsurface_
++                        : (xdg_toplevel() ? xdg_toplevel()->IsConfigured() : false);
+ }
+
+ void WaylandToplevelWindow::SetWindowGeometry(

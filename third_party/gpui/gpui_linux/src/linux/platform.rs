@@ -324,7 +324,10 @@ struct AttachedLoop {
     launched: Cell<bool>,
     suspended: Cell<bool>,
     quit: Cell<AttachedQuit>,
+    #[cfg(feature = "wayland")]
     launch_callback: RefCell<Option<Box<dyn FnOnce()>>>,
+    #[cfg(feature = "wayland")]
+    display_dispatch_scheduled: Cell<bool>,
     #[cfg(feature = "wayland")]
     wayland: RefCell<Option<crate::linux::SharedWaylandConnection>>,
 }
@@ -414,7 +417,10 @@ impl LinuxPlatform {
                 launched: Cell::new(false),
                 suspended: Cell::new(false),
                 quit: Cell::new(AttachedQuit::Idle),
+                #[cfg(feature = "wayland")]
                 launch_callback: RefCell::new(None),
+                #[cfg(feature = "wayland")]
+                display_dispatch_scheduled: Cell::new(false),
                 #[cfg(feature = "wayland")]
                 wayland: RefCell::new(None),
             });
@@ -429,16 +435,50 @@ impl LinuxPlatform {
                 let this = Rc::downgrade(&platform);
                 let host = attached.host.clone();
                 attached.host.set_display_dispatch(Some(Box::new(move || {
+                    let Some(platform) = this.upgrade() else {
+                        return;
+                    };
+                    if platform
+                        .attached
+                        .as_ref()
+                        .unwrap()
+                        .display_dispatch_scheduled
+                        .replace(true)
+                    {
+                        return;
+                    }
                     let this = this.clone();
                     host.post_task(
                         std::time::Duration::ZERO,
                         Box::new(move || {
                             if let Some(platform) = this.upgrade() {
+                                platform
+                                    .attached
+                                    .as_ref()
+                                    .unwrap()
+                                    .display_dispatch_scheduled
+                                    .set(false);
                                 platform.dispatch_shared_wayland();
                             }
                         }),
                     );
                 })))?;
+                let this = Rc::downgrade(&platform);
+                attached.host.post_task(
+                    std::time::Duration::from_secs(10),
+                    Box::new(move || {
+                        if let Some(platform) = this.upgrade()
+                            && platform.connection.borrow().is_headless()
+                        {
+                            let attached = platform.attached.as_ref().unwrap();
+                            log::error!("shared Wayland initialization timed out");
+                            attached.host.set_display_dispatch(None).log_err();
+                            attached.wayland.borrow_mut().take();
+                            attached.launch_callback.borrow_mut().take();
+                            platform.request_attached_quit();
+                        }
+                    }),
+                );
                 platform.watch_host_loop()?;
                 return Ok(platform);
             }
@@ -510,6 +550,7 @@ impl LinuxPlatform {
                 self.loop_handle.clone(),
                 self.common.clone(),
                 &GraphicalEnvironment::detect(),
+                attached.host.clone(),
             )
         };
         match result {

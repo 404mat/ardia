@@ -174,6 +174,7 @@ pub struct TableLoop {
     stopped: Cell<bool>,
     wayland_display: Option<std::ptr::NonNull<c_void>>,
     set_display_dispatch: Option<SetDisplayDispatchFn>,
+    wayland_views: Option<crate::wayland_views::WaylandViews>,
 }
 
 impl TableLoop {
@@ -204,12 +205,18 @@ impl TableLoop {
             stopped: Cell::new(false),
             wayland_display,
             set_display_dispatch: table.set_display_dispatch,
+            wayland_views: wayland_display
+                .and(table.host_call)
+                .map(crate::wayland_views::WaylandViews::new),
         }))
     }
 
     pub fn stop(&self) {
         if self.stopped.replace(true) {
             return;
+        }
+        if let Some(views) = &self.wayland_views {
+            views.stop();
         }
         if let Some(set) = self.set_display_dispatch {
             unsafe { set(None, std::ptr::null_mut()) };
@@ -291,6 +298,17 @@ impl HostLoop for TableLoop {
             let refused = REGISTRY.with_borrow_mut(|registry| registry.tasks.remove(&id));
             drop(refused);
         }
+    }
+
+    fn attach_wayland_view(
+        &self,
+        parent: u64,
+        view: u64,
+    ) -> anyhow::Result<Box<dyn gpui_platform::WaylandNativeView>> {
+        self.wayland_views
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("the engine has no Wayland page adapter"))?
+            .attach(parent, view)
     }
 
     fn wayland_display(&self) -> Option<SharedWaylandDisplay> {

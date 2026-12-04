@@ -28,6 +28,17 @@
  },
  "rows": [
   {
+   "id": "linux-wayland-native-host",
+   "source": "native",
+   "guard": "Experimental shared-display startup requires matching libwayland implementations and toolkit-owned surface/output tags. Registered parent surfaces must use the engine display and match their numeric handles. Placement resolves only live owned page tokens, checks the lease and same-parent sibling, rejects retiring profiles and invalid dimensions or scale, and hides unsupported composition. Native callbacks use registry IDs rather than borrowed Rust stack pointers.",
+   "checks": [
+    "engine/ardiacore-linux/tests/test_wayland_transport.py#def test_foreign_objects_and_library_identity",
+    "engine/ardiacore-linux/tests/test_wayland_transport.py#def test_embedded_page_claim_scale_stacking_and_teardown",
+    "engine/ardiacore-linux/tests/app_host_core_test.cc#void TestWindowSurfaceAndAttachedWindows"
+   ],
+   "detected": false
+  },
+  {
    "id": "desktop-capture-block-query",
    "source": "frame",
    "guard": "Overlay availability requires a negotiated version-one block lookup, wheel and page-agent contract plus binary viewport capture support. Lookup carries the displayed native frame lease and bounded page coordinates, never caller code. Native pins the original tab/document and validates viewport and scroll geometry around its fixed isolated query. App keeps at most twelve finite positive rectangles and accepts a reply only for the current preview, scroll generation and capture session. Missing capabilities disable the overlay in mixed binaries.",

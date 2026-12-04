@@ -103,7 +103,7 @@ bool IsRunningOnX11() {
 }
 
 uint32_t X11WindowOf(BrowserWindowInterface* browser) {
-  if (!browser) {
+  if (!IsRunningOnX11() || !browser) {
     return 0;
   }
   ui::BaseWindow* window = browser->GetWindow();
