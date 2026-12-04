@@ -3302,6 +3302,7 @@ mod tests {
         assert_eq!(show_calls().len(), shown_before_quit);
 
         let while_quitting = Rect::new(240.0, 45.0, 760.0, 600.0);
+        transport.fail_shows.lock().clear();
         transport
             .fail_shows
             .lock()
