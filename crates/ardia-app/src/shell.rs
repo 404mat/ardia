@@ -287,7 +287,11 @@ impl Shell {
                         .import_progress()
                         .is_some_and(|progress| progress.run == run && !progress.finished)
                 }) {
-                    self.coordinator.answer_confirm(request.id, request.unshown);
+                    self.coordinator.complete_confirmation(request.id, None);
+                    return;
+                }
+                if request.requires_visible && !self.coordinator.a_person_can_see_questions() {
+                    self.coordinator.complete_confirmation(request.id, None);
                     return;
                 }
                 let coordinator = self.coordinator.clone();
@@ -308,27 +312,31 @@ impl Shell {
                 let prompt = shown.and_then(|handle| {
                     handle
                         .update(cx, |_, window, cx| {
-                            window.prompt(
+                            if request.requires_visible && !window.is_visible() {
+                                return None;
+                            }
+                            Some(window.prompt(
                                 gpui::PromptLevel::Warning,
                                 &request.title,
                                 Some(&request.message),
                                 &request.buttons(),
                                 cx,
-                            )
+                            ))
                         })
                         .ok()
+                        .flatten()
                 });
                 let id = request.id;
                 let carried = crate::counted::carried();
                 match prompt {
                     Some(prompt) => cx
                         .spawn(async move |_| {
-                            let chose = request.answered(prompt.await.ok());
+                            let chose = request.seen_answer(prompt.await.ok());
                             let _counting = carried.enter();
-                            coordinator.answer_confirm(id, chose)
+                            coordinator.complete_confirmation(id, chose)
                         })
                         .detach(),
-                    None => coordinator.answer_confirm(id, request.answered(None)),
+                    None => coordinator.complete_confirmation(id, None),
                 }
             }
             ShellEffect::ConfirmCloseWithDownloads {
@@ -1614,6 +1622,96 @@ mod tests {
         let counts = ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
         assert_eq!(counts["dock_reopens"], 2);
         assert_eq!(counts["dock_reopens_past_floating"], 1);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[gpui::test]
+    fn seen_confirmations_keep_accept_cancel_and_unshown_separate(cx: &mut gpui::TestAppContext) {
+        use ardia_engine::{BrowserEngine, MockBrowserEngine};
+        use std::sync::Arc;
+
+        let _scope = crate::control_scope::ControlScope::isolated();
+        for background in [false, true] {
+            let store = Arc::new(ardia_state::BrowserStore::in_memory(
+                ardia_state::BrowserState::from_session(
+                    ardia_state::persistence::session::SessionData::fresh(Default::default()),
+                    1_795_000_000_000,
+                ),
+                ardia_state::ids::IdGen::with_launch("seen-confirmation"),
+            ));
+            let window = store.snapshot().window_order[0].clone();
+            let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
+            let app = crate::AppCoordinator::new(
+                store,
+                engine,
+                crate::CoordinatorConfig {
+                    background,
+                    ..Default::default()
+                },
+            );
+            app.start();
+            app.pump();
+            app.take_effects();
+            let question = || ardia_ui::settings::delete_profile_question("Work");
+            if background {
+                let mut reply = app.ask_in_window_seen(&window, question());
+                assert_eq!(reply.try_recv().unwrap(), Some(None));
+                assert!(
+                    !app.take_effects().iter().any(|effect| matches!(
+                        effect,
+                        crate::coordinator::ShellEffect::Confirm(_)
+                    ))
+                );
+                continue;
+            }
+            let handle = cx.update(|cx| {
+                super::open_placeholder(cx, &app, Some(window.clone()), "Confirmation", None)
+                    .unwrap()
+            });
+            ardia_ui::UiHost::register_gpui_window(&*app, window.clone(), handle);
+            let mut shell = super::Shell::new(app.clone(), super::ShellMode::Standalone);
+            cx.update(|cx| cx.reset_prompt_builder());
+            for (button, expected) in [(question().confirm, true), ("Cancel".to_owned(), false)] {
+                let mut reply = app.ask_in_window_seen(&window, question());
+                assert_eq!(reply.try_recv().unwrap(), None);
+                cx.update(|cx| {
+                    shell.apply_effects(cx);
+                });
+                assert!(cx.has_pending_prompt());
+                cx.simulate_prompt_answer(&button);
+                cx.run_until_parked();
+                app.poll_parked();
+                assert_eq!(reply.try_recv().unwrap(), Some(Some(expected)));
+            }
+            cx.update(|cx| cx.set_prompt_builder(gpui::fallback_prompt_renderer));
+            let mut reply = app.ask_in_window_seen(&window, question());
+            cx.update(|cx| {
+                shell.apply_effects(cx);
+            });
+            cx.run_until_parked();
+            cx.simulate_keystrokes(handle, "escape");
+            cx.run_until_parked();
+            app.poll_parked();
+            assert_eq!(reply.try_recv().unwrap(), Some(Some(false)));
+            cx.simulate_window_visibility_change(handle, gpui::WindowVisibility::Hidden);
+            let mut reply = app.ask_in_window_seen(&window, question());
+            cx.update(|cx| {
+                shell.apply_effects(cx);
+            });
+            app.poll_parked();
+            assert_eq!(reply.try_recv().unwrap(), Some(None));
+            cx.update(|cx| {
+                handle
+                    .update(cx, |_, window, _| window.remove_window())
+                    .unwrap()
+            });
+            let mut reply = app.ask_in_window_seen(&window, question());
+            cx.update(|cx| {
+                shell.apply_effects(cx);
+            });
+            app.poll_parked();
+            assert_eq!(reply.try_recv().unwrap(), Some(None));
+        }
     }
 
     #[gpui::test]
