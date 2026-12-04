@@ -418,7 +418,7 @@ impl<'a> Tx<'a> {
                 Ok(())
             }
             Action::SwitchProfile { window, profile } => self.switch_profile(&window, &profile),
-            Action::PromoteLittleArdia { window } => self.promote_little(&window).map(|_| ()),
+            Action::PromoteLittleArdia { window } => self.promote_little(&window),
             Action::NewTab { window, tab } => self.new_tab(&window, tab).map(|_| ()),
             Action::ActivateTab { tab } => {
                 self.require_tab(&tab)?;
@@ -436,6 +436,10 @@ impl<'a> Tx<'a> {
             }
             Action::CloseSyncedTabs { tabs } => {
                 self.close_tabs_recording(&tabs, false, false);
+                Ok(())
+            }
+            Action::CloseTabsClosedElsewhere { tabs } => {
+                self.close_tabs_closed_elsewhere(&tabs);
                 Ok(())
             }
             Action::ForgetTabs { tabs } => {
@@ -555,7 +559,9 @@ impl<'a> Tx<'a> {
                 self.forget_pages(&tabs);
                 Ok(())
             }
-            Action::DuplicateTab { tab } => self.duplicate(&tab).map(|_| ()),
+            Action::DuplicateTab { tab, background } => {
+                self.duplicate(&tab, background).map(|_| ())
+            }
             Action::SelectTabs { window, tabs } => {
                 let valid: Vec<TabId> = tabs
                     .into_iter()
