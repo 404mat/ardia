@@ -1261,11 +1261,13 @@ fn a_profile_add_replayed_at_launch_finishes_the_steps_a_crash_cut_short() {
     let work = create_profile(&store, "Work");
     let side = create_profile(&store, "Side");
     let host = super::host::SyncHost::detached(store.clone());
+    let directory = tempfile::tempdir().unwrap();
     let outside = super::outside::EngineOutside::new(
         host,
-        Arc::new(FileKeyStore::new(tempfile::tempdir().unwrap().path())),
+        Arc::new(FileKeyStore::new(directory.path())),
         Arc::new(super::keys::KeyState::default()),
         Arc::new(PlainFolders),
+        directory.path(),
     );
     let effect = store::Effect::CreateProfile {
         profile: side.as_str().to_owned(),
