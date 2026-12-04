@@ -277,6 +277,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_frame_drawn_before_the_period_began_is_not_counted_for_its_window() {
+        let _lock = lock();
+        record::reset_for_tests();
+        let window = 9_004;
+        let mut frames = WindowFrames::new(FrameSlot::Main, window);
+        let drawn_before = Instant::now();
+        record::period_began_at(now_ns() + 1);
+        frames.presented(&drawn(drawn_before, [1, 1, 1], 1));
+        assert_eq!(window_frame_counts(window).frames, 0);
+        frames.presented(&drawn(
+            Instant::now() + Duration::from_millis(5),
+            [1, 1, 1],
+            1,
+        ));
+        assert_eq!(window_frame_counts(window).frames, 1);
+        record::reset_for_tests();
+    }
+
+    #[test]
     fn modes_come_from_the_environment() {
         assert_eq!(Mode::from_env(None), Mode::On);
         assert_eq!(Mode::from_env(Some("0")), Mode::On);

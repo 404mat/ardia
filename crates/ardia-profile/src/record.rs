@@ -795,10 +795,13 @@ pub(crate) fn record_frame(slot: FrameSlot, window: u64, frame: &PresentedFrame,
     let (input, input_period) = if window == 0 {
         (0, 0)
     } else {
+        let counted = began_this_period(ns_at(frame.draw_start));
         with_window(window, Some(slot), |entry| {
-            entry.counts.frames += 1;
-            entry.counts.late += u64::from(frame.late());
-            entry.counts.dropped += dropped;
+            if counted {
+                entry.counts.frames += 1;
+                entry.counts.late += u64::from(frame.late());
+                entry.counts.dropped += dropped;
+            }
             (std::mem::take(&mut entry.input_ns), entry.input_period)
         })
         .unwrap_or((0, 0))
