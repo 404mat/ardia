@@ -801,8 +801,70 @@ def landed_in_base(directory, base, paths_to_blobs):
     return True
 
 
-def base_changes_preserved(directory, inputs, recorded_base, recorded_blobs, pushed_base, pushed_blobs):
-    if recorded_base == pushed_base or contains_base(directory, pushed_base, recorded_base):
+def commit_parents(directory, commit):
+    if commit == EMPTY_TREE:
+        return []
+    line = output_of(directory, "rev-list", "--parents", "-n", "1", commit)
+    return line.split()[1:] if line else []
+
+
+def base_edit_preserved(directory, path, prior, recorded_base, pushed_base, strict_lines=True):
+    at_base = None if recorded_base == EMPTY_TREE else blob_bytes(directory, f"{recorded_base}:{path}")
+    after = None if pushed_base == EMPTY_TREE else blob_bytes(directory, f"{pushed_base}:{path}")
+    if at_base == after:
+        return True
+    if at_base is not None and after is None:
+        return False
+    before = None if prior == EMPTY_TREE else blob_bytes(directory, f"{prior}:{path}")
+    if before == at_base:
+        return True
+    if before == after:
+        return False
+    if at_base is None:
+        return False
+    if not strict_lines:
+        return True
+    before_lines = [] if before is None else before.splitlines(True)
+    at_base_lines = at_base.splitlines(True)
+    after_lines = after.splitlines(True)
+    added = [
+        (j1, j2)
+        for tag, _, _, j1, j2 in difflib.SequenceMatcher(None, before_lines, at_base_lines, autojunk=False).get_opcodes()
+        if tag in ("insert", "replace")
+    ]
+    removed = [
+        (i1, i2)
+        for tag, i1, i2, _, _ in difflib.SequenceMatcher(None, at_base_lines, after_lines, autojunk=False).get_opcodes()
+        if tag in ("delete", "replace")
+    ]
+    return not any(add_start < rem_end and rem_start < add_end for add_start, add_end in added for rem_start, rem_end in removed)
+
+
+def base_changes_preserved(directory, inputs, recorded_base, recorded_blobs, pushed_base, pushed_blobs, sha=None):
+    if recorded_base == pushed_base:
+        return True
+    if contains_base(directory, pushed_base, recorded_base):
+        if sha and contains_base(directory, sha, pushed_base):
+            return True
+        try:
+            advanced = own_changes(directory, pushed_base, inputs, recorded_base)
+        except RuntimeError:
+            return False
+        if not advanced:
+            return True
+        advanced_blobs = {change.split(" ", 2)[2]: change.split(" ", 2)[1] for change in advanced}
+        untouched = [path for path in advanced_blobs if path not in recorded_blobs and path not in pushed_blobs]
+        if not untouched:
+            return True
+        origin_base = merge_base(directory, recorded_base)
+        stacked = origin_base != recorded_base
+        priors = [origin_base] if stacked else commit_parents(directory, recorded_base)
+        for path in untouched:
+            if set(advanced_blobs[path]) == {"0"}:
+                return False
+            for prior in priors:
+                if not base_edit_preserved(directory, path, prior, recorded_base, pushed_base, strict_lines=stacked):
+                    return False
         return True
     common = EMPTY_TREE if EMPTY_TREE in (recorded_base, pushed_base) else (output_of(directory, "merge-base", recorded_base, pushed_base) or EMPTY_TREE)
     try:
@@ -811,22 +873,20 @@ def base_changes_preserved(directory, inputs, recorded_base, recorded_blobs, pus
         return False
     if not base_diff:
         return True
-    try:
-        main_paths = set(changed_paths(own_changes(directory, pushed_base, inputs, common)))
-    except RuntimeError:
-        return False
     for path in changed_paths(base_diff):
-        if path not in main_paths and path not in recorded_blobs and path not in pushed_blobs:
+        if path in recorded_blobs or path in pushed_blobs:
+            continue
+        if not base_edit_preserved(directory, path, common, recorded_base, pushed_base, strict_lines=True):
             return False
     return True
 
 
-def same_own_changes(directory, inputs, recorded, recorded_base, pushed, pushed_base):
+def same_own_changes(directory, inputs, recorded, recorded_base, pushed, pushed_base, sha=None):
     if not recorded_base:
         return recorded == pushed
     recorded_blobs = {change.split(" ", 2)[2]: change.split(" ", 2)[1] for change in recorded}
     pushed_blobs = {change.split(" ", 2)[2]: change.split(" ", 2)[1] for change in pushed}
-    if not base_changes_preserved(directory, inputs, recorded_base, recorded_blobs, pushed_base, pushed_blobs):
+    if not base_changes_preserved(directory, inputs, recorded_base, recorded_blobs, pushed_base, pushed_blobs, sha=sha):
         return False
     if recorded == pushed:
         return True
@@ -1194,7 +1254,7 @@ def contains_base(top, commit, recorded_base):
     return recorded_base == EMPTY_TREE or is_ancestor(top, recorded_base, commit)
 
 
-def ci_run_changes(top, inputs, commit, sha, recorded_base, recomputed_base):
+def ci_run_changes(top, inputs, commit, sha, recorded_base, recomputed_base, pushed_base):
     if not recorded_base:
         if not recomputed_base or not contains_base(top, commit, recomputed_base):
             return None, None
@@ -1208,10 +1268,10 @@ def ci_run_changes(top, inputs, commit, sha, recorded_base, recomputed_base):
     if contains_base(top, commit, recorded_base):
         return recorded_base, own_changes(top, sha, inputs, recorded_base)
     if recomputed_base and contains_base(top, commit, recomputed_base) and contains_base(top, recorded_base, recomputed_base):
-        combined = sorted(
-            set(own_changes(top, sha, inputs, recomputed_base)) | set(own_changes(top, sha, inputs, recorded_base))
-        )
-        return recomputed_base, combined
+        changes = own_changes(top, sha, inputs, recomputed_base)
+        if pushed_base != recomputed_base:
+            changes = sorted(set(changes) | set(own_changes(top, sha, inputs, recorded_base)))
+        return recomputed_base, changes
     return None, None
 
 
@@ -1232,12 +1292,12 @@ def records_cover(top, inputs, commit, measures, offline=False):
             if untested(tested, changed_paths(pushed)):
                 continue
             try:
-                run_base, changes = ci_run_changes(top, inputs, commit, sha, recorded_base, base_of(sha))
+                run_base, changes = ci_run_changes(top, inputs, commit, sha, recorded_base, base_of(sha), base)
             except RuntimeError:
                 continue
             if not run_base:
                 continue
-            if same_own_changes(top, inputs, changes, run_base, pushed, base):
+            if same_own_changes(top, inputs, changes, run_base, pushed, base, sha=sha):
                 return True, False, None
     return False, rate_limited, unreachable
 

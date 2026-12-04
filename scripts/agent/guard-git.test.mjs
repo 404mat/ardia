@@ -2119,6 +2119,83 @@ test("a deleted checked file replaced by a directory on main counts as landed, w
   assert.equal(push(nonZero.tree), "blocked");
 });
 
+test("a descendant stacked base or main commit that reverts or deletes a checked base Rust file is blocked, while a new main file stays allowed", () => {
+  const stackedCi = stackedFixture();
+  pushBase(stackedCi);
+  startLayer(stackedCi);
+  const onStackedCi = { ...stackedCi, tree: stackedCi.layer };
+  mkdirSync(join(stackedCi.base, "gh"), { recursive: true });
+  const [stackedCiBase, stackedCiCrates] = checks(stackedCi.layer, ["--print-scope"]).stdout.trim().split("\n");
+  ciRun(onStackedCi, rustGit(stackedCi.layer, "rev-parse", "HEAD"), { base: stackedCiBase, crates: stackedCiCrates });
+  rustGit(stackedCi.tree, "checkout", "origin/main", "--", "crates/ardia-state/src/lib.rs");
+  rustGit(stackedCi.tree, "commit", "-q", "-m", "revert stack-base Rust edit");
+  passingChecks(stackedCi.tree);
+  pushBase(stackedCi);
+  rustGit(stackedCi.layer, "fetch", "-q", "origin");
+  rustGit(stackedCi.layer, "merge", "-q", "--no-edit", "origin/stack-base");
+  assert.equal(pushWithGh(onStackedCi), "blocked");
+
+  const stackedLocal = stackedFixture();
+  pushBase(stackedLocal);
+  startLayer(stackedLocal);
+  passingChecks(stackedLocal.layer);
+  rustGit(stackedLocal.tree, "checkout", "origin/main", "--", "crates/ardia-state/src/lib.rs");
+  rustGit(stackedLocal.tree, "commit", "-q", "-m", "revert stack-base Rust edit for local");
+  passingChecks(stackedLocal.tree);
+  pushBase(stackedLocal);
+  rustGit(stackedLocal.layer, "fetch", "-q", "origin");
+  rustGit(stackedLocal.layer, "merge", "-q", "--no-edit", "origin/stack-base");
+  assert.equal(push(stackedLocal.layer), "blocked");
+
+  const mainReverted = stackedFixture();
+  pushBase(mainReverted);
+  startLayer(mainReverted);
+  const onMainReverted = { ...mainReverted, tree: mainReverted.layer };
+  mkdirSync(join(mainReverted.base, "gh"), { recursive: true });
+  const [ffBase, ffCrates] = checks(mainReverted.layer, ["--print-scope"]).stdout.trim().split("\n");
+  ciRun(onMainReverted, rustGit(mainReverted.layer, "rev-parse", "HEAD"), { base: ffBase, crates: ffCrates });
+  passingChecks(mainReverted.layer);
+  const beforeMainFf = rustGit(mainReverted.tree, "rev-parse", "origin/main");
+  rustGit(mainReverted.tree, "push", "-q", "origin", "stack-base:refs/heads/main");
+  execFileSync("git", ["clone", "-q", mainReverted.origin, mainReverted.other], { env: quietEnv() });
+  rustGit(mainReverted.other, "checkout", beforeMainFf, "--", "crates/ardia-state/src/lib.rs");
+  rustGit(mainReverted.other, "commit", "-q", "-m", "revert fast-forwarded base on main");
+  rustGit(mainReverted.other, "push", "-q", "origin", "HEAD:main");
+  rustGit(mainReverted.other, "push", "-q", "origin", "--delete", "stack-base");
+  rustGit(mainReverted.layer, "fetch", "-q", "--prune", "origin");
+  rustGit(mainReverted.layer, "merge", "-q", "--no-edit", "origin/main");
+  assert.equal(pushWithGh(onMainReverted), "blocked");
+  assert.equal(push(mainReverted.layer), "blocked");
+
+  const addedOnMain = rustFixture();
+  commitFile(addedOnMain.tree, "crates/ardia-ui/src/lib.rs", "pub fn ui_branch() {}\n");
+  passingChecks(addedOnMain.tree);
+  execFileSync("git", ["clone", "-q", addedOnMain.origin, addedOnMain.other], { env: quietEnv() });
+  commitFile(addedOnMain.other, "crates/ardia-state/src/brand_new.rs", "pub fn added_on_main() {}\n");
+  rustGit(addedOnMain.other, "push", "-q", "origin", "HEAD:main");
+  rustGit(addedOnMain.tree, "fetch", "-q", "origin");
+  rustGit(addedOnMain.tree, "merge", "-q", "--no-edit", "origin/main");
+  assert.equal(push(addedOnMain.tree), "allowed", blockMessage(addedOnMain.tree));
+});
+
+test("a checked layer that cancels a stacked edit and is rewritten onto the same main base still counts", () => {
+  const fixture = stackedFixture();
+  pushBase(fixture);
+  startLayer(fixture);
+  const { layer } = fixture;
+  rustGit(layer, "checkout", "origin/main", "--", "crates/ardia-state/src/lib.rs");
+  rustGit(layer, "commit", "-q", "-m", "cancel stack-base state edit");
+  const onLayer = { ...fixture, tree: layer };
+  mkdirSync(join(fixture.base, "gh"), { recursive: true });
+  const [baseSha] = checks(layer, ["--print-scope"]).stdout.trim().split("\n");
+  ciRun(onLayer, rustGit(layer, "rev-parse", "HEAD"), { base: baseSha, crates: "ardia-ui" });
+
+  rustGit(layer, "config", "--unset", "branch.layer.ardiaBase");
+  rustGit(layer, "reset", "-q", "--hard", "origin/main");
+  commitFile(layer, "crates/ardia-ui/src/lib.rs", "pub fn layer_change() {}\n");
+  assert.equal(pushWithGh(onLayer), "allowed", blockMessageWithGh(onLayer));
+});
+
 test("a stacked base confirmed by this checkout's own record stays confirmed after the layer's run replaces it", () => {
   const fixture = stackedFixture();
   const { tree } = fixture;
