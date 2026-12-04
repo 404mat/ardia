@@ -27,5 +27,14 @@ jobs:
           cmp scripts/windows/engine/inputs/Ardia.ico "$TREE_ROOT/chromium_git/chromium/src/chrome/app/theme/chromium/win/chromium.ico"
       - name: Compile against the Windows x64 tree
         run: scripts/engine/ci/tree.sh build --platform win-x64 --root "$TREE_ROOT" --budget-minutes 25
+      - name: Package the test engine
+        run: scripts/engine/ci/tree.sh package --platform win-x64 --root "$TREE_ROOT" --dest "$RUNNER_TEMP/engine"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: engine-dev-win-x64
+          path: ${{ runner.temp }}/engine
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
       - if: always()
         run: scripts/engine/ci/tree.sh release --root "$TREE_ROOT"
