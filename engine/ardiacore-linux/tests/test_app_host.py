@@ -322,16 +322,23 @@ Log("stop_fn_(now)", 'x', 1'000);
 
         self.assertIn('if (std::exchange(library_stopped_, true)) {', body('  void StopLibrary() {'))
         self.assertEqual(host.count('browser_observation_.Reset();'), 1)
+        def in_order(text, calls, where):
+            places = [text.find(call) for call in calls]
+            self.assertNotIn(-1, places, f'{where} is missing one of {calls}')
+            self.assertEqual(places, sorted(places), f'{where} must run {calls} in this order')
+
         for stop in ('  void StopLibrary() {', '  void FailStart('):
-            steps = body(stop)
-            for call in ('DetachAllWindows();', 'StopWatchingBrowsers();', 'weak_factory_.InvalidateWeakPtrs();'):
-                self.assertIn(call, steps, stop)
-            self.assertLess(steps.index('DetachAllWindows();'), steps.index('StopWatchingBrowsers();'), stop)
+            in_order(body(stop), ('DetachAllWindows();', 'StopWatchingBrowsers();', 'weak_factory_.InvalidateWeakPtrs();'), stop)
         watching = body('  void StopWatchingBrowsers() {')
-        for cleared in ('TabStripModelObserver::StopObservingAll(this);', 'hosted_.clear();', 'foreign_.clear();',
-                        'popup_browsers_.clear();', 'browser_observation_.Reset();'):
-            self.assertIn(cleared, watching)
-        self.assertIn('if (library_stopped_ || quit_committed_) {', body('  void FinishCreateTab('))
+        for cleared in ('hosted_.clear();', 'foreign_.clear();', 'popup_browsers_.clear();', 'browser_observation_.Reset();'):
+            in_order(watching, ('TabStripModelObserver::StopObservingAll(this);', cleared), 'StopWatchingBrowsers()')
+        create = body('  void FinishCreateTab(')
+        guard = create.index('if (library_stopped_ || quit_committed_) {')
+        guard_block = create[guard:create.index('\n    }\n', guard)]
+        self.assertIn('reply.SendError(', guard_block)
+        self.assertIn('return;', guard_block)
+        for later in ('if (!profile) {', 'NewPage(', 'FindTab(key)'):
+            self.assertLess(guard, create.index(later), later)
 
     def test_app_host_wires_v2_api_never_dlcloses_and_hooks_lifecycle(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()
