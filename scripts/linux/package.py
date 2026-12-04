@@ -180,7 +180,15 @@ def normalize_modes(root):
         path.chmod(0o755 if path.is_dir() or path.stat().st_mode & 0o111 else 0o644)
 
 
-def package(output, app_lib, destination, content_blocker=None, version=None, cli=None, deb=None, appimage=None, update_verify=None, rpm=None, plugin_host=None, xz_level=6):
+def check_plugin_launcher(path, require_executable=True):
+    if not path.is_file() or (require_executable and not os.access(path, os.X_OK)):
+        raise ValueError(f'no executable ardia-plugin-launcher at {path}')
+    problem = static_x86_64_executable_problem(path.read_bytes())
+    if problem:
+        raise ValueError(f'{path} {problem}')
+
+
+def package(output, app_lib, destination, content_blocker=None, version=None, cli=None, deb=None, appimage=None, update_verify=None, rpm=None, plugin_host=None, plugin_launcher=None, xz_level=6):
     if version is not None:
         check_version(version)
     if deb is not None:
@@ -189,6 +197,8 @@ def package(output, app_lib, destination, content_blocker=None, version=None, cl
         linux_formats.deb_version(version)
     if update_verify is not None and not update_verify.is_file():
         raise ValueError(f'no ardia-update-verify at {update_verify}')
+    if plugin_launcher is not None:
+        check_plugin_launcher(plugin_launcher, require_executable=False)
     if rpm is not None:
         if version is None:
             raise ValueError('a package with an .rpm needs --version')
@@ -235,6 +245,9 @@ def package(output, app_lib, destination, content_blocker=None, version=None, cl
         if update_verify is not None:
             shutil.copyfile(update_verify, runtime / 'ardia-update-verify')
             (runtime / 'ardia-update-verify').chmod(0o755)
+        if plugin_launcher is not None:
+            shutil.copyfile(plugin_launcher, runtime / 'ardia-plugin-launcher')
+            (runtime / 'ardia-plugin-launcher').chmod(0o755)
         shutil.copyfile(UPDATE_KEY, runtime / 'linux-update.pem')
         (runtime / 'linux-update.pem').chmod(0o644)
         if version is not None:
@@ -272,6 +285,8 @@ def package(output, app_lib, destination, content_blocker=None, version=None, cl
             shutil.copyfile(icon, target)
         if update_verify is not None:
             check_update_verify(runtime / 'ardia-update-verify')
+        if plugin_launcher is not None:
+            check_plugin_launcher(runtime / 'ardia-plugin-launcher')
         normalize_modes(root)
         write_archive(root, destination, xz_level)
         if deb is not None:
@@ -318,8 +333,14 @@ def main():
     parser.add_argument('--deb', type=pathlib.Path, help='also build a .deb at this path (dpkg-deb and readelf; needs --version)')
     parser.add_argument('--appimage', type=pathlib.Path, help='also build an AppImage at this path (a pinned type 2 runtime and mksquashfs)')
     parser.add_argument('--update-verify', type=pathlib.Path, help=f'the {UPDATE_VERIFY_TARGET} ardia-update-verify to bundle in lib/ardia, as scripts/linux/update-verify.sh builds it (without it the package never updates itself)')
+    parser.add_argument('--plugin-launcher', type=pathlib.Path, help='the static x86_64 ardia-plugin-launcher to bundle in lib/ardia (required unless --without-plugin-launcher)')
+    parser.add_argument('--without-plugin-launcher', action='store_true', help='build a package with no lib/ardia/ardia-plugin-launcher, where desktop plugins cannot run')
     parser.add_argument('--rpm', type=pathlib.Path, help='also build an .rpm at this path (rpmbuild; needs --version)')
     args = parser.parse_args()
+    if args.plugin_launcher is None and not args.without_plugin_launcher:
+        parser.error('a package needs --plugin-launcher (packages/plugin-broker/plugins.md says how to build it), or --without-plugin-launcher for one that runs no desktop plugins')
+    if args.plugin_launcher is not None and args.without_plugin_launcher:
+        parser.error('--plugin-launcher and --without-plugin-launcher contradict each other')
     if args.cli is not None and args.version is None:
         parser.error('--cli needs --version')
     for flag in ('deb', 'rpm'):
@@ -332,11 +353,14 @@ def main():
         appimage = args.appimage.resolve() if args.appimage else None
         update_verify = args.update_verify.resolve() if args.update_verify else None
         plugin_host = args.plugin_host.resolve() if args.plugin_host else None
+        plugin_launcher = args.plugin_launcher.resolve() if args.plugin_launcher else None
         if update_verify is None:
             print('package.py: no --update-verify, so this package has no lib/ardia/ardia-update-verify and its kind is "unsupported noVerifier": it never updates itself', file=sys.stderr)
+        if plugin_launcher is None:
+            print('package.py: no --plugin-launcher, so this package has no lib/ardia/ardia-plugin-launcher and desktop plugins cannot run', file=sys.stderr)
         rpm = args.rpm.resolve() if args.rpm else None
         print(package(args.out.resolve(), args.app_lib.resolve(), args.destination.resolve(), blocker, args.version, cli, deb, appimage,
-                      update_verify=update_verify, rpm=rpm, plugin_host=plugin_host, xz_level=args.xz_level))
+                      update_verify=update_verify, rpm=rpm, plugin_host=plugin_host, plugin_launcher=plugin_launcher, xz_level=args.xz_level))
     except (ValueError, OSError, json.JSONDecodeError, subprocess.CalledProcessError) as error:
         parser.error(str(error))
 
