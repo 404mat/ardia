@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
-import { FlatList, Image, Pressable, StyleSheet, Text, View, type ViewInstance } from "react-native";
-import Animated, { FadeIn, FadeOut, SlideInDown, SlideOutDown, useAnimatedStyle, useSharedValue, withSpring } from "react-native-reanimated";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { FlatList, Image, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View, type ViewInstance } from "react-native";
+import Animated, { FadeIn, FadeOut, runOnJS, SlideInDown, SlideOutDown, useAnimatedStyle, useSharedValue, withSpring, withTiming } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useSystemBars } from "../../state/app/systemBars";
 import { closeReader, readableContent, setReaderSerif, setReaderStep, setReaderTheme, type ReadableContent } from "../../state/page/actions";
@@ -18,6 +18,7 @@ import {
   type ReaderTheme,
 } from "../../state/page/pagePrompts";
 import { copy } from "../../lib/platformCopy";
+import { initialPresence, presenceSettled, presenceShown, presenceTarget } from "../../lib/sheetPresence";
 import { dismissWords, ELLIPSIS } from "../../lib/sharedWords";
 import { ChromeSurface, PlateInk, PlateText, EmptyState, FrostSource, GlassSource, font, LoadingState, motionAliases, readerInk, readerLayout, smoothCorners, space, tabsMotion, TextSizeGlyph, useDesign, useModalOverlay, usePressStyle, useReduceMotion, type MenuItem } from "../ui";
 import { MaterialIconAction, MaterialTopBar } from "../ui/MaterialTopBar";
@@ -30,20 +31,49 @@ const fall = SlideOutDown.springify().stiffness(tabsMotion.sheetOut.stiffness).d
 const riseReduced = FadeIn.duration(tabsMotion.sheetReduced);
 const fallReduced = FadeOut.duration(tabsMotion.sheetReduced);
 
-export function useLeavingReader(tabId: string | null): { shown: string | null; closing: boolean } {
-  const [shown, setShown] = useState(tabId);
+const tracksReaderExit = Platform.OS === "android";
+
+export function useLeavingReader(tabId: string | null) {
+  const [previous, setPresence] = useState(() => initialPresence(tabId));
+  const presence = previous.target === tabId ? previous : presenceTarget(previous, tabId).presence;
+  if (presence !== previous) setPresence(presence);
+  const shown = presenceShown(presence);
+  const closing = tabId === null && shown !== null;
+  const hidden = useCallback(() => {
+    setPresence((current) => presenceSettled(current, presence.generation, true));
+  }, [presence.generation]);
   useEffect(() => {
-    if (tabId !== shown) setShown(tabId);
-  }, [tabId, shown]);
-  return { shown: tabId ?? shown, closing: tabId === null && shown !== null };
+    if (closing && !tracksReaderExit) hidden();
+  }, [closing, hidden]);
+  return { shown, closing, coversTone: tracksReaderExit && shown !== null, onHidden: tracksReaderExit ? hidden : undefined };
+}
+
+function useReaderExit(closing: boolean, reduced: boolean, hidden?: () => void) {
+  const { height } = useWindowDimensions();
+  const progress = useSharedValue(0);
+  useEffect(() => {
+    if (!hidden) return;
+    const target = closing ? 1 : 0;
+    const settled = (finished?: boolean) => {
+      "worklet";
+      if (closing && finished) runOnJS(hidden)();
+    };
+    progress.value = reduced
+      ? withTiming(target, { duration: tabsMotion.sheetReduced }, settled)
+      : withSpring(target, tabsMotion.sheetOut, settled);
+  }, [closing, reduced, hidden]);
+  return useAnimatedStyle(() => reduced
+    ? { opacity: 1 - progress.value }
+    : { transform: [{ translateY: height * progress.value }] });
 }
 
 type Load = { kind: "loading" } | { kind: "failed" } | { kind: "loaded"; content: ReadableContent };
 
-export function ReaderView({ tabId, closing = false }: { tabId: string; closing?: boolean }) {
+export function ReaderView({ tabId, closing, onHidden }: { tabId: string; closing: boolean; onHidden?: () => void }) {
   const insets = useSafeAreaInsets();
   const material = useDesign() === "material";
   const reduceMotion = useReduceMotion();
+  const exit = useReaderExit(closing, reduceMotion, onHidden);
   const done = useRef<ViewInstance>(null);
   const { ref: overlayRef, ...overlay } = useModalOverlay({ open: true, closing, onDismiss: closeReader, focus: material ? undefined : done, returnFocusTo: pageMenuOpener });
   const donePress = usePressStyle("text");
@@ -85,7 +115,7 @@ export function ReaderView({ tabId, closing = false }: { tabId: string; closing?
     })),
   ];
   return (
-    <Animated.View testID="readerView" entering={reduceMotion ? riseReduced : rise} exiting={reduceMotion ? fallReduced : fall} style={[StyleSheet.absoluteFill, { backgroundColor: ink.background }]}>
+    <Animated.View testID="readerView" entering={reduceMotion ? riseReduced : rise} exiting={onHidden ? undefined : reduceMotion ? fallReduced : fall} pointerEvents={onHidden && closing ? "none" : undefined} style={[StyleSheet.absoluteFill, { backgroundColor: ink.background }, onHidden ? exit : null]}>
       <FrostSource name={READER_FROST} style={StyleSheet.absoluteFill} pointerEvents="none" collapsable={false}>
         <View testID="readerBackdrop" style={[StyleSheet.absoluteFill, { backgroundColor: ink.background }]} />
       </FrostSource>

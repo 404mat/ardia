@@ -71,15 +71,17 @@ export function DuoBrowsing() {
   const card = fold ? splitCardFrame(width, insets, fold) : wideCardFrame(width, height, insets, edge.bordered);
   const toolbar = toolbarFrame(card);
   const shownTab = tab && surface !== "start" ? tab : null;
+  const readerId = useReaderTabId();
+  const reader = useLeavingReader(shownTab && readerId === shownTab.id ? readerId : null);
   return (
     <View testID="duoBrowsing" style={StyleSheet.absoluteFill}>
       <LookBackdrop themed={!incognito} incognito={incognito} />
-      <PageCard card={card} edge={edge} tab={shownTab} front={surface === "browsing" && !sidebar.shown} />
+      <PageCard card={card} edge={edge} tab={shownTab} toneSamplingPaused={reader.coversTone} front={surface === "browsing" && !sidebar.shown} />
       <View testID="duoToolbarPlace" pointerEvents="box-none" style={[styles.place, frameStyle(toolbar)]}>
         <DuoToolbar showsAddress={!fold} sidebarShown={sidebar.shown} sidebar={sidebar.progress} onToggleSidebar={() => show(!sidebar.shown)} />
       </View>
       {fold ? <SplitPanel width={width} height={height} fold={fold} safeBottom={insets.bottom} /> : <SidebarOverlay sidebar={sidebar} frame={sidebarFrame(width, height, insets)} reduceMotion={reduceMotion} />}
-      {shownTab ? <PageOverlays tab={shownTab} width={width} height={height} /> : null}
+      {shownTab ? <PageOverlays tab={shownTab} width={width} height={height} reader={reader} /> : null}
     </View>
   );
 }
@@ -143,7 +145,7 @@ function SplitPanel({ width, height, fold, safeBottom }: { width: number; height
 
 const noop = () => undefined;
 
-function PageCard({ card, edge, tab, front }: { card: DuoFrame; edge: CardEdge; tab: BrowserTab | null; front: boolean }) {
+function PageCard({ card, edge, tab, toneSamplingPaused, front }: { card: DuoFrame; edge: CardEdge; tab: BrowserTab | null; toneSamplingPaused: boolean; front: boolean }) {
   const theme = useTheme();
   const tabId = tab?.id ?? null;
   useLayoutEffect(() => (tabId ? () => pageLayoutLeft(tabId) : undefined), [tabId]);
@@ -153,7 +155,7 @@ function PageCard({ card, edge, tab, front }: { card: DuoFrame; edge: CardEdge; 
       <View testID="duoCardClip" style={[styles.cardClip, corner, { backgroundColor: tab ? theme.canvas : undefined }]} onLayout={tab ? () => pageLaidOut(tab.id) : undefined}>
         {tab ? (
           <>
-            <PageSurface key={tab.id} tab={tab} toneBottom={0} obscured={NO_INSETS} topClearance={DUO.toolbarClearance} testID="duoPage" />
+            <PageSurface key={tab.id} tab={tab} toneBottom={0} toneSamplingPaused={toneSamplingPaused} obscured={NO_INSETS} topClearance={DUO.toolbarClearance} testID="duoPage" />
             <PageCover key={`${tab.id}:cover`} tab={tab} />
             <PageFailureView key={`${tab.id}:failure`} tabId={tab.id} />
             <PageProgressLine tabId={tab.id} top={0} />
@@ -166,11 +168,9 @@ function PageCard({ card, edge, tab, front }: { card: DuoFrame; edge: CardEdge; 
 
 const NO_INSETS = { top: 0, bottom: 0 } as const;
 
-function PageOverlays({ tab, width, height }: { tab: BrowserTab; width: number; height: number }) {
+function PageOverlays({ tab, width, height, reader }: { tab: BrowserTab; width: number; height: number; reader: ReturnType<typeof useLeavingReader> }) {
   const menuOpen = useMenuOpen();
   const finding = useFindOpen();
-  const readerId = useReaderTabId();
-  const reader = useLeavingReader(readerId === tab.id ? tab.id : null);
   const menu = usePresence(menuOpen);
   useEffect(() => closePageMenu, [tab.id]);
   return (
@@ -178,7 +178,7 @@ function PageOverlays({ tab, width, height }: { tab: BrowserTab; width: number; 
       {finding ? <FindBar tabId={tab.id} /> : null}
       <PressMenu width={width} height={height} />
       {menu.mounted ? <PageMenu tabId={tab.id} open={menuOpen} onHidden={menu.hidden} /> : null}
-      {reader.shown ? <ReaderView tabId={reader.shown} closing={reader.closing} /> : null}
+      {reader.shown ? <ReaderView key={reader.onHidden ? reader.shown : undefined} tabId={reader.shown} closing={reader.closing} onHidden={reader.onHidden} /> : null}
       <PageRequestHost tabId={tab.id} />
     </>
   );
