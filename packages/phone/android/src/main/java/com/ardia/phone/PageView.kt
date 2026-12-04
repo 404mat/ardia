@@ -34,6 +34,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -63,6 +65,7 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
     var title: String? = null
     var isPrivate: Boolean = false
     var savedState: String? = null
+    private val toneResamples = MutableStateFlow(0L)
     private var toneSampleRevision = 0L
     private val countDiscardedTone = PendingCounts.counter(context, "page_tone_samples_discarded")
     var toneSamplingPaused = false
@@ -70,6 +73,7 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
             if (field == value) return
             field = value
             toneSampleRevision += 1
+            if (!value) toneResamples.value += 1
         }
     var toneInsets: Pair<Double, Double> = 0.0 to 0.0
         set(value) {
@@ -511,10 +515,14 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
     }
 
     private suspend fun sampleTone(page: Page) {
-        page.state.map { Triple(it.isLoading, it.scrollDirection, it.isScrolledToTop) }.distinctUntilChanged().collectLatest { (loading, _, _) ->
+        val changes = page.state.map { Triple(it.isLoading, it.scrollDirection, it.isScrolledToTop) }.distinctUntilChanged()
+        combine(changes, toneResamples) { state, _ -> state }.collectLatest { (loading, _, _) ->
             if (loading) return@collectLatest
             delay(TONE_SETTLE_MILLIS)
-            if (toneSamplingPaused) return@collectLatest
+            if (toneSamplingPaused) {
+                if (!isPrivate) countDiscardedTone()
+                return@collectLatest
+            }
             val revision = toneSampleRevision
             val frame = bands()
             val density = resources.displayMetrics.density
@@ -524,6 +532,7 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
                 if (!isPrivate) countDiscardedTone()
                 return@collectLatest
             }
+            if (taken == null && !isPrivate) countDiscardedTone()
             toneSampledSinceBind = true
             if (taken != null) {
                 sampled = taken.over(sampled.takeIf { sampledDocument == document.generation })

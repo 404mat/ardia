@@ -75,19 +75,22 @@ type PageMenuProps = { tabId: string; open: boolean; onHidden: (showing: number)
 
 export const usesWarmPageMenu = (design: Design, systemMenu: boolean) => design === "redesigned" && !systemMenu;
 
-export const WarmPageMenuHost = memo(function WarmPageMenuHost({ tabId }: { tabId: string }) {
+export const WarmPageMenuHost = memo(function WarmPageMenuHost({ tabId, onHidden }: Pick<PageMenuProps, "tabId" | "onHidden">) {
   const open = useMenuOpen();
   const [armed, setArmed] = useState(open);
   const quiet = usePageQuiet(tabId, armed);
   if (!armed && (open || quiet)) setArmed(true);
-  return armed ? <ArmedPageMenu tabId={tabId} open={open} /> : null;
+  return armed ? <ArmedPageMenu tabId={tabId} open={open} onHidden={onHidden} /> : null;
 });
 
-function ArmedPageMenu({ tabId, open }: { tabId: string; open: boolean }) {
+function ArmedPageMenu({ tabId, open, onHidden }: PageMenuProps) {
   const opening = useMenuOpening();
   const [showing, setShowing] = useState<number | null>(open ? opening : null);
   if (open && showing !== opening) setShowing(opening);
-  const hidden = useCallback((gone: number) => setShowing((now) => (now === gone ? null : now)), []);
+  const hidden = useCallback((gone: number) => {
+    setShowing((now) => (now === gone ? null : now));
+    onHidden(gone);
+  }, [onHidden]);
   const live = open || showing !== null;
   const model = useMenuModel(tabId, live);
   return (

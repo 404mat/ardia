@@ -164,7 +164,7 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
         fields: ["night_shade_verdicts_reused", "night_shade_verdicts_learned", "night_shade_verdicts_corrected"],
       },
       {
-        text: "In the same daily counts, on Android: how often a page color sample was discarded because an overlay or the page insets changed. Counts only, never the colors or page content, and never while browsing privately",
+        text: "In the same daily counts, on Android: how often a page color request was skipped while its menu was on screen, rejected after its layout changed, or returned no usable sample. Counts only, never the colors or page content, and never while browsing privately",
         fields: ["page_tone_samples_discarded"],
       },
       {
