@@ -70,6 +70,33 @@ constexpr base::TimeDelta kTabHistoryKeep = base::Days(90);
 
 namespace tab_restore_internal {
 
+std::optional<SavedNavigations> UnpackNavigations(const std::string& state) {
+  const auto bytes = base::Base64Decode(state);
+  if (!bytes || bytes->empty()) {
+    return std::nullopt;
+  }
+  base::Pickle pickle = base::Pickle::WithUnownedBuffer(*bytes);
+  base::PickleIterator it(pickle);
+  int version = 0;
+  int selected = 0;
+  int count = 0;
+  if (!it.ReadInt(&version) || version != kNavigationStateVersion ||
+      !it.ReadInt(&selected) || !it.ReadInt(&count) || count <= 0 ||
+      count > 1000) {
+    return std::nullopt;
+  }
+  SavedNavigations saved;
+  for (int i = 0; i < count; ++i) {
+    sessions::SerializedNavigationEntry entry;
+    if (!entry.ReadFromPickle(&it)) {
+      return std::nullopt;
+    }
+    saved.entries.push_back(std::move(entry));
+  }
+  saved.selected = std::clamp(selected, 0, count - 1);
+  return saved;
+}
+
 std::string PackNavigations(
     int selected,
     base::span<const sessions::SerializedNavigationEntry> navigations) {
