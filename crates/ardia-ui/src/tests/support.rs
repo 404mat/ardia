@@ -1,9 +1,7 @@
 use std::sync::Arc;
 
-use ardia_state::ids::IdGen;
-use ardia_state::persistence::session::session_from_doc;
 use ardia_state::windows::WindowKind;
-use ardia_state::{Action, BrowserState, BrowserStore, NewTab, TabId, WindowId};
+use ardia_state::{Action, BrowserState, NewTab, TabId, WindowId};
 use gpui::{Bounds, Pixels, TestAppContext, VisualTestContext, WindowHandle};
 
 use crate::mock::MockUiHost;
@@ -41,12 +39,13 @@ impl Browser {
         Self::show(cx, host, window)
     }
 
+    #[cfg(target_os = "macos")]
     pub fn reopened(self, cx: &mut TestAppContext) -> Browser {
         let doc = match self.state().to_session_value() {
             serde_json::Value::Object(doc) => doc,
             other => panic!("the saved session is not an object: {other}"),
         };
-        let (data, dropped) = session_from_doc(
+        let (data, dropped) = ardia_state::persistence::session::session_from_doc(
             doc,
             ardia_state::persistence::session::LoadOptions::default(),
         );
@@ -61,9 +60,9 @@ impl Browser {
             restored.window(self.window.as_str()).is_some(),
             "the window comes back"
         );
-        let host = MockUiHost::new(Arc::new(BrowserStore::in_memory(
+        let host = MockUiHost::new(Arc::new(ardia_state::BrowserStore::in_memory(
             restored,
-            IdGen::with_launch("reopened"),
+            ardia_state::ids::IdGen::with_launch("reopened"),
         )));
         Self::show(cx, host, self.window)
     }
