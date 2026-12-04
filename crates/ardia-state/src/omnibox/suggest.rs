@@ -336,6 +336,7 @@ impl Candidate {
 pub struct SuggestionIndex {
     pages: Vec<Candidate>,
     by_key: HashMap<String, usize>,
+    hosts: Vec<String>,
 }
 
 impl SuggestionIndex {
@@ -380,14 +381,21 @@ impl SuggestionIndex {
                 index.pages.push(c);
             }
         }
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut hosts: Vec<String> = index
+            .pages
+            .iter()
+            .map(|c| c.host_lower.as_str())
+            .filter(|h| !h.is_empty() && seen.insert(h))
+            .map(str::to_owned)
+            .collect();
+        hosts.sort_unstable();
+        index.hosts = hosts;
         index
     }
 
     pub fn hosts(&self) -> impl Iterator<Item = &str> {
-        self.pages
-            .iter()
-            .map(|c| c.host_lower.as_str())
-            .filter(|h| !h.is_empty())
+        self.hosts.iter().map(String::as_str)
     }
 
     pub fn len(&self) -> usize {
@@ -1328,6 +1336,17 @@ mod tests {
 
     #[test]
     fn typing_a_host_prefix_completes_inline_to_the_most_visited_origin() {
+        let index = SuggestionIndex::build(history(), bookmarks());
+        assert_eq!(
+            index.hosts().collect::<Vec<_>>(),
+            [
+                "docs.rs",
+                "gist.github.com",
+                "github.com",
+                "news.ycombinator.com",
+                "rust-lang.org"
+            ]
+        );
         let result = suggest("git", &[]);
         assert_eq!(result.completion, "hub.com");
         assert!(
