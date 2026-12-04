@@ -129,13 +129,13 @@ object LoginSaving {
         text.orEmpty().split('\n').filter { it.isNotEmpty() && LoginOrigin.parse(it) != null }.distinct().takeLast(MOST_NEVER)
 }
 
-class LoginSaveSettings(private val read: (String) -> String?, private val write: (String, String?) -> Boolean, private val readOffers: () -> Boolean, private val writeOffers: (Boolean) -> Boolean) {
-    private val offers = LoginSwitch(readOffers, writeOffers)
+class LoginSaveSettings(private val read: (String) -> String?, private val write: (String, String?) -> Boolean, readOffers: () -> Boolean, writeOffers: (Boolean) -> Boolean) {
+    private val offerSwitch = LoginSwitch(readOffers, writeOffers)
     private val unsavedNever = LinkedHashSet<String>()
 
-    fun offers(): Boolean = offers.on()
+    fun offers(): Boolean = offerSwitch.on()
 
-    fun setOffers(on: Boolean): Boolean = offers.set(on)
+    fun setOffers(on: Boolean): Boolean = offerSwitch.set(on)
 
     @Synchronized
     fun never(): List<String> = (LoginSaving.neverRead(runCatching { read(NEVER) }.getOrNull()) + unsavedNever).distinct().takeLast(LoginSaving.MOST_NEVER)
