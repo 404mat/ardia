@@ -89,7 +89,7 @@ $port = $probe.LocalEndpoint.Port
 $probe.Stop()
 $script:origin = "http://localhost:$port"
 if($Slice -eq 'extensions') {
- [IO.File]::WriteAllText("$extensionDir/content.js",("const bar=document.createElement('div');bar.style.cssText='position:fixed;left:0;top:0;z-index:2147483647';bar.innerHTML='<button>Open popup</button><button>Open side panel</button>';for(const button of bar.children)button.style.cssText='width:180px;height:70px';document.body.append(bar);bar.children[0].onclick=()=>{fetch('$script:origin/extension-report?from=popup-clicked');chrome.runtime.sendMessage({op:'popup'});};setTimeout(()=>chrome.runtime.sendMessage({op:'popup'}),2500);bar.children[1].onclick=()=>chrome.runtime.sendMessage({op:'panel'});fetch('$script:origin/extension-report?from=content-loaded');"),$utf8)
+ [IO.File]::WriteAllText("$extensionDir/content.js",("const bar=document.createElement('div');bar.style.cssText='position:fixed;left:0;top:0;z-index:2147483647';bar.innerHTML='<button>Open popup</button><button>Open side panel</button>';for(const button of bar.children)button.style.cssText='width:180px;height:70px';document.body.append(bar);bar.children[0].onclick=()=>{fetch('$script:origin/extension-report?from=popup-clicked');chrome.runtime.sendMessage({op:'popup'});};bar.children[1].onclick=()=>chrome.runtime.sendMessage({op:'panel'});fetch('$script:origin/extension-report?from=content-loaded');"),$utf8)
  [IO.File]::WriteAllText("$extensionDir/worker.js",("chrome.runtime.onMessage.addListener((m,sender)=>{const action=m.op==='popup'?chrome.action.openPopup({windowId:sender.tab.windowId}):chrome.sidePanel.open({windowId:sender.tab.windowId});action.then(()=>fetch('$script:origin/extension-report?from='+m.op+'-accepted')).catch(e=>fetch('$script:origin/extension-report?from='+encodeURIComponent(m.op+'-error:'+e.message)));});"),$utf8)
  [IO.File]::WriteAllText("$extensionDir/launch.html",'<html><body style="margin:0;background:#e6b92f"><button id="popup" style="width:180px;height:70px">Open popup</button><button id="panel" style="width:180px;height:70px">Open side panel</button><script src="launch.js"></script></body></html>',$utf8)
  [IO.File]::WriteAllText("$extensionDir/launch.js",("const report=(what)=>fetch('$script:origin/extension-report?from='+encodeURIComponent(what));document.querySelector('#popup').onclick=()=>chrome.action.openPopup().then(()=>report('popup-accepted')).catch(e=>report('popup-error:'+e.message));document.querySelector('#panel').onclick=()=>chrome.windows.getCurrent().then(w=>chrome.sidePanel.open({windowId:w.id})).then(()=>report('panel-accepted')).catch(e=>report('panel-error:'+e.message));report('launch-loaded');"),$utf8)
@@ -121,6 +121,25 @@ public class ArdiaNativeWindow {
 }
 public static class ArdiaNative {
  public delegate bool Callback(IntPtr hwnd, IntPtr state);
+ [StructLayout(LayoutKind.Sequential)] public struct ScreenPoint { public int X,Y; }
+ [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(ScreenPoint point);
+ [DllImport("user32.dll")] public static extern bool IsChild(IntPtr parent, IntPtr child);
+ [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+ [DllImport("user32.dll")] public static extern void mouse_event(uint flags,uint dx,uint dy,uint data,UIntPtr extra);
+ public static bool ClickInside(IntPtr page, int dx, int dy) {
+   Rect rect;
+   if (!IsWindowVisible(page) || !GetWindowRect(page,out rect)) return false;
+   ScreenPoint point = new ScreenPoint { X=rect.Left+dx, Y=rect.Top+dy };
+   if (point.X>=rect.Right || point.Y>=rect.Bottom || dx<0 || dy<0) return false;
+   IntPtr hit=WindowFromPoint(point);
+   if (hit!=page && !IsChild(page,hit)) return false;
+   if (!SetCursorPos(point.X,point.Y)) return false;
+   hit=WindowFromPoint(point);
+   if (hit!=page && !IsChild(page,hit)) return false;
+   mouse_event(2,0,0,0,UIntPtr.Zero);
+   mouse_event(4,0,0,0,UIntPtr.Zero);
+   return true;
+ }
  [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left,Top,Right,Bottom; }
  [DllImport("user32.dll")] public static extern bool EnumWindows(Callback callback, IntPtr state);
  [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr parent, Callback callback, IntPtr state);
@@ -542,10 +561,7 @@ try {
   $before=@(Native-Windows 'popup-before')
   $target=$before|Where-Object {$_.kind -eq 'Chrome_WidgetWin_1' -and $_.visible -and $_.width -gt 400}|Select-Object -First 1
   Assert ([bool]$target) 'extension launch native renderer missing'
-  $point=[IntPtr](80 -bor (35 -shl 16))
-  [ArdiaNative]::PostMessage([IntPtr]$target.handle,0x200,[IntPtr]0,$point)|Out-Null
-  [ArdiaNative]::PostMessage([IntPtr]$target.handle,0x201,[IntPtr]1,$point)|Out-Null
-  [ArdiaNative]::PostMessage([IntPtr]$target.handle,0x202,[IntPtr]0,$point)|Out-Null
+  Assert ([ArdiaNative]::ClickInside([IntPtr]$target.handle,80,35)) 'normal desktop did not expose the fixture button inside the owned page'
   Wait-Frames 4000
   $open=@(Native-Windows 'popup-resized');Capture-Window 'popup-resized'
   $loaded=@($script:hits|Where-Object {$_.from -eq 'popup-loaded'})
@@ -567,10 +583,7 @@ try {
   $before=@(Native-Windows 'panel-before')
   $target=$before|Where-Object {$_.kind -eq 'Chrome_WidgetWin_1' -and $_.visible -and $_.width -gt 400}|Select-Object -First 1
   Assert ([bool]$target) 'extension launch native renderer missing'
-  $point=[IntPtr](270 -bor (35 -shl 16))
-  [ArdiaNative]::PostMessage([IntPtr]$target.handle,0x200,[IntPtr]0,$point)|Out-Null
-  [ArdiaNative]::PostMessage([IntPtr]$target.handle,0x201,[IntPtr]1,$point)|Out-Null
-  [ArdiaNative]::PostMessage([IntPtr]$target.handle,0x202,[IntPtr]0,$point)|Out-Null
+  Assert ([ArdiaNative]::ClickInside([IntPtr]$target.handle,270,35)) 'normal desktop did not expose the fixture button inside the owned page'
   Wait-Frames 3500
   Native-Windows 'panel-open'|Out-Null;Capture-Window 'panel-open'
   $error=$script:hits|Where-Object {$_.from -like 'panel-error:*'}|Select-Object -Last 1

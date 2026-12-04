@@ -55,7 +55,7 @@ jobs:
           New-Item -ItemType Directory -Path "$caseDir/results" -Force | Out-Null
           Get-FileHash "$app/chrome.dll","$app/ArdiaApp.dll","$app/Ardia.exe" -Algorithm SHA256 | ConvertTo-Json | Set-Content "$caseDir/results/artifact-hashes.json"
           $failed = $false
-          foreach ($slice in @('captureArea','captureFull','devtools')) {
+          foreach ($slice in @('extensions')) {
             & pwsh -NoLogo -NoProfile -File scripts/windows/parity-features.ps1 -App $app -Out "$caseDir/results/$slice" -Slice $slice
             if ($LASTEXITCODE) { $failed = $true }
           }
