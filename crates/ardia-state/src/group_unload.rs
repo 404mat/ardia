@@ -24,7 +24,13 @@ fn has_page(state: &BrowserState, tab: &TabId) -> bool {
     state.tab(tab.as_str()).is_some_and(|t| t.page.has_page())
 }
 
-pub fn unload_group(state: &BrowserState, group: &GroupId) -> Vec<Action> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Minus {
+    ShownWhenFolded,
+    HiddenWhenFolded,
+}
+
+pub fn unload_group(state: &BrowserState, group: &GroupId, minus: Minus) -> Vec<Action> {
     let Some(g) = state.group(group.as_str()) else {
         return Vec::new();
     };
@@ -35,14 +41,14 @@ pub fn unload_group(state: &BrowserState, group: &GroupId) -> Vec<Action> {
         .filter(|t| has_page(state, t))
         .cloned()
         .partition(|t| shown.contains(t));
-    if !front.is_empty() && behind.is_empty() && g.collapsed {
-        return vec![Action::CloseTabs {
+    let last_press = g.collapsed || minus == Minus::HiddenWhenFolded;
+    let mut actions = Vec::new();
+    if !front.is_empty() && behind.is_empty() && last_press {
+        actions.push(Action::CloseTabs {
             tabs: front,
             last_closes_window: false,
-        }];
-    }
-    let mut actions = Vec::new();
-    if !behind.is_empty() {
+        });
+    } else if !behind.is_empty() {
         actions.push(Action::SleepTabs { tabs: behind });
     }
     if !g.collapsed {

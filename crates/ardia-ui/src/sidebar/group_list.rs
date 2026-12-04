@@ -306,7 +306,11 @@ fn hover_slot(c: &Chrome, group: &TabGroup, renaming: bool) -> AnyElement {
                 CloseControl::Unload => (
                     Icon::Minus,
                     "Unload Tabs",
-                    Msg::Stores(ardia_state::group_unload::unload_group(c.state, &group.id)),
+                    Msg::Stores(ardia_state::group_unload::unload_group(
+                        c.state,
+                        &group.id,
+                        ardia_state::group_unload::Minus::ShownWhenFolded,
+                    )),
                 ),
             };
             IconButton::new(row_id("group-close", group.id.as_str()), glyph, c.p)

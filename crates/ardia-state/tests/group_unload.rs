@@ -1,7 +1,7 @@
 mod common;
 
 use ardia_state::actions::Action;
-use ardia_state::group_unload::unload_group;
+use ardia_state::group_unload::{Minus, unload_group};
 use ardia_state::{GroupId, TabId, WindowId};
 use common::{World, check_invariants};
 
@@ -40,7 +40,7 @@ fn pinned_folder() -> Folder {
 
 impl Folder {
     fn press(&mut self) {
-        for action in unload_group(&self.w.state, &self.group) {
+        for action in unload_group(&self.w.state, &self.group, Minus::ShownWhenFolded) {
             self.w.act(action);
         }
         check_invariants(&self.w.state);
@@ -204,4 +204,21 @@ fn the_second_press_on_a_split_with_a_top_app_unloads_as_the_rows_own_minus_does
             "keepTopAppsRunning {keep_top_apps}"
         );
     }
+}
+
+#[test]
+fn a_minus_hidden_on_a_folded_group_unloads_the_tab_on_screen_when_nothing_else_is_open() {
+    let mut f = pinned_folder();
+    let on_screen = f.members[0].clone();
+    f.activate(&on_screen);
+    f.w.act(Action::SleepTabs {
+        tabs: f.members[1..].to_vec(),
+    });
+    for action in unload_group(&f.w.state, &f.group, Minus::HiddenWhenFolded) {
+        f.w.act(action);
+    }
+    check_invariants(&f.w.state);
+    assert!(f.open_members().is_empty());
+    assert!(f.collapsed());
+    assert!(!f.members.contains(&f.w.active(&f.win)));
 }

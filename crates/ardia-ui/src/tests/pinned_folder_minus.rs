@@ -139,7 +139,7 @@ fn the_minus_folds_to_the_tab_on_screen_then_unloads_it(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn the_top_strip_minus_folds_a_group_whose_other_tabs_already_sleep(cx: &mut TestAppContext) {
+fn the_top_strip_minus_folds_then_unloads_the_tab_on_screen_once_reopened(cx: &mut TestAppContext) {
     let f = pinned_folder(cx);
     f.browser.act(
         cx,
@@ -155,14 +155,25 @@ fn the_top_strip_minus_folds_a_group_whose_other_tabs_already_sleep(cx: &mut Tes
             tab: on_screen.clone(),
         },
     );
+    f.browser.click(cx, "strip-group-close");
+    assert!(f.collapsed(), "the first press folds the group");
+    assert_eq!(f.open_members(), vec![on_screen.clone()]);
+    assert_eq!(f.browser.active(), on_screen);
     f.browser.act(
         cx,
-        Action::SleepTabs {
-            tabs: f.members[1..].to_vec(),
+        Action::UpdateGroup {
+            group: f.group.clone(),
+            patch: ardia_state::GroupPatch {
+                collapsed: Some(false),
+                ..ardia_state::GroupPatch::default()
+            },
         },
     );
     f.browser.click(cx, "strip-group-close");
-    assert!(f.collapsed(), "the press folds the group");
-    assert_eq!(f.open_members(), vec![on_screen.clone()]);
-    assert_eq!(f.browser.active(), on_screen);
+    assert!(
+        f.open_members().is_empty(),
+        "a press on the reopened group unloads the tab on screen"
+    );
+    assert!(f.collapsed());
+    assert!(!f.members.contains(&f.browser.active()));
 }

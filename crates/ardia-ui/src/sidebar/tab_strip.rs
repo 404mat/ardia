@@ -1544,7 +1544,11 @@ fn group_close(c: &Chrome, id: &GroupId) -> Option<(&'static str, &'static str, 
         (
             "minus.square",
             "Unload Tabs",
-            Msg::Stores(ardia_state::group_unload::unload_group(c.state, id)),
+            Msg::Stores(ardia_state::group_unload::unload_group(
+                c.state,
+                id,
+                ardia_state::group_unload::Minus::HiddenWhenFolded,
+            )),
         )
     })
 }
