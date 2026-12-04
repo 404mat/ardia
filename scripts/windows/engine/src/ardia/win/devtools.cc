@@ -167,7 +167,7 @@ bool Update(content::WebContents* inspected, content::WebContents* frontend,
     state.surface = std::move(surface);
   }
   state.open = open;
-  state.strategy = strategy;
+  state.strategy.CopyFrom(strategy);
   if (changed) Report(inspected);
   return true;
 }
