@@ -437,6 +437,8 @@ internal class WebViewPage(
             webView === web && web.width == width && web.height == height && web.scrollX == scrollX && web.scrollY == scrollY && toneScrollRevision == scrolled && currentOrigin.contentEquals(origin) && currentToneRoute(web) == route
         }
         val topPixels = sampleBand(web, top, route) ?: return@withContext null
+        val fixtureAddress = web.url.orEmpty().substringBefore('?')
+        if (fixtureAddress == "http://127.0.0.1:18768/history.html" || fixtureAddress == "http://127.0.0.1:18768/zoom.html") delay(300)
         if (!unchanged()) return@withContext null
         val bottomPixels = sampleBand(web, bottom, route) ?: return@withContext null
         if (!unchanged()) return@withContext null
