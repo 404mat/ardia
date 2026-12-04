@@ -39,6 +39,7 @@ class PageMediaBackgroundTest {
                     foreground = foreground || mayPromote()
                     told = true
                 }
+                PageMediaServiceOrder.Demote -> { foreground = false; told = true }
                 PageMediaServiceOrder.Stop -> if (exists || creating) destroying = true
             }
         }
@@ -140,8 +141,8 @@ class PageMediaBackgroundTest {
             background.soundChanged()
         }
 
-        fun media(pageId: String, state: String, startedAt: Double = 1.0, isPrivate: Boolean = false, ended: Boolean = false, playback: Int = 7, title: String = "Song", position: Double = 3.0, duration: Double = 200.0) {
-            background.took(mapOf("name" to "pages.media", "pageId" to pageId, "state" to state, "isPrivate" to isPrivate, "title" to title, "artist" to "Band", "startedAt" to startedAt, "at" to wall, "position" to position, "rate" to 1.0, "duration" to duration, "ended" to ended, "playback" to playback))
+        fun media(pageId: String, state: String, startedAt: Double = 1.0, isPrivate: Boolean = false, ended: Boolean = false, playback: Int = 7, title: String = "Song", position: Double = 3.0, duration: Double = 200.0, resumeUntil: Long? = null, controlUntil: Long? = resumeUntil, pending: Boolean = false) {
+            background.took(mapOf("name" to "pages.media", "pageId" to pageId, "state" to state, "isPrivate" to isPrivate, "title" to title, "artist" to "Band", "startedAt" to startedAt, "at" to wall, "position" to position, "rate" to 1.0, "duration" to duration, "ended" to ended, "playback" to playback, "resumeUntil" to resumeUntil, "controlUntil" to controlUntil, "controlPending" to pending))
         }
 
         fun runScheduled() {
@@ -153,6 +154,84 @@ class PageMediaBackgroundTest {
     private val start = PageMediaServiceOrder.Start
     private val promote = PageMediaServiceOrder.Promote
     private val stop = PageMediaServiceOrder.Stop
+
+    @Test
+    fun aVerifiedPauseKeepsABackgroundSessionForTenMinutesButCannotPromoteItAfterTheSoundGrace() {
+        val bench = Bench()
+        bench.heard("music")
+        bench.media("music", "playing")
+        bench.android.runMainThread()
+        bench.media("music", "paused", resumeUntil = 600_000)
+        bench.leave()
+        bench.lingering()
+        assertTrue(bench.android.foreground)
+        bench.now = 30_000
+        bench.heard()
+        bench.android.runMainThread()
+        assertTrue(bench.android.exists)
+        assertFalse(bench.android.foreground)
+        assertFalse(bench.item!!.playing)
+        assertTrue(offersPlay(bench.item!!))
+        bench.now = 599_999
+        bench.media("music", "paused", resumeUntil = 600_000)
+        assertEquals(600_000L, bench.scheduled)
+        bench.runScheduled()
+        bench.android.runMainThread()
+        assertNull(bench.item)
+        assertFalse(bench.android.exists)
+    }
+
+    @Test
+    fun aPendingPlayKeepsItsSessionPausedEvenWhenSoundArrivesBeforeTheAnswer() {
+        val bench = Bench()
+        bench.heard("music")
+        bench.android.runMainThread()
+        bench.media("music", "paused", resumeUntil = 600_000)
+        bench.lingering()
+        bench.now = 30_000
+        bench.heard()
+        bench.android.runMainThread()
+        bench.media("music", "playing", controlUntil = 33_000, pending = true)
+        bench.heard("music")
+        assertFalse(bench.item!!.playing)
+        assertFalse(bench.android.foreground)
+        bench.media("music", "playing", controlUntil = 33_000)
+        assertTrue(bench.item!!.playing)
+        bench.android.runMainThread()
+        assertTrue(bench.android.foreground)
+    }
+
+    @Test
+    fun withdrawingTheOfferCannotBeRebuiltFromAnOrdinaryPausedReport() {
+        val bench = Bench()
+        bench.heard("music")
+        bench.android.runMainThread()
+        bench.media("music", "paused", resumeUntil = 600_000)
+        bench.now = 30_000
+        bench.heard()
+        bench.android.runMainThread()
+        bench.media("music", "paused")
+        bench.android.runMainThread()
+        assertNull(bench.item)
+        assertFalse(bench.android.exists)
+        bench.media("music", "paused")
+        assertNull(bench.item)
+    }
+
+    @Test
+    fun anInvalidatedReceiptCannotSurviveInTheSoundGraceSnapshot() {
+        val bench = Bench()
+        bench.heard("music")
+        bench.media("music", "playing")
+        bench.media("music", "paused", resumeUntil = 600_000)
+        bench.lingering()
+        assertTrue(offersPlay(bench.item!!))
+        bench.media("music", "paused", playback = 8)
+        assertNull(bench.item?.resumeUntil)
+        assertFalse(offersPlay(bench.item!!))
+    }
+
+    private fun offersPlay(item: PageMediaSessionItem): Boolean = androidx.media3.common.Player.COMMAND_PLAY_PAUSE in PageMediaPlayerCommands.of(PageMediaSessionView.of(item, 15, { "" }, { "" }, 0.0))
 
     @Test
     fun theServiceStartsOnlyWhenAPagesSoundIsHeardWithArdiaInFrontAndKeepsRunningAway() {

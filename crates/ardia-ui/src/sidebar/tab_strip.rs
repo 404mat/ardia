@@ -1535,22 +1535,20 @@ fn group_close(c: &Chrome, id: &GroupId) -> Option<(&'static str, &'static str, 
             Msg::Store(Action::CloseGroup { group: id.clone() }),
         ));
     }
-    let open: Vec<TabId> = c
-        .state
-        .group(id.as_str())
-        .map(|g| {
-            g.tab_ids
-                .iter()
-                .filter(|t| c.state.tab(t.as_str()).is_some_and(|t| t.page.has_page()))
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default();
-    (!open.is_empty()).then(|| {
+    let open = c.state.group(id.as_str()).is_some_and(|g| {
+        g.tab_ids
+            .iter()
+            .any(|t| c.state.tab(t.as_str()).is_some_and(|t| t.page.has_page()))
+    });
+    open.then(|| {
         (
             "minus.square",
             "Unload Tabs",
-            Msg::Store(Action::SleepTabs { tabs: open }),
+            Msg::Stores(ardia_state::group_unload::unload_group(
+                c.state,
+                id,
+                ardia_state::group_unload::Minus::HiddenWhenFolded,
+            )),
         )
     })
 }
@@ -1793,6 +1791,7 @@ fn strip_group(c: &Chrome, g: GroupView, ctx: &StripCtx, measures: &Measures) ->
                         this.child(
                             div()
                                 .id(SharedString::from(format!("strip-group-close:{id}")))
+                                .debug_selector(|| "strip-group-close".into())
                                 .size(px(24.))
                                 .rounded(px(6.))
                                 .flex()

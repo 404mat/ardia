@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { BackHandler, KeyboardAvoidingView, StyleSheet, Text, useWindowDimensions, View, type ViewInstance, type ViewStyle } from "react-native";
-import { Gesture, GestureDetector, Pressable } from "react-native-gesture-handler";
+import { Gesture, GestureDetector } from "react-native-gesture-handler";
+import { GesturePressable as Pressable } from "./GesturePressable";
 import Animated, { cancelAnimation, interpolateColor, runOnJS, useAnimatedStyle, useDerivedValue, useSharedValue, withDelay, type SharedValue } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { predictiveBack, TRAY_BACK_TRAVEL } from "@ardia/phone-native";
