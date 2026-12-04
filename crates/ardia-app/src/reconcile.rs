@@ -849,9 +849,7 @@ impl AppCoordinator {
             crate::counted::token(),
             delay,
             move |coordinator| {
-                if coordinator.is_shutting_down() {
-                    return;
-                }
+                let quitting = coordinator.is_shutting_down();
                 let retry = {
                     let mut bridge = coordinator.bridge.lock();
                     if bridge.page_slot_retries.get(&retry_window) != Some(&at) {
@@ -864,7 +862,7 @@ impl AppCoordinator {
                             .is_some_and(|slots| slots.values().any(SlotPlacement::needs_retry))
                     }
                 };
-                if retry {
+                if retry && !quitting {
                     coordinator.mark_dirty();
                 }
             },
@@ -3291,7 +3289,7 @@ mod tests {
                 .lock()
                 .push_back("persistent failure".into());
         }
-        app.page_slots(window.clone(), vec![(tab, failed)]);
+        app.page_slots(window.clone(), vec![(tab.clone(), failed)]);
         pump_all();
         let deadline = Instant::now() + Duration::from_secs(2);
         while Instant::now() < deadline && app.bridge.lock().page_slot_retries.contains_key(&window)
@@ -3300,10 +3298,46 @@ mod tests {
             pump_all();
         }
         assert!(!app.bridge.lock().page_slot_retries.contains_key(&window));
-        assert_eq!(
-            show_calls().len(),
-            5 + usize::try_from(PAGE_SLOT_ATTEMPTS).unwrap()
+        let shown_before_quit = 5 + usize::try_from(PAGE_SLOT_ATTEMPTS).unwrap();
+        assert_eq!(show_calls().len(), shown_before_quit);
+
+        let while_quitting = Rect::new(240.0, 45.0, 760.0, 600.0);
+        transport
+            .fail_shows
+            .lock()
+            .push_back("failure while quitting".into());
+        app.page_slots(window.clone(), vec![(tab.clone(), while_quitting)]);
+        pump_all();
+        assert!(app.bridge.lock().page_slot_retries.contains_key(&window));
+        app.shutting_down.store(true, Ordering::Release);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && app.bridge.lock().page_slot_retries.contains_key(&window)
+        {
+            std::thread::sleep(Duration::from_millis(10));
+            pump_all();
+        }
+        assert!(
+            !app.bridge.lock().page_slot_retries.contains_key(&window),
+            "a retry that fires while quitting gives its slot back"
         );
+        app.shutting_down.store(false, Ordering::Release);
+
+        let after_cancel = Rect::new(240.0, 45.0, 780.0, 620.0);
+        transport
+            .fail_shows
+            .lock()
+            .push_back("failure after the quit was cancelled".into());
+        app.page_slots(window.clone(), vec![(tab, after_cancel)]);
+        pump_all();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && show_calls().len() < shown_before_quit + 3 {
+            std::thread::sleep(Duration::from_millis(10));
+            pump_all();
+        }
+        let shows = show_calls();
+        assert_eq!(shows.len(), shown_before_quit + 3);
+        assert_eq!(shows[shown_before_quit + 2]["width"], json!(780.0));
+        assert!(!app.bridge.lock().page_slot_retries.contains_key(&window));
     }
 
     #[test]
