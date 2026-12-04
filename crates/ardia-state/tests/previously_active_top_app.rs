@@ -82,31 +82,19 @@ fn put_to_sleep(w: &mut World, tab: &TabId, discarded: bool) {
 }
 
 #[test]
-fn closing_a_new_tab_goes_back_to_a_top_app_discarded_behind_it() {
-    let Setup {
-        mut w,
-        window,
-        top_app,
-        ..
-    } = top_app_in_front(false);
-    let opened = new_tab(&mut w, &window, None);
-    put_to_sleep(&mut w, &top_app, true);
-    w.close(&[&opened]);
-    assert_eq!(w.active(&window), top_app);
-}
-
-#[test]
-fn closing_a_new_tab_never_wakes_an_unloaded_top_app_behind_it() {
-    let Setup {
-        mut w,
-        window,
-        top_app,
-        regular,
-    } = top_app_in_front(true);
-    let opened = new_tab(&mut w, &window, None);
-    put_to_sleep(&mut w, &top_app, false);
-    w.close(&[&opened]);
-    assert_eq!(w.active(&window), regular);
+fn closing_a_new_tab_never_wakes_a_top_app_put_to_sleep_behind_it() {
+    for discarded in [false, true] {
+        let Setup {
+            mut w,
+            window,
+            top_app,
+            regular,
+        } = top_app_in_front(true);
+        let opened = new_tab(&mut w, &window, None);
+        put_to_sleep(&mut w, &top_app, discarded);
+        w.close(&[&opened]);
+        assert_eq!(w.active(&window), regular, "discarded={discarded}");
+    }
 }
 
 #[test]
@@ -279,7 +267,7 @@ fn closing_a_top_app_split_through_its_other_pane_forgets_the_way_back() {
 }
 
 #[test]
-fn a_top_app_shown_in_another_window_meanwhile_is_still_the_way_back() {
+fn a_shared_top_app_handoff_moves_the_way_back_to_this_windows_copy() {
     let Setup {
         mut w,
         window,

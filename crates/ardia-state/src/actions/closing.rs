@@ -182,8 +182,7 @@ impl Tx<'_> {
             && top_app.window_id == w.id
             && &top_app.profile_id == profile
             && crate::pin_share::is_top_app(top_app)
-            && !top_app.is_unloaded()
-            && !matches!(top_app.page.kind, PageKind::Frozen { .. });
+            && !self.is_asleep(top_app_id);
         let shown_last = || {
             w.tab_ids
                 .iter()

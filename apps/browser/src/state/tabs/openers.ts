@@ -106,7 +106,7 @@ function topAppLeftFor(s: BrowserState, closed: string, order: string[], removed
   const closedTab = s.tabs[closed];
   const topApp = closedTab?.closeReturnTo ? s.tabs[closedTab.closeReturnTo] : undefined;
   if (s.settings.afterClosingTab !== "previouslyActive" || !topApp || removed.has(topApp.id)) return undefined;
-  if (topApp.pin?.as !== "tile" || isAsleep(topApp) || topApp.page.kind === "frozen" || topApp.windowId !== closedTab!.windowId || topApp.profileId !== closedTab!.profileId) return undefined;
+  if (topApp.pin?.as !== "tile" || sleepsNow(s, topApp.id) || topApp.page.kind === "frozen" || topApp.windowId !== closedTab!.windowId || topApp.profileId !== closedTab!.profileId) return undefined;
   const shownLast = order.every((id) => id === topApp.id || id === closed || removed.has(id) || s.tabs[id]!.unseen || sleepsNow(s, id) || s.tabs[id]!.page.kind === "frozen" || hiddenEmptyCard(s, s.tabs[id]!) || s.tabs[id]!.lastActiveAt <= topApp.lastActiveAt);
   return shownLast ? topApp.id : undefined;
 }
@@ -128,12 +128,12 @@ export const pinnedPanesOf = (s: BrowserState, ids: string[]) => new Set(withPin
 
 export function withoutReturnsTo(s: BrowserState, left: ReadonlySet<string>): BrowserState {
   if (!left.size) return s;
-  let tabs: BrowserState["tabs"] | undefined;
-  for (const t of Object.values(s.tabs)) {
-    if (!t.closeReturnTo || !left.has(t.closeReturnTo)) continue;
-    const { closeReturnTo: _, ...kept } = t;
-    tabs ??= { ...s.tabs };
-    tabs[t.id] = kept;
+  const ids = Object.values(s.tabs).filter((t) => t.closeReturnTo && left.has(t.closeReturnTo)).map((t) => t.id);
+  if (!ids.length) return s;
+  const tabs = { ...s.tabs };
+  for (const id of ids) {
+    const { closeReturnTo: _, ...kept } = tabs[id]!;
+    tabs[id] = kept;
   }
-  return tabs ? { ...s, tabs } : s;
+  return { ...s, tabs: linkEdits(tabs, s.tabs, ids) };
 }
