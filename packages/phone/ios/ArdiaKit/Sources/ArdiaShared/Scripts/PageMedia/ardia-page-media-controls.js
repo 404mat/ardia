@@ -94,7 +94,7 @@
     observer.observe(document, { subtree: true, childList: true });
   };
   const interrupted = (element, playing) => {
-    if (playing) { cancelled.delete(element); freshPlayback(element); if (isPaused(element)) independent.add(element); else independent.delete(element); changedReport(); if (rollback && rollback.element.deref() === element) rollback = null; }
+    if (playing) { cancelled.delete(element); freshPlayback(element); if (isPaused(element)) independent.add(element); else independent.delete(element); if (isPlaying(element)) schedule(); if (rollback && rollback.element.deref() === element) rollback = null; }
     if (pause && (playing || pause.element === element)) clearPause();
     if (run && (playing || run.element === element)) cancel();
   };

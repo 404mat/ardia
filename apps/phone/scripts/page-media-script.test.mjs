@@ -162,8 +162,9 @@ function page({ keepsPlaying = true, android = false, sound = false } = {}) {
         this.reject = reject;
       });
       this.stopped = false;
-      this.dispatchEvent(new Event("play"));
-      this.dispatchEvent(new Event("playing"));
+      const startEvents = () => { this.dispatchEvent(new Event("play")); this.dispatchEvent(new Event("playing")); };
+      if (this.holdStartEvents) this.startEvents = startEvents;
+      else startEvents();
       return Promise.resolve();
     }
     pause() {
@@ -661,6 +662,34 @@ test("a pause WebKit makes when Ardia enters the background long after it went i
   await Promise.resolve();
   one.flush();
   assert.equal(one.video.paused, false);
+});
+
+test("on iPhone leave recovery keeps its start count and an independent restart waits for native start events", async () => {
+  for (const holdStartEvents of [false, true]) {
+    const one = keptPlaying();
+    const report = () => one.sent.filter((body) => body.type === "media").at(-1);
+    const first = report().plays;
+    one.command("leave", 0);
+    one.video.pause();
+    await new Promise(setImmediate);
+    one.flush();
+    assert.equal(report().state, "playing");
+    assert.equal(report().plays, first);
+    one.command("returned");
+    one.video.pause();
+    one.flush();
+    assert.equal(report().state, "paused");
+    one.video.holdStartEvents = holdStartEvents;
+    await one.video.play();
+    one.flush();
+    if (holdStartEvents) {
+      assert.equal(report().state, "paused");
+      one.video.startEvents();
+      one.flush();
+    }
+    assert.equal(report().state, "playing");
+    assert.equal(report().plays, first + 1);
+  }
 });
 
 test("a pause the page or the Lock Screen's Media Session asked for is not undone when Ardia enters the background", async () => {
