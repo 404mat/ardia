@@ -1111,6 +1111,7 @@ fn a_page_read_answers_with_the_text_only_while_the_plugin_is_still_approved() {
         .join("PluginData/reader/home/got.txt");
     let lines = || std::fs::read_to_string(&got).unwrap_or_default();
 
+    service.note_gesture("reader", &window);
     let withdrawing = service.clone();
     env.on_document_reads.lock().extend([
         None,
@@ -1120,7 +1121,6 @@ fn a_page_read_answers_with_the_text_only_while_the_plugin_is_still_approved() {
             }
         }) as Box<dyn FnOnce() + Send>),
     ]);
-    service.note_gesture("reader", &window);
     assert!(
         service
             .read_active_page("reader", run, &manifest, &json!(7))
