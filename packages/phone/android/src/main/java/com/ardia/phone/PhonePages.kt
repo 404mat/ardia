@@ -325,12 +325,13 @@ object PhonePages {
         val (viewAtStart, viewIdentity) = kotlinx.coroutines.withContext(Dispatchers.Main.immediate) { (page as? WebViewPage).let { it?.viewVersion to (it?.viewIdentity ?: 0) } }
         val cookie = snapshotCookies++
         android.os.Trace.beginAsyncSection("ardia:snapshot", cookie)
-        val drawn = try {
+        val capture = try {
             page.snapshot(maxWidth, allowWindowCopy)
         } finally {
             android.os.Trace.endAsyncSection("ardia:snapshot", cookie)
         } ?: return null
-        val route = (page as? WebViewPage)?.lastCaptureRoute
+        val drawn = capture.bitmap
+        val route = capture.route
         val viewSettled = kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
             if (route == CaptureRoute.WindowCopy && (views[pageId]?.get() !== shown || shown?.swipeCoverGeneration != coverAtStart || shown?.swipeCoverBlocksWindowCopy == true)) return@withContext null
             val web = page as? WebViewPage

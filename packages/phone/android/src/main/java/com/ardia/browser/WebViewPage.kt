@@ -196,7 +196,6 @@ internal class WebViewPage(
     private var lastTouchX = 0f
     private var lastTouchY = 0f
     internal val answeredSignIns = HashSet<String>()
-    internal var lastCaptureRoute: CaptureRoute? = null
     internal var viewVersion = 0L
         private set
     private var viewMovedOnce: ((version: Long) -> Unit)? = null
@@ -439,7 +438,7 @@ internal class WebViewPage(
         }
     }
 
-    override suspend fun snapshot(maxWidth: Int, windowCopy: Boolean): Bitmap? = withContext(Dispatchers.Main.immediate) {
+    override suspend fun snapshot(maxWidth: Int, windowCopy: Boolean): Capture? = withContext(Dispatchers.Main.immediate) {
         val web = webView ?: return@withContext null
         if (mutableState.value.url == null) return@withContext null
         if (!ErrorPages.capturable(mutableState.value.failure)) return@withContext null
@@ -452,12 +451,12 @@ internal class WebViewPage(
         drawSnapshot(web, maxWidth, windowCopy)
     }
 
-    private suspend fun drawSnapshot(web: WebView, maxWidth: Int, windowCopy: Boolean): Bitmap? {
+    private suspend fun drawSnapshot(web: WebView, maxWidth: Int, windowCopy: Boolean): Capture? {
         if (!PageCapture.isDrawable(web)) return null
         return captureSnapshot(web, maxWidth, windowCopy)
     }
 
-    private suspend fun captureSnapshot(web: WebView, maxWidth: Int, windowCopy: Boolean): Bitmap? = withContext(Dispatchers.Main.immediate) {
+    private suspend fun captureSnapshot(web: WebView, maxWidth: Int, windowCopy: Boolean): Capture? = withContext(Dispatchers.Main.immediate) {
         val scale = min(1f, maxWidth.toFloat() / web.width)
         val width = (web.width * scale).roundToInt().coerceAtLeast(1)
         val height = (web.height * scale).roundToInt().coerceAtLeast(1)
@@ -465,10 +464,7 @@ internal class WebViewPage(
         repeat(DRAW_ATTEMPTS) { attempt ->
             if (webView !== web || !PageCapture.isDrawable(web)) return@withContext null
             val drawn = PageCapture.drawView(web, region, width, height)
-            if (!isSuspect(web, drawn)) {
-                lastCaptureRoute = CaptureRoute.ViewDraw
-                return@withContext drawn
-            }
+            if (!isSuspect(web, drawn)) return@withContext Capture(drawn, CaptureRoute.ViewDraw)
             drawn.recycle()
             if (attempt < DRAW_ATTEMPTS - 1) awaitPaintedFrame(web)
         }
@@ -478,8 +474,7 @@ internal class WebViewPage(
             copied.recycle()
             return@withContext null
         }
-        lastCaptureRoute = CaptureRoute.WindowCopy
-        copied
+        Capture(copied, CaptureRoute.WindowCopy)
     }
 
     override suspend fun sampleTone(topInset: Int, bottomInset: Int): PageTone? = withContext(Dispatchers.Main.immediate) {
@@ -502,7 +497,6 @@ internal class WebViewPage(
                 return@withContext null
             }
         }
-        lastCaptureRoute = topCapture.route
         val topPixels = PageCapture.pixels(topCapture.bitmap)
         val bottomPixels = PageCapture.pixels(bottomCapture.bitmap)
         topCapture.bitmap.recycle()

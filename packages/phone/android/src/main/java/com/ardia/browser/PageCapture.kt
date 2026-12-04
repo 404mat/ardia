@@ -17,12 +17,12 @@ import android.view.View
 import kotlin.coroutines.resume
 import kotlinx.coroutines.suspendCancellableCoroutine
 
-internal enum class CaptureRoute {
+enum class CaptureRoute {
     WindowCopy,
     ViewDraw,
 }
 
-internal class Capture(val bitmap: Bitmap, val route: CaptureRoute)
+class Capture(val bitmap: Bitmap, val route: CaptureRoute)
 
 internal object PageCapture {
     private const val PROBE_GRID = 12
