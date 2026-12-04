@@ -139,6 +139,11 @@ pub enum ShellEffect {
         count: u32,
         attempt: u64,
     },
+    Message {
+        window: Option<WindowId>,
+        title: String,
+        message: String,
+    },
     InstallMenu,
     Copy(String),
     Quit,
@@ -277,6 +282,7 @@ pub struct Bridge {
     pub devtools_open: HashSet<TabId>,
     pub closing_windows: HashMap<EngineWindowId, crate::counted::Token>,
     pub closing_tabs: HashSet<EngineTabId>,
+    pub profile_deletions: crate::profile_deletion::DeletionWaiters,
     pub leave_confirmed: HashSet<EngineTabId>,
     pub asking_to_leave: HashSet<EngineTabId>,
     pub closing_rows: HashSet<TabId>,
@@ -1047,6 +1053,15 @@ impl AppCoordinator {
     }
 
     pub(crate) fn dispatch_quietly(&self, action: Action) -> Option<Outcome> {
+        if self.profile_deletion_conflicts(&action) {
+            return None;
+        }
+        if !cfg!(target_os = "macos")
+            && let Action::DeleteProfile { profile } = &action
+        {
+            drop(self.request_profile_deletion(profile));
+            return Some(Outcome::default());
+        }
         let name = action_name(&action);
         let closing = self.pages_closed_by(&action);
         let intent = match &action {
@@ -1099,6 +1114,16 @@ impl AppCoordinator {
     }
 
     pub fn dispatch_action(&self, action: Action) -> Result<Outcome, ActionError> {
+        if self.profile_deletion_conflicts(&action) {
+            if matches!(action, Action::DeleteProfile { .. }) {
+                self.profile_deletion_message(
+                    "Another profile is being deleted. Try again when it finishes.",
+                );
+            }
+            return Err(ActionError::Invalid(
+                "profile deletion is still in progress",
+            ));
+        }
         if let Action::ActivateTab { tab } = &action
             && self.hands_off_pin(tab)
         {
@@ -1164,6 +1189,12 @@ impl AppCoordinator {
         if self.side.is_owner() && self.ask_before_closing(&action, &closing) {
             return Ok(Outcome::default());
         }
+        if !cfg!(target_os = "macos")
+            && let Action::DeleteProfile { profile } = &action
+        {
+            drop(self.request_profile_deletion(profile));
+            return Ok(Outcome::default());
+        }
         let intent = Intent::of(&action, self);
         let retry_hint = self.profile_retried_by(&action);
         let counted = dispatched_counts(&action);
@@ -1199,7 +1230,7 @@ impl AppCoordinator {
         Ok(outcome)
     }
 
-    fn follow_through(&self, intent: Intent, outcome: &Outcome) {
+    pub(crate) fn follow_through(&self, intent: Intent, outcome: &Outcome) {
         match intent {
             Intent::None => {}
             Intent::Navigate(tab) => self.load_navigation(&tab),
@@ -3123,7 +3154,7 @@ pub struct Owner {
     pub certain: bool,
 }
 
-enum Intent {
+pub(crate) enum Intent {
     None,
     Navigate(TabId),
     NavigateIfMoved,
@@ -3144,7 +3175,7 @@ enum Intent {
 }
 
 impl Intent {
-    fn of(action: &Action, coordinator: &AppCoordinator) -> Self {
+    pub(crate) fn of(action: &Action, coordinator: &AppCoordinator) -> Self {
         match action {
             Action::Navigate { tab, .. } => Intent::Navigate(tab.clone()),
             Action::SetPinnedUrl { url: Some(_), .. } => Intent::NavigateIfMoved,

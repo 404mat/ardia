@@ -9,6 +9,9 @@ use crate::types::EngineTabId;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum HeldKind {
+    DeleteProfile {
+        profile: crate::types::EngineProfileId,
+    },
     Service {
         name: String,
         profile_dir: String,
@@ -35,6 +38,7 @@ impl HeldKind {
 
     pub fn label(&self) -> String {
         match self {
+            Self::DeleteProfile { profile } => format!("deleteProfile@{}", profile.get()),
             Self::Service { name, .. } => name.clone(),
             Self::Evaluate { tab, .. } => format!("evaluate@{}", tab.get()),
             Self::DevTools { tab, method } => format!("{method}@{}", tab.get()),

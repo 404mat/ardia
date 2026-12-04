@@ -1,9 +1,11 @@
 use std::collections::HashMap;
+#[cfg(target_os = "macos")]
 use std::time::Duration;
 
 use ardia_engine::CapturedImage;
 use ardia_state::windows::ToastKind;
 use ardia_state::{Action, TabId, WindowId};
+#[cfg(target_os = "macos")]
 use base64::Engine as _;
 use serde_json::{Value, json};
 
@@ -11,7 +13,9 @@ use crate::coordinator::AppCoordinator;
 
 pub const CAPTURING: &str = "Capturing the full page…";
 pub const OF_PAGES: &str = "captures_of_pages";
+#[cfg(target_os = "macos")]
 const METRICS_DEADLINE: Duration = Duration::from_secs(2);
+#[cfg(target_os = "macos")]
 const PICTURE_DEADLINE: Duration = Duration::from_secs(20);
 const MOST_PIXELS: f64 = 16_384.0;
 const FEWEST_PER_CSS: f64 = 0.25;
@@ -158,7 +162,7 @@ impl AppCoordinator {
         let Some(listed) = state.tab(tab.as_str()) else {
             return;
         };
-        if !super::captures_page(&listed.url) {
+        if !self.can_capture_full_page(tab) {
             return;
         }
         let window = listed.window_id.clone();
@@ -196,82 +200,102 @@ impl AppCoordinator {
             );
             self.bridge.lock().capture.pages.note_sticky(&window, toast);
         }
-        let metrics = engine.devtools_call(
-            engine_tab,
-            "Page.getLayoutMetrics",
-            Some(json!({})),
-            METRICS_DEADLINE,
-        );
-        let me = self.weak();
-        let tab = tab.clone();
-        self.spawn(async move {
-            let params = metrics.await.ok().as_ref().and_then(screenshot_params);
-            let still_running = me
-                .upgrade()
-                .is_some_and(|me| me.bridge.lock().capture.pages.is_current(&tab, attempt));
-            if !still_running {
-                return;
-            }
-            let shot = match params {
-                Some((params, points)) => {
-                    let cover = engine.cover_page(engine_tab, false).await.ok().flatten();
-                    if !engine.capture_copy_is_live(attempt)
-                        || !me.upgrade().is_some_and(|me| {
-                            me.bridge.lock().capture.pages.is_current(&tab, attempt)
-                        })
-                    {
+        #[cfg(not(target_os = "macos"))]
+        {
+            let reply = engine.copy_full_page(engine_tab, attempt);
+            let me = self.weak();
+            let tab = tab.clone();
+            self.spawn(async move {
+                let copied = reply.await.ok();
+                if let Some(me) = me.upgrade() {
+                    me.full_page_done(&tab, attempt, consent, copied);
+                }
+            });
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let metrics = engine.devtools_call(
+                engine_tab,
+                "Page.getLayoutMetrics",
+                Some(json!({})),
+                METRICS_DEADLINE,
+            );
+            let me = self.weak();
+            let tab = tab.clone();
+            self.spawn(async move {
+                let params = metrics.await.ok().as_ref().and_then(screenshot_params);
+                let still_running = me
+                    .upgrade()
+                    .is_some_and(|me| me.bridge.lock().capture.pages.is_current(&tab, attempt));
+                if !still_running {
+                    return;
+                }
+                let shot = match params {
+                    Some((params, points)) => {
+                        let cover = engine.cover_page(engine_tab, false).await.ok().flatten();
+                        if !engine.capture_copy_is_live(attempt)
+                            || !me.upgrade().is_some_and(|me| {
+                                me.bridge.lock().capture.pages.is_current(&tab, attempt)
+                            })
+                        {
+                            if let Some(cover) = cover {
+                                let _ = engine.uncover_page(engine_tab, cover, true);
+                            }
+                            engine.cancel_capture_copy(attempt);
+                            return;
+                        }
+                        let reply = engine
+                            .devtools_call(
+                                engine_tab,
+                                "Page.captureScreenshot",
+                                Some(params),
+                                PICTURE_DEADLINE,
+                            )
+                            .await;
                         if let Some(cover) = cover {
                             let _ = engine.uncover_page(engine_tab, cover, true);
                         }
-                        engine.cancel_capture_copy(attempt);
-                        return;
+                        reply
+                            .ok()
+                            .and_then(|reply| {
+                                reply.get("data").and_then(Value::as_str).map(str::to_owned)
+                            })
+                            .map(|data| (data, points))
                     }
-                    let reply = engine
-                        .devtools_call(
-                            engine_tab,
-                            "Page.captureScreenshot",
-                            Some(params),
-                            PICTURE_DEADLINE,
-                        )
-                        .await;
-                    if let Some(cover) = cover {
-                        let _ = engine.uncover_page(engine_tab, cover, true);
-                    }
-                    reply
-                        .ok()
-                        .and_then(|reply| {
-                            reply.get("data").and_then(Value::as_str).map(str::to_owned)
-                        })
-                        .map(|data| (data, points))
+                    None => None,
+                };
+                let Some(me) = me.upgrade() else {
+                    return;
+                };
+                let Some((data, points)) = shot else {
+                    me.full_page_done(&tab, attempt, consent, None);
+                    return;
+                };
+                let weak = me.weak();
+                let counted = consent.clone();
+                let decoding = tab.clone();
+                let started = crate::counted::thread_under(
+                    "ardia-capture-page",
+                    consent.clone(),
+                    move || {
+                        let png = base64::engine::general_purpose::STANDARD
+                            .decode(data.as_bytes())
+                            .ok();
+                        if let Some(me) = weak.upgrade() {
+                            me.post_under(counted.clone(), move |me| {
+                                me.full_page_decoded(&decoding, attempt, counted, png, points)
+                            });
+                        }
+                    },
+                );
+                if started.is_err() {
+                    me.full_page_done(&tab, attempt, consent, None);
                 }
-                None => None,
-            };
-            let Some(me) = me.upgrade() else {
-                return;
-            };
-            let Some((data, points)) = shot else {
-                me.full_page_done(&tab, attempt, consent, None);
-                return;
-            };
-            let weak = me.weak();
-            let counted = consent.clone();
-            let decoding = tab.clone();
-            let started =
-                crate::counted::thread_under("ardia-capture-page", consent.clone(), move || {
-                    let png = base64::engine::general_purpose::STANDARD
-                        .decode(data.as_bytes())
-                        .ok();
-                    if let Some(me) = weak.upgrade() {
-                        me.post_under(counted.clone(), move |me| {
-                            me.full_page_decoded(&decoding, attempt, counted, png, points)
-                        });
-                    }
-                });
-            if started.is_err() {
-                me.full_page_done(&tab, attempt, consent, None);
-            }
-        });
+            });
+        }
     }
+
+    #[cfg(target_os = "macos")]
 
     fn full_page_decoded(
         &self,

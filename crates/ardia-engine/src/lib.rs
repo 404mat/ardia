@@ -31,7 +31,7 @@ use std::time::Duration;
 use serde_json::Value;
 use zeroize::Zeroizing;
 
-pub use capture::{CaptureArea, CaptureFrame, CapturedImage};
+pub use capture::{CaptureArea, CaptureCapabilities, CaptureFrame, CapturedImage};
 pub use commands::{
     EngineQuery, GlobalCommand, ProfileCommand, TabAction, TabCommand, WindowCommand,
 };
@@ -250,6 +250,18 @@ pub trait BrowserEngine {
     fn uncover_page(&self, tab: EngineTabId, cover: u64, fade: bool) -> EngineResult<()> {
         let _ = (tab, cover, fade);
         Err(EngineError::Unsupported("cover pages on this platform"))
+    }
+    fn capture_capabilities(&self) -> CaptureCapabilities {
+        CaptureCapabilities {
+            viewport: cfg!(target_os = "macos"),
+            full_page: cfg!(target_os = "macos"),
+        }
+    }
+    fn copy_full_page(&self, tab: EngineTabId, job: u64) -> Reply<CapturedImage> {
+        let _ = (tab, job);
+        Reply::err(EngineError::Unsupported(
+            "capture full pages on this platform",
+        ))
     }
     fn capture_frame(&self, tab: EngineTabId) -> Reply<Option<CaptureFrame>> {
         let _ = tab;

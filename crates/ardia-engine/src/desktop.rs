@@ -34,6 +34,8 @@ use crate::engine_api::{
     ARDIA_ENGINE_SURFACE_X11, ArdiaEngineWindowSurface,
 };
 
+#[path = "desktop_capture.rs"]
+mod capture_ops;
 #[path = "desktop_ops.rs"]
 mod ops;
 
@@ -157,6 +159,12 @@ fn admits(topic: &str, json: &[u8]) -> bool {
 pub trait DesktopTransport: Send + Sync + 'static {
     fn backend(&self) -> EngineBackend;
     fn has_host_calls(&self) -> bool;
+    fn capture_api(&self) -> Option<crate::capture_api::ArdiaCaptureApi> {
+        None
+    }
+    fn capture_owner(&self) -> u64 {
+        0
+    }
     fn host_call(&self, verb: &str, args: &Value, window: u64, done: Done);
     fn engine_call(&self, name: &ServiceName, profile: &str, args: ServiceArgs) -> Reply<Value>;
     fn engine_call_secret(
@@ -419,6 +427,15 @@ impl DesktopTransport for ApiTransport {
 
     fn has_host_calls(&self) -> bool {
         true
+    }
+
+    fn capture_api(&self) -> Option<crate::capture_api::ArdiaCaptureApi> {
+        self.usable().ok()?;
+        unsafe { crate::capture_api::ArdiaCaptureApi::read(self.api.capture) }
+    }
+
+    fn capture_owner(&self) -> u64 {
+        self.instance
     }
 
     fn host_call(&self, verb: &str, args: &Value, window: u64, done: Done) {
@@ -685,6 +702,7 @@ struct DesktopState {
     windows: BTreeMap<EngineWindowId, DesktopWindow>,
     tabs: BTreeMap<EngineTabId, DesktopTab>,
     keys: HashMap<String, EngineTabId>,
+    capture_jobs: HashMap<u64, (EngineTabId, bool)>,
 }
 
 impl DesktopState {
@@ -1589,6 +1607,7 @@ pub struct DesktopEngine<T: DesktopTransport> {
 
 impl<T: DesktopTransport> Drop for DesktopEngine<T> {
     fn drop(&mut self) {
+        self.cancel_all_capture_copies();
         let _closed = Finally::new(|| self.shared.bus.close());
         let _cancelled = Finally::new(|| self.transport.cancel_service_calls());
         let _abandoned = Finally::new(|| self.transport.abandon_host_calls());
@@ -1694,6 +1713,7 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         if self.on_owner().is_err() {
             return;
         }
+        self.cancel_all_capture_copies();
         self.transport.remove_sink();
         let attached: Vec<u64> = {
             let mut state = self.shared.state.lock();
@@ -2298,7 +2318,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         let bad = directory_name.is_empty()
             || directory_name == "."
             || directory_name == ".."
-            || directory_name.contains(['/', '\\', '\0']);
+            || directory_name.contains(['/', '\\', '\0', '@']);
         if bad {
             return Reply::err(EngineError::bad_argument(
                 "a profile is a folder name inside the data folder",
@@ -2686,7 +2706,24 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
     }
 
     fn tab_info(&self, tab: EngineTabId) -> EngineResult<TabInfo> {
-        Ok(self.shared.state.lock().tab(tab)?.info.clone())
+        let mut info = self.shared.state.lock().tab(tab)?.info.clone();
+        if self.backend() == EngineBackend::Windows && self.transport.speaks_v2() {
+            match self.tab_query::<Value>(tab, json!({ "op": "tabState" })) {
+                Ok(state) => {
+                    info.asks_before_leaving = state
+                        .get("asksBeforeLeaving")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    info.has_dev_tools = state
+                        .get("hasDevTools")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                }
+                Err(EngineError::Unsupported(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(info)
     }
 
     fn native_view_handle(&self, tab: EngineTabId) -> EngineResult<NativeView> {
@@ -3019,6 +3056,38 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
             Box::new(move |result| responder.send(result.and_then(|answer| evaluated(&answer)))),
         );
         reply
+    }
+
+    fn capture_capabilities(&self) -> crate::CaptureCapabilities {
+        self.capture_capabilities_now()
+    }
+
+    fn capture_frame(&self, tab: EngineTabId) -> Reply<Option<crate::CaptureFrame>> {
+        self.capture_frame_now(tab)
+    }
+
+    fn copy_capture(&self, frame: u64, area: crate::CaptureArea) -> Reply<crate::CapturedImage> {
+        self.copy_capture_now(frame, area)
+    }
+
+    fn release_capture(&self, frame: u64) {
+        self.release_capture_now(frame);
+    }
+
+    fn begin_capture_copy(&self, tab: EngineTabId, job: u64) -> bool {
+        self.begin_capture_copy_now(tab, job)
+    }
+
+    fn cancel_capture_copy(&self, job: u64) {
+        self.cancel_capture_copy_now(job);
+    }
+
+    fn capture_copy_is_live(&self, job: u64) -> bool {
+        self.capture_copy_is_live_now(job)
+    }
+
+    fn copy_full_page(&self, tab: EngineTabId, job: u64) -> Reply<crate::CapturedImage> {
+        self.copy_full_page_now(tab, job)
     }
 
     fn ask_before_leaving(&self, tab: EngineTabId) -> Reply<bool> {
@@ -5917,7 +5986,15 @@ mod tests {
     #[test]
     fn load_profile_rejects_invalid_folder_names() {
         let (engine, _host, _window, _profile) = desktop();
-        for invalid in ["", ".", "..", "Profile team/a", r"Profile team\a", "a\0b"] {
+        for invalid in [
+            "",
+            ".",
+            "..",
+            "Profile team/a",
+            r"Profile team\a",
+            "a\0b",
+            "Profile team@other",
+        ] {
             assert!(
                 matches!(
                     block_on(engine.load_profile(invalid)),

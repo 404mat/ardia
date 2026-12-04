@@ -1448,6 +1448,9 @@ impl AppCoordinator {
     }
 
     pub(crate) fn resolve_profile(&self, profile: &ProfileId) -> Option<EngineProfileId> {
+        if self.profile_deletion_pending(profile) {
+            return None;
+        }
         let state = self.store().snapshot();
         if !profile.is_incognito() {
             self.refresh_profile_bindings(&state);
@@ -1662,10 +1665,11 @@ impl AppCoordinator {
                         self.profile_failed(profile, &EngineError::UnknownProfile(id));
                         return;
                     }
+                    let native_folder = native_profile_folder(engine.backend(), &canonical);
                     if let ExpectedProfile::Regular(_) = &expected
                         && !info.path.is_empty()
                         && std::path::Path::new(&info.path).file_name()
-                            != Some(std::ffi::OsStr::new(canonical.as_str()))
+                            != Some(std::ffi::OsStr::new(native_folder.as_str()))
                     {
                         self.profile_failed(
                             profile,
@@ -1769,6 +1773,12 @@ impl AppCoordinator {
         engine_window: EngineWindowId,
         engine: &Arc<dyn BrowserEngine>,
     ) -> Option<EngineTabId> {
+        if state
+            .tab(tab.as_str())
+            .is_some_and(|tab| self.profile_deletion_pending(&tab.profile_id))
+        {
+            return None;
+        }
         if state
             .tab(tab.as_str())
             .is_some_and(|t| matches!(t.page.kind, PageKind::Frozen { .. }))
@@ -2525,6 +2535,26 @@ fn changed_profile(
             }
         })
     })
+}
+
+pub(crate) fn native_profile_folder(backend: EngineBackend, canonical: &str) -> String {
+    if backend != EngineBackend::Windows {
+        return canonical.to_owned();
+    }
+    let name = ardia_engine::desktop::wire_profile_name(canonical);
+    if name.is_empty() {
+        return "Default".to_owned();
+    }
+    let mut folder = String::from("Ardia ");
+    use std::fmt::Write as _;
+    for byte in name.bytes() {
+        if byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' {
+            folder.push(char::from(byte));
+        } else {
+            write!(folder, "_{byte:02x}").expect("writing into a String");
+        }
+    }
+    folder
 }
 
 pub fn chromium_profile_folder(engine_profile: &str) -> String {
@@ -3587,6 +3617,22 @@ mod tests {
         let info = world.engine.tab_info(world.engine_tab(tab)).unwrap();
         assert_eq!(info.url, pinned);
         assert!(!consumed.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn windows_profile_paths_match_the_existing_chromium_directory_encoding() {
+        for (canonical, directory) in [
+            ("Default", "Default"),
+            ("Profile team-a", "Ardia team-a"),
+            ("Profile Work", "Ardia _57ork"),
+            ("Profile a_b", "Ardia a_5fb"),
+            ("Profile 日本", "Ardia _e6_97_a5_e6_9c_ac"),
+        ] {
+            assert_eq!(
+                native_profile_folder(EngineBackend::Windows, canonical),
+                directory
+            );
+        }
     }
 
     #[test]

@@ -320,9 +320,16 @@ fn delete(c: &AppCoordinator, connection: u64, p: Value, done: Done) {
                 Ok(write) => write,
                 Err(problem) => return done(Err(problem)),
             };
-            let _ = c.dispatch_action(Action::DeleteProfile {
-                profile: id.clone(),
-            });
+            let removed = match c.request_profile_deletion(&id).await {
+                Ok(Ok(removed)) => removed,
+                Ok(Err(problem)) => return done(Err(failed(problem))),
+                Err(_) => {
+                    return done(Err(failed(
+                        "the browser stopped before profile deletion finished",
+                    )));
+                }
+            };
+            return done(Ok(json!({ "deleted": removed })));
         }
         let deleted = !now(&c).profiles.contains_key(&id);
         done(Ok(json!({ "deleted": deleted })));
