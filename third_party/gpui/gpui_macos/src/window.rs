@@ -1654,7 +1654,7 @@ impl MacWindow {
         if self.0.lock().keeps_drawables_parked() {
             let mut this = self.0.lock();
             this.unpresented_frames = 0;
-            let places_every_view = !this.deferred_presents.is_empty();
+            let places_every_view = this.deferred_presents.holds_layouts();
             let native_view_layout =
                 native_views::plan_layout(&this, scene, places_every_view, &[]);
             let native_view_layout = this.deferred_presents.supersede_all(native_view_layout);
@@ -1665,7 +1665,7 @@ impl MacWindow {
             return false;
         }
         let mut this = self.0.lock();
-        let follows_deferred_presents = !this.deferred_presents.is_empty();
+        let follows_deferred_presents = this.deferred_presents.holds_layouts();
         let mut native_view_layout =
             native_views::plan_layout(&this, scene, follows_deferred_presents, &[]);
         let material_changes =
@@ -2883,6 +2883,10 @@ impl PlatformWindow for MacWindow {
         (1..=PRESENT_RETRIES).contains(&self.0.lock().unpresented_frames)
     }
 
+    fn presented_stale_format(&self) -> bool {
+        self.0.lock().renderer.presented_stale_format()
+    }
+
     fn films_while_hidden(&self) -> bool {
         gpui::frame_tap::films_hidden_windows()
     }
@@ -2906,6 +2910,7 @@ impl PlatformWindow for MacWindow {
             match lock.renderer.set_deep_color(deep_color) {
                 Ok(changed) => {
                     if changed {
+                        lock.deferred_presents.release_stale();
                         lock.note_frame_activity();
                     }
                     changed

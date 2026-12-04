@@ -433,6 +433,30 @@ fn a_replaced_or_closed_cards_picture_leaves_the_atlas(cx: &mut TestAppContext) 
 
 #[gpui::test]
 #[cfg(target_os = "macos")]
+fn a_picture_retired_after_the_switcher_closes_still_leaves_the_atlas(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let opened = tabs(&browser, cx, 3);
+    let painted = picture();
+    browser
+        .host
+        .set_tab_picture(&opened[0], Arc::clone(&painted));
+    cx.run_until_parked();
+    show(&browser, cx);
+    assert!(in_atlas(&browser, cx, &painted));
+    browser.keys(cx, "escape");
+    cx.run_until_parked();
+    assert!(open_now(&browser).is_none(), "the switcher is closed");
+
+    browser.host.set_tab_picture(&opened[0], picture());
+    cx.run_until_parked();
+    assert!(
+        !in_atlas(&browser, cx, &painted),
+        "a picture retired while the switcher is closed is dropped without waiting for it to reopen"
+    );
+}
+
+#[gpui::test]
+#[cfg(target_os = "macos")]
 fn only_the_shown_cards_and_a_few_beside_them_ask_for_pictures(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     tabs(&browser, cx, 15);

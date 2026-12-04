@@ -4775,8 +4775,10 @@ impl Window {
                 || self.scene_animation_interval.get().is_some(),
             self.scene_animation_interval.get().is_some(),
         );
-        self.needs_present
-            .set(!submitted && self.platform_window.awaits_presentation());
+        self.needs_present.set(
+            (!submitted && self.platform_window.awaits_presentation())
+                || (submitted && self.platform_window.presented_stale_format()),
+        );
         profiling::finish_frame!();
         submitted
     }

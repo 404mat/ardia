@@ -822,7 +822,9 @@ impl PlatformWindow for TestWindow {
         if let Some(renderer) = &mut state.renderer
             && let Err(error) = renderer.set_deep_color(deep_color)
         {
-            log::error!("failed to switch the test renderer's deep color to {deep_color}: {error:#}");
+            log::error!(
+                "failed to switch the test renderer's deep color to {deep_color}: {error:#}"
+            );
             return;
         }
         state.deep_color = deep_color;

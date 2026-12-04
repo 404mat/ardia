@@ -33,6 +33,7 @@ impl Pending for DeferredPresent {
 
 pub(super) struct DeferredPresents<P, L> {
     pending: VecDeque<(P, L)>,
+    carried: Option<L>,
     presented: u64,
     superseded: u64,
 }
@@ -41,6 +42,7 @@ impl<P, L> Default for DeferredPresents<P, L> {
     fn default() -> Self {
         Self {
             pending: VecDeque::new(),
+            carried: None,
             presented: 0,
             superseded: 0,
         }
@@ -50,6 +52,39 @@ impl<P, L> Default for DeferredPresents<P, L> {
 impl<P: Pending, L: Supersedes> DeferredPresents<P, L> {
     pub(super) fn is_empty(&self) -> bool {
         self.pending.is_empty()
+    }
+
+    pub(super) fn holds_layouts(&self) -> bool {
+        !self.pending.is_empty() || self.carried.is_some()
+    }
+
+    pub(super) fn release_stale(&mut self) {
+        while let Some(index) = self
+            .pending
+            .iter()
+            .position(|(present, _)| present.is_stale())
+        {
+            let Some((present, layout)) = self.pending.remove(index) else {
+                break;
+            };
+            drop(present);
+            self.carry(layout);
+            self.superseded += 1;
+        }
+    }
+
+    fn carry(&mut self, layout: L) {
+        self.carried = Some(match self.carried.take() {
+            Some(older) => layout.over(older),
+            None => layout,
+        });
+    }
+
+    fn with_carried(&mut self, layout: L) -> L {
+        match self.carried.take() {
+            Some(older) => layout.over(older),
+            None => layout,
+        }
     }
 
     pub(super) fn len(&self) -> usize {
@@ -69,6 +104,7 @@ impl<P: Pending, L: Supersedes> DeferredPresents<P, L> {
     }
 
     pub(super) fn take_ready(&mut self) -> Option<(P, L)> {
+        self.release_stale();
         let newest = self
             .pending
             .iter()
@@ -81,11 +117,12 @@ impl<P: Pending, L: Supersedes> DeferredPresents<P, L> {
             self.superseded += 1;
         }
         self.presented += 1;
+        let layout = self.with_carried(layout);
         Some((present, layout))
     }
 
     pub(super) fn supersede_all(&mut self, layout: L) -> L {
-        let mut older: Option<L> = None;
+        let mut older: Option<L> = self.carried.take();
         for (present, pending_layout) in self.pending.drain(..) {
             drop(present);
             older = Some(match older {
@@ -102,6 +139,7 @@ impl<P: Pending, L: Supersedes> DeferredPresents<P, L> {
 
     pub(super) fn clear(&mut self) {
         self.pending.clear();
+        self.carried = None;
     }
 }
 
@@ -357,14 +395,46 @@ mod tests {
             queue.take_ready().is_none(),
             "the old-format frame is ready but must not present"
         );
-        assert_eq!(queue.len(), 2);
+        assert_eq!(queue.len(), 1, "the old-format frame is released at once");
         readies[1].set(true);
         let (frame, layout) = queue.take_ready().expect("the new-format frame");
         assert_eq!(frame.number, 2);
         assert_eq!(layout, Placements(vec![1, 2]));
         frame.present();
-        assert!(queue.is_empty());
+        assert!(!queue.holds_layouts());
         assert_eq!(presented.take(), vec![2]);
         assert_eq!((queue.presented(), queue.superseded()), (1, 1));
+    }
+
+    #[test]
+    fn released_stale_frames_stop_blocking_the_next_drawable_and_keep_their_layouts() {
+        let (frames, _readies, presented) = frames(2);
+        let stales: Vec<_> = frames.iter().map(|frame| frame.stale.clone()).collect();
+        let mut queue = DeferredPresents::default();
+        for frame in frames {
+            let number = frame.number;
+            queue.push(frame, Placements(vec![number]));
+        }
+        assert!(
+            !queue.is_empty(),
+            "a queued frame holds back the next drawable"
+        );
+        for stale in &stales {
+            stale.set(true);
+        }
+        queue.release_stale();
+        assert!(
+            queue.is_empty(),
+            "no stale frame is left to hold back the replacement drawable"
+        );
+        assert!(
+            queue.holds_layouts(),
+            "their layouts still wait to be placed"
+        );
+        let layout = queue.supersede_all(Placements(vec![3]));
+        assert_eq!(layout, Placements(vec![1, 2, 3]));
+        assert!(!queue.holds_layouts());
+        assert!(presented.take().is_empty());
+        assert_eq!((queue.presented(), queue.superseded()), (0, 2));
     }
 }

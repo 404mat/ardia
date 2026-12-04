@@ -540,7 +540,11 @@ mod tests {
         let deep = texture(MTLPixelFormat::RGBA16Float, 64);
         let narrow = texture(MTLPixelFormat::RGBA16Float, 32);
         assert!(drawable_fits(&deep, pixels, MTLPixelFormat::RGBA16Float));
-        assert!(!drawable_fits(&eight_bit, pixels, MTLPixelFormat::RGBA16Float));
+        assert!(!drawable_fits(
+            &eight_bit,
+            pixels,
+            MTLPixelFormat::RGBA16Float
+        ));
         assert!(!drawable_fits(&deep, pixels, MTLPixelFormat::BGRA8Unorm));
         assert!(!drawable_fits(&narrow, pixels, MTLPixelFormat::RGBA16Float));
     }

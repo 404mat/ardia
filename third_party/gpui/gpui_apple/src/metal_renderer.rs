@@ -1,4 +1,4 @@
-use crate::metal_atlas::MetalAtlas;
+use crate::metal_atlas::{AtlasReclaimer, MetalAtlas};
 
 mod frame_tap;
 use anyhow::{Context as _, Result};
@@ -454,6 +454,7 @@ pub struct MetalRenderer {
     pipeline_format: MTLPixelFormat,
     pipelines_for_other_formats: Vec<(MTLPixelFormat, PipelineSet)>,
     pipeline_builds: u64,
+    presented_stale_format: bool,
     pipelines: Rc<Pipelines>,
     mask_pipelines: Option<Rc<Pipelines>>,
     group_pipelines: Option<Rc<GroupPipelines>>,
@@ -466,6 +467,7 @@ pub struct MetalRenderer {
     group_masks: Vec<Option<Retained<ProtocolObject<dyn MTLTexture>>>>,
     instance_buffer_pool: Arc<Mutex<InstanceBufferPool>>,
     sprite_atlas: Arc<MetalAtlas>,
+    _atlas_reclaimer: AtlasReclaimer,
     core_video_texture_cache: CFRetained<CVMetalTextureCache>,
     /// Offscreen render target reused across `render_scene` calls when
     /// rendering headlessly without reading pixels back.
@@ -625,6 +627,11 @@ impl MetalRenderer {
     }
 
     #[allow(missing_docs)]
+    pub fn presented_stale_format(&self) -> bool {
+        self.presented_stale_format
+    }
+
+    #[allow(missing_docs)]
     pub fn pipeline_builds(&self) -> u64 {
         self.pipeline_builds
     }
@@ -728,6 +735,7 @@ impl MetalRenderer {
             reason = "PlatformWindow::sprite_atlas requires Arc, not Send or Sync"
         )]
         let sprite_atlas = Arc::new(MetalAtlas::new(device.clone(), supports_shared_storage));
+        let atlas_reclaimer = AtlasReclaimer::new(&sprite_atlas);
         let mut cache = ptr::null_mut();
         // SAFETY: The output pointer is writable and both optional attribute dictionaries are absent.
         let status = unsafe {
@@ -768,6 +776,7 @@ impl MetalRenderer {
             pipeline_format: drawable_format,
             pipelines_for_other_formats: Vec::new(),
             pipeline_builds: 1,
+            presented_stale_format: false,
             pipelines,
             mask_pipelines: None,
             group_pipelines: None,
@@ -780,6 +789,7 @@ impl MetalRenderer {
             group_masks: Vec::new(),
             instance_buffer_pool,
             sprite_atlas,
+            _atlas_reclaimer: atlas_reclaimer,
             core_video_texture_cache,
             #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
             headless_render_target: None,
@@ -928,6 +938,7 @@ impl MetalRenderer {
                 }
             };
         self.shows_native_views = shows_native_views;
+        self.presented_stale_format = texture.pixelFormat() != self.drawable_format;
         let layer_opaque = self.opaque && !shows_native_views;
         if let Some(tap) = self.frame_tap.as_mut() {
             tap.capture(&self.device, &command_buffer, &texture);
@@ -2991,6 +3002,49 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_drawn_into_an_old_format_drawable_asks_for_one_more_present() -> Result<()> {
+        let canvas = scaled_bounds(0., 16., 16.);
+        let mut scene = Scene::default();
+        scene.insert_primitive(gpui::Quad {
+            bounds: canvas,
+            content_mask: ContentMask { bounds: canvas },
+            background: gpui::red().into(),
+            ..Default::default()
+        });
+        scene.finish();
+        let mut renderer = MetalRenderer::new_with_deep_color(
+            Arc::new(Mutex::new(InstanceBufferPool::default())),
+            false,
+            false,
+            true,
+        )?;
+        renderer.update_drawable_size(size(DevicePixels(16), DevicePixels(16)));
+        let layer = renderer
+            .layer()
+            .context("a layer-backed renderer")?
+            .retain();
+        let Some(supplied) = layer.nextDrawable() else {
+            return Ok(());
+        };
+        renderer.set_display_link_attached(true);
+        renderer.set_frame_drawable(Some(supplied));
+        renderer.set_deep_color(false)?;
+        renderer
+            .draw(&scene)
+            .context("the supplied drawable draws")?;
+        assert!(
+            renderer.presented_stale_format(),
+            "the glow's last deep color drawable still showed after the switch to 8-bit"
+        );
+        renderer.set_display_link_attached(false);
+        if renderer.draw(&scene).is_none() {
+            return Ok(());
+        }
+        assert!(!renderer.presented_stale_format());
+        Ok(())
+    }
+
+    #[test]
     fn the_shared_instance_pool_shrinks_only_once_every_window_is_idle() {
         let mut pool = InstanceBufferPool::default();
         let animating = pool.register_user();
@@ -3036,7 +3090,11 @@ mod tests {
             renderer.set_drawable_format(drawable_pixel_format(deep_color))?;
             let image =
                 renderer.render_scene_to_image(&scene, size(DevicePixels(16), DevicePixels(16)))?;
-            assert_eq!(image.get_pixel(8, 8).0, [255, 0, 0, 255], "deep color {deep_color}");
+            assert_eq!(
+                image.get_pixel(8, 8).0,
+                [255, 0, 0, 255],
+                "deep color {deep_color}"
+            );
         }
         assert_eq!(renderer.pipeline_builds(), 2);
         assert_eq!(generation.load(Ordering::Acquire), 4);

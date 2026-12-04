@@ -583,7 +583,12 @@ impl BrowserWindowView {
             self.run_command(crate::sidebar::tab_switcher::COMMIT_ID, window, cx);
         }
         let switcher_only = HostTopics::PICTURES | HostTopics::MENU_CLOSED;
-        if !switcher_open && !topics.intersects(HostTopics::ALL.without(switcher_only)) {
+        let retired_pictures =
+            topics.contains(HostTopics::PICTURES) && self.host.has_retired_tab_pictures();
+        if !switcher_open
+            && !retired_pictures
+            && !topics.intersects(HostTopics::ALL.without(switcher_only))
+        {
             return;
         }
         if !self.removed {

@@ -1,4 +1,7 @@
 use anyhow::{Context as _, Result, ensure};
+use dispatch2::{
+    _dispatch_source_type_data_add, DispatchObject, DispatchQueue, DispatchRetained, DispatchSource,
+};
 use etagere::BucketedAtlasAllocator;
 use gpui::{
     AtlasBackend, AtlasKey, AtlasState, AtlasTextureId, AtlasTextureKind, AtlasTextureList,
@@ -12,19 +15,24 @@ use objc2_metal::{
 use parking_lot::Mutex;
 use std::{
     borrow::Cow,
+    ffi::c_void,
     ptr::NonNull,
     sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
+        Arc, Weak,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
 };
 
 pub struct MetalAtlas(Mutex<AtlasState<MetalAtlasTextures>>);
 
+pub(crate) type AtlasReclaimable = Arc<dyn Fn() + Send + Sync>;
+
 #[derive(Default)]
 pub(crate) struct AtlasGpuReads {
     submitted: AtomicU64,
     completed: AtomicU64,
+    retired: AtomicUsize,
+    on_reclaimable: Mutex<Option<AtlasReclaimable>>,
 }
 
 impl AtlasGpuReads {
@@ -34,6 +42,17 @@ impl AtlasGpuReads {
 
     pub(crate) fn finish(&self, serial: u64) {
         self.completed.fetch_max(serial, Ordering::AcqRel);
+        if self.retired.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        let notify = self.on_reclaimable.lock().clone();
+        if let Some(notify) = notify {
+            notify();
+        }
+    }
+
+    pub(crate) fn notify_reclaimable_with(&self, notify: AtlasReclaimable) {
+        *self.on_reclaimable.lock() = Some(notify);
     }
 
     fn latest_submitted(&self) -> u64 {
@@ -64,6 +83,10 @@ impl MetalAtlas {
         self.0.lock().backend.gpu_reads.clone()
     }
 
+    pub(crate) fn reclaim_finished_tiles(&self) {
+        self.0.lock().backend.reclaim_finished_tiles();
+    }
+
     #[cfg(test)]
     fn retired_tile_count(&self) -> usize {
         self.0.lock().backend.retired_tiles.len()
@@ -78,6 +101,57 @@ impl MetalAtlas {
         id: AtlasTextureId,
     ) -> Option<Retained<ProtocolObject<dyn MTLTexture>>> {
         Some(self.0.lock().backend.texture(id)?.metal_texture.clone())
+    }
+}
+
+pub(crate) struct AtlasReclaimer {
+    source: DispatchRetained<DispatchSource>,
+    atlas: *const MetalAtlas,
+}
+
+impl AtlasReclaimer {
+    pub(crate) fn new(atlas: &Arc<MetalAtlas>) -> Self {
+        let context = Weak::into_raw(Arc::downgrade(atlas));
+        let source = unsafe {
+            let source = DispatchSource::new(
+                &raw const _dispatch_source_type_data_add as *mut _,
+                0,
+                0,
+                Some(DispatchQueue::main()),
+            );
+            source.set_context(context as *mut c_void);
+            source.set_event_handler_f(reclaim_atlas);
+            source.resume();
+            source
+        };
+        let notify_source = source.clone();
+        atlas
+            .gpu_reads()
+            .notify_reclaimable_with(Arc::new(move || notify_source.merge_data(1)));
+        Self {
+            source,
+            atlas: context,
+        }
+    }
+
+    #[cfg(test)]
+    fn reclaim_now(&self) {
+        reclaim_atlas(self.atlas as *mut c_void);
+    }
+}
+
+impl Drop for AtlasReclaimer {
+    fn drop(&mut self) {
+        self.source.cancel();
+        drop(unsafe { Weak::from_raw(self.atlas) });
+    }
+}
+
+extern "C" fn reclaim_atlas(context: *mut c_void) {
+    let atlas =
+        std::mem::ManuallyDrop::new(unsafe { Weak::from_raw(context as *const MetalAtlas) });
+    if let Some(atlas) = atlas.upgrade() {
+        atlas.reclaim_finished_tiles();
     }
 }
 
@@ -156,6 +230,9 @@ impl AtlasBackend for MetalAtlasTextures {
             self.release_tile(tile);
         } else {
             self.retired_tiles.push((serial, tile));
+            self.gpu_reads
+                .retired
+                .store(self.retired_tiles.len(), Ordering::Release);
         }
     }
 }
@@ -171,6 +248,9 @@ impl MetalAtlasTextures {
             .drain(..)
             .partition(|(serial, _)| gpu_reads.is_finished(*serial));
         self.retired_tiles = pending;
+        gpu_reads
+            .retired
+            .store(self.retired_tiles.len(), Ordering::Release);
         for (_, tile) in finished {
             self.release_tile(tile);
         }
@@ -572,6 +652,56 @@ mod tests {
         let after_reading = insert_tile(&atlas, make_image_key(4, 0), big);
         assert_eq!(atlas.retired_tile_count(), 0);
         assert_eq!(after_reading.texture_id, old_tile.texture_id);
+    }
+
+    #[test]
+    fn finished_frames_free_retired_tiles_without_another_insert() {
+        let Some(atlas) = create_atlas() else {
+            return;
+        };
+        let atlas = Arc::new(atlas);
+        let reclaimer = AtlasReclaimer::new(&atlas);
+        let notified = Arc::new(AtomicUsize::new(0));
+        let counted = notified.clone();
+        atlas.gpu_reads().notify_reclaimable_with(Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }));
+        let small = Size {
+            width: DevicePixels(64),
+            height: DevicePixels(64),
+        };
+        let first = make_image_key(1, 0);
+        let second = make_image_key(2, 0);
+        let tile = insert_tile(&atlas, first.clone(), small);
+        insert_tile(&atlas, second.clone(), small);
+
+        let gpu_reads = atlas.gpu_reads();
+        let in_flight = gpu_reads.begin();
+        atlas.remove(&first);
+        atlas.remove(&second);
+        assert_eq!(atlas.retired_tile_count(), 2);
+        assert!(atlas.metal_texture(tile.texture_id).is_some());
+
+        gpu_reads.finish(in_flight);
+        assert_eq!(
+            notified.load(Ordering::SeqCst),
+            1,
+            "the finished frame asks for the retired tiles to be reclaimed"
+        );
+        reclaimer.reclaim_now();
+        assert_eq!(atlas.retired_tile_count(), 0);
+        assert!(
+            atlas.metal_texture(tile.texture_id).is_none(),
+            "the emptied texture is released with no further insert"
+        );
+
+        let idle = gpu_reads.begin();
+        gpu_reads.finish(idle);
+        assert_eq!(
+            notified.load(Ordering::SeqCst),
+            1,
+            "frames with nothing retired don't wake the main queue"
+        );
     }
 
     #[test]

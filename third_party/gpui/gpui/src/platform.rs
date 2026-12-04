@@ -1507,6 +1507,10 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         false
     }
     #[allow(missing_docs)]
+    fn presented_stale_format(&self) -> bool {
+        false
+    }
+    #[allow(missing_docs)]
     fn films_while_hidden(&self) -> bool {
         false
     }
