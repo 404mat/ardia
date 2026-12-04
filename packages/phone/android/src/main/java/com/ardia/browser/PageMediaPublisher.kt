@@ -11,10 +11,12 @@ class PageMediaPublisher<R : Any>(
     private val emit: (Map<String, Any?>) -> Unit,
     private val keepsPlaying: () -> Boolean = { false },
     private val documentStarting: () -> Unit = { },
+    elapsed: () -> Long = clock,
 ) {
-    enum class Timer { Settle, AskAgain, Event, Departure }
+    enum class Timer { Settle, AskAgain, Event, Departure, Control }
 
     private val intake = PageMediaIntake<R>()
+    private val control = PageMediaControl(clock, wallClock, post, elapsed)
     private val away = PageMediaAway(intake.frames)
     private val events = PageMediaEvents<Map<String, Any?>>()
     private var generation = 0
@@ -30,6 +32,7 @@ class PageMediaPublisher<R : Any>(
     }
 
     fun forget(reply: R) {
+        control.forget(reply)
         away.forget(reply)
         timers(Timer.Departure, away.dueAt)
         deliver(intake.forget(reply))
@@ -48,6 +51,7 @@ class PageMediaPublisher<R : Any>(
                 timers(Timer.Event, events.dueAt)
             }
             Timer.Departure -> run(away.answersDue(now))
+            Timer.Control -> { control.expire(); publishControl() }
         }
     }
 
@@ -59,9 +63,17 @@ class PageMediaPublisher<R : Any>(
         return step.orders.isNotEmpty()
     }
 
-    fun returned() = run(away.returned(clock()))
+    fun returned() {
+        val controlled = control.dueAt != null
+        control.expire()
+        if (controlled) publishControl()
+        run(away.returned(clock()))
+    }
 
-    fun settingChanged(keepsPlaying: Boolean) = run(away.settingChanged(keepsPlaying, clock()))
+    fun settingChanged(keepsPlaying: Boolean) {
+        invalidateControls()
+        run(away.settingChanged(keepsPlaying, clock()))
+    }
 
     private fun run(step: PageMediaAway.Step<R>) {
         for (order in step.orders) post(order.reply, order.message)
@@ -75,7 +87,38 @@ class PageMediaPublisher<R : Any>(
         intake.frames.transferring(clock() + TRANSFER_MS)
     }
 
+    fun invalidateControls() {
+        if (control.dueAt == null) return
+        control.clear()
+        publishControl()
+    }
+
+    fun systemCommand(name: String, playback: Int, frame: String, completed: (Boolean) -> Unit): Boolean {
+        if (name == "cancelSystem") { control.clearFor(frame, playback); publishControl(); completed(false); return true }
+        val best = intake.frames.best()?.takeIf { it.report.token == frame && it.report.playback == playback }
+        if (!keepsPlaying() || name !in setOf("systemPause", "systemPlay")) { completed(false); return false }
+        val sent = control.start(best, name == "systemPlay") { accepted ->
+            if (name == "systemPlay" && !accepted) emit(outcomeEvent(PageMediaAway.Outcome.ResumeRefused))
+            completed(accepted)
+        }
+        publishControl()
+        return sent
+    }
+
+    private fun publishControl() {
+        val frame = intake.frames.best()
+        val until = control.holdUntil(frame)
+        heardBy(pageId, PageMediaIntake.Heard(true, false, frame, resumeUntil = until))
+        events.clear()
+        timers(Timer.Event, null)
+        show(controlPayload(frame))
+        timers(Timer.Control, control.dueAt)
+    }
+
+    private fun controlPayload(frame: PageMediaFrames.Frame<R>?): Map<String, Any?> = payload(pageId, isPrivate, frame) + mapOf("resumeUntil" to control.until(frame), "controlUntil" to control.holdUntil(frame), "controlPending" to control.playingPending)
+
     fun command(name: String, seconds: Double?, playback: Int? = null, frame: String? = null): Boolean {
+        invalidateControls()
         val order = intake.frames.order(name, seconds, playback, frame) ?: return false
         intake.answerExpected(clock() + ANSWER_WINDOW_MS)
         return post(order.reply, order.message)
@@ -92,6 +135,7 @@ class PageMediaPublisher<R : Any>(
     }
 
     fun documentChanged() {
+        control.clear()
         documentStarting()
         away.forget()
         events.clear()
@@ -109,14 +153,20 @@ class PageMediaPublisher<R : Any>(
     private fun deliver(result: PageMediaIntake.Heard<R>?) {
         scheduleIntake()
         result ?: return
+        val before = control.dueAt to control.playingPending
         result.message?.let { message ->
             val owner = intake.frames.ownerOf(message.token)
+            if (owner != null) control.heard(owner, message, result.frame)
             if (owner != null) run(if (message is PageMediaMessage.Answer) away.answered(owner, message) else away.heard(owner, message, keepsPlaying(), clock()))
         }
+        control.reconcile(result.frame)
+        timers(Timer.Control, control.dueAt)
+        val until = control.holdUntil(result.frame)
+        if (before != (control.dueAt to control.playingPending)) { publishControl(); return }
         if (!result.publish && !result.renewed) return
-        heardBy(pageId, result)
+        heardBy(pageId, result.copy(resumeUntil = until))
         if (!result.publish) return
-        events.offer(payload(pageId, isPrivate, result.frame), clock())?.let(::show)
+        events.offer(controlPayload(result.frame), clock())?.let(::show)
         timers(Timer.Event, events.dueAt)
     }
 

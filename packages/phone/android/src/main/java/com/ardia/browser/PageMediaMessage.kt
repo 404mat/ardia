@@ -26,6 +26,7 @@ data class PageMediaReport(
     val playback: Int = 0,
     val isFullscreen: Boolean = false,
     val aspect: Double = 0.0,
+    val systemPause: Int = 0,
 )
 
 enum class PageMediaLeaveOutcome(val wire: String) {
@@ -50,6 +51,8 @@ sealed interface PageMediaMessage {
     data class Undone(override val token: String, val generation: Int, val resumed: Int, val refused: Int) : PageMediaMessage
 
     data class Answer(override val token: String, val asked: Int, val value: Int) : PageMediaMessage
+
+    data class ControlAnswer(override val token: String, val request: Int, val playback: Int, val accepted: Boolean) : PageMediaMessage
 
     companion object {
         const val LONGEST_MESSAGE = 16_384
@@ -88,6 +91,12 @@ sealed interface PageMediaMessage {
                 "left" -> PageMediaLeaveOutcome.entries.firstOrNull { it.wire == fields.opt("outcome") }?.let { Left(token, it, exactCount(fields.opt("departure"))) }
                 "undone" -> undone(token, fields)
                 "answer" -> answer(token, fields)
+                "controlAnswer" -> {
+                    val request = exactCount(fields.opt("request"))
+                    val playback = exactCount(fields.opt("playback"))
+                    if (request == 0 || playback == 0 || fields.opt("accepted") !is Boolean) null
+                    else ControlAnswer(token, request, playback, fields.opt("accepted") == true)
+                }
                 else -> null
             }
         }
@@ -138,6 +147,7 @@ sealed interface PageMediaMessage {
                 ended = state == PageMediaState.Paused && flag(fields.opt("ended")),
                 playback = exactCount(fields.opt("playback")),
                 isFullscreen = flag(fields.opt("isFullscreen")),
+                systemPause = exactCount(fields.opt("systemPause")),
                 aspect = (finite(fields.opt("aspect")) ?: 0.0).takeIf { it >= NARROWEST_ASPECT && it <= WIDEST_ASPECT } ?: 0.0,
             )
         }

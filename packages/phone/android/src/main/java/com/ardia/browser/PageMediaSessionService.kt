@@ -31,7 +31,7 @@ class PageMediaSessionService : MediaSessionService() {
     }
 
     override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
-        super.onUpdateNotification(session, startInForegroundRequired)
+        super.onUpdateNotification(session, startInForegroundRequired && PageMediaSessionHub.foregroundAllowed && (PageMediaSessionHub.item?.playing == true || isPlaybackOngoing))
         main.post(tell)
     }
 
@@ -44,6 +44,7 @@ class PageMediaSessionService : MediaSessionService() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        PageMediaSessionHub.stopEverywhere(PageMediaSessionHub.shown())
         pauseAllPlayersAndStopSelf()
     }
 

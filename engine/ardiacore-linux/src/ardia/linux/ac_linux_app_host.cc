@@ -854,9 +854,6 @@ class LinuxAppHost : public BrowserCollectionObserver,
   }
 
   void StopLibrary() {
-    if (std::exchange(library_stopped_, true)) {
-      return;
-    }
     closing_all_browsers_subscription_ = {};
     terminate_check_timer_.Stop();
     pending_terminate_attempt_.reset();
@@ -875,19 +872,10 @@ class LinuxAppHost : public BrowserCollectionObserver,
     display_dispatch_ = nullptr;
     display_dispatch_context_ = nullptr;
     DetachAllWindows();
-    StopWatchingBrowsers();
-    weak_factory_.InvalidateWeakPtrs();
+    browser_observation_.Reset();
     keep_alive_.reset();
     g_ardia_linux_defer_quit = nullptr;
     g_ardia_linux_before_shutdown = nullptr;
-  }
-
-  void StopWatchingBrowsers() {
-    TabStripModelObserver::StopObservingAll(this);
-    hosted_.clear();
-    foreign_.clear();
-    popup_browsers_.clear();
-    browser_observation_.Reset();
   }
 
   void SetEventSink(ArdiaEngineEventSink sink, void* context) {
@@ -1421,9 +1409,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     pending_terminate_attempt_.reset();
     quit_committed_ = true;
     TheLifecycle().FinishStop();
-    DetachAllWindows();
-    StopWatchingBrowsers();
-    weak_factory_.InvalidateWeakPtrs();
+    browser_observation_.Reset();
     keep_alive_.reset();
     g_ardia_linux_defer_quit = nullptr;
     g_ardia_linux_before_shutdown = nullptr;
@@ -1797,10 +1783,6 @@ class LinuxAppHost : public BrowserCollectionObserver,
                        uint64_t parent,
                        AppReply reply,
                        Profile* profile) {
-    if (library_stopped_ || quit_committed_) {
-      reply.SendError("Ardia is quitting");
-      return;
-    }
     if (!profile) {
       reply.SendError("profile not loaded");
       return;
@@ -2815,7 +2797,6 @@ class LinuxAppHost : public BrowserCollectionObserver,
   void* display_dispatch_context_ = nullptr;
   bool ask_before_terminating_ = false;
   bool quit_committed_ = false;
-  bool library_stopped_ = false;
   bool creating_browser_ = false;
   bool creating_tab_ = false;
   bool moving_tab_ = false;

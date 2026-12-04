@@ -46,7 +46,7 @@ class PageMediaFrames<R : Any> {
                 remember(owner, message.report.token)
                 take(owner, message.report, now, wallMs)
             }
-            is PageMediaMessage.Left, is PageMediaMessage.Undone, is PageMediaMessage.Answer -> Unit
+            is PageMediaMessage.Left, is PageMediaMessage.Undone, is PageMediaMessage.Answer, is PageMediaMessage.ControlAnswer -> Unit
         }
     }
 
