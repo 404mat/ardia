@@ -89,9 +89,18 @@ fn source(fd: RawFd, entries: &[MountEntry]) -> io::Result<(Vec<u8>, PathBuf)> {
 
 pub fn shares_source(outer: RawFd, inner: RawFd) -> io::Result<bool> {
     let entries = read_mountinfo()?;
-    let (outer_device, outer_root) = source(outer, &entries)?;
     let (inner_device, inner_root) = source(inner, &entries)?;
-    Ok(outer_device == inner_device && inner_root.starts_with(&outer_root))
+    let outer_path = sys::fd_path(outer)?;
+    let mut origins = vec![source(outer, &entries)?];
+    origins.extend(
+        entries
+            .iter()
+            .filter(|entry| entry.point != outer_path && entry.point.starts_with(&outer_path))
+            .map(|entry| (entry.device.clone(), entry.root.clone())),
+    );
+    Ok(origins
+        .iter()
+        .any(|(device, root)| *device == inner_device && inner_root.starts_with(root)))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -267,8 +276,22 @@ pub fn parse_mountinfo(data: &[u8]) -> io::Result<Vec<MountEntry>> {
             .iter()
             .position(|field| *field == b"-")
             .ok_or_else(|| sys::invalid("a mountinfo line has no separator"))?;
-        if separator < 6 {
+        if separator < 6 || fields.len() < separator + 4 {
             return Err(sys::invalid("a mountinfo line is too short"));
+        }
+        let decimal = |part: &[u8]| !part.is_empty() && part.iter().all(u8::is_ascii_digit);
+        let device = fields[2];
+        let valid_device = device
+            .iter()
+            .position(|b| *b == b':')
+            .is_some_and(|at| decimal(&device[..at]) && decimal(&device[at + 1..]));
+        if !valid_device {
+            return Err(sys::invalid("a mountinfo device isn't major:minor"));
+        }
+        if !fields[3].starts_with(b"/") || !fields[4].starts_with(b"/") {
+            return Err(sys::invalid(
+                "a mountinfo root or mount point isn't absolute",
+            ));
         }
         let number = |field: &[u8]| -> io::Result<u64> {
             std::str::from_utf8(field)
@@ -358,6 +381,23 @@ mod tests {
         assert_eq!(entries[1].point.as_os_str().as_bytes(), b"/odd\xffname");
         assert!(!entries[2].read_only() && !entries[2].propagates());
         assert!(parse_mountinfo(b"bad line\n").is_err());
+        for malformed in [
+            &b"22 1 0:21 / /p rw - ext4\n"[..],
+            b"22 1 0:21 / /p rw - ext4 /dev/vda1\n",
+            b"22 1 021 / /p rw - ext4 /dev/vda1 rw\n",
+            b"22 1 0:x / /p rw - ext4 /dev/vda1 rw\n",
+            b"22 1 :21 / /p rw - ext4 /dev/vda1 rw\n",
+            b"22 1 0: / /p rw - ext4 /dev/vda1 rw\n",
+            b"22 1 0:21 relative /p rw - ext4 /dev/vda1 rw\n",
+            b"22 1 0:21 / p rw - ext4 /dev/vda1 rw\n",
+        ] {
+            assert!(
+                parse_mountinfo(malformed).is_err(),
+                "{}",
+                String::from_utf8_lossy(malformed)
+            );
+        }
+        assert!(parse_mountinfo(b"22 1 0:21 / /p rw - ext4 /dev/vda1 rw\n").is_ok());
         assert!(mount_points().unwrap().contains(&PathBuf::from("/")));
         assert!(mounts_beneath(Path::new("/"))
             .unwrap()
@@ -544,6 +584,53 @@ mod tests {
                 .join("home/.local/share/ardia/Profiles/Default/secret"),
             &alias,
         );
+        let plugin = sys::open_dir(&alias).unwrap();
+        let linked_alias = vec![sys::open_dir(&alias).unwrap()];
+        let refused = checked(&layout, &plugin, &linked_alias).unwrap_err();
+        assert!(
+            refused.0.contains("Ardia's data or settings"),
+            "{}",
+            refused.0
+        );
+    }
+
+    #[test]
+    fn a_linked_folder_bound_from_a_filesystem_mounted_inside_ardias_data_is_refused() {
+        run_inside_a_namespace(
+            "roots::tests::inside_a_namespace_a_linked_folder_from_a_nested_mount_is_refused",
+        );
+    }
+
+    #[test]
+    fn inside_a_namespace_a_linked_folder_from_a_nested_mount_is_refused() {
+        if std::env::var_os(BIND_INNER).is_none() {
+            return;
+        }
+        let layout = bound_layout("nested-mount");
+        let nested = layout.base.join("home/.local/share/ardia/Cache");
+        fs::create_dir_all(&nested).unwrap();
+        let target = std::ffi::CString::new(nested.as_os_str().as_bytes()).unwrap();
+        let mounted = unsafe {
+            libc::mount(
+                c"tmpfs".as_ptr(),
+                target.as_ptr(),
+                c"tmpfs".as_ptr(),
+                0,
+                std::ptr::null(),
+            )
+        };
+        assert_eq!(mounted, 0, "{}", io::Error::last_os_error());
+        fs::create_dir_all(nested.join("secret")).unwrap();
+        let dotfiles = dir(&layout.base.join("dotfiles/ardia-plugins/notes"));
+        let linked_dotfiles =
+            vec![sys::open_dir(&layout.base.join("dotfiles/ardia-plugins/notes")).unwrap()];
+        assert_eq!(
+            checked(&layout, &dotfiles, &linked_dotfiles),
+            Ok(ProgramPlacement::None)
+        );
+        let alias = layout.base.join("dotfiles/ardia-plugins/alias");
+        fs::create_dir_all(&alias).unwrap();
+        bind(&nested.join("secret"), &alias);
         let plugin = sys::open_dir(&alias).unwrap();
         let linked_alias = vec![sys::open_dir(&alias).unwrap()];
         let refused = checked(&layout, &plugin, &linked_alias).unwrap_err();
