@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 // Hide Toolbar While Scrolling: does the page keep one size while the toolbar glides (#6434)? Launches a hidden
-// instance of a GPUI build on a local page, turns the setting on, and scrolls with a real two-finger trackpad gesture
+// instance of a GPUI build on a local page with 48 pt fixed bars at its top and bottom, turns the setting on, and scrolls with a real two-finger trackpad gesture
 // (acperf postscroll fingers: CGEvent scroll phases and momentum posted to the instance's pid and window, at 120
-// events/s) once down, which hides the toolbar, and once back up, which shows it. Per gesture it counts the page's
+// events/s) once down, which hides the toolbar, and once back up, which shows it. The frame tap (ARDIA_FRAME_TAP, which
+// needs ffmpeg) keeps the hidden window drawing every frame as a visible one does; without it a covered window draws
+// fewer frames and the per-frame resize this checks for shows up as fewer resizes. Per gesture it counts the page's
 // `resize` events and the largest gap between its `scroll` events, and repeats --reps times.
 //
 //   node scripts/benchmarks/desktop/toolbar-glide-resizes.mjs --app <Ardia.app> --out <dir> [--reps 3]
@@ -45,7 +47,8 @@ if (!Number.isInteger(reps) || reps < 1) {
 }
 const out = resolve(opt.out);
 const pagePort = +opt["page-port"];
-const PAGE = `<!doctype html><meta charset=utf-8><title>glide</title><style>html,body{margin:0}body{height:20000px;background:#30c030}</style><script>
+const PAGE = `<!doctype html><meta charset=utf-8><title>glide</title><style>html,body{margin:0}body{height:20000px;background:#30c030}
+#top,#bottom{position:fixed;left:0;right:0;height:48px;background:#0000ff}#top{top:0}#bottom{bottom:0}</style><div id=top></div><div id=bottom></div><script>
 const seen = { resize: [], scroll: [] };
 addEventListener("resize", () => seen.resize.push(innerHeight));
 addEventListener("scroll", () => seen.scroll.push(performance.now()), { passive: true });
@@ -67,7 +70,7 @@ function acperfBin() {
 function windowsOf(pid) {
   return JSON.parse(execFileSync("osascript", ["-l", "JavaScript", "-e",
     `ObjC.import("CoreGraphics"); JSON.stringify(ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo($.kCGWindowListOptionAll, 0)))
-     .filter((w) => w.kCGWindowOwnerPID === ${pid} && w.kCGWindowIsOnscreen && w.kCGWindowBounds.Width >= 600).map((w) => ({ id: w.kCGWindowNumber, b: w.kCGWindowBounds })))`], { timeout: 20000 }).toString());
+     .filter((w) => w.kCGWindowOwnerPID === ${pid} && w.kCGWindowBounds.Width >= 600).map((w) => ({ id: w.kCGWindowNumber, on: !!w.kCGWindowIsOnscreen, b: w.kCGWindowBounds })))`], { timeout: 20000 }).toString());
 }
 const largestGap = (times) => Math.max(0, ...times.slice(1).map((t, i) => t - times[i]));
 
@@ -86,7 +89,8 @@ for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => { inst?.kil
 try {
   inst = await launch(resolve(opt.app), { data, port: +opt.port, js: "none", ready: false, onboarded: true,
     session: gpuiSeedSession(`http://127.0.0.1:${pagePort}/`, { warnBeforeQuitting: false }),
-    files: { "telemetry.json": { sharing: false, installId: null, decidedAt: 1, askDoneAt: 1 } } });
+    files: { "telemetry.json": { sharing: false, installId: null, decidedAt: 1, askDoneAt: 1 } },
+    env: { ARDIA_FRAME_TAP: join(out, "frames") } });
   let browser = null;
   for (const end = Date.now() + 60000; !browser && Date.now() < end; await sleep(200)) browser = await inst.browser().catch(() => null);
   const control = await GpuiControl.open(data);
@@ -98,8 +102,9 @@ try {
   const shown = await page.eval("({ x: screenX, y: screenY, iw: innerWidth, ih: innerHeight, ow: outerWidth, oh: outerHeight })");
   await control.call("settings.set", { values: { hideToolbarWhileScrolling: true } }, 8000);
   await sleep(800);
-  let win = null;
-  for (const end = Date.now() + 15000; !win && Date.now() < end; await sleep(500)) win = windowsOf(inst.pid)[0] ?? null;
+  let windows = [];
+  for (const end = Date.now() + 30000; !windows.some((w) => w.on) && Date.now() < end; await sleep(500)) windows = windowsOf(inst.pid);
+  const win = windows.find((w) => w.on && w.b.X === shown.x && w.b.Y === shown.y) ?? windows.find((w) => w.on) ?? windows[0];
   if (!win) throw new Error(`no window for pid ${inst.pid}`);
   const at = { x: Math.round(shown.x + shown.ow - shown.iw / 2), y: Math.round(shown.y + shown.oh / 2) };
   const post = (...rest) => execFileSync(acperf, ["postscroll", inst.pid, win.id, at.x, at.y, win.b.X, win.b.Y, "fingers", 120, ...rest].map(String), { timeout: 20000 });
@@ -119,7 +124,8 @@ try {
     const show = await settle();
     for (const [glide, from, to] of [["hide", before, hide], ["show", hide, show]]) {
       const row = { rep, glide, innerHeight: [from.ih, to.ih], resizes: to.resize.length, heights: to.resize, scrollEvents: to.scroll.length, largestScrollGapMs: +largestGap(to.scroll).toFixed(1) };
-      row.pass = row.resizes === 1 && from.ih !== to.ih;
+      if (!row.scrollEvents) row.error = "the gesture never reached the page";
+      row.pass = !row.error && row.resizes === 1 && from.ih !== to.ih;
       failed ||= !row.pass;
       rows.push(row);
       console.log(JSON.stringify(row));
