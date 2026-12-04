@@ -800,6 +800,8 @@ pub fn follow_page(
     s.page = Some(profile.clone());
     s.tiles = None;
     s.over_tiles = false;
+    s.edge = None;
+    s.edge_since = None;
     s.lanes = Some(lanes);
     s.order = order;
     s.scroll = Some(scroll);
@@ -1273,6 +1275,7 @@ pub fn retarget(window: &str, win: &mut Window, cx: &mut App) -> bool {
             }
         }
         s.over_tiles = over_tiles;
+        let edge_dropped = disarm_edge_over_tiles(s);
         let pin_gap_to = if over_tiles && s.pin_zone {
             pin_slot_pitch()
         } else {
@@ -1305,7 +1308,7 @@ pub fn retarget(window: &str, win: &mut Window, cx: &mut App) -> bool {
             s.gap.clone(),
             s.preview.as_ref().map(|p| (p.tab.clone(), p.half)),
         );
-        moved || pin_gap_moved || panes_moved || before != after
+        moved || pin_gap_moved || panes_moved || edge_dropped || before != after
     });
     note_drop_aim(window);
     if let Some(after) = hold {
@@ -1424,18 +1427,17 @@ pub fn edge_at(zone: EdgeZone, x: f32, armed: Option<Edge>) -> Option<Edge> {
             0.0
         }
     };
-    let reach_px = EDGE_REACH * zone.scale;
-    let reach = |touches_window: bool| {
-        if touches_window {
-            f32::INFINITY
-        } else {
-            reach_px
-        }
+    let reach = EDGE_REACH * zone.scale;
+    let left_rim = if zone.left <= reach { 0.0 } else { zone.left };
+    let right_rim = if right >= zone.window_width - reach {
+        zone.window_width
+    } else {
+        right
     };
     let left_inner = zone.left + band + grow(Edge::Left);
-    let left_outer = zone.left - reach(zone.left <= reach_px) - grow(Edge::Left);
+    let left_outer = left_rim - reach - grow(Edge::Left);
     let right_inner = right - band - grow(Edge::Right);
-    let right_outer = right + reach(right >= zone.window_width - reach_px) + grow(Edge::Right);
+    let right_outer = right_rim + reach + grow(Edge::Right);
     if x >= left_outer && x < left_inner {
         Some(Edge::Left)
     } else if x > right_inner && x <= right_outer {
@@ -1463,12 +1465,25 @@ fn set_spot(window: &str, spot: Option<DropSpot>, over_tiles: bool, win: &mut Wi
         let changed = s.spot != spot || s.over_tiles != over_tiles;
         s.spot = spot;
         s.over_tiles = over_tiles;
-        changed
+        disarm_edge_over_tiles(s) || changed
     });
     note_drop_aim(window);
     if changed {
         win.refresh();
     }
+}
+
+fn edge_may_hop(s: &DragState) -> bool {
+    s.dragging.is_some() && s.lifted && !s.over_tiles && s.over_profile.is_none() && !drags_split(s)
+}
+
+fn disarm_edge_over_tiles(s: &mut DragState) -> bool {
+    if !s.over_tiles || s.edge.is_none() {
+        return false;
+    }
+    s.edge = None;
+    s.edge_since = None;
+    true
 }
 
 pub(crate) fn aim_edge(
@@ -1491,13 +1506,7 @@ pub(crate) fn aim_edge(
     };
     let pointer_x = f32::from(pointer.x);
     let start = with_drag(c_window, |s| {
-        let edge = edge_at(zone, pointer_x, s.edge).filter(|_| {
-            s.dragging.is_some()
-                && s.lifted
-                && !s.over_tiles
-                && s.over_profile.is_none()
-                && !drags_split(s)
-        });
+        let edge = edge_at(zone, pointer_x, s.edge).filter(|_| edge_may_hop(s));
         if edge.is_none() {
             s.edge_spent = false;
         }
@@ -1528,6 +1537,7 @@ pub(crate) fn aim_edge(
         let _ = cx.update(|window, cx| {
             let fire = with_drag(&key, |s| {
                 let held = s.edge == Some(edge)
+                    && edge_may_hop(s)
                     && s.edge_since.is_some_and(|t| {
                         crate::sidebar::motion_clock::since(t)
                             >= Duration::from_millis(EDGE_HOLD_MS)
@@ -2445,7 +2455,16 @@ impl DropContext {
     fn placed_at(&self, tab: &TabId, state: &DragState, spot: DropSpot) -> Vec<Msg> {
         if let Some(group) = state.group.clone() {
             if let Some(home) = state.home.as_ref().filter(|home| *home != &self.profile) {
-                return cross_profile_group_drop(group, home, &self.profile, &spot);
+                let place = group_drop_place(
+                    &self.order,
+                    &self.pins,
+                    &self.groups,
+                    &self.folded,
+                    &group,
+                    &spot,
+                    &state.group_members,
+                );
+                return cross_profile_group_drop(group, home, &self.profile, place);
             }
             return self.group_messages(group, &spot, &state.group_members);
         }
@@ -2865,25 +2884,19 @@ pub fn cross_profile_group_drop(
     group: GroupId,
     home: &ardia_state::ProfileId,
     target: &ardia_state::ProfileId,
-    spot: &DropSpot,
+    place: Option<ardia_state::actions::GroupPlace>,
 ) -> Vec<Msg> {
-    if home == target
-        || home.is_incognito()
-        || target.is_incognito()
-        || !matches!(
-            spot,
-            DropSpot::BeforeRow(_)
-                | DropSpot::AfterRow(_)
-                | DropSpot::RowsEnd
-                | DropSpot::PinnedEnd
-        )
-    {
+    let Some(place) = place else {
+        return Vec::new();
+    };
+    if home == target || home.is_incognito() || target.is_incognito() {
         return Vec::new();
     }
     vec![Msg::Store(Action::MoveGroupToProfile {
         group,
         profile: target.clone(),
         background: false,
+        place: Some(place),
     })]
 }
 
@@ -2896,6 +2909,28 @@ pub fn group_drop_messages(
     spot: &DropSpot,
     members: &HashSet<TabId>,
 ) -> Vec<Msg> {
+    group_drop_place(order, pins, groups, folded, &group, spot, members)
+        .map(|place| {
+            Msg::Store(Action::MoveGroup {
+                group,
+                before: place.before,
+                pinned: place.pinned,
+                parent: place.parent,
+            })
+        })
+        .into_iter()
+        .collect()
+}
+
+pub fn group_drop_place(
+    order: &[TabId],
+    pins: &HashMap<TabId, Option<TabPin>>,
+    groups: &HashMap<TabId, GroupId>,
+    folded: &HashMap<TabId, FoldedHead>,
+    group: &GroupId,
+    spot: &DropSpot,
+    members: &HashSet<TabId>,
+) -> Option<ardia_state::actions::GroupPlace> {
     let after = |target: &TabId| {
         order
             .iter()
@@ -2938,19 +2973,18 @@ pub fn group_drop_messages(
         | DropSpot::Folder(..)
         | DropSpot::Split(..)
         | DropSpot::Group(_)
-        | DropSpot::Pane(..) => return Vec::new(),
+        | DropSpot::Pane(..) => return None,
     };
     let pinned = *spot == DropSpot::PinnedEnd
         || anchor
             .as_ref()
             .is_some_and(|t| matches!(pins.get(t), Some(Some(TabPin::Row))));
-    let parent = parent.filter(|g| *g != group);
-    vec![Msg::Store(Action::MoveGroup {
-        group,
+    let parent = parent.filter(|g| g != group);
+    Some(ardia_state::actions::GroupPlace {
         before,
         pinned,
         parent,
-    })]
+    })
 }
 
 pub fn settle_after(window: &str, tab: &TabId, state: &DragState, cancel: bool) {
@@ -5102,37 +5136,86 @@ mod tests {
         assert_eq!(edge_at(floating, 530., None), Some(Edge::Right));
         assert_eq!(edge_at(floating, 540., None), None);
         let docked_left = edge_zone(0., 240., 1000., 1.);
-        assert_eq!(edge_at(docked_left, -400., None), Some(Edge::Left));
+        assert_eq!(edge_at(docked_left, -20., None), Some(Edge::Left));
+        assert_eq!(edge_at(docked_left, -32., None), Some(Edge::Left));
         let peeking_left = edge_zone(8., 240., 1000., 1.);
-        assert_eq!(edge_at(peeking_left, -400., None), Some(Edge::Left));
+        assert_eq!(edge_at(peeking_left, -20., None), Some(Edge::Left));
         let docked_right = edge_zone(760., 240., 1000., 1.);
-        assert_eq!(edge_at(docked_right, 1600., None), Some(Edge::Right));
+        assert_eq!(edge_at(docked_right, 1020., None), Some(Edge::Right));
+        assert_eq!(edge_at(docked_right, 1032., None), Some(Edge::Right));
         let peeking_right = edge_zone(752., 240., 1000., 1.);
-        assert_eq!(edge_at(peeking_right, 1600., None), Some(Edge::Right));
+        assert_eq!(edge_at(peeking_right, 1020., None), Some(Edge::Right));
     }
 
     #[test]
-    fn dropping_a_group_in_another_profile_moves_the_group_there() {
+    fn a_docked_sidebar_ignores_a_pointer_far_outside_its_window() {
+        let docked_left = edge_zone(0., 240., 1000., 1.);
+        assert_eq!(edge_at(docked_left, -33., None), None);
+        assert_eq!(edge_at(docked_left, -400., None), None);
+        assert_eq!(edge_at(docked_left, -400., Some(Edge::Left)), None);
+        let peeking_left = edge_zone(8., 240., 1000., 1.);
+        assert_eq!(edge_at(peeking_left, -400., None), None);
+        let docked_right = edge_zone(760., 240., 1000., 1.);
+        assert_eq!(edge_at(docked_right, 1033., None), None);
+        assert_eq!(edge_at(docked_right, 1600., None), None);
+        assert_eq!(edge_at(docked_right, 1600., Some(Edge::Right)), None);
+        let peeking_right = edge_zone(752., 240., 1000., 1.);
+        assert_eq!(edge_at(peeking_right, 1600., None), None);
+        let scaled = edge_zone(0., 300., 1000., 1.5);
+        assert_eq!(edge_at(scaled, -47., None), Some(Edge::Left));
+        assert_eq!(edge_at(scaled, -49., None), None);
+    }
+
+    #[test]
+    fn dropping_a_group_in_another_profile_moves_the_group_to_the_aimed_slot_and_lane() {
         let home = ardia_state::ProfileId::default_profile();
         let work = ardia_state::ProfileId::new("work");
         let incognito = ardia_state::ProfileId::incognito(&ardia_state::WindowId::new("w1"), &work);
         let group = GroupId::new("g1");
-        assert!(matches!(
-            cross_profile_group_drop(group.clone(), &home, &work, &DropSpot::RowsEnd).as_slice(),
-            [Msg::Store(Action::MoveGroupToProfile {
-                group: g,
-                profile: p,
-                background: false,
-            })] if *g == group && *p == work
-        ));
-        assert!(
-            cross_profile_group_drop(group.clone(), &home, &incognito, &DropSpot::RowsEnd)
-                .is_empty()
-        );
-        assert!(
-            cross_profile_group_drop(group.clone(), &home, &work, &DropSpot::Tile(0)).is_empty()
-        );
-        assert!(cross_profile_group_drop(group, &home, &home, &DropSpot::RowsEnd).is_empty());
+        let order = vec![id("pinned"), id("w1"), id("w2")];
+        let pins = HashMap::from([
+            (id("pinned"), Some(TabPin::Row)),
+            (id("w1"), None),
+            (id("w2"), None),
+        ]);
+        let members = HashSet::from([id("g-a"), id("g-b")]);
+        let drop_on = |target: &ardia_state::ProfileId, spot: DropSpot| {
+            let place = group_drop_place(
+                &order,
+                &pins,
+                &HashMap::new(),
+                &HashMap::new(),
+                &group,
+                &spot,
+                &members,
+            );
+            cross_profile_group_drop(group.clone(), &home, target, place)
+        };
+        let placed = |spot: DropSpot| match drop_on(&work, spot).as_slice() {
+            [
+                Msg::Store(Action::MoveGroupToProfile {
+                    group: g,
+                    profile: p,
+                    background: false,
+                    place: Some(place),
+                }),
+            ] if *g == group && *p == work => place.clone(),
+            other => panic!("{other:?}"),
+        };
+        let before_w1 = placed(DropSpot::BeforeRow(id("w1")));
+        let before_w2 = placed(DropSpot::BeforeRow(id("w2")));
+        assert_eq!(before_w1.before, Some(id("w1")));
+        assert_eq!(before_w2.before, Some(id("w2")));
+        assert!(!before_w1.pinned && !before_w2.pinned);
+        let pinned_end = placed(DropSpot::PinnedEnd);
+        assert!(pinned_end.pinned, "a drop on the pinned end pins the group");
+        assert_eq!(pinned_end.before, None);
+        assert!(placed(DropSpot::AfterRow(id("pinned"))).pinned);
+        let rows_end = placed(DropSpot::RowsEnd);
+        assert!(!rows_end.pinned, "a drop on the list end unpins the group");
+        assert!(drop_on(&incognito, DropSpot::RowsEnd).is_empty());
+        assert!(drop_on(&work, DropSpot::Tile(0)).is_empty());
+        assert!(drop_on(&home, DropSpot::RowsEnd).is_empty());
     }
 
     #[test]
