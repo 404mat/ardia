@@ -194,10 +194,14 @@ pub struct PageGlide {
     pub overhang: f32,
 }
 
-pub fn page_glide(height: f32, gliding: bool) -> PageGlide {
+pub fn collapsed_height(full: f32, height: f32) -> Option<f32> {
+    (height < full - 0.25).then_some(height)
+}
+
+pub fn page_glide(full: f32, height: f32, gliding: bool) -> PageGlide {
     PageGlide {
         overhang: if gliding {
-            (height - STRIP_HEIGHT).max(0.0)
+            (collapsed_height(full, height).unwrap_or(full) - STRIP_HEIGHT).max(0.0)
         } else {
             0.0
         },
@@ -233,9 +237,9 @@ pub fn toolbar_height(
         (height, m.running(now), gliding)
     });
     ToolbarHeight {
-        collapsed: (height < layout.toolbar - 0.25).then_some(height),
+        collapsed: collapsed_height(layout.toolbar, height),
         moving,
-        page: page_glide(height, gliding),
+        page: page_glide(layout.toolbar, height, gliding),
     }
 }
 
@@ -388,13 +392,13 @@ mod tests {
     #[test]
     fn the_page_is_held_at_its_collapsed_height_while_the_toolbar_glides() {
         let page = Rect::new(10.0, 52.0, 800.0, 600.0);
-        assert_eq!(page_glide(52.0, false), PageGlide::default());
+        assert_eq!(page_glide(52.0, 52.0, false), PageGlide::default());
         assert_eq!(
-            held_page(page, page_glide(STRIP_HEIGHT, true).overhang),
+            held_page(page, page_glide(52.0, STRIP_HEIGHT, true).overhang),
             page
         );
         assert_eq!(
-            held_page(page, page_glide(36.0, true).overhang),
+            held_page(page, page_glide(52.0, 36.0, true).overhang),
             Rect::new(10.0, 52.0, 800.0, 616.0)
         );
         let now = std::time::Instant::now();
@@ -407,6 +411,17 @@ mod tests {
         let mut still = HideMotion::default();
         still.set(true, now, true);
         assert!(!still.gliding(now));
+    }
+
+    #[test]
+    fn the_held_page_is_one_height_at_every_point_of_the_glide() {
+        let (full, card) = (52.0, 800.0);
+        for step in 0..=3200 {
+            let height = STRIP_HEIGHT + (full - STRIP_HEIGHT) * step as f32 / 3200.0;
+            let toolbar = collapsed_height(full, height).unwrap_or(full);
+            let held = card - toolbar + page_glide(full, height, true).overhang;
+            assert_eq!(held, card - STRIP_HEIGHT, "toolbar at {height}");
+        }
     }
 
     #[test]

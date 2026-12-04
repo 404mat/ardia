@@ -38,6 +38,11 @@ if (opt.help || !opt.app || !opt.out) {
   process.exit(opt.help ? 0 : 64);
 }
 
+const reps = Number(opt.reps);
+if (!Number.isInteger(reps) || reps < 1) {
+  console.error(`--reps must be a whole number of 1 or more, not ${JSON.stringify(opt.reps)}`);
+  process.exit(64);
+}
 const out = resolve(opt.out);
 const pagePort = +opt["page-port"];
 const PAGE = `<!doctype html><meta charset=utf-8><title>glide</title><style>html,body{margin:0}body{height:20000px;background:#30c030}</style><script>
@@ -74,13 +79,14 @@ const data = join(out, "data");
 rmSync(data, { recursive: true, force: true });
 mkdirSync(data, { recursive: true, mode: 0o700 });
 writeGpuiAccess(data);
-const inst = await launch(resolve(opt.app), { data, port: +opt.port, js: "none", ready: false, onboarded: true,
-  session: gpuiSeedSession(`http://127.0.0.1:${pagePort}/`, { warnBeforeQuitting: false }),
-  files: { "telemetry.json": { sharing: false, installId: null, decidedAt: 1, askDoneAt: 1 } } });
-for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => { inst.kill(); server.close(); process.exit(1); });
 const rows = [];
 let failed = false;
+let inst = null;
+for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => { inst?.kill(); server.close(); process.exit(1); });
 try {
+  inst = await launch(resolve(opt.app), { data, port: +opt.port, js: "none", ready: false, onboarded: true,
+    session: gpuiSeedSession(`http://127.0.0.1:${pagePort}/`, { warnBeforeQuitting: false }),
+    files: { "telemetry.json": { sharing: false, installId: null, decidedAt: 1, askDoneAt: 1 } } });
   let browser = null;
   for (const end = Date.now() + 60000; !browser && Date.now() < end; await sleep(200)) browser = await inst.browser().catch(() => null);
   const control = await GpuiControl.open(data);
@@ -98,7 +104,7 @@ try {
   const at = { x: Math.round(shown.x + shown.ow - shown.iw / 2), y: Math.round(shown.y + shown.oh / 2) };
   const post = (...rest) => execFileSync(acperf, ["postscroll", inst.pid, win.id, at.x, at.y, win.b.X, win.b.Y, "fingers", 120, ...rest].map(String), { timeout: 20000 });
   const settle = async () => { await sleep(1500); return page.eval("__take()"); };
-  for (let rep = 0; rep < +opt.reps; rep++) {
+  for (let rep = 0; rep < reps; rep++) {
     await page.eval("scrollTo(0, 3000)");
     let before = await settle();
     if (before.ih !== shown.ih) {
@@ -128,8 +134,11 @@ try {
   console.error(error);
 } finally {
   writeFileSync(join(out, "results.json"), JSON.stringify(rows, null, 1));
-  await inst.quit().catch(() => inst.kill());
+  if (inst) await inst.quit().catch(() => inst.kill());
   server.close();
 }
-console.log(failed ? "FAIL: a hide or show did not resize the page exactly once" : "PASS: one resize per hide and per show");
+const verdict = !failed ? "PASS: one resize per hide and per show"
+  : rows.some((row) => row.error) ? `FAIL: the check could not run (${join(out, "results.json")})`
+  : "FAIL: a hide or show did not resize the page exactly once";
+console.log(verdict);
 process.exit(failed ? 1 : 0);

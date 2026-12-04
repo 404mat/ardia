@@ -243,6 +243,7 @@ fn assert_settled(browser: &Browser, cx: &mut TestAppContext) {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct PageFrame {
+    held: f32,
     height: f32,
     top: f32,
     shown_top: f32,
@@ -250,6 +251,13 @@ struct PageFrame {
 }
 
 fn page_frame(browser: &Browser, cx: &mut TestAppContext) -> PageFrame {
+    let held = f32::from(
+        browser
+            .bounds(cx, "page-held")
+            .expect("the held page")
+            .size
+            .height,
+    );
     cx.update_window(browser.handle.into(), |_, window, _| {
         let scale = window.scale_factor();
         let scene = window.rendered_scene().flatten_groups();
@@ -259,6 +267,7 @@ fn page_frame(browser: &Browser, cx: &mut TestAppContext) -> PageFrame {
             .expect("the native page");
         let shown = native.bounds.intersect(&native.content_mask.bounds);
         PageFrame {
+            held,
             height: native.bounds.size.height.0 / scale,
             top: native.bounds.origin.y.0 / scale,
             shown_top: shown.origin.y.0 / scale,
@@ -270,8 +279,8 @@ fn page_frame(browser: &Browser, cx: &mut TestAppContext) -> PageFrame {
 
 fn glide_frames(browser: &Browser, cx: &mut TestAppContext) -> Vec<PageFrame> {
     let mut frames = vec![page_frame(browser, cx)];
-    for _ in 0..12 {
-        crate::sidebar::motion_clock::advance(GLIDE / 8);
+    for _ in 0..40 {
+        crate::sidebar::motion_clock::advance(GLIDE / 32);
         cx.update_window(browser.handle.into(), |_, window, cx| {
             window.simulate_next_frame(cx)
         })
@@ -282,11 +291,11 @@ fn glide_frames(browser: &Browser, cx: &mut TestAppContext) -> Vec<PageFrame> {
     frames
 }
 
-fn sizes(frames: &[PageFrame]) -> Vec<f32> {
+fn sizes(frames: &[PageFrame], size: impl Fn(&PageFrame) -> f32) -> Vec<f32> {
     let mut sizes: Vec<f32> = Vec::new();
     for frame in frames {
-        if sizes.last() != Some(&frame.height) {
-            sizes.push(frame.height);
+        if sizes.last() != Some(&size(frame)) {
+            sizes.push(size(frame));
         }
     }
     sizes
@@ -330,9 +339,14 @@ fn the_page_keeps_one_size_while_the_toolbar_glides(cx: &mut TestAppContext) {
         .collect();
     let collapsed = *collapse.last().expect("a frame");
     assert_eq!(
-        sizes(&collapse),
+        sizes(&collapse, |frame| frame.height),
         vec![shown.height, collapsed.height],
         "the page changes size once as the toolbar collapses: {collapse:?}"
+    );
+    assert_eq!(
+        sizes(&collapse, |frame| frame.held),
+        vec![shown.held, collapsed.held],
+        "the held page changes size once as the toolbar collapses: {collapse:?}"
     );
     assert!((collapsed.height - shown.height - travel).abs() < 0.5);
 
@@ -342,9 +356,14 @@ fn the_page_keeps_one_size_while_the_toolbar_glides(cx: &mut TestAppContext) {
         .chain(glide_frames(&browser, cx))
         .collect();
     assert_eq!(
-        sizes(&show),
+        sizes(&show, |frame| frame.height),
         vec![collapsed.height, shown.height],
         "the page changes size once as the toolbar comes back: {show:?}"
+    );
+    assert_eq!(
+        sizes(&show, |frame| frame.held),
+        vec![collapsed.held, shown.held],
+        "the held page changes size once as the toolbar comes back: {show:?}"
     );
     assert_eq!(*show.last().expect("a frame"), shown);
 
