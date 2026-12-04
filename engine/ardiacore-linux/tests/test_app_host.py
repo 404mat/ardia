@@ -48,25 +48,37 @@ const char* ARDIA_CALL ArdiaAppStartFailureText(void) {
 
 APP_POINTER_TYPES = r'(?:ArdiaEngine(?:Reply|EventSink|Task|FdReady|Ask)|ArdiaApp\w+Function)'
 APP_ENTRY_POINTS = {'abi_version_fn', 'start_fn', 'stop_fn_', 'failure_text_fn_', 'event_sink_'}
-NON_CODE = re.compile(r'//[^\n]*|/\*.*?\*/|R"(\w*)\(.*?\)\1"|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'', re.S)
+NON_CODE = re.compile(
+    r'(\b\d[\w.\']*)|//[^\n]*|/\*.*?\*/|R"(\w*)\(.*?\)\2"|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])+\'', re.S)
+APP_POINTER_NAMES = (
+    r'(?:const\s+)?' + APP_POINTER_TYPES + r'[\s*&]+(\w+)\s*(?=[=;,)({])',
+    r'\b(\w+)\s*=\s*(?:reinterpret_cast|static_cast)\s*<\s*(?:const\s+)?' + APP_POINTER_TYPES,
+    r'\b(\w+)\s*=\s*\(\s*(?:const\s+)?' + APP_POINTER_TYPES + r'\s*\)',
+)
+WRAPPER_DECLARATION = re.compile(
+    r'\s*(?:const\s+)?(?:' + APP_POINTER_TYPES + r'|std::unique_ptr<AppReply>|AppReply)\s+')
+INITIALIZER = r'\w+\s*(?:\((?:[^();{}]|\([^();{}]*\))*\)|\{[^;{}]*\})'
+CONSTRUCTOR_HEAD = re.compile(r'.*\)\s*(?:noexcept\s*)?(?<!:):\s*(?:' + INITIALIZER + r'\s*,\s*)*', re.S)
+INITIALIZER_TAIL = re.compile(r'(?:\s*,\s*' + INITIALIZER + r')*\s*\{')
+PLAIN_ARGUMENT = re.compile(r'\(\s*(?:\w+|std::exchange\(\s*[\w.]+\s*,\s*nullptr\s*\))\s*\)')
 
 
 def direct_app_calls(source):
-    code = NON_CODE.sub(lambda match: re.sub(r'[^\n]', ' ', match.group(0)), source)
-    declared = re.findall(r'(?:const\s+)?' + APP_POINTER_TYPES + r'[\s*&]+(\w+)\s*(?=[=;,)({])', code)
-    names = '(?:' + '|'.join(sorted(APP_ENTRY_POINTS | set(declared))) + ')'
-    call = re.compile(r'\b' + names + r'\s*\(')
-    allowed = (
-        re.compile(r'\s*(?:(?:const\s+)?' + APP_POINTER_TYPES + r'|std::unique_ptr<AppReply>|AppReply)\s+'
-                   + names + r'\s*\([^;]*\)\s*;\s*'),
-        re.compile(r'\s*:?\s*' + names + r'\(\s*(?:\w+|std::exchange\(\s*[\w.]+\s*,\s*nullptr\s*\))\s*\)\s*,?\s*'),
-    )
-    lines = []
-    for number, line in enumerate(code.split('\n'), 1):
-        calls = len(call.findall(line))
-        if calls and not (calls == 1 and any(pattern.fullmatch(line) for pattern in allowed)):
-            lines.append(number)
-    return lines
+    code = NON_CODE.sub(lambda match: match.group(1) or re.sub(r'[^\n]', ' ', match.group(0)), source)
+    names = APP_ENTRY_POINTS | {name for pattern in APP_POINTER_NAMES for name in re.findall(pattern, code)}
+    call = re.compile(r'\b(?:' + '|'.join(sorted(names)) + r')\s*(?=\()')
+    lines = set()
+    for match in call.finditer(code):
+        statement = code[max(code.rfind(mark, 0, match.start()) for mark in ';{}') + 1:match.start()]
+        declaration = re.match(r'(\((?:[^;]*)\))\s*;', code[match.end():])
+        argument = PLAIN_ARGUMENT.match(code, match.end())
+        wrapped = bool(WRAPPER_DECLARATION.fullmatch(statement) and declaration
+                       and not call.search(declaration.group(1)))
+        initialized = bool(argument and CONSTRUCTOR_HEAD.fullmatch(statement)
+                           and INITIALIZER_TAIL.match(code, argument.end()))
+        if not (wrapped or initialized):
+            lines.add(code.count('\n', 0, match.start()) + 1)
+    return sorted(lines)
 
 
 class LinuxAppHostTests(unittest.TestCase):
@@ -176,8 +188,19 @@ low<true> abi_version_fn();
 AppReply wrapped(stop_fn_());
 ArdiaEngineTask nested(abi_version_fn());
     : ready(ready(nullptr, 1, 2)),
+stop_fn_
+();
+void F(ArdiaEngineTask task) {
+  task(context),
+  Finish(); }
+void G(ArdiaEngineTask task) {
+  task(context)
+; }
+auto stop = reinterpret_cast<ArdiaAppStopFunction>(dlsym(h, "x")); stop();
+Check(1'000, (task(0), 2'000));
+Entry(int fd) : fd_(fd) { switch (fd) { case (Code()): task(context), Finish(); } }
 """
-        self.assertEqual(direct_app_calls(source), list(range(3, 23)))
+        self.assertEqual(direct_app_calls(source), list(range(3, 24)) + [26, 29, 31, 32, 33])
 
     def test_the_cfi_guard_allows_call_into_app_wrapper_declarations_and_plain_member_initializers(self):
         source = """
@@ -189,10 +212,13 @@ AppReply reply(reply_cb, context, inline_flag);
 std::unique_ptr<AppReply> reply(static_cast<AppReply*>(context));
 ArdiaEngineTask task(incoming);
 const ArdiaEngineFdReady watcher(ready);
-    : ready(ready),
+Entry(ArdiaEngineFdReady ready, Entry&& other) noexcept
+    : fd_(0),
+      ready(ready),
       stop_fn_(nullptr),
       callback_(std::exchange(other.callback_, nullptr)),
-Log("stop_fn_(now)");
+      context_{nullptr} {}
+Log("stop_fn_(now)", 'x', 1'000);
 """
         self.assertEqual(direct_app_calls(source), [])
 
