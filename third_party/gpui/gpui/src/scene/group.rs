@@ -210,10 +210,13 @@ impl Scene {
         fallback: Option<&Vec<Primitive>>,
     ) -> Option<Vec<Primitive>> {
         let fallback = fallback?;
-        self.open_groups
-            .iter()
-            .any(|open| open.scene.shows_paint_on(glass))
-            .then(|| fallback.clone())
+        let fading = self.open_groups.iter().any(|open| open.alpha < 1.);
+        (fading
+            && self
+                .open_groups
+                .iter()
+                .any(|open| open.scene.shows_paint_on(glass)))
+        .then(|| fallback.clone())
     }
 
     pub(super) fn insert_native_into_group(
@@ -1313,6 +1316,134 @@ mod tests {
         };
         assert!(lifted_with(round, |scene| {
             scene.insert_primitive(bordered(40., even))
+        }));
+    }
+
+    #[test]
+    fn only_a_fading_group_trades_its_glass_for_frost() {
+        let lifted = |alphas: &[f32]| {
+            let mut scene = Scene::default();
+            for alpha in alphas {
+                scene.push_group(*alpha);
+            }
+            scene.insert_primitive(opaque(0., 40.));
+            scene.insert_liquid_glass_with_fallback(
+                glass(5.),
+                vec![Primitive::Quad(opaque(5., 10.))],
+            );
+            for _ in alphas {
+                scene.pop_group();
+            }
+            scene.finish();
+            scene
+                .liquid_glass_regions
+                .iter()
+                .any(|region| region.id == 7)
+        };
+        assert!(lifted(&[1.]));
+        assert!(!lifted(&[0.5, 1.]));
+    }
+
+    #[test]
+    fn a_sprite_that_animates_from_no_alpha_never_frosts_the_glass() {
+        let sprite = crate::MonochromeSprite {
+            order: 0,
+            animation: crate::scene::SpriteAnimationId::NONE,
+            tile: crate::AtlasTile {
+                texture_id: crate::AtlasTextureId {
+                    index: 0,
+                    kind: crate::AtlasTextureKind::Monochrome,
+                },
+                tile_id: crate::TileId(0),
+                padding: 0,
+                bounds: Bounds {
+                    origin: point(crate::DevicePixels(0), crate::DevicePixels(0)),
+                    size: size(crate::DevicePixels(4), crate::DevicePixels(4)),
+                },
+            },
+            bounds: square(0., 4.),
+            content_mask: ContentMask {
+                bounds: square(0., 40.),
+            },
+            color: Hsla::transparent_black(),
+            transformation: crate::TransformationMatrix::unit(),
+        };
+        assert!(lifted_with(glass(25.), |scene| {
+            let slide = crate::TimedTransformation::new(std::time::Duration::from_secs(1))
+                .to(crate::Transformation::translate(point(px(25.), px(0.))));
+            scene.insert_animated_sprite(
+                sprite,
+                crate::SpriteAnimation::new(slide, point(px(2.), px(2.)), 1.),
+            );
+        }));
+    }
+
+    fn knocked_out_shadow() -> crate::Shadow {
+        let around = Bounds {
+            origin: point(ScaledPixels(0.), ScaledPixels(0.)),
+            size: size(ScaledPixels(60.), ScaledPixels(60.)),
+        };
+        let shape = Bounds {
+            origin: point(ScaledPixels(10.), ScaledPixels(10.)),
+            size: size(ScaledPixels(40.), ScaledPixels(40.)),
+        };
+        let still = 32768u32;
+        crate::Shadow {
+            order: 0,
+            blur_radius: ScaledPixels(5.),
+            bounds: around,
+            corner_radii: crate::Corners::default(),
+            content_mask: ContentMask { bounds: around },
+            color: crate::red(),
+            shape_bounds: shape,
+            shape_corner_radii: crate::Corners::default(),
+            inset: false.into(),
+            knockout: still | (still << 16),
+        }
+    }
+
+    #[test]
+    fn an_outside_only_shadow_frosts_only_glass_reaching_its_shade() {
+        assert!(lifted_with(glass_in(20., 20., 10., 10.), |scene| {
+            scene.insert_primitive(knocked_out_shadow())
+        }));
+        assert!(!lifted_with(glass_in(5., 20., 10., 10.), |scene| {
+            scene.insert_primitive(knocked_out_shadow())
+        }));
+    }
+
+    #[test]
+    fn exact_shapes_decide_slivers_masks_and_edges() {
+        assert!(lifted_with(glass_in(14., 0., 1., 0.25), rounded_card));
+        assert!(lifted_with(glass_in(5., 20., 25., 10.), |scene| {
+            let mut masked = bordered(0., crate::Edges::all(ScaledPixels(10.)));
+            masked.content_mask = ContentMask {
+                bounds: Bounds::from_corners(
+                    point(ScaledPixels(15.), ScaledPixels(0.)),
+                    point(ScaledPixels(100.), ScaledPixels(100.)),
+                ),
+            };
+            scene.insert_primitive(masked)
+        }));
+        let triangle = |scene: &mut Scene| {
+            insert_path(
+                scene,
+                crate::FillRule::NonZero,
+                &[&[(0., 0.), (10.25, 0.), (0., 10.25)]],
+            )
+        };
+        assert!(!lifted_with(glass_in(10., 0., 1., 10.), triangle));
+        assert!(lifted_with(glass_in(10.25, 0., 1., 10.), triangle));
+    }
+
+    #[test]
+    fn far_coordinates_still_finish_the_overlap_check() {
+        let far = 16_777_216.;
+        assert!(!lifted_with(glass_in(10., far + 10., 20., 20.), |scene| {
+            scene.insert_primitive(crate::Quad {
+                corner_radii: crate::Corners::all(ScaledPixels(20.)),
+                ..quad_at(0., far, 40., 40., crate::red())
+            })
         }));
     }
 
