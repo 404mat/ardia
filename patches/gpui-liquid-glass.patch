@@ -10256,7 +10256,7 @@ index 04ebbe92caddc329e5f5251b02292d7e26b89102..2961522007692e8cbeff8c3e51b048f0
              handle,
              params,
 diff --git a/third_party/gpui/gpui/src/platform/test/window.rs b/third_party/gpui/gpui/src/platform/test/window.rs
-index 32b23043361c72412a35d1cbbf50175dc61f528e..5c1d8b164154060a99a2ca92cc83856bc4ebb20c 100644
+index 32b23043361c72412a35d1cbbf50175dc61f528e..b2ece7db6302e9945b08e908f07f9bf589db4515 100644
 --- a/third_party/gpui/gpui/src/platform/test/window.rs
 +++ b/third_party/gpui/gpui/src/platform/test/window.rs
 @@ -1,10 +1,11 @@
@@ -10555,18 +10555,29 @@ index 32b23043361c72412a35d1cbbf50175dc61f528e..5c1d8b164154060a99a2ca92cc83856b
      fn on_input(&self, callback: Box<dyn FnMut(crate::PlatformInput) -> DispatchEventResult>) {
          self.0.lock().input_callback = Some(callback)
      }
-@@ -656,6 +813,10 @@ impl PlatformWindow for TestWindow {
+@@ -656,6 +813,21 @@ impl PlatformWindow for TestWindow {
          self.0.lock().key_down_before_native_view_callback = Some(callback);
      }
  
 +    fn set_deep_color(&self, deep_color: bool) {
-+        self.0.lock().deep_color = deep_color;
++        let deep_color = cfg!(target_os = "macos") && deep_color;
++        let mut state = self.0.lock();
++        if state.deep_color == deep_color {
++            return;
++        }
++        if let Some(renderer) = &mut state.renderer
++            && let Err(error) = renderer.set_deep_color(deep_color)
++        {
++            log::error!("failed to switch the test renderer's deep color to {deep_color}: {error:#}");
++            return;
++        }
++        state.deep_color = deep_color;
 +    }
 +
      fn on_hit_test_native_view(
          &self,
          callback: Box<dyn FnMut(Point<Pixels>) -> Option<NativeViewId>>,
-@@ -671,15 +832,33 @@ impl PlatformWindow for TestWindow {
+@@ -671,15 +843,33 @@ impl PlatformWindow for TestWindow {
          self.0.lock().appearance_change_callback = Some(callback);
      }
  
@@ -10601,7 +10612,7 @@ index 32b23043361c72412a35d1cbbf50175dc61f528e..5c1d8b164154060a99a2ca92cc83856b
      }
  
      fn sprite_atlas(&self) -> sync::Arc<dyn crate::PlatformAtlas> {
-@@ -687,18 +866,54 @@ impl PlatformWindow for TestWindow {
+@@ -687,18 +877,54 @@ impl PlatformWindow for TestWindow {
      }
  
      #[cfg(any(test, feature = "test-support"))]
@@ -10658,7 +10669,7 @@ index 32b23043361c72412a35d1cbbf50175dc61f528e..5c1d8b164154060a99a2ca92cc83856b
      fn as_test(&mut self) -> Option<&mut TestWindow> {
          Some(self)
      }
-@@ -712,9 +927,7 @@ impl PlatformWindow for TestWindow {
+@@ -712,9 +938,7 @@ impl PlatformWindow for TestWindow {
          unimplemented!()
      }
  
@@ -10669,7 +10680,7 @@ index 32b23043361c72412a35d1cbbf50175dc61f528e..5c1d8b164154060a99a2ca92cc83856b
  
      fn can_start_external_drag(&self) -> bool {
          true
-@@ -726,6 +939,9 @@ impl PlatformWindow for TestWindow {
+@@ -726,6 +950,9 @@ impl PlatformWindow for TestWindow {
              crate::ExternalDragPayload::Files(paths) => {
                  state.external_drag_files.extend_from_slice(paths.entries());
              }
