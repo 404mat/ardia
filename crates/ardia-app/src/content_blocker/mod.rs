@@ -557,23 +557,37 @@ impl AppCoordinator {
         if !should_spawn {
             return;
         }
-        let me = self.weak();
+        let weak = self.weak();
         self.spawn(async move {
             loop {
-                let Some(timer) = me.upgrade().map(|me| me.blocker_idle_timer(wait)) else {
+                let Some(timer) = weak.upgrade().map(|me| me.blocker_idle_timer(wait)) else {
                     return;
                 };
                 let timed = timer.await.is_ok();
-                let Some(me) = me.upgrade() else {
+                let Some(me) = weak.upgrade() else {
                     return;
                 };
                 if !timed {
-                    {
+                    let lock = {
                         let mut bridge = me.bridge.lock();
                         bridge.blocker.idle_deadlines.remove(&profile);
                         bridge.blocker.idle_watching.remove(&profile);
+                        bridge.blocker.lock_for(profile)
+                    };
+                    drop(me);
+                    let _idle = lock.lock().await;
+                    let Some(me) = weak.upgrade() else {
+                        return;
+                    };
+                    let rearmed = me
+                        .bridge
+                        .lock()
+                        .blocker
+                        .idle_deadlines
+                        .contains_key(&profile);
+                    if !rearmed {
+                        me.close_blocker_window(profile);
                     }
-                    me.close_idle_blocker_window(profile);
                     return;
                 }
                 let now = me.clock_now();
