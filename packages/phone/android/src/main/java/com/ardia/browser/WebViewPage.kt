@@ -128,6 +128,7 @@ internal class WebViewPage(
     private var lastTouchX = 0f
     private var pageTouched = false
     private var lastScrolledAt = 0L
+    private var toneCopies = 0
     private var lastTouchY = 0f
     internal val answeredSignIns = HashSet<String>()
     internal var lastCaptureRoute: CaptureRoute? = null
@@ -440,11 +441,12 @@ internal class WebViewPage(
     private suspend fun sampleBand(web: WebView, region: Rect, route: CaptureRoute): IntArray? {
         val picture = when (route) {
             CaptureRoute.WindowCopy -> {
-                android.os.Trace.beginSection("ardia:tone window copy")
+                val cookie = toneCopies++
+                android.os.Trace.beginAsyncSection("ardia:tone window copy", cookie)
                 try {
                     PageCapture.copyWindow(web, region, ToneSampler.SAMPLE_WIDTH, ToneSampler.SAMPLE_HEIGHT)
                 } finally {
-                    android.os.Trace.endSection()
+                    android.os.Trace.endAsyncSection("ardia:tone window copy", cookie)
                 }
             }
             CaptureRoute.ViewDraw -> {
