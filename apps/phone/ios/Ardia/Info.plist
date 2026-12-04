@@ -79,6 +79,8 @@
 	<string>Ardia saves images you choose to your photo library.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Ardia turns what you say into a search when you use Voice Search.</string>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
 	<key>NSUserActivityTypes</key>
 	<array>
 		<string>NSUserActivityTypeBrowsingWeb</string>

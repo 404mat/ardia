@@ -87,10 +87,11 @@ impl WatchHub {
         let hub = WATCH_HUB.get_or_init(|| WatchHub::new(read()));
         #[cfg(target_os = "macos")]
         hub.start_with(mac::start_notifications, read);
+        #[cfg(not(target_os = "macos"))]
+        hub.start_with(|| false, read);
         hub
     }
 
-    #[cfg(any(target_os = "macos", test))]
     fn start_with(&self, register: impl FnOnce() -> bool, reader: impl FnOnce() -> SystemState) {
         self.started.call_once(|| {
             if register() {

@@ -1963,7 +1963,7 @@ impl AppCoordinator {
         self.ask_confirm_with(window, title, message, confirm, "Stay on Page")
     }
 
-    fn ask_confirm_with(
+    pub(crate) fn ask_confirm_with(
         &self,
         window: Option<WindowId>,
         title: String,
