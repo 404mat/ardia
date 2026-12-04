@@ -34,7 +34,7 @@ for file in "${files[@]}"; do
   for asset in "$file" "$file.sha256"; do
     [ -f "$linux/$asset" ] || fail "$linux has no $asset (build with scripts/linux/release.sh first, or remove $linux to publish without Linux)"
   done
-  awk -v name="$file" 'NF { lines++; named = ($0 ~ /^[0-9a-f]{64} [ *]/ && substr($0, 67) == name) } END { exit !(lines == 1 && named) }' "$linux/$file.sha256" \
+  awk -v name="$file" 'NF { lines++; hash = substr($0, 1, 64); named = (length(hash) == 64 && hash !~ /[^0-9a-f]/ && substr($0, 65, 1) == " " && substr($0, 66, 1) ~ /[ *]/ && substr($0, 67) == name) } END { exit !(lines == 1 && named) }' "$linux/$file.sha256" \
     || fail "$file.sha256 isn't one checksum line naming $file"
   sums+=("$file.sha256")
 done
