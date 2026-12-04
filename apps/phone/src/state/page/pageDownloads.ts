@@ -84,17 +84,26 @@ export function downloadCancelledElsewhere(id: string) {
   noteDownloadStopped();
 }
 
-export function retryDownload(id: string) {
+export async function retryDownload(id: string): Promise<boolean> {
   const retry = retries.get(id);
-  if (!retry || !findTab(currentTabs(), retry.pageId)) return;
+  if (!retry || !findTab(currentTabs(), retry.pageId)) return false;
   retries.delete(id);
+  const key = retryKey(retry.pageId, retry.url);
+  retrying.set(key, retry.fileName);
+  const started = await settled(() => pages.download(retry.pageId, retry.url, retry.fileName || null).then(() => true), false);
+  if (!started) {
+    retrying.delete(key);
+    rememberRetry(id, retry);
+    return false;
+  }
   forgetFailedDownload(id);
-  countUsage("downloads_retried");
-  retrying.set(retryKey(retry.pageId, retry.url), retry.fileName);
-  quietly(() => pages.download(retry.pageId, retry.url, retry.fileName || null));
+  if (!browsingPrivately()) countUsage("downloads_retried");
+  return true;
 }
 
-export const downloadRetryRequested = retryDownload;
+export async function downloadRetryRequested(id: string) {
+  if (!(await retryDownload(id))) openDownloadsAlone();
+}
 
 export const removeFailedDownload = forgetFailedDownload;
 
@@ -105,7 +114,7 @@ export function useFailedCanRetry(entry: FailedDownload) {
 }
 
 function askForNotificationsOnce() {
-  if (askedForNotifications || Platform.OS !== "android") return;
+  if (askedForNotifications) return;
   askedForNotifications = true;
   quietly(() => downloads.askForDownloadNotifications());
 }
