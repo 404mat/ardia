@@ -623,7 +623,17 @@ export async function runSmoke(options) {
     }
     results.push(`PASS  GPUI libardia_app.so loaded and bound control socket (${SOCKET_NAME})`);
 
-    const hello = await client.request(1, "hello", { protocol: CONTROL_PROTOCOL });
+    let hello;
+    let helloId = 10000;
+    for (;;) {
+      try {
+        hello = await client.request(helloId++, "hello", { protocol: CONTROL_PROTOCOL });
+        break;
+      } catch (error) {
+        if (exitInfo || Date.now() >= socketDeadline || !error.message.includes("Ardia didn't answer in time")) throw error;
+        await waitTick(200);
+      }
+    }
     if (hello.app !== "Ardia") throw new Error(`hello returned app='${hello.app}', expected Ardia`);
     if (hello.protocol !== CONTROL_PROTOCOL) throw new Error(`hello returned protocol=${hello.protocol}, expected ${CONTROL_PROTOCOL}`);
     if (options.expectedVersion && hello.version !== options.expectedVersion) {

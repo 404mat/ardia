@@ -54,7 +54,9 @@ jobs:
             sudo chmod 4755 /usr/lib/ardia/chrome-sandbox
           fi
           sudo apparmor_parser -r scripts/linux/ardia.apparmor
-          dbus-run-session -- node scripts/linux/smoke-gpui.mjs --app /usr/lib/ardia --out "$scratch/results"
+          export XDG_DATA_HOME="$scratch/xdg-data" XDG_RUNTIME_DIR="$scratch/xdg-runtime"
+          mkdir -m 700 "$XDG_DATA_HOME" "$XDG_RUNTIME_DIR"
+          dbus-run-session -- bash -ec 'printf ardia-ci | gnome-keyring-daemon --unlock --components=secrets >/dev/null; exec node scripts/linux/smoke-gpui.mjs --app /usr/lib/ardia --out "$1/results"' _ "$scratch"
       - if: always()
         run: |
           results="$RUNNER_TEMP/parity-5077/results"
