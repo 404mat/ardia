@@ -616,7 +616,7 @@ impl AppCoordinator {
     }
 
     fn blocker_idle_timer(&self, wait: Duration) -> futures::channel::oneshot::Receiver<()> {
-        if std::mem::take(&mut self.bridge.lock().blocker.idle_timer_fails) {
+        if self.bridge.lock().blocker.idle_timer_fails {
             return futures::channel::oneshot::channel().1;
         }
         delay(wait)
@@ -1545,8 +1545,8 @@ impl AppCoordinator {
         self.bridge.lock().blocker.fail_next = true;
     }
 
-    pub fn fail_next_content_blocker_idle_timer(&self) {
-        self.bridge.lock().blocker.idle_timer_fails = true;
+    pub fn fail_content_blocker_idle_timers(&self, fail: bool) {
+        self.bridge.lock().blocker.idle_timer_fails = fail;
     }
 
     pub fn set_content_blocker_idle(&self, idle: Duration) {

@@ -108,7 +108,7 @@ fn allowing_a_site_writes_the_whitelist_and_refreshes_the_state() {
 fn the_hidden_blocker_window_still_closes_when_its_idle_timer_cannot_start() {
     let (engine, app) = harness();
     app.set_content_blocker_idle(Duration::from_secs(600));
-    app.fail_next_content_blocker_idle_timer();
+    app.fail_content_blocker_idle_timers(true);
     app.refresh_content_blocker();
     pump_until(&app, |app| app.content_blocker().is_some());
     let made: Vec<_> = engine
