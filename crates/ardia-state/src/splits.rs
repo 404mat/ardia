@@ -202,7 +202,7 @@ fn shares_of_one(sizes: &[f64]) -> Option<Vec<f64>> {
     let shares: Vec<f64> = sizes.iter().map(|s| s / peak / total).collect();
     shares
         .iter()
-        .all(|s| s.is_finite() && *s > 0.0)
+        .all(|s| s.is_finite() && *s > EPSILON)
         .then_some(shares)
 }
 
