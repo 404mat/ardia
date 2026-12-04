@@ -74,7 +74,7 @@ fn without_data_dir_flag(args: Vec<OsString>) -> Vec<OsString> {
                 args.next();
             }
             Some(text) if text.starts_with("--data-dir=") => {}
-            Some("--single-argument") => {
+            Some(text) if text == "--single-argument" || text.starts_with("--single-argument=") => {
                 kept.push(arg);
                 kept.extend(args.by_ref());
             }
@@ -306,6 +306,19 @@ mod tests {
                 "--data-dir=x"
             ])),
             args(&["ardia", "--single-argument", "--data-dir=x"])
+        );
+        assert_eq!(
+            without_data_dir_flag(args(&[
+                "ardia",
+                "--data-dir=/tmp/a",
+                "--single-argument=C:\\Docs\\report",
+                "--data-dir=2026.html"
+            ])),
+            args(&[
+                "ardia",
+                "--single-argument=C:\\Docs\\report",
+                "--data-dir=2026.html"
+            ])
         );
     }
 }
