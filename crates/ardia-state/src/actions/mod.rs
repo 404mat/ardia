@@ -5,7 +5,7 @@ use crate::closed::{
     ClosedWindowGroup, ClosedWindowTab, ParkedGroup, ParkedPins, ParkedTab, SplitShape,
 };
 use crate::downloads::Download;
-use crate::groups::{self, GroupColor, TabGroup};
+use crate::groups::{self, FolderLook, GroupColor, TabGroup};
 use crate::history::History;
 use crate::ids::{BookmarkId, EntryId, GroupId, IdGen, ProfileId, SplitId, TabId, WindowId};
 use crate::model::{Frame, Millis, Orientation, PageEngine, PageKind, TabLayout, TabPage, TabPin};
@@ -27,6 +27,7 @@ mod action;
 mod bookmarks_edit;
 mod changes;
 mod closing;
+mod folder_looks;
 mod group_moves;
 mod group_ops;
 mod library;
@@ -700,6 +701,10 @@ impl<'a> Tx<'a> {
             } => self
                 .create_profile(&name, color, icon, Some(&id))
                 .map(|_| ()),
+            Action::RememberFolderLooks { looks } => {
+                self.remember_folder_looks(looks);
+                Ok(())
+            }
             Action::SetSyncMark { mark } => {
                 self.set_sync_mark(mark);
                 Ok(())
