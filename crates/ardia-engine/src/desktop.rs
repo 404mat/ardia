@@ -997,6 +997,7 @@ struct DesktopShared {
     rejected: AtomicU64,
     scroll_observer: std::sync::atomic::AtomicBool,
     capture_capabilities: crate::CaptureCapabilities,
+    capture_overlay: std::sync::atomic::AtomicBool,
 }
 
 fn chromium_tab_id(answer: &Value) -> Option<i32> {
@@ -1856,11 +1857,13 @@ impl<T: DesktopTransport> DesktopEngine<T> {
             waiting_confirmations: Mutex::new(std::collections::VecDeque::new()),
             rejected: AtomicU64::new(0),
             scroll_observer: std::sync::atomic::AtomicBool::new(false),
+            capture_overlay: std::sync::atomic::AtomicBool::new(false),
             capture_capabilities: transport
                 .capture_api()
                 .map(|api| crate::CaptureCapabilities {
                     viewport: api.viewport(),
                     full_page: api.full_page(),
+                    overlay: false,
                 })
                 .unwrap_or_default(),
         });
@@ -1916,6 +1919,7 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         }
         self.cancel_all_capture_copies();
         self.shared.scroll_observer.store(false, Ordering::Release);
+        self.shared.capture_overlay.store(false, Ordering::Release);
         self.transport.remove_questions();
         self.transport.remove_sink();
         let attached: Vec<u64> = {
@@ -2445,6 +2449,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
             state.started = true;
             state.profile_named("");
         }
+        self.negotiate_capture_overlay();
         self.shared.bus.publish(EngineEvent::Started);
         Ok(0)
     }
@@ -3268,6 +3273,16 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
 
     fn capture_frame(&self, tab: EngineTabId) -> Reply<Option<crate::CaptureFrame>> {
         self.capture_frame_now(tab)
+    }
+
+    fn capture_blocks(
+        &self,
+        tab: EngineTabId,
+        frame: u64,
+        point: (f64, f64),
+        backing: f64,
+    ) -> Reply<Value> {
+        self.capture_blocks_op(tab, frame, point, backing)
     }
 
     fn copy_capture(&self, frame: u64, area: crate::CaptureArea) -> Reply<crate::CapturedImage> {

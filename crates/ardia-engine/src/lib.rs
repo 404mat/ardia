@@ -257,7 +257,18 @@ pub trait BrowserEngine {
         CaptureCapabilities {
             viewport: cfg!(target_os = "macos"),
             full_page: cfg!(target_os = "macos"),
+            overlay: cfg!(target_os = "macos"),
         }
+    }
+    fn capture_blocks(
+        &self,
+        tab: EngineTabId,
+        frame: u64,
+        point: (f64, f64),
+        backing: f64,
+    ) -> Reply<serde_json::Value> {
+        let _ = (tab, frame, point, backing);
+        Reply::err(EngineError::Unsupported("look up capture blocks"))
     }
     fn copy_full_page(&self, tab: EngineTabId, job: u64) -> Reply<CapturedImage> {
         let _ = (tab, job);

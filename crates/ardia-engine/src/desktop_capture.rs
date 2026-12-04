@@ -202,7 +202,10 @@ fn png(mut completion: Completion) -> EngineResult<CapturedImage> {
 impl<T: DesktopTransport> DesktopEngine<T> {
     pub(super) fn capture_capabilities_now(&self) -> CaptureCapabilities {
         if self.on_owner().is_ok() && self.is_started() {
-            self.shared.capture_capabilities
+            CaptureCapabilities {
+                overlay: self.shared.capture_overlay.load(super::Ordering::Acquire),
+                ..self.shared.capture_capabilities
+            }
         } else {
             CaptureCapabilities::default()
         }
