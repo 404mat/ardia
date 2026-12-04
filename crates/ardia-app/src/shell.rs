@@ -270,6 +270,37 @@ impl Shell {
                 ardia_ui::settings::request_plugin_page(&name, cx);
                 self.open_utility(UtilityWindowKind::Settings, cx);
             }
+            ShellEffect::Message {
+                window,
+                title,
+                message,
+            } => {
+                let shown = match window.as_ref() {
+                    Some(window) if window.as_str() == ardia_ui::host::SETTINGS_WINDOW_ID => {
+                        self.utility.get(&UtilityWindowKind::Settings).copied()
+                    }
+                    Some(window) => self.coordinator.gpui_window(window),
+                    None => cx.active_window(),
+                };
+                if let Some(prompt) = shown.and_then(|handle| {
+                    handle
+                        .update(cx, |_, window, cx| {
+                            window.prompt(
+                                gpui::PromptLevel::Warning,
+                                &title,
+                                Some(&message),
+                                &["OK"],
+                                cx,
+                            )
+                        })
+                        .ok()
+                }) {
+                    cx.spawn(async move |_| {
+                        let _ = prompt.await;
+                    })
+                    .detach();
+                }
+            }
             ShellEffect::Confirm(request) => {
                 let coordinator = self.coordinator.clone();
                 let shown = match request.window.as_ref() {

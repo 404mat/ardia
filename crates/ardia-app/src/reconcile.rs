@@ -1448,6 +1448,9 @@ impl AppCoordinator {
     }
 
     pub(crate) fn resolve_profile(&self, profile: &ProfileId) -> Option<EngineProfileId> {
+        if self.profile_deletion_pending(profile) {
+            return None;
+        }
         let state = self.store().snapshot();
         if !profile.is_incognito() {
             self.refresh_profile_bindings(&state);
@@ -1774,6 +1777,12 @@ impl AppCoordinator {
         engine_window: EngineWindowId,
         engine: &Arc<dyn BrowserEngine>,
     ) -> Option<EngineTabId> {
+        if state
+            .tab(tab.as_str())
+            .is_some_and(|tab| self.profile_deletion_pending(&tab.profile_id))
+        {
+            return None;
+        }
         if state
             .tab(tab.as_str())
             .is_some_and(|t| matches!(t.page.kind, PageKind::Frozen { .. }))

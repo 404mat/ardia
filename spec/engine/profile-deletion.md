@@ -1,0 +1,9 @@
+# Desktop profile deletion
+
+Linux and Windows retain the profile and its local store until `profile.op {op:"delete",profile:"..."}` returns `{deleted:true}`. The reply confirms Chromium's durable deletion mark, not completion of physical filesystem cleanup. macOS keeps its existing deletion path.
+
+The app validates the reducer action and exact target before starting. Shared logical aliases and protected backing folders keep the existing state-only removal rules. An exclusive underlying profile is checked against its expected folder and the browser's profile root; the default underlying profile and off-the-record handles cannot be passed to deletion. New loads and materialization for the target and its private sessions are fenced while it runs. Duplicate requests share one result, other deletions and sharing changes wait for a later retry, and the control socket awaits the same result as Settings.
+
+The native host owns one asynchronous operation for the exact underlying profile. It fences loads and page creation, closes Ardia-owned visible and parked pages plus dependent private sessions through normal lifetime rules, verifies that no live owners remain, then requests Chromium's durable deletion mark. It never closes a mixed-profile application window merely to clear an owner. A foreign owner, refused close or failed deletion produces a meaningful error and clears reversible native fences. It replies exactly once on every terminal path. There is no independent prepare/delete race.
+
+An error or refusal retains the local profile, clears the app fence and permits retry. Engine close events during deletion retire native bindings while preserving local rows. Settings shows the failure if its window is still open; the socket returns the error. Confirmation and pending work remain independent of the Settings window's lifetime. Neither path calls a default-profile deletion to make an operation succeed.

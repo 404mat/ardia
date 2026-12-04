@@ -133,6 +133,7 @@ pub mod policy;
 pub(crate) mod posix;
 pub mod power_up;
 pub mod private_pasteboard;
+mod profile_deletion;
 pub mod profile_sync;
 pub mod profiling;
 pub mod program_control;
