@@ -4,12 +4,14 @@ mod cursor;
 mod display;
 mod popup;
 mod serial;
+mod shared_display;
 mod window;
 
 /// Contains Types for configuring layer_shell surfaces.
 pub mod layer_shell;
 
 pub(crate) use client::*;
+pub(crate) use shared_display::SharedWaylandConnection;
 
 use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape;
 

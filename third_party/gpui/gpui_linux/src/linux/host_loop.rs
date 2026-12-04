@@ -29,6 +29,17 @@ pub trait HostLoop {
     fn post_task(&self, delay: Duration, task: Box<dyn FnOnce()>);
 
     fn request_quit(&self);
+
+    fn wayland_display(&self) -> Option<std::ptr::NonNull<std::ffi::c_void>> {
+        None
+    }
+
+    fn set_display_dispatch(&self, callback: Option<Box<dyn FnMut()>>) -> anyhow::Result<()> {
+        if callback.is_some() {
+            anyhow::bail!("the host cannot dispatch a shared Wayland connection");
+        }
+        Ok(())
+    }
 }
 
 pub const ATTACHED_NEEDS_X11: &str =

@@ -1,0 +1,108 @@
+--- a/ui/ozone/public/ozone_platform.h
++++ b/ui/ozone/public/ozone_platform.h
+@@ -382,6 +382,9 @@
+ 
+   virtual void DumpState(std::ostream& out) const {}
+ 
++  virtual void* GetSharedWaylandDisplay() { return nullptr; }
++  virtual void SetSharedWaylandDispatch(base::RepeatingClosure dispatch) {}
++
+  protected:
+   bool has_initialized_ui() const { return initialized_ui_; }
+   bool has_initialized_gpu() const { return initialized_gpu_; }
+--- a/ui/ozone/platform/wayland/host/wayland_connection.h
++++ b/ui/ozone/platform/wayland/host/wayland_connection.h
+@@ -83,6 +83,8 @@
+ 
+   // Immediately flushes the Wayland display.
+   void Flush();
++
++  wl_display* shared_display() const { return display_.get(); }
+ 
+   // Calls wl_display_roundtrip_queue. Might be required during initialization
+   // of some objects that should block until they are initialized.
+--- a/ui/ozone/platform/wayland/ozone_platform_wayland.cc
++++ b/ui/ozone/platform/wayland/ozone_platform_wayland.cc
+@@ -117,6 +117,16 @@
+   }
+ 
+   // OzonePlatform
++  void* GetSharedWaylandDisplay() override {
++    return connection_ ? connection_->shared_display() : nullptr;
++  }
++
++  void SetSharedWaylandDispatch(base::RepeatingClosure dispatch) override {
++    if (connection_ && connection_->event_source()) {
++      connection_->event_source()->SetSharedDisplayDispatch(std::move(dispatch));
++    }
++  }
++
+   SurfaceFactoryOzone* GetSurfaceFactoryOzone() override {
+     return surface_factory_.get();
+   }
+--- a/ui/ozone/platform/wayland/host/wayland_event_source.h
++++ b/ui/ozone/platform/wayland/host/wayland_event_source.h
+@@ -89,6 +89,7 @@
+   // Forwards the call to WaylandEventWatcher, which calls
+   // wl_display_roundtrip_queue.
+   void RoundTripQueue();
++  void SetSharedDisplayDispatch(base::RepeatingClosure dispatch);
+ 
+   void DumpState(std::ostream& out) const;
+ 
+--- a/ui/ozone/platform/wayland/host/wayland_event_source.cc
++++ b/ui/ozone/platform/wayland/host/wayland_event_source.cc
+@@ -498,6 +498,10 @@
+     pointer_scroll_data_->dy = offset.y();
+   }
+   pointer_scroll_data_->is_high_resolution = is_high_resolution;
++}
++
++void WaylandEventSource::SetSharedDisplayDispatch(base::RepeatingClosure dispatch) {
++  event_watcher_->SetSharedDisplayDispatch(std::move(dispatch));
+ }
+ 
+ void WaylandEventSource::RoundTripQueue() {
+--- a/ui/events/platform/wayland/wayland_event_watcher.h
++++ b/ui/events/platform/wayland/wayland_event_watcher.h
+@@ -67,6 +67,7 @@
+   // Calls wl_display_roundtrip_queue. Might be required during initialization
+   // of some objects that should block until they are initialized.
+   void RoundTripQueue();
++  void SetSharedDisplayDispatch(base::RepeatingClosure dispatch);
+ 
+  protected:
+   WaylandEventWatcher(wl_display* display,
+@@ -113,6 +114,7 @@
+   bool prepared_ = false;
+ 
+   base::OnceCallback<void()> shutdown_cb_;
++  base::RepeatingClosure shared_display_dispatch_;
+ 
+   // Use threaded polling to support --in-process-gpu with EGL wayland backend.
+   bool use_threaded_polling_ = false;
+--- a/ui/events/platform/wayland/wayland_event_watcher.cc
++++ b/ui/events/platform/wayland/wayland_event_watcher.cc
+@@ -287,6 +287,10 @@
+   }
+ }
+ 
++void WaylandEventWatcher::SetSharedDisplayDispatch(base::RepeatingClosure dispatch) {
++  shared_display_dispatch_ = std::move(dispatch);
++}
++
+ void WaylandEventWatcher::WlDisplayDispatchPendingQueueInternal(
+     base::WaitableEvent* event) {
+   // wl_display_dispatch_queue_pending may block if dispatching events results
+@@ -299,6 +303,11 @@
+   // browser as this is an unrecoverable error.
+   if (wl_display_dispatch_queue_pending(display_, event_queue_) < 0) {
+     WlDisplayCheckForErrors();
++    return;
++  }
++  auto dispatch = shared_display_dispatch_;
++  if (dispatch) {
++    dispatch.Run();
+   }
+ }
+ 

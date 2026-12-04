@@ -10,7 +10,7 @@ use std::time::Duration;
 use ardia_engine::engine_api::{
     ARDIA_ENGINE_FD_READABLE, ARDIA_ENGINE_FD_WRITABLE, ARDIA_ENGINE_OK,
     ARDIA_ENGINE_SURFACE_WAYLAND, ARDIA_ENGINE_SURFACE_X11, ArdiaEngineApi, ArdiaEngineDisplay,
-    PostTaskFn, UnwatchFdFn, WatchFdFn,
+    PostTaskFn, SetDisplayDispatchFn, UnwatchFdFn, WatchFdFn,
 };
 use gpui_platform::{ATTACHED_NEEDS_X11, FdInterest, HostLoop, HostWatch};
 
@@ -27,6 +27,8 @@ struct Registry {
     next: u64,
     tasks: HashMap<u64, Task>,
     watches: HashMap<u64, Watch>,
+    display_dispatch: Option<Ready>,
+    display_generation: u64,
 }
 
 impl Registry {
@@ -87,6 +89,26 @@ unsafe extern "C" fn fd_ready(context: *mut c_void, _fd: i32, _ready: u32) {
     });
 }
 
+unsafe extern "C" fn display_ready(_: *mut c_void) {
+    let (generation, ready) = REGISTRY.with_borrow_mut(|registry| {
+        (
+            registry.display_generation,
+            registry.display_dispatch.take(),
+        )
+    });
+    let Some(mut ready) = ready else {
+        return;
+    };
+    if catch_unwind(AssertUnwindSafe(&mut ready)).is_err() {
+        log::error!("the shared Wayland dispatch callback panicked");
+    }
+    REGISTRY.with_borrow_mut(|registry| {
+        if registry.display_generation == generation && registry.display_dispatch.is_none() {
+            registry.display_dispatch = Some(ready);
+        }
+    });
+}
+
 fn interest_bits(interest: FdInterest) -> u32 {
     let mut bits = 0;
     if interest.readable {
@@ -112,7 +134,22 @@ fn check_display(table: &ArdiaEngineApi) -> anyhow::Result<()> {
     }
     let kind = unsafe { (*display).kind };
     if kind == ARDIA_ENGINE_SURFACE_WAYLAND {
-        anyhow::bail!("the engine runs on Wayland and {ATTACHED_NEEDS_X11}");
+        anyhow::ensure!(
+            std::env::var_os("ARDIA_TEST_WAYLAND_HOST").as_deref()
+                == Some(std::ffi::OsStr::new("1"))
+                && std::env::var_os("ARDIA_TEST_INPUT").as_deref()
+                    == Some(std::ffi::OsStr::new("1")),
+            "the engine runs on Wayland and {ATTACHED_NEEDS_X11}"
+        );
+        anyhow::ensure!(
+            size >= std::mem::size_of::<ArdiaEngineDisplay>(),
+            "the engine has no shared Wayland display"
+        );
+        anyhow::ensure!(
+            !unsafe { (*display).native_display }.is_null() && table.set_display_dispatch.is_some(),
+            "the engine cannot dispatch a shared Wayland display"
+        );
+        return Ok(());
     }
     if kind != ARDIA_ENGINE_SURFACE_X11 || size < offset_of!(ArdiaEngineDisplay, native_display) {
         return Ok(());
@@ -135,6 +172,8 @@ pub struct TableLoop {
     watch_fd: WatchFdFn,
     unwatch_fd: UnwatchFdFn,
     stopped: Cell<bool>,
+    wayland_display: Option<std::ptr::NonNull<c_void>>,
+    set_display_dispatch: Option<SetDisplayDispatchFn>,
 }
 
 impl TableLoop {
@@ -148,11 +187,23 @@ impl TableLoop {
             );
         };
         check_display(table)?;
+        let wayland_display = table.display.and_then(|display| {
+            let display = unsafe { display() };
+            if display.is_null()
+                || unsafe { (*display).size } < std::mem::size_of::<ArdiaEngineDisplay>() as u32
+                || unsafe { (*display).kind } != ARDIA_ENGINE_SURFACE_WAYLAND
+            {
+                return None;
+            }
+            std::ptr::NonNull::new(unsafe { (*display).native_display })
+        });
         Ok(Rc::new(Self {
             post_task,
             watch_fd,
             unwatch_fd,
             stopped: Cell::new(false),
+            wayland_display,
+            set_display_dispatch: table.set_display_dispatch,
         }))
     }
 
@@ -160,10 +211,15 @@ impl TableLoop {
         if self.stopped.replace(true) {
             return;
         }
-        let (watches, tasks) = REGISTRY.with_borrow_mut(|registry| {
+        if let Some(set) = self.set_display_dispatch {
+            unsafe { set(None, std::ptr::null_mut()) };
+        }
+        let (watches, tasks, display_dispatch) = REGISTRY.with_borrow_mut(|registry| {
+            registry.display_generation = registry.display_generation.wrapping_add(1);
             (
                 std::mem::take(&mut registry.watches),
                 std::mem::take(&mut registry.tasks),
+                registry.display_dispatch.take(),
             )
         });
         for watch in watches.values() {
@@ -171,6 +227,7 @@ impl TableLoop {
         }
         drop(watches);
         drop(tasks);
+        drop(display_dispatch);
     }
 }
 
@@ -234,6 +291,32 @@ impl HostLoop for TableLoop {
             let refused = REGISTRY.with_borrow_mut(|registry| registry.tasks.remove(&id));
             drop(refused);
         }
+    }
+
+    fn wayland_display(&self) -> Option<std::ptr::NonNull<c_void>> {
+        self.wayland_display
+    }
+
+    fn set_display_dispatch(&self, callback: Option<Ready>) -> anyhow::Result<()> {
+        let Some(set) = self.set_display_dispatch else {
+            anyhow::ensure!(
+                callback.is_none(),
+                "the engine cannot dispatch Wayland events"
+            );
+            return Ok(());
+        };
+        if self.stopped.get() {
+            anyhow::ensure!(callback.is_none(), "the engine is stopping");
+            return Ok(());
+        }
+        let active = callback.is_some();
+        let previous = REGISTRY.with_borrow_mut(|registry| {
+            registry.display_generation = registry.display_generation.wrapping_add(1);
+            std::mem::replace(&mut registry.display_dispatch, callback)
+        });
+        unsafe { set(active.then_some(display_ready), std::ptr::null_mut()) };
+        drop(previous);
+        Ok(())
     }
 
     fn request_quit(&self) {

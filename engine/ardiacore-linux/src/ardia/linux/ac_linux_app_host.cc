@@ -152,6 +152,7 @@
 #include "third_party/blink/public/common/input/web_mouse_wheel_event.h"
 #include "third_party/blink/public/common/page/page_zoom.h"
 #include "third_party/skia/include/core/SkColor.h"
+#include "ui/ozone/public/ozone_platform.h"
 #include "ui/base/base_window.h"
 #include "ui/base/ime/text_input_client.h"
 #include "ui/base/clipboard/clipboard.h"
@@ -1189,6 +1190,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
       event_sink_context_ = nullptr;
       question_handler_ = nullptr;
       question_handler_context_ = nullptr;
+      ui::OzonePlatform::GetInstance()->SetSharedWaylandDispatch(base::RepeatingClosure());
       display_dispatch_ = nullptr;
       display_dispatch_context_ = nullptr;
       const char* failure_text = failure_text_fn_ ? CallIntoApp(failure_text_fn_) : nullptr;
@@ -1235,6 +1237,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     event_sink_context_ = nullptr;
     question_handler_ = nullptr;
     question_handler_context_ = nullptr;
+    ui::OzonePlatform::GetInstance()->SetSharedWaylandDispatch(base::RepeatingClosure());
     display_dispatch_ = nullptr;
     display_dispatch_context_ = nullptr;
     DetachAllWindows();
@@ -1371,6 +1374,13 @@ class LinuxAppHost : public BrowserCollectionObserver,
     }
     display_dispatch_ = dispatch;
     display_dispatch_context_ = context;
+    ui::OzonePlatform::GetInstance()->SetSharedWaylandDispatch(
+        dispatch ? base::BindRepeating([] {
+          auto& host = TheHost();
+          if (TheLifecycle().CanDeliverCallback() && host.display_dispatch_) {
+            CallIntoApp(host.display_dispatch_, host.display_dispatch_context_);
+          }
+        }) : base::RepeatingClosure());
   }
 
   const ArdiaEngineDisplay* Display() {
