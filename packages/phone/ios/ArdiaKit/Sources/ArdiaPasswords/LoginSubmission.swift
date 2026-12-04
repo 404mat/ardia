@@ -39,9 +39,8 @@ public enum SubmissionReport {
     case "gone":
       return fields.count == 2 ? .gone(field: field) : nil
     case "submit":
-      guard fields.count == 4, let username = fields["username"] as? String, let password = fields["password"] as? String,
-            !password.isEmpty, password.utf16.count <= longestPassword, password.utf8.count <= SealedPassword.longestPassword, isWellFormed(password),
-            username.utf16.count <= longestUsername, LoginRecords.usernameFits(username), isWellFormed(username)
+      guard fields.count == 4, let username = wellFormed(fields["username"], longest: longestUsername), let password = wellFormed(fields["password"], longest: longestPassword),
+            !password.isEmpty, password.utf8.count <= SealedPassword.longestPassword, LoginRecords.usernameFits(username)
       else { return nil }
       return .submitted(LoginSubmission(field: field, username: username, password: Data(password.utf8)))
     default:
@@ -53,7 +52,11 @@ public enum SubmissionReport {
     text.utf8.count == 32 && text.utf8.allSatisfy { (0x30...0x39).contains($0) || (0x61...0x66).contains($0) }
   }
 
-  static func isWellFormed(_ text: String) -> Bool {
-    text.utf16.elementsEqual(String(decoding: Data(text.utf8), as: UTF8.self).utf16)
+  static func wellFormed(_ value: Any?, longest: Int) -> String? {
+    guard let raw = value as? NSString, raw.length <= longest else { return nil }
+    var units = [unichar](repeating: 0, count: raw.length)
+    raw.getCharacters(&units, range: NSRange(location: 0, length: raw.length))
+    let text = String(decoding: units, as: UTF16.self)
+    return text.utf16.elementsEqual(units) ? text : nil
   }
 }
