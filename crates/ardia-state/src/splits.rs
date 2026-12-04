@@ -194,12 +194,13 @@ fn shares_of_one(sizes: &[f64]) -> Option<Vec<f64>> {
     if sizes.iter().any(|s| !s.is_finite() || *s <= 0.0) {
         return None;
     }
-    if (sizes.iter().sum::<f64>() - 1.0).abs() <= EPSILON {
-        return Some(sizes.to_vec());
-    }
-    let peak = sizes.iter().copied().fold(0.0, f64::max);
-    let total: f64 = sizes.iter().map(|s| s / peak).sum();
-    let shares: Vec<f64> = sizes.iter().map(|s| s / peak / total).collect();
+    let shares: Vec<f64> = if (sizes.iter().sum::<f64>() - 1.0).abs() <= EPSILON {
+        sizes.to_vec()
+    } else {
+        let peak = sizes.iter().copied().fold(0.0, f64::max);
+        let total: f64 = sizes.iter().map(|s| s / peak).sum();
+        sizes.iter().map(|s| s / peak / total).collect()
+    };
     shares
         .iter()
         .all(|s| s.is_finite() && *s > EPSILON)
