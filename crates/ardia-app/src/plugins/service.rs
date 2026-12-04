@@ -318,6 +318,15 @@ fn clipped(text: &str) -> String {
     text.chars().take(MESSAGE_LIMIT).collect()
 }
 
+fn reply_line(id: &Value, body: Value) -> String {
+    let mut line = Map::new();
+    line.insert("id".into(), id.clone());
+    if let Value::Object(fields) = body {
+        line.extend(fields);
+    }
+    Value::Object(line).to_string()
+}
+
 fn failure(code: &str, message: impl Into<String>) -> Value {
     json!({ "error": { "code": code, "message": message.into() } })
 }
@@ -1026,12 +1035,24 @@ impl PluginService {
     }
 
     fn reply(&self, name: &str, run: u64, id: &Value, body: Value) {
-        let mut line = Map::new();
-        line.insert("id".into(), id.clone());
-        if let Value::Object(fields) = body {
-            line.extend(fields);
+        self.send_to(name, run, &reply_line(id, body));
+    }
+
+    fn reply_while_page_read_granted(&self, name: &str, run: u64, id: &Value, body: Value) {
+        let line = reply_line(id, body);
+        let refused = reply_line(
+            id,
+            failure(
+                "refused",
+                "The plugin stopped while the page was being read.",
+            ),
+        );
+        let state = self.state.lock();
+        let granted = hooks::live_run(&state, name, run)
+            && hooks::active_for_run(&state, name, run).is_some_and(|m| m.permissions.active_page);
+        if let Some(running) = state.running_of(name, run) {
+            running.send(if granted { &line } else { &refused });
         }
-        self.send_to(name, run, &Value::Object(line).to_string());
     }
 
     fn accepts(&self, name: &str, run: u64) -> bool {
@@ -2872,7 +2893,7 @@ impl PluginService {
                     }))
                 }
             };
-            service.reply(&plugin, run, &reply_id, body);
+            service.reply_while_page_read_granted(&plugin, run, &reply_id, body);
         });
         let me = self.me.clone();
         self.env.on_main(Box::new(move || {
