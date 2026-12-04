@@ -264,13 +264,13 @@ test("a launcher that dies leaves no child of its process group running", async 
   assert.equal(alive(child), false, `the launcher's child ${child} outlived the smoke`);
 });
 
-test("a debugger run past its deadline is stopped with its whole process group", async (t) => {
+test("a debugger run past its deadline is stopped with every process it started, even one in its own process group", async (t) => {
   const dir = makeTempDir(t);
   const pidFile = join(dir, "child.pid");
   const launcher = join(dir, "chrome");
   writeFileSync(launcher, "#!/bin/sh\n");
   const slowGdb = join(dir, "gdb");
-  writeFileSync(slowGdb, `#!/bin/sh\nsleep 60 &\necho $! > "${pidFile}"\nsleep 60\n`, "utf8");
+  writeFileSync(slowGdb, `#!/bin/sh\nperl -e 'setpgrp(0, 0); exec @ARGV' sleep 60 &\necho $! > "${pidFile}"\nsleep 60\n`, "utf8");
   chmodSync(slowGdb, 0o755);
   const childStarted = new Promise((done) => {
     const watcher = watch(dir, () => {
@@ -284,4 +284,18 @@ test("a debugger run past its deadline is stopped with its whole process group",
   assert.match(lines.join("\n"), /caught no frames/);
   assert.match(readFileSync(join(dir, "crash-backtrace.log"), "utf8"), /ran past its deadline and was stopped/);
   assert.equal(alive(Number(readFileSync(pidFile, "utf8"))), false);
+});
+
+test("a backtrace log that can't be written is reported instead of stopping the cleanup", async (t) => {
+  const dir = makeTempDir(t);
+  const launcher = join(dir, "chrome");
+  writeFileSync(launcher, "#!/bin/sh\n");
+  const quickGdb = join(dir, "gdb");
+  writeFileSync(quickGdb, "#!/bin/sh\necho '#0  0x1 in crash ()'\n", "utf8");
+  chmodSync(quickGdb, 0o755);
+  const notAFolder = join(dir, "out-file");
+  writeFileSync(notAFolder, "");
+  const lines = await captureBacktrace({ launcher, args: [], env: process.env, cwd: dir, xvfb: false }, quickGdb, notAFolder);
+  assert.match(lines.join("\n"), /INFO  could not write crash-backtrace\.log: /);
+  assert.match(lines.join("\n"), /#0  0x1 in crash \(\)/);
 });

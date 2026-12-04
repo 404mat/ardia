@@ -338,28 +338,80 @@ export function crashedBeforeSocket(exitInfo) {
   return Boolean(exitInfo && (exitInfo.signal || (exitInfo.code ?? 0) > 128));
 }
 
-function groupAlive(pid) {
+function processTable() {
+  const listed = spawnSync("ps", ["-A", "-o", "pid=", "-o", "ppid=", "-o", "pgid="], { encoding: "utf8" });
+  if (listed.status !== 0) return [];
+  return listed.stdout
+    .split("\n")
+    .map((line) => line.trim().split(/\s+/).map(Number))
+    .filter((row) => row.length === 3 && row.every(Number.isInteger));
+}
+
+function ownGroup(table) {
+  return table.find(([pid]) => pid === process.pid)?.[2];
+}
+
+function alive(pid) {
   try {
-    process.kill(-pid, 0);
+    process.kill(pid, 0);
     return true;
   } catch (error) {
     return error.code === "EPERM";
   }
 }
 
-export async function stopProcessGroup(pid, graceMs = 5_000) {
-  if (!pid || !groupAlive(pid)) return;
-  try {
-    process.kill(-pid, "SIGTERM");
-  } catch {}
-  const soft = Date.now() + graceMs;
-  while (groupAlive(pid) && Date.now() < soft) await waitTick(100);
-  if (!groupAlive(pid)) return;
-  try {
-    process.kill(-pid, "SIGKILL");
-  } catch {}
-  const hard = Date.now() + 2_000;
-  while (groupAlive(pid) && Date.now() < hard) await waitTick(50);
+export function watchProcessFamily(rootPid, everyMs = 500) {
+  const pids = new Set([rootPid]);
+  const groups = new Set([rootPid]);
+  const note = () => {
+    const table = processTable();
+    const mine = ownGroup(table);
+    const children = new Map();
+    for (const [pid, ppid, pgid] of table) {
+      if (!children.has(ppid)) children.set(ppid, []);
+      children.get(ppid).push([pid, pgid]);
+    }
+    const queue = [...pids];
+    while (queue.length) {
+      for (const [pid, pgid] of children.get(queue.shift()) ?? []) {
+        if (pids.has(pid)) continue;
+        pids.add(pid);
+        if (pgid !== mine) groups.add(pgid);
+        queue.push(pid);
+      }
+    }
+  };
+  note();
+  const timer = setInterval(note, everyMs);
+  timer.unref();
+  const signal = (name) => {
+    for (const group of groups) {
+      try {
+        process.kill(-group, name);
+      } catch {}
+    }
+    for (const pid of pids) {
+      try {
+        process.kill(pid, name);
+      } catch {}
+    }
+  };
+  const anyAlive = () => [...pids].some(alive) || [...groups].some((group) => alive(-group));
+  return {
+    note,
+    async stop(graceMs = 5_000) {
+      clearInterval(timer);
+      note();
+      if (!anyAlive()) return;
+      signal("SIGTERM");
+      const soft = Date.now() + graceMs;
+      while (anyAlive() && Date.now() < soft) await waitTick(100);
+      if (!anyAlive()) return;
+      signal("SIGKILL");
+      const hard = Date.now() + 2_000;
+      while (anyAlive() && Date.now() < hard) await waitTick(50);
+    },
+  };
 }
 
 export function captureBacktrace(launch, debuggerPath, outRoot, deadline = 180_000) {
@@ -367,17 +419,40 @@ export function captureBacktrace(launch, debuggerPath, outRoot, deadline = 180_0
   return new Promise((resolvePromise) => {
     let text = "";
     let settled = false;
+    let stopping = null;
     const child = spawn(command, args, { cwd: launch.cwd, env: launch.env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    const family = child.pid ? watchProcessFamily(child.pid) : null;
     const finish = (lines) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       resolvePromise(lines);
     };
+    const report = () => {
+      const lines = [];
+      try {
+        writeFileSync(join(outRoot, "crash-backtrace.log"), text, "utf8");
+      } catch (error) {
+        lines.push(`INFO  could not write crash-backtrace.log: ${error.message}`);
+      }
+      const frames = text.split(/\r?\n/).filter((line) => /^#\d+\s/.test(line)).slice(0, 15);
+      if (!frames.length) return [...lines, `INFO  ${debuggerPath} caught no frames of the early exit; its output is in crash-backtrace.log`];
+      return [...lines, "INFO  backtrace of the early exit (crash-backtrace.log):", ...frames.map((frame) => `INFO    ${frame.trim()}`)];
+    };
+    const wrapUp = () => {
+      stopping ??= (family ? family.stop() : Promise.resolve())
+        .catch(() => {})
+        .then(() => {
+          child.stdout.destroy();
+          child.stderr.destroy();
+          finish(report());
+        });
+      return stopping;
+    };
     const overdue = () => {
       if (settled) return;
       text += `\n${debuggerPath} ran past its deadline and was stopped\n`;
-      stopProcessGroup(child.pid);
+      wrapUp();
     };
     const timer = typeof deadline === "number" ? setTimeout(overdue, deadline) : null;
     if (timer === null) deadline.then(overdue);
@@ -390,18 +465,11 @@ export function captureBacktrace(launch, debuggerPath, outRoot, deadline = 180_0
       text += chunk;
     });
     child.on("error", (error) => {
+      family?.stop().catch(() => {});
       finish([error.code === "ENOENT" ? `INFO  no backtrace: ${error.path ?? command} is not installed` : `INFO  no backtrace: ${error.message}`]);
     });
-    child.on("close", async () => {
-      if (settled) return;
-      await stopProcessGroup(child.pid);
-      writeFileSync(join(outRoot, "crash-backtrace.log"), text, "utf8");
-      const frames = text.split(/\r?\n/).filter((line) => /^#\d+\s/.test(line)).slice(0, 15);
-      if (!frames.length) {
-        finish([`INFO  ${debuggerPath} caught no frames of the early exit; its output is in crash-backtrace.log`]);
-        return;
-      }
-      finish(["INFO  backtrace of the early exit (crash-backtrace.log):", ...frames.map((frame) => `INFO    ${frame.trim()}`)]);
+    child.on("exit", () => {
+      wrapUp();
     });
   });
 }
@@ -433,6 +501,7 @@ export async function runSmoke(options) {
   let stderrText = "";
   let exitInfo = null;
   let launch = null;
+  let family = null;
   let connected = false;
   const stdoutPath = join(outRoot, "stdout.log");
   const stderrPath = join(outRoot, "stderr.log");
@@ -474,6 +543,7 @@ export async function runSmoke(options) {
       detached: true,
       stdio: ["ignore", "pipe", "pipe"],
     });
+    family = proc.pid ? watchProcessFamily(proc.pid) : null;
     proc.stdout.setEncoding("utf8");
     proc.stderr.setEncoding("utf8");
     proc.stdout.on("data", (chunk) => {
@@ -586,7 +656,7 @@ export async function runSmoke(options) {
   } finally {
     if (client) client.close();
     if (server) await server.close().catch(() => {});
-    if (proc) await stopProcessGroup(proc.pid);
+    if (family) await family.stop();
     if (scratch) rmSync(scratch, { recursive: true, force: true });
     for (const kept of ["logs", "session.json"]) {
       if (existsSync(join(dataDir, kept))) cpSync(join(dataDir, kept), join(keptData, kept), { recursive: true });
