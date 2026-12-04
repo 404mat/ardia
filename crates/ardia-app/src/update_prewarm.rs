@@ -229,7 +229,7 @@ fn terminate_child(child: &mut std::process::Child) {
             libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
         }
         let grace = Instant::now();
-        while grace.elapsed() < Duration::from_secs(1) {
+        while grace.elapsed() < UNREGISTER_TERM_GRACE {
             if matches!(child.try_wait(), Ok(Some(_))) {
                 return;
             }
@@ -376,8 +376,13 @@ fn schedule_later(
 }
 
 pub const GROUP_TEARDOWN: Duration = Duration::from_secs(2);
-pub const PROCEED_AFTER_TEARDOWN: Duration =
-    Duration::from_secs(GROUP_TEARDOWN.as_secs() * 2 + UNREGISTER_DEADLINE.as_secs() + 1);
+pub const UNREGISTER_TERM_GRACE: Duration = Duration::from_secs(1);
+pub const PROCEED_AFTER_TEARDOWN: Duration = Duration::from_secs(
+    GROUP_TEARDOWN.as_secs() * 2
+        + UNREGISTER_DEADLINE.as_secs()
+        + UNREGISTER_TERM_GRACE.as_secs()
+        + 4,
+);
 pub const STOP_TEARDOWN: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy)]
@@ -698,6 +703,10 @@ impl Attempt {
         self.inner.lock().stop_requested
     }
 
+    fn did_spawn(&self) -> bool {
+        self.inner.lock().spawned
+    }
+
     fn spawn(
         &self,
         executable: &Path,
@@ -860,7 +869,47 @@ struct State {
     after_run: Vec<Arc<PendingSlot>>,
     detached: Vec<Arc<PendingSlot>>,
     scanning: Vec<Arc<PendingSlot>>,
+    proceeding: Vec<(String, Arc<PendingSlot>)>,
     installing: Option<String>,
+}
+
+impl State {
+    fn untrack(&mut self, slot: &Arc<PendingSlot>) {
+        for list in [&mut self.scanning, &mut self.after_run, &mut self.detached] {
+            list.retain(|waiting| !Arc::ptr_eq(waiting, slot));
+        }
+        self.proceeding
+            .retain(|(_, waiting)| !Arc::ptr_eq(waiting, slot));
+    }
+
+    fn take_to_install(
+        &mut self,
+        version: &str,
+        slot: &Arc<PendingSlot>,
+    ) -> Option<InstallCallback> {
+        self.untrack(slot);
+        let proceed = slot.take_to_proceed();
+        if proceed.is_some() {
+            self.installing = Some(version.to_owned());
+        }
+        proceed
+    }
+
+    fn drain_waiting(&mut self) -> Vec<Arc<PendingSlot>> {
+        let mut waiting = std::mem::take(&mut self.after_run);
+        waiting.append(&mut self.detached);
+        waiting.append(&mut self.scanning);
+        waiting.extend(self.proceeding.drain(..).map(|(_, slot)| slot));
+        waiting
+    }
+
+    fn install_queued_for(&self, version: &str) -> bool {
+        self.installing.as_deref() == Some(version)
+            || self
+                .proceeding
+                .iter()
+                .any(|(queued, slot)| queued == version && slot.is_waiting())
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -933,6 +982,7 @@ impl Prewarmer {
                 after_run: Vec::new(),
                 detached: Vec::new(),
                 scanning: Vec::new(),
+                proceeding: Vec::new(),
                 installing: None,
             }),
             env: std::sync::OnceLock::new(),
@@ -1045,35 +1095,33 @@ impl Prewarmer {
     ) {
         let (stopping, proceed) = {
             let mut state = self.state.lock();
-            state
-                .scanning
-                .retain(|waiting| !Arc::ptr_eq(waiting, &slot));
             if !slot.is_waiting() {
+                state.untrack(&slot);
                 return;
             }
-            state.installing = Some(version.to_owned());
             let stopping = state
                 .running
                 .as_ref()
                 .is_some_and(|copy| copy.version == version)
                 .then(|| state.attempt.clone())
                 .flatten();
-            if let Some(attempt) = &stopping {
-                attempt.request_stop();
+            match stopping {
+                Some(attempt) => {
+                    attempt.request_stop();
+                    state.untrack(&slot);
+                    state.after_run.push(Arc::clone(&slot));
+                    (true, None)
+                }
+                None => (false, state.take_to_install(version, &slot)),
             }
-            let proceed = if stopping.is_some() {
-                None
-            } else {
-                slot.take_to_proceed()
-            };
-            (stopping, proceed)
         };
-        if stopping.is_some() {
+        if stopping {
             log::warn!(
                 "[updater] update prewarm didn't finish within the install hold; stopping it before installing"
             );
+            let version = version.to_owned();
             schedule_later(crate::counted::token(), teardown_grace, move || {
-                slot.fire(InstallOutcome::Proceed);
+                self.proceed_tracked(&version, &slot);
             });
             return;
         }
@@ -1082,14 +1130,25 @@ impl Prewarmer {
         }
     }
 
+    fn proceed_tracked(&self, version: &str, slot: &Arc<PendingSlot>) {
+        let proceed = self.state.lock().take_to_install(version, slot);
+        if let Some(proceed) = proceed {
+            proceed(InstallOutcome::Proceed);
+        }
+    }
+
     fn wait_for_run_or_proceed(&'static self, version: &str, slot: Arc<PendingSlot>) {
         {
             let mut state = self.state.lock();
-            let before = state.scanning.len();
-            state
+            let scanning = state
                 .scanning
-                .retain(|waiting| !Arc::ptr_eq(waiting, &slot));
-            if state.scanning.len() == before || !slot.is_waiting() {
+                .iter()
+                .any(|waiting| Arc::ptr_eq(waiting, &slot));
+            if !scanning {
+                return;
+            }
+            state.untrack(&slot);
+            if !slot.is_waiting() {
                 return;
             }
             if state
@@ -1100,10 +1159,13 @@ impl Prewarmer {
                 state.after_run.push(slot);
                 return;
             }
-            state.installing = Some(version.to_owned());
+            state
+                .proceeding
+                .push((version.to_owned(), Arc::clone(&slot)));
         }
+        let version = version.to_owned();
         schedule_later(crate::counted::token(), Duration::ZERO, move || {
-            slot.fire(InstallOutcome::Proceed);
+            self.proceed_tracked(&version, &slot);
         });
     }
 
@@ -1175,7 +1237,7 @@ impl Prewarmer {
         if guard.epoch.is_some_and(|epoch| epoch != state.epoch)
             || guard.install.is_some_and(|install| !install.is_waiting())
             || (guard.once_per_copy && state.started.contains(copy))
-            || state.installing.as_deref() == Some(copy.version.as_str())
+            || state.install_queued_for(&copy.version)
             || state.running.as_ref() == Some(copy)
             || state.completed.as_ref() == Some(copy)
         {
@@ -1285,9 +1347,7 @@ impl Prewarmer {
             state.generation = state.generation.wrapping_add(1);
             state.epoch = state.epoch.wrapping_add(1);
             state.installing = None;
-            let mut waiting = std::mem::take(&mut state.after_run);
-            waiting.append(&mut state.detached);
-            waiting.append(&mut state.scanning);
+            let waiting = state.drain_waiting();
             let rejected: Vec<(Arc<PendingSlot>, InstallCallback)> = waiting
                 .into_iter()
                 .filter_map(|slot| slot.take_for_reject().map(|job| (slot, job)))
@@ -1315,9 +1375,7 @@ impl Prewarmer {
             state.completed = None;
             state.generation = state.generation.wrapping_add(1);
             state.epoch = state.epoch.wrapping_add(1);
-            let mut waiting = std::mem::take(&mut state.after_run);
-            waiting.append(&mut state.detached);
-            waiting.append(&mut state.scanning);
+            let waiting = state.drain_waiting();
             (state.attempt.take(), waiting)
         };
         for slot in waiting {
@@ -1332,7 +1390,7 @@ impl Prewarmer {
     }
 
     fn finish(&self, generation: u64, release_installs: bool) {
-        let waiting = {
+        let proceeds = {
             let mut state = self.state.lock();
             if state.generation != generation {
                 return;
@@ -1341,17 +1399,21 @@ impl Prewarmer {
             state.attempt = None;
             let waiting = std::mem::take(&mut state.after_run);
             if release_installs {
-                if !waiting.is_empty() {
+                let proceeds: Vec<InstallCallback> = waiting
+                    .iter()
+                    .filter_map(|slot| slot.take_to_proceed())
+                    .collect();
+                if !proceeds.is_empty() {
                     state.installing = finished.map(|copy| copy.version);
                 }
-                waiting
+                proceeds
             } else {
                 state.detached.extend(waiting);
                 Vec::new()
             }
         };
-        for slot in waiting {
-            slot.fire(InstallOutcome::Proceed);
+        for proceed in proceeds {
+            proceed(InstallOutcome::Proceed);
         }
     }
 
@@ -1389,7 +1451,9 @@ impl Prewarmer {
                     state.completed = Some(copy);
                 }
             }
-            if let Some(tool) = unregister_with.filter(|_| status != STATUS_REJECTED) {
+            if let Some(tool) =
+                unregister_with.filter(|_| worker.did_spawn() && status != STATUS_REJECTED)
+            {
                 unregister_bundle(&staged.bundle, &tool, UNREGISTER_DEADLINE);
             }
             self.finish_on_main(generation, ended);
@@ -2692,7 +2756,146 @@ sleep 0.2
 
     #[test]
     fn the_install_fallback_outlasts_teardown_and_unregistration() {
-        assert!(PROCEED_AFTER_TEARDOWN > GROUP_TEARDOWN * 2 + UNREGISTER_DEADLINE);
+        assert!(
+            PROCEED_AFTER_TEARDOWN
+                >= GROUP_TEARDOWN * 2
+                    + UNREGISTER_DEADLINE
+                    + UNREGISTER_TERM_GRACE
+                    + Duration::from_secs(3)
+        );
+    }
+
+    fn recording_slot() -> (Arc<PendingSlot>, std::sync::mpsc::Receiver<InstallOutcome>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let slot = Arc::new(PendingSlot::new(Box::new(move |outcome| {
+            let _ = tx.send(outcome);
+        })));
+        (slot, rx)
+    }
+
+    #[test]
+    fn a_skip_after_the_scan_decides_to_proceed_still_answers_the_install() {
+        let prewarmer = fresh_prewarmer();
+        let (slot, rx) = recording_slot();
+        prewarmer
+            .state
+            .lock()
+            .proceeding
+            .push(("146".into(), Arc::clone(&slot)));
+        assert!(
+            prewarmer
+                .claim(
+                    &parked_copy(),
+                    Attempt::unstarted("146".into()),
+                    guard(None, None)
+                )
+                .is_none(),
+            "no prewarm starts for a build whose install is queued to go ahead"
+        );
+        prewarmer.reject();
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            InstallOutcome::Reject
+        );
+        prewarmer.proceed_tracked("146", &slot);
+        assert!(
+            rx.recv_timeout(Duration::from_millis(150)).is_err(),
+            "the queued proceed must not answer an install the skip already answered"
+        );
+        assert_eq!(prewarmer.state.lock().installing, None);
+    }
+
+    #[test]
+    fn a_hold_that_runs_out_before_the_scan_parks_keeps_the_install_reachable() {
+        let prewarmer = fresh_prewarmer();
+        let (slot, rx) = recording_slot();
+        prewarmer.state.lock().scanning.push(Arc::clone(&slot));
+        let running = Attempt::unstarted("146".into());
+        assert!(
+            prewarmer
+                .claim(&parked_copy(), Arc::clone(&running), guard(None, None))
+                .is_some()
+        );
+        prewarmer.install_hold_ran_out("146", Arc::clone(&slot), Duration::from_secs(30));
+        assert!(running.is_stopped());
+        assert!(
+            prewarmer
+                .state
+                .lock()
+                .after_run
+                .iter()
+                .any(|waiting| Arc::ptr_eq(waiting, &slot)),
+            "the install waits on the stopping run instead of falling out of every list"
+        );
+        prewarmer.wait_for_run_or_proceed("146", Arc::clone(&slot));
+        prewarmer.reject();
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            InstallOutcome::Reject
+        );
+    }
+
+    #[test]
+    fn a_cancelled_install_does_not_block_later_prewarms_of_its_build() {
+        let prewarmer = fresh_prewarmer();
+        let claimed = prewarmer
+            .claim(
+                &parked_copy(),
+                Attempt::unstarted("146".into()),
+                guard(None, None),
+            )
+            .expect("claim");
+        let (slot, rx) = recording_slot();
+        prewarmer.state.lock().after_run.push(Arc::clone(&slot));
+        slot.cancel();
+        prewarmer.finish(claimed.generation, true);
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+        assert_eq!(prewarmer.state.lock().installing, None);
+        let newer = StagedCopy {
+            bundle: PathBuf::from("/tmp/Ardia-new.app"),
+            ..parked_copy()
+        };
+        assert!(
+            prewarmer
+                .claim(&newer, Attempt::unstarted("146".into()), guard(None, None))
+                .is_some(),
+            "a dismissed install must not stop the next prewarm of the same build"
+        );
+        prewarmer.stop();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_run_stopped_before_it_spawned_skips_launch_services_unregistration() {
+        let prewarmer = fresh_prewarmer();
+        let (_dir, root) = canonical_tempdir();
+        let marker = root.join("unregistered");
+        let tool = root.join("lsregister-stand-in");
+        write_script(&tool, &format!("#!/bin/sh\ntouch '{}'\n", marker.display()));
+        let (staged, copy) = staged_with_script(&root, "Ardia.app", "#!/bin/sh\nexit 0\n");
+        let slow_check = Verifier {
+            bundle: |_| {
+                std::thread::sleep(Duration::from_millis(300));
+                Some(vec![1])
+            },
+            running: |_, _, _| true,
+        };
+        assert!(prewarmer.warm_staged(
+            staged,
+            copy,
+            slow_check,
+            Duration::from_secs(10),
+            Some(tool)
+        ));
+        let attempt = prewarmer.state.lock().attempt.clone().expect("attempt");
+        prewarmer.reject();
+        assert!(wait_until(|| attempt.inner.lock().ended));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!attempt.did_spawn());
+        assert!(
+            !marker.exists(),
+            "nothing was launched, so nothing should be unregistered"
+        );
     }
 
     #[cfg(unix)]
