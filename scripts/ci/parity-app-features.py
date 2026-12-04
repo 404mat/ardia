@@ -77,7 +77,7 @@ def ui(action='dump',node=None):
  if windows:
   command=['pwsh','-NoProfile','-File',str(root/'scripts/windows/parity-app-ui.ps1'),'-AppPid',str(proc.pid),'-Action',action]
   if node:command+=['-Node',node]
-  r=subprocess.run(command,capture_output=True,text=True,timeout=12)
+  r=subprocess.run(command,capture_output=True,text=True,encoding='utf-8-sig',timeout=12)
   if r.returncode:raise Blocked('Windows UIA unavailable: '+r.stderr[-500:])
   return json.loads(r.stdout or '[]')
  import pyatspi
@@ -118,10 +118,10 @@ def shot(name):
  except Exception as e:save(name+'-ui-error',str(e))
 def pointer(window,x,y):
  if windows:
-  r=subprocess.run(['pwsh','-NoProfile','-File',str(root/'scripts/windows/parity-app-ui.ps1'),'-AppPid',str(proc.pid),'-Action','click','-Node',window,'-X',str(x),'-Y',str(y)],capture_output=True,text=True,timeout=10)
+  r=subprocess.run(['pwsh','-NoProfile','-File',str(root/'scripts/windows/parity-app-ui.ps1'),'-AppPid',str(proc.pid),'-Action','click','-Node',window,'-X',str(x),'-Y',str(y)],capture_output=True,text=True,encoding='utf-8-sig',timeout=10)
   if r.returncode:raise Blocked(r.stderr[-500:])
  else:
-  r=subprocess.run(['xdotool','search','--onlyvisible','--pid',str(proc.pid),'--name',window],capture_output=True,text=True,timeout=5)
+  r=subprocess.run(['xdotool','search','--onlyvisible','--pid',str(proc.pid),'--name',window],capture_output=True,text=True,encoding='utf-8-sig',timeout=5)
   ids=r.stdout.split()
   if not ids:raise Blocked('ordinary native utility window unavailable: '+window)
   subprocess.run(['xdotool','mousemove','--window',ids[-1],str(x),str(y),'click','1'],check=True,timeout=5)
@@ -130,10 +130,10 @@ def import_native(action):
  if windows:
   command=['pwsh','-NoProfile','-File',str(root/'scripts/windows/parity-app-ui.ps1'),'-AppPid',str(proc.pid),'-Action','close' if action=='close' else 'key','-Node','Import']
   if action!='close':command+=['-Key',action]
-  r=subprocess.run(command,capture_output=True,text=True,timeout=10)
+  r=subprocess.run(command,capture_output=True,text=True,encoding='utf-8-sig',timeout=10)
   if r.returncode:raise Blocked(r.stderr[-500:])
  else:
-  r=subprocess.run(['xdotool','search','--onlyvisible','--pid',str(proc.pid),'--name','Import'],capture_output=True,text=True,timeout=5)
+  r=subprocess.run(['xdotool','search','--onlyvisible','--pid',str(proc.pid),'--name','Import'],capture_output=True,text=True,encoding='utf-8-sig',timeout=5)
   ids=r.stdout.split()
   if not ids:raise Blocked('normal Import window unavailable for '+action)
   if action!='close':subprocess.run(['xdotool','key','--window',ids[-1],{'escape':'Escape','tab':'Tab','space':'space','enter':'Return'}[action]],check=True,timeout=5)
@@ -206,7 +206,7 @@ def settings_only_shutdown():
  rpc('settings.set',{'values':{'shortcuts':{'openSettings':'f6'}}});key('f6');time.sleep(.5);shot('settings-before-browser-close')
  def settings_visible():
   if windows:return any('Settings' in n.get('window','') for n in ui())
-  r=subprocess.run(['xdotool','search','--onlyvisible','--pid',str(proc.pid),'--name','^Settings$'],capture_output=True,text=True,timeout=5)
+  r=subprocess.run(['xdotool','search','--onlyvisible','--pid',str(proc.pid),'--name','^Settings$'],capture_output=True,text=True,encoding='utf-8-sig',timeout=5)
   return r.returncode==0 and bool(r.stdout.strip())
  until(settings_visible,10)
  rpc('windows.close',{'window':main});shot('settings-only-after-browser-close')
