@@ -42,7 +42,15 @@ PictureInPictureRoute PageChannel::EnterPictureInPictureForClick(
     return PictureInPictureRoute::kNone;
   }
   auto opened = mojo::WrapCallbackWithDefaultInvokeIfNotRun(
-      base::BindPostTaskToCurrentDefault(std::move(element_opened)), false);
+      base::BindPostTaskToCurrentDefault(base::BindOnce(
+          [](base::WeakPtr<PageChannel> channel, uint64_t search,
+             base::OnceCallback<void(bool)> element_opened, bool entered) {
+            std::move(element_opened)
+                .Run(entered && channel &&
+                     channel->picture_in_picture_search_ == search);
+          },
+          weak_factory_.GetWeakPtr(), search, std::move(element_opened))),
+      false);
   page->PictureInPictureDocument(base::BindOnce(
       &PageChannel::EnterPictureInPictureInDocument, weak_factory_.GetWeakPtr(),
       search, GetWebContents().GetPrimaryMainFrame()->GetGlobalId(), *click,
