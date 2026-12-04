@@ -5832,6 +5832,10 @@ trace glass visibility and the search stage during a close.
 
 Both phones, every look (the iPhone's system sheet and its drawn fallback, Android's default and Material You, the
 docked Material menu, Duo):
+- The header shows the exact HTTP or HTTPS address, falling back to the page title for other URLs (#6248).
+  Addresses wrap without ellipsis and scroll inside the header when they exceed its line limit. Tapping still
+  opens address editing; temporary feedback such as Copied takes priority. Switching from Glass to Material
+  resets the search tray's prefill policy so editing keeps the address without restarting the app.
 - Site Settings in the page menu (owner, 2026-11-28) starts with the site: its host, Night Shade, Page Zoom, Desktop
   Site and, outside private tabs, a switch for each of camera, microphone and location the site holds (off revokes it). A grant belongs to the
   page when their origins match (`siteOrigin` in `lib/siteOrigin.ts`: scheme, host and non-default port, so
@@ -6115,12 +6119,19 @@ under it where the Mac has one, no icon tile. Titles and section headers use the
 - Telemetry: `settings_panes_opened` counts a pane opening (not which pane).
 
 Appearance (`AppearancePage.swift`, `ColorChoiceRows.swift`):
+- Preview (ours, #6248): the page opens on a picture of the bar over a sample page, drawn with the real
+  `ChromeSurface` over a `FrostSource`, so Color, Glass or Classic, Clarity and Match Bar to Page change it as they
+  change. The sample page takes the scheme opposite the app's, so Match Bar to Page shows a difference. Both phones
+  share `AppearancePreview.tsx` (iPhone hosts it in the Form through `RNHostView`); hidden in Material You. Its
+  accessibility metadata exposes one image whose label names the style, the clarity and the switch. Accessibility
+  snapshots were checked; spoken VoiceOver and TalkBack output has not been verified.
 - Colour: the word "Color" over nine swatches in one row (`ColorSwatch`: 26 pt circle, a 2 pt ring 3 pt out when
   chosen, 44 pt hit height, `Motion.snappy` spring 0.2/1), then a `Toggle` "Match My Mac" when sync is on.
   The Expo app shows the nine presets and a tenth swatch, Custom, in two rows of five (2026-11-22). See "Custom theme"
   below.
-- "Interface style" section: `CheckmarkRow`s Glass, Classic (a semibold checkmark in `formAccent`,
-  the row a plain `Button` tinted primary, `.isSelected` trait). Footer: "Reduce Transparency in iOS Settings always
+- "Interface style" section: Glass and Classic as two pictures side by side, like Light and Dark in iOS Settings
+  (#6248, `InterfaceStylePictures`): each a small page with its bar, a `formAccent` ring and filled check when
+  chosen, radio role and selected state for VoiceOver and TalkBack; Android greys them out with Material You on. Footer: "Reduce Transparency in iOS Settings always
   uses Classic." The phone's default is Glass. It has no Match My Mac here: a Mac's Classic is a desktop choice, and
   following it once left synced iPhones without the glass and the Clarity slider while Android had both (#4986). A
   saved Match My Mac reads as Glass. Colour and Light or dark still follow the Mac.
