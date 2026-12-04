@@ -69,7 +69,7 @@ class SystemDownloads(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val running = Semaphore(maxRunning.coerceAtLeast(1))
     private val entries = ConcurrentHashMap<Long, Entry>()
-    private val nextId = AtomicLong(System.currentTimeMillis())
+    private val nextId = AtomicLong()
     private val mutableActive = MutableStateFlow<List<DownloadProgress>>(emptyList())
     private val finished = Channel<IdentifiedOutcome>(capacity = 32, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     private val downloadsFolderSpace: () -> Long = freeSpace ?: {
