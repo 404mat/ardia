@@ -96,10 +96,11 @@ fn fallback_confirmation_wraps_and_exposes_the_actual_safe_and_replace_choices(
 ) {
     const MESSAGE: &str = "Import this data as a new profile to avoid data loss. If you replace a profile, your passwords, cookies, and payment info will be replaced, while your bookmarks and history will be combined.";
     cx.update(|cx| cx.set_prompt_builder(gpui::fallback_prompt_renderer));
-    let handle = cx.add_window(|_, _| gpui::Empty);
+    let dimensions = gpui::size(gpui::px(640.), gpui::px(600.));
+    let handle = cx.open_window(dimensions, |_, _| gpui::Empty);
     let mut answer = handle
         .update(cx, |_, window, cx| {
-            window.resize(gpui::size(gpui::px(640.), gpui::px(600.)));
+            assert_eq!(window.viewport_size(), dimensions);
             window.prompt(
                 gpui::PromptLevel::Warning,
                 "Import as new profile?",
@@ -142,23 +143,49 @@ fn fallback_confirmation_wraps_and_exposes_the_actual_safe_and_replace_choices(
     assert!(replace.presses);
     press(cx, handle.into(), replace.node);
     assert_eq!(answer.try_recv().unwrap(), Some(1));
-    let mut answer = handle
-        .update(cx, |_, window, cx| {
-            window.prompt(
-                gpui::PromptLevel::Warning,
-                "Import as new profile?",
-                Some(MESSAGE),
-                &[
-                    gpui::PromptButton::cancel("Import as new profile"),
-                    gpui::PromptButton::new("Replace this profile"),
-                ],
-                cx,
-            )
-        })
-        .unwrap();
-    cx.run_until_parked();
-    cx.simulate_keystrokes(handle.into(), "escape");
-    assert_eq!(answer.try_recv().unwrap(), Some(0));
+    for (navigation, key, expected) in [
+        ("", "space", 0),
+        ("tab", "enter", 1),
+        ("shift-tab", "space", 1),
+        ("tab", "escape", 0),
+    ] {
+        let mut answer = handle
+            .update(cx, |_, window, cx| {
+                let answer = window.prompt(
+                    gpui::PromptLevel::Warning,
+                    "Import as new profile?",
+                    Some(MESSAGE),
+                    &[
+                        gpui::PromptButton::cancel("Import as new profile"),
+                        gpui::PromptButton::new("Replace this profile"),
+                    ],
+                    cx,
+                );
+                window.draw(cx).clear(cx);
+                answer
+            })
+            .unwrap();
+        if !navigation.is_empty() {
+            cx.simulate_keystrokes(handle.into(), navigation);
+            handle
+                .update(cx, |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+        }
+        cx.simulate_keystrokes(handle.into(), key);
+        handle
+            .update(cx, |_, window, cx| {
+                use gpui::InputEvent as _;
+                let keystroke = gpui::Keystroke::parse_with_os(key, cx.platform_info().os).unwrap();
+                window.dispatch_event(gpui::KeyUpEvent { keystroke }.to_platform_input(), cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            answer.try_recv().unwrap(),
+            Some(expected),
+            "{navigation} {key}"
+        );
+    }
 }
 
 fn titled(browser: &Browser, cx: &mut TestAppContext, url: &str, title: &str) -> TabId {
