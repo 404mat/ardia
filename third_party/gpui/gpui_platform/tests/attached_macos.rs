@@ -3645,15 +3645,23 @@ mod macos {
         let dark = BackdropLayerSpec::default();
         assert_eq!(dark.appearance, BackdropAppearance::Dark);
         window.set_backdrop_layer(Some(dark));
+        const FLOATING_WIDTH: usize = 200;
+        const FLOATING_HEIGHT: usize = 400;
+        const FLOATING_RADIUS: f32 = 24.;
         let floating = VisualEffectRegion {
             state: VisualEffectState::FollowsWindowActiveState,
-            corner_radii: gpui::Corners::all(ScaledPixels(0.)),
+            corner_radii: gpui::Corners::all(ScaledPixels(FLOATING_RADIUS * scale)),
             ..material_region(
-                scaled(500. * scale, 100. * scale, 200. * scale, 400. * scale),
+                scaled(
+                    500. * scale,
+                    100. * scale,
+                    FLOATING_WIDTH as f32 * scale,
+                    FLOATING_HEIGHT as f32 * scale,
+                ),
                 1.,
             )
         };
-        let capture = || {
+        let draw = || {
             let mut scene = Scene::default();
             scene.insert_visual_effect(floating.clone());
             scene.finish();
@@ -3662,38 +3670,66 @@ mod macos {
             unsafe {
                 let _: () = msg_send![ns_window, displayIfNeeded];
             }
-            composite_layer_tree(mirror_layer_tree(root), 800, 600)
         };
-        let sidebar = (150, 300);
-        let floating_sidebar = (600, 300);
-        let unfocused = capture();
-        for (name, (x, y)) in [("sidebar", sidebar), ("floating sidebar", floating_sidebar)] {
-            let alpha = unfocused.at(x, y)[3];
+        let floating_alone = || {
+            let effects: Vec<*mut AnyObject> = subviews(content_view)
+                .into_iter()
+                .filter(|view| class_name(*view) == "GPUIVisualEffectView")
+                .collect();
+            assert_eq!(effects.len(), 1, "one floating sidebar effect view");
+            unsafe {
+                let layer: *mut AnyObject = msg_send![effects[0], layer];
+                let copy = mirror_layer_tree(layer);
+                let _: () = msg_send![copy, setAnchorPoint: Point { x: 0.5, y: 0.5 }];
+                let _: () = msg_send![
+                    copy,
+                    setPosition: Point {
+                        x: FLOATING_WIDTH as f64 / 2.,
+                        y: FLOATING_HEIGHT as f64 / 2.,
+                    }
+                ];
+                composite_layer_tree(copy, FLOATING_WIDTH, FLOATING_HEIGHT)
+            }
+        };
+        let sidebar_alpha =
+            || composite_layer_tree(mirror_layer_tree(root), 800, 600).at(150, 300)[3];
+        let floating_center = (FLOATING_WIDTH / 2, FLOATING_HEIGHT / 2);
+        let floating_corner = (1, 1);
+        let check = |covers: bool, look: &str| {
+            draw();
+            let sidebar = sidebar_alpha();
+            let shot = floating_alone();
+            let center = shot.at(floating_center.0, floating_center.1)[3];
+            let corner = shot.at(floating_corner.0, floating_corner.1)[3];
+            if covers {
+                assert!(
+                    sidebar >= 0.999,
+                    "{look}: the sidebar covers what is behind it without a blur: alpha {sidebar}"
+                );
+                assert!(
+                    center >= 0.999,
+                    "{look}: the floating sidebar on its own covers what is behind it: alpha {center}"
+                );
+            } else {
+                assert!(
+                    sidebar < 0.99,
+                    "{look}: the sidebar is left to the live blur: alpha {sidebar}"
+                );
+                assert!(
+                    center < 0.99,
+                    "{look}: the floating sidebar is left to the live blur: alpha {center}"
+                );
+            }
             assert!(
-                alpha >= 0.999,
-                "an unfocused window's {name} covers what is behind it without a blur: alpha {alpha}"
+                corner <= 0.01,
+                "{look}: the floating sidebar's rounded corner stays clear: alpha {corner}"
             );
-        }
-
+        };
+        check(true, "unfocused");
         window.set_keeps_key_appearance(true);
-        let kept = capture();
-        for (name, (x, y)) in [("sidebar", sidebar), ("floating sidebar", floating_sidebar)] {
-            let alpha = kept.at(x, y)[3];
-            assert!(
-                alpha < 0.99,
-                "a window keeping its key look leaves its {name} to the live blur: alpha {alpha}"
-            );
-        }
+        check(false, "keeping the key look");
         window.set_keeps_key_appearance(false);
-        let unfocused_again = capture();
-        for (name, (x, y)) in [("sidebar", sidebar), ("floating sidebar", floating_sidebar)] {
-            let alpha = unfocused_again.at(x, y)[3];
-            assert!(
-                alpha >= 0.999,
-                "dropping the key look covers the {name} again: alpha {alpha}"
-            );
-        }
-        let _ = (unfocused.width, unfocused.height);
+        check(true, "unfocused again");
         drop(window);
         run_main_queue(0.2);
     }
