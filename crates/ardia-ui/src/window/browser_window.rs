@@ -4263,9 +4263,12 @@ impl BrowserWindowView {
         self.drive_peek(&layout, peek_page_of(layout.page(), peek_lift), window, cx);
         let sidebar_edge = self.sync_sidebar_edge(&layout, window, cx);
         let natives = self.attach_natives(&layout, window, cx);
+        let portable_prompt = self.host.tracks_page_slots() && window.has_active_prompt();
         self.sync_window_title(window);
         crate::content::pane_drag::forget_unless_shown(&self.shown_split_panes(), window, cx);
-        self.settle_pending_page_focus(window, cx);
+        if !portable_prompt {
+            self.settle_pending_page_focus(window, cx);
+        }
         let popup = self.host.extension_popup(&self.window_id);
         let popup_body = {
             let slot = TabId::new("extension-popup");
@@ -4308,7 +4311,8 @@ impl BrowserWindowView {
             .host
             .plugins()
             .is_some_and(|plugins| plugins.popover(&self.window_id).is_some());
-        let modal_occludes = self.confirm_close
+        let modal_occludes = portable_prompt
+            || self.confirm_close
             || self.host.extension_install(&self.window_id).is_some()
             || self.host.pin_dialog_open(&self.window_id)
             || crate::sidebar::tab_switcher::is_open(self.window_id.as_str())
@@ -4413,6 +4417,26 @@ impl BrowserWindowView {
         let card = layout.card;
         let page = layout.page();
         let sidebar_toggle = layout.layout != EffectiveLayout::TopStrip && self.has_sidebar();
+        let site_layer = active.as_ref().and_then(|tab| {
+            crate::site::render::page_layer(
+                &chrome,
+                &self.site,
+                page,
+                tab,
+                sidebar_toggle,
+                is_new_tab_page(Some(tab)),
+            )
+        });
+        let portable_site_layer = self.host.tracks_page_slots() && site_layer.is_some();
+        let popup_body = popup_body.filter(|_| !portable_site_layer);
+        let side_panel_body = side_panel_body.filter(|_| !portable_site_layer);
+        let site_layer = site_layer.map(|layer| {
+            if portable_site_layer {
+                deferred(layer).with_priority(3).into_any_element()
+            } else {
+                layer
+            }
+        });
         let page_slots = PageSlots::collect(&self.host, &self.window_id, window, cx);
         let peek_tab = state
             .shown_peek(self.window_id.as_str())
@@ -4538,6 +4562,7 @@ impl BrowserWindowView {
             },
             cx,
         );
+        let visible_peek_tab = peek_tab.as_ref().filter(|_| !portable_prompt);
         let body = div()
             .id("browser-window")
             .key_context(
@@ -4629,7 +4654,16 @@ impl BrowserWindowView {
                 Arc::clone(&self.host),
                 self.window_id.clone(),
                 self.swipe_panes(page),
-                self.page_content(&chrome, page, &natives, page_slots.as_ref()),
+                if portable_prompt {
+                    div().into_any_element()
+                } else {
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .when(portable_site_layer, |this| this.invisible())
+                        .child(self.page_content(&chrome, page, &natives, page_slots.as_ref()))
+                        .into_any_element()
+                },
             ))
             .children(
                 frozen_bridge.map(|picture| {
@@ -4671,7 +4705,7 @@ impl BrowserWindowView {
                 )
             })
             .children(plugin_layer)
-            .when_some(side_panel, |this, panel| {
+            .when_some(side_panel.filter(|_| !portable_prompt), |this, panel| {
                 this.child(crate::popovers::side_panel::side_panel(
                     &chrome,
                     &panel,
@@ -4697,20 +4731,8 @@ impl BrowserWindowView {
                     Some(replace),
                 )
             }))
-            .when_some(
-                active.as_ref().and_then(|tab| {
-                    crate::site::render::page_layer(
-                        &chrome,
-                        &self.site,
-                        page,
-                        tab,
-                        sidebar_toggle,
-                        is_new_tab_page(Some(tab)),
-                    )
-                }),
-                |this, prompts| this.child(prompts),
-            )
-            .when_some(peek_tab.as_ref(), |this, tab| {
+            .children(site_layer)
+            .when_some(visible_peek_tab, |this, tab| {
                 let peek_corners = SlotCorners {
                     top: layout.frame.radius,
                     bottom: layout.frame.radius,
@@ -4748,6 +4770,11 @@ impl BrowserWindowView {
                         peek_page_of(page, peek_lift),
                     )
                 });
+                let body = div()
+                    .size_full()
+                    .when(portable_site_layer, |this| this.invisible())
+                    .child(body)
+                    .into_any_element();
                 this.child(peek_overlay(&chrome, tab, body, shown))
             })
             .children(sidebar_edge)
@@ -4822,7 +4849,7 @@ impl BrowserWindowView {
                     .and_then(|tab| crate::media::share::share_picker(&chrome, &tab.id)),
                 |this, picker| this.child(deferred(picker).with_priority(2)),
             )
-            .when_some(popup, |this, popup| {
+            .when_some(popup.filter(|_| !portable_prompt), |this, popup| {
                 let width = crate::scale::points(window.viewport_size().width);
                 this.child(
                     deferred(extension_popup(&chrome, &popup, width, popup_body)).with_priority(2),
