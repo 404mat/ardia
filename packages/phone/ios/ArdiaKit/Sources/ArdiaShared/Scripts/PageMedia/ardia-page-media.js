@@ -95,7 +95,7 @@
   let sessionPauseAt = -Infinity;
   let unaskedPause = null;
   const engine = transport.claimsHiddenPauses === true && typeof WeakRef === "function" ? { claims: new WeakMap(), era: 0, pausedHere: new WeakSet(), unasked: new WeakMap(), refs: new Set(), away: false, turn: 0, mark: null } : null;
-  const claimed = (element) => !!engine && engine.claims.get(element) === engine.era && element.ownerDocument === document, unclaim = (element) => { if (engine) engine.claims.delete(element); }, releaseClaims = () => { if (engine) engine.era += 1; };
+  const unclaim = (element) => { if (engine) engine.claims.delete(element); }, claimed = (element) => { if (!engine || engine.claims.get(element) !== engine.era) return false; if (element.ownerDocument !== document) unclaim(element); return engine.claims.has(element); }, releaseClaims = () => { if (engine) engine.era += 1; };
   const noteUnasked = (element, paused) => {
     const ref = engine && engine.unasked.get(element);
     if (ref && !paused) { engine.refs.delete(ref); engine.unasked.delete(element); }

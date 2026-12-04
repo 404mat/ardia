@@ -1090,6 +1090,19 @@ test("on Android a player adopted into another document is no longer held: the p
   assert.equal(one.music.paused, false);
 });
 
+test("on Android a player that played in another document and was adopted back is no longer held: its next play plays", () => {
+  const one = androidDeparting();
+  browserPauses(one, one.music);
+  leaveAndReturn(one, 7);
+  const home = one.music.ownerDocument;
+  one.music.ownerDocument = {};
+  engineResumes(one, one.music);
+  browserPauses(one, one.music);
+  one.music.ownerDocument = home;
+  engineResumes(one, one.music);
+  assert.equal(one.music.paused, false);
+});
+
 test("on Android a new source forgets the engine's earlier pause: the next departure doesn't claim it and its first play plays", () => {
   const one = androidDeparting();
   browserPauses(one, one.music);

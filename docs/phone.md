@@ -5060,7 +5060,8 @@ titles and phrases that post links instead.
   on. Leaving the document releases nothing: a claim holds wherever its element goes (moved, removed, inside a shadow
   root, or never in the document, as an `Audio` player), since the engine's resume reaches it there too, and no
   `MutationObserver` runs, so no DOM change on the page runs any of this script. The one move that ends it is adoption
-  into another document (a same-origin frame), where this window never sees the person's tap. A new departure
+  into another document (a same-origin frame), where this window never sees the person's tap: the claim is dropped
+  the first time the script meets the element there (its play, for one), and adopting it back doesn't restore it. A new departure
   keeps every claim not yet released or spent and claims what else applies. At the edges: an element the engine never
   resumes (the person paused it through its own controls long ago) costs one swallowed hardware-key play, and nothing
   else; a muted looping video the page restarts outside `play()` (as `autoplay` does) is held once, which main doesn't
