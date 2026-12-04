@@ -2444,6 +2444,18 @@ impl AppCoordinator {
         };
         if let Some(engine_tab) = engine_tab {
             self.bind_tab(tab, engine_tab, &listed.window_id);
+            if restored.is_some()
+                && let Ok(info) = engine.tab_info(engine_tab)
+            {
+                self.dispatch_quietly(Action::UpdatePage {
+                    tab: tab.clone(),
+                    update: PageUpdate {
+                        can_go_back: Some(info.can_go_back),
+                        can_go_forward: Some(info.can_go_forward),
+                        ..PageUpdate::default()
+                    },
+                });
+            }
             let hidden = state
                 .window(listed.window_id.as_str())
                 .is_none_or(|window| !shown_tabs(&state, window).contains(tab));
@@ -4335,6 +4347,44 @@ mod tests {
         assert!(live_tab.is_some());
         let active = app.bridge.lock().engine_active.get(&window).copied();
         assert_eq!(active, live_tab);
+    }
+
+    #[test]
+    fn a_restore_keeps_navigation_flags_received_before_the_page_was_bound() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        for forward in [false, true] {
+            let world = World::new(1);
+            let tab = &world.hidden[0];
+            world.app.unbind_tab(tab);
+            let events = world.engine.subscribe();
+            let engine = Arc::downgrade(&world.engine);
+            events.set_tap(move |event| {
+                if forward
+                    && let EngineEvent::TabInserted { tab, .. } = event
+                    && let Some(engine) = engine.upgrade()
+                {
+                    engine.go_back(*tab).expect("the restored forward entry");
+                }
+            });
+            let generation = world.app.begin_restore(tab);
+            assert!(world.app.finish_restore(
+                tab,
+                generation,
+                Some(json!({
+                    "state": json!(["https://hidden-0.example/", "https://next.example/"])
+                        .to_string()
+                })),
+            ));
+            world.app.feed.take();
+            let native = world.engine.tab_info(world.engine_tab(tab)).unwrap();
+            assert_eq!(native.can_go_back, !forward);
+            assert_eq!(native.can_go_forward, forward);
+            let state = world.app.store().snapshot();
+            let restored = &state.tabs[tab];
+            assert_eq!(restored.live.can_go_back, native.can_go_back);
+            assert_eq!(restored.live.can_go_forward, native.can_go_forward);
+            assert_eq!(restored.live.navigation, None);
+        }
     }
 
     #[test]
