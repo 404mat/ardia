@@ -394,7 +394,8 @@ void PageChannel::EnterPictureInPictureInDocument(
     page = MainPage();
   }
   if (!page && !document && main_unchanged) {
-    EnterPictureInPictureInChildFrames(PictureInPictureChildFrames(click), 0,
+    EnterPictureInPictureInChildFrames(++picture_in_picture_search_,
+                                       PictureInPictureChildFrames(click), 0,
                                        click, std::move(opened));
     return;
   }
@@ -450,10 +451,15 @@ PageChannel::PictureInPictureChildFrames(base::TimeTicks click) {
 }
 
 void PageChannel::EnterPictureInPictureInChildFrames(
+    uint64_t search,
     std::vector<content::GlobalRenderFrameHostId> frames,
     size_t next,
     base::TimeTicks click,
     base::OnceCallback<void(bool)> opened) {
+  if (search != picture_in_picture_search_) {
+    std::move(opened).Run(false);
+    return;
+  }
   for (; next < frames.size() && MainDocumentUnchangedSince(click); ++next) {
     content::RenderFrameHost* frame =
         content::RenderFrameHost::FromID(frames[next]);
@@ -464,10 +470,13 @@ void PageChannel::EnterPictureInPictureInChildFrames(
     if (!child_picture_in_picture_page_) {
       continue;
     }
-    child_picture_in_picture_page_->PictureInPictureDocument(base::BindOnce(
-        &PageChannel::EnterPictureInPictureInChildFrame,
-        weak_factory_.GetWeakPtr(), std::move(frames), next, click,
-        std::move(opened)));
+    child_picture_in_picture_page_->PictureInPictureDocument(
+        mojo::WrapCallbackWithDefaultInvokeIfNotRun(
+            base::BindPostTaskToCurrentDefault(base::BindOnce(
+                &PageChannel::EnterPictureInPictureInChildFrame,
+                weak_factory_.GetWeakPtr(), search, std::move(frames), next,
+                click, std::move(opened))),
+            std::optional<std::string>()));
     return;
   }
   child_picture_in_picture_page_.reset();
@@ -475,6 +484,7 @@ void PageChannel::EnterPictureInPictureInChildFrames(
 }
 
 void PageChannel::EnterPictureInPictureInChildFrame(
+    uint64_t search,
     std::vector<content::GlobalRenderFrameHostId> frames,
     size_t index,
     base::TimeTicks click,
@@ -482,33 +492,37 @@ void PageChannel::EnterPictureInPictureInChildFrame(
     const std::optional<std::string>& document) {
   content::RenderFrameHost* frame =
       content::RenderFrameHost::FromID(frames[index]);
-  if (!document || !child_picture_in_picture_page_ ||
+  if (search != picture_in_picture_search_ || !document ||
+      !child_picture_in_picture_page_ ||
       !MainDocumentUnchangedSince(click) ||
       !ChildFrameMayEnterPictureInPicture(frame, click)) {
-    EnterPictureInPictureInChildFrames(std::move(frames), index + 1, click,
-                                       std::move(opened));
+    EnterPictureInPictureInChildFrames(search, std::move(frames), index + 1,
+                                       click, std::move(opened));
     return;
   }
   child_picture_in_picture_page_->EnterPictureInPictureForUser(
       *document,
-      base::BindOnce(&PageChannel::ChildFrameEnteredPictureInPicture,
-                     weak_factory_.GetWeakPtr(), std::move(frames), index,
-                     click, std::move(opened)));
+      mojo::WrapCallbackWithDefaultInvokeIfNotRun(
+          base::BindPostTaskToCurrentDefault(base::BindOnce(
+              &PageChannel::ChildFrameEnteredPictureInPicture,
+              weak_factory_.GetWeakPtr(), search, std::move(frames), index,
+              click, std::move(opened))),
+          false));
 }
 
 void PageChannel::ChildFrameEnteredPictureInPicture(
+    uint64_t search,
     std::vector<content::GlobalRenderFrameHostId> frames,
     size_t index,
     base::TimeTicks click,
     base::OnceCallback<void(bool)> opened,
     bool entered) {
-  if (entered) {
-    child_picture_in_picture_page_.reset();
-    std::move(opened).Run(true);
+  if (entered || search != picture_in_picture_search_) {
+    std::move(opened).Run(entered);
     return;
   }
-  EnterPictureInPictureInChildFrames(std::move(frames), index + 1, click,
-                                     std::move(opened));
+  EnterPictureInPictureInChildFrames(search, std::move(frames), index + 1,
+                                     click, std::move(opened));
 }
 
 void PageChannel::MediaStartedPlaying(const MediaPlayerInfo& video_type,
