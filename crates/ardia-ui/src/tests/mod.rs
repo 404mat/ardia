@@ -66,6 +66,7 @@ mod pinned_close;
 mod pinned_folder_drag;
 mod pinned_folder_open;
 mod plugin_settings;
+mod popover_leaving_key;
 mod popover_motion;
 mod profile_swipe;
 mod profile_wheel;
@@ -80,6 +81,8 @@ mod settings_subpages;
 pub(crate) mod sharing;
 mod sheet_keys;
 mod shortcut_keywords;
+#[cfg(target_os = "macos")]
+mod shortcut_rebinds;
 mod sidebar_edges;
 mod sidebar_holds;
 mod sidebar_lanes;

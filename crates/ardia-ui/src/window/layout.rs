@@ -106,6 +106,10 @@ impl ChromeLayout {
     pub fn sidebar_shows_address(&self) -> bool {
         self.layout == EffectiveLayout::ArcSidebar
     }
+
+    pub fn shows_strip_peek(&self, page_full_screen: bool) -> bool {
+        self.layout == EffectiveLayout::TopStrip && self.strip.is_none() && !page_full_screen
+    }
 }
 
 fn resting_peek(
