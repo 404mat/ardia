@@ -905,13 +905,10 @@ impl Tx<'_> {
         let mut groups = (*self.s.groups).clone();
         let mut regrouped = false;
         for g in self.s.groups.values() {
-            if g.window_id == *window
-                && !g.pinned
-                && !g.tab_ids.is_empty()
-                && g.tab_ids.iter().all(|t| moving.contains(t))
-            {
+            if g.window_id == *window && !g.pinned && g.tab_ids.iter().any(|t| moving.contains(t)) {
                 let mut edited = (**g).clone();
                 edited.window_id = heir.clone();
+                edited.tab_ids.retain(|t| moving.contains(t));
                 groups.insert(g.id.clone(), Arc::new(edited));
                 regrouped = true;
             }
