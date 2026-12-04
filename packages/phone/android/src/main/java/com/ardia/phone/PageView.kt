@@ -357,6 +357,8 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
         if (view != null && view.parent === host && host.childCount == 1) return
         applyObscuredInsets()
         observedWeb = null
+        observedScrollX = 0
+        observedScrollY = 0
         documentChanged(document.replaced())
         val hadView = host.childCount > 0
         host.removeAllViews()
@@ -370,6 +372,10 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
         android.os.Trace.beginSection("ardia:webview transfer")
         host.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         android.os.Trace.endSection()
+        val web = PageDrawnWatch.webViewIn(host)
+        observedWeb = web
+        observedScrollX = web?.scrollX ?: 0
+        observedScrollY = web?.scrollY ?: 0
         layOutChildren()
         lab {
             val from = if (owner != null) ", taken from another view (${owner.javaClass.simpleName}${(owner.parent as? PageView)?.let { " of page view ${it.pageId}" } ?: ""})" else ""

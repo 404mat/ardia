@@ -380,7 +380,7 @@ internal class WebViewPage(
         val height = (web.height * scale).roundToInt().coerceAtLeast(1)
         val region = Rect(0, 0, web.width, web.height)
         val visible = PageCapture.isVisible(web)
-        val attempts = if (visible && region.width().toLong() * region.height() > MAX_VISIBLE_CAPTURE_PIXELS) 0 else DRAW_ATTEMPTS
+        val attempts = if (visible && windowCopy && region.width().toLong() * region.height() > MAX_VISIBLE_CAPTURE_PIXELS) 0 else DRAW_ATTEMPTS
         repeat(attempts) { attempt ->
             if (webView !== web || !PageCapture.isDrawable(web)) return@withContext null
             val drawn = if (visible) {
