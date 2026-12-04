@@ -4349,7 +4349,7 @@ fn closing_discarded_pinned_tab_retires_its_engine_binding() {
 }
 
 #[test]
-fn closing_last_tab_beside_cold_top_app_keeps_window_then_warns_before_closing_other_profile() {
+fn closing_last_tab_beside_cold_top_app_keeps_window_then_shows_the_other_profile() {
     let setup = Harness::new();
     let window = setup.window();
     let default = setup
@@ -4370,7 +4370,7 @@ fn closing_last_tab_beside_cold_top_app_keeps_window_then_warns_before_closing_o
         .unwrap();
     setup.app.dispatch(Action::SwitchProfile {
         window: window.clone(),
-        profile: work,
+        profile: work.clone(),
     });
     let work_tab = setup.open(&window, "https://work.example/");
     setup.app.dispatch(Action::SwitchProfile {
@@ -4452,10 +4452,21 @@ fn closing_last_tab_beside_cold_top_app_keeps_window_then_warns_before_closing_o
             h.app.store().ids(),
         )
         .unwrap();
-    assert!(after_close.window(window.as_str()).is_none());
-    let warning = ardia_app::close_warnings::warning_for(&after_page, &after_close, &close_new_tab)
-        .expect("closing the empty card warns before dropping the other profile's tab");
-    assert_eq!(warning.closing, vec![work_tab]);
+    let kept = after_close
+        .window(window.as_str())
+        .expect("the window stays for the other profile's tab");
+    assert_eq!(kept.profile_id, work);
+    assert!(after_close.tabs.contains_key(&work_tab));
+    assert_eq!(
+        after_close
+            .active_tab(window.as_str())
+            .map(|t| t.id.clone()),
+        Some(work_tab)
+    );
+    assert!(
+        ardia_app::close_warnings::warning_for(&after_page, &after_close, &close_new_tab).is_none(),
+        "nothing of the other profile's closes, so there is nothing to warn about"
+    );
 }
 
 #[test]

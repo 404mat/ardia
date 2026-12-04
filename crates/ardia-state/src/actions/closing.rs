@@ -637,6 +637,7 @@ impl Tx<'_> {
         }
         let closed = self.remove_tabs(&regular, record);
         for (window, profile) in switches {
+            self.land_on_awake_tab(&window, &profile);
             match self.switch_profile(&window, &profile) {
                 Ok(()) => {
                     self.mark_switched_window(&closed, &window);
@@ -646,6 +647,39 @@ impl Tx<'_> {
                 }
                 Err(_) => {
                     self.close_window(&window, false);
+                }
+            }
+        }
+    }
+
+    fn land_on_awake_tab(&mut self, window: &WindowId, profile: &ProfileId) {
+        let Some(w) = self.s.windows.get(window).cloned() else {
+            return;
+        };
+        let in_window = |id: &TabId| {
+            self.s
+                .tabs
+                .get(id)
+                .is_some_and(|t| t.window_id == *window && t.profile_id == *profile)
+        };
+        if w.active_tab_ids
+            .get(profile)
+            .is_some_and(|id| in_window(id) && !self.is_asleep(id))
+        {
+            return;
+        }
+        let awake = self.most_recent(
+            w.tab_ids
+                .iter()
+                .filter(|id| in_window(id) && !self.is_asleep(id)),
+        );
+        if let Some(w) = self.window_mut(window) {
+            match awake {
+                Some(id) => {
+                    w.active_tab_ids.insert(profile.clone(), id);
+                }
+                None => {
+                    w.active_tab_ids.shift_remove(profile);
                 }
             }
         }
