@@ -85,12 +85,20 @@ writeGpuiAccess(data);
 const rows = [];
 let failed = false;
 let inst = null;
-for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => { inst?.kill(); server.close(); process.exit(1); });
+let interrupted = false;
+for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => {
+  interrupted = true;
+  if (!inst) return;
+  inst.kill();
+  server.close();
+  process.exit(1);
+});
 try {
   inst = await launch(resolve(opt.app), { data, port: +opt.port, js: "none", ready: false, onboarded: true,
     session: gpuiSeedSession(`http://127.0.0.1:${pagePort}/`, { warnBeforeQuitting: false }),
     files: { "telemetry.json": { sharing: false, installId: null, decidedAt: 1, askDoneAt: 1 } },
     env: { ARDIA_FRAME_TAP: join(out, "frames") } });
+  if (interrupted) throw new Error("interrupted while the app was starting");
   let browser = null;
   for (const end = Date.now() + 60000; !browser && Date.now() < end; await sleep(200)) browser = await inst.browser().catch(() => null);
   const control = await GpuiControl.open(data);
