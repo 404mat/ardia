@@ -618,10 +618,12 @@ impl Shell {
             log::debug!("{window}'s engine window closed before it could show");
             return;
         }
+        let background = self.coordinator.config().background
+            || (host.is_none() && !self.coordinator.should_focus_browser_window(&window));
         let target = OpenWindowTarget {
             window_id: window.clone(),
             host_window: external(host),
-            background: self.coordinator.config().background,
+            background,
         };
         let ui: Arc<dyn UiHost> = self.coordinator.clone();
         let opening = ardia_profile::window_opening(match kind {
@@ -818,6 +820,9 @@ impl Shell {
 
     #[cfg(target_os = "macos")]
     fn sync_menu(&mut self, cx: &mut App) {
+        if self.coordinator.is_shutting_down() {
+            return;
+        }
         use crate::menu_bridge::native;
         let state = self.coordinator.store().snapshot();
         let mut context = native::menu_context(&state, &self.coordinator.recently_closed());
@@ -1049,6 +1054,7 @@ pub fn install(
         cx.on_app_quit(move |_| {
             let coordinator = coordinator.clone();
             async move {
+                crate::updater::stop_retries();
                 coordinator.begin_shutdown();
                 crate::webkit::page::close_main_pump();
                 let rollback = crate::boot::start_standalone_release_notes_rollback(&coordinator);
@@ -1078,7 +1084,11 @@ pub fn install(
     let mut shell = Shell::new(coordinator.clone(), mode);
     coordinator.show_windows_before_tabs();
     coordinator.start();
+    let opened_first = shell.run_pump(cx);
     cx.spawn(async move |cx| {
+        if opened_first {
+            cx.background_executor().timer(FIRST_FRAME_TURN).await;
+        }
         loop {
             if cx.update(|cx| shell.run_pump(cx)) {
                 cx.background_executor().timer(FIRST_FRAME_TURN).await;
