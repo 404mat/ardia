@@ -122,6 +122,7 @@ pub struct SyncEngine {
     schedule: Arc<Mutex<Schedule>>,
     wake: Arc<Condvar>,
     stopping: AtomicBool,
+    remote_edits: Mutex<()>,
     folder_op: AtomicBool,
     drive_sign_in: AtomicBool,
     quitting: Arc<AtomicBool>,
@@ -403,6 +404,7 @@ impl SyncEngine {
             schedule: Arc::new(Mutex::new(Schedule::default())),
             wake: Arc::new(Condvar::new()),
             stopping: AtomicBool::new(false),
+            remote_edits: Mutex::new(()),
             folder_op: AtomicBool::new(false),
             drive_sign_in: AtomicBool::new(false),
             quitting,
@@ -1903,6 +1905,10 @@ impl SyncEngine {
     }
 
     pub fn save(&self) {
+        self.save_landed();
+    }
+
+    fn save_landed(&self) -> bool {
         let _span = ardia_profile::span(ardia_profile::Span::SyncSave);
         for attempt in 0..2 {
             let mut inner = self.inner.lock();
@@ -1925,19 +1931,26 @@ impl SyncEngine {
             match writer.commit(doc, scopes, Live::None, step) {
                 Ok(_) => {
                     writer.compact_if_due();
-                    return;
+                    return true;
                 }
                 Err(CommitError::Stale) if attempt == 0 => {
                     writer.take_broken();
                     drop(inner);
                     self.reload_from_head();
                 }
+                Err(CommitError::Unsynced(problem)) => {
+                    log::warn!(
+                        "[sync] sync's state was written here, but the disk hasn't confirmed it yet: {problem}"
+                    );
+                    return true;
+                }
                 Err(problem) => {
                     log::warn!("[sync] couldn't save sync's state: {problem}");
-                    return;
+                    return false;
                 }
             }
         }
+        false
     }
 
     fn begin(&self, folder: &str, device: &str, joining: bool) -> Result<(), String> {
@@ -2153,6 +2166,7 @@ impl SyncEngine {
             }
             return self.confirm_saved();
         }
+        let _remote_edits = self.remote_edits.lock();
         {
             let mut schedule = self.schedule.lock();
             schedule.due = None;
@@ -2289,12 +2303,13 @@ impl SyncEngine {
         Err("Sync was turned off, but the disk hasn't confirmed it yet.".to_owned())
     }
 
-    fn doc_changed(&self) {
-        self.save();
+    fn doc_changed(&self) -> bool {
+        let saved = self.save_landed();
         self.publish(None);
         if self.enabled() {
             self.schedule(Duration::ZERO);
         }
+        saved
     }
 
     fn save_setting_alone(&self, op: &commits::DocOp) -> Result<(), CommitError> {
@@ -2350,15 +2365,16 @@ impl SyncEngine {
     }
 
     pub fn edit_doc(&self, edit: impl FnOnce(&mut SyncDoc, &Scopes) -> bool) -> bool {
+        self.edit_doc_saved(edit).is_some()
+    }
+
+    fn edit_doc_saved(&self, edit: impl FnOnce(&mut SyncDoc, &Scopes) -> bool) -> Option<bool> {
         let changed = {
             let inner = self.inner.lock();
             let mut doc = inner.doc.lock();
             edit(&mut doc, &inner.scopes)
         };
-        if changed {
-            self.doc_changed();
-        }
-        changed
+        changed.then(|| self.doc_changed())
     }
 
     pub fn set_type_synced(&self, data_type: &str, on: bool) -> bool {
@@ -2442,20 +2458,29 @@ impl SyncEngine {
     }
 
     pub fn send_tab(&self, tab: &ardia_state::TabId, device: &str) -> bool {
-        if self.status().state == SyncState::Locked {
+        self.send_tab_if(tab, device, None, || true)
+    }
+
+    pub fn send_tab_if(
+        &self,
+        tab: &ardia_state::TabId,
+        device: &str,
+        checked_url: Option<&str>,
+        still_wanted: impl FnOnce() -> bool,
+    ) -> bool {
+        if self.stopping() || self.status().state == SyncState::Locked {
             return false;
         }
         let queued = {
             let inner = self.inner.lock();
             let mut doc = inner.doc.lock();
-            adapters::tabs::queue_send(
-                &mut doc,
-                &inner.scopes,
-                &self.host.state(),
-                tab,
-                device,
-                now_ms(),
-            )
+            let state = self.host.state();
+            let moved = checked_url
+                .is_some_and(|url| state.tab(tab.as_str()).is_none_or(|now| now.url != url));
+            if moved || !still_wanted() {
+                return false;
+            }
+            adapters::tabs::queue_send(&mut doc, &inner.scopes, &state, tab, device, now_ms())
         };
         if queued {
             self.save();
@@ -2464,7 +2489,23 @@ impl SyncEngine {
         queued
     }
 
+    pub fn stopping(&self) -> bool {
+        self.stopping.load(Ordering::Acquire)
+    }
+
     pub fn add_remote_profile(&self, sync_id: &str) -> Option<ProfileId> {
+        self.add_remote_profile_if(sync_id, || true)
+    }
+
+    pub fn add_remote_profile_if(
+        &self,
+        sync_id: &str,
+        still_wanted: impl FnOnce() -> bool,
+    ) -> Option<ProfileId> {
+        let _remote_edits = self.remote_edits.lock();
+        if self.stopping() || !self.enabled() {
+            return None;
+        }
         let added = {
             let mut inner = self.inner.lock();
             inner
@@ -2476,7 +2517,13 @@ impl SyncEngine {
                 writer,
                 ..
             } = &mut *inner;
-            let prior_doc = doc.lock().clone();
+            let prior_doc = {
+                let held = doc.lock();
+                if !still_wanted() {
+                    return None;
+                }
+                held.clone()
+            };
             let prior_scopes = scopes.clone();
             let mut meta = prior_doc.clone();
             let mut adds = Vec::new();
@@ -2519,11 +2566,33 @@ impl SyncEngine {
     }
 
     pub fn remove_remote_profile(&self, sync_id: &str) -> bool {
+        self.remove_remote_profile_saved(sync_id).is_some()
+    }
+
+    pub fn remove_remote_profile_saved(&self, sync_id: &str) -> Option<bool> {
+        self.remove_remote_profile_saved_if(sync_id, || true)
+    }
+
+    pub fn remove_remote_profile_saved_if(
+        &self,
+        sync_id: &str,
+        still_wanted: impl FnOnce() -> bool,
+    ) -> Option<bool> {
+        let _remote_edits = self.remote_edits.lock();
+        if self.stopping() || !self.enabled() {
+            return None;
+        }
         let state = self.host.state();
-        self.edit_doc(|doc, scopes| links::mark_removed(doc, scopes, &state, sync_id))
+        self.edit_doc_saved(|doc, scopes| {
+            still_wanted() && links::mark_removed(doc, scopes, &state, sync_id)
+        })
     }
 
     pub fn remove_device(&self, id: &str) -> bool {
+        let _remote_edits = self.remote_edits.lock();
+        if self.stopping() {
+            return false;
+        }
         self.edit_doc(|doc, scopes| links::mark_device_removed(doc, scopes, id))
     }
 

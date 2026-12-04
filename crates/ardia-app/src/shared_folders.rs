@@ -2979,6 +2979,7 @@ mod round_tests {
             group: group.clone(),
             profile: to,
             background: false,
+            place: None,
         };
         assert_eq!(
             removed_group(&move_to(work.clone()), &store.snapshot()),

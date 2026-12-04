@@ -130,7 +130,9 @@ UI update still happens.
   exported functions for the stores outside it). Nothing calls `setState` on another domain's store.
 - **Irreversible data loss asks the user.** `profiles.delete` and `extensions.uninstall` call the same actions the UI
   does, which show Ardia's confirmation on the last focused window; the reply waits for the answer (`{deleted}` /
-  `{removed}`), and is `refused` when nobody can see the question.
+  `{removed}`), and is `refused` when nobody can see the question: no window is open to ask in, or Ardia runs in the
+  background (`ARDIA_BACKGROUND`) without the `appDialog` test hook, where the alert would be suppressed and read as
+  Cancel.
 - **Private stays private.** Private windows, incognito profiles and Peek's own tabs are invisible and untouchable, as
   in `windows` and `workspace` (`eligibleKind`, `isEligibleTab`).
 - **Ids, not indexes.** Tabs, windows, groups, splits, bookmarks, downloads and profiles are named by the app's ids
@@ -261,7 +263,7 @@ changes it today, 🔍 read only, 🗺️ designed below, ⛔ deliberately not e
 | Extensions | installed, enabled, pinned, toolbar order, options | Chrome's extension prefs, `sync-extensions.json` | ✅ `extensions.list`, `extensions.install` (the user confirms), `extensions.configure`, `extensions.setEnabled`, `extensions.setPinned`, `extensions.reload`, `extensions.uninstall` |
 | Plugins | installed, enabled, consent, tools | `plugins.json`, `Plugins/` | ✅ `plugins`, `plugins.*` (`state/plugins/socketMethods.ts`) |
 | Media sessions | now playing per tab, PiP, shares | memory (`state/media/media.ts`) | ✅ `media.list`, `media.control` |
-| Sync | folder, devices, synced types and profiles, remote tabs | `sync.json`, sealed `sync-*.nns` | ✅ `sync.status`, `sync.now`, `sync.setType`, `sync.setProfile`, `sync.setOpenTabs`, `sync.devices`, `sync.sendTab`; ⛔ turning sync on or off, the recovery phrase |
+| Sync | folder, devices, synced types and profiles, remote tabs | `sync.json`, sealed `sync-*.nns` | ✅ `sync.status`, `sync.now`, `sync.setType`, `sync.setProfile`, `sync.setOpenTabs`, `sync.addRemoteProfile`, `sync.removeRemoteProfile`, `sync.devices`, `sync.sendTab`; ⛔ turning sync on or off, the recovery phrase |
 | Saved passwords | origin, username, password | Chrome's Login Data (keychain-sealed) | 🔍 `passwords.list` (no passwords); ⛔ reveal, see Secrets |
 | Autofill | addresses, cards | Chrome's Web Data | 🔍 `autofill.list` (no card numbers); ⛔ card numbers |
 | Cookies and site data | cookies, storage per origin | Chrome's Cookies and storage | ✅ `sites.clearData`; ⛔ cookie values |
@@ -321,7 +323,7 @@ changes it today, 🔍 read only, 🗺️ designed below, ⛔ deliberately not e
 | sites | `sites.origins {profile?}`, `sites.get {origin, profile?}`, `sites.zoomLevels {profile?}`, `sites.adBlocker` → `{enabled, allowedSites}` | `sites.set {origin, type, value}`, `sites.reset {origin}`, `sites.setZoom {host, zoom}`, `sites.clearData {site}`, `sites.allowAds {site}` → `{site, trusted, covers, enabled, allowedSites}` and `sites.blockAds {site}` → `{site, removed, trusted, coveredBy?, enabled, allowedSites}`: the built-in uBlock Origin's trusted sites, the list Site Controls' Block Ads & Trackers switch edits (shared by every profile, from the next load). `allowAds` trusts the site and its subdomains, as the switch does (`covers` says so); the site can't be a public suffix (Chromium's list, private section included) or an IP address, so `co.uk`, `github.io` and `s3.amazonaws.com` are refused, while a name under a top-level domain the list doesn't know, like `wiki.intranet.corp`, counts as one site, as Chromium counts it. `blockAds` takes out exactly that entry (`contentBlocker.removeAllowed`): never a broader entry or one uBlock ships with; it answers `removed`, and `trusted` with `coveredBy` when a broader entry still lets the site through, and is refused naming the broader entry when the site itself isn't listed. An Ardia whose host lacks these calls (Linux until its engine has them) refuses both with `refused` |
 | extensions | `extensions.list {profile?}` | `extensions.install {profile?, webStore}` (the user adds it on the store page; `folder` is refused), `extensions.configure {id, siteAccess \| incognito \| userScripts}` (exactly one; `specificSites` is refused), `extensions.setEnabled {id, enabled}`, `extensions.setPinned`, `extensions.reload`, `extensions.uninstall` (Ardia asks the user first) |
 | media | `media.list` | `media.control {tab, action, seconds?}` |
-| sync | `sync.status`, `sync.devices {profile?}` | `sync.now`, `sync.setType {type, on}`, `sync.setProfile {profile, on}`, `sync.setOpenTabs {profile, on}`, `sync.sendTab {tab, device}` |
+| sync | `sync.status`, `sync.devices {profile?}` | `sync.now`, `sync.setType {type, on}`, `sync.setProfile {profile, on}`, `sync.setOpenTabs {profile, on}`, `sync.addRemoteProfile {syncId}`, `sync.removeRemoteProfile {syncId}`, `sync.sendTab {tab, device}` |
 | passwords, autofill | `passwords.list {profile?}`, `autofill.list {profile?}` | `passwords.remove {origin, username}` |
 | pins (tile folders) | `pins.folders {window?}` | `pins.createFolder {tabs, name?}`, `pins.renameFolder {folder, name}`, `pins.removeFolder {folder}`, `pins.addToFolder {folder, tabs}`, `pins.removeFromFolder {tabs}` |
 | favicons | `favicons.get {url, profile?}` | none |
@@ -457,8 +459,8 @@ socket's own (`socketWire.ts`, `ControlOutput.swift`), the same for every event.
 
 ### Sync
 
-The sync methods call `state/sync/engine.ts` as Settings does, and each refuses while sync is off, unavailable or
-locked. The writes (`sync.now` and every `sync.set*` and `sync.sendTab`) also refuse while sync is starting (its
+The sync methods call the sync engine as Settings does (`crates/ardia-app/src/control_ops/sync.rs`), and each refuses while sync is off, unavailable or
+locked. The writes (`sync.now`, every `sync.set*`, `sync.addRemoteProfile`, `sync.removeRemoteProfile` and `sync.sendTab`) also refuse while sync is starting (its
 saved state isn't loaded yet) or turning off (Settings still shows it on during the last pass), so an `ok` is never
 dropped afterwards. `sync.now` answers after a pass that started after the call: when a pass is already running it
 waits for that one, then runs its own. Right where that pass would start it checks again: if sync began turning off
@@ -466,7 +468,21 @@ meanwhile it answers `refused` and starts nothing (the retiring pass is the last
 nothing. `sync.setProfile` needs the profile's sync link (it appears on the first sync after the profile opens; the
 Settings toggle is disabled until then), and `sync.setOpenTabs` needs the profile on and Open Tabs syncing, as the
 Sync All Open Tabs toggle does. `sync.sendTab` takes an `http(s)` tab and a device from `sync.devices`, the list the
-tab menu's Send to Device shows. Turning sync on or off and the recovery phrase stay in Settings: they choose a
+tab menu's Send to Device shows. `sync.addRemoteProfile` and `sync.removeRemoteProfile` take a
+`syncId` from `sync.status`'s `remoteProfiles`, the profiles on your other devices that this Mac doesn't have, and do
+what Add and Remove… beside each do under Settings › General › Profiles on your other devices. Adding joins the synced
+profile, with the profile it shares data with, instead of making an empty one with the same name, and answers its new
+`profile` id; it refuses one still `waiting` for the profile it shares data with. Removing asks Settings' own question
+first in the last focused window, as `profiles.delete` does, and waits up to 110 s for the answer (as every method that
+asks does): `{removed: false, remoteProfiles}` on Cancel, `refused` when no window is open to ask in or nobody can see the question
+(a background instance without the `appDialog` test hook). Confirmed, it
+takes the profile off the list on every device; a device that still has the profile keeps it and lists it again, and
+when none does, its synced data is gone for good. It refuses one that other profiles share data with
+(`sharedByOthers`), as Settings disables that button. Both check the row again after any wait, refuse once the request
+has run out of time or control turned off, and the engine itself refuses while sync is turning off and won't add a
+profile that is being removed. A removal whose mark couldn't be saved answers `failed` (it may come back after a
+restart). A `syncId` that isn't listed answers `no_window`. The reply waits up to 3 s for `sync.status` to show the
+change, so on a busy Mac its `profiles` or `remoteProfiles` can still lag. Turning sync on or off and the recovery phrase stay in Settings: they choose a
 folder and show or ask for the phrase, which is the user's to see.
 
 ### Extensions

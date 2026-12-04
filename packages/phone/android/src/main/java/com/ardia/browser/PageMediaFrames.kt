@@ -86,7 +86,7 @@ class PageMediaFrames<R : Any> {
             ?: others.first()
     }
 
-    private fun forget(owner: R) {
+    internal fun forget(owner: R) {
         continuing.remove(owner)
         known.remove(owner)
         frames.remove(owner)
