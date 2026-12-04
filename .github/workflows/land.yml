@@ -112,10 +112,8 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: write
-    if: >-
-      (github.event_name != 'schedule') &&
-      (github.event_name != 'workflow_dispatch') &&
-      (github.event_name != 'check_run' || github.event.check_run.app.slug != 'github-actions')
+      contents: read
+    if: github.event_name == 'pull_request_target'
     concurrency:
       group: land-nudge
       cancel-in-progress: true

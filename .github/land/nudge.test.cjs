@@ -95,19 +95,15 @@ test("a failed dispatch fails the run", async () => {
 
 const land = () => YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "land.yml"), "utf8"));
 
-test("the nudge job holds only actions: write and collapses bursts", () => {
+test("the nudge job holds only actions: write and contents: read, and collapses bursts", () => {
   const job = land().jobs.nudge;
   assert.ok(job, "land.yml has a nudge job");
-  assert.deepEqual(job.permissions, { actions: "write" });
+  assert.deepEqual(job.permissions, { actions: "write", contents: "read" });
   assert.deepEqual(job.concurrency, { group: "land-nudge", "cancel-in-progress": true });
 });
 
-test("the nudge job never runs on the events it dispatches or on its own checks", () => {
-  const condition = land().jobs.nudge.if;
-  assert.match(condition, /github\.event_name != 'schedule'/);
-  assert.match(condition, /github\.event_name != 'workflow_dispatch'/);
-  assert.match(condition, /github\.event_name != 'check_run' \|\| github\.event\.check_run\.app\.slug != 'github-actions'/);
-  assert.doesNotMatch(condition, /event_name == /);
+test("the nudge job runs only on pull request events, never on the runs it dispatches or the checks and runs Land follows", () => {
+  assert.equal(land().jobs.nudge.if, "github.event_name == 'pull_request_target'");
 });
 
 test("the nudge job checks out only the default branch, reads no pull request data and fetches the board anonymously", () => {

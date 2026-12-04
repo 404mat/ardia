@@ -822,7 +822,7 @@ test("every job an event from a pull request, comment, issue, check or another r
     "land.yml": {
       evaluate: { checks: "write", issues: "read", "pull-requests": "read", statuses: "read", contents: "read" },
       sweep: { actions: "write", checks: "read", issues: "write", "pull-requests": "read", statuses: "read", contents: "read" },
-      nudge: { actions: "write" },
+      nudge: { actions: "write", contents: "read" },
     },
     "cla.yml": { cla: { actions: "write", contents: "write", "pull-requests": "write" } },
     "stale.yml": { stale: { contents: "read", issues: "write", "pull-requests": "write" } },
