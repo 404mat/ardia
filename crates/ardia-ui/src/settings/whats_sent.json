@@ -39,6 +39,7 @@
   {
    "title": "Usage",
    "items": [
+    "How many times you connected Google Drive sync, how often Ardia lost access, and how many records exceeded the sync size limit",
     "How many dark monochrome tab icons got a lighter copy for Classic mode, and how many cached copies were dropped when the icon changed. Never the icon or its website",
     "Launches, updates, and whether the last session ended cleanly, with which engine Ardia was built against: the exact one published for its version, an older nearest one, one built locally, or one it couldn't look up",
     "How many times a running download reported progress, how many times the download list was saved and how large those saves were in all, how many downloads started, finished or failed, for finished downloads of 1 MB or more how fast they came in (under 100 KB/s, under 1 MB/s, under 10 MB/s, or faster), how many times you answered a site asking to download several files and whether you allowed it, and for each one you allowed whether any download started within 15 seconds while it was the latest one you allowed and whether only one did (from any site, as Ardia can't tell which site a download came from), and how many times you dragged a finished download's file out of the window, summed up once an hour. Never file names, folders, sizes, sites or addresses",
