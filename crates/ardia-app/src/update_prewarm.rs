@@ -1139,6 +1139,9 @@ impl Prewarmer {
         let Some(claimed) = self.claim(&copy, Arc::clone(&attempt), guard) else {
             return false;
         };
+        if claimed.replaced.is_some() {
+            log::info!("[updater] a newer staged copy replaced the running update prewarm");
+        }
         if !claimed.rejected.is_empty() {
             let rejected = claimed.rejected;
             schedule_later(crate::counted::token(), Duration::ZERO, move || {
