@@ -2641,7 +2641,7 @@ impl AppCoordinator {
             .icon_urls
             .insert(state_tab.clone(), url.clone());
         if url.starts_with("data:") {
-            let theme = favicons::data_url_bytes(&url)
+            let theme = ardia_ui::primitives::favicon::decode_data_uri(&url)
                 .is_some()
                 .then(|| self.data_icon_theme(&url));
             self.set_icon_theme(&state_tab, theme);

@@ -1261,17 +1261,31 @@ fn an_invalid_data_favicon_takes_the_history_icon_theme() {
     let window = h.window();
     let page = "https://bad-data.example/";
     let tab = h.open(&window, page);
-    h.engine.emit(EngineEvent::FaviconChanged {
-        tab: h.live(&tab),
-        url: Some("data:image/png;base64,not-valid-base64!!!".into()),
-    });
-    h.pump();
-    assert_eq!(
-        h.state().tab(tab.as_str()).unwrap().live.icon_theme,
-        None,
-        "an unreadable data favicon caches no theme"
+    let wrong_mime = format!(
+        "data:text/plain;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(colourful_png())
     );
-    assert_eq!(h.app.icon_theme_for(tab.clone()), None);
+    let broken_image = format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(b"not-a-png")
+    );
+    for invalid in [
+        "data:image/png;base64,not-valid-base64!!!".to_owned(),
+        wrong_mime,
+        broken_image,
+    ] {
+        h.engine.emit(EngineEvent::FaviconChanged {
+            tab: h.live(&tab),
+            url: Some(invalid),
+        });
+        h.pump();
+        assert_eq!(
+            h.state().tab(tab.as_str()).unwrap().live.icon_theme,
+            None,
+            "a data favicon the renderer rejects caches no theme"
+        );
+        assert_eq!(h.app.icon_theme_for(tab.clone()), None);
+    }
     serve_page_icon(&h, page, &colourful_png());
     load_page_icon(&h, &tab);
     assert!(
