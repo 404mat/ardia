@@ -1153,12 +1153,7 @@ mod restored_media_report_tests {
         assert_eq!(row(), Some(Playback::Playing));
         let before_commit = requests();
         engine
-            .tab_command(
-                native,
-                TabCommand::Navigate {
-                    url: "about:blank".into(),
-                },
-            )
+            .load_url(native, "about:blank", true)
             .expect("non-scriptable document navigation");
         app.pump();
         app.note_media_event(&empty);
