@@ -3477,16 +3477,6 @@
    "detected": false
   },
   {
-   "id": "desktop-folder:windows-legacy-adoption",
-   "source": "plugin",
-   "guard": "Windows legacy CLI adoption opens the known root relative to a held owner-checked Folder, takes a non-blocking exclusive LockFileEx on .lock, checks active process leases with GetProcessTimes, swaps the current pointer atomically, and removes only unleased version folders without following reparse points.",
-   "checks": [
-    "crates/ardia-app/src/plugins/legacy_install.rs#pub fn lock",
-    "crates/ardia-app/src/plugins/legacy_install.rs#pub fn adopt_locked"
-   ],
-   "detected": false
-  },
-  {
    "id": "desktop-folder:relative-files",
    "source": "plugin",
    "guard": "Linux opens descendants beneath a held folder with openat2 and refuses symbolic links and mount crossings. Windows opens plain names relative to a held handle, refuses named streams and every reparse point that can redirect (links, junctions and any tag other than a cloud-file placeholder), reopens a cloud-file placeholder through its own validated handle so reading it hydrates the same file, and applies the same size limits as the other platforms.",
