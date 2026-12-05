@@ -1,5 +1,83 @@
 pub use imp::*;
 
+#[cfg(any(windows, test))]
+pub mod cmd {
+    pub const MARKER: &str = "@set \"ARDIA_LAUNCHER=";
+    const VERSION_FIRST: &str = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    const VERSION_REST: &str = "._+-";
+    const UNSAFE: [char; 8] = ['%', '"', '^', '&', '|', '<', '>', '!'];
+
+    pub fn safe_piece(text: &str) -> bool {
+        !text.is_empty()
+            && text != "."
+            && text != ".."
+            && text
+                .chars()
+                .all(|c| c.is_ascii() && !c.is_ascii_control() && !UNSAFE.contains(&c))
+            && !text.contains(['/', '\\', ':'])
+    }
+
+    pub fn is_version(text: &str) -> bool {
+        let mut chars = text.chars();
+        chars.next().is_some_and(|c| VERSION_FIRST.contains(c))
+            && chars.all(|c| VERSION_FIRST.contains(c) || VERSION_REST.contains(c))
+    }
+
+    fn version_pattern() -> String {
+        format!("[{VERSION_FIRST}][{VERSION_FIRST}{VERSION_REST}]*")
+    }
+
+    pub fn climb(bin: &str, store: &str) -> Option<String> {
+        let bin: Vec<&str> = bin.split('/').filter(|part| !part.is_empty()).collect();
+        let store: Vec<&str> = store.split('/').filter(|part| !part.is_empty()).collect();
+        let shared = bin
+            .iter()
+            .zip(&store)
+            .take_while(|(here, there)| here.to_lowercase() == there.to_lowercase())
+            .count();
+        if shared == 0 {
+            return None;
+        }
+        let down = &store[shared..];
+        if !down.iter().all(|part| safe_piece(part)) {
+            return None;
+        }
+        let steps: Vec<&str> = std::iter::repeat_n("..", bin.len() - shared)
+            .chain(down.iter().copied())
+            .collect();
+        Some(steps.iter().map(|step| format!("{step}\\")).collect())
+    }
+
+    pub fn text(owner: &str, current: &str, rest: &str, climb: &str) -> Option<String> {
+        let pieces: Vec<&str> = rest.split('/').collect();
+        if !safe_piece(owner) || !pieces.iter().all(|piece| safe_piece(piece)) {
+            return None;
+        }
+        let marker = format!("{owner}/{current}/{rest}");
+        let program = pieces.join("\\");
+        let plugin = format!("%~dp0{climb}{owner}");
+        let pointer = format!("{plugin}\\{current}");
+        let findstr = "\"%SystemRoot%\\System32\\findstr.exe\" /r /x /c:";
+        let pattern = version_pattern();
+        Some(format!(
+            "@setlocal DisableDelayedExpansion\r\n\
+             {MARKER}{marker}\"\r\n\
+             @set \"ARDIA_VERSION=\"\r\n\
+             @{findstr}\"{pattern}\" \"{pointer}\" >nul || exit /b 1\r\n\
+             @{findstr}\"{pattern}\" /v \"{pointer}\" >nul && exit /b 1\r\n\
+             @set /p ARDIA_VERSION=<\"{pointer}\"\r\n\
+             @if not defined ARDIA_VERSION exit /b 1\r\n\
+             @\"{plugin}\\%ARDIA_VERSION%\\{program}\" %*\r\n"
+        ))
+    }
+
+    pub fn marker_of(text: &str) -> Option<&str> {
+        text.lines()
+            .find_map(|line| line.strip_prefix(MARKER))?
+            .strip_suffix('"')
+    }
+}
+
 #[cfg(unix)]
 mod imp {
     use std::fs::{File, Metadata};
@@ -28,22 +106,25 @@ mod imp {
         path.as_os_str().as_bytes().to_vec()
     }
 
-    pub fn private_folder(meta: &Metadata) -> bool {
-        meta.is_dir() && meta.uid() == me() && meta.mode() & 0o022 == 0
+    pub fn private_folder(path: &Path) -> bool {
+        std::fs::symlink_metadata(path)
+            .is_ok_and(|meta| meta.is_dir() && meta.uid() == me() && meta.mode() & 0o022 == 0)
     }
 
-    pub fn owned_folder(meta: &Metadata) -> bool {
-        meta.is_dir() && meta.uid() == me()
+    pub fn owned_folder(path: &Path) -> bool {
+        std::fs::metadata(path).is_ok_and(|meta| meta.is_dir() && meta.uid() == me())
     }
 
-    pub fn others_can_write(meta: &Metadata) -> bool {
-        meta.mode() & 0o022 != 0
+    pub fn others_can_write(path: &Path) -> bool {
+        std::fs::metadata(path).map_or(true, |meta| meta.mode() & 0o022 != 0)
     }
 
-    pub fn trusted_ancestor(meta: &Metadata) -> bool {
-        meta.is_dir()
-            && (meta.uid() == me() || meta.uid() == 0)
-            && (meta.mode() & 0o022 == 0 || meta.mode() & 0o1000 != 0)
+    pub fn trusted_ancestor(path: &Path) -> bool {
+        std::fs::metadata(path).is_ok_and(|meta| {
+            meta.is_dir()
+                && (meta.uid() == me() || meta.uid() == 0)
+                && (meta.mode() & 0o022 == 0 || meta.mode() & 0o1000 != 0)
+        })
     }
 
     pub fn launcher_file(name: &str) -> String {
@@ -115,14 +196,16 @@ mod imp {
 
     use windows_sys::Win32::Storage::FileSystem as fs;
 
-    use super::super::{CURRENT, launcher_owner};
+    use super::super::{CURRENT, launcher_owner, resolved};
+    use super::cmd;
     use crate::fs_modes::{NO_FOLLOW, OpenFlags};
+    use crate::plugins::beneath::{
+        ANCESTOR_CHANGES, FOLDER_CHANGES, open_for_security, others_may_change, ours,
+    };
     use crate::plugins::os_fs::{is_reparse, pointer};
 
-    const MARKER: &str = "@set \"ARDIA_LAUNCHER=";
     const LAUNCHER_LIMIT: u64 = 8192;
     const RUNNABLE: [&str; 4] = ["exe", "com", "cmd", "bat"];
-    const UNSAFE_IN_CMD: [char; 10] = ['%', '"', '^', '&', '|', '<', '>', '!', '\r', '\n'];
 
     pub fn system_dirs() -> Vec<PathBuf> {
         let root = std::env::var_os("SYSTEMROOT")
@@ -138,25 +221,31 @@ mod imp {
     }
 
     pub fn path_bytes(path: &Path) -> Vec<u8> {
-        crate::plugins::process::strip_verbatim_str(&path.to_string_lossy())
-            .replace('\\', "/")
-            .into_bytes()
+        normalized(path).into_bytes()
     }
 
-    pub fn private_folder(meta: &Metadata) -> bool {
-        meta.is_dir() && !is_reparse(meta)
+    fn normalized(path: &Path) -> String {
+        crate::plugins::process::strip_verbatim_str(&path.to_string_lossy()).replace('\\', "/")
     }
 
-    pub fn owned_folder(meta: &Metadata) -> bool {
-        meta.is_dir()
+    pub fn private_folder(path: &Path) -> bool {
+        std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir() && !is_reparse(&meta))
+            && open_for_security(path)
+                .is_ok_and(|file| ours(&file) && !others_may_change(&file, FOLDER_CHANGES))
     }
 
-    pub fn others_can_write(_meta: &Metadata) -> bool {
-        false
+    pub fn owned_folder(path: &Path) -> bool {
+        std::fs::metadata(path).is_ok_and(|meta| meta.is_dir())
+            && open_for_security(path).is_ok_and(|file| ours(&file))
     }
 
-    pub fn trusted_ancestor(meta: &Metadata) -> bool {
-        meta.is_dir()
+    pub fn others_can_write(path: &Path) -> bool {
+        open_for_security(path).map_or(true, |file| others_may_change(&file, FOLDER_CHANGES))
+    }
+
+    pub fn trusted_ancestor(path: &Path) -> bool {
+        std::fs::metadata(path).is_ok_and(|meta| meta.is_dir())
+            && open_for_security(path).is_ok_and(|file| !others_may_change(&file, ANCESTOR_CHANGES))
     }
 
     pub fn launcher_file(name: &str) -> String {
@@ -168,38 +257,29 @@ mod imp {
     }
 
     struct Launcher {
-        plugin_dir: String,
+        owner: String,
         rest: String,
     }
 
     fn parse(target: &[u8], store: &Path) -> Option<Launcher> {
         let owner = launcher_owner(target, store)?;
         let text = std::str::from_utf8(target).ok()?;
-        if text.contains(UNSAFE_IN_CMD) {
-            return None;
-        }
-        let base = String::from_utf8(path_bytes(store)).ok()?;
-        let base = base.trim_end_matches('/');
+        let base = normalized(store);
         let rest = text
-            .strip_prefix(base)?
+            .strip_prefix(base.trim_end_matches('/'))?
             .strip_prefix('/')?
             .strip_prefix(owner.as_str())?
             .strip_prefix('/')?
             .strip_prefix(CURRENT)?
-            .strip_prefix('/')?;
-        Some(Launcher {
-            plugin_dir: format!("{base}/{owner}").replace('/', "\\"),
-            rest: rest.replace('/', "\\"),
-        })
+            .strip_prefix('/')?
+            .to_owned();
+        Some(Launcher { owner, rest })
     }
 
-    pub fn launcher_text(target: &[u8], store: &Path) -> Option<String> {
-        let launcher = parse(target, store)?;
-        let target = std::str::from_utf8(target).ok()?;
-        let Launcher { plugin_dir, rest } = launcher;
-        Some(format!(
-            "@setlocal\r\n{MARKER}{target}\"\r\n@set /p ARDIA_VERSION=<\"{plugin_dir}\\{CURRENT}\"\r\n@\"{plugin_dir}\\%ARDIA_VERSION%\\{rest}\" %*\r\n"
-        ))
+    pub fn launcher_text(target: &[u8], store: &Path, bin: &Path) -> Option<String> {
+        let Launcher { owner, rest } = parse(target, store)?;
+        let climb = cmd::climb(&normalized(&resolved(bin)?), &normalized(&resolved(store)?))?;
+        cmd::text(&owner, CURRENT, &rest, &climb)
     }
 
     pub fn read_launcher(entry: &Path, store: &Path) -> Option<Vec<u8>> {
@@ -213,37 +293,46 @@ mod imp {
         }
         let mut text = String::new();
         file.take(LAUNCHER_LIMIT).read_to_string(&mut text).ok()?;
-        let target = text
-            .lines()
-            .find_map(|line| line.strip_prefix(MARKER))?
-            .strip_suffix('"')?
-            .as_bytes()
-            .to_vec();
-        (launcher_text(&target, store)? == text).then_some(target)
+        let base = normalized(store);
+        let target =
+            format!("{}/{}", base.trim_end_matches('/'), cmd::marker_of(&text)?).into_bytes();
+        (launcher_text(&target, store, entry.parent()?)? == text).then_some(target)
     }
 
     pub fn write_launcher(entry: &Path, target: &[u8], store: &Path) -> bool {
-        let Some(text) = launcher_text(target, store) else {
+        let Some(text) = entry
+            .parent()
+            .and_then(|bin| launcher_text(target, store, bin))
+        else {
             return false;
         };
-        let written = OpenOptions::new()
+        let Ok(mut file) = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open_flags(NO_FOLLOW)
             .open(entry)
-            .and_then(|mut file| file.write_all(text.as_bytes()));
-        if written.is_err() {
+        else {
+            return false;
+        };
+        if file
+            .write_all(text.as_bytes())
+            .and_then(|()| file.sync_all())
+            .is_err()
+        {
+            drop(file);
             let _ = std::fs::remove_file(entry);
+            return false;
         }
-        written.is_ok()
+        true
     }
 
     pub fn launcher_runs(_entry: &Path, target: &[u8], store: &Path) -> bool {
-        let Some(Launcher { plugin_dir, rest }) = parse(target, store) else {
+        let Some(Launcher { owner, rest }) = parse(target, store) else {
             return false;
         };
-        let plugin_dir = PathBuf::from(plugin_dir);
+        let plugin_dir = store.join(owner);
         pointer::read(&plugin_dir, CURRENT)
+            .filter(|version| cmd::is_version(version))
             .is_some_and(|version| plugin_dir.join(version).join(rest).is_file())
     }
 

@@ -190,7 +190,7 @@ pub fn version_folder_name(version: Option<&str>, approved: &str) -> String {
 }
 
 fn private_folder(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|meta| os::private_folder(&meta))
+    os::private_folder(path)
 }
 
 fn real_folder(path: &Path) -> Option<PathBuf> {
@@ -329,7 +329,7 @@ impl Bin {
             return Err(outside());
         }
         let meta = std::fs::metadata(&real).map_err(|_| not_owned())?;
-        if !os::owned_folder(&meta) {
+        if !meta.is_dir() || !os::owned_folder(&real) {
             return Err(not_owned());
         }
         let shared = || {
@@ -338,12 +338,12 @@ impl Bin {
                 Cause::BinShared,
             )
         };
-        if os::others_can_write(&meta) {
+        if os::others_can_write(&real) {
             return Err(shared());
         }
         for ancestor in real.ancestors().skip(1) {
-            let meta = std::fs::metadata(ancestor).map_err(|_| not_owned())?;
-            if !os::trusted_ancestor(&meta) {
+            std::fs::metadata(ancestor).map_err(|_| not_owned())?;
+            if !os::trusted_ancestor(ancestor) {
                 return Err(shared());
             }
         }

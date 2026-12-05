@@ -564,8 +564,9 @@ fn a_windows_launcher_someone_else_wrote_is_never_taken_as_ours() {
             .join("bin")
             .join("kit.cmd"),
     );
-    let ours = os::launcher_text(&target, &s.places.store).unwrap();
     std::fs::create_dir_all(&s.places.bin_dir).unwrap();
+    std::fs::create_dir_all(&s.places.store).unwrap();
+    let ours = os::launcher_text(&target, &s.places.store, &s.places.bin_dir).unwrap();
     std::fs::write(
         bin_entry(&s, "kit"),
         format!("{ours}@echo and something else\r\n"),
@@ -575,9 +576,9 @@ fn a_windows_launcher_someone_else_wrote_is_never_taken_as_ours() {
     assert_eq!(linked.refused["kit"].cause, Cause::Taken);
     let mut sneaky = target;
     sneaky.extend_from_slice(b"\" & del C:\\x");
-    assert!(os::launcher_text(&sneaky, &s.places.store).is_none());
+    assert!(os::launcher_text(&sneaky, &s.places.store, &s.places.bin_dir).is_none());
     let elsewhere = os::path_bytes(Path::new(r"C:\elsewhere\kit\current\kit.cmd"));
-    assert!(os::launcher_text(&elsewhere, &s.places.store).is_none());
+    assert!(os::launcher_text(&elsewhere, &s.places.store, &s.places.bin_dir).is_none());
 }
 
 #[cfg(windows)]
@@ -593,4 +594,166 @@ fn a_windows_update_refused_on_path_rolls_the_pointer_back() {
         Some(first.version)
     );
     assert!(run_from_path(&s, "kit").contains("kit 1.0.0"));
+}
+
+#[test]
+fn a_launcher_reaches_the_store_by_an_ascii_path_from_its_own_folder() {
+    assert_eq!(
+        os::cmd::climb(
+            "C:/Users/José/AppData/Local/Ardia/bin",
+            "C:/Users/José/AppData/Local/Ardia/Programs"
+        )
+        .as_deref(),
+        Some("..\\Programs\\")
+    );
+    assert_eq!(
+        os::cmd::climb("C:/Data/bin/deeper", "c:/data/Programs").as_deref(),
+        Some("..\\..\\Programs\\")
+    );
+    assert_eq!(os::cmd::climb("C:/a/bin", "D:/a/Programs"), None);
+    assert_eq!(os::cmd::climb("C:/a/bin", "C:/Josée/Programs"), None);
+    assert_eq!(os::cmd::climb("C:/a/bin", "C:/a/100%/Programs"), None);
+}
+
+#[test]
+fn a_launcher_clears_and_checks_the_version_before_it_runs_anything() {
+    let text = os::cmd::text("kit", CURRENT, "bin/kit.cmd", "..\\Programs\\").unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let cleared = lines
+        .iter()
+        .position(|line| *line == "@set \"ARDIA_VERSION=\"")
+        .unwrap();
+    let checked = lines
+        .iter()
+        .position(|line| line.contains("findstr.exe"))
+        .unwrap();
+    let read = lines
+        .iter()
+        .position(|line| line.starts_with("@set /p ARDIA_VERSION="))
+        .unwrap();
+    let ran = lines
+        .iter()
+        .position(|line| line.contains("%ARDIA_VERSION%\\bin\\kit.cmd"))
+        .unwrap();
+    assert!(cleared < checked && checked < read && read < ran);
+    assert!(text.contains("\"%~dp0..\\Programs\\kit\\current\""));
+    assert!(text.starts_with("@setlocal DisableDelayedExpansion\r\n"));
+    assert_eq!(os::cmd::marker_of(&text), Some("kit/current/bin/kit.cmd"));
+    assert!(text.is_ascii());
+    for hostile in [
+        "bin/a&b.cmd",
+        "bin/%x%.cmd",
+        "bin/../x.cmd",
+        "bin/a\"b.cmd",
+        "bin/é.cmd",
+    ] {
+        assert_eq!(
+            os::cmd::text("kit", CURRENT, hostile, ""),
+            None,
+            "{hostile}"
+        );
+    }
+}
+
+#[test]
+fn only_a_plain_version_folder_name_counts_as_a_version() {
+    for good in [
+        "1.0.0-abcdef012345",
+        "0.0.0-ab",
+        "2.1.0-abc-r1234567",
+        "1.0+build",
+    ] {
+        assert!(os::cmd::is_version(good), "{good}");
+    }
+    for bad in [
+        "",
+        ".",
+        "..",
+        "-1",
+        ".hidden",
+        "1.0 & calc",
+        "1.0\\..",
+        "a/b",
+        "C:x",
+        "1%x%",
+        "é",
+    ] {
+        assert!(!os::cmd::is_version(bad), "{bad}");
+    }
+}
+
+#[test]
+fn a_launcher_that_cant_be_created_never_removes_what_was_there() {
+    let s = scratch();
+    std::fs::create_dir_all(&s.places.bin_dir).unwrap();
+    std::fs::create_dir_all(s.places.plugin_store("kit")).unwrap();
+    let entry = bin_entry(&s, "kit");
+    std::fs::write(&entry, b"someone else's").unwrap();
+    let target = os::path_bytes(
+        &s.places
+            .plugin_store("kit")
+            .join(CURRENT)
+            .join("bin")
+            .join(program_file("kit")),
+    );
+    let bin = Bin::open(&s.places, false).unwrap();
+    assert!(!os::write_launcher(
+        &bin.entry("kit"),
+        &target,
+        &s.places.store
+    ));
+    assert_eq!(std::fs::read(&entry).unwrap(), b"someone else's");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_windows_launcher_refuses_a_current_pointer_that_isnt_a_plain_version() {
+    let s = scratch();
+    let linked = install_version(&s, "kit", "1.0.0", &["kit"]).unwrap();
+    let pointer = s.places.plugin_store("kit").join(CURRENT);
+    let run = |preset: Option<&str>| {
+        let mut command = std::process::Command::new("cmd");
+        command.arg("/C").arg(bin_entry(&s, "kit"));
+        if let Some(preset) = preset {
+            command.env("ARDIA_VERSION", preset);
+        }
+        command.output().unwrap()
+    };
+    for hostile in [
+        "..\\..\\evil\r\n",
+        "1.0.0 & echo pwned\r\n",
+        "%COMSPEC%\r\n",
+        "\r\n",
+        "",
+    ] {
+        std::fs::write(&pointer, hostile).unwrap();
+        let ran = run(Some(&linked.version));
+        assert!(!ran.status.success(), "{hostile:?}");
+        assert!(
+            !String::from_utf8_lossy(&ran.stdout).contains("kit 1.0.0"),
+            "{hostile:?}"
+        );
+        assert!(
+            !String::from_utf8_lossy(&ran.stdout).contains("pwned"),
+            "{hostile:?}"
+        );
+    }
+    std::fs::write(&pointer, format!("{}\r\n", linked.version)).unwrap();
+    assert!(String::from_utf8_lossy(&run(Some("..\\..")).stdout).contains("kit 1.0.0"));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_windows_bin_folder_others_may_write_is_refused() {
+    let s = scratch();
+    std::fs::create_dir_all(&s.places.bin_dir).unwrap();
+    let granted = std::process::Command::new("icacls")
+        .arg(&s.places.bin_dir)
+        .args(["/grant", "*S-1-1-0:(M)"])
+        .output()
+        .unwrap();
+    assert!(granted.status.success());
+    let linked = install_version(&s, "kit", "1.0.0", &["kit"]).unwrap();
+    assert!(linked.linked.is_empty());
+    assert_eq!(linked.refused["kit"].cause, Cause::BinShared);
 }

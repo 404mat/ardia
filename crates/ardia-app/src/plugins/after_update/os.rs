@@ -96,22 +96,23 @@ mod imp {
             .flatten()
             .filter_map(|entry| entry.file_name().to_str()?.parse::<i32>().ok())
             .filter(|pid| {
-                std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                std::fs::read(format!("/proc/{pid}/stat"))
                     .is_ok_and(|stat| live_in_group(&stat, group))
             })
             .collect()
     }
 
     #[cfg(not(target_os = "macos"))]
-    pub fn live_in_group(stat: &str, group: i32) -> bool {
-        let Some((_, rest)) = stat.rsplit_once(')') else {
+    pub fn live_in_group(stat: &[u8], group: i32) -> bool {
+        use crate::plugins::os_fs::{is_live_state, stat_fields};
+        let Some(mut fields) = stat_fields(stat) else {
             return false;
         };
-        let fields: Vec<&str> = rest.split_whitespace().collect();
-        let (Some(state), Some(pgrp)) = (fields.first(), fields.get(2)) else {
+        let (Some(state), Some(pgrp)) = (fields.next(), fields.nth(1)) else {
             return false;
         };
-        pgrp.parse::<i32>() == Ok(group) && !matches!(*state, "Z" | "X" | "x")
+        is_live_state(state)
+            && std::str::from_utf8(pgrp).is_ok_and(|pgrp| pgrp.parse::<i32>() == Ok(group))
     }
 }
 
@@ -156,6 +157,7 @@ mod imp {
                 return Err(Error::last_os_error());
             }
             let job = unsafe { OwnedHandle::from_raw_handle(raw) };
+            kill_on_close(&job)?;
             if unsafe { job::AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) }
                 == 0
             {
@@ -206,6 +208,39 @@ mod imp {
             }
             info.ActiveProcesses as usize
         }
+    }
+
+    fn kill_on_close(job: &OwnedHandle) -> Result<()> {
+        let mut limits: job::JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        limits.BasicLimitInformation.LimitFlags = job::JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let set = unsafe {
+            job::SetInformationJobObject(
+                job.as_raw_handle(),
+                job::JobObjectExtendedLimitInformation,
+                (&raw const limits).cast(),
+                std::mem::size_of_val(&limits) as u32,
+            )
+        };
+        if set == 0 {
+            return Err(Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    pub fn kills_on_close(group: &Group) -> bool {
+        let mut limits: job::JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        let queried = unsafe {
+            job::QueryInformationJobObject(
+                group.job.as_raw_handle(),
+                job::JobObjectExtendedLimitInformation,
+                (&raw mut limits).cast(),
+                std::mem::size_of_val(&limits) as u32,
+                null_mut(),
+            )
+        };
+        queried != 0
+            && limits.BasicLimitInformation.LimitFlags & job::JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                != 0
     }
 
     fn resume_threads(pid: u32) -> Result<()> {

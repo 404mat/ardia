@@ -119,7 +119,7 @@ fn checked_file(file: File) -> io::Result<File> {
     }
 }
 
-fn ours(file: &File) -> bool {
+pub(crate) fn ours(file: &File) -> bool {
     use crate::ipc::socket::identity::{current_default_owner, current_user};
     let accepted: Vec<Vec<u8>> = [current_user(), current_default_owner()]
         .into_iter()
@@ -157,6 +157,140 @@ fn owned_by_any(file: &File, accepted: &[Vec<u8>]) -> bool {
         unsafe { win::LocalFree(descriptor) };
     }
     same
+}
+
+const TRUSTED_SIDS: [&str; 3] = [
+    "S-1-5-18",
+    "S-1-5-32-544",
+    "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
+];
+const ACE_ALLOWED: u8 = 0;
+pub(crate) const FOLDER_CHANGES: u32 = fs::FILE_ADD_FILE
+    | fs::FILE_ADD_SUBDIRECTORY
+    | fs::FILE_DELETE_CHILD
+    | fs::DELETE
+    | fs::WRITE_DAC
+    | fs::WRITE_OWNER;
+pub(crate) const ANCESTOR_CHANGES: u32 =
+    fs::FILE_DELETE_CHILD | fs::DELETE | fs::WRITE_DAC | fs::WRITE_OWNER;
+
+fn file_rights(mask: u32) -> u32 {
+    let mut rights = mask;
+    if rights & win::GENERIC_ALL != 0 {
+        rights |= fs::FILE_ALL_ACCESS;
+    }
+    if rights & win::GENERIC_WRITE != 0 {
+        rights |= fs::FILE_GENERIC_WRITE;
+    }
+    rights
+}
+
+struct LocalSid(windows_sys::Win32::Security::PSID);
+
+impl Drop for LocalSid {
+    fn drop(&mut self) {
+        unsafe { win::LocalFree(self.0) };
+    }
+}
+
+fn well_known(text: &str) -> Option<LocalSid> {
+    use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
+    let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    let mut sid = null_mut();
+    (unsafe { ConvertStringSidToSidW(wide.as_ptr(), &mut sid) } != 0 && !sid.is_null())
+        .then_some(LocalSid(sid))
+}
+
+pub(crate) fn open_for_security(path: &Path) -> io::Result<File> {
+    checked_file(
+        OpenOptions::new()
+            .access_mode(fs::READ_CONTROL | fs::FILE_READ_ATTRIBUTES)
+            .share_mode(SHARING)
+            .custom_flags(fs::FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)?,
+    )
+}
+
+pub(crate) fn others_may_change(file: &File, rights: u32) -> bool {
+    use crate::ipc::socket::identity::{current_default_owner, current_user};
+    use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
+    use windows_sys::Win32::Security::{
+        ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation,
+        DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetAclInformation, INHERIT_ONLY_ACE,
+    };
+    let ours: Vec<Vec<u8>> = [current_user(), current_default_owner()]
+        .into_iter()
+        .flatten()
+        .collect();
+    let known: Vec<LocalSid> = TRUSTED_SIDS
+        .iter()
+        .filter_map(|sid| well_known(sid))
+        .collect();
+    let mut dacl: *mut ACL = null_mut();
+    let mut descriptor = null_mut();
+    let status = unsafe {
+        GetSecurityInfo(
+            file.as_raw_handle(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            &mut dacl,
+            null_mut(),
+            &mut descriptor,
+        )
+    };
+    let free = |descriptor: *mut std::ffi::c_void| {
+        if !descriptor.is_null() {
+            unsafe { win::LocalFree(descriptor) };
+        }
+    };
+    if status != 0 || dacl.is_null() {
+        free(descriptor);
+        return true;
+    }
+    let mut size: ACL_SIZE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe {
+        GetAclInformation(
+            dacl,
+            (&raw mut size).cast(),
+            size_of::<ACL_SIZE_INFORMATION>() as u32,
+            AclSizeInformation,
+        )
+    } == 0
+    {
+        free(descriptor);
+        return true;
+    }
+    let mut granted = false;
+    for index in 0..size.AceCount {
+        let mut ace = null_mut();
+        if unsafe { GetAce(dacl, index, &mut ace) } == 0 || ace.is_null() {
+            granted = true;
+            break;
+        }
+        let header = unsafe { *(ace as *const ACE_HEADER) };
+        if header.AceType != ACE_ALLOWED || header.AceFlags & (INHERIT_ONLY_ACE as u8) != 0 {
+            continue;
+        }
+        let allowed = ace as *const ACCESS_ALLOWED_ACE;
+        if file_rights(unsafe { (*allowed).Mask }) & rights == 0 {
+            continue;
+        }
+        let sid = unsafe { (&raw const (*allowed).SidStart).cast_mut().cast() };
+        let trusted = ours
+            .iter()
+            .any(|ours| unsafe { EqualSid(sid, ours.as_ptr().cast_mut().cast()) } != 0)
+            || known
+                .iter()
+                .any(|known| unsafe { EqualSid(sid, known.0) } != 0);
+        if !trusted {
+            granted = true;
+            break;
+        }
+    }
+    free(descriptor);
+    granted
 }
 
 pub(crate) fn file_identity(file: &File) -> io::Result<(u64, u128)> {
@@ -637,12 +771,60 @@ fn dispose(file: File) -> io::Result<()> {
     Ok(())
 }
 
+const RENAME_ATTEMPTS: u32 = 20;
+const RENAME_PAUSE: std::time::Duration = std::time::Duration::from_millis(5);
+const RENAME_REPLACE_IF_EXISTS: u32 = 0x1;
+const RENAME_POSIX_SEMANTICS: u32 = 0x2;
+
 fn rename_entry(
     file: &File,
     folder: Option<&Folder>,
     name: &[u16],
     replace: bool,
 ) -> io::Result<()> {
+    let mut attempt = 1;
+    loop {
+        let status = if replace {
+            match set_rename(
+                file,
+                folder,
+                name,
+                RENAME_REPLACE_IF_EXISTS | RENAME_POSIX_SEMANTICS,
+                nt::FileRenameInformationEx,
+            ) {
+                win::STATUS_INVALID_INFO_CLASS
+                | win::STATUS_NOT_SUPPORTED
+                | win::STATUS_INVALID_PARAMETER => {
+                    set_rename(file, folder, name, 1, nt::FileRenameInformation)
+                }
+                status => status,
+            }
+        } else {
+            set_rename(file, folder, name, 0, nt::FileRenameInformation)
+        };
+        if attempt < RENAME_ATTEMPTS && rename_may_clear(status) {
+            attempt += 1;
+            std::thread::sleep(RENAME_PAUSE);
+            continue;
+        }
+        return nt_status(status);
+    }
+}
+
+fn rename_may_clear(status: win::NTSTATUS) -> bool {
+    matches!(
+        status,
+        win::STATUS_SHARING_VIOLATION | win::STATUS_ACCESS_DENIED
+    )
+}
+
+fn set_rename(
+    file: &File,
+    folder: Option<&Folder>,
+    name: &[u16],
+    flags: u32,
+    class: nt::FILE_INFORMATION_CLASS,
+) -> win::NTSTATUS {
     let header = std::mem::offset_of!(nt::FILE_RENAME_INFORMATION, FileName);
     let length = name.len() * 2;
     let bytes = (header + length).max(size_of::<nt::FILE_RENAME_INFORMATION>());
@@ -652,22 +834,22 @@ fn rename_entry(
     unsafe {
         std::ptr::addr_of_mut!((*info).Anonymous)
             .cast::<u32>()
-            .write(u32::from(replace));
+            .write(flags);
         std::ptr::addr_of_mut!((*info).RootDirectory)
             .write(folder.map_or(null_mut(), |folder| folder.file.as_raw_handle()));
         std::ptr::addr_of_mut!((*info).FileNameLength).write(length as u32);
         std::ptr::copy_nonoverlapping(name.as_ptr().cast::<u8>(), base.add(header), length);
     }
     let mut status = IO_STATUS_BLOCK::default();
-    nt_status(unsafe {
+    unsafe {
         nt::NtSetInformationFile(
             file.as_raw_handle(),
             &mut status,
             buffer.as_ptr().cast(),
             bytes as u32,
-            nt::FileRenameInformation,
+            class,
         )
-    })
+    }
 }
 
 fn read_names(mut data: &[u8], strict: bool, names: &mut Vec<String>) -> io::Result<()> {
@@ -707,6 +889,56 @@ fn read_names(mut data: &[u8], strict: bool, names: &mut Vec<String>) -> io::Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pointer_is_replaced_while_another_handle_still_reads_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let folder = Folder::open(&root).unwrap();
+        folder.replace("current", b"1.0.0-a").unwrap();
+        let mut reader = OpenOptions::new()
+            .read(true)
+            .share_mode(SHARING)
+            .open(root.join("current"))
+            .unwrap();
+        folder.replace("current", b"1.1.0-b").unwrap();
+        assert_eq!(
+            folder.read_bounded("current", 64).unwrap().as_deref(),
+            Some(&b"1.1.0-b"[..])
+        );
+        let mut held = String::new();
+        reader.read_to_string(&mut held).unwrap();
+        assert_eq!(held, "1.0.0-a");
+    }
+
+    #[test]
+    fn only_a_rename_that_may_clear_up_is_retried() {
+        assert!(rename_may_clear(win::STATUS_SHARING_VIOLATION));
+        assert!(rename_may_clear(win::STATUS_ACCESS_DENIED));
+        assert!(!rename_may_clear(win::STATUS_OBJECT_NAME_COLLISION));
+    }
+
+    #[test]
+    fn a_folder_others_may_write_is_seen_and_a_private_one_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let private = root.join("private");
+        std::fs::create_dir(&private).unwrap();
+        let file = open_for_security(&private).unwrap();
+        assert!(ours(&file));
+        assert!(!others_may_change(&file, FOLDER_CHANGES));
+        let shared = root.join("shared");
+        std::fs::create_dir(&shared).unwrap();
+        let granted = std::process::Command::new("icacls")
+            .arg(&shared)
+            .args(["/grant", "*S-1-1-0:(M)"])
+            .output()
+            .unwrap();
+        assert!(granted.status.success());
+        let file = open_for_security(&shared).unwrap();
+        assert!(others_may_change(&file, FOLDER_CHANGES));
+        assert!(others_may_change(&file, ANCESTOR_CHANGES));
+    }
 
     #[test]
     fn a_failed_staged_write_is_removed_through_its_own_handle() {

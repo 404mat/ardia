@@ -116,19 +116,22 @@ pub(crate) mod freedesktop {
         }
 
         fn private_folder(path: &Path) -> bool {
-            std::fs::DirBuilder::new()
+            let _ = std::fs::DirBuilder::new()
                 .recursive(true)
                 .mode(0o700)
-                .create(path)
-                .is_ok()
-                && std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+                .create(path);
+            std::fs::symlink_metadata(path).is_ok_and(|meta| {
+                meta.is_dir()
+                    && meta.uid() == unsafe { libc::geteuid() }
+                    && meta.mode() & 0o077 == 0
+            })
         }
 
         pub(crate) fn trash_into(path: &Path, trash: &Path, deleted: &str) -> Option<PathBuf> {
             let item = std::fs::symlink_metadata(path).ok()?;
             let name = path.file_name()?.to_str()?;
             let (files, info) = (trash.join("files"), trash.join("info"));
-            if !private_folder(&files) || !private_folder(&info) {
+            if !private_folder(trash) || !private_folder(&files) || !private_folder(&info) {
                 return None;
             }
             if std::fs::metadata(trash).ok()?.dev() != item.dev() {
@@ -347,10 +350,7 @@ mod os {
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
-    use windows_sys::Win32::UI::Shell::{
-        FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFILEOPSTRUCTW,
-        SHFileOperationW, ShellExecuteW,
-    };
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
     use super::Trashed;
@@ -363,22 +363,18 @@ mod os {
         if !path.is_absolute() || std::fs::symlink_metadata(path).is_err() {
             return Trashed::NotMoved;
         }
-        let mut from = wide(path.as_os_str());
-        if from[..from.len() - 1].contains(&0) {
-            return Trashed::NotMoved;
-        }
-        from.push(0);
-        let mut operation = SHFILEOPSTRUCTW {
-            wFunc: FO_DELETE,
-            pFrom: from.as_ptr(),
-            fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI) as u16,
-            ..Default::default()
-        };
-        let failed = unsafe { SHFileOperationW(&mut operation) };
-        if failed == 0
-            && operation.fAnyOperationsAborted == 0
-            && std::fs::symlink_metadata(path).is_err()
-        {
+        let owned = path.to_path_buf();
+        let carried = crate::counted::carried();
+        let recycled = std::thread::Builder::new()
+            .name("move-to-trash".into())
+            .spawn(move || {
+                let _counting = carried.enter();
+                super::recycle::recycle(&owned)
+            })
+            .ok()
+            .and_then(|worker| worker.join().ok())
+            .unwrap_or(false);
+        if recycled && std::fs::symlink_metadata(path).is_err() {
             Trashed::Moved { landed: None }
         } else {
             Trashed::NotMoved
@@ -428,6 +424,192 @@ mod os {
                 false
             }
         }
+    }
+}
+
+#[cfg(windows)]
+pub(crate) mod recycle {
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use windows::Win32::System::Com::{
+        CLSCTX_ALL, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
+        CoInitializeEx, CoUninitialize,
+    };
+    use windows::Win32::UI::Shell::{
+        FILEOPERATION_FLAGS, FOF_ALLOWUNDO, FOF_NO_UI, FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE,
+        FileOperation, IFileOperation, IFileOperationProgressSink, IFileOperationProgressSink_Impl,
+        IShellItem, SHCreateItemFromParsingName, TSF_DELETE_RECYCLE_IF_POSSIBLE,
+    };
+    use windows_core::{HRESULT, PCWSTR, Ref};
+
+    const ABORTED: HRESULT = HRESULT(0x8000_4004_u32 as i32);
+
+    pub fn recycles(flags: u32) -> bool {
+        flags & TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32 != 0
+    }
+
+    #[windows_core::implement(IFileOperationProgressSink)]
+    pub struct RecycleOnly(pub Arc<AtomicBool>);
+
+    impl IFileOperationProgressSink_Impl for RecycleOnly_Impl {
+        fn StartOperations(&self) -> windows_core::Result<()> {
+            Ok(())
+        }
+        fn FinishOperations(&self, _result: HRESULT) -> windows_core::Result<()> {
+            Ok(())
+        }
+        fn PreRenameItem(
+            &self,
+            _flags: u32,
+            _item: Ref<IShellItem>,
+            _name: &PCWSTR,
+        ) -> windows_core::Result<()> {
+            Ok(())
+        }
+        fn PostRenameItem(
+            &self,
+            _flags: u32,
+            _item: Ref<IShellItem>,
+            _name: &PCWSTR,
+            _result: HRESULT,
+            _created: Ref<IShellItem>,
+        ) -> windows_core::Result<()> {
+            Ok(())
+        }
+        fn PreMoveItem(
+            &self,
+            _flags: u32,
+            _item: Ref<IShellItem>,
+            _folder: Ref<IShellItem>,
+            _name: &PCWSTR,
+        ) -> windows_core::Result<()> {
+            Ok(())
+        }
+        fn PostMoveItem(
+            &self,
+            _flags: u32,
+            _item: Ref<IShellItem>,
+            _folder: Ref<IShellItem>,
+            _name: &PCWSTR,
+            _result: HRESULT,
+            _created: Ref<IShellItem>,
+        ) -> windows_core::Result<()> {
+            Ok(())
+        }
+        fn PreCopyItem(
+            &self,
+            _flags: u32,
+            _item: Ref<IShellItem>,
+            _folder: Ref<IShellItem>,
+            _name: &PCWSTR,
+        ) -> windows_core::Result<()> {
+            Ok(())
+        }
+        fn PostCopyItem(
+            &self,
+            _flags: u32,
+            _item: Ref<IShellItem>,
+            _folder: Ref<IShellItem>,
+            _name: &PCWSTR,
+            _result: HRESULT,
+            _created: Ref<IShellItem>,
+        ) -> windows_core::Result<()> {
+            Ok(())
+        }
+        fn PreDeleteItem(&self, flags: u32, _item: Ref<IShellItem>) -> windows_core::Result<()> {
+            if recycles(flags) {
+                return Ok(());
+            }
+            self.0.store(true, Ordering::SeqCst);
+            Err(ABORTED.into())
+        }
+        fn PostDeleteItem(
+            &self,
+            _flags: u32,
+            _item: Ref<IShellItem>,
+            _result: HRESULT,
+            _created: Ref<IShellItem>,
+        ) -> windows_core::Result<()> {
+            Ok(())
+        }
+        fn PreNewItem(
+            &self,
+            _flags: u32,
+            _folder: Ref<IShellItem>,
+            _name: &PCWSTR,
+        ) -> windows_core::Result<()> {
+            Ok(())
+        }
+        fn PostNewItem(
+            &self,
+            _flags: u32,
+            _folder: Ref<IShellItem>,
+            _name: &PCWSTR,
+            _template: &PCWSTR,
+            _attributes: u32,
+            _result: HRESULT,
+            _created: Ref<IShellItem>,
+        ) -> windows_core::Result<()> {
+            Ok(())
+        }
+        fn UpdateProgress(&self, _total: u32, _done: u32) -> windows_core::Result<()> {
+            Ok(())
+        }
+        fn ResetTimer(&self) -> windows_core::Result<()> {
+            Ok(())
+        }
+        fn PauseTimer(&self) -> windows_core::Result<()> {
+            Ok(())
+        }
+        fn ResumeTimer(&self) -> windows_core::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct Apartment;
+
+    impl Apartment {
+        fn enter() -> Option<Apartment> {
+            unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }
+                .is_ok()
+                .then_some(Apartment)
+        }
+    }
+
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            unsafe { CoUninitialize() };
+        }
+    }
+
+    pub fn recycle(path: &Path) -> bool {
+        let Some(_apartment) = Apartment::enter() else {
+            return false;
+        };
+        recycle_in_apartment(path).unwrap_or(false)
+    }
+
+    fn recycle_in_apartment(path: &Path) -> windows_core::Result<bool> {
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let item: IShellItem = unsafe { SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None)? };
+        let operation: IFileOperation =
+            unsafe { CoCreateInstance(&FileOperation, None, CLSCTX_ALL)? };
+        let flags = FILEOPERATION_FLAGS(
+            FOF_ALLOWUNDO.0 | FOF_NO_UI.0 | FOFX_RECYCLEONDELETE.0 | FOFX_EARLYFAILURE.0,
+        );
+        unsafe { operation.SetOperationFlags(flags)? };
+        let refused = Arc::new(AtomicBool::new(false));
+        let sink: IFileOperationProgressSink = RecycleOnly(Arc::clone(&refused)).into();
+        let cookie = unsafe { operation.Advise(&sink)? };
+        let deleted = unsafe { operation.DeleteItem(&item, None::<&IFileOperationProgressSink>) }
+            .and_then(|()| unsafe { operation.PerformOperations() });
+        let _ = unsafe { operation.Unadvise(cookie) };
+        let aborted = unsafe { operation.GetAnyOperationsAborted() }
+            .map_or(true, |aborted| aborted.as_bool());
+        Ok(deleted.is_ok() && !aborted && !refused.load(Ordering::SeqCst))
     }
 }
 
@@ -559,6 +741,40 @@ mod tests {
         }
 
         #[test]
+        fn a_trash_others_can_reach_or_a_linked_one_is_never_used() {
+            let dir = tempfile::tempdir().expect("dir");
+            let item = dir.path().join("notes.txt");
+            std::fs::write(&item, "mine").expect("item");
+            let open = dir.path().join("OpenTrash");
+            std::fs::create_dir_all(open.join("files")).expect("files");
+            std::fs::create_dir_all(open.join("info")).expect("info");
+            for folder in [open.clone(), open.join("files"), open.join("info")] {
+                std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700))
+                    .expect("private");
+            }
+            std::fs::set_permissions(open.join("files"), std::fs::Permissions::from_mode(0o755))
+                .expect("readable by others");
+            assert!(trash_into(&item, &open, "d").is_none());
+            std::fs::set_permissions(open.join("files"), std::fs::Permissions::from_mode(0o700))
+                .expect("private again");
+            std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o750))
+                .expect("group can enter");
+            assert!(trash_into(&item, &open, "d").is_none());
+            let real = dir.path().join("Elsewhere");
+            std::fs::create_dir_all(&real).expect("real");
+            let linked = dir.path().join("LinkedTrash");
+            std::os::unix::fs::symlink(&real, &linked).expect("link");
+            assert!(trash_into(&item, &linked, "d").is_none());
+            let inner = dir.path().join("InnerLink");
+            std::fs::create_dir(&inner).expect("trash");
+            std::fs::set_permissions(&inner, std::fs::Permissions::from_mode(0o700)).expect("mode");
+            std::os::unix::fs::symlink(&real, inner.join("files")).expect("files link");
+            assert!(trash_into(&item, &inner, "d").is_none());
+            assert_eq!(std::fs::read_to_string(&item).expect("kept"), "mine");
+            assert!(std::fs::read_dir(&real).expect("real").next().is_none());
+        }
+
+        #[test]
         fn a_folder_moves_whole_and_a_missing_item_moves_nothing() {
             let dir = tempfile::tempdir().expect("dir");
             let trash = dir.path().join("Trash");
@@ -574,6 +790,31 @@ mod tests {
                     .flatten()
                     .all(|entry| entry.file_name() == "plugin-data.trashinfo")
             );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_delete_that_would_not_reach_the_recycle_bin_is_refused() {
+        use super::recycle::recycles;
+        assert!(recycles(0x80));
+        assert!(!recycles(0));
+        assert!(!recycles(0x40));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_trash_either_moves_the_file_or_leaves_it_whole() {
+        let dir = tempfile::tempdir().expect("dir");
+        let item = std::fs::canonicalize(dir.path())
+            .expect("real")
+            .join("draft.txt");
+        std::fs::write(&item, b"keep me").expect("item");
+        let trashed = super::move_to_trash(&item.to_string_lossy());
+        if trashed.moved() {
+            assert!(!item.exists());
+        } else {
+            assert_eq!(std::fs::read(&item).expect("still there"), b"keep me");
         }
     }
 }

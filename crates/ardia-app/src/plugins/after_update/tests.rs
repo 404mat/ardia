@@ -387,14 +387,16 @@ fn a_wait_interrupted_by_a_signal_is_retried_not_taken_as_an_exit() {
 #[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn a_linux_group_counts_only_its_live_members() {
-    let running = "4242 (my (step) 1) S 1 4242 4242 0 -1";
+    let running = b"4242 (my (step) 1) S 1 4242 4242 0 -1";
     assert!(os::live_in_group(running, 4242));
     assert!(!os::live_in_group(running, 7));
-    let zombie = "4243 (step) Z 4242 4242 4242 0 -1";
+    let zombie = b"4243 (step) Z 4242 4242 4242 0 -1";
     assert!(!os::live_in_group(zombie, 4242));
-    let dead = "4244 (step) X 4242 4242 4242 0 -1";
+    let dead = b"4244 (step) X 4242 4242 4242 0 -1";
     assert!(!os::live_in_group(dead, 4242));
-    assert!(!os::live_in_group("4245 (step", 4242));
+    assert!(!os::live_in_group(b"4245 (step", 4242));
+    let not_utf8 = b"4246 (\xff\xfe) S 4242 4242 4242 0 -1";
+    assert!(os::live_in_group(not_utf8, 4242));
 }
 
 #[cfg(unix)]
@@ -556,4 +558,22 @@ fn a_live_windows_claim_holds_the_version_and_a_stale_one_is_taken_over() {
     release(&places, "kit", "1.0.0-abc");
     std::fs::write(folder.join(CLAIM), "4294967000\n").unwrap();
     assert!(claim(&places, "kit", "1.0.0-abc"), "a gone process's claim");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_windows_step_dies_with_its_job_when_ardia_goes_away() {
+    let mut command = Command::new(r"C:\Windows\System32\cmd.exe");
+    command.args(["/C", "ping -n 30 127.0.0.1 >NUL"]);
+    os::prepare(&mut command);
+    let (mut child, group) = Group::adopt(command.spawn().unwrap()).unwrap();
+    assert!(os::kills_on_close(&group));
+    assert!(until(Duration::from_secs(5), || group.members_left() >= 2));
+    let started = Instant::now();
+    drop(group);
+    child.wait().unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "closing the last job handle ends the step instead of letting ping run its 30 seconds"
+    );
 }

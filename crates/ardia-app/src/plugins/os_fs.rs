@@ -141,7 +141,7 @@ pub mod pointer {
             return false;
         }
         crate::plugins::beneath::Folder::open(folder)
-            .and_then(|folder| folder.replace(name, target.as_bytes()))
+            .and_then(|folder| folder.replace(name, format!("{target}\r\n").as_bytes()))
             .is_ok()
     }
 
@@ -197,18 +197,29 @@ mod process {
 mod process {
     pub fn live_since(pid: u32, _written_secs: u64) -> bool {
         i32::try_from(pid).is_ok_and(|pid| pid > 0)
-            && std::fs::read_to_string(format!("/proc/{pid}/stat"))
-                .is_ok_and(|stat| live_from_stat(&stat))
+            && std::fs::read(format!("/proc/{pid}/stat")).is_ok_and(|stat| live_from_stat(&stat))
     }
 
-    pub fn live_from_stat(stat: &str) -> bool {
-        let Some(after_comm) = stat.rfind(')').and_then(|at| at.checked_add(1)) else {
-            return false;
-        };
-        stat.get(after_comm..)
-            .and_then(|rest| rest.split_ascii_whitespace().next())
-            .is_some_and(|state| !matches!(state, "Z" | "X" | "x"))
+    pub fn live_from_stat(stat: &[u8]) -> bool {
+        super::stat_fields(stat)
+            .and_then(|mut fields| fields.next())
+            .is_some_and(super::is_live_state)
     }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn stat_fields(stat: &[u8]) -> Option<impl Iterator<Item = &[u8]>> {
+    let after_comm = stat.iter().rposition(|byte| *byte == b')')? + 1;
+    Some(
+        stat[after_comm..]
+            .split(u8::is_ascii_whitespace)
+            .filter(|field| !field.is_empty()),
+    )
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn is_live_state(state: &[u8]) -> bool {
+    !matches!(state, b"Z" | b"X" | b"x")
 }
 
 #[cfg(windows)]
@@ -365,11 +376,17 @@ mod tests {
     fn a_linux_lease_holds_for_any_live_process_whatever_the_clock_did() {
         assert!(process_live_since(std::process::id(), 0));
         let live = "42 (my (app) 1) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 25000 0";
-        assert!(process::live_from_stat(live));
+        assert!(process::live_from_stat(live.as_bytes()));
         let zombie = "42 (my (app) 1) Z 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 25000 0";
-        assert!(!process::live_from_stat(zombie));
+        assert!(!process::live_from_stat(zombie.as_bytes()));
         let dead = "42 (app) X 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 25000 0";
-        assert!(!process::live_from_stat(dead));
-        assert!(!process::live_from_stat("42 (app"));
+        assert!(!process::live_from_stat(dead.as_bytes()));
+        assert!(!process::live_from_stat(b"42 (app"));
+        assert!(process::live_from_stat(
+            b"42 (\xff\xfe) caf\xc3) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 25000 0"
+        ));
+        assert!(!process::live_from_stat(
+            b"42 (\xff) Z\xfe) Z 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 25000 0"
+        ));
     }
 }
