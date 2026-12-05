@@ -109,8 +109,9 @@ pub fn page_hole(radius: f32) -> impl IntoElement {
             if !has_area(bounds) {
                 return;
             }
-            let drawn = window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal);
-            let bounds = drawn.bounds.intersect(&drawn.content_mask.bounds);
+            let (scale_x, scale_y) = window.paint_scale_xy();
+            let bounds = scaled_about_center(bounds, scale_x, scale_y)
+                .intersect(&window.content_mask().bounds);
             let scale = window.scale_factor();
             if let Some(frame) = covering_frame(bounds, scale) {
                 let mut measured = measured.borrow_mut();
@@ -128,6 +129,29 @@ pub fn page_hole(radius: f32) -> impl IntoElement {
     )
     .absolute()
     .inset_0()
+}
+
+fn scaled_about_center(bounds: Bounds<Pixels>, scale_x: f32, scale_y: f32) -> Bounds<Pixels> {
+    let usable = |scale: f32| {
+        if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        }
+    };
+    let center = bounds.center();
+    let half_width = f32::from(bounds.size.width) * usable(scale_x) / 2.0;
+    let half_height = f32::from(bounds.size.height) * usable(scale_y) / 2.0;
+    Bounds::from_corners(
+        gpui::point(
+            center.x - gpui::px(half_width),
+            center.y - gpui::px(half_height),
+        ),
+        gpui::point(
+            center.x + gpui::px(half_width),
+            center.y + gpui::px(half_height),
+        ),
+    )
 }
 
 fn has_area(bounds: Bounds<Pixels>) -> bool {
@@ -646,6 +670,23 @@ mod tests {
             vec![(main.clone(), scrim), (main, menu), (peek, menu)]
         );
         assert!(holes_by_tab(&frames, &[(0, menu)]).is_empty());
+    }
+
+    #[test]
+    fn a_scaling_panel_cuts_only_what_it_draws_about_its_center() {
+        let bounds = Bounds::from_corners(
+            gpui::point(gpui::px(100.0), gpui::px(200.0)),
+            gpui::point(gpui::px(500.0), gpui::px(400.0)),
+        );
+        assert_eq!(scaled_about_center(bounds, 1.0, 1.0), bounds);
+        assert_eq!(
+            scaled_about_center(bounds, 0.5, 0.5),
+            Bounds::from_corners(
+                gpui::point(gpui::px(200.0), gpui::px(250.0)),
+                gpui::point(gpui::px(400.0), gpui::px(350.0)),
+            )
+        );
+        assert_eq!(scaled_about_center(bounds, f32::NAN, 0.0), bounds);
     }
 
     #[test]
