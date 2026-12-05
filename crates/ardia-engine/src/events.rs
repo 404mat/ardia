@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::task::{Context, Poll};
 
@@ -780,6 +780,17 @@ type Tap = Arc<dyn Fn(&EngineEvent) + Send + Sync>;
 pub type EventStamp = Option<Arc<str>>;
 type StampHook = Arc<dyn Fn() -> EventStamp + Send + Sync>;
 
+#[derive(Clone, Debug)]
+pub struct MediaDocument(Arc<AtomicBool>);
+
+impl MediaDocument {
+    pub fn commit_was_dropped(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+pub type MediaDocuments = HashMap<EngineTabId, MediaDocument>;
+
 #[derive(Clone, Copy)]
 struct Limits {
     events: usize,
@@ -797,6 +808,7 @@ struct QueueState {
     dropped: u64,
     dropped_stamp: EventStamp,
     resync: bool,
+    media_documents: HashMap<EngineTabId, Weak<AtomicBool>>,
     capacity: usize,
     byte_budget: usize,
     finished: bool,
@@ -815,6 +827,7 @@ impl QueueState {
             dropped: 0,
             dropped_stamp: None,
             resync: false,
+            media_documents: HashMap::new(),
             capacity: limits.events.max(1),
             byte_budget: limits.bytes.max(1),
             finished,
@@ -883,6 +896,12 @@ impl QueueState {
             for (lost, stamp) in &lost {
                 if let EngineEvent::PageScroll { view, .. } = lost {
                     self.lost_scrolls.insert(*view);
+                }
+                if let EngineEvent::DocumentCommitted { tab } = lost
+                    && let Some(document) =
+                        self.media_documents.remove(tab).and_then(|d| d.upgrade())
+                {
+                    document.store(true, Ordering::Release);
                 }
                 self.refuse(lost, stamp);
             }
@@ -958,6 +977,37 @@ impl QueueState {
 
     fn is_empty(&self) -> bool {
         self.live == 0 && self.dropped == 0 && self.refused.is_empty()
+    }
+
+    fn drain_stamped(&mut self) -> Vec<(EngineEvent, EventStamp)> {
+        let mut events =
+            Vec::with_capacity(self.live + self.refused.len() + usize::from(self.dropped > 0));
+        while let Some(stamped) = self.pop_stamped() {
+            events.push(stamped);
+        }
+        events
+    }
+
+    fn track_media_documents(&mut self, events: &[(EngineEvent, EventStamp)]) -> MediaDocuments {
+        self.media_documents
+            .retain(|_, document| document.strong_count() > 0);
+        let mut documents = MediaDocuments::new();
+        for (event, _) in events {
+            let tab = match event {
+                EngineEvent::NowPlaying { tab, .. } => *tab,
+                EngineEvent::PageMessage { tab, message } if message.kind == "nowPlaying" => *tab,
+                _ => continue,
+            };
+            documents.entry(tab).or_insert_with(|| {
+                let weak = self.media_documents.entry(tab).or_default();
+                MediaDocument(weak.upgrade().unwrap_or_else(|| {
+                    let document = Arc::<AtomicBool>::default();
+                    *weak = Arc::downgrade(&document);
+                    document
+                }))
+            });
+        }
+        documents
     }
 }
 
@@ -1306,13 +1356,14 @@ impl EventSubscription {
     }
 
     pub fn drain_stamped(&self) -> Vec<(EngineEvent, EventStamp)> {
+        self.queue.state.lock().drain_stamped()
+    }
+
+    pub fn drain_with_media_documents(&self) -> (Vec<(EngineEvent, EventStamp)>, MediaDocuments) {
         let mut state = self.queue.state.lock();
-        let mut events =
-            Vec::with_capacity(state.live + state.refused.len() + usize::from(state.dropped > 0));
-        while let Some(stamped) = state.pop_stamped() {
-            events.push(stamped);
-        }
-        events
+        let events = state.drain_stamped();
+        let documents = state.track_media_documents(&events);
+        (events, documents)
     }
 
     pub fn set_stamp(&self, stamp: impl Fn() -> EventStamp + Send + Sync + 'static) {

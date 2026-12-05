@@ -3288,12 +3288,12 @@ pub(crate) mod tests {
             .unwrap();
         overflow_engine_feed(&world);
 
-        let overflow = world.app.feed.take_counted();
-        assert!(overflow.first().is_some_and(|event| matches!(
+        let overflow = world.app.feed.take_batch();
+        assert!(overflow.events.first().is_some_and(|event| matches!(
             event.get(),
             ardia_engine::EngineEvent::EventsDropped { resync: true, .. }
         )));
-        world.app.apply_counted_events(overflow);
+        world.app.apply_engine_batch(overflow);
         world.engine.emit(resumed_frame_media(live));
         world.pump();
 

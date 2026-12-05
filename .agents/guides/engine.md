@@ -89,7 +89,7 @@ To distinguish this from ordinary asynchronous convergence, retain the first ren
 
 A committed document event resets media frame ownership and the native-empty episode even if the replacement cannot send a JavaScript handshake, such as `about:blank`. Same-document URL changes preserve playback state. The lifecycle regression navigates to a real mock committed blank document after the fresh frame reply and checks that duplicate native empty events neither preserve the former row nor requery its old frame.
 
-Hard event-queue overflow can discard the document commit. Media reports record the native document count when reporting starts. Resync compares it with the live tab before keeping a cached frame or a native no-session decision.
+Hard event-queue overflow can discard the document commit while an older media report is already in a drained batch. The subscription tracks media ownership when it drains each batch and invalidates that ownership under the queue lock if a later commit is dropped. Resync clears the invalidated row, cached frames, and native no-session decision. Reports still in flight for that ownership are ignored. Playback in other tabs survives the resync.
 
 ## Windows precision touchpad release
 

@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use ardia_engine::{
     BrowserEngine, DownloadEvent, DownloadItem, EngineEvent, EngineProfileId, EngineTabId,
-    EngineWindowId, EventSubscription, NewBrowserKind, PromptKey, SecurityLevel, TabInfo,
+    EngineWindowId, EventSubscription, MediaDocuments, NewBrowserKind, PromptKey, SecurityLevel,
+    TabInfo,
 };
 use ardia_state::actions::{Action, NewTab, PageUpdate};
 use ardia_state::downloads::{Download, DownloadState};
@@ -23,6 +24,12 @@ use ardia_ui::UiHost;
 pub const SHUTDOWN_FLUSH: Duration = Duration::from_secs(2);
 
 type Ready = Arc<dyn Fn() + Send + Sync>;
+
+#[derive(Default)]
+pub(crate) struct EngineBatch {
+    pub(crate) events: Vec<crate::counted::Counted<EngineEvent>>,
+    media_documents: MediaDocuments,
+}
 
 pub struct EngineFeed {
     subscription: EventSubscription,
@@ -115,14 +122,20 @@ impl EngineFeed {
         self.control.lock().idle_since()
     }
 
-    pub(crate) fn take_counted(&self) -> Vec<crate::counted::Counted<EngineEvent>> {
-        self.subscription
-            .drain_stamped()
-            .into_iter()
-            .map(|(event, stamp)| {
-                crate::counted::Counted::under(crate::counted::token_of(stamp.as_deref()), event)
-            })
-            .collect()
+    pub(crate) fn take_batch(&self) -> EngineBatch {
+        let (events, media_documents) = self.subscription.drain_with_media_documents();
+        EngineBatch {
+            events: events
+                .into_iter()
+                .map(|(event, stamp)| {
+                    crate::counted::Counted::under(
+                        crate::counted::token_of(stamp.as_deref()),
+                        event,
+                    )
+                })
+                .collect(),
+            media_documents,
+        }
     }
 
     pub fn is_idle(&self) -> bool {
@@ -349,10 +362,18 @@ impl AppCoordinator {
         self.events_ahead.lock().contains(event) || self.feed.is_queued(event)
     }
 
-    pub(crate) fn apply_counted_events(
-        &self,
-        mut events: Vec<crate::counted::Counted<EngineEvent>>,
-    ) {
+    pub(crate) fn apply_counted_events(&self, events: Vec<crate::counted::Counted<EngineEvent>>) {
+        self.apply_engine_batch(EngineBatch {
+            events,
+            ..Default::default()
+        });
+    }
+
+    pub(crate) fn apply_engine_batch(&self, batch: EngineBatch) {
+        let EngineBatch {
+            mut events,
+            media_documents,
+        } = batch;
         let media_recovery = if let Some(overflow) = events
             .first()
             .filter(|event| matches!(event.get(), EngineEvent::EventsDropped { resync: true, .. }))
@@ -407,7 +428,7 @@ impl AppCoordinator {
             }
             self.note_reader_event(&event);
             self.note_page_overlay(&event);
-            self.note_media_event(&event);
+            self.note_media_event(&event, &media_documents);
             self.note_share_event(&event);
             self.note_translate_event(&event);
             self.note_blocker_event(&event);
@@ -435,7 +456,7 @@ impl AppCoordinator {
         self.flush_pages(&mut batch);
         self.report_commits(&mut commits);
         if let Some(recovery) = media_recovery {
-            recovery.run(|frames| self.refresh_resynced_media(&frames));
+            recovery.run(|frames| self.refresh_resynced_media(&frames, &media_documents));
         }
     }
 
@@ -2898,7 +2919,7 @@ impl AppCoordinator {
             self.publish_prompts(&tab);
         }
         for (tab, engine_tab, info) in live_tabs {
-            self.resync_media_document(&tab, info.committed_document_count);
+            self.resync_media_document(&tab);
             if info.discarded {
                 self.mark_slept(&tab);
             }
@@ -2943,7 +2964,11 @@ impl AppCoordinator {
         self.mark_dirty();
     }
 
-    fn refresh_resynced_media(&self, report_frames: &MediaReportFrames) {
+    fn refresh_resynced_media(
+        &self,
+        report_frames: &MediaReportFrames,
+        media_documents: &MediaDocuments,
+    ) {
         let Some(engine) = self.engine() else {
             return;
         };
@@ -2972,8 +2997,13 @@ impl AppCoordinator {
             self.on_audio(live, info.audible, info.muted);
             let report = r#"{"action":"report"}"#;
             let _ = engine.call_page(live, "media", report);
-            for frame in report_frames.get(&live).into_iter().flatten() {
-                let _ = engine.call_frame(live, frame, "media", report);
+            if let Some(document) = media_documents.get(&live) {
+                for frame in report_frames.get(&live).into_iter().flatten() {
+                    if document.commit_was_dropped() {
+                        break;
+                    }
+                    let _ = engine.call_frame(live, frame, "media", report);
+                }
             }
         }
     }
