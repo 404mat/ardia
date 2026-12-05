@@ -23,7 +23,9 @@ pub mod cmd {
             && chars.all(|c| VERSION_FIRST.contains(c) || VERSION_REST.contains(c))
     }
 
-    pub const VERSION_PATTERN: &str = "[0-9A-Za-z][-._+0-9A-Za-z]*";
+    const VERSION_CHARACTERS: &str =
+        "0 1 2 3 4 5 6 7 8 9 a b c d e f g h i j k l m n o p q r s t u v w x y z . _ + -";
+    const NOT_FIRST: &str = ". _ + -";
 
     pub fn climb(bin: &str, store: &str) -> Option<String> {
         let bin: Vec<&str> = bin.split('/').filter(|part| !part.is_empty()).collect();
@@ -55,16 +57,18 @@ pub mod cmd {
         let program = pieces.join("\\");
         let plugin = format!("%~dp0{climb}{owner}");
         let pointer = format!("{plugin}\\{current}");
-        let findstr = "\"%SystemRoot%\\System32\\findstr.exe\" /r /x";
-        let pattern = VERSION_PATTERN;
         Some(format!(
             "@setlocal DisableDelayedExpansion\r\n\
              {MARKER}{marker}\"\r\n\
              @set \"ARDIA_VERSION=\"\r\n\
-             @{findstr} /c:\"{pattern}\" \"{pointer}\" >nul || exit /b 1\r\n\
-             @{findstr} /v /c:\"{pattern}\" \"{pointer}\" >nul && exit /b 1\r\n\
              @set /p ARDIA_VERSION=<\"{pointer}\"\r\n\
              @if not defined ARDIA_VERSION exit /b 1\r\n\
+             @setlocal EnableDelayedExpansion\r\n\
+             @set \"ARDIA_REST=#!ARDIA_VERSION!\"\r\n\
+             @for %%c in ({VERSION_CHARACTERS}) do @set \"ARDIA_REST=!ARDIA_REST:%%c=!\"\r\n\
+             @if not \"!ARDIA_REST!\"==\"#\" exit /b 1\r\n\
+             @for %%c in ({NOT_FIRST}) do @if \"!ARDIA_VERSION:~0,1!\"==\"%%c\" exit /b 1\r\n\
+             @endlocal\r\n\
              @\"{plugin}\\%ARDIA_VERSION%\\{program}\" %*\r\n"
         ))
     }
@@ -195,6 +199,10 @@ mod imp {
         None
     }
 
+    pub fn without_links(_path: &Path) -> bool {
+        true
+    }
+
     pub fn executable(meta: &Metadata) -> bool {
         meta.mode() & 0o111 != 0
     }
@@ -253,7 +261,7 @@ mod imp {
     pub fn private_folder(path: &Path) -> bool {
         std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir() && !is_reparse(&meta))
             && open_for_security(path)
-                .is_ok_and(|file| ours(&file) && !others_may_change(&file, FOLDER_CHANGES))
+                .is_ok_and(|file| ours(&file) && !others_may_change(&file, FOLDER_CHANGES, true))
     }
 
     pub fn owned_folder(path: &Path) -> bool {
@@ -262,13 +270,14 @@ mod imp {
     }
 
     pub fn others_can_write(path: &Path) -> bool {
-        open_for_security(path).map_or(true, |file| others_may_change(&file, FOLDER_CHANGES))
+        open_for_security(path).map_or(true, |file| others_may_change(&file, FOLDER_CHANGES, true))
     }
 
     pub fn trusted_ancestor(path: &Path) -> bool {
         std::fs::metadata(path).is_ok_and(|meta| meta.is_dir())
             && open_for_security(path).is_ok_and(|file| {
-                owned_by_us_or_the_system(&file) && !others_may_change(&file, ANCESTOR_CHANGES)
+                owned_by_us_or_the_system(&file)
+                    && !others_may_change(&file, ANCESTOR_CHANGES, false)
             })
     }
 
@@ -365,10 +374,18 @@ mod imp {
     }
 
     pub fn shadowed(dir: &Path, name: &str) -> Option<PathBuf> {
-        RUNNABLE
-            .iter()
-            .map(|extension| dir.join(format!("{name}.{extension}")))
+        let listed = std::env::var("PATHEXT").unwrap_or_default();
+        cmd::shadowing_extensions(&listed)
+            .into_iter()
+            .chain([".cmd".to_owned()])
+            .map(|extension| dir.join(format!("{name}{extension}")))
             .find(|path| path.is_file())
+    }
+
+    pub fn without_links(path: &Path) -> bool {
+        path.ancestors()
+            .filter(|step| std::fs::symlink_metadata(step).is_ok())
+            .all(|step| std::fs::symlink_metadata(step).is_ok_and(|meta| !is_reparse(&meta)))
     }
 
     pub fn bin_shadow(bin: &Path, name: &str) -> Option<PathBuf> {

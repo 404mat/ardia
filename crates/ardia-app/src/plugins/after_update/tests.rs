@@ -655,3 +655,36 @@ fn a_windows_step_spawned_while_quit_begins_never_runs() {
     );
     assert_eq!(runs.running(), 0);
 }
+
+#[test]
+fn a_step_never_runs_without_a_lease_on_its_version() {
+    let runs = Runs::default();
+    let root = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(root.path()).unwrap();
+    let places = places(&root);
+    let folder = version(&places, "kit", "1.0.0-abc");
+    let ran = root.join("ran");
+    let program = if cfg!(windows) {
+        "bin/kit.cmd"
+    } else {
+        "bin/kit"
+    };
+    std::fs::create_dir_all(folder.join("bin")).unwrap();
+    #[cfg(unix)]
+    script(&folder.join(program), &format!("touch {}", ran.display()));
+    #[cfg(windows)]
+    std::fs::write(
+        folder.join(program),
+        format!("@echo yes> \"{}\"\r\n", ran.display()),
+    )
+    .unwrap();
+    std::fs::remove_dir(folder.join(LEASES)).unwrap();
+    std::fs::write(folder.join(LEASES), b"not a folder").unwrap();
+    assert_eq!(
+        run_steps(&runs, &run_of(&places, &[(program, &[])], true)),
+        Outcome::Failed
+    );
+    assert!(!ran.exists(), "an unleased step could be swept mid-run");
+    assert!(!folder.join(CLAIM).exists(), "the claim is let go");
+    assert!(needs_run(&places, "kit", "1.0.0-abc"));
+}

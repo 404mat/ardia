@@ -90,12 +90,20 @@ pub(crate) mod freedesktop {
     #[cfg(unix)]
     pub(crate) use on_unix::{find_landed, local_deletion_date, trash_into};
 
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum NotTrashed {
+        Unsafe,
+        Elsewhere,
+    }
+
     #[cfg(unix)]
     mod on_unix {
         use std::io::Write;
         use std::os::unix::ffi::OsStrExt;
         use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
         use std::path::{Path, PathBuf};
+
+        use super::NotTrashed;
 
         pub(crate) fn local_deletion_date() -> String {
             let now = std::time::SystemTime::now()
@@ -142,15 +150,23 @@ pub(crate) mod freedesktop {
             })
         }
 
-        pub(crate) fn trash_into(path: &Path, trash: &Path, deleted: &str) -> Option<PathBuf> {
-            let item = std::fs::symlink_metadata(path).ok()?;
-            let name = path.file_name()?.to_str()?;
+        pub(crate) fn trash_into(
+            path: &Path,
+            trash: &Path,
+            deleted: &str,
+        ) -> Result<PathBuf, NotTrashed> {
+            let elsewhere = NotTrashed::Elsewhere;
+            let item = std::fs::symlink_metadata(path).map_err(|_| elsewhere)?;
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or(elsewhere)?;
             let (files, info) = (trash.join("files"), trash.join("info"));
             if !private_folder(trash) || !private_folder(&files) || !private_folder(&info) {
-                return None;
+                return Err(NotTrashed::Unsafe);
             }
-            if std::fs::metadata(trash).ok()?.dev() != item.dev() {
-                return None;
+            if std::fs::metadata(trash).map_err(|_| elsewhere)?.dev() != item.dev() {
+                return Err(elsewhere);
             }
             let text = super::trash_info(path.as_os_str().as_bytes(), deleted);
             for attempt in 0..super::NAME_ATTEMPTS {
@@ -165,11 +181,11 @@ pub(crate) mod freedesktop {
                 let mut written = match created {
                     Ok(file) => file,
                     Err(problem) if problem.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                    Err(_) => return None,
+                    Err(_) => return Err(elsewhere),
                 };
                 if written.write_all(text.as_bytes()).is_err() {
                     let _ = std::fs::remove_file(&info_path);
-                    return None;
+                    return Err(elsewhere);
                 }
                 drop(written);
                 let landed = files.join(&chosen);
@@ -180,15 +196,15 @@ pub(crate) mod freedesktop {
                     _ => false,
                 };
                 if moved {
-                    return Some(landed);
+                    return Ok(landed);
                 }
                 let _ = std::fs::remove_file(&info_path);
                 if std::fs::symlink_metadata(&landed).is_ok() {
                     continue;
                 }
-                return None;
+                return Err(elsewhere);
             }
-            None
+            Err(elsewhere)
         }
     }
 }
@@ -305,9 +321,22 @@ mod os {
             return Trashed::NotMoved;
         }
         let folders = volume_trashes(path, before.dev(), home);
-        let landed = super::freedesktop::find_landed(&folders, before.dev(), before.ino());
-        Trashed::Moved {
-            landed: landed.map(|landed| landed.to_string_lossy().into_owned()),
+        gio_landing(super::freedesktop::find_landed(
+            &folders,
+            before.dev(),
+            before.ino(),
+        ))
+    }
+
+    pub(super) fn gio_landing(landed: Option<PathBuf>) -> Trashed {
+        match landed {
+            Some(landed) => Trashed::Moved {
+                landed: Some(landed.to_string_lossy().into_owned()),
+            },
+            None => {
+                log::warn!("gio moved an item to the Trash where Ardia couldn't find it again");
+                Trashed::NotMoved
+            }
         }
     }
 
@@ -320,14 +349,31 @@ mod os {
             std::env::var_os("HOME"),
         );
         let deleted = super::freedesktop::local_deletion_date();
-        match trash
-            .as_ref()
-            .and_then(|trash| super::freedesktop::trash_into(path, trash, &deleted))
-        {
-            Some(landed) => Trashed::Moved {
+        trash_with(path, trash, &deleted, gio_trash)
+    }
+
+    pub(super) fn trash_with(
+        path: &Path,
+        trash: Option<PathBuf>,
+        deleted: &str,
+        gio: impl FnOnce(&Path, Option<PathBuf>) -> Trashed,
+    ) -> Trashed {
+        use super::freedesktop::NotTrashed;
+        let tried = match &trash {
+            Some(trash) => super::freedesktop::trash_into(path, trash, deleted),
+            None => Err(NotTrashed::Elsewhere),
+        };
+        match tried {
+            Ok(landed) => Trashed::Moved {
                 landed: Some(landed.to_string_lossy().into_owned()),
             },
-            None => gio_trash(path, trash),
+            Err(NotTrashed::Unsafe) => {
+                log::warn!(
+                    "the Trash folder is a link or other users can reach it, so nothing was moved"
+                );
+                Trashed::NotMoved
+            }
+            Err(NotTrashed::Elsewhere) => gio(path, trash),
         }
     }
 
@@ -627,18 +673,31 @@ pub(crate) mod recycle {
         }
     }
 
-    struct Apartment;
+    pub(super) struct Apartment;
+
+    #[cfg(test)]
+    pub(super) static LEFT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
     impl Apartment {
         fn enter() -> Option<Apartment> {
-            unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }
-                .is_ok()
-                .then_some(Apartment)
+            Apartment::admit(unsafe {
+                CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE)
+            })
+        }
+
+        pub(super) fn admit(entered: HRESULT) -> Option<Apartment> {
+            if entered.is_ok() {
+                Some(Apartment)
+            } else {
+                None
+            }
         }
     }
 
     impl Drop for Apartment {
         fn drop(&mut self) {
+            #[cfg(test)]
+            LEFT.fetch_add(1, Ordering::SeqCst);
             unsafe { CoUninitialize() };
         }
     }
@@ -812,22 +871,32 @@ mod tests {
             }
             std::fs::set_permissions(open.join("files"), std::fs::Permissions::from_mode(0o755))
                 .expect("readable by others");
-            assert!(trash_into(&item, &open, "d").is_none());
+            assert!(
+                trash_into(&item, &open, "d") == Err(super::super::freedesktop::NotTrashed::Unsafe)
+            );
             std::fs::set_permissions(open.join("files"), std::fs::Permissions::from_mode(0o700))
                 .expect("private again");
             std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o750))
                 .expect("group can enter");
-            assert!(trash_into(&item, &open, "d").is_none());
+            assert!(
+                trash_into(&item, &open, "d") == Err(super::super::freedesktop::NotTrashed::Unsafe)
+            );
             let real = dir.path().join("Elsewhere");
             std::fs::create_dir_all(&real).expect("real");
             let linked = dir.path().join("LinkedTrash");
             std::os::unix::fs::symlink(&real, &linked).expect("link");
-            assert!(trash_into(&item, &linked, "d").is_none());
+            assert!(
+                trash_into(&item, &linked, "d")
+                    == Err(super::super::freedesktop::NotTrashed::Unsafe)
+            );
             let inner = dir.path().join("InnerLink");
             std::fs::create_dir(&inner).expect("trash");
             std::fs::set_permissions(&inner, std::fs::Permissions::from_mode(0o700)).expect("mode");
             std::os::unix::fs::symlink(&real, inner.join("files")).expect("files link");
-            assert!(trash_into(&item, &inner, "d").is_none());
+            assert!(
+                trash_into(&item, &inner, "d")
+                    == Err(super::super::freedesktop::NotTrashed::Unsafe)
+            );
             assert_eq!(std::fs::read_to_string(&item).expect("kept"), "mine");
             assert!(std::fs::read_dir(&real).expect("real").next().is_none());
         }
@@ -841,7 +910,7 @@ mod tests {
             std::fs::write(folder.join("inner/state.json"), "{}").expect("file");
             let landed = trash_into(&folder, &trash, "d").expect("moved");
             assert!(landed.join("inner/state.json").is_file());
-            assert!(trash_into(&dir.path().join("gone"), &trash, "d").is_none());
+            assert!(trash_into(&dir.path().join("gone"), &trash, "d").is_err());
             assert!(
                 std::fs::read_dir(trash.join("info"))
                     .expect("info")
@@ -910,5 +979,47 @@ mod tests {
         std::fs::write(&item, "x").expect("item");
         assert!(!super::os::reveal_with(&item, |_| false));
         assert!(!super::os::reveal_with(&dir.path().join("gone"), |_| false));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_failed_com_start_never_leaves_an_apartment_it_never_entered() {
+        use std::sync::atomic::Ordering;
+        let before = super::recycle::LEFT.load(Ordering::SeqCst);
+        let refused = windows_core::HRESULT(0x8001_0106_u32 as i32);
+        assert!(super::recycle::Apartment::admit(refused).is_none());
+        assert_eq!(super::recycle::LEFT.load(Ordering::SeqCst), before);
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn an_unsafe_trash_ends_the_move_without_handing_it_to_gio() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("dir");
+        let item = dir.path().join("notes.txt");
+        std::fs::write(&item, "mine").expect("item");
+        let trash = dir.path().join("Trash");
+        std::fs::create_dir_all(trash.join("files")).expect("files");
+        std::fs::create_dir_all(trash.join("info")).expect("info");
+        std::fs::set_permissions(&trash, std::fs::Permissions::from_mode(0o777)).expect("open");
+        let moved = super::os::trash_with(&item, Some(trash), "d", |_, _| {
+            panic!("gio must not run against a Trash Ardia refused")
+        });
+        assert_eq!(moved, super::Trashed::NotMoved);
+        assert_eq!(std::fs::read_to_string(&item).expect("kept"), "mine");
+        let elsewhere = super::os::trash_with(&item, None, "d", |_, _| super::Trashed::NotMoved);
+        assert_eq!(elsewhere, super::Trashed::NotMoved);
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn a_gio_trash_ardia_cant_find_again_is_not_reported_as_moved() {
+        assert_eq!(super::os::gio_landing(None), super::Trashed::NotMoved);
+        assert_eq!(
+            super::os::gio_landing(Some(std::path::PathBuf::from("/t/files/a"))),
+            super::Trashed::Moved {
+                landed: Some("/t/files/a".to_owned())
+            }
+        );
     }
 }

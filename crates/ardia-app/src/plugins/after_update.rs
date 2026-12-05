@@ -474,15 +474,12 @@ pub fn run_steps(runs: &Runs, run: &Run) -> Outcome {
         release(&run.places, &run.plugin, &run.version);
         return Outcome::Held;
     }
-    let leased = lease(&run.places, &run.plugin, &run.version);
-    if leased == Leased::Failed {
+    let Leased::Held(leased) = lease(&run.places, &run.plugin, &run.version) else {
         release(&run.places, &run.plugin, &run.version);
-        return Outcome::Held;
-    }
+        return Outcome::Failed;
+    };
     let outcome = run_claimed(runs, run);
-    if let Leased::Held(leased) = leased {
-        let _ = std::fs::remove_file(leased);
-    }
+    let _ = std::fs::remove_file(leased);
     release(&run.places, &run.plugin, &run.version);
     outcome
 }

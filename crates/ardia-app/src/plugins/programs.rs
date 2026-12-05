@@ -322,6 +322,14 @@ impl Bin {
                 .unix_mode(0o755)
                 .create(given);
         }
+        if !os::without_links(given) {
+            return Err(refusal(
+                format!(
+                    "{shown} goes through a link, so its launchers couldn't find their programs"
+                ),
+                Cause::BinFolder,
+            ));
+        }
         let real = std::fs::canonicalize(given).map_err(|_| not_owned())?;
         if let Some(confined) = &places.confined
             && !inside(&real, confined)
@@ -391,18 +399,57 @@ impl Bin {
         os::write_launcher(&self.entry(name), target, &self.store)
     }
 
-    fn swap(&self, name: &str, target: &[u8]) -> bool {
-        let temporary = self
-            .path
-            .join(format!(".{}.{}", os::launcher_file(name), unique_tag()));
-        if !os::write_launcher(&temporary, target, &self.store) {
-            return false;
+    fn swap(&self, name: &str, existing: &[u8], target: &[u8]) -> Swapped {
+        self.swap_after(name, existing, target, || {})
+    }
+
+    fn swap_after(
+        &self,
+        name: &str,
+        existing: &[u8],
+        target: &[u8],
+        before_claim: impl FnOnce(),
+    ) -> Swapped {
+        let entry = self.entry(name);
+        let hidden = format!(".{}.{}", os::launcher_file(name), unique_tag());
+        let staged = self.path.join(&hidden);
+        let claimed = self.path.join(format!("{hidden}.old"));
+        if !os::write_launcher(&staged, target, &self.store) {
+            return Swapped::Failed;
         }
-        if std::fs::rename(&temporary, self.entry(name)).is_err() {
-            let _ = std::fs::remove_file(&temporary);
-            return false;
+        let unstaged = |outcome| {
+            let _ = std::fs::remove_file(&staged);
+            outcome
+        };
+        before_claim();
+        if std::fs::rename(&entry, &claimed).is_err() {
+            return unstaged(match self.exists(name) {
+                Some(false) => Swapped::Changed,
+                _ => Swapped::Failed,
+            });
         }
-        true
+        if os::read_launcher(&claimed, &self.store).as_deref() != Some(existing) {
+            if !moved_without_replacing(&claimed, &entry) {
+                log::warn!(
+                    "a launcher that changed while Ardia replaced it was kept as {}",
+                    claimed.display()
+                );
+            }
+            return unstaged(Swapped::Changed);
+        }
+        if moved_without_replacing(&staged, &entry) {
+            let _ = std::fs::remove_file(&claimed);
+            return Swapped::Done;
+        }
+        let taken = self.exists(name) == Some(true);
+        if !moved_without_replacing(&claimed, &entry) {
+            let _ = std::fs::remove_file(&claimed);
+        }
+        unstaged(if taken {
+            Swapped::Changed
+        } else {
+            Swapped::Failed
+        })
     }
 
     fn remove(&self, name: &str) -> bool {
@@ -581,7 +628,25 @@ fn commit_link(
         }
         Seen::Present(_) if now.as_deref() == Some(target) => None,
         Seen::Present(existing) if now.as_ref() != Some(existing) => Some(changed),
-        Seen::Present(_) => (!bin.swap(name, target)).then_some(failed),
+        Seen::Present(existing) => match bin.swap(name, existing, target) {
+            Swapped::Done => None,
+            Swapped::Changed => Some(changed),
+            Swapped::Failed => Some(failed),
+        },
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Swapped {
+    Done,
+    Changed,
+    Failed,
+}
+
+fn moved_without_replacing(from: &Path, to: &Path) -> bool {
+    match (from.to_str(), to.to_str()) {
+        (Some(from), Some(to)) => crate::library_actions::exclusive_rename_path(from, to),
+        _ => false,
     }
 }
 
@@ -1201,9 +1266,13 @@ pub fn install_adopting(
             };
             match snapshot.get(program).cloned().flatten() {
                 Some(target) => {
-                    if bin.target_bytes(program).as_deref() != Some(target.as_slice())
-                        && !bin.swap(program, &target)
-                    {
+                    let now = bin.target_bytes(program);
+                    let put_back = match &now {
+                        Some(now) if *now == target => true,
+                        Some(now) => bin.swap(program, now, &target) == Swapped::Done,
+                        None => false,
+                    };
+                    if !put_back {
                         restored = false;
                     }
                 }

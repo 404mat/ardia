@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::windows::ffi::OsStringExt;
-use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
@@ -164,7 +164,63 @@ const TRUSTED_SIDS: [&str; 3] = [
     "S-1-5-32-544",
     "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
 ];
-const ACE_ALLOWED: u8 = 0;
+const ACE_ALLOWED: u8 = 0x0;
+const ACE_ALLOWED_COMPOUND: u8 = 0x4;
+const ACE_ALLOWED_OBJECT: u8 = 0x5;
+const ACE_ALLOWED_CALLBACK: u8 = 0x9;
+const ACE_ALLOWED_CALLBACK_OBJECT: u8 = 0xB;
+const ACE_INHERIT_ONLY: u8 = 0x8;
+const OBJECT_TYPE_PRESENT: u32 = 0x1;
+const INHERITED_OBJECT_TYPE_PRESENT: u32 = 0x2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Grantee {
+    At(usize),
+    Anyone,
+}
+
+fn word(ace: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(ace.get(at..at + 4)?.try_into().ok()?))
+}
+
+pub(crate) fn ace_grantee(ace: &[u8], rights: u32, counting_inherited: bool) -> Option<Grantee> {
+    let (&kind, &flags) = (ace.first()?, ace.get(1)?);
+    if !matches!(
+        kind,
+        ACE_ALLOWED
+            | ACE_ALLOWED_COMPOUND
+            | ACE_ALLOWED_OBJECT
+            | ACE_ALLOWED_CALLBACK
+            | ACE_ALLOWED_CALLBACK_OBJECT
+    ) {
+        return None;
+    }
+    if flags & ACE_INHERIT_ONLY != 0 && !counting_inherited {
+        return None;
+    }
+    let Some(mask) = word(ace, 4) else {
+        return Some(Grantee::Anyone);
+    };
+    if file_rights(mask) & rights == 0 {
+        return None;
+    }
+    let sid_at = match kind {
+        ACE_ALLOWED | ACE_ALLOWED_CALLBACK => 8,
+        ACE_ALLOWED_OBJECT | ACE_ALLOWED_CALLBACK_OBJECT => {
+            let Some(present) = word(ace, 8) else {
+                return Some(Grantee::Anyone);
+            };
+            12 + 16 * usize::from(present & OBJECT_TYPE_PRESENT != 0)
+                + 16 * usize::from(present & INHERITED_OBJECT_TYPE_PRESENT != 0)
+        }
+        _ => return Some(Grantee::Anyone),
+    };
+    let sid_length = ace.get(sid_at + 1).map(|count| 8 + 4 * usize::from(*count));
+    match sid_length {
+        Some(length) if sid_at + length <= ace.len() => Some(Grantee::At(sid_at)),
+        _ => Some(Grantee::Anyone),
+    }
+}
 pub(crate) const FOLDER_CHANGES: u32 = fs::FILE_ADD_FILE
     | fs::FILE_ADD_SUBDIRECTORY
     | fs::FILE_DELETE_CHILD
@@ -246,12 +302,12 @@ pub(crate) fn open_for_security(path: &Path) -> io::Result<File> {
     )
 }
 
-pub(crate) fn others_may_change(file: &File, rights: u32) -> bool {
+pub(crate) fn others_may_change(file: &File, rights: u32, counting_inherited: bool) -> bool {
     use crate::ipc::socket::identity::{current_default_owner, current_user};
     use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
     use windows_sys::Win32::Security::{
-        ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation,
-        DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetAclInformation, INHERIT_ONLY_ACE,
+        ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation, DACL_SECURITY_INFORMATION,
+        EqualSid, GetAce, GetAclInformation,
     };
     let ours: Vec<Vec<u8>> = [current_user(), current_default_owner()]
         .into_iter()
@@ -305,14 +361,16 @@ pub(crate) fn others_may_change(file: &File, rights: u32) -> bool {
             break;
         }
         let header = unsafe { *(ace as *const ACE_HEADER) };
-        if header.AceType != ACE_ALLOWED || header.AceFlags & (INHERIT_ONLY_ACE as u8) != 0 {
-            continue;
-        }
-        let allowed = ace as *const ACCESS_ALLOWED_ACE;
-        if file_rights(unsafe { (*allowed).Mask }) & rights == 0 {
-            continue;
-        }
-        let sid = unsafe { (&raw const (*allowed).SidStart).cast_mut().cast() };
+        let bytes =
+            unsafe { std::slice::from_raw_parts(ace as *const u8, usize::from(header.AceSize)) };
+        let sid = match ace_grantee(bytes, rights, counting_inherited) {
+            None => continue,
+            Some(Grantee::Anyone) => {
+                granted = true;
+                break;
+            }
+            Some(Grantee::At(offset)) => bytes[offset..].as_ptr().cast_mut().cast(),
+        };
         let trusted = ours
             .iter()
             .any(|ours| unsafe { EqualSid(sid, ours.as_ptr().cast_mut().cast()) } != 0)
@@ -961,7 +1019,7 @@ mod tests {
         std::fs::create_dir(&private).unwrap();
         let file = open_for_security(&private).unwrap();
         assert!(ours(&file));
-        assert!(!others_may_change(&file, FOLDER_CHANGES));
+        assert!(!others_may_change(&file, FOLDER_CHANGES, true));
         let shared = root.join("shared");
         std::fs::create_dir(&shared).unwrap();
         let granted = std::process::Command::new("icacls")
@@ -971,8 +1029,79 @@ mod tests {
             .unwrap();
         assert!(granted.status.success());
         let file = open_for_security(&shared).unwrap();
-        assert!(others_may_change(&file, FOLDER_CHANGES));
-        assert!(others_may_change(&file, ANCESTOR_CHANGES));
+        assert!(others_may_change(&file, FOLDER_CHANGES, true));
+        assert!(others_may_change(&file, ANCESTOR_CHANGES, false));
+        let handed_down = root.join("handed-down");
+        std::fs::create_dir(&handed_down).unwrap();
+        let granted = std::process::Command::new("icacls")
+            .arg(&handed_down)
+            .args(["/grant", "*S-1-1-0:(OI)(CI)(IO)(M)"])
+            .output()
+            .unwrap();
+        assert!(granted.status.success());
+        let file = open_for_security(&handed_down).unwrap();
+        assert!(
+            others_may_change(&file, FOLDER_CHANGES, true),
+            "a grant only the folder's new files inherit still lets others write its launchers"
+        );
+        assert!(!others_may_change(&file, ANCESTOR_CHANGES, false));
+    }
+
+    fn everyone_ace(kind: u8, flags: u8, mask: u32, object: Option<u32>) -> Vec<u8> {
+        let mut ace = vec![kind, flags, 0, 0];
+        ace.extend_from_slice(&mask.to_le_bytes());
+        if let Some(present) = object {
+            ace.extend_from_slice(&present.to_le_bytes());
+            let guids = (present & 0x1 != 0) as usize + (present & 0x2 != 0) as usize;
+            ace.extend(std::iter::repeat_n(0xAB, 16 * guids));
+        }
+        ace.extend_from_slice(&[1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0]);
+        let size = ace.len() as u16;
+        ace[2..4].copy_from_slice(&size.to_le_bytes());
+        ace
+    }
+
+    #[test]
+    fn every_kind_of_allow_entry_is_read_for_who_it_lets_write() {
+        let write = fs::FILE_ADD_FILE;
+        let plain = everyone_ace(0x0, 0, write, None);
+        assert_eq!(
+            ace_grantee(&plain, FOLDER_CHANGES, true),
+            Some(Grantee::At(8))
+        );
+        let conditional = everyone_ace(0x9, 0, write, None);
+        assert_eq!(
+            ace_grantee(&conditional, FOLDER_CHANGES, true),
+            Some(Grantee::At(8))
+        );
+        let inherited_only = everyone_ace(0x0, 0x8 | 0x1, write, None);
+        assert_eq!(
+            ace_grantee(&inherited_only, FOLDER_CHANGES, true),
+            Some(Grantee::At(8))
+        );
+        assert_eq!(ace_grantee(&inherited_only, FOLDER_CHANGES, false), None);
+        let object = everyone_ace(0x5, 0, write, Some(0));
+        assert_eq!(
+            ace_grantee(&object, FOLDER_CHANGES, true),
+            Some(Grantee::At(12))
+        );
+        let typed = everyone_ace(0xB, 0, write, Some(0x3));
+        assert_eq!(
+            ace_grantee(&typed, FOLDER_CHANGES, true),
+            Some(Grantee::At(44))
+        );
+        assert_eq!(
+            ace_grantee(&[0x4, 0, 8, 0, 2, 0, 0, 0], FOLDER_CHANGES, true),
+            Some(Grantee::Anyone)
+        );
+        assert_eq!(
+            ace_grantee(&[0x0, 0, 4, 0], FOLDER_CHANGES, true),
+            Some(Grantee::Anyone)
+        );
+        let denied = everyone_ace(0x1, 0, write, None);
+        assert_eq!(ace_grantee(&denied, FOLDER_CHANGES, true), None);
+        let read_only = everyone_ace(0x0, 0, fs::FILE_LIST_DIRECTORY, None);
+        assert_eq!(ace_grantee(&read_only, FOLDER_CHANGES, true), None);
     }
 
     #[test]
