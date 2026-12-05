@@ -1425,7 +1425,7 @@ impl AppCoordinator {
         }
         let mut showing_windows = false;
         for _ in 0..MAX_PUMP_ROUNDS {
-            let events = self.feed.take_counted();
+            let batch = self.feed.take_batch();
             let jobs: Vec<Job> = self.jobs.lock().drain(..).collect();
             let urls: Vec<crate::counted::Counted<(String, Batch)>> =
                 if self.is_started() && !self.plugins_discovering() {
@@ -1434,13 +1434,13 @@ impl AppCoordinator {
                     Vec::new()
                 };
             let dirty = self.dirty.swap(false, Ordering::AcqRel);
-            if events.is_empty() && jobs.is_empty() && urls.is_empty() && !dirty {
+            if batch.events.is_empty() && jobs.is_empty() && urls.is_empty() && !dirty {
                 break;
             }
             report.rounds += 1;
-            report.events += events.len();
+            report.events += batch.events.len();
             report.jobs += jobs.len();
-            self.apply_counted_events(events);
+            self.apply_engine_batch(batch);
             for job in jobs {
                 job(self);
             }
@@ -6962,7 +6962,7 @@ mod tests {
         download_questions(&app);
         mock.emit(ardia_engine::EngineEvent::QuitCancelled);
         mock.emit(system_quit_attempt("terminateRequested", "2"));
-        drop(app.feed.take_counted());
+        drop(app.feed.take_batch());
         *app.events_ahead.lock() = VecDeque::from([ardia_engine::EngineEvent::QuitCancelled]);
         app.resync();
         assert_eq!(
@@ -6984,7 +6984,7 @@ mod tests {
         let (app, mock) = quitting_app();
         mock.emit(ardia_engine::EngineEvent::WillShutDown);
         mock.emit(ardia_engine::EngineEvent::QuitCancelled);
-        drop(app.feed.take_counted());
+        drop(app.feed.take_batch());
         *app.events_ahead.lock() = VecDeque::from([ardia_engine::EngineEvent::WillShutDown]);
         app.resync();
         app.apply_counted_events(vec![crate::counted::Counted::new(
@@ -7101,7 +7101,7 @@ mod tests {
         mock.emit(ardia_engine::EngineEvent::QuitCancelled);
         mock.emit(ardia_engine::EngineEvent::QuitCancelled);
         mock.emit(system_quit_attempt("terminateRequested", "2"));
-        drop(app.feed.take_counted());
+        drop(app.feed.take_batch());
         *app.events_ahead.lock() = VecDeque::from([ardia_engine::EngineEvent::QuitCancelled]);
         app.quit_cancelled_by_engine();
         assert!(

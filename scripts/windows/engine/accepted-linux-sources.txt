@@ -35,6 +35,7 @@ ac_linux_page_operations.h
 ac_linux_page_prompt_policy.h
 ac_linux_page_prompts.h
 ac_linux_page_prompts_internal.h
+ac_linux_password_prompts.cc
 ac_linux_popup_geometry.h
 ac_linux_session.cc
 ac_linux_session.h
