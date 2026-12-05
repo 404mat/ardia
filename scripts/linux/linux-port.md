@@ -71,13 +71,16 @@ shared document names). The GPUI app keeps its documents in `${XDG_DATA_HOME:-~/
     inside the staging folder: `.holding-<pid>-<ns>-<n>` for what rollback takes out of the profile,
     `.checking-<pid>-<ns>-<n>` for staged files being cleared. Replay reads only the holding folders: a held entry
     that is the same file (device and inode) as the live name is dropped when it is the imported copy (a take-out cut
-    short, so the live copy is taken out again) and kept otherwise; a held imported copy is dropped; anything else (a
-    folder, an unreadable file) goes back to its name. Before such a file goes back, the journal is rewritten to list
+    short, so the live copy is taken out again) and kept otherwise; a held imported copy is dropped; a held file that
+    can't be read stops replay with the journal kept, so a later start checks it; anything else (a folder, a changed
+    file) goes back to its name. Before such a file goes back, the journal is rewritten to list
     it as kept, so however often replay is interrupted that name and the original set aside for it are left alone. A
     checking folder only ever returns files to the staging folder. Files staged by a failed import are removed only if
     they are still the files (device and inode) it created. Recovery opens the staging folder once and hands that
-    descriptor to rollback and commit. A folder is removed by moving it, exclusively, into a fresh private
-    `.retiring-` folder, checking it is the one opened, and removing it there; otherwise it is moved back or left.
+    descriptor to rollback and commit. A folder (a holding or checking folder, the staging folder, the set-aside
+    folder or a `Backups` folder the import made) is removed by moving it, exclusively, into a fresh private
+    `.retiring-` folder, checking it is the one opened and empty, and removing it there; otherwise it is moved back or
+    left.
     Staging folders no journal owns are never swept.
     A marker that isn't yet synced to disk, or a journal that can't be cleared, stops the start; the next start
     finishes the import.

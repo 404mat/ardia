@@ -926,9 +926,13 @@ mod imp {
                 let here = data
                     .identity_of(&name)
                     .map_err(|problem| looked(&format!("looking for {name}"), problem))?;
-                let imported = imported_copy(&held, &name, journal);
+                let held_imported = imported(&held, &name, journal).map_err(|problem| {
+                    format!(
+                        "{entry}/{name} can't be read to tell whether the import put it there ({problem}), so the journal stays for a later start"
+                    )
+                })?;
                 if here.is_some() && here == held_identity {
-                    if imported {
+                    if held_imported {
                         held.remove_file(&name).map_err(|problem| {
                             looked(&format!("dropping {entry}/{name}"), problem)
                         })?;
@@ -936,7 +940,7 @@ mod imp {
                         kept = true;
                         settled.push(name);
                     }
-                } else if imported {
+                } else if held_imported {
                     held.remove_file(&name)
                         .map_err(|problem| looked(&format!("dropping {entry}/{name}"), problem))?;
                 } else {
@@ -1117,20 +1121,24 @@ mod imp {
             .chain(&journal.kept)
             .any(|name| journal.in_the_way.contains(name));
         if !aside_kept {
-            if let (Some(backups), Some(aside_name)) = (&backups, journal.aside.as_deref()) {
+            if let (Some(backups), Some(aside_name), Some(aside)) =
+                (&backups, journal.aside.as_deref(), &aside)
+            {
                 step(
                     format!("removing {aside_name}"),
-                    backups.remove_dir(aside_name),
+                    retire_dir(backups, aside_name, aside),
                 );
                 step(
                     format!("syncing {}", crate::adopt::BACKUPS_DIR),
                     backups.sync(),
                 );
             }
-            if journal.backups_made {
+            if journal.backups_made
+                && let Some(backups) = &backups
+            {
                 step(
                     format!("removing {}", crate::adopt::BACKUPS_DIR),
-                    data.remove_dir(crate::adopt::BACKUPS_DIR),
+                    retire_dir(data, crate::adopt::BACKUPS_DIR, backups),
                 );
             }
         }

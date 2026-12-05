@@ -1236,17 +1236,26 @@ fn an_imported_copy_left_under_two_names_by_a_crashed_take_out_is_removed_from_b
 }
 
 #[test]
-fn a_changed_file_put_back_by_replay_is_kept_with_its_original_and_never_read_again() {
+fn a_held_file_that_cant_be_read_keeps_the_journal_and_goes_back_once_it_can_be_checked() {
     use std::os::unix::fs::PermissionsExt;
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
     let (_engine, data) = crashed_before_the_marker(102);
     let staging = data.path().join(format!("{STAGING_PREFIX}102"));
     let held = holding_in(&staging).join(SESSION);
     std::fs::remove_file(data.path().join(SESSION)).unwrap();
     std::fs::write(&held, "a session the user saved meanwhile").unwrap();
     std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o000)).unwrap();
+    assert!(matches!(
+        recover_in(data.path()),
+        Err(Failure::Stranded { .. })
+    ));
+    assert!(data.path().join(JOURNAL_FILE).is_file());
+    assert!(held.exists());
+    assert!(!data.path().join(SESSION).exists());
+    std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o600)).unwrap();
     assert_eq!(recover_in(data.path()).unwrap(), Recovered::RolledBack);
-    let live = data.path().join(SESSION);
-    std::fs::set_permissions(&live, std::fs::Permissions::from_mode(0o600)).unwrap();
     assert_eq!(
         read(data.path(), SESSION),
         "a session the user saved meanwhile"
@@ -1254,6 +1263,41 @@ fn a_changed_file_put_back_by_replay_is_kept_with_its_original_and_never_read_ag
     assert_eq!(read(&set_aside(data.path(), 102), SESSION), "fresh session");
     assert_eq!(read(data.path(), "onboarding.json"), "fresh onboarding");
     assert!(!data.path().join("sync-state.nns").exists());
+    assert!(!data.path().join(JOURNAL_FILE).exists());
+}
+
+#[test]
+fn a_backup_folder_swapped_in_at_its_name_during_rollback_is_never_removed() {
+    let (_engine, data) = crashed_before_the_marker(108);
+    let backups = data.path().join(crate::adopt::BACKUPS_DIR);
+    let aside = set_aside(data.path(), 108);
+    let moved = backups.join("moved-aside");
+    let swapped = std::cell::Cell::new(false);
+    let swapping = |step: usize| -> std::io::Result<()> {
+        if step == imp::ROLLBACK_TAKING && !swapped.get() {
+            swapped.set(true);
+            std::fs::rename(&aside, &moved)?;
+            std::fs::create_dir(&aside)?;
+        }
+        Ok(())
+    };
+    let (dir, _) = imp::open_folder(data.path()).unwrap();
+    assert_eq!(
+        imp::recover_with(&dir, &swapping).unwrap(),
+        Recovered::RolledBack
+    );
+    assert!(swapped.get());
+    assert_eq!(read(data.path(), SESSION), "fresh session");
+    assert_eq!(read(data.path(), "onboarding.json"), "fresh onboarding");
+    assert!(aside.is_dir());
+    assert!(moved.is_dir());
+    assert!(std::fs::read_dir(data.path()).unwrap().all(|entry| {
+        !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".retiring-")
+    }));
     assert!(!data.path().join(JOURNAL_FILE).exists());
 }
 
