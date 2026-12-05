@@ -103,6 +103,13 @@ pub const SETTINGS_SIZE: [f32; 2] = [820.0, 640.0];
 pub const SETTINGS_MIN_SIZE: [f32; 2] = [720.0, 480.0];
 
 pub fn shortcut_of(keystroke: &Keystroke) -> Option<Shortcut> {
+    shortcut_of_on(ardia_state::shortcuts::Platform::current(), keystroke)
+}
+
+pub fn shortcut_of_on(
+    platform: ardia_state::shortcuts::Platform,
+    keystroke: &Keystroke,
+) -> Option<Shortcut> {
     let name = keystroke.key.as_str();
     let key = match name {
         "up" => Key::Up,
@@ -137,13 +144,18 @@ pub fn shortcut_of(keystroke: &Keystroke) -> Option<Shortcut> {
     if !(m.platform || m.control || m.alt || function_key) {
         return None;
     }
+    let (control, command) = if platform.is_mac() {
+        (m.control, m.platform)
+    } else {
+        (m.platform, m.control)
+    };
     Some(Shortcut::new(
         key,
         Modifiers {
-            control: m.control,
+            control,
             option: m.alt,
             shift: m.shift,
-            command: m.platform,
+            command,
             function: m.function && !function_key,
         },
     ))
@@ -1566,11 +1578,6 @@ impl SettingsWindowView {
                 let Some(shortcut) = shortcut_of(&keystroke) else {
                     return;
                 };
-                let shortcut = keybindings::desktop_quit_modifiers(
-                    ardia_state::shortcuts::Platform::current(),
-                    &id,
-                    shortcut,
-                );
                 cx.stop_propagation();
                 let _ = view.update(cx, |view, cx| {
                     let before = view.hide_tabs_keys_here(&id);
@@ -2738,18 +2745,35 @@ mod tests {
 
     #[test]
     fn recorded_keys_become_shortcuts() {
-        let shortcut =
-            shortcut_of(&Keystroke::parse("cmd-shift-y").expect("parses")).expect("a shortcut");
-        assert_eq!(shortcut, Shortcut::parse_glyphs("⇧⌘Y").expect("parses"));
-        assert!(shortcut_of(&Keystroke::parse("y").expect("parses")).is_none());
-        assert!(shortcut_of(&Keystroke::parse("cmd-escape").expect("parses")).is_none());
+        use ardia_state::shortcuts::Platform;
+        let mac = |keys: &'static str| {
+            shortcut_of_on(Platform::Mac, &Keystroke::parse(keys).expect("parses"))
+        };
+        assert_eq!(mac("cmd-shift-y"), Shortcut::parse_glyphs("⇧⌘Y"));
+        assert!(mac("y").is_none());
+        assert!(mac("cmd-escape").is_none());
         assert_eq!(
-            shortcut_of(&Keystroke::parse("f5").expect("parses")),
+            mac("f5"),
             Some(Shortcut::new(Key::Function(5), Modifiers::NONE))
         );
-        assert_eq!(
-            shortcut_of(&Keystroke::parse("ctrl-alt-left").expect("parses")),
-            Shortcut::parse_glyphs("⌃⌥←")
-        );
+        assert_eq!(mac("ctrl-alt-left"), Shortcut::parse_glyphs("⌃⌥←"));
+    }
+
+    #[test]
+    fn on_windows_and_linux_ctrl_records_as_the_primary_modifier_the_labels_show() {
+        use ardia_state::shortcuts::Platform;
+        for platform in [Platform::Windows, Platform::Linux] {
+            let desktop = |keys: &'static str| {
+                shortcut_of_on(platform, &Keystroke::parse(keys).expect("parses"))
+            };
+            assert_eq!(desktop("ctrl-shift-y"), Shortcut::parse_glyphs("⇧⌘Y"));
+            assert_eq!(desktop("super-alt-left"), Shortcut::parse_glyphs("⌃⌥←"));
+            let recorded = desktop("ctrl-,").expect("a shortcut");
+            assert_eq!(recorded.format(platform), "Ctrl+,");
+            assert_eq!(
+                crate::keybindings::keystroke_on(platform, &recorded).as_deref(),
+                Some("ctrl-,")
+            );
+        }
     }
 }

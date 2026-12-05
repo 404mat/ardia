@@ -200,7 +200,7 @@ fn surfaces_mount_render_and_run_actions_and_shortcuts(cx: &mut TestAppContext) 
     assert!(!ran);
     let focus = view.read_with(&cx, |view, _| view.focus_handle().clone());
     cx.update(|window, cx| window.focus(&focus, cx));
-    cx.simulate_keystrokes("cmd-shift-o");
+    cx.simulate_keystrokes(&crate::tests::support::chord("cmd-shift-o"));
     assert!(fake.calls().contains(&Call::Open("https://a.test/".into())));
     let copy = check_plugin_node(
         &json!({"type": "Action", "props": {"copy": "text", "onAction": {"__handler": "h1"}}}),
@@ -263,7 +263,7 @@ fn an_action_run_by_its_shortcut_is_counted(cx: &mut TestAppContext) {
     let _ = ardia_telemetry::counts::take(on.as_ref());
     let focus = view.read_with(&cx, |view, _| view.focus_handle().clone());
     cx.update(|window, cx| window.focus(&focus, cx));
-    cx.simulate_keystrokes("cmd-shift-o");
+    cx.simulate_keystrokes(&crate::tests::support::chord("cmd-shift-o"));
     assert!(fake.calls().contains(&Call::Open("https://a.test/".into())));
     let counted = ardia_telemetry::counts::take(on.as_ref());
     assert_eq!(counted.get("plugin_action_shortcuts"), Some(&json!(1)));

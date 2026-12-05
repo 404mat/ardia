@@ -316,7 +316,24 @@ fn list_scrolling(window: &str, key: &str, offset: f32, now: Instant) -> bool {
     })
 }
 
-pub(crate) struct Frames(pub bool);
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Frames {
+    Still,
+    Ambient,
+    Interactive,
+}
+
+impl Frames {
+    pub(crate) fn for_motion(interactive: bool, ambient: bool) -> Self {
+        if interactive {
+            Frames::Interactive
+        } else if ambient {
+            Frames::Ambient
+        } else {
+            Frames::Still
+        }
+    }
+}
 
 impl Element for Frames {
     type RequestLayoutState = ();
@@ -353,8 +370,10 @@ impl Element for Frames {
         window: &mut Window,
         _cx: &mut App,
     ) -> Self::PrepaintState {
-        if self.0 {
-            window.request_animation_frame();
+        match self {
+            Frames::Interactive => window.request_interactive_frame(),
+            Frames::Ambient => window.request_animation_frame(),
+            Frames::Still => {}
         }
     }
 
@@ -1902,7 +1921,7 @@ pub fn sidebar_body(c: &Chrome) -> AnyElement {
         0.0
     };
     let page_height = (c.layout.height - c.layout.header - field - footer_height(c)).max(0.0);
-    let moving = pager_moving || footer_moving(&window_key, now);
+    let frames = Frames::for_motion(pager_moving, footer_moving(&window_key, now));
     let swipe: SwipeHandler = std::rc::Rc::new(swipe_handler(c, c.layout.sidebar_width));
     let surface = c;
     let ink = c.ink();
@@ -1933,7 +1952,7 @@ pub fn sidebar_body(c: &Chrome) -> AnyElement {
         .when(arc, |this| this.child(address_field(c)))
         .child(pages(c, position, index, page_height))
         .children(footer(c, position))
-        .child(Frames(moving))
+        .child(frames)
         .child(folders::folder_panel(
             surface,
             &surface.sections.tiles,

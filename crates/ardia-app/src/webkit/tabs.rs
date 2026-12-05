@@ -388,6 +388,8 @@ impl AppCoordinator {
     }
 
     pub(crate) fn forget_webkit_page(&self, tab: &TabId) {
+        self.drop_page_requests(tab, true);
+        page::forget_external_asks(tab);
         self.end_upload_arms_for_unbound_tab(tab);
         self.leave_webkit_site(tab);
         self.webkit_services_closed(tab);
@@ -775,6 +777,7 @@ impl AppCoordinator {
                 if finished_pending {
                     self.finish_webkit_load(&tab);
                 }
+                self.drop_app_link_asks_of_left_document(&tab, true);
                 self.note_document(&tab, PageEngine::Webkit);
                 self.note_document_committed_for_file_arms();
                 crate::control_events::note_webkit_commit(&tab);

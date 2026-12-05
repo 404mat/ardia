@@ -63,6 +63,7 @@ pub struct ChromeLayout {
     pub header: f32,
     pub first_row_top: f32,
     pub card: Rect,
+    pub(crate) undocked_card_width: f32,
     pub toolbar: f32,
     pub strip: Option<Rect>,
     pub lights: Option<[f32; 2]>,
@@ -79,6 +80,21 @@ impl ChromeLayout {
             self.card.w,
             (self.card.h - self.toolbar).max(0.0),
         )
+    }
+
+    pub(crate) fn reserve_side_panel_room(&mut self, room: f32) {
+        self.card.w = (self.card.w - room).max(0.0);
+        self.undocked_card_width = (self.undocked_card_width - room).max(0.0);
+    }
+
+    pub(crate) fn native_page(&self, dock_sliding: bool) -> Rect {
+        let page = self.page();
+        let width = self.undocked_card_width;
+        if dock_sliding && self.layout != EffectiveLayout::TopStrip && width > page.w {
+            Rect::new(self.frame.inset, page.y, width, page.h)
+        } else {
+            page
+        }
     }
 
     pub fn resting_peek(&self) -> Rect {
@@ -194,6 +210,7 @@ fn docked_layout(input: LayoutInput) -> ChromeLayout {
             header,
             first_row_top,
             card,
+            undocked_card_width: card.w,
             toolbar: row.height,
             strip,
             lights: strip
@@ -276,6 +293,7 @@ fn docked_layout(input: LayoutInput) -> ChromeLayout {
         header,
         first_row_top,
         card,
+        undocked_card_width: (width - 2.0 * inset).max(0.0),
         toolbar: if arc { 0.0 } else { row.height },
         strip: None,
         lights: visible_lights,
@@ -687,13 +705,48 @@ mod tests {
     }
 
     #[test]
+    fn dock_viewport_keeps_trailing_panel_reservations_as_the_window_changes() {
+        for trailing in [false, true] {
+            for (width, extension_room, plugin_room) in [
+                (1512.0, 372.0, 0.0),
+                (1512.0, 0.0, 284.0),
+                (1240.0, 422.0, 324.0),
+                (600.0, 422.0, 324.0),
+            ] {
+                let mut parameters = input(EffectiveLayout::Sidebar, 9.0);
+                parameters.width = width;
+                parameters.trailing = trailing;
+                let frame = |dock| {
+                    let mut layout = chrome_layout(LayoutInput { dock, ..parameters });
+                    layout.reserve_side_panel_room(extension_room + plugin_room);
+                    layout
+                };
+                let undocked = frame(0.0).page();
+                for dock in [0.0, 0.25, 0.75, 1.0, 0.75, 0.25, 0.0] {
+                    let layout = frame(dock);
+                    let native = layout.native_page(true);
+                    assert_eq!(
+                        native.w, undocked.w,
+                        "dock {dock}, right {trailing}, window {width}"
+                    );
+                    if native.w > 0.0 {
+                        assert_eq!(native, undocked);
+                    }
+                    assert_eq!(layout.native_page(false), layout.page());
+                    assert!(layout.page().w <= undocked.w);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn frame_drag_strips_avoid_sidebar_resize_handle_and_side_panel() {
         for trailing in [false, true] {
             let mut docked = input(EffectiveLayout::Sidebar, 12.0);
             docked.trailing = trailing;
             let mut layout = chrome_layout(docked);
             let side_panel = Rect::new(layout.card.right() - 320.0, 12.0, 320.0, 925.0);
-            layout.card.w -= 332.0;
+            layout.reserve_side_panel_room(332.0);
             let strips = frame_drag_rects(&layout, false, false);
             assert_eq!(strips.len(), 3);
             for strip in &strips {
