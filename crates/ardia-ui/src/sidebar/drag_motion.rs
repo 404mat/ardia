@@ -509,6 +509,46 @@ pub struct Landing {
     pub from: Point<f32>,
     pub to: Point<f32>,
     pub since: Instant,
+    pub row: Option<TabId>,
+    pub dropped_pass: u64,
+    pub followed: bool,
+    pub guessed: bool,
+    pub placed: bool,
+}
+
+impl Landing {
+    fn at(&self, p: f32) -> Point<f32> {
+        point(
+            self.from.x + (self.to.x - self.from.x) * p,
+            self.from.y + (self.to.y - self.from.y) * p,
+        )
+    }
+
+    fn follow_row(&mut self, window: &str, since: u64, now: Instant) {
+        let Some(placed) = self
+            .row
+            .as_ref()
+            .and_then(|row| crate::sidebar::list_motion::row_origin_since(window, row, since))
+        else {
+            return;
+        };
+        self.placed = true;
+        let p = landing_progress(self, now);
+        let off = (placed.x - self.to.x)
+            .abs()
+            .max((placed.y - self.to.y).abs());
+        if p >= 1.0 || off < 0.5 {
+            return;
+        }
+        let at = self.at(p);
+        let rest = 1.0 - p;
+        self.from = point((at.x - p * placed.x) / rest, (at.y - p * placed.y) / rest);
+        self.to = placed;
+        if !self.followed {
+            self.followed = true;
+            ardia_telemetry::counts::count("sidebar_landings_moved_to_placed_row");
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -516,8 +556,10 @@ pub struct Settle {
     pub source: TabId,
     pub room: Room,
     pub order: Rc<Vec<TabId>>,
+    pub lanes: Option<Rc<crate::sidebar::drag::DropLanes>>,
     pub since: Instant,
     pub released: bool,
+    pub released_pass: Option<u64>,
     pub until_landed: bool,
     pub landing: Option<Landing>,
     pub group: Option<ardia_state::GroupId>,
@@ -535,12 +577,18 @@ pub fn clear_settle(window: &str) {
     SETTLES.with(|s| s.borrow_mut().remove(window));
 }
 
-pub fn note_order(window: &str, order: &[TabId]) {
+pub fn note_order(window: &str, order: &[TabId], lanes: &crate::sidebar::drag::DropLanes) {
     SETTLES.with(|s| {
         if let Some(settle) = s.borrow_mut().get_mut(window)
-            && settle.order.as_slice() != order
+            && !settle.released
+            && (settle.order.as_slice() != order
+                || settle
+                    .lanes
+                    .as_ref()
+                    .is_some_and(|at_drop| **at_drop != *lanes))
         {
             settle.released = true;
+            settle.released_pass = Some(crate::sidebar::list_motion::pass(window));
         }
     });
 }
@@ -723,6 +771,7 @@ pub fn row_room(window: &str, tab: &TabId) -> Option<RowRoom> {
             return RowRoom {
                 hidden,
                 moving: landing.is_some(),
+                collapse: hidden.then(|| Metrics::now().pitch),
                 ..RowRoom::default()
             };
         }
@@ -769,20 +818,27 @@ fn open_room(window: &str, key: &RoomKey) -> Option<(f32, bool)> {
 
 pub fn landing_ghost(window: &str) -> Option<AnyElement> {
     let (landing, p) = with_settle(window, |settle, now| {
-        settle
-            .landing
-            .clone()
-            .map(|l| {
-                let p = landing_progress(&l, now);
-                (l, p)
-            })
-            .filter(|(_, p)| *p < 1.0)
+        let released = settle.released;
+        let released_pass = settle.released_pass;
+        let landing = settle.landing.as_mut()?;
+        let since = released_pass.unwrap_or(landing.dropped_pass);
+        if released {
+            landing.follow_row(window, since, now);
+        }
+        if landing.row.is_some()
+            && !landing.placed
+            && (landing.guessed || released)
+            && crate::sidebar::list_motion::pass(window) >= since + 2
+        {
+            settle.landing = None;
+            return None;
+        }
+        let landing = settle.landing.as_ref()?;
+        let p = landing_progress(landing, now);
+        (p < 1.0).then(|| (landing.clone(), p))
     })
     .flatten()?;
-    let at = point(
-        landing.from.x + (landing.to.x - landing.from.x) * p,
-        landing.from.y + (landing.to.y - landing.from.y) * p,
-    );
+    let at = landing.at(p);
     Some(
         deferred(
             anchored()
@@ -804,6 +860,11 @@ pub fn landing_ghost(window: &str) -> Option<AnyElement> {
         .with_priority(2)
         .into_any_element(),
     )
+}
+
+#[cfg(test)]
+pub fn landing_target(window: &str) -> Option<Point<f32>> {
+    with_settle(window, |settle, _| settle.landing.as_ref().map(|l| l.to)).flatten()
 }
 
 pub fn retarget_later(window_key: &str, after: Duration, win: &mut Window, cx: &mut App) {
@@ -1146,6 +1207,8 @@ mod tests {
                 source: TabId::from("t"),
                 room: Room::default(),
                 order: Rc::new(vec![TabId::from("t")]),
+                lanes: None,
+                released_pass: None,
                 since: Instant::now(),
                 released: false,
                 until_landed,
@@ -1161,7 +1224,7 @@ mod tests {
         assert!(row_room("refused", &TabId::from("t")).is_none());
         waiting_settle("pinning", false);
         assert!(row_room("pinning", &TabId::from("t")).is_some_and(|r| r.hidden));
-        note_order("pinning", &[]);
+        note_order("pinning", &[], &crate::sidebar::drag::DropLanes::default());
         assert!(row_room("pinning", &TabId::from("t")).is_none());
     }
 
