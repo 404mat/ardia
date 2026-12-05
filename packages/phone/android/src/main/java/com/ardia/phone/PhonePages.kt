@@ -188,6 +188,10 @@ object PhonePages {
 
     fun forgetSnapshots(pageId: String) = visuals.forget(pageId)
 
+    fun prepareNewPage() {
+        if (hostIsResumed()) shared?.prepareNewWebView()
+    }
+
     fun open(context: Context, pageId: String, url: String?, title: String?, isPrivate: Boolean, savedState: String?, waitForSavedState: Boolean = false): Page? {
         val engine = engine(context)
         val existing = engine.existing(pageId)

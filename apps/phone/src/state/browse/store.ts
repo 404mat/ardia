@@ -197,9 +197,10 @@ const show = (surface: Surface) => {
   useBrowse.setState({ surface });
 };
 
-export function openPage(url: string, origin: TabOrigin) {
+export function openPage(url: string, origin: TabOrigin, beforeOpen?: () => void) {
   showPulledPage();
   takeLeavingPicture(null);
+  beforeOpen?.();
   dismissSearch("submitted");
   const tab = openNewTab({ url, origin });
   if (origin === "search" && !tab.isPrivate) countUsage("searches");
@@ -230,10 +231,10 @@ export function closeTabBackToOpeningApp(id: string): boolean {
   return true;
 }
 
-export function submitSearch(text: string): boolean {
+export function submitSearch(text: string, beforeOpen?: () => void): boolean {
   const target = enterTarget(text);
   if (!target) return false;
-  openPage(target.url, target.origin);
+  openPage(target.url, target.origin, beforeOpen);
   return true;
 }
 
@@ -264,7 +265,7 @@ export function pasteAndGoCurrentTab() {
   });
 }
 
-export function activateRow(row: TrayRow) {
+export function activateRow(row: TrayRow, beforeOpen?: () => void) {
   if (row.kind === "browseForMe") {
     startBrowseForMe(row.query);
     return;
@@ -281,7 +282,7 @@ export function activateRow(row: TrayRow) {
       const tap = pasteTap(pasted, (text) => enterTarget(text)?.origin === "typed");
       if (!endPasteRead(session, tap.go !== null)) return;
       if (!startedIncognito && !useTabs.getState().incognito) countUsage(tap.count);
-      if (tap.go) submitSearch(tap.go);
+      if (tap.go) submitSearch(tap.go, beforeOpen);
     });
     return;
   }
@@ -290,7 +291,7 @@ export function activateRow(row: TrayRow) {
     return;
   }
   const target = rowTarget(row);
-  if (target) openPage(target.url, target.origin);
+  if (target) openPage(target.url, target.origin, beforeOpen);
 }
 
 function copyCalculation(value: string) {
@@ -1247,7 +1248,7 @@ function pageVisited(id: string, url: string, reported: string, kind: VisitKind)
   if (!tab) return;
   const title = pageNavigation(id)?.failure ? "" : reported;
   if (kind !== "restored") saveFrontTabSoon(id);
-  if (isSyncableUrl(url)) updateTabById(id, { url, title: title.trim() ? title : undefined });
+  if (isSyncableUrl(url)) updateTabById(id, { url: url === tab.url ? undefined : url, title: title.trim() ? title : undefined });
   const transition = transitions[kind];
   if (!transition || tab.isPrivate) return;
   if (warmedPages.has(id) && currentTabs().selectedId !== id) {
