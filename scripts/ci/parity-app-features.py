@@ -354,6 +354,8 @@ edit.onclick=async e=>{{if(!e.isTrusted || !navigator.userActivation.hasBeenActi
  user32.GetAncestor.argtypes=[wt.HWND,wt.UINT];user32.GetAncestor.restype=wt.HWND
  user32.GetWindowThreadProcessId.argtypes=[wt.HWND,ct.POINTER(wt.DWORD)]
  user32.GetWindowRect.argtypes=[wt.HWND,ct.POINTER(wt.RECT)]
+ user32.GetWindowTextW.argtypes=[wt.HWND,wt.LPWSTR,ct.c_int]
+ user32.keybd_event.argtypes=[wt.BYTE,wt.BYTE,wt.DWORD,ct.c_size_t]
  def normal_page_click():
   hwnd=user32.GetForegroundWindow();pid=wt.DWORD();rect=wt.RECT()
   user32.GetWindowThreadProcessId(hwnd,ct.byref(pid))
@@ -387,8 +389,17 @@ edit.onclick=async e=>{{if(!e.isTrusted || !navigator.userActivation.hasBeenActi
   ui('act',node['id'])
   save(stage+'-choice',{'button':node,'reports':list(hits)})
  choose('Delete Profile','profile-confirmation')
- for index in range(2):
-  choose('Leave',f'page-leave-{index}')
+ for index,doc in enumerate(('first','second')):
+  until(lambda:'/report/leave/'+doc in hits,12)
+  time.sleep(1)
+  stage=f'page-leave-{index}'
+  shot(stage)
+  hwnd=user32.GetForegroundWindow();pid=wt.DWORD();title=ct.create_unicode_buffer(512)
+  user32.GetWindowThreadProcessId(hwnd,ct.byref(pid));user32.GetWindowTextW(hwnd,title,len(title))
+  if pid.value!=proc.pid or title.value!='Unsaved /'+doc:raise Blocked('the expected edited page must own the foreground for native Leave input')
+  save(stage+'-reports',list(hits))
+  user32.keybd_event(13,0,0,0);user32.keybd_event(13,0,2,0)
+  save(stage+'-choice',{'input':'normal native Enter on the focused Leave button','page':doc,'foreground':title.value,'pid':pid.value,'reports':list(hits)})
  reply=result.get(timeout=45)
  save('profile-delete-reply',repr(reply) if isinstance(reply,Exception) else reply)
  save('after-deletion-state',{'status':rpc('status'),'windows':rpc('windows'),'tabs':rpc('list_tabs'),'profiles':rpc('profiles.list'),'reports':list(hits)})
