@@ -245,7 +245,6 @@ fn an_action_run_by_its_shortcut_is_counted(cx: &mut TestAppContext) {
         poster: None,
         continuing: true,
         launch_props: Map::new(),
-        io_dir: None,
     });
     let on = ardia_telemetry::consent_now();
     assert!(on.is_some(), "sharing is on for this test");

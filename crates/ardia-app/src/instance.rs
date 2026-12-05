@@ -540,36 +540,11 @@ pub fn deliver_queued(
 pub struct InstanceLock {
     _file: File,
     path: PathBuf,
-    folder: Option<(u64, u64)>,
-    pinned: Option<crate::webui_import::DataFolder>,
 }
 
 impl InstanceLock {
     pub fn path(&self) -> &Path {
         &self.path
-    }
-
-    pub fn bound_to(mut self, folder: (u64, u64)) -> Self {
-        self.folder = Some(folder);
-        self
-    }
-
-    pub fn pinning(mut self, folder: crate::webui_import::DataFolder) -> Self {
-        self.pinned = Some(folder);
-        self
-    }
-
-    #[cfg(unix)]
-    pub fn holds(&self, data_dir: &Path) -> bool {
-        use std::os::unix::fs::MetadataExt;
-        self.folder.is_none_or(|folder| {
-            std::fs::metadata(data_dir).is_ok_and(|meta| (meta.dev(), meta.ino()) == folder)
-        })
-    }
-
-    #[cfg(not(unix))]
-    pub fn holds(&self, _: &Path) -> bool {
-        true
     }
 }
 
@@ -590,7 +565,7 @@ pub fn claim(data_dir: &Path) -> io::Result<Claim> {
         options.custom_flags(libc::O_NOFOLLOW);
     }
     #[cfg_attr(not(unix), allow(clippy::map_identity))]
-    let file = options.open(&path).map_err(|problem| {
+    let mut file = options.open(&path).map_err(|problem| {
         #[cfg(unix)]
         if problem.raw_os_error() == Some(libc::ELOOP) {
             return io::Error::new(
@@ -600,10 +575,6 @@ pub fn claim(data_dir: &Path) -> io::Result<Claim> {
         }
         problem
     })?;
-    claim_file(file, path)
-}
-
-pub fn claim_file(mut file: File, path: PathBuf) -> io::Result<Claim> {
     let meta = file.metadata()?;
     if !meta.is_file() {
         return Err(io::Error::new(
@@ -635,12 +606,7 @@ pub fn claim_file(mut file: File, path: PathBuf) -> io::Result<Claim> {
             file.flush()?;
             #[cfg(windows)]
             write_pid_beside(&path);
-            Ok(Claim::Ours(InstanceLock {
-                _file: file,
-                path,
-                folder: None,
-                pinned: None,
-            }))
+            Ok(Claim::Ours(InstanceLock { _file: file, path }))
         }
         Err(TryLockError::WouldBlock) => {
             let mut text = String::new();
@@ -1680,7 +1646,6 @@ mod tests {
             ipc: true,
             force_release_notes: false,
             kept_engine_dir: None,
-            store_dir: None,
             tab_freezing: true,
         };
         assert_eq!(

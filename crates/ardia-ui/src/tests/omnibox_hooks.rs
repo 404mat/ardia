@@ -102,7 +102,6 @@ fn a_hook_answer_after_sharing_turns_on_never_counts_an_enter_made_with_it_off(
         poster: None,
         continuing: true,
         launch_props: serde_json::Map::new(),
-        io_dir: None,
     });
     let browser = Browser::open_with(cx, |host| {
         host.set_hook_providers(vec![hook("Notes", Some("nt"), false)])
