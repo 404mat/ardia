@@ -148,11 +148,7 @@ fn push_lowercase(text: &str, buf: &mut String) {
         buf.push_str(text);
         buf[start..].make_ascii_lowercase();
     } else {
-        for ch in text.chars() {
-            for lower in ch.to_lowercase() {
-                buf.push(lower);
-            }
-        }
+        buf.push_str(&text.to_lowercase());
     }
 }
 
@@ -804,6 +800,64 @@ mod tests {
         assert_eq!(index.layout("i\u{0307}stanbul", noon).rows.len(), 1);
         assert!(matches_query("münchen", &["https://xn--mnchen-3ya.de/"]));
         assert!(matches_query("i", &["İSTANBUL"]));
+    }
+
+    #[test]
+    fn greek_final_sigma_matches_history_and_downloads() {
+        let noon = Local
+            .with_ymd_and_hms(2026, 11, 26, 12, 0, 0)
+            .single()
+            .unwrap()
+            .timestamp_millis();
+        let history = Arc::new(History::from_entries([
+            entry("https://el.example/os", "ΟΣ", noon),
+            entry(
+                "https://el.example/kosmos",
+                "ΕΛΛΗΝΙΚΟΣ ΚΟΣΜΟΣ",
+                noon - 1_000,
+            ),
+            entry("https://other.example/", "Other Page", noon - 2_000),
+        ]));
+        let mut index = HistoryIndex::default();
+        index.sync(Some(&history));
+        let expected_entries = entries_newest_first(Some(&history));
+
+        for (query, expected_urls) in [
+            (
+                "ΟΣ",
+                vec!["https://el.example/os", "https://el.example/kosmos"],
+            ),
+            (
+                "ος",
+                vec!["https://el.example/os", "https://el.example/kosmos"],
+            ),
+            ("ΚΟΣΜΟΣ", vec!["https://el.example/kosmos"]),
+            ("κοσμος", vec!["https://el.example/kosmos"]),
+        ] {
+            let expected = layout_history(&expected_entries, query, noon);
+            let actual = index.layout(query, noon);
+            assert_eq!(actual, expected, "query={query:?}");
+            assert_eq!(actual.urls(), urls(&expected_urls), "query={query:?}");
+        }
+
+        assert_eq!(search_text(&["ΟΣ"]), "ος");
+        assert_eq!(search_text(&["ΚΟΣΜΟΣ"]), "κοσμος");
+        assert!(matches_query(
+            "ΟΣ",
+            &["ΟΣ_2026.pdf", "https://el.example/download"]
+        ));
+        assert!(matches_query(
+            "ος",
+            &["ΟΣ_2026.pdf", "https://el.example/download"]
+        ));
+        assert!(matches_query(
+            "ΚΟΣΜΟΣ",
+            &["ΚΟΣΜΟΣ 2026.pdf", "https://el.example/download"]
+        ));
+        assert!(matches_query(
+            "κοσμος",
+            &["ΚΟΣΜΟΣ 2026.pdf", "https://el.example/download"]
+        ));
     }
 
     #[test]
