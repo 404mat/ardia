@@ -409,7 +409,7 @@ pub struct Switcher {
     pub offset: f32,
     pub hovered: Option<usize>,
     pub pointer_moved: bool,
-    pub shown_counted: bool,
+    pub drawn: bool,
     pub revealed: Option<(usize, f32)>,
     pub wheeled: bool,
     pub pictured: Option<HashSet<TabId>>,
@@ -560,7 +560,7 @@ pub fn row_to_close(window: &str, now: Instant) -> Option<TabId> {
     SWITCHERS.with(|s| {
         let s = s.borrow();
         let open = s.get(window)?;
-        if !open.visible(now) {
+        if !open.drawn {
             return None;
         }
         open.chosen(now).cloned()
@@ -659,12 +659,27 @@ pub fn is_open(window: &str) -> bool {
     SWITCHERS.with(|s| s.borrow().contains_key(window))
 }
 
-pub fn panel_showing(window: &str) -> bool {
-    SWITCHERS.with(|s| {
-        s.borrow()
-            .get(window)
-            .is_some_and(|open| open.visible(Instant::now()))
-    })
+fn panel_drawn(window: &str) -> bool {
+    SWITCHERS.with(|s| s.borrow().get(window).is_some_and(|open| open.drawn))
+}
+
+pub fn press_catcher(window: &str) -> AnyElement {
+    let key = window.to_owned();
+    gpui::canvas(
+        |_, _, _| {},
+        move |_, _, window: &mut Window, _: &mut App| {
+            window.on_mouse_event(move |_: &gpui::MouseDownEvent, phase, window, _| {
+                if phase == gpui::DispatchPhase::Capture && is_open(&key) && !panel_drawn(&key) {
+                    cancel(&key);
+                    ardia_telemetry::counts::count("tab_switcher_dismissed_by_click");
+                    window.refresh();
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_0()
+    .into_any_element()
 }
 
 pub enum Step {
@@ -751,7 +766,7 @@ pub fn step(state: &BrowserState, window: &str, backward: bool, now: Instant) ->
                 offset: f32::NAN,
                 hovered: None,
                 pointer_moved: false,
-                shown_counted: false,
+                drawn: false,
                 revealed: None,
                 wheeled: false,
                 pictured: None,
@@ -791,7 +806,7 @@ pub fn commit(state: &BrowserState, window: &str, index: Option<usize>) -> Optio
     let now = Instant::now();
     let open = SWITCHERS.with(|s| s.borrow_mut().remove(window))?;
     close_key_up(window);
-    if !open.visible(now) && open.view != TabSwitcherView::None {
+    if !open.drawn && open.view != TabSwitcherView::None {
         ardia_telemetry::counts::count("tab_switcher_quick_switches");
     }
     let id = match index {
@@ -1270,10 +1285,10 @@ pub fn overlay(c: &Chrome) -> Option<AnyElement> {
         return Some(div().child(watcher).children(sweep).into_any_element());
     }
     let overflows = size.count < open.ids.len();
-    if !open.shown_counted {
+    if !open.drawn {
         SWITCHERS.with(|s| {
             if let Some(shown) = s.borrow_mut().get_mut(&key) {
-                shown.shown_counted = true;
+                shown.drawn = true;
             }
         });
         if let Some(field) = shown_field(open.view) {

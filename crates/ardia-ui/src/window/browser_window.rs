@@ -2917,6 +2917,9 @@ impl BrowserWindowView {
 
     fn settle_pending_page_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if crate::sidebar::tab_switcher::is_open(self.window_id.as_str()) {
+            if let Some((_, since)) = &mut self.pending_page_focus {
+                *since = Instant::now();
+            }
             return;
         }
         let Some((tab, since)) = self.pending_page_focus.take() else {
@@ -4775,19 +4778,12 @@ impl BrowserWindowView {
             )
             .track_focus(&self.focus)
             .on_any_mouse_down(cx.listener(Self::keep_focus_on_chrome_press))
-            .capture_any_mouse_down(cx.listener(|view, _, window, _cx| {
-                view.pointer_exited = false;
-                let key = view.window_id.as_str();
-                if crate::sidebar::tab_switcher::is_open(key)
-                    && !crate::sidebar::tab_switcher::panel_showing(key)
-                {
-                    crate::sidebar::tab_switcher::cancel(key);
-                    ardia_telemetry::counts::count("tab_switcher_dismissed_by_click");
-                    window.refresh();
-                }
-            }))
+            .capture_any_mouse_down(cx.listener(|view, _, _, _| view.pointer_exited = false))
             .children(self.backdrop.fallback(window))
             .child(pointer_tracker(cx))
+            .child(crate::sidebar::tab_switcher::press_catcher(
+                self.window_id.as_str(),
+            ))
             .size_full()
             .relative()
             .overflow_hidden()
