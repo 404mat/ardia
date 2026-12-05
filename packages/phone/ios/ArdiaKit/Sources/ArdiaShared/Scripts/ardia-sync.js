@@ -2598,7 +2598,7 @@ __define("packages/sync/src/companion/view.ts", function (exports, __require) {
   __export(exports, "historyList", () => historyList);
   __export(exports, "buildView", () => buildView);
 const { visible } = __require("packages/sync/src/scope.ts");
-                                                   
+const { has, own: ownOf } = __require("packages/sync/src/scopeState.ts");
 const { fromLegacy } = __require("packages/sync/src/companion/legacy.ts");
 const { folderChildren } = __require("packages/sync/src/folders.ts");
 const { lastVisitOf } = __require("packages/sync/src/companion/adapters.ts");
@@ -2696,8 +2696,8 @@ function deviceTabs(scope                        , me        , devices          
 function sendTargets(scope                        , me        , devices                         )           {
   if (!scope) return [];
   return [...devices.values()]
-    .filter((d) => d.id !== me && d.canReceiveTabs && d.id in scope.seen)
-    .sort((a, z) => scope.seen[z.id]  - scope.seen[a.id]  || (a.id < z.id ? -1 : 1))
+    .filter((d) => d.id !== me && d.canReceiveTabs && has(scope.seen, d.id))
+    .sort((a, z) => ownOf(scope.seen, z.id)  - ownOf(scope.seen, a.id)  || (a.id < z.id ? -1 : 1))
     .map((d) => d.id);
 }
 
