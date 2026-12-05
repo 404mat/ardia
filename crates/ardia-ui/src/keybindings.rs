@@ -314,7 +314,19 @@ pub(crate) struct ActiveShiftLayer(ShiftLayer);
 
 impl Global for ActiveShiftLayer {}
 
+thread_local! {
+    static HINT_LAYER: std::cell::RefCell<Option<ShiftLayer>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn hint_layer(platform: Platform) -> ShiftLayer {
+    HINT_LAYER
+        .with_borrow(Option::clone)
+        .unwrap_or_else(|| default_shift_layer(platform))
+}
+
 pub fn set_shift_layer(layer: ShiftLayer, cx: &mut App) -> bool {
+    HINT_LAYER.with_borrow_mut(|held| *held = Some(layer.clone()));
     if cx
         .try_global::<ActiveShiftLayer>()
         .is_some_and(|active| active.0 == layer)
@@ -776,21 +788,24 @@ fn with_hint_map<R>(state: &BrowserState, read: impl FnOnce(&ShortcutMap, Platfo
             const { std::cell::RefCell::new(None) };
     }
     let platform = Platform::current();
-    let key = hint_key(state, platform);
+    let layer = hint_layer(platform);
+    let key = {
+        let mut hasher = DefaultHasher::new();
+        hint_key(state, platform).hash(&mut hasher);
+        layer.hash(&mut hasher);
+        hasher.finish()
+    };
+    let resolve = || {
+        let sources = default_sources(platform, &state.profile_order);
+        resolve_bindings_on(&sources, &state.settings.shortcuts, &layer)
+    };
     RESOLVED.with_borrow_mut(|resolved| {
         if resolved.as_ref().is_none_or(|(held, _)| *held != key) {
-            let sources = default_sources(platform, &state.profile_order);
-            *resolved = Some((key, resolve_bindings(&sources, &state.settings.shortcuts)));
+            *resolved = Some((key, resolve()));
         }
         match resolved.as_ref() {
             Some((_, map)) => read(map, platform),
-            None => {
-                let sources = default_sources(platform, &state.profile_order);
-                read(
-                    &resolve_bindings(&sources, &state.settings.shortcuts),
-                    platform,
-                )
-            }
+            None => read(&resolve(), platform),
         }
     })
 }
@@ -811,6 +826,27 @@ fn hint_key(state: &BrowserState, platform: Platform) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn hints_resolve_with_the_active_layout(cx: &mut gpui::TestAppContext) {
+        let glyph = |text: &str| Shortcut::parse_glyphs(text).expect("keys");
+        let mut state = BrowserState::default();
+        let shortcuts = &mut std::sync::Arc::make_mut(&mut state.settings).shortcuts;
+        ardia_state::shortcuts::set_override(shortcuts, "downloads", Some(&glyph("⇧⌘=")));
+        cx.update(|cx| set_shift_layer(ShiftLayer::us(), cx));
+        assert_eq!(
+            hint(&state, "zoomIn"),
+            Some(glyph("⌘=").format(Platform::current())),
+            "on US ⇧⌘= is ⌘+, so Zoom In shows ⌘="
+        );
+        let german = ShiftLayer::from_keys([('+', '*'), ('0', '='), ('7', '/'), ('ß', '?')]);
+        cx.update(|cx| set_shift_layer(german, cx));
+        assert_eq!(
+            hint(&state, "zoomIn"),
+            Some(glyph("⌘+").format(Platform::current())),
+            "German + has its own key while = is Shift and 0, so Zoom In shows ⌘+"
+        );
+    }
 
     #[test]
     fn a_desktop_layout_binds_the_symbols_its_shifted_keys_type() {
