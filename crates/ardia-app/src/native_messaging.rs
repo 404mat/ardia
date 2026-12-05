@@ -599,13 +599,82 @@ fn probe(dir: &Path, hosts: &BTreeMap<String, Vec<u8>>, unusable: usize) -> Prob
     probe
 }
 
-static LAUNCH_PROBE: Mutex<Option<Probe>> = Mutex::new(None);
+const LAUNCH_PROBE_WAIT: Duration = Duration::from_secs(5);
+
+struct LaunchProbeState {
+    probe: Option<Probe>,
+    in_flight: usize,
+}
+
+static LAUNCH_PROBE: (Mutex<LaunchProbeState>, parking_lot::Condvar) = (
+    Mutex::new(LaunchProbeState {
+        probe: None,
+        in_flight: 0,
+    }),
+    parking_lot::Condvar::new(),
+);
+
+fn record_launch_probe(probe: Probe) {
+    let (lock, ready) = &LAUNCH_PROBE;
+    lock.lock().probe = Some(probe);
+    ready.notify_all();
+}
+
+#[cfg(target_os = "macos")]
+struct LaunchSyncGuard {
+    done: bool,
+}
+
+#[cfg(target_os = "macos")]
+impl LaunchSyncGuard {
+    fn begin() -> Self {
+        let (lock, _) = &LAUNCH_PROBE;
+        lock.lock().in_flight += 1;
+        Self { done: false }
+    }
+
+    fn complete(mut self, probe: Probe) {
+        let (lock, ready) = &LAUNCH_PROBE;
+        let mut state = lock.lock();
+        state.probe = Some(probe);
+        state.in_flight = state.in_flight.saturating_sub(1);
+        self.done = true;
+        ready.notify_all();
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for LaunchSyncGuard {
+    fn drop(&mut self) {
+        if !self.done {
+            let (lock, ready) = &LAUNCH_PROBE;
+            let mut state = lock.lock();
+            state.in_flight = state.in_flight.saturating_sub(1);
+            ready.notify_all();
+        }
+    }
+}
 
 pub fn launch_props() -> Map<String, Value> {
     LAUNCH_PROBE
+        .0
         .lock()
+        .probe
         .map(|probe| probe.props())
         .unwrap_or_default()
+}
+
+pub fn wait_launch_props() -> Map<String, Value> {
+    wait_launch_props_within(LAUNCH_PROBE_WAIT)
+}
+
+fn wait_launch_props_within(timeout: Duration) -> Map<String, Value> {
+    let (lock, ready) = &LAUNCH_PROBE;
+    let mut state = lock.lock();
+    if state.in_flight > 0 {
+        let _ = ready.wait_while_for(&mut state, |state| state.in_flight > 0, timeout);
+    }
+    state.probe.map(|probe| probe.props()).unwrap_or_default()
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -732,7 +801,7 @@ pub fn sync_at_launch(user_data_dir: &Path) -> Option<LinuxHostWatch> {
         }
     }));
     watcher.watch_paths(paths);
-    *LAUNCH_PROBE.lock() = Some(sync_linux_hosts(user_data_dir, Some(&root)));
+    record_launch_probe(sync_linux_hosts(user_data_dir, Some(&root)));
     drop(initial);
     Some(LinuxHostWatch { watcher, active })
 }
@@ -746,17 +815,35 @@ static WATCHED: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 #[cfg(target_os = "macos")]
 pub fn sync_at_launch(user_data_dir: &Path) {
-    let probe = {
-        let _one_at_a_time = SYNCING.lock();
-        sync_hosts(user_data_dir, &Places::default())
-    };
-    *LAUNCH_PROBE.lock() = Some(probe);
-    let first = WATCHED
-        .lock()
-        .replace(user_data_dir.to_path_buf())
-        .is_none();
-    if first {
+    sync_at_launch_with(user_data_dir, Places::default(), true);
+}
+
+#[cfg(target_os = "macos")]
+fn sync_at_launch_with(user_data_dir: &Path, places: Places, observe: bool) {
+    let dir = user_data_dir.to_path_buf();
+    let first = WATCHED.lock().replace(dir.clone()).is_none();
+    if observe && first {
         platform::observe_activation(resync_after_activation);
+    }
+    let finish = LaunchSyncGuard::begin();
+    let carried = crate::counted::carried();
+    let thread_places = places.clone();
+    let spawned = std::thread::Builder::new()
+        .name("ardia-native-messaging-launch".into())
+        .spawn(move || {
+            let _counting = carried.enter();
+            let probe = {
+                let _one_at_a_time = SYNCING.lock();
+                sync_hosts(&dir, &thread_places)
+            };
+            finish.complete(probe);
+        });
+    if spawned.is_err() {
+        let probe = {
+            let _one_at_a_time = SYNCING.lock();
+            sync_hosts(user_data_dir, &places)
+        };
+        record_launch_probe(probe);
     }
 }
 

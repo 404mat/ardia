@@ -909,3 +909,37 @@ fn mac_sync_repairs_an_owned_group_writable_hosts_directory() {
         0o755
     );
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn launch_sync_runs_off_main_thread_serializes_with_syncing_and_publishes_launch_props() {
+    static TEST_SERIAL: Mutex<()> = Mutex::new(());
+    let _serial = TEST_SERIAL.lock();
+
+    let s = scratch();
+    install(&s.places.known[0].path, 0o755);
+    {
+        let (lock, _) = &LAUNCH_PROBE;
+        let mut state = lock.lock();
+        state.probe = None;
+        state.in_flight = 0;
+    }
+    assert!(wait_launch_props_within(Duration::from_secs(1)).is_empty());
+
+    let held = SYNCING.lock();
+    sync_at_launch_with(&s.data, s.places.clone(), false);
+    assert!(
+        manifest(&s, "com.vault.one").is_none(),
+        "sync_at_launch returned before acquiring SYNCING on its background thread"
+    );
+    drop(held);
+
+    let props = wait_launch_props_within(Duration::from_secs(5));
+    assert_eq!(props["native_messaging_hosts"], 1);
+    assert_eq!(props["native_messaging_registered"], 1);
+    assert_eq!(
+        manifest(&s, "com.vault.one"),
+        Some(built_in_manifest(&s.places.known[0]))
+    );
+    assert_eq!(launch_props()["native_messaging_registered"], 1);
+}
