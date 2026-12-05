@@ -387,8 +387,18 @@ mod linux_host {
         let page = create_page(&engine);
         page_follows_the_scene_and_takes_routed_input(&host, &platform, &engine, page);
         page_survives_its_window(&host, &platform, &engine, page);
-        a_window_moved_and_resized_at_once_reports_where_it_is(&host, &platform, &engine);
-        a_framed_window_reports_its_place_on_the_screen(&host, &platform, &engine);
+        if window_manager_runs(&engine) {
+            assert!(
+                !required,
+                "the placement checks need an X server without a window manager (run it under xvfb-run)"
+            );
+            eprintln!(
+                "attached_linux: placement checks skipped, a window manager places windows here"
+            );
+        } else {
+            a_window_moved_and_resized_at_once_reports_where_it_is(&host, &platform, &engine);
+            a_framed_window_reports_its_place_on_the_screen(&host, &platform, &engine);
+        }
         quit_asks_the_host(&host, &platform);
 
         drop(platform);
@@ -865,6 +875,22 @@ mod linux_host {
             "the page leaves with its window"
         );
         drop(attachment);
+    }
+
+    fn window_manager_runs(engine: &RustConnection) -> bool {
+        let root = engine.setup().roots[0].root;
+        let check = engine
+            .intern_atom(true, b"_NET_SUPPORTING_WM_CHECK")
+            .unwrap()
+            .reply()
+            .unwrap()
+            .atom;
+        check != x11rb::NONE
+            && engine
+                .get_property(false, root, check, xproto::AtomEnum::WINDOW, 0, 1)
+                .unwrap()
+                .reply()
+                .is_ok_and(|reply| reply.value_len > 0)
     }
 
     fn device_bounds(window: &dyn PlatformWindow) -> [i32; 4] {

@@ -68400,10 +68400,10 @@ index 0b2dde5296d851710eaeb8b9b457606b74b50fb1..3cd522fda458669b821cea087cf6fb7d
  /// It starts windowed in the process's own environment, or headless if that names no allowed
 diff --git a/third_party/gpui/gpui_platform/tests/attached_linux.rs b/third_party/gpui/gpui_platform/tests/attached_linux.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..5e651ca307d9ff8567dd5c8b515bbf4b8377eb3c
+index 0000000000000000000000000000000000000000..1a1596208412b40531f69f040cf3666ca7a4be6e
 --- /dev/null
 +++ b/third_party/gpui/gpui_platform/tests/attached_linux.rs
-@@ -0,0 +1,1008 @@
+@@ -0,0 +1,1034 @@
 +#[cfg(not(target_os = "linux"))]
 +fn main() {}
 +
@@ -68793,8 +68793,18 @@ index 0000000000000000000000000000000000000000..5e651ca307d9ff8567dd5c8b515bbf4b
 +        let page = create_page(&engine);
 +        page_follows_the_scene_and_takes_routed_input(&host, &platform, &engine, page);
 +        page_survives_its_window(&host, &platform, &engine, page);
-+        a_window_moved_and_resized_at_once_reports_where_it_is(&host, &platform, &engine);
-+        a_framed_window_reports_its_place_on_the_screen(&host, &platform, &engine);
++        if window_manager_runs(&engine) {
++            assert!(
++                !required,
++                "the placement checks need an X server without a window manager (run it under xvfb-run)"
++            );
++            eprintln!(
++                "attached_linux: placement checks skipped, a window manager places windows here"
++            );
++        } else {
++            a_window_moved_and_resized_at_once_reports_where_it_is(&host, &platform, &engine);
++            a_framed_window_reports_its_place_on_the_screen(&host, &platform, &engine);
++        }
 +        quit_asks_the_host(&host, &platform);
 +
 +        drop(platform);
@@ -69271,6 +69281,22 @@ index 0000000000000000000000000000000000000000..5e651ca307d9ff8567dd5c8b515bbf4b
 +            "the page leaves with its window"
 +        );
 +        drop(attachment);
++    }
++
++    fn window_manager_runs(engine: &RustConnection) -> bool {
++        let root = engine.setup().roots[0].root;
++        let check = engine
++            .intern_atom(true, b"_NET_SUPPORTING_WM_CHECK")
++            .unwrap()
++            .reply()
++            .unwrap()
++            .atom;
++        check != x11rb::NONE
++            && engine
++                .get_property(false, root, check, xproto::AtomEnum::WINDOW, 0, 1)
++                .unwrap()
++                .reply()
++                .is_ok_and(|reply| reply.value_len > 0)
 +    }
 +
 +    fn device_bounds(window: &dyn PlatformWindow) -> [i32; 4] {

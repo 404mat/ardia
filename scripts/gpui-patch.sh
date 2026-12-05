@@ -42,6 +42,7 @@ apply_into() {
 }
 
 write_patch() {
+  local -x GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
   scratch=$(mktemp -d)
   bootstrap_into "$scratch"
   git init -q "$scratch"
@@ -53,7 +54,7 @@ write_patch() {
   git -C "$scratch" add -A
   {
     sed '/^diff --git /,$d' "$patch"
-    git -C "$scratch" diff --cached --binary --full-index -M --diff-algorithm=myers --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/
+    git -C "$scratch" diff --cached --binary --full-index -M
   } > "$patch.new"
   mv "$patch.new" "$patch"
   echo "gpui-patch: wrote $patch"
