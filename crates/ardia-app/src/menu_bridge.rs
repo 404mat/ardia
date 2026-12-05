@@ -2479,13 +2479,19 @@ mod tests {
             "a Norwegian layout has its own + key, so ⌘+ gets no Shift alias"
         );
 
-        let azerty = ShiftLayer::from_keys([('&', '1'), ('é', '2'), ('-', '_'), ('=', '+')]);
+        let azerty =
+            ShiftLayer::from_keys([('&', '1'), ('é', '2'), ('è', '7'), ('-', '_'), ('=', '+')]);
         let azerty_menu = page_menu(&azerty, &[]);
         assert_eq!(page_scan(&azerty_menu, "1", shift_cmd), ["selectTab:1"]);
         assert_eq!(
+            page_scan(&azerty_menu, "7", shift_cmd),
+            ["selectTab:7"],
+            "AZERTY types 7 with Shift on è"
+        );
+        assert_eq!(
             page_scan(&azerty_menu, "2", shift_cmd),
-            ["selectTab:2"],
-            "AZERTY types 2 with Shift on é"
+            ["capture"],
+            "Capture's own ⇧⌘2 keeps the press ⌘2 shares with it on AZERTY"
         );
 
         let both = page_menu(
