@@ -4357,10 +4357,6 @@ impl BrowserWindowView {
             ardia_telemetry::counts::count("full_screen_menu_bar_frames_kept");
         }
         self.frame_removed_in_full_screen = removed;
-        crate::sidebar::drag::note_sidebar_shown(
-            self.window_id.as_str(),
-            layout.shown_sidebar().map(|rect| (rect.x, rect.w)),
-        );
         self.sidebar_field = layout.sidebar_field;
         if layout.layout != EffectiveLayout::TopStrip {
             crate::sidebar::strip_modes::forget(&self.window_id);
