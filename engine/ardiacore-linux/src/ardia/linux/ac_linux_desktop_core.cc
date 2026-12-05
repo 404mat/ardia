@@ -179,7 +179,7 @@ DefaultBrowserAnswer NotDefault(std::string problem) {
   return {false, std::move(problem)};
 }
 
-std::optional<std::string> DefaultBrowserTool(const Install& install, std::string* problem) {
+std::optional<std::vector<std::string>> DefaultBrowserTool(const Install& install, std::string* problem) {
   const InstalledEntry entry = FindInstalledEntry(install);
   if (entry.state != EntryState::kUsable) {
     *problem = std::string(EntryProblem(entry.state));
@@ -190,11 +190,20 @@ std::optional<std::string> DefaultBrowserTool(const Install& install, std::strin
     *problem = "xdg-settings is not installed";
     return std::nullopt;
   }
-  return tool;
+  if (XdgSettingsHasNoBackendFor(install.current_desktop)) {
+    std::string env = FindTool(install, "env");
+    if (!env.empty()) return std::vector<std::string>{std::move(env), "-u", "BROWSER", "-u", "XDG_CURRENT_DESKTOP", std::move(tool)};
+  }
+  return std::vector<std::string>{std::move(tool)};
 }
 
-DefaultBrowserAnswer CheckWith(const std::string& tool, const ToolRunner& run) {
-  const ToolResult result = run({tool, "check", "default-web-browser", kDesktopId}, kCheckSeconds);
+std::vector<std::string> WithArguments(std::vector<std::string> command, std::string_view verb) {
+  command.insert(command.end(), {std::string(verb), "default-web-browser", kDesktopId});
+  return command;
+}
+
+DefaultBrowserAnswer CheckWith(const std::vector<std::string>& command, const ToolRunner& run) {
+  const ToolResult result = run(WithArguments(command, "check"), kCheckSeconds);
   if (!result.ran || result.exit_code != 0) return NotDefault("xdg-settings could not read the default browser");
   std::string_view answer = result.output;
   while (!answer.empty() && (answer.back() == '\n' || answer.back() == '\r' || answer.back() == ' ')) {
@@ -314,6 +323,23 @@ std::string QuoteExec(std::string_view path) {
   return escaped;
 }
 
+bool XdgSettingsHasNoBackendFor(std::string_view current_desktop) {
+  if (current_desktop.empty()) return false;
+  constexpr std::string_view kKnown[] = {"Cinnamon", "X-Cinnamon", "ENLIGHTENMENT", "KDE", "DEEPIN", "Deepin",
+                                         "deepin", "LXDE", "LXQt", "MATE", "XFCE"};
+  while (!current_desktop.empty()) {
+    const size_t colon = current_desktop.find(':');
+    const std::string_view name = current_desktop.substr(0, colon);
+    if (name.starts_with("GNOME")) return false;
+    for (const std::string_view known : kKnown) {
+      if (name == known) return false;
+    }
+    if (colon == std::string_view::npos) break;
+    current_desktop.remove_prefix(colon + 1);
+  }
+  return true;
+}
+
 std::string FindTool(const Install& install, std::string_view name) {
   if (name.empty() || name.find('/') != std::string_view::npos) return {};
   for (const std::string& directory : install.search_path) {
@@ -373,18 +399,18 @@ std::string_view EntryProblem(EntryState state) {
 
 DefaultBrowserAnswer IsDefaultBrowser(const Install& install, const ToolRunner& run) {
   std::string problem;
-  const std::optional<std::string> tool = DefaultBrowserTool(install, &problem);
-  if (!tool) return NotDefault(std::move(problem));
-  return CheckWith(*tool, run);
+  const std::optional<std::vector<std::string>> command = DefaultBrowserTool(install, &problem);
+  if (!command) return NotDefault(std::move(problem));
+  return CheckWith(*command, run);
 }
 
 DefaultBrowserAnswer SetAsDefaultBrowser(const Install& install, const ToolRunner& run) {
   std::string problem;
-  const std::optional<std::string> tool = DefaultBrowserTool(install, &problem);
-  if (!tool) return NotDefault(std::move(problem));
-  const ToolResult result = run({*tool, "set", "default-web-browser", kDesktopId}, kSetSeconds);
+  const std::optional<std::vector<std::string>> command = DefaultBrowserTool(install, &problem);
+  if (!command) return NotDefault(std::move(problem));
+  const ToolResult result = run(WithArguments(*command, "set"), kSetSeconds);
   if (!result.ran || result.exit_code != 0) return NotDefault("xdg-settings could not set the default browser");
-  DefaultBrowserAnswer answer = CheckWith(*tool, run);
+  DefaultBrowserAnswer answer = CheckWith(*command, run);
   if (!answer.is_default && answer.problem.empty()) answer.problem = "The desktop kept another default browser";
   return answer;
 }

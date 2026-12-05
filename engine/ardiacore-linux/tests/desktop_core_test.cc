@@ -224,7 +224,8 @@ void DefaultBrowser(const std::string& root) {
   std::vector<std::vector<std::string>> calls;
   std::vector<desktop::ToolResult> replies;
   const desktop::ToolRunner scripted = [&](const std::vector<std::string>& arguments, int seconds) {
-    assert(seconds == (arguments[1] == "set" ? desktop::kSetSeconds : desktop::kCheckSeconds));
+    assert(arguments.size() >= 4);
+    assert(seconds == (arguments[arguments.size() - 3] == "set" ? desktop::kSetSeconds : desktop::kCheckSeconds));
     calls.push_back(arguments);
     assert(!replies.empty());
     desktop::ToolResult reply = replies.front();
@@ -301,6 +302,60 @@ void DefaultBrowser(const std::string& root) {
   Write(tool, "#!/bin/sh\nexit 4\n", 0755);
   assert(!desktop::SetAsDefaultBrowser(install, &Spawn).is_default);
   assert(!desktop::IsDefaultBrowser(install, &Spawn).is_default);
+
+  for (const char* known : {"GNOME", "GNOME-Classic:GNOME", "ubuntu:GNOME", "Budgie:GNOME", "KDE", "XFCE", "X-Cinnamon",
+                            "Cinnamon", "MATE", "LXDE", "LXQt", "ENLIGHTENMENT", "Deepin", "DEEPIN", "deepin", ""}) {
+    assert(!desktop::XdgSettingsHasNoBackendFor(known));
+  }
+  for (const char* generic : {"Hyprland", "sway", "niri", "X-Generic", "COSMIC", "wlroots:sway", "kde", "Hyprland:"}) {
+    assert(desktop::XdgSettingsHasNoBackendFor(generic));
+  }
+
+  const std::string env = root + "/usr/bin/env";
+  const std::vector<std::string> generic_check = {env, "-u", "BROWSER", "-u", "XDG_CURRENT_DESKTOP", tool,
+                                                  "check", "default-web-browser", "ardia.desktop"};
+  const std::vector<std::string> generic_set = {env, "-u", "BROWSER", "-u", "XDG_CURRENT_DESKTOP", tool,
+                                                "set", "default-web-browser", "ardia.desktop"};
+  calls.clear();
+  install.current_desktop = "Hyprland";
+  replies = {{true, 0, ""}, {true, 0, "yes\n"}};
+  assert(desktop::SetAsDefaultBrowser(install, scripted).is_default && (calls == Calls{set, check}));
+  assert(std::filesystem::is_symlink("/usr/bin/env") || std::filesystem::is_regular_file("/usr/bin/env"));
+  std::filesystem::create_symlink("/usr/bin/env", env);
+  calls.clear();
+  replies = {{true, 0, ""}, {true, 0, "yes\n"}};
+  assert(desktop::SetAsDefaultBrowser(install, scripted).is_default && (calls == Calls{generic_set, generic_check}));
+  calls.clear();
+  replies = {{true, 0, "yes\n"}};
+  assert(desktop::IsDefaultBrowser(install, scripted).is_default && calls == Calls{generic_check});
+  calls.clear();
+  install.current_desktop = "ubuntu:GNOME";
+  replies = {{true, 0, "yes\n"}};
+  assert(desktop::IsDefaultBrowser(install, scripted).is_default && calls == Calls{check});
+  assert(replies.empty());
+
+  const std::string router_list = root + "/desktop-specific";
+  Write(router_list, "router.desktop");
+  Write(state, "");
+  Write(tool,
+        "#!/bin/sh\n[ -n \"${BROWSER:-}\" ] && [ \"$1\" = set ] && exit 3\n"
+        "read_back() { if [ -n \"${XDG_CURRENT_DESKTOP:-}\" ]; then cat '" + router_list + "'; else cat '" + state + "'; fi; }\n"
+        "case \"$1 $2\" in\n"
+        "  'check default-web-browser') if [ \"$(read_back)\" = \"$3\" ]; then echo yes; else echo no; fi ;;\n"
+        "  'set default-web-browser') printf %s \"$3\" > '" + state + "'; [ \"$(read_back)\" = \"$3\" ] || exit 4 ;;\n"
+        "  *) exit 2 ;;\nesac\n",
+        0755);
+  assert(setenv("XDG_CURRENT_DESKTOP", "Hyprland", 1) == 0 && setenv("BROWSER", "router", 1) == 0);
+  install.current_desktop = "GNOME";
+  answer = desktop::SetAsDefaultBrowser(install, &Spawn);
+  assert(!answer.is_default && answer.problem == "xdg-settings could not set the default browser");
+  install.current_desktop = "Hyprland";
+  assert(!desktop::IsDefaultBrowser(install, &Spawn).is_default);
+  answer = desktop::SetAsDefaultBrowser(install, &Spawn);
+  assert(answer.is_default && answer.problem.empty());
+  assert(desktop::IsDefaultBrowser(install, &Spawn).is_default);
+  assert(Slurp(state) == "ardia.desktop");
+  assert(unsetenv("XDG_CURRENT_DESKTOP") == 0 && unsetenv("BROWSER") == 0);
 }
 
 void Login(const std::string& root) {

@@ -31,6 +31,7 @@ struct Install {
   std::vector<std::string> search_path;
   std::string launcher;
   std::string executable;
+  std::string current_desktop;
 };
 
 using Keys = std::map<std::string, std::string, std::less<>>;
@@ -40,6 +41,7 @@ std::optional<std::string> ExecProgram(std::string_view exec);
 std::string QuoteExec(std::string_view path);
 bool LaunchesThisInstall(std::string_view exec, const Install& install);
 std::string FindTool(const Install& install, std::string_view name);
+bool XdgSettingsHasNoBackendFor(std::string_view current_desktop);
 
 enum class EntryState { kUsable, kMissing, kUnreadable, kHidden, kOtherInstall, kNoHandlers };
 

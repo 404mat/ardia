@@ -76,6 +76,26 @@ pub fn desktop_id(flatpak_id: Option<&str>) -> String {
     }
 }
 
+pub fn xdg_settings_has_no_backend_for(current_desktop: &str) -> bool {
+    const KNOWN: [&str; 11] = [
+        "Cinnamon",
+        "X-Cinnamon",
+        "ENLIGHTENMENT",
+        "KDE",
+        "DEEPIN",
+        "Deepin",
+        "deepin",
+        "LXDE",
+        "LXQt",
+        "MATE",
+        "XFCE",
+    ];
+    !current_desktop.is_empty()
+        && !current_desktop
+            .split(':')
+            .any(|name| name.starts_with("GNOME") || KNOWN.contains(&name))
+}
+
 pub fn says_yes(output: &[u8]) -> bool {
     String::from_utf8_lossy(output).trim() == "yes"
 }
@@ -95,13 +115,24 @@ pub mod desktop {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
-    use super::{LoginStatus, SystemCalls, desktop_id, says_yes};
+    use super::{LoginStatus, SystemCalls, desktop_id, says_yes, xdg_settings_has_no_backend_for};
 
     const XDG_SETTINGS_WAIT: Duration = Duration::from_secs(10);
 
+    pub fn xdg_settings_command(args: &[&str], current_desktop: &str) -> Command {
+        let mut command = Command::new("xdg-settings");
+        command.args(args);
+        if xdg_settings_has_no_backend_for(current_desktop) {
+            command
+                .env_remove("BROWSER")
+                .env_remove("XDG_CURRENT_DESKTOP");
+        }
+        command
+    }
+
     fn xdg_settings(args: &[&str]) -> Option<Vec<u8>> {
-        let mut child = Command::new("xdg-settings")
-            .args(args)
+        let current_desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+        let mut child = xdg_settings_command(args, &current_desktop)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -775,6 +806,46 @@ mod tests {
         assert!(is_windows_default(Some("ArdiaHTM"), Some("ardiahtm")));
         assert!(!is_windows_default(Some("ArdiaHTM"), Some("ChromeHTML")));
         assert!(!is_windows_default(None, Some("ArdiaHTM")));
+    }
+
+    #[test]
+    fn xdg_settings_gets_no_desktop_hint_only_where_it_has_no_backend() {
+        for known in [
+            "GNOME",
+            "GNOME-Classic:GNOME",
+            "ubuntu:GNOME",
+            "Budgie:GNOME",
+            "KDE",
+            "XFCE",
+            "X-Cinnamon",
+            "MATE",
+            "LXQt",
+            "Deepin",
+            "",
+        ] {
+            assert!(!xdg_settings_has_no_backend_for(known), "{known}");
+        }
+        for generic in ["Hyprland", "sway", "niri", "X-Generic", "COSMIC", "kde"] {
+            assert!(xdg_settings_has_no_backend_for(generic), "{generic}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn xdg_settings_on_a_generic_desktop_reads_and_writes_the_same_mimeapps_list() {
+        let removed = |current: &str| -> Vec<String> {
+            desktop::xdg_settings_command(
+                &["check", "default-web-browser", "ardia.desktop"],
+                current,
+            )
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(key, _)| key.to_string_lossy().into_owned())
+            .collect()
+        };
+        assert_eq!(removed("Hyprland"), ["BROWSER", "XDG_CURRENT_DESKTOP"]);
+        assert!(removed("ubuntu:GNOME").is_empty());
+        assert!(removed("").is_empty());
     }
 
     #[cfg(any(target_os = "linux", windows))]

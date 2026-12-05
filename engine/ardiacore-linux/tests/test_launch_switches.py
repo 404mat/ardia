@@ -321,6 +321,8 @@ int main(int argc, char** argv) {
     assert(joined(desktop.application_directories) == (applications ? applications : ""));
     const char* search = std::getenv("FIXTURE_SEARCH_PATH");
     assert(joined(desktop.search_path) == (search ? search : ""));
+    const char* current = std::getenv("FIXTURE_CURRENT_DESKTOP");
+    assert(desktop.current_desktop == (current ? current : ""));
   } else if (scenario == "versions") {
     assert(ardiacore::WellFormedLinuxVersion("0.2.44\n") == std::string("0.2.44"));
     assert(ardiacore::WellFormedLinuxVersion(" 0.2.44-nightly.3 \n\n") == std::string("0.2.44-nightly.3"));
@@ -474,19 +476,19 @@ class LaunchSwitchTests(unittest.TestCase):
     def test_desktop_folders_follow_the_xdg_variables_then_home(self):
         self.run_case('desktop', environment={
             'HOME': '/home/someone/', 'XDG_CONFIG_HOME': '/cfg//', 'XDG_DATA_HOME': '/data', 'XDG_DATA_DIRS': '/opt/share/:relative::/usr/share',
-            'PATH': '/usr/local/bin:bin::/usr/bin/:/',
-            'FIXTURE_AUTOSTART': '/cfg/autostart', 'FIXTURE_APPLICATIONS': '/data/applications|/opt/share/applications|/usr/share/applications|',
+            'PATH': '/usr/local/bin:bin::/usr/bin/:/', 'XDG_CURRENT_DESKTOP': 'ubuntu:GNOME',
+            'FIXTURE_CURRENT_DESKTOP': 'ubuntu:GNOME', 'FIXTURE_AUTOSTART': '/cfg/autostart', 'FIXTURE_APPLICATIONS': '/data/applications|/opt/share/applications|/usr/share/applications|',
             'FIXTURE_SEARCH_PATH': '/usr/local/bin|/usr/bin|/|'})
         self.run_case('desktop', environment={
-            'HOME': '/home/someone', 'XDG_CONFIG_HOME': 'relative', 'XDG_DATA_HOME': '', 'XDG_DATA_DIRS': '', 'PATH': '',
+            'HOME': '/home/someone', 'XDG_CONFIG_HOME': 'relative', 'XDG_DATA_HOME': '', 'XDG_DATA_DIRS': '', 'PATH': '', 'XDG_CURRENT_DESKTOP': '',
             'FIXTURE_AUTOSTART': '/home/someone/.config/autostart',
             'FIXTURE_APPLICATIONS': '/home/someone/.local/share/applications|/usr/local/share/applications|/usr/share/applications|'})
         self.run_case('desktop', environment={
-            'HOME': '', 'XDG_CONFIG_HOME': '', 'XDG_DATA_HOME': '', 'XDG_DATA_DIRS': '/', 'PATH': '/bin',
+            'HOME': '', 'XDG_CONFIG_HOME': '', 'XDG_DATA_HOME': '', 'XDG_DATA_DIRS': '/', 'PATH': '/bin', 'XDG_CURRENT_DESKTOP': '',
             'FIXTURE_APPLICATIONS': '/applications|', 'FIXTURE_SEARCH_PATH': '/bin|'})
 
     def test_children_read_no_package_or_cli_environment(self):
-        self.run_case('desktop', 'type=renderer', environment={'HOME': '/home/someone', 'XDG_DATA_DIRS': '/usr/share', 'PATH': '/usr/bin'})
+        self.run_case('desktop', 'type=renderer', environment={'HOME': '/home/someone', 'XDG_DATA_DIRS': '/usr/share', 'PATH': '/usr/bin', 'XDG_CURRENT_DESKTOP': 'Hyprland'})
         package = self.package_root('child-package', '1.0.0\n')
         self.run_case('package', 'type=renderer', environment={'FIXTURE_EXE_DIR': str(package)})
         self.run_case('cli', 'type=renderer', environment={'HOME': '/home/someone', 'ARDIA_CLI_HOME': '/tmp/cli-home'})

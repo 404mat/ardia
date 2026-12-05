@@ -37,6 +37,7 @@ struct LinuxDesktopEnvironment {
   std::optional<std::string> autostart_directory;
   std::vector<std::string> application_directories;
   std::vector<std::string> search_path;
+  std::string current_desktop;
 };
 
 void CaptureLinuxLaunchArgs();
