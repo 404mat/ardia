@@ -1320,6 +1320,17 @@ pub fn take_focus_back(window: gpui::WindowId) -> Option<FocusBack> {
     FOCUS_BACK.with_borrow_mut(|back| back.remove(&window))
 }
 
+pub fn forget_focus_back(window: gpui::WindowId) {
+    FOCUS_BACK.with_borrow_mut(|back| {
+        back.remove(&window);
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn holds_focus_back(window: gpui::WindowId) -> bool {
+    FOCUS_BACK.with_borrow(|back| back.contains_key(&window))
+}
+
 pub fn gives_focus_back(
     menu: &gpui::FocusHandle,
     focused: Option<&gpui::FocusHandle>,
@@ -1370,6 +1381,7 @@ fn note_hover(
     parents: &[usize],
     row: Option<usize>,
     hovered: bool,
+    window: &mut Window,
     cx: &mut App,
 ) {
     if let Some(next) = hovered_path(&keys.read(cx).path, parents, row, hovered) {
@@ -1377,6 +1389,7 @@ fn note_hover(
             keys.path = next;
             cx.notify();
         });
+        keep_menu_focus(keys, window, cx);
     }
 }
 
@@ -1713,7 +1726,7 @@ fn blank_row(
         watched,
         move |hovered, window, cx| {
             if !hover_paused(&keys, window, cx) {
-                note_hover(&keys, &parents, None, *hovered, cx);
+                note_hover(&keys, &parents, None, *hovered, window, cx);
             }
         },
     )
@@ -1825,7 +1838,7 @@ fn hover_closes(
         if *hovered {
             reopen_at(&open, &keys, depth, None, window, cx);
         }
-        note_hover(&keys, &parents, row, *hovered, cx);
+        note_hover(&keys, &parents, row, *hovered, window, cx);
     }
 }
 
@@ -1964,7 +1977,14 @@ fn submenu_row(
             if *hovered && enabled && open.read(cx).1.as_ref() != Some(&key) {
                 reopen_at(&open, &keys, depth, Some(key.clone()), window, cx);
             }
-            note_hover(&keys, &parents, enabled.then_some(index), *hovered, cx);
+            note_hover(
+                &keys,
+                &parents,
+                enabled.then_some(index),
+                *hovered,
+                window,
+                cx,
+            );
         },
     )
     .child(row)

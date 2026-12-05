@@ -629,3 +629,35 @@ fn enter_on_a_focused_back_row_keeps_the_app_menu_open_and_focused(cx: &mut Test
         "Down from Help steps to Quit, so the arrows still drive the parent menu: {calls:?}"
     );
 }
+
+#[gpui::test]
+fn hovering_a_row_after_another_took_focus_runs_the_hovered_row(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    open_app_menu_with_settings_focused(&browser, cx);
+    let print = browser
+        .bounds(cx, "menu-print")
+        .expect("the app menu lists Print");
+    let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_move(print.center(), None, gpui::Modifiers::none());
+    visual.run_until_parked();
+    browser.host.take_calls();
+    press_enter(&browser, cx);
+    let calls = browser.host.take_calls();
+    assert!(
+        calls.iter().any(|call| {
+            matches!(
+                call,
+                crate::mock::HostCall::PageCommand {
+                    command: crate::PageCommand::Print,
+                    ..
+                }
+            )
+        }),
+        "Enter runs Print, the row the pointer highlights: {calls:?}"
+    );
+    assert_eq!(
+        settings_opened(&calls),
+        0,
+        "not Settings, the row that held focus before the hover: {calls:?}"
+    );
+}
