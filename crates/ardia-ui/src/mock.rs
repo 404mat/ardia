@@ -249,6 +249,8 @@ pub enum HostCall {
         frame: u64,
         block: crate::window::capture::CaptureRect,
     },
+    StopProgramControl,
+    DismissControlPill,
 }
 
 type PopupRecord = (String, String, usize, (f32, f32), bool);
@@ -273,6 +275,7 @@ pub struct Staged {
     pub program_control: Option<crate::window::page_overlays::ProgramControl>,
     pub open_at_login: Option<crate::host::LoginItemState>,
     pub app_icons: Vec<crate::host::AppIconChoice>,
+    pub file_icons: HashMap<String, Arc<gpui::Image>>,
     pub calendar: Option<Arc<crate::live::CalendarView>>,
     pub frozen_picture: Option<Arc<gpui::Image>>,
     pub live: Option<Arc<ardia_state::live::LiveState>>,
@@ -1002,6 +1005,18 @@ impl UiHost for MockUiHost {
 
     fn program_control(&self) -> crate::window::page_overlays::ProgramControl {
         self.staged().program_control.unwrap_or_default()
+    }
+
+    fn stop_program_control(&self) {
+        self.record(HostCall::StopProgramControl);
+    }
+
+    fn dismiss_control_pill(&self) {
+        self.record(HostCall::DismissControlPill);
+    }
+
+    fn file_icon(&self, path: &str, _points: f32) -> Option<Arc<gpui::Image>> {
+        self.staged().file_icons.get(path).cloned()
     }
 
     fn open_at_login(&self) -> Option<crate::host::LoginItemState> {
