@@ -317,7 +317,8 @@ pub fn find_bar(
     let live = pane.input.is_some();
     let p = c.p;
     let none = find.count.unwrap_or(0) == 0;
-    let left = page.right() - FIND_RIGHT - FIND_WIDTH;
+    let width = FIND_WIDTH.min(page.w - 2.0 * FIND_RIGHT).max(0.0);
+    let left = page.right() - FIND_RIGHT - width;
     let top = page.y + FIND_TOP;
     let has_query = !find.query.is_empty();
     let search = div()
@@ -393,7 +394,7 @@ pub fn find_bar(
         .absolute()
         .top(px(top))
         .left(px(left))
-        .w(px(FIND_WIDTH))
+        .w(px(width))
         .flex()
         .flex_col()
         .overflow_hidden()

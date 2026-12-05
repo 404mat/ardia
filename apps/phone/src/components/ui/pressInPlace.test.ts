@@ -135,6 +135,7 @@ function createReactNativeStub(os: "android" | "ios") {
   const View = Symbol("View");
   const StyleSheet = {
     create: <T extends Record<string, unknown>>(styles: T): T => styles,
+    flatten: flattenStyle,
     absoluteFill: ABSOLUTE_FILL,
     hairlineWidth: 0.5,
   };
@@ -149,6 +150,7 @@ function createReanimatedStub() {
     useAnimatedStyle: (factory: () => Record<string, unknown>) => factory(),
     useAnimatedProps: (factory: () => Record<string, unknown>) => factory(),
     useSharedValue: <T,>(initial: T) => ({ value: initial }),
+    withTiming: <T,>(value: T) => value,
     runOnJS: <T extends (...args: never[]) => unknown>(fn: T) => fn,
   };
 }
@@ -258,10 +260,12 @@ function createPressInPlaceHarness(os: "android" | "ios", initialRowPressed = "r
     "react-native": rn,
     "react-native-gesture-handler": gestureHandler,
     "react-native-reanimated": reanimated,
+    "./contrast": { useReduceMotion: () => false },
+    "./motion": { pressMotion: { down: { duration: 80 }, up: { duration: 150 } } },
     "./pressFeedback": {},
     "./screenReaderActions": screenReader,
     "./theme": { useTheme: () => ({ rowPressed }) },
-    "./tokens": { ink: { clear: "#00000000" }, press: { textOpacity: 0.35, iconOpacity: 0.35, filledOpacity: 0.8 } },
+    "./tokens": { ink: { clear: "#00000000" }, press: { textOpacity: 0.35, iconOpacity: 0.35, filledOpacity: 0.8, textScale: 0.96, iconScale: 0.92, filledScale: 0.97, glyphScale: 0.9 } },
   });
 
   return {
@@ -600,6 +604,7 @@ test("all glass bar button consumers wire round={true} to PressInPlace and activ
     "../ui/UiFrameMark": { UiFrameMark: Stub("UiFrameMark"), uiFrameMarkStyle: {} },
     "./NotSecureLock": { NotSecureLock: Stub("NotSecureLock") },
     "./tabsMenu": { TabsMenuTrigger: Stub("TabsMenuTrigger") },
+    "./addressMenu": { AddressMenuTrigger: Stub("AddressMenuTrigger"), BrowsingPlusMenuTrigger: Stub("BrowsingPlusMenuTrigger") },
     "../../state/search/omnibox": { display: () => ({ host: "example.com" }) },
     "./barWords": { newTabLabel: (isPrivate: boolean) => (isPrivate ? "New Incognito Tab" : "New Tab") },
     "./pageMenuOpener": {
@@ -715,4 +720,18 @@ test("all glass bar button consumers wire round={true} to PressInPlace and activ
     assert.deepEqual(findElements(blurred, (el) => el.props.testID === "pressInPlaceRoundFocus"), [], `${consumer.name} clears overlay on blur`);
   }
   assert.equal(pageMenuOpens.count, 1);
+});
+
+test("PressInPlace composes caller transforms with press scale instead of replacing them", () => {
+  const harness = createPressInPlaceHarness("ios");
+  const tree = harness.runtime.render(harness.PressInPlace, {
+    label: "Back",
+    onPress: () => undefined,
+    style: [{ opacity: 0.9 }, { transform: [{ translateX: 12 }, { rotate: "90deg" }] }],
+    children: "icon",
+  });
+  const face = findElements(tree, (el) => el.props.testID === "pressInPlaceFace")[0];
+  assert.ok(face, "renders pressInPlaceFace");
+  const flat = flattenStyle(face.props.style);
+  assert.deepEqual(flat.transform, [{ translateX: 12 }, { rotate: "90deg" }, { scale: 1 }]);
 });

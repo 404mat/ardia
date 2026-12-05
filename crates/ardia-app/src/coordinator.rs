@@ -103,6 +103,10 @@ struct DownloadQuitHold {
 
 static QUIT_ATTEMPTS: AtomicU64 = AtomicU64::new(0);
 
+pub(crate) fn quit_question_tag(attempt: u64) -> String {
+    format!("quit-question-{attempt}")
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HostedWindow {
     pub window: usize,
@@ -148,6 +152,9 @@ pub enum ShellEffect {
         count: u32,
         attempt: u64,
     },
+    DismissQuitQuestion {
+        attempt: u64,
+    },
     InstallMenu,
     Copy(String),
     Quit,
@@ -170,6 +177,7 @@ pub enum ShellEffect {
     },
     Confirm(crate::webkit::tabs::ConfirmRequest),
     SystemContrast(bool),
+    SystemReduceMotion(bool),
     ScreenLocked,
     ToggleKeepOnTop {
         window: WindowId,
@@ -327,6 +335,7 @@ pub struct Bridge {
     pub scrolled_down: HashSet<TabId>,
     pub back_to_new_tab: HashSet<TabId>,
     pub new_tab_shown: HashMap<TabId, (String, String, Option<String>)>,
+    pub engine_new_tabs: HashSet<TabId>,
     pub new_tab_pages: crate::new_tab_pages::NewTabPages,
     pub import: Option<ImportProgress>,
     pub import_runs: u64,
@@ -2407,6 +2416,7 @@ impl AppCoordinator {
         if url.is_empty() {
             return;
         }
+        self.bridge.lock().engine_new_tabs.remove(tab);
         if let Some(page) = ardia_ui::InternalPage::of(url) {
             self.show_internal_page(tab, &page);
             return;
@@ -2929,14 +2939,15 @@ impl AppCoordinator {
     }
 
     pub(crate) fn claim_quit_attempt(&self, from_system: bool) -> Option<u64> {
-        let mut attempt = self.quit_attempt.lock();
         if from_system
-            && attempt.is_some_and(|pending| pending.from_system && !pending.handed_to_engine)
+            && self
+                .take_quit_attempt(|pending| pending.from_system && !pending.handed_to_engine)
+                .is_some()
         {
-            attempt.take();
             ardia_telemetry::counts::count("quit_answers_for_ended_attempts");
             log::info!("a new system quit replaced a question left from an older one");
         }
+        let mut attempt = self.quit_attempt.lock();
         let (id, fresh) = match attempt.as_mut() {
             Some(pending) => {
                 pending.from_system |= from_system;
@@ -2961,11 +2972,33 @@ impl AppCoordinator {
         fresh.then_some(id)
     }
 
-    pub(crate) fn quit_attempt_is(&self, id: u64) -> bool {
-        self.quit_attempt
-            .lock()
-            .as_ref()
-            .is_some_and(|attempt| attempt.id == id)
+    fn take_quit_attempt(&self, ends: impl FnOnce(&QuitAttempt) -> bool) -> Option<QuitAttempt> {
+        let ended = {
+            let mut attempt = self.quit_attempt.lock();
+            if attempt.as_ref().is_some_and(ends) {
+                attempt.take()
+            } else {
+                None
+            }
+        };
+        if let Some(ended) = ended {
+            self.effect(ShellEffect::DismissQuitQuestion { attempt: ended.id });
+        }
+        ended
+    }
+
+    pub(crate) fn quit_attempt_is_live(&self, id: u64) -> bool {
+        let Some(attempt) = *self.quit_attempt.lock() else {
+            return false;
+        };
+        if attempt.id != id {
+            return false;
+        }
+        if !attempt.from_system {
+            return true;
+        }
+        let engine_attempt = self.system_quit.lock().attempt().cloned();
+        engine_attempt.is_some_and(|engine_attempt| self.engine_quit_is_open(&engine_attempt))
     }
 
     pub(crate) fn continue_quit(&self, attempt: u64) {
@@ -3181,7 +3214,7 @@ impl AppCoordinator {
         }
         if !self.answer_engine_quit(true, &engine_attempt) {
             let ended = self.system_quit.lock().answer_refused();
-            self.quit_attempt.lock().take();
+            self.take_quit_attempt(|_| true);
             self.apply_quit_end(ended);
         }
     }
@@ -3217,15 +3250,7 @@ impl AppCoordinator {
     }
 
     pub(crate) fn end_quit_attempt(&self, id: u64) {
-        let ended = {
-            let mut attempt = self.quit_attempt.lock();
-            if attempt.is_some_and(|attempt| attempt.id == id) {
-                attempt.take()
-            } else {
-                None
-            }
-        };
-        let Some(ended) = ended else {
+        let Some(ended) = self.take_quit_attempt(|attempt| attempt.id == id) else {
             ardia_telemetry::counts::count("quit_answers_for_ended_attempts");
             log::info!("an answer for a quit that already ended changed nothing");
             return;
@@ -3253,10 +3278,7 @@ impl AppCoordinator {
         let Some(app) = app else {
             return;
         };
-        let mut attempt = self.quit_attempt.lock();
-        if attempt.is_some_and(|open| open.id == app) {
-            attempt.take();
-        }
+        self.take_quit_attempt(|open| open.id == app);
     }
 
     fn apply_quit_end(&self, ended: crate::system_quit::Ended) {
@@ -3267,12 +3289,7 @@ impl AppCoordinator {
     }
 
     fn leave_shutdown(&self) {
-        {
-            let mut attempt = self.quit_attempt.lock();
-            if attempt.is_some_and(|attempt| attempt.handed_to_engine) {
-                attempt.take();
-            }
-        }
+        self.take_quit_attempt(|attempt| attempt.handed_to_engine);
         self.download_quit_holds.lock().clear();
         self.shutting_down.store(false, Ordering::Release);
         self.hidden_wake();
@@ -6622,6 +6639,11 @@ mod tests {
         mock.emit(system_quit_attempt("terminateUnanswered", "1"));
         app.pump();
         assert_eq!(current_attempt(&app), 0, "the engine ended that quit");
+        assert!(
+            app.take_effects()
+                .contains(&ShellEffect::DismissQuitQuestion { attempt: first }),
+            "the ended quit's question closes"
+        );
         mock.emit(system_quit_attempt("terminateRequested", "2"));
         app.pump();
         assert_eq!(download_questions(&app), [(1, true)], "the new quit asks");

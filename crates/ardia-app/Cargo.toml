@@ -158,5 +158,10 @@ name = "refusal_dialog_attached"
 path = "tests/refusal_dialog_attached.rs"
 harness = false
 
+[[test]]
+name = "quit_question_attached"
+path = "tests/quit_question_attached.rs"
+harness = false
+
 [lints]
 workspace = true

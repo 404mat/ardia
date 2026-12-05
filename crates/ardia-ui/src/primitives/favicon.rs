@@ -13,7 +13,6 @@ use gpui::{
 
 use crate::host::UiHost;
 use crate::look::Palette;
-use crate::pages::InternalPage;
 use crate::primitives::icons::{Icon, icon};
 use crate::primitives::site_icons::{SiteIcon, site_icon};
 
@@ -354,7 +353,7 @@ pub fn favicon_of(
         }
     }
     let _ = label;
-    if url.is_empty() || matches!(InternalPage::of(url), Some(InternalPage::NewTab)) {
+    if ardia_state::tabs::is_new_tab_url(url) {
         return Favicon::NewTab;
     }
     let letter = host_initial(url);
@@ -1056,10 +1055,17 @@ mod tests {
             favicon_of("https://mail.google.com/", Some("data:bad"), None, "gmail"),
             Favicon::Site(SiteIcon::Gmail)
         );
-        assert_eq!(
-            favicon_of("ardia://newtab", None, None, "New Tab"),
-            Favicon::NewTab
-        );
+        for new_tab in [
+            "ardia://newtab",
+            "chrome://newtab/",
+            "chrome-native://newtab/",
+        ] {
+            assert_eq!(
+                favicon_of(new_tab, None, None, "New Tab"),
+                Favicon::NewTab,
+                "{new_tab}"
+            );
+        }
         assert!(matches!(
             favicon_of("https://x.com", Some(DOT), None, "x.com"),
             Favicon::Image(_)

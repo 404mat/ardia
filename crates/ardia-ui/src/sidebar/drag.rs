@@ -280,7 +280,6 @@ pub struct DragState {
     pub tiles_floor: f32,
     pub list_top: Option<f32>,
     pub pinned_tail: Option<f32>,
-    pub group_from_pins: bool,
     pub pin_zone: bool,
     pub tile_target: Option<f32>,
     pub pin_gap: Option<drag_motion::Slide>,
@@ -941,11 +940,13 @@ fn lift(window: &str, s: &mut DragState) {
     let edge = |which| {
         page.as_deref()
             .and_then(|p| crate::sidebar::list_motion::section_edge(window, p, which))
+            .map(|at| match block_top {
+                Some(block) if at > block => (at - height).max(block),
+                _ => at,
+            })
     };
     s.list_top = edge(crate::sidebar::list_motion::SectionEdge::ListTop);
     s.pinned_tail = edge(crate::sidebar::list_motion::SectionEdge::PinnedTail);
-    s.group_from_pins = s.kind == Some(DragKind::Group)
-        && block_top.is_some_and(|top| s.list_top.is_some_and(|list_top| top < list_top));
     if let Some(list_top) = s.list_top {
         for f in frames.iter_mut().chain(source.as_mut()) {
             f.pinned_section = f.top < list_top;
@@ -1279,8 +1280,7 @@ pub fn retarget(window: &str, win: &mut Window, cx: &mut App) -> bool {
                             y,
                             m,
                             pinned,
-                            (pinned && !s.group_from_pins)
-                                .then_some(list_top - PIN_ZONE_HYSTERESIS),
+                            pinned.then_some(list_top - PIN_ZONE_HYSTERESIS),
                         )
                     }
                     None => aim_rows(&frames, source.as_ref(), s.gap.as_ref(), y, m),

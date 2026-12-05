@@ -117,7 +117,7 @@ pub fn ink_for(c: &Chrome, tab: Option<&Tab>) -> ToolbarInk {
 }
 
 pub fn is_new_tab_page(tab: Option<&Tab>) -> bool {
-    tab.is_none_or(|tab| tab.url.is_empty() || tab.url.starts_with("ardia://newtab"))
+    tab.is_none_or(|tab| ardia_state::tabs::is_new_tab_url(&tab.url))
 }
 
 pub fn split_url(url: &str) -> (String, String) {
@@ -1970,6 +1970,27 @@ mod tests {
     #[test]
     fn empty_urls_are_the_new_tab_page() {
         assert!(is_new_tab_page(None));
+        let at = |url: &str| {
+            let mut tab = Tab::new(
+                ardia_state::TabId::new("t"),
+                ardia_state::WindowId::new("w"),
+                ardia_state::ProfileId::default_profile(),
+                "",
+                0,
+            );
+            tab.url = url.into();
+            tab
+        };
+        for url in ["", "ardia://newtab", "chrome://newtab/", "CHROME://NEWTAB"] {
+            assert!(is_new_tab_page(Some(&at(url))), "{url}");
+        }
+        for url in [
+            "chrome://newtab-page/",
+            "ardia://newtab-page",
+            "https://a.example/",
+        ] {
+            assert!(!is_new_tab_page(Some(&at(url))), "{url}");
+        }
     }
 
     #[test]

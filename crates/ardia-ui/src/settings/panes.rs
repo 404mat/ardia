@@ -1807,6 +1807,7 @@ pub fn mouse_title(stored: &[String], platform: Platform) -> Option<String> {
 
 pub(crate) struct ResolvedShortcut {
     entry: ShortcutEntry,
+    bindings: Vec<ardia_state::shortcuts::Shortcut>,
     named_lower: String,
     keywords_lower: String,
 }
@@ -1861,20 +1862,18 @@ pub fn shortcut_entries(view: &SettingsWindowView) -> Vec<ShortcutEntry> {
 }
 
 fn shortcut_state(view: &SettingsWindowView) -> (Rc<Vec<ResolvedShortcut>>, Rc<ShortcutSections>) {
-    let resolved = view
-        .sub
-        .memo
-        .shortcuts
-        .get(Memos::shortcut_inputs(&view.state), |_| {
-            resolve_shortcuts(view)
-        });
+    let resolved = view.sub.memo.shortcuts.get(
+        Memos::shortcut_inputs(&view.state, &view.shift_layer),
+        |_| resolve_shortcuts(view),
+    );
     let shown = view.sub.memo.shortcuts_shown.get(
         (
             Same(resolved.clone()),
             view.shortcut_query.clone(),
             view.shortcut_filter,
+            view.shift_layer.clone(),
         ),
-        |(resolved, query, filter)| shortcut_sections(&resolved.0, query, *filter),
+        |(resolved, query, filter, layer)| shortcut_sections(&resolved.0, query, *filter, layer),
     );
     (resolved, shown)
 }
@@ -1883,12 +1882,13 @@ fn shortcut_sections(
     resolved: &[ResolvedShortcut],
     query: &str,
     filter: ShortcutFilter,
+    layer: &ardia_state::shortcuts::ShiftLayer,
 ) -> ShortcutSections {
     let platform = Platform::current();
     let filter_query = query.trim().to_lowercase();
     let words: Vec<&str> = filter_query.split_whitespace().collect();
-    let combo_keys = ardia_state::shortcuts::Shortcut::parse_glyphs(query.trim())
-        .map(|combo| combo.format(platform));
+    let combo = ardia_state::shortcuts::Shortcut::parse_glyphs(query.trim());
+    let combo_keys = combo.map(|combo| (combo, combo.format(platform)));
     let mut found_by_keyword = false;
     let indices: Vec<usize> = resolved
         .iter()
@@ -1899,7 +1899,14 @@ fn shortcut_sections(
             ShortcutFilter::Conflicts => !found.entry.conflicts.is_empty(),
         })
         .filter(|(_, found)| match &combo_keys {
-            Some(keys) => found.entry.shown == *keys || found.entry.also.contains(keys),
+            Some((combo, keys)) => {
+                found.entry.shown == *keys
+                    || found.entry.also.contains(keys)
+                    || found
+                        .bindings
+                        .iter()
+                        .any(|bound| layer.same_press(*bound, *combo))
+            }
             None if words.is_empty() => true,
             None => match shortcut_hit(&words, &found.named_lower, &found.keywords_lower) {
                 Some(ShortcutHit::Keyword) => {
@@ -1978,7 +1985,7 @@ fn resolve_shortcuts(view: &SettingsWindowView) -> Vec<ResolvedShortcut> {
     let platform = Platform::current();
     let sources = ardia_state::shortcuts::default_sources(platform, &view.state.profile_order);
     let overrides = &view.state.settings.shortcuts;
-    let map = crate::keybindings::resolve_bindings(&sources, overrides);
+    let map = crate::keybindings::resolve_bindings_on(&sources, overrides, &view.shift_layer);
     let paths = menu_paths();
     let mut listed: Vec<(
         &'static str,
@@ -2013,7 +2020,12 @@ fn resolve_shortcuts(view: &SettingsWindowView) -> Vec<ResolvedShortcut> {
             let path = paths.get(*id).cloned().unwrap_or_default();
             let conflicts = listed
                 .iter()
-                .filter(|(other, _, keys, _)| other != id && keys.is_some() && *keys == *primary)
+                .filter(|(other, _, keys, _)| {
+                    other != id
+                        && keys
+                            .zip(*primary)
+                            .is_some_and(|(theirs, ours)| map.layer().same_press(theirs, ours))
+                })
                 .map(|(_, title, _, _)| *title)
                 .collect();
             ShortcutEntry {
@@ -2038,6 +2050,7 @@ fn resolve_shortcuts(view: &SettingsWindowView) -> Vec<ResolvedShortcut> {
             }
         })
         .map(|entry| ResolvedShortcut {
+            bindings: map.bindings(entry.id).to_vec(),
             named_lower: [
                 entry.title,
                 entry.menu.as_str(),
@@ -3685,7 +3698,10 @@ pub fn key_hits(view: &SettingsWindowView) -> Vec<KeyHit> {
 
 pub(crate) fn key_hit_list(view: &SettingsWindowView) -> Rc<Listed<KeyHit>> {
     view.sub.memo.key_hits.get(
-        (view.query.clone(), Memos::shortcut_inputs(&view.state)),
+        (
+            view.query.clone(),
+            Memos::shortcut_inputs(&view.state, &view.shift_layer),
+        ),
         |_| {
             Listed::new(
                 resolve_key_hits(view),
@@ -3705,12 +3721,20 @@ fn resolve_key_hits(view: &SettingsWindowView) -> Vec<KeyHit> {
     };
     let platform = Platform::current();
     let sources = ardia_state::shortcuts::default_sources(platform, &view.state.profile_order);
-    let map = crate::keybindings::resolve_bindings(&sources, &view.state.settings.shortcuts);
+    let map = crate::keybindings::resolve_bindings_on(
+        &sources,
+        &view.state.settings.shortcuts,
+        &view.shift_layer,
+    );
     let keys = combo.format(platform);
     let paths = menu_paths();
     COMMANDS
         .iter()
-        .filter(|spec| map.bindings(spec.command.id()).contains(&combo))
+        .filter(|spec| {
+            map.bindings(spec.command.id())
+                .iter()
+                .any(|bound| map.layer().same_press(*bound, combo))
+        })
         .map(|spec| {
             let id = spec.command.id();
             let mut path = vec!["Shortcuts".to_owned()];

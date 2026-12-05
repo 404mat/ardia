@@ -2637,6 +2637,16 @@ NSDictionary<NSString *, WindowOp> *WindowOps() {
   return ops;
 }
 
+static NSString *CommittedURL(ArdiaCoreTab *tab) {
+  for (NSDictionary *entry in tab.navigationEntries) {
+    if ([entry[@"committed"] boolValue]) {
+      NSString *url = entry[@"url"];
+      return [url isKindOfClass:NSString.class] ? url : @"";
+    }
+  }
+  return @"";
+}
+
 NSDictionary *TabInfo(ArdiaCoreTab *tab) {
   const NSSize preferred = tab.preferredSize;
   return @{
@@ -2658,6 +2668,7 @@ NSDictionary *TabInfo(ArdiaCoreTab *tab) {
     @"temporary" : @(tab.temporary),
     @"faviconUrl" : tab.faviconURL ?: NSNull.null,
     @"themeColor" : tab.themeColor ?: NSNull.null,
+    @"committedUrl" : CommittedURL(tab),
     @"committedOrigin" : tab.committedOrigin ?: NSNull.null,
     @"documentOrigin" : tab.documentOrigin ?: NSNull.null,
     @"committedHttpStatus" : @(tab.committedHTTPStatus),
@@ -4051,17 +4062,68 @@ id EscapeButton(NSAlert *alert) {
 
 NSDictionary *AlertAnswer(NSAlert *alert, NSModalResponse response, NSTextField *field) {
   const NSInteger index = response - NSAlertFirstButtonReturn;
+  const bool chosen = index >= 0 && index < (NSInteger)alert.buttons.count;
   return @{
-    @"button" : index >= 0 && index < (NSInteger)alert.buttons.count ? @(index) : NSNull.null,
-    @"suppressed" : @(alert.showsSuppressionButton && alert.suppressionButton.state == NSControlStateValueOn),
+    @"button" : chosen ? @(index) : NSNull.null,
+    @"suppressed" : @(chosen && alert.showsSuppressionButton && alert.suppressionButton.state == NSControlStateValueOn),
     @"text" : field ? field.stringValue : NSNull.null,
     @"shown" : @YES,
+    @"dismissed" : @(response == NSModalResponseAbort),
   };
 }
 
 NSMutableDictionary<NSNumber *, NSAlert *> *ShownAlerts() {
   static NSMutableDictionary<NSNumber *, NSAlert *> *alerts = [NSMutableDictionary new];
   return alerts;
+}
+
+NSMutableDictionary<NSString *, NSNumber *> *AlertTags() {
+  static NSMutableDictionary<NSString *, NSNumber *> *tags = [NSMutableDictionary new];
+  return tags;
+}
+
+bool AlertStillShown(NSNumber *key, NSAlert *alert) {
+  return ShownAlerts()[key] == alert;
+}
+
+void ForgetAlert(NSNumber *key, NSString *tag, NSAlert *alert) {
+  if (AlertStillShown(key, alert)) [ShownAlerts() removeObjectForKey:key];
+  if (tag && [AlertTags()[tag] isEqual:key]) [AlertTags() removeObjectForKey:tag];
+}
+
+void CloseAlertOnceOnTop(NSAlert *alert) {
+  NSWindow *shown = alert.window;
+  if (NSWindow *parent = shown.sheetParent) {
+    [parent endSheet:shown returnCode:NSModalResponseAbort];
+    return;
+  }
+  if (!shown.isVisible) return;
+  if (NSApp.modalWindow == shown) {
+    [NSApp stopModalWithCode:NSModalResponseAbort];
+    [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined
+                                        location:NSZeroPoint
+                                   modifierFlags:0
+                                       timestamp:0
+                                    windowNumber:0
+                                         context:nil
+                                         subtype:0
+                                           data1:0
+                                           data2:0]
+             atStart:YES];
+    return;
+  }
+  CFRunLoopTimerRef retry = CFRunLoopTimerCreateWithHandler(
+      kCFAllocatorDefault, CFAbsoluteTimeGetCurrent() + 0.2, 0, 0, 0, ^(CFRunLoopTimerRef) { CloseAlertOnceOnTop(alert); });
+  CFRunLoopAddTimer(CFRunLoopGetMain(), retry, kCFRunLoopCommonModes);
+  CFRelease(retry);
+}
+
+bool TakeAwayAlert(NSNumber *key) {
+  NSAlert *alert = ShownAlerts()[key];
+  if (!alert) return false;
+  [ShownAlerts() removeObjectForKey:key];
+  CloseAlertOnceOnTop(alert);
+  return true;
 }
 
 NSWindow *SheetParent(void *window) {
@@ -4084,35 +4146,63 @@ extern "C" ArdiaBridgeStatus ardia_bridge_alert(const char *json, void *window, 
     }
     if (field) alert.window.initialFirstResponder = field;
     NSNumber *key = @(request);
-    if (NSWindow *parent = SheetParent(window)) {
-      ShownAlerts()[key] = alert;
-      [alert beginSheetModalForWindow:parent completionHandler:^(NSModalResponse response) {
-        [ShownAlerts() removeObjectForKey:key];
-        [done finish:AlertAnswer(alert, response, field)];
-      }];
+    NSString *tag = OptStr(spec, @"tag");
+    if (NSNumber *replaced = tag ? AlertTags()[tag] : nil) TakeAwayAlert(replaced);
+    ShownAlerts()[key] = alert;
+    if (tag) AlertTags()[tag] = key;
+    NSWindow *parent = SheetParent(window);
+    if (parent && !(tag && parent.attachedSheet)) {
+      @try {
+        [alert beginSheetModalForWindow:parent
+                      completionHandler:^(NSModalResponse response) {
+                        const NSModalResponse answered = AlertStillShown(key, alert) ? response : NSModalResponseAbort;
+                        ForgetAlert(key, tag, alert);
+                        [done finish:AlertAnswer(alert, answered, field)];
+                      }];
+      } @catch (NSException *exception) {
+        ForgetAlert(key, tag, alert);
+        @throw;
+      }
       return ARDIA_BRIDGE_OK;
     }
-    dispatch_async(dispatch_get_main_queue(), ^{
-      ShownAlerts()[key] = alert;
+    void (^run)(void) = ^{
+      if (!AlertStillShown(key, alert)) {
+        ForgetAlert(key, tag, alert);
+        NSMutableDictionary *unshown = [AlertAnswer(alert, NSModalResponseAbort, field) mutableCopy];
+        unshown[@"shown"] = @NO;
+        [done finish:unshown];
+        return;
+      }
       const NSModalResponse response = [alert runModal];
-      [ShownAlerts() removeObjectForKey:key];
-      [done finish:AlertAnswer(alert, response, field)];
-    });
+      const NSModalResponse answered = AlertStillShown(key, alert) ? response : NSModalResponseAbort;
+      ForgetAlert(key, tag, alert);
+      [done finish:AlertAnswer(alert, answered, field)];
+    };
+    if (tag) {
+      CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, run);
+      CFRunLoopWakeUp(CFRunLoopGetMain());
+    } else {
+      dispatch_async(dispatch_get_main_queue(), run);
+    }
     return ARDIA_BRIDGE_OK;
   });
 }
 
 extern "C" ArdiaBridgeStatus ardia_bridge_alert_take_away(uint64_t request) {
   if (!NSThread.isMainThread) return ARDIA_BRIDGE_WRONG_THREAD;
-  NSAlert *alert = ShownAlerts()[@(request)];
-  if (!alert) return ARDIA_BRIDGE_BAD_ARGUMENT;
-  if (NSWindow *parent = alert.window.sheetParent) {
-    [parent endSheet:alert.window returnCode:NSModalResponseCancel];
+  return TakeAwayAlert(@(request)) ? ARDIA_BRIDGE_OK : ARDIA_BRIDGE_BAD_ARGUMENT;
+}
+
+extern "C" ArdiaBridgeStatus ardia_bridge_alert_dismiss(const char *tag) {
+  return Guarded([&]() -> ArdiaBridgeStatus {
+    if (!tag) Bad(@"dismissing an alert needs its tag");
+    NSString *name = @(tag);
+    NSNumber *key = AlertTags()[name];
+    if (!key) return ARDIA_BRIDGE_OK;
+    [AlertTags() removeObjectForKey:name];
+    TakeAwayAlert(key);
     return ARDIA_BRIDGE_OK;
-  }
-  if (NSApp.modalWindow != alert.window) return ARDIA_BRIDGE_BAD_ARGUMENT;
-  [NSApp stopModalWithCode:NSModalResponseCancel];
-  return ARDIA_BRIDGE_OK;
+  });
 }
 
 extern "C" ArdiaBridgeStatus ardia_bridge_alert_describe(const char *json, char **out_json) {
