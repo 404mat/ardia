@@ -99,7 +99,7 @@ fn build_bridge(manifest: &Path, repo: &Path) {
         );
     }
     let bridge_dir = manifest.join("src/macos");
-    for file in ["bridge.h", "bridge.mm"] {
+    for file in ["answers.h", "bridge.h", "bridge.mm"] {
         println!("cargo:rerun-if-changed={}", bridge_dir.join(file).display());
     }
     let pip_dir = bridge_dir.join("pip");
@@ -148,6 +148,7 @@ fn build_bridge(manifest: &Path, repo: &Path) {
         "UniformTypeIdentifiers",
         "QuartzCore",
         "ApplicationServices",
+        "ImageIO",
     ] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }

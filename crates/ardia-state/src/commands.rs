@@ -23,6 +23,7 @@ string_enum!(Command {
     HideElement = "hideElement",
     ShowHiddenElements = "showHiddenElements",
     Capture = "capture",
+    CaptureFullPage = "captureFullPage",
     SetAppearance = "setAppearance",
     Reload = "reload",
     ForceReload = "forceReload",
@@ -460,6 +461,9 @@ pub const COMMANDS: &[CommandSpec] = &[
         .symbol("camera.viewfinder")
         .keys(&["⇧⌘2", "⌘@"])
         .page(),
+    spec(Command::CaptureFullPage, "Capture Full Page")
+        .symbol("camera.viewfinder")
+        .page(),
     spec(Command::SetAppearance, "Appearance").chooses("appearance", APPEARANCE),
     spec(Command::Reload, "Refresh")
         .bar("Reload Page")
@@ -778,7 +782,7 @@ pub const DESKTOP_KEYS: &[(&str, &[&str])] = &[
     ("jumpToSelection", &[]),
     ("downloads", &["⌘J", "⌥⌘L"]),
     ("javaScriptConsole", &["⇧⌘J", "⌥⌘J"]),
-    ("zoomIn", &["⌘=", "⇧⌘="]),
+    ("zoomIn", &["⌘=", "⇧⌘=", "⌘+"]),
     ("openSplitPane", &["⌘\\"]),
     ("back", &["⌘[", "⌥←"]),
     ("forward", &["⌘]", "⌥→"]),

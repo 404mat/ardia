@@ -1,3 +1,4 @@
+mod full_page;
 mod lookup;
 mod save;
 #[cfg(target_os = "macos")]
@@ -53,7 +54,10 @@ impl AppCoordinator {
         let Some(listed) = state.tab(tab.as_str()) else {
             return false;
         };
-        if !captures_page(&listed.url) || self.engine_tab(tab).is_none() {
+        if !captures_page(&listed.url)
+            || self.engine_tab(tab).is_none()
+            || self.bridge.lock().capture.pages.is_running(tab)
+        {
             return false;
         }
         let consent = crate::counted::token();
@@ -232,6 +236,7 @@ impl AppCoordinator {
     }
 
     pub(crate) fn end_captures_of_tab(&self, tab: &TabId) {
+        self.drop_full_page(tab);
         let windows = self.bridge.lock().capture.windows_of(tab);
         for window in windows {
             self.end_capture_in(&window);
@@ -282,5 +287,15 @@ mod tests {
         assert!(world.app.capture_shown_in(&window).is_some());
         world.app.forget_closed_window(&window);
         assert!(world.app.capture_shown_in(&window).is_none());
+        let began = world
+            .app
+            .bridge
+            .lock()
+            .capture
+            .pages
+            .begin(&hidden, &window, None, None);
+        assert!(began.is_some());
+        world.app.unbind_tab(&hidden);
+        assert!(!world.app.bridge.lock().capture.pages.is_running(&hidden));
     }
 }

@@ -219,7 +219,7 @@ export function pageMenuHidden(token: number | null = null) {
 
 export const pageMenuHostGone = (token: number | null) => pageMenuHidden(token ?? opening?.id ?? null);
 
-function afterPageMenu(run: () => void, { sameDocument = true }: { sameDocument?: boolean } = {}) {
+export function afterPageMenu(run: () => void, { sameDocument = true }: { sameDocument?: boolean } = {}) {
   const document = currentDocument();
   if (!pageUi().menuOpen || !document) {
     afterMenu = null;
@@ -728,7 +728,7 @@ function downloadEvent(event: DownloadEvent) {
     return;
   }
   if (event.name === "downloads.retryRequested") {
-    downloadRetryRequested(event.id);
+    void downloadRetryRequested(event.id);
     return;
   }
   if (event.failure === "privateSessionEnded") {
