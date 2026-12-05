@@ -395,33 +395,17 @@ mod at {
             Err(std::io::Error::from_raw_os_error(libc::ENOSYS))
         }
 
-        fn exclusive_rename_unsupported(problem: &std::io::Error) -> bool {
+        pub fn unsupported_move(problem: &std::io::Error) -> bool {
             problem.raw_os_error().is_some_and(|code| {
                 [libc::EINVAL, libc::ENOSYS, libc::ENOTSUP, libc::EOPNOTSUPP].contains(&code)
             })
         }
 
         pub fn rename_new(&self, from: &str, to_dir: &Dir, to: &str) -> std::io::Result<()> {
-            let tried = if exclusive_rename_off() {
-                Err(std::io::Error::from_raw_os_error(libc::ENOSYS))
-            } else {
-                self.exclusive_rename(from, to_dir, to)
-            };
-            match tried {
-                Err(problem) if Self::exclusive_rename_unsupported(&problem) => {
-                    self.link(from, to_dir, to)?;
-                    self.remove_file(from)
-                }
-                other => other,
+            if exclusive_rename_off() {
+                return Err(std::io::Error::from_raw_os_error(libc::ENOSYS));
             }
-        }
-
-        pub fn link(&self, from: &str, to_dir: &Dir, to: &str) -> std::io::Result<()> {
-            let (from, to) = (name_of(from)?, name_of(to)?);
-            checked(unsafe {
-                libc::linkat(self.raw(), from.as_ptr(), to_dir.raw(), to.as_ptr(), 0)
-            })
-            .map(drop)
+            self.exclusive_rename(from, to_dir, to)
         }
 
         pub fn rename(&self, from: &str, to_dir: &Dir, to: &str) -> std::io::Result<()> {
@@ -481,7 +465,8 @@ mod imp {
     pub const JOURNAL_CLEARED: usize = usize::MAX;
     pub const ROLLBACK_TAKING: usize = usize::MAX - 1;
     pub const HOLDING_PREFIX: &str = ".holding-";
-    const RETIRED_INFIX: &str = ".retired-";
+    pub const CHECKING_PREFIX: &str = ".checking-";
+    const RETIRING_PREFIX: &str = ".retiring-";
     pub const STAMPED_SESSION: &str = "session.json.stamped";
 
     #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -495,6 +480,8 @@ mod imp {
         pub targets: Vec<String>,
         pub in_the_way: Vec<String>,
         pub digests: std::collections::BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub kept: Vec<String>,
     }
 
     fn digest_of(dir: &Dir, name: &str) -> std::io::Result<String> {
@@ -532,15 +519,28 @@ mod imp {
         }
     }
 
-    fn write_atomically(dir: &Dir, temp: &str, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+    fn write_atomically(
+        dir: &Dir,
+        temp: &str,
+        name: &str,
+        bytes: &[u8],
+    ) -> std::io::Result<(u64, u64)> {
         quietly(dir.remove_file(temp))?;
-        {
+        let identity = {
             let mut file = dir.create(temp)?;
             file.write_all(bytes)?;
             file.sync_all()?;
-        }
+            file_identity(&file)?
+        };
         dir.rename(temp, dir, name)?;
-        dir.sync()
+        dir.sync()?;
+        Ok(identity)
+    }
+
+    fn file_identity(file: &std::fs::File) -> std::io::Result<(u64, u64)> {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = file.metadata()?;
+        Ok((metadata.dev(), metadata.ino()))
     }
 
     fn read_small(dir: &Dir, name: &str) -> std::io::Result<Vec<u8>> {
@@ -627,6 +627,14 @@ mod imp {
         {
             return Some("files set aside that it didn't carry");
         }
+        if !unique(&journal.kept)
+            || !journal
+                .kept
+                .iter()
+                .all(|name| journal.targets.contains(name))
+        {
+            return Some("files kept as they are that it didn't carry");
+        }
         let aside = format!("{KEPT_ASIDE_PREFIX}{}", journal.stamp);
         match (&journal.aside, journal.in_the_way.is_empty()) {
             (None, true) if !journal.backups_made => None,
@@ -643,8 +651,15 @@ mod imp {
         }
     }
 
-    fn staged_by_import(name: &str) -> bool {
-        importable(name) || name == SESSION || name == STAMPED_SESSION
+    fn made_here(
+        dir: &Dir,
+        name: &str,
+        made: &std::collections::BTreeMap<String, (u64, u64)>,
+    ) -> bool {
+        dir.kind(name).ok().flatten() == Some(Kind::File)
+            && made
+                .get(name)
+                .is_some_and(|identity| dir.identity_of(name).ok().flatten() == Some(*identity))
     }
 
     fn fresh_name(prefix: &str) -> String {
@@ -660,24 +675,34 @@ mod imp {
         )
     }
 
-    fn private_holding(staging: &Dir) -> std::io::Result<(String, Dir)> {
-        let name = fresh_name(HOLDING_PREFIX);
-        staging.mkdir(&name)?;
-        let holding = staging.child(&name)?;
-        Ok((name, holding))
+    fn private_dir(parent: &Dir, prefix: &str) -> std::io::Result<(String, Dir)> {
+        let name = fresh_name(prefix);
+        parent.mkdir(&name)?;
+        let private = parent.child(&name)?;
+        Ok((name, private))
     }
 
     fn retire_dir(parent: &Dir, name: &str, opened: &Dir) -> std::io::Result<()> {
+        const INSIDE: &str = "retired";
         let identity = opened.identity()?;
-        let retired = fresh_name(&format!("{name}{RETIRED_INFIX}"));
-        match parent.rename(name, parent, &retired) {
-            Err(problem) if not_found(&problem) => return Ok(()),
-            other => other?,
+        let (retiring_name, retiring) = private_dir(parent, RETIRING_PREFIX)?;
+        let outcome = match parent.rename_new(name, &retiring, INSIDE) {
+            Err(problem) if not_found(&problem) || Dir::unsupported_move(&problem) => Ok(()),
+            Err(problem) => Err(problem),
+            Ok(()) => {
+                if retiring.identity_of(INSIDE).ok().flatten() == Some(identity)
+                    && retiring.remove_dir(INSIDE).is_ok()
+                {
+                    Ok(())
+                } else {
+                    retiring.rename_new(INSIDE, parent, name)
+                }
+            }
+        };
+        if retiring.kind(INSIDE).ok().flatten().is_none() {
+            quietly(parent.remove_dir(&retiring_name))?;
         }
-        if parent.identity_of(&retired)? == Some(identity) && parent.remove_dir(&retired).is_ok() {
-            return Ok(());
-        }
-        parent.rename_new(&retired, parent, name)
+        outcome
     }
 
     fn imported_copy(dir: &Dir, name: &str, journal: &Journal) -> bool {
@@ -686,6 +711,29 @@ mod imp {
                 .digests
                 .get(name)
                 .is_some_and(|digest| digest_of(dir, name).is_ok_and(|found| &found == digest))
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Checked {
+        Removed,
+        Returned,
+        Kept,
+    }
+
+    fn check_out(
+        staging: &Dir,
+        checking: &Dir,
+        name: &str,
+        verified: &impl Fn(&Dir, &str) -> bool,
+    ) -> std::io::Result<Checked> {
+        if verified(checking, name) {
+            checking.remove_file(name)?;
+            return Ok(Checked::Removed);
+        }
+        Ok(match checking.rename_new(name, staging, name) {
+            Ok(()) => Checked::Returned,
+            Err(_) => Checked::Kept,
+        })
     }
 
     fn clear_staging(
@@ -698,8 +746,35 @@ mod imp {
         let failed =
             |what: &str, problem: std::io::Error| format!("{what} in {staging_name}: {problem}");
         let mut left = false;
-        let mut holding: Option<(String, Dir)> = None;
-        let mut holding_kept = false;
+        for entry in staging
+            .names()
+            .map_err(|problem| failed("listing", problem))?
+        {
+            if !entry.starts_with(CHECKING_PREFIX)
+                || staging.kind(&entry).ok().flatten() != Some(Kind::Dir)
+            {
+                continue;
+            }
+            let checking = staging
+                .child(&entry)
+                .map_err(|problem| failed(&format!("opening {entry}"), problem))?;
+            let mut kept = false;
+            for name in checking
+                .names()
+                .map_err(|problem| failed(&format!("listing {entry}"), problem))?
+            {
+                kept |= !candidate(&name)
+                    || check_out(staging, &checking, &name, &verified)
+                        .map_err(|problem| failed(&format!("checking {entry}/{name}"), problem))?
+                        == Checked::Kept;
+            }
+            if !kept {
+                retire_dir(staging, &entry, &checking)
+                    .map_err(|problem| failed(&format!("removing {entry}"), problem))?;
+            }
+        }
+        let mut checking: Option<(String, Dir)> = None;
+        let mut checking_kept = false;
         for name in staging
             .names()
             .map_err(|problem| failed("listing", problem))?
@@ -708,45 +783,49 @@ mod imp {
                 left = true;
                 continue;
             }
-            if holding.is_none() {
-                holding = Some(
-                    private_holding(staging)
-                        .map_err(|problem| failed("making a holding folder", problem))?,
+            if checking.is_none() {
+                checking = Some(
+                    private_dir(staging, CHECKING_PREFIX)
+                        .map_err(|problem| failed("making a checking folder", problem))?,
                 );
             }
-            let Some((_, private)) = &holding else {
+            let Some((_, private)) = &checking else {
                 continue;
             };
             match staging.rename_new(&name, private, &name) {
                 Err(problem) if not_found(&problem) => continue,
+                Err(problem) if Dir::unsupported_move(&problem) => {
+                    left = true;
+                    continue;
+                }
                 Err(problem) => {
                     return Err(failed(&format!("moving {name} aside to check it"), problem));
                 }
                 Ok(()) => {}
             }
-            if verified(private, &name) {
-                private
-                    .remove_file(&name)
-                    .map_err(|problem| failed(&format!("removing {name}"), problem))?;
-            } else {
-                left = true;
-                if private.rename_new(&name, staging, &name).is_err() {
-                    holding_kept = true;
+            match check_out(staging, private, &name, &verified)
+                .map_err(|problem| failed(&format!("checking {name}"), problem))?
+            {
+                Checked::Removed => {}
+                Checked::Returned => left = true,
+                Checked::Kept => {
+                    left = true;
+                    checking_kept = true;
                 }
             }
         }
-        if let Some((private_name, private)) = &holding {
-            if holding_kept {
+        if let Some((private_name, private)) = &checking {
+            if checking_kept {
                 left = true;
             } else {
                 retire_dir(staging, private_name, private)
-                    .map_err(|problem| failed("removing the holding folder", problem))?;
+                    .map_err(|problem| failed("removing the checking folder", problem))?;
             }
         }
         staging
             .sync()
             .map_err(|problem| failed("syncing", problem))?;
-        if !left {
+        if !left && staging.names().is_ok_and(|names| names.is_empty()) {
             retire_dir(data, staging_name, staging)
                 .map_err(|problem| format!("removing {staging_name}: {problem}"))?;
         }
@@ -770,14 +849,34 @@ mod imp {
         )
     }
 
+    fn rewrite_journal(data: &Dir, journal: &Journal) -> std::io::Result<()> {
+        let bytes = serde_json::to_vec_pretty(journal)?;
+        write_atomically(
+            data,
+            &format!("{STAGING_PREFIX}journal"),
+            JOURNAL_FILE,
+            &bytes,
+        )
+        .map(drop)
+    }
+
+    fn remember_kept(data: &Dir, journal: &mut Journal, name: &str) -> Result<(), String> {
+        if journal.kept.iter().any(|kept| kept == name) {
+            return Ok(());
+        }
+        journal.kept.push(name.to_owned());
+        rewrite_journal(data, journal)
+            .map_err(|problem| format!("recording that {name} stays as it is: {problem}"))
+    }
+
     fn settle_interrupted(
         data: &Dir,
-        journal: &Journal,
+        journal: &mut Journal,
         aside: Option<&Dir>,
         staging: Option<&Dir>,
     ) -> Result<Vec<String>, String> {
         let looked = |what: &str, problem: std::io::Error| format!("{what}: {problem}");
-        let mut settled = Vec::new();
+        let mut settled = journal.kept.clone();
         if let Some(aside) = aside {
             for name in &journal.in_the_way {
                 let kept = aside
@@ -835,6 +934,7 @@ mod imp {
                     held.remove_file(&name)
                         .map_err(|problem| looked(&format!("dropping {entry}/{name}"), problem))?;
                 } else {
+                    remember_kept(data, journal, &name)?;
                     held.rename_new(&name, data, &name).map_err(|problem| {
                         format!(
                             "{name} changed while an earlier rollback took it out and can't go back ({problem}); it is kept in {}/{entry}/{name}",
@@ -858,13 +958,14 @@ mod imp {
         staging: Option<Dir>,
         hook: Hook<'_>,
     ) -> Result<(), String> {
+        let mut journal = journal.clone();
         let backups = present(data, crate::adopt::BACKUPS_DIR)?;
         let aside = match (&backups, journal.aside.as_deref()) {
             (Some(backups), Some(name)) => present(backups, name)?,
             _ => None,
         };
         let mut staging = staging;
-        let settled = settle_interrupted(data, journal, aside.as_ref(), staging.as_ref())?;
+        let settled = settle_interrupted(data, &mut journal, aside.as_ref(), staging.as_ref())?;
         let mut kept_names = Vec::new();
         if let Some(aside) = &aside {
             for name in &journal.in_the_way {
@@ -893,7 +994,7 @@ mod imp {
             if here.is_none() {
                 continue;
             }
-            if imported_copy(data, name, journal) {
+            if imported_copy(data, name, &journal) {
                 ours.push(name.clone());
             } else if existed {
                 return Err(format!(
@@ -916,7 +1017,7 @@ mod imp {
         if !ours.is_empty()
             && let Some(staging) = &staging
         {
-            holding = Some(private_holding(staging).map_err(|problem| {
+            holding = Some(private_dir(staging, HOLDING_PREFIX).map_err(|problem| {
                 format!("making a holding folder in {}: {problem}", journal.staging)
             })?);
         }
@@ -937,7 +1038,8 @@ mod imp {
             data.remove_file(&format!("{STAGING_PREFIX}marker")),
         );
         let mut held_back = Vec::new();
-        for name in &journal.targets {
+        let targets = journal.targets.clone();
+        for name in &targets {
             if let Some((holding_name, private)) = &holding
                 && ours.contains(name)
             {
@@ -949,19 +1051,27 @@ mod imp {
                     Err(problem) if not_found(&problem) => {}
                     Err(problem) => step(format!("taking {name} back out"), Err(problem)),
                     Ok(()) => {
-                        if imported_copy(private, name, journal) {
+                        if imported_copy(private, name, &journal) {
                             step(format!("dropping {name}"), private.remove_file(name));
-                        } else if let Err(problem) = private.rename_new(name, data, name) {
-                            held_back.push(format!(
-                                "{name} changed while rollback took it out and can't go back ({problem}); it is kept in {}/{holding_name}/{name}",
-                                journal.staging
-                            ));
+                        } else {
+                            let put_back = remember_kept(data, &mut journal, name).and_then(|()| {
+                                private
+                                    .rename_new(name, data, name)
+                                    .map_err(|problem| problem.to_string())
+                            });
+                            if let Err(problem) = put_back {
+                                held_back.push(format!(
+                                    "{name} changed while rollback took it out and can't go back ({problem}); it is kept in {}/{holding_name}/{name}",
+                                    journal.staging
+                                ));
+                            }
                         }
                     }
                 }
             }
             if let Some(aside) = &aside
                 && kept_names.contains(name)
+                && !journal.kept.contains(name)
             {
                 step(
                     format!("putting {name} back"),
@@ -980,7 +1090,10 @@ mod imp {
         if let Some(aside) = &aside {
             step("syncing the folder set aside".into(), aside.sync());
         }
-        let aside_kept = settled.iter().any(|name| journal.in_the_way.contains(name));
+        let aside_kept = settled
+            .iter()
+            .chain(&journal.kept)
+            .any(|name| journal.in_the_way.contains(name));
         if !aside_kept {
             if let (Some(backups), Some(aside_name)) = (&backups, journal.aside.as_deref()) {
                 step(
@@ -1001,7 +1114,7 @@ mod imp {
         }
         problems.extend(held_back);
         if problems.is_empty()
-            && let Err(problem) = clear_transaction_staging(data, journal, staging.as_ref())
+            && let Err(problem) = clear_transaction_staging(data, &journal, staging.as_ref())
         {
             problems.push(problem);
         }
@@ -1085,9 +1198,11 @@ mod imp {
         staging: &Dir,
         to: &str,
         budget: &mut u64,
+        made: &mut std::collections::BTreeMap<String, (u64, u64)>,
     ) -> std::io::Result<()> {
         let mut limited = source.read_file(name)?.take(MAX_FILE.min(*budget) + 1);
         let mut copy = staging.create(to)?;
+        made.insert(to.to_owned(), file_identity(&copy)?);
         let copied = std::io::copy(&mut limited, &mut copy)?;
         if copied > MAX_FILE || copied > *budget {
             return Err(invalid(format!("{name} is larger than an import carries")));
@@ -1097,7 +1212,7 @@ mod imp {
         copy.sync_all()
     }
 
-    fn stamped_session(staging: &Dir) -> std::io::Result<()> {
+    fn stamped_session(staging: &Dir) -> std::io::Result<Option<(u64, u64)>> {
         let mut bytes = Vec::new();
         staging
             .read_file(SESSION)?
@@ -1109,11 +1224,11 @@ mod imp {
             return Err(invalid(format!("{WEBUI_SESSION} isn't an object")));
         };
         if fields.contains_key("version") {
-            return Ok(());
+            return Ok(None);
         }
         fields.insert("version".into(), UNSTAMPED_SESSION_VERSION.into());
         let stamped = serde_json::to_vec(&session)?;
-        write_atomically(staging, STAMPED_SESSION, SESSION, &stamped)
+        write_atomically(staging, STAMPED_SESSION, SESSION, &stamped).map(Some)
     }
 
     fn session_loads(staging: &Dir) -> std::io::Result<()> {
@@ -1265,12 +1380,22 @@ mod imp {
             .mkdir(&staging_name)
             .and_then(|()| data.child(&staging_name))
             .map_err(untouched)?;
+        let mut made = std::collections::BTreeMap::new();
         let staged = (|| {
             let mut budget = MAX_TOTAL;
             for name in &names {
-                copy_bounded(&source, name, &staging, target_name(name), &mut budget)?;
+                copy_bounded(
+                    &source,
+                    name,
+                    &staging,
+                    target_name(name),
+                    &mut budget,
+                    &mut made,
+                )?;
             }
-            stamped_session(&staging)?;
+            if let Some(identity) = stamped_session(&staging)? {
+                made.insert(SESSION.to_owned(), identity);
+            }
             session_loads(&staging)?;
             staging.sync()?;
             let mut digests = std::collections::BTreeMap::new();
@@ -1283,7 +1408,13 @@ mod imp {
         let digests = match staged {
             Ok(digests) => digests,
             Err(problem) => {
-                let _ = clear_staging(data, &staging_name, &staging, staged_by_import, |_, _| true);
+                let _ = clear_staging(
+                    data,
+                    &staging_name,
+                    &staging,
+                    |name| made.contains_key(name),
+                    |dir, name| made_here(dir, name, &made),
+                );
                 return Err(Failure::Untouched(problem));
             }
         };
@@ -1303,6 +1434,7 @@ mod imp {
                 .map_err(untouched)?
                 .is_none();
         let journal = Journal {
+            kept: Vec::new(),
             version: 1,
             stamp: stamp as u64,
             staging: staging_name.clone(),
@@ -1326,7 +1458,13 @@ mod imp {
             data.sync()
         })();
         if let Err(problem) = journaled {
-            let _ = clear_staging(data, &staging_name, &staging, staged_by_import, |_, _| true);
+            let _ = clear_staging(
+                data,
+                &staging_name,
+                &staging,
+                |name| made.contains_key(name),
+                |dir, name| made_here(dir, name, &made),
+            );
             let cleared = hook(JOURNAL_CLEARED)
                 .and_then(|()| quietly(data.remove_file(JOURNAL_FILE)))
                 .and_then(|()| data.sync());

@@ -65,18 +65,20 @@ shared document names). The GPUI app keeps its documents in `${XDG_DATA_HOME:-~/
     at most 512 files; rollback does every lookup first, keeps the journal on any error but a missing file, removes
     only files whose content matches their digest, and never restores a set-aside file over one it didn't put there.
     Every move into, out of and back to a live name is an exclusive rename (`renameat2` with `RENAME_NOREPLACE`,
-    `renameatx_np` with `RENAME_EXCL` on macOS), falling back to link then unlink only for files, so nothing is ever
-    renamed over a name another process filled meanwhile and a folder in the way is only ever set aside where it can
-    come back. A file is only checked and dropped after it has been moved into a private (0700) holding folder,
-    `.holding-<pid>-<ns>-<n>`, made for that call inside the staging folder; one that doesn't match its digest
-    goes back. Replay reads those holding folders: a held entry that is the same file (device and inode) as the
-    live name is dropped when it is the imported copy (a take-out cut short, so the live copy is taken out again
-    through a fresh holding folder) and kept otherwise; a held imported copy is dropped; anything else (a folder,
-    an unreadable file) goes back to its name, and that name and any original set aside for it are then left
-    alone. Recovery opens the staging folder once and hands that descriptor to rollback and commit. A folder is
-    removed by renaming it to a fresh `.retired-` name, checking it is the one opened and empty, and removing that
-    name, or renaming it back. Staging folders no journal owns are never swept, so whatever a rollback left in one
-    stays.
+    `renameatx_np` with `RENAME_EXCL` on macOS) and nothing else: where the filesystem has neither, nothing is
+    linked and unlinked in its place, so the import stops before anything moves and cleanup leaves files where they
+    are. A file is only checked and dropped after it has been moved into a private (0700) folder made for that call
+    inside the staging folder: `.holding-<pid>-<ns>-<n>` for what rollback takes out of the profile,
+    `.checking-<pid>-<ns>-<n>` for staged files being cleared. Replay reads only the holding folders: a held entry
+    that is the same file (device and inode) as the live name is dropped when it is the imported copy (a take-out cut
+    short, so the live copy is taken out again) and kept otherwise; a held imported copy is dropped; anything else (a
+    folder, an unreadable file) goes back to its name. Before such a file goes back, the journal is rewritten to list
+    it as kept, so however often replay is interrupted that name and the original set aside for it are left alone. A
+    checking folder only ever returns files to the staging folder. Files staged by a failed import are removed only if
+    they are still the files (device and inode) it created. Recovery opens the staging folder once and hands that
+    descriptor to rollback and commit. A folder is removed by moving it, exclusively, into a fresh private
+    `.retiring-` folder, checking it is the one opened, and removing it there; otherwise it is moved back or left.
+    Staging folders no journal owns are never swept.
     A marker that isn't yet synced to disk, or a journal that can't be cleared, stops the start; the next start
     finishes the import.
   - Counts: `linux_webui_imports`, `linux_webui_import_failures`, `linux_webui_import_recoveries`.

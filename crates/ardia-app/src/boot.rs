@@ -707,6 +707,7 @@ pub fn hosted_coordinator(
     reserved: Vec<ardia_engine::KeyChord>,
 ) -> anyhow::Result<HostedBoot> {
     let (store, onboarding, owner_writes) = open_store(config)?;
+    crate::ntp_extras::bind_documents(&config.data_dir, &owner_writes.io_dir);
     let coordinator = AppCoordinator::new(
         store,
         engine.clone(),
@@ -777,6 +778,7 @@ fn run_standalone(
     }
     crate::telemetry_events::mark_engine_started();
     let (store, onboarding, owner_writes) = open_store(&config)?;
+    crate::ntp_extras::bind_documents(&config.data_dir, &owner_writes.io_dir);
     crate::telemetry::start(
         &config.data_dir,
         &owner_writes.io_dir,

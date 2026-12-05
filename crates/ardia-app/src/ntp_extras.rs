@@ -19,7 +19,7 @@ const MAX_SUGGEST_URL: usize = 2048;
 
 struct Store {
     dir: PathBuf,
-    io_dir: PathBuf,
+    io_dir: Mutex<PathBuf>,
     extras: Mutex<NtpExtras>,
     retired_release_notes: AtomicBool,
     telemetry_updated: AtomicBool,
@@ -30,7 +30,7 @@ impl Store {
     fn new(dir: PathBuf, io_dir: PathBuf, extras: NtpExtras) -> Self {
         Self {
             dir,
-            io_dir,
+            io_dir: Mutex::new(io_dir),
             extras: Mutex::new(extras),
             retired_release_notes: AtomicBool::new(false),
             telemetry_updated: AtomicBool::new(false),
@@ -38,7 +38,18 @@ impl Store {
         }
     }
 
-    fn refresh_from_preload(&self, fresh: NtpExtras) {
+    fn for_dir(dir: &Path, version: &str) -> Self {
+        let io_dir = documents_dir_for(dir);
+        let extras = initial_extras_for_dir(&io_dir, version);
+        Self::new(dir.to_path_buf(), io_dir, extras)
+    }
+
+    fn io_dir(&self) -> PathBuf {
+        self.io_dir.lock().clone()
+    }
+
+    fn refresh_from_preload(&self, io_dir: &Path, fresh: NtpExtras) {
+        *self.io_dir.lock() = io_dir.to_path_buf();
         let mut extras = self.extras.lock();
         extras.existing_user = fresh.existing_user;
         if !self.check_in_dismissed.load(Ordering::Acquire) {
@@ -54,6 +65,26 @@ impl Store {
 }
 
 static STORE: OnceLock<Store> = OnceLock::new();
+static DOCUMENTS: Mutex<Vec<(PathBuf, PathBuf)>> = Mutex::new(Vec::new());
+
+pub fn bind_documents(dir: &Path, io_dir: &Path) {
+    let mut bound = DOCUMENTS.lock();
+    bound.retain(|(identity, _)| identity != dir);
+    bound.push((dir.to_path_buf(), io_dir.to_path_buf()));
+    if let Some(existing) = STORE.get()
+        && existing.dir == dir
+    {
+        *existing.io_dir.lock() = io_dir.to_path_buf();
+    }
+}
+
+fn documents_dir_for(dir: &Path) -> PathBuf {
+    DOCUMENTS
+        .lock()
+        .iter()
+        .find(|(identity, _)| identity == dir)
+        .map_or_else(|| dir.to_path_buf(), |(_, io_dir)| io_dir.clone())
+}
 static NEXT_SUGGEST: AtomicU64 = AtomicU64::new(1);
 
 fn initial_extras_for_dir(dir: &Path, version: &str) -> NtpExtras {
@@ -75,14 +106,7 @@ fn initial_extras_for_dir(dir: &Path, version: &str) -> NtpExtras {
 }
 
 fn store(dir: &Path) -> &'static Store {
-    STORE.get_or_init(|| {
-        let version = crate::cli::current_app_version();
-        Store::new(
-            dir.to_path_buf(),
-            dir.to_path_buf(),
-            initial_extras_for_dir(dir, &version),
-        )
-    })
+    STORE.get_or_init(|| Store::for_dir(dir, &crate::cli::current_app_version()))
 }
 
 pub fn inspect_release_notes_for_launch(
@@ -128,7 +152,7 @@ pub fn preload_from_release_notes(
         && let Some(existing) = STORE.get()
         && existing.dir == dir
     {
-        existing.refresh_from_preload(fresh);
+        existing.refresh_from_preload(io_dir, fresh);
     }
 }
 
@@ -165,7 +189,7 @@ pub fn change(dir: &Path, change: NtpExtrasChange) {
     if handled {
         return;
     }
-    let folder = shown.io_dir.clone();
+    let folder = shown.io_dir();
     let version = crate::cli::current_app_version();
     std::thread::spawn(move || {
         ntp_extras::persist_change(&DataDir::new(&folder), change, now_ms(), &version, || {
@@ -201,7 +225,7 @@ impl Store {
         if crate::telemetry::set_sharing(&self.dir, on, source, placement) {
             return None;
         }
-        let folder = self.io_dir.clone();
+        let folder = self.io_dir();
         let version = crate::cli::current_app_version();
         Some(std::thread::spawn(move || {
             ntp_extras::set_sharing(&DataDir::new(&folder), on, now_ms(), &version, || {
@@ -449,6 +473,45 @@ mod tests {
     }
 
     #[test]
+    fn a_store_made_before_preload_reads_and_writes_the_bound_documents_folder() {
+        let identity = tempfile::tempdir().expect("identity");
+        let pinned = tempfile::tempdir().expect("pinned");
+        bind_documents(identity.path(), pinned.path());
+        let early = Store::for_dir(identity.path(), "0.2.50-nightly.6");
+        assert_eq!(early.io_dir(), pinned.path());
+        early
+            .set_sharing(true, SharingSource::Settings, None)
+            .expect("no live client for this folder, so the choice is written")
+            .join()
+            .expect("written");
+        assert!(
+            std::fs::read_dir(pinned.path())
+                .expect("pinned")
+                .next()
+                .is_some()
+        );
+        assert!(
+            std::fs::read_dir(identity.path())
+                .expect("identity")
+                .next()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn preload_moves_a_store_made_early_onto_the_documents_folder() {
+        let identity = tempfile::tempdir().expect("identity");
+        let pinned = tempfile::tempdir().expect("pinned");
+        let early = Store::new(
+            identity.path().to_path_buf(),
+            identity.path().to_path_buf(),
+            quiet_extras(),
+        );
+        early.refresh_from_preload(pinned.path(), quiet_extras());
+        assert_eq!(early.io_dir(), pinned.path());
+    }
+
+    #[test]
     fn store_preload_refreshes_existing_user_without_clobbering_retired_release_notes() {
         let dir = tempfile::tempdir().expect("dir");
         let store = Store::new(
@@ -466,16 +529,19 @@ mod tests {
             .extras
             .lock()
             .apply(NtpExtrasChange::ReleaseNotesRetired);
-        store.refresh_from_preload(NtpExtras {
-            check_in: true,
-            telemetry: TelemetryChoice {
-                sharing: true,
-                decided: true,
-                ask_done: true,
+        store.refresh_from_preload(
+            dir.path(),
+            NtpExtras {
+                check_in: true,
+                telemetry: TelemetryChoice {
+                    sharing: true,
+                    decided: true,
+                    ask_done: true,
+                },
+                existing_user: true,
+                release_notes: ntp_extras::notes_for("1.0"),
             },
-            existing_user: true,
-            release_notes: ntp_extras::notes_for("1.0"),
-        });
+        );
         let updated = *store.extras.lock();
         assert!(updated.existing_user);
         assert!(updated.check_in);
@@ -506,7 +572,7 @@ mod tests {
                 ..incomplete
             },
         );
-        store.refresh_from_preload(incomplete);
+        store.refresh_from_preload(dir.path(), incomplete);
         assert!(!store.extras.lock().existing_user);
 
         std::fs::write(

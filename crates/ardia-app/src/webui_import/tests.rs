@@ -1184,10 +1184,18 @@ fn folder_in_the_way() -> tempfile::TempDir {
 fn a_folder_in_the_way_is_never_moved_where_it_couldnt_be_moved_back_without_replacing() {
     let (engine, _) = three_documents();
     let data = folder_in_the_way();
-    let before = snapshot(data.path());
+    let before = snapshot_outside_staging(data.path());
     let result = at::without_exclusive_rename(|| import(engine.path(), data.path(), 98));
     assert!(matches!(result, Err(Failure::Untouched(_))), "{result:?}");
-    assert_eq!(snapshot(data.path()), before);
+    assert_eq!(snapshot_outside_staging(data.path()), before);
+    assert!(!data.path().join(JOURNAL_FILE).exists());
+}
+
+fn snapshot_outside_staging(dir: &Path) -> Vec<(String, Option<Vec<u8>>)> {
+    snapshot(dir)
+        .into_iter()
+        .filter(|(name, _)| !name.starts_with(STAGING_PREFIX))
+        .collect()
 }
 
 #[test]
@@ -1265,4 +1273,119 @@ fn a_file_restored_or_taken_out_never_replaces_one_already_at_its_name() {
     held.rename_new("a", &dir, "a").unwrap();
     assert_eq!(read(data.path(), "a"), "held");
     assert!(!data.path().join("held").join("a").exists());
+}
+
+#[test]
+fn a_move_never_falls_back_to_linking_and_unlinking_a_name_it_hasnt_checked() {
+    let data = tempfile::tempdir().unwrap();
+    let (dir, _) = imp::open_folder(data.path()).unwrap();
+    std::fs::create_dir(data.path().join("held")).unwrap();
+    std::fs::write(data.path().join("a"), "live").unwrap();
+    let held = dir.child("held").unwrap();
+    let refused = at::without_exclusive_rename(|| dir.rename_new("a", &held, "a")).unwrap_err();
+    assert!(at::Dir::unsupported_move(&refused), "{refused:?}");
+    assert_eq!(read(data.path(), "a"), "live");
+    assert!(!data.path().join("held").join("a").exists());
+}
+
+#[test]
+fn a_changed_staged_file_caught_mid_check_goes_back_to_staging_never_to_the_profile() {
+    let (_engine, data) = crashed_before_the_marker(103);
+    let staging = data.path().join(format!("{STAGING_PREFIX}103"));
+    let checking = staging.join(format!("{}crashed", imp::CHECKING_PREFIX));
+    std::fs::create_dir_all(&checking).unwrap();
+    std::fs::write(checking.join("sync-state.nns"), "same name, other bytes").unwrap();
+    assert_eq!(recover_in(data.path()).unwrap(), Recovered::RolledBack);
+    assert!(!data.path().join("sync-state.nns").exists());
+    assert_eq!(read(&staging, "sync-state.nns"), "same name, other bytes");
+    assert!(!checking.exists());
+    assert!(!data.path().join(JOURNAL_FILE).exists());
+}
+
+#[test]
+fn a_changed_file_put_back_survives_a_second_crash_with_its_original_kept() {
+    let (_engine, data) = crashed_before_the_marker(104);
+    let staging = data.path().join(format!("{STAGING_PREFIX}104"));
+    std::fs::remove_file(data.path().join(SESSION)).unwrap();
+    std::fs::write(
+        holding_in(&staging).join(SESSION),
+        "a session the user saved meanwhile",
+    )
+    .unwrap();
+    let crashing = |step: usize| -> std::io::Result<()> {
+        if step == imp::ROLLBACK_TAKING {
+            panic!("the machine lost power while replay took files out");
+        }
+        Ok(())
+    };
+    let (dir, _) = imp::open_folder(data.path()).unwrap();
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        imp::recover_with(&dir, &crashing)
+    }));
+    assert!(crashed.is_err());
+    assert_eq!(
+        read(data.path(), SESSION),
+        "a session the user saved meanwhile"
+    );
+    assert_eq!(recover_in(data.path()).unwrap(), Recovered::RolledBack);
+    assert_eq!(
+        read(data.path(), SESSION),
+        "a session the user saved meanwhile"
+    );
+    assert_eq!(read(&set_aside(data.path(), 104), SESSION), "fresh session");
+    assert_eq!(read(data.path(), "onboarding.json"), "fresh onboarding");
+    assert!(!data.path().join("sync-state.nns").exists());
+    assert!(!data.path().join(JOURNAL_FILE).exists());
+}
+
+#[test]
+fn a_folder_is_left_in_place_where_it_cant_be_moved_aside_to_be_removed() {
+    let (engine, _) = three_documents();
+    let data = fresh_nightly_start();
+    let crashing = |step: usize| -> std::io::Result<()> {
+        if step == AFTER_MARKER {
+            panic!("the machine lost power after the marker");
+        }
+        Ok(())
+    };
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        imp::import_with(engine.path(), data.path(), 105, &crashing)
+    }));
+    assert!(crashed.is_err());
+    let staging = data.path().join(format!("{STAGING_PREFIX}105"));
+    assert!(staging.is_dir());
+    assert_eq!(
+        at::without_exclusive_rename(|| recover_in(data.path())).unwrap(),
+        Recovered::Committed
+    );
+    assert!(staging.is_dir());
+    assert!(std::fs::read_dir(data.path()).unwrap().all(|entry| {
+        !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".retiring-")
+    }));
+    assert!(!data.path().join(JOURNAL_FILE).exists());
+}
+
+#[test]
+fn a_failed_import_removes_only_the_staged_files_it_made_itself() {
+    let (engine, _) = three_documents();
+    let data = fresh_nightly_start();
+    let staging = data.path().join(format!("{STAGING_PREFIX}106"));
+    let swapping = |step: usize| -> std::io::Result<()> {
+        if step == imp::JOURNAL_WRITTEN {
+            std::fs::remove_file(staging.join("onboarding.json"))?;
+            std::fs::write(staging.join("onboarding.json"), "written by someone else")?;
+            return Err(std::io::Error::other("syncing the journal failed"));
+        }
+        Ok(())
+    };
+    let result = imp::import_with(engine.path(), data.path(), 106, &swapping);
+    assert!(matches!(result, Err(Failure::Untouched(_))), "{result:?}");
+    assert_eq!(read(&staging, "onboarding.json"), "written by someone else");
+    assert!(!staging.join(SESSION).exists());
+    assert!(!staging.join("sync-state.nns").exists());
+    assert!(!data.path().join(JOURNAL_FILE).exists());
 }
