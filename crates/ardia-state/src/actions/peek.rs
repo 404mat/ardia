@@ -79,6 +79,9 @@ impl Tx<'_> {
         if w.kind == WindowKind::LittleArdia {
             return Err(ActionError::Invalid("Little Ardia doesn't peek"));
         }
+        if !w.kind.has_tabs() {
+            return Err(ActionError::Invalid("this window doesn't hold tabs"));
+        }
         let source = source.or_else(|| w.active_tab().cloned());
         if let Some(source) = &source
             && !w.tab_ids.contains(source)

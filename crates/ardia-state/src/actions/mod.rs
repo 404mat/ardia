@@ -637,10 +637,7 @@ impl<'a> Tx<'a> {
             }
             Action::UpdateGroup { group, patch } => self.update_group(group, patch),
             Action::AddToGroup { group, tabs } => self.add_to_group(group, tabs),
-            Action::DropIntoGroup { group, tabs } => {
-                self.unpin_into(&group, &tabs);
-                self.add_to_group(group, tabs)
-            }
+            Action::DropIntoGroup { group, tabs } => self.drop_into_group(group, tabs),
             Action::RemoveFromGroups { tabs } => self.remove_from_groups(tabs),
             Action::Ungroup { group } => self.ungroup(group),
             Action::CloseGroup { group } => self.close_group(&group),
@@ -848,6 +845,16 @@ impl<'a> Tx<'a> {
 }
 
 impl BrowserState {
+    pub(crate) fn placed_at_load(mut self, now: Millis) -> BrowserState {
+        let ids = IdGen::with_launch(format!("{}p", crate::ids::to_base36(now.max(0) as u64)));
+        let windows: Vec<WindowId> = self.windows.keys().cloned().collect();
+        let mut tx = Tx::new(&mut self, now, &ids);
+        for window in &windows {
+            tx.reorder_window(window);
+        }
+        self
+    }
+
     pub(crate) fn settled_at_load(mut self, now: Millis) -> BrowserState {
         let empty = BrowserState::default();
         let ids = IdGen::with_launch(format!("{}s", crate::ids::to_base36(now.max(0) as u64)));

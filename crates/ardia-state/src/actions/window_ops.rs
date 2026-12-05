@@ -1046,6 +1046,12 @@ impl Tx<'_> {
         if &w.profile_id != profile {
             self.leave_profile_chrome(window, profile);
         }
+        if !w.kind.has_tabs() {
+            if let Some(w) = self.window_mut(window) {
+                w.profile_id = profile.clone();
+            }
+            return Ok(());
+        }
         if w.kind == WindowKind::Main {
             let adopted = self.adopt_parked_pins(window, profile);
             if adopted > 0 {
