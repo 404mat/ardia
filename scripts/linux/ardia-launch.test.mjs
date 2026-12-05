@@ -110,6 +110,43 @@ test("in a Flatpak the browser starts through cobalt and zypak, which run Chromi
   assert.deepEqual(launch(t, ["https://example.com"], flatpak), ["cobalt https://example.com"]);
 });
 
+test("in a Flatpak zypak exposes the Widevine CDM folder of the Chromium profile the browser will use", (t) => {
+  const widevine = (args, { appLibrary = true, env = {}, setup = null } = {}) =>
+    launch(t, args, {
+      flatpak: true,
+      namespaces: false,
+      appLibrary,
+      command: null,
+      env: { FLATPAK_ID: "dev.ardia.Ardia", ...env },
+      setup: (root) => {
+        executable(join(root, "bin/cobalt"), 'printf "widevine %s\\n" "${ZYPAK_EXPOSE_WIDEVINE_PATH-unset}"');
+        if (setup) setup(root);
+      },
+    })[0];
+  assert.equal(widevine([]), "widevine ROOT/data/ardia-gpui/Chromium/WidevineCdm");
+  assert.equal(widevine(["--data-dir=ROOT/scratch/"]), "widevine ROOT/scratch/Chromium/WidevineCdm");
+  assert.equal(widevine(["--data-dir", "ROOT/scratch"]), "widevine ROOT/scratch/Chromium/WidevineCdm");
+  assert.equal(widevine([], { env: { ARDIA_DATA_DIR: "ROOT/env" } }), "widevine ROOT/env/Chromium/WidevineCdm");
+  assert.equal(widevine(["--user-data-dir=ROOT/chosen"]), "widevine ROOT/chosen/WidevineCdm");
+  assert.equal(widevine(["-user-data-dir=ROOT/single"]), "widevine ROOT/single/WidevineCdm");
+  assert.equal(widevine([" --user-data-dir=ROOT/padded "]), "widevine ROOT/padded/WidevineCdm");
+  assert.equal(widevine(["--user-data-dir=ROOT/first", "--user-data-dir=ROOT/last"]), "widevine ROOT/last/WidevineCdm");
+  assert.equal(widevine(["--user-data-dir=ROOT/first", "--user-data-dir="]), "widevine ROOT/home/.config/ardia/WidevineCdm");
+  assert.equal(widevine([" --data-dir=ROOT/padded "]), "widevine ROOT/padded/Chromium/WidevineCdm");
+  assert.equal(widevine(["-data-dir=ROOT/single"]), "widevine ROOT/single/Chromium/WidevineCdm");
+  assert.equal(widevine(["--user-data-dir"]), "widevine ROOT/home/.config/ardia/WidevineCdm");
+  assert.equal(widevine([" -- ", "--user-data-dir=ROOT/after"]), "widevine ROOT/data/ardia-gpui/Chromium/WidevineCdm");
+  assert.equal(widevine(["--ardia-shell=webui"]), "widevine ROOT/home/.config/ardia/WidevineCdm");
+  assert.equal(widevine(["--ardia-shell=webui", "--ardia-shell"]), "widevine ROOT/data/ardia-gpui/Chromium/WidevineCdm");
+  assert.equal(widevine(["--headless"]), "widevine ROOT/home/.config/ardia/WidevineCdm");
+  assert.equal(widevine(["--ardia-shell=webui"], { env: { ARDIA_CONFIG_HOME: "ROOT/engine-config", XDG_CONFIG_HOME: "ROOT/xdg" } }), "widevine ROOT/engine-config/ardia/WidevineCdm");
+  assert.equal(widevine(["--user-data-dir=ROOT/chosen"], { env: { ARDIA_CONFIG_HOME: "ROOT/engine-config" } }), "widevine ROOT/chosen/WidevineCdm");
+  assert.equal(widevine([], { setup: earlierProfile() }), "widevine ROOT/home/.config/ardia/WidevineCdm");
+  assert.equal(widevine([], { appLibrary: false }), "widevine ROOT/home/.config/ardia/WidevineCdm");
+  assert.equal(widevine(["--", "--data-dir=ROOT/positional"]), "widevine ROOT/data/ardia-gpui/Chromium/WidevineCdm");
+  assert.equal(widevine([], { env: { ZYPAK_EXPOSE_WIDEVINE_PATH: "ROOT/own/WidevineCdm" } }), "widevine ROOT/own/WidevineCdm");
+});
+
 test("outside a Flatpak cobalt is never used, and without a sandbox the launch is refused", (t) => {
   assert.deepEqual(launch(t, ["--version"], { env: { FLATPAK_ID: "dev.ardia.Ardia" }, command: null }), ["browser --version"]);
   assert.deepEqual(launch(t, ["--version"], { namespaces: false, env: { FLATPAK_ID: "dev.ardia.Ardia" }, command: null, status: 1 }), [""]);
