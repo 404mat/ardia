@@ -22,6 +22,12 @@ When a bug or feature belongs in the engine, make the change in the same branch,
 
 ## Engine CI and Seeds
 
+### Linux and Windows address submission prompts
+
+Both desktop hosts compile `ac_linux_autofill_prompts.cc`. Address save/update offers may follow one renderer-initiated primary-frame form submission from their exact source document into a successful same-origin document. `ReadyToCommitNavigation` verifies the live source document and initiator process/frame; commit verifies the approved navigation ID, previous frame and resulting origin. The host rotates the prompt ID and binds the resulting document, rejecting replies to the old ID. Unrelated navigation, errors, replacement, closure and a second document transition still end the offer. Card prompts keep their existing lifetime.
+
+Check both a full-document POST/redirect and a same-document successful XHR with form removal. The latter can show a stable offer while an overbroad document-close observer silently removes the former. Compare native offer timing with the synthetic server's submission/commit timing, visible UI and saved-store readback. The focused `test_autofill_lifetime.py` extracts the production prompt class and exercises continuation plus stale ownership rejection; it does not replace packaged form acceptance.
+
 ### Linux and Windows capture blocks
 
 `ardia::desktop_capture::Service::CaptureBlocks(key, frame, x, y, backing, timeout, done)` accepts only an existing binary viewport frame lease. Native `tab.op captureBlocks` bindings parse the decimal lease and pass page-local points, the original lease's `bitmap.width / points.width` backing ratio, and a timeout of at most one second. The callback runs on the UI sequence with `Status` and `{candidates, best}`; failed or cancelled replies contain only an `error`, including `timed out` on the deadline. Releasing the frame, navigating, closing the tab, or stopping the service settles pending lookups as cancelled.
@@ -82,6 +88,8 @@ A native no-session report can arrive after the restored page's JavaScript media
 To distinguish this from ordinary asynchronous convergence, retain the first renderer/app mismatch and poll only read methods on that same document before any further input. Record document instance, playback position, app row, wall time and natural media events. A row missing for eight seconds and returning only at the natural video loop is not resolved by sampling a later user pause/resume.
 
 A committed document event resets media frame ownership and the native-empty episode even if the replacement cannot send a JavaScript handshake, such as `about:blank`. Same-document URL changes preserve playback state. The lifecycle regression navigates to a real mock committed blank document after the fresh frame reply and checks that duplicate native empty events neither preserve the former row nor requery its old frame.
+
+Hard event-queue overflow can discard the document commit. Media reports record the native document count when reporting starts. Resync compares it with the live tab before keeping a cached frame or a native no-session decision.
 
 ## Windows precision touchpad release
 
