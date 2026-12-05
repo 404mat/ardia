@@ -530,6 +530,7 @@ impl AppCoordinator {
         });
     }
 
+    #[cfg(test)]
     pub(crate) fn import_folder_tree(
         &self,
         profile: &ProfileId,
@@ -537,6 +538,19 @@ impl AppCoordinator {
         pinned: bool,
         skipped: &mut usize,
     ) -> (usize, usize) {
+        let (tabs, groups, _) =
+            self.import_folder_tree_after(profile, folder, pinned, skipped, None);
+        (tabs, groups)
+    }
+
+    pub(crate) fn import_folder_tree_after(
+        &self,
+        profile: &ProfileId,
+        folder: &PinNode,
+        pinned: bool,
+        skipped: &mut usize,
+        after: Option<&ardia_state::TabId>,
+    ) -> (usize, usize, Option<ardia_state::TabId>) {
         struct Made {
             node: PinNode,
             tabs: Vec<ardia_state::TabId>,
@@ -550,6 +564,7 @@ impl AppCoordinator {
             skipped: &'a mut usize,
             made: Vec<Made>,
             seen_pages: HashSet<String>,
+            after: Option<ardia_state::TabId>,
         }
         fn page_of(url: &str) -> String {
             url.split('#').next().unwrap_or(url).to_owned()
@@ -571,11 +586,21 @@ impl AppCoordinator {
                 return tabs;
             }
             let mut run: Vec<IncomingTab> = Vec::new();
-            let flush = |ctx: &FolderWalk<'_>,
+            let flush = |ctx: &mut FolderWalk<'_>,
                          run: &mut Vec<IncomingTab>,
                          tabs: &mut Vec<ardia_state::TabId>| {
                 if !run.is_empty() {
-                    tabs.extend(ctx.app.import_tab_list(ctx.profile, run, None, ctx.pinned));
+                    let added = ctx.app.import_tab_list_after(
+                        ctx.profile,
+                        run,
+                        None,
+                        ctx.pinned,
+                        ctx.after.as_ref(),
+                    );
+                    if let Some(last) = added.last() {
+                        ctx.after = Some(last.clone());
+                    }
+                    tabs.extend(added);
                     run.clear();
                 }
             };
@@ -647,11 +672,12 @@ impl AppCoordinator {
             skipped,
             made: Vec::new(),
             seen_pages: HashSet::new(),
+            after: after.cloned(),
         };
         let tabs = walk(&mut ctx, folder, 0);
         let mut made = ctx.made;
         if tabs.is_empty() {
-            return (0, 0);
+            return (0, 0, None);
         }
         let mut groups = 0;
         let style = |group: ardia_state::GroupId, node: &PinNode| {
@@ -693,7 +719,8 @@ impl AppCoordinator {
                 style(group, &nested.node);
             }
         }
-        (tabs.len(), groups)
+        let tail = tabs.last().cloned();
+        (tabs.len(), groups, tail)
     }
 }
 

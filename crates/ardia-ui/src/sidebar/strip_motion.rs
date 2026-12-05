@@ -475,6 +475,20 @@ pub fn frame_driver(running: bool) -> AnyElement {
     .into_any_element()
 }
 
+pub fn interactive_frame_driver(running: bool) -> AnyElement {
+    canvas(
+        move |_, window, _| {
+            if running {
+                window.request_interactive_frame();
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size(px(0.))
+    .into_any_element()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -12,7 +12,7 @@ use gpui::{
 };
 
 use crate::content::toolbar::is_new_tab_page;
-use crate::content::web_slot::{SlotCorners, web_slot};
+use crate::content::web_slot::{PageSlots, SlotCorners, web_slot};
 use crate::host::UiHost;
 use crate::keybindings::{Dismiss, RunCommand, RunReservedCommand};
 use crate::look::{Look, ui_font};
@@ -55,7 +55,7 @@ pub struct LittleArdiaWindowView {
     focus: FocusHandle,
     rename: Entity<TextInput>,
     natives: NativeViews,
-    backdrop: BackdropDriver,
+    pub(crate) backdrop: BackdropDriver,
     removed: bool,
     gpui_window: gpui::WindowId,
     last_bar: Option<CommandBarState>,
@@ -733,7 +733,7 @@ impl LittleArdiaWindowView {
                     match id {
                         "zoomIn" => self.host.zoom_step(tab, 1),
                         "zoomOut" => self.host.zoom_step(tab, -1),
-                        _ => self.host.set_zoom(tab, 1.0),
+                        _ => self.host.zoom_step(tab, 0),
                     }
                 }
             }
@@ -1194,6 +1194,7 @@ impl LittleArdiaWindowView {
                 panel_open: self.panel.is_open(),
             },
         );
+        let page_slots = PageSlots::collect(&self.host, &self.window_id, window, cx);
         let content = match &active {
             Some(tab) => web_slot(
                 &chrome,
@@ -1205,6 +1206,7 @@ impl LittleArdiaWindowView {
                     top: card_top_radius,
                     bottom: card_bottom_radius,
                 },
+                page_slots.as_ref(),
             ),
             None => div().into_any_element(),
         };
@@ -1229,6 +1231,7 @@ impl LittleArdiaWindowView {
         let page_full = self.state.fullscreen_tab(self.window_id.as_str()).is_some();
         div()
             .id("little-ardia")
+            .children(self.backdrop.fallback(window))
             .key_context(if page_full {
                 "ArdiaWindow LittleArdia PageFullScreen"
             } else {
@@ -1263,6 +1266,14 @@ impl LittleArdiaWindowView {
                             .absolute()
                             .inset_0()
                             .when((zoom - 1.0).abs() > 1e-5, |this| this.scale(zoom))
+                            .children(crate::sidebar::header::frame_drag_strips(
+                                crate::window::layout::little_ardia_frame_drag_rects(
+                                    width,
+                                    height,
+                                    card,
+                                    window.is_fullscreen() || page_full,
+                                ),
+                            ))
                             .child(
                                 div()
                                     .id("little-ardia-card")
