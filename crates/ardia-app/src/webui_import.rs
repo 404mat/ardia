@@ -191,9 +191,8 @@ mod at {
             checked(unsafe { libc::fcntl(self.raw(), libc::F_GETPATH, buffer.as_mut_ptr()) })?;
             let end = buffer.iter().position(|b| *b == 0).unwrap_or(buffer.len());
             buffer.truncate(end);
-            Ok(std::path::PathBuf::from(std::ffi::OsString::from(
-                std::os::unix::ffi::OsStringExt::from_vec(buffer),
-            )))
+            let path: std::ffi::OsString = std::os::unix::ffi::OsStringExt::from_vec(buffer);
+            Ok(std::path::PathBuf::from(path))
         }
 
         #[cfg(not(target_os = "macos"))]
