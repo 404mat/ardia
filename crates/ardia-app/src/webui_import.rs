@@ -172,7 +172,11 @@ mod at {
 
         pub fn open_unfollowed(path: &Path) -> std::io::Result<Dir> {
             match Dir::open_with(path, libc::O_NOFOLLOW) {
-                Err(problem) if problem.raw_os_error() == Some(libc::ELOOP) => {
+                Err(problem)
+                    if matches!(problem.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR))
+                        && std::fs::symlink_metadata(path)
+                            .is_ok_and(|meta| meta.file_type().is_symlink()) =>
+                {
                     Dir::open_with(&std::fs::canonicalize(path)?, libc::O_NOFOLLOW)
                 }
                 other => other,
