@@ -4423,7 +4423,7 @@ apps/phone/scripts/corex-test <commit> [--patch FILE] [--tests filters]   the Ko
 
   ```
   ssh corex bash -s <<'EOF'
-  docker exec -i bots bash -lc 'b=$HOME/Developer/ardia-android-build; mkdir -p $b; [ -d $b/src/.git ] || git clone -q --no-checkout https://github.com/ardia-browser/ardia.git $b/src; flock -w 1800 $b/clone.lock git -C $b/src fetch -q origin main && r=$(mktemp $b/corex-build.XXXXXX.run) && git -C $b/src show origin/main:apps/phone/scripts/corex-build > $r && bash $r <name> <commit>; s=$?; rm -f $r; exit $s'
+  docker exec -i bots bash -lc 'b=$HOME/Developer/ardia-android-build; mkdir -p "$b" || exit; ( flock -w "${ARDIA_BUILD_WAIT:-1800}" 9 || { echo "the build clone stayed busy" >&2; exit 75; }; { [ -d "$b/src/.git" ] || git clone -q --no-checkout https://github.com/ardia-browser/ardia.git "$b/src"; } && git -C "$b/src" fetch -q origin main ) 9> "$b/clone.lock" || exit; r=$(mktemp "$b/corex-build.XXXXXX.run") || exit; git -C "$b/src" show origin/main:apps/phone/scripts/corex-build > "$r" && bash "$r" "$1" "$2"; s=$?; rm -f "$r"; exit $s' corex-build <name> <commit>
   EOF
   ```
 
@@ -5301,13 +5301,20 @@ titles and phrases that post links instead.
   the page's frames and picks the one shown as `WebMedia` does, and a command goes back only to that frame's own
   `JavaScriptReplyProxy`, so a cross-origin iframe player is controlled where it plays. Each frame holds one current
   token and can't speak for another frame's. Each message is applied on arrival, never held back, within a per-page
-  budget (`PageMediaBudget`): each of the 8 frames holding media may send 20 in any second, all frames holding none
-  share another 20, a frame's first media report has 10 of its own that a hello can't use (told apart before parsing
-  by the script's fixed `{"type":"media","token":"…"` head, reading at most 17 characters for the token), and a frame
-  asked to report again answers on a single-use ticket, 2 a second; a message over budget is dropped before it is
-  parsed, so a page costs at most 192 parses a second. A media frame that lost a message is asked to report again
-  (`report`) once its budget frees, so those asks follow each frame's own 20 a second (at most 160 per page). Up to 16
-  frames whose first report was refused are asked again by the token the peek read, at most 2 asks a second per
+  budget (`PageMediaBudget`): the page's own frame (the main frame, as the listener's `isMainFrame` says) has 20 a
+  second of its own, each other frame holding media (at most 8 report media, the main frame's included) may send 20,
+  all frames holding none share another 20, a frame's first media report has 10 of its own that a hello can't use
+  (told apart before parsing by the script's fixed `{"type":"media","token":"…"` head, reading at most 17 characters
+  for the token), and a frame asked to report again answers on a single-use ticket, 2 a second; a message over budget
+  is dropped before it is parsed, so a page costs at most 212 parses a second. Embedded frames can't crowd out the main
+  frame (#6130): it is never the one pushed out at the 8-frame or 16-token bounds, it wins a tie between two sessions
+  that started in the same millisecond, a refused first report of its own is asked again from a slot of its own once
+  its own budget frees, and a new main document drops the previous one's player. A frame that starts playing later
+  still wins the mini player, as any newer session does. On cnn.com, foxnews.com, dailymail.co.uk and
+  timesofindia.com (35 to 101 frames each, measured 2026-12-03) every media element sat in the main frame. A media
+  frame that lost a message is asked to report again (`report`) once its budget frees, so those asks follow each frame's
+  own 20 a second. Up to 16 embedded frames whose first report was refused are asked again by the token
+  the peek read, at most 2 asks a second per
   page. Only the `pages.media` event is coalesced (`PageMediaEvents`): at most ten a second
   per page, the latest payload, with a trailing send so the last state always arrives. When a page's WebView is torn
   down (`PageMediaPublisher.ended`), its clear is sent at once, its pending event and timers are cancelled, and

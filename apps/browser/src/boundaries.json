@@ -348,7 +348,7 @@
    "guard": "media state only"
   },
   {
-   "id": "gpui-capture-block-lookup",
+   "id": "gpui-capture:block-lookup",
    "source": "page",
    "guard": "crates/ardia-app/src/capture/lookup.rs: the block lookup runs in a DevTools isolated world, so the page's scripts can't rewrite what it reads; parse_blocks keeps at most 12 boxes of four finite numbers under 100,000 points with a positive size, and a best index only among the boxes it kept; anything else answers no blocks",
    "detected": false,
@@ -453,15 +453,6 @@
    ]
   },
   {
-   "id": "evaluate-result:state/app/scripting.ts",
-   "source": "main-world",
-   "guard": "AppleScript execute, behind a default-off setting; the result goes back to the script that asked",
-   "count": 1,
-   "checks": [
-    "apps/browser/src/state/app/scripting.ts"
-   ]
-  },
-  {
    "id": "evaluate-result:state/commands/commands.ts",
    "source": "main-world",
    "guard": "Use Selection for Find: only a string, capped at 500 characters (B5)",
@@ -561,15 +552,6 @@
    ]
   },
   {
-   "id": "evaluate-result:state/tabs/profileMoveCheck.ts",
-   "source": "main-world",
-   "guard": "Dev self-check against the local test server only",
-   "count": 1,
-   "checks": [
-    "apps/browser/src/state/tabs/profileMoveCheck.ts"
-   ]
-  },
-  {
    "id": "evaluate-result:state/telemetry/barLoadFocus.ts",
    "source": "main-world",
    "guard": "A boolean for a telemetry timing",
@@ -584,8 +566,7 @@
    "guard": "The window's report of a page full-screen transition it started: fullScreenTransitionOf passes only a boolean entering, a finite non-negative waitedMs and a string consent epoch and drops anything else as null; notePageFullScreenTransition counts only a way in whose epoch is the current sharing period, so a transition begun with sharing off or in an earlier period is never counted",
    "checks": [
     "packages/ardiacore/src/pageEvents.ts#fullScreenTransitionOf",
-    "apps/browser/src/state/telemetry/windowPlacementCounts.ts#notePageFullScreenTransition",
-    "apps/browser/src/hostileInputs.test.mjs"
+    "apps/browser/src/state/telemetry/windowPlacementCounts.ts#notePageFullScreenTransition"
    ],
    "detected": false
   },
@@ -1587,7 +1568,6 @@
     "scripts/windows/engine/tests/webui_update_policy_test.cc#TestStateMachine",
     "scripts/windows/engine/src/ardia/win/webui/webui_update_policy.h#ScratchDataDirectory",
     "scripts/windows/engine/tests/webui_update_policy_test.cc#RunHostileCorpus",
-    "apps/browser/src/hostileInputs.test.mjs#windows webui native update policy keeps every hostile input and call argument away",
     "scripts/windows/engine/src/ardia/win/webui/webui_update_policy.h#HeldInstallerLetsItRun"
    ],
    "detected": false
@@ -1600,8 +1580,7 @@
     "scripts/windows/engine/src/ardia/win/webui/webui_update_policy.h#BeginDownload",
     "scripts/windows/engine/src/ardia/win/webui/webui_update_policy.h#CheckUpdateCall",
     "scripts/windows/engine/src/ardia/win/webui/webui_updates.cc#policy::CheckUpdateCall",
-    "scripts/windows/engine/tests/webui_update_policy_test.cc#CheckHostileCall",
-    "apps/browser/src/hostileInputs.test.mjs#windows webui native update policy keeps every hostile input and call argument away"
+    "scripts/windows/engine/tests/webui_update_policy_test.cc#CheckHostileCall"
    ],
    "detected": false
   },
@@ -1624,15 +1603,6 @@
    ],
    "findings": [
     "C7"
-   ],
-   "detected": false
-  },
-  {
-   "id": "webkit-event:copyAddress",
-   "source": "page",
-   "guard": "WebKit's page menu sends the link, image or media address the page holds as an app-wide event with a native request number; only a non-empty string with an integer request is passed on, after cleanUrlReport strips tracking parameters, and native writes it only for its latest request while the pasteboard is unchanged since that menu action",
-   "checks": [
-    "apps/browser/src/state/site/pageLinkCopy.ts#copyLinkFromPageMenu"
    ],
    "detected": false
   },
@@ -1686,8 +1656,7 @@
     "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_evaluation.cc#LinuxPageEvaluationScript",
     "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_evaluation.cc#LinuxPageEvaluationResult",
     "scripts/windows/engine/src/ardia/win/webui/webui_host_tabs.cc#ISOLATED_WORLD_ID_CHROME_INTERNAL",
-    "scripts/windows/engine/tests/webui_page_evaluation_test.cc#RunHostileCorpus",
-    "apps/browser/src/hostileInputs.test.mjs#windows webui tab.command evaluate"
+    "scripts/windows/engine/tests/webui_page_evaluation_test.cc#RunHostileCorpus"
    ],
    "detected": false
   },
@@ -1804,8 +1773,7 @@
     "packages/core-rs/crates/ardia-shell-migration/tests/chromium.rs",
     "packages/core-rs/crates/ardia-shell-migration/tests/units.rs",
     "packages/core-rs/crates/ardia-shell-migration/tests/hostile.rs",
-    "apps/browser/src/state/telemetry/shellMigration.ts",
-    "apps/browser/src/state/telemetry/shellMigration.test.mjs"
+    "apps/browser/src/state/telemetry/shellMigration.ts"
    ],
    "detected": false
   },
@@ -1824,7 +1792,6 @@
     "engine/chromium/src/chrome/browser/ardia/ac_cli_devtools_sessions.cc#kInspectionMethods",
     "engine/chromium/src/chrome/browser/ardia/ac_cli_ops.cc#CliRemoteDebuggingAllowed",
     "engine/chromium/src/chrome/browser/ardia/ac_cli_ops.cc#ValidCliOwner",
-    "apps/browser/src/state/automation/socketEngineCli.test.mjs#HOSTILE_VALUES",
     "engine/chromium/src/chrome/browser/ardia/ac_cli_cdp.cc#MayAttachToRenderFrameHost",
     "engine/chromium/src/chrome/browser/ardia/ac_cli_cdp.cc#kMaxQueuedEvents",
     "engine/chromium/src/chrome/browser/ardia/ac_cli_ops.cc#CliTabRefusal"
@@ -1842,7 +1809,6 @@
     "engine/chromium/src/chrome/browser/ardia/ac_cli_settle.cc#read_ms",
     "engine/chromium/src/chrome/browser/ardia/ac_cli_screenshot.cc#ScreenshotOptionsFromArgs",
     "engine/chromium/src/chrome/browser/ardia/ac_cli_ops.cc#CancelCliOps",
-    "apps/browser/src/state/automation/socketEngineCli.test.mjs#HOSTILE_VALUES",
     "engine/chromium/src/chrome/browser/ardia/ac_cli_ops.cc#CliTabRefusal",
     "engine/chromium/src/chrome/browser/ardia/ac_cli_ops.cc#CancelAllCliOps"
    ],
@@ -1932,8 +1898,7 @@
     "scripts/windows/engine/src/ardia/win/webui/webui_extensions.cc#ExtensionActionStates",
     "engine/ardiacore-linux/src/ardia/linux/ac_linux_extensions.cc#SurfaceBook::Owns",
     "scripts/windows/engine/tests/webui_extension_policy_test.cc#TestViewIdsSurviveRegistryChanges",
-    "scripts/windows/engine/tests/webui_extension_policy_test.cc#RunHostileCorpus",
-    "apps/browser/src/hostileInputs.test.mjs#windows webui extension bridge keeps every hostile input away"
+    "scripts/windows/engine/tests/webui_extension_policy_test.cc#RunHostileCorpus"
    ],
    "detected": false
   },
@@ -2009,8 +1974,7 @@
     "engine/chromium/src/chrome/browser/ardia/ac_extension_sites.cc#SiteProblem",
     "engine/chromium/src/chrome/browser/ardia/ac_extension_sites.cc#RuntimeSitePattern",
     "engine/chromium/src/chrome/browser/ardia/ac_extension_sites.cc#ChangeSite",
-    "apps/browser/src/state/extensions/sitePatterns.ts#extensionSitePattern",
-    "apps/browser/src/hostileInputs.test.mjs#extensionSitePattern"
+    "apps/browser/src/state/extensions/sitePatterns.ts#extensionSitePattern"
    ],
    "detected": false
   },
@@ -3078,8 +3042,7 @@
     "apps/browser/src/state/omnibox/typedRedirectsStore.ts#readTypedRedirects",
     "apps/browser/src/state/omnibox/typedRedirectsStore.ts#recordTypedRedirectVisit",
     "apps/browser/src/state/omnibox/typedRedirectsStore.ts#updateTypedRedirectLanding",
-    "apps/browser/src/state/omnibox/typedRedirects.ts#noteTypedRedirectFavicon",
-    "apps/browser/src/hostileInputs.test.mjs"
+    "apps/browser/src/state/omnibox/typedRedirects.ts#noteTypedRedirectFavicon"
    ],
    "detected": false
   },
