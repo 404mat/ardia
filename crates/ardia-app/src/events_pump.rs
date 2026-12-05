@@ -507,7 +507,7 @@ impl AppCoordinator {
                     .unwrap_or_default();
                 if ardia_state::tabs::is_new_tab_address(&info.url) {
                     self.flush_pages(batch);
-                    self.land_on_engine_new_tab(&tab, &info);
+                    self.arrive_on_engine_new_tab(&tab, &info);
                 }
                 false
             }
@@ -565,6 +565,7 @@ impl AppCoordinator {
                     url: Some(info.committed_url.clone()),
                     title: (!info.title.is_empty()).then(|| info.title.clone()),
                     loading: Some(info.loading),
+                    progress: Some(info.progress as f32),
                     can_go_back: Some(info.can_go_back),
                     can_go_forward: Some(info.can_go_forward),
                     favicon: moved.then_some(None),

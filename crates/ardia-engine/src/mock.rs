@@ -728,6 +728,12 @@ impl MockBrowserEngine {
         Ok(())
     }
 
+    pub fn set_progress(&self, tab: EngineTabId, progress: f64) -> EngineResult<()> {
+        let mut state = self.state.lock();
+        state.tab(tab)?.info.progress = progress;
+        Ok(())
+    }
+
     pub fn set_committed_page(&self, tab: EngineTabId, url: &str) -> EngineResult<()> {
         let mut state = self.state.lock();
         state.tab(tab)?.info.committed_url = url.to_owned();

@@ -1037,9 +1037,10 @@ fn an_extension_new_tab_committed_before_chromiums_address_keeps_its_updates() {
         tab: engine_tab,
         color: Some("#0000ff".into()),
     });
+    assert!(h.live(&tab).live.loading, "the snapshot is still loading");
     h.engine.emit(EngineEvent::LoadingChanged {
         tab: engine_tab,
-        loading: true,
+        loading: false,
     });
     h.engine.emit(EngineEvent::ProgressChanged {
         tab: engine_tab,
@@ -1051,7 +1052,7 @@ fn an_extension_new_tab_committed_before_chromiums_address_keeps_its_updates() {
     assert_eq!(shown.url, dial_page());
     assert_eq!(shown.favicon.as_deref(), Some(icon.as_str()));
     assert!(shown.live.theme_color.is_some());
-    assert!(shown.live.loading);
+    assert!(!shown.live.loading);
     assert!((shown.live.progress - 0.5).abs() < 1e-6);
 }
 
@@ -1091,4 +1092,49 @@ fn an_extension_page_left_for_another_extensions_new_tab_shows_that_page() {
     let shown = h.live(&tab);
     assert_eq!(shown.favicon, None);
     assert_eq!(shown.live.theme_color, None);
+}
+
+#[test]
+fn a_blank_tab_whose_new_tab_commits_before_its_address_opens_the_extensions_page() {
+    let h = Harness::new();
+    h.list(true, true);
+    h.listed_now();
+    let (tab, engine_tab) = h.engine_opens("");
+    h.settle();
+    assert_eq!(h.url(&tab), "");
+    h.engine
+        .set_page(engine_tab, "chrome://newtab/", false)
+        .expect("page");
+    h.engine
+        .set_committed_page(engine_tab, "chrome://newtab/")
+        .expect("committed");
+    h.engine
+        .emit(EngineEvent::DocumentCommitted { tab: engine_tab });
+    h.engine.emit(EngineEvent::UrlChanged {
+        tab: engine_tab,
+        url: "chrome://newtab/".into(),
+    });
+    h.pump_until(|h| h.url(&tab) == dial_page());
+}
+
+#[test]
+fn a_resync_refreshes_an_extension_new_tab_pages_progress() {
+    let h = Harness::new();
+    h.list(true, true);
+    h.listed_now();
+    let (tab, engine_tab) = h.engine_opens(&dial_page());
+    h.settle();
+    h.engine
+        .set_page(engine_tab, "chrome://newtab/", true)
+        .expect("page");
+    h.engine.set_progress(engine_tab, 0.25).expect("progress");
+    h.engine.emit(EngineEvent::EventsDropped {
+        count: 1,
+        resync: true,
+    });
+    h.settle();
+    let shown = h.live(&tab);
+    assert_eq!(shown.url, dial_page());
+    assert!(shown.live.loading);
+    assert!((shown.live.progress - 0.25).abs() < 1e-6);
 }
