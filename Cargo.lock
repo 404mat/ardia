@@ -328,6 +328,7 @@ dependencies = [
  "oo7",
  "parking_lot",
  "pbkdf2",
+ "proptest",
  "raw-window-handle",
  "regex",
  "reqwest_client",
@@ -398,6 +399,7 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "parking_lot",
+ "proptest",
  "serde",
  "serde_json",
  "smallvec",
@@ -426,6 +428,7 @@ version = "0.3.0"
 dependencies = [
  "log",
  "parking_lot",
+ "proptest",
  "serde_json",
 ]
 
@@ -484,6 +487,7 @@ version = "0.3.0"
 dependencies = [
  "libc",
  "parking_lot",
+ "proptest",
  "regex",
  "serde",
  "serde_json",
@@ -520,6 +524,7 @@ dependencies = [
  "log",
  "objc2-core-foundation",
  "parking_lot",
+ "proptest",
  "resvg",
  "serde",
  "serde_json",

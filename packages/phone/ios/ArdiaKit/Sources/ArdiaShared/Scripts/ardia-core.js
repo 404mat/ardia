@@ -1297,6 +1297,8 @@ __define("packages/core/src/omnibox.ts", function (exports, __require) {
   __export(exports, "hostOf", () => hostOf);
   __export(exports, "hasKnownScheme", () => hasKnownScheme);
   __export(exports, "isJavaScriptUrl", () => isJavaScriptUrl);
+  __export(exports, "isBookmarkletUrl", () => isBookmarkletUrl);
+  __export(exports, "pageSuggestionAction", () => pageSuggestionAction);
   __export(exports, "withoutJavaScriptScheme", () => withoutJavaScriptScheme);
   __export(exports, "fixupUrl", () => fixupUrl);
   __export(exports, "sameAddress", () => sameAddress);
@@ -1381,10 +1383,22 @@ function matchHost(input        )                   {
   return isHostName(name) ? { authority, name, port } : null;
 }
 
-const JAVASCRIPT_URL = /^(?:view-source:)?javascript:/i;
+const JAVASCRIPT_URL = /^(?:view-source:[\u0000-\u0020]*)*javascript:/i;
+const DIRECT_JAVASCRIPT_URL = /^javascript:/i;
 const JAVASCRIPT_PREFIX = /^[\u0000-\u0020\u007f]*javascript:/i;
 
-const isJavaScriptUrl = (url        ) => JAVASCRIPT_URL.test(url.replace(/^[\u0000-\u0020]+/, "").replace(/[\t\n\r]/g, ""));
+const cleanSchemePrefix = (url        ) => url.replace(/^[\u0000-\u0020]+/, "").replace(/[\t\n\r]/g, "");
+
+const isJavaScriptUrl = (url        ) => JAVASCRIPT_URL.test(cleanSchemePrefix(url));
+
+const isBookmarkletUrl = (url        ) => DIRECT_JAVASCRIPT_URL.test(cleanSchemePrefix(url));
+
+function pageSuggestionAction(url        , tabId                    , openInsteadOfSwitch         )                                              {
+  if (isJavaScriptUrl(url) && !isBookmarkletUrl(url)) return "block";
+  if (tabId && !openInsteadOfSwitch) return "switch";
+  if (isBookmarkletUrl(url)) return "bookmarklet";
+  return "open";
+}
 
 function withoutJavaScriptScheme(text        )         {
   let out = text;
