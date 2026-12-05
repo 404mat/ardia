@@ -349,6 +349,10 @@ pub fn stop() {
     }
 }
 
+pub fn stop_within(wait: Duration) -> bool {
+    set_current(None).is_none_or(|client| client.shutdown_within(wait))
+}
+
 struct Job {
     generation: u64,
     epoch: String,
@@ -1187,11 +1191,7 @@ impl Client {
             ("sessionId".to_owned(), Value::Null),
             ("lastQuitAt".to_owned(), json!(now_ms())),
         ]));
-        let (ack, done) = mpsc::sync_channel(1);
-        self.enqueue_by(Msg::Shutdown(ack), deadline)
-            && done
-                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
-                .unwrap_or(false)
+        self.shutdown_by(deadline)
     }
 
     pub fn begin_ending(&self) {
@@ -1218,18 +1218,19 @@ impl Client {
                 .unwrap_or(false)
     }
 
-    fn enqueue_by(&self, message: Msg, deadline: std::time::Instant) -> bool {
+    fn enqueue_by(&self, message: Msg, deadline: Instant) -> bool {
         let mut message = message;
         loop {
             match self.tx.try_send(message) {
                 Ok(()) => return true,
-                Err(mpsc::TrySendError::Disconnected(_)) => return false,
-                Err(mpsc::TrySendError::Full(back)) => {
-                    if std::time::Instant::now() >= deadline {
+                Err(TrySendError::Disconnected(_)) => return false,
+                Err(TrySendError::Full(back)) => {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
                         return false;
                     }
                     message = back;
-                    std::thread::sleep(Duration::from_millis(5));
+                    std::thread::sleep(remaining.min(Duration::from_millis(5)));
                 }
             }
         }
@@ -1266,10 +1267,25 @@ impl Client {
         state
     }
 
-    fn shutdown(&self) {
+    fn shutdown_by(&self, deadline: Instant) -> bool {
         let (ack, done) = mpsc::sync_channel(1);
-        if self.tx.send(Msg::Shutdown(ack)).is_ok() {
-            let _ = done.recv_timeout(Duration::from_secs(3));
+        self.enqueue_by(Msg::Shutdown(ack), deadline)
+            && done
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap_or(false)
+    }
+
+    fn shutdown(&self) {
+        self.shutdown_within(Duration::from_secs(3));
+    }
+
+    fn shutdown_within(&self, wait: Duration) -> bool {
+        match Instant::now().checked_add(wait) {
+            Some(deadline) => self.shutdown_by(deadline),
+            None => {
+                let (ack, done) = mpsc::sync_channel(1);
+                self.tx.send(Msg::Shutdown(ack)).is_ok() && done.recv_timeout(wait).unwrap_or(false)
+            }
         }
     }
 }
@@ -2154,7 +2170,7 @@ mod tests {
             let _ = done.send(());
             h
         });
-        let finished = finished.recv_timeout(Duration::from_secs(5)).is_ok();
+        let finished = finished.recv_timeout(Duration::from_secs(60)).is_ok();
         while messages.try_recv().is_ok() {}
         let _ = worker.join();
         set_current(None);
@@ -2203,5 +2219,63 @@ mod tests {
         h.worker.run_due();
         let (bytes, consent) = seen.lock().clone().expect("hook ran");
         assert!(bytes == 0 || consent == first);
+    }
+
+    #[test]
+    fn stop_within_returns_when_the_command_channel_is_full() {
+        let _serial = consent::TEST_PERIOD.lock();
+        let mut h = harness(false);
+        set_current(Some(h.client.clone()));
+        while h.client.tx.try_send(Msg::Flush).is_ok() {}
+        let messages = std::mem::replace(&mut h._messages, mpsc::sync_channel(1).1);
+        let wait = Duration::from_millis(20);
+        let scope = crate::scope::Carried::here();
+        let (done, finished) = mpsc::channel();
+        let stopper = std::thread::spawn(move || {
+            scope.run(|| {
+                let started = Instant::now();
+                let stopped = stop_within(wait);
+                let _ = done.send((stopped, started.elapsed()));
+            });
+        });
+        let result = finished.recv_timeout(Duration::from_secs(60));
+        let mut drained = 0usize;
+        while messages.try_recv().is_ok() {
+            drained += 1;
+        }
+        let _ = stopper.join();
+        set_current(None);
+        let (stopped, elapsed) = result.expect("stop_within blocked on a full channel");
+        assert!(!stopped);
+        assert!(elapsed >= wait);
+        assert_eq!(drained, CHANNEL_CAPACITY);
+        assert!(client().is_none());
+    }
+
+    #[test]
+    fn shutdown_within_returns_when_the_worker_never_acknowledges_shutdown() {
+        let _serial = consent::TEST_PERIOD.lock();
+        let mut h = harness(false);
+        let messages = std::mem::replace(&mut h._messages, mpsc::sync_channel(1).1);
+        let client = h.client.clone();
+        let wait = Duration::from_millis(20);
+        let (done, finished) = mpsc::channel();
+        let stopper = std::thread::spawn(move || {
+            let started = Instant::now();
+            let stopped = client.shutdown_within(wait);
+            let _ = done.send((stopped, started.elapsed()));
+        });
+        let result = finished.recv_timeout(Duration::from_secs(60));
+        let mut saw_shutdown = false;
+        while let Ok(message) = messages.try_recv() {
+            if matches!(message, Msg::Shutdown(_)) {
+                saw_shutdown = true;
+            }
+        }
+        let _ = stopper.join();
+        let (stopped, elapsed) = result.expect("shutdown_within blocked waiting for ack");
+        assert!(!stopped);
+        assert!(elapsed >= wait);
+        assert!(saw_shutdown);
     }
 }

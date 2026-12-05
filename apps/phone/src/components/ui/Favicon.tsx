@@ -1,7 +1,7 @@
 import { favicons } from "@ardia/phone-native";
 import { requireOptionalNativeModule } from "expo-modules-core";
 import { createContext, memo, useContext, useEffect, useMemo, useState } from "react";
-import { Image, StyleSheet, Text, View } from "react-native";
+import { Image, Platform, StyleSheet, Text, View } from "react-native";
 import { FAVICON_USER_AGENT, faviconCandidates, firstUsable, monogram, type FaviconBacking, type FaviconLookResult } from "../../lib/favicon";
 import { linearGradientCss } from "../../lib/gradient";
 import { countUsage } from "../../state/telemetry/telemetry";
@@ -13,13 +13,19 @@ const failedIcons = new Set<string>();
 const settledAnswers = new Map<string, Chosen>();
 const looks = new Map<string, Promise<FaviconLookResult>>();
 const readsLooks = requireOptionalNativeModule("ArdiaPhoneFavicons") !== null;
+const REMEMBERED = 400;
+
+function remember<V>(map: Map<string, V>, key: string, value: V) {
+  map.set(key, value);
+  if (map.size > REMEMBERED) map.delete(map.keys().next().value!);
+}
 
 function lookOf(url: string, dark: boolean): Promise<FaviconLookResult> {
   const key = `${dark ? "d" : "l"}|${url}`;
   let found = looks.get(key);
   if (!found) {
     found = favicons.look(url, dark).catch(() => null);
-    looks.set(key, found);
+    remember(looks, key, found);
   }
   return found;
 }
@@ -28,7 +34,7 @@ export const FaviconLoading = createContext(true);
 
 type Props = { iconUrl: string | null; pageUrl: string | null; size: number };
 
-type Chosen = { url: string; backing: FaviconBacking } | "none" | null;
+type Chosen = { url: string; backing: FaviconBacking; image: string | null } | "none" | null;
 
 export const Favicon = memo(function Favicon({ iconUrl, pageUrl, size }: Props) {
   const dark = useTheme().dark;
@@ -46,16 +52,17 @@ export const Favicon = memo(function Favicon({ iconUrl, pageUrl, size }: Props) 
     }
     if (!loads) return;
     if (!readsLooks) {
-      const chosen: Chosen = candidates[0] ? { url: candidates[0], backing: null } : "none";
-      settledAnswers.set(asked, chosen);
+      const chosen: Chosen = candidates[0] && Platform.OS !== "android" ? { url: candidates[0], backing: null, image: null } : "none";
+      remember(settledAnswers, asked, chosen);
       setAnswer({ asked, chosen });
       return;
     }
     let live = true;
-    void firstUsable(candidates, (url) => lookOf(url, dark), () => live).then((found) => {
+    const checkedLook = (url: string) => lookOf(url, dark).then((look) => (look?.image ? look : null));
+    void firstUsable(candidates, checkedLook, () => live).then((found) => {
       if (!live) return;
       const chosen: Chosen = found ?? "none";
-      settledAnswers.set(asked, chosen);
+      remember(settledAnswers, asked, chosen);
       setAnswer({ asked, chosen });
     });
     return () => {
@@ -86,7 +93,7 @@ function SiteIcon({ chosen, loads, pageUrl, size, corner, onFailed }: SiteIconPr
   const [mountedInStandby] = useState(!loads);
   const [missedCache, setMissedCache] = useState(false);
   const [fetchedAfterMiss, setFetchedAfterMiss] = useState(false);
-  const cacheOnly = mountedInStandby && !missedCache;
+  const cacheOnly = !chosen.image && mountedInStandby && !missedCache;
   const coveredByMonogram = missedCache && !fetchedAfterMiss;
   const missCache = () => {
     countUsage("standby_icons_uncached");
@@ -103,7 +110,11 @@ function SiteIcon({ chosen, loads, pageUrl, size, corner, onFailed }: SiteIconPr
       {coveredByMonogram && !loads ? null : (
         <Image
           key={cacheOnly ? "cached" : "fetched"}
-          source={{ uri: chosen.url, headers: { "User-Agent": FAVICON_USER_AGENT, Accept: "image/*" }, cache: cacheOnly ? "only-if-cached" : undefined }}
+          source={
+            chosen.image
+              ? { uri: chosen.image }
+              : { uri: chosen.url, headers: { "User-Agent": FAVICON_USER_AGENT, Accept: "image/*" }, cache: cacheOnly ? "only-if-cached" : undefined }
+          }
           onError={cacheOnly ? missCache : onFailed}
           onLoad={coveredByMonogram ? () => setFetchedAfterMiss(true) : undefined}
           fadeDuration={mountedInStandby ? 0 : undefined}
