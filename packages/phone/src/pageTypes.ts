@@ -60,6 +60,7 @@ export type PageViewProps = ViewProps & {
   isPrivate?: boolean;
   savedState?: string;
   toneInsets?: PageToneInsets;
+  toneSamplingPaused?: boolean;
   bottomInsetTransitionMs?: number;
   summaryBottomInset?: number;
   floatingBottomRoom?: number;

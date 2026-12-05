@@ -70,14 +70,19 @@ class VisiblePageTest {
         harness.awaitTitle(page, "Bands")
         assertEquals(CaptureRoute.ViewDraw, assertPaintedRed(page))
         val intoBlue = (5000 * harness.context.resources.displayMetrics.density).toInt()
-        val blue = harness.poll(intervalMillis = 250) {
+        val blueCapture = harness.poll(intervalMillis = 250) {
             onMain { page.view.value?.scrollTo(0, intoBlue) }
-            harness.onMainSuspending { page.snapshot(300) }?.bitmap?.takeIf { isBlue(it.getPixel(it.width / 2, it.height / 2)) }
+            harness.onMainSuspending { page.snapshot(300) }?.takeIf {
+                val bitmap = it.bitmap
+                isBlue(bitmap.getPixel(bitmap.width / 2, bitmap.height / 2))
+            }
         }
+        val blue = blueCapture.bitmap
         assertTrue(describe(blue.getPixel(blue.width / 2, blue.height / 10)), isBlue(blue.getPixel(blue.width / 2, blue.height / 10)))
         val tone = harness.onMainSuspending { page.sampleTone(0, 0) }!!
-        assertTrue(describe(tone.top), tone.top?.let(::isBlue) == true)
-        assertEquals(CaptureRoute.ViewDraw, onMain { impl.lastToneCaptureRoute })
+        val toneRoute = onMain { impl.lastToneRoute }
+        assertTrue("top tone via $toneRoute: ${describe(tone.top)}", tone.top?.let(::isBlue) == true)
+        assertEquals(CaptureRoute.ViewDraw, blueCapture.route)
     }
 
     private fun assertPaintedRed(page: Page): CaptureRoute {
@@ -93,8 +98,8 @@ class VisiblePageTest {
         val nearTop = snapshot.getPixel(snapshot.width / 2, snapshot.height / 10)
         assertTrue("near the top via $route: ${describe(nearTop)}", isRed(nearTop))
         val tone = harness.onMainSuspending { page.sampleTone(0, 0) }
-        assertNotNull("no tone via $route", tone)
-        val toneRoute = onMain { (page as WebViewPage).lastToneCaptureRoute }
+        val toneRoute = onMain { (page as WebViewPage).lastToneRoute }
+        assertNotNull("no tone via $toneRoute", tone)
         assertTrue("top tone via $toneRoute: ${describe(tone!!.top)}", tone.top?.let(::isRed) == true)
         assertTrue("bottom tone via $toneRoute: ${describe(tone.bottom)}", tone.bottom?.let(::isRed) == true)
         return route

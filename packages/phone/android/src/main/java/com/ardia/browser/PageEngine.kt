@@ -67,6 +67,10 @@ interface Page : AutoCloseable {
 
     suspend fun sampleTone(topInset: Int, bottomInset: Int): PageTone?
 
+    suspend fun awaitToneSettled(): Boolean = true
+
+    suspend fun awaitToneRetryAfterTouch(startedAt: Long): Boolean = false
+
     fun saveState(): ByteArray?
 
     companion object {
