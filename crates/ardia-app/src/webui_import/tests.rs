@@ -1023,7 +1023,7 @@ fn the_store_path_keeps_reaching_the_locked_folder_after_the_path_is_swapped() {
     assert!(!data_dir.join(SESSION).exists());
 }
 
-fn crashed_before_the_marker(stamp: i64) -> (tempfile::TempDir, tempfile::TempDir) {
+fn crashed_before_the_marker(stamp: u128) -> (tempfile::TempDir, tempfile::TempDir) {
     let (engine, _) = three_documents();
     let data = fresh_nightly_start();
     let crashing = |step: usize| -> std::io::Result<()> {
@@ -1039,7 +1039,7 @@ fn crashed_before_the_marker(stamp: i64) -> (tempfile::TempDir, tempfile::TempDi
     (engine, data)
 }
 
-fn set_aside(data: &Path, stamp: i64) -> std::path::PathBuf {
+fn set_aside(data: &Path, stamp: u128) -> std::path::PathBuf {
     data.join(crate::adopt::BACKUPS_DIR)
         .join(format!("{KEPT_ASIDE_PREFIX}{stamp}"))
 }
